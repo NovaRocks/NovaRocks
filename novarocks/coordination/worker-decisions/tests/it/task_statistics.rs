@@ -223,6 +223,8 @@ fn the_exact_stop_version_precedes_later_convergence_and_compaction() {
     );
     let actual = TaskExecutionCounters {
         physical_written_bytes: Some(4096),
+        committed_write_rows: Some(2),
+        unknown_write_rows: Some(1),
         ..TaskExecutionCounters::no_work()
     };
     let joined = m.send(Input::ExecutionExited {

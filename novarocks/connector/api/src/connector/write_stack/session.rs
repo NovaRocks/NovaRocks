@@ -542,6 +542,7 @@ pub struct ConnectorWriteTargetPlan {
     input: ConnectorWriteInputShape,
     statistics: WriteStatisticsContract,
     max_parallelism: Option<std::num::NonZeroU32>,
+    early_effects: bool,
     route: Option<ConnectorWriteRouteFacts>,
     position_materialization: Option<ConnectorMutationContributionGroup>,
     rewrite_group_digest: Option<[u8; 32]>,
@@ -860,6 +861,7 @@ impl ConnectorWriteTargetPlan {
                 requirements: Vec::new(),
             },
             max_parallelism: None,
+            early_effects: false,
             route: None,
             position_materialization: None,
             rewrite_group_digest: None,
@@ -899,6 +901,16 @@ impl ConnectorWriteTargetPlan {
     }
     pub const fn rewrite_group_digest(&self) -> Option<[u8; 32]> {
         self.rewrite_group_digest
+    }
+
+    /// The writer can change the destination even if no fragment arrives.
+    pub fn with_early_effects(mut self) -> Self {
+        self.early_effects = true;
+        self
+    }
+
+    pub const fn allows_early_effects(&self) -> bool {
+        self.early_effects
     }
 
     pub fn with_max_parallelism(mut self, cap: std::num::NonZeroU32) -> Self {

@@ -28,6 +28,9 @@ use arrow::datatypes::DataType;
 use crate::kernel::DmlExecutionKernel;
 use crate::planning::WriteBindings;
 use crate::write_session::ConnectorWriteSession;
+use novarocks_connector_api::connector::{
+    ConnectorRowMutationStrategy as Strategy, keyed_dml::KeyedChange,
+};
 use novarocks_query::admitted_query_context::QueryExecutionContext;
 use novarocks_query::preparation::write_sink::{
     admit_session_connector_write_target, dml_write_plan_input_for_admitted_target,
@@ -103,6 +106,7 @@ impl DmlChangeStreamPreparations {
         target: &crate::write_target::ConnectorWriteTargetBinding,
         target_ref: &str,
         effect_set: DmlRowMutationEffectSet,
+        changes: &[KeyedChange],
         context: novarocks_connector_api::connector::ConnectorRequestContext,
         operation_id: novarocks_connector_types::ConnectorWriteOperationId,
     ) -> Result<Self, crate::dml::error::DmlExecutionError> {
@@ -115,7 +119,7 @@ impl DmlChangeStreamPreparations {
             },
         };
         let (lease, preparation) =
-            target.prepare_row_mutation(target_ref, operation_id, intent, context)?;
+            target.prepare_changes(target_ref, operation_id, intent, context, changes)?;
         Ok(Self::from_signed(lease, preparation, target.metadata()))
     }
 
@@ -130,9 +134,11 @@ impl DmlChangeStreamPreparations {
         preparation: novarocks_connector_api::connector::ConnectorRowMutationPreparation,
         observation: &novarocks_connector_api::connector::ConnectorTableMetadata,
     ) -> Self {
-        let match_observation = (preparation.strategy()
-            == novarocks_connector_api::connector::ConnectorRowMutationStrategy::MergeOnRead)
-            .then(|| observation.clone());
+        let match_observation = matches!(
+            preparation.strategy(),
+            Strategy::MergeOnRead | Strategy::PrimaryKey
+        )
+        .then(|| observation.clone());
         Self {
             _write: lease,
             preparation,
@@ -169,13 +175,29 @@ impl DmlRowMutationEffectSet {
 }
 
 /// The connector signs the locator, optional lineage pair and source partition.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum MutationIdentity {
+    Keys(Vec<String>),
     Position,
     Lineage,
 }
 
 impl MutationIdentity {
+    fn from_preparation(
+        signed: &novarocks_connector_api::connector::ConnectorRowMutationPreparation,
+    ) -> Result<Self, String> {
+        if signed.strategy() == Strategy::PrimaryKey {
+            return Ok(Self::Keys(
+                signed
+                    .match_contract()
+                    .identity_fields()
+                    .iter()
+                    .map(|k| k.field().name().clone())
+                    .collect(),
+            ));
+        }
+        Self::from_contract(signed.match_contract())
+    }
     fn from_contract(
         signed: &novarocks_connector_api::connector::ConnectorMutationMatchContract,
     ) -> Result<Self, String> {
@@ -199,7 +221,7 @@ impl MutationIdentity {
     }
 
     fn project(
-        self,
+        &self,
         mut item: impl FnMut(&str, &str) -> Result<ast::SelectItem, String>,
     ) -> Result<(Vec<ast::SelectItem>, DmlMatchLayout), String> {
         let mut projection = Vec::new();
@@ -208,6 +230,22 @@ impl MutationIdentity {
             projection.push(item(name, &format!("__nr{name}"))?);
             Ok(ordinal)
         };
+        if let Self::Keys(keys) = self {
+            for name in keys {
+                projection.push(item(name, name)?);
+            }
+            return Ok((
+                projection,
+                DmlMatchLayout {
+                    file: 0,
+                    position: 0,
+                    row_id: None,
+                    file_metadata: None,
+                    action: None,
+                    columns: Vec::new(),
+                },
+            ));
+        }
         let file = push("_file")?;
         let position = push("_pos")?;
         let row_id = if matches!(self, Self::Lineage) {
@@ -552,6 +590,8 @@ fn finish_change_stream_write(
 /// Admitted syntax is the sole mutation input.
 #[derive(Clone, Debug)]
 pub struct PreparedUpdateStatement {
+    /// A keyed DELETE shares the single-target predicate producer with UPDATE.
+    pub(crate) delete: bool,
     pub table: super::mutation::RowMutationTarget,
     pub alias: Option<novarocks_sql_parser::ast::Ident>,
     pub assignments: Vec<PreparedMutationAssignment>,
@@ -670,13 +710,6 @@ pub(super) fn resolve_update_target(
         current_catalog,
         current_database,
     )?;
-    if target.connector_name.as_str() != "iceberg" {
-        return Err((format!(
-            "UPDATE only supports iceberg backends, got `{}`",
-            target.connector_name.as_str()
-        ))
-        .into());
-    }
 
     Ok((target, target_ref.to_owned()))
 }
@@ -698,25 +731,35 @@ fn finish_update_mutation_preparation(
     // Branch/format and transform admission stay with the Connector.
     // The physical strategy is whatever the connector signs for this table state.
     let strategy_operation_id = operation_id;
-    let (strategy_lease, strategy_preparation) = target_binding.prepare_row_mutation(
+    let target_columns = target_binding.dml_target_columns()?;
+    let assignments = validate_update_assignments(&stmt.assignments, &target_columns)
+        .map_err(crate::dml::error::DmlExecutionError::Analyze)?;
+    use novarocks_connector_api::connector::ConnectorRowMutationIntent as Intent;
+    let (strategy_lease, strategy_preparation) = target_binding.prepare_changes(
         &target_ref,
         strategy_operation_id,
-        novarocks_connector_api::connector::ConnectorRowMutationIntent::Update,
+        if stmt.delete {
+            Intent::Delete
+        } else {
+            Intent::Update
+        },
         connector_context.clone(),
+        &[if stmt.delete {
+            KeyedChange::Delete
+        } else {
+            KeyedChange::Update(assignments)
+        }],
     )?;
     // UPDATE consumes the Connector's signed merge-on-read route.
     let mode = match strategy_preparation.strategy() {
-        strategy
-        @ novarocks_connector_api::connector::ConnectorRowMutationStrategy::MergeOnRead => strategy,
+        strategy @ (Strategy::MergeOnRead | Strategy::PrimaryKey) => strategy,
         other => {
             return Err(
                 format!("UPDATE cannot be served by row-mutation strategy {other:?}").into(),
             );
         }
     };
-    let target_columns = target_binding.dml_target_columns()?;
-    validate_update_assignments(&stmt.assignments, &target_columns)
-        .map_err(|error| error.message().to_owned())?;
+
     let signed_preparations = DmlChangeStreamPreparations::from_signed(
         strategy_lease,
         strategy_preparation,
@@ -764,13 +807,6 @@ pub(super) fn resolve_merge_target(
         current_catalog,
         current_database,
     )?;
-    if target.connector_name.as_str() != "iceberg" {
-        return Err((format!(
-            "MERGE only supports iceberg backends, got `{}`",
-            target.connector_name.as_str()
-        ))
-        .into());
-    }
     Ok((target, target_ref.to_owned()))
 }
 
@@ -791,6 +827,25 @@ fn merge_effect_set(stmt: &PreparedMergeStatement) -> DmlRowMutationEffectSet {
     }
 }
 
+fn merge_changes(
+    stmt: &PreparedMergeStatement,
+    columns: &[novarocks_catalog_types::schema::ColumnDef],
+) -> Result<Vec<KeyedChange>, crate::dml::error::DmlExecutionError> {
+    stmt.clauses
+        .iter()
+        .map(|clause| {
+            Ok(match &clause.action {
+                PreparedMergeAction::Insert(_) => KeyedChange::Insert,
+                PreparedMergeAction::Delete => KeyedChange::Delete,
+                PreparedMergeAction::Update { assignments } => KeyedChange::Update(
+                    validate_update_assignments(assignments, columns)
+                        .map_err(crate::dml::error::DmlExecutionError::Analyze)?,
+                ),
+            })
+        })
+        .collect()
+}
+
 fn finish_merge_mutation_preparation(
     stmt: &PreparedMergeStatement,
     target: novarocks_catalog::resolver::ResolvedTableTarget,
@@ -803,25 +858,26 @@ fn finish_merge_mutation_preparation(
     let planning_pin = target_binding.planning_pin().clone();
     // The clause composition is a statement fact. The Connector consumes this
     // exact effect set when admitting the merge-on-read mutation.
+    let target_columns = target_binding.dml_target_columns()?;
+    let changes = merge_changes(stmt, &target_columns)?;
     let effect_set = merge_effect_set(stmt);
     let preparations = DmlChangeStreamPreparations::prepare(
         &target_binding,
         &target_ref,
         effect_set,
+        &changes,
         connector_context.clone(),
         operation_id,
     )?;
     // MERGE consumes the same signed merge-on-read route as UPDATE.
     let table_write_mode = match preparations.preparation.strategy() {
-        strategy
-        @ novarocks_connector_api::connector::ConnectorRowMutationStrategy::MergeOnRead => strategy,
+        strategy @ (Strategy::MergeOnRead | Strategy::PrimaryKey) => strategy,
         other => {
             return Err(
                 format!("MERGE cannot be served by row-mutation strategy {other:?}").into(),
             );
         }
     };
-    let target_columns = target_binding.dml_target_columns()?;
     let mor_preparations = Some(preparations);
     let write = planning_pin
         .derive_write_lease()
@@ -1028,8 +1084,29 @@ fn build_update_mor_producer(
         update_assignment_projection(&stmt.assignments, target_columns)?,
         stmt.selection.clone(),
         target_columns,
-        identity,
+        identity.clone(),
     )?;
+    if let MutationIdentity::Keys(keys) = identity {
+        let effect = if stmt.delete {
+            MergeEffect::Delete
+        } else {
+            MergeEffect::Replace
+        };
+        let clause = DmlMergeClause {
+            effect,
+            values: Vec::new(),
+        };
+        return Ok((
+            query,
+            DmlChangeStreamKind::Keyed {
+                layout,
+                target_columns: target_columns.to_vec(),
+                keys: keys.len(),
+                clauses: vec![clause],
+            },
+            None,
+        ));
+    }
     let keys = vec![
         (layout.file, "_file".into()),
         (layout.position, "_pos".into()),
@@ -1068,10 +1145,14 @@ fn build_merge_match_query(
     clauses: Vec<MergeProjection>,
     identity: MutationIdentity,
 ) -> Result<(ast::Query, DmlMatchLayout, Vec<DmlMergeClause>), String> {
+    let locator = match &identity {
+        MutationIdentity::Keys(names) => names.first().ok_or("Missing primary key")?.as_str(),
+        _ => "_file",
+    };
     let qualify = |name: &str| build::column(target_alias.clone(), build::ident(name, true));
     let nullable = |name: &str| {
         build::case_when(
-            vec![(build::is_null(qualify("_file"), true), qualify(name))],
+            vec![(build::is_null(qualify(locator), true), qualify(name))],
             Some(build::null()),
         )
         .map_err(|error| error.to_string())
@@ -1082,7 +1163,7 @@ fn build_merge_match_query(
     for (index, clause) in clauses.iter().enumerate() {
         let ordinal = i64::try_from(index + 1).map_err(|_| "MERGE clause ordinal overflow")?;
         let matched = clause.effect != MergeEffect::Insert;
-        let guard = build::is_null(qualify("_file"), matched);
+        let guard = build::is_null(qualify(locator), matched);
         let condition = match &clause.predicate {
             Some(predicate) => {
                 build::and_all(vec![guard, predicate.clone()]).expect("two predicates")
@@ -1096,7 +1177,7 @@ fn build_merge_match_query(
     // A CASE would normalize it to the ordinary string result layout and
     // lose the offsets required by the signed delete route.
     let (mut projection, mut layout) = identity.project(|name, alias| {
-        let expr = if name == "_file" {
+        let expr = if name == "_file" || matches!(&identity, MutationIdentity::Keys(_)) {
             qualify(name)
         } else {
             nullable(name)?
@@ -1218,8 +1299,35 @@ fn build_merge_mor_producer(
         stmt.on.clone(),
         target_columns,
         clauses,
-        identity,
+        identity.clone(),
     )?;
+    if let MutationIdentity::Keys(keys) = identity {
+        let width = keys.len();
+        let mut columns = keys.into_iter().enumerate().collect::<Vec<_>>();
+        columns.push((
+            layout.action.ok_or("MERGE lost its clause ordinal")?,
+            "__nr_merge_clause".into(),
+        ));
+        let assertion = DmlPreExpandKeyedAssert {
+            partition_key_count: Some(width),
+            declared_violation: Some(
+                novarocks_failure_types::sql_reason::MERGE_TARGET_ROW_MULTIPLE_MATCHES,
+            ),
+            applicability_output_ordinal: None,
+            key_columns: columns,
+            message_prefix: "MERGE matched target row".into(),
+        };
+        return Ok((
+            query,
+            DmlChangeStreamKind::Keyed {
+                layout,
+                target_columns: target_columns.to_vec(),
+                keys: width,
+                clauses,
+            },
+            Some(assertion),
+        ));
+    }
     let assertion = mor_merge_pre_expand_assertion(&layout)?;
     let ast::SetExpr::Select(select) = query.body.as_ref() else {
         unreachable!()
@@ -1272,10 +1380,12 @@ fn resolve_assignment_columns<'a>(
     names
         .map(|(column, span)| {
             let name = column.to_ascii_lowercase();
-            if matches!(
-                name.as_str(),
-                "_row_id" | "_last_updated_sequence_number" | "_file" | "_pos"
-            ) {
+            if !targets.contains_key(&name)
+                && matches!(
+                    name.as_str(),
+                    "_row_id" | "_last_updated_sequence_number" | "_file" | "_pos"
+                )
+            {
                 return Err(AnalyzeError::unsupported_expression(
                     format!(
                         "{operation} cannot assign reserved Iceberg metadata column `{column}`"
@@ -1371,6 +1481,6 @@ mod tests;
 #[path = "mutation_async.rs"]
 mod async_preparation;
 pub use async_preparation::{
-    PreparedMorMutationWrite, PreparedMutationFacts, RoutedMutationWrite,
+    PreparedChange, PreparedMorMutationWrite, PreparedMutationFacts, RoutedMutationWrite,
     compile_routed_mutation_write, prepare_mutation_facts_async,
 };

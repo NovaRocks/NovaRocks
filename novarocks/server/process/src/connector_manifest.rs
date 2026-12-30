@@ -765,7 +765,7 @@ mod tests {
 
         use novarocks_connector_api::connector::{
             ConnectorSessionDefault::Public,
-            ConnectorSessionDefaultValue::{Enum, Integer},
+            ConnectorSessionDefaultValue::{Boolean, Enum, Integer},
         };
         let mut mysql_defaults = novarocks_mysql::config::Config::parse(
             &BTreeMap::from([
@@ -779,6 +779,8 @@ mod tests {
         .pushdown
         .defaults();
         mysql_defaults.extend([
+            ("non_transactional_insert", Public(Boolean(false))),
+            ("non_transactional_merge", Public(Boolean(false))),
             ("write_batch_size", Public(Integer(1000))),
             ("write_parallelism", Public(Integer(8))),
             ("decimal_mapping", Public(Enum("MAP_TO_NUMBER"))),
@@ -789,7 +791,18 @@ mod tests {
         let mysql = registry
             .bind_catalog_with_defaults("shop", identity("shop", "mysql"), &mysql_defaults)
             .unwrap();
-        assert_eq!(mysql.declarations().count(), 16);
+        assert_eq!(mysql.declarations().count(), 18);
+        for name in ["non_transactional_insert", "non_transactional_merge"] {
+            assert_eq!(
+                mysql.lookup(name).unwrap().default_value(),
+                Some(&SessionPropertyValue::Boolean(false))
+            );
+            assert_eq!(
+                mysql.prepare_header("shop", name, "true").unwrap().value(),
+                &SessionPropertyValue::Boolean(true)
+            );
+            assert!(mysql.prepare_header("shop", name, "bad").is_err());
+        }
         assert!(
             mysql
                 .prepare_header("shop", "join_pushdown_enabled", "false")
@@ -1316,6 +1329,16 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
         };
         let mut declarations = Vec::new();
         for (name, key, description) in [
+            (
+                "non_transactional_insert",
+                "insert.non-transactional-insert.enabled",
+                "Write INSERT batches directly to the target",
+            ),
+            (
+                "non_transactional_merge",
+                "merge.non-transactional-merge.enabled",
+                "Allow non-transactional primary-key mutations",
+            ),
             (
                 "complex_expression_pushdown",
                 "complex-expression-pushdown.enabled",

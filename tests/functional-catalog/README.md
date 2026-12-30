@@ -1556,6 +1556,9 @@ MySQL connector compatibility, remote reads, and write effects
 - `sql-case:mysql/decimal_filter`
 - `sql-case:mysql/decimal_mapping`
 - `sql-case:mysql/decimal_rounding`
+- `sql-case:mysql/direct_dml`
+- `sql-case:mysql/keyed_changes`
+- `sql-case:mysql/merge_actions`
 - `sql-case:mysql/metadata_mapping`
 - `sql-case:mysql/metadata_names`
 - `sql-case:mysql/metadata_zero`
@@ -1572,6 +1575,10 @@ MySQL connector compatibility, remote reads, and write effects
 
 **System primary**
 
+- `system-scenario:mysql/dml-8-off` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
+- `system-scenario:mysql/dml-8-on` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
+- `system-scenario:mysql/dml-9-off` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
+- `system-scenario:mysql/dml-9-on` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
 - `system-scenario:mysql/metadata-8` · [definition](../system-test-runner/src/scenarios/mysql_metadata.rs)
 - `system-scenario:mysql/metadata-9` · [definition](../system-test-runner/src/scenarios/mysql_metadata.rs)
 - `system-scenario:mysql/reads-8` · [definition](../system-test-runner/src/scenarios/mysql_reads.rs)

@@ -26,6 +26,7 @@ pub(super) struct Stage {
     pub schema: String,
     pub target: String,
     pub temp: String,
+    pub rename: bool,
     pub id: String,
     pub columns: Vec<String>,
 }
@@ -49,13 +50,13 @@ fn problem(phase: &str, err: Failure) -> Problem {
     Problem::from_connector(Error::new(e.kind(), format!("MySQL {phase}: {e}")))
 }
 #[derive(Clone, Copy)]
-enum Command {
+pub(super) enum Command {
     Stage,
     Import { transactional: bool },
     Cleanup,
 }
 impl Command {
-    fn uncertain(self, e: &Failure) -> bool {
+    pub(super) fn uncertain(self, e: &Failure) -> bool {
         unknown(e)
             || (matches!(
                 self,
@@ -71,7 +72,7 @@ impl Command {
             ))
     }
 }
-async fn send(
+pub(super) async fn send(
     c: &Catalog,
     sql: &str,
     values: Vec<Value>,
@@ -190,12 +191,27 @@ impl Stage {
             schema,
             target,
             temp: new_name("stage"),
+            rename: false,
             id,
             columns,
         }
     }
     fn name(&self, n: &str) -> String {
         table(&self.schema, n)
+    }
+    pub(super) fn created_name(&self) -> &str {
+        if self.rename {
+            &self.temp
+        } else {
+            &self.target
+        }
+    }
+    pub(super) fn rename_sql(&self) -> String {
+        format!(
+            "RENAME TABLE {} TO {}",
+            self.name(&self.temp),
+            self.name(&self.target)
+        )
     }
     pub fn encode(&self) -> Result<bytes::Bytes> {
         serde_json::to_vec(self)
@@ -308,7 +324,11 @@ impl Stage {
             .map(|_| ())
             .map_err(|e| format!("DROP {object}: {e}"))
     }
-    async fn transactional(&self, c: &Catalog, ctx: &ConnectorRequestContext) -> Result<bool> {
+    pub(super) async fn transactional(
+        &self,
+        c: &Catalog,
+        ctx: &ConnectorRequestContext,
+    ) -> Result<bool> {
         let lookup = c.operation(ctx).await?;
         let mut transactional = false;
         lookup.query("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=CAST(? AS BINARY) AND TABLE_NAME=CAST(? AS BINARY)",vec![Value::from(self.schema.clone()),Value::from(self.target.clone())],|row|{
@@ -405,6 +425,18 @@ impl Stage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn private_ctas_preserves_its_publication_mode_and_names() {
+        let mut stage = Stage::new("db".into(), "a`b".into(), vec!["x".into()], &[]);
+        assert_eq!(stage.created_name(), "a`b");
+        stage.rename = true;
+        let decoded = Stage::decode(&stage.encode().unwrap()).unwrap();
+        assert_eq!(decoded.created_name(), stage.temp);
+        assert_eq!(
+            decoded.rename_sql(),
+            format!("RENAME TABLE `db`.`{}` TO `db`.`a``b`", stage.temp)
+        );
+    }
     #[test]
     fn only_confirmed_transactional_rejection_allows_import_compensation() {
         let rejection = Failure::Rejected {

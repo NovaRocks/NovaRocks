@@ -17,6 +17,7 @@
 
 //! Real MySQL writes from three Workers. Independent native sessions own
 //! fixture preparation and observations, never the connector's cleanup.
+mod dml;
 mod relay;
 
 use super::declarations::{CONNECTOR_FIXTURE, DOCKER_ENVIRONMENT};
@@ -45,15 +46,21 @@ use std::{
 };
 
 #[derive(Default)]
-pub(super) struct Writes<const LINE: u8, const GTID: bool>(Mutex<Option<Fixture>>);
+pub(super) struct Writes<const LINE: u8, const GTID: bool, const DML: bool = false>(
+    Mutex<Option<Fixture>>,
+);
 
-impl<const LINE: u8, const GTID: bool> Scenario for Writes<LINE, GTID> {
+impl<const LINE: u8, const GTID: bool, const DML: bool> Scenario for Writes<LINE, GTID, DML> {
     fn name(&self) -> &'static str {
-        match (LINE, GTID) {
-            (8, false) => "mysql/writes-8-off",
-            (8, true) => "mysql/writes-8-on",
-            (9, false) => "mysql/writes-9-off",
-            (9, true) => "mysql/writes-9-on",
+        match (LINE, GTID, DML) {
+            (8, false, false) => "mysql/writes-8-off",
+            (8, false, true) => "mysql/dml-8-off",
+            (8, true, false) => "mysql/writes-8-on",
+            (8, true, true) => "mysql/dml-8-on",
+            (9, false, false) => "mysql/writes-9-off",
+            (9, false, true) => "mysql/dml-9-off",
+            (9, true, false) => "mysql/writes-9-on",
+            (9, true, true) => "mysql/dml-9-on",
             _ => unreachable!(),
         }
     }
@@ -81,6 +88,12 @@ impl<const LINE: u8, const GTID: bool> Scenario for Writes<LINE, GTID> {
         ] {
             declaration.owned_inputs.push(OwnedInput {
                 path: path.into(),
+                kind: InputKind::Container,
+            });
+        }
+        if DML {
+            declaration.owned_inputs.push(OwnedInput {
+                path: "tests/system-test-runner/src/scenarios/mysql_writes/dml.rs".into(),
                 kind: InputKind::Container,
             });
         }
@@ -123,11 +136,21 @@ impl<const LINE: u8, const GTID: bool> Scenario for Writes<LINE, GTID> {
         forced
             .properties
             .insert("jdbc-types-mapped-to-varchar".into(), "smallint".into());
-        let catalogs = [
+        let mut catalogs = vec![
             catalog("writer", side.credentials(false)),
             catalog("keep_tables", side.no_drop_credentials()),
             forced,
         ];
+        if DML {
+            let mut direct = catalog("direct", side.credentials(false));
+            for name in [
+                "insert.non-transactional-insert.enabled",
+                "merge.non-transactional-merge.enabled",
+            ] {
+                direct.properties.insert(name.into(), "true".into());
+            }
+            catalogs.push(direct);
+        }
         *self.0.lock().unwrap() = Some(Fixture { batch, relay, mode });
         let mut launch = ScenarioLaunchConfig::default();
         PreparedRoleCatalogDirectory::prepare(&root.join("write-fe"), &catalogs)?
@@ -136,13 +159,22 @@ impl<const LINE: u8, const GTID: bool> Scenario for Writes<LINE, GTID> {
             PreparedRoleCatalogDirectory::prepare(&root.join(format!("write-be-{be}")), &catalogs)?
                 .apply_to_overlay(&mut launch.config_overlay, RoleTarget::Be(be));
         }
+        if DML {
+            launch.config_overlay.set(
+                RoleTarget::Fe,
+                RoleFile::Config,
+                "query.remote-task.max-error-duration",
+                "10s",
+            );
+        }
         let policy = root.join("writer.json");
         fs::write(
             &policy,
             serde_json::to_vec(&json!({"tables":[
-                {"user":"filtered","catalog":"writer","table":"shops","privileges":["SELECT","INSERT"],"filter":"shop_id = 1"},
-                {"user":"masked","catalog":"writer","table":"shops","privileges":["SELECT","INSERT"],"columns":[{"name":"note","mask":"CAST(9 AS INTEGER)"}]},
-                {"user":"writer","privileges":["SELECT","INSERT","OWNERSHIP"]}
+                {"user":"filtered","catalog":"writer","table":"shops","privileges":["SELECT","INSERT","UPDATE","DELETE"],"filter":"shop_id = 1"},
+                {"user":"masked","catalog":"writer","table":"shops","privileges":["SELECT","INSERT","UPDATE","DELETE"],"columns":[{"name":"note","mask":"CAST(9 AS INTEGER)"}]},
+                {"user":"reader","catalog":"writer","privileges":["SELECT"]},
+                {"user":"writer","privileges":["SELECT","INSERT","UPDATE","DELETE","OWNERSHIP"]}
             ]}))?,
         )?;
         let properties = root.join("writer.properties");
@@ -180,6 +212,10 @@ impl<const LINE: u8, const GTID: bool> Scenario for Writes<LINE, GTID> {
         let writer = actor("writer")?;
         let filtered = actor("filtered")?;
         let masked = actor("masked")?;
+        if DML {
+            let reader = actor("reader")?;
+            return f.row_changes(cx, &writer, &reader, &filtered, &masked);
+        }
         let deadline = cx.deadline();
         f.missing_columns(&writer, cx)?;
         f.policy(&filtered, &masked, deadline)?;

@@ -385,11 +385,7 @@ impl<W: StatementTasks> AttemptProtocolFactsPublisher<W> {
     }
 
     pub fn bind_statement_usage(&mut self, writer: StatementUsageWriter, counted: &CountedStages) {
-        self.usage = Some(AttemptUsage::new(
-            writer,
-            &self.shared.frozen.tasks,
-            counted,
-        ));
+        self.usage = Some(AttemptUsage::new(writer, &self.shared.frozen, counted));
     }
 
     /// The original run began. Until here its Tasks are only a prepared plan.

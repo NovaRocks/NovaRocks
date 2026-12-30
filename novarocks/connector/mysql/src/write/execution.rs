@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::batch::{Batch, Column};
+use crate::batch::{Batch, Column, Command, Visibility};
 use crate::config::{DECIMALS, ROUNDING, TypeOptions, UNSUPPORTED, enum_value};
 use novarocks_scalar_types::TemporalPrecision;
 use stack::{
@@ -29,19 +29,98 @@ pub(super) struct Execution {
     pub(super) config: Arc<Config>,
 }
 impl Recipe {
-    fn sql(&self) -> String {
+    fn visibility(&self) -> Visibility {
+        if self.transactional {
+            Visibility::Transactional
+        } else {
+            Visibility::Immediate
+        }
+    }
+
+    fn insert(&self, id: i64) -> Result<Command> {
+        let (destination, sink_id, visibility) = match self.mode {
+            Destination::Staged => (&self.stage, Some(id), Visibility::Private),
+            Destination::Direct => (&self.target, None, self.visibility()),
+            Destination::Rename => (&self.stage, None, Visibility::Private),
+            Destination::NoInsert => return Err(invalid()),
+        };
         let names = self
             .names
             .iter()
-            .chain([&self.id])
+            .chain(sink_id.map(|_| &self.id))
             .map(|s| quote(s))
             .collect::<Vec<_>>();
-        format!(
-            "INSERT INTO {} ({}) VALUES ({})",
-            table(&self.schema, &self.stage),
-            names.join(", "),
-            vec!["?"; names.len()].join(", ")
-        )
+        Ok(Command {
+            sql: format!(
+                "INSERT INTO {} ({}) VALUES ({})",
+                table(&self.schema, destination),
+                names.join(", "),
+                vec!["?"; names.len()].join(", ")
+            ),
+            inputs: (0..self.names.len()).collect(),
+            sink_id,
+            visibility,
+        })
+    }
+
+    fn commands(&self, id: i64) -> Result<Vec<Command>> {
+        let Some(keyed) = &self.keyed else {
+            return Ok(vec![self.insert(id)?]);
+        };
+        if keyed.keys.is_empty() || keyed.actions.is_empty() {
+            return Err(invalid());
+        }
+        let target = table(&self.schema, &self.target);
+        let predicate = keyed
+            .keys
+            .iter()
+            .map(|key| key.predicate())
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let key_start = self.names.len();
+        keyed
+            .actions
+            .iter()
+            .map(|action| {
+                let (sql, mut inputs) = match action {
+                    Action::Insert => return self.insert(id),
+                    Action::Delete => (
+                        format!("DELETE FROM {target} WHERE {predicate}"),
+                        Vec::new(),
+                    ),
+                    Action::Update(fields) => {
+                        let setters = fields
+                            .iter()
+                            .map(|&index| {
+                                self.names
+                                    .get(index)
+                                    .map(|name| format!("{} = ?", quote(name)))
+                                    .ok_or_else(invalid)
+                            })
+                            .collect::<Result<Vec<_>>>()?;
+                        if setters.is_empty() {
+                            return Err(invalid());
+                        }
+                        (
+                            format!(
+                                "UPDATE {target} SET {} WHERE {predicate}",
+                                setters.join(", ")
+                            ),
+                            fields.clone(),
+                        )
+                    }
+                };
+                // New assignments can change the key. Only the separate, original
+                // key projection is used for the predicate, in MySQL key order.
+                inputs.extend(key_start..key_start + keyed.keys.len());
+                Ok(Command {
+                    sql,
+                    inputs,
+                    sink_id: None,
+                    visibility: self.visibility(),
+                })
+            })
+            .collect()
     }
 }
 impl Input {
@@ -89,25 +168,34 @@ impl stack::ConnectorWriteExecution for Execution {
             unsupported: enum_value(UNSUPPORTED, &recipe.unsupported).ok_or_else(invalid)?,
             scale: recipe.scale,
         };
-        if recipe.columns.len() != r.expected_schema.fields().len() {
+        let key_count = recipe.keyed.as_ref().map_or(0, |k| k.keys.len());
+        let keyed = recipe.keyed.is_some();
+        if recipe.columns.len() != recipe.names.len()
+            || recipe.columns.len() + key_count + usize::from(keyed)
+                != r.expected_schema.fields().len()
+        {
             return Err(invalid());
         }
-        let columns = recipe
+        let mut columns = recipe
             .columns
             .iter()
             .zip(r.expected_schema.fields())
             .map(|(input, field)| input.bind(&self.config, options, field))
-            .collect::<Result<_>>()?;
+            .collect::<Result<Vec<_>>>()?;
+        columns.extend((0..key_count).map(|_| Column::old_key()));
         let id = uuid::Uuid::now_v7().as_u64_pair().1 as i64;
-        let sql = self
-            .config
-            .annotate(&recipe.sql(), r.context.statement_session())
-            .map_err(|_| invalid())?;
+        let mut commands = recipe.commands(id)?;
+        for command in &mut commands {
+            command.sql = self
+                .config
+                .annotate(&command.sql, r.context.statement_session())
+                .map_err(|_| invalid())?;
+        }
         let batch = Batch::open(
             &self.config,
-            &sql,
+            commands,
             recipe.batch_size,
-            id,
+            keyed,
             columns,
             r.resources,
         )
@@ -143,8 +231,13 @@ impl ConnectorBatchWriter for Writer {
         ])))
     }
     async fn abort(&mut self) -> Result<()> {
-        self.batch.take();
         self.fragment.take();
+        if let Some(batch) = self.batch.take() {
+            batch.abort().await?;
+        }
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

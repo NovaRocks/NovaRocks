@@ -245,6 +245,10 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<mysql_writes::Writes<8, true>>::default());
     scenarios.push(Box::<mysql_writes::Writes<9, false>>::default());
     scenarios.push(Box::<mysql_writes::Writes<9, true>>::default());
+    scenarios.push(Box::<mysql_writes::Writes<8, false, true>>::default());
+    scenarios.push(Box::<mysql_writes::Writes<8, true, true>>::default());
+    scenarios.push(Box::<mysql_writes::Writes<9, false, true>>::default());
+    scenarios.push(Box::<mysql_writes::Writes<9, true, true>>::default());
     scenarios.push(Box::new(
         show_metadata_type_signatures::ShowMetadataTypeSignatures,
     ));

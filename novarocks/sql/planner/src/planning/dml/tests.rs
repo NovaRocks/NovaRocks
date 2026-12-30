@@ -17,6 +17,7 @@
 
 use crate::column_value_type::ColumnValueType;
 mod insert_io;
+mod keyed;
 
 #[test]
 fn structural_wait_cycle_keeps_its_nominal_source_through_dml_lowering() {

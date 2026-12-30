@@ -16,7 +16,11 @@
 // under the License.
 
 //! Discovery and planning consume the same per-statement mapping.
-use crate::{columns::BoundColumn, metadata::Catalog};
+mod primary_key;
+use crate::{
+    columns::{BoundColumn, ColumnFacts},
+    metadata::Catalog,
+};
 use arrow_schema::{DataType, Field, Schema};
 use futures::future::BoxFuture;
 use novarocks_connector_api::connector::{read_stack::ConnectorReadSchemaCreation as Creation, *};
@@ -29,6 +33,7 @@ use novarocks_connector_types::{
 use novarocks_scalar_types::{
     CompileControlError, FunctionValueType, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
 };
+pub(crate) use primary_key::PrimaryKey;
 use std::sync::Arc;
 
 type Result<T> = std::result::Result<T, Error>;
@@ -48,19 +53,22 @@ fn schema_error(error: Compile<Error>) -> Error {
 fn invalid() -> Error {
     Error::new(Kind::CorruptData, "Invalid MySQL column mapping")
 }
-pub(crate) fn typed(
-    c: &BoundColumn,
-    creation: &mut Creation<'_>,
-) -> SchemaResult<(DataType, FunctionValueType)> {
-    let kind = &c.mapping.output;
-    let ty = match kind {
+pub(crate) fn column_type(kind: &ValueKind) -> Result<DataType> {
+    Ok(match kind {
         ValueKind::Scalar(ty) => ty.clone(),
         ValueKind::Nominal(ValueLogicalType::Json | ValueLogicalType::Number) => {
             DataType::LargeBinary
         }
         ValueKind::Temporal(t) => t.carrier(),
         other => other.ordinary_byte_execution_layout().ok_or_else(invalid)?,
-    };
+    })
+}
+pub(crate) fn typed(
+    c: &BoundColumn,
+    creation: &mut Creation<'_>,
+) -> SchemaResult<(DataType, FunctionValueType)> {
+    let kind = &c.mapping.output;
+    let ty = column_type(kind)?;
     creation.request(ValueTypeRef::storage_allocation_layout().map_err(|_| invalid())?)?;
     let semantic = ValueTypeRef::try_new(kind.clone(), c.nullable, creation.storage())
         .map_err(|_| invalid())?;
@@ -74,6 +82,8 @@ pub(crate) struct Binding {
     pub(crate) query: Option<crate::native::NativeQuery>,
     pub(crate) remote: (String, String),
     pub(crate) columns: Vec<BoundColumn>,
+    // Keep even columns hidden by the session's unsupported type policy.
+    pub(crate) raw: Arc<[ColumnFacts]>,
     pub(crate) row_count: Arc<str>,
     pub(crate) pushdown: novarocks_connector_types::RelationPushdown,
 }
@@ -208,6 +218,7 @@ impl Catalog {
             key: self.key.clone(),
             identity: r.table.clone(),
             remote,
+            raw,
             columns,
         })
     }
@@ -301,6 +312,7 @@ impl ConnectorMetadata for Catalog {
                 key: self.key.clone(),
                 identity: r.table,
                 remote: ("system".into(), "query".into()),
+                raw: Arc::from([]),
                 query: Some(crate::native::NativeQuery::new(sql, &header)),
                 row_count: row_count_name(&columns),
                 columns,

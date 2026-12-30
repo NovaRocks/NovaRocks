@@ -61,6 +61,9 @@ fn layout(input: &ConnectorWriteInputRequest, ordinary: bool) -> Result<Connecto
     Ok(ConnectorWriteInputShape::Data { fields })
 }
 impl ConnectorWriteControl for Control {
+    fn keyed_dml(&self) -> Option<&dyn keyed_dml::ConnectorKeyedDml> {
+        Some(self)
+    }
     fn writes_explicit_columns(&self) -> bool {
         true
     }
@@ -94,7 +97,16 @@ impl ConnectorWriteControl for Control {
 }
 impl Control {
     async fn plan(&self, r: Begin) -> Result<Plan> {
-        if r.intent != ConnectorWriteIntent::Append
+        let mutation = matches!(
+            r.flavor,
+            stack::ConnectorWriteSessionFlavor::RowMutation { .. }
+        );
+        let expected = if mutation {
+            ConnectorWriteIntent::RowDelta
+        } else {
+            ConnectorWriteIntent::Append
+        };
+        if r.intent != expected
             || r.target_ref != ConnectorWriteTargetRef::main()
             || r.purpose != ConnectorWriteAdmissionPurpose::OrdinaryDml
         {
@@ -109,7 +121,35 @@ impl Control {
             .fields_iter()
             .map(|f| f.field().name().clone())
             .collect::<Vec<_>>();
+        let direct = self
+            .catalog
+            .config
+            .non_transactional_insert(lookup.session.as_ref())?;
+        let mut keyed = None;
+        let mut identity = None;
         let (stage, columns, ctas) = match r.flavor {
+            stack::ConnectorWriteSessionFlavor::RowMutation { admission } => {
+                admission.validate_owner(&self.catalog.key)?;
+                let signed = admission.value::<ConnectorRowMutationPreparation>(
+                    self.catalog.key.catalog_name.as_str(),
+                )?;
+                let target: keyed::SignedTarget =
+                    serde_json::from_slice(signed.payload()).map_err(|_| invalid())?;
+                let names = target
+                    .data
+                    .iter()
+                    .map(|c| c.name.clone())
+                    .collect::<Vec<_>>();
+                let stage = Stage::new(target.remote.0, target.remote.1, names.clone(), &names);
+                let columns = target
+                    .data
+                    .into_iter()
+                    .map(|c| Input::Existing(Box::new(c)))
+                    .collect();
+                identity = Some(signed.preparation_identity().clone());
+                keyed = Some(target.keyed);
+                (stage, columns, false)
+            }
             stack::ConnectorWriteSessionFlavor::Ordinary => {
                 let base = r.base.ok_or_else(invalid)?;
                 let remote: (String, String) =
@@ -185,8 +225,28 @@ impl Control {
             .ok()
             .and_then(std::num::NonZeroU32::new)
             .ok_or_else(invalid)?;
+        let mode = if ctas {
+            if stage.rename {
+                Destination::Rename
+            } else {
+                Destination::Staged
+            }
+        } else if keyed.as_ref().is_some_and(|k| !k.inserts()) {
+            Destination::NoInsert
+        } else if direct {
+            Destination::Direct
+        } else {
+            Destination::Staged
+        };
+        let early = mode == Destination::Direct || keyed.as_ref().is_some_and(Keyed::modifies);
+        let transactional = !early || stage.transactional(&self.catalog, &r.context).await?;
+        let route = keyed.as_ref().map(|k| k.route(&input, cap)).transpose()?;
         let options = lookup.options;
         let recipe = Recipe {
+            mode,
+            transactional,
+            keyed,
+            target: stage.target.clone(),
             schema: stage.schema.clone(),
             stage: stage.temp.clone(),
             id: stage.id.clone(),
@@ -204,7 +264,19 @@ impl Control {
             input,
         )
         .with_max_parallelism(cap);
+        let target = if let Some(route) = route {
+            target.with_route(route)
+        } else {
+            target
+        };
+        let target = if early {
+            target.with_early_effects()
+        } else {
+            target
+        };
         let commit = self.adapter.wrap_commit_session(Session {
+            mode,
+            keyed: identity,
             stage,
             ctas,
             receipts: Mutex::default(),
@@ -233,6 +305,14 @@ impl Control {
                     ConnectorProcessLocalPayload::new(self.catalog.key.clone(), Arc::new(ids)),
                 )?;
             return Ok(committed(ExternalMutationEffect::NoOp, receipt, Complete));
+        }
+        if session.mode != Destination::Staged {
+            let receipt = ConnectorWriteReceipt::try_new(b"completed".to_vec().into())?;
+            return Ok(committed(
+                ExternalMutationEffect::Applied,
+                receipt,
+                Complete,
+            ));
         }
         if !session.staged.swap(false, Ordering::AcqRel) {
             return Err(invalid());
@@ -300,7 +380,7 @@ impl WriteSession for Control {
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             let session = self.adapter.commit_session(c)?;
-            if !session.ctas {
+            if !session.ctas && session.mode == Destination::Staged {
                 session.stage.copy(&self.catalog, ctx).await?;
                 session.staged.store(true, Ordering::Release)
             }
@@ -313,8 +393,21 @@ impl WriteSession for Control {
         q: &Query,
         _: &[WriteTargetOrdinal],
         _: Option<Arc<dyn stack::ConnectorWriteProductionProof>>,
-        _: Option<&read_stack::runtime::ConnectorRewrittenTargetFact>,
+        fact: Option<&read_stack::runtime::ConnectorRewrittenTargetFact>,
     ) -> Result<()> {
+        if let Some(identity) = &self.adapter.commit_session(c)?.keyed {
+            let fact = fact.ok_or_else(invalid)?;
+            fact.validate_owner(&self.catalog.key)?;
+            if fact
+                .value::<ConnectorRowMutationPreparationIdentity>(
+                    self.catalog.key.catalog_name.as_str(),
+                )?
+                .as_ref()
+                != identity
+            {
+                return Err(invalid());
+            }
+        }
         let mut r = self
             .adapter
             .commit_session(c)?

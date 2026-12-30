@@ -336,10 +336,19 @@ fn job_panic_is_a_task_failure_and_a_real_join_without_overwriting_the_first_cau
         if stopped {
             m.command(cancel());
         }
-        m.send(Input::JobPanicked(JobPanic::Execute {
+        let counters = novarocks_execution_types::TaskExecutionCounters {
+            committed_write_rows: Some(5),
+            unknown_write_rows: Some(1),
+            ..Default::default()
+        };
+        let exit = m.send(Input::JobPanicked(JobPanic::Execute {
             task: task(1),
             failure: Box::new(failure(1)),
+            counters: Box::new(counters),
         }));
+        assert!(exit.iter().any(|effect| matches!(effect,
+            Effect::PublishFinalCounters(receipt) if receipt.final_counters() == counters
+        )));
         assert_eq!(
             m.state(1),
             if stopped {

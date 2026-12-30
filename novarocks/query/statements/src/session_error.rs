@@ -72,6 +72,7 @@ enum QueryServiceErrorBody {
 /// These facts grant no publication, cancellation or execution authority.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct DiagnosticFacts {
+    early_writes: Option<crate::statement_usage::StatementWriteEffects>,
     execution_effect: Option<novarocks_coordination_types::ExecutionEffect>,
     publication_terminal: Option<LakePublicationTerminal>,
     // Only Message/User need a base after their first effect attachment.
@@ -410,6 +411,17 @@ impl QueryServiceError {
             companion,
             execution_detail: Some(detail),
         }
+    }
+
+    pub(crate) fn with_early_writes(
+        mut self,
+        effects: crate::statement_usage::StatementWriteEffects,
+    ) -> Self {
+        self.diagnostic_facts_mut().early_writes = Some(effects);
+        self
+    }
+    pub fn early_writes(&self) -> Option<crate::statement_usage::StatementWriteEffects> {
+        self.diagnostics.as_ref()?.early_writes
     }
 
     pub fn execution_effect(&self) -> Option<novarocks_coordination_types::ExecutionEffect> {

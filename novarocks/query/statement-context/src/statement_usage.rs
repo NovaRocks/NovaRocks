@@ -31,6 +31,10 @@ pub struct UsageSums {
     pub physical_input_bytes: i128,
     pub network_input_bytes: i128,
     pub processed_rows: i128,
+    // Destination changes outlive the writers and the original attempt.
+    pub committed_write_rows: i128,
+    pub unknown_write_rows: i128,
+    pub lost_tasks: i128,
     pub total_drivers: i128,
     pub completed_drivers: i128,
     pub cumulative_user_memory_byte_millis: f64,
@@ -80,6 +84,9 @@ impl UsageSums {
             physical_input_bytes,
             network_input_bytes,
             processed_rows,
+            committed_write_rows,
+            unknown_write_rows,
+            lost_tasks,
             total_drivers,
             completed_drivers,
             planning_cpu_nanos,
@@ -205,6 +212,16 @@ pub struct StatementUsage {
     pub physical_input_bytes: u64,
 }
 
+/// Evidence for an action whose writers can commit before statement completion.
+/// Lost observations leave a possible additional effect of unknown size. None
+/// of these quantities is the SQL completion count or permission to publish.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct StatementWriteEffects {
+    pub committed_rows: u64,
+    pub unknown_rows: u64,
+    pub lost_tasks: u64,
+}
+
 /// One consistent reading of everything the statement's Tasks reported.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StatementSample {
@@ -270,6 +287,10 @@ impl StatementUsageWriter {
         StatementUsageReader(Arc::clone(&self.0))
     }
 
+    pub fn write_effects(&self) -> StatementWriteEffects {
+        self.reader().write_effects()
+    }
+
     /// Publish one accepted batch. The peak sees the memory of the whole batch
     /// together, across every execution sharing this statement.
     pub fn apply(&self, change: &UsageSums, advanced: bool) {
@@ -321,6 +342,15 @@ fn project(sum: i128) -> u64 {
 }
 
 impl StatementUsageReader {
+    pub fn write_effects(&self) -> StatementWriteEffects {
+        let totals = lock(&self.0);
+        StatementWriteEffects {
+            committed_rows: project(totals.sums.committed_write_rows),
+            unknown_rows: project(totals.sums.unknown_write_rows),
+            lost_tasks: project(totals.sums.lost_tasks),
+        }
+    }
+
     /// Round the whole statement once, without adding to a possibly saturated sum.
     pub fn read(&self) -> StatementUsage {
         let (nanos, bytes) = {

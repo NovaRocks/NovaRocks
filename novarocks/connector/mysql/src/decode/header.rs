@@ -55,6 +55,11 @@ fn compatible(bound: &BoundColumn, c: &Column) -> bool {
     );
     let variable = matches!(ty, MYSQL_TYPE_VAR_STRING | MYSQL_TYPE_VARCHAR);
     use crate::columns::AggregateWire;
+    if f.locator.is_some() {
+        // CAST(... AS BINARY) may be reported as a string or a blob according
+        // to the original width. The wire representation must remain binary.
+        return binary && (variable || blob || ty == MYSQL_TYPE_STRING);
+    }
     if let Some(wire) = f.aggregate {
         return match wire {
             AggregateWire::Count => ty == MYSQL_TYPE_LONGLONG,

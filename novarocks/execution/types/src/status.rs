@@ -712,6 +712,10 @@ pub struct TaskExecutionCounters {
     pub physical_input_bytes: Option<u64>,
     pub internal_network_input_bytes: Option<u64>,
     pub physical_written_bytes: Option<u64>,
+    /// Destination rows confirmed by early-effect writers, independent of sealing.
+    pub committed_write_rows: Option<u64>,
+    /// Rows in sends that may have taken effect, including lost replies.
+    pub unknown_write_rows: Option<u64>,
     /// Cumulative thread CPU consumed by this task's execution.
     pub cpu_time_nanos: Option<u64>,
     /// Started drivers that cannot advance until something else happens. They
@@ -751,6 +755,8 @@ impl TaskExecutionCounters {
             physical_input_bytes: Some(0),
             internal_network_input_bytes: Some(0),
             physical_written_bytes: Some(0),
+            committed_write_rows: None,
+            unknown_write_rows: None,
             cpu_time_nanos: Some(0),
             blocked_drivers: Some(0),
             waiting_for_memory: Some(false),

@@ -202,6 +202,18 @@ fn mutation_match_overlay(
     target_table.query_period = None;
 
     let schema = preparation.match_source_schema().clone();
+    let locators = if preparation.strategy()
+        == novarocks_connector_api::connector::ConnectorRowMutationStrategy::PrimaryKey
+    {
+        preparation
+            .match_contract()
+            .identity_fields()
+            .iter()
+            .map(|key| key.field().name().clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
     let source_schema_digest = preparation.match_source_schema_digest();
     let snapshot = preparation.base_version_ordinal();
     let preparation_identity = preparation.preparation_identity().clone();
@@ -257,7 +269,8 @@ fn mutation_match_overlay(
                 prepared_source_reads: Default::default(),
             })
         },
-    ))
+    )
+    .with_mutation_locators(locators))
 }
 
 fn match_source_columns(

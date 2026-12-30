@@ -1079,7 +1079,11 @@ impl WorkerTaskExecutionHost {
             let factory = scan_runtime
                 .admitted_writer_resource_factory(execution)
                 .map_err(internal_failure)?;
-            writers.install_resource_factory(factory);
+            let effects = task_control
+                .execution_measurements()
+                .expect("original Worker Task measurements")
+                .write_effects();
+            writers.install_resource_factory(factory, effects);
         }
         let submission = CompiledTaskSubmission::try_new_with_writers(
             Arc::clone(compiled.program()),

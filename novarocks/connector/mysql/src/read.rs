@@ -19,6 +19,11 @@
 pub(crate) mod codec;
 pub(crate) mod pages;
 mod push;
+pub(crate) use push::{
+    dynamic::bind as domain_bind,
+    predicates::{comparison, null_preserving},
+    render::Op,
+};
 #[cfg(test)]
 mod tests;
 use crate::{
@@ -30,7 +35,8 @@ use crate::{
 use arrow_schema::{DataType, Field, Schema};
 use futures::future::BoxFuture;
 use novarocks_connector_api::connector::{
-    ConnectorMetadataMaintenanceIoGeometry, ConnectorPlanningContext,
+    ConnectorAttemptContext, ConnectorMetadataMaintenanceIoGeometry, ConnectorPlanningContext,
+    ConnectorProcessLocalPayload, ConnectorRowMutationPreparation,
     read_stack::{adapter::*, *},
 };
 use novarocks_connector_types::{
@@ -69,6 +75,10 @@ impl ColumnHandle for Key {}
 pub(crate) struct Table {
     id: Id,
     remote: (String, String),
+    // The coordinator seals this against the final projected target. The
+    // worker receives only the concrete column projections.
+    #[serde(skip)]
+    mutation: Option<ConnectorProcessLocalPayload>,
     query: Option<crate::native::NativeQuery>,
     plan: Option<Box<push::Plan>>,
     columns: Vec<ColumnFacts>,
@@ -90,6 +100,35 @@ impl std::fmt::Debug for Table {
     }
 }
 impl Table {
+    fn add_locators(&mut self, source: &Binding, digest: [u8; 32]) -> Result<(), Error> {
+        let mut ordinal = source
+            .raw
+            .iter()
+            .map(|c| c.ordinal)
+            .max()
+            .ok_or_else(invalid)?;
+        for key in source.primary_key()? {
+            ordinal = ordinal.checked_add(1).ok_or_else(invalid)?;
+            self.columns.push(key.projection(ordinal));
+        }
+        let fields = self
+            .bound()?
+            .iter()
+            .map(|column| {
+                Ok(Field::new(
+                    column.original.output_name(false),
+                    crate::discovery::column_type(&column.mapping.output)?,
+                    column.nullable,
+                ))
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        ConnectorRowMutationPreparation::validate_match_source_schema_observed(
+            digest,
+            &Schema::new(fields),
+            || Ok(()),
+        )
+    }
+
     fn requires_result_check(&self) -> bool {
         use crate::columns::AggregateWire;
         self.columns.iter().any(|c| {
@@ -255,33 +294,47 @@ impl TypedConnectorReadMetadata for Runtime {
         r: &'a ConnectorReadRelationPreparationRequest,
     ) -> BoxFuture<'a, Result<Option<Table>, Error>> {
         Box::pin(async move {
-            if !matches!(
-                r.kind(),
-                ConnectorReadRelationPreparationKind::TableFunction
-                    | ConnectorReadRelationPreparationKind::Table {
-                        version: ConnectorReadRelationVersion::Current,
-                        reference: None
-                    }
-            ) {
-                return Err(unsupported());
-            }
+            use ConnectorReadRelationPreparationKind as K;
             let catalog = self.catalog.as_ref().ok_or_else(invalid)?;
-            let original = r.original_table().ok_or_else(invalid)?;
-            original.source.validate_owner(&catalog.key)?;
-            let source = original
-                .source
-                .value::<Binding>(catalog.key.catalog_name.as_str())?;
-            if matches!(
-                r.kind(),
-                ConnectorReadRelationPreparationKind::TableFunction
-            ) != source.query.is_some()
-                || original.table.owner() != &catalog.key.catalog_name
+            let (observation, handle, mutation) = match r.kind() {
+                K::TableFunction
+                | K::Table {
+                    version: ConnectorReadRelationVersion::Current,
+                    reference: None,
+                } => {
+                    let original = r.original_table().ok_or_else(invalid)?;
+                    (&original.source, Some(&original.table), None)
+                }
+                K::RowMutationCurrent(source) if source.snapshot_id().is_none() => {
+                    (source.original_source(), None, None)
+                }
+                K::RowMutationMatch {
+                    table,
+                    original_source,
+                    snapshot_id: None,
+                    preparation_identity,
+                    source_schema_digest,
+                } => (
+                    original_source,
+                    Some(table),
+                    Some((preparation_identity, *source_schema_digest)),
+                ),
+                _ => return Err(unsupported()),
+            };
+            observation.validate_owner(&catalog.key)?;
+            let source = observation.value::<Binding>(catalog.key.catalog_name.as_str())?;
+            if matches!(r.kind(), K::TableFunction) != source.query.is_some()
                 || source.identity.namespace.as_ref() != r.name().schema_name()
                 || source.identity.table.as_ref() != r.name().table_name()
-                || serde_json::to_vec(&source.remote)
-                    .map_err(|_| invalid())?
-                    .as_slice()
-                    != original.table.payload().as_ref()
+            {
+                return Err(invalid());
+            }
+            if let Some(handle) = handle
+                && (handle.owner() != &catalog.key.catalog_name
+                    || serde_json::to_vec(&source.remote)
+                        .map_err(|_| invalid())?
+                        .as_slice()
+                        != handle.payload().as_ref())
             {
                 return Err(invalid());
             }
@@ -293,8 +346,9 @@ impl TypedConnectorReadMetadata for Runtime {
             let suffix = config
                 .annotate("", Some(session))
                 .map_err(|_| Error::new(Kind::InvalidRequest, "Invalid MySQL query comment"))?;
-            Ok(Some(Table {
+            let mut table = Table {
                 id: uuid::Uuid::now_v7().into_bytes(),
+                mutation: None,
                 remote: source.remote.clone(),
                 query: source.query.clone(),
                 plan: None,
@@ -304,7 +358,7 @@ impl TypedConnectorReadMetadata for Runtime {
                     .map(|c| {
                         let mut facts = c.original.clone();
                         facts.comment = None;
-                        facts.key.clear();
+                        facts.primary_key_ordinal = None;
                         facts
                     })
                     .collect(),
@@ -316,7 +370,15 @@ impl TypedConnectorReadMetadata for Runtime {
                 unsupported: types.unsupported.into(),
                 forced: config.forced.clone(),
                 zero: config.zero_to_null,
-            }))
+            };
+            if let Some((identity, digest)) = mutation {
+                table.add_locators(source, digest)?;
+                table.mutation = Some(ConnectorProcessLocalPayload::new(
+                    catalog.key.clone(),
+                    Arc::new(identity.clone()),
+                ));
+            }
+            Ok(Some(table))
         })
     }
     fn create_prepared_relation(
@@ -354,7 +416,7 @@ impl TypedConnectorReadMetadata for Runtime {
                 TypedConnectorReadColumnBinding::new(
                     c.output_name(t.query.is_some()),
                     Key(t.id, Some(c.ordinal)),
-                    false,
+                    c.locator.is_some(),
                 )
             })
             .collect();
@@ -506,17 +568,47 @@ impl TypedConnectorSplitManager for Runtime {
         })
     }
 }
+#[derive(Clone)]
 pub(crate) struct Planning(pub(crate) Arc<ReadRuntimeAdapter<Runtime>>);
+impl ConnectorReadAttemptAccessSealer for Planning {
+    fn seal(
+        &self,
+        frozen: &ConnectorReadTableHandle,
+        mint: ConnectorReadAttemptAccessMint,
+    ) -> Result<ConnectorReadAttemptAccessSource, Error> {
+        self.0.table(frozen)?;
+        Ok(mint.seal(Arc::new(self.clone())))
+    }
+
+    fn rewritten_target_fact(
+        &self,
+        frozen: &ConnectorReadTableHandle,
+    ) -> Result<ConnectorProcessLocalPayload, Error> {
+        self.0.table(frozen)?.mutation.clone().ok_or_else(invalid)
+    }
+}
+
+impl ConnectorReadAttemptAccessReacquirer for Planning {
+    fn for_attempt<'a>(
+        &'a self,
+        _: &'a ConnectorAttemptContext,
+    ) -> BoxFuture<'a, Result<ConnectorReadAttemptRuntime, Error>> {
+        Box::pin(async move { Ok(ConnectorReadAttemptRuntime::new(self.0.clone())) })
+    }
+}
+
 impl ConnectorReadRequestControlFactory for Planning {
     fn for_planning(
         &self,
         _: &ConnectorPlanningContext,
     ) -> Result<ConnectorReadRequestControl, Error> {
-        Ok(ConnectorReadRequestControl::static_attempt_access(
-            self.0.clone(),
-            self.0.clone(),
-            self.0.binding().clone(),
-        ))
+        Ok(
+            ConnectorReadRequestControl::connector_reacquire_attempt_access(
+                self.0.clone(),
+                self.0.clone(),
+                Arc::new(self.clone()),
+            ),
+        )
     }
     // Preparing the read references only the original local metadata. The
     // data connection is opened later by the worker's page stream.

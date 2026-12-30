@@ -136,6 +136,47 @@ pub fn prepare(
             (target, reference, planning)
         }
     };
+    if planning_pin
+        .derive_write_lease()
+        .map_err(|e| e.to_string())?
+        .keyed_dml()
+        .is_some()
+    {
+        use crate::execution::mutation::{MutationStatementInput, OwnedMutationStatement};
+        use crate::execution::mutation_flow::PreparedUpdateStatement;
+        let statement = match input.statement {
+            OwnedDeleteStatement::Predicate(d) => d,
+            #[cfg(novarocks_dev_controls)]
+            OwnedDeleteStatement::TrinoEquality { .. } => {
+                return Err("Equality file deletion requires file positions"
+                    .to_owned()
+                    .into());
+            }
+        };
+        let statement = OwnedMutationStatement::Update(Box::new(PreparedUpdateStatement {
+            delete: true,
+            table: statement.target,
+            alias: None,
+            source: None,
+            assignments: Vec::new(),
+            selection: statement.selection.as_deref().cloned(),
+        }));
+        return super::mutation_action::prepare_bound(
+            kernel,
+            MutationStatementInput {
+                statement,
+                sql: input.sql,
+                context: input.context,
+                query_options: input.query_options,
+                launcher: input.launcher,
+                #[cfg(novarocks_dev_controls)]
+                observation: input.observation,
+            },
+            target,
+            reference,
+            planning_pin,
+        );
+    }
     let stack = kernel
         .connector_control_host()
         .acquire_exact_write_stack(planning_pin.control_runtime_id())

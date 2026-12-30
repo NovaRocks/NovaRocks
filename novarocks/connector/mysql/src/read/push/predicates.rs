@@ -48,7 +48,7 @@ pub(super) fn parameter(value: &E) -> Option<Bind> {
         _ => return None,
     })
 }
-pub(in crate::read) fn comparison(c: &BoundColumn, op: Op, v: &Bind) -> Option<Decision> {
+pub(crate) fn comparison(c: &BoundColumn, op: Op, v: &Bind) -> Option<Decision> {
     if c.mapping.read != Conversion::Identity {
         return None;
     }
@@ -235,7 +235,7 @@ fn valid_escape(pattern: &str, escape: &str) -> bool {
     }
     true
 }
-pub(super) fn null_preserving(c: &BoundColumn) -> bool {
+pub(crate) fn null_preserving(c: &BoundColumn) -> bool {
     c.mapping.read == Conversion::Identity
         && !matches!(
             c.original.kind.as_str(),

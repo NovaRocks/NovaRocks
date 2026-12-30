@@ -46,7 +46,7 @@ use novarocks_query::admitted_query_context::RequestContext;
 /// an external effect; only [`DmlService::execute_prepared_truncate`] crosses
 /// the effect boundary.
 pub struct PreparedTruncateAttempt {
-    prepared: PreparedTruncate,
+    pub(crate) prepared: PreparedTruncate,
     attempt: DmlPublicationAttempt,
 }
 

@@ -1218,6 +1218,8 @@ pub type WriterResourceFactory = fn() -> Arc<dyn WriterResourceView>;
 /// A pure local program never owns any of these values.
 pub struct TableWriterRuntimeBinding {
     pub(crate) resource_factory: Option<WriterResourceFactory>,
+    pub(crate) write_effects:
+        Option<novarocks_connector_api::connector::write_stack::ConnectorWriteEffects>,
     pub(crate) physical_written_bytes: Option<novarocks_connector_api::connector::ConnectorIoBytes>,
     pub(crate) position_shards: Option<Arc<PositionShardWriterSources>>,
     pub(crate) prepared: ConnectorPreparedWriter,
@@ -1249,6 +1251,7 @@ impl TableWriterRuntimeBinding {
         }
         Ok(Self {
             resource_factory: None,
+            write_effects: None,
             physical_written_bytes: None,
             position_shards: None,
             prepared,

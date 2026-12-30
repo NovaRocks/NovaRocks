@@ -30,7 +30,7 @@ use novarocks_query::{
     protocol_delivery::QuerySessionOutput as StatementResult,
     service::{
         CommandContextInput,
-        command_worker::{TypedCommandWorker, WorkerInput, execute_prepared_dml_statement},
+        command_worker::{TypedCommandWorker, WorkerInput, execute_synchronous_stage},
         prepared_description::WriteSyntax,
         writes::{ExplainDeleteInput, TruncateCommand, WriteInput, WriteStatements},
     },
@@ -192,24 +192,53 @@ impl WriteStatements for WriteEngines {
         let engine = Arc::clone(&self.truncate_engine);
         let prepare_dml = Arc::clone(&dml);
         let prepare_engine = Arc::clone(&engine);
-        Box::pin(execute_prepared_dml_statement(
-            worker.executor,
-            worker.cancellation,
-            worker.owner,
-            worker.window,
-            worker.start,
-            move || {
-                dml_result(prepare_dml.prepare_truncate(
-                    prepare_engine.as_ref(),
-                    command,
-                    &input.request,
-                    Some(&input.options),
-                ))
-            },
-            move |prepared| {
-                dml_result(dml.execute_prepared_truncate(engine.as_ref(), prepared))
+        Box::pin(async move {
+            let (prepared, owner, window) = execute_synchronous_stage(
+                worker.executor.clone(),
+                worker.cancellation.clone(),
+                worker.owner,
+                worker.window,
+                worker.start,
+                move || {
+                    dml_result(prepare_dml.prepare_truncate(
+                        prepare_engine.as_ref(),
+                        command,
+                        &input.request,
+                        Some(&input.options),
+                    ))
+                },
+            )
+            .await?;
+            let prepared = match prepared {
+                Ok(p) => p,
+                Err(e) => return Ok((Err(e), owner)),
+            };
+            if let Some(remote) = prepared
+                .prepared
+                .handle
+                .as_any()
+                .downcast_ref::<crate::execution::truncate::RemoteTruncate>()
+            {
+                let result = remote
+                    .execute(&owner)
+                    .await
                     .map(|()| StatementResult::Ok)
-            },
-        ))
+                    .map_err(novarocks_query::command_result::RoutedExecutionError::Application);
+                return Ok((result, owner));
+            }
+            execute_synchronous_stage(
+                worker.executor,
+                worker.cancellation,
+                owner,
+                window,
+                None,
+                move || {
+                    dml_result(dml.execute_prepared_truncate(engine.as_ref(), prepared))
+                        .map(|()| StatementResult::Ok)
+                },
+            )
+            .await
+            .map(|(result, owner, _)| (result, owner))
+        })
     }
 }

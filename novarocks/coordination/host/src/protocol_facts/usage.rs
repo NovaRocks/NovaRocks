@@ -20,9 +20,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use novarocks_coordination_types::CounterObservation;
-use novarocks_execution_types::{
-    StageId, TaskExecutionCounters, TaskIdentity, TaskState, TaskStatus,
-};
+use novarocks_execution_types::{StageId, TaskExecutionCounters, TaskState, TaskStatus};
 use novarocks_statement_context::statement_usage::{StatementUsageWriter, UsageSums};
 
 use super::{FrozenAttemptProtocol, protocol_error};
@@ -87,6 +85,10 @@ pub(super) struct TaskUsage {
     ended: bool,
     /// The actual stop was counted, so a delayed status adds no work.
     stopped: bool,
+    /// Only a writer can have changed the destination.
+    writer: bool,
+    /// The observer lost the writer before receiving a terminal reading.
+    unavailable: bool,
 }
 
 impl TaskUsage {
@@ -106,6 +108,11 @@ impl TaskUsage {
         self.installed |= status.installed() || status.is_terminal();
         self.advanced |= status.state() != TaskState::Planned;
         self.ended |= status.is_terminal();
+        // Driver completion seals the write counters, even if the later
+        // actual-stop sample is lost with the process.
+        if status.is_terminal() {
+            self.unavailable = false;
+        }
         if self.stopped {
             return Ok(());
         }
@@ -158,9 +165,13 @@ impl TaskUsage {
             processed_bytes: "processed bytes",
             output_rows: "output rows",
             output_bytes: "output bytes",
+            committed_write_rows: "committed write rows",
             written_rows: "written rows",
             logical_written_bytes: "logical written bytes",
         );
+        // Confirmation or rollback can reduce this quantity. An omitted
+        // measurement cannot settle an earlier uncertain write.
+        last.unknown_write_rows = next.unknown_write_rows.or(last.unknown_write_rows);
         last.total_drivers = next.total_drivers.or(last.total_drivers);
         last.completed_drivers = next.completed_drivers.or(last.completed_drivers);
         // These describe one instant together, so an absent one is unknown.
@@ -179,6 +190,11 @@ impl TaskUsage {
             physical_input_bytes: known(counters.physical_input_bytes),
             network_input_bytes: known(counters.internal_network_input_bytes),
             processed_rows: known(counters.processed_rows),
+            committed_write_rows: known(counters.committed_write_rows),
+            unknown_write_rows: known(counters.unknown_write_rows),
+            lost_tasks: i128::from(
+                self.unavailable && !self.stopped && self.accepted != Some(false),
+            ),
             total_drivers: known(counters.total_drivers),
             completed_drivers: known(counters.completed_drivers),
             cumulative_user_memory_byte_millis: self.cumulative_memory.unwrap_or(0.0),
@@ -234,9 +250,10 @@ impl TaskUsage {
 impl AttemptUsage {
     pub(super) fn new(
         writer: StatementUsageWriter,
-        tasks: &[TaskIdentity],
+        frozen: &FrozenAttemptProtocol,
         counted: &CountedStages,
     ) -> Self {
+        let tasks = &frozen.tasks;
         let mut stages = Vec::<StageProgress>::new();
         let mut ordinals = BTreeMap::new();
         let stage_of = tasks
@@ -259,6 +276,7 @@ impl AttemptUsage {
                     scans: counted.scanning.contains(&task.stage_id()),
                     client_output: counted.client_output == Some(task.stage_id()),
                     awaited: true,
+                    writer: frozen.writers.contains(task),
                     ..Default::default()
                 })
                 .collect(),
@@ -350,6 +368,7 @@ impl AttemptUsage {
                 let index = frozen.index(*task)?;
                 let mut next = self.task(index);
                 next.awaited = false;
+                next.unavailable = next.writer && !next.ended;
                 batch.push((index, next));
             }
         }
@@ -371,6 +390,11 @@ impl Drop for AttemptUsage {
                 (
                     index,
                     TaskUsage {
+                        // Supervision can lose the original attempt before
+                        // the counter stream reports its own closure. Do not
+                        // infer a send from an unclaimed plan slot.
+                        unavailable: task.unavailable
+                            || (task.writer && !task.ended && task.accepted == Some(true)),
                         ended: true,
                         awaited: false,
                         ..task

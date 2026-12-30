@@ -279,6 +279,7 @@ fn compile_mutation_scans(
     use DmlWriteSinkMode::{Data, DeletionVectors, RowLineageData};
     let is_merge = matches!(&kind, DmlChangeStreamKind::Merge { .. });
     let routes = match &kind {
+        DmlChangeStreamKind::Keyed { .. } => unreachable!("file change test"),
         DmlChangeStreamKind::Delete { .. } => {
             vec![route(0, DeletionVectors, Delete, locator.to_vec(), &[0, 1])]
         }
@@ -680,7 +681,11 @@ fn delete_predicate_and_isolated_update_use_the_real_target_and_branch_only_for_
         let reads = mutation_reads(query);
         assert_eq!(reads.len(), 1);
         let read = &reads[0];
-        let actual = overlay.mutation_access(read).unwrap();
+        let protected = overlay
+            .clone()
+            .with_mutation_locators(vec!["id".to_owned()]);
+        assert!(protected.checked_mutation_access(read).unwrap().is_err());
+        let actual = overlay.checked_mutation_access(read).unwrap().unwrap();
         assert_eq!(actual.relation().unwrap().relation.table, "t");
         assert_eq!(actual.relation().unwrap().branch.as_deref(), Some("dev"));
         assert_eq!(actual.relation().unwrap().columns, ["id".to_owned()].into());

@@ -32,6 +32,7 @@ pub(super) fn table() -> Table {
         id: [1; 16],
         remote: ("Shop".into(), "Orders".into()),
         query: None,
+        mutation: None,
         plan: None,
         columns: vec![a, b],
         row_count: "$rows".into(),
@@ -58,6 +59,86 @@ fn runtime() -> Runtime {
         ),
         catalog: None,
     }
+}
+
+#[test]
+fn raw_key_projection_keeps_mysql_order_and_precedes_decimal_rounding() {
+    use novarocks_connector_types::{
+        ConnectorTableIdentity, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
+    };
+    use novarocks_scalar_types::ValueKind;
+    let mut t = table();
+    t.decimals = "ALLOW_OVERFLOW".into();
+    t.rounding = "HALF_UP".into();
+    let mut amount = column("decimal", "decimal(40,8)");
+    amount.name = "a`mount".into();
+    amount.primary_key_ordinal = Some(2);
+    let mut customer = column("bigint", "bigint unsigned");
+    customer.ordinal = 2;
+    customer.name = "$MYSQL_KEY_1".into();
+    customer.primary_key_ordinal = Some(1);
+    t.columns = vec![amount, customer];
+    let catalog_name = CatalogName::parse("shop").unwrap();
+    let mut source = Binding {
+        key: LocalConnectorBindingKey {
+            catalog_name: catalog_name.clone(),
+            incarnation: LocalConnectorBindingEpoch::from_bytes([3; 16]),
+        },
+        identity: ConnectorTableIdentity {
+            catalog_name,
+            namespace: "db".into(),
+            table: "t".into(),
+        },
+        query: None,
+        remote: t.remote.clone(),
+        pushdown: Default::default(),
+        columns: t.bound().unwrap(),
+        raw: t.columns.clone().into(),
+        row_count: t.row_count.clone().into(),
+    };
+    let keys = source.primary_key().unwrap();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0].name, "$mysql_key_1_");
+    assert_eq!(keys[0].predicate(), "`$MYSQL_KEY_1` = CAST(? AS UNSIGNED)");
+    assert_eq!(keys[1].predicate(), "`a``mount` = CAST(? AS DECIMAL(40,8))");
+    assert_eq!(
+        keys[1].execution_type().unwrap().value_type().kind(),
+        &ValueKind::Binary
+    );
+    assert_eq!(keys[1].field().data_type(), &DataType::BinaryView);
+    assert!(!keys[1].field().is_nullable());
+    assert_eq!(t.columns.len(), 2);
+    assert_eq!(
+        source.columns[0].mapping.output,
+        ValueKind::Scalar(DataType::Decimal128(38, 0))
+    );
+    t.columns.push(keys[0].projection(3));
+    t.columns.push(keys[1].projection(4));
+    t.forced.insert("varbinary".into());
+    let projected = t
+        .project(&[
+            assign(t.id, Some(4)),
+            assign(t.id, Some(1)),
+            assign(t.id, Some(3)),
+        ])
+        .unwrap();
+    let payload = serde_json::to_vec(&projected).unwrap();
+    let worker: Table = serde_json::from_slice(&payload).unwrap();
+    let output = worker.bound().unwrap();
+    assert_eq!(output[0].mapping.output, ValueKind::Binary);
+    assert_eq!(output[1].mapping.output, source.columns[0].mapping.output);
+    assert_eq!(output[2].mapping.output, ValueKind::Binary);
+    let (sql, params) = pages::key_scan(&worker).finish();
+    assert!(params.is_empty());
+    assert_eq!(
+        sql,
+        "SELECT CAST(`a``mount` AS BINARY) AS c0, `a``mount` AS c1, CAST(`$MYSQL_KEY_1` AS BINARY) AS c2 FROM `Shop`.`Orders`"
+    );
+    // The policy omitted the last key column, so the visible prefix is unsafe.
+    source.columns.remove(0);
+    assert!(source.primary_key().is_err());
+    source.raw = Arc::from([]);
+    assert!(source.primary_key().is_err());
 }
 
 #[test]
@@ -163,6 +244,7 @@ async fn cannot_reopen_from_a_table_name() {
                     table: "orders".into(),
                 },
                 remote: t.remote.clone(),
+                raw: t.columns.clone().into(),
                 columns: t.bound().unwrap(),
                 row_count: t.row_count.into(),
             }),

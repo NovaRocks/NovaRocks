@@ -15,11 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! FE owns staging and import. Workers receive only the staging destination.
+//! FE owns destination admission, confirmed imports and publication. Workers bind the selected actions.
 mod codec;
+mod command;
 mod control;
 mod ctas;
 mod execution;
+mod keyed;
 mod stage;
 use crate::{
     Dialect, MySql,
@@ -104,6 +106,10 @@ impl Input {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Recipe {
+    target: String,
+    mode: Destination,
+    transactional: bool,
+    keyed: Option<Keyed>,
     schema: String,
     stage: String,
     id: String,
@@ -115,6 +121,27 @@ struct Recipe {
     rounding: String,
     unsupported: String,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum Destination {
+    Staged,
+    Direct,
+    Rename,
+    NoInsert,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Keyed {
+    keys: Vec<crate::discovery::PrimaryKey>,
+    actions: Vec<Action>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+enum Action {
+    Insert,
+    Delete,
+    Update(Vec<usize>),
+}
+
 impl std::fmt::Debug for Recipe {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MySqlWriter")
@@ -123,6 +150,8 @@ impl std::fmt::Debug for Recipe {
     }
 }
 struct Session {
+    mode: Destination,
+    keyed: Option<ConnectorRowMutationPreparationIdentity>,
     stage: Stage,
     ctas: bool,
     receipts: Mutex<Receipts>,

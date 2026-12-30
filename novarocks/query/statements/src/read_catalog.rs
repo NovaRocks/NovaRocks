@@ -57,6 +57,7 @@ pub struct QueryLocalTableOverlay {
     target_policies: Option<novarocks_sql::compiler::RelationPolicyFacts>,
     mutation_target: Option<(String, Option<String>)>,
     pub reader: novarocks_sql::compiler::CheckSubject,
+    mutation_locators: Vec<String>,
     pub key: QueryTableBindingKey,
     pub materialize:
         Arc<dyn Fn(SqlTableBindingId) -> Result<QueryTableBinding, String> + Send + Sync + 'static>,
@@ -82,6 +83,7 @@ impl QueryLocalTableOverlay {
             target_policies: None,
             mutation_target: None,
             reader: novarocks_sql::compiler::CheckSubject::Statement,
+            mutation_locators: Vec::new(),
             key,
             materialize: Arc::new(materialize),
         }
@@ -119,6 +121,36 @@ impl QueryLocalTableOverlay {
     pub fn with_mutation_target(mut self, table: &str, branch: Option<String>) -> Self {
         self.mutation_target = Some((table.to_owned(), branch));
         self
+    }
+
+    pub fn with_mutation_locators(mut self, names: Vec<String>) -> Self {
+        self.mutation_locators = names;
+        self
+    }
+
+    /// Access records contain only user references on the generated target.
+    /// An original column with a similar name remains visible.
+    pub fn checked_mutation_access(
+        &self,
+        read: &novarocks_sql::compiler::AccessRecord,
+    ) -> Option<
+        Result<novarocks_sql::compiler::AccessRecord, novarocks_sql::compiler::SqlCompileError>,
+    > {
+        let original = self.mutation_access(read)?;
+        let fields = original.relation()?;
+        if let Some(name) = self
+            .mutation_locators
+            .iter()
+            .find(|name| fields.columns.contains(*name))
+        {
+            return Some(Err(novarocks_sql::compiler::SqlCompileError::Analyze(
+                novarocks_sql::analyze_error::AnalyzeError::unknown_column(
+                    format!("Column '{name}' cannot be resolved"),
+                    read.span,
+                ),
+            )));
+        }
+        Some(Ok(original))
     }
 
     pub fn mutation_access(

@@ -53,6 +53,7 @@ pub fn prepare_trino_update_shape(
     }
     Ok(OwnedMutationStatement::Update(Box::new(
         PreparedUpdateStatement {
+            delete: false,
             table: RowMutationTarget::from_trino(statement.table.name, statement.table.branch),
             alias: None,
             assignments: statement

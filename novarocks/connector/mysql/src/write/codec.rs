@@ -136,11 +136,14 @@ impl ConnectorWriteRecipeCompiler for WriteCompiler {
             .checkpoint(CompilePhase::ConnectorValidation, 0)
             .map_err(Failure::Control)?;
         let recipe = decode(draft.binding(), draft.payload()).map_err(Failure::Connector)?;
-        if !draft
-            .input()
-            .fields_iter()
-            .map(|f| f.field().name().to_lowercase())
-            .eq(recipe.names.iter().map(|s| s.to_lowercase()))
+        let width = recipe.names.len() + recipe.keyed.as_ref().map_or(0, |k| k.keys.len() + 1);
+        if draft.input().fields_iter().count() != width
+            || !draft
+                .input()
+                .fields_iter()
+                .take(recipe.names.len())
+                .map(|f| f.field().name().to_lowercase())
+                .eq(recipe.names.iter().map(|s| s.to_lowercase()))
         {
             return Err(Failure::Connector(invalid()));
         }

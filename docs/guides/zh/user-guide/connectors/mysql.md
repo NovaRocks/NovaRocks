@@ -38,11 +38,11 @@ WHERE table_schema = 'sales' AND table_name = 'orders'
 ORDER BY ordinal_position;
 ```
 
-远端视图按表列举。远端账号只能看到已授权的库、表和列，FE 再按当前调用者权限筛选。支持对象管理、INSERT 和 CTAS，动态建目录尚未开放。原生过程可以改变远端数据。安装成功只能证明本地配置有效，首次元数据请求才会验证远端连接。MySQL 8 和 9 的连接探针已覆盖认证与 TLS，目录级 SQL 和 System 验收待运行。
+远端视图按表列举。远端账号只能看到已授权的库、表和列，FE 再按当前调用者权限筛选。支持对象管理、INSERT、CTAS、TRUNCATE、DELETE、UPDATE 和 MERGE，动态建目录尚未开放。原生过程可以改变远端数据。安装成功只能证明本地配置有效，首次元数据请求才会验证远端连接。MySQL 8 和 9 的连接探针已覆盖认证与 TLS，目录级 SQL 和 System 验收待运行。
 
 ## 建表和写入
 
-**CTAS 会先公开一张空表。** 请等创建语句成功后再允许其他会话向这张表写入。例如，会话 A 开始 CTAS，会话 B 看见新表并提交了订单。如果 A 在正式导入前失败，补偿操作会按名称删除新表，B 已提交的订单也会丢失。不要在 CTAS 进行期间替换同名表。
+**默认模式下，CTAS 会先公开一张空表。** 请等创建语句成功后再允许其他会话向这张表写入。例如，会话 A 开始 CTAS，会话 B 看见新表并提交了订单。如果 A 在正式导入前失败，补偿操作会按名称删除新表，B 已提交的订单也会丢失。不要在 CTAS 进行期间替换同名表。
 
 目录账号需要在目标库建立、修改、读写和删除辅助表的权限。下面用已有库 `sales` 演示。复合主键按数组中的列序创建，主键各列必须声明为 `NOT NULL`。
 
@@ -62,9 +62,32 @@ CREATE TABLE mysql.sales.receipt_copy AS SELECT * FROM mysql.sales.receipts;
 
 可以创建和删除库、删除表、在同一目录改表名、设置或移除表注释，以及增加、改名和删除列。删除非空库时，`RESTRICT` 会失败，`CASCADE` 会删除库中所有对象。
 
-- `write.batch-size` 默认 1000 行。每个写端按批提交到共享暂存表，并在结束前提交尾批。`write.parallelism` 默认 8，限制并行写任务数。两个目录属性都可按上例对当前会话覆盖。
+- `write.batch-size` 默认 1000 行。默认每个写端按批提交到共享暂存表，并在结束前提交尾批。`write.parallelism` 默认 8，限制并行写任务数。两个目录属性都可按上例对当前会话覆盖。
 - INSERT 只向暂存表和目标表传入指定列。省略列和显式传入 NULL 的结果由 MySQL 决定。GTID 关闭时，暂存表通过空查询复制列，可能丢失自增等属性。其他模式使用 `CREATE TABLE LIKE`，主键约束可能在暂存阶段生效。请检查实际表定义和 SQL 模式。
 - 协调节点收齐结果后，按成功写端标识筛选数据，一次导入正式表。返回行数来自最终导入。若最后的导入应答丢失，或语句在导入成功后报告清理失败，**请先独立读回数据，避免重试造成重复写入**。排查残留对象时核对本次执行日志中的完整表名。仅凭 `nr_stage_` 或 `nr_sinks_` 前缀无法判定归属。
+
+## 修改已有行
+
+只有能精确表达全部条件和赋值时，协调节点才向 MySQL 发送一条 DELETE 或 UPDATE。此时无需主键。例如，下面的第一条修改可按数值等值条件执行。第二条要读取原值再计算，需显式开启按键写入。
+
+```sql
+UPDATE mysql.sales.receipts SET amount = 13.00 WHERE order_id = 42;
+SET SESSION mysql.non_transactional_merge = true;
+UPDATE mysql.sales.receipts SET amount = amount + 1 WHERE shop_id = 7;
+```
+
+按键写入使用完整的旧主键。缺少主键或无法保留键值时，语句会在写入前失败。字符串比较受排序规则和尾空格影响，即使远端可以预筛，也要按引擎判断的匹配结果写回。TRUNCATE 单独要求清空整表的权限，不返回修改行数。
+
+两个目录属性默认均为 `false`，可以通过同名用途的会话属性分别覆盖。
+
+| 目录属性 | 会话属性 | 开启后的行为 |
+| --- | --- | --- |
+| `merge.non-transactional-merge.enabled` | `mysql.non_transactional_merge` | 允许 MERGE 和按键修改。更新、删除按批生效，插入遵循下一个开关。 |
+| `insert.non-transactional-insert.enabled` | `mysql.non_transactional_insert` | INSERT 直接分批提交。CTAS 写完独立表后改名，同名目标存在时改名失败。 |
+
+普通 INSERT 省略的列可使用远端默认值。MERGE 的 INSERT 分支会构造完整行，缺少可见默认表达式时填入 NULL，可能触发非空约束。
+
+**分批写入失败后不要直接重试。** 先从另一连接核对业务键和实际行值。错误中的 `committed_rows` 表示已报告提交的行数，`unknown_rows` 表示结果不明的行数，`lost_tasks` 表示未能确认最终状态的写入任务数。失联时已报告的数字可能只覆盖部分写入。InnoDB 回滚当前批也无法撤销已提交的前批，非事务表甚至可能保留失败批次中的部分行。
 
 ## 扫描与转换
 

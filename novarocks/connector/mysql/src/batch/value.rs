@@ -52,6 +52,7 @@ pub(crate) struct Column {
 }
 
 enum Encoding {
+    OldKey,
     NullOnly,
     UnsignedBigInt,
     Assigned,
@@ -68,6 +69,23 @@ impl Column {
             kind: column.mapping.output,
             encoding,
         }
+    }
+
+    pub(crate) fn old_key() -> Self {
+        Self {
+            kind: ValueKind::Binary,
+            encoding: Encoding::OldKey,
+        }
+    }
+
+    fn null_parameter(&self) -> Result<Value, Error> {
+        if matches!(self.encoding, Encoding::OldKey) {
+            return Err(Error::new(
+                Kind::InvalidRequest,
+                "MySQL mutation lost its original primary key",
+            ));
+        }
+        Ok(Value::NULL)
     }
 
     pub(crate) fn new(kind: ValueKind) -> Self {
@@ -87,7 +105,7 @@ impl Column {
         let (array, row) =
             if let Some(dict) = array.as_any().downcast_ref::<DictionaryArray<Int32Type>>() {
                 let Some(index) = dict.key(row) else {
-                    return Ok(Value::NULL);
+                    return self.null_parameter();
                 };
                 (dict.values().as_ref(), index)
             } else {
@@ -95,7 +113,7 @@ impl Column {
             };
         // Trino's JdbcPageSink binds SQL NULL before calling the typed writer.
         if array.is_null(row) {
-            return Ok(Value::NULL);
+            return self.null_parameter();
         }
         match self.encoding {
             Encoding::NullOnly => {
@@ -108,7 +126,7 @@ impl Column {
                 let n = downcast::<Decimal128Array>(array)?.value(row);
                 return u64::try_from(n).map(Value::UInt).map_err(|_| mismatch());
             }
-            Encoding::Assigned => {}
+            Encoding::Assigned | Encoding::OldKey => {}
         }
 
         use ValueKind::{Nominal, Scalar};

@@ -100,6 +100,7 @@ impl AnalyzerContext<'_> {
         query: &ResolvedQuery,
         layout: &DmlMatchLayout,
         clauses: &[DmlMergeClause],
+        send_old_row: bool,
     ) -> Result<MergeInputs, AnalyzeError> {
         let QueryBody::Select(select) = &query.body else {
             return Err(AnalyzeError::internal("MERGE requires a match SELECT"));
@@ -113,8 +114,10 @@ impl AnalyzerContext<'_> {
             scope.add_column_with_id(None, name, field.column_id, field.value_type.clone());
             Ok(())
         };
-        add("file_key", layout.file)?;
-        add("position_key", layout.position)?;
+        if send_old_row {
+            add("file_key", layout.file)?;
+            add("position_key", layout.position)?;
+        }
         add(
             "selected",
             layout
@@ -149,7 +152,7 @@ impl AnalyzerContext<'_> {
             }
         }
         let has_insert = matched < clauses.len();
-        let primary = if matched > 1 {
+        let primary = if send_old_row && matched > 1 {
             Some(self.analyze_expr(
                 &equal(over_target("row_number", Vec::new(), true, has_insert), 1),
                 &scope,
