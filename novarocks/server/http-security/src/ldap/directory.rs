@@ -15,17 +15,21 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Binding and search policy. One exchange owns one connection; referrals
-//! start fresh exchanges under the same authentication permit.
+//! Connection and search rules shared by logins and group lookups. One exchange
+//! owns one connection; referrals start fresh exchanges under the same permit.
 
+use super::{
+    address::{self, Address},
+    filter, wire,
+};
 use crate::{
     DirectoryResult,
-    config::{LdapBind, LdapConfig, LdapSearch},
+    config::{LdapBind, LdapConnection, LdapSearch},
 };
 use async_trait::async_trait;
 use ldap3::Scope;
 use novarocks_secret::SecretValue;
-use std::{future::Future, time::Duration};
+use std::{future::Future, ops::ControlFlow, time::Duration};
 use url::Url;
 
 #[async_trait]
@@ -36,34 +40,50 @@ pub(super) trait Directory: Send + Sync {
 #[async_trait]
 pub(super) trait Connection: Send {
     async fn bind(&mut self, dn: &str, password: &SecretValue) -> Result<u32, ()>;
-    async fn search(&mut self, query: &Query) -> Result<(), ()>;
+    async fn search(&mut self, request: &Request<'_>) -> Result<(), ()>;
     async fn next(&mut self) -> Result<Item, ()>;
 }
 
+pub(super) struct Request<'a> {
+    pub base: &'a str,
+    pub scope: Scope,
+    pub filter: &'a str,
+    /// The only requested attribute, if any.
+    pub attribute: Option<&'a str>,
+    /// Ask for referral objects as ordinary entries.
+    pub manage_dsa_it: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Entry {
+    pub dn: String,
+    pub attributes: Vec<(String, Vec<String>)>,
+}
+
 pub(super) enum Item {
-    Entry(String),
+    Entry(Entry),
     Reference(Vec<String>),
     Done(u32, Vec<String>),
 }
 
+type Filter = Result<String, &'static str>;
+
+/// A configured search. A malformed filter fails only after a successful bind.
+pub(super) struct Search<'a> {
+    pub base: &'a str,
+    pub filter: Filter,
+    pub attribute: Option<&'a str>,
+}
+
 #[derive(PartialEq)]
-pub(super) struct Query {
-    pub url: Url,
-    pub base: String,
-    pub scope: Scope,
-    pub filter: String,
+struct Query {
+    url: Url,
+    base: String,
+    scope: Scope,
+    filter: Filter,
 }
 
 impl Query {
-    fn new(url: &Url, search: &LdapSearch, user: &str) -> Self {
-        Self {
-            url: url.clone(),
-            base: search.base.clone(),
-            scope: Scope::Subtree,
-            filter: search.filter.replace("${USER}", user),
-        }
-    }
-
     fn referred(&self, uri: &str) -> Option<Self> {
         let mut url = Url::parse(uri).ok()?;
         let params = ldap3::get_url_params(&url).ok()?;
@@ -84,7 +104,7 @@ impl Query {
             self.scope
         };
         let filter = if query.next().is_some_and(|s| !s.is_empty()) {
-            params.filter.into_owned()
+            filter::normalize(&params.filter)
         } else {
             self.filter.clone()
         };
@@ -99,6 +119,13 @@ impl Query {
     }
 }
 
+/// Entries of one exchange are merged only after it completes, so an abandoned
+/// referral target leaves nothing behind. `Break` means that no more are needed.
+pub(super) trait Collect: Default + Send {
+    fn add(&mut self, entry: Entry) -> ControlFlow<()>;
+    fn merge(&mut self, other: Self) -> ControlFlow<()>;
+}
+
 #[derive(Default)]
 enum Matches {
     #[default]
@@ -107,178 +134,320 @@ enum Matches {
     Multiple,
 }
 
-impl Matches {
-    fn add(&mut self, dn: String) {
-        match self {
-            Self::Empty => *self = Self::Unique(dn),
-            Self::Unique(previous) if *previous != dn => *self = Self::Multiple,
-            _ => {}
+impl Collect for Matches {
+    fn add(&mut self, entry: Entry) -> ControlFlow<()> {
+        self.merge(Self::Unique(entry.dn))
+    }
+
+    fn merge(&mut self, other: Self) -> ControlFlow<()> {
+        match (&*self, other) {
+            (_, Self::Empty) => {}
+            (Self::Empty, other) => *self = other,
+            (Self::Unique(previous), Self::Unique(dn)) if *previous == dn => {}
+            _ => *self = Self::Multiple,
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct FirstEntry(pub Option<Entry>);
+
+impl Collect for FirstEntry {
+    fn add(&mut self, entry: Entry) -> ControlFlow<()> {
+        self.0 = Some(entry);
+        ControlFlow::Break(())
+    }
+
+    fn merge(&mut self, other: Self) -> ControlFlow<()> {
+        self.0 = other.0;
+        match self.0 {
+            Some(_) => ControlFlow::Break(()),
+            None => ControlFlow::Continue(()),
         }
     }
 }
 
 #[derive(Default)]
-struct Response {
-    matches: Matches,
+pub(super) struct AllEntries(pub Vec<Entry>);
+
+impl Collect for AllEntries {
+    fn add(&mut self, entry: Entry) -> ControlFlow<()> {
+        self.0.push(entry);
+        ControlFlow::Continue(())
+    }
+
+    fn merge(&mut self, mut other: Self) -> ControlFlow<()> {
+        self.0.append(&mut other.0);
+        ControlFlow::Continue(())
+    }
+}
+
+#[derive(Default)]
+struct Response<C> {
+    entries: C,
     references: Vec<Vec<String>>,
 }
 
-#[derive(Clone, Copy)]
-enum Error {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Error {
+    /// The first connection's credentials were refused.
     Rejected,
-    Fault,
+    Fault {
+        stage: &'static str,
+        reason: String,
+    },
 }
 
-fn fault(stage: &'static str, reason: &'static str) -> Error {
-    tracing::warn!(stage, reason, "LDAP directory operation failed");
-    Error::Fault
+/// A role's directory servers. Each plugin instance has its own.
+pub(super) struct Servers {
+    pub directory: Box<dyn Directory>,
+    config: LdapConnection,
+    addresses: Result<Vec<Address>, &'static str>,
 }
 
-async fn step<T>(
-    stage: &'static str,
-    timeout: Duration,
-    operation: impl Future<Output = Result<T, ()>>,
-) -> Result<T, Error> {
-    // Like the JNDI LDAP provider, a zero timeout disables this timer.
-    if timeout.is_zero() {
-        operation.await
-    } else {
-        tokio::time::timeout(timeout, operation)
-            .await
-            .map_err(|_| fault(stage, "timeout"))?
+impl Servers {
+    pub(super) fn new(config: LdapConnection) -> Self {
+        Self {
+            directory: Box::new(wire::Client(config.tls.clone())),
+            addresses: address::parse(&config.url),
+            config,
+        }
     }
-    .map_err(|()| fault(stage, "transport or protocol"))
 }
 
-struct Bind<'a> {
-    directory: &'a dyn Directory,
-    config: &'a LdapConfig,
-    dn: &'a str,
-    password: &'a SecretValue,
+pub(super) struct Bind<'a> {
+    pub servers: &'a Servers,
+    pub dn: &'a str,
+    pub password: &'a SecretValue,
+    /// Whether each failure is logged where it happens. Otherwise the caller
+    /// reports the final one.
+    pub warn: bool,
 }
 
-impl Bind<'_> {
-    async fn connect(&self, url: &Url) -> Result<Box<dyn Connection>, Error> {
+impl<'a> Bind<'a> {
+    fn login(servers: &'a Servers, dn: &'a str, password: &'a SecretValue) -> Self {
+        Self {
+            servers,
+            dn,
+            password,
+            warn: true,
+        }
+    }
+
+    fn fault(&self, stage: &'static str, reason: impl Into<String>) -> Error {
+        let reason = reason.into();
+        if self.warn {
+            tracing::warn!(stage, %reason, "LDAP directory operation failed");
+        }
+        Error::Fault { stage, reason }
+    }
+
+    async fn step<T: Send>(
+        &self,
+        stage: &'static str,
+        timeout: Duration,
+        operation: impl Future<Output = Result<T, ()>> + Send,
+    ) -> Result<T, Error> {
+        // Like the JNDI LDAP provider, a zero timeout disables this timer.
+        if timeout.is_zero() {
+            operation.await
+        } else {
+            tokio::time::timeout(timeout, operation)
+                .await
+                .map_err(|_| self.fault(stage, "timeout"))?
+        }
+        .map_err(|()| self.fault(stage, "transport or protocol"))
+    }
+
+    async fn open(&self, url: &Url) -> Result<Box<dyn Connection>, Error> {
         if url.host().is_none()
             || !url.username().is_empty()
             || url.password().is_some()
-            || !(url.scheme() == "ldaps" || (url.scheme() == "ldap" && self.config.allow_insecure))
+            || !matches!(url.scheme(), "ldap" | "ldaps")
         {
-            return Err(fault("connect", "invalid directory URL or transport"));
+            return Err(self.fault("connect", "invalid directory URL"));
         }
-        let timeout = self.config.connect_timeout;
-        let mut conn = step("connect", timeout, self.directory.connect(url)).await?;
-        match step("bind", timeout, conn.bind(self.dn, self.password)).await? {
+        let config = &self.servers.config;
+        let secured = config.force_tls.then(|| address::secured(url));
+        let url = secured.as_ref().unwrap_or(url);
+        let timeout = config.connect_timeout;
+        let mut conn = self
+            .step("connect", timeout, self.servers.directory.connect(url))
+            .await?;
+        match self
+            .step("bind", timeout, conn.bind(self.dn, self.password))
+            .await?
+        {
             0 => Ok(conn),
             49 => Err(Error::Rejected),
-            _ => Err(fault("bind", "directory error")),
+            code => Err(self.fault("bind", format!("directory result {code}"))),
         }
     }
 
-    async fn exchange(&self, query: &Query, first_only: bool) -> Result<Response, Error> {
-        let mut conn = self.connect(&query.url).await?;
-        let timeout = self.config.read_timeout;
-        step("search", timeout, conn.search(query)).await?;
-        let mut response = Response::default();
-        loop {
-            match step("read", timeout, conn.next()).await? {
-                Item::Entry(dn) => {
-                    response.matches.add(dn);
-                    if first_only {
-                        return Ok(response);
-                    }
-                }
-                Item::Reference(group) => {
-                    if !self.config.ignore_referrals {
-                        response.references.push(group);
-                    }
-                }
-                Item::Done(0, _) => return Ok(response),
-                // A final referral is not a successful local search. Ignoring
-                // references must not turn an incomplete result into success.
-                Item::Done(10, group) if !self.config.ignore_referrals && !group.is_empty() => {
-                    response.references.push(group);
-                    return Ok(response);
-                }
-                Item::Done(_, _) => return Err(fault("search", "incomplete result")),
+    /// Use the first server that accepts the bind. Refused credentials are final.
+    async fn connect(&self) -> Result<(Box<dyn Connection>, &Address), Error> {
+        let addresses = self
+            .servers
+            .addresses
+            .as_ref()
+            .map_err(|reason| self.fault("connect", *reason))?;
+        let mut last = None;
+        for address in addresses {
+            match self.open(&address.url).await {
+                Ok(conn) => return Ok((conn, address)),
+                Err(Error::Rejected) => return Err(Error::Rejected),
+                Err(fault) => last = Some(fault),
             }
         }
+        Err(last.expect("a parsed list has an address"))
     }
 
-    async fn search(&self, initial: Query, first_only: bool) -> Result<Matches, Error> {
-        let mut matches = Matches::Empty;
-        let mut completed = Vec::new();
-        let mut groups = vec![(vec![initial], Vec::<usize>::new())];
-        // Depth-first, so a previously visited target is either on our
-        // current path (a loop) or already accounted for by a sibling.
-        'groups: while let Some((targets, mut path)) = groups.pop() {
-            let mut selected = None;
-            for target in targets {
-                if let Some(index) = completed.iter().position(|previous| *previous == target) {
-                    if path.contains(&index) {
-                        continue;
-                    }
-                    continue 'groups;
-                }
-                match self.exchange(&target, first_only).await {
-                    Ok(response) => {
-                        selected = Some((target, response));
+    async fn read<C: Collect>(
+        &self,
+        conn: &mut dyn Connection,
+        query: &Query,
+        attribute: Option<&str>,
+    ) -> Result<Response<C>, Error> {
+        let config = &self.servers.config;
+        let request = Request {
+            base: &query.base,
+            scope: query.scope,
+            filter: query
+                .filter
+                .as_ref()
+                .map_err(|reason| self.fault("filter", *reason))?,
+            attribute,
+            manage_dsa_it: config.ignore_referrals,
+        };
+        let timeout = config.read_timeout;
+        self.step("search", timeout, conn.search(&request)).await?;
+        let mut entries = C::default();
+        let mut references = Vec::new();
+        loop {
+            match self.step("read", timeout, conn.next()).await? {
+                Item::Entry(entry) => {
+                    if entries.add(entry).is_break() {
                         break;
                     }
-                    Err(e) if path.is_empty() => return Err(e),
-                    Err(_) => continue,
                 }
-            }
-            let (target, response) =
-                selected.ok_or_else(|| fault("referral", "no usable target"))?;
-            match response.matches {
-                Matches::Unique(dn) if first_only => return Ok(Matches::Unique(dn)),
-                Matches::Unique(dn) => matches.add(dn),
-                Matches::Multiple => matches = Matches::Multiple,
-                Matches::Empty => {}
-            }
-            if !self.config.ignore_referrals {
-                path.push(completed.len());
-                for group in response.references.into_iter().rev() {
-                    let alternatives = group
-                        .iter()
-                        .filter_map(|uri| target.referred(uri))
-                        .collect();
-                    groups.push((alternatives, path.clone()));
+                Item::Reference(group) => references.push(group),
+                Item::Done(0, _) if references.is_empty() || !config.ignore_referrals => break,
+                // A final referral is not a successful local search. Ignoring
+                // references must not turn an incomplete result into success.
+                Item::Done(10, group) if !config.ignore_referrals && !group.is_empty() => {
+                    references.push(group);
+                    break;
                 }
-                completed.push(target);
+                Item::Done(0, _) => return Err(self.fault("search", "ignored referral")),
+                Item::Done(32, _) => return Err(self.fault("search", "search base not found")),
+                Item::Done(code, _) => {
+                    return Err(self.fault("search", format!("directory result {code}")));
+                }
             }
         }
-        Ok(matches)
+        Ok(Response {
+            entries,
+            references,
+        })
+    }
+
+    pub(super) async fn search<C: Collect>(&self, search: Search<'_>) -> Result<C, Error> {
+        let mut total = C::default();
+        let (mut conn, address) = self.connect().await?;
+        let query = Query {
+            url: address.url.clone(),
+            base: address.base(search.base),
+            scope: Scope::Subtree,
+            filter: search.filter,
+        };
+        let response = self.read(&mut *conn, &query, search.attribute).await?;
+        drop(conn);
+        let mut current = Some((query, response, Vec::<usize>::new()));
+        let mut completed = Vec::new();
+        let mut groups = Vec::new();
+        // Depth-first, so a previously visited target is either on our
+        // current path (a loop) or already accounted for by a sibling.
+        loop {
+            if let Some((query, response, mut path)) = current.take() {
+                if total.merge(response.entries).is_break() {
+                    return Ok(total);
+                }
+                path.push(completed.len());
+                for group in response.references.into_iter().rev() {
+                    let targets: Vec<_> =
+                        group.iter().filter_map(|uri| query.referred(uri)).collect();
+                    groups.push((targets, path.clone()));
+                }
+                completed.push(query);
+            }
+            let Some((targets, path)) = groups.pop() else {
+                return Ok(total);
+            };
+            current = self
+                .follow(targets, path, &completed, search.attribute)
+                .await?;
+        }
+    }
+
+    /// Visit one usable target of a reference unless a sibling already has.
+    async fn follow<C: Collect>(
+        &self,
+        targets: Vec<Query>,
+        path: Vec<usize>,
+        completed: &[Query],
+        attribute: Option<&str>,
+    ) -> Result<Option<(Query, Response<C>, Vec<usize>)>, Error> {
+        for target in targets {
+            if let Some(index) = completed.iter().position(|previous| *previous == target) {
+                if path.contains(&index) {
+                    continue;
+                }
+                return Ok(None);
+            }
+            // Refused credentials make this target unusable like any other fault.
+            let Ok(mut conn) = self.open(&target.url).await else {
+                continue;
+            };
+            if let Ok(response) = self.read(&mut *conn, &target, attribute).await {
+                return Ok(Some((target, response, path)));
+            }
+        }
+        Err(self.fault("referral", "no usable target"))
+    }
+}
+
+impl LdapSearch {
+    fn for_user(&self, user: &str) -> Search<'_> {
+        Search {
+            base: &self.base,
+            filter: filter::render(&self.filter.replace("${USER}", user), &[]),
+            attribute: None,
+        }
     }
 }
 
 async fn verify(
-    directory: &dyn Directory,
-    config: &LdapConfig,
+    servers: &Servers,
+    bind: &LdapBind,
     user: &str,
     password: &SecretValue,
 ) -> Result<(), Error> {
-    match &config.bind {
+    match bind {
         LdapBind::Direct { patterns, group } => {
             for pattern in patterns {
                 let dn = pattern.replace("${USER}", user);
-                let bind = Bind {
-                    directory,
-                    config,
-                    dn: &dn,
-                    password,
-                };
+                let bind = Bind::login(servers, &dn, password);
                 let result = match group {
                     Some(search) => bind
-                        .search(Query::new(&config.url, search, user), true)
+                        .search(search.for_user(user))
                         .await
-                        .map(|entries| !matches!(entries, Matches::Empty)),
-                    None => bind.connect(&config.url).await.map(|_| true),
+                        .map(|FirstEntry(entry)| entry.is_some()),
+                    None => bind.connect().await.map(|_| true),
                 };
                 match result {
                     Ok(true) => return Ok(()),
-                    Err(Error::Fault) => return Err(Error::Fault),
+                    Err(fault @ Error::Fault { .. }) => return Err(fault),
                     Ok(false) | Err(Error::Rejected) => continue,
                 }
             }
@@ -289,38 +458,29 @@ async fn verify(
             password: service,
             search,
         } => {
-            let bind = Bind {
-                directory,
-                config,
-                dn,
-                password: service,
-            };
-            let Matches::Unique(dn) = bind
-                .search(Query::new(&config.url, search, user), false)
+            let Matches::Unique(dn) = Bind::login(servers, dn, service)
+                .search(search.for_user(user))
                 .await?
             else {
                 return Err(Error::Rejected);
             };
-            let user = Bind {
-                directory,
-                config,
-                dn: &dn,
-                password,
-            };
-            user.connect(&config.url).await.map(|_| ())
+            Bind::login(servers, &dn, password)
+                .connect()
+                .await
+                .map(|_| ())
         }
     }
 }
 
 pub(super) async fn authenticate(
-    directory: &dyn Directory,
-    config: &LdapConfig,
+    servers: &Servers,
+    bind: &LdapBind,
     user: &str,
     password: &SecretValue,
 ) -> DirectoryResult {
-    match verify(directory, config, user, password).await {
+    match verify(servers, bind, user, password).await {
         Ok(()) => DirectoryResult::Accept,
         Err(Error::Rejected) => DirectoryResult::Reject,
-        Err(Error::Fault) => DirectoryResult::DirectoryFailure,
+        Err(Error::Fault { .. }) => DirectoryResult::DirectoryFailure,
     }
 }

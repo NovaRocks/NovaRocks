@@ -75,14 +75,22 @@ impl From<PasswordFile> for PasswordConfig {
 
 #[derive(Clone)]
 pub struct LdapConfig {
-    pub url: url::Url,
-    pub allow_insecure: bool,
-    pub ignore_referrals: bool,
+    pub connection: LdapConnection,
     pub bind: LdapBind,
+    pub cache_ttl: Duration,
+}
+
+/// How a role reaches its directory. Logins and group lookups follow the same rules.
+#[derive(Clone)]
+pub struct LdapConnection {
+    /// Space-separated servers. Only the start is checked before the first use.
+    pub url: String,
+    /// Configured certificates apply to every connection, whatever its scheme.
+    pub force_tls: bool,
+    pub tls: Option<std::sync::Arc<rustls::ClientConfig>>,
+    pub ignore_referrals: bool,
     pub connect_timeout: Duration,
     pub read_timeout: Duration,
-    pub cache_ttl: Duration,
-    pub tls: Option<std::sync::Arc<rustls::ClientConfig>>,
 }
 
 #[derive(Clone)]

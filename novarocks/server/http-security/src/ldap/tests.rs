@@ -19,10 +19,10 @@
 //! the shared future. The System tests supply real directory interactions.
 
 use super::*;
-use crate::config::{LdapBind, LdapSearch};
+use crate::config::{LdapBind, LdapConnection, LdapSearch};
 use DirectoryResult::{Accept, DirectoryFailure, LocalUnavailable, Reject};
 use async_trait::async_trait;
-use directory::{Connection, Item, Query};
+use directory::{Connection, Directory, Entry, Item, Request};
 use futures::poll;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::time::{advance, sleep};
@@ -41,6 +41,7 @@ struct Script {
     replies: Arc<Mutex<VecDeque<Reply>>>,
     binds: Arc<Mutex<Vec<String>>>,
     searches: Arc<Mutex<Vec<(String, String)>>>,
+    urls: Arc<Mutex<Vec<String>>>,
     connections: Arc<AtomicUsize>,
     gate: Option<Arc<Semaphore>>,
 }
@@ -78,6 +79,7 @@ impl Drop for Session {
 #[async_trait]
 impl Directory for Script {
     async fn connect(&self, url: &Url) -> Result<Box<dyn Connection>, ()> {
+        self.urls.lock().unwrap().push(url.to_string());
         let host = url.host_str().unwrap();
         if host == "offline" {
             return Err(());
@@ -108,12 +110,12 @@ impl Connection for Session {
         Ok(self.reply.bind_code)
     }
 
-    async fn search(&mut self, query: &Query) -> Result<(), ()> {
+    async fn search(&mut self, request: &Request<'_>) -> Result<(), ()> {
         self.script
             .searches
             .lock()
             .unwrap()
-            .push((query.base.clone(), query.filter.clone()));
+            .push((request.base.to_owned(), request.filter.to_owned()));
         Ok(())
     }
 
@@ -125,6 +127,13 @@ impl Connection for Session {
     }
 }
 
+fn entry(dn: &str) -> Item {
+    Item::Entry(Entry {
+        dn: dn.into(),
+        ..Entry::default()
+    })
+}
+
 fn query() -> LdapSearch {
     LdapSearch {
         base: "dc=test".into(),
@@ -132,19 +141,25 @@ fn query() -> LdapSearch {
     }
 }
 
+fn connection(url: &str) -> LdapConnection {
+    LdapConnection {
+        url: url.into(),
+        force_tls: false,
+        tls: None,
+        ignore_referrals: false,
+        connect_timeout: Duration::from_secs(60),
+        read_timeout: Duration::from_secs(60),
+    }
+}
+
 fn direct() -> LdapConfig {
     LdapConfig {
-        url: Url::parse("ldap://a").unwrap(),
-        allow_insecure: true,
-        ignore_referrals: false,
+        connection: connection("ldap://a"),
         bind: LdapBind::Direct {
             patterns: vec!["uid=${USER}".into()],
             group: None,
         },
-        connect_timeout: Duration::from_secs(60),
-        read_timeout: Duration::from_secs(60),
         cache_ttl: Duration::from_secs(3600),
-        tls: None,
     }
 }
 
@@ -162,7 +177,7 @@ fn service() -> LdapConfig {
 fn plugin(config: LdapConfig, script: &Script, permits: Arc<Semaphore>) -> LdapAuthenticator {
     let mut auth =
         LdapAuthenticator::new(config, hmac::Key::new(hmac::HMAC_SHA256, &[1; 32]), permits);
-    auth.directory = Arc::new(script.clone());
+    Arc::get_mut(&mut auth.servers).unwrap().directory = Box::new(script.clone());
     auth
 }
 
@@ -201,7 +216,7 @@ async fn direct_binds_keep_order_and_stop_at_the_first_group_match() {
     });
     script.entries(vec![]);
     script.push(Reply {
-        items: [Item::Entry("group".into())].into(),
+        items: [entry("group")].into(),
         ..Reply::default()
     });
     assert_eq!(login(&auth, "alice").await, Accept);
@@ -230,22 +245,16 @@ async fn service_binds_require_a_complete_unique_dn_and_reject_wrong_passwords()
     assert_eq!(login(&auth, "a").await, Reject);
     script.entries(vec![]);
     assert_eq!(login(&auth, "a").await, Reject);
-    script.entries(vec![
-        Item::Entry("uid=a".into()),
-        Item::Entry("uid=b".into()),
-    ]);
+    script.entries(vec![entry("uid=a"), entry("uid=b")]);
     assert_eq!(login(&auth, "a").await, Reject);
     assert_eq!(script.count(), 3);
-    script.entries(vec![Item::Entry("uid=a".into())]);
+    script.entries(vec![entry("uid=a")]);
     script.push(Reply {
         bind_code: 49,
         ..Reply::default()
     });
     assert_eq!(login(&auth, "a").await, Reject);
-    script.entries(vec![
-        Item::Entry("uid=a".into()),
-        Item::Entry("uid=a".into()),
-    ]);
+    script.entries(vec![entry("uid=a"), entry("uid=a")]);
     assert_eq!(login(&auth, "a").await, Accept);
     assert_eq!(script.count(), 7);
     assert_eq!(script.binds.lock().unwrap().last().unwrap(), "a:uid=a");
@@ -257,7 +266,7 @@ async fn service_search_follows_each_group_and_one_usable_uri_per_group() {
     let script = Script::default();
     let auth = auth(service(), &script);
     script.entries(vec![
-        Item::Entry("uid=a".into()),
+        entry("uid=a"),
         Item::Reference(vec![
             "ldap://offline".into(),
             "ldap://b/dc=other??sub?%28uid%3Da%29".into(),
@@ -265,8 +274,8 @@ async fn service_search_follows_each_group_and_one_usable_uri_per_group() {
         ]),
         Item::Reference(vec!["ldap://c".into()]),
     ]);
-    script.entries(vec![Item::Entry("uid=a".into())]);
-    script.entries(vec![Item::Entry("uid=b".into())]);
+    script.entries(vec![entry("uid=a")]);
+    script.entries(vec![entry("uid=b")]);
     assert_eq!(login(&auth, "a").await, Reject);
     assert_eq!(
         *script.binds.lock().unwrap(),
@@ -277,10 +286,10 @@ async fn service_search_follows_each_group_and_one_usable_uri_per_group() {
         ("dc=other".into(), "(uid=a)".into())
     );
     script.entries(vec![
-        Item::Entry("uid=a".into()),
+        entry("uid=a"),
         Item::Reference(vec!["ldap://b".into()]),
     ]);
-    script.entries(vec![Item::Entry("uid=a".into())]);
+    script.entries(vec![entry("uid=a")]);
     assert_eq!(login(&auth, "a").await, Accept);
     assert_eq!(script.count(), 6);
     auth.shutdown().await;
@@ -295,11 +304,11 @@ async fn incomplete_search_and_required_referral_failures_never_publish() {
         Item::Reference(vec!["ldap://offline".into()]),
         Item::Reference(vec!["ldap://a".into()]),
     ] {
-        script.entries(vec![Item::Entry("uid=a".into()), last]);
+        script.entries(vec![entry("uid=a"), last]);
         assert_eq!(login(&plugin, "a").await, DirectoryFailure);
     }
     script.push(Reply {
-        items: [Item::Entry("uid=a".into())].into(),
+        items: [entry("uid=a")].into(),
         ..Reply::default()
     });
     assert_eq!(login(&plugin, "a").await, DirectoryFailure);
@@ -308,23 +317,26 @@ async fn incomplete_search_and_required_referral_failures_never_publish() {
     plugin.shutdown().await;
     let ignore = auth(
         LdapConfig {
-            ignore_referrals: true,
+            connection: LdapConnection {
+                ignore_referrals: true,
+                ..connection("ldap://a")
+            },
             ..service()
         },
         &script,
     );
     script.entries(vec![
-        Item::Entry("uid=a".into()),
+        entry("uid=a"),
         Item::Done(10, vec!["ldap://b".into()]),
     ]);
     assert_eq!(login(&ignore, "a").await, DirectoryFailure);
     assert_eq!(script.count(), 5);
     script.entries(vec![
-        Item::Entry("uid=a".into()),
+        entry("uid=a"),
         Item::Reference(vec!["ldap://b".into()]),
     ]);
-    assert_eq!(login(&ignore, "a").await, Accept);
-    assert_eq!(script.count(), 7);
+    assert_eq!(login(&ignore, "a").await, DirectoryFailure);
+    assert_eq!(script.count(), 6);
     ignore.shutdown().await;
 }
 
@@ -364,8 +376,11 @@ async fn service_bind_user_bind_and_search_each_use_their_own_timer() {
         let script = Script::default();
         let plugin = auth(
             LdapConfig {
-                connect_timeout,
-                read_timeout,
+                connection: LdapConnection {
+                    connect_timeout,
+                    read_timeout,
+                    ..connection("ldap://a")
+                },
                 ..service()
             },
             &script,
@@ -373,7 +388,7 @@ async fn service_bind_user_bind_and_search_each_use_their_own_timer() {
         script.push(Reply {
             bind_delay: service_delay,
             read_delay,
-            items: [Item::Entry("uid=a".into()), Item::Done(0, vec![])].into(),
+            items: [entry("uid=a"), Item::Done(0, vec![])].into(),
             ..Reply::default()
         });
         script.push(Reply {
@@ -523,4 +538,145 @@ async fn two_plugins_share_the_role_permits_and_stop_wakes_all_waiters() {
     assert_eq!(script.connections.load(Ordering::Relaxed), 0);
     assert_eq!(permits.available_permits(), 200);
     assert_eq!(script.count(), 201);
+}
+
+fn service_at(url: &str) -> LdapConfig {
+    LdapConfig {
+        connection: connection(url),
+        ..service()
+    }
+}
+
+#[tokio::test]
+async fn servers_are_tried_in_order_until_one_answers_the_bind() {
+    let script = Script::default();
+    let login_at = async |url| {
+        let auth = auth(service_at(url), &script);
+        let result = login(&auth, "a").await;
+        auth.shutdown().await;
+        (result, std::mem::take(&mut *script.binds.lock().unwrap()))
+    };
+    // Unreachable and failing servers are skipped, for each connection alike.
+    script.push(Reply {
+        bind_code: 52,
+        ..Reply::default()
+    });
+    script.entries(vec![entry("uid=a")]);
+    let (result, binds) = login_at("ldap://offline ldap://b ldap://c").await;
+    assert_eq!(result, Accept);
+    assert_eq!(binds, ["b:cn=service", "c:cn=service", "b:uid=a"]);
+    // Refused credentials and failed searches do not reach the next server.
+    script.push(Reply {
+        bind_code: 49,
+        ..Reply::default()
+    });
+    assert_eq!(login_at("ldap://a ldap://b").await.0, Reject);
+    script.entries(vec![Item::Done(32, vec![])]);
+    let (result, binds) = login_at("ldap://a ldap://b").await;
+    assert_eq!((result, binds.len()), (DirectoryFailure, 1));
+    // The whole value is checked on first use.
+    let (result, binds) = login_at("ldap://a,ldap://b").await;
+    assert_eq!((result, binds.len()), (DirectoryFailure, 0));
+}
+
+#[tokio::test]
+async fn an_address_path_roots_every_search_but_not_a_referral() {
+    let script = Script::default();
+    let auth = auth(service_at("ldap://a/dc=root"), &script);
+    script.entries(vec![Item::Reference(vec!["ldap://b/dc=other".into()])]);
+    script.entries(vec![entry("uid=a")]);
+    assert_eq!(login(&auth, "a").await, Accept);
+    let bases: Vec<_> = script.searches.lock().unwrap().drain(..).collect();
+    assert_eq!(bases[0].0, "dc=test,dc=root");
+    assert_eq!(bases[1].0, "dc=other");
+    auth.shutdown().await;
+}
+
+#[tokio::test]
+async fn configured_certificates_secure_addresses_and_referrals() {
+    for (force_tls, expected) in [
+        (true, ["ldaps://a:389", "ldaps://b:389", "ldaps://c:1636"]),
+        (false, ["ldap://a", "ldap://b", "ldaps://c:1636"]),
+    ] {
+        let script = Script::default();
+        let mut config = service();
+        config.connection.force_tls = force_tls;
+        let auth = auth(config, &script);
+        script.entries(vec![
+            entry("uid=a"),
+            Item::Reference(vec!["ldap://b".into()]),
+            Item::Reference(vec!["ldaps://c:1636".into()]),
+        ]);
+        script.entries(vec![]);
+        script.entries(vec![]);
+        assert_eq!(login(&auth, "a").await, Accept);
+        assert_eq!(script.urls.lock().unwrap()[..3], expected);
+        auth.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn an_ignored_referral_matters_only_when_the_whole_result_is_needed() {
+    let script = Script::default();
+    let mut config = direct();
+    config.connection.ignore_referrals = true;
+    config.bind = LdapBind::Direct {
+        patterns: vec!["uid=${USER}".into()],
+        group: Some(query()),
+    };
+    let auth = auth(config, &script);
+    script.entries(vec![
+        Item::Reference(vec!["ldap://b".into()]),
+        entry("cn=group"),
+    ]);
+    assert_eq!(login(&auth, "a").await, Accept);
+    script.entries(vec![Item::Reference(vec!["ldap://b".into()])]);
+    assert_eq!(login(&auth, "b").await, DirectoryFailure);
+    assert_eq!(script.count(), 2);
+    auth.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_abandoned_referral_target_leaves_no_entries() {
+    let script = Script::default();
+    let auth = auth(service(), &script);
+    script.entries(vec![Item::Reference(vec![
+        "ldap://b".into(),
+        "ldap://c".into(),
+    ])]);
+    // The first target fails after sending another user.
+    script.push(Reply {
+        items: [entry("uid=other"), Item::Done(51, vec![])].into(),
+        ..Reply::default()
+    });
+    script.entries(vec![entry("uid=a")]);
+    assert_eq!(login(&auth, "a").await, Accept);
+    assert_eq!(script.binds.lock().unwrap().last().unwrap(), "a:uid=a");
+    auth.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_filter_is_checked_after_the_bind_and_accepts_extra_parentheses() {
+    let script = Script::default();
+    let login_with = async |filter: &str| {
+        let mut config = service();
+        let LdapBind::Service { search, .. } = &mut config.bind else {
+            unreachable!()
+        };
+        search.filter = filter.into();
+        let auth = auth(config, &script);
+        let result = login(&auth, "a").await;
+        auth.shutdown().await;
+        result
+    };
+    script.entries(vec![entry("uid=a")]);
+    assert_eq!(login_with("(&((uid=${USER})) (cn=x) )").await, Accept);
+    assert_eq!(script.searches.lock().unwrap()[0].1, "(&(uid=a)(cn=x))");
+    assert_eq!(login_with("((uid=${USER}))").await, DirectoryFailure);
+    assert_eq!(script.count(), 3);
+    script.push(Reply {
+        bind_code: 49,
+        ..Reply::default()
+    });
+    assert_eq!(login_with("((uid=${USER}))").await, Reject);
 }

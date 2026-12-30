@@ -25,7 +25,7 @@ mod name;
 mod wire;
 
 use crate::{DirectoryResult, config::LdapConfig};
-use directory::{Directory, authenticate};
+use directory::{Servers, authenticate};
 use futures::{
     FutureExt,
     future::{BoxFuture, Shared, WeakShared},
@@ -42,7 +42,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 pub(crate) struct LdapAuthenticator {
     config: Arc<LdapConfig>,
-    directory: Arc<dyn Directory>,
+    servers: Arc<Servers>,
     key: hmac::Key,
     permits: Arc<Semaphore>,
     state: Arc<Mutex<State>>,
@@ -104,7 +104,7 @@ impl Drop for Pending {
 impl LdapAuthenticator {
     pub(crate) fn new(config: LdapConfig, key: hmac::Key, permits: Arc<Semaphore>) -> Self {
         Self {
-            directory: Arc::new(wire::Client(config.tls.clone())),
+            servers: Arc::new(Servers::new(config.connection.clone())),
             config: Arc::new(config),
             key,
             permits,
@@ -175,7 +175,7 @@ impl LdapAuthenticator {
             state: self.state.clone(),
         };
         let config = self.config.clone();
-        let directory = self.directory.clone();
+        let servers = self.servers.clone();
         let permits = self.permits.clone();
         let stop = self.stop.clone();
         let tasks = self.tasks.clone();
@@ -188,7 +188,7 @@ impl LdapAuthenticator {
                         let Ok(_permit) = permits.acquire().await else {
                             return DirectoryResult::LocalUnavailable;
                         };
-                        authenticate(&*directory, &config, &pending.key.user, &password).await
+                        authenticate(&servers, &config.bind, &pending.key.user, &password).await
                     } => result,
                 };
                 if result == DirectoryResult::Accept && !config.cache_ttl.is_zero() {

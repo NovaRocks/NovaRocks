@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::directory::{LdapServer, Request};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use http::HeaderMap;
 use novarocks_http_access::{
@@ -621,17 +622,73 @@ async fn jwt_is_independently_mapped_and_never_rewrites_the_password_echo() {
 
 fn directory(address: std::net::SocketAddr) -> LdapConfig {
     LdapConfig {
-        url: format!("ldap://{address}").parse().unwrap(),
-        allow_insecure: true,
-        ignore_referrals: true,
+        connection: LdapConnection {
+            url: format!("ldap://{address}"),
+            force_tls: false,
+            tls: None,
+            ignore_referrals: true,
+            connect_timeout: Duration::from_secs(2),
+            read_timeout: Duration::from_secs(2),
+        },
         bind: LdapBind::Direct {
             patterns: vec!["uid=${USER}".into()],
             group: None,
         },
-        connect_timeout: Duration::from_secs(2),
-        read_timeout: Duration::from_secs(2),
         cache_ttl: Duration::from_secs(60),
-        tls: None,
+    }
+}
+
+#[tokio::test]
+async fn directory_searches_dereference_aliases_and_announce_ignored_referrals() {
+    for ignore_referrals in [true, false] {
+        let server = LdapServer::start(|request| match request {
+            Request::Bind { .. } => (0, vec![]),
+            Request::Search { .. } => (0, vec![("uid=alice,dc=test", "unused", vec![])]),
+        })
+        .await;
+        let mut connection = server.connection();
+        connection.ignore_referrals = ignore_referrals;
+        let mut cfg = config();
+        cfg.https_methods = vec![Method::Password];
+        cfg.passwords = vec![PasswordConfig::Ldap(Box::new(LdapConfig {
+            connection,
+            bind: LdapBind::Service {
+                dn: "uid=service".into(),
+                password: SecretValue::new("secret"),
+                search: LdapSearch {
+                    base: "dc=test".into(),
+                    filter: "(uid=${USER})".into(),
+                },
+            },
+            cache_ttl: Duration::ZERO,
+        }))];
+        let role = PreparedAuthentication::prepare(cfg)
+            .unwrap()
+            .start(0)
+            .unwrap();
+        let identity = role
+            .authenticate(&basic(b"alice:pw"), origin(true), Statement)
+            .await;
+        assert_eq!(identity.unwrap().user, "alice");
+        let requests = server.take();
+        let bind = |dn: &str| Request::Bind { dn: dn.into() };
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[0], bind("uid=service"));
+        assert_eq!(requests[2], bind("uid=alice,dc=test"));
+        let Request::Search {
+            base,
+            aliases,
+            attributes,
+            manage_dsa_it,
+            ..
+        } = &requests[1]
+        else {
+            panic!("expected a search");
+        };
+        assert_eq!((base.as_str(), *aliases), ("dc=test", 3));
+        assert_eq!(attributes, &["1.1"]);
+        assert_eq!(*manage_dsa_it, ignore_referrals);
+        role.shutdown().await;
     }
 }
 

@@ -190,17 +190,19 @@ async fn an_unreachable_directory_refuses_the_login() {
     config
         .passwords
         .push(PasswordConfig::Ldap(Box::new(LdapConfig {
-            url: format!("ldap://{address}").parse().unwrap(),
-            allow_insecure: true,
-            ignore_referrals: true,
+            connection: LdapConnection {
+                url: format!("ldap://{address}"),
+                force_tls: false,
+                tls: None,
+                ignore_referrals: true,
+                connect_timeout: Duration::from_secs(2),
+                read_timeout: Duration::from_secs(2),
+            },
             bind: LdapBind::Direct {
                 patterns: vec!["uid=${USER}".into()],
                 group: None,
             },
-            connect_timeout: Duration::from_secs(2),
-            read_timeout: Duration::from_secs(2),
             cache_ttl: Duration::from_secs(60),
-            tls: None,
         })));
     let ui = Ui::new(config, form(FormKind::Password, "key"));
     let refused = ui

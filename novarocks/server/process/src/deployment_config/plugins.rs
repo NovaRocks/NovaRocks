@@ -20,7 +20,8 @@ use crate::deployment_config::public_declaration;
 use super::{DefaultSource, RoleValue, declared};
 use novarocks_access_control_rules::{FileConfig, SystemPolicy};
 use novarocks_http_security::config::{
-    GroupCase, GroupFile, LdapBind, LdapConfig, LdapSearch, PasswordConfig, PasswordFile,
+    GroupCase, GroupFile, LdapBind, LdapConfig, LdapConnection, LdapSearch, PasswordConfig,
+    PasswordFile,
 };
 use novarocks_query_admission::ConfigurationManager;
 use std::collections::BTreeMap;
@@ -993,13 +994,15 @@ fn ldap_config(
         )
     })?;
     Ok(LdapConfig {
-        url,
-        allow_insecure,
+        connection: LdapConnection {
+            url: url.into(),
+            force_tls: ca.is_some() || identity.is_some(),
+            tls,
+            ignore_referrals,
+            connect_timeout: duration("ldap.timeout.connect", 60)?,
+            read_timeout: duration("ldap.timeout.read", 60)?,
+        },
         bind,
-        tls,
-        ignore_referrals,
-        connect_timeout: duration("ldap.timeout.connect", 60)?,
-        read_timeout: duration("ldap.timeout.read", 60)?,
         cache_ttl: duration("ldap.cache-ttl", 3600)?,
     })
 }

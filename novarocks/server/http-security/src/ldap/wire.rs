@@ -18,13 +18,16 @@
 //! Poll the LDAP socket together with its request. No independently spawned
 //! connection driver can retain a socket after a timeout or request withdrawal.
 
-use super::directory::{Connection, Directory, Item, Query};
+use super::directory::{Connection, Directory, Entry, Item, Request};
 use async_trait::async_trait;
 use futures::{
     FutureExt,
     future::{BoxFuture, Fuse},
 };
-use ldap3::{Ldap, LdapConnAsync, LdapConnSettings, SearchStream};
+use ldap3::{
+    DerefAliases, Ldap, LdapConnAsync, LdapConnSettings, ResultEntry, SearchOptions, SearchStream,
+    asn1::StructureTag, controls::ManageDsaIt,
+};
 use novarocks_secret::SecretValue;
 use std::{future::Future, sync::Arc};
 use url::Url;
@@ -36,7 +39,7 @@ type Driver = Fuse<BoxFuture<'static, ()>>;
 struct Session {
     ldap: Ldap,
     driver: Driver,
-    stream: Option<SearchStream<'static, &'static str, [&'static str; 1]>>,
+    stream: Option<SearchStream<'static, String, [String; 1]>>,
 }
 
 #[async_trait]
@@ -85,12 +88,18 @@ impl Connection for Session {
         Ok(drive(&mut self.driver, request).await?.rc)
     }
 
-    async fn search(&mut self, query: &Query) -> Result<(), ()> {
-        // RFC 4511 §4.5.1.8: request no attributes. Only DNs are needed.
-        let request = self
-            .ldap
-            .streaming_search(&query.base, query.scope, &query.filter, ["1.1"]);
-        self.stream = Some(drive(&mut self.driver, request).await?);
+    async fn search(&mut self, request: &Request<'_>) -> Result<(), ()> {
+        self.ldap
+            .with_search_options(SearchOptions::new().deref(DerefAliases::Always));
+        if request.manage_dsa_it {
+            self.ldap.with_controls(ManageDsaIt);
+        }
+        // RFC 4511 §4.5.1.8: "1.1" requests no attributes.
+        let attributes = [request.attribute.unwrap_or("1.1").to_owned()];
+        let search =
+            self.ldap
+                .streaming_search(request.base, request.scope, request.filter, attributes);
+        self.stream = Some(drive(&mut self.driver, search).await?);
         Ok(())
     }
 
@@ -105,8 +114,30 @@ impl Connection for Session {
                 return Ok(Item::Reference(ldap3::parse_refs(entry.0)));
             }
             if !entry.is_intermediate() {
-                return Ok(Item::Entry(ldap3::SearchEntry::construct(entry).dn));
+                return entry_fields(entry).map(Item::Entry).ok_or(());
             }
         }
     }
+}
+
+/// Keep value order and tolerate values that are not UTF-8, which the library's
+/// own conversion does not.
+fn entry_fields(entry: ResultEntry) -> Option<Entry> {
+    fn text(tag: StructureTag) -> Option<String> {
+        Some(String::from_utf8_lossy(&tag.expect_primitive()?).into_owned())
+    }
+    let mut fields = entry.0.expect_constructed()?.into_iter();
+    let dn = text(fields.next()?)?;
+    let attributes = fields
+        .next()?
+        .expect_constructed()?
+        .into_iter()
+        .map(|attribute| {
+            let mut parts = attribute.expect_constructed()?.into_iter();
+            let name = text(parts.next()?)?;
+            let values = parts.next()?.expect_constructed()?.into_iter();
+            Some((name, values.map(text).collect::<Option<_>>()?))
+        })
+        .collect::<Option<_>>()?;
+    Some(Entry { dn, attributes })
 }
