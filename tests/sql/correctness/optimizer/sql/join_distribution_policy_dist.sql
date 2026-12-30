@@ -170,3 +170,55 @@ SELECT a.k, a.v FROM ${case_db}.a a
 WHERE json_parse(CAST(a.k AS VARCHAR)) IN
     (SELECT json_parse(CAST(b.k AS VARCHAR)) FROM ${case_db}.b b) OR a.v = 20
 ORDER BY a.v;
+
+-- Either input of these joins can be built. Only the matching one can be
+-- copied, so the policy decides which directions compete.
+-- @expect_update_count=NULL
+RESET SESSION query_max_memory_per_node;
+-- @expect_update_count=NULL
+RESET SESSION cost_estimation_worker_count;
+CREATE TABLE ${case_db}.few (k BIGINT);
+CREATE TABLE ${case_db}.many (k BIGINT);
+INSERT INTO ${case_db}.few SELECT i * 1000 FROM TABLE(sequence(1, 30)) AS t(i);
+INSERT INTO ${case_db}.many SELECT i FROM TABLE(sequence(1, 20000)) AS t(i);
+
+-- @skip_result_check=true
+-- @result_contains=kind=LEFT ANTI, build-side=left, distribution=PARTITIONED
+EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
+SELECT f.k FROM ${case_db}.few f
+WHERE NOT EXISTS (SELECT 1 FROM ${case_db}.many m WHERE m.k = f.k);
+
+-- @skip_result_check=true
+-- @result_contains=kind=LEFT ANTI, build-side=right, distribution=PARTITIONED
+EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
+SELECT m.k FROM ${case_db}.many m
+WHERE NOT EXISTS (SELECT 1 FROM ${case_db}.few f WHERE m.k = f.k);
+
+SET SESSION join_distribution_type = 'BROADCAST';
+-- @skip_result_check=true
+-- @result_contains=kind=LEFT ANTI, build-side=right, distribution=BROADCAST
+EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
+SELECT f.k FROM ${case_db}.few f
+WHERE NOT EXISTS (SELECT 1 FROM ${case_db}.many m WHERE m.k = f.k);
+
+-- @expect_update_count=NULL
+RESET SESSION join_distribution_type;
+-- The zero limit rules out a copy, which leaves the smaller preserved build.
+-- @skip_result_check=true
+-- @result_contains=kind=LEFT ANTI, build-side=left, distribution=PARTITIONED
+EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
+SELECT f.k FROM ${case_db}.few f
+WHERE NOT EXISTS (SELECT 1 FROM ${case_db}.many m WHERE m.k = f.k);
+
+SELECT count(*) AS missing, sum(f.k) AS total FROM ${case_db}.few f
+WHERE NOT EXISTS (SELECT 1 FROM ${case_db}.many m WHERE m.k = f.k);
+
+SET SESSION novarocks_disable_optimizer_rules = 'ChooseHashJoinBuildSide';
+-- @skip_result_check=true
+-- @result_contains=kind=LEFT ANTI, build-side=right, distribution=PARTITIONED
+EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
+SELECT f.k FROM ${case_db}.few f
+WHERE NOT EXISTS (SELECT 1 FROM ${case_db}.many m WHERE m.k = f.k);
+
+SELECT count(*) AS missing, sum(f.k) AS total FROM ${case_db}.few f
+WHERE NOT EXISTS (SELECT 1 FROM ${case_db}.many m WHERE m.k = f.k);

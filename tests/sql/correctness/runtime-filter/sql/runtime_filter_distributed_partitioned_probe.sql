@@ -244,3 +244,24 @@ SELECT count(*) AS competing_wait_rows
 FROM ${case_db}.rf_dist_part_build v
 JOIN (shared q JOIN ${case_db}.rf_dist_part_build x ON q.k = x.k) ON v.k = q.k
 JOIN small_build b ON q.k = b.k;
+
+-- The smaller preserved input of an anti join is built. Its 101 even keys keep
+-- 1000 probe rows, and the NULL and the unknown key have no match.
+INSERT INTO ${case_db}.rf_dist_part_build VALUES ROW(500, 'Y');
+ANALYZE ${case_db}.rf_dist_part_build;
+SET SESSION novarocks_disable_optimizer_rules = '';
+
+SELECT COUNT(*) AS row_count, SUM(b.k) AS key_sum
+FROM ${case_db}.rf_dist_part_build b
+WHERE b.flag = 'Y'
+  AND NOT EXISTS (SELECT 1 FROM ${case_db}.rf_dist_part_probe p WHERE p.k = b.k);
+
+-- @skip_result_check=true
+-- @normalize_explain_timing=true
+-- @result_contains=RuntimeFilterApply: input_rows=2002 output_rows=1000
+-- @result_contains=HASH JOIN (PARTITIONED, LEFT ANTI
+EXPLAIN ANALYZE
+SELECT COUNT(*) AS row_count, SUM(b.k) AS key_sum
+FROM ${case_db}.rf_dist_part_build b
+WHERE b.flag = 'Y'
+  AND NOT EXISTS (SELECT 1 FROM ${case_db}.rf_dist_part_probe p WHERE p.k = b.k);
