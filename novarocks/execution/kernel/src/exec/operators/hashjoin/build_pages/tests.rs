@@ -243,18 +243,10 @@ fn hierarchical_rows_keep_e_slots_empty_pages_and_true_k_coordinates() {
         assert_eq!(rows.row_id(address).unwrap().index(), i);
     }
     assert!(rows.row(4).is_err());
-    let address = rows
-        .address_for_assignment(ProjectionKind::Ordinary, id, 0)
-        .unwrap();
-    assert_eq!(rows.row_id(address).unwrap().index(), 2);
-    assert!(
-        rows.address_for_assignment(ProjectionKind::Group, id, 0)
-            .is_err()
-    );
-    assert!(
-        rows.address_for_assignment(ProjectionKind::Ordinary, id, 1)
-            .is_err()
-    );
+    let page = rows.page_rows(ProjectionKind::Ordinary, id, 1).unwrap();
+    assert_eq!(page.row(0), 2);
+    assert!(rows.page_rows(ProjectionKind::Group, id, 1).is_err());
+    assert!(rows.page_rows(ProjectionKind::Ordinary, id, 2).is_err());
     assert_eq!(
         rows.run(B3RunId::from_input_slot(1, 3).unwrap())
             .unwrap()

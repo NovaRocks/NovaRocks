@@ -125,6 +125,28 @@ fn competing_tails_settle_one_hot_key_once_per_occurrence() {
 }
 
 #[test]
+fn interleaved_keys_keep_their_own_rows_across_output_pages() {
+    // Keys too far apart for direct integer storage, so rows are grouped by
+    // hash partition and leave their input order.
+    let rows = |copies: i32| {
+        Arc::new(Int32Array::from_iter_values(
+            (0..copies * 60).map(|row| (row % 60) * 30_000_001),
+        )) as ArrayRef
+    };
+    let none = || Arc::new(Int32Array::from(Vec::<i32>::new())) as ArrayRef;
+    for (kind, copies) in [(SetOpKind::IntersectAll, 2), (SetOpKind::ExceptAll, 3)] {
+        let fixture = Fixture::new(kind, &FunctionValueType::new(DataType::Int32, false), 1);
+        fixture.input(0, rows(3));
+        fixture.input(1, rows(2));
+        fixture.finalize(&mut fixture.workers());
+        fixture.probe(0, 0, rows(2));
+        fixture.probe(0, 1, none());
+        let expected = (0..60).map(|key| (key * 30_000_001, copies)).collect();
+        assert_eq!(ints(&drain(&fixture, 2, 7)), expected, "{kind:?}");
+    }
+}
+
+#[test]
 fn an_empty_probe_input_leaves_no_common_row_and_removes_nothing() {
     let rows = || Arc::new(Int32Array::from(vec![1, 1, 2, 3, 3, 3])) as ArrayRef;
     let none = || Arc::new(Int32Array::from(Vec::<i32>::new())) as ArrayRef;

@@ -24,14 +24,11 @@ use crate::exec::{
     pipeline::operator::{ConstructionFailure, InputConstructionOwner},
 };
 use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
-use novarocks_scalar_types::CompileControlError;
+use novarocks_scalar_types::{CompileControlError, ValueTypeStorageLifetime};
 use std::{
     alloc::Layout,
     num::{NonZeroU32, NonZeroU64},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::atomic::Ordering,
 };
 
 fn turn_with_pages(rows: u32) -> DriverTurn {
@@ -53,30 +50,29 @@ fn small_pages_keep_large_direct_and_hash_graphs_cooperative() {
     for strings in [false, true] {
         let (graph, _) = captured_graph(&pages, strings, &work);
         let changed = Observable::new();
-        let mut workers: Vec<_> = (0..3)
-            .map(|_| KeyBuildWorker::new(&work, test_contract))
-            .collect();
-        let mut claimed = [false; 3];
+        let mut workers: Vec<_> = (0..3).map(|_| KeyBuildWorker::default()).collect();
         let mut finished = false;
         for _ in 0..1_000_000 {
-            for (id, worker) in workers.iter_mut().enumerate() {
-                let mut turn = turn_with_pages(5);
-                let (calls, advances) = worker.key_work_facts();
-                let step = worker.step(&graph, &changed, &mut turn, &work).unwrap();
-                let (after_calls, after_advances) = worker.key_work_facts();
-                assert!(after_calls - calls <= 5);
-                assert!(after_advances - advances <= 1);
-                claimed[id] |= worker.retained() > 0;
-                match step {
+            for worker in &mut workers {
+                let mut step = StepWork::default();
+                let progress = worker
+                    .step_with_delivery(
+                        &graph,
+                        &changed,
+                        turn_with_pages(5).pages(),
+                        &mut step,
+                        &work,
+                        Default::default(),
+                    )
+                    .unwrap();
+                assert!(step.visits() <= 5);
+                match progress {
                     KeyWorkerStep::Finished => {
                         finished = true;
                         break;
                     }
-                    KeyWorkerStep::Blocked => {
-                        // The actual source must register then recheck this
-                        // original generation/predicate before waiting.
-                        assert_eq!(worker.checked_blocked, worker.retained());
-                    }
+                    // Only a worker without a task waits for the others.
+                    KeyWorkerStep::Blocked => assert_eq!(worker.retained(), 0),
                     KeyWorkerStep::Progressed => {}
                 }
             }
@@ -86,29 +82,21 @@ fn small_pages_keep_large_direct_and_hash_graphs_cooperative() {
         }
         assert!(finished);
         assert!(workers.iter().all(|worker| worker.retained() == 0));
-        assert!(claimed.iter().all(|claimed| *claimed));
-        if !strings {
-            for phase in ["Init", "Mark", "Count", "Prefix", "Fill", "Assign"] {
-                let workers = workers
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, worker)| {
-                        worker.claim_phases().iter().any(|claimed| claimed == phase)
-                    })
-                    .map(|(id, _)| id)
-                    .collect::<std::collections::BTreeSet<_>>();
-                assert!(
-                    workers.len() > 1,
-                    "actual direct {phase} task claims: {workers:?}"
-                );
-            }
+        let phases: &[&str] = if strings {
+            &["HashRoute", "HashBuild"]
+        } else {
+            &["Init", "Mark", "Count", "Prefix", "Fill", "Assign"]
+        };
+        for phase in phases {
+            let claimants = workers
+                .iter()
+                .filter(|worker| worker.claim_phases().iter().any(|claimed| claimed == phase))
+                .count();
+            assert!(claimants > 1, "{phase} tasks of {claimants} worker");
         }
         let (view, assignments) = graph.take_ready(&work).unwrap().unwrap().into_parts();
         assert_eq!(
-            assignments
-                .iter()
-                .map(|chunk| chunk.matches().len())
-                .sum::<usize>(),
+            assignments.iter().map(|pairs| pairs.len()).sum::<usize>(),
             9000
         );
         assert!(view.partition_count() >= 1);
@@ -117,7 +105,7 @@ fn small_pages_keep_large_direct_and_hash_graphs_cooperative() {
 }
 
 #[test]
-fn all_workers_can_hold_blocked_routes_without_starving_original_eager_merge_claims() {
+fn a_worker_without_a_claim_waits_for_a_new_generation() {
     let (owner, tracker) = fixture();
     let work = work(owner.as_ref(), &tracker, &Control);
     let pages = vec![
@@ -125,226 +113,67 @@ fn all_workers_can_hold_blocked_routes_without_starving_original_eager_merge_cla
         (3000..6000).map(Some).collect(),
     ];
     let (graph, _) = captured_graph(&pages, true, &work);
-    let changed = Arc::new(Observable::new());
-    let wakes = Arc::new(AtomicUsize::new(0));
-    let observed = Arc::clone(&wakes);
-    let _subscription = changed.subscribe(Arc::new(move || {
-        observed.fetch_add(1, Ordering::Relaxed);
-    }));
-    let mut workers: Vec<_> = (0..3)
-        .map(|_| KeyBuildWorker::new(&work, test_contract))
-        .collect();
-    // First freeze the difficult state using the actual private K leases:
-    // W original routes occupy W workers; no merge has been claimed yet.
-    for worker in &mut workers {
-        let BulkClaim::Step(task) = graph.claim(&work).unwrap() else {
-            panic!("actual route lease required");
-        };
-        worker.retained.push(task);
-        worker.observed = changed.generation();
+    let changed = Observable::new();
+    let mut worker = KeyBuildWorker::default();
+    // Another driver holds one route while this one finishes all the others.
+    let BulkClaim::Step(mut held) = graph.claim(&work).unwrap() else {
+        panic!("the first route is ready");
+    };
+    let mut turn = turn_with_pages(1000);
+    let mut steps = 0;
+    while worker.step(&graph, &changed, &mut turn, &work).unwrap() != KeyWorkerStep::Blocked {
+        steps += 1;
+        assert!(steps < 100);
     }
-    for worker in &mut workers {
-        let retained = &mut worker.retained[0];
-        let mut blocked = false;
-        for _ in 0..100_000 {
-            match retained.advance(1, &work).unwrap() {
-                StepAdvance::Blocked => {
-                    blocked = true;
-                    break;
-                }
-                StepAdvance::Progressed => {}
-                StepAdvance::Done => {
-                    panic!("frontier stress must block before this route completes")
-                }
-            }
-        }
-        assert!(blocked);
-        worker.checked_blocked = 1;
+    let facts = worker.key_work_facts();
+    assert!(facts.1 > 0);
+    let generation = changed.generation();
+    for _ in 0..3 {
+        assert_eq!(
+            worker.step(&graph, &changed, &mut turn, &work).unwrap(),
+            KeyWorkerStep::Blocked
+        );
     }
+    assert_eq!(worker.key_work_facts(), facts);
+    assert_eq!(changed.generation(), generation);
     assert!(graph.take_ready(&work).unwrap().is_none());
 
-    // The first one-row page admits the eager merge and leaves its original
-    // work in custody. Later pages must finish it even with all routes held.
-    let worker = &mut workers[0];
-    let policy = turn_with_pages(1).pages();
-    let mut step = StepWork::default();
-    assert_eq!(
-        worker
-            .step_with_delivery(
-                &graph,
-                &changed,
-                policy,
-                &mut step,
-                &work,
-                Default::default()
-            )
-            .unwrap(),
-        KeyWorkerStep::Progressed
-    );
-    assert_eq!(step.visits(), 1);
-    assert_eq!(worker.retained(), 2);
-    assert_eq!(worker.key_work_facts(), (0, 0));
-
-    for _ in 0..16 {
-        let mut step = StepWork::default();
-        assert_eq!(
-            worker
-                .step_with_delivery(
-                    &graph,
-                    &changed,
-                    policy,
-                    &mut step,
-                    &work,
-                    Default::default()
-                )
-                .unwrap(),
-            KeyWorkerStep::Progressed
-        );
-        assert_eq!(step.visits(), 1);
-        if wakes.load(Ordering::Relaxed) != 0 {
-            break;
-        }
+    assert_eq!(held.advance(1, &work).unwrap(), StepAdvance::Done);
+    let mut completed = held.finish().unwrap();
+    graph.complete(&mut completed, &work).unwrap();
+    changed.notify_observers();
+    while worker.step(&graph, &changed, &mut turn, &work).unwrap() != KeyWorkerStep::Finished {
+        steps += 1;
+        assert!(steps < 100);
     }
-    assert_eq!(wakes.load(Ordering::Relaxed), 1);
-    assert_eq!(worker.key_work_facts(), (2, 1));
-    assert_eq!(worker.checked_blocked, 0);
-    assert_eq!(worker.retained(), worker.claim_phases().len());
-
-    let mut finished = false;
-    for _ in 0..1_000_000 {
-        for worker in &mut workers {
-            let mut turn = turn_with_pages(7);
-            let step = worker.step(&graph, &changed, &mut turn, &work).unwrap();
-            if step == KeyWorkerStep::Finished {
-                finished = true;
-                break;
-            }
-        }
-        if finished {
-            break;
-        }
-    }
-    assert!(finished);
-    assert!(wakes.load(Ordering::Relaxed) > 0);
+    assert_eq!(worker.retained(), 0);
     let (_, assignments) = graph.take_ready(&work).unwrap().unwrap().into_parts();
     assert_eq!(
-        assignments
-            .iter()
-            .map(|chunk| chunk.matches().len())
-            .sum::<usize>(),
+        assignments.iter().map(|pairs| pairs.len()).sum::<usize>(),
         6000
     );
 }
 
 #[test]
-fn same_generation_wait_requires_a_complete_sweep_and_does_not_rescan() {
-    let (owner, tracker) = fixture();
-    let work = work(owner.as_ref(), &tracker, &Control);
-    let pages = vec![
-        (0..3000).map(Some).collect(),
-        (3000..6000).map(Some).collect(),
-    ];
-    let (graph, _) = captured_graph(&pages, true, &work);
-    let changed = Observable::new();
-    let mut worker = KeyBuildWorker::new(&work, test_contract);
-    for _ in 0..3 {
-        let BulkClaim::Step(route) = graph.claim(&work).unwrap() else {
-            panic!("original route lease required");
-        };
-        worker.retained.push(route);
-    }
-    for route in &mut worker.retained {
-        let mut blocked = false;
-        for _ in 0..100_000 {
-            match route.advance(1, &work).unwrap() {
-                StepAdvance::Blocked => {
-                    blocked = true;
-                    break;
-                }
-                StepAdvance::Progressed => {}
-                StepAdvance::Done => panic!("test routes must block before completing"),
-            }
-        }
-        assert!(blocked);
-    }
-    // Hold the actual eager work externally so the worker can observe Pending.
-    let mut eager = Vec::new();
-    loop {
-        match graph.claim(&work).unwrap() {
-            BulkClaim::Step(task) => eager.push(task),
-            BulkClaim::Pending => break,
-            BulkClaim::Finished => panic!("the retained routes still own live work"),
-        }
-    }
-    assert!(!eager.is_empty());
-    let policy = turn_with_pages(2).pages();
-    let mut step = StepWork::default();
-    assert_eq!(step.take(policy.rows(), 1), 1);
-    assert_eq!(
-        worker
-            .step_with_delivery(
-                &graph,
-                &changed,
-                policy,
-                &mut step,
-                &work,
-                Default::default()
-            )
-            .unwrap(),
-        KeyWorkerStep::Progressed
-    );
-    assert_eq!(step.remaining(policy.rows()), 0);
-    assert_eq!(worker.checked_blocked, 1);
-    assert_eq!(worker.key_work_facts(), (1, 0));
-
-    let mut turn = turn_with_pages(1);
-    for (checked, expected) in [(2, KeyWorkerStep::Progressed), (3, KeyWorkerStep::Blocked)] {
-        assert_eq!(
-            worker.step(&graph, &changed, &mut turn, &work).unwrap(),
-            expected
-        );
-        assert_eq!(worker.checked_blocked, checked);
-        assert_eq!(worker.key_work_facts(), (checked as u64, 0));
-    }
-    assert_eq!(
-        worker.step(&graph, &changed, &mut turn, &work).unwrap(),
-        KeyWorkerStep::Blocked
-    );
-    assert_eq!(worker.key_work_facts(), (3, 0));
-
-    for mut task in eager {
-        assert_eq!(task.advance(1, &work).unwrap(), StepAdvance::Done);
-        let mut completed = task.finish().unwrap();
-        graph.complete(&mut completed, &work).unwrap();
-    }
-    changed.notify_observers();
-    let mut finished = false;
-    for _ in 0..1_000_000 {
-        if worker.step(&graph, &changed, &mut turn, &work).unwrap() == KeyWorkerStep::Finished {
-            finished = true;
-            break;
-        }
-    }
-    assert!(finished);
-    assert!(worker.key_work_facts().1 > 0);
-    assert_eq!(worker.retained(), 0);
-    assert!(graph.take_ready(&work).unwrap().is_some());
-    assert!(graph.take_ready(&work).unwrap().is_none());
-}
-
-#[test]
-fn one_row_page_claims_and_original_failure_precedes_cursor_drop() {
+fn one_row_steps_progress_and_an_original_failure_precedes_the_retained_task() {
     let (owner, tracker) = fixture();
     let work = work(owner.as_ref(), &tracker, &Control);
     let (graph, _) = captured_graph(&[vec![Some(3); 1024]], true, &work);
     let changed = Observable::new();
-    let mut worker = KeyBuildWorker::new(&work, test_contract);
+    let mut worker = KeyBuildWorker::default();
     let mut turn = turn_with_pages(1);
-    assert_eq!(
-        worker.step(&graph, &changed, &mut turn, &work).unwrap(),
-        KeyWorkerStep::Progressed
-    );
-    assert_eq!(worker.retained(), 1);
+    let mut steps = 0;
+    while worker.retained() == 0 {
+        assert_eq!(
+            worker.step(&graph, &changed, &mut turn, &work).unwrap(),
+            KeyWorkerStep::Progressed
+        );
+        steps += 1;
+        assert!(
+            steps <= 1025,
+            "every step routes a row until a partition starts"
+        );
+    }
     let cause: ExecutionFailure = novarocks_functions::KernelFailure::DeadlineExceeded.into();
     assert_eq!(graph.fail(cause.clone()), cause);
     drop(worker);
@@ -355,29 +184,21 @@ fn one_row_page_claims_and_original_failure_precedes_cursor_drop() {
     }
 }
 
-struct RefuseRetainedBacking<'a> {
-    original: &'a dyn InputConstructionOwner,
-    backing: Layout,
-    refused: AtomicUsize,
-}
+struct RefuseAll<'a>(&'a dyn InputConstructionOwner);
 
-impl InputConstructionOwner for RefuseRetainedBacking<'_> {
+impl InputConstructionOwner for RefuseAll<'_> {
     fn storage_lifetime(&self) -> ValueTypeStorageLifetime {
-        self.original.storage_lifetime()
+        self.0.storage_lifetime()
     }
 
-    fn request(&self, layout: Layout) -> Result<(), ConstructionFailure> {
-        if layout == self.backing {
-            self.refused.fetch_add(1, Ordering::Relaxed);
-            return Err(ConstructionFailure::Control(
-                CompileControlError::ResourceExhausted,
-            ));
-        }
-        self.original.request(layout)
+    fn request(&self, _: Layout) -> Result<(), ConstructionFailure> {
+        Err(ConstructionFailure::Control(
+            CompileControlError::ResourceExhausted,
+        ))
     }
 
     fn observe_opaque_upper_bound(&self, bytes: usize) -> Result<(), ConstructionFailure> {
-        self.original.observe_opaque_upper_bound(bytes)
+        self.0.observe_opaque_upper_bound(bytes)
     }
 
     fn observe(
@@ -386,37 +207,30 @@ impl InputConstructionOwner for RefuseRetainedBacking<'_> {
         path: &[ArrayPathStep],
         step: ArrayNormalizationStep<'_>,
     ) -> Result<(), ConstructionFailure> {
-        self.original.observe(occurrence, path, step)
+        self.0.observe(occurrence, path, step)
     }
 }
 
 #[test]
-fn retained_backing_refusal_precedes_drop_of_the_new_claim() {
+fn a_refused_allocation_fails_the_graph_and_wakes_waiting_drivers() {
     let (owner, tracker) = fixture();
     let normal = work(owner.as_ref(), &tracker, &Control);
     let (graph, _) = captured_graph(&[vec![Some(3); 1024]], true, &normal);
     let changed = Observable::new();
-    let mut worker = KeyBuildWorker::new(&normal, test_contract);
-    let growth =
-        novarocks_scalar_types::owned_resources::vec::push_growth(&worker.retained).unwrap();
-    let denying = RefuseRetainedBacking {
-        original: owner.as_ref(),
-        backing: growth.requested_backing.unwrap(),
-        refused: AtomicUsize::new(0),
-    };
-    let refused = work(&denying, &tracker, &Control);
-    let mut turn = turn_with_pages(2);
+    let generation = changed.generation();
+    let mut worker = KeyBuildWorker::default();
+    let refusing = RefuseAll(owner.as_ref());
+    let refused = work(&refusing, &tracker, &Control);
     let cause = ExecutionFailure::from(ConstructionFailure::Control(
         CompileControlError::ResourceExhausted,
     ));
 
     assert_eq!(
-        error(worker.step(&graph, &changed, &mut turn, &refused)),
+        error(worker.step(&graph, &changed, &mut turn_with_pages(2), &refused)),
         cause
     );
-    assert_eq!(denying.refused.load(Ordering::Relaxed), 1);
-    assert_eq!(worker.claim_phases().len(), 1);
-    assert_eq!(worker.retained(), 0);
+    assert_eq!(worker.key_work_facts(), (0, 0));
+    assert_ne!(changed.generation(), generation);
     assert_eq!(error(graph.claim(&normal)), cause);
     assert_eq!(error(graph.take_ready(&normal)), cause);
 }
@@ -453,8 +267,7 @@ fn key_worker_cancel_retires_multiple_original_build_tasks_without_publication()
         &controlled,
     );
     let changed = Observable::new();
-    let mut workers: [_; 3] =
-        std::array::from_fn(|_| KeyBuildWorker::new(&controlled, test_contract));
+    let mut workers: [_; 3] = std::array::from_fn(|_| KeyBuildWorker::default());
     for _ in 0..10_000 {
         for worker in &mut workers {
             let mut turn = turn_with_pages(1);
@@ -524,7 +337,8 @@ fn key_worker_cancel_retires_multiple_original_build_tasks_without_publication()
 }
 
 // A retained Hash partition must resume before the worker claims more work.
-// Use the actual Task pool, and compare every assignment after releasing it.
+// Use the actual Task pool, let another driver build the other partitions, and
+// count every pair after releasing it.
 #[test]
 fn hash_partition_keeps_its_claim_and_original_balance_when_repolled() {
     let pressure = crate::exec::pipeline::PressureTask::new(64 << 20);
@@ -538,7 +352,8 @@ fn hash_partition_keeps_its_claim_and_original_balance_when_repolled() {
     let work = work(owner.as_ref(), &tracker, &Control);
     let (graph, _) = captured_graph(&[(0..4096).map(Some).collect()], true, &work);
     let changed = Observable::new();
-    let mut worker = KeyBuildWorker::new(&work, test_contract);
+    let mut worker = KeyBuildWorker::default();
+    let mut other = KeyBuildWorker::default();
     let advance = |worker: &mut KeyBuildWorker| {
         pressure.growth_step(|ctx| {
             let publication = ctx.publication_memory();
@@ -567,17 +382,28 @@ fn hash_partition_keeps_its_claim_and_original_balance_when_repolled() {
             ));
             let posted = pool.outstanding_growth_bytes() - background.remaining_bytes();
             assert!(posted > 0);
-            let original = (worker.claim_phases().len(), worker.next, worker.retained());
-            assert!(worker.resume_growth);
+            let original = (worker.claim_phases().len(), worker.retained());
+            assert_eq!(original.1, 1);
             assert!(advance(&mut worker).1.is_some());
-            assert_eq!(
-                original,
-                (worker.claim_phases().len(), worker.next, worker.retained())
-            );
+            assert_eq!(original, (worker.claim_phases().len(), worker.retained()));
             assert_eq!(
                 (pool.outstanding_growth_bytes() - background.remaining_bytes()),
                 posted
             );
+            if !parked {
+                let mut turn = turn_with_pages(4096);
+                while other.step(&graph, &changed, &mut turn, &work).unwrap()
+                    != KeyWorkerStep::Blocked
+                {}
+                assert!(
+                    other
+                        .claim_phases()
+                        .iter()
+                        .all(|phase| phase == "HashBuild")
+                );
+                assert!(!other.claim_phases().is_empty());
+                assert!(graph.take_ready(&work).unwrap().is_none());
+            }
             pool.publish_capacity_bytes(original_capacity);
             pressure.pump.dispatch();
             parked = true;
@@ -593,10 +419,7 @@ fn hash_partition_keeps_its_claim_and_original_balance_when_repolled() {
     );
     let (_, assignments) = graph.take_ready(&work).unwrap().unwrap().into_parts();
     assert_eq!(
-        assignments
-            .iter()
-            .map(|chunk| chunk.matches().len())
-            .sum::<usize>(),
+        assignments.iter().map(|pairs| pairs.len()).sum::<usize>(),
         4096
     );
     drop(background);

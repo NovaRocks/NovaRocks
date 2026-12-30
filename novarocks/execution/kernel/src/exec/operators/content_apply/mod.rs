@@ -44,8 +44,8 @@ use crate::{
         hash_table::{
             allocation::{AggregateAllocator, AggregateVec},
             key_index::{
-                BulkAssignments, BulkKey, BulkMatch, BulkReady, BulkWork, CapturedPageId,
-                ExportedKeys, IndexView, KeyEquality, KeyInput, KeySpec, PreparedKeyBatch,
+                BulkAssignments, BulkKey, BulkReady, BulkWork, CapturedPageId, ExportedKeys,
+                IndexView, KeyEquality, KeyInput, KeySpec, PreparedKeyBatch,
             },
         },
         pipeline::driver_step::DriverStep,
@@ -326,27 +326,20 @@ impl WeightFinalizer {
             });
         }
         while self.range != self.assignments.range_count() {
-            let assignment = self.assignments.range(self.range)?;
-            if assignment.matches().is_empty() {
+            let pairs = self.assignments.range(self.range)?;
+            if pairs.len() == 0 {
                 if ctx.step_work().take(limit, 1) == 0 {
                     return Ok(false);
                 }
                 work.control.checkpoint(0)?;
             }
-            while let Some(found) = assignment.matches().get(self.offset) {
+            for (row, key) in pairs.pairs(self.offset) {
                 if ctx.step_work().take(limit, 1) == 0 {
                     return Ok(false);
                 }
                 work.control.checkpoint(0)?;
-                let BulkMatch::Found(key) = found else {
-                    return Err(contract("content equality failed to admit a captured row"));
-                };
-                let offset = assignment
-                    .start()
-                    .checked_add(self.offset)
-                    .ok_or_else(arithmetic)?;
-                let weight = self.weights.weight(assignment.page(), offset)?;
-                let ordinal = self.keys.ordinal(*key)?;
+                let weight = self.weights.weight(pairs.page(), row)?;
+                let ordinal = self.keys.ordinal(key)?;
                 let net = &mut self.keys.values[ordinal].net;
                 *net = add_weight(*net, weight)?;
                 self.offset += 1;
