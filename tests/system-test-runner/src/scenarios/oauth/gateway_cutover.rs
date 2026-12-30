@@ -26,8 +26,8 @@ use crate::{
     scenarios::declarations::{DOCKER_ENVIRONMENT, EXPLICIT_DISTRIBUTED},
 };
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::reference_inputs::ReferenceInput;
 use novarocks_cluster_harness::CrossProcessCluster;
+use novarocks_cluster_harness::reference_inputs::ReferenceInput;
 use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use std::fs;
 use std::{path::Path, sync::Mutex, time::Instant};
@@ -163,7 +163,9 @@ fn record(fixture: &Fixture, cluster: &mut CrossProcessCluster, stage: &str) -> 
 
 fn settle(result: Result<()>, cleanup: Result<()>) -> Result<()> {
     match (result, cleanup) {
-        (Err(error), Err(close)) => Err(error.context(format!("additional cleanup failure: {close:#}"))),
+        (Err(error), Err(close)) => {
+            Err(error.context(format!("additional cleanup failure: {close:#}")))
+        }
         (outcome, Ok(())) | (Ok(()), outcome) => outcome,
     }
 }
