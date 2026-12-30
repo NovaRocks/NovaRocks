@@ -79,6 +79,7 @@ SQL 只接受 JWT 时，也可以单独让网页使用密码。设置 `web-ui.au
 | 页面 | 需要的权限 |
 |---|---|
 | 首页统计、节点列表 | 登录即可，内容不含查询 ID、用户或 SQL |
+| 节点详情 | 登录即可，其中的查询 ID 按查看权限过滤 |
 | 查询列表和详情 | 自己的查询，以及[查询规则](../security/access.md)授予 `view` 的查询 |
 | 终止按钮 | 自己的查询，以及授予 `kill` 的查询 |
 
@@ -113,6 +114,23 @@ curl -fsS -H 'X-Trino-User: root' "$FE/v1/query/$QID"
 
 查询结束后，页面可能继续刷新一小段时间，等待最后的统计。缺失的统计最晚在 `query.remote-task.max-error-duration` 约定的清理期限后放弃，期限调长时等待也会变长。SQL 客户端不受影响。
 
+## 节点详情
+
+在 Workers 里点开一个节点，可以看它的处理器、CPU、内存和正在占用内存的查询。FE 每次刷新都向该 BE 读取一次，没有人打开页面时不读取。
+
+| 页面标签 | 在 NovaRocks 中的含义 |
+|---|---|
+| Heap memory | 进程内存上限 |
+| Heap utilization | 内存分配器占用的常驻内存与上限之比 |
+| Non-Heap memory used | 分配器以外的常驻内存 |
+| Process CPU utilization | 该进程在两次读取之间的平均占用，占满全部处理器为 100% |
+| System CPU utilization | 整台机器在同一时间段的平均占用。容器中也按宿主机计算 |
+| Memory usage | BE 的查询内存池。FE 没有查询内存池，不显示这一块 |
+
+- 查询列表只显示你有权查看的查询，其余查询仍计入总量。各行之和因此可能小于总量。执行详情因内存不足被放弃的查询也只计入总量。
+- 多人同时打开同一节点时，CPU 按相邻两次读取计算，时间段会更短。
+- 节点失联或读取失败时返回 503，节点已离开时返回 404。
+
 ## 与 Trino 484 的差异
 
 | 位置 | 表现 |
@@ -120,7 +138,9 @@ curl -fsS -H 'X-Trino-User: root' "$FE/v1/query/$QID"
 | 查询的 Live plan 和 Splits | 始终提示稍后出现 |
 | 查询的 Stage performance | 显示 `Stage not found.` |
 | 查询概览底部 | 没有阶段信息 |
-| 节点的状态和线程 | 返回 501。单台读数看该进程的[指标](observations.md) |
+| 节点详情的 Heap、Non-Heap | 不是 JVM 内存，含义见[节点详情](#节点详情) |
+| 节点详情的 Capture Snapshot | 提示 501。NovaRocks 没有 Java 线程 |
+| 节点详情的查询列表 | 只列有权查看的查询 |
 | 相同的引用对象 | 只列一次 |
 | JSON 标签 | 不含行过滤、列掩码和视图正文 |
 

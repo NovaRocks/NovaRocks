@@ -468,8 +468,9 @@ code-anchors:
 - [ADR-0459](ADR-0459-plan-file-cache-pages-before-range-dispatch.md) — 先按原请求合并页缺口，再经现有窗口派发并独立确认回源与交付（active）
 - [ADR-0454](ADR-0454-share-immutable-iceberg-metadata-per-role.md) — 角色共享容量，FE 按已授权的不可变文件复用 Iceberg 元数据（active）
 - [ADR-0453](ADR-0453-count-physical-input-at-reader-delivery.md) — 读者按新取得的字节计物理输入，共享缓存交付和回源独立观察（active，部分替代 ADR-0416）
-- [ADR-0452](ADR-0452-report-statement-progress-and-usage-from-the-original-statement.md) — 系统表、详情、分页和集群首页的语句进展与用量由谁提供，结束、裁剪和迟到报告后怎样保持一致（active，补充 ADR-0312、ADR-0416、ADR-0432）
+- [ADR-0452](ADR-0452-report-statement-progress-and-usage-from-the-original-statement.md) — 系统表、详情、分页和集群首页的语句进展与用量由谁提供，结束、裁剪和迟到报告后怎样保持一致（active，ADR-0463 替代裁决 9 的节点状态部分，补充 ADR-0312、ADR-0416、ADR-0432）
 - [ADR-0462](ADR-0462-describe-client-queries-from-facts-fixed-on-the-original-statement.md) — 网页的查询列表和详情由哪些事实组成，何时定稿，`infoUri` 指向哪里（active，部分替代 ADR-0312 裁决 1 的链接部分，补充 ADR-0452）
+- [ADR-0463](ADR-0463-read-node-details-on-demand-and-name-process-memory-as-heap.md) — 网页的节点详情由谁读取，没有 JVM 时堆字段填什么，谁能看到节点上的查询（active，部分替代 ADR-0452 裁决 9，补充 ADR-0341、ADR-0432）
 - [ADR-0416](ADR-0416-accumulate-task-cpu-and-physical-input-on-the-original-statement.md) — 运行、逻辑终态与停止如何共同计入原语句的线程 CPU 和物理输入（active，ADR-0453 调整物理输入来源，保留 CPU、Task 归集和原语句补差）
 - [ADR-0308](ADR-0308-statement-execution-statistics-follow-original-task-work.md) — 语句统计如何消费实际 Task 运行与收敛，原结算如何决定成功与错误终页的交付时序（active，部分替代 ADR-0203、ADR-0217）（ADR-0335 部分替代，保留原执行统计和终页呈现）
 - [ADR-0237](ADR-0237-pure-logical-execution-and-original-host-custody.md) — 逻辑执行与 attempt 为何由两个纯核心决定，如何区分结果交付和实际退出（active，[ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md) 替代裁决 5 至 9 的 FE 宿主机制，保留纯决定和交付责任。替换轮次的决定和宿主职责由 ADR-0329 部分替代；部分替代 ADR-0198 的异步逻辑 actor 妥协及 ADR-0230 的桥，其余业务、协议与原传输规则保留）（ADR-0335 部分替代，保留纯决定与原宿主职责）（[ADR-0340](ADR-0340-query-failure-isolation-and-bounded-waits.md) 部分替代，允许移交 FE 本地清理，保留纯决定与原工作凭证）
@@ -714,8 +715,9 @@ normalizer、AST mutation或printer生成的内部表示。运行期可以按请
 
 ### runtime-role
 
-- [ADR-0452](ADR-0452-report-statement-progress-and-usage-from-the-original-statement.md) — 系统表、详情、分页和集群首页的语句进展与用量由谁提供，结束、裁剪和迟到报告后怎样保持一致（active，补充 ADR-0312、ADR-0416、ADR-0432）
+- [ADR-0452](ADR-0452-report-statement-progress-and-usage-from-the-original-statement.md) — 系统表、详情、分页和集群首页的语句进展与用量由谁提供，结束、裁剪和迟到报告后怎样保持一致（active，ADR-0463 替代裁决 9 的节点状态部分，补充 ADR-0312、ADR-0416、ADR-0432）
 - [ADR-0462](ADR-0462-describe-client-queries-from-facts-fixed-on-the-original-statement.md) — 网页的查询列表和详情由哪些事实组成，何时定稿，`infoUri` 指向哪里（active，部分替代 ADR-0312 裁决 1 的链接部分，补充 ADR-0452）
+- [ADR-0463](ADR-0463-read-node-details-on-demand-and-name-process-memory-as-heap.md) — 网页的节点详情由谁读取，没有 JVM 时堆字段填什么，谁能看到节点上的查询（active，部分替代 ADR-0452 裁决 9，补充 ADR-0341、ADR-0432）
 - [ADR-0432](ADR-0432-serve-the-trino-web-ui-from-the-coordinator.md) — 浏览器界面由谁提供，界面登录与 SQL 认证共用什么，查询权限在何时判断（active，补充 ADR-0334、ADR-0357、ADR-0362）
 - [ADR-0420](ADR-0420-apply-row-filters-and-column-masks-at-relation-boundaries.md) — 行过滤和列掩码在哪一层求值，受影响的物化结果何时能复用（active，部分替代 ADR-0398 裁决 6）
 - [ADR-0407](ADR-0407-authorize-materialized-view-refreshes-as-the-caller.md) — 刷新物化视图从谁的权限开始，经过嵌套视图时检查到哪一层（active，部分替代 ADR-0398）

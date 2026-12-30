@@ -221,10 +221,11 @@ SQL client
   提供浏览器页面、界面登录与会话，业务处理器用 `QueryAccess` 取得本次请求的组和策略。
   `novarocks/server/process/src/deployment_config/web_ui.rs` 准备唯一的 `PreparedWebUi`，
   `novarocks/server/coordinator/src/server.rs::start_management_with_web_ui_business` 把它接到两个主监听。
-  `novarocks/server/coordinator/src/server/web_ui.rs::monitor_routes` 提供首页统计、节点列表和版本五个接口，读取器后装，
+  `novarocks/server/coordinator/src/server/web_ui.rs::monitor_routes` 提供首页统计、节点列表和版本三个接口，读取器后装，
   累计与活动语句在 `novarocks/query/statements/src/query_control/client_lifecycle/summary.rs` 的登记锁内一起读取。
   `novarocks/server/coordinator/src/server/web_ui/query.rs` 提供查询列表、详情和终止，数据来自登记时冻结的会话、检查后公开的引用
   和原语句用量，见 [ADR-0462](docs/adr/ADR-0462-describe-client-queries-from-facts-fixed-on-the-original-statement.md)。
+  `novarocks/server/coordinator/src/server/web_ui/node.rs` 在打开节点页时用 `GetNodeStatus` 读取一次，内存池取现有样本并按查询权限过滤，见 [ADR-0463](docs/adr/ADR-0463-read-node-details-on-demand-and-name-process-memory-as-heap.md)。
   安装根有 `web-ui/` 时 FE 启用界面，`infoUri` 随之指向页面，原生详情始终在 `/v1/query/{id}`。见 [ADR-0432](docs/adr/ADR-0432-serve-the-trino-web-ui-from-the-coordinator.md)。
 
 - `novarocks/server/process/src/roles/{coordinator,worker}.rs` 与 `supervisor/final_stop.rs`
