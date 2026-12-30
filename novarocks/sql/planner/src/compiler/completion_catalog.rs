@@ -1153,7 +1153,21 @@ impl<'a> CatalogNeedCollector<'a> {
                 return Ok(());
             }
         }
+        let discovery = if self.qualification_requests.is_some()
+            && name
+                .parts
+                .last()
+                .is_some_and(|part| part.value.eq_ignore_ascii_case("iceberg_tables"))
+        {
+            self.resolve_name_parts(view.parts())
+                .ok()
+                .filter(|r| r.namespace == "system" && r.table == "iceberg_tables")
+                .and_then(|r| CatalogName::try_from_canonical(&r.catalog).ok())
+        } else {
+            None
+        };
         if let Some(catalogs) = &mut self.qualification_requests {
+            catalogs.extend(discovery);
             if let Some(instance) = super::quoted_metadata_catalog_candidate(
                 name,
                 self.current_catalog,
@@ -1197,7 +1211,8 @@ impl<'a> CatalogNeedCollector<'a> {
             }
             Err(error) => return Err(error),
         };
-        let system_table = crate::system_table::is_system_relation(
+        let system_table = is_system_relation(
+            self.qualifications,
             &relation.catalog,
             &relation.namespace,
             &relation.table,
@@ -1529,6 +1544,19 @@ struct ExpressionQueryCollector<'collector, 'scope, 'context> {
     collector: &'collector mut CatalogNeedCollector<'context>,
     scope: &'scope CteScope,
     error: Option<SqlCompileError>,
+}
+
+/// Keep an ordinary table named system.iceberg_tables accessible in other catalogs.
+fn is_system_relation(
+    qualifications: Option<&CatalogQualifications>,
+    catalog: &str,
+    schema: &str,
+    table: &str,
+) -> bool {
+    crate::system_table::is_system_table_name(catalog,schema) ||
+      (schema=="system" && table=="iceberg_tables" &&
+       CatalogName::try_from_canonical(catalog).ok().is_some_and(|name|
+            matches!(qualifications.and_then(|facts|facts.observation(&name)), Some(super::CatalogQualification::Ready{connector,..}) if connector.as_str()=="iceberg")))
 }
 
 fn bucket_catalog(name: &ast::ObjectName, default: Option<&str>) -> Option<CatalogName> {
@@ -2062,7 +2090,7 @@ impl FactBackedCatalog {
         let catalog_name = catalog
             .or(self.current_catalog.as_deref())
             .unwrap_or(novarocks_catalog_types::naming::DEFAULT_CATALOG);
-        if !crate::system_table::is_system_relation(catalog_name, database, table) {
+        if !is_system_relation(Some(&self.qualifications), catalog_name, database, table) {
             return Ok(None);
         }
         if let Some(version) = version {
