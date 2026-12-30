@@ -179,11 +179,11 @@ impl WebUiViewers for WebUi {
         _method: &axum::http::Method,
         _uri: &Uri,
         headers: &HeaderMap,
-    ) -> Result<WebUiViewer, Response> {
+    ) -> Result<(WebUiViewer, Vec<HeaderValue>), Response> {
         if self.uses_jwt(origin) {
-            return self.jwt_viewer(headers).await;
+            return self.jwt_viewer(headers).await.map(|viewer| (viewer, vec![]));
         }
-        self.prepared.local_viewer(headers).ok_or_else(|| {
+        self.prepared.local_viewer(headers).map(|viewer| (viewer, vec![])).ok_or_else(|| {
             (
                 StatusCode::UNAUTHORIZED,
                 [(header::WWW_AUTHENTICATE, "Trino-Form-Login")],

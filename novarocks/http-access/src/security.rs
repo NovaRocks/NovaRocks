@@ -93,7 +93,7 @@ impl WebUiViewer {
     }
 }
 
-/// A matched UI handler may run only after its own login mode admits the viewer.
+/// A matched UI handler receives the viewer. Cookie cleanup stays in the HTTP layer.
 #[async_trait::async_trait]
 pub trait WebUiViewers: Send + Sync {
     async fn viewer(
@@ -102,7 +102,7 @@ pub trait WebUiViewers: Send + Sync {
         method: &axum::http::Method,
         uri: &axum::http::Uri,
         headers: &HeaderMap,
-    ) -> Result<WebUiViewer, axum::response::Response>;
+    ) -> Result<(WebUiViewer, Vec<axum::http::HeaderValue>), axum::response::Response>;
 }
 
 /// Ordered distinct WWW-Authenticate values. Two Bearer methods can

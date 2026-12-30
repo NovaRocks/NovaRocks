@@ -294,7 +294,7 @@ async fn web_ui(mut request: Request, next: Next) -> Response {
         .extensions()
         .get::<axum::extract::OriginalUri>()
         .map_or(request.uri(), |original| &original.0);
-    let viewer = match viewers
+    let (viewer, cleanup) = match viewers
         .viewer(origin, request.method(), uri, request.headers())
         .await
     {
@@ -304,7 +304,11 @@ async fn web_ui(mut request: Request, next: Next) -> Response {
     request.headers_mut().remove(header::AUTHORIZATION);
     request.headers_mut().remove(header::COOKIE);
     request.extensions_mut().insert(viewer);
-    next.run(request).await
+    let mut response = next.run(request).await;
+    for cookie in cleanup {
+        response.headers_mut().append(header::SET_COOKIE, cookie);
+    }
+    response
 }
 
 fn is_forwarding_header(name: &header::HeaderName) -> bool {
