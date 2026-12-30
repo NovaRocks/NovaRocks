@@ -20,10 +20,10 @@
 -- 1. AVG over Int and Decimal inputs (output type follows analyzer).
 -- 2. MIN/MAX over numeric, string, and timestamp inputs.
 -- 3. NULL handling for AVG / MIN / MAX (whole group of NULLs).
--- 4. Incremental INSERT correctly updates AVG / MIN / MAX state.
+-- 4. Refresh after INSERT and DELETE preserves checked SUM and the original AVG scale.
 -- 5. DDL rejections: AVG(*) and MIN(*) arity, plus an unnamed MV output.
 -- MV is Iceberg-target (PROPERTIES('storage_engine'='iceberg')).
--- This is the native FE/BE owner case for first refresh plus incremental
+-- This is the native FE/BE owner case for first refresh plus subsequent
 -- aggregate-state persistence; Core's in-process test harness intentionally
 -- does not emulate the runtime-filter deployment/session lifecycle.
 
@@ -87,23 +87,35 @@ FROM measurements_mv
 ORDER BY k;
 
 -- query 8
+-- @skip_result_check=true
+DELETE FROM ice_rest.ns_${uuid0}.measurements WHERE v = 20;
+
+-- query 9
+-- @skip_result_check=true
+REFRESH MATERIALIZED VIEW measurements_mv;
+
+-- query 10
+-- @imv_equivalence_check=measurements_mv
+SELECT k, c_all, s_v, a_v, a_d FROM measurements_mv ORDER BY k;
+
+-- query 11
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 CREATE MATERIALIZED VIEW bad_avg_star AS SELECT k, AVG(*) AS invalid_avg FROM measurements GROUP BY k;
 
--- query 9
+-- query 12
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 CREATE MATERIALIZED VIEW bad_avg_string AS SELECT k, AVG(s) FROM measurements GROUP BY k;
 
--- query 10
+-- query 13
 -- The resolved AVG overload still requires a name in the persisted output.
 -- @expect_trino_error=MISSING_COLUMN_NAME,USER_ERROR
 CREATE MATERIALIZED VIEW unnamed_avg AS SELECT k, AVG(v) FROM measurements GROUP BY k;
 
--- query 11
+-- query 14
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 CREATE MATERIALIZED VIEW bad_min_star AS SELECT k, MIN(*) AS invalid_min FROM measurements GROUP BY k;
 
--- query 12
+-- query 15
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS measurements_mv;

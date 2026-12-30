@@ -84,6 +84,7 @@ fn gate_withdrawal_between_driver_snapshot_and_publication_is_not_a_failure() {
             .publish(
                 stream,
                 &ExchangeRetainedPayload::new(b"never sent".to_vec()),
+                2,
             )
             .unwrap(),
         GroupPublication::Withdrawn
@@ -214,7 +215,7 @@ fn the_last_local_call_wakes_every_waiter_even_if_its_captures_panic() {
             saw_idle
         });
         group
-            .publish(stream, &ExchangeRetainedPayload::new(b"one".to_vec()))
+            .publish(stream, &ExchangeRetainedPayload::new(b"one".to_vec()), 1)
             .unwrap();
         group.cancel();
         let (activity, done) = {

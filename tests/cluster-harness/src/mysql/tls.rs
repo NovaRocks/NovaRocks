@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Local-only TLS input for the explicit MySQL driver compatibility probe.
+//! Local-only TLS input for explicit MySQL deployments and driver probes.
 use super::{MySqlBatch, NativeRows, Resources, client};
 use anyhow::{Result, ensure};
 use novarocks_test_support::ManagedCommand;
@@ -74,7 +74,7 @@ impl MySqlTestTls {
 
 impl MySqlBatch {
     /// Resolve only an already-installed G0 image, never provision a new one.
-    pub fn start_driver_probe(
+    pub fn start_with_tls(
         repo: &Path,
         root: &Path,
         line: u8,

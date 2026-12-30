@@ -35,6 +35,7 @@ ORDER BY score DESC, id ASC
 LIMIT 2;
 
 -- query 2
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = 'RemoveRedundantSortUnderTopN';
 
 -- query 3
@@ -54,4 +55,5 @@ ORDER BY score DESC, id ASC
 LIMIT 2;
 
 -- query 4
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = '';

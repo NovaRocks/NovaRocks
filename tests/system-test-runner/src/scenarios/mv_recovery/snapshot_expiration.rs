@@ -556,7 +556,7 @@ fn terminal(result: &StatementResult, count: u64) -> Result<()> {
 
 fn seed(conn: &mut SqlSession, label: &str, properties: &str) -> Result<()> {
     conn.execute(format!(
-        "CREATE TABLE {label}_source(region VARCHAR,amount BIGINT) WITH (format_version=3)"
+        "CREATE TABLE {label}_source(region VARCHAR,amount DECIMAL(20,0)) WITH (format_version=3)"
     ))?;
     conn.execute(format!(
         "INSERT INTO {label}_source VALUES ('east',10), ('west',20)"
@@ -670,7 +670,7 @@ fn append(conn: &mut SqlSession, label: &str) -> Result<()> {
     Ok(())
 }
 fn properties(delete: bool, max: usize) -> String {
-    format!("extra_properties = MAP(ARRAY['{DELETE}','{MAX}'],ARRAY['{delete}','{max}'])")
+    format!("delete_after_commit_enabled = {delete}, max_previous_versions = {max}")
 }
 fn rotation(
     c: &ScenarioContext,

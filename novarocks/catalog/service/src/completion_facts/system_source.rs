@@ -25,7 +25,7 @@ use super::*;
 use crate::query_catalog::relation::observe_public_view;
 use novarocks_connector_api::connector::{
     ConnectorMetadataCpuPort, ConnectorOperationControl, DiscoveredColumn, DiscoveredRelation,
-    DiscoveryProjection, DiscoveryRelationKind,
+    DiscoveryProjection, DiscoveryRelationKind, ListedRelation,
 };
 use novarocks_connector_types::{
     CatalogName, ConnectorError, ConnectorErrorKind, ConnectorTableIdentity,
@@ -65,9 +65,11 @@ pub type Operation<R> = Pin<Box<dyn Future<Output = Response<R>> + Send>>;
 pub enum Response<R> {
     Names(Result<Vec<String>, SystemTableError>),
     MetadataNames(Result<MetadataNames, SystemTableError>),
+    Relations(Result<Option<Vec<ListedRelation>>, SystemTableError>),
     Discovery(Result<Option<Box<DiscoveredRelation>>, SystemTableError>),
     PublicView(Result<Option<Box<ConnectorCurrentView>>, SystemTableError>),
     Exists(Result<bool, SystemTableError>),
+    Prefetch(Result<(), SystemTableError>),
     // Keep the loaded row and the original cursor in the same response.
     Next(
         Box<dyn InventoryCursor<R>>,
@@ -668,6 +670,53 @@ impl<V: CatalogViews> StatementSystemTableSource for CoordinatorSystemTableFacts
         result.map(|value| value.map(|boxed| *boxed))
     }
 
+    async fn list_relations(
+        &self,
+        catalog: &str,
+        schemas: &[String],
+        columns: bool,
+    ) -> Result<Option<Vec<ListedRelation>>, SystemTableError> {
+        if catalog == novarocks_catalog_types::naming::DEFAULT_CATALOG {
+            return Ok(None);
+        }
+        let pin = self.pin(catalog)?;
+        let cpu = self.metadata_cpu(catalog, &pin)?;
+        let schemas = schemas.to_owned();
+        self.install(Box::pin(async move {
+            Response::Relations(
+                pin.list_relations(schemas, columns, cpu)
+                    .await
+                    .map_err(Into::into),
+            )
+        }))?;
+        let Response::Relations(result) = self.receive().await else {
+            panic!("original relation listing response")
+        };
+        result
+    }
+
+    async fn discover_listed_relation(
+        &self,
+        entry: ListedRelation,
+        projection: DiscoveryProjection,
+    ) -> Result<Option<DiscoveredRelation>, SystemTableError> {
+        let catalog = entry.identity.catalog_name.as_str();
+        let pin = self.pin(catalog)?;
+        let cpu = self.metadata_cpu(catalog, &pin)?;
+        self.install(Box::pin(async move {
+            Response::Discovery(
+                pin.discover_listed_relation(entry, projection, cpu)
+                    .await
+                    .map(|v| v.map(Box::new))
+                    .map_err(Into::into),
+            )
+        }))?;
+        let Response::Discovery(result) = self.receive().await else {
+            panic!("original listed relation response")
+        };
+        result.map(|value| value.map(|boxed| *boxed))
+    }
+
     async fn schema_names(
         &self,
         catalog: &str,
@@ -727,6 +776,26 @@ impl<V: CatalogViews> StatementSystemTableSource for CoordinatorSystemTableFacts
         }))?;
         let Response::Exists(result) = self.receive().await else {
             panic!("original namespace existence response");
+        };
+        result
+    }
+    async fn prefetch_table_columns(
+        &self,
+        catalog: &str,
+        schema: &str,
+        tables: Vec<String>,
+    ) -> Result<(), SystemTableError> {
+        let pin = self.pin(catalog)?;
+        let schema = schema.to_owned();
+        self.install(Box::pin(async move {
+            Response::Prefetch(
+                pin.prefetch_table_columns(&schema, tables)
+                    .await
+                    .map_err(Into::into),
+            )
+        }))?;
+        let Response::Prefetch(result) = self.receive().await else {
+            panic!("original column prefetch response")
         };
         result
     }

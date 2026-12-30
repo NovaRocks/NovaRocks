@@ -348,6 +348,8 @@ fn owned_finalization_runs_final_package_constants_parameters_and_cuts() {
             }
             2 => {
                 source.cuts.outbound = Box::from([OutboundFragmentCut {
+                    merge_keys: Box::default(),
+                    order: crate::ExchangeInputOrder::Unordered,
                     edge: EdgeId::new(u32::MAX),
                     kind: EdgeKind::Stream,
                     destination_fragment: FragmentId::new(42),

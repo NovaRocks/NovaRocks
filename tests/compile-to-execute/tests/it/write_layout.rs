@@ -193,6 +193,8 @@ fn sender_package() -> FragmentPackage {
     };
     let cuts = FragmentCuts {
         outbound: Box::new([OutboundFragmentCut {
+            merge_keys: Box::default(),
+            order: novarocks_physical_plan::ExchangeInputOrder::Unordered,
             edge,
             kind: EdgeKind::Stream,
             destination_fragment: receiver_id,

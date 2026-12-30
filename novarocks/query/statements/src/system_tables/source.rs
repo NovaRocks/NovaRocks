@@ -229,6 +229,24 @@ pub trait StatementSystemTableSource: Send + Sync {
         kind: Option<DiscoveryRelationKind>,
         projection: DiscoveryProjection,
     ) -> Result<Option<DiscoveredRelation>, SystemTableError>;
+    async fn list_relations(
+        &self,
+        _catalog: &str,
+        _schemas: &[String],
+        _columns: bool,
+    ) -> Result<Option<Vec<novarocks_connector_api::connector::ListedRelation>>, SystemTableError>
+    {
+        Ok(None)
+    }
+    async fn discover_listed_relation(
+        &self,
+        _entry: novarocks_connector_api::connector::ListedRelation,
+        _projection: DiscoveryProjection,
+    ) -> Result<Option<DiscoveredRelation>, SystemTableError> {
+        Err(SystemTableError::Internal(
+            "Missing listed relation source".into(),
+        ))
+    }
     async fn schema_names(
         &self,
         catalog: &str,
@@ -240,6 +258,14 @@ pub trait StatementSystemTableSource: Send + Sync {
         schema: &str,
         context: &ConnectorRequestContext,
     ) -> Result<bool, SystemTableError>;
+    async fn prefetch_table_columns(
+        &self,
+        _catalog: &str,
+        _schema: &str,
+        _tables: Vec<String>,
+    ) -> Result<(), SystemTableError> {
+        Ok(())
+    }
     async fn table_names(
         &self,
         catalog: &str,

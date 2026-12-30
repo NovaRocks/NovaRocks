@@ -18,7 +18,7 @@
 //! Cost model for physical operators in the Cascades optimizer.
 //!
 //! Search and extraction use per-operator CPU, memory and network estimates.
-//! Joins charge build copies. Only exchanges charge for moving their inputs.
+//! Joins charge build copies. Exchanges, including ordered TopN edges, charge for transfers.
 
 use super::memo::TotalCost;
 use super::operator::HashJoinBuildSide;
@@ -802,6 +802,74 @@ fn input_cpu_own_memory(input: &CostInput<'_>) -> KnownCosts {
     }
 }
 
+/// Price the executable stages, independently of whether the partial was
+/// introduced in the memo or will be attached during fragment construction.
+pub(crate) fn distributed_topn_cost(
+    input: &CostInput<'_>,
+    topn: &super::operator::TopNOp,
+    workers: Option<f64>,
+) -> CostEstimate {
+    use super::operator::TopNPhase;
+    let stats = input.child_stats[0];
+    let rows = cost_row_count(stats);
+    let width = cost_row_width(stats);
+    let prefix = topn
+        .limit
+        .filter(|_| !topn.with_ties)
+        .map_or(rows, |k| k as f64 + topn.offset.unwrap_or(0) as f64);
+    let final_request = topn.phase == TopNPhase::Final;
+    let paired = final_request && topn.is_split;
+    // With no observed worker count, the existing cluster cost profile
+    // supplies only a planning estimate. Do not turn it into a row bound.
+    let producers = workers.unwrap_or(input.options.backend_factor);
+    let candidates = rows.min(prefix * producers).max(1.);
+    let mut cost = if paired {
+        CostEstimate::default()
+    } else {
+        CostEstimate {
+            cpu_cost: rows
+                * rows.min(prefix).max(1.).log2().max(1.)
+                * input.options.topn_cost_factor,
+            memory_cost: candidates * width,
+            network_cost: 0.,
+            known: KnownCosts {
+                cpu: stats.rows_known(),
+                memory: stats.bytes_known(),
+                network: true,
+            },
+        }
+    };
+    if final_request && topn.with_ties {
+        // The gather feeds a rank-based final TopN. All candidates may tie.
+        let mut receiver = compute_cost_estimate(input);
+        receiver.network_cost = candidates * width;
+        receiver.known.network = stats.bytes_known();
+        cost = cost.add_sanitized(&receiver);
+    } else if final_request {
+        let heads = candidates.min(producers).max(1.);
+        let consumed = candidates.min(prefix);
+        let bytes = candidates * width;
+        let transfer_and_merge = CostEstimate {
+            // The fused receiver builds one cursor per declared source,
+            // then advances the active heads. Charge that startup here,
+            // rather than the fixed penalty for a standalone redistribution
+            // enforcer. Candidate bytes still cross this edge exactly once.
+            cpu_cost: (producers + consumed * heads.log2().max(1.))
+                * input.options.topn_cost_factor
+                + cost_row_count(input.own_stats) * 0.001,
+            memory_cost: heads * width + bytes * 0.05,
+            network_cost: bytes,
+            known: KnownCosts {
+                cpu: stats.rows_known() && input.own_stats.rows_known(),
+                memory: stats.bytes_known(),
+                network: stats.bytes_known(),
+            },
+        };
+        cost = cost.add_sanitized(&transfer_and_merge);
+    }
+    cost.sanitized()
+}
+
 pub(crate) fn compute_cost_estimate(input: &CostInput<'_>) -> CostEstimate {
     match input.op {
         Operator::PhysicalScan(scan) => estimate_scan_cost_estimate(input, scan),
@@ -861,25 +929,32 @@ pub(crate) fn compute_cost_estimate(input: &CostInput<'_>) -> CostEstimate {
             estimate
         }
         Operator::PhysicalTopN(topn) => {
-            let input_rows = input
+            let input_stats = input
                 .child_stats
                 .first()
-                .map(|stats| cost_row_count(stats))
-                .unwrap_or_else(|| cost_row_count(input.own_stats));
-            let k = match (topn.limit, topn.offset) {
-                (Some(limit), Some(offset)) => {
-                    ((limit as f64) + (offset as f64)).min(input_rows).max(1.0)
-                }
-                (Some(limit), None) => (limit as f64).min(input_rows).max(1.0),
-                _ => input_rows,
-            };
+                .copied()
+                .unwrap_or(input.own_stats);
+            let rows = cost_row_count(input_stats);
+            let prefix = topn
+                .limit
+                .filter(|_| !topn.with_ties)
+                .map(|k| k as f64 + topn.offset.unwrap_or(0) as f64);
+            let held = prefix.map_or(rows, |k| k.min(rows).max(1.));
+            // A saturated heap reads the finite prefix and the source width.
+            // An unsaturated or unbounded heap also depends on source rows.
+            let known_memory = input_stats.bytes_known()
+                || (prefix.is_some_and(|k| k <= rows) && input_stats.payload_width_known());
             CostEstimate {
                 cpu_cost: finite_non_negative_cost(
-                    input_rows * k.log2().max(1.0) * input.options.topn_cost_factor,
+                    rows * held.log2().max(1.0) * input.options.topn_cost_factor,
                 ),
-                memory_cost: safe_compute_size(input.own_stats),
+                memory_cost: finite_non_negative_cost(held * cost_row_width(input_stats)),
                 network_cost: 0.0,
-                known: input_cpu_own_memory(input),
+                known: KnownCosts {
+                    cpu: input_stats.rows_known(),
+                    memory: known_memory,
+                    network: true,
+                },
             }
         }
         Operator::PhysicalLimit(_) | Operator::PhysicalAssertOneRow(_) => CostEstimate {

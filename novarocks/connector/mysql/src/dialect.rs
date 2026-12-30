@@ -26,6 +26,7 @@ use crate::Value;
 /// discovery owns the translation from server metadata to these declarations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NativeType {
+    Other(String),
     Int,
     BigInt,
     UnsignedBigInt,
@@ -39,6 +40,7 @@ pub enum NativeType {
 pub enum Conversion {
     Identity,
     RoundHalfUp { scale: u8 },
+    Decimal { scale: u8, rounding: &'static str },
     ZeroDateToNull,
     ToVarchar,
 }

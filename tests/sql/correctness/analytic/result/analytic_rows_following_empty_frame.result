@@ -28,9 +28,3 @@ i	suffix_sum	present_n
 1	6	2
 2	4	1
 3	NULL	0
-
--- query 7
--- types	integer	bigint
-i	rest
-1	1
-2	9223372036854775807

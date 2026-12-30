@@ -65,3 +65,9 @@ SHOW TABLES FROM lake.demo_shop LIKE 's';
 5. 若写入后连接中断，先核对[提交状态](../connectors/iceberg/lake-publication.md)和现有快照。不要凭客户端报错重发写入或手工删除已上传的文件。
 
 本例检验 S3 协议的本地路径式寻址。原生 OSS 的接口边界见[协议和身份](properties.md)，云上网络、授权和服务端策略需在目标部署独立验证。
+
+### 核对 FE 元数据复用
+
+对同一张已写入数据的表连续执行两次需要读取列值的查询。比较同一 FE 的 `/metrics` 中 `novarocks_file_system_cache_bytes`，按 `manager="memory"` 和目录名筛选。冷读时 `kind="external"` 增加，重复查询可复用的清单使 `kind="cache"` 增加。用 `novarocks_file_system_cache_operations` 区分命中、未命中、填充、旁路和失败。节点共享容量、当前保留字节、扩读与逐出次数见 `novarocks_file_system_cache_manager`，不要按目录累加共享容量。
+
+表头仍按请求观察，REST 内联的表信息不会计作文件命中。改变快照后核对新结果，只有仍被引用的不可变文件才能继续使用。禁用时使用独立目录做对照，确认结果相同。BE 的物理扫描量及实际回源量独立记录。

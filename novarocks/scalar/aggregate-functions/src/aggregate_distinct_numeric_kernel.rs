@@ -128,7 +128,14 @@ impl PreparedAggregateKernel for DistinctNumericKernel {
                 invalid("allocation-tracked numeric DISTINCT requires a host allocator")
             })?;
             work.step()?;
-            NumericDistinctState::new(host)
+            let state = NumericDistinctState::new(host)?;
+            if self.operation == DistinctOperation::Sum && self.output_type() == &DataType::Int64 {
+                let width = core::numeric_key_width(self.source_type())
+                    .map_err(core::DistinctComputationError::into_kernel_failure)?;
+                Ok(state.preserve_order(width))
+            } else {
+                Ok(state)
+            }
         })
     }
     fn prepare_update<'a>(
@@ -402,7 +409,6 @@ pub(super) fn validate_contract(
             | DataType::Int16
             | DataType::Int32
             | DataType::Int64
-            | DataType::Float32
             | DataType::Float64,
             DistinctOperation::Avg,
         ) => DataType::Float64,
@@ -410,7 +416,8 @@ pub(super) fn validate_contract(
             DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64,
             DistinctOperation::Sum,
         ) => DataType::Int64,
-        (DataType::Float32 | DataType::Float64, DistinctOperation::Sum) => DataType::Float64,
+        (DataType::Float32, _) => DataType::Float32,
+        (DataType::Float64, DistinctOperation::Sum) => DataType::Float64,
         (ty @ DataType::Decimal128(..), op) => novarocks_scalar_types::canonical_agg_decimal_type(
             if op == DistinctOperation::Avg {
                 "avg"

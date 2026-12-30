@@ -61,7 +61,17 @@ EXPLAIN (TYPE DISTRIBUTED, FORMAT JSON)
 SELECT k FROM ${case_db}.explain_logical_l ORDER BY k DESC NULLS FIRST;
 
 -- @skip_result_check=true
+-- @result_contains="name":"RemoteMerge"
+-- @result_contains="name":"TopNPartial"
+-- @result_contains="name":"Limit"
+-- @result_contains="step":"FINAL"
+-- @result_contains="offset":"1"
+EXPLAIN (TYPE DISTRIBUTED, FORMAT JSON)
+SELECT k FROM ${case_db}.explain_logical_l ORDER BY k DESC NULLS FIRST OFFSET 1 LIMIT 2;
+
+-- @skip_result_check=true
 -- @result_contains="withTies":"true"
+-- @result_not_contains="name":"RemoteMerge"
 -- @result_contains="count":"1"
 EXPLAIN (FORMAT JSON)
 SELECT k FROM ${case_db}.explain_logical_l ORDER BY k FETCH FIRST 1 ROW WITH TIES;

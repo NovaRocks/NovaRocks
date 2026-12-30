@@ -41,6 +41,7 @@ pub enum AggMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum TopNPhase {
     Partial,
+    Local,
     #[default]
     Final,
 }

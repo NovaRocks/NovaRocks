@@ -24,7 +24,7 @@
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.ns_${uuid0};
 USE ice_rest.ns_${uuid0};
-CREATE TABLE orders (id BIGINT NOT NULL, region VARCHAR, day VARCHAR, amount BIGINT)
+CREATE TABLE orders (id BIGINT NOT NULL, region VARCHAR, day VARCHAR, amount DECIMAL(20,0))
 WITH (format_version = 3);
 INSERT INTO orders VALUES (1, 'east', 'd1', 10), (2, 'east', 'd2', 20), (3, 'west', 'd1', 7);
 INSERT INTO orders SELECT number, IF(number % 2 = 0, 'east', 'west'), 'd2', BIGINT '0'

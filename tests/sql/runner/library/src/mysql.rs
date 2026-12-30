@@ -129,7 +129,7 @@ impl Inputs {
 
 pub(crate) struct Catalogs<'a> {
     pub network: &'a str,
-    pub properties: BTreeMap<&'static str, String>,
+    pub properties: BTreeMap<&'static str, BTreeMap<String, String>>,
 }
 
 impl<'a> Catalogs<'a> {
@@ -155,16 +155,40 @@ impl<'a> Catalogs<'a> {
     }
 }
 
-fn properties(address: &str, purpose: CatalogPurpose, side: MySqlSide) -> String {
-    let (user, password) = side.credentials(purpose != CatalogPurpose::MySql);
+fn properties(address: &str, purpose: CatalogPurpose, side: MySqlSide) -> BTreeMap<String, String> {
+    let (user, password) = if purpose == CatalogPurpose::MySqlLimited {
+        side.limited_credentials()
+    } else {
+        side.credentials(purpose != CatalogPurpose::MySql)
+    };
     let zero = if purpose == CatalogPurpose::MySqlZero {
         "&zeroDateTimeBehavior=convertToNull"
     } else {
         ""
     };
-    format!(
-        "connector.name=mysql\nconnection-url=jdbc:mysql://{address}/?sslMode=DISABLED&allowPublicKeyRetrieval=true{zero}\nconnection-user={user}\nconnection-password={password}\n"
-    )
+    let mut values = BTreeMap::from([
+        ("connector.name".into(), "mysql".into()),
+        (
+            "connection-url".into(),
+            format!(
+                "jdbc:mysql://{address}/?sslMode=DISABLED&allowPublicKeyRetrieval=true&connectionTimeZone=UTC{zero}"
+            ),
+        ),
+        ("connection-user".into(), user.to_owned()),
+        ("connection-password".into(), password.to_owned()),
+    ]);
+    if purpose == CatalogPurpose::MySqlCached {
+        values.insert("metadata.cache-ttl".into(), "1h".into());
+        values.insert("metadata.cache-missing".into(), "true".into());
+    }
+    if purpose == CatalogPurpose::MySqlNames {
+        values.insert("case-insensitive-name-matching".into(), "true".into());
+        values.insert(
+            "case-insensitive-name-matching.cache-ttl".into(),
+            "0s".into(),
+        );
+    }
+    values
 }
 
 pub(crate) struct NativeCase {
@@ -305,15 +329,22 @@ mod tests {
                 CatalogPurpose::MySql,
                 CatalogPurpose::MySqlRo,
                 CatalogPurpose::MySqlZero,
+                CatalogPurpose::MySqlLimited,
+                CatalogPurpose::MySqlNames,
+                CatalogPurpose::MySqlCached,
             ] {
-                let container = properties("mysql:3306", purpose, side);
+                let mut container = properties("mysql:3306", purpose, side);
                 let host = properties("127.0.0.1:49171", purpose, side);
-                assert_eq!(host, container.replace("mysql:3306", "127.0.0.1:49171"));
+                container.insert(
+                    "connection-url".into(),
+                    container["connection-url"].replace("mysql:3306", "127.0.0.1:49171"),
+                );
+                assert_eq!(host, container);
                 assert_eq!(
-                    host.contains("zeroDateTimeBehavior=convertToNull"),
+                    host["connection-url"].contains("zeroDateTimeBehavior=convertToNull"),
                     purpose == CatalogPurpose::MySqlZero
                 );
-                assert!(!host.contains("/shop"));
+                assert!(!host["connection-url"].contains("/shop"));
             }
         }
     }

@@ -93,7 +93,23 @@ impl IcebergRoleInputs {
         Ok(Some(prepared))
     }
 
+    pub fn prepare_glue_control(&self) -> Result<Option<IcebergCatalogConfiguration>> {
+        if self.role != ClusterRole::Coordinator {
+            return Ok(None);
+        }
+        let mut prepared =
+            novarocks_iceberg::catalog_config::prepare_glue_deployment_configuration(|key| {
+                self.for_connector(key)
+            })
+            .map_err(|key| self.connector_error(key, "Invalid Glue catalog property"))?;
+        self.apply_settings(&mut prepared)?;
+        Ok(Some(prepared))
+    }
+
     fn apply_settings(&self, configuration: &mut IcebergCatalogConfiguration) -> Result<()> {
+        configuration
+            .apply_table_defaults(|key| self.value(key))
+            .map_err(|key| self.connector_error(key, "Invalid Iceberg table default"))?;
         let private_session_defaults: Vec<_> = [
             (
                 "iceberg.max-partitions-per-writer",
@@ -123,6 +139,8 @@ impl IcebergRoleInputs {
             .apply_deployment_settings(IcebergCatalogDeploymentSettings {
                 max_partitions_per_writer: self.value("iceberg.max-partitions-per-writer"),
                 target_max_file_size: self.value("iceberg.target-max-file-size"),
+                unique_table_location: self.value("iceberg.unique-table-location"),
+                metadata_parallelism: self.value("iceberg.metadata.parallelism"),
                 planning_threads: self.value("iceberg.planning-threads"),
                 split_manager_threads: self.value("iceberg.split-manager-threads"),
                 add_files_enabled: self.value("iceberg.add-files-procedure.enabled"),

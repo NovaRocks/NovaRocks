@@ -23,7 +23,7 @@ under the License.
 
 [数据源](../README.md) · [创建第一张表](../../getting-started/first-iceberg-table.md) · [存储](../../storage/README.md)
 
-先确定 Catalog，再看表版本。**写入使用 Iceberg REST**。Hive Metastore 提供只读兼容访问，可读取已有表、元数据和历史快照，变更或维护请求会被拒绝。列举出的名称也可能属于 Hive 表，详见 [Catalog 和认证](catalog.md)。
+先确定 Catalog，再看表版本。**数据写入使用 Iceberg REST**。原生 AWS Glue 支持读取、创建和删除 Iceberg 基表。Hive Metastore 提供只读兼容访问，可读取已有表、元数据和历史快照，变更或维护请求会被拒绝。列举出的名称也可能属于 Hive 表，详见 [Catalog 和认证](catalog.md)。
 
 想实际操作一次，可用[三笔交易](changes.md)验证分支内试写、主分支合并和按标签回查。已有表需要排查慢查询时，先核实[分区规则](partitioning.md)和[文件清单](metadata-tables.md)。
 
@@ -106,7 +106,7 @@ sql "ALTER TABLE $T EXECUTE optimize(sorted_by => ARRAY['region'])"
 
 | 读者手上的信息 | 下一步 | 还需要核实 |
 |---|---|---|
-| 只知道 Catalog | [REST 与 HMS](catalog.md) → [列举 Schema、表和字段](../../sql-statements/metadata.md) | 目录、对象存储和执行节点的访问条件分别核对。[Paimon](../paimon.md) 仍暂停读取 |
+| 只知道 Catalog | [REST、AWS Glue 与 HMS](catalog.md) → [列举 Schema、表和字段](../../sql-statements/metadata.md) | 目录、对象存储和执行节点的访问条件分别核对。[Paimon](../paimon.md) 仍暂停读取 |
 | 拿到建表定义 | [列映射](data-types.md) → [默认值](default-values.md) → [演进](schema-evolution.md) | 新建使用 Parquet。ORC、AVRO 建表和 sorted_by 属性目前拒绝。查询 ORDER BY 不会设置文件排序 |
 | 打算删改行 | [变更与版本对照](../../sql-statements/mutation-checks.md) → [删除文件](deletion-vectors.md) → [行血缘](row-lineage.md) | V1 要证明整文件命中，V2 可按文件路径和位置删除，V3 需核对删除向量与已有删除记录，更新时检查行标识和最后更新序号 |
 | 知道某次发布或快照 | [分支和标签](branches-and-tags.md) → [时间旅行](time-travel.md) → [逐文件核实](metadata-tables.md) | 保留历史还需要保留关联的数据和删除文件。整理前后用同一业务查询对照 |

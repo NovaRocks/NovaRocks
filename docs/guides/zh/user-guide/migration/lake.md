@@ -30,7 +30,7 @@ under the License.
 | Hive、MySQL、PostgreSQL、Delta Lake、Hudi、Kafka | 没有这些同名直连 Connector | 依赖源端事务、实时流或跨源实时 JOIN 时，保留原路径。允许离线复制才考虑导出到 Iceberg，另核对增量、时区和新鲜度 |
 | Paimon | 可保留配置，[目录操作与读取暂停](../connectors/paimon.md) | 不把配置预检成功当成可查 |
 | Iceberg 的 Hive Metastore（HMS） | [可读已有 Iceberg 表](../connectors/iceberg/catalog.md#hive-metastore)，不提供 Hive 表读取，也不接受 DDL、写入与维护 | 列举名称后再点名读表和业务列。依赖 HMS 提交时停止写入迁移 |
-| Iceberg REST、AWS Glue | [REST](../connectors/iceberg/catalog.md) 可读写，CTAS 需暂存创建。没有直接的 Glue Catalog 绑定 | 由目录方确认服务兼容性、表 UUID 和存储位置。更换 URI 不会迁移已有表和历史 |
+| Iceberg REST、AWS Glue | [REST](../connectors/iceberg/catalog.md) 可读写，CTAS 需暂存创建。[原生 Glue](../connectors/iceberg/catalog.md#aws-glue) 支持读取 Iceberg 基表、普通建表和删表 | 由目录方确认服务兼容性、表 UUID 和存储位置。更换 URI 不会迁移已有表和历史 |
 | 跨源查询 | 每份输入都要有受支持的 Catalog、列和权限 | 先分别按键计数、核对 NULL 和重复行，再连接。只导出一侧时先确定两侧业务截止点 |
 | Parquet、ORC、Avro | Iceberg 支持 Parquet 和[已有 ORC 数据文件的查询](../connectors/iceberg/README.md#查询已有-orc-文件)。不写出 ORC，也不读写 Avro 数据文件 | 查历史分区的实际文件格式和删除文件。新写入改格式不改变旧文件。不能转换并对账时暂缓切换 |
 | S3、MinIO、OSS | [S3 和原生 OSS](../storage/README.md) 要核对协议、端点、寻址方式和凭据，OSS 另设扩展 | 分别在 FE 和各 BE 核对读、写和清理权限，勿输出签名 URL |

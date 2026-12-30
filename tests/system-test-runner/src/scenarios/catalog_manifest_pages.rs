@@ -270,16 +270,25 @@ impl ManifestProbe {
     }
 }
 
+pub(super) fn read_static_catalogs(
+    context: &mut ScenarioContext,
+    index: usize,
+    process: WorkerProcessId,
+    names: &[String],
+) -> Result<VerifiedCatalogManifest> {
+    let deadline = context.deadline();
+    let probe = ManifestProbe::new(context, index)?;
+    let committed = probe.commitment(process, deadline)?;
+    Ok(probe.read(process, committed, names, deadline)?.2)
+}
+
 pub(super) fn read_single_static_catalog(
     context: &mut ScenarioContext,
     index: usize,
     process: WorkerProcessId,
     catalog: &str,
 ) -> Result<novarocks_connector_types::CatalogHandle> {
-    let deadline = context.deadline();
-    let probe = ManifestProbe::new(context, index)?;
-    let committed = probe.commitment(process, deadline)?;
-    let (_, _, manifest) = probe.read(process, committed, &[catalog.to_owned()], deadline)?;
+    let manifest = read_static_catalogs(context, index, process, &[catalog.to_owned()])?;
     let [handle] = manifest.handles() else {
         anyhow::bail!("expected one verified catalog handle for {catalog}");
     };

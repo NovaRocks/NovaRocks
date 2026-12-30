@@ -76,11 +76,20 @@ fn spjg_descriptor_for_test(plan: &LogicalPlanNode) -> (SpjgDescriptor, ScalarAr
     (descriptor, arena)
 }
 
+// Positive rollup fixtures use exact decimal subtotals. BIGINT SUM must
+// retain its original input steps and is covered in aggregate_rollup/tests.
+fn fixture_type(name: &str) -> DataType {
+    match name {
+        "real_amount" => DataType::Float32,
+        "amount" | "s" | "first_sum" | "second_sum" => DataType::Decimal128(38, 2),
+        _ => DataType::Int64,
+    }
+}
 fn col(id: u32, name: &str) -> OutputColumn {
     OutputColumn {
         column_id: ColumnId(id),
         name: name.to_string(),
-        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
+        value_type: novarocks_scalar_types::FunctionValueType::new(fixture_type(name), true),
 
         is_internal: false,
     }
@@ -159,7 +168,7 @@ fn test_binding() -> SqlTableBindingId {
 }
 
 /// A `TableDef` over SQL-owned scan facts with the given identity and
-/// column names (all Int64). `same_iceberg_table` keys only on the
+/// column names. `same_iceberg_table` keys only on the
 /// `(catalog, namespace, table)` triple, so the base table and the MV
 /// target table differ ONLY in the `table` component.
 fn iceberg_table(catalog: &str, ns: &str, tbl: &str, columns: &[&str]) -> TableDef {
@@ -169,7 +178,7 @@ fn iceberg_table(catalog: &str, ns: &str, tbl: &str, columns: &[&str]) -> TableD
             .iter()
             .map(|n| ColumnDef {
                 name: n.to_string(),
-                data_type: DataType::Int64,
+                data_type: fixture_type(n),
                 nullable: true,
                 write_default: None,
                 logical_type: None,
@@ -229,12 +238,16 @@ fn sum_call(arg: &OutputColumn, out: &OutputColumn) -> AggregateCall {
     AggregateCall {
         name: "sum".to_string(),
         distinct: false,
-        result_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
+        result_type: arg.value_type.clone(),
         output_column_id: out.column_id,
         source: crate::binding::AggregateArgumentSource::uncertified(
             vec![col_ref(arg)],
             vec![],
-            crate::functions::test_resolved_aggregate("sum", &[DataType::Int64], false),
+            crate::functions::test_resolved_aggregate(
+                "sum",
+                &[arg.value_type.data_type().clone()],
+                false,
+            ),
         ),
     }
 }
@@ -277,7 +290,7 @@ fn advance_factory(memo: &mut Memo, up_to: u32) {
 fn mv_descriptor(mv_low: i64) -> (SpjgDescriptor, ScalarArena) {
     let a = col(100, "a");
     let b = col(101, "b");
-    let v = col(102, "v");
+    let v = col(102, "amount");
     let s = col(110, "s");
     let plan = LogicalPlanNode::new(
         LogicalPlanKind::Aggregate(LogicalAggregateNode {
@@ -317,7 +330,7 @@ fn agg_candidate(mv_low: i64) -> MvRewriteCandidate {
 
 fn direct_agg_candidate(mv_low: i64) -> MvRewriteCandidate {
     let a = col(100, "a");
-    let v = col(102, "v");
+    let v = col(102, "amount");
     let s = col(110, "s");
     let plan = LogicalPlanNode::new(
         LogicalPlanKind::Aggregate(LogicalAggregateNode {
@@ -414,7 +427,7 @@ impl novarocks_scalar_types::PureCompileControl for RefusingMvBindingControl {
 fn rollup_binding_control_is_fatal_instead_of_an_optional_candidate_miss() {
     use novarocks_scalar_types::CompileControlError;
     let a = col(1, "a");
-    let v = col(2, "v");
+    let v = col(2, "amount");
     let s = col(3, "s");
     let query_plan = LogicalPlanNode::new(
         LogicalPlanKind::Aggregate(LogicalAggregateNode {
@@ -478,7 +491,7 @@ fn rollup_candidate_miss_stops_before_a_later_binding_control_failure() {
     }
 
     let a = col(1, "a");
-    let v = col(2, "v");
+    let v = col(2, "amount");
     let first = col(3, "first_sum");
     let second = col(4, "second_sum");
     let query_plan = LogicalPlanNode::new(
@@ -553,11 +566,11 @@ fn rollup_candidate_miss_stops_before_a_later_binding_control_failure() {
 
 #[test]
 fn injects_rollup_alternative() {
-    // Query: SELECT a, sum(v) FROM t WHERE a >= 10 GROUP BY a.
-    // MV:    SELECT a, b, sum(v) s FROM t WHERE a >= 0 GROUP BY a, b.
+    // Query: SELECT a, sum(amount) FROM t WHERE a >= 10 GROUP BY a.
+    // MV:    SELECT a, b, sum(amount) s FROM t WHERE a >= 0 GROUP BY a, b.
     // Query group-by {a} ⊂ MV {a, b}  -> Rollup; a>=10 ⊃ a>=0 compensation.
     let a = col(1, "a");
-    let v = col(2, "v");
+    let v = col(2, "amount");
     let s = col(3, "s"); // original aggregate sum output id
     let query_plan = LogicalPlanNode::new(
         LogicalPlanKind::Aggregate(LogicalAggregateNode {
@@ -627,7 +640,7 @@ fn injects_rollup_alternative() {
 #[test]
 fn direct_and_rollup_preserve_guard_before_fallible_key_compensation() {
     let a = col(1, "a");
-    let v = col(2, "v");
+    let v = col(2, "amount");
     let s = col(3, "s");
     let narrowed = TypedExpr {
         kind: ExprKind::Cast {
@@ -725,7 +738,7 @@ fn stored_text_of_a_floating_group_key_cannot_hide_its_original_dependency() {
         value_type: FunctionValueType::new(DataType::Float64, true),
         ..col(2, "b")
     };
-    let v = col(3, "v");
+    let v = col(3, "amount");
     let sum = col(4, "s");
     let mut scan = base_scan(&[a.clone(), b.clone(), v.clone()]);
     let LogicalPlanKind::Scan(node) = &mut scan.kind else {
@@ -848,7 +861,7 @@ fn stored_text_of_a_floating_group_key_cannot_hide_its_original_dependency() {
 #[test]
 fn candidate_without_publication_proof_never_reaches_the_rewrite_rule() {
     let a = col(1, "a");
-    let v = col(2, "v");
+    let v = col(2, "amount");
     let s = col(3, "s");
     let query_plan = LogicalPlanNode::new(
         LogicalPlanKind::Aggregate(LogicalAggregateNode {
@@ -890,11 +903,11 @@ fn candidate_without_publication_proof_never_reaches_the_rewrite_rule() {
 
 #[test]
 fn direct_rewrite_uses_layout_when_group_key_output_pruned() {
-    // Query: SELECT sum(v) FROM t WHERE a >= 0 GROUP BY a.
+    // Query: SELECT sum(amount) FROM t WHERE a >= 0 GROUP BY a.
     // The optimizer has pruned public aggregate outputs down to [sum],
     // but the internal aggregate layout still contains group key [a].
     let a = col(1, "a");
-    let v = col(2, "v");
+    let v = col(2, "amount");
     let s = col(3, "s");
     let query_plan = LogicalPlanNode::new(
         LogicalPlanKind::Aggregate(LogicalAggregateNode {
@@ -953,11 +966,11 @@ fn direct_rewrite_uses_layout_when_group_key_output_pruned() {
 
 #[test]
 fn rollup_rewrite_uses_layout_when_group_key_output_pruned() {
-    // Query: SELECT sum(v) FROM t WHERE a >= 10 GROUP BY a.
-    // MV:    SELECT a, b, sum(v) s FROM t WHERE a >= 0 GROUP BY a, b.
+    // Query: SELECT sum(amount) FROM t WHERE a >= 10 GROUP BY a.
+    // MV:    SELECT a, b, sum(amount) s FROM t WHERE a >= 0 GROUP BY a, b.
     // The query's public aggregate outputs have been pruned to [sum].
     let a = col(1, "a");
-    let v = col(2, "v");
+    let v = col(2, "amount");
     let s = col(3, "s");
     let query_plan = LogicalPlanNode::new(
         LogicalPlanKind::Aggregate(LogicalAggregateNode {
@@ -1022,7 +1035,7 @@ fn rejects_multitable_mv_descriptor_candidate() {
     // Until memo-side multi-table descriptor matching exists, a candidate
     // that carries MV-side join shape must fail closed.
     let a = col(1, "a");
-    let v = col(2, "v");
+    let v = col(2, "amount");
     let s = col(3, "s");
     let query_plan = LogicalPlanNode::new(
         LogicalPlanKind::Aggregate(LogicalAggregateNode {
@@ -1080,7 +1093,7 @@ fn multi_table_query_descriptor_does_not_rewrite_against_single_table_candidate(
     // Aggregate(Filter(Join(...))) is important: MvRewriteRule::matches
     // accepts Aggregate, not a bare LogicalJoin root.
     let a = col(1, "a");
-    let v = col(2, "v");
+    let v = col(2, "amount");
     let c = col(3, "c");
     let s = col(4, "s");
     let join = join_plan(
@@ -1157,7 +1170,7 @@ fn multi_table_query_descriptor_does_not_rewrite_against_single_table_candidate(
 fn no_injection_when_predicate_not_contained() {
     // MV WHERE a >= 100; query WHERE a >= 10 reads rows the MV dropped.
     let a = col(1, "a");
-    let v = col(2, "v");
+    let v = col(2, "amount");
     let s = col(3, "s");
     let query_plan = LogicalPlanNode::new(
         LogicalPlanKind::Aggregate(LogicalAggregateNode {

@@ -187,9 +187,9 @@ impl PreparedAuthentication {
     }
 
     /// The role owns this future before any listener or periodic work exists.
-    pub async fn initialize(&self) -> Result<(), String> {
+    pub async fn initialize(&self, node_version: &str) -> Result<(), String> {
         if let Some(provider) = &self.0.oauth2 {
-            provider.initialize().await?;
+            provider.initialize(node_version).await?;
         }
         if let Some((jwt, _)) = &self.0.jwt {
             jwt.initialize().await?;
@@ -476,8 +476,14 @@ impl RoleAuthentication {
                 *echo = Some(&mapped_user)
             }
         }
-        let user = requested.unwrap_or(&mapped_user);
-        let original = original.unwrap_or(user);
+        let user = requested
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&mapped_user);
+        let original = original
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(user);
         let group_snapshot = self.config.group_snapshot(&self.files).await?;
         let subject = |name: &str| {
             group_snapshot
@@ -501,15 +507,19 @@ impl RoleAuthentication {
             user: name.into(),
         };
         check(&mapped, set(original)).await?;
-        if original != mapped_user {
+        let actor = if original != mapped_user {
             check(&mapped, SystemAction::Impersonate(original.into())).await?;
-        }
-        if original != user {
-            let actor = subject(original)?;
+            subject(original)?
+        } else {
+            mapped
+        };
+        let effective = if original != user {
             check(&actor, set(user)).await?;
             check(&actor, SystemAction::Impersonate(user.into())).await?;
-        }
-        let effective = subject(user)?;
+            subject(user)?
+        } else {
+            actor.clone()
+        };
         match purpose {
             IdentityUse::Statement => {}
             IdentityUse::ManagementRead => {
@@ -523,6 +533,7 @@ impl RoleAuthentication {
         Ok(RequestIdentity {
             principal: principal.into(),
             original_user: original.into(),
+            original_groups: actor.groups().into(),
             user: user.into(),
             mapped_user,
             groups,
@@ -544,8 +555,10 @@ impl Authenticator for RoleAuthentication {
         origin: &novarocks_http_access::PublicOrigin,
         purpose: IdentityUse,
     ) -> Result<RequestIdentity, Error> {
+        // Delay rotation until every configured method has declined this request.
+        let mut renewal = None;
         let result = self
-            .authenticate_methods(headers, origin.secure, purpose)
+            .authenticate_methods(headers, origin.secure, purpose, &mut renewal)
             .await;
         if let Err(Error::Unauthorized(mut challenges)) = result {
             if let Some(login) = &self.login {
@@ -555,7 +568,11 @@ impl Authenticator for RoleAuthentication {
                     .as_ref()
                     .and_then(|p| p.challenge())
                     .ok_or(Error::Unavailable)?;
-                challenges.resolve_oauth2(hint, || login.challenge(origin))?;
+                let poll = match renewal {
+                    Some(request) => login.renew_challenge(origin, request).await?,
+                    None => None,
+                };
+                challenges.resolve_oauth2(hint, || poll.or_else(|| login.challenge(origin)))?;
             }
             return Err(Error::Unauthorized(challenges));
         }
@@ -569,6 +586,7 @@ impl RoleAuthentication {
         headers: &HeaderMap,
         secure: bool,
         purpose: IdentityUse,
+        renewal: &mut Option<crate::oauth2::Renewal>,
     ) -> Result<RequestIdentity, Error> {
         let config = &self.config;
         if purpose != IdentityUse::Statement
@@ -643,9 +661,16 @@ impl RoleAuthentication {
                         continue;
                     };
                     let provider = config.oauth2.as_ref().ok_or(Error::Unavailable)?;
-                    let Some((principal, mapped)) = provider.authenticate(token).await else {
-                        continue;
-                    };
+                    use crate::oauth2::Inspection;
+                    let (principal, mapped) =
+                        match provider.inspect(token, std::time::SystemTime::now()).await {
+                            Inspection::Identity(principal, mapped) => (principal, mapped),
+                            Inspection::Renew(request) => {
+                                *renewal = Some(request);
+                                continue;
+                            }
+                            Inspection::Login => continue,
+                        };
                     return self
                         .authorize(headers, secure, purpose, method, &principal, mapped)
                         .await;

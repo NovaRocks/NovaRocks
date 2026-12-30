@@ -244,6 +244,46 @@ FE 用它签名并核对浏览器回调中的 state。未设置时在进程内�
 
 `config.properties` · FE · 可选字符串。示例为 `http-server.authentication.oauth2.domain-hint=example.org`。
 
+### `http-server.authentication.oauth2.refresh-tokens`
+
+<!-- doc:config config.properties -->
+
+启用后，FE 为浏览器登录签发受保护的会话。只有提供方返回刷新令牌时才能按需续期。关闭时请移除以下四个专用配置项。
+
+`config.properties` · FE · 布尔值，默认 `false`。示例为 `http-server.authentication.oauth2.refresh-tokens=true`。
+
+### `http-server.authentication.oauth2.refresh-tokens.secret-key`
+
+<!-- doc:config config.properties -->
+
+用于加密会话的独立 AES 密钥。非空值使用标准 Base64 编码，解码后为 16、24 或 32 字节。省略或留空时 FE 在启动时生成随机密钥，重启后原会话需要重新登录。
+
+`config.properties` · FE · 可选秘密字符串，仅开启刷新时适用。示例为 `http-server.authentication.oauth2.refresh-tokens.secret-key=${ENV:SQL_SESSION_KEY}`。
+
+### `http-server.authentication.oauth2.refresh-tokens.issued-token.timeout`
+
+<!-- doc:config config.properties -->
+
+从每次签发开始计算的会话有效期。建议不超过提供方的刷新令牌寿命。内层访问令牌独立到期。
+
+`config.properties` · FE · 时长，默认 `1h`，仅开启刷新时适用。示例为 `http-server.authentication.oauth2.refresh-tokens.issued-token.timeout=45m`。
+
+### `http-server.authentication.oauth2.refresh-tokens.issued-token.issuer`
+
+<!-- doc:config config.properties -->
+
+设置 FE 会话的签发者前缀。有效值在前缀后追加下划线和节点版本。版本改变后需要重新登录。
+
+`config.properties` · FE · 非空字符串，默认 `Trino_coordinator`，仅开启刷新时适用。示例为 `http-server.authentication.oauth2.refresh-tokens.issued-token.issuer=analytics`。
+
+### `http-server.authentication.oauth2.refresh-tokens.issued-token.audience`
+
+<!-- doc:config config.properties -->
+
+限定 FE 所签发会话的受众。此项与提供方访问令牌的受众校验相互独立。
+
+`config.properties` · FE · 非空字符串，默认 `Trino_coordinator`，仅开启刷新时适用。示例为 `http-server.authentication.oauth2.refresh-tokens.issued-token.audience=analytics-clients`。
+
 ### `http-server.authentication.oauth2.oidc.discovery`
 
 <!-- doc:config config.properties -->
@@ -696,9 +736,33 @@ default 拒绝冒充及系统信息写。allow-all 全放行。read-only 限制�
 
 <!-- doc:config config.properties -->
 
-选择缓存管理器文件，已选性能插件没有运行效果。需要当前文件缓存时查 BE 的 page-cache-capacity。
+在每台 FE 和 BE 上按逗号分隔的列表加载文件。重复赋值以最后一个完整列表为准。以 `etc/` 开头的路径相对所选配置目录，其他相对路径从角色数据根解析。未选择内存管理器时仍自动安装一个。显式选择时同类只允许一份。可在[存储配置](../storage/properties.md#icebergmetadata-cacheenabled)中为每个 Iceberg 目录选择是否使用。
 
 `config.properties` · FE、BE · 路径列表 · 默认值为 `空列表`。示例为 `cache-manager.config-files=/etc/novarocks/cache-manager.properties`。
+
+### `cache-manager.name`
+
+<!-- doc:config plugin properties -->
+
+缓存管理器文件中的必填名称。当前支持 `memory`。名称按字面选择工厂，不能写环境变量引用。下面三个属性的值可使用已有的环境变量引用语法。属性按管理器文件设置，不能放入目录或会话。
+
+### `fs.memory-cache.max-size`
+
+<!-- doc:config plugin properties -->
+
+DataSize，例如 `128MB`，覆盖整个角色所有目录的共享容量。省略时取进程内存上界的 2%，向下取整到字节。不能显式写 `2%`。`0B` 不保留副本。容量包含键和保留的文件内容，读者仍在使用的副本可能在逐出后继续占用内存。
+
+### `fs.memory-cache.max-content-length`
+
+<!-- doc:config plugin properties -->
+
+单个文件可保留的最大长度，类型为 DataSize，默认为 `8MB`，最高 `15MB`。等于上限时仍可缓存，超过上限时直接读取。
+
+### `fs.memory-cache.ttl`
+
+<!-- doc:config plugin properties -->
+
+从成功写入起计的保留时间，类型为 Duration，默认为 `1h`。命中不会续期，`0s` 关闭保留。重启后重新读取。
 
 ### `event-listener.config-files`
 

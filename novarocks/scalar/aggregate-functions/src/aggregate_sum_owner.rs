@@ -16,8 +16,8 @@
 // under the License.
 
 //! One real immutable owner for the installed SUM aggregate identity.
-//! DISTINCT, function ORDER BY and DECIMAL256 inputs are explicit refusals.
-//! SUM OVER folds each frame through this same exact kernel.
+//! The window adapter handles DISTINCT per frame. Grouped DISTINCT has
+//! its own mergeable aggregate owner.
 
 use super::aggregate_sum::{SumDomain, SumKernel};
 use super::registration::AggregateResolver;
@@ -53,7 +53,7 @@ pub(super) fn register(
     Aggregate::exact("sum", 1, "(any)->derived")
         .display(&[
             ("bigint", "bigint"),
-            ("real", "double"),
+            ("real", "real"),
             ("double", "double"),
             ("decimal(p,s)", "decimal(38,s)"),
         ])
@@ -167,9 +167,11 @@ fn domain(
                 DataType::Decimal128(38, *scale),
                 DataType::Decimal256(76, *scale),
             ),
-            (ValueLogicalType::Physical, DataType::Float32 | DataType::Float64) => {
-                (SumDomain::Float, DataType::Float64, DataType::Float64)
-            }
+            (ValueLogicalType::Physical, DataType::Float32 | DataType::Float64) => (
+                SumDomain::Float,
+                source.data_type().clone(),
+                DataType::Float64,
+            ),
             (ValueLogicalType::Physical, DataType::Decimal256(..)) => {
                 return Err(invalid(
                     "SUM(DECIMAL256) has no exact owner until its result type is ruled",
@@ -188,6 +190,29 @@ fn domain(
 }
 
 impl PureAggregateWindowImplementation for SumOwner {
+    fn prepare_aggregate_for_window(
+        &self,
+        input: CallEffectInput<'_>,
+        contract: Arc<AggregateCallContract>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<SumKernel>, KernelFailure> {
+        self.prepare_core(input, contract, control, true, || {
+            self.validate_selected(input.selected, input.request, control)
+        })
+    }
+    fn prepare_aggregate_for_window_checked(
+        &self,
+        input: CallEffectInput<'_>,
+        checked: &novarocks_functions::CheckedCallEffectInput<'_>,
+        contract: Arc<AggregateCallContract>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<Self::Kernel>, novarocks_functions::CheckedOwnerFailure<KernelFailure>> {
+        self.prepare_core(input, contract, control, true, || {
+            checked.require_binding_author(self.resolver.as_ref(), input)
+        })
+        .map_err(novarocks_functions::CheckedOwnerFailure::Original)
+    }
+
     fn prepare_aggregate_window(
         &self,
         aggregate: Arc<SumKernel>,
@@ -261,6 +286,23 @@ impl AggregateSignatureResolver for SumOwner {
 }
 
 impl PureFunctionMetadataOwner for SumOwner {
+    fn admit_selected_lifecycle_profile_observed(
+        &self,
+        selected: &FunctionBindingSelection,
+        logical_argument_count: usize,
+        lifecycle: PureCallLifecycle,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        if let PureCallLifecycle::AggregateWindow { distinct, ordered } = lifecycle
+            && (ordered || (distinct && logical_argument_count != 1))
+        {
+            return Err(FunctionBindingError::UnavailableImplementation(
+                selected.overload.clone(),
+            ));
+        }
+        self.admit_selected_profile_observed(selected, logical_argument_count, control)
+    }
+
     fn binding_resolver_owner(
         self: Arc<Self>,
     ) -> novarocks_functions::FunctionBindingResolverOwner {
@@ -331,7 +373,7 @@ impl PureAggregateImplementation for SumOwner {
         contract: Arc<AggregateCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<SumKernel>, KernelFailure> {
-        self.prepare_core(input, contract, control, || {
+        self.prepare_core(input, contract, control, false, || {
             self.validate_selected(input.selected, input.request, control)
         })
     }
@@ -342,7 +384,7 @@ impl PureAggregateImplementation for SumOwner {
         contract: Arc<AggregateCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<Self::Kernel>, novarocks_functions::CheckedOwnerFailure<KernelFailure>> {
-        self.prepare_core(input, contract, control, || {
+        self.prepare_core(input, contract, control, false, || {
             checked.require_binding_author(self.resolver.as_ref(), input)
         })
         .map_err(novarocks_functions::CheckedOwnerFailure::Original)
@@ -393,6 +435,7 @@ impl SumOwner {
         input: CallEffectInput<'_>,
         contract: Arc<AggregateCallContract>,
         control: &dyn PureCompileControl,
+        window: bool,
         validate: impl FnOnce() -> Result<(), FunctionBindingError>,
     ) -> Result<Arc<SumKernel>, KernelFailure> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
@@ -413,16 +456,14 @@ impl SumOwner {
                     "SUM preparation differs from its exact checked call",
                 ));
             }
-            // An exact multiset sum is not idempotent: DISTINCT needs its own
-            // deduplicating owner.
-            let supported = !contract.distinct()
+            let supported = (window || !contract.distinct())
                 && contract.order_keys().is_empty()
                 && input.request.logical_argument_count == 1
                 && input.request.arguments.len() == 1;
             work.step().map_err(compile_failure)?;
             if !supported {
                 return Err(invalid(
-                    "SUM lifecycle requires one value without DISTINCT or function ORDER BY",
+                    "SUM requires one unordered value and a window adapter for DISTINCT",
                 ));
             }
             work.flush().map_err(compile_failure)?;

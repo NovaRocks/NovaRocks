@@ -443,6 +443,15 @@ Exchange flow control, backpressure, and progress
 - `system-scenario:exchange/bounded-backpressure` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:exchange/control-liveness` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:exchange/long-wait-without-idle-failure` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-cancel` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-cancel-held-head` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-consumed` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-keeps-sibling` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-missing-head` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-parent-keeps-sibling` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-query-limit` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-restricted-input` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-unit-replay` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 
 **System secondary**
 
@@ -486,6 +495,15 @@ Exchange identity, route replay, and independently closing delivery edges
 
 **System secondary**
 
+- `system-scenario:exchange/merging-cancel` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-cancel-held-head` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-consumed` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-keeps-sibling` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-missing-head` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-parent-keeps-sibling` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-query-limit` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-restricted-input` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-unit-replay` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:query-cancel/unreachable-peer-local-exit` · [definition](../system-test-runner/src/scenarios/query_lifecycle/unreachable_peer.rs)
 
 ### `filter`
@@ -547,6 +565,10 @@ Iceberg namespace and table definition and property management
 - `sql-case:iceberg-ddl/table_properties_unset_if_exists`
 - `sql-case:iceberg-ddl/trc6c_temporal_storage`
 - `sql-case:iceberg-ddl/trino_reject_provider_contract`
+
+**System primary**
+
+- `system-scenario:connector/glue-native-lifecycle` · [definition](../system-test-runner/src/scenarios/glue_native_lifecycle.rs)
 
 **System secondary**
 
@@ -1503,17 +1525,28 @@ MySQL connector compatibility, remote reads, and write effects
 
 **SQL primary**
 
-- `sql-case:mysql/cross_catalog` (paused: NovaRocks MySQL connector support is pending.)
-- `sql-case:mysql/decimal_filter` (paused: NovaRocks MySQL connector support is pending.)
-- `sql-case:mysql/decimal_mapping` (paused: NovaRocks MySQL connector support is pending.)
-- `sql-case:mysql/decimal_rounding` (paused: NovaRocks MySQL connector support is pending.)
-- `sql-case:mysql/orders` (paused: NovaRocks MySQL connector support is pending.)
-- `sql-case:mysql/receipt` (paused: NovaRocks MySQL connector support is pending.)
-- `sql-case:mysql/source_types` (paused: NovaRocks MySQL connector support is pending.)
-- `sql-case:mysql/time_filter` (paused: NovaRocks MySQL connector support is pending.)
-- `sql-case:mysql/time_projection` (paused: NovaRocks MySQL connector support is pending.)
-- `sql-case:mysql/zero_date` (paused: NovaRocks MySQL connector support is pending.)
-- `sql-case:mysql/zero_filter` (paused: NovaRocks MySQL connector support is pending.)
+- `sql-case:mysql/cross_catalog`
+- `sql-case:mysql/current_reads`
+- `sql-case:mysql/decimal_filter`
+- `sql-case:mysql/decimal_mapping`
+- `sql-case:mysql/decimal_rounding`
+- `sql-case:mysql/metadata_mapping`
+- `sql-case:mysql/metadata_names`
+- `sql-case:mysql/metadata_zero`
+- `sql-case:mysql/orders`
+- `sql-case:mysql/receipt` (paused: INSERT requires the MySQL write connector.)
+- `sql-case:mysql/source_types`
+- `sql-case:mysql/time_filter`
+- `sql-case:mysql/time_projection`
+- `sql-case:mysql/zero_date`
+- `sql-case:mysql/zero_filter`
+
+**System primary**
+
+- `system-scenario:mysql/metadata-8` · [definition](../system-test-runner/src/scenarios/mysql_metadata.rs)
+- `system-scenario:mysql/metadata-9` · [definition](../system-test-runner/src/scenarios/mysql_metadata.rs)
+- `system-scenario:mysql/reads-8` · [definition](../system-test-runner/src/scenarios/mysql_reads.rs)
+- `system-scenario:mysql/reads-9` · [definition](../system-test-runner/src/scenarios/mysql_reads.rs)
 
 ### `object-storage`
 
@@ -1796,6 +1829,8 @@ Query cancellation and cleanup of canceled execution
 - `system-scenario:catalog-publication/late-commit-observation` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
 - `system-scenario:catalog/sdk-listing-cancellation` · [definition](../system-test-runner/src/scenarios/listing.rs)
 - `system-scenario:connector/paimon-cancel-and-budget` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:exchange/merging-cancel` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-cancel-held-head` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/terminal-releases-slot` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
@@ -1825,6 +1860,8 @@ Runtime query memory attribution and retention
 **System secondary**
 
 - `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:exchange/merging-query-limit` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-restricted-input` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:execution-failure/window-retention` · [definition](../system-test-runner/src/scenarios/execution_failure/window.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:rpc-ingress/concurrent-frame-receive` · [definition](../system-test-runner/src/scenarios/rpc_ingress/receive.rs)
@@ -1941,6 +1978,7 @@ Native role settings, directories, and startup readiness
 - `system-scenario:membership/duplicate-worker-installations` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 - `system-scenario:oauth/access-tokens` · [definition](../system-test-runner/src/scenarios/oauth/access_tokens.rs)
 - `system-scenario:oauth/external-authentication` · [definition](../system-test-runner/src/scenarios/oauth/external_authentication.rs)
+- `system-scenario:oauth/refresh` · [definition](../system-test-runner/src/scenarios/oauth/refresh.rs)
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/resource-group-quotas` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_quotas.rs)
@@ -2296,6 +2334,7 @@ SQL session configuration and property semantics
 **System primary**
 
 - `system-scenario:auth-2/mixed-identity` · [definition](../system-test-runner/src/scenarios/auth_sources.rs)
+- `system-scenario:oauth/session-authorization` · [definition](../system-test-runner/src/scenarios/oauth/session_authorization.rs)
 
 **System secondary**
 
@@ -2407,6 +2446,7 @@ Subquery evaluation, cardinality checks, and correlated results
 - `sql-case:subquery/json_mark_trino_semantics`
 - `sql-case:subquery/lateral`
 - `sql-case:subquery/lateral_aggregate`
+- `sql-case:subquery/lateral_limit`
 - `sql-case:subquery/pivot_subqueries`
 - `sql-case:subquery/scalar_subquery_multi_row_error`
 
@@ -2550,6 +2590,8 @@ SQL client session, statement completion, and query control
 **System secondary**
 
 - `system-scenario:auth-g2/query-visibility` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:oauth/refresh` · [definition](../system-test-runner/src/scenarios/oauth/refresh.rs)
+- `system-scenario:oauth/session-authorization` · [definition](../system-test-runner/src/scenarios/oauth/session_authorization.rs)
 
 ### `trino.interop`
 
@@ -2575,6 +2617,8 @@ Compatibility with Trino clients and independent Trino oracles
 - `system-scenario:auth-g4/policy-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:oauth/access-tokens` · [definition](../system-test-runner/src/scenarios/oauth/access_tokens.rs)
 - `system-scenario:oauth/external-authentication` · [definition](../system-test-runner/src/scenarios/oauth/external_authentication.rs)
+- `system-scenario:oauth/refresh` · [definition](../system-test-runner/src/scenarios/oauth/refresh.rs)
+- `system-scenario:oauth/session-authorization` · [definition](../system-test-runner/src/scenarios/oauth/session_authorization.rs)
 
 ### `trino.protocol`
 
@@ -2586,6 +2630,7 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:auth-g1/trusted-proxy` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g5/proxy` · [definition](../system-test-runner/src/scenarios/auth_g5/proxy.rs)
 - `system-scenario:oauth/access-tokens` · [definition](../system-test-runner/src/scenarios/oauth/access_tokens.rs)
+- `system-scenario:oauth/refresh` · [definition](../system-test-runner/src/scenarios/oauth/refresh.rs)
 - `system-scenario:query-output/single-statement-and-effects` · [definition](../system-test-runner/src/scenarios/query_output.rs)
 - `system-scenario:trino-protocol/command-completion-shape` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/ddl-update-type` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
@@ -2611,6 +2656,7 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:execution-failure/pool-drain` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_drain.rs)
 - `system-scenario:execution-failure/process-memory` · [definition](../system-test-runner/src/scenarios/execution_failure/process_memory.rs)
 - `system-scenario:oauth/external-authentication` · [definition](../system-test-runner/src/scenarios/oauth/external_authentication.rs)
+- `system-scenario:oauth/session-authorization` · [definition](../system-test-runner/src/scenarios/oauth/session_authorization.rs)
 - `system-scenario:query-cancel/client-abandonment` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)

@@ -19,6 +19,7 @@
 -- Lock in compact consecutive TopN planning and the rule-disable escape hatch.
 
 -- query 1
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = 'SplitTopN';
 
 -- query 2
@@ -41,6 +42,7 @@ ORDER BY score DESC, id ASC
 LIMIT 2;
 
 -- query 3
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = 'SplitTopN,PushTopNThroughProject,MergeConsecutiveTopN';
 
 -- query 4
@@ -62,4 +64,5 @@ ORDER BY score DESC, id ASC
 LIMIT 2;
 
 -- query 5
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = '';

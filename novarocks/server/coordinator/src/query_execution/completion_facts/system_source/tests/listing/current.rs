@@ -239,7 +239,8 @@ async fn inventory_uses_its_fixed_publication_even_after_the_same_view_advances(
         ));
     }
     let read = connector.read.as_ref().unwrap();
-    assert_eq!(read.completions.load(Ordering::SeqCst), 2);
+    // Both occurrences share the statement's one complete source observation.
+    assert_eq!(read.completions.load(Ordering::SeqCst), 1);
     assert_eq!(read.windows.load(Ordering::SeqCst), 2);
     assert_eq!(connector.initial_observations.load(Ordering::SeqCst), 1);
     drop(source);
@@ -261,7 +262,7 @@ async fn inventory_classifies_missing_or_rejected_definitions_and_broken_history
             false,
             Some("SELECT amount FROM ice.sales.orders FOR VERSION AS OF 17"),
             false,
-            DefinitionRejected,
+            BindingChanged,
         ),
         (false, None, true, BindingChanged),
         (false, None, false, HistoryBroken),
@@ -312,7 +313,7 @@ async fn inventory_shares_mapping_and_history_and_rewrite_rechecks_the_source() 
         let read = connector.read.as_ref().unwrap();
         assert_eq!(
             read.completions.load(Ordering::SeqCst),
-            if partial { 2 } else { 0 }
+            usize::from(partial)
         );
         assert_eq!(read.windows.load(Ordering::SeqCst), 2);
         read.changed_mapping.store(true, Ordering::SeqCst);
@@ -335,7 +336,7 @@ async fn inventory_shares_mapping_and_history_and_rewrite_rechecks_the_source() 
         );
         assert_eq!(
             read.completions.load(Ordering::SeqCst),
-            if partial { 3 } else { 0 }
+            usize::from(partial)
         );
         assert_eq!(read.windows.load(Ordering::SeqCst), 2);
         drop(catalog);

@@ -260,3 +260,27 @@ fn direct_small_partial_limit_publishes_before_either_driver_finishes() {
     assert_eq!(sequences, vec![1, 2]);
     assert_eq!(all_int64_units(&a, &fixture), vec![vec![5], vec![6]]);
 }
+
+#[test]
+fn merged_input_batches_are_private_and_keep_sender_order() {
+    let fixture = Fixture::new();
+    let (mut sender, _other) = pair(
+        &fixture,
+        policy(2, ExchangeInputOrder::MergeSorted),
+        DataStreamPartitionType::Unpartitioned,
+        vec![make_test_destination(&fixture)],
+    );
+    assert!(sender.groups().shared.is_empty());
+    for row in [7, 7, 4, 2] {
+        sender
+            .consume_for_test(&fixture.state(), typed_int64_chunk_from(row, 1))
+            .unwrap();
+    }
+    assert_eq!(sender.held.len(), 2);
+    sender.poll_for_test(&fixture.state()).unwrap();
+    sender.poll_for_test(&fixture.state()).unwrap();
+    assert_eq!(
+        all_int64_units(&sender, &fixture),
+        vec![vec![7, 7], vec![4, 2]]
+    );
+}

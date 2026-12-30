@@ -429,12 +429,30 @@ fn final_topn_to_window_keeps_instance_placement_and_routes_only_for_parallel_co
         loop {
             let input = &fragment.nodes()[&at];
             match &input.kind {
-                NodeKind::TopN {
-                    phase:
-                        novarocks_physical_plan::TopNPhase::Final
-                        | novarocks_physical_plan::TopNPhase::Single,
-                    ..
-                } => break,
+                NodeKind::Limit {
+                    phase: novarocks_physical_plan::LimitPhase::OrderedFinal,
+                    limit: Some(100),
+                    offset: 0,
+                } => {
+                    let NodeKind::ExchangeSource { edge, .. } =
+                        fragment.nodes()[&input.inputs[0]].kind
+                    else {
+                        panic!("expected the merging exchange");
+                    };
+                    let transfer = &source.plan().edges()[&edge];
+                    assert_eq!(transfer.merge_keys.as_ref().unwrap().destination.len(), 2);
+                    let sender = &source.plan().fragments()[&transfer.source.fragment];
+                    assert!(matches!(
+                        sender.nodes()[&sender.root()].kind,
+                        NodeKind::TopN {
+                            phase: novarocks_physical_plan::TopNPhase::Partial,
+                            limit: 100,
+                            offset: 0,
+                            ..
+                        }
+                    ));
+                    break;
+                }
                 NodeKind::LocalExchange(novarocks_physical_plan::LocalExchange::HashToLanes(
                     keys,
                 )) => {
@@ -443,7 +461,9 @@ fn final_topn_to_window_keeps_instance_placement_and_routes_only_for_parallel_co
                     local += 1;
                 }
                 NodeKind::Project { .. } => {}
-                other => panic!("unexpected operation between Final TopN and Window: {other:?}"),
+                other => {
+                    panic!("unexpected operation between the ordered limit and Window: {other:?}")
+                }
             }
             at = input.inputs[0];
         }

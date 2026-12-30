@@ -38,6 +38,15 @@ pub(crate) struct LoweredStreamSink {
     pub sink: StaticSinkProgram,
     pub requirements: Vec<BindingRequirement>,
 }
+pub(crate) fn cut_order(order: novarocks_physical_plan::ExchangeInputOrder) -> ExchangeInputOrder {
+    use novarocks_physical_plan::ExchangeInputOrder as Physical;
+    match order {
+        Physical::Unordered => ExchangeInputOrder::Unordered,
+        Physical::OrderedPerStream => ExchangeInputOrder::OrderedPerStream,
+        Physical::MergeSorted => ExchangeInputOrder::MergeSorted,
+    }
+}
+
 pub(crate) fn cut_role(payload: &ExchangePayloadContract) -> ProgramOutputRole {
     match payload {
         ExchangePayloadContract::Relational => ProgramOutputRole::Relational,
@@ -591,14 +600,7 @@ fn lower_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     for (branch_index, cut) in cuts.iter().enumerate() {
         let branch_id =
             u32::try_from(branch_index).map_err(|_| CompileControlError::ResourceExhausted)?;
-        let order = match novarocks_physical_plan::ExchangeInputOrder::for_output_role(
-            cut.payload.role(),
-        ) {
-            novarocks_physical_plan::ExchangeInputOrder::Unordered => ExchangeInputOrder::Unordered,
-            novarocks_physical_plan::ExchangeInputOrder::OrderedPerStream => {
-                ExchangeInputOrder::OrderedPerStream
-            }
-        };
+        let order = cut_order(cut.order);
         // Design: ADR-0422 (docs/adr/ADR-0422-seal-unordered-gather-inputs-per-driver.md)
         // Singleton and Broadcast share a routing representation below.
         let batching = match (&selection, &cut.partitioning.source, &cut.payload, order) {
@@ -884,7 +886,18 @@ fn lower_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
                 .ok_or(FragmentCompileError::Invalid(
                     "router route ordinal differs",
                 ))?;
+            let when_true = if let Some(value) = route.when_true {
+                let ordinal = positions
+                    .first_ordinal(value, crate::creation::borrow_scope(&mut temporary), work)?
+                    .ok_or(FragmentCompileError::Invalid(
+                        "router selection is outside root",
+                    ))?;
+                Some(root_layout.slots()[ordinal])
+            } else {
+                None
+            };
             router_routes.push(StaticRouterRoute {
+                when_true,
                 branch: branch_id,
                 accepted_effects: Arc::from(route.accepted_effects.to_vec()),
             });

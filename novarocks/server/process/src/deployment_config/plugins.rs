@@ -35,6 +35,7 @@ use novarocks_cluster_types::ClusterRole;
 use novarocks_config_value::parse_list;
 use novarocks_connector_types::CatalogManagementMode;
 
+use super::cache_managers::{self, PreparedCacheManagers};
 use super::declarations::{PathSelection, PluginActivation, PluginFile, PluginSelector, TrinoRole};
 use super::properties;
 use super::references::References;
@@ -65,12 +66,23 @@ fn record(report: &mut EffectiveReport, rule: &PluginFile, source: Source, state
     });
 }
 
+#[derive(Default)]
+struct RolePluginLoader {
+    resource_groups: Option<Arc<dyn ConfigurationManager>>,
+    cache_managers: cache_managers::Loader,
+}
+
+pub(crate) struct PreparedRolePlugins {
+    pub(crate) resource_groups: Option<Arc<dyn ConfigurationManager>>,
+    pub(crate) cache_managers: PreparedCacheManagers,
+}
+
 /// Prepare the selected role's plugins before any catalogs are opened.
 pub(crate) fn prepare_role_plugins(
     directory: &mut RoleDirectory,
-) -> Result<Option<Arc<dyn ConfigurationManager>>, Diagnostic> {
+) -> Result<PreparedRolePlugins, Diagnostic> {
     let registry = directory.registry();
-    let mut manager = None;
+    let mut loader = RolePluginLoader::default();
     let role = match directory.role() {
         ClusterRole::Coordinator => TrinoRole::Coordinator,
         ClusterRole::Worker => TrinoRole::Worker,
@@ -147,8 +159,20 @@ pub(crate) fn prepare_role_plugins(
             directory.record_value(
                 rule.path_key.as_deref().expect("explicit plugin key"),
                 value,
-                RuntimeState::AcceptedNoEffect,
+                if rule.id == "cache-manager" {
+                    RuntimeState::Effective(raw.to_owned())
+                } else {
+                    RuntimeState::AcceptedNoEffect
+                },
                 "Trino plugin file selection",
+            );
+        } else if rule.id == "cache-manager" {
+            directory.record_default(
+                FilePurpose::Server,
+                "cache-manager.config-files",
+                RuntimeState::Effective(String::new()),
+                DefaultSource::Trino,
+                "Cache manager files loaded on this node",
             );
         }
         let use_default = value.is_none()
@@ -161,7 +185,7 @@ pub(crate) fn prepare_role_plugins(
                     &path,
                     path_source(&path),
                     rule.activation == PluginActivation::RequiredWhenSelected,
-                    &mut manager,
+                    &mut loader,
                 )?;
             }
             continue;
@@ -182,10 +206,13 @@ pub(crate) fn prepare_role_plugins(
             let source = private_source
                 .cloned()
                 .unwrap_or_else(|| path_source(&path));
-            inspect_selected_role_plugin(directory, rule, &path, source, true, &mut manager)?;
+            inspect_selected_role_plugin(directory, rule, &path, source, true, &mut loader)?;
         }
     }
-    Ok(manager)
+    Ok(PreparedRolePlugins {
+        resource_groups: loader.resource_groups,
+        cache_managers: loader.cache_managers.finish(directory),
+    })
 }
 
 fn inspect_selected_role_plugin(
@@ -194,7 +221,7 @@ fn inspect_selected_role_plugin(
     path: &Path,
     source: Source,
     required: bool,
-    manager: &mut Option<Arc<dyn ConfigurationManager>>,
+    loader: &mut RolePluginLoader,
 ) -> Result<(), Diagnostic> {
     let state = match open_role_plugin(path) {
         Ok(None) if required => {
@@ -205,11 +232,15 @@ fn inspect_selected_role_plugin(
             ));
         }
         Ok(None) => PluginState::Absent,
+        Ok(Some(file)) if rule.id == "cache-manager" => {
+            loader.cache_managers.load(directory, file, &source)?;
+            PluginState::Active
+        }
         Ok(Some(_)) if matches!(rule.impact, Impact::Observability | Impact::Performance) => {
             PluginState::ActiveNoEffect
         }
         Ok(Some(file)) if rule.id == "resource-groups" => {
-            *manager = Some(resource_groups::load(directory, file, &source)?);
+            loader.resource_groups = Some(resource_groups::load(directory, file, &source)?);
             directory.disable_default_group_limits();
             PluginState::Active
         }

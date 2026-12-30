@@ -19,12 +19,13 @@
 primary = "mysql"
 
 [conditions]
-engine_scope = { engines = ["trino"], reason = "NovaRocks MySQL connector support is pending." }
+engine_scope = { engines = ["novarocks", "trino"] }
 explicit_only = true
 heavy = { reason = "fixture", detail = "Requires an isolated MySQL instance." }
 catalogs = ["mysql"]
 
 [case_conditions.receipt]
+engine_scope = { engines = ["trino"], reason = "INSERT requires the MySQL write connector." }
 catalogs = ["mysql", "mysql_ro"]
 
 [case_conditions.zero_date]
@@ -36,3 +37,12 @@ catalogs = ["mysql", "mysql_zero"]
 [case_conditions.cross_catalog]
 catalogs = ["mysql", "ice_rest"]
 default_catalog = "ice_rest"
+
+[case_conditions.metadata_mapping]
+catalogs = ["mysql_cached"]
+
+[case_conditions.metadata_names]
+catalogs = ["mysql", "mysql_names", "mysql_limited"]
+
+[case_conditions.metadata_zero]
+catalogs = ["mysql", "mysql_zero"]

@@ -132,7 +132,7 @@ fn rejects_absent_and_hadoop_catalog_types_in_trino_definitions() {
         let error = prepare_plugins_and_catalogs(&mut directory).err().unwrap();
         let error = format!("{error:#}");
         assert!(error.contains("iceberg.catalog.type"));
-        assert!(error.contains("REST or HIVE_METASTORE"));
+        assert!(error.contains("REST, GLUE or HIVE_METASTORE"));
         assert!(error.contains("docs/guides/zh/user-guide/configuration/catalogs.md"));
     }
 }
@@ -733,4 +733,107 @@ fn unsupported_or_misbound_iceberg_security_settings_fail_preflight() {
         let error = prepare_plugins_and_catalogs(&mut input).err().unwrap();
         assert!(!format!("{error:#}").contains("secret"));
     }
+}
+
+#[test]
+fn glue_credentials_are_coordinator_local_and_never_enter_the_worker_manifest() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        "role/catalog/orders.properties",
+        concat!(
+            "connector.name=iceberg\niceberg.catalog.type=glue\n",
+            "hive.metastore.glue.catalogid=123456789012\nhive.metastore.glue.region=eu-west-1\n",
+            "hive.metastore.glue.aws-access-key=${ENV:GLUE_ID}\n",
+            "hive.metastore.glue.aws-secret-key=${ENV:GLUE_SECRET}\n",
+            "iceberg.metadata.parallelism=1\niceberg.unique-table-location=false\n",
+            "iceberg.glue.cache-table-metadata=false\n",
+        ),
+    );
+    let mut worker = role_directory(root.path(), ClusterRole::Worker, "", true, |_| {
+        panic!("worker resolved a Glue credential")
+    })
+    .unwrap();
+    let be = prepare_plugins_and_catalogs(&mut worker).unwrap();
+    for secret in ["first-secret", "rotated-secret"] {
+        let mut coordinator = role_directory(
+            root.path(),
+            ClusterRole::Coordinator,
+            "",
+            true,
+            move |key| match key {
+                "GLUE_ID" => Some("catalog-user".into()),
+                "GLUE_SECRET" => Some(secret.into()),
+                _ => None,
+            },
+        )
+        .unwrap();
+        let fe = prepare_plugins_and_catalogs(&mut coordinator).unwrap();
+        assert_eq!(fe.manifest().unwrap().root(), be.manifest().unwrap().root());
+        let PreparedCatalogDeployment::Static(catalogs) = fe else {
+            panic!("expected static deployment")
+        };
+        let PreparedRoleCatalog::Iceberg(entry) =
+            &catalogs[&CatalogName::try_from_canonical("orders").unwrap()]
+        else {
+            panic!("expected Iceberg")
+        };
+        let RoleIcebergCatalog::Glue(Some(config)) = &entry.catalog else {
+            panic!("expected Glue control")
+        };
+        let debug = format!("{config:?}");
+        assert!(!debug.contains(secret) && !debug.contains("catalog-user"));
+    }
+}
+
+#[test]
+fn mysql_static_roles_resolve_credentials_locally_and_keep_catalog_versions_separate() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let declaration = "connector.name=mysql\nconnection-user=reader\nconnection-password=${ENV:MYSQL_PASSWORD}\nconnection-url=jdbc:mysql://db:3306/\n";
+    write(dir, "role/catalog/shop.properties", declaration);
+    write(
+        dir,
+        "role/catalog/orders.properties",
+        &declaration.replace(":3306", ":3307"),
+    );
+    let load = |role, secret: &'static str| {
+        let mut role = role_directory(dir, role, "", true, move |key| {
+            assert_eq!(key, "MYSQL_PASSWORD");
+            Some(secret.into())
+        })
+        .unwrap();
+        prepare_plugins_and_catalogs(&mut role).unwrap()
+    };
+    let fe = load(ClusterRole::Coordinator, "fe-test-only");
+    let be = load(ClusterRole::Worker, "be-test-only");
+    assert_eq!(fe.manifest().unwrap().root(), be.manifest().unwrap().root());
+    let snapshot = fe.static_desired_state_snapshot().unwrap().unwrap();
+    let public = snapshot.catalog_properties().unwrap();
+    assert_eq!(public.len(), 2);
+    assert_ne!(public[0].handle().version(), public[1].handle().version());
+    assert!(
+        public
+            .iter()
+            .all(|entry| entry.execution_properties().is_empty()
+                && entry.credential_bindings().is_empty())
+    );
+    let PreparedCatalogDeployment::Static(catalogs) = fe else {
+        panic!("expected static catalogs")
+    };
+    let name = CatalogName::parse("shop").unwrap();
+    let PreparedRoleCatalog::MySql { configuration, .. } = &catalogs[&name] else {
+        panic!("expected MySQL")
+    };
+    assert_eq!(configuration.endpoint().unwrap().port, 3306);
+    write(
+        dir,
+        "role/catalog/orders.properties",
+        &declaration.replace(":3306", ":3308"),
+    );
+    let PreparedCatalogDeployment::Static(next) = load(ClusterRole::Coordinator, "new-test-only")
+    else {
+        panic!("expected static catalogs")
+    };
+    assert_eq!(next[&name].handle(), catalogs[&name].handle());
 }

@@ -64,6 +64,26 @@ impl PreparedIcebergDeclaration {
         &self.credential_origins
     }
 
+    pub(super) fn cache_config(
+        &self,
+        inputs: &IcebergRoleInputs,
+        role: novarocks_cluster_types::ClusterRole,
+    ) -> Result<novarocks_iceberg::catalog_config::IcebergCacheConfig> {
+        let config = novarocks_iceberg::catalog_config::IcebergCacheConfig::parse(|key| {
+            inputs.for_connector(key).map(|text| text.value)
+        })
+        .map_err(anyhow::Error::msg)?;
+        config.select(role).map_err(|reason| {
+            match self.properties.get(iceberg::FS_CACHE_ENABLED) {
+                Some(entry) => {
+                    anyhow::anyhow!("{}:{} {reason}", entry.source.display(), entry.line)
+                }
+                None => anyhow::Error::msg(reason),
+            }
+        })?;
+        Ok(config)
+    }
+
     pub fn declares_property(&self, canonical_key: &str) -> bool {
         self.properties.contains_key(canonical_key)
     }
@@ -105,7 +125,7 @@ pub(super) fn prepare_iceberg_catalog_file(
             extension,
         } => (properties.as_path(), extension.as_deref()),
         CatalogFiles::NovaRocks { properties } => bail!(
-            "{}: Iceberg catalogs require a Trino-format definition with iceberg.catalog.type=REST or HIVE_METASTORE; see docs/guides/zh/user-guide/configuration/catalogs.md",
+            "{}: Iceberg catalogs require a Trino-format definition with iceberg.catalog.type=REST, GLUE or HIVE_METASTORE; see docs/guides/zh/user-guide/configuration/catalogs.md",
             properties.display()
         ),
     };

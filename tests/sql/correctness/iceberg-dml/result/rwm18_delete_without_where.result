@@ -53,3 +53,14 @@ remaining
 -- types	bigint
 main_rows
 0
+
+-- query 27
+-- types	bigint
+id
+9
+
+-- query 28
+-- types	bigint
+id
+7
+8

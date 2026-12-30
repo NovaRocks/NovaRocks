@@ -152,6 +152,7 @@ async fn password_mapping_is_method_local_and_rewrites_only_the_selected_echo() 
     assert_eq!(alice.user, "alice_ops");
     assert_eq!(alice.mapped_user, "alice_ops");
     assert_eq!(alice.original_user, "alice_ops");
+    assert_eq!(alice.original_groups.as_ref(), alice.groups);
     assert_eq!(alice.principal, "ALICE@acme");
     assert_eq!(alice.method, Method::Password);
     assert_eq!(
@@ -871,6 +872,7 @@ async fn each_username_and_impersonation_check_uses_its_original_subject() {
         .unwrap();
     assert_eq!(identity.user, "carol");
     assert_eq!(identity.original_user, "bob");
+    assert_eq!(identity.original_groups.as_ref(), ["sales"]);
     assert_eq!(identity.groups, ["audit"]);
     let set = |name: &str| SystemAction::SetUser {
         principal: "alice".into(),
@@ -909,6 +911,69 @@ async fn each_username_and_impersonation_check_uses_its_original_subject() {
         role.authenticate(&headers, origin(false), Statement).await,
         Err(Error::Unavailable)
     );
+    role.shutdown().await;
+}
+
+#[tokio::test]
+async fn submitted_original_groups_survive_a_refresh_between_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let groups = dir.path().join("groups");
+    write(&groups, "staff:proxy\neast:alice\nreports:reporter").unwrap();
+    let mut cfg = config();
+    cfg.groups = Some(GroupFile {
+        path: groups.clone(),
+        refresh: Duration::from_millis(1),
+        case: GroupCase::Keep,
+    });
+    let role = PreparedAuthentication::prepare(cfg)
+        .unwrap()
+        .with_access_control(std::sync::Arc::new(
+            novarocks_access_control_testkit::TestPolicy::default(),
+        ))
+        .start(1)
+        .unwrap();
+    let mut headers = basic(b"proxy:");
+    headers.insert("x-trino-original-user", " alice ".parse().unwrap());
+    headers.insert("x-trino-user", " reporter ".parse().unwrap());
+    let submitted = role
+        .authenticate(&headers, origin(false), Statement)
+        .await
+        .unwrap();
+    assert_eq!(submitted.original_user, "alice");
+    assert_eq!(submitted.user, "reporter");
+    assert_eq!(submitted.groups, ["reports"]);
+
+    write(&groups, "staff:proxy\nwest:alice\nreports:reporter").unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let next = role
+                .authenticate(&headers, origin(false), Statement)
+                .await
+                .unwrap();
+            if next.original_groups.as_ref() == ["west"] {
+                assert_eq!(next.groups, ["reports"]);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(submitted.original_groups.as_ref(), ["east"]);
+
+    for original in [Some("  "), None] {
+        if let Some(value) = original {
+            headers.insert("x-trino-original-user", value.parse().unwrap());
+        } else {
+            headers.remove("x-trino-original-user");
+        }
+        let next = role
+            .authenticate(&headers, origin(false), Statement)
+            .await
+            .unwrap();
+        assert_eq!(next.original_user, "reporter");
+        assert_eq!(next.original_groups.as_ref(), ["reports"]);
+    }
     role.shutdown().await;
 }
 
@@ -1208,30 +1273,10 @@ async fn oauth2_authenticates_at_the_secure_role_and_maps_the_selected_claim() {
     let mut cfg = config();
     cfg.https_methods = vec![Method::OAuth2];
     cfg.allow_insecure_http = false;
-    cfg.oauth2 = Some(OAuth2Settings {
-        issuer: url.to_string(),
-        client_id: "fe".into(),
-        state_key: None,
-        challenge_timeout: std::time::Duration::from_secs(900),
-        domain_hint: None,
-        client_secret: SecretValue::new("synthetic"),
-        discovery: None,
-        auth_url: Some(url.join("auth").unwrap()),
-        token_url: Some(url.join("token").unwrap()),
-        jwks_url: Some(url.join("keys").unwrap()),
-        userinfo_url: Some(url.join("info").unwrap()),
-        end_session_url: Some(url.join("end").unwrap()),
-        access_token_issuer: None,
-        scopes: vec!["openid".into()],
-        principal_field: "email".into(),
-        additional_audiences: vec![],
-        jwt_type: None,
-        max_clock_skew: Duration::from_secs(60),
-        mapping: Mapping::Pattern("^([^@]+)@example[.]com$".into()),
-    });
+    cfg.oauth2 = Some(oauth2_settings(&url));
     let prepared = PreparedAuthentication::prepare(cfg).unwrap();
     assert!(prepared.start(0).is_err());
-    prepared.initialize().await.unwrap();
+    prepared.initialize("test-version").await.unwrap();
     let role = prepared.start(0).unwrap();
     use axum::{Extension, Router, body::Body, routing::get};
     use novarocks_http_access::{
@@ -1342,4 +1387,227 @@ fn origin(secure: bool) -> &'static novarocks_http_access::PublicOrigin {
         base: "http://example.org".into(),
     });
     if secure { &TLS } else { &HTTP }
+}
+
+fn oauth2_settings(url: &url::Url) -> OAuth2Settings {
+    OAuth2Settings {
+        issuer: url.to_string(),
+        client_id: "fe".into(),
+        refresh: None,
+        state_key: None,
+        challenge_timeout: std::time::Duration::from_secs(900),
+        domain_hint: None,
+        client_secret: SecretValue::new("synthetic"),
+        discovery: None,
+        auth_url: Some(url.join("auth").unwrap()),
+        token_url: Some(url.join("token").unwrap()),
+        jwks_url: Some(url.join("keys").unwrap()),
+        userinfo_url: Some(url.join("info").unwrap()),
+        end_session_url: Some(url.join("end").unwrap()),
+        access_token_issuer: None,
+        scopes: vec!["openid".into()],
+        principal_field: "email".into(),
+        additional_audiences: vec![],
+        jwt_type: None,
+        max_clock_skew: Duration::from_secs(60),
+        mapping: Mapping::Pattern("^([^@]+)@example[.]com$".into()),
+    }
+}
+
+#[tokio::test]
+async fn oauth2_refresh_only_challenges_and_delivers_until_the_client_resubmits() {
+    use axum::{
+        Extension, Form, Json, Router,
+        body::{Body, to_bytes},
+        routing::{get, post},
+    };
+    use http::{StatusCode, header};
+    use novarocks_http_access::{
+        AccessLevel, ConnectionFacts, ForwardedPolicy, HttpAccess, HttpRole, RequestIdentity,
+    };
+    use serde_json::{Value, json};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::SeqCst},
+    };
+    use tower::ServiceExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = url::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let refreshes = Arc::new(AtomicUsize::new(0));
+    let idp=Router::new()
+        .route("/token",post({
+            let count=refreshes.clone();
+            move |Form(data):Form<std::collections::HashMap<String,String>>| async move {
+                match data["grant_type"].as_str(){
+                    "authorization_code"=>(StatusCode::OK,Json(json!({"token_type":"Bearer","access_token":"old","refresh_token":"rotate","expires_in":120}))),
+                    "refresh_token"=>{
+                        assert!(data["refresh_token"]=="rotate");
+                        assert_eq!(data["scope"],"email");
+                        if count.fetch_add(1,SeqCst)==0 {
+                            (StatusCode::OK,Json(json!({"token_type":"Bearer","access_token":"fresh","expires_in":120})))
+                        }else{
+                            (StatusCode::BAD_REQUEST,Json(json!({"error":"invalid_grant","error_description":"private"})))
+                        }
+                    }
+                    _=>panic!("unexpected grant")
+                }
+            }
+        }))
+        .route("/info",get({
+            let reads=Arc::new(AtomicUsize::new(0));
+            move |headers:HeaderMap|async move {
+                let user=match headers[header::AUTHORIZATION].to_str().unwrap(){
+                    "Bearer old" if reads.fetch_add(1,SeqCst)<2=>"old",
+                    "Bearer old"=>return (StatusCode::UNAUTHORIZED,Json(json!({"error":"invalid_token"}))),
+                    "Bearer fresh"=>"new",
+                    "Bearer opaque.with.five.token.parts"=>"native",
+                    _=>panic!("unexpected user info request")
+                };
+                (StatusCode::OK,Json(json!({"sub":user,"email":format!("{user}@example.com")})))
+            }
+        }));
+    let mut cfg = config();
+    cfg.https_methods = vec![Method::OAuth2];
+    cfg.allow_insecure_http = false;
+    let mut settings = oauth2_settings(&url);
+    settings.scopes = vec!["email".into()];
+    settings.refresh = Some(RefreshTokens {
+        key: None,
+        timeout: Duration::from_secs(3600),
+        issuer: "fe".into(),
+        audience: "clients".into(),
+    });
+    cfg.oauth2 = Some(settings);
+    let prepared = PreparedAuthentication::prepare(cfg).unwrap();
+    prepared.initialize("v1").await.unwrap();
+    let role = prepared.start(0).unwrap();
+    let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Accept);
+    let admissions = Arc::new(AtomicUsize::new(0));
+    let statement = post({
+        let count = admissions.clone();
+        move |Extension(id): Extension<RequestIdentity>| async move {
+            count.fetch_add(1, SeqCst);
+            id.user
+        }
+    });
+    let router = access
+        .route(Router::new(), "/sql", AccessLevel::Statement, statement)
+        .merge(role.oauth2_routes(access));
+    let auth: Arc<dyn Authenticator> = role.clone();
+    let app = access.finish(router).layer(Extension(auth));
+    let request = |path: &str, token: Option<&str>, conflict: bool| {
+        let mut builder = if path == "/sql" {
+            http::Request::post(path)
+        } else {
+            http::Request::get(path)
+        }
+        .header("host", "sql.example")
+        .extension(ConnectionFacts {
+            tls: true,
+            peer: "127.0.0.1:1234".parse().unwrap(),
+        });
+        if let Some(token) = token {
+            builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        if conflict {
+            builder = builder.header("x-forwarded-proto", "http");
+        }
+        app.clone().oneshot(builder.body(Body::empty()).unwrap())
+    };
+    let poll = |uri: &str| {
+        let response = request(
+            uri.strip_prefix("https://sql.example").unwrap(),
+            None,
+            false,
+        );
+        async move {
+            let response = response.await.unwrap();
+            assert_eq!(response.status(), 200);
+            serde_json::from_slice::<Value>(
+                &to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+            )
+            .unwrap()
+        }
+    };
+    let exercise = async {
+        let response = request("/sql", None, false).await.unwrap();
+        assert_eq!(response.status(), 401);
+        let challenge = response.headers()[header::WWW_AUTHENTICATE]
+            .to_str()
+            .unwrap()
+            .split('"')
+            .collect::<Vec<_>>();
+        let start = request(
+            challenge[1].strip_prefix("https://sql.example").unwrap(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        let redirect =
+            url::Url::parse(start.headers()[header::LOCATION].to_str().unwrap()).unwrap();
+        let state = redirect
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .unwrap()
+            .1;
+        let callback = request(
+            &format!("/oauth2/callback?state={state}&code=one"),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(callback.status(), 200);
+        let initial = poll(challenge[3]).await;
+        let old = initial["token"].as_str().unwrap();
+        assert!(old != "old");
+        assert_eq!(
+            request("/sql", Some(old), true).await.unwrap().status(),
+            400
+        );
+        assert_eq!(refreshes.load(SeqCst), 0);
+        for success in [true, false] {
+            let response = request("/sql", Some(old), false).await.unwrap();
+            assert_eq!(response.status(), 401);
+            let hint = &response.headers()[header::WWW_AUTHENTICATE];
+            assert!(hint.is_sensitive());
+            let address = hint
+                .to_str()
+                .unwrap()
+                .strip_prefix("Bearer x_token_server=\"")
+                .unwrap()
+                .strip_suffix('"')
+                .unwrap();
+            assert!(!address.contains('"'));
+            let result = poll(address).await;
+            if success {
+                assert_eq!(admissions.load(SeqCst), 0);
+                let token = result["token"].as_str().unwrap();
+                assert!(token != old && token != "fresh");
+                let response = request("/sql", Some(token), false).await.unwrap();
+                assert_eq!(response.status(), 200);
+                assert_eq!(
+                    to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+                    "new"
+                );
+            } else {
+                assert!(result.get("error").is_some() && !result.to_string().contains("private"));
+            }
+        }
+        assert_eq!(admissions.load(SeqCst), 1);
+        let response = request("/sql", Some("opaque.with.five.token.parts"), false)
+            .await
+            .unwrap();
+        assert_eq!(
+            to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+            "native"
+        );
+        assert_eq!(refreshes.load(SeqCst), 2);
+    };
+    tokio::select! {
+        _=axum::serve(listener,idp)=> panic!("unexpected provider exit"),
+        _=exercise=>{}
+    }
+    tokio::join!(role.login_timer().unwrap(), role.shutdown());
 }

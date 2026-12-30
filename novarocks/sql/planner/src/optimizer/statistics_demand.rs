@@ -28,7 +28,7 @@ use crate::planner::physical::runtime_filter_placement::RuntimeFilterPlacementCo
 
 use super::cascades_rules::{
     implement, join_commutativity, mv_rewrite, push_topn_through_join, push_topn_to_preagg,
-    sort_limit_to_top_n, split_aggregate, split_distinct_agg, split_top_n, topn_compactness,
+    split_aggregate, split_distinct_agg, split_top_n, topn_compactness,
 };
 use super::cte_rewrite::shared_producer;
 use super::options::{
@@ -140,13 +140,13 @@ impl Choices {
                     }
                 }
             }
-            Kind::Limit(limit)
-                if enabled(sort_limit_to_top_n::SortLimitToTopN.name())
-                    && enabled(implement::TopNToPhysical.name()) =>
-            {
+            Kind::Limit(limit) => {
                 if let [child] = node.children.as_slice()
                     && let Kind::Sort(sort) = &child.kind
-                    && sort_limit_to_top_n::can_form_topn(limit.limit, sort.partition_limit)
+                    && self
+                        .options
+                        .topn_policy()
+                        .can_convert(limit.limit, sort.partition_limit)
                     && let [input] = child.children.as_slice()
                     && self.topn_alternative(input, limit.limit, limit.offset)
                 {
@@ -168,22 +168,26 @@ impl Choices {
         offset: Option<i64>,
     ) -> bool {
         let enabled = |name| self.options.is_enabled(name);
-        if enabled(split_top_n::SplitTopN.name())
-            && split_top_n::split_window(limit, offset).is_some()
-        {
-            return true;
-        }
-        // An ordered LIMIT itself has no separate PhysicalLimit alternative.
+        // Ordinary split and unsplit requests on the same input do the
+        // same work. Neither warrants an additional statistics read.
+        let prefix = split_top_n::split_window(limit, offset).is_some();
         match &input.kind {
             Kind::Project(_) => enabled(topn_compactness::PushTopNThroughProject.name()),
             Kind::Union(union) => {
-                union.all && enabled(topn_compactness::PushTopNThroughSetOp.name())
+                prefix && union.all && enabled(topn_compactness::PushTopNThroughSetOp.name())
             }
-            Kind::Aggregate(_) => {
-                enabled(push_topn_to_preagg::PushDownTopNToPreAgg.name())
+            Kind::Aggregate(agg) => {
+                !agg.aggregates.is_empty()
+                    && offset.unwrap_or(0) == 0
+                    && enabled(push_topn_to_preagg::PushDownTopNToPreAgg.name())
                     && enabled(split_aggregate::SplitAggregateRule.name())
             }
-            Kind::Join(_) => enabled(push_topn_through_join::PushTopNThroughJoin.name()),
+            Kind::Join(join) => {
+                prefix
+                    && offset.unwrap_or(0) == 0
+                    && join.join_type == JoinKind::LeftOuter
+                    && enabled(push_topn_through_join::PushTopNThroughJoin.name())
+            }
             Kind::Limit(_) => enabled(topn_compactness::MergeConsecutiveTopN.name()),
             Kind::Sort(_) => enabled(topn_compactness::RemoveRedundantSortUnderTopN.name()),
             Kind::CTEConsume(_) => enabled(topn_compactness::PushTopNThroughProject.name()),

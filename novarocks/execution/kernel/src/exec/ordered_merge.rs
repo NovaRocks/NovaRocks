@@ -20,6 +20,7 @@
 //! prompt, then subscribe and recheck the missing source. On Yield it keeps
 //! the page and resumes with fresh work. Only accept releases positions.
 
+#[cfg(test)]
 use super::fragment::error::{FragmentBindingErrorKind, program_binding_failure};
 use super::pipeline::driver_step::StepWork;
 use crate::runtime::task::ExecutionResult;
@@ -28,13 +29,6 @@ use std::cmp::Ordering;
 
 pub(crate) enum Head<'a> {
     Key(&'a [u8], &'a [u8]),
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Local runs are complete at EOF. Streaming sources can pause between heads."
-        )
-    )]
     Pending,
     End,
 }
@@ -227,13 +221,7 @@ impl OrderedMerge {
     /// including logical types, directions and null placement. Sources with
     /// separately authored declarations must agree before any head is read.
     /// The enumeration order fixes the tie break.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Local runs share one binding. Streaming sources declare their own keys."
-        )
-    )]
+    #[cfg(test)]
     pub(crate) fn new<D: Eq>(
         mut declarations: impl ExactSizeIterator<Item = D>,
         remaining: Option<usize>,

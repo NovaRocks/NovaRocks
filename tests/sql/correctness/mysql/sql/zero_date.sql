@@ -33,8 +33,27 @@ SELECT id, dt, dt IS NULL AS missing FROM dates ORDER BY id;
 SELECT SUM(dt IS NULL) AS missing, COUNT(dt) AS present_count FROM dates;
 
 -- query 4
+-- @only_trino=true
 -- @expect_trino_error=JDBC_ERROR,EXTERNAL
 SELECT id, dt FROM mysql.${mysql_db}.dates ORDER BY id;
 
 -- query 5
 SELECT id, dt FROM mysql_zero.${mysql_db}.dates ORDER BY id;
+
+-- query 6
+-- @skip_trino=The driver reports conversion failures as JDBC_ERROR.
+-- @expect_error_tier=drift
+-- @expect_error=MySQL zero date cannot be converted
+SELECT id, dt FROM mysql.${mysql_db}.dates ORDER BY id;
+
+-- query 7
+-- @mysql_native={"op":"prepare","db":"case","role":"setup"}
+SET SESSION sql_mode = '';
+CREATE TABLE required_dates (id INT PRIMARY KEY, d DATE NOT NULL, dt DATETIME NOT NULL);
+INSERT INTO required_dates VALUES (1, '0000-00-00', '0000-00-00 00:00:00'), (2,'2024-02-29','2024-02-29 23:59:59');
+
+-- query 8
+-- @skip_trino=The nullable conversion also applies to NOT NULL columns.
+SELECT count(d) AS days_present, count(dt) AS times_present,
+       count_if(d IS NULL) AS days_missing, count_if(dt IS NULL) AS times_missing
+FROM mysql_zero.${mysql_db}.required_dates;

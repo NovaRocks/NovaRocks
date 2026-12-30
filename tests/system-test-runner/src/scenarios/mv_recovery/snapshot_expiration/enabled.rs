@@ -934,7 +934,7 @@ fn missing_carrier(
     let view = format!("{name}_mv");
     let sql = refresh_sql(name);
     a.execute(format!(
-        "CREATE TABLE {name}_source(region VARCHAR,amount BIGINT) WITH (format_version=3)"
+        "CREATE TABLE {name}_source(region VARCHAR,amount DECIMAL(20,0)) WITH (format_version=3)"
     ))?;
     a.execute(format!(
         "INSERT INTO {name}_source VALUES ('east',10),('west',20)"
@@ -1046,14 +1046,10 @@ fn log_policy(c: &mut ScenarioContext, a: &mut SqlSession, lake: &Lake<'_>) -> R
         json!({"action":"set-properties","updates":{(DELETE):"false",(MAX):"5"}}),
     )?;
     for (props, expected_max, expected_delete) in [
-        (
-            format!("WITH (extra_properties=MAP(ARRAY['{MAX}'],ARRAY['3']))"),
-            "3",
-            "false",
-        ),
+        ("WITH (max_previous_versions=3)".to_owned(), "3", "false"),
         (String::new(), "3", "false"),
         (
-            format!("WITH (extra_properties=MAP(ARRAY['{DELETE}'],ARRAY['true']))"),
+            "WITH (delete_after_commit_enabled=true)".to_owned(),
             "3",
             "true",
         ),
@@ -1073,7 +1069,9 @@ fn log_policy(c: &mut ScenarioContext, a: &mut SqlSession, lake: &Lake<'_>) -> R
     ))?;
     let altered = lake.load(c, &s)?;
     ensure!(altered["properties"][DELETE] == "false" && altered["properties"][MAX] == "2");
-    a.execute("CREATE OR REPLACE MATERIALIZED VIEW policy_mv AS SELECT region,COUNT(*) AS n,SUM(amount) AS total, MAX(amount) AS peak FROM policy_source GROUP BY region")?;
+    // Keep the new extremum eligible for signed maintenance so replacing
+    // the definition exercises schema and policy changes on the same T.
+    a.execute("CREATE OR REPLACE MATERIALIZED VIEW policy_mv AS SELECT region,COUNT(*) AS n,SUM(amount) AS total, MAX(CAST(amount AS BIGINT)) AS peak FROM policy_source GROUP BY region")?;
     let reset = lake.load(c, &s)?;
     let previous = lake.load(c, &t)?;
     a.execute("EXPLAIN REFRESH MATERIALIZED VIEW policy_mv")?;

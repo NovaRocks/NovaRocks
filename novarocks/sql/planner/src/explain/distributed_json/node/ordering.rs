@@ -57,7 +57,7 @@ impl Description {
             match phase {
                 LimitPhase::Single => "SINGLE",
                 LimitPhase::Partial { .. } => "PARTIAL",
-                LimitPhase::Final { .. } => "FINAL",
+                LimitPhase::Final { .. } | LimitPhase::OrderedFinal => "FINAL",
             },
         );
         if matches!(phase, LimitPhase::Partial { .. }) {

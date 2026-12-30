@@ -118,6 +118,7 @@ impl PreparedDeleteWrite {
     /// source. This future borrows the already retained session and custody.
     pub async fn prepare_assembly_for_execution_async(
         &self,
+        namespace: &novarocks_query::request_session::RequestSessionContext,
         connector_source: &crate::planning::WriteSource,
         query_options: Option<QueryOptions>,
     ) -> Result<crate::compiler::PreparedDmlWriteAssembly, crate::dml::error::DmlExecutionError>
@@ -138,7 +139,7 @@ impl PreparedDeleteWrite {
                 return compile_routed_mutation_write(
                     RoutedMutationWrite {
                         state: &self.state,
-                        target: &self.target,
+                        namespace,
                         execution: &self.execution,
                         context: &self.connector_context,
                         bindings: &self.table_bindings,
@@ -161,8 +162,8 @@ impl PreparedDeleteWrite {
         };
         crate::compiler::prepare_query_as_iceberg_write_with_write_session_async(
             &self.state,
-            Some(&self.target.catalog),
-            &self.target.namespace,
+            namespace.current_catalog(),
+            namespace.current_database(),
             Arc::clone(&self.delete_query),
             sql_write_input,
             false,
@@ -297,7 +298,6 @@ pub struct DeleteDescriptionInput {
     pub statement: OwnedDeleteStatement,
     pub request: novarocks_query::admitted_query_context::RequestContext,
     pub connector: novarocks_connector_api::connector::ConnectorRequestContext,
-    pub parameters: Arc<novarocks_sql::compiler::SqlPreparedParameters>,
     pub target_span: novarocks_sql_parser::Span,
     pub source: Arc<str>,
 }
@@ -363,7 +363,6 @@ impl DeleteEngine for DmlExecutionKernel {
             &reference,
             pin,
             &input.connector,
-            &input.parameters,
         )
         .await
         .map_err(|error| {

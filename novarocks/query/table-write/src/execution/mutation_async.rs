@@ -46,6 +46,7 @@ pub enum PreparedMutationFacts {
 pub async fn prepare_mutation_facts_async(
     state: &crate::kernel::DmlExecutionKernel,
     statement: &OwnedMutationStatement,
+    source: &str,
     target: &Target,
     target_ref: &str,
     current_catalog: Option<&str>,
@@ -61,6 +62,7 @@ pub async fn prepare_mutation_facts_async(
         target,
         planning_pin,
         connector_context,
+        source,
     )
     .await?;
     // The same pure signers own strategy, base, complete target types and
@@ -80,7 +82,6 @@ pub async fn prepare_mutation_facts_async(
         .map(PreparedMutationFacts::Update),
         OwnedMutationStatement::Merge(statement) => finish_merge_mutation_preparation(
             statement,
-            current_catalog,
             target.clone(),
             target_ref.to_owned(),
             binding,
@@ -100,12 +101,43 @@ pub(super) async fn load_authorized_mutation_target(
     target: &Target,
     planning_pin: ConnectorControlPlanningPin,
     connector_context: &ConnectorRequestContext,
+    source: &str,
 ) -> Result<crate::write_target::ConnectorWriteTargetBinding, DmlError> {
-    let mutation = match statement {
-        OwnedMutationStatement::Update(_) => crate::protection::WriteMutation::Update,
-        OwnedMutationStatement::Merge(_) => crate::protection::WriteMutation::Merge,
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+    use novarocks_query::session_error::QueryServiceError;
+    use novarocks_sql::analyze_error::AnalyzeError;
+    let (mutation, span) = match statement {
+        OwnedMutationStatement::Update(update) => {
+            (crate::protection::WriteMutation::Update, update.table.span)
+        }
+        OwnedMutationStatement::Merge(merge) => {
+            (crate::protection::WriteMutation::Merge, merge.table.span)
+        }
     };
-    let binding = load_row_mutation_target(target, planning_pin, connector_context).await?;
+    let binding = load_row_mutation_target(target, planning_pin, connector_context)
+        .await
+        .map_err(|error| {
+            if let DmlError::Application(service) = &error
+                && let Some(cause) = service.failure_cause()
+                && cause
+                    .downcast_ref::<ConnectorError>()
+                    .is_some_and(|cause| cause.kind() == ConnectorErrorKind::NotFound)
+            {
+                return QueryServiceError::from_user_error_with_cause(
+                    AnalyzeError::unknown_table(
+                        format!(
+                            "Table '{}.{}.{}' does not exist",
+                            target.catalog, target.namespace, target.table
+                        ),
+                        span,
+                    )
+                    .to_user_error(Some(source)),
+                    cause.clone(),
+                )
+                .into();
+            }
+            error
+        })?;
     state.protection().check_admitted(
         binding.planning_pin(),
         target,
@@ -232,9 +264,7 @@ impl PreparedMutationFacts {
                     Self::Merge(p) => build_merge_mor_producer(
                         &p.target,
                         &p.stmt,
-                        p.current_catalog.as_deref(),
                         &p.target_columns,
-                        p.insert_columns_resolved.as_deref(),
                         &p.target_ref,
                         MutationIdentity::from_contract(facts.signed()?.match_contract())?,
                     )?,
@@ -315,6 +345,7 @@ pub struct PreparedMorMutationWrite {
 impl PreparedMorMutationWrite {
     pub async fn compile_async(
         &self,
+        namespace: &novarocks_query::request_session::RequestSessionContext,
         connector: &WriteSource,
         options: Option<QueryOptions>,
     ) -> Result<crate::compiler::PreparedDmlWriteAssembly, DmlError> {
@@ -327,7 +358,7 @@ impl PreparedMorMutationWrite {
         compile_routed_mutation_write(
             RoutedMutationWrite {
                 state: &self.state,
-                target: self.facts.target(),
+                namespace,
                 execution: self.facts.execution(),
                 context: self.facts.context(),
                 bindings: &self.bindings,
@@ -348,7 +379,7 @@ impl PreparedMorMutationWrite {
 
 pub struct RoutedMutationWrite<'a> {
     pub state: &'a DmlExecutionKernel,
-    pub target: &'a novarocks_catalog::resolver::ResolvedTableTarget,
+    pub namespace: &'a novarocks_query::request_session::RequestSessionContext,
     pub execution: &'a QueryExecutionContext,
     pub context: &'a novarocks_connector_api::connector::ConnectorRequestContext,
     pub bindings: &'a Arc<WriteBindings>,
@@ -368,7 +399,7 @@ pub async fn compile_routed_mutation_write(
 ) -> Result<crate::compiler::PreparedDmlWriteAssembly, DmlError> {
     let RoutedMutationWrite {
         state,
-        target,
+        namespace,
         execution,
         context,
         bindings,
@@ -382,7 +413,7 @@ pub async fn compile_routed_mutation_write(
     } = write;
     install_dml_fact_source(
         execution,
-        target,
+        namespace,
         context,
         bindings,
         std::slice::from_ref(match_read),
@@ -402,8 +433,8 @@ pub async fn compile_routed_mutation_write(
             connector,
             novarocks_sql::compiler::SqlSessionContext {
                 sql_semantics: execution.sql_semantics().clone(),
-                current_catalog: Some(target.catalog.clone()),
-                current_database: target.namespace.clone(),
+                current_catalog: namespace.current_catalog().map(str::to_owned),
+                current_database: namespace.current_database().to_owned(),
                 optimizer_settings,
             },
             novarocks_sql::compiler::SqlCompileIntent::ChangeStreamWrite,
@@ -483,7 +514,7 @@ pub async fn compile_routed_mutation_write(
 
 fn install_dml_fact_source(
     execution: &QueryExecutionContext,
-    target: &novarocks_catalog::resolver::ResolvedTableTarget,
+    namespace: &novarocks_query::request_session::RequestSessionContext,
     context: &novarocks_connector_api::connector::ConnectorRequestContext,
     bindings: &Arc<WriteBindings>,
     overlays: &[novarocks_catalog::query_materializer::QueryLocalTableOverlay],
@@ -496,7 +527,7 @@ fn install_dml_fact_source(
         execution.view_owners(),
         Arc::clone(bindings),
         context.clone(),
-        Some(&target.catalog),
+        namespace.current_catalog(),
         capacity.scope(),
         capacity.clone(),
     )
@@ -633,24 +664,25 @@ fn bind_mutation_write_assignments(
     novarocks_sql::compiler::SqlCompileError,
 > {
     use novarocks_sql::compiler::{SqlCompileError, SqlWriteAssignmentSite, SqlWriteAssignments};
-    let layout = match kind {
-        DmlChangeStreamKind::Delete { .. }
-        | DmlChangeStreamKind::Merge {
-            matched_update: false,
-            not_matched_insert: false,
-            ..
-        } => return Ok(None),
-        DmlChangeStreamKind::Update { layout, .. } | DmlChangeStreamKind::Merge { layout, .. } => {
-            layout
-        }
+    let (layout, clauses) = match kind {
+        DmlChangeStreamKind::Delete { .. } => return Ok(None),
+        DmlChangeStreamKind::Update { layout, .. } => (layout, None),
+        DmlChangeStreamKind::Merge {
+            layout, clauses, ..
+        } => (layout, Some(clauses)),
     };
+    let data =
+        clauses.is_none_or(|clauses| clauses.iter().any(|c| c.effect != MergeEffect::Delete));
+    if !data && clauses.is_some_and(|clauses| clauses.len() == 1) {
+        return Ok(None);
+    }
     let invalid = |detail: &str| SqlCompileError::InvalidRequest(detail.into());
     let ast::SetExpr::Select(select) = query.body.as_ref() else {
         return Err(invalid("generated mutation lost its exact SELECT source"));
     };
     let mut sites = Vec::new();
     for (target, column) in layout.columns.iter().enumerate() {
-        if !describe {
+        if !describe && data {
             let (input, storage) = declaration(target)?;
             sites.push(SqlWriteAssignmentSite::try_new(
                 column.before,
@@ -659,19 +691,38 @@ fn bind_mutation_write_assignments(
                 control,
             )?);
         }
-        for ordinal in [column.update, column.insert].into_iter().flatten() {
-            let Some(ast::SelectItem::SingleColumn(item)) = select.projection.get(ordinal) else {
-                return Err(invalid("mutation assignment lost its exact projection"));
-            };
-            let (input, storage) = declaration(target)?;
-            sites.push(
-                SqlWriteAssignmentSite::try_new(ordinal, input, storage, control)?
-                    .with_source_span(item.expression.span()),
-            );
+    }
+    let mut bind = |target: usize, ordinal: usize| -> Result<(), SqlCompileError> {
+        let Some(ast::SelectItem::SingleColumn(item)) = select.projection.get(ordinal) else {
+            return Err(invalid("mutation assignment lost its exact projection"));
+        };
+        let (input, storage) = declaration(target)?;
+        sites.push(
+            SqlWriteAssignmentSite::try_new(ordinal, input, storage, control)?
+                .with_source_span(item.expression.span()),
+        );
+        Ok(())
+    };
+    if let Some(clauses) = clauses {
+        for clause in clauses {
+            for &(target, ordinal) in &clause.values {
+                bind(target, ordinal)?;
+            }
+        }
+    } else {
+        for (target, column) in layout.columns.iter().enumerate() {
+            if let Some(ordinal) = column.update {
+                bind(target, ordinal)?;
+            }
         }
     }
     sites.sort_unstable_by_key(SqlWriteAssignmentSite::output_ordinal);
     let assignments = SqlWriteAssignments::try_new(sites.into_boxed_slice(), control)?;
+    let assignments = if let Some(clauses) = clauses {
+        assignments.for_merge(layout.clone(), clauses.clone())
+    } else {
+        assignments
+    };
     let assignments = if describe {
         assignments.for_mutation_description()
     } else {

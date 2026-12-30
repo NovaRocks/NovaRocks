@@ -317,6 +317,7 @@ pub(crate) struct SqlMvViewProjection {
 /// before connector submission.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SqlScanSource {
+    pub(crate) row_count_column: Option<std::sync::Arc<str>>,
     pub(crate) binding: SqlTableBindingId,
     pub(crate) table: SqlTableIdentity,
     pub(crate) kind: SqlScanKind,
@@ -338,6 +339,7 @@ impl SqlScanSource {
         kind: SqlScanKind,
     ) -> Self {
         Self {
+            row_count_column: None,
             binding,
             table,
             kind,

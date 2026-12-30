@@ -236,6 +236,9 @@ pub struct TaskHold {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MemoryPoint {
+    /// After a nonempty claim, before the merge builds comparison keys.
+    /// The reservation is capped by the original query's available bytes.
+    MergeHead,
     BeforeBlock,
     AcceptedRoot,
     Input,

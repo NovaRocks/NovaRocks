@@ -21,6 +21,7 @@ impl CoordinatorQuerySession {
         Self {
             access: self.access.clone(),
             execution_authorization: self.execution_authorization.clone(),
+            session_authorization: self.session_authorization,
             origin: self.origin.clone(),
             service: self.service.clone(),
             lease: Mutex::new(None),

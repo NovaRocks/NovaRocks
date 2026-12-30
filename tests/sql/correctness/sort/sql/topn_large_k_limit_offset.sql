@@ -41,3 +41,14 @@ SELECT id, score
 FROM ${case_db}.t_topn_large_k_limit_offset
 ORDER BY score DESC, id ASC
 OFFSET 2 LIMIT 1500;
+
+-- The original eight scores sort first. Cross a full page while reading
+-- the tail of a much larger file, then finish with a short result.
+INSERT INTO ${case_db}.t_topn_large_k_limit_offset
+SELECT CAST(i AS INTEGER), 0 FROM TABLE(sequence(9, 8196)) AS source(i);
+
+SELECT id, score FROM ${case_db}.t_topn_large_k_limit_offset
+ORDER BY score DESC, id ASC OFFSET 8190 LIMIT 6;
+
+SELECT id, score FROM ${case_db}.t_topn_large_k_limit_offset
+ORDER BY score DESC, id ASC OFFSET 8193 LIMIT 1024;

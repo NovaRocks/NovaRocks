@@ -104,12 +104,17 @@ impl ConnectorCatalogMutation for IcebergMetadata {
     fn table_property_declarations(
         &self,
     ) -> Result<Vec<novarocks_connector_types::DdlPropertyDeclaration>, ConnectorError> {
-        crate::table_properties::table_property_declarations().map_err(|cause| {
-            ConnectorError::new(
-                ConnectorErrorKind::Internal,
-                format!("invalid Iceberg table property declaration: {cause}"),
-            )
-        })
+        self.runtime()
+            .control_state()
+            .configuration()
+            .table_defaults
+            .declarations()
+            .map_err(|cause| {
+                ConnectorError::new(
+                    ConnectorErrorKind::Internal,
+                    format!("invalid Iceberg table property declaration: {cause}"),
+                )
+            })
     }
 
     fn schema_property_declarations(
@@ -1334,59 +1339,64 @@ fn execute_drop_table(
                 let name = normalize_identifier(&table.table).map_err(invalid)?;
                 let target = CatalogTableName::new(namespace.clone(), name.clone());
                 let canonical = target.canonical();
-                let owner = Arc::clone(connector.runtime().novarocks_catalog());
-                let binding = connector
+                let source = connector
                     .runtime()
-                    .resources()
-                    .planning_binding()
-                    .for_request(request.context.clone());
-                let lookup = target.clone();
-                let exists = connector
-                    .runtime()
-                    .resources()
-                    .catalog_runtime()
-                    .block_on(async move { owner.table_exists_for_read(lookup, binding).await })
-                    .map_err(unavailable)??;
-                request.context.check_active()?;
-                if !exists {
-                    if *policy == DropPolicy::NoOpIfMissing {
-                        return Ok(None);
-                    }
-                    return Err(not_found("Iceberg table does not exist").into());
-                }
-                // Cleanup identity is captured before deletion. A failed capture may
-                // leak objects, but cannot authorize collection of a replacement.
-                let owner = Arc::clone(connector.runtime().novarocks_catalog());
-                let binding = connector
-                    .runtime()
-                    .resources()
-                    .planning_binding()
-                    .for_request(request.context.clone());
-                let lookup = target.clone();
-                let loaded = connector
-                    .runtime()
-                    .resources()
-                    .catalog_runtime()
-                    .block_on(async move { owner.load_table_for_read(lookup, binding).await })
-                    .map_err(unavailable)?;
-                request.context.check_active()?;
-                let captured = match loaded {
-                    Ok(loaded) => {
-                        validate_managed_drop_current(managed.as_ref(), &loaded)?;
-                        crate::catalog::CatalogDropTableReceipt {
-                            table_uuid: Some(Arc::from(loaded.metadata().uuid().to_string())),
-                            table_location: Some(Arc::from(loaded.metadata().location())),
-                            metadata_location: loaded.metadata_location().map(Arc::from),
-                            last_updated_ms: loaded.metadata().last_updated_ms(),
+                    .novarocks_catalog()
+                    .prepared_drop()
+                    .map(|owner| {
+                        owner.consume(&request.context, request.operation_id.to_bytes(), &target)
+                    })
+                    .transpose()?;
+                let captured = if let Some(source) = &source {
+                    source.receipt()
+                } else {
+                    let owner = Arc::clone(connector.runtime().novarocks_catalog());
+                    let binding = connector
+                        .runtime()
+                        .resources()
+                        .planning_binding()
+                        .for_request(request.context.clone());
+                    let lookup = target.clone();
+                    let exists = connector
+                        .runtime()
+                        .resources()
+                        .catalog_runtime()
+                        .block_on(async move { owner.table_exists_for_read(lookup, binding).await })
+                        .map_err(unavailable)??;
+                    request.context.check_active()?;
+                    if !exists {
+                        if *policy == DropPolicy::NoOpIfMissing {
+                            return Ok(None);
                         }
+                        return Err(not_found("Iceberg table does not exist").into());
                     }
-                    Err(error) if managed.is_some() => return Err(error.into()),
-                    Err(_) => crate::catalog::CatalogDropTableReceipt {
-                        table_uuid: None,
-                        table_location: None,
-                        metadata_location: None,
-                        last_updated_ms: 0,
-                    },
+
+                    let owner = Arc::clone(connector.runtime().novarocks_catalog());
+                    let binding = connector
+                        .runtime()
+                        .resources()
+                        .planning_binding()
+                        .for_request(request.context.clone());
+                    let lookup = target.clone();
+                    let loaded = connector
+                        .runtime()
+                        .resources()
+                        .catalog_runtime()
+                        .block_on(async move { owner.load_table_for_read(lookup, binding).await })
+                        .map_err(unavailable)?;
+                    request.context.check_active()?;
+                    match loaded {
+                        Ok(loaded) => {
+                            validate_managed_drop_current(managed.as_ref(), &loaded)?;
+                            crate::catalog::CatalogDropTableReceipt {
+                                table_uuid: Some(Arc::from(loaded.metadata().uuid().to_string())),
+                                table_location: Some(Arc::from(loaded.metadata().location())),
+                                metadata_location: loaded.metadata_location().map(Arc::from),
+                                last_updated_ms: loaded.metadata().last_updated_ms(),
+                            }
+                        }
+                        Err(error) => return Err(drop_capture_error(error).into()),
+                    }
                 };
                 let evidence = evidence(
                     connector,
@@ -1399,13 +1409,17 @@ fn execute_drop_table(
                         before_uuid: captured.table_uuid.as_ref().map(ToString::to_string),
                     },
                 )?;
-                let frozen = CatalogPublicationRequest::DropTable {
+                let publication = CatalogPublicationRequest::DropTable {
                     table: target,
                     no_op_if_missing: *policy == DropPolicy::NoOpIfMissing,
                     purge: *data_disposition == ConnectorDropTableDataDisposition::Purge,
                     capture: Some(captured.clone()),
-                }
-                .freeze(request.operation_id.to_bytes())?;
+                };
+                let mut frozen = connector
+                    .runtime()
+                    .novarocks_catalog()
+                    .freeze_catalog_request(publication, request.operation_id.to_bytes())?;
+                frozen.attach_drop(source);
                 Ok(Some((frozen, evidence, seed.clone(), canonical, captured)))
             },
             |error| error.0.clone(),
@@ -1456,6 +1470,17 @@ fn execute_drop_table(
         }
     }
     Ok(outcome)
+}
+
+fn drop_capture_error(error: ConnectorError) -> ConnectorError {
+    if error.kind() == ConnectorErrorKind::CorruptData {
+        ConnectorError::new(
+            ConnectorErrorKind::Unsupported,
+            format!("Dropping a corrupted table is not supported by this catalog: {error}"),
+        )
+    } else {
+        error
+    }
 }
 
 fn validate_managed_drop_current(
@@ -3114,7 +3139,7 @@ fn prepare_namespace_publication(
         }
     };
     ensure_owner(connector, &namespace.catalog_name)?;
-    let frozen = match &request.operation {
+    let publication = match &request.operation {
         ConnectorCatalogMutationOperation::CreateNamespace {
             namespace,
             properties,
@@ -3149,9 +3174,12 @@ fn prepare_namespace_publication(
                 "Namespace publication requires a namespace mutation",
             ));
         }
-    }
-    .freeze(request.operation_id.to_bytes())
-    .map_err(|error| invalid(error.to_string()))?;
+    };
+    let frozen = connector
+        .runtime()
+        .novarocks_catalog()
+        .freeze_catalog_request(publication, request.operation_id.to_bytes())
+        .map_err(|error| invalid(error.to_string()))?;
     let evidence = mutation_evidence(
         connector,
         request.operation_id,
@@ -6392,14 +6420,24 @@ mod tests {
             let outcome = connector
                 .execute(drop_request(&connector, DropPolicy::NoOpIfMissing, true))
                 .unwrap();
+            if present {
+                assert!(matches!(
+                    outcome,
+                    ExternalMutationOutcome::KnownUncommitted { .. }
+                ));
+            } else {
+                assert!(matches!(
+                    outcome,
+                    ExternalMutationOutcome::KnownCommitted {
+                        effect: ExternalMutationEffect::NoOp,
+                        ..
+                    }
+                ));
+            }
             assert!(
-                matches!(outcome,ExternalMutationOutcome::KnownCommitted { effect,.. } if effect == if present { ExternalMutationEffect::Applied } else { ExternalMutationEffect::NoOp })
-            );
-            assert_eq!(
                 server
                     .requests_to("DELETE", "/v1/namespaces/atomic/tables/events")
-                    .len(),
-                usize::from(present)
+                    .is_empty()
             );
             assert_eq!(connector.runtime().drop_cleanup().pending_len(), 0);
         }
@@ -11720,6 +11758,8 @@ mod tests {
             "target_max_file_size",
             "parquet_writer_row_group_size",
             "max_commit_retry",
+            "max_previous_versions",
+            "delete_after_commit_enabled",
             "extra_properties",
             "maintenance_enabled",
             "statistics_collect_on_write",
@@ -11740,12 +11780,10 @@ mod tests {
             .iter()
             .map(|property| property.name())
             .collect::<std::collections::HashSet<_>>();
-        assert_eq!(names.len(), 12);
+        assert_eq!(names.len(), 14);
         let unsupported = [
             "sorted_by",
             "compression_codec",
-            "delete_after_commit_enabled",
-            "max_previous_versions",
             "orc_bloom_filter_columns",
             "orc_bloom_filter_fpp",
             "parquet_bloom_filter_columns",
@@ -11916,6 +11954,8 @@ mod tests {
             "format_version",
             "write.format.default",
             "commit.retry.num-retries",
+            "write.metadata.delete-after-commit.enabled",
+            "write.metadata.previous-versions-max",
             "write.parquet.row-group-size-bytes",
             "write.target-file-size-bytes",
             "gc.enabled",
@@ -11937,8 +11977,6 @@ mod tests {
         }
         let keys = [
             "write.parquet.compression-codec",
-            "write.metadata.delete-after-commit.enabled",
-            "write.metadata.previous-versions-max",
             "write.object-storage.enabled",
             "write.parquet.bloom-filter-enabled.column.foo",
             "write.row-lineage",

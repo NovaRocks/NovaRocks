@@ -272,6 +272,7 @@ impl DeclarationRegistry {
                     &[
                         novarocks_iceberg::catalog_config::declarations::DECLARATIONS,
                         novarocks_paimon::role_binding::DECLARATIONS,
+                        novarocks_mysql::config::DECLARATIONS,
                     ],
                 )
             })
@@ -295,7 +296,8 @@ impl DeclarationRegistry {
             let recognized = known.is_some()
                 || declaration.purpose == FilePurpose::Sidecar
                 || (declaration.purpose == FilePurpose::Plugin
-                    && super::plugins::security_property(declaration.key));
+                    && (super::plugins::security_property(declaration.key)
+                        || super::cache_managers::is_property(declaration.key)));
             let valid_owner = !declaration.owner.name.is_empty()
                 && (!declaration.policy.needs_recovery()
                     || declaration
@@ -477,6 +479,14 @@ pub(crate) const WEB_UI: DeclarationSet = DeclarationSet {
 pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     owner: SERVER,
     properties: role_inputs! {
+    Plugin, "cache-manager.name", Both, Supported(Enum(&["memory"])), Required,
+        "Cache manager selected by literal name";
+    Plugin, "fs.memory-cache.max-size", Both, Supported(DataSize), DerivedByOwner("Process memory bound divided by 50"),
+        "Total retained cache weight, defaulting to two percent of the process memory bound";
+    Plugin, "fs.memory-cache.max-content-length", Both, Supported(DataSize), Trino("8MB"),
+        "Largest eligible whole metadata file, up to 15MB";
+    Plugin, "fs.memory-cache.ttl", Both, Supported(Duration), Trino("1h"),
+        "Time to retain a file after insertion";
     Plugin, "access-control.name", Both, Supported(Enum(&["default", "allow-all", "read-only", "file"])), Required,
         "System access control implementation";
     Plugin, "security.config-file", Both, Supported(NonEmptyText), Required,
@@ -587,6 +597,16 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "OAuth2 Authorization challenge lifetime";
     Server, "http-server.authentication.oauth2.domain-hint", Fe, Supported(Text), Unavailable,
         "OAuth2 Account selection domain";
+    Server, "http-server.authentication.oauth2.refresh-tokens", Fe, Supported(Boolean), Trino("false"),
+        "OAuth2 Enable refresh tokens for interactive login";
+    Server, "http-server.authentication.oauth2.refresh-tokens.secret-key", Fe, Supported(Text), Unavailable,
+        "OAuth2 Base64 AES key for issued tokens", true;
+    Server, "http-server.authentication.oauth2.refresh-tokens.issued-token.timeout", Fe, Supported(Duration), Trino("1h"),
+        "OAuth2 Lifetime of each issued token";
+    Server, "http-server.authentication.oauth2.refresh-tokens.issued-token.issuer", Fe, Supported(NonEmptyText), Trino("Trino_coordinator"),
+        "OAuth2 Issuer prefix for versioned coordinator tokens";
+    Server, "http-server.authentication.oauth2.refresh-tokens.issued-token.audience", Fe, Supported(NonEmptyText), Trino("Trino_coordinator"),
+        "OAuth2 Audience for coordinator tokens";
     Server, "http-server.authentication.oauth2.oidc.discovery", Fe, Supported(Boolean), Trino("true"),
         "OAuth2 Discover OpenID Connect endpoints";
     Server, "http-server.authentication.oauth2.oidc.discovery.timeout", Fe, Supported(Duration), Trino("30s"),
@@ -752,7 +772,7 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     Server, "access-control.config-files", Both, Supported(List), Trino(""),
         "Selects access control files";
     Server, "cache-manager.config-files", Both, Supported(List), Trino(""),
-        "Selects cache-manager files";
+        "Cache manager files loaded on this node";
     Server, "event-listener.config-files", Fe, Supported(List), Trino(""),
         "Selects event listener files";
     Server, "exchange-manager.config-file", Both, Supported(NonEmptyText), Unavailable,

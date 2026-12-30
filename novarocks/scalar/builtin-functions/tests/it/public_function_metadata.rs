@@ -293,7 +293,7 @@ fn interval_fields_publish_their_sql_signatures_from_installed_overloads() {
 
 #[test]
 fn derived_owner_publishes_distinct_real_call_shapes() {
-    use DataType::{Decimal128, Float64, Int32, Int64};
+    use DataType::{Decimal128, Float32, Float64, Int32, Int64};
     let catalog = shared_installed_builtin_owner_catalogue();
     for (name, kind, inputs, parameters, result, output) in [
         (
@@ -327,6 +327,30 @@ fn derived_owner_publishes_distinct_real_call_shapes() {
             "decimal(p,s)",
             "decimal(38,s)",
             Decimal128(38, 4),
+        ),
+        (
+            "sum",
+            FunctionKind::Aggregate,
+            vec![Float32],
+            "real",
+            "real",
+            Float32,
+        ),
+        (
+            "avg",
+            FunctionKind::Aggregate,
+            vec![Float32],
+            "real",
+            "real",
+            Float32,
+        ),
+        (
+            "avg",
+            FunctionKind::Aggregate,
+            vec![Decimal128(8, 4)],
+            "decimal(p,s)",
+            "decimal(p,s)",
+            Decimal128(8, 4),
         ),
         (
             "avg",

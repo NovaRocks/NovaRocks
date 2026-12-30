@@ -345,7 +345,35 @@ impl<'a> super::AnalyzerContext<'a> {
             self.control,
             span,
         )?;
+        let window = |name| {
+            super::resolve_expr::bind_window_call(
+                &self.binding_finalizer(),
+                name,
+                vec![],
+                span,
+                self.constant_policy,
+            )
+            .map(|(_, binding)| binding)
+        };
+        let position = || TypedExpr {
+            kind: ExprKind::Literal(LiteralValue::Int(0)),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
+        };
+        let at_most = super::expression_typing::type_scalar_call_with_catalog(
+            self.function_catalog,
+            novarocks_expression::typing::NodeShape::Operator(
+                novarocks_scalar_types::OperatorFunction::LessThanOrEqual,
+            ),
+            vec![position(), position()],
+            self.sql_semantics.sql_mode().decimal_overflow_policy(),
+            self.constant_policy,
+            self.control,
+            span,
+        )?;
         Ok(Lateral {
+            row_number: window("row_number")?,
+            rank: window("rank")?,
+            at_most: at_most.binding,
             span,
             row_key: TypedExpr {
                 value_type: key.value_type().clone(),

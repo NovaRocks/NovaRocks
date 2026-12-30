@@ -31,7 +31,7 @@ under the License.
 | `UNNEST(a)`，a 是行数组 | 每个顶层字段占一列。原先的 `u.r.id` 改为 `UNNEST(a) AS u(id)` 后读 `u.id` | 需要完整 ROW 时用 `UNNEST(transform(a, e -> ROW(e))) AS u(r)`。先[复核存量视图](../connectors/iceberg/row-unnest-upgrade.md) |
 | `UNNEST(m)`，m 是 MAP | 用 `UNNEST(m) AS u(k,v)` 依次取得键和值 | [和数组混用](../functions/collections.md#unnest)时，每个 MAP 占两列，一个条目只占一个位置。短 MAP 的键和值一起补 NULL。需要按键排序时写 ORDER BY |
 | `UNNEST(a,b) WITH ORDINALITY` | 独立或关联调用都按最长输入展开，短输入补 NULL，末列为[从 1 开始的 BIGINT 序号](results.md#窗口与数组序号) | 每个父行重新编号。数组中的 NULL 有位置。LEFT JOIN 为零长度输入保留的行没有位置，序号为 NULL |
-| `CROSS JOIN LATERAL (SELECT t.x AS y)` | 投影、过滤和连接中的左列引用可直接使用，也支持 [LEFT JOIN LATERAL](../sql-statements/join.md#lateral-子查询) | 聚合与 DISTINCT 可用，部分 LEFT JOIN 形状除外。读取左列的子查询含窗口、LIMIT 或集合运算时报 `NOT_SUPPORTED`。先排名，再用普通 JOIN 连接 |
+| `CROSS JOIN LATERAL (SELECT t.x AS y)` | 投影、过滤和连接中的左列引用可直接使用，也支持 [LEFT JOIN LATERAL](../sql-statements/join.md#lateral-子查询) | 聚合、DISTINCT、ORDER BY 和 LIMIT 可用，部分 LEFT JOIN 形状除外。读取左列的子查询含窗口函数或集合运算时报 `NOT_SUPPORTED`。先排名，再用普通 JOIN 连接 |
 | `NEAREST` | 不支持。可以先按匹配条件连接候选，再按左行唯一标识分区，按离边界最近的方向排序取 `row_number() = 1` | 保留无匹配行时用 LEFT JOIN，候选条件放在 ON 中。并列时需要业务认可的决胜规则。重复左行缺少唯一标识时不要按业务键合并 |
 | `row_expression.* AS (a,b)` | 不支持计算出的 ROW 星号展开。先给 ROW 字段命名，再逐列投影。`t.*` 仍可展开关系 | 按字段位置核对列顺序和类型，不能把一个结构列直接交给期待两列的客户端 |
 

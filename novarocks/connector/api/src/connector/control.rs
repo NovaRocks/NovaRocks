@@ -40,6 +40,7 @@ type CatalogHandleInstaller = dyn Fn(&CatalogHandle) -> Result<(), ConnectorErro
 /// Values already parsed by the Connector that owns this catalog generation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConnectorSessionDefaultValue {
+    Enum(&'static str),
     Boolean(bool),
     Integer(i32),
     DataSize(u64),

@@ -229,6 +229,7 @@ fn worker_memory_scrapes_share_allocator_epoch_and_cache_service() {
             worker.memory,
             worker.file_cache,
             layout,
+            &worker.filesystem,
         );
         let owner = observation.pressure.as_ref().unwrap().clone();
         assert_eq!(owner.cache.is_some(), budget > 0);

@@ -26,7 +26,9 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
+use crate::catalog_config::{IcebergCacheConfig, IcebergCachePolicy};
 use futures::future::BoxFuture;
+use novarocks_cluster_types::ClusterRole;
 use novarocks_connector_api::connector::read_stack::ConnectorReadRegistrationPin;
 use novarocks_connector_api::connector::write_stack::ConnectorWriteExecutionFactory;
 use novarocks_connector_api::connector::{
@@ -66,6 +68,7 @@ pub struct IcebergControlRoleBindingFactory {
 /// The preflighted local settings accompanying a static catalog handle.
 #[derive(Clone)]
 pub struct IcebergControlCatalogDeployment {
+    pub cache: IcebergCacheConfig,
     pub access_control: Arc<dyn novarocks_access_control::ConnectorAccessControl>,
     pub configuration: crate::catalog_config::IcebergCatalogConfiguration,
     pub rest_access: Option<crate::catalog_config::IcebergRestDeploymentAccess>,
@@ -402,6 +405,7 @@ pub struct IcebergExecutionRoleBindingFactory {
 
 #[derive(Clone)]
 pub struct IcebergExecutionCatalogDeployment {
+    pub cache: IcebergCacheConfig,
     pub storage: Option<crate::catalog_config::IcebergS3Deployment>,
     pub parquet_use_column_index: bool,
 }
@@ -483,6 +487,14 @@ impl ConnectorExecutionRoleBindingFactory for IcebergExecutionRoleBindingFactory
         } else {
             None
         };
+        let cache = match deployment {
+            Some(deployment) => deployment.cache,
+            None => IcebergCacheConfig::from_execution_properties(catalog_properties)
+                .map_err(invalid_definition)?,
+        };
+        let policy = cache
+            .select(ClusterRole::Worker)
+            .map_err(invalid_definition)?;
         let mut read_options = self.read_options.clone();
         read_options.reader_options.enable_parquet_reader_page_index = match deployment {
             Some(deployment) => deployment.parquet_use_column_index,
@@ -511,7 +523,8 @@ impl ConnectorExecutionRoleBindingFactory for IcebergExecutionRoleBindingFactory
                     None => Ok(binding),
                 }
             };
-        let read_binding = bind_resources(self.resources.read_binding())?;
+        let read_binding = bind_resources(self.resources.read_binding())?
+            .with_metadata_cache_enabled(policy == IcebergCachePolicy::MetadataMemory);
         let typed_read = IcebergPageSourceProviderFactory::new(read_binding, read_options)
             .build(catalog_properties)
             .map_err(ConnectorMaterializationError::from)?;

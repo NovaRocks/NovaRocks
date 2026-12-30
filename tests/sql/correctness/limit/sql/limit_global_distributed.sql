@@ -71,3 +71,9 @@ EXPLAIN SELECT k1 FROM ${case_db}.t_limit_global OFFSET 5 LIMIT 10;
 -- @result_contains=limit=10, offset=5
 EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
   SELECT k1 FROM ${case_db}.t_limit_global OFFSET 5 LIMIT 10;
+
+-- query 10
+-- @order_sensitive=true
+-- The complete order is 9, 6, 3, 7, 4, 1, 8, 5, 2.
+SELECT k1 FROM ${case_db}.t_limit_global
+ORDER BY k1 % 3, k1 DESC OFFSET 2 ROWS FETCH NEXT 5 ROWS ONLY;

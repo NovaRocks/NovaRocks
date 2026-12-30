@@ -116,12 +116,19 @@ impl DropPublicationScope {
     }
 }
 
+enum Protocol {
+    Rest(MutationRoute, Box<AttributionExpectation>),
+    Glue(
+        Box<CatalogPublicationRequest>,
+        Option<Box<super::DropSource>>,
+    ),
+}
+
 pub(crate) struct FrozenCatalogPublication {
     operation_id: [u8; 16],
     pub(super) operation: CatalogOperation,
     pub(super) target: CatalogAdmissionTarget,
-    route: MutationRoute,
-    expectation: Box<AttributionExpectation>,
+    protocol: Protocol,
     request: Vec<u8>,
     pub(super) stage_create: bool,
     pub(super) keep_document: bool,
@@ -134,7 +141,10 @@ pub(crate) struct FrozenCatalogPublication {
 }
 impl FrozenCatalogPublication {
     pub(crate) fn drop_scope(&self) -> Option<DropPublicationScope> {
-        if self.operation != CatalogOperation::DropTable || !self.table_drop_policy?.1 {
+        if matches!(self.protocol, Protocol::Glue(..))
+            || self.operation != CatalogOperation::DropTable
+            || !self.table_drop_policy?.1
+        {
             return None;
         }
         let capture = self.table_drop_capture.as_ref()?;
@@ -189,8 +199,31 @@ impl FrozenCatalogPublication {
     pub(crate) fn request_bytes(&self) -> &[u8] {
         &self.request
     }
-    pub(super) fn rest_protocol(&self) -> (MutationRoute, AttributionExpectation) {
-        (self.route.clone(), self.expectation.as_ref().clone())
+    pub(super) fn rest_protocol(&self) -> Result<(MutationRoute, AttributionExpectation)> {
+        match &self.protocol {
+            Protocol::Rest(route, expectation) => Ok((route.clone(), expectation.as_ref().clone())),
+            _ => Err(Error::new(
+                ErrorKind::DataInvalid,
+                "Expected a REST catalog request",
+            )),
+        }
+    }
+
+    pub(crate) fn attach_drop(&mut self, source: Option<Box<super::DropSource>>) {
+        if let Protocol::Glue(_, slot) = &mut self.protocol {
+            *slot = source
+        }
+    }
+    pub(super) fn into_glue(
+        self,
+    ) -> Result<(CatalogPublicationRequest, Option<Box<super::DropSource>>)> {
+        match self.protocol {
+            Protocol::Glue(request, source) => Ok((*request, source)),
+            _ => Err(Error::new(
+                ErrorKind::DataInvalid,
+                "Expected a Glue catalog request",
+            )),
+        }
     }
     pub(crate) fn attribution(&self) -> &AttributionPlan {
         &self.attribution
@@ -246,6 +279,98 @@ impl FrozenCatalogPublication {
 }
 
 impl CatalogPublicationRequest {
+    pub(super) fn freeze_glue(
+        self,
+        operation_id: [u8; 16],
+        catalog_id: Option<&str>,
+    ) -> Result<FrozenCatalogPublication> {
+        let mut namespace_no_op = None;
+        let mut table_create_no_op = None;
+        let mut table_drop_policy = None;
+        let mut table_drop_capture = None;
+        let (operation, target, body) = match &self {
+            Self::CreateNamespace {
+                namespace,
+                properties,
+                no_op_if_exists,
+            } => {
+                namespace_no_op = Some(*no_op_if_exists);
+                (
+                    CatalogOperation::CreateNamespace,
+                    namespace.clone().into(),
+                    serde_json::json!(properties),
+                )
+            }
+            Self::DropNamespace {
+                namespace,
+                no_op_if_missing,
+            } => {
+                namespace_no_op = Some(*no_op_if_missing);
+                (
+                    CatalogOperation::DropNamespace,
+                    namespace.clone().into(),
+                    serde_json::Value::Null,
+                )
+            }
+            Self::CreateTable {
+                namespace,
+                creation,
+                no_op_if_exists,
+            } => {
+                table_create_no_op = Some(*no_op_if_exists);
+                (
+                    CatalogOperation::CreateTable(CatalogCreateIntent::EmptyTable),
+                    CatalogTableName::new(Arc::clone(&namespace.namespace), creation.name.clone())
+                        .into(),
+                    serde_json::json!({
+                       "location":creation.location,"schema":creation.schema,"partition-spec":creation.partition_spec,
+                       "sort-order":creation.sort_order,"properties":creation.properties,"format-version":creation.format_version as u8
+                    }),
+                )
+            }
+            Self::DropTable {
+                table,
+                no_op_if_missing,
+                purge,
+                capture,
+            } => {
+                table_drop_policy = Some((*no_op_if_missing, *purge));
+                table_drop_capture = capture.clone();
+                (
+                    CatalogOperation::DropTable,
+                    table.clone().into(),
+                    serde_json::json!({"purge":purge,"if-missing":no_op_if_missing,"pointer":capture.as_ref().and_then(|v|v.metadata_location.as_deref())}),
+                )
+            }
+            _ => {
+                return Err(Error::new(
+                    ErrorKind::FeatureUnsupported,
+                    "Unsupported Glue catalog operation",
+                ));
+            }
+        };
+        operation
+            .validate_target(&target)
+            .map_err(|e| Error::new(ErrorKind::DataInvalid, e.message()))?;
+        let request =
+            encode(&serde_json::json!({"catalog":"glue","account":catalog_id,"body":body}))?;
+        Ok(FrozenCatalogPublication {
+            operation_id,
+            operation,
+            target,
+            protocol: Protocol::Glue(Box::new(self), None),
+            request,
+            stage_create: false,
+            keep_document: false,
+            namespace_no_op,
+            table_create_no_op,
+            table_drop_policy,
+            table_drop_capture,
+            purge_table_uuid: None,
+            attribution: AttributionPlan::ObserveOnly,
+        })
+    }
+
     pub(crate) fn freeze(self, operation_id: [u8; 16]) -> Result<FrozenCatalogPublication> {
         use crate::rest_protocol::mutation::{
             CommitViewRequest, CreateViewRequest, RenameViewRequest,
@@ -457,8 +582,7 @@ impl CatalogPublicationRequest {
             operation_id,
             operation,
             target,
-            route,
-            expectation: Box::new(expectation),
+            protocol: Protocol::Rest(route, Box::new(expectation)),
             request,
             stage_create,
             keep_document: stage_create || keep_document,
@@ -487,69 +611,4 @@ fn invalid_target(error: novarocks_connector_types::ConnectorError) -> Error {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn descriptor_binds_actual_endpoint_structured_target_and_local_policy() {
-        let id = [9; 16];
-        let table = CatalogTableName::new("db", "t");
-        let source = CatalogPublicationRequest::DropTable {
-            table: table.clone(),
-            no_op_if_missing: false,
-            purge: false,
-            capture: None,
-        }
-        .freeze(id)
-        .unwrap();
-        let descriptor = PublicationDescriptor::catalog(
-            id,
-            source.targets(),
-            source.request_bytes().to_vec(),
-            source.attribution().clone(),
-        )
-        .unwrap();
-        source.validate_descriptor(&descriptor).unwrap();
-        for other in [
-            CatalogPublicationRequest::DropView(table),
-            CatalogPublicationRequest::DropNamespace {
-                namespace: CatalogNamespaceName::new("db.t"),
-                no_op_if_missing: false,
-            },
-            CatalogPublicationRequest::DropTable {
-                table: CatalogTableName::new("db.t", ""),
-                no_op_if_missing: false,
-                purge: false,
-                capture: None,
-            },
-        ] {
-            let other = other.freeze(id);
-            if let Ok(other) = other {
-                assert!(other.validate_descriptor(&descriptor).is_err());
-            }
-        }
-        let strict = CatalogPublicationRequest::DropNamespace {
-            namespace: CatalogNamespaceName::new("db"),
-            no_op_if_missing: false,
-        }
-        .freeze(id)
-        .unwrap();
-        let descriptor = PublicationDescriptor::catalog(
-            id,
-            strict.targets(),
-            strict.request_bytes().to_vec(),
-            strict.attribution().clone(),
-        )
-        .unwrap();
-        let conditional = CatalogPublicationRequest::DropNamespace {
-            namespace: CatalogNamespaceName::new("db"),
-            no_op_if_missing: true,
-        }
-        .freeze(id)
-        .unwrap();
-        assert!(conditional.validate_descriptor(&descriptor).is_err());
-    }
-}
-
-#[cfg(test)]
-mod wire_tests;
+mod tests;

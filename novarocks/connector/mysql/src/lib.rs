@@ -16,8 +16,18 @@
 // under the License.
 
 //! MySQL dialect and role-local operation connections.
+pub const CONNECTOR_NAME: &str = "mysql";
+pub mod columns;
+pub mod config;
 mod connection;
+mod decode;
 mod dialect;
+mod discovery;
+mod read;
+pub use read::{codec::ReadCompiler, read_io_geometry};
+pub mod metadata;
+mod names;
+pub mod role;
 pub use dialect::{Bind, Conversion, Mapping, MySql, NativeType};
 pub use novarocks_relational::{
     Column as OutputColumn, Dialect, Error as CompositionError, Field, Guarantee, Join, Query,

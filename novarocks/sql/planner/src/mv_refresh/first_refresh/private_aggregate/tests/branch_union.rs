@@ -17,20 +17,20 @@
 
 use super::*;
 
-const BRANCH_UNION: &str = "SELECT region, count(*) AS n, sum(value) AS total
+const BRANCH_UNION: &str = "SELECT region, count(*) AS n, sum(amount) AS total
     FROM ice.db.fact GROUP BY region
     UNION ALL
-    SELECT region, count(*) AS n, sum(value) AS total
+    SELECT region, count(*) AS n, sum(amount) AS total
     FROM ice.db.fact GROUP BY region";
-const JOIN_UNION: &str = "SELECT r.region, count(*) AS n, sum(l.value) AS total
+const JOIN_UNION: &str = "SELECT r.region, count(*) AS n, sum(l.amount) AS total
     FROM ice.db.fact l JOIN ice.db.fact r ON l.k = r.k GROUP BY r.region
     UNION ALL
-    SELECT r.region, count(*) AS n, sum(r.value) AS total
+    SELECT r.region, count(*) AS n, sum(r.amount) AS total
     FROM ice.db.fact l JOIN ice.db.fact r ON l.k = r.k GROUP BY r.region";
-const MIXED_UNION: &str = "SELECT region, count(*) AS n, sum(value) AS total
+const MIXED_UNION: &str = "SELECT region, count(*) AS n, sum(amount) AS total
     FROM ice.db.fact GROUP BY region
     UNION ALL
-    SELECT r.region, count(*) AS n, sum(l.value) AS total
+    SELECT r.region, count(*) AS n, sum(l.amount) AS total
     FROM ice.db.fact l JOIN ice.db.fact r ON l.k = r.k GROUP BY r.region";
 
 #[test]

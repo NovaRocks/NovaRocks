@@ -41,7 +41,7 @@ use novarocks_query::{
         KillClientQueryError, QueryApplicationControl,
     },
     session_control::{QueryControlService, SessionIdentity},
-    session_effects::SessionEffects,
+    session_effects::{AuthorizationChange, SessionEffects},
 };
 use novarocks_query_admission::AdmissionConfig;
 use novarocks_query_results::ResultWindowClass;
@@ -182,6 +182,7 @@ async fn terminal_session_headers_come_from_executor_effects_not_input_name_diff
     assert_eq!(json(&terminal)["stats"]["scheduled"], false);
     let captured = fixture.captured();
     assert_eq!(captured.input_catalog.as_deref(), Some("input_lake"));
+    assert!(!captured.session_authorization);
     assert_eq!(captured.input_schema, "input_schema");
     assert_eq!(
         fixture
@@ -202,22 +203,31 @@ async fn terminal_session_headers_come_from_executor_effects_not_input_name_diff
 #[tokio::test]
 async fn prepared_effects_are_frozen_on_the_successful_terminal_page() {
     let fixture = Fixture::new(false, true, Duration::from_secs(60));
-    for (sql, header, effect, kind) in [
+    // Combine effects in the fake executor to check that projection and replay
+    // retain both kinds of headers independently of the SQL text.
+    for (sql, header, effect, kind, authorization) in [
         (
             "PREPARE p FROM SELECT 17",
             "x-trino-added-prepare",
             "p=SELECT+17",
             "PREPARE",
+            AuthorizationChange::Set("a+b%20".into()),
         ),
         (
             "DEALLOCATE PREPARE p",
             "x-trino-deallocated-prepare",
             "p",
             "DEALLOCATE",
+            AuthorizationChange::Reset,
         ),
     ] {
+        *fixture.state.authorization_change.lock().unwrap() = Some(authorization.clone());
         let mut input = HeaderMap::new();
         input.insert("x-trino-user", HeaderValue::from_static("root"));
+        input.insert(
+            "x-trino-client-capabilities",
+            HeaderValue::from_static("SESSION_AUTHORIZATION"),
+        );
         let request = ParsedStatementRequest::parse(&input, sql.into(), "root").unwrap();
         let submitted = fixture
             .registry
@@ -231,6 +241,19 @@ async fn prepared_effects_are_frozen_on_the_successful_terminal_page() {
         let entry = fixture.registry.lookup(id, slug, 0).unwrap();
         let terminal = get(&fixture.registry, &entry, 0).await;
         assert_eq!(terminal.headers[header], effect);
+        assert!(fixture.captured().session_authorization);
+        match authorization {
+            AuthorizationChange::Set(user) => {
+                assert_eq!(
+                    terminal.headers["x-trino-set-authorization-user"],
+                    user.as_str()
+                );
+                assert_eq!(terminal.headers["x-trino-set-original-roles"], "NONE");
+            }
+            AuthorizationChange::Reset => {
+                assert_eq!(terminal.headers["x-trino-reset-authorization-user"], "true");
+            }
+        }
         assert_eq!(json(&terminal)["updateType"], kind);
         assert_eq!(json(&terminal)["columns"], serde_json::json!([]));
         assert!(json(&terminal).get("updateCount").is_none());
@@ -640,9 +663,14 @@ async fn invalid_session_effect_header_fails_delivery_and_never_counts_as_protoc
         Duration::from_secs(60),
         None,
     );
+    *fixture.state.authorization_change.lock().unwrap() =
+        Some(AuthorizationChange::Set("reporter".into()));
     let (entry, _) = fixture.register();
     let terminal = get(&fixture.registry, &entry, 0).await;
     assert!(terminal.headers.is_empty());
+    let replay = get(&fixture.registry, &entry, 0).await;
+    assert!(replay.headers.is_empty());
+    assert_eq!(bytes(&terminal), bytes(&replay));
     assert_eq!(
         json(&terminal)["error"]["errorName"],
         "GENERIC_INTERNAL_ERROR"

@@ -1177,6 +1177,142 @@ fn roles_prepare_without_creating_data_directories() {
 }
 
 #[test]
+fn cache_manager_matches_preview_for_automatic_and_explicit_memory_on_each_role() {
+    use std::time::Duration;
+
+    for role in ["fe", "be"] {
+        let fixture = Directory::role(role);
+        let memory = |preview| match fixture.prepare_launch(preview).unwrap() {
+            ResolvedServerLaunch::Fe(role) | ResolvedServerLaunch::Be(role) => {
+                role.config.prepared_cache_managers.memory
+            }
+            _ => panic!("expected one role"),
+        };
+        fixture.write("unselected.properties", "malformed=\\u00xz\n");
+        for preview in [true, false] {
+            let config = memory(preview);
+            assert_eq!(config.max_size(1_049), 20);
+            assert_eq!(config.max_content_length, 8 * 1024 * 1024);
+            assert_eq!(config.ttl, Duration::from_secs(3600));
+        }
+        fixture.config(
+            role,
+            concat!(
+                "cache-manager.config-files=etc/unselected.properties\n",
+                "cache-manager.config-files= , etc/selected.properties, ,\n",
+            ),
+        );
+        fixture.write(
+            "selected.properties",
+            concat!(
+                "cache-manager.name=memory\n",
+                "fs.memory-cache.max-size=2%\n",
+                "fs.memory-cache.max-size=0B\n",
+                "fs.memory-cache.max-content-length=15MB\n",
+                "fs.memory-cache.ttl=0s\n",
+            ),
+        );
+        for preview in [true, false] {
+            let config = memory(preview);
+            assert_eq!(config.max_size(1_049), 0);
+            assert_eq!(config.max_content_length, 15 * 1024 * 1024);
+            assert!(config.ttl.is_zero());
+        }
+        fixture.write(
+            "selected.properties",
+            concat!(
+                "cache-manager.name=memory\n",
+                "fs.memory-cache.max-size=1.5MB\n",
+                "fs.memory-cache.ttl=1500us\n",
+            ),
+        );
+        let config = memory(true);
+        assert_eq!(config.max_size(1_049), 1_572_864);
+        assert_eq!(config.max_content_length, 8 * 1024 * 1024);
+        assert_eq!(config.ttl, Duration::from_millis(2));
+        fixture.write(
+            "selected.properties",
+            concat!(
+                "cache-manager.name=memory\n",
+                "fs.memory-cache.max-size=${ENV:CARGO_PKG_VERSION_MAJOR}MB\n",
+            ),
+        );
+        let major = env!("CARGO_PKG_VERSION_MAJOR").parse::<u64>().unwrap();
+        assert_eq!(memory(false).max_size(1_049), major * 1024 * 1024);
+        assert!(!fixture.path().join("data").exists());
+    }
+}
+
+#[test]
+fn cache_manager_reports_the_original_file_key_and_line_before_catalog_loading() {
+    use DiagnosticKind::{InvalidValue, MissingFile, MissingValue, UnknownKey, UnsupportedPlugin};
+
+    let name = "cache-manager.name";
+    let unsupported = UnsupportedPlugin(Impact::Performance);
+    for role in ["fe", "be"] {
+        let fixture = Directory::role(role);
+        // Compare preview and startup on the same node, including its identity.
+        let node = fs::read_to_string(fixture.path().join("node.properties")).unwrap();
+        fixture.write("node.properties", format!("{node}node.id=cache-{role}\n"));
+        fixture.config(role, "cache-manager.config-files=etc/selected.properties\n");
+        let missing = fixture.refuses(role, MissingFile, None);
+        assert!(missing.source.path.ends_with("selected.properties"));
+        for (setting, kind, key, line) in [
+            ("", MissingValue, name, None),
+            ("cache-manager.name=\n", MissingValue, name, Some(1)),
+            ("cache-manager.name=unknown\n", unsupported, name, Some(1)),
+            ("cache-manager.name=alluxio\n", unsupported, name, Some(1)),
+            (
+                "cache-manager.name=${ENV:CFG_FSC_NOT_LOOKED_UP}\n",
+                unsupported,
+                name,
+                Some(1),
+            ),
+            (
+                "cache-manager.name=memory\nunknown=hidden\n",
+                UnknownKey,
+                "unknown",
+                Some(2),
+            ),
+            (
+                "cache-manager.name=memory\nfs.memory-cache.max-size=2%\n",
+                InvalidValue,
+                "fs.memory-cache.max-size",
+                Some(2),
+            ),
+            (
+                "cache-manager.name=memory\nfs.memory-cache.max-content-length=15728641B\n",
+                InvalidValue,
+                "fs.memory-cache.max-content-length",
+                Some(2),
+            ),
+            (
+                "cache-manager.name=memory\nfs.memory-cache.ttl=-1s\n",
+                InvalidValue,
+                "fs.memory-cache.ttl",
+                Some(2),
+            ),
+        ] {
+            let path = fixture.write("selected.properties", setting);
+            let error = fixture.refuses(role, kind, Some(key));
+            assert_eq!(error.source.line, line);
+            assert_eq!(error.source.path, path.canonicalize().unwrap());
+            assert!(!error.to_string().contains("hidden"));
+            let preview = fixture.prepare_launch(true).err().expect("preview refused");
+            assert_eq!(preview.downcast_ref::<Diagnostic>(), Some(&error));
+        }
+        fixture.config(role, "cache-manager.config-files=etc/a, etc/b\n");
+        fixture.write("a", "cache-manager.name=memory\n");
+        let duplicate = fixture.write("b", "\ncache-manager.name=memory\n");
+        let error = fixture.refuses(role, InvalidValue, Some(name));
+        assert_eq!(error.source.path, duplicate.canonicalize().unwrap());
+        assert_eq!(error.source.line, Some(2));
+        fixture.config(role, "fs.memory-cache.ttl=1h\n");
+        fixture.refuses(role, UnknownKey, Some("fs.memory-cache.ttl"));
+    }
+}
+
+#[test]
 fn worker_range_cache_requires_integer_bytes_and_worker_binding() {
     const KEY: &str = "novarocks.runtime.cache.page-cache-capacity";
     const PORT: &str = "novarocks.internal-communication.control-port=19082\n";
@@ -1427,4 +1563,19 @@ fn oauth2_aliases_and_modes_report_the_selected_property() {
         DiagnosticKind::InvalidValue,
         Some("http-server.authentication.oauth2.max-clock-skew"),
     );
+}
+
+#[test]
+fn oauth2_refresh_key_is_checked_before_provider_discovery() {
+    let fixture = Directory::role("fe");
+    let prefix = "http-server.authentication.oauth2";
+    let base = format!(
+        "http-server.authentication.type=oauth2\n{prefix}.issuer=https://issuer.example\n{prefix}.client-id=fe\n{prefix}.client-secret=synthetic\n{prefix}.refresh-tokens=true\n"
+    );
+    fixture.config("fe", &base);
+    fixture.prepare("fe").unwrap();
+    let key = "http-server.authentication.oauth2.refresh-tokens.secret-key";
+    fixture.config("fe", &format!("{base}{key}=invalid-secret-value\n"));
+    let err = fixture.refuses("fe", DiagnosticKind::InvalidValue, Some(key));
+    assert!(!format!("{err:?}").contains("invalid-secret-value"));
 }

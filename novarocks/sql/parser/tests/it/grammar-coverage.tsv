@@ -196,8 +196,8 @@ alternative	statement	74	showFunctions	0	SHOW FUNCTIONS FROM lake.s LIKE '%x' ES
 optional	statement	75		1	SHOW SESSION LIKE '%x' ESCAPE '!'	supported	accept	reviewed-grammar-path	none
 optional	statement	75		2	SHOW SESSION LIKE '%x' ESCAPE '!'	supported	accept	reviewed-grammar-path	none
 alternative	statement	75	showSession	0	SHOW SESSION LIKE '%x' ESCAPE '!'	supported	accept	reviewed-grammar-path	none
-alternative	statement	76	setSessionAuthorization	0	SET SESSION AUTHORIZATION "Example User"	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	statement	77	resetSessionAuthorization	0	RESET SESSION AUTHORIZATION	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	statement	76	setSessionAuthorization	0	SET SESSION AUTHORIZATION "Example User"	supported	accept	reviewed-grammar-path	none
+alternative	statement	77	resetSessionAuthorization	0	RESET SESSION AUTHORIZATION	supported	accept	reviewed-grammar-path	none
 alternative	statement	78	setSession	0	SET SESSION query_timeout = 30000	supported	accept	reviewed-grammar-path	none
 alternative	statement	79	resetSession	0	RESET SESSION query_timeout	supported	accept	reviewed-grammar-path	none
 optional	statement	80		1	START TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY	parsed-not-supported	accept	reviewed-grammar-path	none
@@ -911,8 +911,8 @@ optional	number	2		1	VALUES - 1e2	supported	accept	reviewed-grammar-path	none
 alternative	number	2	doubleLiteral	0	VALUES 1e2	supported	accept	reviewed-grammar-path	none
 optional	number	3		1	VALUES - 1	supported	accept	reviewed-grammar-path	none
 alternative	number	3	integerLiteral	0	VALUES 1	supported	accept	reviewed-grammar-path	none
-alternative	authorizationUser	1	identifierUser	0	SET SESSION AUTHORIZATION "Example User"	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	authorizationUser	2	stringUser	0	SET SESSION AUTHORIZATION 'Example User'	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	authorizationUser	1	identifierUser	0	SET SESSION AUTHORIZATION "Example User"	supported	accept	reviewed-grammar-path	none
+alternative	authorizationUser	2	stringUser	0	SET SESSION AUTHORIZATION 'Example User'	supported	accept	reviewed-grammar-path	none
 alternative	nonReserved	1		0	SELECT ABSENT	supported	accept	reviewed-grammar-path	none
 alternative	nonReserved	2		0	SELECT ADD	supported	accept	reviewed-grammar-path	none
 alternative	nonReserved	3		0	SELECT ADMIN	supported	accept	reviewed-grammar-path	none

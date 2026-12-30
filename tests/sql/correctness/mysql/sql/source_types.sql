@@ -42,7 +42,6 @@ FROM source_types ORDER BY id;
 SELECT id, payload FROM source_types WHERE id = 3;
 
 -- query 4
--- @only_trino=true
 SET TIME ZONE 'UTC';
 
 -- query 5
@@ -52,3 +51,10 @@ SELECT current_timezone() AS zone_name;
 -- query 6
 SELECT id, bytes_value, payload, payload IS NULL AS no_payload, wall_clock, instant
 FROM mysql.${mysql_db}.source_types ORDER BY id;
+
+-- query 7
+SET TIME ZONE '+08:00';
+
+-- query 8
+SELECT wall_clock, instant AT TIME ZONE '+08:00' AS east
+FROM mysql.${mysql_db}.source_types WHERE id = 1;

@@ -109,3 +109,72 @@ fn oauth2_reports_mapping_conflicts_and_inactive_discovery_properties() {
         assert_eq!(error.kind, kind);
     }
 }
+
+#[test]
+fn refresh_properties_are_opt_in_and_keep_secret_values_out_of_reports() {
+    let root = tempfile::tempdir().unwrap();
+    let role = ClusterRole::Coordinator;
+    let prefix = "http-server.authentication.oauth2.refresh-tokens";
+    let (_, report) = prepare(root.path(), role, BASE);
+    assert_eq!(
+        fact(&report, prefix).runtime,
+        RuntimeState::Effective("false".into())
+    );
+    for (suffix, value) in [
+        ("secret-key", "unused"),
+        ("issued-token.timeout", "2h"),
+        ("issued-token.audience", "client"),
+        ("issued-token.issuer", "local"),
+    ] {
+        let key = format!("{prefix}.{suffix}");
+        let err = try_prepare(root.path(), role, &format!("{BASE}{key}={value}\n"))
+            .err()
+            .unwrap();
+        assert_eq!(err.source.key.as_deref(), Some(key.as_str()));
+        assert_eq!(err.kind, DiagnosticKind::WrongBinding);
+    }
+    let on = format!("{BASE}{prefix}=true\n");
+    let (_, report) = prepare(root.path(), role, &on);
+    for (suffix, value) in [
+        ("timeout", "1h"),
+        ("issuer", "Trino_coordinator"),
+        ("audience", "Trino_coordinator"),
+    ] {
+        assert_eq!(
+            fact(&report, &format!("{prefix}.issued-token.{suffix}")).runtime,
+            RuntimeState::Effective(value.into())
+        );
+    }
+    for key in [
+        "",
+        "MDEyMzQ1Njc4OWFiY2RlZg==",
+        "MDEyMzQ1Njc4OWFiY2RlZg",
+        "MDEyMzQ1Njc4OWFiY2RlZzAxMjM0NTY3",
+        "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+    ] {
+        let (_, report) = prepare(
+            root.path(),
+            role,
+            &format!("{on}{prefix}.secret-key={key}\n{prefix}.issued-token.timeout=0s\n"),
+        );
+        assert_eq!(
+            fact(&report, &format!("{prefix}.secret-key")).runtime,
+            RuntimeState::Redacted
+        );
+        assert!(!format!("{report:?}").contains("MDEyMz"));
+    }
+    for (suffix, value) in [
+        ("secret-key", "not-base64"),
+        ("secret-key", "YWJj"),
+        ("issued-token.timeout", "-1s"),
+        ("issued-token.issuer", ""),
+        ("issued-token.audience", ""),
+    ] {
+        let name = format!("{prefix}.{suffix}");
+        let err = try_prepare(root.path(), role, &format!("{on}{name}={value}\n"))
+            .err()
+            .unwrap();
+        assert_eq!(err.source.key.as_deref(), Some(name.as_str()));
+        assert_eq!(err.kind, DiagnosticKind::InvalidValue);
+    }
+}

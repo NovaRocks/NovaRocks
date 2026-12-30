@@ -15,7 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_connector_types::ConnectorRowMutationEffect as MergeEffect;
 use novarocks_sql::column_value_type::ColumnValueType;
+use novarocks_sql::planning::dml::DmlMergeClause;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 #[cfg(test)]
@@ -556,17 +558,14 @@ pub struct PreparedUpdateStatement {
     pub source: Option<PreparedMutationSource>,
     pub selection: Option<novarocks_sql_parser::ast::Expr>,
 }
-impl PreparedUpdateStatement {}
 #[derive(Clone, Debug)]
 pub struct PreparedMergeStatement {
     pub table: super::mutation::RowMutationTarget,
     pub target_alias: Option<novarocks_sql_parser::ast::Ident>,
-    pub source: PreparedMutationSource,
+    pub source: ast::Relation,
     pub on: novarocks_sql_parser::ast::Expr,
-    pub matched: Option<PreparedMergeClause<PreparedMergeMatchedAction>>,
-    pub not_matched: Option<PreparedMergeClause<PreparedMergeNotMatchedAction>>,
+    pub clauses: Vec<PreparedMergeClause>,
 }
-impl PreparedMergeStatement {}
 #[derive(Clone, Debug)]
 pub struct PreparedMutationAssignment {
     pub column: String,
@@ -586,12 +585,14 @@ pub enum PreparedMutationSource {
     },
 }
 #[derive(Clone, Debug)]
-pub struct PreparedMergeClause<A> {
+pub struct PreparedMergeClause {
+    pub span: novarocks_sql_parser::Span,
     pub predicate: Option<novarocks_sql_parser::ast::Expr>,
-    pub action: A,
+    pub action: PreparedMergeAction,
 }
 #[derive(Clone, Debug)]
-pub enum PreparedMergeMatchedAction {
+pub enum PreparedMergeAction {
+    Insert(PreparedMergeNotMatchedAction),
     Update {
         assignments: Vec<PreparedMutationAssignment>,
     },
@@ -599,7 +600,7 @@ pub enum PreparedMergeMatchedAction {
 }
 #[derive(Clone, Debug)]
 pub struct PreparedMergeNotMatchedAction {
-    pub columns: Vec<String>,
+    pub columns: Vec<ast::Ident>,
     pub values: Vec<novarocks_sql_parser::ast::Expr>,
 }
 
@@ -630,7 +631,6 @@ pub struct PreparedUpdateMutation {
 
 pub struct PreparedMergeMutation {
     pub stmt: PreparedMergeStatement,
-    pub current_catalog: Option<String>,
     pub target: novarocks_catalog::resolver::ResolvedTableTarget,
     pub target_columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
     pub target_ref: String,
@@ -647,7 +647,6 @@ pub struct PreparedMergeMutation {
     /// same authority.
     pub write: novarocks_connector_api::connector::ConnectorWrite,
     pub mor_preparations: Option<DmlChangeStreamPreparations>,
-    pub insert_columns_resolved: Option<MergeInsertColumns>,
     pub execution: QueryExecutionContext,
     pub connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
 }
@@ -777,21 +776,23 @@ pub(super) fn resolve_merge_target(
 
 fn merge_effect_set(stmt: &PreparedMergeStatement) -> DmlRowMutationEffectSet {
     DmlRowMutationEffectSet::Merge {
-        matched_update: matches!(
-            stmt.matched.as_ref().map(|clause| &clause.action),
-            Some(PreparedMergeMatchedAction::Update { .. })
-        ),
-        matched_delete: matches!(
-            stmt.matched.as_ref().map(|clause| &clause.action),
-            Some(PreparedMergeMatchedAction::Delete)
-        ),
-        not_matched_insert: stmt.not_matched.is_some(),
+        matched_update: stmt
+            .clauses
+            .iter()
+            .any(|c| matches!(c.action, PreparedMergeAction::Update { .. })),
+        matched_delete: stmt
+            .clauses
+            .iter()
+            .any(|c| matches!(c.action, PreparedMergeAction::Delete)),
+        not_matched_insert: stmt
+            .clauses
+            .iter()
+            .any(|c| matches!(c.action, PreparedMergeAction::Insert(_))),
     }
 }
 
 fn finish_merge_mutation_preparation(
     stmt: &PreparedMergeStatement,
-    current_catalog: Option<&str>,
     target: novarocks_catalog::resolver::ResolvedTableTarget,
     target_ref: String,
     target_binding: crate::write_target::ConnectorWriteTargetBinding,
@@ -821,24 +822,12 @@ fn finish_merge_mutation_preparation(
         }
     };
     let target_columns = target_binding.dml_target_columns()?;
-    if let Some(clause) = stmt.matched.as_ref()
-        && let PreparedMergeMatchedAction::Update { assignments } = &clause.action
-    {
-        validate_update_assignments(assignments, &target_columns)
-            .map_err(|error| error.message().to_owned())?;
-    }
-    let insert_columns_resolved = stmt
-        .not_matched
-        .as_ref()
-        .map(|clause| resolve_merge_insert_columns(&clause.action, &target_columns))
-        .transpose()?;
     let mor_preparations = Some(preparations);
     let write = planning_pin
         .derive_write_lease()
         .map_err(|error| format!("derive MERGE write lease: {error}"))?;
     Ok(PreparedMergeMutation {
         stmt: stmt.clone(),
-        current_catalog: current_catalog.map(str::to_string),
         target,
         target_columns,
         target_ref,
@@ -846,7 +835,6 @@ fn finish_merge_mutation_preparation(
         planning_pin,
         write,
         mor_preparations,
-        insert_columns_resolved,
         execution: execution.clone(),
         connector_context: connector_context.clone(),
     })
@@ -1053,6 +1041,7 @@ fn build_update_mor_producer(
             target_columns: target_columns.to_vec(),
         },
         Some(DmlPreExpandKeyedAssert {
+            partition_key_count: None,
             declared_violation: Some(
                 novarocks_failure_types::sql_reason::UPDATE_TARGET_ROW_MULTIPLE_MATCHES,
             ),
@@ -1063,24 +1052,22 @@ fn build_update_mor_producer(
     ))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The MERGE query author preserves each admitted clause and frozen target declaration."
-)]
+struct MergeProjection {
+    predicate: Option<ast::Expr>,
+    effect: MergeEffect,
+    values: Vec<(usize, ast::Expr)>,
+}
+
+// Design: ADR-0458 (docs/adr/ADR-0458-route-ordered-merge-actions-by-target-position.md)
 fn build_merge_match_query(
     target: ast::Relation,
     target_alias: ast::Ident,
     source: ast::Relation,
     on: ast::Expr,
-    matched_predicate: Option<ast::Expr>,
-    not_matched_predicate: Option<ast::Expr>,
     target_columns: &[novarocks_catalog_types::schema::ColumnDef],
-    matched_assignments: Vec<(ast::Ident, ast::Expr)>,
-    insert_values: Vec<(ast::Ident, ast::Expr)>,
-    matched_action: Option<i32>,
-    has_not_matched_insert: bool,
+    clauses: Vec<MergeProjection>,
     identity: MutationIdentity,
-) -> Result<(ast::Query, DmlMatchLayout), String> {
+) -> Result<(ast::Query, DmlMatchLayout, Vec<DmlMergeClause>), String> {
     let qualify = |name: &str| build::column(target_alias.clone(), build::ident(name, true));
     let nullable = |name: &str| {
         build::case_when(
@@ -1089,33 +1076,22 @@ fn build_merge_match_query(
         )
         .map_err(|error| error.to_string())
     };
-    let mut action_cases = Vec::new();
-    if let Some(action) = matched_action {
-        action_cases.push((
-            build::and_all(vec![
-                build::is_null(qualify("_file"), true),
-                matched_predicate.unwrap_or_else(|| build::boolean(true)),
-            ])
-            .expect("MERGE matched action has two predicates"),
-            build::integer(i64::from(action)),
-        ));
+    // Zero represents an ON match without an applicable WHEN. All other
+    // values identify the actual WHEN occurrence, even for equal effects.
+    let mut choices = Vec::with_capacity(clauses.len());
+    for (index, clause) in clauses.iter().enumerate() {
+        let ordinal = i64::try_from(index + 1).map_err(|_| "MERGE clause ordinal overflow")?;
+        let matched = clause.effect != MergeEffect::Insert;
+        let guard = build::is_null(qualify("_file"), matched);
+        let condition = match &clause.predicate {
+            Some(predicate) => {
+                build::and_all(vec![guard, predicate.clone()]).expect("two predicates")
+            }
+            None => guard,
+        };
+        choices.push((condition, build::integer(ordinal)));
     }
-    if has_not_matched_insert {
-        action_cases.push((
-            build::and_all(vec![
-                build::is_null(qualify("_file"), false),
-                not_matched_predicate.unwrap_or_else(|| build::boolean(true)),
-            ])
-            .expect("MERGE not-matched action has two predicates"),
-            build::integer(i64::from(MERGE_ACTION_NOT_MATCHED_INSERT)),
-        ));
-    }
-    let action = if action_cases.is_empty() {
-        build::integer(0)
-    } else {
-        build::case_when(action_cases, Some(build::integer(0)))
-            .map_err(|error| error.to_string())?
-    };
+    let action = build::case_when(choices, Some(build::integer(0))).map_err(|e| e.to_string())?;
     // The right side of this LEFT JOIN already null-extends the locator.
     // A CASE would normalize it to the ordinary string result layout and
     // lose the offsets required by the signed delete route.
@@ -1130,16 +1106,34 @@ fn build_merge_match_query(
     layout.action = Some(projection.len());
     projection.push(build::item(
         action,
-        Some(build::ident("__nr_merge_action", false)),
+        Some(build::ident("__nr_merge_clause", false)),
     ));
     project_target_values(
         &mut projection,
         &mut layout,
         target_columns,
         nullable,
-        matched_assignments,
-        insert_values,
+        Vec::new(),
+        Vec::new(),
     )?;
+    let mut bindings = Vec::with_capacity(clauses.len());
+    for clause in clauses {
+        let mut values = Vec::with_capacity(clause.values.len());
+        let prefix = if clause.effect == MergeEffect::Insert {
+            "__nr_ins_"
+        } else {
+            "__nr_new_"
+        };
+        for (target, value) in clause.values {
+            let label = format!("{prefix}{}", target_columns[target].name);
+            values.push((target, projection.len()));
+            projection.push(build::item(value, Some(build::ident(label, false))));
+        }
+        bindings.push(DmlMergeClause {
+            effect: clause.effect,
+            values,
+        });
+    }
     let from = build::join(source, novarocks_sql_parser::ast::JoinType::Left, target, {
         let expression = on;
         Some(novarocks_sql_parser::ast::JoinCriteria::On(
@@ -1156,15 +1150,14 @@ fn build_merge_match_query(
             novarocks_sql_parser::ast::AstBox::new(select),
         )),
         layout,
+        bindings,
     ))
 }
 
 fn build_merge_mor_producer(
     target: &novarocks_catalog::resolver::ResolvedTableTarget,
     stmt: &PreparedMergeStatement,
-    current_catalog: Option<&str>,
     target_columns: &[novarocks_catalog_types::schema::ColumnDef],
-    insert_columns: Option<&[MergeInsertColumn]>,
     target_ref: &str,
     identity: MutationIdentity,
 ) -> Result<
@@ -1173,82 +1166,77 @@ fn build_merge_mor_producer(
         DmlChangeStreamKind,
         Option<DmlPreExpandKeyedAssert>,
     ),
-    String,
+    crate::dml::error::DmlExecutionError,
 > {
     let alias = stmt
         .target_alias
         .clone()
-        .unwrap_or_else(|| build::ident(MERGE_TARGET_DEFAULT_ALIAS, false));
-    let alias = build::ident_at(alias.value, false, alias.span);
-    let mut source = mutation_source_relation(&stmt.source, current_catalog, target)?;
-    if !matches!(&source, ast::Relation::Aliased(_)) {
-        source = build::alias(
-            source,
-            build::ident(MERGE_SOURCE_DEFAULT_ALIAS, false),
-            None,
-        );
-    }
-    let matched_assignments = match stmt.matched.as_ref().map(|clause| &clause.action) {
-        Some(PreparedMergeMatchedAction::Update { assignments }) => assignments
-            .iter()
-            .map(|assignment| {
-                let column = target_columns
-                    .iter()
-                    .find(|column| column.name.eq_ignore_ascii_case(&assignment.column))
-                    .ok_or_else(|| {
-                        format!(
-                            "MERGE UPDATE assignment references unknown target column `{}`",
-                            assignment.column
-                        )
-                    })?;
-                Ok((
-                    build::ident_at(&column.name, false, assignment.column_span),
-                    assignment.value.clone(),
-                ))
-            })
-            .collect::<Result<Vec<_>, String>>()?,
-        _ => Vec::new(),
-    };
-    let mut insert_values = Vec::new();
-    if let (Some(columns), Some(clause)) = (insert_columns, stmt.not_matched.as_ref()) {
-        for column in columns {
-            if let Some(index) = column.value_index {
-                let expr = clause.action.values[index].clone();
-                insert_values.push((build::ident(&column.name, false), expr));
+        .unwrap_or_else(|| build::ident(&target.table, true));
+    let mut clauses = Vec::with_capacity(stmt.clauses.len());
+    for clause in &stmt.clauses {
+        let (effect, values) = match &clause.action {
+            PreparedMergeAction::Delete => (MergeEffect::Delete, Vec::new()),
+            PreparedMergeAction::Update { assignments } => {
+                let values = validate_update_assignments(assignments, target_columns)
+                    .map_err(crate::dml::error::DmlExecutionError::Analyze)?
+                    .into_iter()
+                    .zip(assignments)
+                    .map(|(target, assignment)| (target, assignment.value.clone()))
+                    .collect();
+                (MergeEffect::Replace, values)
             }
-        }
+            PreparedMergeAction::Insert(action) => {
+                let columns = resolve_merge_insert_columns(action, clause.span, target_columns)
+                    .map_err(crate::dml::error::DmlExecutionError::Analyze)?;
+                let mut values = Vec::with_capacity(columns.len());
+                for (target, index) in columns.into_iter().enumerate() {
+                    let column = &target_columns[target];
+                    let value = match index {
+                        Some(i) => action.values[i].clone(),
+                        None if column.write_default.is_some() => {
+                            crate::dml::insert::omitted_insert_expr_at(column, clause.span)
+                                .map_err(|error| error.to_string())?
+                        }
+                        // Required columns are checked on selected rows by the writer.
+                        None => build::null(),
+                    };
+                    values.push((target, value));
+                }
+                (MergeEffect::Insert, values)
+            }
+        };
+        clauses.push(MergeProjection {
+            predicate: clause.predicate.clone(),
+            effect,
+            values,
+        });
     }
-    let action = stmt.matched.as_ref().map(|clause| match clause.action {
-        PreparedMergeMatchedAction::Update { .. } => MERGE_ACTION_MATCHED_UPDATE,
-        PreparedMergeMatchedAction::Delete => MERGE_ACTION_MATCHED_DELETE,
-    });
-    let (query, layout) = build_merge_match_query(
+    let (query, layout, clauses) = build_merge_match_query(
         mutation_target_relation(target, alias.clone(), target_ref)?,
         alias,
-        source,
+        stmt.source.clone(),
         stmt.on.clone(),
-        stmt.matched
-            .as_ref()
-            .and_then(|clause| clause.predicate.clone()),
-        stmt.not_matched
-            .as_ref()
-            .and_then(|clause| clause.predicate.clone()),
         target_columns,
-        matched_assignments,
-        insert_values,
-        action,
-        stmt.not_matched.is_some(),
+        clauses,
         identity,
     )?;
     let assertion = mor_merge_pre_expand_assertion(&layout)?;
+    let ast::SetExpr::Select(select) = query.body.as_ref() else {
+        unreachable!()
+    };
+    let primary = (clauses
+        .iter()
+        .filter(|c| c.effect != MergeEffect::Insert)
+        .count()
+        > 1)
+    .then_some(select.projection.len());
     Ok((
         query,
         DmlChangeStreamKind::Merge {
             layout,
             target_columns: target_columns.to_vec(),
-            matched_update: action == Some(MERGE_ACTION_MATCHED_UPDATE),
-            matched_delete: action == Some(MERGE_ACTION_MATCHED_DELETE),
-            not_matched_insert: stmt.not_matched.is_some(),
+            clauses,
+            primary,
         },
         Some(assertion),
     ))
@@ -1257,144 +1245,94 @@ fn build_merge_mor_producer(
 fn validate_update_assignments(
     assignments: &[PreparedMutationAssignment],
     target_columns: &[novarocks_catalog_types::schema::ColumnDef],
-) -> Result<(), novarocks_sql::analyze_error::AnalyzeError> {
+) -> Result<Vec<usize>, novarocks_sql::analyze_error::AnalyzeError> {
+    resolve_assignment_columns(
+        "UPDATE",
+        assignments
+            .iter()
+            .map(|assignment| (assignment.column.as_str(), assignment.column_span)),
+        target_columns,
+    )
+}
+
+// Return target ordinals in SQL order. Names can recur across different
+// WHEN clauses, so the duplicate set belongs to one assignment list.
+fn resolve_assignment_columns<'a>(
+    operation: &str,
+    names: impl Iterator<Item = (&'a str, novarocks_sql_parser::Span)>,
+    target_columns: &[novarocks_catalog_types::schema::ColumnDef],
+) -> Result<Vec<usize>, novarocks_sql::analyze_error::AnalyzeError> {
     use novarocks_sql::analyze_error::AnalyzeError;
-    let target_names = target_columns
+    let targets = target_columns
         .iter()
-        .map(|c| c.name.to_ascii_lowercase())
-        .collect::<std::collections::HashSet<_>>();
-    let mut seen = std::collections::HashSet::new();
-    for assignment in assignments {
-        let name = assignment.column.to_ascii_lowercase();
-        if matches!(
-            name.as_str(),
-            "_row_id" | "_last_updated_sequence_number" | "_file" | "_pos"
-        ) {
-            return Err(AnalyzeError::unsupported_expression(
-                format!(
-                    "UPDATE cannot assign reserved Iceberg metadata column `{}`",
-                    assignment.column
-                ),
-                assignment.column_span,
-            ));
-        }
-        if !target_names.contains(&name) {
-            return Err(AnalyzeError::unknown_column(
-                format!(
-                    "UPDATE assignment references unknown target column `{}`",
-                    assignment.column
-                ),
-                assignment.column_span,
-            ));
-        }
-        if !seen.insert(name) {
-            return Err(AnalyzeError::invalid_argument(
-                format!(
-                    "UPDATE assignment lists target column `{}` more than once",
-                    assignment.column
-                ),
-                assignment.column_span,
-            ));
-        }
-    }
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// MERGE INTO
-// ---------------------------------------------------------------------------
-
-const MERGE_TARGET_DEFAULT_ALIAS: &str = "__nr_t";
-const MERGE_SOURCE_DEFAULT_ALIAS: &str = "__nr_s";
-const MERGE_ACTION_MATCHED_UPDATE: i32 = 1;
-const MERGE_ACTION_MATCHED_DELETE: i32 = 2;
-const MERGE_ACTION_NOT_MATCHED_INSERT: i32 = 3;
-
-pub struct MergeInsertColumns {
-    columns: Vec<MergeInsertColumn>,
-}
-
-pub struct MergeInsertColumn {
-    name: String,
-    /// `Some(idx)` when the user supplied a value for this target column at
-    /// position `idx` in the `VALUES` tuple. `None` means "no value
-    /// supplied"; we project a NULL of the column's type instead.
-    value_index: Option<usize>,
-}
-
-impl std::ops::Deref for MergeInsertColumns {
-    type Target = [MergeInsertColumn];
-    fn deref(&self) -> &[MergeInsertColumn] {
-        &self.columns
-    }
+        .enumerate()
+        .map(|(index, column)| (column.name.to_ascii_lowercase(), index))
+        .collect::<HashMap<_, _>>();
+    let mut seen = HashSet::new();
+    names
+        .map(|(column, span)| {
+            let name = column.to_ascii_lowercase();
+            if matches!(
+                name.as_str(),
+                "_row_id" | "_last_updated_sequence_number" | "_file" | "_pos"
+            ) {
+                return Err(AnalyzeError::unsupported_expression(
+                    format!(
+                        "{operation} cannot assign reserved Iceberg metadata column `{column}`"
+                    ),
+                    span,
+                ));
+            }
+            let Some(&index) = targets.get(&name) else {
+                return Err(AnalyzeError::unknown_column(
+                    format!("{operation} assignment references unknown target column `{column}`"),
+                    span,
+                ));
+            };
+            if !seen.insert(index) {
+                return Err(AnalyzeError::invalid_argument(
+                    format!("{operation} assignment lists target column `{column}` more than once"),
+                    span,
+                ));
+            }
+            Ok(index)
+        })
+        .collect()
 }
 
 fn resolve_merge_insert_columns(
     action: &PreparedMergeNotMatchedAction,
+    clause: novarocks_sql_parser::Span,
     target_columns: &[novarocks_catalog_types::schema::ColumnDef],
-) -> Result<MergeInsertColumns, String> {
-    let target_names_lower: Vec<String> = target_columns
-        .iter()
-        .map(|c| c.name.to_ascii_lowercase())
-        .collect();
-
-    // Empty `INSERT VALUES (...)` (no column list) means "values match target
-    // schema in declaration order". Iceberg row-lineage columns (`_row_id`
-    // etc.) are reserved/owned and never appear in the user-visible target
-    // schema returned from `iceberg_table_columns`, so we don't have to
-    // filter them here.
+) -> Result<Vec<Option<usize>>, novarocks_sql::analyze_error::AnalyzeError> {
     if action.columns.is_empty() {
         if action.values.len() != target_columns.len() {
-            return Err(format!(
-                "MERGE WHEN NOT MATCHED INSERT VALUES count {} does not match target column count {}",
-                action.values.len(),
-                target_columns.len()
-            ));
+            return Err(
+                novarocks_sql::analyze_error::AnalyzeError::invalid_argument(
+                    format!(
+                        "MERGE WHEN NOT MATCHED INSERT VALUES count {} does not match target column count {}",
+                        action.values.len(),
+                        target_columns.len()
+                    ),
+                    clause,
+                ),
+            );
         }
-        let columns = target_columns
+        return Ok((0..target_columns.len()).map(Some).collect());
+    }
+    let indices = resolve_assignment_columns(
+        "MERGE INSERT",
+        action
+            .columns
             .iter()
-            .enumerate()
-            .map(|(idx, col)| MergeInsertColumn {
-                name: col.name.clone(),
-                value_index: Some(idx),
-            })
-            .collect();
-        return Ok(MergeInsertColumns { columns });
+            .map(|column| (column.value.as_str(), column.span)),
+        target_columns,
+    )?;
+    let mut by_target = vec![None; target_columns.len()];
+    for (value, target) in indices.into_iter().enumerate() {
+        by_target[target] = Some(value);
     }
-
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut by_target: HashMap<String, usize> = HashMap::new();
-    for (idx, raw_name) in action.columns.iter().enumerate() {
-        let lower = raw_name.to_ascii_lowercase();
-        if matches!(
-            lower.as_str(),
-            "_row_id" | "_last_updated_sequence_number" | "_file" | "_pos"
-        ) {
-            return Err(format!(
-                "MERGE INSERT cannot assign reserved Iceberg metadata column `{raw_name}`"
-            ));
-        }
-        if !target_names_lower.contains(&lower) {
-            return Err(format!(
-                "MERGE INSERT references unknown target column `{raw_name}`"
-            ));
-        }
-        if !seen.insert(lower.clone()) {
-            return Err(format!(
-                "MERGE INSERT lists target column `{raw_name}` more than once"
-            ));
-        }
-        by_target.insert(lower, idx);
-    }
-
-    let columns = target_columns
-        .iter()
-        .map(|col| MergeInsertColumn {
-            name: col.name.clone(),
-            value_index: by_target.get(&col.name.to_ascii_lowercase()).copied(),
-        })
-        .collect();
-    Ok(MergeInsertColumns { columns })
+    Ok(by_target)
 }
 
 /// Every matched target row participates, including rows for which no WHEN
@@ -1404,6 +1342,7 @@ fn mor_merge_pre_expand_assertion(
     layout: &DmlMatchLayout,
 ) -> Result<DmlPreExpandKeyedAssert, String> {
     Ok(DmlPreExpandKeyedAssert {
+        partition_key_count: Some(2),
         declared_violation: Some(
             novarocks_failure_types::sql_reason::MERGE_TARGET_ROW_MULTIPLE_MATCHES,
         ),
@@ -1411,11 +1350,9 @@ fn mor_merge_pre_expand_assertion(
         key_columns: vec![
             (layout.file, "_file".into()),
             (layout.position, "_pos".into()),
-            // With one supported WHEN MATCHED clause, action identifies the
-            // selected clause; zero is the group for no selected clause.
             (
                 layout.action.ok_or("MERGE lost its selected action")?,
-                "__nr_merge_action".into(),
+                "__nr_merge_clause".into(),
             ),
         ],
         message_prefix: "MOR MERGE matched target row".to_string(),

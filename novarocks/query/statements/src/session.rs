@@ -169,6 +169,7 @@ pub struct StatementSelectionInputs {
     /// Absent when no authenticator supplied an identity.
     pub authenticated_user: Option<Arc<str>>,
     pub source: Option<String>,
+    pub trace_token: Option<String>,
     pub client_tags: ClientTags,
     pub estimates: RequestEstimates,
 }
@@ -182,6 +183,7 @@ pub struct StatementSessionRequest {
     admission: StatementAdmissionPublisher,
     client_query_claim: Option<ClientQueryClaim>,
     selection_inputs: StatementSelectionInputs,
+    session_authorization: bool,
 }
 impl StatementSessionRequest {
     pub fn new(
@@ -198,6 +200,7 @@ impl StatementSessionRequest {
             admission: StatementAdmissionPublisher::default(),
             client_query_claim: None,
             selection_inputs: StatementSelectionInputs::default(),
+            session_authorization: false,
         }
     }
     pub fn execution_authorization(&self) -> StatementExecutionAuthorization {
@@ -221,6 +224,15 @@ impl StatementSessionRequest {
     pub fn with_selection_inputs(mut self, inputs: StatementSelectionInputs) -> Self {
         self.selection_inputs = inputs;
         self
+    }
+
+    pub fn with_session_authorization(mut self, supported: bool) -> Self {
+        self.session_authorization = supported;
+        self
+    }
+
+    pub fn supports_session_authorization(&self) -> bool {
+        self.session_authorization
     }
 
     pub fn take_selection_inputs(&mut self) -> StatementSelectionInputs {
