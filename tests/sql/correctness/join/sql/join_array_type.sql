@@ -79,19 +79,15 @@ SELECT s.s_1, t.i_1 FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON
 -- INNER JOIN: Array<String> > Array<BigInt> (comparison)
 -- ============================================================
 -- query 6
--- ARRAY values have no canonical total order; NovaRocks rejects
--- `<`/`<=`/`>`/`>=` on composite types analyzer-side. StarRocks would
--- silently compute some result. (Same call as join_struct_type /
--- join_map_type for STRUCT / MAP ordering.)
--- @expect_error=does not support binary predicate operation on ARRAY
+-- The elements have no common type.
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT s.s_1, t.i_1 FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON s.s_1 > t.i_1 ORDER BY 1, 2;
 
 -- ============================================================
 -- INNER JOIN: Array<String> < Array<BigInt>
 -- ============================================================
 -- query 7
--- ARRAY ordering rejection — see query 6.
--- @expect_error=does not support binary predicate operation on ARRAY
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT s.s_1, t.i_1 FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON s.s_1 < t.i_1 ORDER BY 1, 2;
 
 -- ============================================================
@@ -106,7 +102,7 @@ SELECT s.s_1, t.d_1 FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON
 -- FE error: nested array vs decimal array (incompatible types)
 -- ============================================================
 -- query 9
--- @expect_error=does not support binary predicate operation
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT s.ai_1, t.d_1 FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON s.ai_1 = t.d_1 ORDER BY 1, 2;
 
 -- ============================================================
@@ -190,8 +186,7 @@ SELECT s.d_6, t.d_3 FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON
 -- INNER JOIN: decimal >= comparison
 -- ============================================================
 -- query 23
--- ARRAY ordering rejection — see query 6.
--- @expect_error=does not support binary predicate operation on ARRAY
+-- @order_sensitive=true
 SELECT s.d_5, t.d_4 FROM ${case_db}.array_test s JOIN ${case_db}.array_test t ON s.d_5 >= t.d_4 ORDER BY 1, 2;
 
 -- ============================================================
@@ -225,7 +220,7 @@ SELECT i_0 FROM ${case_db}.array_test s WHERE EXISTS (SELECT 1 FROM ${case_db}.a
 -- FE error: EXISTS with incompatible nested array types
 -- ============================================================
 -- query 28
--- @expect_error=does not support binary predicate operation
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT i_0 FROM ${case_db}.array_test s WHERE EXISTS (SELECT 1 FROM ${case_db}.array_test t WHERE t.i_0  IS NOT DISTINCT FROM  s.ai_1) ORDER BY 1;
 
 -- ============================================================
@@ -270,17 +265,14 @@ SELECT pk FROM ${case_db}.array_test s WHERE pk NOT IN (SELECT i_0 FROM ${case_d
 -- IN scalar expression on array columns
 -- ============================================================
 -- query 36
--- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 -- @order_sensitive=true
 SELECT ai_1 IN (SELECT ai_1 FROM ${case_db}.array_test t) AS membership FROM ${case_db}.array_test s ORDER BY 1;
 
 -- query 37
--- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 -- @order_sensitive=true
 SELECT d_1 NOT IN (SELECT d_2 FROM ${case_db}.array_test t) AS membership FROM ${case_db}.array_test s ORDER BY 1;
 
 -- query 38
--- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 -- @order_sensitive=true
 SELECT ai_1 NOT IN (SELECT ai_1 FROM ${case_db}.array_test t) AS membership FROM ${case_db}.array_test s ORDER BY 1;
 
@@ -288,7 +280,7 @@ SELECT ai_1 NOT IN (SELECT ai_1 FROM ${case_db}.array_test t) AS membership FROM
 -- FE error: nested array left join incompatible types
 -- ============================================================
 -- query 39
--- @expect_error=does not support binary predicate operation
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT s.ai_1, t.d_4 FROM ${case_db}.array_test s LEFT JOIN ${case_db}.array_test t ON s.ai_1 = t.d_4 ORDER BY 1, 2;
 
 -- ============================================================

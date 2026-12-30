@@ -244,6 +244,13 @@ pub struct ProgramJoinKey {
     pub match_relation: novarocks_scalar_types::JoinKeyMatch,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProgramNestLoopMember {
+    pub probe: ProgramRootRef,
+    pub build: ProgramRootRef,
+    pub member_relation: novarocks_scalar_types::KeyRelation,
+}
+
 /// The admitted local condition. Value equality and scope equality retain
 /// independent ordered key domains. Eligibility remains the original root,
 /// rather than a predicate reconstructed from the keys.
@@ -254,6 +261,7 @@ pub enum ProgramJoinCondition {
         residual_predicate: Option<ProgramRootRef>,
     },
     NullAwareEqual {
+        member_relation: novarocks_scalar_types::KeyRelation,
         value_equal_keys: Vec<ProgramJoinKey>,
         scope_keys: Vec<ProgramJoinKey>,
         eligibility: Option<ProgramRootRef>,
@@ -872,6 +880,7 @@ pub enum ProgramNodeKind {
         left: ProgramNodeId,
         right: ProgramNodeId,
         join_type: NestedLoopJoinType,
+        member: Option<ProgramNestLoopMember>,
         join_conjunct: Option<ProgramRootRef>,
         left_layout: StaticLayout,
         right_layout: StaticLayout,
@@ -1156,14 +1165,7 @@ impl ProgramNodeKind {
                     }
                 }
                 if let Some(id) = condition.residual_predicate() {
-                    visit(
-                        Some(id),
-                        if condition.is_null_aware() {
-                            Value
-                        } else {
-                            TruthOnly
-                        },
-                    )?;
+                    visit(Some(id), TruthOnly)?;
                 }
                 for filter in runtime_filter_consumers {
                     visit(Some(filter.expr_id), Value)?;
@@ -1173,22 +1175,16 @@ impl ProgramNodeKind {
                 }
             }
             Self::NestedLoopJoin {
+                member,
                 join_conjunct,
-                join_type,
                 ..
             } => {
+                if let Some(member) = member {
+                    visit(Some(member.probe), Value)?;
+                    visit(Some(member.build), Value)?;
+                }
                 if let Some(id) = join_conjunct {
-                    visit(
-                        Some(*id),
-                        if matches!(
-                            join_type,
-                            NestedLoopJoinType::NullAwareLeftAnti | NestedLoopJoinType::LeftMark
-                        ) {
-                            Value
-                        } else {
-                            TruthOnly
-                        },
-                    )?;
+                    visit(Some(*id), TruthOnly)?;
                 }
             }
             Self::LocalExchange { .. } => {}
@@ -2824,16 +2820,23 @@ fn validate_shape(
             }
         }
         ProgramNodeKind::NestedLoopJoin {
+            join_type, member, ..
+        } if *join_type != NestedLoopJoinType::LeftMark
+            && (*join_type == NestedLoopJoinType::NullAwareLeftAnti) != member.is_some() =>
+        {
+            return Err(LocalProgramError::InvalidNodeShape.into());
+        }
+        ProgramNodeKind::NestedLoopJoin {
             join_type: NestedLoopJoinType::LeftMark,
-            join_conjunct,
+            member,
             left_layout,
             ..
         } => {
             let fields = node.output_layout.schema().fields();
-            if join_conjunct.is_none()
-                || left_layout.slots().len().checked_add(1) != Some(fields.len())
+            if left_layout.slots().len().checked_add(1) != Some(fields.len())
                 || fields.last().is_none_or(|field| {
-                    field.data_type() != &DataType::Boolean || !field.is_nullable()
+                    field.data_type() != &DataType::Boolean
+                        || field.is_nullable() != member.is_some()
                 })
             {
                 return Err(LocalProgramError::InvalidNodeShape.into());
@@ -2862,7 +2865,8 @@ fn validate_shape(
                 return Err(LocalProgramError::LayoutMismatch.into());
             }
             if *join_type == JoinType::LeftMark {
-                let bad = !matches!(condition, ProgramJoinCondition::NullAwareEqual { value_equal_keys, scope_keys, eligibility } if value_equal_keys.len() == 1 && scope_keys.is_empty() && eligibility.is_none() && !value_equal_keys[0].null_safe);
+                let bad = condition.is_null_aware()
+                    && (condition.keys().len() != 1 || condition.keys()[0].null_safe);
                 work.step()?;
                 if bad {
                     return Err(LocalProgramError::InvalidNodeShape.into());
@@ -2883,7 +2887,7 @@ fn validate_shape(
                         JoinOutputSource::Mark
                             if !marked
                                 && target.data_type() == &DataType::Boolean
-                                && target.is_nullable() =>
+                                && target.is_nullable() == condition.is_null_aware() =>
                         {
                             marked = true
                         }
@@ -2897,8 +2901,8 @@ fn validate_shape(
             let keys = condition.keys();
             let bad = (!runtime_filter_consumers.is_empty()
                 && !matches!(join_type, JoinType::Inner | JoinType::LeftSemi))
-                || matches!(join_type, JoinType::NullAwareLeftAnti | JoinType::LeftMark)
-                    != condition.is_null_aware()
+                || (*join_type != JoinType::LeftMark
+                    && (*join_type == JoinType::NullAwareLeftAnti) != condition.is_null_aware())
                 || (condition.is_null_aware() && keys.is_empty())
                 || runtime_filter_build_presence
                     .as_ref()

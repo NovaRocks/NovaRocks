@@ -21,7 +21,7 @@
 -- The right side returns one ROW-valued column, not two scalar columns.
 -- Duplicate right rows must not multiply the outer rows.
 -- @explain_contains=NULL AWARE LEFT MARK
--- @explain_not_contains=HASH JOIN
+-- @explain_contains=HASH JOIN
 WITH probes AS (
     SELECT id,
            ROW(IF(id = 4, BIGINT '1', id),
@@ -33,10 +33,10 @@ WITH probes AS (
     FROM TABLE(sequence(1, 4)) AS s(id)
 )
 SELECT id,
-       probe_value IN (
+       ROW(probe_value) IN (
            SELECT ROW(BIGINT '1', BIGINT '2') FROM TABLE(sequence(1, 2))
        ) AS member,
-       probe_value NOT IN (
+       ROW(probe_value) NOT IN (
            SELECT ROW(BIGINT '1', BIGINT '2') FROM TABLE(sequence(1, 2))
        ) AS nonmember
 FROM probes

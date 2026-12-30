@@ -598,6 +598,7 @@ fn actual_join_side_and_scope_layouts_keep_separate_explicit_logical_domains() {
             ProgramNodeId::new(2),
             vec![],
             ProgramNodeKind::NestedLoopJoin {
+                member: None,
                 left: ProgramNodeId::new(0),
                 right: ProgramNodeId::new(1),
                 join_type: NestedLoopJoinType::Inner,

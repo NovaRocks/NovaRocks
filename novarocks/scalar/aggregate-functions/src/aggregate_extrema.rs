@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exact selected fixed-width extrema with inline state and original four phases.
+//! Fixed-width and composite extrema share the original four phases.
 //! Variable-width retained state belongs to its own kernel.
 
 use arrow_array::ArrayRef;
@@ -31,6 +31,33 @@ use std::{cmp::Ordering, sync::Arc};
 pub(super) struct ExtremaKernel {
     pub(super) contract: Arc<AggregateCallContract>,
     pub(super) operation: ExtremaOperation,
+}
+
+#[derive(Debug)]
+pub(super) struct CompositeExtrema {
+    pub(super) contract: Arc<AggregateCallContract>,
+    pub(super) operation: ExtremaOperation,
+    pub(super) order: Arc<ExtremaOrder>,
+}
+
+impl CompositeExtrema {
+    pub(super) fn update(
+        &self,
+        state: &mut CompositeWinner,
+        argument: EvaluatedArgument<'_>,
+        ordinal: usize,
+        row: Option<usize>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<(), KernelFailure> {
+        let row = row.ok_or_else(|| invalid("MIN/MAX selected ordinal is out of bounds"))?;
+        let address = argument.value_row(ordinal, row);
+        state.consider(
+            (argument.array().as_ref(), address),
+            &self.order,
+            self.operation,
+            control,
+        )
+    }
 }
 
 pub(super) fn supported_type(ty: &DataType) -> bool {

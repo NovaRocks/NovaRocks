@@ -26,7 +26,6 @@ use novarocks_sql_parser::{
 };
 
 use super::scope::AnalyzerScope;
-use super::subquery_rewrite::{expr_contains_placeholder, placeholder_is_aggregate_input};
 use super::{AnalyzerContext, contains_subquery_placeholder, helpers};
 use crate::analysis::expr_identity::typed_expr_semantically_eq;
 use crate::analysis::scalar_effects::as_analyze_error;
@@ -35,7 +34,7 @@ use crate::analysis::walk::{
 };
 use crate::analysis::{
     AggregateOccurrence, AnalyzedOutputField, ExprKind, LocalBindingId, QueryBody, QuerySortItem,
-    QuerySortKey, ResolvedSelect, SubqueryInfo, SubqueryKind, TypedExpr, any_expression,
+    QuerySortKey, ResolvedSelect, SubqueryInfo, TypedExpr, any_expression,
 };
 use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
 use crate::column_id::ColumnId;
@@ -185,6 +184,23 @@ impl AnalyzerContext<'_> {
                     self.check_auto_grouped(&inputs, original.sort_key.span())?;
                 }
                 bind_outputs(key, &scope);
+                for info in self.collected_subqueries.borrow_mut().iter_mut() {
+                    if let Some(probe) = info.bound.probe_mut() {
+                        bind_outputs(probe, &scope);
+                    }
+                    info.bound.aliases = info
+                        .bound
+                        .outer_columns
+                        .iter()
+                        .filter_map(|id| {
+                            scope
+                                .bindings
+                                .0
+                                .get(id)
+                                .map(|i| (*id, scope.outputs[*i].clone()))
+                        })
+                        .collect();
+                }
             }
         }
         Ok(sort_items)
@@ -296,12 +312,6 @@ impl AnalyzerContext<'_> {
                 span,
             ));
         }
-        if !subqueries.iter().all(|subquery| {
-            matches!(subquery.info.kind, SubqueryKind::Scalar)
-                && placeholder_is_aggregate_input(&key, subquery.info.id)
-        }) {
-            return Err(unsupported_subquery(item.span));
-        }
         Ok(QuerySortKey::Computed(key))
     }
 
@@ -369,9 +379,7 @@ impl AnalyzerContext<'_> {
             .map_or(0, |state| state.calls.borrow().len())
     }
 
-    /// Resolve the names inside each subquery of a key. The result only
-    /// answers what they read. A subquery that the key keeps is analyzed again
-    /// where it becomes a relation, and one that matches a SELECT item is not.
+    /// Consult the original binding, including access and CTE identity.
     fn sort_key_subqueries(
         &self,
         key: &TypedExpr,
@@ -392,11 +400,6 @@ impl AnalyzerContext<'_> {
             })
             .cloned()
             .collect();
-        // Only the occurrence that stays in the query reads its columns and
-        // owns its nested subqueries and CTEs.
-        let collected = self.collected_subqueries.take();
-        let access = self.factory.borrow().access.clone();
-        let ctes = self.cte_registry.borrow().clone();
         for info in infos {
             let mut reads_output = false;
             let mut deterministic = true;
@@ -411,20 +414,9 @@ impl AnalyzerContext<'_> {
                         .is_deterministic();
                 Ok::<_, AnalyzeError>(true)
             };
-            let (query, _) =
-                self.analyze_query_in_scope_with_inner(&info.subquery, &scope.names)?;
-            try_for_each_query_expression(&query, &mut visit)?;
-            if let Some(probe) = &info.in_expr {
-                match self.anonymous_row(probe)? {
-                    Some(row) => {
-                        for field in &row.fields {
-                            visit(&self.analyze_expr(&field.expression, &scope.names)?)?;
-                        }
-                    }
-                    None => {
-                        visit(&self.analyze_expr(probe, &scope.names)?)?;
-                    }
-                }
+            try_for_each_query_expression(&info.bound.inner, &mut visit)?;
+            if let Some(probe) = info.bound.probe() {
+                visit(probe)?;
             }
             found.push(SortSubquery {
                 info,
@@ -432,9 +424,6 @@ impl AnalyzerContext<'_> {
                 deterministic,
             });
         }
-        self.collected_subqueries.replace(collected);
-        self.factory.borrow_mut().access = access;
-        self.cte_registry.replace(ctes);
         Ok(found)
     }
 
@@ -445,16 +434,10 @@ impl AnalyzerContext<'_> {
         select: &mut ResolvedSelect,
         order_by: &mut [QuerySortItem],
     ) -> Result<(), AnalyzeError> {
-        self.collected_subqueries.borrow_mut().retain(|subquery| {
-            order_by.iter().any(|item| {
-                matches!(&item.key, QuerySortKey::Computed(key)
-                    if expr_contains_placeholder(key, subquery.id))
-            })
-        });
         if self.collected_subqueries.borrow().is_empty() {
             return Ok(());
         }
-        let mut scope = self.select_input_scope()?;
+        let scope = self.select_input_scope()?;
         let visible = select.projection.len();
         let mut computed = Vec::new();
         for item in order_by {
@@ -467,7 +450,7 @@ impl AnalyzerContext<'_> {
                 computed.push(key);
             }
         }
-        self.rewrite_subqueries(select, &mut scope)?;
+        self.rewrite_subqueries(select, &scope)?;
         for (key, item) in computed.into_iter().zip(select.projection.drain(visible..)) {
             *key = item.expr;
         }
@@ -653,10 +636,10 @@ struct SelectItemKeys {
 
 /// Subqueries numbered by their spelling, without regard to identifier case.
 #[derive(Default)]
-struct SubqueryKeys(Vec<(ast::Query, Option<ast::Expr>)>);
+pub(super) struct SubqueryKeys(Vec<(ast::Query, Option<ast::Expr>)>);
 
 impl SubqueryKeys {
-    fn intern(&mut self, info: &SubqueryInfo) -> usize {
+    pub(super) fn intern(&mut self, info: &SubqueryInfo) -> usize {
         let query = ast::Fold::fold_query(&mut IdentifierCase, (*info.subquery).clone());
         let probe = info
             .in_expr

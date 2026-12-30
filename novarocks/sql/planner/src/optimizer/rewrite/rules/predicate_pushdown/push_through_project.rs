@@ -187,19 +187,39 @@ pub(super) fn project_bindings(
     input: &OptExpr,
 ) -> HashMap<ColumnId, Option<ScalarId>> {
     let input_ids = collect_output_ids_opt(input);
-    // A correlated scalar Apply publishes any_value and its count check as
+    // A correlated scalar subquery publishes any_value and its count check as
     // siblings. The value looks like a bare column but is not yet usable.
     let checked_outer = if project_items
         .iter()
         .any(|item| arena.effects(item.expr).has_internal_assertion)
     {
-        let Operator::LogicalJoin(join) = &input.op else {
-            return HashMap::new();
-        };
-        if join.join_type != crate::common::JoinKind::LeftOuter || input.children.len() != 2 {
-            return HashMap::new();
+        // COUNT restoration may introduce a projection between the
+        // assertion and the left join. Only unmodified outer symbols can
+        // pass the assertion. A predicate on any_value must wait for it.
+        let mut source = input;
+        let mut forwarded = input_ids.clone();
+        while let Operator::LogicalProject(project) = &source.op {
+            forwarded.retain(|id| {
+                project.items.iter().any(|item| {
+                    item.output_column_id == *id
+                        && scalar_expr::column_id(arena, item.expr) == Some(*id)
+                })
+            });
+            source = source.unary_input();
         }
-        Some(collect_output_ids_opt(input.left()))
+        let outer = match &source.op {
+            Operator::LogicalJoin(join) if join.join_type == crate::common::JoinKind::LeftOuter => {
+                collect_output_ids_opt(source.left())
+            }
+            Operator::LogicalAggregate(group) => group
+                .group_by
+                .iter()
+                .filter_map(|root| scalar_expr::column_id(arena, *root))
+                .collect(),
+            _ => return HashMap::new(),
+        };
+        forwarded.retain(|id| outer.contains(id));
+        Some(forwarded)
     } else {
         None
     };

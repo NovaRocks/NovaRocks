@@ -108,7 +108,7 @@
 | `retry_delay_scale_factor` | double | 不支持 | — | 内置 | Maximum delay before initiating a retry attempt. Delay increases exponentially for each subsequent attempt starting from 'retry_initial_delay'. Unsupported: this Trino execution or retry mode is unavailable |
 | `retry_initial_delay` | varchar | 不支持 | — | 内置 | Initial delay before initiating a retry attempt. Delay increases exponentially for each subsequent attempt up to 'retry_max_delay'. Unsupported: this Trino execution or retry mode is unavailable |
 | `retry_max_delay` | varchar | 不支持 | — | 内置 | Maximum delay before initiating a retry attempt. Delay increases exponentially for each subsequent attempt starting from 'retry_initial_delay'. Unsupported: this Trino execution or retry mode is unavailable |
-| `rewrite_filtering_semi_join_to_inner_join` | boolean | 无执行效果 | — | 内置 | Rewrite semi join in filtering context to inner join. Accepted without execution effect |
+| [`rewrite_filtering_semi_join_to_inner_join`](session-usage.md#rewrite_filtering_semi_join_to_inner_join) | boolean | 生效 | `true` | 部署 `optimizer.rewrite-filtering-semi-join-to-inner-join` | Use ordinary equality for eligible filtering IN subqueries |
 | `scale_writers` | boolean | 无执行效果 | — | 内置 | Scale out writers based on throughput (use minimum necessary). Accepted without execution effect |
 | [`skip_redundant_sort`](session-usage.md#skip_redundant_sort) | boolean | 生效 | `true` | 部署 `optimizer.skip-redundant-sort` | Skip redundant sort operations |
 | `spatial_join` | boolean | 无执行效果 | — | 内置 | Use spatial index for spatial join when possible. Accepted without execution effect |

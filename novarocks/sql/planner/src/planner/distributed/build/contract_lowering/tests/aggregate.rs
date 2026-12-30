@@ -501,26 +501,22 @@ fn single_aggregate_keeps_nested_field_metadata_and_nominal_json_source_facts() 
 }
 
 #[test]
-fn emitted_row_min_refusal_keeps_the_selected_overload_before_publication() {
+fn emitted_row_min_keeps_the_complete_field_signature() {
     let row = DataType::Struct(vec![Arc::new(Field::new("x", DataType::Int64, false))].into());
-    let input = column(7, "row_value", row, false);
+    let input = column(7, "row_value", row.clone(), false);
     let plan = aggregate(
         "min",
         vec![reference(&input)],
         vec![],
         values(vec![input], vec![]),
     );
-    let Err(error) = authored(&plan, &Control::default()) else {
-        panic!("ROW MIN cannot publish a physical plan");
-    };
-    assert!(
-        matches!(
-            &error,
-            ContractLoweringError::FunctionBinding(
-                novarocks_functions::FunctionBindingError::UnavailableImplementation(overload),
-            ) if overload.as_str() == "builtin.aggregate/min/(any)->derived"
-        ),
-        "{error:?}"
+    let owner = authored(&plan, &Control::default()).unwrap();
+    let actual = loan(&owner);
+    assert_nullable_value_signature(
+        actual.source(),
+        actual.captured(),
+        actual.canonical().unwrap(),
+        &ValueType::new(row, false),
     );
 }
 

@@ -218,10 +218,17 @@ pub(crate) fn validate<E>(
                 }
             }
             ProgramNodeKind::NestedLoopJoin {
+                member,
+                left_layout,
+                right_layout,
                 join_conjunct,
                 join_scope_layout,
                 ..
             } => {
+                if let Some(member) = member {
+                    validation.root_in(member.probe, Input::Layout(left_layout), Role::Probe)?;
+                    validation.root_in(member.build, Input::Layout(right_layout), Role::Build)?;
+                }
                 if let Some(root) = join_conjunct {
                     validation.root_in(*root, Input::Layout(join_scope_layout), Role::Combined)?;
                 }

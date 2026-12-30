@@ -36,9 +36,10 @@ fn key(probe: u32, build: u32, null_safe: bool) -> ProgramJoinKey {
 }
 fn condition() -> ProgramJoinCondition {
     ProgramJoinCondition::NullAwareEqual {
-        value_equal_keys: vec![key(0, 0, true)],
+        member_relation: novarocks_scalar_types::KeyRelation::Equal,
+        value_equal_keys: vec![key(0, 0, false)],
         scope_keys: vec![key(1, 1, false), key(0, 1, true)],
-        eligibility: Some(r(2)),
+        eligibility: Some(r(3)),
     }
 }
 fn graph(
@@ -137,6 +138,7 @@ fn naa_kind_and_closed_condition_must_agree_and_values_cannot_be_empty() {
         (
             JoinType::NullAwareLeftAnti,
             ProgramJoinCondition::NullAwareEqual {
+                member_relation: novarocks_scalar_types::KeyRelation::Equal,
                 value_equal_keys: vec![],
                 scope_keys: vec![key(0, 0, false)],
                 eligibility: None,
@@ -152,6 +154,7 @@ fn naa_kind_and_closed_condition_must_agree_and_values_cannot_be_empty() {
         graph(
             JoinType::NullAwareLeftAnti,
             ProgramJoinCondition::NullAwareEqual {
+                member_relation: novarocks_scalar_types::KeyRelation::Equal,
                 value_equal_keys: vec![key(0, 0, false)],
                 scope_keys: vec![],
                 eligibility: None
@@ -166,6 +169,7 @@ fn every_naa_role_participates_in_expression_reference_validation() {
     for role in 0..5 {
         let mut condition = condition();
         let ProgramJoinCondition::NullAwareEqual {
+            member_relation: _,
             value_equal_keys,
             scope_keys,
             eligibility,
@@ -233,4 +237,14 @@ fn naa_runtime_filter_ordinals_name_value_keys_and_never_scope_keys() {
         .unwrap_err(),
         LocalProgramError::InvalidNodeShape
     );
+}
+
+#[test]
+fn eligibility_cannot_be_bound_as_a_membership_value() {
+    let mut condition = condition();
+    let ProgramJoinCondition::NullAwareEqual { eligibility, .. } = &mut condition else {
+        unreachable!()
+    };
+    *eligibility = Some(r(2));
+    assert!(graph(JoinType::NullAwareLeftAnti, condition, vec![]).is_err());
 }

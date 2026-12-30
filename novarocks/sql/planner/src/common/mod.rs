@@ -36,7 +36,7 @@ pub(crate) use change_stream::{
 pub(crate) use expr::{BinOp, JoinKind, LambdaParam, WindowBound, WindowFrame, WindowFrameType};
 pub use expr::{BooleanOp, LiteralValue};
 pub(crate) use imv::{ImvVersionRef, ImvVersionRole};
-pub(crate) use plan_hints::{ApplyKind, SqlTopNType};
+pub(crate) use plan_hints::SqlTopNType;
 pub(crate) use row_lineage::{
     ICEBERG_FILE_PATH_COL, ICEBERG_LAST_UPDATED_SEQ_COL, ICEBERG_ROW_ID_COL, ICEBERG_ROW_POS_COL,
 };

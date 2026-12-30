@@ -3049,10 +3049,10 @@ condition,
 } => {
             let keys = condition.keys();
             let residual = condition.residual();
-            lines.push(format_args!("{pad}  join: {} JOIN", join_kind_label(*kind)));
+            lines.push(format_args!("{pad}  join: {} JOIN", join_kind_label(*kind, condition.is_null_aware())));
             lines.push(format_args!(
                 "{pad}  kind={}, build-side={}, distribution={}, keys=[{}], residual={}, null-extended=[{}]",
-                join_kind_label(*kind),
+                join_kind_label(*kind, condition.is_null_aware()),
                 join_side(*build_side),
                 join_distribution_label(*distribution),
                 joined(keys, ", ", |key: &novarocks_physical_plan::JoinKey, formatter: &mut fmt::Formatter<'_>| write!(
@@ -3065,6 +3065,9 @@ condition,
                 format_optional_root(plan, fragment_id, fragment, node.id, *residual),
                 format_value_ids(null_extended)
             ));
+            if let novarocks_physical_plan::HashJoinCondition::NullAwareEqual { member_relation, .. } = condition {
+                lines.push(format_args!("{pad}  membership={member_relation:?}"));
+            }
             if let Some(scope) = condition.scope_keys() {
                 lines.push(format_args!(
                     "{pad}  scope-keys=[{}]",
@@ -3080,13 +3083,22 @@ condition,
         NodeKind::NestLoopJoin {
             kind,
             distribution,
+            member,
             predicate,
             null_extended,
         } => {
-            lines.push(format_args!("{pad}  join: {} JOIN", join_kind_label(*kind)));
+            if let Some(member) = member {
+                lines.push(format_args!(
+                    "{pad}  membership={:?}({}, {})",
+                    member.member_relation,
+                    format_root(plan, fragment_id, fragment, node.id, member.probe),
+                    format_root(plan, fragment_id, fragment, node.id, member.build)
+                ));
+            }
+            lines.push(format_args!("{pad}  join: {} JOIN", join_kind_label(*kind, member.is_some())));
             lines.push(format_args!(
                 "{pad}  kind={}, distribution={}, on: {}, null-extended=[{}]",
-                join_kind_label(*kind),
+                join_kind_label(*kind, member.is_some()),
                 nest_loop_distribution(*distribution),
                 format_optional_root(plan, fragment_id, fragment, node.id, *predicate),
                 format_value_ids(null_extended)
@@ -3533,7 +3545,7 @@ fn join_distribution_label(
     }
 }
 
-fn join_kind_label(kind: novarocks_physical_plan::JoinKind) -> &'static str {
+fn join_kind_label(kind: novarocks_physical_plan::JoinKind, membership: bool) -> &'static str {
     match kind {
         novarocks_physical_plan::JoinKind::Cross => "CROSS",
         novarocks_physical_plan::JoinKind::Inner => "INNER",
@@ -3544,7 +3556,8 @@ fn join_kind_label(kind: novarocks_physical_plan::JoinKind) -> &'static str {
         novarocks_physical_plan::JoinKind::RightSemi => "RIGHT SEMI",
         novarocks_physical_plan::JoinKind::LeftAnti => "LEFT ANTI",
         novarocks_physical_plan::JoinKind::RightAnti => "RIGHT ANTI",
-        novarocks_physical_plan::JoinKind::LeftMark => "NULL AWARE LEFT MARK",
+        novarocks_physical_plan::JoinKind::LeftMark if membership => "NULL AWARE LEFT MARK",
+        novarocks_physical_plan::JoinKind::LeftMark => "LEFT MARK",
         novarocks_physical_plan::JoinKind::NullAwareLeftAnti => "NULL AWARE LEFT ANTI",
     }
 }
@@ -3885,16 +3898,21 @@ impl fmt::Display for NodeHeaderDisplay<'_> {
                 aggregate_phase_label(calls, *grouping)
             )?,
             NodeKind::HashJoin {
-                kind, distribution, ..
+                kind,
+                distribution,
+                condition,
+                ..
             } => write!(
                 formatter,
                 "HASH JOIN ({}, {})",
                 join_distribution_label(*distribution),
-                join_kind_label(*kind)
+                join_kind_label(*kind, condition.is_null_aware())
             )?,
-            NodeKind::NestLoopJoin { kind, .. } => {
-                write!(formatter, "NEST LOOP JOIN ({})", join_kind_label(*kind))?
-            }
+            NodeKind::NestLoopJoin { kind, member, .. } => write!(
+                formatter,
+                "NEST LOOP JOIN ({})",
+                join_kind_label(*kind, member.is_some())
+            )?,
             NodeKind::Sort { .. } => formatter.write_str("SORT")?,
             NodeKind::TopN { .. } => formatter.write_str("TOP-N")?,
             NodeKind::Limit {

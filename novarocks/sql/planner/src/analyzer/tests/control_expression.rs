@@ -208,15 +208,6 @@ fn partial_case_unique_and_invalid_exists_fail_before_inputs_and_table_lookup() 
             "partial CASE predicates are not supported",
         ),
         (
-            ast::Expr::SimpleCase(ast::AstBox::new(ast::SimpleCaseExpr {
-                operand: unknown(),
-                when_clauses: vec![partial()].into(),
-                default_value: Some(unknown()),
-                span,
-            })),
-            "partial CASE predicates are not supported",
-        ),
-        (
             ast::Expr::Unique(ast::AstBox::new(ast::UniqueExpr {
                 subquery: unknown(),
                 span,

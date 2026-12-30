@@ -36,8 +36,8 @@ use super::options::{
 };
 use super::rewrite::required_columns::TagRequiredColumns;
 use super::rewrite::rule::LogicalRewriteRule;
+use super::rewrite::rules::aggregate_pushdown;
 use super::rewrite::rules::column_pruning::prune_aggregate::PruneAggregateColumns;
-use super::rewrite::rules::{aggregate_pushdown, subquery};
 use super::rule::Rule;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -47,7 +47,6 @@ pub(crate) enum Reason {
     JoinOrder,
     Distribution,
     RuntimeFilter,
-    Apply,
     AggregatePushdown,
     AggregateStages,
     Distinct,
@@ -97,11 +96,6 @@ impl Choices {
                         reasons.insert(Reason::RuntimeFilter);
                     }
                 }
-            }
-            // The final join type and keys depend on decorrelation, nullability
-            // and the expressions that survive subquery normalization.
-            Kind::Apply(apply) if enabled(subquery::join_rule(&apply.kind)) => {
-                reasons.insert(Reason::Apply);
             }
             Kind::Aggregate(agg) => {
                 if enabled(aggregate_pushdown::AggregatePushdownRule.name())
@@ -209,7 +203,7 @@ pub(crate) fn may_expose_join(
             child_join && !shared_producer(counts.get(&anchor.cte_id).copied().unwrap_or_default())
         }
         Kind::CTEConsume(consume) => child_join && !shared_producer(counts[&consume.cte_id]),
-        Kind::Apply(_) | Kind::Join(_) => true,
+        Kind::Join(_) => true,
         _ => false,
     }
 }

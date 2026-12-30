@@ -380,6 +380,18 @@ pub(super) fn system_declarations(
         }
     );
     declaration!(
+        "rewrite_filtering_semi_join_to_inner_join",
+        Boolean,
+        Some(V::Boolean(baseline.rewrite_filtering_semi_join)),
+        "Use ordinary equality for eligible filtering IN subqueries",
+        Any,
+        |state, value| {
+            state
+                .optimizer_settings
+                .rewrite_filtering_semi_join_to_inner_join = Some(*value);
+        }
+    );
+    declaration!(
         "join_distribution_type",
         Varchar,
         Some(V::Varchar(baseline.join_distribution_type.as_str().into())),
@@ -564,6 +576,11 @@ pub(super) fn system_declarations(
             "cost_estimation_worker_count"
             | "use_partial_topn"
             | "allow_pushdown_into_connectors" => property.hidden = true,
+            "rewrite_filtering_semi_join_to_inner_join" => {
+                property.default_visibility = baseline.rewrite_filtering_semi_join_visibility;
+                property.default_source =
+                    Source::Deployment("optimizer.rewrite-filtering-semi-join-to-inner-join");
+            }
             "join_distribution_type" => {
                 property.default_visibility = baseline.join_distribution_type_visibility;
                 property.default_source = Source::Deployment("join-distribution-type");

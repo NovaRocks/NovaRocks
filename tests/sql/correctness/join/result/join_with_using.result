@@ -264,7 +264,7 @@ id1	id2	emp_info	dept_info
 1	100	Alice-25	Engineering
 
 -- query 42
--- types	integer	decimal(38, 8)	decimal(38, 2)
+-- types	integer	decimal(10, 2)	decimal(38, 2)
 id1	avg_salary	total_bonus
-1	5000.00000000	1000.00
-2	6000.00000000	800.00
+1	5000.00	1000.00
+2	6000.00	800.00

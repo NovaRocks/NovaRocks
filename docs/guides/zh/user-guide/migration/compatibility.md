@@ -44,7 +44,7 @@ under the License.
 | `ORDER BY ASC`、`ORDER BY DESC`、`LIMIT` | 两端均默认 NULLS LAST | 对照[分页入选值](results.md#先确定哪几行会入选)，并列行还要约定取舍。旧版行为见[升级说明](README.md#升级后核对依赖排序的结果) |
 | `FETCH FIRST ... WITH TIES` | 用法相同 | 核对[排序键是否完整](queries.md#窗口分页和集合) |
 | 独立或关联数组 `UNNEST … WITH ORDINALITY` | 支持 | [位置与空数组](results.md#窗口与数组序号) |
-| `= ANY` | 不支持且有替代（限所列输入） | [按输入限制改写](results.md#量词与空值)。只有能保持空值和行数的场景才能切换 |
+| `= ANY` | 支持 | 参见[量词与空值](results.md#量词与空值)，比较多列时核对字段顺序 |
 | 窗口 `FILTER` | 两端共同限制 | [条件求和](results.md#窗口与数组序号)可在聚合参数中用 CASE |
 | `COUNT(DISTINCT x) OVER (...)` | 两端均支持单实参 | 保留原窗口帧，按[累计与滚动去重计数](../functions/window-frame.md#累计与滚动去重计数)核对重复值和 NULL |
 | [json_extract_scalar](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/functions/json.md) | <!-- ref:function (json, jsonpath) / (varchar(x), jsonpath) -->`json_extract_scalar` 已安装 | [JSON 与 VARCHAR 两种输入](../functions/json.md#json_extract_scalar)均返回文本，注意宽度和路径 |

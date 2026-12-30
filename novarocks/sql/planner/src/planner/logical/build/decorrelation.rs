@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Plans a join whose right side is a LATERAL query that reads left columns.
+//! Remove dependencies on left columns from LATERAL and expression subqueries.
 //!
 //! An inner join moves the left input into the right plan, below everything
 //! that reads it. A left join cannot do that, because a filter in the right
@@ -23,8 +23,8 @@
 //! reads nothing from the left, under all predicates above that part, and
 //! computes the remaining expressions for matched rows only.
 //!
-//! Aggregates and limits work on the rows of one left row, so left rows get a
-//! key before them, see `aggregate` and `limit`.
+//! Share an aggregate or limit by equality keys when possible. Otherwise the
+//! generating row gets an identity before it is expanded.
 //!
 //! Design: ADR-0448 (docs/adr/ADR-0448-rewrite-lateral-queries-into-joins.md)
 
@@ -48,13 +48,19 @@ use crate::planner::payload::*;
 
 use super::output::{column_ref, pass_through, plan_output_columns};
 
+mod consumer;
+mod restore;
+pub(super) use consumer::{Probe, independent_scalar};
+
+#[path = "lateral/aggregate.rs"]
 mod aggregate;
+#[path = "lateral/limit.rs"]
 mod limit;
 
 type Result<T> = std::result::Result<T, SqlCompileError>;
 
-pub(super) struct LateralPlanner<'a> {
-    lateral: Lateral,
+pub(super) struct Decorrelator<'a> {
+    bindings: Lateral,
     factory: &'a mut ColumnRefFactory,
     control: &'a dyn PureCompileControl,
 }
@@ -92,14 +98,14 @@ struct KeyedBody {
     correlated: HashSet<ColumnId>,
 }
 
-impl<'a> LateralPlanner<'a> {
+impl<'a> Decorrelator<'a> {
     pub(super) fn new(
-        lateral: Lateral,
+        bindings: Lateral,
         factory: &'a mut ColumnRefFactory,
         control: &'a dyn PureCompileControl,
     ) -> Self {
         Self {
-            lateral,
+            bindings,
             factory,
             control,
         }
@@ -129,10 +135,14 @@ impl<'a> LateralPlanner<'a> {
         }
     }
 
+    pub(super) fn factory(&mut self) -> &mut ColumnRefFactory {
+        self.factory
+    }
+
     fn unsupported(&self) -> SqlCompileError {
         SqlCompileError::Analyze(AnalyzeError::unsupported_query_shape(
             "Given correlated subquery is not supported",
-            self.lateral.span,
+            self.bindings.span,
         ))
     }
 
@@ -194,9 +204,7 @@ impl<'a> LateralPlanner<'a> {
                 return self.push_limit(left, children.remove(0), limit);
             }
             // These keep the columns of their first input.
-            kind @ (LogicalPlanKind::Filter(_)
-            | LogicalPlanKind::TableFunction(_)
-            | LogicalPlanKind::Apply(_)) => kind,
+            kind @ (LogicalPlanKind::Filter(_) | LogicalPlanKind::TableFunction(_)) => kind,
             _ => return Err(self.unsupported()),
         };
         let input = children.remove(0);
@@ -264,6 +272,16 @@ impl<'a> LateralPlanner<'a> {
         right: LogicalPlanNode,
         condition: Option<TypedExpr>,
     ) -> Result<LogicalPlanNode> {
+        self.left_join_for(left, right, condition, None)
+    }
+
+    fn left_join_for(
+        &mut self,
+        left: LogicalPlanNode,
+        right: LogicalPlanNode,
+        condition: Option<TypedExpr>,
+        identity: Option<&OutputColumn>,
+    ) -> Result<LogicalPlanNode> {
         let columns = plan_output_columns(&left)?;
         if aggregate::has_one_row(&right) {
             return self.left_join_one_row(left, right, condition);
@@ -272,8 +290,22 @@ impl<'a> LateralPlanner<'a> {
         if condition.is_none() && limit::expands_left(&right, &ids(&columns)) {
             return self.left_join_expansion(left, right);
         }
-        let mut body = self.decompose(right, &ids(&columns))?;
+        let Some(mut body) = self.decompose(right.clone(), &ids(&columns))? else {
+            return self.restore_left(left, right, condition, identity);
+        };
         if let Some(condition) = condition {
+            // An ON clause reads the projected value, including a volatile
+            // expression. Materialize it on matched rows before applying ON
+            // so the result and the predicate observe the same evaluation.
+            let volatile: HashSet<_> = body
+                .outputs
+                .iter()
+                .filter(|o| o.volatile)
+                .map(|o| o.item.output_column_id)
+                .collect();
+            if !volatile.is_empty() && expression_reads(&condition, &volatile) {
+                return self.restore_left(left, right, Some(condition), identity);
+            }
             self.add_filter(&mut body, condition)?;
         }
         let matched = conjunction(body.filters);
@@ -335,66 +367,80 @@ impl<'a> LateralPlanner<'a> {
     }
 
     #[recursive::recursive]
-    fn decompose(&mut self, plan: LogicalPlanNode, left_ids: &HashSet<ColumnId>) -> Result<Body> {
+    fn decompose(
+        &mut self,
+        plan: LogicalPlanNode,
+        left_ids: &HashSet<ColumnId>,
+    ) -> Result<Option<Body>> {
         self.control.checkpoint(CompilePhase::LowerProgram, 1)?;
         if !reads(&plan, left_ids) {
             if is_unit(&plan) {
-                return Ok(Body {
+                return Ok(Some(Body {
                     base: None,
                     filters: Vec::new(),
                     outputs: Vec::new(),
-                });
+                }));
             }
             let columns = pass_through(&plan_output_columns(&plan)?);
-            return Ok(Body {
+            return Ok(Some(Body {
                 base: Some(plan),
                 filters: Vec::new(),
                 outputs: outputs(columns),
-            });
+            }));
         }
         let LogicalPlanNode {
             kind, mut children, ..
         } = plan;
         match kind {
             LogicalPlanKind::Filter(filter) => {
-                let mut body = self.decompose(children.remove(0), left_ids)?;
+                let Some(mut body) = self.decompose(children.remove(0), left_ids)? else {
+                    return Ok(None);
+                };
                 self.add_filter(&mut body, filter.predicate)?;
-                Ok(body)
+                Ok(Some(body))
             }
             LogicalPlanKind::Project(project) => {
-                let mut body = self.decompose(children.remove(0), left_ids)?;
+                let Some(mut body) = self.decompose(children.remove(0), left_ids)? else {
+                    return Ok(None);
+                };
                 let mut items = project.items;
                 for item in &mut items {
                     self.replace_outputs(&mut item.expr, &mut body.outputs)?;
                 }
                 body.outputs = outputs(items);
                 self.evaluate_volatile(&mut body, left_ids)?;
-                Ok(body)
+                Ok(Some(body))
             }
             LogicalPlanKind::Values(values) => {
                 let items = self.single_row(values)?;
-                Ok(Body {
+                Ok(Some(Body {
                     base: None,
                     filters: Vec::new(),
                     outputs: outputs(items),
-                })
+                }))
             }
             LogicalPlanKind::Sort(sort) if is_relation_order(&sort) => {
                 self.decompose(children.remove(0), left_ids)
             }
             LogicalPlanKind::CTEAnchor(_) if !reads(&children[0], left_ids) => {
-                let mut body = self.decompose(children.remove(1), left_ids)?;
+                let Some(mut body) = self.decompose(children.remove(1), left_ids)? else {
+                    return Ok(None);
+                };
                 body.base = body.base.map(|base| {
                     children.push(base);
                     LogicalPlanNode::new(kind, children, None)
                 });
-                Ok(body)
+                Ok(Some(body))
             }
             LogicalPlanKind::Join(join)
                 if matches!(join.join_type, JoinKind::Inner | JoinKind::Cross) =>
             {
-                let second = self.decompose(children.remove(1), left_ids)?;
-                let mut body = self.decompose(children.remove(0), left_ids)?;
+                let Some(second) = self.decompose(children.remove(1), left_ids)? else {
+                    return Ok(None);
+                };
+                let Some(mut body) = self.decompose(children.remove(0), left_ids)? else {
+                    return Ok(None);
+                };
                 body.base = match (body.base, second.base) {
                     (Some(first), Some(second)) => Some(LogicalPlanNode::new(
                         LogicalPlanKind::Join(LogicalJoinNode {
@@ -412,7 +458,7 @@ impl<'a> LateralPlanner<'a> {
                 if let Some(condition) = join.condition {
                     self.add_filter(&mut body, condition)?;
                 }
-                Ok(body)
+                Ok(Some(body))
             }
             LogicalPlanKind::Aggregate(aggregate) => {
                 self.decompose_aggregate(children.remove(0), aggregate, left_ids)
@@ -420,42 +466,60 @@ impl<'a> LateralPlanner<'a> {
             LogicalPlanKind::Limit(limit) => {
                 self.decompose_limit(children.remove(0), limit, left_ids)
             }
-            _ => Err(self.unsupported()),
+            _ => Ok(None),
         }
     }
 
-    fn keyed_body(&mut self, body: Body, left_ids: &HashSet<ColumnId>) -> Result<KeyedBody> {
+    fn keyed_body(
+        &mut self,
+        body: Body,
+        left_ids: &HashSet<ColumnId>,
+    ) -> Result<Option<KeyedBody>> {
         let Some(mut base) = body.base else {
-            return Err(self.unsupported());
+            return Ok(None);
         };
         let reads_left = |expr: &TypedExpr| expression_reads(expr, left_ids);
         let mut equalities = Vec::new();
         let mut keys = Vec::new();
+        let base_ids = ids(&plan_output_columns(&base)?);
         for filter in body.filters.into_iter().flat_map(split) {
+            if filter.volatile {
+                return Ok(None);
+            }
             if !reads_left(&filter.expr) {
+                if self.may_fail(&filter.expr)? {
+                    return Ok(None);
+                }
                 base = filtered(base, Some(filter.expr));
                 continue;
             }
             // Only an equality selects the rows of one key.
             let inner = match typed_operands(&filter.expr) {
-                Some((OperatorFunction::Equal, [first, second])) if !filter.volatile => {
-                    let base_ids = ids(&plan_output_columns(&base)?);
+                Some((OperatorFunction::Equal | OperatorFunction::Identical, [first, second]))
+                    if !filter.volatile =>
+                {
                     [(first, second), (second, first)]
                         .into_iter()
                         .position(|(inner, outer)| {
-                            !reads_left(inner) && !expression_reads(outer, &base_ids)
+                            !reads_left(inner)
+                                && expression_reads(inner, &base_ids)
+                                && Lateral::can_group(&inner.value_type)
+                                && !expression_reads(outer, &base_ids)
                         })
                 }
                 _ => None,
             };
             let Some(inner) = inner else {
-                return Err(self.unsupported());
+                return Ok(None);
             };
             let mut equality = filter.expr;
             let ExprKind::FunctionCall { args, .. } = &mut equality.kind else {
-                return Err(self.unsupported());
+                unreachable!("a typed equality is a function call");
             };
-            let key = self.item("__lateral_key", args[inner].clone());
+            if self.may_fail(&args[inner])? || self.may_fail(&args[1 - inner])? {
+                return Ok(None);
+            }
+            let key = self.item("__correlation_key", args[inner].clone());
             args[inner] = item_ref(&key);
             keys.push(key);
             equalities.push(Predicate {
@@ -465,13 +529,12 @@ impl<'a> LateralPlanner<'a> {
         }
 
         let base_columns = plan_output_columns(&base)?;
-        let base_ids = ids(&base_columns);
         let mut items = pass_through(&base_columns);
         let mut correlated = left_ids.clone();
         let mut outputs = Vec::new();
         for output in body.outputs {
-            if output.read && output.volatile {
-                return Err(self.unsupported());
+            if output.volatile || self.may_fail(&output.item.expr)? {
+                return Ok(None);
             }
             if reads_left(&output.item.expr) {
                 correlated.insert(output.item.output_column_id);
@@ -492,13 +555,13 @@ impl<'a> LateralPlanner<'a> {
         }
         let key_columns = keys.iter().map(output_column).collect();
         items.extend(keys);
-        Ok(KeyedBody {
+        Ok(Some(KeyedBody {
             base: projected(base, items),
             keys: key_columns,
             equalities,
             outputs,
             correlated,
-        })
+        }))
     }
 
     /// Later predicates see only the rows that earlier ones keep.
@@ -527,8 +590,8 @@ impl<'a> LateralPlanner<'a> {
         for output in &mut body.outputs {
             if body.base.is_none()
                 || !output.volatile
+                || !body.filters.is_empty()
                 || expression_reads(&output.item.expr, left_ids)
-                || (!body.filters.is_empty() && self.may_fail(&output.item.expr)?)
             {
                 continue;
             }
@@ -600,7 +663,7 @@ impl<'a> LateralPlanner<'a> {
 
     /// `left` with a key that no two rows share.
     fn number_rows(&mut self, left: LogicalPlanNode) -> Result<(LogicalPlanNode, OutputColumn)> {
-        let key = self.item("__lateral_row", self.lateral.row_key.clone());
+        let key = self.item("__lateral_row", self.bindings.row_key.clone());
         let column = output_column(&key);
         let mut items = pass_through(&plan_output_columns(&left)?);
         items.push(key);
@@ -696,6 +759,16 @@ fn filtered(input: LogicalPlanNode, condition: Option<TypedExpr>) -> LogicalPlan
 
 fn is_true(expr: &TypedExpr) -> bool {
     matches!(expr.kind, ExprKind::Literal(LiteralValue::Bool(true)))
+}
+
+fn is_null(expr: TypedExpr, negated: bool) -> TypedExpr {
+    TypedExpr {
+        kind: ExprKind::IsNull {
+            expr: AstBox::new(expr),
+            negated,
+        },
+        value_type: FunctionValueType::new(DataType::Boolean, false),
+    }
 }
 
 fn bool_literal(value: bool) -> TypedExpr {
@@ -795,7 +868,7 @@ fn expression_reads(expr: &TypedExpr, columns: &HashSet<ColumnId>) -> bool {
 
 /// Whether any expression of `plan` reads one of `columns`.
 #[recursive::recursive]
-fn reads(plan: &LogicalPlanNode, columns: &HashSet<ColumnId>) -> bool {
+pub(super) fn reads(plan: &LogicalPlanNode, columns: &HashSet<ColumnId>) -> bool {
     node_reads(&plan.kind, columns) || plan.children.iter().any(|child| reads(child, columns))
 }
 
@@ -842,15 +915,11 @@ fn node_reads(kind: &LogicalPlanKind, columns: &HashSet<ColumnId>) -> bool {
                         || source.filter().is_some_and(read)
                 })
         }
-        LogicalPlanKind::Join(join) => join.condition.iter().any(read),
-        LogicalPlanKind::Apply(apply) => {
-            read(&apply.subquery_expr)
-                || apply.correlation_conjuncts.iter().any(read)
-                || apply.residual_predicate.iter().any(read)
-                || apply
-                    .correlation_column_ids
-                    .iter()
-                    .any(|id| columns.contains(id))
+        LogicalPlanKind::Join(join) => {
+            join.condition.iter().any(read)
+                || join.naa_author.as_deref().is_some_and(|author| {
+                    read(&author.comparison) || author.eligibility.iter().any(read)
+                })
         }
         LogicalPlanKind::Limit(_)
         | LogicalPlanKind::SystemTable(_)

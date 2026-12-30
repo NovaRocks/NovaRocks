@@ -64,7 +64,7 @@ SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x ASC NULLS LAST;
 
 | 原操作或预期 | NovaRocks 的限制 | 可采用的做法 |
 |---|---|---|
-| `> ALL (...)`、`= ANY (...)` | 当前不支持这组量词比较 | 先核实 [IN 的单列投影和空值](results.md#量词与空值)。相关子查询另验 |
+| `> ALL (...)`、`= ANY (...)` | 可保留量词和原来的比较符 | 核对[空集、空值与多列输入](results.md#量词与空值) |
 | 窗口聚合 FILTER | 两端共同限制 | 需要条件求和时将 [CASE 放入 sum](results.md#窗口与数组序号)。窗口 DISTINCT 按函数另查 |
 | `UNNEST(ARRAY[ROW(1,2)])` | 按顶层字段展开，用 `AS u(a,b)` 命名 | 需要保留整行或升级已保存的视图时，按[行数组升级步骤](../connectors/iceberg/row-unnest-upgrade.md)核对 NULL 和列声明 |
 | `UNNEST … WITH ORDINALITY` | 支持独立或关联的数组和 MAP。用 [`UNNEST(m,a) AS u(k,v,x)`](../functions/collections.md#unnest) 对齐条目和元素 | [按父行获取序号](../functions/collections.md#按位置展开和保留空订单)，别名列表末尾加一个序号列名 |

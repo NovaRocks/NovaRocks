@@ -29,6 +29,17 @@ pub fn mark_fragment(
     include_build: bool,
     hash: bool,
 ) -> Result<Fragment, Box<dyn std::error::Error>> {
+    mark_fragment_with_member(mark_ty, owner, include_probe, include_build, hash, true)
+}
+
+pub fn mark_fragment_with_member(
+    mark_ty: ValueType,
+    owner: NodeId,
+    include_probe: bool,
+    include_build: bool,
+    hash: bool,
+    membership: bool,
+) -> Result<Fragment, Box<dyn std::error::Error>> {
     let mut builder = FragmentBuilder::new(FragmentId::new(0));
     let [left, right, join] = [NodeId::new(1), NodeId::new(2), NodeId::new(3)];
     let mut inputs = Vec::new();
@@ -58,7 +69,7 @@ pub fn mark_fragment(
         output.push(inputs[1]);
     }
     output.push(mark);
-    let kind = if hash {
+    let keys = if hash || membership {
         let key_left = builder.define(
             join,
             ValueType::new(DataType::Binary, true),
@@ -81,19 +92,33 @@ pub fn mark_fragment(
             novarocks_scalar_types::EvaluationDemand::Value,
             novarocks_expression_types::RootScope::Port(1),
         );
+        Some(JoinKey {
+            left: key_left,
+            right: key_right,
+            null_safe: false,
+            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
+        })
+    } else {
+        None
+    };
+    let kind = if hash {
+        let keys: Box<[JoinKey]> = Box::from([keys.expect("hash key")]);
         NodeKind::HashJoin {
             kind: JoinKind::LeftMark,
             distribution: JoinDistribution::Singleton,
             build_side: JoinSide::Right,
-            condition: HashJoinCondition::NullAwareEqual {
-                value_equal_keys: Box::from([JoinKey {
-                    left: key_left,
-                    right: key_right,
-                    null_safe: false,
-                    match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
-                }]),
-                scope_keys: Box::default(),
-                eligibility: None,
+            condition: if membership {
+                HashJoinCondition::NullAwareEqual {
+                    member_relation: novarocks_scalar_types::KeyRelation::Identical,
+                    value_equal_keys: keys,
+                    scope_keys: Box::default(),
+                    eligibility: None,
+                }
+            } else {
+                HashJoinCondition::Ordinary {
+                    keys,
+                    residual: None,
+                }
             },
             null_extended: Box::default(),
         }
@@ -114,10 +139,15 @@ pub fn mark_fragment(
         let predicate = builder.root_definition(
             join,
             predicate,
-            novarocks_scalar_types::EvaluationDemand::Value,
+            novarocks_scalar_types::EvaluationDemand::TruthOnly,
             novarocks_expression_types::RootScope::AllPorts,
         );
         NodeKind::NestLoopJoin {
+            member: keys.map(|key| crate::NestLoopMember {
+                probe: key.left,
+                build: key.right,
+                member_relation: novarocks_scalar_types::KeyRelation::Equal,
+            }),
             kind: JoinKind::LeftMark,
             distribution: NestLoopJoinDistribution::Singleton,
             predicate: Some(predicate),

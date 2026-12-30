@@ -15,13 +15,11 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- Value-form IN reduces ordinary comparisons, not null-safe equality.
--- A TRUE pair wins; otherwise any UNKNOWN pair yields NULL. A definite
--- leaf mismatch wins over a NULL leaf within one composite comparison.
+-- Independent membership compares nested fields by identity. Only a
+-- missing whole value contributes an unknown result.
 
 -- query 1
--- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
-SELECT [1, CAST(NULL AS INT)] IN (SELECT [1,2]) AS unknown_pair,
+SELECT [1, CAST(NULL AS INT)] IN (SELECT [1,2]) AS nested_pair,
        [9, CAST(NULL AS INT)] IN (SELECT [1,2]) AS definite_mismatch;
 
 -- query 2
@@ -36,7 +34,6 @@ SELECT CAST(NULL AS ARRAY<INT>) IN (SELECT [1,2] WHERE FALSE) AS empty_in,
        CAST(NULL AS ARRAY<INT>) NOT IN (SELECT [1,2] WHERE FALSE) AS empty_not_in;
 
 -- query 5
--- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 -- @order_sensitive=true
 -- Build duplicates must not multiply outer rows, and outer duplicates stay.
 SELECT pk, x IN (SELECT v FROM (VALUES ROW([1,2]),ROW([1,2])) b(v)) AS member,
@@ -46,19 +43,17 @@ FROM (VALUES ROW(1,[1,CAST(NULL AS INT)]), ROW(1,[1,CAST(NULL AS INT)]),
 ORDER BY pk;
 
 -- query 6
-SELECT row(1,CAST(NULL AS INT)) IN (SELECT row(1,2)) AS unknown_pair,
-       row(9,CAST(NULL AS INT)) IN (SELECT row(1,2)) AS definite_mismatch;
+SELECT row(1,CAST(NULL AS INT)) IN (SELECT 1,2) AS nested_pair,
+       row(9,CAST(NULL AS INT)) IN (SELECT 1,2) AS definite_mismatch;
 
 -- query 7
--- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
-SELECT MAP(ARRAY[1], ARRAY[CAST(NULL AS INT)]) IN (SELECT MAP(ARRAY[1], ARRAY[2])) AS unknown_pair,
+SELECT MAP(ARRAY[1], ARRAY[CAST(NULL AS INT)]) IN (SELECT MAP(ARRAY[1], ARRAY[2])) AS nested_pair,
        MAP(ARRAY[9], ARRAY[CAST(NULL AS INT)]) IN (SELECT MAP(ARRAY[1], ARRAY[2])) AS definite_mismatch;
 
 -- query 8
--- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 -- Compare decimal values after exact common precision/scale coercion.
 SELECT [CAST('1' AS DECIMAL(26,2)), CAST(NULL AS DECIMAL(26,2))]
-         NOT IN (SELECT [CAST('1' AS DECIMAL(4,3)), CAST('2' AS DECIMAL(4,3))]) AS unknown_pair,
+         NOT IN (SELECT [CAST('1' AS DECIMAL(4,3)), CAST('2' AS DECIMAL(4,3))]) AS nested_pair,
        [CAST('1' AS DECIMAL(26,2)), CAST('2' AS DECIMAL(26,2))]
          IN (SELECT [CAST('1' AS DECIMAL(4,3)), CAST('2' AS DECIMAL(4,3))]) AS match;
 
@@ -74,8 +69,7 @@ SELECT pk FROM (VALUES ROW(1,[1,CAST(NULL AS INT)]), ROW(2,[9,7]),
 WHERE pk = 2 OR x IN (SELECT [1,2]) ORDER BY pk;
 
 -- query 11
--- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
-SELECT [[1,CAST(NULL AS INT)]] IN (SELECT [[1,2]]) AS unknown_pair,
+SELECT [[1,CAST(NULL AS INT)]] IN (SELECT [[1,2]]) AS nested_pair,
        [[9,CAST(NULL AS INT)]] IN (SELECT [[1,2]]) AS definite_mismatch;
 
 -- query 12

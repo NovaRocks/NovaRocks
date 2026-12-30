@@ -5559,10 +5559,8 @@ impl<'a> ContractLoweringVisitor<'a> {
             });
         }
         let kind = lower_join_kind(join.join_type);
-        if matches!(
-            kind,
-            ContractJoinKind::NullAwareLeftAnti | ContractJoinKind::LeftMark
-        ) != join.condition.is_null_aware()
+        if kind != ContractJoinKind::LeftMark
+            && (kind == ContractJoinKind::NullAwareLeftAnti) != join.condition.is_null_aware()
         {
             return Err(ContractLoweringError::InvalidJoin {
                 node: "HashJoin",
@@ -5587,7 +5585,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         // side still to be shuffled is sent into that same space. Only when
         // neither side arrives partitioned does the join open a space of its
         // own.
-        let join_hash = if join.condition.keys().iter().any(|condition| {
+        let join_hash = if join.condition.partition_keys().iter().any(|condition| {
             novarocks_scalar_types::contains_variant(condition.left.value_type.value_type())
         }) {
             PartitionHashAlgorithm::VariantV1
@@ -5680,8 +5678,8 @@ impl<'a> ContractLoweringVisitor<'a> {
         let mut keys = Vec::with_capacity(join.condition.keys().len());
         let scope_conditions = join.condition.scope_keys().map_or(&[][..], Vec::as_slice);
         let mut scope_keys = Vec::with_capacity(scope_conditions.len());
-        let mut left_key_values = Vec::with_capacity(join.condition.keys().len());
-        let mut right_key_values = Vec::with_capacity(join.condition.keys().len());
+        let mut left_key_values = Vec::with_capacity(join.condition.partition_keys().len());
+        let mut right_key_values = Vec::with_capacity(join.condition.partition_keys().len());
         for (ordinal, condition) in join
             .condition
             .keys()
@@ -5713,7 +5711,13 @@ impl<'a> ContractLoweringVisitor<'a> {
             let right_value = direct_join_key_value(&condition.right, right);
             let left_expr = self.lower_expression(node, &condition.left, &left.columns)?;
             let right_expr = self.lower_expression(node, &condition.right, &right.columns)?;
-            let (left_expr, right_expr) = if condition.match_relation
+            let value_key = ordinal < join.condition.keys().len();
+            let member = value_key && join.condition.is_null_aware();
+            let (left_expr, right_expr) = if member {
+                // The binder has already cast and unwrapped both operands.
+                // Re-inferring this type here would lose nested type metadata.
+                (left_expr, right_expr)
+            } else if condition.match_relation
                 == novarocks_scalar_types::JoinKeyMatch::JsonCanonical
             {
                 if left_value.is_none()
@@ -5765,9 +5769,11 @@ impl<'a> ContractLoweringVisitor<'a> {
                 null_safe: condition.null_safe,
                 match_relation: condition.match_relation,
             };
-            if ordinal < join.condition.keys().len() {
+            if !member {
                 left_key_values.push(left_value);
                 right_key_values.push(right_value);
+            }
+            if value_key {
                 keys.push(key);
             } else {
                 scope_keys.push(key);
@@ -5796,19 +5802,19 @@ impl<'a> ContractLoweringVisitor<'a> {
                     });
                 }
                 let definition = self.lower_expression(node, predicate, &visible)?;
-                let demand = if join.condition.is_null_aware() {
-                    EvaluationDemand::Value
-                } else {
-                    EvaluationDemand::TruthOnly
-                };
-                self.root_definition(node, definition, demand, RootScope::AllPorts)
+                self.root_definition(
+                    node,
+                    definition,
+                    EvaluationDemand::TruthOnly,
+                    RootScope::AllPorts,
+                )
             })
             .transpose()?;
         let lowered_output = self.lower_join_outputs(
             node,
             JoinOutputRequest {
                 mark_column: match join.join_type {
-                    crate::common::JoinKind::LeftMark { mark } => Some(mark),
+                    crate::common::JoinKind::LeftMark { mark, .. } => Some(mark),
                     _ => None,
                 },
                 kind,
@@ -5852,13 +5858,15 @@ impl<'a> ContractLoweringVisitor<'a> {
                             residual,
                         }
                     }
-                    novarocks_physical_plan::HashJoinCondition::NullAwareEqual { .. } => {
-                        novarocks_physical_plan::HashJoinCondition::NullAwareEqual {
-                            value_equal_keys: keys.into_boxed_slice(),
-                            scope_keys: scope_keys.into_boxed_slice(),
-                            eligibility: residual,
-                        }
-                    }
+                    novarocks_physical_plan::HashJoinCondition::NullAwareEqual {
+                        member_relation,
+                        ..
+                    } => novarocks_physical_plan::HashJoinCondition::NullAwareEqual {
+                        member_relation: *member_relation,
+                        value_equal_keys: keys.into_boxed_slice(),
+                        scope_keys: scope_keys.into_boxed_slice(),
+                        eligibility: residual,
+                    },
                 },
                 build_side,
                 distribution,
@@ -6037,6 +6045,27 @@ impl<'a> ContractLoweringVisitor<'a> {
         }
         let node = self.fragment_mut().reserve_node_id()?;
         let visible = merge_visible_columns("NestLoopJoin", &left.columns, &right.columns)?;
+        let member = if let Some(member) = &join.member {
+            let probe = self.lower_expression(node, &member.probe, &left.columns)?;
+            let build = self.lower_expression(node, &member.build, &right.columns)?;
+            Some(novarocks_physical_plan::NestLoopMember {
+                probe: self.root_definition(
+                    node,
+                    probe,
+                    EvaluationDemand::Value,
+                    RootScope::Port(0),
+                )?,
+                build: self.root_definition(
+                    node,
+                    build,
+                    EvaluationDemand::Value,
+                    RootScope::Port(1),
+                )?,
+                member_relation: member.member_relation,
+            })
+        } else {
+            None
+        };
         let predicate = join
             .condition
             .as_ref()
@@ -6048,15 +6077,12 @@ impl<'a> ContractLoweringVisitor<'a> {
                     });
                 }
                 let definition = self.lower_expression(node, predicate, &visible)?;
-                let demand = if matches!(
-                    kind,
-                    ContractJoinKind::NullAwareLeftAnti | ContractJoinKind::LeftMark
-                ) {
-                    EvaluationDemand::Value
-                } else {
-                    EvaluationDemand::TruthOnly
-                };
-                self.root_definition(node, definition, demand, RootScope::AllPorts)
+                self.root_definition(
+                    node,
+                    definition,
+                    EvaluationDemand::TruthOnly,
+                    RootScope::AllPorts,
+                )
             })
             .transpose()?;
         let JoinOutput {
@@ -6084,6 +6110,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             NodeKind::NestLoopJoin {
                 kind,
                 distribution,
+                member,
                 predicate,
                 null_extended,
             },

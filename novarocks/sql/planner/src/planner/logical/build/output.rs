@@ -110,11 +110,6 @@ pub(crate) fn plan_output_columns(plan: &LogicalPlanNode) -> Result<Vec<OutputCo
         LogicalPlanKind::CTEAnchor(_) => plan_output_columns(plan.child(1)),
         LogicalPlanKind::CTEProduce(node) => Ok(node.output_columns.clone()),
         LogicalPlanKind::CTEConsume(node) => Ok(node.output_columns.clone()),
-        LogicalPlanKind::Apply(node) => {
-            let mut columns = plan_output_columns(plan.left())?;
-            columns.push(node.output_column.clone());
-            Ok(columns)
-        }
         LogicalPlanKind::AssertOneRow(_) => plan_output_columns(plan.unary_input()),
         LogicalPlanKind::ContentApply(node) => Ok(node.output_columns.clone()),
         LogicalPlanKind::PersistentGroupingHash(node) => Ok(node.output_columns.clone()),

@@ -165,9 +165,6 @@ fn base_statistics(
     Ok(stats)
 }
 
-// A scalar Apply adds a value to each outer row. No distribution for the
-// subquery result can be inferred from the target's summary. A filtering
-// Apply likewise has no supported selectivity until it is decorrelated.
 #[recursive::recursive]
 fn estimate(
     plan: &mut OptExpr,
@@ -218,9 +215,6 @@ fn estimate(
                 return Ok(None);
             };
             estimate_output_filter(arena, input, &[filter.predicate], work)
-        }
-        Operator::LogicalApply(apply) if !apply.use_semi_anti => {
-            estimate(&mut plan.children[0], arena, binding, summary, work)
         }
         _ => Ok(None),
     }

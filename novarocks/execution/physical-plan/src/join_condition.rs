@@ -20,6 +20,28 @@ use novarocks_scalar_types::{JSON_CANONICAL_VIEW_FUNCTION_ID, JoinKeyMatch, Valu
 
 use crate::{Distribution, EdgeId, ExprKind, Fragment, NodeKind, ValueId, ValueOrigin};
 
+/// A complete membership comparison. Each value is evaluated on its own
+/// input port. A separate predicate selects eligible pairs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NestLoopMember<E> {
+    pub probe: E,
+    pub build: E,
+    pub member_relation: novarocks_scalar_types::KeyRelation,
+}
+
+impl<E> NestLoopMember<E> {
+    pub fn try_map<F, X>(
+        self,
+        mut map: impl FnMut(E) -> Result<F, X>,
+    ) -> Result<NestLoopMember<F>, X> {
+        Ok(NestLoopMember {
+            probe: map(self.probe)?,
+            build: map(self.build)?,
+            member_relation: self.member_relation,
+        })
+    }
+}
+
 /// The closed hash-join condition, independent of expression representation.
 /// `K` is the owner's ordered key collection. NULL-aware value comparisons and
 /// eligibility scopes have distinct ordinal domains and must never be flattened
@@ -31,6 +53,7 @@ pub enum HashJoinCondition<K, E> {
         residual: Option<E>,
     },
     NullAwareEqual {
+        member_relation: novarocks_scalar_types::KeyRelation,
         value_equal_keys: K,
         scope_keys: K,
         eligibility: Option<E>,
@@ -44,6 +67,23 @@ impl<K, E> HashJoinCondition<K, E> {
             Self::NullAwareEqual {
                 value_equal_keys, ..
             } => value_equal_keys,
+        }
+    }
+
+    /// A membership probe needs every candidate in the same scope, including
+    /// NULLs and other member values. An empty scope requires a complete build.
+    // Design: ADR-0471 (docs/adr/ADR-0471-plan-subqueries-at-their-consuming-relation.md)
+    pub fn partition_keys(&self) -> &K {
+        match self {
+            Self::Ordinary { keys, .. } => keys,
+            Self::NullAwareEqual { scope_keys, .. } => scope_keys,
+        }
+    }
+
+    pub fn partition_keys_mut(&mut self) -> &mut K {
+        match self {
+            Self::Ordinary { keys, .. } => keys,
+            Self::NullAwareEqual { scope_keys, .. } => scope_keys,
         }
     }
 
@@ -102,10 +142,12 @@ impl<K, E> HashJoinCondition<K, E> {
                 residual: residual.map(&mut expression).transpose()?,
             },
             Self::NullAwareEqual {
+                member_relation,
                 value_equal_keys,
                 scope_keys,
                 eligibility,
             } => HashJoinCondition::NullAwareEqual {
+                member_relation,
                 value_equal_keys: keys(value_equal_keys)?,
                 scope_keys: keys(scope_keys)?,
                 eligibility: eligibility.map(&mut expression).transpose()?,

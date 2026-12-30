@@ -565,6 +565,7 @@ fn source(at: usize) -> p::PhysicalNode {
             null_extended: Box::from([p::ValueId::new(u32::MAX), p::ValueId::new(7)]),
         },
         1 => p::NodeKind::NestLoopJoin {
+            member: None,
             kind: p::JoinKind::Inner,
             distribution: p::NestLoopJoinDistribution::BroadcastRight,
             predicate: Some(RootOrdinal::new(2)),
@@ -731,6 +732,7 @@ fn expected(at: usize) -> wire::PhysicalNode {
             null_extended_value_ids: vec![u32::MAX, 7],
         }),
         1 => wire::physical_node::Kind::NestLoopJoin(wire::NestLoopJoinNode {
+            member: None,
             kind: wire::JoinKind::Inner as i32,
             distribution: wire::NestLoopJoinDistribution::BroadcastRight as i32,
             predicate_root: Some(2),
@@ -1176,6 +1178,24 @@ fn relational_all_closed_join_set_and_partition_topn_enums_keep_raw_payloads() {
                         Some(wire::physical_node::Kind::NestLoopJoin(v)) => v.kind = raw as i32,
                         _ => unreachable!(),
                     };
+                    if let p::NodeKind::NestLoopJoin { member, .. } = &mut node.kind
+                        && kind == p::JoinKind::NullAwareLeftAnti
+                    {
+                        *member = Some(p::NestLoopMember {
+                            probe: RootOrdinal::new(0),
+                            build: RootOrdinal::new(1),
+                            member_relation: novarocks_scalar_types::KeyRelation::Identical,
+                        });
+                        let Some(wire::physical_node::Kind::NestLoopJoin(v)) = wire.kind.as_mut()
+                        else {
+                            unreachable!()
+                        };
+                        v.member = Some(wire::NestLoopMember {
+                            probe_root: Some(0),
+                            build_root: Some(1),
+                            member_relation: wire::MemberRelation::Identical as i32,
+                        });
+                    }
                     if matches!(kind, p::JoinKind::NullAwareLeftAnti | p::JoinKind::LeftMark)
                         && at == 0
                     {
@@ -1186,6 +1206,7 @@ fn relational_all_closed_join_set_and_partition_topn_enums_keep_raw_payloads() {
                                 unreachable!()
                             };
                             *condition = p::HashJoinCondition::NullAwareEqual {
+                                member_relation: novarocks_scalar_types::KeyRelation::Equal,
                                 value_equal_keys: keys,
                                 scope_keys: Box::default(),
                                 eligibility: residual,
@@ -1199,6 +1220,7 @@ fn relational_all_closed_join_set_and_partition_topn_enums_keep_raw_payloads() {
                             };
                             v.condition = Some(wire::hash_join_node::Condition::NullAwareEqual(
                                 wire::NullAwareEqualHashJoinCondition {
+                                    member_relation: wire::MemberRelation::Equal as i32,
                                     value_equal_keys: old.keys,
                                     scope_keys: vec![],
                                     eligibility_root: old.residual_root,
@@ -1978,6 +2000,7 @@ fn naa_source() -> p::PhysicalNode {
     };
     *kind = p::JoinKind::NullAwareLeftAnti;
     *condition = p::HashJoinCondition::NullAwareEqual {
+        member_relation: novarocks_scalar_types::KeyRelation::Equal,
         scope_keys: Box::from([keys[1].clone()]),
         value_equal_keys: keys,
         eligibility: residual,
@@ -2075,6 +2098,10 @@ fn null_aware_condition_roundtrip_preserves_independent_key_domains_and_resource
             else {
                 unreachable!()
             };
+            assert_eq!(
+                condition.member_relation,
+                wire::MemberRelation::Equal as i32
+            );
             assert_eq!(condition.value_equal_keys.len(), 2);
             assert_eq!(condition.scope_keys.len(), 1);
             assert_eq!(condition.eligibility_root, Some(0));
@@ -2133,7 +2160,7 @@ fn null_aware_condition_missing_empty_or_mixed_roles_are_rejected_without_defaul
             let (wire_node, _) =
                 encode_relational_node(&naa_source(), values, expressions, SOURCE, limits())
                     .unwrap();
-            for fault in 0..6 {
+            for fault in 0..8 {
                 let mut broken = wire_node.clone();
                 let Some(wire::physical_node::Kind::HashJoin(join)) = broken.kind.as_mut() else {
                     unreachable!()
@@ -2164,6 +2191,14 @@ fn null_aware_condition_missing_empty_or_mixed_roles_are_rejected_without_defaul
                             unreachable!()
                         };
                         condition.scope_keys[0].left_root = Some(99);
+                    }
+                    5 | 6 => {
+                        let Some(wire::hash_join_node::Condition::NullAwareEqual(condition)) =
+                            join.condition.as_mut()
+                        else {
+                            unreachable!()
+                        };
+                        condition.member_relation = if fault == 5 { 0 } else { i32::MAX };
                     }
                     _ => {
                         let Some(wire::hash_join_node::Condition::NullAwareEqual(condition)) =
@@ -2203,7 +2238,7 @@ fn null_aware_condition_missing_empty_or_mixed_roles_are_rejected_without_defaul
 }
 
 #[test]
-fn null_aware_scope_capacity_and_complete_nested_loop_predicate_are_accounted() {
+fn null_aware_scope_capacity_and_required_nested_loop_member_are_accounted() {
     let fixture = Fixture::new();
     let c = Control::default();
     let window = source(5);
@@ -2318,61 +2353,117 @@ fn null_aware_scope_capacity_and_complete_nested_loop_predicate_are_accounted() 
 }
 
 #[test]
-fn nested_loop_left_mark_roundtrips_the_complete_predicate() {
+fn left_mark_roundtrip_preserves_membership_and_existence() {
+    use novarocks_scalar_types::KeyRelation;
     let fixture = Fixture::new();
     let control = Control::default();
     let window = source(5);
-    let mut node = source(1);
-    node.kind = p::NodeKind::NestLoopJoin {
-        kind: p::JoinKind::LeftMark,
-        distribution: p::NestLoopJoinDistribution::Singleton,
-        predicate: Some(RootOrdinal::new(2)),
-        null_extended: Box::default(),
-    };
     fixture.with_tokens(
         &window,
         &control,
         |values, expressions, read, functions, aggregates| {
-            let (encoded, _) =
-                encode_relational_node(&node, values, expressions, SOURCE, limits()).unwrap();
-            let decode = |input| {
-                decode_relational_node(
-                    input,
-                    read,
-                    functions,
-                    aggregates,
-                    binding_limits(),
-                    SOURCE,
-                    limits(),
-                )
-            };
-            assert_eq!(decode(&encoded).unwrap().0, node);
-            let mut missing_predicate = encoded.clone();
-            let Some(wire::physical_node::Kind::NestLoopJoin(join)) =
-                missing_predicate.kind.as_mut()
-            else {
-                unreachable!()
-            };
-            assert_eq!(join.kind, wire::JoinKind::LeftMark as i32);
-            assert_eq!(
-                join.distribution,
-                wire::NestLoopJoinDistribution::Singleton as i32
-            );
-            assert_eq!(join.predicate_root, Some(2));
-            join.predicate_root = None;
-            assert!(matches!(
-                decode(&missing_predicate),
-                Err(Error::InvalidShape(_))
-            ));
-            let mut incomplete = node.clone();
-            let p::NodeKind::NestLoopJoin { predicate, .. } = &mut incomplete.kind else {
-                unreachable!()
-            };
-            *predicate = None;
-            assert!(matches!(
-                encode_relational_node(&incomplete, values, expressions, SOURCE, limits()),
-                Err(Error::InvalidShape(_))
-            ));
+            for relation in [None, Some(KeyRelation::Identical), Some(KeyRelation::Equal)] {
+                for predicate in [None, Some(RootOrdinal::new(2))] {
+                    let mut node = source(1);
+                    node.kind = p::NodeKind::NestLoopJoin {
+                        member: relation.map(|member_relation| p::NestLoopMember {
+                            probe: RootOrdinal::new(0),
+                            build: RootOrdinal::new(1),
+                            member_relation,
+                        }),
+                        kind: p::JoinKind::LeftMark,
+                        distribution: p::NestLoopJoinDistribution::Singleton,
+                        predicate,
+                        null_extended: Box::default(),
+                    };
+                    let (encoded, _) =
+                        encode_relational_node(&node, values, expressions, SOURCE, limits())
+                            .unwrap();
+                    assert_eq!(
+                        decode_relational_node(
+                            &encoded,
+                            read,
+                            functions,
+                            aggregates,
+                            binding_limits(),
+                            SOURCE,
+                            limits()
+                        )
+                        .unwrap()
+                        .0,
+                        node
+                    );
+                    if relation.is_some() {
+                        for fault in 0..5 {
+                            let mut broken = encoded.clone();
+                            let Some(wire::physical_node::Kind::NestLoopJoin(join)) =
+                                broken.kind.as_mut()
+                            else {
+                                unreachable!()
+                            };
+                            let member = join.member.as_mut().unwrap();
+                            match fault {
+                                0 => member.probe_root = None,
+                                1 => member.build_root = Some(99),
+                                2 => member.member_relation = 0,
+                                3 => member.member_relation = i32::MAX,
+                                _ => join.kind = wire::JoinKind::Inner as i32,
+                            }
+                            assert!(matches!(
+                                decode_relational_node(
+                                    &broken,
+                                    read,
+                                    functions,
+                                    aggregates,
+                                    binding_limits(),
+                                    SOURCE,
+                                    limits()
+                                ),
+                                Err(Error::InvalidShape(_))
+                            ));
+                        }
+                    }
+
+                    let mut node = source(0);
+                    let p::NodeKind::HashJoin {
+                        kind, condition, ..
+                    } = &mut node.kind
+                    else {
+                        unreachable!()
+                    };
+                    *kind = p::JoinKind::LeftMark;
+                    let keys = condition.keys().clone();
+                    *condition = match relation {
+                        Some(member_relation) => p::HashJoinCondition::NullAwareEqual {
+                            value_equal_keys: Box::from([keys[0].clone()]),
+                            member_relation,
+                            scope_keys: Box::from([keys[1].clone()]),
+                            eligibility: predicate,
+                        },
+                        None => p::HashJoinCondition::Ordinary {
+                            keys,
+                            residual: predicate,
+                        },
+                    };
+                    let (encoded, _) =
+                        encode_relational_node(&node, values, expressions, SOURCE, limits())
+                            .unwrap();
+                    assert_eq!(
+                        decode_relational_node(
+                            &encoded,
+                            read,
+                            functions,
+                            aggregates,
+                            binding_limits(),
+                            SOURCE,
+                            limits()
+                        )
+                        .unwrap()
+                        .0,
+                        node
+                    );
+                }
+            }
         },
     );
 }

@@ -515,7 +515,6 @@ fn rewrite_visits_all_logical_operator_variants() {
                 | Operator::LogicalCTEConsume(_)
                 | Operator::LogicalAssertOneRow(_)
                 // Pre-memo logical-only variants (eliminated before memo entry).
-                | Operator::LogicalApply(_)
                 | Operator::LogicalImvDelta(_)
                 | Operator::LogicalImvVersion(_)
                 // Physical variants — also exhaustively listed so the match

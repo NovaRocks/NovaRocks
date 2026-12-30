@@ -167,7 +167,7 @@ pub(crate) fn comparison_key(
 ) -> Option<ScalarHashJoinEqCondition> {
     let (operator, [left, right]) = crate::common::binary_operator::scalar_operands(arena, expr)?;
     let null_safe = match operator {
-        OperatorFunction::Equal | OperatorFunction::SubqueryFloatEqual => false,
+        OperatorFunction::Equal => false,
         OperatorFunction::Identical => true,
         _ => return None,
     };

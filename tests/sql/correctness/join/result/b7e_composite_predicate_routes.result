@@ -1,7 +1,7 @@
 -- query 1
 -- types	bigint	boolean	boolean
 id	member	nonmember
-1	NULL	NULL
+1	false	true
 2	false	true
 3	false	true
 4	true	false

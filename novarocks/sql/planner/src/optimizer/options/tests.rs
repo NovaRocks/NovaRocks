@@ -347,3 +347,36 @@ fn partial_topn_switch_preserves_independent_choices_and_diagnostic_disables() {
         }
     }
 }
+
+/// Eligibility for ordinary equality is semantic, independent of rule disables.
+#[test]
+fn filtering_semi_join_rewrite_uses_the_frozen_session() {
+    use crate::optimizer::rewrite::context::{RewriteContext, unbounded_rewrite_test_control};
+    use novarocks_scalar_types::DecimalOverflowPolicy;
+
+    assert!(SessionOptimizerSettings::default().rewrite_filtering_semi_join_enabled());
+    let defaults = SessionOptimizerSettings::declaration_defaults();
+    assert_eq!(
+        defaults.rewrite_filtering_semi_join_to_inner_join,
+        Some(true)
+    );
+    for enabled in [true, false] {
+        let settings = SessionOptimizerSettings {
+            rewrite_filtering_semi_join_to_inner_join: Some(enabled),
+            disabled_rules: vec!["FoldConstant".to_owned()],
+            ..defaults.clone()
+        };
+        let context = RewriteContext::for_query_with_settings(
+            settings,
+            DecimalOverflowPolicy::OutputNull,
+            unbounded_rewrite_test_control(),
+        );
+        assert!(!context.is_rule_enabled("FoldConstant"));
+        assert_eq!(
+            context
+                .session_settings()
+                .rewrite_filtering_semi_join_enabled(),
+            enabled
+        );
+    }
+}

@@ -409,13 +409,9 @@ fn original_cte_join_on_in_subquery_resolves_optional_runtime_filter_waits() {
         )
     }
     use crate::compiler::JoinDistributionType::Broadcast;
-    use novarocks_physical_plan::RuntimeFilterApplyPoint::{NodeInput, ScanSource as ScanPoint};
-    // Missing base counts preserve the original join direction. Known
-    // counts allow commutation and exercise the original scan wait.
-    for (rows, apply_point) in [
-        (None, NodeInput { input_ordinal: 0 }),
-        (Some(100_000), ScanPoint),
-    ] {
+    use novarocks_physical_plan::RuntimeFilterApplyPoint::ScanSource as ScanPoint;
+    // A single IN consumer no longer requires a multicast receiver.
+    for rows in [None, Some(100_000)] {
         let request = crate::testkit::completion::plan_request(
             installation![Numeric, Value, Aggregate].clone(),
             sql,
@@ -432,30 +428,12 @@ fn original_cte_join_on_in_subquery_resolves_optional_runtime_filter_waits() {
         let completed =
             completed_external_sql_with_tables(request, ScanFilterDecision::Exact, table, rows);
         let plan = completed.plan();
-        let shared = plan
-            .fragments()
-            .values()
-            .filter_map(|fragment| match fragment.sink() {
-                FragmentSink::Multicast { edges } => Some(edges),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(shared.len(), 1, "the original CTE remains shared");
-        assert_eq!(
-            shared[0].len(),
-            3,
-            "IN null semantics use three CTE branches"
+        assert!(
+            plan.fragments()
+                .values()
+                .all(|fragment| !matches!(fragment.sink(), FragmentSink::Multicast { .. })),
+            "a single IN consumer reads the CTE once"
         );
-        for edge in shared[0].iter() {
-            let branch = &plan.fragments()[&plan.edges()[edge].destination.fragment];
-            assert!(
-                branch
-                    .nodes()
-                    .values()
-                    .any(|node| matches!(node.kind, NodeKind::Aggregate { .. })),
-                "each shared branch drains its CTE input before publishing output"
-            );
-        }
         assert!(
             !plan.runtime_filters().is_empty(),
             "the original equijoins must retain their optional runtime filters"
@@ -465,9 +443,9 @@ fn original_cte_join_on_in_subquery_resolves_optional_runtime_filter_waits() {
                 assert_eq!(
                     consumer.activation,
                     novarocks_physical_plan::RuntimeFilterConsumerActivation::BlockingSnapshot,
-                    "absorbing all shared branches lets the filter build finish independently"
+                    "the filter build can finish independently of the probe"
                 );
-                assert_eq!(consumer.apply_point, apply_point);
+                assert_eq!(consumer.apply_point, ScanPoint);
             }
         }
     }

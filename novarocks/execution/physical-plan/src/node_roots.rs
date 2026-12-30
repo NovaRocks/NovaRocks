@@ -107,35 +107,18 @@ pub(crate) fn visit_node_roots(
                 add(key.right, Value, Port(1), work)?;
             }
             if let Some(root) = condition.residual() {
-                add(
-                    *root,
-                    if condition.is_null_aware() {
-                        Value
-                    } else {
-                        TruthOnly
-                    },
-                    AllPorts,
-                    work,
-                )?;
+                add(*root, TruthOnly, AllPorts, work)?;
             }
         }
         NodeKind::NestLoopJoin {
-            kind, predicate, ..
+            member, predicate, ..
         } => {
+            if let Some(member) = member {
+                add(member.probe, Value, Port(0), work)?;
+                add(member.build, Value, Port(1), work)?;
+            }
             if let Some(root) = predicate {
-                add(
-                    *root,
-                    if matches!(
-                        kind,
-                        crate::JoinKind::NullAwareLeftAnti | crate::JoinKind::LeftMark
-                    ) {
-                        Value
-                    } else {
-                        TruthOnly
-                    },
-                    AllPorts,
-                    work,
-                )?;
+                add(*root, TruthOnly, AllPorts, work)?;
             }
         }
         NodeKind::Sort { order_by, mode } => {

@@ -764,12 +764,18 @@ message OrdinaryHashJoinCondition {
   reserved "residual_expr_id";
   optional uint32 residual_root = 3;
 }
+enum MemberRelation {
+  MEMBER_RELATION_UNSPECIFIED = 0;
+  MEMBER_RELATION_EQUAL = 1;
+  MEMBER_RELATION_IDENTICAL = 2;
+}
 message NullAwareEqualHashJoinCondition {
   repeated JoinKey value_equal_keys = 1;
   repeated JoinKey scope_keys = 2;
   reserved 3;
   reserved "eligibility_expr_id";
   optional uint32 eligibility_root = 4;
+  MemberRelation member_relation = 5;
 }
 message HashJoinNode {
   JoinKind kind = 1;
@@ -783,6 +789,11 @@ message HashJoinNode {
     NullAwareEqualHashJoinCondition null_aware_equal = 8;
   }
 }
+message NestLoopMember {
+  optional uint32 probe_root = 1;
+  optional uint32 build_root = 2;
+  MemberRelation member_relation = 3;
+}
 message NestLoopJoinNode {
   JoinKind kind = 1;
   NestLoopJoinDistribution distribution = 2;
@@ -790,6 +801,7 @@ message NestLoopJoinNode {
   reserved "predicate_expr_id";
   optional uint32 predicate_root = 5;
   repeated uint32 null_extended_value_ids = 4;
+  NestLoopMember member = 6;
 }
 enum JoinKind {
   JOIN_KIND_UNSPECIFIED = 0;

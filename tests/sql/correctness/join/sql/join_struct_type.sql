@@ -21,7 +21,7 @@
 -- NULL-safe equal (<=>), EXISTS/NOT EXISTS, IN/NOT IN subqueries.
 -- STRUCT value types include: simple (int,string), decimal+varchar, nested array,
 -- nested map, JSON, and nested struct.
--- Also verifies FE rejects unsupported struct comparisons (cross-type, non-equality).
+-- Also verifies FE rejects unsupported struct comparisons (incompatible types or degrees).
 
 -- query 1
 -- @skip_result_check=true
@@ -133,7 +133,7 @@ ORDER BY t.pk;
 -- ========== FE error: cross-type struct comparison ==========
 
 -- query 17
--- @expect_error=does not support binary predicate operation
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT t.s2, s.s3
 FROM ${case_db}.struct_test t CROSS JOIN ${case_db}.struct_test s WHERE s.s2 = t.s3
 ORDER BY t.pk;
@@ -197,13 +197,13 @@ FROM ${case_db}.struct_test t CROSS JOIN json_rows s
 WHERE s.s4 IS NOT DISTINCT FROM t.s5
 ORDER BY t.pk;
 
--- ========== FE error: non-equality comparison on struct ==========
+-- ========== Row ordering stops at the first deciding field ==========
 
 -- query 26
--- @expect_error=does not support binary predicate operation
+-- @order_sensitive=true
 SELECT t.s0, s.s0
 FROM ${case_db}.struct_test t JOIN ${case_db}.struct_test s ON s.s0 < t.s0
-ORDER BY t.pk;
+ORDER BY t.pk, s.pk;
 
 -- ========== EXISTS / NOT EXISTS ==========
 
@@ -214,7 +214,7 @@ WHERE EXISTS (SELECT 1 FROM ${case_db}.struct_test s WHERE t.s2  IS NOT DISTINCT
 ORDER BY t.pk;
 
 -- query 28
--- @expect_error=does not support binary predicate operation
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT s2 FROM ${case_db}.struct_test t
 WHERE EXISTS (SELECT 1 FROM ${case_db}.struct_test s WHERE t.s2 = s.s5)
 ORDER BY t.pk;
@@ -243,7 +243,8 @@ SELECT s4 FROM json_rows
 WHERE s4 IN (SELECT s1 FROM ${case_db}.struct_test);
 
 -- query 32
--- @order_sensitive=true
+-- A two-field ROW does not have the degree of a one-column subquery.
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT s5 FROM ${case_db}.struct_test t
 WHERE s5 NOT IN (SELECT s5 FROM ${case_db}.struct_test s)
 ORDER BY t.pk;
@@ -282,7 +283,7 @@ ORDER BY t.pk, s.pk;
 -- ========== FE error: LEFT JOIN cross-type ==========
 
 -- query 37
--- @expect_error=does not support binary predicate operation
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT t.s1, s.s2
 FROM ${case_db}.struct_test t LEFT JOIN ${case_db}.struct_test s ON s.s1 = t.s2
 ORDER BY t.pk;
@@ -292,3 +293,10 @@ ORDER BY t.pk;
 SELECT pk, s0 = s0 AS eq, s0 != s0 AS ne, s0  IS NOT DISTINCT FROM  s0 AS safe,
        s5 = s5 AS nested_eq, s5  IS NOT DISTINCT FROM  s5 AS nested_safe
 FROM ${case_db}.struct_test ORDER BY pk;
+
+-- query 39
+-- Wrap the whole member to match the single ROW-valued output.
+-- @order_sensitive=true
+SELECT s5 FROM ${case_db}.struct_test t
+WHERE ROW(s5) NOT IN (SELECT s5 FROM ${case_db}.struct_test s)
+ORDER BY t.pk;

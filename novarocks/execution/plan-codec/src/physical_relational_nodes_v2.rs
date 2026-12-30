@@ -279,12 +279,27 @@ fn physical_join_parts(
     )
 }
 
+fn encode_member_relation(relation: novarocks_scalar_types::KeyRelation) -> i32 {
+    match relation {
+        novarocks_scalar_types::KeyRelation::Equal => wire::MemberRelation::Equal as i32,
+        novarocks_scalar_types::KeyRelation::Identical => wire::MemberRelation::Identical as i32,
+    }
+}
+
+fn decode_member_relation(relation: i32) -> Result<novarocks_scalar_types::KeyRelation, Error> {
+    match wire::MemberRelation::try_from(relation) {
+        Ok(wire::MemberRelation::Equal) => Ok(novarocks_scalar_types::KeyRelation::Equal),
+        Ok(wire::MemberRelation::Identical) => Ok(novarocks_scalar_types::KeyRelation::Identical),
+        _ => Err(invalid("membership comparison is unspecified or unknown")),
+    }
+}
+
 fn validate_physical_join_condition(
     kind: p::JoinKind,
     condition: &PhysicalHashCondition,
 ) -> Result<(), Error> {
-    if matches!(kind, p::JoinKind::NullAwareLeftAnti | p::JoinKind::LeftMark)
-        != condition.is_null_aware()
+    if kind != p::JoinKind::LeftMark
+        && (kind == p::JoinKind::NullAwareLeftAnti) != condition.is_null_aware()
     {
         return Err(invalid("hash join kind and condition variant disagree"));
     }
@@ -318,13 +333,15 @@ fn wire_join_capacity(node: &wire::HashJoinNode) -> Result<usize, Error> {
 
 fn validate_wire_join_condition(node: &wire::HashJoinNode) -> Result<(), Error> {
     let (keys, _, _) = wire_join_parts(node)?;
-    let naa = matches!(
-        node.condition,
-        Some(wire::hash_join_node::Condition::NullAwareEqual(_))
-    );
-    if (node.kind == wire::JoinKind::NullAwareLeftAnti as i32
-        || node.kind == wire::JoinKind::LeftMark as i32)
-        != naa
+    let naa =
+        if let Some(wire::hash_join_node::Condition::NullAwareEqual(condition)) = &node.condition {
+            decode_member_relation(condition.member_relation)?;
+            true
+        } else {
+            false
+        };
+    if node.kind != wire::JoinKind::LeftMark as i32
+        && (node.kind == wire::JoinKind::NullAwareLeftAnti as i32) != naa
     {
         return Err(invalid("hash join kind and condition variant disagree"));
     }
@@ -632,18 +649,19 @@ fn prepare_encode(
         }
         p::NodeKind::NestLoopJoin {
             kind,
+            member,
             predicate,
             null_extended,
             ..
         } => {
-            if matches!(kind, p::JoinKind::NullAwareLeftAnti | p::JoinKind::LeftMark)
-                && predicate.is_none()
+            if *kind != p::JoinKind::LeftMark
+                && (*kind == p::JoinKind::NullAwareLeftAnti) != member.is_some()
             {
-                return Err(invalid("three-valued nested-loop predicate is absent"));
+                return Err(invalid("nested-loop join kind and member disagree"));
             }
             model.request::<u32>(null_extended.len(), 1)?;
             model.refs = add(model.refs, null_extended.len())?;
-            usize::from(predicate.is_some())
+            usize::from(predicate.is_some()) + 2 * usize::from(member.is_some())
         }
         p::NodeKind::Sort { order_by, mode } => {
             let partition = physical_partitions(mode);
@@ -775,10 +793,15 @@ fn prepare_encode(
             }
         }
         p::NodeKind::NestLoopJoin {
+            member,
             predicate,
             null_extended,
             ..
         } => {
+            if let Some(member) = member {
+                expression_encode(member.probe, expressions, w)?;
+                expression_encode(member.build, expressions, w)?;
+            }
             if let Some(predicate) = predicate {
                 expression_encode(*predicate, expressions, w)?;
             }
@@ -938,15 +961,14 @@ fn prepare_decode(
             )?
         }
         Some(wire::physical_node::Kind::NestLoopJoin(v)) => {
-            if (v.kind == wire::JoinKind::NullAwareLeftAnti as i32
-                || v.kind == wire::JoinKind::LeftMark as i32)
-                && v.predicate_root.is_none()
+            if v.kind != wire::JoinKind::LeftMark as i32
+                && (v.kind == wire::JoinKind::NullAwareLeftAnti as i32) != v.member.is_some()
             {
-                return Err(invalid("three-valued nested-loop predicate is absent"));
+                return Err(invalid("nested-loop join kind and member disagree"));
             }
             model.request::<p::ValueId>(v.null_extended_value_ids.len(), 2)?;
             model.refs = add(model.refs, v.null_extended_value_ids.len())?;
-            usize::from(v.predicate_root.is_some())
+            usize::from(v.predicate_root.is_some()) + 2 * usize::from(v.member.is_some())
         }
         Some(wire::physical_node::Kind::Sort(v)) => {
             let partition = wire_partitions(
@@ -1085,6 +1107,11 @@ fn prepare_decode(
         Some(wire::physical_node::Kind::NestLoopJoin(v)) => {
             decode_join_kind(v.kind, w)?;
             decode_nest_distribution(v.distribution, w)?;
+            if let Some(member) = &v.member {
+                decode_member_relation(member.member_relation)?;
+                expression_decode(required(member.probe_root, w)?, expressions, w)?;
+                expression_decode(required(member.build_root, w)?, expressions, w)?;
+            }
             if let Some(predicate) = v.predicate_root {
                 expression_decode(predicate, expressions, w)?;
             }
@@ -1406,11 +1433,13 @@ fn emit_encode(
                     })
                 }
                 p::HashJoinCondition::NullAwareEqual {
+                    member_relation,
                     value_equal_keys,
                     scope_keys,
                     eligibility,
                 } => wire::hash_join_node::Condition::NullAwareEqual(
                     wire::NullAwareEqualHashJoinCondition {
+                        member_relation: encode_member_relation(*member_relation),
                         value_equal_keys: encode_join_keys(value_equal_keys, w)?,
                         scope_keys: encode_join_keys(scope_keys, w)?,
                         eligibility_root: eligibility
@@ -1429,9 +1458,15 @@ fn emit_encode(
         p::NodeKind::NestLoopJoin {
             kind,
             distribution,
+            member,
             predicate,
             null_extended,
         } => wire::physical_node::Kind::NestLoopJoin(wire::NestLoopJoinNode {
+            member: member.map(|item| wire::NestLoopMember {
+                probe_root: Some(item.probe.get()),
+                build_root: Some(item.build.get()),
+                member_relation: encode_member_relation(item.member_relation),
+            }),
             kind: encode_join_kind(*kind),
             distribution: encode_nest_distribution(*distribution),
             predicate_root: predicate.map(novarocks_expression_types::RootOrdinal::get),
@@ -1586,6 +1621,7 @@ fn emit_decode(
                         w.step()?;
                     }
                     p::HashJoinCondition::NullAwareEqual {
+                        member_relation: decode_member_relation(v.member_relation)?,
                         value_equal_keys,
                         scope_keys: decode_join_keys(&v.scope_keys, w)?,
                         eligibility: v
@@ -1606,6 +1642,20 @@ fn emit_decode(
         Some(wire::physical_node::Kind::NestLoopJoin(v)) => p::NodeKind::NestLoopJoin {
             kind: decode_join_kind(v.kind, w)?,
             distribution: decode_nest_distribution(v.distribution, w)?,
+            member: match &v.member {
+                Some(member) => Some(p::NestLoopMember {
+                    probe: novarocks_expression_types::RootOrdinal::new(required(
+                        member.probe_root,
+                        w,
+                    )?),
+                    build: novarocks_expression_types::RootOrdinal::new(required(
+                        member.build_root,
+                        w,
+                    )?),
+                    member_relation: decode_member_relation(member.member_relation)?,
+                }),
+                None => None,
+            },
             predicate: v
                 .predicate_root
                 .map(novarocks_expression_types::RootOrdinal::new),

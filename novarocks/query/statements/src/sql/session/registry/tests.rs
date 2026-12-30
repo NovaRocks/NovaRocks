@@ -253,6 +253,10 @@ fn join_settings_use_applied_trino_defaults_and_hide_the_worker_estimate() {
     );
     assert_eq!(settings.max_reordered_joins, Some(8));
     assert_eq!(
+        settings.rewrite_filtering_semi_join_to_inner_join,
+        Some(true)
+    );
+    assert_eq!(
         settings.join_distribution_type,
         Some(JoinDistributionType::Automatic)
     );
@@ -265,6 +269,11 @@ fn join_settings_use_applied_trino_defaults_and_hide_the_worker_estimate() {
         .visible_metadata(state.property_inputs(), &[])
         .unwrap();
     for (name, key, expected) in [
+        (
+            "rewrite_filtering_semi_join_to_inner_join",
+            "optimizer.rewrite-filtering-semi-join-to-inner-join",
+            "true",
+        ),
         (
             "join_distribution_type",
             "join-distribution-type",
@@ -390,6 +399,10 @@ fn join_settings_validate_boundaries_and_preserve_the_execution_memory_boundary(
     assert_eq!(state.execution_settings.query_mem_limit_bytes(), Some(1));
     assert_eq!(state.optimizer_settings, before);
     for (name, invalid) in [
+        (
+            "rewrite_filtering_semi_join_to_inner_join",
+            &["", "1", "on", " false"][..],
+        ),
         ("join_distribution_type", &["", "unknown", " BROADCAST"][..]),
         (
             "join_max_broadcast_table_size",
@@ -424,6 +437,7 @@ fn resetting_join_settings_restores_private_deployment_defaults() {
         .with_join_reordering_strategy(JoinReorderingStrategy::EliminateCrossJoins, Private)
         .with_max_reordered_joins(12, Private)
         .unwrap()
+        .with_rewrite_filtering_semi_join(false, Private)
         .with_join_distribution_type(JoinDistributionType::Partitioned, Private)
         .with_join_max_broadcast_table_size("2MB", Private)
         .unwrap();
@@ -440,11 +454,16 @@ fn resetting_join_settings_restores_private_deployment_defaults() {
         Some(JoinReorderingStrategy::EliminateCrossJoins)
     );
     assert_eq!(defaults.max_reordered_joins, Some(12));
+    assert_eq!(
+        defaults.rewrite_filtering_semi_join_to_inner_join,
+        Some(false)
+    );
     let overrides = [
         ("join_reordering_strategy", "NONE"),
         ("max_reordered_joins", "2"),
         ("join_distribution_type", "BROADCAST"),
         ("join_max_broadcast_table_size", "0B"),
+        ("rewrite_filtering_semi_join_to_inner_join", "true"),
         ("cost_estimation_worker_count", "16"),
         ("use_partial_topn", "false"),
     ];
@@ -461,7 +480,7 @@ fn resetting_join_settings_restores_private_deployment_defaults() {
             .iter()
             .all(|row| row.name != "cost_estimation_worker_count")
     );
-    for (name, expected) in &overrides[..4] {
+    for (name, expected) in &overrides[..5] {
         let row = visible.iter().find(|row| row.name == *name).unwrap();
         assert_eq!(row.default, None);
         assert_eq!(row.value.as_deref(), Some(*expected));
@@ -781,11 +800,37 @@ fn query_priority_preserves_signed_values_and_explicit_equal_assignments() {
 }
 
 #[test]
-fn join_reordering_overrides_agree_through_every_entry() {
-    use novarocks_sql::compiler::{JoinReorderingStrategy, SessionOptimizerSettings};
+fn join_settings_agree_through_every_entry() {
+    use novarocks_sql::compiler::{
+        JoinDistributionType, JoinReorderingStrategy, SessionOptimizerSettings,
+    };
     let registry = registry();
     let original = registry.new_session_sql_state();
     for (name, value, expected) in [
+        (
+            "rewrite_filtering_semi_join_to_inner_join",
+            SessionPropertyValue::Boolean(false),
+            SessionOptimizerSettings {
+                rewrite_filtering_semi_join_to_inner_join: Some(false),
+                ..original.optimizer_settings.clone()
+            },
+        ),
+        (
+            "join_distribution_type",
+            SessionPropertyValue::Varchar("PARTITIONED".into()),
+            SessionOptimizerSettings {
+                join_distribution_type: Some(JoinDistributionType::Partitioned),
+                ..original.optimizer_settings.clone()
+            },
+        ),
+        (
+            "join_max_broadcast_table_size",
+            SessionPropertyValue::Varchar("2MB".into()),
+            SessionOptimizerSettings {
+                join_max_broadcast_table_size_bytes: Some(2 << 20),
+                ..original.optimizer_settings.clone()
+            },
+        ),
         (
             "join_reordering_strategy",
             SessionPropertyValue::Varchar("eliminate_cross_joins".into()),
@@ -813,8 +858,36 @@ fn join_reordering_overrides_agree_through_every_entry() {
                 .find(|row| row.name == name)
                 .unwrap();
             assert_eq!(shown.value, Some(value.render().unwrap()), "{entry}");
+            assert_eq!(original.property_inputs().read_override(name), None);
         }
     }
+}
+
+/// Observe the statement's optimizer projection separately from the connection's.
+#[test]
+fn filtering_semi_join_override_is_statement_local() {
+    let name = "rewrite_filtering_semi_join_to_inner_join";
+    let registry = registry();
+    let mut connection = registry.new_session_sql_state();
+    connection
+        .apply_session_property_text(&registry, name, "false")
+        .unwrap();
+    let [_, _, (_, statement)] = assign_through_every_entry(
+        &registry,
+        &connection,
+        name,
+        &SessionPropertyValue::Boolean(true),
+    );
+    let (_, _, _, settings, _, _) = statement.unwrap().into_query_attempt_inputs();
+    assert_eq!(
+        settings.rewrite_filtering_semi_join_to_inner_join,
+        Some(true)
+    );
+    let (_, _, _, settings, _, _) = connection.into_query_attempt_inputs();
+    assert_eq!(
+        settings.rewrite_filtering_semi_join_to_inner_join,
+        Some(false)
+    );
 }
 
 #[test]
@@ -1299,6 +1372,11 @@ fn configured_session_metadata_distinguishes_tuning_and_unsupported_requirements
         ),
         (
             "allow_unsafe_pushdown",
+            "true",
+            "sql.admit.unsupported_session_property",
+        ),
+        (
+            "legacy_varchar_to_char_coercion",
             "true",
             "sql.admit.unsupported_session_property",
         ),

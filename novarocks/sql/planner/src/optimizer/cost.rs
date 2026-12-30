@@ -100,8 +100,7 @@ pub(crate) fn compute_cost(
         | Operator::LogicalCTEProduce(_)
         | Operator::LogicalCTEConsume(_)
         | Operator::LogicalAssertOneRow(_)
-        // Apply and IMV markers are eliminated before costing; unreachable here.
-        | Operator::LogicalApply(_)
+        // IMV markers are eliminated before costing; unreachable here.
         | Operator::LogicalImvDelta(_)
         | Operator::LogicalImvVersion(_) => 0.0,
 
@@ -351,7 +350,6 @@ pub(crate) fn estimated_build_hash_table_bytes(
 pub(crate) enum BroadcastBasis {
     Eligible,
     Forced,
-    Required,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

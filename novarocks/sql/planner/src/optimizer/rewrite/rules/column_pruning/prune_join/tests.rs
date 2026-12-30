@@ -66,7 +66,10 @@ fn join_pruning_keeps_legal_occurrences_in_order() {
         (JoinKind::LeftSemi, vec![1, 3], vec![1]),
         (JoinKind::RightAnti, vec![1, 3], vec![3]),
         (
-            JoinKind::LeftMark { mark: id(4) },
+            JoinKind::LeftMark {
+                nullable: true,
+                mark: id(4),
+            },
             vec![4],
             vec![1, 2, 2, 4],
         ),

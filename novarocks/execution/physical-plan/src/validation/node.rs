@@ -104,23 +104,23 @@ pub(crate) fn validate_value(
     );
     match &value.origin {
         ValueOrigin::JoinMark { node } => {
-            if !matches!(
-                fragment.nodes().get(node).map(|owner| &owner.kind),
-                Some(
-                    NodeKind::HashJoin {
-                        kind: crate::JoinKind::LeftMark,
-                        ..
-                    } | NodeKind::NestLoopJoin {
-                        kind: crate::JoinKind::LeftMark,
-                        ..
-                    }
-                )
-            ) || *value.ty.data_type() != DataType::Boolean
-                || !value.ty.nullable()
-            {
+            let nullable = match fragment.nodes().get(node).map(|owner| &owner.kind) {
+                Some(NodeKind::HashJoin {
+                    kind: crate::JoinKind::LeftMark,
+                    condition,
+                    ..
+                }) => Some(condition.is_null_aware()),
+                Some(NodeKind::NestLoopJoin {
+                    kind: crate::JoinKind::LeftMark,
+                    member,
+                    ..
+                }) => Some(member.is_some()),
+                _ => None,
+            };
+            if nullable != Some(value.ty.nullable()) || *value.ty.data_type() != DataType::Boolean {
                 errors.push(ValidationError::new(
                     &path,
-                    "join mark must be a nullable Boolean owned by a left mark join",
+                    "join mark must be a Boolean with the nullability of its left mark condition",
                 ));
             }
         }
@@ -971,34 +971,13 @@ pub(crate) fn validate_node_semantics(
             null_extended,
             ..
         } => {
-            if *kind == crate::JoinKind::LeftMark {
-                let supported = *build_side == crate::JoinSide::Right
-                    && matches!(
-                        distribution,
-                        crate::JoinDistribution::Singleton
-                            | crate::JoinDistribution::BroadcastBuild
-                    )
-                    && matches!(condition, crate::HashJoinCondition::NullAwareEqual { value_equal_keys, scope_keys, eligibility } if value_equal_keys.len() == 1 && scope_keys.is_empty() && eligibility.is_none())
-                    && condition.keys().iter().all(|key| {
-                        !key.null_safe
-                            && [key.left, key.right].iter().all(|id| {
-                                fragment
-                                    .root_expression(node.id, *id)
-                                    .is_some_and(|expression| {
-                                        key.match_relation.supports_hash_mark(&expression.ty)
-                                    })
-                            })
-                    });
-                if !supported {
-                    errors.push(ValidationError::new(path, "left mark hash join requires one supported null-aware key, a right build and singleton or broadcast placement"));
-                }
-            }
             let keys = condition.keys();
             let residual = condition.residual();
-            if matches!(
-                kind,
-                crate::JoinKind::NullAwareLeftAnti | crate::JoinKind::LeftMark
-            ) != condition.is_null_aware()
+            if (*kind != crate::JoinKind::LeftMark
+                && (*kind == crate::JoinKind::NullAwareLeftAnti) != condition.is_null_aware())
+                || (*kind == crate::JoinKind::LeftMark
+                    && (*build_side != crate::JoinSide::Right
+                        || (condition.is_null_aware() && (keys.len() != 1 || keys[0].null_safe))))
             {
                 errors.push(ValidationError::new(
                     path,
@@ -1047,9 +1026,10 @@ pub(crate) fn validate_node_semantics(
                 ));
             }
             let mut json_key_positions = [BTreeSet::new(), BTreeSet::new()];
-            for key in keys
+            for (ordinal, key) in keys
                 .iter()
                 .chain(condition.scope_keys().into_iter().flatten())
+                .enumerate()
             {
                 if let (Some(left), Some(right)) = (
                     fragment.root_expression(node.id, key.left),
@@ -1061,7 +1041,12 @@ pub(crate) fn validate_node_semantics(
                             "hash join key pair does not have one exact execution data type",
                         ));
                     }
-                    if !key.match_relation.supports_typed(&left.ty, key.null_safe) {
+                    let supported = if condition.is_null_aware() && ordinal < keys.len() {
+                        key.match_relation.supports_hash_mark(&left.ty)
+                    } else {
+                        key.match_relation.supports_typed(&left.ty, key.null_safe)
+                    };
+                    if !supported {
                         errors.push(ValidationError::new(
                             path,
                             "hash join key match relation does not admit its frozen type or NULL mode",
@@ -1096,6 +1081,7 @@ pub(crate) fn validate_node_semantics(
             // Each key's exact side is checked by its unit root's Port scope.
             validate_null_extended(fragment, node.id, null_extended, path, errors);
             if node.required_inputs.len() == 2 {
+                let keys = condition.partition_keys();
                 let left_keys = keys
                     .iter()
                     .map(|key| crate::join_key_source_value(fragment, node.id, key.left))
@@ -1140,6 +1126,7 @@ pub(crate) fn validate_node_semantics(
                             !algorithm.is_variant()
                         };
                         signed
+                            && !keys.is_empty()
                             && left_scheme == right_scheme
                             && left_keys.as_deref() == Some(left.as_ref())
                             && right_keys.as_deref() == Some(right.as_ref())
@@ -1166,6 +1153,7 @@ pub(crate) fn validate_node_semantics(
                         },
                     ) => {
                         !has_variant_key
+                            && !keys.is_empty()
                             && left_scheme == right_scheme
                             && left_keys.as_deref() == Some(left.as_ref())
                             && right_keys.as_deref() == Some(right.as_ref())
@@ -1208,17 +1196,28 @@ pub(crate) fn validate_node_semantics(
         NodeKind::NestLoopJoin {
             kind,
             distribution,
+            member,
             predicate,
             null_extended,
         } => {
-            if matches!(
-                kind,
-                crate::JoinKind::NullAwareLeftAnti | crate::JoinKind::LeftMark
-            ) && predicate.is_none()
+            if *kind != crate::JoinKind::LeftMark
+                && (*kind == crate::JoinKind::NullAwareLeftAnti) != member.is_some()
             {
                 errors.push(ValidationError::new(
                     path,
-                    "null-aware or mark nested-loop join requires its complete predicate",
+                    "nested-loop join kind and member disagree",
+                ));
+            }
+            if let Some(member) = member
+                && let (Some(probe), Some(build)) = (
+                    fragment.root_expression(node.id, member.probe),
+                    fragment.root_expression(node.id, member.build),
+                )
+                && !super::value_bindings_match_ignoring_root_nullability(&probe.ty, &build.ty)
+            {
+                errors.push(ValidationError::new(
+                    path,
+                    "nested-loop member types differ",
                 ));
             }
             if *kind == crate::JoinKind::Cross && (predicate.is_some() || !null_extended.is_empty())

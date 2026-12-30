@@ -1099,6 +1099,7 @@ fn nested_loop_join_memory_uses_build_side_size() {
     let build = stats(50_000.0, 256.0);
     let own = stats(1.0, 8.0);
     let op = Operator::PhysicalNestLoopJoin(PhysicalNestLoopJoinOp {
+        member: None,
         join_type: JoinKind::Inner,
         condition: None,
     });
@@ -1701,6 +1702,7 @@ fn costed_operators() -> Vec<(&'static str, Operator, usize, bool)> {
         (
             "nested loop join",
             Operator::PhysicalNestLoopJoin(PhysicalNestLoopJoinOp {
+                member: None,
                 join_type: JoinKind::Inner,
                 condition: None,
             }),

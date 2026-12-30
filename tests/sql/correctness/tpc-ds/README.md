@@ -33,7 +33,6 @@ under the License.
 
 下列查询暂时保留原有 SQL，对应能力补齐后再换成 Trino 的版本：
 
-- `q10`、`q35`：Trino 的版本在 `OR` 中使用关联 `EXISTS`，NovaRocks 还不支持。
 - `q7`、`q9`、`q13`、`q18`、`q26`、`q27`、`q28`、`q47`、`q53`、`q57`、`q63`、`q85`、`q89`：`AVG(DECIMAL)` 的返回类型与 Trino 不同。
 
 ## 数据与运行

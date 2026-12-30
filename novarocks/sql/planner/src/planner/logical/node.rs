@@ -21,7 +21,7 @@ use std::collections::HashSet;
 
 use crate::analysis::{JoinKind, OutputColumn, TypedExpr};
 use crate::column_id::ColumnId;
-use crate::common::{ApplyKind, ImvVersionRef};
+use crate::common::ImvVersionRef;
 use crate::planner::payload::{
     AggregateCall, PlanAssertOneRowNode, PlanCTEAnchorNode, PlanCTEConsumeNode, PlanCTEProduceNode,
     PlanFilterNode, PlanGenerateSeriesNode, PlanLimitNode, PlanProjectNode, PlanRepeatNode,
@@ -64,7 +64,6 @@ pub(crate) enum LogicalPlanKind {
     CTEAnchor(PlanCTEAnchorNode),
     CTEProduce(PlanCTEProduceNode),
     CTEConsume(PlanCTEConsumeNode),
-    Apply(Box<LogicalApplyNode>),
     ContentApply(crate::optimizer::operator::ContentApplyOp),
     PersistentGroupingHash(crate::optimizer::operator::PersistentGroupingHashOp),
     ImvDelta(LogicalImvDeltaNode),
@@ -74,10 +73,6 @@ pub(crate) enum LogicalPlanKind {
 impl LogicalPlanKind {
     pub(crate) fn scan(scan: PlanScanNode) -> Self {
         Self::Scan(Box::new(scan))
-    }
-
-    pub(crate) fn apply(apply: LogicalApplyNode) -> Self {
-        Self::Apply(Box::new(apply))
     }
 
     pub(crate) fn variant_name(&self) -> &'static str {
@@ -103,7 +98,6 @@ impl LogicalPlanKind {
             LogicalPlanKind::CTEAnchor(_) => "CTEAnchor",
             LogicalPlanKind::CTEProduce(_) => "CTEProduce",
             LogicalPlanKind::CTEConsume(_) => "CTEConsume",
-            LogicalPlanKind::Apply(_) => "Apply",
             LogicalPlanKind::ContentApply(_) => "ContentApply",
             LogicalPlanKind::PersistentGroupingHash(_) => "PersistentGroupingHash",
             LogicalPlanKind::ImvDelta(_) => "ImvDelta",
@@ -135,28 +129,12 @@ impl LogicalPlanKind {
             "CTEAnchor",
             "CTEProduce",
             "CTEConsume",
-            "Apply",
             "ContentApply",
             "PersistentGroupingHash",
             "ImvDelta",
             "ImvVersion",
         ]
     }
-}
-
-#[allow(dead_code)]
-#[derive(Clone, Debug)]
-pub(crate) struct LogicalApplyNode {
-    pub kind: ApplyKind,
-    pub subquery_expr: TypedExpr,
-    pub output_column: OutputColumn,
-    pub inner_output_column_id: ColumnId,
-    pub correlation_column_ids: Vec<ColumnId>,
-    pub correlation_conjuncts: Vec<TypedExpr>,
-    pub residual_predicate: Option<TypedExpr>,
-    pub need_check_max_rows: bool,
-    pub use_semi_anti: bool,
-    pub uncorrelated_outer_predicate_columns: HashSet<ColumnId>,
 }
 
 #[allow(dead_code)]

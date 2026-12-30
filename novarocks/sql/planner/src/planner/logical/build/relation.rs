@@ -23,7 +23,7 @@ use crate::planner::logical::*;
 use crate::planner::payload::*;
 use novarocks_scalar_types::PureCompileControl;
 
-use super::lateral::LateralPlanner;
+use super::decorrelation::Decorrelator;
 use super::output::{
     adapt_plan_output, adapt_plan_output_with_qualifier, pass_through, plan_output_columns,
 };
@@ -175,6 +175,7 @@ pub(super) fn plan_relation_scoped(
         }
         Relation::Join(join_rel) => {
             let JoinRelation {
+                subqueries,
                 naa_author,
                 left,
                 right,
@@ -212,13 +213,17 @@ pub(super) fn plan_relation_scoped(
                         condition,
                     };
                     let join = match lateral {
-                        Some(lateral) => LateralPlanner::new(lateral, factory, control)
+                        Some(lateral) => Decorrelator::new(lateral, factory, control)
                             .plan_join(left, right, join)?,
-                        None => LogicalPlanNode::new(
-                            LogicalPlanKind::Join(join),
-                            vec![left, right],
-                            None,
-                        ),
+                        None => super::subquery::plan_join(
+                            left,
+                            right,
+                            join,
+                            subqueries.into_inner(),
+                            context,
+                            factory,
+                            control,
+                        )?,
                     };
                     let mut items: Vec<_> = using
                         .into_iter()
@@ -328,11 +333,10 @@ fn plan_unnest(
         Some(computed) => &computed.root.expanded,
         None => &unnest.output_columns,
     });
-    let input = super::subquery::wrap_scalar_applies(
+    let input = super::subquery::place(
         input,
-        &mut unnest.input_applies.into_inner(),
-        &mut Vec::new(),
-        ApplyClause::UnnestInput,
+        &mut unnest.input_subqueries.into_inner(),
+        super::subquery::inputs(unnest.args.iter()),
         context,
         factory,
         control,

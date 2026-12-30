@@ -47,7 +47,7 @@ pub const ROOT_WRITE_RESULT_SCHEMA_REVISION: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ValueOrigin {
-    /// Nullable Boolean produced by this null-aware mark join.
+    /// Boolean produced by this mark join. Only membership can be unknown.
     JoinMark {
         node: NodeId,
     },
@@ -1125,6 +1125,7 @@ pub enum NodeKind {
     NestLoopJoin {
         kind: JoinKind,
         distribution: NestLoopJoinDistribution,
+        member: Option<crate::NestLoopMember<RootOrdinal>>,
         predicate: Option<RootOrdinal>,
         null_extended: Box<[ValueId]>,
     },
@@ -1273,7 +1274,14 @@ impl NodeKind {
                 }
                 output.extend(*condition.residual());
             }
-            Self::NestLoopJoin { predicate, .. } => output.extend(*predicate),
+            Self::NestLoopJoin {
+                member, predicate, ..
+            } => {
+                if let Some(member) = member {
+                    output.extend([member.probe, member.build]);
+                }
+                output.extend(*predicate);
+            }
             Self::Sort { order_by, mode } => {
                 output.extend(order_by.iter().map(|item| item.expr));
                 match mode {

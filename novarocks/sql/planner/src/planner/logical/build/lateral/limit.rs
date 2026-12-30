@@ -17,10 +17,9 @@
 
 //! ORDER BY with LIMIT, OFFSET and FETCH in a LATERAL query.
 //!
-//! A limit counts the rows of one left row. It becomes a filter on their
-//! window positions, partitioned by the key of the left row below an inner
-//! join, and by the inner sides of the equalities with the left row below a
-//! left join.
+//! A limit counts the qualifying rows of one left instance. Rank by the
+//! equality keys before the join when each instance of a key sees the same
+//! ordered rows, or by the identity of the left row after the join.
 //!
 //! A left join with an expansion of left arrays keeps one padding row for a
 //! left row without elements. The padding is alone in its partition, so every
@@ -35,7 +34,7 @@ use crate::binding::SqlFunctionBinding;
 use crate::common::binary_operator::typed_call;
 use crate::planner::logical::build::window::build_window_and_project;
 
-impl LateralPlanner<'_> {
+impl Decorrelator<'_> {
     pub(super) fn push_limit(
         &mut self,
         left: LogicalPlanNode,
@@ -46,6 +45,27 @@ impl LateralPlanner<'_> {
             return self.push(left, input);
         }
         let mut columns = plan_output_columns(&left)?;
+        if let Some(Body {
+            base: Some(base),
+            filters,
+            outputs,
+        }) = self.decompose_limit(input.clone(), limit.clone(), &ids(&columns))?
+        {
+            let condition = conjunction(filters);
+            let join = LogicalJoinNode {
+                join_type: if condition.is_some() {
+                    JoinKind::Inner
+                } else {
+                    JoinKind::Cross
+                },
+                condition,
+                naa_author: None,
+            };
+            let joined = LogicalPlanNode::new(LogicalPlanKind::Join(join), vec![left, base], None);
+            let mut items = pass_through(&columns);
+            items.extend(outputs.into_iter().map(|output| output.item));
+            return Ok(projected(joined, items));
+        }
         columns.extend(plan_output_columns(&input)?);
         let (left, key) = self.number_rows(left)?;
         let (input, order) = ordered_input(input, &limit);
@@ -59,9 +79,11 @@ impl LateralPlanner<'_> {
         input: LogicalPlanNode,
         limit: PlanLimitNode,
         left_ids: &HashSet<ColumnId>,
-    ) -> Result<Body> {
+    ) -> Result<Option<Body>> {
         let (input, order) = ordered_input(input, &limit);
-        let mut body = self.decompose(input, left_ids)?;
+        let Some(mut body) = self.decompose(input, left_ids)? else {
+            return Ok(None);
+        };
         if body.base.is_none() {
             // There is one row at most.
             if !keeps_first_row(&limit) {
@@ -70,20 +92,24 @@ impl LateralPlanner<'_> {
                     volatile: false,
                 });
             }
-            return Ok(body);
+            return Ok(Some(body));
         }
-        let body = self.keyed_body(body, left_ids)?;
-        if order
-            .iter()
-            .any(|key| expression_reads(&key.expr, &body.correlated))
-        {
-            return Err(self.unsupported());
+        let Some(body) = self.keyed_body(body, left_ids)? else {
+            return Ok(None);
+        };
+        for key in &order {
+            if expression_reads(&key.expr, &body.correlated)
+                || is_volatile(&key.expr)
+                || self.may_fail(&key.expr)?
+            {
+                return Ok(None);
+            }
         }
-        Ok(Body {
+        Ok(Some(Body {
             base: Some(self.limit_rows(body.base, &body.keys, order, limit)?),
             filters: body.equalities,
             outputs: body.outputs,
-        })
+        }))
     }
 
     /// `left LEFT JOIN right ON TRUE`, see `expands_left`.
@@ -220,11 +246,22 @@ impl LateralPlanner<'_> {
                 None,
             ));
         }
+        let (ranked, kept) = self.rank_rows(input, keys, order, limit)?;
+        Ok(filtered(ranked, kept))
+    }
+
+    pub(super) fn rank_rows(
+        &mut self,
+        input: LogicalPlanNode,
+        keys: &[OutputColumn],
+        order: Vec<SortItem>,
+        limit: PlanLimitNode,
+    ) -> Result<(LogicalPlanNode, Option<TypedExpr>)> {
         let mut items = pass_through(&plan_output_columns(&input)?);
         let mut kept = Vec::new();
         let offset = limit.offset.unwrap_or(0);
         if offset > 0 {
-            let call = window_call("row_number", &self.lateral.row_number, keys, &order);
+            let call = window_call("row_number", &self.bindings.row_number, keys, &order);
             let row = self.item("__lateral_position", call);
             kept.push(self.at_most(position(offset.saturating_add(1)), item_ref(&row)));
             items.push(row);
@@ -232,28 +269,28 @@ impl LateralPlanner<'_> {
         if let Some(rows) = limit.limit {
             // Rows equal to the last one have its rank or a smaller one.
             let call = if limit.with_ties {
-                window_call("rank", &self.lateral.rank, keys, &order)
+                window_call("rank", &self.bindings.rank, keys, &order)
             } else {
-                window_call("row_number", &self.lateral.row_number, keys, &order)
+                window_call("row_number", &self.bindings.row_number, keys, &order)
             };
             let row = self.item("__lateral_position", call);
             kept.push(self.at_most(item_ref(&row), position(rows.saturating_add(offset))));
             items.push(row);
         }
         let ranked = build_window_and_project(input, items, self.factory, self.control)?;
-        Ok(filtered(ranked, conjunction(kept)))
+        Ok((ranked, conjunction(kept)))
     }
 
     fn at_most(&self, left: TypedExpr, right: TypedExpr) -> Predicate {
         Predicate {
-            expr: typed_call(self.lateral.at_most.clone(), vec![left, right]),
+            expr: typed_call(self.bindings.at_most.clone(), vec![left, right]),
             volatile: false,
         }
     }
 }
 
 pub(super) fn keeps_first_row(limit: &PlanLimitNode) -> bool {
-    limit.offset.unwrap_or(0) == 0
+    limit.offset.unwrap_or(0) == 0 && limit.limit != Some(0)
 }
 
 /// Whether `plan` only projects and limits an expansion of left arrays.
@@ -270,7 +307,7 @@ pub(super) fn expands_left(plan: &LogicalPlanNode, left_ids: &HashSet<ColumnId>)
 }
 
 /// The input of `limit` and the order that the limit reads.
-fn ordered_input(
+pub(super) fn ordered_input(
     input: LogicalPlanNode,
     limit: &PlanLimitNode,
 ) -> (LogicalPlanNode, Vec<SortItem>) {

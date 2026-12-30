@@ -109,9 +109,7 @@ SELECT abs(a), sum(b) FROM (VALUES (-1, 10), (1, 20)) AS t(a, b) GROUP BY AUTO O
 SELECT b, row_number() OVER (ORDER BY a) FROM (VALUES (-1, 10), (1, 20)) AS t(a, b) GROUP BY AUTO;
 
 -- query 25
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- NovaRocks does not accept a subquery as a grouping key.
-SELECT a, (SELECT 1), sum(b) FROM (VALUES (-1, 10), (1, 20)) AS t(a, b) GROUP BY AUTO;
+SELECT a, (SELECT 1) AS one, sum(b) AS s FROM (VALUES (-1, 10), (1, 20)) AS t(a, b) GROUP BY AUTO ORDER BY a;
 
 -- query 26
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR

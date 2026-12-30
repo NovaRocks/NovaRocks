@@ -151,3 +151,17 @@ k	v
 k	v
 1	10
 2	20
+
+-- query 39
+-- types	bigint	boolean
+v	hit
+10	false
+20	false
+30	false
+
+-- query 40
+-- types	bigint
+v
+10
+20
+30

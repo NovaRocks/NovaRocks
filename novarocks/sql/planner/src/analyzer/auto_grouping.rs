@@ -23,10 +23,8 @@ use novarocks_sql_parser::Span;
 use novarocks_sql_parser::ast;
 
 use super::scope::AnalyzerScope;
-use super::{
-    AnalyzerContext, OutputColumn, ProjectItem, contains_subquery_placeholder, group_key_type_error,
-};
-use crate::analysis::{ApplyClause, ExprKind, ResolvedSelect, TypedExpr, any_expression};
+use super::{AnalyzerContext, OutputColumn, ProjectItem, group_key_type_error};
+use crate::analysis::{ExprKind, TypedExpr, any_expression};
 use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
 
 /// The outputs of a SELECT list, their columns and their source ranges.
@@ -101,12 +99,6 @@ impl AnalyzerContext<'_> {
                     *span,
                 ));
             }
-            if contains_subquery_placeholder(&item.expr) {
-                return Err(AnalyzeError::unsupported_query_shape(
-                    "subquery is not supported in GROUP BY",
-                    *span,
-                ));
-            }
             if let Some(error) = group_key_type_error(keys.len(), &item.expr.value_type, *span) {
                 return Err(error);
             }
@@ -142,52 +134,6 @@ impl AnalyzerContext<'_> {
             return Ok(());
         };
         self.check_grouped_window_inputs(expr, &keys, span, true)
-    }
-
-    /// The same rule for what a subquery after grouping reads from this SELECT.
-    pub(super) fn check_auto_grouped_subqueries(
-        &self,
-        select: &ResolvedSelect,
-        span: Span,
-    ) -> Result<(), AnalyzeError> {
-        let Some(keys) = self.auto_grouped_inputs() else {
-            return Ok(());
-        };
-        let scalar = select.apply_specs.iter().map(|spec| {
-            (
-                spec.clause,
-                spec.mark_probe.as_ref(),
-                &spec.correlation_column_ids,
-            )
-        });
-        let predicate = select.predicate_apply_specs.iter().map(|spec| {
-            (
-                spec.clause,
-                spec.in_lhs.as_ref(),
-                &spec.correlation_column_ids,
-            )
-        });
-        for (clause, probe, correlated) in scalar.chain(predicate) {
-            if !matches!(clause, ApplyClause::Having | ApplyClause::Projection) {
-                continue;
-            }
-            if let Some(probe) = probe {
-                self.check_grouped_window_inputs(probe, &keys, span, true)?;
-            }
-            for id in correlated {
-                self.check_control()?;
-                if !keys.iter().any(|key| {
-                    matches!(&key.kind, ExprKind::ColumnRef { column_id, .. } if column_id == id)
-                }) {
-                    return Err(AnalyzeError::at(
-                        AnalyzeErrorKind::ExpressionNotAggregate,
-                        "A subquery reads a column that does not appear in GROUP BY clause",
-                        span,
-                    ));
-                }
-            }
-        }
-        Ok(())
     }
 
     fn auto_grouped_inputs(&self) -> Option<Vec<TypedExpr>> {

@@ -47,12 +47,13 @@ SELECT count(*) AS snaps_before_merge
 FROM ${case_db}."t_merge_target$snapshots";
 
 -- query 3
--- @skip_result_check=true
+-- @expect_update_count=2
 MERGE INTO ${case_db}.t_merge_target AS t
   USING ${case_db}.t_merge_source AS s
-  ON t.city_id = s.city_id
-  WHEN MATCHED THEN UPDATE SET population = s.population, city = s.city
-  WHEN NOT MATCHED THEN INSERT (city_id, population, city) VALUES (s.city_id, s.population, s.city);
+  ON t.city_id = s.city_id AND s.city_id IN (VALUES 2,2,3)
+  WHEN MATCHED AND t.population IN (VALUES 200) THEN UPDATE SET population = s.population, city = s.city
+  WHEN MATCHED THEN DELETE
+  WHEN NOT MATCHED AND EXISTS (SELECT 1 FROM (VALUES 3) r(k) WHERE k=s.city_id) THEN INSERT (city_id, population, city) VALUES (s.city_id, s.population, s.city);
 
 -- query 4
 -- Atomicity proof: the MATCHED UPDATE and NOT-MATCHED INSERT fold into a

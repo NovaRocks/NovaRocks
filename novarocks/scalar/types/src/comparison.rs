@@ -427,12 +427,17 @@ impl JoinKeyMatch {
         matches!(self, Self::Grouping | Self::VariantV1)
     }
 
-    /// A scalar hash mark needs exact true matches and a separate SQL NULL fact.
+    /// A membership index hashes one complete key using identity. The probe
+    /// handles top-level NULL separately and applies its member predicate to
+    /// candidates. This does not grant ordinary JOIN equality to these keys.
     pub fn supports_hash_mark(self, input: &crate::FunctionValueType) -> bool {
         match self {
             Self::Grouping => {
-                input.data_type() == &DataType::Binary
-                    && input.logical_type() == ValueLogicalType::Physical
+                let Ok(validated) = KeyRelation::Identical
+                    .validate_type_observed(input.value_type(), |_| {
+                        Ok::<_, std::convert::Infallible>(())
+                    });
+                validated.is_ok()
             }
             Self::VariantV1 => self.supports_typed(input, false),
             Self::IeeeFloat | Self::JsonCanonical => false,
@@ -514,7 +519,7 @@ mod tests {
     use super::OrderedComparisonAlgorithm;
 
     #[test]
-    fn hash_mark_requires_the_signed_scalar_key_domain() {
+    fn hash_mark_requires_a_complete_typed_identity_domain() {
         use super::JoinKeyMatch;
         use crate::{FunctionValueType, ValueLogicalType};
 

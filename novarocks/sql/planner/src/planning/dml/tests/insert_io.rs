@@ -171,11 +171,10 @@ fn negotiate(needs: &[ConnectorReadNeed]) -> Vec<ConnectorReadFact> {
 #[test]
 fn policy_only_domains_are_not_public_even_after_exact_read_negotiation() {
     for policy in [
-        "id IN (SELECT id FROM lakehouse.dst.permitted)",
+        "id IN (SELECT id FROM lakehouse.dst.permitted WHERE id = 19)",
         "id IN (SELECT id FROM lakehouse.dst.permitted WHERE id < 19)",
     ] {
-        // Membership can introduce additional null checks. A condition on
-        // any of those scans is still derived from the target policy.
+        // Both point and range constraints belong to the target policy.
         let (source, needs) = prepare("VALUES (1)", Some(policy));
         assert!(!needs.is_empty());
         for need in &needs {
@@ -210,6 +209,11 @@ fn only_reachable_source_scans_contribute_inputs_to_insert_io() {
             "SELECT id FROM system.runtime.fixture",
             None,
             Some(("system", "runtime", "fixture")),
+        ),
+        (
+            "VALUES (1)",
+            Some("id IN (SELECT id FROM lakehouse.dst.permitted)"),
+            Some(("lakehouse", "dst", "permitted")),
         ),
         (
             "VALUES (1)",

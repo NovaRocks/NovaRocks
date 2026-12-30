@@ -118,9 +118,9 @@ fn join_probe_owned_actual_sql_compiler_every_callback_preserves_three_causes() 
         }
     }
     let functions = installed_builtin_owner_catalogue();
-    let source = sources(true).remove(0);
-    let package = source_packages(&source)
-        .into_iter()
+    let package = sources(true)
+        .iter()
+        .flat_map(source_packages)
         .find(|(_, package)| {
             package.cuts().runtime_filters.iter().any(|filter| {
                 filter

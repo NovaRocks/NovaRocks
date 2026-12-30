@@ -415,6 +415,12 @@ impl BridgeCtx<'_> {
             }
             Operator::PhysicalNestLoopJoin(op) => {
                 Ok(PhysicalPlanKind::NestLoopJoin(PhysicalNestLoopJoinNode {
+                    member: op
+                        .member
+                        .map(|member| {
+                            member.try_map(|expr| materialize(self.scalars, expr, self.control))
+                        })
+                        .transpose()?,
                     join_type: op.join_type,
                     condition: op
                         .condition

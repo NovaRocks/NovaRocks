@@ -118,9 +118,6 @@ pub(crate) fn unsupported_predicate_reason(node: &ast::PredicatedExpr) -> Option
             _ => Some("IN predicates require a nonempty value list or a subquery"),
         },
         ast::Predicate::Overlaps(_) => Some("OVERLAPS predicates are not supported"),
-        ast::Predicate::QuantifiedComparison(_) => {
-            Some("quantified comparison predicates are not supported")
-        }
         ast::Predicate::Match(_) => Some("MATCH predicates are not supported"),
         _ => None,
     }
@@ -158,7 +155,7 @@ pub(crate) fn unsupported_control_expression_reason(
 ) -> Option<&'static str> {
     let clauses = match expression {
         ast::Expr::SearchedCase(case) => Some(case.when_clauses.as_slice()),
-        ast::Expr::SimpleCase(case) => Some(case.when_clauses.as_slice()),
+
         ast::Expr::Unique(_) => return Some("UNIQUE subquery predicates are not supported"),
         ast::Expr::WindowOperation(_) => return Some("window operations are not supported"),
         ast::Expr::FunctionCall(call) => {
@@ -266,10 +263,13 @@ impl<'a> super::AnalyzerContext<'a> {
                 ast::Expr::Unary(unary) => {
                     matches!(unary.expression.as_ref(), ast::Expr::Exists(_))
                 }
-                ast::Expr::Predicated(node) => matches!(
-                    &node.predicate,
-                    ast::Predicate::In(input) if matches!(input.value_list, ast::Expr::Subquery(_))
-                ),
+                ast::Expr::Predicated(node) => {
+                    matches!(&node.predicate, ast::Predicate::QuantifiedComparison(_))
+                        || matches!(
+                            &node.predicate,
+                            ast::Predicate::In(input) if matches!(input.value_list, ast::Expr::Subquery(_))
+                        )
+                }
                 _ => false,
             };
             if relation {
@@ -500,7 +500,7 @@ impl<'a> super::AnalyzerContext<'a> {
 
             ast::Expr::Unary(unary) if matches!(unary.operator, ast::UnaryOperator::Not) => {
                 if let ast::Expr::Exists(exists) = unary.expression.as_ref() {
-                    return self.analyze_exists(exists, true);
+                    return self.analyze_exists(exists, true, scope);
                 }
                 let operand = self.analyze_expr(&unary.expression, scope)?;
                 self.analyze_boolean_not(operand, unary.span)
@@ -610,35 +610,19 @@ impl<'a> super::AnalyzerContext<'a> {
                 let base = self.analyze_expr(&node.base, scope)?;
                 self.analyze_subscript(base, &node.index, scope, node.span)
             }
-            ast::Expr::Exists(exists) => self.analyze_exists(exists, false),
+            ast::Expr::Exists(exists) => self.analyze_exists(exists, false, scope),
             ast::Expr::Unique(node) => Err(AnalyzeError::unsupported_expression(
                 "UNIQUE subquery predicates are not supported",
                 node.span,
             )),
 
-            // Scalar subquery: (SELECT ...)
-            ast::Expr::Subquery(subquery) => {
-                let id = self.alloc_subquery_id();
-                let value_type = self.infer_scalar_subquery_value_type(&subquery.query, scope)?;
-                let data_type = value_type.data_type().clone();
-                let kind = SubqueryKind::Scalar;
-                self.collected_subqueries.borrow_mut().push(SubqueryInfo {
-                    id,
-                    kind: kind.clone(),
-                    subquery: subquery.query.clone(),
-                    data_type: data_type.clone(),
-                    in_expr: None,
-                });
-                Ok(TypedExpr {
-                    kind: ExprKind::SubqueryPlaceholder {
-                        id,
-                        kind,
-                        data_type: data_type.clone(),
-                    },
-                    value_type,
-                })
-            }
-
+            ast::Expr::Subquery(subquery) => self.bind_subquery(
+                &subquery.query,
+                scope,
+                SubqueryKind::Scalar,
+                None,
+                subquery.span,
+            ),
             other => Err(AnalyzeError::unsupported_expression(
                 format!(
                     "unsupported expression: {}",
@@ -789,43 +773,6 @@ impl<'a> super::AnalyzerContext<'a> {
             1 => Ok(values.remove(0)),
             _ => self.bind_syntax_scalar("row", NodeShape::SubqueryRow(&names), values, span),
         }
-    }
-
-    fn infer_scalar_subquery_value_type(
-        &self,
-        subquery: &ast::Query,
-        outer_scope: &AnalyzerScope,
-    ) -> Result<novarocks_scalar_types::FunctionValueType, AnalyzeError> {
-        let (query, _) = self.inspect_subquery(subquery, outer_scope)?;
-        let value = self.scalar_subquery_result(&query, subquery.span)?;
-        Ok(value.value_type)
-    }
-
-    /// Analyzes a subquery only to look at the result. Its binding for the plan
-    /// follows later.
-    pub(super) fn inspect_subquery(
-        &self,
-        subquery: &ast::Query,
-        outer_scope: &AnalyzerScope,
-    ) -> Result<(crate::analysis::ResolvedQuery, AnalyzerScope), AnalyzeError> {
-        // `analyze_query` re-enters `analyze_select` which calls
-        // `rewrite_subqueries` whenever `collected_subqueries` is non-empty.
-        // That rewrite *drains* the shared `collected_subqueries` vec, so any
-        // outer-query subqueries collected before us would be lost. Isolate
-        // the inference pass from that outer collection: a derived FROM
-        // SELECT must not rewrite an earlier sibling's outer subquery using
-        // its own local scope. Restore the complete collection on every exit.
-        let saved_collected: Vec<SubqueryInfo> =
-            std::mem::take(&mut *self.collected_subqueries.borrow_mut());
-        let saved_next_subquery_id = self.next_subquery_id.get();
-        let saved_cte_registry = self.cte_registry.borrow().clone();
-        let inspected = self.analyze_query_with_outer_scope_inner(subquery, outer_scope);
-        *self.collected_subqueries.borrow_mut() = saved_collected;
-        self.next_subquery_id.set(saved_next_subquery_id);
-        self.cte_registry
-            .borrow_mut()
-            .clone_from(&saved_cte_registry);
-        inspected
     }
 
     fn analyze_compound_identifier(
@@ -1030,23 +977,35 @@ impl<'a> super::AnalyzerContext<'a> {
         if let Some(reason) = unsupported_predicate_reason(node) {
             return Err(AnalyzeError::unsupported_expression(reason, node.span));
         }
-        let value = &node.value;
-        let span = node.span;
-        match &node.predicate {
-            ast::Predicate::Comparison(predicate) => self.analyze_comparison_predicate(
+        let typed = self.analyze_expr(&node.value, scope)?;
+        self.bind_predicate(&node.value, typed, &node.predicate, node.span, scope)
+    }
+
+    fn bind_predicate(
+        &self,
+        value: &ast::Expr,
+        typed: TypedExpr,
+        predicate: &ast::Predicate,
+        span: Span,
+        scope: &AnalyzerScope,
+    ) -> Result<TypedExpr, AnalyzeError> {
+        match predicate {
+            ast::Predicate::Comparison(predicate) => self.comparison_with_value(
                 value,
+                typed,
                 novarocks_expression::typing::syntax_comparison(predicate.operator),
                 &predicate.right,
                 scope,
             ),
-            ast::Predicate::DistinctFrom(predicate) => self.analyze_comparison_predicate(
+            ast::Predicate::DistinctFrom(predicate) => self.comparison_with_value(
                 value,
+                typed,
                 novarocks_expression::typing::syntax_distinct_from(predicate.negated),
                 &predicate.right,
                 scope,
             ),
             ast::Predicate::IsNull(predicate) => {
-                let inner = self.analyze_expr(value, scope)?;
+                let inner = typed;
                 let (value_type, mut children) =
                     self.type_value_node(NodeShape::IsNull, vec![inner], span)?;
                 Ok(TypedExpr {
@@ -1061,7 +1020,7 @@ impl<'a> super::AnalyzerContext<'a> {
             }
             ast::Predicate::BooleanTest(predicate) => {
                 let inner = self.require_boolean(
-                    self.analyze_expr(value, scope)?,
+                    typed,
                     value.span(),
                     "Boolean test operand must be BOOLEAN",
                 )?;
@@ -1096,41 +1055,46 @@ impl<'a> super::AnalyzerContext<'a> {
                 }
             }
             ast::Predicate::Between(predicate) => {
-                self.analyze_between_predicate(value, predicate, span, scope)
+                self.analyze_between_predicate(typed, predicate, span, scope)
             }
-            ast::Predicate::Like(predicate) => self.analyze_like_predicate(value, predicate, scope),
+            ast::Predicate::Like(predicate) => {
+                self.analyze_like_predicate(value, typed, predicate, scope)
+            }
             ast::Predicate::In(predicate) => match &predicate.value_list {
                 ast::Expr::InList(list) => self.analyze_in_list_predicate(
-                    value,
+                    typed,
                     &list.values,
                     predicate.negated,
                     span,
                     scope,
                 ),
-                ast::Expr::Subquery(subquery) => self.analyze_in_subquery_predicate(
-                    value,
+                ast::Expr::Subquery(subquery) => self.bind_subquery(
                     &subquery.query,
-                    predicate.negated,
                     scope,
+                    SubqueryKind::InSubquery {
+                        negated: predicate.negated,
+                    },
+                    Some((value, typed)),
+                    span,
                 ),
                 _ => unreachable!("the IN profile is checked before child analysis"),
             },
-            ast::Predicate::Overlaps(_)
-            | ast::Predicate::QuantifiedComparison(_)
-            | ast::Predicate::Match(_) => {
+            ast::Predicate::QuantifiedComparison(predicate) => {
+                self.analyze_quantified(value, typed, predicate, scope, span)
+            }
+            ast::Predicate::Overlaps(_) | ast::Predicate::Match(_) => {
                 unreachable!("unsupported predicate profiles are rejected before child analysis")
             }
         }
     }
     fn analyze_in_list_predicate(
         &self,
-        value: &ast::Expr,
+        mut expr_typed: TypedExpr,
         values: &[ast::Expr],
         negated: bool,
         span: Span,
         scope: &AnalyzerScope,
     ) -> Result<TypedExpr, AnalyzeError> {
-        let mut expr_typed = self.analyze_expr(value, scope)?;
         let mut list_typed = Vec::with_capacity(values.len());
         for item in values {
             let item_typed = self.analyze_expr(item, scope)?;
@@ -1229,12 +1193,11 @@ impl<'a> super::AnalyzerContext<'a> {
 
     fn analyze_between_predicate(
         &self,
-        value: &ast::Expr,
+        expr_typed: TypedExpr,
         predicate: &ast::BetweenPredicate,
         span: Span,
         scope: &AnalyzerScope,
     ) -> Result<TypedExpr, AnalyzeError> {
-        let expr_typed = self.analyze_expr(value, scope)?;
         let low_typed = self.analyze_expr(&predicate.min, scope)?;
         let high_typed = self.analyze_expr(&predicate.max, scope)?;
         for (left, right) in [
@@ -1247,6 +1210,7 @@ impl<'a> super::AnalyzerContext<'a> {
         let common =
             self.require_common_trino_type(&expr_typed.value_type, &low_typed.value_type, span)?;
         let common = self.require_common_trino_type(&common, &high_typed.value_type, span)?;
+        self.require_orderable_comparison(&common, span)?;
         let cast = |operand: TypedExpr| self.coerce_common_value(operand, &common, span);
         let expr_typed = cast(expr_typed)?;
         let low_typed = cast(low_typed)?;
@@ -1308,6 +1272,7 @@ impl<'a> super::AnalyzerContext<'a> {
     fn analyze_like_predicate(
         &self,
         value: &ast::Expr,
+        typed: TypedExpr,
         predicate: &ast::LikePredicate,
         scope: &AnalyzerScope,
     ) -> Result<TypedExpr, AnalyzeError> {
@@ -1315,8 +1280,7 @@ impl<'a> super::AnalyzerContext<'a> {
             CharacterKind, FunctionValueType, ValueKind, ValueLogicalType,
         };
 
-        let operand = |syntax: &ast::Expr| {
-            let expr = self.analyze_expr(syntax, scope)?;
+        let operand = |syntax: &ast::Expr, expr: TypedExpr| {
             if is_strict_null_value_type(&expr.value_type) {
                 self.cast_to_value_type(
                     expr,
@@ -1337,7 +1301,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 ))
             }
         };
-        let mut expr_typed = operand(value)?;
+        let mut expr_typed = operand(value, typed)?;
         let varchar = FunctionValueType::new(DataType::Utf8View, false);
         if let ValueKind::BoundedCharacter(character) = expr_typed.value_type.value_type().kind()
             && character.kind() == CharacterKind::Char
@@ -1360,13 +1324,20 @@ impl<'a> super::AnalyzerContext<'a> {
                 self.constant_policy,
             )?;
         }
-        let pattern_typed = operand(&predicate.pattern)?;
+        let pattern_typed = operand(
+            &predicate.pattern,
+            self.analyze_expr(&predicate.pattern, scope)?,
+        )?;
         let mut args = vec![
             self.coerce_common_value(expr_typed, &varchar, value.span())?,
             self.coerce_common_value(pattern_typed, &varchar, predicate.pattern.span())?,
         ];
         if let Some(escape) = &predicate.escape {
-            args.push(self.coerce_common_value(operand(escape)?, &varchar, escape.span())?);
+            args.push(self.coerce_common_value(
+                operand(escape, self.analyze_expr(escape, scope)?)?,
+                &varchar,
+                escape.span(),
+            )?);
         }
         let operator = novarocks_scalar_types::OperatorFunction::Like;
         let call = self.type_scalar_call(NodeShape::Operator(operator), args, predicate.span)?;
@@ -1391,74 +1362,52 @@ impl<'a> super::AnalyzerContext<'a> {
         ))
     }
 
-    /// Borrow only the old positional tuple profile; field names never grant
-    /// multi-column IN or higher-order map coercion.
-    pub(super) fn anonymous_row<'e>(
+    fn analyze_quantified(
         &self,
-        expression: &'e ast::Expr,
-    ) -> Result<Option<&'e ast::RowExpr>, AnalyzeError> {
-        let ast::Expr::Row(row) = expression else {
-            return Ok(None);
+        syntax: &ast::Expr,
+        value: TypedExpr,
+        predicate: &ast::QuantifiedComparisonPredicate,
+        scope: &AnalyzerScope,
+        span: Span,
+    ) -> Result<TypedExpr, AnalyzeError> {
+        let ast::Expr::Subquery(query) = &predicate.subquery else {
+            return Err(AnalyzeError::unsupported_expression(
+                "Expected subquery in quantified comparison",
+                span,
+            ));
         };
-        for field in &row.fields {
-            self.check_control()?;
-            if field.name.is_some() {
-                return Ok(None);
-            }
-        }
-        Ok(Some(row))
+        self.bind_subquery(
+            &query.query,
+            scope,
+            SubqueryKind::Quantified {
+                operator: predicate.operator,
+                quantifier: predicate.quantifier,
+            },
+            Some((syntax, value)),
+            span,
+        )
     }
 
-    fn analyze_in_subquery_predicate(
-        &self,
-        value: &ast::Expr,
-        query: &ast::Query,
-        negated: bool,
-        scope: &AnalyzerScope,
-    ) -> Result<TypedExpr, AnalyzeError> {
-        // Multi-column LHS `(a, b) IN (SELECT c, d FROM ...)` arrives
-        // here wrapped as `Expr::Row(...)` (or `Expr::Nested(Row(...))`).
-        // The whole tuple is not a single scalar expression — the
-        // analyzer's catch-all rejects it as "unsupported expression".
-        // `subquery_rewrite::rewrite_in_subquery` handles the
-        // decomposition (per-column equi-join) downstream, so just
-        // probe JSON only for a single-column LHS.
-        let lhs_is_tuple = self.anonymous_row(value)?.is_some();
-        let mut nullable_mark = false;
-        if !lhs_is_tuple {
-            let in_expr_typed = self.analyze_expr(value, scope)?;
-            nullable_mark = is_json_in_subquery_operand(&in_expr_typed, scope)
-                || crate::common::binary_operator::uses_structural_comparison(
-                    in_expr_typed.value_type.value_type(),
-                )
-                || in_expr_typed.value_type.logical_type()
-                    == novarocks_scalar_types::ValueLogicalType::Variant
-                || is_strict_null_value_type(&in_expr_typed.value_type);
-        }
-        let id = self.alloc_subquery_id();
-        let kind = SubqueryKind::InSubquery { negated };
-        self.collected_subqueries.borrow_mut().push(SubqueryInfo {
-            id,
-            kind: kind.clone(),
-            subquery: ast::AstBox::new(query.clone()),
-            data_type: DataType::Boolean,
-            in_expr: Some(Box::new(value.clone())),
-        });
-        Ok(TypedExpr {
-            kind: ExprKind::SubqueryPlaceholder {
-                id,
-                kind,
-                data_type: DataType::Boolean,
-            },
-            value_type: novarocks_scalar_types::FunctionValueType::new(
-                DataType::Boolean,
-                nullable_mark,
-            ),
-        })
-    }
     pub(super) fn analyze_comparison_predicate(
         &self,
         left: &ast::Expr,
+        operator: novarocks_scalar_types::OperatorFunction,
+        right: &ast::Expr,
+        scope: &AnalyzerScope,
+    ) -> Result<TypedExpr, AnalyzeError> {
+        self.comparison_with_value(
+            left,
+            self.analyze_expr(left, scope)?,
+            operator,
+            right,
+            scope,
+        )
+    }
+
+    fn comparison_with_value(
+        &self,
+        left: &ast::Expr,
+        left_typed: TypedExpr,
         operator: novarocks_scalar_types::OperatorFunction,
         right: &ast::Expr,
         scope: &AnalyzerScope,
@@ -1476,7 +1425,6 @@ impl<'a> super::AnalyzerContext<'a> {
             ))
         };
         let op = crate::common::binary_operator::comparison_op(operator);
-        let left_typed = self.analyze_expr(left, scope)?;
         let right_typed = self.analyze_expr(right, scope)?;
         let op_sym = match op {
             BinOp::Eq => "=",
@@ -1494,33 +1442,24 @@ impl<'a> super::AnalyzerContext<'a> {
             op_sym,
             left.span(),
         )?;
-        // Ordering operators (`<`, `<=`, `>`, `>=`) are undefined on
-        // ARRAY / MAP / STRUCT values in standalone SQL. Keep equality
-        // and null-safe equality on ARRAY available, but reject
-        // ordering predicates at analysis time so join predicates fail
-        // before reaching execution.
-        let is_ordering_op = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
         let has_temporal = left_typed.value_type.value_type().temporal().is_some()
             || right_typed.value_type.value_type().temporal().is_some();
-        if is_ordering_op && !has_temporal {
-            let unsupported_complex_kind = |dt: &DataType| match dt {
-                DataType::List(_) | DataType::LargeList(_) | DataType::FixedSizeList(_, _) => {
-                    Some("ARRAY")
-                }
-                DataType::Map(_, _) => Some("MAP"),
-                DataType::Struct(_) => Some("STRUCT"),
-                _ => None,
-            };
-            if let Some(kind) = unsupported_complex_kind(left_typed.value_type.data_type())
-                .or_else(|| unsupported_complex_kind(right_typed.value_type.data_type()))
-            {
-                return Err(AnalyzeError::invalid_argument(
-                    format!(
-                        "comparison operator `{op_sym}` does not support binary predicate operation on {kind} values"
-                    ),
-                    left.span(),
-                ));
-            }
+        if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+            && !has_temporal
+            && [&left_typed, &right_typed]
+                .iter()
+                .any(|arg| data_type_is_complex(arg.value_type.data_type()))
+        {
+            let common = self.require_common_trino_type(
+                &left_typed.value_type,
+                &right_typed.value_type,
+                left.span(),
+            )?;
+            self.require_orderable_comparison(&common, left.span())?;
+            return bind(
+                self.coerce_common_value(left_typed, &common, left.span())?,
+                self.coerce_common_value(right_typed, &common, right.span())?,
+            );
         }
         // Reject comparisons between complex types whose element /
         // entry / field layouts are fundamentally incompatible.
@@ -1572,17 +1511,22 @@ impl<'a> super::AnalyzerContext<'a> {
         ))
     }
 
-    pub(super) fn analyze_subquery_equality(
+    fn require_orderable_comparison(
         &self,
-        left: TypedExpr,
-        right: TypedExpr,
+        ty: &novarocks_scalar_types::FunctionValueType,
         span: Span,
-    ) -> Result<TypedExpr, AnalyzeError> {
-        let operator = crate::common::binary_operator::subquery_equality(
-            left.value_type.data_type(),
-            right.value_type.data_type(),
-        );
-        self.analyze_binary_operator(operator, left, right, span)
+    ) -> Result<(), AnalyzeError> {
+        if data_type_is_complex(ty.data_type())
+            && !novarocks_scalar_types::is_orderable_observed(ty.value_type(), |_| {
+                self.check_control()
+            })?
+        {
+            return Err(AnalyzeError::type_mismatch(
+                "Comparison operands are not orderable",
+                span,
+            ));
+        }
+        Ok(())
     }
 
     /// Analyze original logical terms in source order, then balance only the
@@ -1688,6 +1632,7 @@ impl<'a> super::AnalyzerContext<'a> {
         &self,
         exists: &ast::ExistsExpr,
         negated: bool,
+        scope: &AnalyzerScope,
     ) -> Result<TypedExpr, AnalyzeError> {
         self.check_control()?;
         let ast::Expr::Subquery(subquery) = &exists.subquery else {
@@ -1696,23 +1641,13 @@ impl<'a> super::AnalyzerContext<'a> {
                 exists.span,
             ));
         };
-        let id = self.alloc_subquery_id();
-        let kind = SubqueryKind::Exists { negated };
-        self.collected_subqueries.borrow_mut().push(SubqueryInfo {
-            id,
-            kind: kind.clone(),
-            subquery: subquery.query.clone(),
-            data_type: DataType::Boolean,
-            in_expr: None,
-        });
-        Ok(TypedExpr {
-            kind: ExprKind::SubqueryPlaceholder {
-                id,
-                kind,
-                data_type: DataType::Boolean,
-            },
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
-        })
+        self.bind_subquery(
+            &subquery.query,
+            scope,
+            SubqueryKind::Exists { negated },
+            None,
+            exists.span,
+        )
     }
 
     /// Analyze a CASE expression.
@@ -1737,15 +1672,25 @@ impl<'a> super::AnalyzerContext<'a> {
         if let Some(otherwise) = else_result {
             children.push(self.analyze_expr(otherwise, scope)?);
         }
+        self.searched_result(clauses.len(), else_result.is_some(), children, span)
+    }
+
+    fn searched_result(
+        &self,
+        when_count: usize,
+        has_else: bool,
+        children: Vec<TypedExpr>,
+        span: Span,
+    ) -> Result<TypedExpr, AnalyzeError> {
         let (value_type, mut children) = self.type_value_node(
             NodeShape::SearchedCase {
-                when_count: clauses.len(),
-                has_else: else_result.is_some(),
+                when_count,
+                has_else,
             },
             children,
             span,
         )?;
-        let else_expr = else_result.map(|_| {
+        let else_expr = has_else.then(|| {
             novarocks_sql_parser::ast::AstBox::new(
                 children.pop().expect("searched CASE has an ELSE"),
             )
@@ -1770,6 +1715,95 @@ impl<'a> super::AnalyzerContext<'a> {
         })
     }
 
+    /// Relational probes live outside the CASE expression. A shared subject
+    /// is projected by their first consumer. Scalar-only predicates use Let.
+    fn extended_case(
+        &self,
+        syntax: &ast::Expr,
+        clauses: &[ast::WhenClause],
+        otherwise: Option<&ast::Expr>,
+        scope: &AnalyzerScope,
+        span: Span,
+    ) -> Result<TypedExpr, AnalyzeError> {
+        let subject = self.analyze_expr(syntax, scope)?;
+        let field = self.hidden_field("__case_operand", subject.value_type.clone());
+        let mut children = Vec::new();
+        let mut owner = None;
+        for clause in clauses {
+            let test = match &clause.match_value {
+                ast::WhenMatch::Operand(rhs) => self.comparison_with_value(
+                    syntax,
+                    field.column_ref(),
+                    novarocks_scalar_types::OperatorFunction::Equal,
+                    rhs,
+                    scope,
+                )?,
+                ast::WhenMatch::Partial(predicate) => {
+                    let node = ast::PredicatedExpr {
+                        value: syntax.clone(),
+                        predicate: predicate.clone(),
+                        span: clause.span,
+                    };
+                    if let Some(reason) = unsupported_predicate_reason(&node) {
+                        return Err(AnalyzeError::unsupported_expression(reason, clause.span));
+                    }
+                    let test = self.bind_predicate(
+                        syntax,
+                        field.column_ref(),
+                        predicate,
+                        clause.span,
+                        scope,
+                    )?;
+                    if matches!(predicate, ast::Predicate::QuantifiedComparison(_))
+                        || matches!(predicate,ast::Predicate::In(p) if matches!(p.value_list,ast::Expr::Subquery(_)))
+                    {
+                        owner.get_or_insert(self.collected_subqueries.borrow().len() - 1);
+                    }
+                    test
+                }
+            };
+            children.push(test);
+            children.push(self.analyze_expr(&clause.result, scope)?);
+        }
+        if let Some(value) = otherwise {
+            children.push(self.analyze_expr(value, scope)?);
+        }
+        let mut body = self.searched_result(clauses.len(), otherwise.is_some(), children, span)?;
+        if let Some(index) = owner {
+            let mut occurrences = self.collected_subqueries.borrow_mut();
+            let SubqueryOperation::Compare(comparison) = &mut occurrences[index].bound.operation
+            else {
+                return Err(AnalyzeError::internal("missing CASE probe"));
+            };
+            comparison.shared = Some(AnalyzedProjectItem {
+                expr: subject,
+                output_column_id: field.column_id,
+                output_name: field.name,
+            });
+            return Ok(body);
+        }
+        let binding = self
+            .factory
+            .borrow_mut()
+            .create_local_binding()
+            .ok_or_else(|| AnalyzeError::internal("lexical binding identities exhausted"))?;
+        crate::analysis::walk::rewrite_expression(&mut body, &mut |expr| {
+            if matches!(expr.kind,ExprKind::ColumnRef {column_id,..} if column_id==field.column_id)
+            {
+                expr.kind = ExprKind::LocalValue(binding);
+            }
+            true
+        });
+        Ok(TypedExpr {
+            value_type: body.value_type.clone(),
+            kind: ExprKind::Let {
+                binding,
+                initializer: ast::AstBox::new(subject),
+                body: ast::AstBox::new(body),
+            },
+        })
+    }
+
     fn analyze_case(
         &self,
         operand: Option<&ast::Expr>,
@@ -1778,6 +1812,13 @@ impl<'a> super::AnalyzerContext<'a> {
         scope: &AnalyzerScope,
         span: Span,
     ) -> Result<TypedExpr, AnalyzeError> {
+        if let Some(syntax) = operand
+            && clauses
+                .iter()
+                .any(|c| matches!(c.match_value, ast::WhenMatch::Partial(_)))
+        {
+            return self.extended_case(syntax, clauses, else_result, scope, span);
+        }
         let mut operand_typed = match operand {
             Some(e) => Some(Box::new(self.analyze_expr(e, scope)?)),
             None => None,
@@ -1926,7 +1967,7 @@ impl<'a> super::AnalyzerContext<'a> {
         )
     }
 
-    fn bind_syntax_scalar(
+    pub(super) fn bind_syntax_scalar(
         &self,
         name: &str,
         shape: NodeShape<'_>,
@@ -2153,24 +2194,6 @@ impl<'a> super::AnalyzerContext<'a> {
                 }
                 if let Err(error) = self.analyzer.check_control() {
                     self.error = Some(error);
-                    return;
-                }
-                let relation_predicate = match expression {
-                    ast::Expr::Exists(_) => true,
-                    ast::Expr::Predicated(node) => matches!(
-                        &node.predicate,
-                        ast::Predicate::In(input) if matches!(input.value_list, ast::Expr::Subquery(_))
-                    ),
-                    _ => false,
-                };
-                if self.site == ScalarSite::AggregateFilter
-                    && relation_predicate
-                    && !self.analyzer.projects_aggregate_inputs()
-                {
-                    self.error = Some(AnalyzeError::unsupported_expression(
-                        "Relational EXISTS and IN subqueries are not supported in aggregate FILTER",
-                        expression.span(),
-                    ));
                     return;
                 }
                 let non_scalar = match expression {
@@ -3928,10 +3951,6 @@ fn check_comparison_domains(
     Ok(())
 }
 
-pub(super) fn is_json_in_subquery_operand(expr: &TypedExpr, _scope: &AnalyzerScope) -> bool {
-    expr.value_type.logical_type() == novarocks_scalar_types::ValueLogicalType::Json
-}
-
 fn in_predicate_type_error(left: &DataType, right: &DataType) -> String {
     if data_type_is_complex(left) && data_type_is_complex(right) {
         "of in predict are not compatible".to_string()
@@ -3980,24 +3999,6 @@ fn select_scalar_binding_with_catalog(
 ) -> Result<novarocks_functions::ResolvedFunctionBinding, AnalyzeError> {
     crate::analysis::select_scalar_function(function_catalog, name, args, constant_policy, control)
         .map_err(AnalyzeError::function_binding)
-}
-
-pub(super) fn resolve_scalar_binding_at(
-    finalizer: &super::BindingFinalizer<'_>,
-    name: &str,
-    args: &[TypedExpr],
-    span: Span,
-    constant_policy: novarocks_functions::ConstantValidation,
-) -> Result<crate::binding::SqlFunctionBinding, AnalyzeError> {
-    let binding = select_scalar_binding_with_catalog(
-        finalizer.catalog,
-        name,
-        args,
-        constant_policy,
-        finalizer.control,
-    )
-    .map_err(|error| error.at_type_mismatch(span))?;
-    finalizer.finish(binding, name, span)
 }
 
 fn finish_selected_scalar_call(

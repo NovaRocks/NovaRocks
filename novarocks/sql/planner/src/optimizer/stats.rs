@@ -313,13 +313,8 @@ pub(crate) fn derive_statistics(
                 child
             }
 
-            // Apply and IMV markers are eliminated by the rewrite stage before
+            // IMV markers are eliminated by the rewrite stage before
             // statistics derivation. Reaching here indicates a planner bug.
-            Operator::LogicalApply(_) => {
-                unreachable!(
-                    "Apply operator must be eliminated by SubqueryRewrite before statistics derivation"
-                )
-            }
             Operator::LogicalImvDelta(_) | Operator::LogicalImvVersion(_) => {
                 unreachable!(
                     "IMV marker operators must be eliminated by the IMV rewrite stage before statistics derivation"
@@ -1905,7 +1900,7 @@ fn merge_join_column_statistics(
     join_type: JoinKind,
     eq_key_pairs: &[(ColumnId, ColumnId)],
 ) -> HashMap<ColumnId, ColumnStatistic> {
-    if let JoinKind::LeftMark { mark } = join_type {
+    if let JoinKind::LeftMark { mark, .. } = join_type {
         let mut statistics = left_stats.column_statistics.clone();
         statistics.insert(
             mark,
@@ -2436,7 +2431,7 @@ fn match_statistics(
         &join_condition.eq_key_pairs,
     );
     let row_layout = match kind {
-        LeftMark { mark } => left_stats
+        LeftMark { mark, .. } => left_stats
             .row_layout
             .iter()
             .copied()
@@ -2708,12 +2703,7 @@ fn derive_output_columns(
         Operator::PhysicalIntersect(op) => op.output_columns.clone(),
         Operator::PhysicalExcept(op) => op.output_columns.clone(),
 
-        // Apply and IMV markers are eliminated before statistics derivation.
-        Operator::LogicalApply(_) => {
-            unreachable!(
-                "Apply operator must be eliminated by SubqueryRewrite before output-column derivation"
-            )
-        }
+        // IMV markers are eliminated before statistics derivation.
         Operator::LogicalImvDelta(_) | Operator::LogicalImvVersion(_) => {
             unreachable!(
                 "IMV marker operators must be eliminated by the IMV rewrite stage before output-column derivation"

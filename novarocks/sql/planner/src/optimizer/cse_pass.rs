@@ -1137,25 +1137,11 @@ fn rewrite_join(
         Operator::PhysicalHashJoin(join) => (
             join.join_type,
             *join.condition.residual(),
-            if join.condition.is_null_aware() {
-                EvaluationDemand::Value
-            } else {
-                EvaluationDemand::TruthOnly
-            },
+            EvaluationDemand::TruthOnly,
         ),
-        Operator::PhysicalNestLoopJoin(join) => (
-            join.join_type,
-            join.condition,
-            if matches!(
-                join.join_type,
-                crate::common::JoinKind::NullAwareLeftAnti
-                    | crate::common::JoinKind::LeftMark { .. }
-            ) {
-                EvaluationDemand::Value
-            } else {
-                EvaluationDemand::TruthOnly
-            },
-        ),
+        Operator::PhysicalNestLoopJoin(join) => {
+            (join.join_type, join.condition, EvaluationDemand::TruthOnly)
+        }
         _ => return Ok(()),
     };
     let Some(condition) = condition else {

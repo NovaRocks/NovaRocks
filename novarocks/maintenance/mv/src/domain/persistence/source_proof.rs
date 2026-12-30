@@ -140,7 +140,6 @@ fn query_step(step: SqlMvQueryPathStep) -> BoundQueryPathStep {
         Sql::JoinLeft => Bound::JoinLeft,
         Sql::JoinRight => Bound::JoinRight,
         Sql::ScalarSubquery(index) => Bound::ScalarSubquery(index),
-        Sql::PredicateSubquery(index) => Bound::PredicateSubquery(index),
     }
 }
 
@@ -157,8 +156,6 @@ fn use_location(location: SqlMvUseLocation) -> BoundUseLocation {
         Sql::OrderBy(index) => Bound::OrderBy(index),
         Sql::JoinCondition => Bound::JoinCondition,
         Sql::ScalarProbe(index) => Bound::ScalarProbe(index),
-        Sql::RelationMarkPredicate(index) => Bound::RelationMarkPredicate(index),
-        Sql::PredicateProbe(index) => Bound::PredicateProbe(index),
     }
 }
 

@@ -53,3 +53,38 @@ fn task_durations_check_the_minimum_before_rounding_and_require_a_local_deadline
         assert_eq!(task_duration_ms(value), Some(expected), "{value}");
     }
 }
+
+/// Inspect the private prepared FE baseline before a statement can override it.
+#[test]
+fn filtering_semi_join_rewrite_is_a_coordinator_boolean() {
+    use crate::deployment_config::{Diagnostic, DiagnosticKind};
+    use crate::launch::tests::prepare_task_config;
+    use novarocks_cluster_types::ClusterRole::{Coordinator, Worker};
+    use novarocks_query::sql::session::registry::SessionPropertyRegistry;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let key = "optimizer.rewrite-filtering-semi-join-to-inner-join";
+    for (public, enabled) in [(String::new(), true), (format!("{key}=FaLsE\n"), false)] {
+        let role = prepare_task_config(fixture.path(), Coordinator, &public, "").unwrap();
+        let baseline = role.config.prepared_session_defaults.unwrap();
+        let registry = SessionPropertyRegistry::with_configured_baseline(vec![], baseline).unwrap();
+        let (_, _, _, settings, _, _) =
+            registry.new_session_sql_state().into_query_attempt_inputs();
+        assert_eq!(
+            settings.rewrite_filtering_semi_join_to_inner_join,
+            Some(enabled)
+        );
+    }
+    for (role, text, kind) in [
+        (Coordinator, "on", DiagnosticKind::InvalidValue),
+        (Worker, "true", DiagnosticKind::WrongBinding),
+    ] {
+        let public = format!("{key}={text}\n");
+        let Err(error) = prepare_task_config(fixture.path(), role, &public, "") else {
+            panic!("accepted {public}");
+        };
+        let diagnostic = error.downcast_ref::<Diagnostic>().unwrap();
+        assert_eq!(diagnostic.kind, kind);
+        assert_eq!(diagnostic.source.key.as_deref(), Some(key));
+    }
+}

@@ -52,6 +52,7 @@ fn join_of_set_operations_keeps_input_and_phase_order() {
             Box::from([probe.1, build.1]),
             Distribution::Singleton,
             NodeKind::NestLoopJoin {
+                member: None,
                 kind: JoinKind::Cross,
                 distribution: NestLoopJoinDistribution::Singleton,
                 predicate: None,

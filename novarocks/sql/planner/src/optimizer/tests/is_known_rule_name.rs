@@ -1040,86 +1040,6 @@ fn optimize_preserves_recursion_probe_depth_through_both_bridges() {
 }
 
 #[test]
-fn optimize_rejects_residual_apply_when_rule_disabled() {
-    use std::collections::{HashMap, HashSet};
-
-    use arrow::datatypes::DataType;
-
-    use crate::analysis::{ExprKind, OutputColumn, TypedExpr};
-    use crate::column_id::{ColumnId, ColumnRefFactory};
-    use crate::common::ApplyKind;
-    use crate::planner::logical::{LogicalApplyNode, LogicalPlanKind, LogicalPlanNode};
-    use crate::planner::payload::PlanValuesNode;
-
-    let values = || {
-        LogicalPlanNode::new(
-            LogicalPlanKind::Values(PlanValuesNode {
-                rows: vec![],
-                columns: vec![],
-            }),
-            vec![],
-            None,
-        )
-    };
-    let plan = LogicalPlanNode::new(
-        LogicalPlanKind::apply(LogicalApplyNode {
-            kind: ApplyKind::Scalar,
-            subquery_expr: TypedExpr {
-                kind: ExprKind::ColumnRef {
-                    column_id: ColumnId(5),
-                    qualifier: None,
-                    column: "sq".to_string(),
-                },
-                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
-            },
-            output_column: OutputColumn {
-                column_id: ColumnId(5),
-                name: "sq".to_string(),
-                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
-
-                is_internal: true,
-            },
-            inner_output_column_id: ColumnId(5),
-            correlation_column_ids: vec![],
-            correlation_conjuncts: vec![],
-            residual_predicate: None,
-            need_check_max_rows: true,
-            use_semi_anti: false,
-            uncorrelated_outer_predicate_columns: HashSet::new(),
-        }),
-        vec![values(), values()],
-        None,
-    );
-
-    // Disable ALL rules that could eliminate the Apply: ApplyException
-    // (the SubqueryRewrite guard) AND the M1b decorrelation rules
-    // (ScalarApplyToJoin, PushDownApplyAggFilter, PushDownApplyFilter).
-    // With all three disabled, the Apply survives the SubqueryRewrite stage
-    // and the non-disableable optimize() backstop (find_residual_apply) fires.
-    let settings = crate::optimizer::options::SessionOptimizerSettings {
-        disabled_rules: vec![
-            "ApplyException".to_string(),
-            "ScalarApplyToJoin".to_string(),
-            "PushDownApplyAggFilter".to_string(),
-            "PushDownApplyFilter".to_string(),
-        ],
-        ..Default::default()
-    };
-    let err = optimize_logical_with_settings(
-        plan,
-        &HashMap::new(),
-        ColumnRefFactory::new(),
-        Vec::new(),
-        &settings,
-    )
-    .expect_err("backstop must reject the residual apply");
-    assert!(
-        err.contains("subquery decorrelation failed"),
-        "unexpected error: {err}"
-    );
-}
-
-#[test]
 fn optimize_with_root_distribution_overrides_default_gather_root() {
     use crate::analysis::ExprKind;
     use crate::catalog::PlannerTableProvider;
@@ -1364,12 +1284,6 @@ fn optimize_preserves_ranking_window_partition_topn_sort() {
     );
 }
 
-/// End-to-end proof: the full analyze → plan_query → optimize chain in
-/// the Apply framework turns a scalar subquery into a `LogicalPlanKind::Apply`, which
-/// M1b's `SubqueryRewrite` decorrelation rules (PushDownApplyAggFilter +
-/// ScalarApplyToJoin) rewrite into a LEFT OUTER JOIN over a vector
-/// aggregate. The optimized physical plan contains a HashJoin (or NestLoop)
-/// and no residual Apply node or "subquery decorrelation failed" error.
 #[test]
 fn scalar_subquery_decorrelates_to_join() {
     use crate::catalog::PlannerTableProvider;
@@ -1432,14 +1346,13 @@ fn scalar_subquery_decorrelates_to_join() {
     // parse → analyze
     let query = &novarocks_sql_parser::parser::parse_query(sql).expect("parse must succeed");
     let (resolved, cte_registry, mut factory) = crate::analyzer::analyze(
-        sql_catalog![Aggregate, Value],
+        sql_catalog![Aggregate, Value, Window, System],
         query,
         &MinimalCatalog,
         "default",
     )
-    .expect("analyze with apply framework must succeed");
+    .expect("analyze must succeed");
 
-    // plan_query: turns the ApplyScalarSpec into LogicalPlanKind::Apply.
     let plan = crate::planner::plan_query(
         resolved,
         cte_registry,
@@ -1447,10 +1360,8 @@ fn scalar_subquery_decorrelates_to_join() {
         &mut factory,
         crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
     )
-    .expect("plan_query with apply framework must succeed");
+    .expect("plan_query must succeed");
 
-    // optimize: M1b's decorrelation rules must rewrite the Apply to a
-    // join; no ApplyException error, no residual Apply.
     let optimized_tree =
         optimize_logical(plan, &HashMap::new(), ColumnRefFactory::new(), Vec::new())
             .expect("optimize must succeed: M1b decorrelates correlated aggregate scalar subquery");
@@ -1460,10 +1371,5 @@ fn scalar_subquery_decorrelates_to_join() {
     assert!(
         physical_debug.contains("HashJoin") || physical_debug.contains("NestLoop"),
         "expected a join in the decorrelated plan; got: {physical_debug}"
-    );
-    // No residual Apply must survive.
-    assert!(
-        !physical_debug.contains("Apply"),
-        "residual Apply must not appear in the decorrelated plan; got: {physical_debug}"
     );
 }

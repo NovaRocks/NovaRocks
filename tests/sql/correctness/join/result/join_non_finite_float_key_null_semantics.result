@@ -51,12 +51,10 @@ left_id	right_id
 -- query 22
 -- types	integer
 id
-1
 
 -- query 23
 -- types	integer
 id
-1
 
 -- query 24
 -- types	integer
@@ -71,6 +69,16 @@ id
 -- query 26
 -- types	integer
 id
+1
 2
 4
 5
+
+-- query 27
+-- types	integer	boolean	boolean
+id	in_result	not_in_result
+1	false	true
+2	false	true
+3	NULL	NULL
+4	false	true
+5	false	true

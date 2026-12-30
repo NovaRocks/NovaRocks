@@ -485,15 +485,6 @@ fn rewrite_recorded(
     let rewritten_expr =
         rewrite::registry::query_rewrite_pipeline().rewrite(plan_expr, &mut rewrite_ctx)?;
 
-    // Non-disableable backstop: Apply must not survive the SubqueryRewrite
-    // stage. The ApplyException rule reports this with rule attribution, but
-    // a user-disabled rule must not let an Apply leak into memo conversion
-    // (which panics by contract).
-    control.checkpoint(CompilePhase::Validate, 0)?;
-    if let Some(message) = rewrite::rules::subquery::find_residual_apply(&rewritten_expr) {
-        return Err(SqlCompileError::Compilation(message));
-    }
-
     // 4. CTE cleanup: intentional pre-Memo structural rewrite for CTE shape
     //    cleanup, not a second full logical optimization pass.
     control.checkpoint(CompilePhase::Validate, 0)?;
