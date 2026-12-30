@@ -163,6 +163,7 @@ fn draining_an_unready_source_reports_no_progress() {
 fn claimed_exchange_unit(
     rows: usize,
     query_limit: Option<NonZeroU64>,
+    merge: bool,
 ) -> (
     ExchangeReceiverPin,
     ExchangeInputHandoff,
@@ -216,6 +217,9 @@ fn claimed_exchange_unit(
         .unwrap();
         endpoint = Some(fixture.receiver_with(key, &[source], &layout, |input| {
             input.creation_factory = factory.clone();
+            if merge {
+                input.order = novarocks_execution_types::ExchangeInputOrder::MergeSorted;
+            }
             input.memory = Some(memory.clone());
         }));
         Arc::new(
@@ -234,6 +238,9 @@ fn claimed_exchange_unit(
     let endpoint = endpoint.unwrap_or_else(|| {
         fixture.receiver_with(key, &[source], &layout, |input| {
             input.creation_factory = factory.clone();
+            if merge {
+                input.order = novarocks_execution_types::ExchangeInputOrder::MergeSorted;
+            }
         })
     });
     let control = RuntimeKernelControl::new(state.error_state());
@@ -273,7 +280,11 @@ fn claimed_exchange_unit(
         panic!("the exact data and End reached custody");
     };
     assert_eq!(unit.chunk.len(), rows);
-    let handoff = pin.handoff(vec![(unit.stream, unit.sequence)]);
+    let handoff = if merge {
+        pin.final_handoff(Vec::new())
+    } else {
+        pin.handoff(vec![(unit.stream, unit.sequence)])
+    };
     (pin, handoff, state, pump)
 }
 
@@ -282,7 +293,8 @@ fn an_exchange_stream_advances_once_its_output_sits_on_the_edge() {
     use crate::exec::operators::compiled_expression::RuntimeKernelControl;
     use crate::runtime::exchange::ExchangeUnitPoll;
     for rows in [true, false] {
-        let (pin, handoff, state, _pump) = claimed_exchange_unit(if rows { 3 } else { 0 }, None);
+        let (pin, handoff, state, _pump) =
+            claimed_exchange_unit(if rows { 3 } else { 0 }, None, false);
         let control = RuntimeKernelControl::new(state.error_state());
         assert!(pin.complete_input_consumption().is_err());
         let mut f = Fixture::new(rows, Some(handoff), None, state.clone());
@@ -303,44 +315,63 @@ fn a_refused_exchange_output_is_dropped_without_advancing_its_stream() {
     use std::alloc::{GlobalAlloc, Layout, System};
 
     const LIMIT: u64 = 16 * 1024 * 1024;
-    let (pin, handoff, state, _pump) = claimed_exchange_unit(3, NonZeroU64::new(LIMIT));
-    let mut f = Fixture::new(true, Some(handoff), None, state.clone());
-    let scope = state.query_memory().unwrap().memory_context();
-    let sibling = scope
-        .open_peer(novarocks_memory::MemoryConsumer::Stage(1))
-        .unwrap();
-    let allocator = AttributingAllocator::new(System);
-    let layout = Layout::from_size_align(512, 8).unwrap();
-    let delta = (layout.size() + ATTRIBUTION_TOKEN_BYTES) as u64;
-    let before = LIMIT + 1 - delta;
-    let used = u64::try_from(scope.query().accounted_bytes()).unwrap();
-    let mut growth = sibling.growth();
-    growth.set_bytes(before - used).unwrap();
-    // SAFETY: the sibling keeps the unique allocation and its exact
-    // layout until the original driver has decided publication.
-    let backing = sibling.run(|| unsafe { allocator.alloc(layout) }).unwrap();
-    assert!(!backing.is_null());
-    let result = f.driver.drive_pull_edge(0, &mut false);
-    // SAFETY: this is the final release of the sibling's allocation.
-    unsafe { allocator.dealloc(backing, layout) };
-    let failure = result.unwrap_err();
-    let facts = failure.failure_fact();
-    assert_eq!(facts.class(), FailureClass::Resource);
-    let resource = facts.resource().unwrap();
-    assert_eq!(resource.limit, Some(LIMIT));
-    assert_eq!(resource.committed, Some(before));
-    assert_eq!(resource.requested, Some(delta));
-    assert!(state.error().unwrap().same_occurrence(&failure));
-    assert_eq!(f.pulls.load(Ordering::SeqCst), 1);
-    assert!(f.driver.edge_chunks[0].is_none());
-    assert!(
-        f.output
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .upgrade()
-            .is_none()
+    for merge in [false, true] {
+        let (pin, handoff, state, _pump) =
+            claimed_exchange_unit(if merge { 4 } else { 3 }, NonZeroU64::new(LIMIT), merge);
+        let mut f = Fixture::new(true, Some(handoff), None, state.clone());
+        let scope = state.query_memory().unwrap().memory_context();
+        let sibling = scope
+            .open_peer(novarocks_memory::MemoryConsumer::Stage(1))
+            .unwrap();
+        let allocator = AttributingAllocator::new(System);
+        let layout = Layout::from_size_align(512, 8).unwrap();
+        let delta = (layout.size() + ATTRIBUTION_TOKEN_BYTES) as u64;
+        let before = LIMIT + 1 - delta;
+        let used = u64::try_from(scope.query().accounted_bytes()).unwrap();
+        let mut growth = sibling.growth();
+        growth.set_bytes(before - used).unwrap();
+        // SAFETY: the sibling keeps the unique allocation and its exact
+        // layout until the original driver has decided publication.
+        let backing = sibling.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+        assert!(!backing.is_null());
+        let result = f.driver.drive_pull_edge(0, &mut false);
+        // SAFETY: this is the final release of the sibling's allocation.
+        unsafe { allocator.dealloc(backing, layout) };
+        let failure = result.unwrap_err();
+        let facts = failure.failure_fact();
+        assert_eq!(facts.class(), FailureClass::Resource);
+        let resource = facts.resource().unwrap();
+        assert_eq!(resource.limit, Some(LIMIT));
+        assert_eq!(resource.committed, Some(before));
+        assert_eq!(resource.requested, Some(delta));
+        assert!(state.error().unwrap().same_occurrence(&failure));
+        assert_eq!(f.pulls.load(Ordering::SeqCst), 1);
+        assert!(f.driver.edge_chunks[0].is_none());
+        assert!(
+            f.output
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .upgrade()
+                .is_none()
+        );
+        assert!(pin.endpoint().is_open());
+        assert!(pin.complete_input_consumption().is_err());
+    }
+}
+
+#[test]
+fn the_accepted_final_slice_withdraws_the_untouched_suffix_without_another_pull() {
+    let (pin, handoff, state, _pump) = claimed_exchange_unit(4, None, true);
+    let mut f = Fixture::new(true, Some(handoff), None, state);
+    assert!(pin.endpoint().is_open());
+    f.driver.drive_pull_edge(0, &mut false).unwrap();
+    assert!(f.driver.edge_chunks[0].is_some());
+    assert!(pin.endpoint().is_normally_closed());
+    assert_eq!(
+        pin.endpoint().stream_closes()[0].disposition,
+        novarocks_execution_types::ExchangeCloseDisposition::Withdrawn
     );
-    assert!(pin.complete_input_consumption().is_err());
+    assert_eq!(f.pulls.load(Ordering::SeqCst), 1);
 }

@@ -121,7 +121,8 @@ closed!(
     ExchangeInputOrder,
     ExchangeInputOrder,
     Unordered,
-    OrderedPerStream
+    OrderedPerStream,
+    MergeSorted
 );
 fn null_sem(p: p::RuntimeFilterNullSemantics) -> i32 {
     match p {
@@ -723,6 +724,10 @@ fn count(
                 c.id(w)?;
                 c.ty(w)?;
             }
+            c.list::<p::OrderingKey, wire::OrderingKey>(x.merge_keys.len(), x.merge_keys.len(), w)?;
+            for _ in &x.merge_keys {
+                c.id(w)?;
+            }
             count_partition(c, Some(&x.partitioning), None, w)?;
             count_payload(c, Some(&x.payload), None, w)?;
         }
@@ -742,6 +747,10 @@ fn count(
                 c.id(w)?;
                 c.id(w)?;
                 c.ty(w)?;
+            }
+            c.list::<p::OrderingKey, wire::OrderingKey>(x.merge_keys.len(), x.merge_keys.len(), w)?;
+            for _ in &x.merge_keys {
+                c.id(w)?;
             }
             count_partition(c, Some(&x.partitioning), None, w)?;
             count_payload(c, Some(&x.payload), None, w)?;
@@ -767,6 +776,15 @@ fn count(
                 c.id(w)?;
                 c.ty(w)?;
             }
+            c.list::<p::OrderingKey, wire::OrderingKey>(
+                x.merge_keys.len(),
+                x.merge_keys.capacity(),
+                w,
+            )?;
+            for key in &x.merge_keys {
+                decode_key(key)?;
+                c.id(w)?;
+            }
             count_partition(c, None, x.partitioning.as_ref(), w)?;
             count_payload(c, None, Some(raw_inbound_payload(x.payload.as_ref())?), w)?;
         }
@@ -774,6 +792,8 @@ fn count(
         for x in &p.outbound {
             req(x.edge_id)?;
             req(x.destination_fragment_id)?;
+            req(x.destination_node_id)?;
+            read_input_order(x.order)?;
             read_edge(x.kind, x.cte_delivery_mode)?;
             read_source_port(x.source_port)?;
             read_delivery(x.delivery)?;
@@ -797,6 +817,15 @@ fn count(
                 c.id(w)?;
                 c.id(w)?;
                 c.ty(w)?;
+            }
+            c.list::<p::OrderingKey, wire::OrderingKey>(
+                x.merge_keys.len(),
+                x.merge_keys.capacity(),
+                w,
+            )?;
+            for key in &x.merge_keys {
+                decode_key(key)?;
+                c.id(w)?;
             }
             count_partition(c, None, x.partitioning.as_ref(), w)?;
             count_payload(c, None, Some(raw_outbound_payload(x.payload.as_ref())?), w)?;
@@ -1237,6 +1266,27 @@ macro_rules! encode_payload {
         }
     }};
 }
+fn encode_keys(
+    keys: &[p::OrderingKey],
+    w: &mut CompileCheckpoints<'_>,
+) -> Result<Vec<wire::OrderingKey>, E> {
+    vec_map(keys, w, |key, _| {
+        Ok(wire::OrderingKey {
+            value_id: Some(key.value.get()),
+            direction: props::encode_direction(key.direction),
+            null_ordering: props::encode_nulls(key.null_ordering),
+        })
+    })
+}
+
+fn decode_key(key: &wire::OrderingKey) -> Result<p::OrderingKey, E> {
+    Ok(p::OrderingKey {
+        value: p::ValueId::new(req(key.value_id)?),
+        direction: props::decode_direction(key.direction)?,
+        null_ordering: props::decode_nulls(key.null_ordering)?,
+    })
+}
+
 fn encode_inbound(
     p: &p::InboundFragmentCut,
     e: &mut Encode<'_>,
@@ -1254,6 +1304,7 @@ fn encode_inbound(
         source_port: source_port(p.source_port),
         delivery: delivery(p.delivery),
         order: input_order(p.order),
+        merge_keys: encode_keys(&p.merge_keys, w)?,
         payload: Some(encode_payload!(&p.payload, inbound_fragment_cut, e, w)),
     })
 }
@@ -1272,6 +1323,7 @@ fn decode_inbound(
         source_port: read_source_port(p.source_port)?,
         delivery: read_delivery(p.delivery)?,
         order: read_input_order(p.order)?,
+        merge_keys: box_map(&p.merge_keys, w, |key, _| decode_key(key))?,
         payload: decode_payload(raw_inbound_payload(p.payload.as_ref())?, t, w)?,
     })
 }
@@ -1292,6 +1344,8 @@ fn encode_outbound(
         partitioning: Some(encode_partition(&p.partitioning, w)?),
         source_port: source_port(p.source_port),
         delivery: delivery(p.delivery),
+        order: input_order(p.order),
+        merge_keys: encode_keys(&p.merge_keys, w)?,
         payload: Some(encode_payload!(&p.payload, outbound_fragment_cut, e, w)),
     })
 }
@@ -1310,6 +1364,8 @@ fn decode_outbound(
         partitioning: decode_partition(req(p.partitioning.as_ref())?, w)?,
         source_port: read_source_port(p.source_port)?,
         delivery: read_delivery(p.delivery)?,
+        order: read_input_order(p.order)?,
+        merge_keys: box_map(&p.merge_keys, w, |key, _| decode_key(key))?,
         payload: decode_payload(raw_outbound_payload(p.payload.as_ref())?, t, w)?,
     })
 }

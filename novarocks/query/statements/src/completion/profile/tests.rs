@@ -1186,6 +1186,66 @@ fn an_operators_carried_counters_reach_this_coordinators_counter_readers() {
 }
 
 #[test]
+fn merge_rows_keep_each_task_zero_truncation_and_absence_in_the_original_fragment() {
+    use novarocks_execution_types::status::OperatorCounter;
+    let fragment = FragmentId::new(7);
+    let mut builder = ProfileTerminalBuilder::new();
+    let metric = |name: &str, value| OperatorCounter::new(SafeDetail::truncating(name), value);
+    let source = OperatorStats::new(3, SafeDetail::truncating("remoteSource"))
+        .with_counters(vec![
+            metric("receivedRows", 5),
+            metric("mergedRows", 4),
+            metric("skippedRows", 2),
+        ])
+        .with_output_rows(2)
+        .with_peak_memory_bytes(31);
+    let relay = OperatorStats::new(3, SafeDetail::truncating("LocalExchangeSource"))
+        .with_output_rows(9)
+        .with_peak_memory_bytes(70);
+    let partial = OperatorStats::new(3, SafeDetail::truncating("remoteSource"))
+        .with_output_rows(0)
+        .with_counters(vec![metric("mergedRows", 0)])
+        .with_counters_truncated();
+    let info = finished_task_info(2, 4, vec![relay, source.clone()]);
+    for report in [
+        &info,
+        &info,
+        &finished_task_info(2, 5, vec![partial]),
+        &finished_task_info(2, 6, vec![]),
+    ] {
+        builder.apply_task_operator_stats(report, fragment).unwrap();
+    }
+    builder
+        .apply_task_operator_stats(&finished_task_info(3, 1, vec![source]), FragmentId::new(8))
+        .unwrap();
+    builder.apply_missing_task_information(
+        finished_task_info(2, 7, vec![]).key().identity(),
+        fragment,
+    );
+    let profiles = builder.finish().into_profiles();
+    let tasks = super::collect_merge_tasks(&profiles, fragment, 3);
+    assert_eq!(tasks.len(), 4);
+    let first = &tasks[0];
+    assert_eq!(
+        (first.received, first.merged, first.skipped, first.output),
+        (Some(5), Some(4), Some(2), Some(2))
+    );
+    assert_eq!(first.peak_bytes, Some(31));
+    assert_eq!(first.time_ns, None);
+    assert!(!first.counters_truncated);
+    assert_eq!(tasks[1].merged, Some(0));
+    assert_eq!(tasks[1].output, Some(0));
+    assert_eq!(tasks[1].skipped, None);
+    assert!(tasks[1].counters_truncated);
+    assert!(
+        tasks[2..]
+            .iter()
+            .all(|t| t.merged.is_none() && t.output.is_none())
+    );
+    assert_ne!(tasks[2].scope, tasks[3].scope);
+}
+
+#[test]
 fn exchange_output_preserves_each_task_and_missing_counter() {
     let make_task = |name, rows: Option<i64>| {
         let task = super::RuntimeProfile::new(name);

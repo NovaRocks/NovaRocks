@@ -166,6 +166,7 @@ fn logical_package(original: p::FragmentPackage) -> p::FragmentPackage {
     let mut cuts = original.cuts().clone();
     let mut inbound = cuts.inbound.into_vec();
     inbound.push(p::InboundFragmentCut {
+        merge_keys: Box::default(),
         order: p::ExchangeInputOrder::Unordered,
         edge: SUMMARY_EDGE,
         kind: p::EdgeKind::Stream,

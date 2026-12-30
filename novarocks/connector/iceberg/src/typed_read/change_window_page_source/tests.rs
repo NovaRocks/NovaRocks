@@ -473,6 +473,62 @@ fn read_streamed_with<T>(
 }
 
 #[test]
+fn neither_change_endpoint_guesses_a_table_version_for_date_promotion() {
+    use arrow::array::{Date32Array, Int32Array};
+    for date in [false, true] {
+        let mut fixture = Fixture::new(&[1]);
+        let (ty, physical, values): (_, _, arrow::array::ArrayRef) = if date {
+            (
+                PrimitiveType::Timestamp,
+                DataType::Date32,
+                Arc::new(Date32Array::from(vec![1])),
+            )
+        } else {
+            (
+                PrimitiveType::Long,
+                DataType::Int32,
+                Arc::new(Int32Array::from(vec![1])),
+            )
+        };
+        let data = Arc::new(ArrowSchema::new(vec![identified("id", physical, 1, false)]));
+        let batch = RecordBatch::try_new(data.clone(), vec![values]).unwrap();
+        write_parquet(&fixture.data_path, data, batch);
+        fixture.data_file_size = std::fs::metadata(&fixture.data_path).unwrap().len();
+        let schema = Schema::builder()
+            .with_fields([
+                Arc::new(NestedField::required(1, "id", ty.into())),
+                Arc::new(NestedField::optional(
+                    2,
+                    "region",
+                    PrimitiveType::String.into(),
+                )),
+            ])
+            .build()
+            .unwrap();
+        let handle = change_window_handle(&schema);
+        let added = IcebergChangeSplit::AddedRows(
+            IcebergAddedRows::try_new(fixture.data_split(Vec::new()), Vec::new()).unwrap(),
+        );
+        for (split, sign) in [(added, 1), (removed(&fixture, vec![]), -1)] {
+            let mut stream = fixture
+                .page_source(&handle, &split, &id_and_change_op(&schema))
+                .unwrap();
+            if date {
+                let error = stream.next_page().unwrap_err();
+                assert_eq!(error.kind(), ConnectorErrorKind::Unsupported, "{error}");
+                assert!(
+                    error.message().contains("pinned table format version"),
+                    "{error}"
+                );
+                stream.close().unwrap();
+            } else {
+                assert_eq!(drain(&mut stream), vec![(1, sign)]);
+            }
+        }
+    }
+}
+
+#[test]
 fn added_rows_emit_every_row_that_survives_at_the_upper_endpoint_with_a_plus_one_sign() {
     let fixture = Fixture::new(&[10, 11, 12]);
     let schema = iceberg_schema();

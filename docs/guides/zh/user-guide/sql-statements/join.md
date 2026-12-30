@@ -167,8 +167,8 @@ ORDER BY 1, 2;
 | 投影、WHERE、内层 JOIN 和派生表引用左列 | 支持。内层同名列优先，找不到才用左边的列 |
 | 不写 LATERAL 的派生表引用左列 | 报 `COLUMN_NOT_FOUND` |
 | RIGHT 或 FULL JOIN 的 LATERAL 引用左列 | 报 `INVALID_COLUMN_REFERENCE` |
-| 读取左列的子查询含聚合或 DISTINCT | 支持，见下文 |
-| 读取左列的子查询含窗口、LIMIT 或集合运算 | 报 `NOT_SUPPORTED` |
+| 读取左列的子查询含聚合、DISTINCT、ORDER BY、LIMIT、OFFSET 或 FETCH | 支持，见下文 |
+| 读取左列的子查询含窗口函数或集合运算 | 报 `NOT_SUPPORTED` |
 | LEFT JOIN 的 LATERAL 里还有读取左列的标量子查询或 EXISTS | 报 `NOT_SUPPORTED` |
 
 不读取左列的 LATERAL 等同普通派生表，没有这些限制。
@@ -193,3 +193,39 @@ ORDER BY 1;
 - 左边有不能比较的列，例如 `HyperLogLog`，而聚合读取左列。
 - LEFT JOIN 的子查询带 GROUP BY 或 DISTINCT，但读取左列的条件不是等值比较，或者聚合参数和分组键读取左列。
 - LEFT JOIN 的子查询没有 GROUP BY 却带 HAVING。
+
+排序和取行也按左行计算。下面为每个 k 取最小的 v，重复的左行各取各的：
+
+```sql
+SELECT o.k, u.v
+FROM (VALUES 1, 1, 2, 3) o(k)
+LEFT JOIN LATERAL (
+  SELECT d.v FROM (VALUES (1, 1), (1, 2), (2, 3)) d(k, v)
+  WHERE d.k = o.k ORDER BY d.v LIMIT 1
+) u ON u.v > 1
+ORDER BY 1;
+```
+
+结果是两行 (1,NULL)、一行 (2,3) 和一行 (3,NULL)。k 为 1 时先取出 1，再被 ON 拒绝，不会换成 2。需要先筛选再取行时，把条件写进子查询的 WHERE。
+
+子查询的投影在取行之前计算，没被取中的行除以零也会报错。把除法移到外层 SELECT 就只计算取中的行。
+
+LEFT JOIN 可以直接展开左边的数组，空数组和 NULL 数组补一行 NULL：
+
+```sql
+SELECT t.k, u.x
+FROM (VALUES (1, ARRAY[2, 1, 1]), (2, ARRAY[])) t(k, a)
+LEFT JOIN LATERAL (
+  SELECT x FROM UNNEST(a) e(x) ORDER BY x FETCH FIRST ROW WITH TIES
+) u ON TRUE
+ORDER BY 1, 2;
+```
+
+结果是两行 (1,1) 和一行 (2,NULL)。
+
+LATERAL 里还可以再写 LATERAL。内层读取左列又自带 LIMIT、OFFSET 或 FETCH 时报 `NOT_SUPPORTED`，外层取行不受影响。
+
+LEFT JOIN 的取行还有这些限制，违反时报 `NOT_SUPPORTED`：
+
+- 读取左列的条件只能是等值比较，排序键不能读取左列。
+- 展开左边数组的子查询不能带 WHERE 或 OFFSET，ON 只能是 TRUE。

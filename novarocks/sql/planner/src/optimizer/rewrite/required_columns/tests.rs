@@ -1402,6 +1402,7 @@ fn change_event_expand_required_columns_include_predicates_and_assignments() {
     ];
     let expand = OptExpr::new(
         Operator::LogicalChangeEventExpand(ChangeEventExpandOp {
+            old_row_selection: None,
             events: vec![ChangeEventSpec {
                 predicate: Some(predicate),
                 effect: novarocks_connector_types::ConnectorRowMutationEffect::Delete,

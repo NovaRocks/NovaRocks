@@ -82,6 +82,7 @@ pub(crate) struct ChangeStreamWriteRouteSpec {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ChangeStreamWriteDagSpec {
+    pub(crate) old_row_selection: Option<usize>,
     pub(crate) effect_output_ordinal: usize,
     pub(crate) routes: Vec<ChangeStreamWriteRouteSpec>,
 }
@@ -97,6 +98,7 @@ impl ChangeStreamWriteDagSpec {
         routes: Vec<ChangeStreamWriteRouteSpec>,
     ) -> Self {
         Self {
+            old_row_selection: None,
             effect_output_ordinal,
             routes,
         }
@@ -259,6 +261,7 @@ pub(crate) fn bind_change_stream_write_layout(
     routes.sort_by_key(|route| route.write_target_ordinal);
 
     let dag = ChangeStreamWriteDagSpec {
+        old_row_selection: None,
         effect_output_ordinal: request.effect_output_ordinal,
         routes,
     };

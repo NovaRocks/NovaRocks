@@ -271,6 +271,7 @@ fn grouped_body(with_count: bool) -> (Body, u64) {
         })
         .unwrap();
     let cut = InboundFragmentCut {
+        merge_keys: Box::default(),
         edge,
         kind: EdgeKind::Stream,
         source_fragment: FragmentId::new(6),

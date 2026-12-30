@@ -88,6 +88,52 @@ fn hash_distribution(child: PhysicalPlanNode) -> PhysicalPlanNode {
 }
 
 #[test]
+fn direct_cte_topn_keeps_its_multicast_gather_and_single_window() {
+    for dedicated in [true, false] {
+        let source = column(1, "source", DataType::Int64, false);
+        let producer = cte_produce(
+            11,
+            vec![source.clone()],
+            values(vec![source.clone()], vec![vec![literal_int(3)]]),
+        );
+        let read = cte_consume(
+            11,
+            "input",
+            vec![column(10, "alias", DataType::Int64, false)],
+            vec![source.column_id],
+        );
+        let read = if dedicated {
+            redistribute(read, RedistributeMode::Gather)
+        } else {
+            read
+        };
+        let plan = finish_for_test(&cte_anchor(
+            11,
+            producer,
+            super::ordering::topn_request(read, 2, 1, false),
+        ))
+        .unwrap();
+        assert_eq!(plan.edges().len(), 1);
+        let edge = plan.edges().values().next().unwrap();
+        assert!(matches!(edge.kind, EdgeKind::CteMulticast(_)));
+        assert_eq!(edge.partitioning.destination, Distribution::Singleton);
+        assert!(edge.merge_keys.is_none());
+        let fragment = &plan.fragments()[&edge.destination.fragment];
+        let root = &fragment.nodes()[&fragment.root()];
+        assert_eq!(root.inputs.as_ref(), &[edge.destination.node]);
+        assert!(matches!(
+            root.kind,
+            NodeKind::TopN {
+                limit: 2,
+                offset: 1,
+                phase: ContractTopNPhase::Single,
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
 fn an_adjacent_broadcast_preserves_single_copy_at_the_cte_producer() {
     let cte_id = 11;
     let source = column(1, "source", DataType::Int64, false);
@@ -351,63 +397,87 @@ fn cte_consume_preserves_aliases_and_repeated_producer_occurrences() {
 fn cte_self_join_retains_the_exact_probe_for_either_build_side() {
     use novarocks_physical_plan::CteDeliveryMode;
 
-    for build_side in [
-        PhysicalHashJoinBuildSide::Left,
-        PhysicalHashJoinBuildSide::Right,
-    ] {
-        let cte_id = 80;
-        let shared = column(1, "shared", DataType::Int64, false);
-        let produce = cte_produce(
-            cte_id,
-            vec![shared.clone()],
-            values(vec![shared.clone()], vec![vec![literal_int(9)]]),
-        );
-        let left = column(10, "left_alias", DataType::Int64, false);
-        let right = column(20, "right_alias", DataType::Int64, false);
-        let branch = |column: &OutputColumn, alias| {
-            redistribute(
-                cte_consume(cte_id, alias, vec![column.clone()], vec![shared.column_id]),
-                RedistributeMode::Gather,
-            )
-        };
-        let join = hash_join(
-            crate::common::JoinKind::Inner,
-            build_side,
-            SqlJoinDistribution::Singleton,
-            Some(JoinExecutionMode::Singleton),
-            branch(&left, "left_cte"),
-            branch(&right, "right_cte"),
-            vec![left.clone(), right.clone()],
-        );
-        let plan = finish_for_test(&cte_anchor(cte_id, produce, join)).unwrap();
-        let root = &plan.fragments()[&ROOT_FRAGMENT_ID];
-        let (join, frozen_build_side) = root
-            .nodes()
-            .values()
-            .find_map(|node| match node.kind {
-                NodeKind::HashJoin { build_side, .. } => Some((node, build_side)),
-                _ => None,
-            })
-            .expect("one frozen hash join");
-        let expected_build_side = match build_side {
-            PhysicalHashJoinBuildSide::Left => novarocks_physical_plan::JoinSide::Left,
-            PhysicalHashJoinBuildSide::Right => novarocks_physical_plan::JoinSide::Right,
-        };
-        assert_eq!(frozen_build_side, expected_build_side);
-        let mode_at = |side: novarocks_physical_plan::JoinSide| {
-            let input = join.inputs[side.input_ordinal() as usize];
-            plan.edges()
+    for ordered in [false, true] {
+        for build_side in [
+            PhysicalHashJoinBuildSide::Left,
+            PhysicalHashJoinBuildSide::Right,
+        ] {
+            let cte_id = 80;
+            let shared = column(1, "shared", DataType::Int64, false);
+            let input = values(vec![shared.clone()], vec![vec![literal_int(9)]]);
+            let producer = if ordered {
+                super::ordering::topn_request(hash_distribution(input), 3, 1, true)
+            } else {
+                input
+            };
+            let produce = cte_produce(cte_id, vec![shared.clone()], producer);
+            let left = column(10, "left_alias", DataType::Int64, false);
+            let right = column(20, "right_alias", DataType::Int64, false);
+            let branch = |column: &OutputColumn, alias| {
+                redistribute(
+                    cte_consume(cte_id, alias, vec![column.clone()], vec![shared.column_id]),
+                    RedistributeMode::Gather,
+                )
+            };
+            let join = hash_join(
+                crate::common::JoinKind::Inner,
+                build_side,
+                SqlJoinDistribution::Singleton,
+                Some(JoinExecutionMode::Singleton),
+                branch(&left, "left_cte"),
+                branch(&right, "right_cte"),
+                vec![left.clone(), right.clone()],
+            );
+            let plan = finish_for_test(&cte_anchor(cte_id, produce, join)).unwrap();
+            let root = &plan.fragments()[&ROOT_FRAGMENT_ID];
+            let (join, frozen_build_side) = root
+                .nodes()
                 .values()
-                .find(|edge| {
-                    edge.destination.fragment == ROOT_FRAGMENT_ID && edge.destination.node == input
+                .find_map(|node| match node.kind {
+                    NodeKind::HashJoin { build_side, .. } => Some((node, build_side)),
+                    _ => None,
                 })
-                .and_then(|edge| edge.kind.cte_delivery_mode())
-        };
-        assert_eq!(mode_at(frozen_build_side), Some(CteDeliveryMode::Coupled));
-        assert_eq!(
-            mode_at(frozen_build_side.opposite()),
-            Some(CteDeliveryMode::Retained)
-        );
+                .expect("one frozen hash join");
+            let expected_build_side = match build_side {
+                PhysicalHashJoinBuildSide::Left => novarocks_physical_plan::JoinSide::Left,
+                PhysicalHashJoinBuildSide::Right => novarocks_physical_plan::JoinSide::Right,
+            };
+            assert_eq!(frozen_build_side, expected_build_side);
+            let mode_at = |side: novarocks_physical_plan::JoinSide| {
+                let input = join.inputs[side.input_ordinal() as usize];
+                plan.edges()
+                    .values()
+                    .find(|edge| {
+                        edge.destination.fragment == ROOT_FRAGMENT_ID
+                            && edge.destination.node == input
+                    })
+                    .and_then(|edge| edge.kind.cte_delivery_mode())
+            };
+            assert_eq!(mode_at(frozen_build_side), Some(CteDeliveryMode::Coupled));
+            assert_eq!(
+                mode_at(frozen_build_side.opposite()),
+                Some(CteDeliveryMode::Retained)
+            );
+            assert_eq!(
+                plan.edges().values().any(|edge| edge.merge_keys.is_some()),
+                ordered
+            );
+            if ordered {
+                // Requiring both branches to drain leaves no legal retained
+                // edge. The ordered producer must not mask the probe/build gate.
+                let mut strict = plan.edges().clone();
+                for edge in strict.values_mut() {
+                    if edge.kind.cte_delivery_mode().is_some() {
+                        edge.kind = EdgeKind::CteMulticast(CteDeliveryMode::Coupled);
+                        edge.delivery = novarocks_physical_plan::DeliveryRequirement::MustDrain;
+                    }
+                }
+                assert!(matches!(
+                    resolve_runtime_filter_activations(&mut [], plan.fragments(), &strict),
+                    Err(ContractLoweringError::UnsupportedWaitCycle(_))
+                ));
+            }
+        }
     }
 }
 

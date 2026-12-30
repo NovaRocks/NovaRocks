@@ -58,7 +58,7 @@ use novarocks_fs::{
 use crate::access_binding::IcebergReadBinding;
 use crate::file_reader::map_file_error;
 use crate::iceberg::spec::{
-    Literal, NameMapping, PartitionSpec, PrimitiveType, Schema, Struct, Type,
+    FormatVersion, Literal, NameMapping, PartitionSpec, PrimitiveType, Schema, Struct, Type,
 };
 
 use super::change_window::{
@@ -696,11 +696,11 @@ impl ParquetFooterCache {
 /// A data scan and a change window are different relations with different
 /// handles, and neither handle converts into the other -- a change window has
 /// no snapshot, no pushdown predicate, and no table location. What a reader
-/// actually needs from either is the same four facts, so they are named here
+/// actually needs from either is a set of frozen facts, so they are named here
 /// directly instead of forcing one relation to impersonate the other.
 #[derive(Clone, Debug)]
 pub struct IcebergReadRelation {
-    table_scan: bool,
+    table_version: Option<FormatVersion>,
     read_projection: IcebergReadProjection,
     table_schema: Arc<Schema>,
     partition_spec: PartitionSpec,
@@ -736,7 +736,12 @@ impl IcebergReadRelation {
         partition_spec_id: i32,
     ) -> Result<Self, ConnectorError> {
         Ok(Self {
-            table_scan: true,
+            table_version: Some(match handle.format_version() {
+                1 => FormatVersion::V1,
+                2 => FormatVersion::V2,
+                3 => FormatVersion::V3,
+                _ => return Err(invalid("unknown Iceberg table format version")),
+            }),
             read_projection: IcebergReadProjection::for_table(handle),
             table_schema: Arc::new(handle.parse_table_schema()?),
             partition_spec: handle.parse_partition_spec(partition_spec_id)?,
@@ -761,7 +766,7 @@ impl IcebergReadRelation {
         partition_spec_id: i32,
     ) -> Result<Self, ConnectorError> {
         Ok(Self {
-            table_scan: false,
+            table_version: None,
             read_projection: IcebergReadProjection::for_state_owner(handle.aggregate_state_owner()),
             table_schema: Arc::new(handle.parse_table_schema()?),
             partition_spec: handle.parse_partition_spec(partition_spec_id)?,
@@ -891,6 +896,7 @@ pub(super) fn create_table_changes_page_stream(
             &file,
             &columns,
             PartitionOnlyLayout {
+                table_version: None,
                 schema: &table_schema,
                 spec: &partition_spec,
                 values: &partition_values,
@@ -926,6 +932,7 @@ pub(super) fn create_table_changes_page_stream(
             output_projection: Some(output_projection),
         },
         AdmittedSplit {
+            table_version: None,
             verified: None,
             table_schema,
             partition_spec,
@@ -987,6 +994,7 @@ fn event_partition(
 /// A split's facts once its format, encryption material and partition spec
 /// are admitted. Admission reads nothing.
 struct AdmittedSplit {
+    table_version: Option<FormatVersion>,
     verified: Option<VerifiedDeletes>,
     table_schema: Arc<Schema>,
     partition_spec: PartitionSpec,
@@ -997,7 +1005,7 @@ struct AdmittedSplit {
 fn admit_split(request: &IcebergPageSourceRequest<'_>) -> Result<AdmittedSplit, ConnectorError> {
     let split = request.split;
     if split.file_format() == IcebergFileFormat::Orc
-        && request.relation.table_scan
+        && request.relation.table_version.is_some()
         && request.relation.read_projection == IcebergReadProjection::Sql
         && request.delete_mode == DeleteEvaluationMode::ExcludeDeleted
     {
@@ -1034,6 +1042,7 @@ fn admit_split(request: &IcebergPageSourceRequest<'_>) -> Result<AdmittedSplit, 
     }
     let partition_values = request.relation.partition_values(split)?;
     Ok(AdmittedSplit {
+        table_version: request.relation.table_version,
         verified: None,
         table_schema,
         partition_spec,
@@ -1197,6 +1206,7 @@ impl DataSplitRequest {
             .map_or(&[][..], SplitDeleteFilter::required_hidden_columns);
         let prepared_retained_capacity = self.prepared_retained_capacity();
         IcebergDataPageSource {
+            table_version: admitted.table_version,
             snapshot: self.snapshot,
             table_schema: admitted.table_schema,
             read_projection: self.read_projection,
@@ -1387,6 +1397,7 @@ pub(super) fn plan_iceberg_prepared_input(
     }
     let layout = ScanLayout::new(columns.to_vec(), &verified.hidden);
     let binding = bind_scan_columns(IcebergSchemaBindingRequest {
+        table_version: relation.table_version,
         table_schema: &relation.table_schema,
         file_schema: footer.schema(),
         name_mapping: relation.name_mapping.clone(),
@@ -1493,6 +1504,7 @@ fn try_partition_only_page_source(
         &DataFileRange::of_split(split),
         columns,
         PartitionOnlyLayout {
+            table_version: relation.table_version,
             schema: &relation.table_schema,
             spec: &relation.partition_spec,
             values: partition_values,
@@ -1504,6 +1516,7 @@ fn try_partition_only_page_source(
 }
 
 struct PartitionOnlyLayout<'a> {
+    table_version: Option<FormatVersion>,
     schema: &'a Schema,
     spec: &'a PartitionSpec,
     values: &'a Struct,
@@ -1518,6 +1531,7 @@ fn partition_constants_source(
     output_projection: Option<super::output::OutputProjection>,
 ) -> Result<Option<IcebergPartitionOnlyPageSource>, ConnectorError> {
     let binding = bind_scan_columns(IcebergSchemaBindingRequest {
+        table_version: layout.table_version,
         table_schema: layout.schema,
         // An empty file schema forces every column onto a non-physical source,
         // so a column that would need the file cannot slip into this path.
@@ -1757,6 +1771,7 @@ struct PredicateCheck {
 
 /// The per-split reader state a page stream moves through its steps.
 pub struct IcebergDataPageSource {
+    table_version: Option<FormatVersion>,
     output_projection: Option<super::output::OutputProjection>,
     pending_output: Option<super::output::OutputCursor>,
     file: DataFileRange,
@@ -1871,6 +1886,7 @@ impl IcebergDataPageSource {
         }
 
         let binding = bind_scan_columns(IcebergSchemaBindingRequest {
+            table_version: self.table_version,
             table_schema: &self.table_schema,
             file_schema: footer.schema(),
             name_mapping: self.name_mapping.clone(),
@@ -2040,6 +2056,7 @@ impl IcebergDataPageSource {
         };
         if let Some(file_schema) = reader.decoder_file_schema() {
             let decoder_binding = bind_decoder_columns(IcebergSchemaBindingRequest {
+                table_version: self.table_version,
                 table_schema: &self.table_schema,
                 file_schema,
                 name_mapping: self.name_mapping.clone(),

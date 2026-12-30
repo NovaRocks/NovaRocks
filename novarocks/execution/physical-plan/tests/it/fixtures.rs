@@ -359,6 +359,7 @@ pub(super) fn gather(
     plan.add_fragment(producer).unwrap();
     plan.add_fragment(consumer).unwrap();
     plan.add_edge(Edge {
+        merge_keys: None,
         role: OutputRole::Relational,
         delivery: DeliveryRequirement::DemandDriven,
         id: EDGE,

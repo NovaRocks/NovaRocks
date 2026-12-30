@@ -66,6 +66,7 @@ fn empty_binding_request<'a>(
     columns: &'a [IcebergColumnHandle],
 ) -> IcebergSchemaBindingRequest<'a> {
     IcebergSchemaBindingRequest {
+        table_version: Some(crate::iceberg::spec::FormatVersion::V3),
         table_schema: schema,
         file_schema,
         name_mapping: None,
@@ -165,6 +166,7 @@ fn an_identity_partition_column_becomes_a_frozen_constant() {
     let values = IcebergStruct::from_iter([Some(IcebergLiteral::string("emea"))]);
     let columns = vec![handle(&schema, 2)];
     let binding = bind_scan_columns(IcebergSchemaBindingRequest {
+        table_version: Some(crate::iceberg::spec::FormatVersion::V3),
         table_schema: &schema,
         file_schema: &file_schema,
         name_mapping: None,
@@ -207,6 +209,7 @@ fn a_legacy_file_without_field_ids_binds_through_the_name_mapping() {
         serde_json::from_str(r#"[{"names":["legacy_id"],"field-id":1}]"#).expect("name mapping");
     let columns = vec![handle(&schema, 1)];
     let binding = bind_scan_columns(IcebergSchemaBindingRequest {
+        table_version: Some(crate::iceberg::spec::FormatVersion::V3),
         table_schema: &schema,
         file_schema: &file_schema,
         name_mapping: Some(Arc::new(mapping)),
@@ -417,7 +420,7 @@ fn a_missing_required_column_without_a_default_fails_closed() {
 }
 
 #[test]
-fn every_legal_promotion_is_accepted_and_nothing_else_is() {
+fn carrier_only_promotions_exclude_version_dependent_changes() {
     for (source, target, expected) in [
         (
             DataType::Int32,
@@ -435,16 +438,6 @@ fn every_legal_promotion_is_accepted_and_nothing_else_is() {
             IcebergTypePromotion::DecimalPrecisionWidening,
         ),
         (
-            DataType::Date32,
-            DataType::Timestamp(TimeUnit::Microsecond, None),
-            IcebergTypePromotion::DateToTimestamp,
-        ),
-        (
-            DataType::Date32,
-            DataType::Timestamp(TimeUnit::Nanosecond, None),
-            IcebergTypePromotion::DateToTimestampNs,
-        ),
-        (
             DataType::Null,
             DataType::Utf8,
             IcebergTypePromotion::UnknownToAny,
@@ -459,6 +452,10 @@ fn every_legal_promotion_is_accepted_and_nothing_else_is() {
 
     // Narrowing, re-scaling, and unrelated types are all mismatches.
     for (source, target) in [
+        (
+            DataType::Date32,
+            DataType::Timestamp(arrow::datatypes::TimeUnit::Microsecond, None),
+        ),
         (DataType::Int64, DataType::Int32),
         (DataType::Float64, DataType::Float32),
         (DataType::Decimal128(18, 2), DataType::Decimal128(9, 2)),
@@ -1159,6 +1156,7 @@ async fn list_and_map_binary_sdk_file_preserves_nested_values_and_storage() {
         IcebergColumnHandle::base_column_of(table_schema, 2).unwrap(),
     ];
     let scan = bind_scan_columns(IcebergSchemaBindingRequest {
+        table_version: Some(crate::iceberg::spec::FormatVersion::V3),
         table_schema,
         file_schema: reader.schema(),
         name_mapping: None,
@@ -1294,6 +1292,7 @@ fn legacy_projection_uses_the_slots_returned_by_the_reader() {
     .expect("name mapping");
     let columns = vec![handle(&schema, 1), handle(&schema, 2)];
     let binding = bind_scan_columns(IcebergSchemaBindingRequest {
+        table_version: Some(crate::iceberg::spec::FormatVersion::V3),
         name_mapping: Some(Arc::new(mapping)),
         ..empty_binding_request(&schema, &file_schema, &columns)
     })

@@ -19,7 +19,7 @@ use super::*;
 use crate::columns::ColumnFacts;
 use arrow_schema::DataType;
 use novarocks_scalar_types::{ValueKind, ValueLogicalType};
-fn parse(extra: &[(&str, &str)]) -> Result<Config> {
+pub(crate) fn parse(extra: &[(&str, &str)]) -> Result<Config> {
     let mut map = BTreeMap::from([
         ("connection-url".into(), "jdbc:mysql://db/".into()),
         ("connection-user".into(), "reader".into()),
@@ -46,6 +46,22 @@ fn deployment_defaults_and_explicit_driver_settings() {
     assert_eq!(config.endpoint.offset.0, 510);
     assert_eq!(config.cache.tables, Duration::from_secs(5));
     assert_eq!(config.cache.schemas, Duration::from_secs(120));
+}
+#[tokio::test]
+async fn read_connection_timeout_covers_a_stalled_handshake() {
+    // A listening socket accepts TCP but never supplies the server greeting.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("jdbc:mysql://{}/", listener.local_addr().unwrap());
+    let config = parse(&[
+        ("connection-url", &url),
+        ("mysql.connection-timeout", "50ms"),
+    ])
+    .unwrap();
+    let error = config.open_read().await.err().unwrap();
+    assert_eq!(
+        error.kind(),
+        novarocks_connector_types::ConnectorErrorKind::DeadlineExceeded
+    );
 }
 #[test]
 fn fail_before_any_connection_without_echoing_values() {

@@ -301,8 +301,24 @@ impl SqlExplainLaneInput {
     }
 }
 
+/// One receiver instance in an accepted Task. A clipped or absent value
+/// remains distinguishable from a measured zero, including for empty input.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SqlExplainMergeTask {
+    pub scope: String,
+    pub received: Option<i64>,
+    pub merged: Option<i64>,
+    pub skipped: Option<i64>,
+    pub output: Option<i64>,
+    pub time_ns: Option<i64>,
+    pub peak_bytes: Option<u64>,
+    pub counters_truncated: bool,
+    pub operators_truncated: bool,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SqlExplainOperatorMetrics {
+    merge_tasks: Vec<SqlExplainMergeTask>,
     lane_inputs: BTreeMap<String, SqlExplainLaneInput>,
     bytes_read_from_cache: Option<u64>,
     bytes_read_externally: Option<u64>,
@@ -325,6 +341,13 @@ pub struct SqlExplainOperatorMetrics {
 }
 
 impl SqlExplainOperatorMetrics {
+    pub fn for_merge(tasks: Vec<SqlExplainMergeTask>) -> Self {
+        Self {
+            merge_tasks: tasks,
+            ..Self::default()
+        }
+    }
+
     pub fn lane_inputs(&self) -> &BTreeMap<String, SqlExplainLaneInput> {
         &self.lane_inputs
     }
@@ -342,6 +365,7 @@ impl SqlExplainOperatorMetrics {
 
     pub const fn new(output_rows: i64, total_time_ns: i64, peak_mem_bytes: Option<u64>) -> Self {
         Self {
+            merge_tasks: Vec::new(),
             lane_inputs: BTreeMap::new(),
             bytes_read_from_cache: None,
             bytes_read_externally: None,
@@ -2364,14 +2388,14 @@ fn late_apply_granularity(
     }
 }
 
-fn sort_direction(direction: novarocks_physical_plan::SortDirection) -> &'static str {
+pub(super) fn sort_direction(direction: novarocks_physical_plan::SortDirection) -> &'static str {
     match direction {
         novarocks_physical_plan::SortDirection::Ascending => "ASC",
         novarocks_physical_plan::SortDirection::Descending => "DESC",
     }
 }
 
-fn null_ordering(ordering: novarocks_physical_plan::NullOrdering) -> &'static str {
+pub(super) fn null_ordering(ordering: novarocks_physical_plan::NullOrdering) -> &'static str {
     match ordering {
         novarocks_physical_plan::NullOrdering::First => "FIRST",
         novarocks_physical_plan::NullOrdering::Last => "LAST",
@@ -2589,7 +2613,32 @@ fn render_nodes_iterative(
                 .operators
                 .get(&SqlExplainNodeKey::new(fragment_id, node.id))
         }) {
-            render_operator_profile(observation, &pad, lines)?;
+            // OrderedFinal is validated against one private exchange source
+            // in this fragment. Keep both entries in coverage, but show the
+            // driver's actuals only at their original receiver.
+            if let NodeKind::Limit {
+                phase: novarocks_physical_plan::LimitPhase::OrderedFinal,
+                ..
+            } = &node.kind
+                && let [input] = node.inputs.as_ref()
+                && let Some(PhysicalNode {
+                    kind: NodeKind::ExchangeSource { edge, .. },
+                    ..
+                }) = fragment.nodes().get(input)
+                && context
+                    .plan
+                    .edges()
+                    .get(edge)
+                    .is_some_and(|edge| edge.merge_keys.is_some())
+            {
+                lines.push(format_args!(
+                    "{pad}  fused with MERGING-EXCHANGE [fragment={}, node={}]",
+                    fragment_id.get(),
+                    input.get()
+                ))?;
+            } else {
+                render_operator_profile(observation, &pad, lines)?;
+            }
             if matches!(context.level, ExplainLevel::Analyze { verbose: true })
                 && matches!(node.kind, NodeKind::Scan { .. })
             {
@@ -2677,6 +2726,17 @@ impl fmt::Display for LaneInputDisplay<'_> {
     }
 }
 
+struct MeasuredCount(Option<i64>, &'static str);
+
+impl fmt::Display for MeasuredCount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            None => f.write_str("unavailable"),
+            Some(n) => write!(f, "{n}{}", self.1),
+        }
+    }
+}
+
 fn render_operator_profile(
     observation: &SqlExplainObservation<SqlExplainOperatorMetrics>,
     pad: &str,
@@ -2684,7 +2744,8 @@ fn render_operator_profile(
 ) -> Result<(), SqlCompileError> {
     match observation {
         SqlExplainObservation::Available(metrics) => {
-            lines.push(format_args!(
+            if metrics.merge_tasks.is_empty() {
+                lines.push(format_args!(
             "{pad}  act={{rows={}, time={}ns, min={}ns, max={}ns, peak-mem={}, build-ht={}ns, search={}ns, out-build={}ns, out-probe={}ns, dict={{in_rows={}, kept_rows={}, hydrated_rows={}, in_cols={}, kept_cols={}, hydrated_cols={}, unsupported_cols={}}}}}",
             metrics.output_rows,
             metrics.total_time_ns,
@@ -2703,6 +2764,18 @@ fn render_operator_profile(
             metrics.dict_hydrated_columns,
             metrics.dict_unsupported_columns
         ))?;
+            } else {
+                for task in &metrics.merge_tasks {
+                    lines.push(format_args!(
+                        "{pad}  act={{scope={:?}, receivedRows={}, mergedRows={}, skippedRows={}, rows={}, time={}, peak-mem={}{}{}}}",
+                        task.scope, MeasuredCount(task.received, ""), MeasuredCount(task.merged, ""),
+                        MeasuredCount(task.skipped, ""), MeasuredCount(task.output, ""),
+                        MeasuredCount(task.time_ns, "ns"), OptionalBytes(task.peak_bytes),
+                        if task.counters_truncated { ", counters-truncated" } else { "" },
+                        if task.operators_truncated { ", operators-truncated" } else { "" },
+                    ))?;
+                }
+            }
             for (operator, input) in metrics.lane_inputs() {
                 lines.push(format_args!(
                     "{pad}  lane-input [{operator}]: {}",
@@ -2945,11 +3018,20 @@ fn render_node_contract(
                 })
             ));
         }
-        NodeKind::ExchangeSource { edge, imports } => lines.push(format_args!(
-            "{pad}  edge={}, imports=[{}]",
-            edge.get(),
-            joined(imports, ", ", |(source, destination): &(ValueId, ValueId), formatter: &mut fmt::Formatter<'_>| write!(formatter, "v{}->v{}", source.get(), destination.get()))
-        )),
+        NodeKind::ExchangeSource { edge, imports } => {
+            lines.push(format_args!(
+                "{pad}  edge={}, imports=[{}]",
+                edge.get(),
+                joined(imports, ", ", |(source, destination): &(ValueId, ValueId), formatter: &mut fmt::Formatter<'_>| write!(formatter, "v{}->v{}", source.get(), destination.get()))
+            ));
+            if let Some(keys) = plan.edges().get(edge).and_then(|edge| edge.merge_keys.as_ref()) {
+                lines.push(format_args!("{pad}  merge-by=[{}]",
+                    joined(&keys.destination, ", ", |key: &novarocks_physical_plan::OrderingKey, output: &mut fmt::Formatter<'_>| {
+                        write!(output, "{} {} NULLS {}", context.value_name(fragment_id, key.value),
+                            sort_direction(key.direction), null_ordering(key.null_ordering))
+                    })));
+            }
+        },
         NodeKind::HashJoin {
             kind,
             build_side,
@@ -3796,7 +3878,9 @@ impl fmt::Display for NodeHeaderDisplay<'_> {
             NodeKind::PositionShard(_) => formatter.write_str("POSITION SHARD AGGREGATION")?,
             NodeKind::ExchangeSource { edge, .. } => {
                 let label = context.plan.edges().get(edge).map_or("EXCHANGE", |edge| {
-                    if matches!(
+                    if edge.merge_keys.is_some() {
+                        "MERGING-EXCHANGE"
+                    } else if matches!(
                         edge.partitioning.destination,
                         novarocks_physical_plan::Distribution::Hash { .. }
                             | novarocks_physical_plan::Distribution::BucketShuffle { .. }

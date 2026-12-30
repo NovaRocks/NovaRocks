@@ -61,7 +61,7 @@ impl TypeOptions {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ColumnFacts {
     pub is_view: bool,
     pub name: String,

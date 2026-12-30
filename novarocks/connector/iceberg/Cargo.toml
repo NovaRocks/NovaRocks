@@ -69,6 +69,8 @@ typetag = "0.2"
 url.workspace = true
 uuid = { workspace = true, features = ["v4", "v7", "serde"] }
 novarocks-fs.workspace = true
+aws-sdk-glue.workspace = true
+aws-credential-types.workspace = true
 novarocks-aws.workspace = true
 novarocks-functions.workspace = true
 novarocks-sql-parser.workspace = true

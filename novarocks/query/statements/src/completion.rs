@@ -86,9 +86,19 @@ fn render_profile_result(
 ) -> Result<Vec<String>, String> {
     let (profiles, node_inputs) = profiles.finish_analysis();
     let fragment_profiles = profiles.into_profiles();
-    let per_fragment =
-        crate::completion::profile::collect_per_fragment_profile_summaries(&fragment_profiles);
-    let actuals = crate::completion::profile::collect_per_fragment_actuals(&fragment_profiles);
+    let ProfilePlan::Completed {
+        level,
+        plan,
+        annotations,
+    } = &formatter.plan;
+    let rendered = render_completed_profile(
+        *level,
+        plan,
+        annotations,
+        &fragment_profiles,
+        &node_inputs,
+        &formatter.control,
+    )?;
     let reported_runtime = fragment_profiles
         .iter()
         .any(|profile| profile.fragment_id().is_some() && profile.has_runtime_statistics());
@@ -152,21 +162,7 @@ fn render_profile_result(
     lines.extend(
         crate::completion::profile::format_exchange_output_from_profile_trees(&fragment_profiles),
     );
-    lines.extend(match formatter.plan {
-        ProfilePlan::Completed {
-            level,
-            plan,
-            annotations,
-        } => render_completed_profile(
-            level,
-            &plan,
-            &annotations,
-            &actuals,
-            &node_inputs,
-            &per_fragment,
-            &formatter.control,
-        )?,
-    });
+    lines.extend(rendered);
     Ok(lines)
 }
 
@@ -294,15 +290,8 @@ fn render_completed_profile(
     level: novarocks_sql::compiler::ExplainLevel,
     plan: &novarocks_physical_plan::PhysicalPlan,
     annotations: &[novarocks_sql::compiler::SqlDisplayAnnotation],
-    actuals: &std::collections::HashMap<
-        novarocks_physical_plan::FragmentId,
-        std::collections::HashMap<i32, crate::completion::profile::ActualMetrics>,
-    >,
+    profiles: &[crate::completion::profile::FragmentProfileTree],
     node_inputs: &crate::completion::profile::InputsByNode,
-    per_fragment: &std::collections::HashMap<
-        novarocks_physical_plan::FragmentId,
-        crate::completion::profile::DistributedProfileSummary,
-    >,
     control: &novarocks_sql::compiler::SqlCompileControl,
 ) -> Result<Vec<String>, String> {
     use novarocks_sql::compiler::{
@@ -310,14 +299,45 @@ fn render_completed_profile(
         SqlExplainObservation, SqlExplainOperatorMetrics, SqlExplainUnavailableReason,
     };
 
+    let per_fragment = crate::completion::profile::collect_per_fragment_profile_summaries(profiles);
+    let actuals = crate::completion::profile::collect_per_fragment_actuals(profiles);
+    let actuals = &actuals;
     let operators = plan
         .fragments()
         .iter()
         .flat_map(|(fragment_id, fragment)| {
-            fragment.nodes().keys().map(move |node_id| {
+            fragment.nodes().iter().map(move |(node_id, node)| {
                 let wire_id = i32::try_from(node_id.get()).map_err(|_| {
                     "completed EXPLAIN ANALYZE node ID exceeds execution profile range".to_string()
                 })?;
+                let key = SqlExplainNodeKey::new(*fragment_id, *node_id);
+                if let novarocks_physical_plan::NodeKind::ExchangeSource { edge, .. } = &node.kind
+                    && plan
+                        .edges()
+                        .get(edge)
+                        .is_some_and(|edge| edge.merge_keys.is_some())
+                {
+                    let tasks = crate::completion::profile::collect_merge_tasks(
+                        profiles,
+                        *fragment_id,
+                        wire_id,
+                    );
+                    let observation = if tasks.is_empty() {
+                        SqlExplainObservation::Unavailable(
+                            SqlExplainUnavailableReason::RuntimeDidNotReport,
+                        )
+                    } else {
+                        SqlExplainObservation::Available(
+                            SqlExplainOperatorMetrics::for_merge(tasks).with_lane_inputs(
+                                node_inputs
+                                    .get(&(*fragment_id, wire_id))
+                                    .map(|input| input.lanes.clone())
+                                    .unwrap_or_default(),
+                            ),
+                        )
+                    };
+                    return Ok((key, observation));
+                }
                 let observation = actuals
                     .get(fragment_id)
                     .and_then(|nodes| nodes.get(&wire_id))
@@ -360,7 +380,7 @@ fn render_completed_profile(
                             )
                         },
                     );
-                Ok((SqlExplainNodeKey::new(*fragment_id, *node_id), observation))
+                Ok((key, observation))
             })
         })
         .collect::<Result<Vec<_>, String>>()?;

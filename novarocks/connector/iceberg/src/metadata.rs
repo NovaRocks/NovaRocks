@@ -379,6 +379,39 @@ impl IcebergMetadata {
 }
 
 impl ConnectorMetadata for IcebergMetadata {
+    fn prepare_table_drop(
+        &self,
+        request: ConnectorTableRequest,
+        operation: novarocks_connector_types::ConnectorMutationOperationId,
+        handle: Option<novarocks_connector_types::CatalogHandle>,
+    ) -> Result<Option<novarocks_connector_api::connector::ConnectorDropPreparation>, ConnectorError>
+    {
+        let owner = Arc::clone(self.runtime.novarocks_catalog());
+        if owner.prepared_drop().is_none() {
+            return Ok(None);
+        }
+        self.validate_context(&request.context)?;
+        self.ensure_owner(&request.table.catalog_name)?;
+        let binding = self
+            .runtime
+            .resources()
+            .planning_binding()
+            .for_request(request.context.clone());
+        let generation = self.incarnation;
+        self.runtime
+            .resources()
+            .catalog_runtime()
+            .block_on(async move {
+                owner
+                    .prepared_drop()
+                    .expect("selected native catalog")
+                    .prepare_drop(request, operation.to_bytes(), generation, handle, binding)
+                    .await
+            })
+            .map_err(unavailable)?
+            .map(Some)
+    }
+
     fn table_definition_properties(
         &self,
         table: &ConnectorTableMetadata,
@@ -1206,6 +1239,109 @@ impl ConnectorMetadata for IcebergMetadata {
             .is_ok_and(|name_key| name_key == name)
     }
 
+    fn list_relations_async(
+        &self,
+        schemas: Vec<ConnectorNamespaceIdentity>,
+        cpu: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
+        columns: bool,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<Option<Vec<novarocks_connector_api::connector::ListedRelation>>, ConnectorError>,
+    > {
+        use novarocks_connector_api::connector::{ConnectorTablePreparation, ListedRelation};
+        Box::pin(async move {
+            self.validate_context(&context)?;
+            for schema in &schemas {
+                self.ensure_owner(&schema.catalog_name)?;
+            }
+            let names = schemas.into_iter().map(|s| s.namespace).collect();
+            let Some(entries) = self
+                .runtime
+                .novarocks_catalog()
+                .list_relations_for_read(names, columns, context.clone())
+                .await?
+            else {
+                return Ok(None);
+            };
+            self.validate_context(&context)?;
+            let allocation = cpu.discovery_allocation()?;
+            let retention = Arc::clone(&allocation).retention();
+            let overflow = || {
+                ConnectorError::new(
+                    ConnectorErrorKind::ResourceExhausted,
+                    "Iceberg inventory exceeds available storage",
+                )
+            };
+            let charge = |size| {
+                allocation
+                    .request(std::alloc::Layout::array::<u8>(size).map_err(|_| overflow())?)
+                    .map_err(ConnectorError::compile_interruption)
+            };
+            charge(
+                entries
+                    .len()
+                    .checked_mul(std::mem::size_of::<ListedRelation>())
+                    .ok_or_else(overflow)?,
+            )?;
+            let mut listed = Vec::with_capacity(entries.len());
+            for entry in entries {
+                context.check_active()?;
+                charge(entry.table.namespace.len() + entry.table.name.len())?;
+                let identity = ConnectorTableIdentity {
+                    catalog_name: self.descriptor.catalog_name.clone(),
+                    namespace: entry.table.namespace,
+                    table: entry.table.name,
+                };
+                let columns = if let Some(columns) = entry.columns {
+                    charge(
+                        std::mem::size_of::<ListedIcebergTable>()
+                            + columns.pointer.as_ref().map_or(0, String::len),
+                    )?;
+                    for col in columns.cached.iter().flatten() {
+                        charge(
+                            std::mem::size_of_val(col)
+                                + col.name.len()
+                                + col.type_id.len()
+                                + col.comment.as_ref().map_or(0, String::len),
+                        )?;
+                    }
+                    Some(ConnectorTablePreparation::new(
+                        self.descriptor.catalog_name.clone(),
+                        ListedIcebergTable {
+                            table: identity.clone(),
+                            operation: context.identity().clone(),
+                            columns,
+                            generation: Arc::clone(&self.generation_owner),
+                        },
+                    ))
+                } else {
+                    None
+                };
+                listed.push(ListedRelation {
+                    identity,
+                    columns,
+                    kind: entry.kind,
+                    retention: retention.clone(),
+                });
+            }
+            Ok(Some(listed))
+        })
+    }
+
+    fn discover_listed_table_async(
+        &self,
+        request: ConnectorTableRequest,
+        observed: novarocks_connector_api::connector::ConnectorTablePreparation,
+        projection: novarocks_connector_api::connector::DiscoveryProjection,
+        cpu: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<novarocks_connector_api::connector::DiscoveredRelation, ConnectorError>,
+    > {
+        Box::pin(self.discover_original(request, Some(observed), projection, cpu))
+    }
+
     fn discover_table_async(
         &self,
         request: ConnectorTableRequest,
@@ -1215,59 +1351,7 @@ impl ConnectorMetadata for IcebergMetadata {
         '_,
         Result<novarocks_connector_api::connector::DiscoveredRelation, ConnectorError>,
     > {
-        use crate::catalog_control::statistics::scoped_cpu::{
-            DiscoveryPreparation, IcebergMetadataCpuOriginal, run_connector_metadata,
-        };
-        Box::pin(async move {
-            let context = request.context.clone();
-            self.validate_context(&context)?;
-            self.ensure_owner(&request.table.catalog_name)?;
-            if request.resolution != ConnectorTableResolution::StrictBaseTable {
-                return Err(ConnectorError::new(
-                    ConnectorErrorKind::InvalidRequest,
-                    "Iceberg discovery requires an exact current base table",
-                ));
-            }
-            let loaded = self
-                .runtime
-                .observe_discovery_table(&request.table.namespace, &request.table.table, &context)
-                .await
-                .map_err(|failure| match failure {
-                    crate::catalog::TableLoadError::Target(original)
-                        if projection.columns.is_some() =>
-                    {
-                        use novarocks_connector_api::connector::{
-                            DiscoveryTableColumnsStage, DiscoveryTableColumnsUnavailable,
-                        };
-                        DiscoveryTableColumnsUnavailable::report(
-                            DiscoveryTableColumnsStage::Load,
-                            original,
-                        )
-                    }
-                    other => other.into(),
-                })?;
-            let preparation = novarocks_connector_api::connector::ConnectorTablePreparation::new(
-                self.descriptor.catalog_name.clone(),
-                IcebergPreparedTableFacts {
-                    table_name: request.table.table.to_string(),
-                    request,
-                    loaded,
-                    metadata_table_type: None,
-                    snapshots: crate::catalog::SnapshotLoading::Refs,
-                    incarnation: self.incarnation,
-                    generation_owner: Arc::clone(&self.generation_owner),
-                },
-            );
-            let source = IcebergMetadataCpuOriginal::discovery(
-                self.clone(),
-                DiscoveryPreparation::Table(preparation),
-                projection,
-                context,
-                cpu.discovery_allocation()?,
-            );
-            run_connector_metadata(&cpu, &source).await?;
-            source.take_discovery_result()
-        })
+        Box::pin(self.discover_original(request, None, projection, cpu))
     }
 
     fn prepare_source_table(
@@ -1398,6 +1482,20 @@ pub(crate) struct IcebergPreparedTableFacts {
     snapshots: crate::catalog::SnapshotLoading,
     incarnation: LocalConnectorBindingEpoch,
     generation_owner: Arc<GenerationOwner>,
+}
+
+struct ListedIcebergTable {
+    table: ConnectorTableIdentity,
+    operation: novarocks_connector_types::OperationIdentity,
+    columns: crate::catalog::CatalogListedColumns,
+    generation: Arc<GenerationOwner>,
+}
+
+struct DiscoveryFacts {
+    request: ConnectorTableRequest,
+    source: crate::catalog::ListedColumnSource,
+    pointer: Option<String>,
+    generation: Arc<GenerationOwner>,
 }
 
 struct IcebergPreparedViewFacts {
@@ -1571,6 +1669,85 @@ impl IcebergMetadata {
         // phase. No handle-token interpretation or second Catalog observation.
         Ok((binding, facts.loaded.table.metadata().current_snapshot_id()))
     }
+    async fn discover_original(
+        &self,
+        request: ConnectorTableRequest,
+        observed: Option<novarocks_connector_api::connector::ConnectorTablePreparation>,
+        projection: novarocks_connector_api::connector::DiscoveryProjection,
+        cpu: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
+    ) -> Result<novarocks_connector_api::connector::DiscoveredRelation, ConnectorError> {
+        use crate::catalog_control::statistics::scoped_cpu::{
+            DiscoveryPreparation, IcebergMetadataCpuOriginal, run_connector_metadata,
+        };
+        let context = request.context.clone();
+        self.validate_context(&context)?;
+        self.ensure_owner(&request.table.catalog_name)?;
+        if request.resolution != ConnectorTableResolution::StrictBaseTable {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "Iceberg discovery requires an exact current base table",
+            ));
+        }
+        let classify = |failure| match failure {
+            crate::catalog::TableLoadError::Target(original) if projection.columns.is_some() => {
+                use novarocks_connector_api::connector::{
+                    DiscoveryTableColumnsStage, DiscoveryTableColumnsUnavailable,
+                };
+                DiscoveryTableColumnsUnavailable::report(DiscoveryTableColumnsStage::Load, original)
+            }
+            other => ConnectorError::from(other),
+        };
+        let (pointer, columns) = if let Some(observed) = observed {
+            let listed =
+                observed.into_facts::<ListedIcebergTable>(&self.descriptor.catalog_name)?;
+            if !Arc::ptr_eq(&listed.generation, &self.generation_owner)
+                || &listed.operation != context.identity()
+                || listed.table != request.table
+            {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::InvalidRequest,
+                    "Iceberg listing belongs to another observation",
+                ));
+            }
+            let binding = self
+                .runtime
+                .resources()
+                .planning_binding()
+                .for_request(context.clone());
+            let (pointer, source) = listed.columns.resolve(binding).await.map_err(classify)?;
+            (Some(pointer), source)
+        } else {
+            let loaded = self
+                .runtime
+                .observe_discovery_table(&request.table.namespace, &request.table.table, &context)
+                .await
+                .map_err(classify)?;
+            (
+                loaded.table.metadata_location().map(str::to_owned),
+                crate::catalog::ListedColumnSource::Metadata(loaded.table.metadata_ref()),
+            )
+        };
+        self.validate_context(&context)?;
+        let preparation = novarocks_connector_api::connector::ConnectorTablePreparation::new(
+            self.descriptor.catalog_name.clone(),
+            DiscoveryFacts {
+                request,
+                pointer,
+                source: columns,
+                generation: Arc::clone(&self.generation_owner),
+            },
+        );
+        let source = IcebergMetadataCpuOriginal::discovery(
+            self.clone(),
+            DiscoveryPreparation::Table(preparation),
+            projection,
+            context,
+            cpu.discovery_allocation()?,
+        );
+        run_connector_metadata(&cpu, &source).await?;
+        source.take_discovery_result()
+    }
+
     pub(crate) fn discover_prepared_table(
         &self,
         preparation: novarocks_connector_api::connector::ConnectorTablePreparation,
@@ -1585,31 +1762,24 @@ impl IcebergMetadata {
         use novarocks_connector_api::connector::{
             DiscoveredColumn, DiscoveredRelation, DiscoveryRelationKind,
         };
-        let facts =
-            preparation.into_facts::<IcebergPreparedTableFacts>(&self.descriptor.catalog_name)?;
-        if facts.incarnation != self.incarnation
-            || !Arc::ptr_eq(&facts.generation_owner, &self.generation_owner)
-            || facts.request.resolution != ConnectorTableResolution::StrictBaseTable
-            || facts.metadata_table_type.is_some()
-        {
+        let facts = preparation.into_facts::<DiscoveryFacts>(&self.descriptor.catalog_name)?;
+        if !Arc::ptr_eq(&facts.generation, &self.generation_owner) {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "Iceberg discovery requires an exact current base-table preparation",
+                "Iceberg discovery belongs to another generation",
             )
             .into());
         }
         self.validate_context(&facts.request.context)?;
         creation.work(1)?;
-        let table = &facts.loaded.table;
         let columns = projection
             .columns
-            .map(|projection| {
-                crate::table_definition::discover_columns(table.metadata(), projection, creation)
-            })
+            .map(|projection| facts.source.columns(projection, creation))
             .transpose()?
             .unwrap_or_default();
-        let version = table
-            .metadata_location()
+        let version = facts
+            .pointer
+            .as_deref()
             .map(|location| DiscoveredColumn::copy_text(location, creation))
             .transpose()?;
         self.validate_context(&facts.request.context)?;

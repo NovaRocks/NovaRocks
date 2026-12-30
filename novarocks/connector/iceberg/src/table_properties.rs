@@ -72,22 +72,55 @@ use std::{collections::HashSet, sync::Arc};
 pub const UNSUPPORTED_TABLE_PROPERTY_NAMES: &[&str] = &[
     "sorted_by",
     "compression_codec",
-    "delete_after_commit_enabled",
-    "max_previous_versions",
     "orc_bloom_filter_columns",
     "orc_bloom_filter_fpp",
     "parquet_bloom_filter_columns",
     "object_store_layout_enabled",
 ];
 
-/// Defaults bind this connector's current no-override configuration. In
-/// particular max_commit_retry has no catalog-level override; NULL here is
-/// that property default, not the retry reader's separate numeric default.
-/// maintenance/statistics NULL defaults explicitly restore an absent
-/// raw key. The application keeps DEFAULT distinct from an explicit SQL NULL.
+/// Optional SQL defaults belong to the catalog generation. An omitted
+/// property has no persistent key unless that generation supplies a value.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct TableDefaults {
+    retries: Option<i32>,
+    previous: Option<i32>,
+    delete: Option<bool>,
+}
+
+impl TableDefaults {
+    pub(crate) fn parse<'a>(
+        input: impl Fn(&'static str) -> Option<&'a str>,
+    ) -> Result<Self, &'static str> {
+        let integer = |key, minimum| {
+            input(key)
+                .map(|text| {
+                    text.parse::<i32>()
+                        .ok()
+                        .filter(|value| *value >= minimum)
+                        .ok_or(key)
+                })
+                .transpose()
+        };
+        let delete = "iceberg.delete-after-commit-enabled";
+        Ok(Self {
+            retries: integer("iceberg.max-commit-retry", 0)?,
+            previous: integer("iceberg.max-previous-versions", 1)?,
+            delete: input(delete)
+                .map(|text| novarocks_config_value::parse_boolean(text).map_err(|_| delete))
+                .transpose()?,
+        })
+    }
+
+    pub(crate) fn declarations(
+        self,
+    ) -> Result<Vec<DdlPropertyDeclaration>, DdlPropertyDeclarationError> {
+        table_property_declarations_for_version(default_create_format_version(), self)
+    }
+}
+
 pub fn table_property_declarations()
 -> Result<Vec<DdlPropertyDeclaration>, DdlPropertyDeclarationError> {
-    table_property_declarations_for_version(default_create_format_version())
+    TableDefaults::default().declarations()
 }
 
 pub(crate) fn check_table_property_name(canonical_name: &str) -> Result<(), ConnectorError> {
@@ -101,9 +134,10 @@ pub(crate) fn check_table_property_name(canonical_name: &str) -> Result<(), Conn
 }
 
 /// Document-managed materialized-view storage starts with v3 row lineage.
-pub(crate) fn mv_storage_property_declarations()
--> Result<Vec<DdlPropertyDeclaration>, DdlPropertyDeclarationError> {
-    let mut declarations = table_property_declarations_for_version(FormatVersion::V3)?;
+pub(crate) fn mv_storage_property_declarations(
+    defaults: TableDefaults,
+) -> Result<Vec<DdlPropertyDeclaration>, DdlPropertyDeclarationError> {
+    let mut declarations = table_property_declarations_for_version(FormatVersion::V3, defaults)?;
     declarations.push(DdlPropertyDeclaration::new(
         "sorted_by",
         DdlPropertyType::ArrayVarchar,
@@ -115,6 +149,7 @@ pub(crate) fn mv_storage_property_declarations()
 
 fn table_property_declarations_for_version(
     version: FormatVersion,
+    defaults: TableDefaults,
 ) -> Result<Vec<DdlPropertyDeclaration>, DdlPropertyDeclarationError> {
     use DdlPropertyType as T;
     use DdlPropertyValue as V;
@@ -138,7 +173,24 @@ fn table_property_declarations_for_version(
             false,
         ),
         ("location", T::Varchar, V::Null, false),
-        ("max_commit_retry", T::Integer, V::Null, false),
+        (
+            "max_commit_retry",
+            T::Integer,
+            defaults.retries.map_or(V::Null, V::Integer),
+            false,
+        ),
+        (
+            "max_previous_versions",
+            T::Integer,
+            defaults.previous.map_or(V::Null, V::Integer),
+            false,
+        ),
+        (
+            "delete_after_commit_enabled",
+            T::Boolean,
+            defaults.delete.map_or(V::Null, V::Boolean),
+            false,
+        ),
         ("parquet_writer_row_group_size", T::Varchar, V::Null, false),
         ("target_max_file_size", T::Varchar, V::Null, false),
         ("gc_enabled", T::Boolean, V::Null, false),
@@ -279,6 +331,8 @@ fn declared_raw_property(key: &str) -> bool {
             | "format_version"
             | "write.format.default"
             | "commit.retry.num-retries"
+            | "write.metadata.previous-versions-max"
+            | "write.metadata.delete-after-commit.enabled"
             | "write.parquet.row-group-size-bytes"
             | "write.target-file-size-bytes"
             | "gc.enabled"

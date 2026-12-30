@@ -42,7 +42,7 @@ use novarocks_query::{
         StatementSessionRequest,
     },
     session_control::{QueryControlService, QuerySessionLease, SessionIdentity, SessionToken},
-    session_effects::SessionEffects,
+    session_effects::{AuthorizationChange, SessionEffects},
     session_error::{QueryServiceError, QueryServiceErrorKind},
     session_value::StatementSessionError,
     sql::session::{
@@ -75,6 +75,7 @@ pub(crate) struct Captured {
     pub(crate) statement: novarocks_query::session_control::StatementToken,
     pub(crate) input_catalog: Option<String>,
     pub(crate) input_schema: String,
+    pub(crate) session_authorization: bool,
     pub(crate) selected_error: Option<QueryServiceError>,
 }
 #[derive(Clone, Copy)]
@@ -164,6 +165,7 @@ pub(crate) struct FixtureState {
     pub(crate) capacity: QueryResults,
     pub(crate) control: QueryControlService,
     pub(crate) captured: Mutex<Vec<Captured>>,
+    pub(crate) authorization_change: Mutex<Option<AuthorizationChange>>,
     pub(crate) before_install: Mutex<Option<novarocks_query::api::QueryExecutionError>>,
     pub(crate) stream: Mutex<
         Option<tokio::sync::oneshot::Sender<novarocks_query::test_support::GovernedStreamProducer>>,
@@ -265,6 +267,7 @@ impl Fixture {
             capacity,
             control: control.clone(),
             captured: Mutex::new(Vec::new()),
+            authorization_change: Mutex::new(None),
             before_install: Mutex::new(None),
             stream: Mutex::new(None),
             observation_window: Mutex::new(None),
@@ -515,6 +518,7 @@ impl QuerySessionFactory for Factory {
         let admission = request.admission();
         let access = request.access();
         let execution_authorization = request.execution_authorization();
+        let session_authorization = request.supports_session_authorization();
         let (id, principal, value, claim) = request.into_parts_with_client_query_claim();
         let input = SessionSqlState::from_session_value(
             value,
@@ -535,6 +539,7 @@ impl QuerySessionFactory for Factory {
         let token = lease.token();
         self.0.opened.fetch_add(1, Ordering::AcqRel);
         Ok(Arc::new(Session {
+            session_authorization,
             access,
             execution_authorization,
             state: Arc::clone(&self.0),
@@ -549,6 +554,7 @@ impl QuerySessionFactory for Factory {
     }
 }
 struct Session {
+    session_authorization: bool,
     access: novarocks_access_control::StatementAccess,
     execution_authorization: novarocks_query::session::StatementExecutionAuthorization,
     state: Arc<FixtureState>,
@@ -672,6 +678,7 @@ impl QuerySession for Session {
             statement: statement.token(),
             input_catalog: self.input.current_catalog().map(str::to_owned),
             input_schema: self.input.current_database().to_owned(),
+            session_authorization: self.session_authorization,
             selected_error: selected_error.clone(),
         });
         self.state.execution_started.notify_waiters();
@@ -746,7 +753,7 @@ impl QuerySession for Session {
             OutputMode::Completion | OutputMode::InvalidHeaders | OutputMode::CallEmpty
         ) || cancellation.reason().is_some()
         {
-            let effects = match (kind, self.state.mode) {
+            let mut effects = match (kind, self.state.mode) {
                 (StatementKind::Prepare, _) => {
                     SessionEffects::prepare("p".into(), Arc::from("SELECT 17"))
                 }
@@ -765,6 +772,9 @@ impl QuerySession for Session {
                 }
                 _ => SessionEffects::default(),
             };
+            if let Some(change) = self.state.authorization_change.lock().unwrap().take() {
+                effects.append(SessionEffects::authorization(change));
+            }
             (
                 QuerySessionOutput::GovernedCompletion(
                     GovernedCompletionStatementResult::with_session_effects(statement, effects),

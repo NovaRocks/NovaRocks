@@ -359,6 +359,15 @@ fn build_table_handle(
     partitioned: bool,
     predicate: TupleDomain<IcebergColumnHandle>,
 ) -> IcebergTableHandle {
+    versioned_table_handle(schema, partitioned, predicate, 2)
+}
+
+fn versioned_table_handle(
+    schema: &IcebergSchema,
+    partitioned: bool,
+    predicate: TupleDomain<IcebergColumnHandle>,
+    format_version: i32,
+) -> IcebergTableHandle {
     let mut partition_spec_jsons = std::collections::BTreeMap::new();
     let spec = if partitioned {
         crate::iceberg::spec::PartitionSpec::builder(schema.clone())
@@ -392,7 +401,7 @@ fn build_table_handle(
         table_schema_json: serde_json::to_string(schema).expect("serialize schema"),
         spec_id: Some(0),
         partition_spec_jsons,
-        format_version: 2,
+        format_version,
         unenforced_predicate: predicate,
         enforced_predicate: TupleDomain::all(),
         limit: None,

@@ -66,6 +66,8 @@ pub(crate) fn update_type(kind: StatementKind) -> Option<&'static str> {
         Prepare => "PREPARE",
         DeallocatePrepare => "DEALLOCATE",
         SetSession => "SET SESSION",
+        SetSessionAuthorization => "SET SESSION AUTHORIZATION",
+        ResetSessionAuthorization => "RESET SESSION AUTHORIZATION",
         SetTimeZone => "SET TIME ZONE",
         ResetSession => "RESET SESSION",
         Use => "USE",

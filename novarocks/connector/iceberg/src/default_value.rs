@@ -758,6 +758,22 @@ pub(crate) fn materialize_initial_default(
     literal_to_constant_array(literal, layout, row_count)
 }
 
+fn fixed_constant(bytes: &[u8], width: i32, count: usize) -> Result<ArrayRef, String> {
+    if width <= 0 || usize::try_from(width) != Ok(bytes.len()) {
+        return Err(format!(
+            "Iceberg partition value has {} bytes, expected {width}",
+            bytes.len()
+        ));
+    }
+    let mut values = arrow::array::FixedSizeBinaryBuilder::with_capacity(count, width);
+    for _ in 0..count {
+        values
+            .append_value(bytes)
+            .map_err(|error| format!("Iceberg fixed partition: {error}"))?;
+    }
+    Ok(Arc::new(values.finish()))
+}
+
 /// Build an Arrow constant array of length `row_count` whose every element is
 /// the value encoded by `literal`. The literal's runtime type must agree with
 /// `target_type`; mismatches fail fast.
@@ -883,6 +899,12 @@ pub fn literal_to_constant_array(
             TimestampMicrosecondArray::from(vec![*v; row_count]).with_timezone_opt(zone.clone()),
         )
             as ArrayRef,
+        (PrimitiveLiteral::UInt128(value), DataType::FixedSizeBinary(16)) => {
+            fixed_constant(&value.to_be_bytes(), 16, row_count)?
+        }
+        (PrimitiveLiteral::Binary(bytes), DataType::FixedSizeBinary(width)) => {
+            fixed_constant(bytes, *width, row_count)?
+        }
         (PrimitiveLiteral::Binary(b), DataType::Binary) => {
             let slice = b.as_slice();
             Arc::new(BinaryArray::from(vec![slice; row_count])) as ArrayRef
@@ -1373,6 +1395,27 @@ mod tests {
 
     use arrow::array::{Array, Int32Array, StringArray};
     use arrow::datatypes::DataType;
+
+    #[test]
+    fn fixed_partition_values_preserve_byte_order_and_width() {
+        use arrow::array::FixedSizeBinaryArray;
+        let bytes = [0x82, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 255];
+        for literal in [
+            PrimitiveLiteral::UInt128(u128::from_be_bytes(bytes)),
+            PrimitiveLiteral::Binary(bytes.to_vec()),
+        ] {
+            let value = IcebergLiteral::Primitive(literal);
+            let output =
+                literal_to_constant_array(&value, &DataType::FixedSizeBinary(16), 3).unwrap();
+            let output = output
+                .as_any()
+                .downcast_ref::<FixedSizeBinaryArray>()
+                .unwrap();
+            assert_eq!(output.value(0), bytes);
+            assert_eq!(output.value(2), bytes);
+            assert!(literal_to_constant_array(&value, &DataType::FixedSizeBinary(15), 1).is_err());
+        }
+    }
 
     #[test]
     fn literal_to_constant_array_int32() {

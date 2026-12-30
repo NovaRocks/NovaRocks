@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 type ListFieldWrapper = Box<dyn FnOnce(Arc<Field>) -> DataType>;
 
+pub(crate) mod date_promotion;
 pub(crate) mod nominal_declaration;
 pub(crate) mod typed_value;
 

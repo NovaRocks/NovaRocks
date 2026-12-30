@@ -35,6 +35,28 @@ pub struct ExchangeEndpointObserver {
 }
 
 impl ExchangeReceiveEndpoint {
+    pub(crate) fn observe_merge(&self, path: &'static str, rows: u64, skipped: u64) {
+        let Some(observer) = &self.observer else {
+            return;
+        };
+        let task = self.key.task;
+        let execution = task.query_execution_id();
+        emit_exchange_snapshot_marker(Some(observer.observer.as_ref()), || {
+            format!(
+                "event={} execution_id={}:{}:{} destination_task_key={} destination_stage={} destination_task={} node_id={} path={path} rows={rows} skipped_rows={skipped} sender_count={}",
+                novarocks_observation_markers::EXCHANGE_MERGE,
+                execution.query_id().high(),
+                execution.query_id().low(),
+                execution.attempt_id().get(),
+                task.task_key(),
+                task.stage_id().get(),
+                task.task_id().get(),
+                self.key.node_id,
+                self.expected_senders()
+            )
+        });
+    }
+
     /// Capture the unshared window before any sender can register demand.
     pub(super) fn observe_open(&self, senders: usize, (granted, queued): (u64, u64)) {
         let Some(observer) = &self.observer else {
@@ -59,7 +81,7 @@ impl ExchangeReceiveEndpoint {
     }
 
     /// Observers may synchronize a bounded test: call this without a lock.
-    pub(in crate::runtime) fn observe_unit(
+    pub(crate) fn observe_unit(
         &self,
         event: &str,
         stream: ExchangeStreamIdentity,

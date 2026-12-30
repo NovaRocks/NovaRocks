@@ -143,7 +143,13 @@ impl Days {
     }
 
     fn of(payload_bytes: [usize; 4]) -> Self {
-        let mut harness = harness_of(|path| write_days(path, payload_bytes));
+        Self::from_file(
+            harness_of(|path| write_days(path, payload_bytes)),
+            days_schema(),
+        )
+    }
+
+    fn from_file(mut harness: Harness, schema: IcebergSchema) -> Self {
         let storage = ConnectorIoBytes::default();
         let accepted = ConnectorIoBytes::default();
         let request = ConnectorRequestContext::try_new(
@@ -168,7 +174,7 @@ impl Days {
             .collect();
         Self {
             harness,
-            schema: days_schema(),
+            schema,
             accepted,
             storage,
             seen: std::cell::Cell::new(0),
@@ -389,6 +395,7 @@ fn bound_predicates(
     predicate: &TupleDomain<IcebergColumnHandle>,
 ) -> Vec<ParquetLeafPredicate> {
     let binding = bind_scan_columns(IcebergSchemaBindingRequest {
+        table_version: Some(crate::iceberg::spec::FormatVersion::V3),
         table_schema: schema,
         file_schema: footer.schema(),
         name_mapping: None,
@@ -598,6 +605,69 @@ fn hot_large_file_preparation_reuses_authorized_pages_for_both_row_groups() {
 }
 
 #[test]
+fn parquet_date_conversion_uses_the_same_table_version_with_and_without_prefetch() {
+    use arrow::array::{Date32Array, TimestampMicrosecondArray};
+    let schema = IcebergSchema::builder()
+        .with_fields([
+            Arc::new(NestedField::optional(
+                PAYLOAD,
+                "payload",
+                PrimitiveType::String.into(),
+            )),
+            Arc::new(NestedField::optional(ID, "id", PrimitiveType::Long.into())),
+            Arc::new(NestedField::optional(
+                DAY,
+                "d_dom",
+                PrimitiveType::Timestamp.into(),
+            )),
+        ])
+        .build()
+        .unwrap();
+    let days = Days::from_file(
+        harness_of(|path| {
+            let source = Arc::new(ArrowSchema::new(vec![
+                identified(Field::new("payload", DataType::Utf8, true), PAYLOAD),
+                identified(Field::new("id", DataType::Int64, true), ID),
+                identified(Field::new("d_dom", DataType::Date32, true), DAY),
+            ]));
+            let batch = RecordBatch::try_new(
+                source,
+                vec![
+                    Arc::new(StringArray::from(vec!["x".repeat(8192); 12])),
+                    Arc::new(Int64Array::from_iter_values(0..12)),
+                    Arc::new(Date32Array::from_iter_values(-6..6)),
+                ],
+            )
+            .unwrap();
+            write_groups(path, &[batch])
+        }),
+        schema,
+    );
+    let handle = versioned_table_handle(&days.schema, false, TupleDomain::all(), 3);
+    let split = days.whole_file();
+    assert!(days.harness.file_size > novarocks_fs::SMALL_FILE_PROBE_MAX_BYTES);
+    let prepared = days.first_input(&split, &handle).unwrap();
+    for input in [None, Some(prepared)] {
+        let mut source = days.open(&split, &handle, opening(&days.filter(), input));
+        let mut ticks = vec![];
+        while let Some(page) = source.next_page().unwrap() {
+            let (_, columns) = page.into_columns().unwrap();
+            let values = columns[2]
+                .as_any()
+                .downcast_ref::<TimestampMicrosecondArray>()
+                .unwrap();
+            ticks.extend(values.values().iter().copied());
+        }
+        assert_eq!(
+            ticks,
+            (-6_i64..6)
+                .map(|day| day * 86_400_000_000)
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
 fn preparation_and_reading_follow_the_same_row_groups() {
     let days = Days::large();
     let (split, handle) = (days.whole_file(), days.handle());
@@ -705,6 +775,7 @@ fn preparation_and_demand_share_scan_order_and_unique_equality_keys() {
     assert_eq!(layout.predicate_checks(&id_only).unwrap()[0].channel, 0);
     let footer = days.footer();
     let binding = bind_scan_columns(IcebergSchemaBindingRequest {
+        table_version: Some(crate::iceberg::spec::FormatVersion::V3),
         table_schema: &days.schema,
         file_schema: footer.schema(),
         name_mapping: None,

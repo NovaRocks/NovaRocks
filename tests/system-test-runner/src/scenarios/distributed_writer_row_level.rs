@@ -57,7 +57,8 @@ pub(super) const INITIAL_DELETE_DOP: i32 = 4;
 const MIXED_MERGE_OBSERVATION_START: usize = 6;
 const DUPLICATE_START: usize = MIXED_MERGE_OBSERVATION_START + 2;
 const DUPLICATES_PER_DOP: usize = 5;
-pub(super) const OBSERVATION_COUNT: usize = DUPLICATE_START + 2 * DUPLICATES_PER_DOP;
+const CLAUSE_START: usize = DUPLICATE_START + 2 * DUPLICATES_PER_DOP;
+pub(super) const OBSERVATION_COUNT: usize = CLAUSE_START + 2;
 
 fn insert_only_sql(table: &str, source: &str) -> String {
     format!(
@@ -122,6 +123,9 @@ pub(super) fn observation_specs(cluster_size: usize) -> Vec<StatementSpec> {
             }),
         )
         .chain([1, 4].into_iter().flat_map(duplicate_observations))
+        .chain([2, 3].map(|version| {
+            writer_observation(ordered_merge(CATALOG, DATABASE, version), cluster_size)
+        }))
         .collect()
 }
 
@@ -271,6 +275,88 @@ pub(super) fn run(
             observations.take(index + 2)?,
         )?;
     }
+    for (index, version) in [2, 3].into_iter().enumerate() {
+        ordered_effects(
+            context,
+            control,
+            catalog,
+            database,
+            version,
+            observations.take(CLAUSE_START + index)?,
+        )?;
+    }
+    Ok(())
+}
+
+fn ordered_merge(catalog: &str, database: &str, version: i32) -> String {
+    format!("MERGE INTO {catalog}.{database}.ordinal_target_{version} t USING {catalog}.{database}.ordinal_source_{version} s ON t.id=s.id
+        WHEN MATCHED AND s.op=1 THEN DELETE
+        WHEN MATCHED AND s.op=2 THEN DELETE
+        WHEN MATCHED AND s.op=3 THEN UPDATE SET v=t.v+10
+        WHEN MATCHED AND s.op=4 THEN UPDATE SET v=t.v+20")
+}
+
+fn ordered_effects(
+    context: &mut ScenarioContext,
+    control: &mut SqlSession,
+    catalog: &str,
+    database: &str,
+    version: i32,
+    selected: SelectedStatement,
+) -> Result<()> {
+    let target = format!("{catalog}.{database}.ordinal_target_{version}");
+    let source = format!("{catalog}.{database}.ordinal_source_{version}");
+    control.execute(format!(
+        "CREATE TABLE {target} (id BIGINT,v BIGINT) WITH (format_version={version})"
+    ))?;
+    control.execute(format!(
+        "CREATE TABLE {source} (id BIGINT,op INTEGER) WITH (format_version={version})"
+    ))?;
+    control.execute(format!(
+        "INSERT INTO {target} VALUES (1,100),(2,200),(3,300),(4,400)"
+    ))?;
+    // Match the same three positions from distinct files in opposite order.
+    let mut files = ["(1,1),(2,1),(3,3)", "(1,2),(2,3),(3,4)"];
+    if version == 3 {
+        files.reverse();
+    }
+    for file in files {
+        control.execute(format!("INSERT INTO {source} VALUES {file}"))?;
+    }
+    let sources =
+        writer_bigint(&control.execute(format!("SELECT COUNT(DISTINCT _file) FROM {source}"))?)?;
+    anyhow::ensure!(sources == 2, "expected two independently committed sources");
+    let before = all_write_counters(context)?;
+    dop_observation::mutate_observed(
+        context,
+        control,
+        &selected,
+        &target,
+        &ordered_merge(catalog, database, version),
+        &before,
+        dop_observation::MutationExpectation {
+            dop: 4,
+            affected: 6,
+            reader_rows: None,
+            geometry: if version == 2 {
+                dop_observation::Geometry::OrderedV2
+            } else {
+                dop_observation::Geometry::OrderedV3
+            },
+            subject: "ordered clauses count six actions over three original rows",
+        },
+    )?;
+    assert_rows(
+        control,
+        &target,
+        &[(2, 210), (3, 310), (3, 320), (4, 400)],
+        "only UPDATE actions produce new values",
+    )?;
+    let positions = writer_bigint(&control.execute(format!(
+        "SELECT sum(record_count) FROM {} WHERE content=1",
+        metadata_table(&target)
+    ))?)?;
+    anyhow::ensure!(positions == 3, "expected three positions, got {positions}");
     Ok(())
 }
 

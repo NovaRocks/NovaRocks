@@ -46,6 +46,8 @@ pub(crate) struct PhysicalTopNNode {
     pub with_ties: bool,
     pub offset: Option<i64>,
     pub phase: TopNPhase,
+    /// Allows sender-side candidates for a final request.
+    pub allow_split: bool,
     pub is_split: bool,
 }
 
@@ -146,6 +148,7 @@ pub(crate) struct DistributedChangeEventOutputExpr {
 
 #[derive(Clone, Debug)]
 pub(crate) struct PreExpandKeyedAssertSpec {
+    pub(crate) partition_key_count: Option<usize>,
     pub(crate) declared_violation: Option<novarocks_failure_types::FailureReason>,
     pub(crate) applicability_output_ordinal: Option<usize>,
     pub(crate) key_columns: Vec<(usize, String)>,

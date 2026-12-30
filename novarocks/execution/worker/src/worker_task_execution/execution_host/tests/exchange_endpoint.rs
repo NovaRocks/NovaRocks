@@ -585,3 +585,104 @@ fn a_compiled_receiver_closes_with_its_job_and_only_an_abort_stops_it_earlier() 
     ];
     check_receiver_retirement(83_200, "SELECT 1", &stops, false);
 }
+
+#[test]
+fn a_merge_input_can_withdraw_while_its_task_still_owes_a_strict_sibling() {
+    use novarocks_execution::runtime::exchange::{
+        ExchangeEndpointFactory, ExchangeEndpointInput, ExchangeKey, ExchangePopResult,
+    };
+    use novarocks_execution_types::{
+        ExchangeCloseDisposition, ExchangeDeliveryRequirement, ExchangeInputOrder,
+        ExchangeStreamIdentity,
+    };
+
+    let query = 84092;
+    let task = identity(query, 2, 1);
+    let preparation = super::super::super::tests::node_fixture::RpcNodePreparation::new(task);
+    let control = Arc::new(
+        novarocks_execution::runtime::runtime_state::RuntimeErrorState::for_task(
+            preparation.execution_control(),
+        ),
+    );
+    let inputs = [
+        (73, 3, ExchangeDeliveryRequirement::DemandDriven),
+        (74, 1, ExchangeDeliveryRequirement::MustDrain),
+    ]
+    .map(|(node, stage, delivery)| {
+        (
+            FragmentNodeId::new(node),
+            ExchangeSource::new(identity(query, stage, 1), 0),
+            delivery,
+        )
+    });
+    let topology = ExchangeTopology::try_new(
+        Vec::new(),
+        inputs
+            .iter()
+            .map(|(node, source, delivery)| {
+                ExchangeInbound::try_new(*node, vec![*source], *delivery).unwrap()
+            })
+            .collect(),
+    )
+    .unwrap();
+    let (creation, schema) = int64_receiver();
+    let factory = ExchangeEndpointFactory::default();
+    let endpoints = inputs.map(|(node, source, _)| {
+        let endpoint = factory
+            .create(ExchangeEndpointInput {
+                key: ExchangeKey {
+                    task,
+                    node_id: node.get(),
+                },
+                inbound: Arc::clone(topology.inbound_index()),
+                order: ExchangeInputOrder::MergeSorted,
+                wire_schema: schema.clone(),
+                local_schema: schema.clone(),
+                creation_factory: creation.clone(),
+                control: Arc::clone(&control),
+                memory: None,
+                #[cfg(novarocks_dev_controls)]
+                observer: None,
+            })
+            .unwrap();
+        let stream = ExchangeStreamIdentity::try_new(source, task, node).unwrap();
+        let frame = receiver_unit_frame(stream, int64_payload([7, 13]), true);
+        register_receiver_unit(&endpoint, &frame);
+        endpoint.deliver(frame).unwrap();
+        endpoint
+    });
+    let [merge, sibling] = &endpoints;
+    let mut receiver = merge.consumer().unwrap();
+    let strict = sibling.consumer().unwrap();
+    receiver.end_merge_demand().unwrap();
+    assert!(merge.is_normally_closed());
+    assert_eq!(merge.snapshot().queued_units, 0);
+    assert_eq!(sibling.snapshot().queued_units, 1);
+    assert!(strict.end_merge_demand().is_err());
+    assert!(sibling.is_open());
+    assert!(validate_strict_inputs(&endpoints).is_err());
+    assert!(receiver.release_retired());
+    let Some(ExchangePopResult::Chunk(chunk)) = strict.consume_unit_for_fixture().unwrap() else {
+        panic!("the strict sibling still has its original data")
+    };
+    assert_eq!(chunk.len(), 2);
+    assert!(matches!(
+        strict.consume_unit_for_fixture().unwrap(),
+        Some(ExchangePopResult::Finished(_))
+    ));
+    strict.complete_input_consumption().unwrap();
+    validate_strict_inputs(&endpoints).unwrap();
+    for endpoint in &endpoints {
+        endpoint.shut(EndpointClose::Normal);
+        endpoint.shut(EndpointClose::Normal);
+    }
+    assert_eq!(
+        merge.stream_closes()[0].disposition,
+        ExchangeCloseDisposition::Withdrawn
+    );
+    assert!(matches!(
+        sibling.stream_closes()[0].disposition,
+        ExchangeCloseDisposition::Consumed { .. }
+    ));
+    assert!(control.error().is_none());
+}

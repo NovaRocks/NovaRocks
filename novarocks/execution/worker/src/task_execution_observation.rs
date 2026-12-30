@@ -477,6 +477,7 @@ impl PreparedTaskValueObservation {
                 LimitPhase::Single => ("single", None),
                 LimitPhase::Partial { sequence } => ("partial", Some(sequence.get())),
                 LimitPhase::Final { sequence } => ("final", Some(sequence.get())),
+                LimitPhase::OrderedFinal => ("ordered_final", None),
             };
             let input = physical.inputs.first().copied();
             let edge = if phase == "partial" {

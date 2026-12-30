@@ -276,7 +276,10 @@ impl AssumeRole {
     }
 }
 
+type GlueResponder =
+    Box<dyn FnMut(&str, serde_json::Value) -> Option<(u16, serde_json::Value)> + Send>;
 struct Script {
+    glue: Option<GlueResponder>,
     assume_role: Option<AssumeRole>,
     endpoint: String,
     identities: Vec<Identity>,
@@ -374,6 +377,41 @@ impl Script {
 
     fn handle(&mut self, parts: http::request::Parts, body: Vec<u8>) -> Pending {
         let mut event = self.observe(&parts.headers);
+        if let Some(glue) = &mut self.glue {
+            let operation = parts
+                .headers
+                .get("x-amz-target")
+                .and_then(|h| h.to_str().ok())
+                .and_then(|t| t.strip_prefix("AWSGlue."));
+            let body = serde_json::from_slice(&body).ok();
+            let outcome = if let (Some(operation), Some(body)) = (operation, body)
+                && parts.method == Method::POST
+                && parts.uri.path() == "/"
+                && event.service.as_deref() == Some("glue")
+                && matches!(event.principal, Principal::Known(_))
+            {
+                event.matched = true;
+                glue(operation, body)
+            } else {
+                Some((400, serde_json::json!({"__type":"InvalidInputException"})))
+            };
+            event.status = outcome.as_ref().map(|v| v.0);
+            if outcome.is_none() {
+                event.loss = Some(Loss::AfterProcessing);
+            }
+            self.events.push(event);
+            let response = outcome.map(|(status, json)| {
+                Response::builder()
+                    .status(status)
+                    .header(header::CONTENT_TYPE, "application/x-amz-json-1.1")
+                    .body(Body::from(json.to_string()))
+                    .expect("scripted Glue response")
+            });
+            return Pending {
+                release: None,
+                response,
+            };
+        }
         let Some(step) = self
             .steps
             .pop_front()
@@ -451,6 +489,17 @@ pub struct AwsProtocol {
 }
 
 impl AwsProtocol {
+    /// The observer sees decoded Glue operations, never authorization headers.
+    pub fn glue(
+        identity: Identity,
+        responder: impl FnMut(&str, serde_json::Value) -> Option<(u16, serde_json::Value)>
+        + Send
+        + 'static,
+    ) -> Result<Self> {
+        let fixture = Self::start(vec![identity], vec![])?;
+        fixture.script.lock().expect("Glue script").glue = Some(Box::new(responder));
+        Ok(fixture)
+    }
     pub fn start(identities: Vec<Identity>, steps: Vec<Step>) -> Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         listener.set_nonblocking(true)?;
@@ -460,6 +509,7 @@ impl AwsProtocol {
             identities,
             steps: steps.into(),
             assume_role: None,
+            glue: None,
             events: vec![],
             objects: BTreeMap::new(),
         }));

@@ -33,12 +33,20 @@ pub enum PreparedStatementEffect {
     Removed { name: String },
 }
 
+/// The client applies this change to subsequent submissions.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AuthorizationChange {
+    Set(String),
+    Reset,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SessionEffects {
     pub(crate) catalog_schema: Option<SetCatalogSchema>,
     pub(crate) properties: Vec<ValidatedSessionProperty>,
     pub(crate) reset_properties: Vec<ResolvedSqlSessionProperty>,
     prepared_statements: Vec<PreparedStatementEffect>,
+    authorization: Option<AuthorizationChange>,
 }
 impl SessionEffects {
     pub async fn check_access(
@@ -69,6 +77,7 @@ impl SessionEffects {
             && self.properties.is_empty()
             && self.reset_properties.is_empty()
             && self.prepared_statements.is_empty()
+            && self.authorization.is_none()
     }
     pub fn set_catalog_schema(catalog: Option<String>, schema: String) -> Self {
         Self {
@@ -106,7 +115,21 @@ impl SessionEffects {
         self.prepared_statements.iter()
     }
 
+    pub fn authorization(change: AuthorizationChange) -> Self {
+        Self {
+            authorization: Some(change),
+            ..Self::default()
+        }
+    }
+
+    pub fn authorization_change(&self) -> Option<&AuthorizationChange> {
+        self.authorization.as_ref()
+    }
+
     pub fn append(&mut self, mut effects: Self) {
+        if effects.authorization.is_some() {
+            self.authorization = effects.authorization;
+        }
         self.prepared_statements
             .append(&mut effects.prepared_statements);
         if let Some(mut names) = effects.catalog_schema.take() {

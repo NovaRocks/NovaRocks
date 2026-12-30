@@ -47,10 +47,15 @@ pub(super) struct NovaRocksRestCatalog {
     listing: Arc<super::listing_admission::ListingAdmission>,
     /// NovaRocks requests sharing the upstream client's one session (L27).
     endpoints: Arc<RestEndpoints>,
+    unique_location: bool,
     access_delegation: RestAccessDelegationMode,
 }
 
 impl NovaRocksRestCatalog {
+    pub(super) fn with_unique_location(mut self, unique: bool) -> Self {
+        self.unique_location = unique;
+        self
+    }
     pub(super) fn with_evidence_policy(
         mut self,
         policy: super::publication::CatalogEvidencePolicy,
@@ -67,6 +72,7 @@ impl NovaRocksRestCatalog {
             evidence_policy: Default::default(),
             listing: Default::default(),
             endpoints,
+            unique_location: true,
             access_delegation,
         }
     }
@@ -159,6 +165,9 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             })?;
         Ok(namespace.properties().get("location").map(|location| {
             let separator = if location.ends_with('/') { "" } else { "/" };
+            if !self.unique_location {
+                return format!("{location}{separator}{}", table.name);
+            }
             let suffix = uuid::Uuid::new_v4().simple();
             format!("{location}{separator}{}-{suffix}", table.name)
         }))
@@ -327,7 +336,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         preparation.check_active()?;
         self.endpoints.publication_generation.require(generation)?;
         request.validate_descriptor(&descriptor)?;
-        let (route, expectation) = request.rest_protocol();
+        let (route, expectation) = request.rest_protocol()?;
         self.admit_operation(&request.operation, &request.target)
             .map_err(|reason| {
                 super::publication_send::PreparationFailure(

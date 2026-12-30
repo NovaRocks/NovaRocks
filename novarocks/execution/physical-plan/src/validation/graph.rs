@@ -200,6 +200,17 @@ pub(crate) fn validate_fragment_sink(fragment: &Fragment, errors: &mut Validatio
                     ));
                 }
                 previous_target = Some(target);
+                if let Some(mask) = route.when_true
+                    && (!root_values.contains(&mask)
+                        || fragment.values().get(&mask).is_none_or(|value| {
+                            value.ty.data_type() != &arrow_schema::DataType::Boolean
+                        }))
+                {
+                    errors.push(ValidationError::new(
+                        &path,
+                        "router selection must be a Boolean root output",
+                    ));
+                }
                 let mut effects = BTreeSet::new();
                 if route.accepted_effects.is_empty()
                     || route
@@ -906,6 +917,22 @@ pub(crate) fn validate_edge(
             ));
         }
     }
+    if let Some(keys) = &edge.merge_keys {
+        let mapping = ValueMappingIndex::from_pairs(&edge.destination.receive_mapping);
+        if keys.source.is_empty()
+            || keys.source.len() != keys.destination.len()
+            || !keys.source.iter().zip(&keys.destination).all(|(src, dst)| {
+                src.direction == dst.direction
+                    && src.null_ordering == dst.null_ordering
+                    && mapping.contains(src.value, dst.value)
+            })
+        {
+            errors.push(ValidationError::new(
+                &path,
+                "merge keys do not match the exchange value mapping",
+            ));
+        }
+    }
     match destination.nodes().get(&edge.destination.node) {
         Some(node)
             if matches!(
@@ -919,7 +946,11 @@ pub(crate) fn validate_edge(
                 != edge.partitioning.destination_output_distribution()
                 || node.output_properties.row_multiplicity
                     != edge.partitioning.destination_multiplicity
-                || !node.output_properties.ordering.is_empty()
+                || node.output_properties.ordering.as_ref()
+                    != edge
+                        .merge_keys
+                        .as_ref()
+                        .map_or(&[][..], |keys| &keys.destination)
             {
                 errors.push(ValidationError::new(
                     &path,

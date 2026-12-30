@@ -242,6 +242,7 @@ fn plan_with_local_nullability(
     plan.add_fragment(producer).unwrap();
     plan.add_fragment(consumer).unwrap();
     plan.add_edge(Edge {
+        merge_keys: None,
         role: novarocks_physical_plan::OutputRole::Relational,
         delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
         id: edge,
@@ -1135,6 +1136,7 @@ fn drop_distribution_key_project_plan(
     plan.add_fragment(consumer).unwrap();
     plan.add_fragment(result).unwrap();
     plan.add_edge(Edge {
+        merge_keys: None,
         role: novarocks_physical_plan::OutputRole::Relational,
         delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
         id: edge,
@@ -1159,6 +1161,7 @@ fn drop_distribution_key_project_plan(
     })
     .unwrap();
     plan.add_edge(Edge {
+        merge_keys: None,
         role: novarocks_physical_plan::OutputRole::Relational,
         delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
         id: gather,

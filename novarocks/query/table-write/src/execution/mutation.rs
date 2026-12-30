@@ -27,6 +27,7 @@ use novarocks_sql_parser::ast::ObjectName as ParsedObjectName;
 /// The write target before Catalog lookup, independent of parser syntax.
 #[derive(Clone, Debug)]
 pub struct RowMutationTarget {
+    pub(super) span: novarocks_sql_parser::Span,
     name: ObjectName,
     reference: Option<IcebergRefSuffix>,
 }
@@ -37,6 +38,7 @@ impl RowMutationTarget {
         branch: Option<novarocks_sql_parser::ast::Ident>,
     ) -> Self {
         Self {
+            span: name.span,
             name: ObjectName {
                 parts: name.parts.into_iter().map(|part| part.value).collect(),
             },
@@ -111,7 +113,6 @@ pub struct MutationDescriptionInput {
     pub request: novarocks_query::admitted_query_context::RequestContext,
     pub connector: novarocks_connector_api::connector::ConnectorRequestContext,
     pub control: novarocks_sql::compiler::SqlCompileControl,
-    pub target_span: novarocks_sql_parser::Span,
     pub source: Arc<str>,
 }
 

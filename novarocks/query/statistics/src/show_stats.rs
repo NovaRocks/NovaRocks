@@ -132,6 +132,22 @@ fn normalize_with<T, E>(
             render(column.column_type, low)?,
             render(column.column_type, high)?,
         ),
+        // A promoted DATE may have only one representable timestamp bound.
+        // Keep it visible without deriving a range width for NDV.
+        None if matches!(
+            column.column_type,
+            Kind::Timestamp {
+                with_time_zone: false,
+                ..
+            }
+        ) =>
+        {
+            let endpoint = |value: Option<f64>| match value.and_then(finite) {
+                Some(value) => render(column.column_type, value),
+                None => Ok(None),
+            };
+            (endpoint(column.lower_bound)?, endpoint(column.upper_bound)?)
+        }
         None => (None, None),
     };
     Ok(ColumnOutput {

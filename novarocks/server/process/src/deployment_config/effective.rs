@@ -1029,7 +1029,11 @@ fn iceberg_matrix_roles(key: &str) -> super::Roles {
 
     let mut fe = false;
     let mut be = false;
-    for kind in [IcebergCatalogKind::Hive, IcebergCatalogKind::Rest] {
+    for kind in [
+        IcebergCatalogKind::Hive,
+        IcebergCatalogKind::Glue,
+        IcebergCatalogKind::Rest,
+    ] {
         for s3_enabled in [false, true] {
             for oauth2 in [false, true] {
                 for vended in [false, true] {

@@ -1488,3 +1488,96 @@ fn only_the_actual_build_operand_can_describe_a_hidden_probe_partition() {
         );
     }
 }
+
+#[test]
+fn unsplit_request_chooses_its_input_before_enforcing_a_gather() {
+    use crate::optimizer::statistics::Confidence;
+    for split in [true, false] {
+        let (mut memo, scan) = single_scan_memo();
+        memo.topn_policy.split = split;
+        memo.topn_workers = Some(3.);
+        let root = memo.new_group(MExpr {
+            id: memo.next_expr_id(),
+            op: Operator::PhysicalTopN(TopNOp {
+                with_ties: false,
+                items: vec![],
+                limit: Some(5),
+                offset: Some(2),
+                phase: TopNPhase::Final,
+                is_split: false,
+            }),
+            children: vec![scan],
+        });
+        set_group_logical_stats_for_test(&mut memo, scan, 10000., 8., Confidence::Exact);
+        set_group_logical_stats_for_test(&mut memo, root, 5., 8., Confidence::Estimated);
+        let required = PhysicalPropertySet::gather();
+        let mut ctx = SearchContext::new_for_test(legacy_stats_input(make_table_stats()));
+        ctx.optimize_group(&memo, root, &required).unwrap();
+        let chosen = &ctx.winners[&(root, required)];
+        let expected = if split {
+            PhysicalPropertySet::any()
+        } else {
+            PhysicalPropertySet::gather()
+        };
+        assert_eq!(chosen.child_props, [expected]);
+        assert_eq!(
+            chosen.cost_estimate.network_cost,
+            if split { 21. * 8. } else { 10000. * 8. }
+        );
+    }
+}
+
+#[test]
+fn a_matched_sender_is_visible_to_filter_placement_without_a_second_gather() {
+    use crate::optimizer::statistics::Confidence;
+    let (mut memo, scan) = single_scan_memo();
+    memo.topn_workers = Some(3.);
+    let request = TopNOp {
+        with_ties: false,
+        items: vec![],
+        limit: Some(5),
+        offset: Some(2),
+        phase: TopNPhase::Final,
+        is_split: false,
+    };
+    let root = memo.new_group(MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::PhysicalTopN(request.clone()),
+        children: vec![scan],
+    });
+    let sender = memo.new_group(MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::PhysicalTopN(TopNOp {
+            phase: TopNPhase::Partial,
+            limit: Some(7),
+            offset: Some(0),
+            ..request.clone()
+        }),
+        children: vec![scan],
+    });
+    memo.push_alternative(
+        root,
+        MExpr {
+            id: memo.next_expr_id(),
+            op: Operator::PhysicalTopN(TopNOp {
+                is_split: true,
+                ..request
+            }),
+            children: vec![sender],
+        },
+    );
+    for (id, rows) in [(scan, 10000.), (sender, 21.), (root, 5.)] {
+        set_group_logical_stats_for_test(&mut memo, id, rows, 8., Confidence::Estimated);
+    }
+    let required = PhysicalPropertySet::gather();
+    let mut ctx = SearchContext::new_for_test(legacy_stats_input(make_table_stats()));
+    ctx.optimize_group(&memo, root, &required).unwrap();
+    let chosen = &ctx.winners[&(root, required)];
+    assert_eq!(chosen.expr_index, 1);
+    assert_eq!(chosen.cost_estimate.network_cost, 21. * 8.);
+    assert!(
+        ctx.winners[&(scan, PhysicalPropertySet::any())]
+            .enforcers
+            .is_empty()
+    );
+}

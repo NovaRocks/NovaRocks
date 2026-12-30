@@ -24,10 +24,14 @@ pub(crate) fn inbound_cut_output_properties(
     cut: &crate::InboundFragmentCut,
 ) -> crate::PhysicalProperties {
     crate::PhysicalProperties {
-        local: crate::LocalLayout::Unknown,
+        local: if cut.order == crate::ExchangeInputOrder::MergeSorted {
+            crate::LocalLayout::Single
+        } else {
+            crate::LocalLayout::Unknown
+        },
         distribution: cut.partitioning.destination_output_distribution(),
         row_multiplicity: cut.partitioning.destination_multiplicity,
-        ordering: Box::default(),
+        ordering: cut.merge_keys.clone(),
     }
 }
 
@@ -270,7 +274,12 @@ fn fragment_cuts_from_edges(
             source_port: edge.source.port,
             delivery: edge.delivery,
             payload,
-            order: crate::ExchangeInputOrder::for_output_role(edge.role),
+            order: edge.input_order(),
+            merge_keys: edge
+                .merge_keys
+                .as_ref()
+                .map(|keys| keys.destination.clone())
+                .unwrap_or_default(),
         });
     }
     let mut outbound = Vec::with_capacity(derivation.outbound(fragment_id).len());
@@ -294,6 +303,12 @@ fn fragment_cuts_from_edges(
             return Ok(None);
         };
         outbound.push(OutboundFragmentCut {
+            order: edge.input_order(),
+            merge_keys: edge
+                .merge_keys
+                .as_ref()
+                .map(|keys| keys.source.clone())
+                .unwrap_or_default(),
             edge: edge.id,
             kind: edge.kind,
             destination_fragment: edge.destination.fragment,
@@ -415,6 +430,19 @@ pub(crate) fn writer_result_cut(
     })
 }
 
+fn valid_cut_order(
+    order: crate::ExchangeInputOrder,
+    payload: &crate::ExchangePayloadContract,
+    keys: &[crate::OrderingKey],
+) -> bool {
+    if keys.is_empty() {
+        order == crate::ExchangeInputOrder::for_output_role(payload.role())
+    } else {
+        order == crate::ExchangeInputOrder::MergeSorted
+            && matches!(payload, crate::ExchangePayloadContract::Relational)
+    }
+}
+
 pub(crate) fn validate_fragment_cuts_into(
     fragment: &Fragment,
     cuts: &FragmentCuts,
@@ -425,7 +453,10 @@ pub(crate) fn validate_fragment_cuts_into(
     super::limit::validate_limit_cuts(fragment, cuts, errors);
     let mut inbound_ids = BTreeSet::new();
     for cut in &cuts.inbound {
-        if cut.order != crate::ExchangeInputOrder::for_output_role(cut.payload.role()) {
+        if !valid_cut_order(cut.order, &cut.payload, &cut.merge_keys)
+            || cut.order == crate::ExchangeInputOrder::MergeSorted
+                && !super::limit::valid_merge_input(fragment, cut)
+        {
             errors.push(ValidationError::new(
                 &path,
                 "inbound cut order differs from its consumer contract",
@@ -653,6 +684,15 @@ pub(crate) fn validate_fragment_cuts_into(
     let mut layout_edges = 0;
     let mut outbound_ids = BTreeSet::new();
     for cut in &cuts.outbound {
+        if !valid_cut_order(cut.order, &cut.payload, &cut.merge_keys)
+            || cut.order == crate::ExchangeInputOrder::MergeSorted
+                && !super::limit::valid_merge_output(fragment, cuts, cut)
+        {
+            errors.push(ValidationError::new(
+                &path,
+                "outbound cut order differs from its producer contract",
+            ));
+        }
         if let Some(mode) = cut.kind.cte_delivery_mode()
             && (cut.source_port != crate::FragmentOutputPort::Root
                 || cut.delivery != crate::DeliveryRequirement::DemandDriven

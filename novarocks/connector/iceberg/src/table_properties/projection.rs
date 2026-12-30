@@ -142,6 +142,8 @@ pub(super) fn raw_key(name: &str) -> Option<&'static str> {
     Some(match name {
         "format" => TableProperties::PROPERTY_DEFAULT_FILE_FORMAT,
         "max_commit_retry" => TableProperties::PROPERTY_COMMIT_NUM_RETRIES,
+        "max_previous_versions" => "write.metadata.previous-versions-max",
+        "delete_after_commit_enabled" => "write.metadata.delete-after-commit.enabled",
         "gc_enabled" => TableProperties::PROPERTY_GC_ENABLED,
         "data_location" => TableProperties::PROPERTY_WRITE_DATA_LOCATION,
         "statistics_collect_on_write" => crate::stats_assembler::COLLECT_ON_WRITE_PROPERTY,
@@ -175,8 +177,17 @@ fn raw_value(
         ("max_commit_retry", DdlPropertyValue::Integer(_)) => {
             Err(invalid("Iceberg max_commit_retry must be nonnegative"))
         }
+        ("max_previous_versions", DdlPropertyValue::Integer(value)) if *value >= 1 => {
+            Ok(value.to_string())
+        }
+        ("max_previous_versions", DdlPropertyValue::Integer(_)) => {
+            Err(invalid("Iceberg max_previous_versions must be positive"))
+        }
         (
-            "gc_enabled" | "statistics_collect_on_write" | "maintenance_enabled",
+            "gc_enabled"
+            | "statistics_collect_on_write"
+            | "maintenance_enabled"
+            | "delete_after_commit_enabled",
             DdlPropertyValue::Boolean(value),
         ) => Ok(value.to_string()),
         ("data_location", DdlPropertyValue::Varchar(value)) => Ok(value.clone()),

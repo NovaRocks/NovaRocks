@@ -40,6 +40,17 @@ impl TopNWindow {
         Some(Self { limit, offset })
     }
 
+    /// The sender retains the entire requested prefix and applies no offset.
+    pub(crate) fn prefix(self) -> Option<Self> {
+        if self.limit == 0 {
+            return None;
+        }
+        Some(Self {
+            limit: self.end_exclusive()?,
+            offset: 0,
+        })
+    }
+
     pub(crate) fn end_exclusive(self) -> Option<i64> {
         self.offset.checked_add(self.limit)
     }

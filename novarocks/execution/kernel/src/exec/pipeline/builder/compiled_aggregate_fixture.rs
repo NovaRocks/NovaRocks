@@ -527,6 +527,7 @@ pub(crate) fn edge(
     destination: Distribution,
 ) -> Edge {
     Edge {
+        merge_keys: None,
         role: novarocks_physical_plan::OutputRole::Relational,
         delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
         id,

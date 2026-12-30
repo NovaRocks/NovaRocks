@@ -141,7 +141,7 @@ impl EncodedManifest {
     }
 
     pub(super) fn decode(self, table: &Table, path: &str) -> Result<Manifest, ReadFailure> {
-        crate::manifest::parse_manifest_checked(&self.bytes)
+        super::manifest_decode::parse(&self.bytes, table.metadata().format_version())
             .map_err(|error| manifest_scan_read_failure(error, path, table.metadata()))
     }
 }
