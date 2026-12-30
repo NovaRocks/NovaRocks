@@ -305,6 +305,8 @@ fn probe_keeps_charged_hash_build_after_both_build_operators_exit() {
 }
 
 type Row = (Option<i64>, Option<i64>);
+/// Sorted output rows, and the work done for each input batch.
+type ProbeRun = (Vec<Vec<Option<i64>>>, Vec<ProbeWork>);
 
 fn pages(rows: u32) -> WorkPages {
     WorkPages::new(ScanOutputPolicy {
@@ -319,7 +321,7 @@ fn run_probe(
     runtime: &RuntimeState,
     pages: WorkPages,
     batches: Vec<Chunk>,
-) -> Result<(Vec<Vec<Option<i64>>>, Vec<ProbeWork>), ExecutionFailure> {
+) -> Result<ProbeRun, ExecutionFailure> {
     take_probe_work();
     let mut driver = TestDriver::with_pages(probe, runtime.error_state(), pages);
     let mut output = Vec::new();
