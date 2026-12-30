@@ -899,6 +899,10 @@ Iceberg commit validation, conflict handling, and snapshot publication
 - `sql-case:iceberg-publication/v2_delete_same_row`
 - `sql-case:iceberg-publication/v3_delete_same_file`
 
+**System primary**
+
+- `system-scenario:connector/glue-native-publication` · [definition](../system-test-runner/src/scenarios/glue_native_publication.rs)
+
 ### `iceberg.read`
 
 Iceberg scan results, lineage, and data decoding

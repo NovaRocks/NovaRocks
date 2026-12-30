@@ -83,7 +83,7 @@ VARCHAR，带单位的行组大小。CREATE、CTAS 默认不覆盖，可改。`w
 
 <!-- doc:table 公开 -->
 
-INTEGER，非负，单位为首次尝试之后的次数。新表未显式指定时取 `iceberg.max-commit-retry`，目录未配置时不写入 `commit.retry.num-retries`。可改，0 表示不追加重试，DEFAULT 撤销表级覆盖。没有原始键时，[提交方](lake-publication.md#冲突与重新准备)对允许重试的冲突使用 4 次预算，期限或依赖检查可能更早结束。客户端收到未知结果时仍须停止重提，建表发布也不因此自动重复。
+INTEGER，非负，单位为首次尝试之后的次数。新表未显式指定时取 `iceberg.max-commit-retry`，目录未配置时不写入 `commit.retry.num-retries`。可改，0 表示不追加重试，DEFAULT 写入当前目录的配置值，目录未配置时拒绝重置。没有原始键时，[提交方](lake-publication.md#冲突与重新准备)对允许重试的冲突使用 4 次预算，期限或依赖检查可能更早结束。客户端收到未知结果时仍须停止重提，建表发布也不因此自动重复。
 
 ### `statistics_collect_on_write`
 
@@ -104,6 +104,8 @@ BOOLEAN，对应 `write.metadata.delete-after-commit.enabled`。新表未显式�
 <!-- doc:table 公开 -->
 
 INTEGER，至少 1，对应 `write.metadata.previous-versions-max`。新表未显式指定时取 `iceberg.max-previous-versions`。两处均省略时不写入该键。它决定历史元数据文件保留数量，与数据快照保留数量不同。
+
+Native Glue 每次发布新元数据都会滚动历史，包括没有新增快照的 ALTER。只有 `delete_after_commit_enabled=true` 且已确认发布，才尝试删除本次从日志退出的文件。之后打开开关不会追删更早遗留的文件。两个保留属性使用 DEFAULT 时都需要相应的目录配置。
 
 ### `gc_enabled`
 
@@ -131,7 +133,7 @@ SHOW CREATE TABLE sales;
 INSERT INTO sales SELECT x FROM TABLE(sequence(1,20000)) t(x);
 SELECT count(*), sum(record_count) FROM "sales$files" WHERE content=0;
 SELECT count(*),sum(id) FROM sales;
-ALTER TABLE sales SET PROPERTIES format=DEFAULT, max_commit_retry=DEFAULT, gc_enabled=DEFAULT,
+ALTER TABLE sales SET PROPERTIES format=DEFAULT, gc_enabled=DEFAULT,
     maintenance_enabled=DEFAULT, statistics_collect_on_write=DEFAULT,
     target_max_file_size=DEFAULT, parquet_writer_row_group_size=DEFAULT;
 SHOW CREATE TABLE sales;

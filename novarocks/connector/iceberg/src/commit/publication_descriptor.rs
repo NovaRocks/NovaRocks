@@ -22,9 +22,70 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+/// The journal keeps the condition and exact file identity, independent of
+/// Iceberg snapshot markers and Glue's optional table version archive.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GluePublication {
+    pub table_uuid: Uuid,
+    pub location: String,
+    pub snapshot: Option<i64>,
+    pub previous: Option<String>,
+    pub version: Option<String>,
+    pub expired: Vec<String>,
+}
+
+impl GluePublication {
+    pub(crate) fn from_request(request: &FrozenRequest) -> Option<Self> {
+        let snapshot = request.ref_snapshot_after(request.target_ref());
+        if let (
+            BaseIdentity::Existing {
+                uuid,
+                metadata_location,
+                ..
+            },
+            Some(commit),
+        ) = (request.base(), request.glue.as_ref())
+        {
+            return Some(Self {
+                table_uuid: *uuid,
+                location: commit.location.clone(),
+                previous: Some(metadata_location.clone()),
+                version: commit.baseline.version.clone(),
+                expired: commit.expired.clone(),
+                snapshot,
+            });
+        }
+        let (metadata, location) = request.create_metadata.as_ref()?;
+        Some(Self {
+            table_uuid: metadata.uuid(),
+            location: location.clone(),
+            previous: None,
+            version: None,
+            expired: Vec::new(),
+            snapshot: metadata.current_snapshot_id(),
+        })
+    }
+
+    pub(crate) fn confirms(
+        &self,
+        metadata: &crate::iceberg::spec::TableMetadata,
+        pointer: Option<&str>,
+    ) -> bool {
+        self.table_uuid == metadata.uuid()
+            && (self.previous.is_none()
+                || pointer == Some(self.location.as_str())
+                || metadata
+                    .metadata_log()
+                    .iter()
+                    .any(|log| log.metadata_file == self.location))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum AttributionPlan {
+    Glue(Box<GluePublication>),
     ObserveOnly,
     KeyedSnapshot(super::mv_send::KeyedSnapshotSelection),
     KeyedSlotChange {
@@ -61,6 +122,11 @@ pub(crate) enum AttributionPlan {
 /// Facts returned by the exact read-only probe declared in AttributionPlan.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PositiveAttributionObservation {
+    Glue {
+        table_uuid: Uuid,
+        location: String,
+        snapshot: Option<i64>,
+    },
     KeyedSnapshot {
         table_uuid: Uuid,
         observed: super::mv_send::KeyedSnapshotObservation,
@@ -105,6 +171,23 @@ use super::write_stack::control::{
 };
 
 impl AttributionPlan {
+    pub(crate) fn observe_glue(
+        &self,
+        metadata: &crate::iceberg::spec::TableMetadata,
+        pointer: Option<&str>,
+    ) -> Option<PositiveAttributionObservation> {
+        let Self::Glue(expected) = self else {
+            return None;
+        };
+        expected
+            .confirms(metadata, pointer)
+            .then(|| PositiveAttributionObservation::Glue {
+                table_uuid: metadata.uuid(),
+                location: expected.location.clone(),
+                snapshot: expected.snapshot,
+            })
+    }
+
     /// Extract only the positive probe frozen for this request. Missing markers
     /// and current ref state provide no observation; the journal checks exact
     /// UUID, snapshot and marker bytes before accepting the returned facts.
@@ -173,6 +256,17 @@ impl AttributionPlan {
 
     pub(crate) fn matches_observation(&self, observation: &PositiveAttributionObservation) -> bool {
         match (self, observation) {
+            (
+                Self::Glue(expected),
+                PositiveAttributionObservation::Glue {
+                    table_uuid,
+                    location,
+                    snapshot,
+                },
+            ) => {
+                (expected.table_uuid, &expected.location, expected.snapshot)
+                    == (*table_uuid, location, *snapshot)
+            }
             (
                 Self::KeyedSnapshot(selection),
                 PositiveAttributionObservation::KeyedSnapshot {
@@ -253,6 +347,7 @@ impl AttributionPlan {
     }
     fn table_uuid(&self) -> Option<Uuid> {
         match self {
+            Self::Glue(expected) => Some(expected.table_uuid),
             Self::KeyedSnapshot(selection) => Some(selection.table_uuid),
             Self::KeyedSlotChange { table_uuid, .. }
             | Self::Snapshot { table_uuid, .. }
@@ -525,6 +620,9 @@ impl PublicationDescriptor {
                 .unwrap_or(attribution),
             key,
         )?;
+        if let Some(glue) = GluePublication::from_request(request) {
+            descriptor.attribution = AttributionPlan::Glue(Box::new(glue));
+        }
         descriptor.table_uuid = Some(table_uuid);
         if let Some(facts) = request.base_facts() {
             descriptor.base_format_version = Some(facts.format_version);

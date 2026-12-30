@@ -87,6 +87,15 @@ pub(super) fn reconcile_async<'a>(
         {
             return reconcile_keyed_slot(connector, evidence, &request.context, receiving).await;
         }
+        if matches!(&target, IcebergMutationEvidenceTarget::TableVersion { .. })
+            && connector
+                .runtime()
+                .novarocks_catalog()
+                .implementation_name()
+                == "glue"
+        {
+            return reconcile_glue_alter(connector, &target, evidence, &request.context).await;
+        }
         let namespace = evidence.operation_kind() == "create-namespace"
             && matches!(
                 &target,

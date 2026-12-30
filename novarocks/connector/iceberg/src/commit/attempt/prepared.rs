@@ -145,6 +145,13 @@ impl PublicationPreparer for CatalogPublisher {
                 .with_public_failure_detail(),
             ));
         }
+        if let Some(baseline) = base.glue {
+            return Ok(StagingBase::Glue {
+                metadata: base.metadata,
+                metadata_location: base.metadata_location,
+                baseline,
+            });
+        }
         Ok(StagingBase::Existing {
             metadata: base.metadata,
             metadata_location: base.metadata_location,

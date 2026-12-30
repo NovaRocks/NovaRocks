@@ -624,6 +624,7 @@ fn execute_existing_publication(
                             let change = prepare_set_table_properties(
                                 metadata,
                                 properties,
+                                expected_mv.is_none() && mv_scope.is_none(),
                                 &request.context,
                             )?;
                             if let Some(scope) = mv_scope {
@@ -686,7 +687,7 @@ fn execute_existing_publication(
                         _ => unreachable!(),
                     };
                     let token = OperationToken::from_mutation(request.operation_id);
-                    let frozen = crate::commit::staging::freeze_existing_change(
+                    let frozen = crate::commit::staging::freeze_observed_change(
                         loaded.table.identifier().clone(),
                         "main",
                         metadata,
@@ -701,8 +702,14 @@ fn execute_existing_publication(
                         AttemptToken::new(token, 0),
                         change,
                         &request.context,
+                        loaded.glue.clone(),
                     )
-                    .map_err(|error| invalid(error.to_string()))?;
+                    .map_err(|error| {
+                        crate::commit::attempt::before_send_failure(&error)
+                            .connector_source()
+                            .cloned()
+                            .unwrap_or_else(|| invalid(error.to_string()))
+                    })?;
                     let external_evidence = evidence(
                         connector,
                         request.operation_id,
@@ -2016,8 +2023,15 @@ fn validate_mv_property_target(
 fn prepare_set_table_properties(
     metadata: &crate::iceberg::spec::TableMetadata,
     properties: &[(Arc<str>, novarocks_connector_types::DdlPropertyChange)],
+    base_table: bool,
     control: &dyn ConnectorOperationControl,
 ) -> Result<crate::commit::staging::PreparedChange, ConnectorError> {
+    if base_table {
+        for (name, change) in properties {
+            control.check_active()?;
+            crate::table_properties::validate_commit_property_reset(name, change)?;
+        }
+    }
     prepare_set_table_property_entries(metadata, properties.iter(), control)
 }
 
@@ -3596,6 +3610,75 @@ fn finish_reconciliation_observation(
     journal.catalog_entry_outcome(entry)
 }
 
+async fn reconcile_glue_alter(
+    connector: &IcebergMetadata,
+    target: &IcebergMutationEvidenceTarget,
+    evidence: &ExternalMutationEvidence,
+    context: &ConnectorRequestContext,
+) -> Result<ReconciliationOutcome, ConnectorError> {
+    let (journal, entry, descriptor) = match recover_reconciliation(evidence, context)? {
+        RecoveredReconciliation::Ready(outcome) => return Ok(outcome),
+        RecoveredReconciliation::Pending {
+            journal,
+            entry,
+            descriptor,
+        } => (journal, entry, descriptor),
+    };
+    let IcebergMutationEvidenceTarget::TableVersion {
+        namespace,
+        table,
+        table_uuid,
+        before_metadata_location,
+    } = target
+    else {
+        return Err(invalid("Glue ALTER requires the original table version"));
+    };
+    let crate::commit::publication_descriptor::AttributionPlan::Glue(expected) =
+        &descriptor.attribution
+    else {
+        return Ok(journal.catalog_entry_outcome(entry));
+    };
+    let ident = TableIdent::new(NamespaceIdent::new(namespace.clone()), table.clone());
+    if descriptor.targets != [ident.to_string()]
+        || descriptor.operation_id != evidence.operation_id().to_bytes()
+        || expected.table_uuid.to_string() != *table_uuid
+        || &expected.previous != before_metadata_location
+    {
+        return Err(invalid(
+            "Glue ALTER observation differs from the original table version",
+        ));
+    }
+    let fresh = context.clone().after_external_effect();
+    let runtime = connector.runtime();
+    if let Ok(current) = runtime
+        .load_table_for_request_async(namespace, table, &fresh)
+        .await
+    {
+        let current = current.into_table();
+        if let Some(observation) = descriptor
+            .attribution
+            .observe_glue(current.metadata(), current.metadata_location())
+            && journal
+                .append_positive_proof_with_finalization(
+                    descriptor.key,
+                    observation,
+                    runtime
+                        .novarocks_catalog()
+                        .positive_attribution_finalization(),
+                )
+                .is_ok()
+        {
+            let _activity = journal.finalization_activity(entry);
+            runtime
+                .control_state()
+                .invalidate_table_cache(namespace, table);
+            let binding = runtime.resources().planning_binding().for_request(fresh);
+            crate::catalog::glue::update::retire(&expected.expired, &binding).await;
+        }
+    }
+    Ok(journal.catalog_entry_outcome(entry))
+}
+
 fn reconcile_evidence(
     connector: &IcebergMetadata,
     target: IcebergMutationEvidenceTarget,
@@ -3640,6 +3723,14 @@ fn reconcile_evidence(
             descriptor,
         } => (journal, entry, descriptor),
     };
+    if matches!(&descriptor.attribution, AttributionPlan::Glue(_)) {
+        return connector
+            .runtime()
+            .resources()
+            .catalog_runtime()
+            .block_on(reconcile_glue_alter(connector, &target, &evidence, context))
+            .map_err(unavailable)?;
+    }
     if matches!(&descriptor.attribution, AttributionPlan::ObserveOnly) {
         observe_only_alter_table_version(connector, &target, &descriptor, &evidence, context)?;
         return Ok(journal.catalog_entry_outcome(entry));

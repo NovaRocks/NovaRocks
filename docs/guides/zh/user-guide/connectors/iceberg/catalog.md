@@ -47,6 +47,8 @@ Glue 身份按以下次序选择。文件访问不会继承 Glue 的角色或静
 2. 否则，配置 `hive.metastore.glue.iam-role` 时，由初始身份向 STS 请求该角色。可同时指定 `hive.metastore.glue.external-id`。
 3. 初始身份或直接调用身份使用成对配置的 `hive.metastore.glue.aws-access-key` 和 `hive.metastore.glue.aws-secret-key`。未配齐时使用默认凭据链。请通过环境变量引用密钥。
 
+`hive.metastore.glue.skip-archive` 默认 true。设为 false 时，请求 Glue 在更新表时归档旧版本。它独立于 [Iceberg 元数据历史](table-properties.md#max_previous_versions)。
+
 `hive.metastore.glue.max-connections` 默认 30，至少为 1。`hive.metastore.glue.max-error-retries` 默认 10，包含首次请求。配置检查接受 0，安装客户端时要求正数。按名删除失答后不自动重删。`iceberg.metadata.parallelism` 默认 8，设为 1 时串行列举各库。`iceberg.glue.cache-table-metadata` 默认开启。列清单可以复用与当前元数据指针对应的列投影。读取数据仍使用 Iceberg 元数据文件。
 
 ```sql
@@ -58,7 +60,7 @@ SELECT snapshot_id FROM orders_native.scratch."receipts$snapshots";
 
 新空表带有初始快照。表 `location` 优先，其次是库的 `location`，再其次是仓库下的 `<库名>.db`。`iceberg.unique-table-location` 默认 true，自动生成的位置带随机后缀，显式指定的位置保持原样。删除前先读[文件责任](lifecycle.md#删除-glue-基表)。
 
-混合目录可列出其他表和视图。直接读取要求 Iceberg 基表，不会跳转到其他 Connector。展示时被拒绝或已消失的库可能没有表名，不能据此认定库为空。当前范围为库的创建与删除、已有基表读取、普通建表及删表。暂不支持 Native 视图管理或 Lake Formation 授权。真实 AWS 上的跨账号授权和清理效果需要另行验收。
+混合目录可列出其他表和视图。直接读取要求 Iceberg 基表，不会跳转到其他 Connector。展示时被拒绝或已消失的库可能没有表名，不能据此认定库为空。基表还支持 [INSERT 与 CTAS](dml.md#native-glue-写入)、修改列和表属性。暂不支持 Native 视图管理或 Lake Formation 授权。真实 AWS 上的跨账号授权和清理效果需要另行验收。
 
 ## REST 本地测试
 
