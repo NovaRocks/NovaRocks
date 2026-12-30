@@ -38,6 +38,7 @@ pub enum FormKind {
 }
 
 pub(crate) enum LoginMode {
+    OAuth2,
     Fixed(String),
     Form {
         kind: FormKind,
@@ -78,6 +79,18 @@ impl PreparedWebUi {
         }
     }
 
+    pub fn oauth2(assets: Arc<AssetTable>) -> Self {
+        Self { assets, mode: LoginMode::OAuth2 }
+    }
+
+    pub fn uses_oauth2(&self) -> bool {
+        matches!(self.mode, LoginMode::OAuth2)
+    }
+
+    pub fn oauth2_cookies(&self) -> Option<novarocks_http_security::OAuth2CookieIssuer> {
+        self.uses_oauth2().then_some(crate::session::oauth2::issue)
+    }
+
     pub fn requires_password_sources(&self) -> bool {
         matches!(
             self.mode,
@@ -100,6 +113,7 @@ impl PreparedWebUi {
 
     pub(crate) fn local_viewer(&self, headers: &HeaderMap) -> Option<WebUiViewer> {
         match &self.mode {
+            LoginMode::OAuth2 => None,
             LoginMode::Fixed(user) => Some(WebUiViewer::local(user.clone())),
             LoginMode::Form { sessions, .. } => sessions
                 .viewer(headers, SystemTime::now())

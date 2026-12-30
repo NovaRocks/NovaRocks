@@ -41,6 +41,9 @@ use std::time::SystemTime;
 /// Paths are relative to `/ui/auth`.
 pub(crate) fn login_routes(access: HttpAccess, ui: WebUi) -> Router {
     let public = AccessLevel::Public;
+    if ui.prepared.uses_oauth2() {
+        return crate::oauth2::auth_routes(access, ui);
+    }
     let mut router = access.route(Router::new(), "/info", public, get(info));
     if matches!(ui.prepared.mode, LoginMode::Form { .. }) {
         router = access.route(router, "/login", public, post(login));
@@ -65,6 +68,7 @@ async fn info(
     headers: HeaderMap,
 ) -> Response {
     let (auth_type, password_allowed) = match &ui.prepared.mode {
+        LoginMode::OAuth2 => unreachable!("OAuth2 has its own authentication routes"),
         LoginMode::Fixed(_) => ("fixed", false),
         LoginMode::Form { kind, .. } => ("form", *kind == FormKind::Password && origin.secure),
     };
