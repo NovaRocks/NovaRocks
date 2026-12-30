@@ -53,9 +53,9 @@ seq	representatives	first_value
 3	1	1.00
 
 -- query 10
--- types	bigint	bigint	boolean
-num_rows	partitions	verified
-24588	6	true
+-- types	bigint	bigint	boolean	bigint	varchar	varchar
+num_rows	partitions	verified	violations	first_sample	last_sample
+24588	6	true	0	b,a,b	a|a|c
 
 -- query 12
 -- types	integer	bigint	varchar	varchar	varchar
@@ -460,72 +460,3 @@ i	s	d	p	alias_d
 i	sample_v	population_v
 1	NULL	0.0
 2	NULL	0.0
-
--- query 109
--- types	integer	varchar	varchar	varchar	bigint
-i	items	labels	by_value	n
-1	b	b	b	1
-2	b,b	b|b	b	1
-3	b,b,a	b|b|a	a,b	2
-4	b,a	b|a	a,b	2
-5	_,b,a	b|a	a,b,_	2
-
--- query 110
--- types	integer	bigint	varchar	bigint	varchar	bigint	varchar	bigint	varchar
-i	n	first_item	na	first_array	nr	first_record	nm	first_map
-1	1	1	1	1	1	1	1	1
-2	1	1	1	1	1	1	1	1
-3	2	1	2	1	2	1	2	1
-4	2	1.0	2	1.0	2	1.0	2	1.0
-
--- query 111
--- types	integer	varchar	varchar
-i	items	labels
-1	b,a,a	b|a|a
-2	b,a,a	b|a|a
-3	b,a,a	b|a|a
-4	b,a	b|a
-5	b,a,a	b|a|a
-
--- query 112
--- types	bigint	array(integer)
-n	items
-1	[1,1]
-1	[1,1]
-
--- query 116
--- types	integer	integer	integer	varchar	varchar
-subpart	seq	part_id	items	labels
-1	1	1	b	b
-1	1	6	b,b	b|b
-1	2	1	b,a,b	b|a|b
-1	2	6	a,a	a|a
-1	3	1	a,a,c	a|a|c
-1	3	6	c,c	c|c
-1366	1	1	b	b
-1366	1	6	b,b	b|b
-1366	2	1	b,a,b	b|a|b
-1366	2	6	a,a	a|a
-1366	3	1	a,a,c	a|a|c
-1366	3	6	c,c	c|c
-
--- query 117
--- types	bigint	bigint
-num_rows	violations
-24588	0
-
--- query 118
--- types	integer	array(varchar)	array(varchar)	varchar
-i	items	by_value	labels
-1	NULL	NULL	NULL
-2	[null]	[null]	NULL
-3	[null,null]	[null]	NULL
-4	[null]	[null]	NULL
-
--- query 119
--- types	integer	bigint	varchar	varchar
-i	characters	tail_with_count	tail_without_count
-1	524288	ééééé	éé
-2	524293	|!(1)	|!
-3	524293	|!(1)	|!
-4	524293	|!(2)	|!

@@ -124,6 +124,9 @@ explicit_only = false
 [case_conditions.nth_value]
 explicit_only = false
 
+[case_conditions.ordered_distinct_windows]
+explicit_only = false
+
 [case_conditions.ranking_window_topn_correctness]
 explicit_only = false
 
