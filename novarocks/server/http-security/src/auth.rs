@@ -18,10 +18,10 @@
 use crate::{
     DirectoryResult,
     compute::ComputePool,
-    config::AuthenticationConfig,
+    config::{AuthenticationConfig, GroupConfig, LdapGroups},
     files::FileTasks,
     jwt::JwtAuthenticator,
-    ldap::LdapAuthenticator,
+    ldap::{GroupFailure, LdapAuthenticator, LdapGroupProvider},
     mapping::{MappingError, UserMapping},
     snapshot::Snapshot,
     store::{Groups, PasswordStore, load_groups},
@@ -57,9 +57,76 @@ struct Prepared {
     passwords: Vec<PreparedPassword>,
     jwt: Option<(JwtAuthenticator, UserMapping)>,
     oauth2: Option<Arc<crate::oauth2::Provider>>,
-    groups: Option<Snapshot<Groups>>,
-    // Prepared before the listener starts. Only the running role owns the file service.
-    active_files: Mutex<Weak<FileTasks>>,
+    groups: PreparedGroups,
+    // Prepared before the listener starts. Only the running role owns its source.
+    active_groups: Mutex<Weak<GroupSource>>,
+}
+
+enum PreparedGroups {
+    None,
+    File(Arc<Snapshot<Groups>>),
+    Ldap(Box<LdapGroups>),
+}
+
+/// The running role's group names, shared by requests and [`UserGroups`].
+enum GroupSource {
+    None,
+    File(Arc<Snapshot<Groups>>, Arc<FileTasks>),
+    Ldap(Box<LdapGroupProvider>),
+}
+
+/// One request sees a single file generation.
+enum GroupView<'a> {
+    File(Option<Arc<Groups>>),
+    Ldap(&'a LdapGroupProvider),
+}
+
+enum SubjectError {
+    Invalid(&'static str),
+    CredentialsRejected,
+    Unavailable,
+}
+
+impl From<SubjectError> for Error {
+    fn from(error: SubjectError) -> Self {
+        match error {
+            SubjectError::Invalid(_) => Self::PermissionDenied,
+            SubjectError::CredentialsRejected => Self::ServiceCredentialRejected,
+            SubjectError::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
+impl GroupSource {
+    async fn view(&self) -> Result<GroupView<'_>, Error> {
+        Ok(match self {
+            Self::None => GroupView::File(None),
+            Self::File(snapshot, files) => GroupView::File(Some(snapshot.current(files).await?)),
+            Self::Ldap(provider) => GroupView::Ldap(provider),
+        })
+    }
+}
+
+impl GroupView<'_> {
+    async fn subject(&self, name: &str) -> Result<AccessSubject, SubjectError> {
+        let groups = match self {
+            Self::File(groups) => groups
+                .as_ref()
+                .and_then(|groups| groups.get(name))
+                .cloned()
+                .unwrap_or_default(),
+            Self::Ldap(provider) => {
+                provider
+                    .groups(name)
+                    .await
+                    .map_err(|failure| match failure {
+                        GroupFailure::Rejected => SubjectError::CredentialsRejected,
+                        GroupFailure::Unavailable => SubjectError::Unavailable,
+                    })?
+            }
+        };
+        AccessSubject::new(name, groups.into_iter().collect()).map_err(SubjectError::Invalid)
+    }
 }
 
 enum PreparedPassword {
@@ -155,12 +222,16 @@ impl PreparedAuthentication {
                 crate::config::PasswordConfig::Ldap(ldap) => Ok(PreparedPassword::Ldap(ldap)),
             })
             .collect::<Result<_, _>>()?;
-        let groups = config
-            .groups
-            .map(|file| {
-                Snapshot::prepare(file.refresh, move || load_groups(&file)).map_err(|e| (Groups, e))
-            })
-            .transpose()?;
+        let groups = match config.groups {
+            None => PreparedGroups::None,
+            Some(GroupConfig::File(file)) => {
+                Snapshot::prepare(file.refresh, move || load_groups(&file))
+                    .map(Arc::new)
+                    .map(PreparedGroups::File)
+                    .map_err(|e| (Groups, e))?
+            }
+            Some(GroupConfig::Ldap(ldap)) => PreparedGroups::Ldap(ldap),
+        };
         Ok(Self(
             Arc::new(Prepared {
                 methods: config.https_methods,
@@ -175,7 +246,7 @@ impl PreparedAuthentication {
                 jwt,
                 oauth2,
                 groups,
-                active_files: Mutex::default(),
+                active_groups: Mutex::default(),
             }),
             Arc::new(novarocks_access_control_rules::DefaultSystemAccessControl),
         ))
@@ -228,6 +299,12 @@ impl PreparedAuthentication {
             .transpose()?;
         let cache_key = hmac::Key::new(hmac::HMAC_SHA256, &rand::random::<[u8; 32]>());
         let mut permits = None;
+        // Airlift 451's default synchronous HTTP thread count, shared by the role.
+        let mut directory_permits = || {
+            permits
+                .get_or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(200)))
+                .clone()
+        };
         let passwords = self
             .0
             .passwords
@@ -235,19 +312,24 @@ impl PreparedAuthentication {
             .map(|item| match item {
                 PreparedPassword::File(file) => PasswordAuthenticator::File(file.clone()),
                 PreparedPassword::Ldap(config) => {
-                    // Airlift 451's default synchronous HTTP thread count, shared by the role.
-                    let permits =
-                        permits.get_or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(200)));
                     PasswordAuthenticator::Ldap(Box::new(LdapAuthenticator::new(
                         (**config).clone(),
                         cache_key.clone(),
-                        permits.clone(),
+                        directory_permits(),
                     )))
                 }
             })
             .collect();
         let files = Arc::new(FileTasks::with_observation(observation));
-        *self.0.active_files.lock().expect("group file service") = Arc::downgrade(&files);
+        let groups = Arc::new(match &self.0.groups {
+            PreparedGroups::None => GroupSource::None,
+            PreparedGroups::File(file) => GroupSource::File(file.clone(), files.clone()),
+            PreparedGroups::Ldap(config) => GroupSource::Ldap(Box::new(LdapGroupProvider::new(
+                (**config).clone(),
+                directory_permits(),
+            ))),
+        });
+        *self.0.active_groups.lock().expect("group source") = Arc::downgrade(&groups);
         Ok(Arc::new(RoleAuthentication {
             config: self.0.clone(),
             challenges,
@@ -262,24 +344,9 @@ impl PreparedAuthentication {
             permits,
             pool,
             files,
+            groups,
             cache_key,
         }))
-    }
-}
-
-struct GroupSnapshot(Option<Arc<Groups>>);
-
-impl GroupSnapshot {
-    fn subject(&self, name: &str) -> Result<AccessSubject, &'static str> {
-        let groups = self
-            .0
-            .as_ref()
-            .and_then(|groups| groups.get(name))
-            .into_iter()
-            .flatten()
-            .cloned()
-            .collect();
-        AccessSubject::new(name, groups)
     }
 }
 
@@ -287,32 +354,25 @@ impl Prepared {
     fn challenges(&self, methods: &[Method]) -> Challenges {
         Challenges::for_methods(methods, self.oauth2.as_ref().and_then(|p| p.challenge()))
     }
-
-    async fn group_snapshot(&self, files: &FileTasks) -> Result<GroupSnapshot, Error> {
-        Ok(GroupSnapshot(match &self.groups {
-            None => None,
-            Some(file) => Some(file.current(files).await?),
-        }))
-    }
 }
 
 #[async_trait::async_trait]
 impl UserGroups for PreparedAuthentication {
     async fn subject(&self, user: &str) -> AccessResult<AccessSubject> {
         let unavailable = || AccessError::SourceUnavailable("User group source unavailable".into());
-        let files = self
+        let groups = self
             .0
-            .active_files
+            .active_groups
             .lock()
-            .expect("group file service")
+            .expect("group source")
             .upgrade()
             .ok_or_else(unavailable)?;
-        self.0
-            .group_snapshot(&files)
-            .await
-            .map_err(|_| unavailable())?
-            .subject(user)
-            .map_err(|reason| AccessError::Denied(reason.into()))
+        let view = groups.view().await.map_err(|_| unavailable())?;
+        view.subject(user).await.map_err(|error| match error {
+            SubjectError::Invalid(reason) => AccessError::Denied(reason.into()),
+            SubjectError::CredentialsRejected => AccessError::Denied("Invalid credentials".into()),
+            SubjectError::Unavailable => unavailable(),
+        })
     }
 }
 
@@ -338,6 +398,7 @@ pub struct RoleAuthentication {
     login: Option<Arc<crate::oauth2::BrowserLogin>>,
     policy: Arc<dyn SystemAccessControl>,
     files: Arc<FileTasks>,
+    groups: Arc<GroupSource>,
     pool: Option<ComputePool>,
     passwords: Vec<PasswordAuthenticator>,
     permits: Option<Arc<tokio::sync::Semaphore>>,
@@ -382,13 +443,16 @@ impl RoleAuthentication {
                 ldap.stop();
             }
         }
+        if let GroupSource::Ldap(provider) = &*self.groups {
+            provider.stop();
+        }
     }
 
     pub async fn shutdown(&self) {
         {
-            let mut files = self.config.active_files.lock().expect("group file service");
-            if files.ptr_eq(&Arc::downgrade(&self.files)) {
-                *files = Weak::new();
+            let mut active = self.config.active_groups.lock().expect("group source");
+            if active.ptr_eq(&Arc::downgrade(&self.groups)) {
+                *active = Weak::new();
             }
         }
         self.stop();
@@ -396,6 +460,9 @@ impl RoleAuthentication {
             if let PasswordAuthenticator::Ldap(ldap) = item {
                 ldap.shutdown().await;
             }
+        }
+        if let GroupSource::Ldap(provider) = &*self.groups {
+            provider.shutdown().await;
         }
         if let Some(pool) = &self.pool {
             pool.shutdown().await
@@ -484,11 +551,22 @@ impl RoleAuthentication {
             .map(str::trim)
             .filter(|name| !name.is_empty())
             .unwrap_or(user);
-        let group_snapshot = self.config.group_snapshot(&self.files).await?;
-        let subject = |name: &str| {
-            group_snapshot
-                .subject(name)
-                .map_err(|_| Error::PermissionDenied)
+        // Like Trino, resolve the effective and original users before any check.
+        // No rule reads the groups of the mapped user, so they are not requested.
+        let groups = self.groups.view().await?;
+        let effective = groups.subject(user).await?;
+        let actor = if original == user {
+            effective.clone()
+        } else {
+            groups.subject(original).await?
+        };
+        let mapped = if mapped_user == original {
+            actor.clone()
+        } else if mapped_user == user {
+            effective.clone()
+        } else {
+            AccessSubject::new(mapped_user.as_str(), Vec::new())
+                .map_err(|_| Error::PermissionDenied)?
         };
         let check = async |actor: &AccessSubject, action: SystemAction| {
             self.policy
@@ -501,25 +579,18 @@ impl RoleAuthentication {
                     }
                 })
         };
-        let mapped = subject(&mapped_user)?;
         let set = |name: &str| SystemAction::SetUser {
             principal: principal.into(),
             user: name.into(),
         };
         check(&mapped, set(original)).await?;
-        let actor = if original != mapped_user {
+        if original != mapped_user {
             check(&mapped, SystemAction::Impersonate(original.into())).await?;
-            subject(original)?
-        } else {
-            mapped
-        };
-        let effective = if original != user {
+        }
+        if original != user {
             check(&actor, set(user)).await?;
             check(&actor, SystemAction::Impersonate(user.into())).await?;
-            subject(user)?
-        } else {
-            actor.clone()
-        };
+        }
         match purpose {
             IdentityUse::Statement => {}
             IdentityUse::ManagementRead => {

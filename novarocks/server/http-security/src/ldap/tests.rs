@@ -29,29 +29,29 @@ use tokio::time::{advance, sleep};
 use url::Url;
 
 #[derive(Default)]
-struct Reply {
-    bind_code: u32,
-    bind_delay: Duration,
-    read_delay: Duration,
-    items: VecDeque<Item>,
+pub(super) struct Reply {
+    pub(super) bind_code: u32,
+    pub(super) bind_delay: Duration,
+    pub(super) read_delay: Duration,
+    pub(super) items: VecDeque<Item>,
 }
 
 #[derive(Clone, Default)]
-struct Script {
-    replies: Arc<Mutex<VecDeque<Reply>>>,
-    binds: Arc<Mutex<Vec<String>>>,
-    searches: Arc<Mutex<Vec<(String, String)>>>,
-    urls: Arc<Mutex<Vec<String>>>,
-    connections: Arc<AtomicUsize>,
-    gate: Option<Arc<Semaphore>>,
+pub(super) struct Script {
+    pub(super) replies: Arc<Mutex<VecDeque<Reply>>>,
+    pub(super) binds: Arc<Mutex<Vec<String>>>,
+    pub(super) searches: Arc<Mutex<Vec<(String, String)>>>,
+    pub(super) urls: Arc<Mutex<Vec<String>>>,
+    pub(super) connections: Arc<AtomicUsize>,
+    pub(super) gate: Option<Arc<Semaphore>>,
 }
 
 impl Script {
-    fn push(&self, reply: Reply) {
+    pub(super) fn push(&self, reply: Reply) {
         self.replies.lock().unwrap().push_back(reply);
     }
 
-    fn entries(&self, mut items: Vec<Item>) {
+    pub(super) fn entries(&self, mut items: Vec<Item>) {
         items.push(Item::Done(0, vec![]));
         self.push(Reply {
             items: items.into(),
@@ -59,7 +59,7 @@ impl Script {
         });
     }
 
-    fn count(&self) -> usize {
+    pub(super) fn count(&self) -> usize {
         self.binds.lock().unwrap().len()
     }
 }
@@ -127,7 +127,7 @@ impl Connection for Session {
     }
 }
 
-fn entry(dn: &str) -> Item {
+pub(super) fn entry(dn: &str) -> Item {
     Item::Entry(Entry {
         dn: dn.into(),
         ..Entry::default()
@@ -141,7 +141,7 @@ fn query() -> LdapSearch {
     }
 }
 
-fn connection(url: &str) -> LdapConnection {
+pub(super) fn connection(url: &str) -> LdapConnection {
     LdapConnection {
         url: url.into(),
         force_tls: false,
@@ -152,7 +152,7 @@ fn connection(url: &str) -> LdapConnection {
     }
 }
 
-fn direct() -> LdapConfig {
+pub(super) fn direct() -> LdapConfig {
     LdapConfig {
         connection: connection("ldap://a"),
         bind: LdapBind::Direct {
@@ -174,7 +174,11 @@ fn service() -> LdapConfig {
     }
 }
 
-fn plugin(config: LdapConfig, script: &Script, permits: Arc<Semaphore>) -> LdapAuthenticator {
+pub(super) fn plugin(
+    config: LdapConfig,
+    script: &Script,
+    permits: Arc<Semaphore>,
+) -> LdapAuthenticator {
     let mut auth =
         LdapAuthenticator::new(config, hmac::Key::new(hmac::HMAC_SHA256, &[1; 32]), permits);
     Arc::get_mut(&mut auth.servers).unwrap().directory = Box::new(script.clone());
@@ -185,7 +189,7 @@ fn auth(config: LdapConfig, script: &Script) -> LdapAuthenticator {
     plugin(config, script, Arc::new(Semaphore::new(200)))
 }
 
-async fn login(auth: &LdapAuthenticator, name: &str) -> DirectoryResult {
+pub(super) async fn login(auth: &LdapAuthenticator, name: &str) -> DirectoryResult {
     auth.authenticate(name, &SecretValue::new("pass")).await
 }
 

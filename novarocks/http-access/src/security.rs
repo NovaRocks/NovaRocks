@@ -52,6 +52,8 @@ pub enum AuthenticationError {
     Disabled,
     Unauthorized(Challenges),
     PermissionDenied,
+    /// A security source refused the role's own credentials. Retrying cannot help.
+    ServiceCredentialRejected,
     Unavailable,
 }
 

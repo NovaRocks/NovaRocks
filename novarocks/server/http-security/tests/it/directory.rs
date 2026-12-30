@@ -40,6 +40,7 @@ pub enum Request {
         aliases: u8,
         attributes: Vec<String>,
         manage_dsa_it: bool,
+        /// The concatenated octets of the filter.
         filter: Vec<u8>,
     },
 }
@@ -129,7 +130,7 @@ async fn serve(mut socket: TcpStream, answer: Arc<Answer>, seen: Arc<Mutex<Vec<R
                 let mut fields = children(operation).into_iter();
                 let base = text(fields.next().unwrap());
                 let aliases = bytes(fields.nth(1).unwrap())[0];
-                let filter = format!("{:?}", fields.nth(3).unwrap()).into_bytes();
+                let filter = octets(fields.nth(3).unwrap());
                 Request::Search {
                     base,
                     aliases,
@@ -181,6 +182,13 @@ fn bytes(tag: StructureTag) -> Vec<u8> {
     match tag.payload {
         PL::P(bytes) => bytes,
         PL::C(_) => panic!("expected a primitive value"),
+    }
+}
+
+fn octets(tag: StructureTag) -> Vec<u8> {
+    match tag.payload {
+        PL::C(children) => children.into_iter().flat_map(octets).collect(),
+        PL::P(bytes) => bytes,
     }
 }
 

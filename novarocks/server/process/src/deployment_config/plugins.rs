@@ -20,8 +20,8 @@ use crate::deployment_config::public_declaration;
 use super::{DefaultSource, RoleValue, declared};
 use novarocks_access_control_rules::{FileConfig, SystemPolicy};
 use novarocks_http_security::config::{
-    GroupCase, GroupFile, LdapBind, LdapConfig, LdapConnection, LdapSearch, PasswordConfig,
-    PasswordFile,
+    GroupCase, GroupConfig, GroupFile, LdapBind, LdapConfig, LdapConnection, LdapSearch,
+    PasswordConfig, PasswordFile,
 };
 use novarocks_query_admission::ConfigurationManager;
 use std::collections::BTreeMap;
@@ -568,7 +568,7 @@ pub(super) fn security_property(key: &str) -> bool {
 #[derive(Default)]
 pub(super) struct SecurityPlugins {
     pub passwords: Vec<PasswordConfig>,
-    pub groups: Option<GroupFile>,
+    pub groups: Option<GroupConfig>,
     pub password_sources: Vec<Source>,
     pub group_source: Option<Source>,
 }
@@ -841,11 +841,14 @@ fn load_security_plugin(
                 }
             },
         };
-        plugins.groups = Some(GroupFile {
-            path,
-            refresh,
-            case,
-        });
+        plugins.groups = Some(
+            GroupFile {
+                path,
+                refresh,
+                case,
+            }
+            .into(),
+        );
         plugins.group_source = Some(data.source.clone());
     }
     record(directory.report_mut(), rule, origin, PluginState::Active);

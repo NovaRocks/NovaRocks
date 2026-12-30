@@ -21,8 +21,11 @@
 mod address;
 mod directory;
 mod filter;
+mod groups;
 mod name;
 mod wire;
+
+pub(crate) use groups::{GroupFailure, LdapGroupProvider};
 
 use crate::{DirectoryResult, config::LdapConfig};
 use directory::{Servers, authenticate};

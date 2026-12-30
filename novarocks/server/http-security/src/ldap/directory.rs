@@ -208,6 +208,12 @@ pub(super) struct Servers {
 
 impl Servers {
     pub(super) fn new(config: LdapConnection) -> Self {
+        let plaintext = |url: &str| url.to_ascii_lowercase().starts_with("ldap://");
+        if !config.force_tls && config.url.split(' ').any(plaintext) {
+            tracing::warn!(
+                "LDAP passwords are sent in plaintext. Use ldaps or configure a trust store"
+            );
+        }
         Self {
             directory: Box::new(wire::Client(config.tls.clone())),
             addresses: address::parse(&config.url),

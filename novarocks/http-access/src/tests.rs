@@ -391,3 +391,84 @@ async fn the_client_address_follows_the_forwarding_policy() {
         );
     }
 }
+
+#[tokio::test]
+async fn refused_service_credentials_fail_submissions_and_forbid_other_requests() {
+    struct Refused;
+    #[async_trait::async_trait]
+    impl Authenticator for Refused {
+        fn access_control(&self) -> Arc<dyn novarocks_access_control::SystemAccessControl> {
+            unreachable!("no identity is admitted")
+        }
+        async fn authenticate(
+            &self,
+            _: &HeaderMap,
+            _: &crate::PublicOrigin,
+            _: IdentityUse,
+        ) -> Result<RequestIdentity, AuthenticationError> {
+            Err(AuthenticationError::ServiceCredentialRejected)
+        }
+    }
+    let ok = || async { StatusCode::OK };
+    for (role, method, level, expected) in [
+        (
+            HttpRole::Coordinator,
+            Method::POST,
+            AccessLevel::Statement,
+            500,
+        ),
+        (
+            HttpRole::Coordinator,
+            Method::GET,
+            AccessLevel::Statement,
+            403,
+        ),
+        (
+            HttpRole::Coordinator,
+            Method::DELETE,
+            AccessLevel::Statement,
+            403,
+        ),
+        (
+            HttpRole::Coordinator,
+            Method::GET,
+            AccessLevel::ManagementRead,
+            403,
+        ),
+        (
+            HttpRole::Worker,
+            Method::GET,
+            AccessLevel::ManagementRead,
+            403,
+        ),
+        (
+            HttpRole::Worker,
+            Method::PUT,
+            AccessLevel::ManagementWrite,
+            403,
+        ),
+        (
+            HttpRole::Worker,
+            Method::POST,
+            AccessLevel::ManagementWrite,
+            403,
+        ),
+    ] {
+        let access = HttpAccess::primary(role, ForwardedPolicy::Reject);
+        let router = access.route(
+            Router::new(),
+            "/target",
+            level,
+            get(ok).post(ok).put(ok).delete(ok),
+        );
+        let auth: Arc<dyn Authenticator> = Arc::new(Refused);
+        let router = access.finish(router).layer(Extension(auth));
+        let response = ask(&router, method.clone(), "/target", &[("host", "a")]).await;
+        assert_eq!(response.status(), expected, "{method} {level:?}");
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        let text = "Access Denied: Invalid credentials";
+        assert_eq!(body == text.as_bytes(), expected == 500);
+    }
+}

@@ -40,11 +40,60 @@ pub enum GroupCase {
     Upper,
 }
 
+impl GroupCase {
+    pub(crate) fn apply(self, name: &str) -> String {
+        match self {
+            Self::Keep => name.to_owned(),
+            Self::Lower => name.to_lowercase(),
+            Self::Upper => name.to_uppercase(),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct GroupFile {
     pub path: PathBuf,
     pub refresh: Duration,
     pub case: GroupCase,
+}
+
+/// The one source of group names in a role.
+#[derive(Clone)]
+pub enum GroupConfig {
+    File(GroupFile),
+    Ldap(Box<LdapGroups>),
+}
+
+impl From<GroupFile> for GroupConfig {
+    fn from(file: GroupFile) -> Self {
+        Self::File(file)
+    }
+}
+
+/// Filters are JNDI templates and are checked when they are used.
+#[derive(Clone)]
+pub struct LdapGroups {
+    pub connection: LdapConnection,
+    pub admin_user: String,
+    pub admin_password: novarocks_secret::SecretValue,
+    pub user_base: String,
+    /// `{0}` is the user name.
+    pub user_filter: String,
+    pub name_attribute: String,
+    pub lookup: GroupLookup,
+    pub case: GroupCase,
+}
+
+#[derive(Clone)]
+pub enum GroupLookup {
+    /// Read group names from an attribute of the user's entry.
+    MemberOf { attribute: String },
+    /// Search for the group entries that name the user's entry as a member.
+    Search {
+        base: String,
+        filter: Option<String>,
+        member_attribute: String,
+    },
 }
 
 #[derive(Clone)]
@@ -58,7 +107,7 @@ pub struct AuthenticationConfig {
     pub passwords: Vec<PasswordConfig>,
     pub jwt: Option<JwtConfig>,
     pub oauth2: Option<OAuth2Settings>,
-    pub groups: Option<GroupFile>,
+    pub groups: Option<GroupConfig>,
 }
 
 #[derive(Clone)]
