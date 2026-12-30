@@ -584,7 +584,9 @@ mod tests {
         let control = SqlCompileControl::unbounded();
         let prepare = |definition: &_| {
             prepare_storage_definition(
-                definition, &novarocks_sql::compiler::CheckSubject::Statement, &control,
+                definition,
+                &novarocks_sql::compiler::CheckSubject::Statement,
+                &control,
                 |_| Ok(Default::default()),
             )
         };

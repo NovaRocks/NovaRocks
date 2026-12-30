@@ -750,29 +750,29 @@ fn captured_catalog_keeps_canonical_frozen_relations_separate_from_local_names()
         ("other", CheckSubject::Statement),
         ("ice", definer.clone()),
     ]
-        .into_iter()
-        .map(|(catalog, reader)| {
-            let creations = creations.clone();
-            QueryLocalTableOverlay::for_catalog(
-                catalog,
-                "db",
-                "orders",
-                QueryTableBindingKey::snapshot(catalog, "db", "orders", 7),
-                move |binding| {
-                    creations.fetch_add(1, Ordering::Relaxed);
-                    let mut facts = frozen_overlay_binding(binding);
-                    facts.resolved = test_connector_read_materialization(
-                        catalog,
-                        "orders",
-                        binding,
-                        novarocks_connector_types::ConnectorReadSelector::SnapshotId(7),
-                    );
-                    Ok(facts)
-                },
-            )
-            .with_reader(reader)
-        })
-        .collect();
+    .into_iter()
+    .map(|(catalog, reader)| {
+        let creations = creations.clone();
+        QueryLocalTableOverlay::for_catalog(
+            catalog,
+            "db",
+            "orders",
+            QueryTableBindingKey::snapshot(catalog, "db", "orders", 7),
+            move |binding| {
+                creations.fetch_add(1, Ordering::Relaxed);
+                let mut facts = frozen_overlay_binding(binding);
+                facts.resolved = test_connector_read_materialization(
+                    catalog,
+                    "orders",
+                    binding,
+                    novarocks_connector_types::ConnectorReadSelector::SnapshotId(7),
+                );
+                Ok(facts)
+            },
+        )
+        .with_reader(reader)
+    })
+    .collect();
     let materializer = CatalogServiceMaterializer::new_with_query_local_overlays(
         Some("ice"),
         &service,

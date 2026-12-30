@@ -126,9 +126,14 @@ pub(crate) async fn definition_data_checks(
     // definition when a policy prevents storage substitution.
     let expanded = protected
         .iter()
-        .filter_map(|&index| report.access[index].relation().map(|read| (
-            read.relation.clone(), report.occurrences[index].catalog_subject.clone(),
-        )))
+        .filter_map(|&index| {
+            report.access[index].relation().map(|read| {
+                (
+                    read.relation.clone(),
+                    report.occurrences[index].catalog_subject.clone(),
+                )
+            })
+        })
         .collect::<HashSet<_>>();
     let mut storage = Vec::new();
     let mut policy_storage = Vec::new();
@@ -154,15 +159,14 @@ pub(crate) async fn definition_data_checks(
         if !definition.materialized || expanded.contains(&key) {
             continue;
         }
-        let reader = novarocks_query::preparation::bindings::for_subject(
-            context,
-            &site.catalog_subject,
-        );
-        let Some(candidate) = observe_mv_storage_candidate_in_query(
-            view, bindings, reader.clone(), Some(io), |_| true,
-        )
-        .await
-        .map_err(MvApplicationError::from_compile)?
+        let reader =
+            novarocks_query::preparation::bindings::for_subject(context, &site.catalog_subject);
+        let Some(candidate) =
+            observe_mv_storage_candidate_in_query(view, bindings, reader.clone(), Some(io), |_| {
+                true
+            })
+            .await
+            .map_err(MvApplicationError::from_compile)?
         else {
             continue;
         };

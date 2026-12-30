@@ -218,7 +218,9 @@ impl AccessColumns {
                 .find(|frame| frame.policy_input.is_none())
                 .map(|frame| frame.occurrence);
             report.occurrences.push(SqlMvAccessOccurrence {
-                catalog_subject: self.views.last()
+                catalog_subject: self
+                    .views
+                    .last()
                     .map(|frame| frame.catalog_subject.clone())
                     .unwrap_or_default(),
                 parent_view,

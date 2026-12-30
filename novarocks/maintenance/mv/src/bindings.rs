@@ -42,10 +42,7 @@ pub struct MvBindings {
         >,
     >,
     pub mv_view_reads: tokio::sync::Mutex<
-        HashMap<
-            ViewLookup,
-            Option<Arc<crate::domain::view_read::QualifiedMvStorageRead>>,
-        >,
+        HashMap<ViewLookup, Option<Arc<crate::domain::view_read::QualifiedMvStorageRead>>>,
     >,
     pub(crate) mv_storage_pins: tokio::sync::Mutex<HashMap<MvStoragePinKey, MvStoragePin>>,
     pub mv_inventory_reads: tokio::sync::Mutex<
@@ -54,12 +51,8 @@ pub struct MvBindings {
             crate::domain::view_read::MvInventoryRead,
         >,
     >,
-    pub retained_mv_views: tokio::sync::Mutex<
-        HashMap<
-            ViewLookup,
-            crate::domain::view_read::MvStorageReadCandidate,
-        >,
-    >,
+    pub retained_mv_views:
+        tokio::sync::Mutex<HashMap<ViewLookup, crate::domain::view_read::MvStorageReadCandidate>>,
     pub(crate) nested_mv_view_reads: Mutex<
         BTreeMap<
             SqlTableBindingId,
@@ -82,10 +75,7 @@ impl MvBindings {
 }
 #[async_trait::async_trait]
 impl StorageViews for MvBindings {
-    type Snapshot = HashMap<
-        ViewLookup,
-        crate::domain::view_read::MvStorageReadCandidate,
-    >;
+    type Snapshot = HashMap<ViewLookup, crate::domain::view_read::MvStorageReadCandidate>;
     async fn freeze(&self) -> Self::Snapshot {
         self.mv_view_reads
             .lock()

@@ -832,7 +832,9 @@ impl<C: CatalogBindings> BindingScope<C, ()> {
 type Access = novarocks_sql::compiler::CheckSubject;
 type AuthorizedInput = (QueryTableBindingKey, Access);
 
-pub fn access_subject(context: &novarocks_connector_api::connector::ConnectorRequestContext) -> Access {
+pub fn access_subject(
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
+) -> Access {
     context
         .definer()
         .cloned()

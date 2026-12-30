@@ -1718,7 +1718,13 @@ async fn aggregate_scan_costs(
     for occurrence in &binding.occurrences {
         let source = captured.occurrence(occurrence.occurrence_id)?;
         let metadata = source.sql_metadata()?;
-        let bytes = manifest_scan_bytes(io, &source.planning_pin, &metadata, &source.read_context(context)).await?;
+        let bytes = manifest_scan_bytes(
+            io,
+            &source.planning_pin,
+            &metadata,
+            &source.read_context(context),
+        )
+        .await?;
         source_bytes = source_bytes
             .zip(bytes)
             .and_then(|(total, bytes)| total.checked_add(bytes));

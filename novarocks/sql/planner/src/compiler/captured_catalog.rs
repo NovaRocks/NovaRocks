@@ -160,7 +160,13 @@ impl SqlCapturedCatalogPreparation {
         subject: super::CheckSubject,
     ) -> Result<Self, SqlCompileError> {
         Self::try_new_qualified_catalog(
-            query, current_catalog, current_database, None, control, qualifications, subject,
+            query,
+            current_catalog,
+            current_database,
+            None,
+            control,
+            qualifications,
+            subject,
         )
     }
 

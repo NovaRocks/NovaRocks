@@ -241,21 +241,34 @@ impl StorageInputs {
         };
         let planning = &view.planning_pin;
         let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
-            planning, context.clone(),
+            planning,
+            context.clone(),
         )
         .map_err(connector_error)?;
         let metadata = planning.binding().metadata();
         let mut authorized = current.original;
         if first.documents.metadata_version != current.documents.metadata_version
-            && !metadata.observed_read_references(&authorized, &context).map_err(connector_error)?.1
+            && !metadata
+                .observed_read_references(&authorized, &context)
+                .map_err(connector_error)?
+                .1
         {
             let prepared = match io {
-                Some(io) => io.complete_table_observation(planning, &authorized, context.clone()).await,
-                None => metadata.complete_table_observation(&authorized, context.clone()).await,
-            }.map_err(connector_error)?;
+                Some(io) => {
+                    io.complete_table_observation(planning, &authorized, context.clone())
+                        .await
+                }
+                None => {
+                    metadata
+                        .complete_table_observation(&authorized, context.clone())
+                        .await
+                }
+            }
+            .map_err(connector_error)?;
             authorized = schema::with_schema_creation(&context, |creation| {
                 metadata.create_prepared_table(prepared, creation)
-            }).map_err(|error| connector_error(schema::connector_schema_error(error)))?;
+            })
+            .map_err(|error| connector_error(schema::connector_schema_error(error)))?;
         }
         let original = schema::with_schema_creation(&context, |creation| {
             metadata.bind_observed_input(&first.original, &authorized, None, &context, creation)
@@ -356,17 +369,18 @@ fn project_storage_candidate(
             .map_err(connector_error)?;
     let observe =
         |snapshot| storage.project_keyed_snapshot(&original, snapshot, true, context.clone());
-    let current = resolve_current_view_documents_with_history(
-        (*documents).clone(), catalog, public, observe,
-    )
-    .map_err(document_error)?;
+    let current =
+        resolve_current_view_documents_with_history((*documents).clone(), catalog, public, observe)
+            .map_err(document_error)?;
     // A published scan can select an ancestor of the storage head. Binding
     // Current above proves availability of the head, not of this ancestor.
     if let Some(authorized) = authorized
         && let Some(scan) = current.scan_snapshot
         && Some(scan) != current.view.current_snapshot
     {
-        let (available, _) = planning.binding().metadata()
+        let (available, _) = planning
+            .binding()
+            .metadata()
             .observed_read_references(&authorized, &context)
             .map_err(connector_error)?;
         if available.snapshot_ids().binary_search(&scan).is_err() {

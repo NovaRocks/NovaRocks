@@ -309,43 +309,50 @@ fn stored_mv_replacement_is_scoped_to_the_reader_even_for_a_same_name_owner() {
     .with_policy_subject(owner.clone());
     let mut bindings = SqlTableBindingAllocator::new_unique().unwrap();
     let mut table = None;
-    let facts = step.needs().iter().map(|need| {
-        assert_eq!(need.subject(), &CheckSubject::Statement);
-        if need.relation().table == "orders" {
-            let fact = relation(need, bindings.allocate().unwrap());
-            let CatalogRelationOutcome::Resolved(resolved) = fact.outcome() else {
-                panic!("storage table");
-            };
-            table = Some(resolved.clone());
-            return fact;
-        }
-        let mut view = view_definition(need, "SELECT x FROM shared_mv");
-        if need.relation().table == "owned_view" {
-            Arc::make_mut(&mut view).execution_mode =
-                ViewExecutionMode::Definer { owner: "alice".into() };
-            let mut fact = CatalogRelationFact::view(need, view).unwrap();
-            fact.set_view_owner(alice.clone());
-            return fact;
-        }
-        CatalogRelationFact::view(need, view).unwrap()
-    }).collect();
+    let facts = step
+        .needs()
+        .iter()
+        .map(|need| {
+            assert_eq!(need.subject(), &CheckSubject::Statement);
+            if need.relation().table == "orders" {
+                let fact = relation(need, bindings.allocate().unwrap());
+                let CatalogRelationOutcome::Resolved(resolved) = fact.outcome() else {
+                    panic!("storage table");
+                };
+                table = Some(resolved.clone());
+                return fact;
+            }
+            let mut view = view_definition(need, "SELECT x FROM shared_mv");
+            if need.relation().table == "owned_view" {
+                Arc::make_mut(&mut view).execution_mode = ViewExecutionMode::Definer {
+                    owner: "alice".into(),
+                };
+                let mut fact = CatalogRelationFact::view(need, view).unwrap();
+                fact.set_view_owner(alice.clone());
+                return fact;
+            }
+            CatalogRelationFact::view(need, view).unwrap()
+        })
+        .collect();
     step = step.continue_catalog(facts).unwrap();
     assert_eq!(step.needs().len(), 2);
     let identity = step.needs()[0].relation().clone();
-    let facts = step.needs().iter().map(|need| {
-        let mut view = view_definition(need, "SELECT 1 AS x");
-        Arc::make_mut(&mut view).materialized = true;
-        CatalogRelationFact::view(need, view).unwrap()
-    }).collect();
+    let facts = step
+        .needs()
+        .iter()
+        .map(|need| {
+            let mut view = view_definition(need, "SELECT 1 AS x");
+            Arc::make_mut(&mut view).materialized = true;
+            CatalogRelationFact::view(need, view).unwrap()
+        })
+        .collect();
     let mut catalog = step.continue_catalog(facts).unwrap().capture(&[]).unwrap();
     catalog.use_mv_storage(&identity, &owner, &table.unwrap());
     for subject in [CheckSubject::Statement, owner] {
-        let declared = catalog.provider().resolve_definition_view_for_analysis(
-            &subject,
-            Some("ice"),
-            "db",
-            "shared_mv",
-        ).unwrap();
+        let declared = catalog
+            .provider()
+            .resolve_definition_view_for_analysis(&subject, Some("ice"), "db", "shared_mv")
+            .unwrap();
         assert_eq!(declared.is_some(), subject == CheckSubject::Statement);
     }
 }

@@ -36,7 +36,12 @@ use novarocks_sql::{
 };
 use std::sync::Arc;
 
-pub type OverlayKey = (String, String, String, novarocks_sql::compiler::CheckSubject);
+pub type OverlayKey = (
+    String,
+    String,
+    String,
+    novarocks_sql::compiler::CheckSubject,
+);
 
 /// One application-owned relation overlay for a generated query.
 ///

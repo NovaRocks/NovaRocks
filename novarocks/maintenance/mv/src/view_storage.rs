@@ -17,8 +17,8 @@ use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_connector_api::connector::ConnectorOperationControl;
 use novarocks_sql::compiler::{
     CatalogQualifications, CatalogRelationFact, CatalogRelationMissingKind, CatalogRelationNeed,
-    CatalogRelationOutcome, CheckSubject, SqlCapturedCatalogPreparation, SqlCompileControl, SqlCompileError,
-    quoted_metadata_catalogs,
+    CatalogRelationOutcome, CheckSubject, SqlCapturedCatalogPreparation, SqlCompileControl,
+    SqlCompileError, quoted_metadata_catalogs,
 };
 
 use crate::bindings::CatalogServiceMaterializer;
@@ -311,7 +311,9 @@ impl<'r> StorageReader<'r> {
         let bindings = self.relations.access.bindings();
         let lookup = (key.clone(), usage.subject().clone());
         let cached = match &usage {
-            ViewStorageUse::NamedRead(_) => bindings.mv.mv_view_reads.lock().await.get(&lookup).cloned(),
+            ViewStorageUse::NamedRead(_) => {
+                bindings.mv.mv_view_reads.lock().await.get(&lookup).cloned()
+            }
             ViewStorageUse::Rewrite(..) => None,
         };
         if let Some(result) = cached {
@@ -328,9 +330,7 @@ impl<'r> StorageReader<'r> {
                 ),
             ));
         }
-        let result = self
-            .prove_view_storage(materializer, &view, &usage)
-            .await;
+        let result = self.prove_view_storage(materializer, &view, &usage).await;
         active.remove(&key);
         control.check_active().map_err(connector_error)?;
         let qualified = result?.map(Arc::new);
@@ -540,12 +540,13 @@ impl<'r> StorageReader<'r> {
             .planning
             .cloned()
             .unwrap_or_else(|| sql_compile_control_from_connector_request(context));
-        let (query, mut preparation) = prepare_storage_definition(definition, subject, &control, |names| {
-            self.relations
-                .access
-                .bindings()
-                .observe_catalog_qualifications(names, self.relations.application)
-        })?;
+        let (query, mut preparation) =
+            prepare_storage_definition(definition, subject, &control, |names| {
+                self.relations
+                    .access
+                    .bindings()
+                    .observe_catalog_qualifications(names, self.relations.application)
+            })?;
         let in_definition = |error| definition_failure(definition, error);
         while !preparation.needs().is_empty() {
             let mut facts = Vec::with_capacity(preparation.needs().len());
