@@ -36,6 +36,8 @@ use novarocks_sql::{
 };
 use std::sync::Arc;
 
+pub type OverlayKey = (String, String, String, novarocks_sql::compiler::CheckSubject);
+
 /// One application-owned relation overlay for a generated query.
 ///
 /// The overlay is a binding factory, not a planner table definition: generated rewrite and MV
@@ -137,14 +139,7 @@ impl QueryLocalTableOverlay {
         })
     }
 
-    pub fn lookup_key(
-        &self,
-    ) -> (
-        String,
-        String,
-        String,
-        novarocks_sql::compiler::CheckSubject,
-    ) {
+    pub fn lookup_key(&self) -> OverlayKey {
         (
             self.catalog.to_lowercase(),
             self.namespace.to_ascii_lowercase(),

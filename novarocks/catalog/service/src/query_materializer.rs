@@ -230,15 +230,7 @@ pub struct CatalogServiceMaterializer<'a, M> {
     /// shared memory catalog: SQL can only observe their projected tokenized
     /// scan after this materializer has admitted the exact connector lease.
     selected_overlays: Vec<QueryLocalTableOverlay>,
-    query_local_overlays: HashMap<
-        (
-            String,
-            String,
-            String,
-            novarocks_sql::compiler::CheckSubject,
-        ),
-        QueryLocalTableOverlay,
-    >,
+    query_local_overlays: HashMap<novarocks_query::read_catalog::OverlayKey, QueryLocalTableOverlay>,
 }
 
 pub use novarocks_query::read_catalog::QueryLocalTableOverlay;

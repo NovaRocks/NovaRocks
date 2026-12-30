@@ -124,12 +124,8 @@ type ObservedName = (
     novarocks_query::preparation::bindings::QueryTableBindingKey,
     Subject,
 );
-fn access_subject(context: &ConnectorRequestContext) -> Subject {
-    context
-        .definer()
-        .cloned()
-        .map_or(Subject::Statement, Subject::Explicit)
-}
+use novarocks_query::preparation::bindings::access_subject;
+
 #[derive(Default)]
 pub struct StatementRelationObservations {
     inputs: std::collections::HashMap<
