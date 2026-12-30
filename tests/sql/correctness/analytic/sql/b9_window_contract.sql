@@ -784,6 +784,41 @@ FROM (
 ) checked;
 
 -- query 118
+SELECT i, array_agg(DISTINCT v ORDER BY k, k) OVER w AS items,
+       array_agg(DISTINCT v) OVER w AS by_value,
+       listagg(DISTINCT v, '|') WITHIN GROUP (ORDER BY k) OVER w AS labels
+FROM (VALUES (1,1,CAST(NULL AS VARCHAR)), (2,2,NULL), (3,2,NULL), (4,1,NULL)) t(i,k,v)
+WINDOW w AS (ORDER BY i ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING)
+ORDER BY i;
+
+-- query 119
+WITH collected AS (
+    SELECT i, listagg(DISTINCT v, '|' ON OVERFLOW TRUNCATE '!' WITH COUNT)
+                    WITHIN GROUP (ORDER BY k) OVER w AS counted,
+           listagg(DISTINCT v, '|' ON OVERFLOW TRUNCATE '!' WITHOUT COUNT)
+                    WITHIN GROUP (ORDER BY k) OVER w AS truncated
+    FROM (VALUES (1,1,rpad('é',524288,'é')),(2,2,'b'),(3,2,'b'),(4,3,'b')) t(i,k,v)
+    WINDOW w AS (ORDER BY i ROWS UNBOUNDED PRECEDING)
+)
+SELECT i, length(counted) AS characters, substr(counted, -5) AS tail_with_count,
+       substr(truncated, -2) AS tail_without_count
+FROM collected ORDER BY i;
+
+-- query 120
+-- @expect_trino_error=EXCEEDED_FUNCTION_MEMORY_LIMIT,USER_ERROR
+SELECT listagg(DISTINCT v) WITHIN GROUP (ORDER BY k) OVER ()
+FROM (VALUES (1,rpad('é',524288,'é')), (2,'b')) t(k,v);
+
+-- query 121
+-- @expect_trino_error=NESTED_WINDOW,USER_ERROR
+SELECT array_agg(DISTINCT v ORDER BY row_number() OVER ()) OVER () FROM (VALUES 1,2) t(v);
+
+-- query 122
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SELECT array_agg(DISTINCT v ORDER BY k) FILTER (WHERE k=1) OVER ()
+FROM (VALUES (1,1),(1,2)) t(v,k);
+
+-- query 123
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.b9_mixed;
