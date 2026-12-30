@@ -328,7 +328,10 @@ async fn jwt_mode_preserves_public_routes_and_disabled_plaintext_login() {
 #[tokio::test]
 async fn unavailable_jwt_verification_does_not_start_a_form_session() {
     let ui = Ui::with(authentication(), form(FormKind::Jwt, "key"), None, business);
-    let headers = [("x-forwarded-proto", "https"), ("authorization", "Bearer token")];
+    let headers = [
+        ("x-forwarded-proto", "https"),
+        ("authorization", "Bearer token"),
+    ];
     for response in [
         ui.get("/ui/", &headers).await,
         ui.get("/ui/auth/info", &headers).await,

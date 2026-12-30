@@ -660,7 +660,7 @@ def main(directory, root, action, phase, port):
                 settings(directory, phase)
             else:
                 try:
-                    verify(directory, phase, int(port), report)
+                    verify(directory, root, phase, int(port), report)
                 finally:
                     cleanup(directory)
         elif action == "configure" and phase == "session-authorization":

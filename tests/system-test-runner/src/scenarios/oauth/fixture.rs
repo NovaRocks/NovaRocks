@@ -146,11 +146,13 @@ impl Fixture {
             });
         let password_only = phase == "ui-jwt-only";
         if password_only {
-            cfg.rpc_trust_fixture = RpcTrustFixture::automatic_encoded_ip().with_primary(PrimaryFixture::PasswordHttps {
-                user: "alice".into(),
-                password_file: dir.join("password"),
-                dual: false,
-            });
+            cfg.rpc_trust_fixture = RpcTrustFixture::automatic_encoded_ip().with_primary(
+                PrimaryFixture::PasswordHttps {
+                    user: "alice".into(),
+                    password_file: dir.join("password"),
+                    dual: false,
+                },
+            );
         }
         let path = |name: &str| dir.join(name).display().to_string();
         let overlay = &mut cfg.config_overlay;
@@ -161,7 +163,7 @@ impl Fixture {
                 ("internal-communication.https.required", "true"),
                 (
                     "http-server.authentication.allow-insecure-over-http",
-                    "false",
+                    if password_only { "true" } else { "false" },
                 ),
             ] {
                 overlay.set(role, RoleFile::Config, key, value);
@@ -181,27 +183,47 @@ impl Fixture {
             );
         }
         if phase.starts_with("ui-jwt") {
-            overlay.set(RoleTarget::Fe, RoleFile::GroupProvider, "file.refresh-period", "1s");
+            overlay.set(
+                RoleTarget::Fe,
+                RoleFile::GroupProvider,
+                "file.refresh-period",
+                "1s",
+            );
         }
         if password_only {
-            overlay.set(RoleTarget::AllBe, RoleFile::Config, "http-server.authentication.type", "PASSWORD");
-            overlay.set(RoleTarget::AllBe, RoleFile::PasswordAuthenticator, "password-authenticator.name", "file");
-            overlay.set(RoleTarget::AllBe, RoleFile::PasswordAuthenticator, "file.password-file", path("passwords"));
+            overlay.set(
+                RoleTarget::AllBe,
+                RoleFile::Config,
+                "http-server.authentication.type",
+                "PASSWORD",
+            );
+            overlay.set(
+                RoleTarget::AllBe,
+                RoleFile::PasswordAuthenticator,
+                "password-authenticator.name",
+                "file",
+            );
+            overlay.set(
+                RoleTarget::AllBe,
+                RoleFile::PasswordAuthenticator,
+                "file.password-file",
+                path("passwords"),
+            );
         } else {
-        // The worker never receives OAuth configuration. Its monitoring credential
-        // is an independent JWT validated with a local public key.
-        overlay.set(
-            RoleTarget::AllBe,
-            RoleFile::Config,
-            "http-server.authentication.type",
-            "JWT",
-        );
-        overlay.set(
-            RoleTarget::AllBe,
-            RoleFile::Config,
-            "http-server.authentication.jwt.key-file",
-            path("monitor.pem"),
-        );
+            // The worker never receives OAuth configuration. Its monitoring credential
+            // is an independent JWT validated with a local public key.
+            overlay.set(
+                RoleTarget::AllBe,
+                RoleFile::Config,
+                "http-server.authentication.type",
+                "JWT",
+            );
+            overlay.set(
+                RoleTarget::AllBe,
+                RoleFile::Config,
+                "http-server.authentication.jwt.key-file",
+                path("monitor.pem"),
+            );
         }
         overlay.set(
             RoleTarget::Fe,

@@ -20,8 +20,8 @@ use super::fixture::Fixture;
 use crate::scenarios::web_ui;
 use crate::{
     scenario::{
-        Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioEnv, ScenarioFixture,
-        ScenarioLaunchConfig,
+        Scenario, ScenarioContext, ScenarioDeclaration, ScenarioEnv, ScenarioFeatures,
+        ScenarioFixture, ScenarioLaunchConfig,
     },
     scenarios::declarations::{DOCKER_ENVIRONMENT, EXPLICIT_DISTRIBUTED},
 };
@@ -55,7 +55,10 @@ impl Scenario for WebUiJwt {
 
     fn check_static_run_inputs(&self, _: usize) -> Result<()> {
         if let Some(value) = std::env::var_os("NOVA_AUTH_G5_JWKS_SEQUENCE") {
-            ensure!(value == "initial" || value == "loss-and-removal", "invalid JWKS sequence");
+            ensure!(
+                value == "initial" || value == "loss-and-removal",
+                "invalid JWKS sequence"
+            );
         }
         Ok(())
     }
@@ -68,7 +71,13 @@ impl Scenario for WebUiJwt {
             .with_programs(&["python3", "openssl", "chromium", "chromedriver", "certutil"])
             .with_heavy(EXPLICIT_DISTRIBUTED)
             .with_references(&[ReferenceInput::TrinoImage])
-            .with_environment(&[web_ui::PACKAGE, ScenarioEnv::optional_value("NOVA_AUTH_G5_JWKS_SEQUENCE", "Initial or long JWKS rotation")]);
+            .with_environment(&[
+                web_ui::PACKAGE,
+                ScenarioEnv::optional_value(
+                    "NOVA_AUTH_G5_JWKS_SEQUENCE",
+                    "Initial or long JWKS rotation",
+                ),
+            ]);
         web_ui::inputs(&mut declaration);
         declaration.owned_inputs.push(OwnedInput {
             path: "tests/system-test-runner/src/scenarios/oauth/web_ui_jwt.py".into(),
@@ -106,7 +115,14 @@ impl Scenario for WebUiJwt {
         let deadline = cx.deadline();
         fixture.probe("ui-jwt", cx.handle(), deadline)?;
         cx.action("Checked JWT identity, query permissions and the Trino 484 comparison");
-        for phase in ["ui-jwt-only", "ui-jwt-password-first", "ui-jwt-first", "ui-jwt-form", "ui-jwt-fixed", "ui-jwt-disabled"] {
+        for phase in [
+            "ui-jwt-only",
+            "ui-jwt-password-first",
+            "ui-jwt-first",
+            "ui-jwt-form",
+            "ui-jwt-fixed",
+            "ui-jwt-disabled",
+        ] {
             let cfg = fixture.launch(phase, deadline)?;
             let mut cluster = cx.launch_peer_cluster(phase, cfg)?;
             let check = fixture.probe(phase, &mut cluster, deadline);

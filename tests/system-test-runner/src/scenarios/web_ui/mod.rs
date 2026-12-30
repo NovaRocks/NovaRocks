@@ -75,7 +75,11 @@ pub(super) fn inputs(declaration: &mut ScenarioDeclaration) {
 }
 
 pub(super) fn install_package(root: &Path, deadline: Instant) -> Result<()> {
-    unpack(&PathBuf::from(PACKAGE.read()?), &package_root(root), deadline)
+    unpack(
+        &PathBuf::from(PACKAGE.read()?),
+        &package_root(root),
+        deadline,
+    )
 }
 
 /// Where this scenario's own servers look for the UI files.

@@ -73,6 +73,8 @@ SELECT current_user, current_groups();
 
 FE 在每个启用的主监听上提供 Trino SQL、管理读取、探针和 worker 公告。BE 只提供本角色的管理读取与公共信息。各角色独立安装配置。缺省 HTTP 端口 8080，HTTPS 缺省关闭，启用后端口缺省 8443。端口 0 表示由操作系统分配，READY 只列出实际绑定的 `http_port`、`https_port`。连接客户端时使用 FE 的实际主监听端口。
 
+网页可[单独启用 JWT](web-ui-jwt.md)，也可与 SQL 共用验证器。
+
 ### 选择客户端入口
 
 以下是四套独立的 `config.properties` 配置。主 HTTP 缺省开启，主 HTTPS 缺省关闭。启用 HTTPS 时还要配置信任和[证书](cluster-tls.md#准备公开证书)。从四机模板切换时，表中“省略”指删除对应键。如果关闭 FE 的 HTTPS，须同步改用受信实验网的 HTTP 公告、`h2c` RPC、部署共享秘密并取消内部 HTTPS 要求。隔离自报入口与业务网络，防止其他客户端自报特权账号。

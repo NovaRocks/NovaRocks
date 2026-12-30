@@ -38,6 +38,8 @@ NovaRocks 是用 Rust 编写的分布式 SQL 查询引擎。你可以用 Trino �
 | 从 Trino 迁移 | [迁移月报并逐笔复算](zh/user-guide/migration/monthly-report.md)，再查[部署与切换条件](zh/user-guide/migration/README.md)。 |
 | 参与开发 | [从源码到验证](zh/developer-guide/README.md)，[追踪一次查询](zh/developer-guide/architecture/request.md)，[调试问题](zh/developer-guide/development/debugging.md)并[补回归用例](zh/developer-guide/testing/cases.md)。也可[动手复现一次改动](zh/developer-guide/README.md#动手复现一次改动)。 |
 
+[Use JWT for the Web UI](en/user-guide/security/web-ui-jwt.md)
+
 [Switch the SQL user on a pooled connection](en/user-guide/session-authorization.md)
 
 [全部文档](../README.md) · [返回仓库首页](../../README.md)
