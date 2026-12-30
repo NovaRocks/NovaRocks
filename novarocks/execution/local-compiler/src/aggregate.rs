@@ -502,7 +502,10 @@ pub(crate) fn prepare_aggregate_calls<
     for node in package.fragment().nodes().values() {
         work.step()?;
         let (calls, family) = match &node.kind {
-            NodeKind::Aggregate { calls, .. } => (calls, AggregateCallFamily::Aggregate),
+            NodeKind::Aggregate { calls, .. }
+            | NodeKind::RowPattern(novarocks_physical_plan::RowPatternSpec { calls, .. }) => {
+                (calls, AggregateCallFamily::Aggregate)
+            }
             NodeKind::TopN {
                 reduction: novarocks_physical_plan::TopNReduction::GroupedStates { calls, .. },
                 ..

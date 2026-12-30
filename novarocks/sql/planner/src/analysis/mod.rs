@@ -362,8 +362,8 @@ pub(crate) struct SampledRelation {
 #[derive(Clone, Debug)]
 pub(crate) struct RowPatternRelation {
     pub input: Relation,
-    pub spec: crate::common::RowPatternSpec<TypedExpr, SortItem>,
-    /// The columns that `spec.measures` creates.
+    pub spec: crate::common::TypedRowPattern,
+    /// The columns that `spec` adds to the input.
     pub measure_columns: Vec<crate::common::OutputColumn>,
 }
 

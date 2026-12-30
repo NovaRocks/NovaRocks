@@ -278,7 +278,7 @@ pub(crate) struct PlanWindowNode {
 /// Finds the matches of one row pattern in each ordered partition.
 #[derive(Clone, Debug)]
 pub(crate) struct PlanRowPatternNode {
-    pub spec: crate::common::RowPatternSpec<TypedExpr, SortItem>,
+    pub spec: crate::common::TypedRowPattern,
     /// Partition columns that decide which instance receives a row.
     pub effective_keys: Vec<ColumnId>,
     pub local: Option<Box<crate::planner::physical::LocalWindowPlan>>,

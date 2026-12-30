@@ -83,6 +83,7 @@ const TRINO_ERROR_CODES: &[(&str, i32, &str)] = &[
     ("FUNCTION_NOT_AGGREGATE", 72, "USER_ERROR"),
     ("EXPRESSION_NOT_SCALAR", 74, "USER_ERROR"),
     ("EXPRESSION_NOT_IN_DISTINCT", 69, "USER_ERROR"),
+    ("NESTED_AGGREGATION", 67, "USER_ERROR"),
     ("NESTED_WINDOW", 68, "USER_ERROR"),
     ("NULL_TREATMENT_NOT_ALLOWED", 83, "USER_ERROR"),
     ("INVALID_ROW_FILTER", 84, "USER_ERROR"),
@@ -105,6 +106,7 @@ const TRINO_ERROR_CODES: &[(&str, i32, &str)] = &[
     ("DUPLICATE_WINDOW_NAME", 92, "USER_ERROR"),
     ("INVALID_LABEL", 96, "USER_ERROR"),
     ("INVALID_PROCESSING_MODE", 97, "USER_ERROR"),
+    ("INVALID_NAVIGATION_NESTING", 98, "USER_ERROR"),
     ("INVALID_ROW_PATTERN", 99, "USER_ERROR"),
     ("NESTED_ROW_PATTERN_RECOGNITION", 100, "USER_ERROR"),
     ("TABLE_HAS_NO_COLUMNS", 101, "USER_ERROR"),
@@ -270,6 +272,8 @@ fn expected_descriptor_name(code: &str) -> &'static str {
             "INVALID_PATTERN_RECOGNITION_FUNCTION"
         }
         "sql.analyze.invalid_processing_mode" => "INVALID_PROCESSING_MODE",
+        "sql.analyze.nested_aggregation" => "NESTED_AGGREGATION",
+        "sql.analyze.invalid_navigation_nesting" => "INVALID_NAVIGATION_NESTING",
         "sql.analyze.invalid_label" => "INVALID_LABEL",
         "sql.analyze.nested_row_pattern_recognition" => "NESTED_ROW_PATTERN_RECOGNITION",
         "sql.analyze.table_has_no_columns" => "TABLE_HAS_NO_COLUMNS",

@@ -294,7 +294,10 @@ pub(crate) fn try_for_each_relation_expression<E>(
             let spec = &pattern.spec;
             let keys = spec.order_by.iter().map(|key| &key.expr);
             let conditions = spec.definitions.iter().map(|(_, condition)| condition);
-            for expr in spec.partition_by.iter().chain(keys).chain(conditions) {
+            let calls = spec.aggregates.iter();
+            let arguments = calls.flat_map(|(call, _)| call.source.arguments());
+            let own = spec.partition_by.iter().chain(keys);
+            for expr in own.chain(conditions).chain(arguments) {
                 if !each(expr)? {
                     return Ok(false);
                 }

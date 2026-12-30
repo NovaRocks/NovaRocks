@@ -1600,7 +1600,12 @@ impl TreeContext<'_> {
                     });
                     out.push(format_args!("{pad}  order by: [{keys}]"))?;
                 }
-                for (label, reads) in [("reads", &spec.reads), ("measures", &spec.measures)] {
+                let sections = [
+                    ("rows", &spec.rows),
+                    ("reads", &spec.reads),
+                    ("measures", &spec.measures),
+                ];
+                for (label, reads) in sections {
                     if !reads.is_empty() {
                         let reads = joined(reads, ", ", |read, f| {
                             let input = read.source.input();
@@ -1613,6 +1618,21 @@ impl TreeContext<'_> {
                         });
                         out.push(format_args!("{pad}  {label}: [{reads}]"))?;
                     }
+                }
+                if !spec.calls.is_empty() {
+                    let calls = spec.calls.iter().zip(&spec.folds).collect::<Vec<_>>();
+                    let calls = joined(&calls, ", ", |(call, fold), f| {
+                        let arguments = self.expressions(fragment, node.id, &call.arguments, ", ");
+                        let name = function_text(&call.binding.function.function_id);
+                        let text = format!("{name}({arguments})");
+                        let text = super::row_pattern::FoldText(fold, &spec.labels, text);
+                        write!(
+                            f,
+                            "{text} AS {}",
+                            self.value_name(fragment.id(), call.output)
+                        )
+                    });
+                    out.push(format_args!("{pad}  aggregates: [{calls}]"))?;
                 }
                 let skip = super::row_pattern::skip_text(&spec.skip, &spec.labels);
                 let output = super::row_pattern::output_text(spec.output);

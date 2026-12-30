@@ -132,7 +132,7 @@ fn fragment_rejects_valid_unit_with_extra_input_port() {
         values: Box::default(),
     });
     install(&mut builder, node, ports);
-    rejects_with(builder, node, "direct input count");
+    rejects_with(builder, node, "inputs of the node's expressions");
 }
 #[test]
 fn fragment_rejects_valid_unit_reading_a_different_input_value() {

@@ -24,7 +24,7 @@ use novarocks_scalar_types::FunctionValueType;
 
 use crate::analysis::{ExprKind, OutputColumn, ProjectItem, SortItem, TypedExpr};
 use crate::column_id::ColumnId;
-use crate::common::RowPatternSpec;
+use crate::common::{ScalarRowPattern, TypedRowPattern};
 use crate::optimizer::operator::{
     AggregateOutputLayout, ScalarAggregateSpec, ScalarProjectItem, ScalarWindowSpec,
 };
@@ -105,25 +105,30 @@ pub(crate) fn materialize_sort_keys(
 
 pub(crate) fn intern_row_pattern(
     arena: &mut ScalarArena,
-    spec: &RowPatternSpec<TypedExpr, SortItem>,
+    spec: &TypedRowPattern,
     control: &dyn novarocks_scalar_types::PureCompileControl,
-) -> Result<RowPatternSpec<ScalarId, SortKey>, crate::compiler::SqlCompileError> {
+) -> Result<ScalarRowPattern, crate::compiler::SqlCompileError> {
     spec.try_map(
         arena,
         |arena, expr| intern_typed(arena, expr, control),
         |arena, key| intern_sort_item(arena, key, control),
+        |arena, call| intern_aggregate_call(arena, call, control),
     )
 }
 
 pub(crate) fn materialize_row_pattern(
     arena: &ScalarArena,
-    spec: &RowPatternSpec<ScalarId, SortKey>,
+    spec: &ScalarRowPattern,
     control: &dyn novarocks_scalar_types::PureCompileControl,
-) -> Result<RowPatternSpec<TypedExpr, SortItem>, crate::compiler::SqlCompileError> {
+) -> Result<TypedRowPattern, crate::compiler::SqlCompileError> {
     spec.try_map(
         &mut (),
         |_, expr| materialize(arena, *expr, control),
         |_, key| materialize_sort_key(arena, key, control),
+        |_, call| {
+            let result_type = crate::functions::aggregate_result_type(call.source.binding());
+            materialize_call(arena, call, result_type.clone(), control)
+        },
     )
 }
 
@@ -250,6 +255,15 @@ pub(crate) fn materialize_aggregate_call(
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<AggregateCall, crate::compiler::SqlCompileError> {
     let output_column = aggregate_output_column(call, output_layout);
+    materialize_call(arena, call, output_column.value_type.clone(), control)
+}
+
+fn materialize_call(
+    arena: &ScalarArena,
+    call: &ScalarAggregateSpec,
+    result_type: FunctionValueType,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<AggregateCall, crate::compiler::SqlCompileError> {
     let source = call.source.try_map_parts(
         |arguments| materialize_exprs(arena, arguments, control),
         |order_by| materialize_sort_keys(arena, order_by, control),
@@ -258,7 +272,7 @@ pub(crate) fn materialize_aggregate_call(
         name: call.name.clone(),
         source,
         distinct: call.distinct,
-        result_type: output_column.value_type.clone(),
+        result_type,
         output_column_id: call.output_column_id,
     })
 }

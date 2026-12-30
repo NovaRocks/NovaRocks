@@ -18,7 +18,10 @@
 //! Pattern labels, declared reads and conditions of one row pattern node.
 
 use super::*;
-use crate::{Fragment, NodeKind, PhysicalNode, RowPatternSpec, ValueId, ValueOrigin};
+use crate::{
+    AggregateCall, AggregatePhase, Fragment, FunctionKind, NodeKind, PhysicalNode, RowPatternSpec,
+    ValueId, ValueOrigin,
+};
 use novarocks_scalar_types::{
     RowPatternLabel, RowPatternRead, RowPatternSkip, RowPatternSource, RowPatternTerm,
 };
@@ -79,31 +82,35 @@ pub(super) fn validate(
     if defined.len() != spec.definitions.len() || !defined.iter().all(|label| known(*label)) {
         fail("row pattern definitions must name distinct declared labels");
     }
-    if spec.definitions.is_empty() && !spec.reads.is_empty() {
+    if spec.definitions.is_empty() && spec.condition_values().next().is_some() {
         fail("row pattern reads have no condition that uses them");
     }
 
-    let input_width = node.output.columns.len().checked_sub(spec.measures.len());
+    let input_width = node
+        .output
+        .columns
+        .len()
+        .saturating_sub(spec.measure_values().count());
     let origins = [
-        (&spec.reads, None),
-        (&spec.measures, Some(input_width.unwrap_or_default())),
+        (&spec.rows, 0, false),
+        (&spec.reads, spec.rows.len(), false),
+        (&spec.measures, input_width, true),
     ];
-    for (reads, output_start) in origins {
+    for (reads, start, is_output) in origins {
         for (ordinal, read) in reads.iter().enumerate() {
-            let expected = match output_start {
-                None => u32::try_from(ordinal)
-                    .ok()
-                    .map(|ordinal| ValueOrigin::RowPatternRead {
-                        node: node.id,
-                        ordinal,
-                    }),
-                Some(start) => u32::try_from(start + ordinal).ok().map(|output_ordinal| {
+            let expected = u32::try_from(start + ordinal).ok().map(|ordinal| {
+                if is_output {
                     ValueOrigin::NodeOutput {
                         node: node.id,
-                        output_ordinal,
+                        output_ordinal: ordinal,
                     }
-                }),
-            };
+                } else {
+                    ValueOrigin::RowPatternRead {
+                        node: node.id,
+                        ordinal,
+                    }
+                }
+            });
             if !read.source.input().is_none_or(visible)
                 || !valid_read(fragment, read, expected.as_ref())
             {
@@ -115,11 +122,56 @@ pub(super) fn validate(
             if read.source == RowPatternSource::MatchNumber && !read.navigation.is_current() {
                 fail("row pattern match number selects no row");
             }
+            if !is_output && read.navigation.whole_match {
+                fail("row pattern condition runs before its match is complete");
+            }
         }
+    }
+    if !spec.rows.iter().all(|read| read.navigation.is_current()) {
+        fail("row pattern aggregate argument reads another row");
+    }
+    if spec.calls.len() != spec.folds.len() {
+        fail("row pattern aggregates and their rows differ in number");
+    }
+    for (call, fold) in spec.calls.iter().zip(&spec.folds) {
+        if !ascending(&fold.labels) {
+            fail("row pattern aggregate must name ascending declared labels");
+        }
+        if !valid_call(fragment, call) {
+            fail("row pattern aggregate has an unsupported form, type or origin");
+        }
+    }
+    for call in &spec.calls {
+        validate_aggregate_value_inputs(
+            fragment,
+            node,
+            &call.binding,
+            &call.arguments,
+            &call.order_by,
+            path,
+            errors,
+        );
     }
     for (_, predicate) in &spec.definitions {
         require_boolean_expression(fragment, node, *predicate, path, errors);
     }
+}
+
+/// A call takes plain rows and finishes at once.
+fn valid_call(fragment: &Fragment, call: &AggregateCall) -> bool {
+    call.binding.function.kind == FunctionKind::Aggregate
+        && call.binding.phase == AggregatePhase::Single
+        && call.binding.callbacks().is_empty()
+        && !call.distinct
+        && call.order_by.is_empty()
+        && call.filter_root.is_none()
+        && fragment.values().get(&call.output).is_some_and(|output| {
+            output.ty.nullable()
+                && output.origin == ValueOrigin::AggregateResult { call: call.id }
+                && call.binding.output_type().is_some_and(|ty| {
+                    super::value_bindings_match_ignoring_root_nullability(ty, &output.ty)
+                })
+        })
 }
 
 /// A row can be missing, so every read admits NULL.

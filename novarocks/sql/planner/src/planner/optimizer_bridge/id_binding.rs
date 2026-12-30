@@ -380,11 +380,17 @@ fn verify_row_pattern(
     for created in spec.created_columns() {
         verify_output_id(created, "PhysicalRowPattern output")?;
     }
-    let reads = output_ids(spec.reads.iter().map(|read| read.output));
-    for (_, condition) in &spec.definitions {
-        verify_expr(condition, &reads, "PhysicalRowPattern condition")?;
+    let rows = output_ids(spec.rows.iter().map(|read| read.output));
+    for (call, _) in &spec.aggregates {
+        for argument in call.source.arguments() {
+            verify_expr(argument, &rows, "PhysicalRowPattern aggregate argument")?;
+        }
     }
-    let measures = output_ids(spec.measures.iter().map(|measure| measure.output));
+    let visible = output_ids(spec.condition_columns());
+    for (_, condition) in &spec.definitions {
+        verify_expr(condition, &visible, "PhysicalRowPattern condition")?;
+    }
+    let measures = output_ids(spec.measure_columns());
     let outputs = output_ids(op.output_columns.iter().map(|column| column.column_id));
     for &output in &outputs {
         if !measures.contains(&output) {

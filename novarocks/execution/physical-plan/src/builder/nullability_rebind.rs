@@ -506,9 +506,11 @@ fn aggregate_binding(
     call: usize,
 ) -> Result<&AggregateBinding, NullabilityRebindError> {
     let binding = match (kind, site) {
-        (NodeKind::Aggregate { calls, .. }, PhysicalCallSite::Aggregate { .. }) => {
-            calls.get(call).map(|c| &c.binding)
-        }
+        (
+            NodeKind::Aggregate { calls, .. }
+            | NodeKind::RowPattern(crate::RowPatternSpec { calls, .. }),
+            PhysicalCallSite::Aggregate { .. },
+        ) => calls.get(call).map(|c| &c.binding),
         (
             NodeKind::TopN {
                 reduction: TopNReduction::GroupedStates { calls, .. },
@@ -534,9 +536,11 @@ fn aggregate_binding_mut(
     call: usize,
 ) -> Result<&mut AggregateBinding, NullabilityRebindError> {
     let binding = match (kind, site) {
-        (NodeKind::Aggregate { calls, .. }, PhysicalCallSite::Aggregate { .. }) => {
-            calls.get_mut(call).map(|c| &mut c.binding)
-        }
+        (
+            NodeKind::Aggregate { calls, .. }
+            | NodeKind::RowPattern(crate::RowPatternSpec { calls, .. }),
+            PhysicalCallSite::Aggregate { .. },
+        ) => calls.get_mut(call).map(|c| &mut c.binding),
         (
             NodeKind::TopN {
                 reduction: TopNReduction::GroupedStates { calls, .. },
