@@ -2134,10 +2134,9 @@ impl Scenario for DistributedStatisticsDataflow {
         control
             .execute(format!("CREATE SCHEMA {CATALOG}.{DATABASE}"))
             .context("create statistics database")?;
+        control.execute("SET SESSION statistics.collect_extended_statistics_on_write = false")?;
         control
-            .execute(format!(
-                "CREATE TABLE {source} (v BIGINT) WITH (statistics_collect_on_write = false)"
-            ))
+            .execute(format!("CREATE TABLE {source} (v BIGINT)"))
             .context("create statistics source")?;
         for file in 0..SEED_FILES {
             let low = file * SEED_ROWS_PER_FILE + 1;
@@ -2189,10 +2188,9 @@ impl Scenario for DistributedStatisticsDataflow {
             "distributed ANALYZE",
         )?;
 
+        control.execute("SET SESSION statistics.collect_extended_statistics_on_write = true")?;
         control
-            .execute(format!(
-                "CREATE TABLE {target} (v BIGINT) WITH (statistics_collect_on_write = true)"
-            ))
+            .execute(format!("CREATE TABLE {target} (v BIGINT)"))
             .context("create collect-on-write target")?;
         let metadata_before = warehouse.table_metadata_location(DATABASE, TABLE)?;
         let snapshots_before = snapshot_count(&mut control, &target)?;
@@ -2272,9 +2270,7 @@ impl Scenario for DistributedStatisticsDataflow {
         let empty = format!("{CATALOG}.{DATABASE}.{EMPTY}");
         context.action("verify that empty-table ANALYZE leaves REST publication unchanged");
         control
-            .execute(format!(
-                "CREATE TABLE {empty} (v BIGINT) WITH (statistics_collect_on_write = false)"
-            ))
+            .execute(format!("CREATE TABLE {empty} (v BIGINT)"))
             .context("create empty statistics table")?;
         let empty_before = warehouse.table_metadata_location(DATABASE, EMPTY)?;
         control
@@ -2306,10 +2302,10 @@ impl Scenario for DistributedStatisticsDataflow {
             .join(", ");
 
         context.action("seed a 1024-field source with independently splittable files");
+        control.execute("SET SESSION statistics.collect_extended_statistics_on_write = false")?;
         control
             .execute(format!(
-                "CREATE TABLE {wide_source} ({wide_schema}) WITH (statistics_collect_on_write = false, \
-                 partitioning = ARRAY['truncate(v0, {WIDE_SOURCE_PARTITION_ROWS})'])"
+                "CREATE TABLE {wide_source} ({wide_schema}) WITH (partitioning = ARRAY['truncate(v0, {WIDE_SOURCE_PARTITION_ROWS})'])"
             ))
             .context("create wide statistics source")?;
         control
@@ -2321,10 +2317,10 @@ impl Scenario for DistributedStatisticsDataflow {
         // Multiple source splits can feed the same output file. Partition the
         // distinct v0 values so this write must produce more fragments than
         // every earlier write, even when writers coalesce splits.
+        control.execute("SET SESSION statistics.collect_extended_statistics_on_write = true")?;
         control
             .execute(format!(
-                "CREATE TABLE {wide_target} ({wide_schema}) WITH (statistics_collect_on_write = true, \
-                 partitioning = ARRAY['truncate(v0, {WIDE_TARGET_PARTITION_ROWS})'])"
+                "CREATE TABLE {wide_target} ({wide_schema}) WITH (partitioning = ARRAY['truncate(v0, {WIDE_TARGET_PARTITION_ROWS})'])"
             ))
             .context("create wide collect-on-write target")?;
 
@@ -3633,7 +3629,7 @@ impl Scenario for DistributedWriterFaults {
         seed_delay_source_files(&mut control, CATALOG, DATABASE, DELAY_SOURCE)?;
         control
             .execute(format!(
-                "CREATE TABLE {CATALOG}.{DATABASE}.{TABLE} (v BIGINT) WITH (statistics_collect_on_write = true)"
+                "CREATE TABLE {CATALOG}.{DATABASE}.{TABLE} (v BIGINT)"
             ))
             .context("create distributed writer fault table")?;
 
@@ -3666,9 +3662,7 @@ impl Scenario for DistributedWriterFaults {
                 // This owned table has exactly one future writer, the frozen
                 // original INSERT below. No old case can contribute a file.
                 control
-                    .execute(format!(
-                        "CREATE TABLE {case_target} (v BIGINT) WITH (statistics_collect_on_write = true)"
-                    ))
+                    .execute(format!("CREATE TABLE {case_target} (v BIGINT)"))
                     .context("create the original isolated sealed-object target")?;
                 let metadata = load_rest_metadata(&warehouse, DATABASE, fault.target_table())?;
                 anyhow::ensure!(

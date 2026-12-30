@@ -104,6 +104,41 @@ impl std::ops::Deref for QueryStatisticsContext {
     }
 }
 
+/// Resolve a statistics switch only for a connector that declares it. The
+/// metadata session is projected for this exact catalog generation and runtime.
+pub fn statistics_enabled(
+    binding: &novarocks_connector_api::connector::ConnectorControlBinding,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
+) -> Result<bool, novarocks_connector_types::ConnectorError> {
+    use novarocks_connector_api::connector::{
+        ConnectorSessionDefault as DefaultSource, ConnectorSessionDefaultValue as DefaultValue,
+        read_stack::SessionPropertyValue,
+    };
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, LocalConnectorBindingKey};
+
+    const PROPERTY: &str = "statistics_enabled";
+    let Some(default) = binding.session_defaults().get(PROPERTY) else {
+        return Ok(true);
+    };
+    let key = LocalConnectorBindingKey {
+        catalog_name: binding.descriptor().catalog_name.clone(),
+        incarnation: binding.incarnation(),
+    };
+    let session = context.metadata_session(&key, binding.control_runtime_id())?;
+    match (session.as_ref().and_then(|s| s.property(PROPERTY)), default) {
+        (Some(SessionPropertyValue::Boolean(value)), _)
+        | (
+            None,
+            DefaultSource::Public(DefaultValue::Boolean(value))
+            | DefaultSource::Private(DefaultValue::Boolean(value)),
+        ) => Ok(*value),
+        _ => Err(ConnectorError::new(
+            ConnectorErrorKind::InvalidRequest,
+            "Admitted statistics_enabled must be a boolean",
+        )),
+    }
+}
+
 /// Observe the same captured binding set and metric request as the original
 /// DML snapshot, using only the pinned asynchronous statistics capability.
 pub async fn project_statistics_evidence_async(
@@ -251,20 +286,38 @@ pub async fn project_binding_statistics_for_metrics_async(
         }
         _ => None,
     };
+    let table = ResolvedStatisticsTable {
+        table: pin.table.clone(),
+        row_mutation_current: match &binding.admission {
+            QueryTableBindingAdmission::RowMutationCurrent(_, source) => Some(source.clone()),
+            _ => None,
+        },
+        observed_source,
+        data_version: pin.data_version.clone(),
+        incarnation: control_binding.incarnation(),
+    };
+    if !statistics_enabled(control_binding, connector_context).map_err(|error| {
+        StatisticsSnapshotFailure {
+            label: label.to_owned(),
+            error,
+        }
+    })? {
+        if let Err(error) = table.validate_binding(statistics.as_ref()) {
+            return Ok(fatal_statistics_evidence(
+                binding_id,
+                label,
+                map_resolution_failure(error),
+            ));
+        }
+        return Ok(DmlStatisticsEvidence::Missing {
+            binding: binding_id,
+            label: label.to_owned(),
+            reason: "Table statistics are disabled for this catalog".to_owned(),
+        });
+    }
     let evidence = match resolver
         .resolve_async(
-            &ResolvedStatisticsTable {
-                table: pin.table.clone(),
-                row_mutation_current: match &binding.admission {
-                    QueryTableBindingAdmission::RowMutationCurrent(_, source) => {
-                        Some(source.clone())
-                    }
-                    _ => None,
-                },
-                observed_source,
-                data_version: pin.data_version.clone(),
-                incarnation: control_binding.incarnation(),
-            },
+            &table,
             statistics.as_ref(),
             metrics,
             connector_context.clone(),

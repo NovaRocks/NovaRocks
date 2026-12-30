@@ -39,8 +39,8 @@ use novarocks_resource_api::stop::StopSource;
 
 use crate::commit::dependency::ValidationInputs;
 use crate::commit::model::{
-    AddedContent, ArtifactWriter, CommitProtocol, EntryIdentity, FileChanges, ObjectIdentity,
-    OperationIntent, OperationIntentParts, RequestShape, SeqField, StartSnapshot,
+    AddedContent, ArtifactWriter, EntryIdentity, FileChanges, ObjectIdentity, OperationIntent,
+    OperationIntentParts, RequestShape, SeqField, StartSnapshot,
 };
 use crate::commit::new_manifests::PendingNewFiles;
 use crate::commit::overwrite::preparer_tests::{Fixture, data};
@@ -362,14 +362,16 @@ async fn production_rewrite_preserves_stored_lineage_and_inherits_a_fresh_file_b
         }),
         changes: FileChanges::default(),
         dependencies: vec![crate::commit::model::Dependency::RefUnchanged],
-        protocol: CommitProtocol::RewriteFiles {
-            output_spec_id: source.default_partition_spec_id(),
-            replaced: live
-                .values()
+        protocol: crate::commit::selected_rewrite::rewrite_protocol(
+            &fixture.operation,
+            0,
+            live.values()
                 .map(|entry| entry.frozen.clone())
                 .collect::<Vec<_>>()
                 .into(),
-        },
+            source.default_partition_spec_id(),
+        )
+        .unwrap(),
         shape: RequestShape::SnapshotProducing,
         summary: BTreeMap::new(),
         token: fixture.operation.token(),

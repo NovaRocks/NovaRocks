@@ -140,7 +140,7 @@
 | 属性 | 类型 | 支持情况 | 公开基准值 | 来源 | 说明 |
 |---|---|---|---|---|---|
 | `bucket_execution_enabled` | boolean | 无执行效果 | — | 内置 | Enable bucket-aware execution: use physical bucketing information to optimize queries. Accepted without execution effect |
-| `collect_extended_statistics_on_write` | boolean | 不支持 | — | 内置 | Collect extended statistics during writes. Unsupported: the requested persisted Iceberg behavior is unavailable |
+| [`collect_extended_statistics_on_write`](session-usage.md#collect_extended_statistics_on_write) | boolean | 生效 | `true` | 部署 `iceberg.extended-statistics.collect-on-write` | Collect extended statistics during writes |
 | `dynamic_filtering_wait_timeout` | varchar | 无执行效果 | — | 内置 | Duration to wait for completion of dynamic filters during split generation. Accepted without execution effect |
 | [`expire_snapshots_min_retention`](session-usage.md#expire_snapshots_min_retention) | varchar | 生效 | `7.00d` | 部署 `iceberg.expire-snapshots.min-retention` | Minimum retention for expiring Iceberg snapshots |
 | `idle_writer_min_file_size` | varchar | 无执行效果 | — | 内置 | Minimum data written by a single partition writer before it can be consider as 'idle' and could be closed by the engine. Accepted without execution effect |
@@ -182,5 +182,5 @@
 | [`query_partition_filter_required_schemas`](session-usage.md#query_partition_filter_required_schemas) | array(varchar) | 受限 | `[]` | 内置 | List of schemas for which filter on partition column is enforced. Restricted: schema-scoped partition filter enforcement is unavailable |
 | [`remove_orphan_files_min_retention`](session-usage.md#remove_orphan_files_min_retention) | varchar | 生效 | `7.00d` | 部署 `iceberg.remove-orphan-files.min-retention` | Minimum retention for removing Iceberg orphan files |
 | `sorted_writing_enabled` | boolean | 不支持 | — | 内置 | Enable sorted writing to tables with a specified sort order. Unsupported: the requested persisted Iceberg behavior is unavailable |
-| `statistics_enabled` | boolean | 无执行效果 | — | 内置 | Expose table statistics. Accepted without execution effect |
+| [`statistics_enabled`](session-usage.md#statistics_enabled) | boolean | 生效 | `true` | 部署 `iceberg.table-statistics-enabled` | Expose table statistics |
 | `use_file_size_from_metadata` | boolean | 无执行效果 | — | 内置 | Use file size stored in Iceberg metadata. Accepted without execution effect |

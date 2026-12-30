@@ -213,7 +213,7 @@ pub(super) const SPOOLING: &[StandardProperty] = &[
 #[rustfmt::skip]
 pub(super) const ICEBERG: &[StandardProperty] = &[
     property!("bucket_execution_enabled", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Enable bucket-aware execution: use physical bucketing information to optimize queries"),
-    property!("collect_extended_statistics_on_write", Kind::Boolean, false, Domain::Any, Effect::Persistence, "Collect extended statistics during writes"),
+    property!("collect_extended_statistics_on_write", Kind::Boolean, false, Domain::Any, Effect::Applied, "Collect extended statistics during writes"),
     property!("dynamic_filtering_wait_timeout", Kind::Duration, false, Domain::Any, Effect::Tuning, "Duration to wait for completion of dynamic filters during split generation"),
     property!("expire_snapshots_min_retention", Kind::Duration, false, Domain::Any, Effect::Applied, "Minimal retention period for expire_snapshot procedure"),
     property!("hive_catalog_name", Kind::Varchar, true, Domain::Any, Effect::QuerySemantics, "Catalog to redirect to when a Hive table is referenced"),
@@ -257,6 +257,6 @@ pub(super) const ICEBERG: &[StandardProperty] = &[
     property!("query_partition_filter_required_schemas", Kind::SchemaNames, false, Domain::Any, Effect::UnsupportedNonemptySchemas, "List of schemas for which filter on partition column is enforced."),
     property!("remove_orphan_files_min_retention", Kind::Duration, false, Domain::Any, Effect::Applied, "Minimal retention period for remove_orphan_files procedure"),
     property!("sorted_writing_enabled", Kind::Boolean, false, Domain::Any, Effect::Persistence, "Enable sorted writing to tables with a specified sort order"),
-    property!("statistics_enabled", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Expose table statistics"),
+    property!("statistics_enabled", Kind::Boolean, false, Domain::Any, Effect::Applied, "Expose table statistics"),
     property!("use_file_size_from_metadata", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Use file size stored in Iceberg metadata"),
 ];

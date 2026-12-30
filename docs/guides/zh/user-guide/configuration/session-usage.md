@@ -429,6 +429,22 @@ DROP TABLE sales;
 
 `SET SESSION lake.max_partitions_per_writer = 64` · `RESET SESSION lake.max_partitions_per_writer`
 
+### `statistics_enabled`
+
+<!-- doc:session Iceberg -->
+
+`boolean`，公开基准为 `true`，目录配置为 `iceberg.table-statistics-enabled`。关闭后，规划器不从该目录取得表统计。`SHOW STATS` 保留可见列和汇总行，统计字段为 NULL。对象解析和授权照常执行。已缓存的统计也不会用于本次查询。
+
+`SET SESSION lake.statistics_enabled = false` · `RESET SESSION lake.statistics_enabled`
+
+### `collect_extended_statistics_on_write`
+
+<!-- doc:session Iceberg -->
+
+`boolean`，公开基准为 `true`，目录配置为 `iceberg.extended-statistics.collect-on-write`。新建表、无快照或已知记录数为零时，写入会收集所有合格列的不同值数。其他追加只更新已有统计的列。缺少记录数时按后一条规则处理。新增列可以先用 [ANALYZE](../sql-statements/analyze.md) 测量。关闭时已有统计仍可读取。最终位置为 S3 Tables 表桶根的表不随写收集统计。
+
+`SET SESSION lake.collect_extended_statistics_on_write = false` · `RESET SESSION lake.collect_extended_statistics_on_write`
+
 ### `parquet_max_read_block_row_count`
 
 <!-- doc:session Iceberg -->

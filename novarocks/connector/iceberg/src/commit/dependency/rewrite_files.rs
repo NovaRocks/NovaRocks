@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! RewriteFiles validates the history and new position deletes at the target parent.
+//! RewriteFiles validates history and concurrent deletes at the target parent.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::history::rewrite_files_history_window;
 use super::window::{
@@ -30,14 +30,16 @@ use crate::commit::conflict::CandidateFile;
 use crate::commit::model::{
     ArtifactWriter, CommitOperation, EntryIdentity, FrozenEntry, StartSnapshot,
 };
+use crate::commit::selected_rewrite::RewritePartitions;
 use crate::delete_semantics::TypedPartition;
 use crate::iceberg::spec::{
-    DataContentType, FormatVersion, ManifestContentType, Operation, StructType,
+    DataContentType, FormatVersion, ManifestContentType, Operation, StructType, TableMetadata,
 };
 use crate::iceberg::{Error, ErrorKind, Result};
 use crate::read_snapshot::historical_mutation_partition_types;
 
 const POSITION_DELETE_OPERATIONS: &[Operation] = &[Operation::Overwrite, Operation::Delete];
+const EQUALITY_DELETE_CHECK: &str = "equality_delete_scope_for_repartitioned_data";
 const POSITION_DELETE_CHECK: &str = "position_deletes_for_replaced_data";
 
 /// Borrows the operation's retained facts. A retry may change the parent, but
@@ -45,11 +47,23 @@ const POSITION_DELETE_CHECK: &str = "position_deletes_for_replaced_data";
 pub(super) struct RewriteFilesWindowCheck<'a> {
     replaced: &'a [FrozenEntry],
     start: Option<StartSnapshot>,
+    output_spec_id: i32,
+    repartitioned: Option<&'a RewritePartitions>,
 }
 
 impl<'a> RewriteFilesWindowCheck<'a> {
-    pub(super) fn new(replaced: &'a [FrozenEntry], start: Option<StartSnapshot>) -> Self {
-        Self { replaced, start }
+    pub(super) fn new(
+        replaced: &'a [FrozenEntry],
+        start: Option<StartSnapshot>,
+        output_spec_id: i32,
+        repartitioned: Option<&'a RewritePartitions>,
+    ) -> Self {
+        Self {
+            replaced,
+            start,
+            output_spec_id,
+            repartitioned,
+        }
     }
 }
 
@@ -90,21 +104,71 @@ pub(super) async fn validate_rewrite_files(
     trace.checks.push(POSITION_DELETE_CHECK);
     let owners = snapshot_ids(&window, POSITION_DELETE_OPERATIONS);
     let mut replaced = ReplacedData::new(check.replaced);
-    if !owners.is_empty() && !replaced.paths.is_empty() {
-        let start_sequence = check.start.map_or(0, |start| start.sequence_number);
-        let scan = WindowFiles {
-            metadata: inputs.metadata,
-            io,
-            window: &window,
-        };
-        if let Some(path) = scan
-            .find(
-                POSITION_DELETE_OPERATIONS,
-                ManifestContentType::Deletes,
-                false,
+    let start_sequence = check.start.map_or(0, |start| start.sequence_number);
+    let scan = WindowFiles {
+        metadata: inputs.metadata,
+        io,
+        window: &window,
+    };
+    // A delete can be removed or carried into a different manifest during the
+    // window. Its original owner proves addition, the target parent proves life.
+    let equality_owners = check.repartitioned.map(|_| {
+        trace.checks.push(EQUALITY_DELETE_CHECK);
+        window
+            .snapshots()
+            .iter()
+            .map(|s| s.snapshot_id())
+            .collect::<BTreeSet<_>>()
+    });
+    let mut scope = None;
+    for snapshot in window.snapshots() {
+        let id = snapshot.snapshot_id();
+        let positions = owners.contains(&id) && !replaced.paths.is_empty();
+        let equality = equality_owners
+            .as_ref()
+            .filter(|_| Some(id) == inputs.parent);
+        if !positions && equality.is_none() {
+            continue;
+        }
+        let mut failed = POSITION_DELETE_CHECK;
+        let conflict = scan
+            .find_snapshot(
+                snapshot,
+                |descriptor| {
+                    descriptor.content == ManifestContentType::Deletes
+                        && ((positions && descriptor.added_snapshot_id == id)
+                            || equality
+                                .is_some_and(|ids| ids.contains(&descriptor.added_snapshot_id)))
+                },
                 |entry| {
-                    if !entry.raw.is_alive()
-                        || entry.raw.data_file().content_type() == DataContentType::EqualityDeletes
+                    if !entry.raw.is_alive() {
+                        return Ok(None);
+                    }
+                    if entry.raw.data_file().content_type() == DataContentType::EqualityDeletes {
+                        let (Some(ids), Some(output)) = (equality, check.repartitioned) else {
+                            return Ok(None);
+                        };
+                        if !has_owner(entry, ids) {
+                            return Ok(None);
+                        }
+                        let scope = match &scope {
+                            Some(scope) => scope,
+                            None => scope.insert(EqualityScope::new(
+                                &check,
+                                output,
+                                inputs.metadata,
+                                io,
+                            )?),
+                        };
+                        let file = delete_candidate(inputs.metadata, entry)?;
+                        if scope.changes(&file, delete_sequence(entry)?, start_sequence)? {
+                            failed = EQUALITY_DELETE_CHECK;
+                            return Ok(Some(file.file.file_path().to_owned()));
+                        }
+                        return Ok(None);
+                    }
+                    if !positions
+                        || entry.source.descriptor.added_snapshot_id != id
                         || !has_owner(entry, &owners)
                         || delete_sequence(entry)? <= start_sequence
                     {
@@ -116,19 +180,124 @@ pub(super) async fn validate_rewrite_files(
                         .map(|path| path.map(str::to_owned))
                 },
             )
-            .await?
-        {
+            .await?;
+        if let Some(path) = conflict {
             io.check_active()?;
-            trace.reject(POSITION_DELETE_CHECK, Some(&path));
+            trace.reject(failed, Some(&path));
+            let detail = if failed == EQUALITY_DELETE_CHECK {
+                format!(
+                    "Cannot commit, rewrite may change the scope of new equality delete: {path}"
+                )
+            } else {
+                format!("Cannot commit, found new position delete for replaced data file: {path}")
+            };
             return Ok(Verdict::ValidationConflict(validation_failure(
                 CommitOperation::Optimize,
-                format!("Cannot commit, found new position delete for replaced data file: {path}"),
+                detail,
             )));
         }
     }
     io.check_active()?;
     trace.complete = true;
     Ok(Verdict::Holds)
+}
+
+/// Repartitioning provides no row-level mapping between files. Even if the
+/// destination already had an input in this partition, rows from an old spec
+/// can newly become eligible for its equality delete.
+struct EqualityScope {
+    types: BTreeMap<i32, StructType>,
+    oldest: HashMap<TypedPartition, i64>,
+    outputs: HashSet<TypedPartition>,
+    output_spec_id: i32,
+}
+
+impl EqualityScope {
+    fn new(
+        check: &RewriteFilesWindowCheck<'_>,
+        output: &RewritePartitions,
+        metadata: &TableMetadata,
+        io: &dyn ArtifactWriter,
+    ) -> Result<Self> {
+        let types = historical_mutation_partition_types(metadata, metadata.current_schema())
+            .map_err(|error| Error::new(ErrorKind::DataInvalid, error))?;
+        let mut scope = Self {
+            types,
+            oldest: HashMap::new(),
+            outputs: HashSet::new(),
+            output_spec_id: check.output_spec_id,
+        };
+        for entry in check.replaced {
+            io.check_active()?;
+            if !matches!(entry.identity(), EntryIdentity::DataFile { .. }) {
+                continue;
+            }
+            let facts = entry.facts();
+            let sequence = facts.data_sequence.ok_or_else(|| {
+                Error::new(
+                    ErrorKind::DataInvalid,
+                    "Replaced Iceberg data file has no resolved sequence",
+                )
+            })?;
+            let key = scope.partition(metadata, facts.partition_spec_id, &facts.partition)?;
+            scope
+                .oldest
+                .entry(key)
+                .and_modify(|old| *old = (*old).min(sequence))
+                .or_insert(sequence);
+        }
+        for tuple in &output.tuples {
+            io.check_active()?;
+            let key = scope.partition(metadata, check.output_spec_id, tuple)?;
+            scope.outputs.insert(key);
+        }
+        Ok(scope)
+    }
+
+    fn partition(
+        &self,
+        metadata: &TableMetadata,
+        id: i32,
+        tuple: &crate::iceberg::spec::Struct,
+    ) -> Result<TypedPartition> {
+        let spec = metadata.partition_spec_by_id(id).ok_or_else(|| {
+            Error::new(
+                ErrorKind::DataInvalid,
+                format!("Unknown rewrite partition spec {id}"),
+            )
+        })?;
+        let ty = self.types.get(&id).ok_or_else(|| {
+            Error::new(
+                ErrorKind::DataInvalid,
+                format!("Missing rewrite partition type for spec {id}"),
+            )
+        })?;
+        TypedPartition::bind_type(spec, ty, tuple)
+            .map_err(|error| Error::new(ErrorKind::DataInvalid, error.message))
+    }
+
+    fn changes(
+        &self,
+        delete: &CandidateFile<'_>,
+        sequence: i64,
+        output_sequence: i64,
+    ) -> Result<bool> {
+        let key = self.partition(delete.metadata, delete.spec_id, delete.file.partition())?;
+        let applies_after = output_sequence < sequence;
+        if key.is_unpartitioned() {
+            // All input sequences are at most the frozen starting sequence.
+            return Ok(!applies_after && self.oldest.values().any(|old| *old < sequence));
+        }
+        let applies_before = self.oldest.get(&key).is_some_and(|old| *old < sequence);
+        if delete.spec_id != self.output_spec_id {
+            return Ok(applies_before);
+        }
+        Ok(if applies_after {
+            self.outputs.contains(&key)
+        } else {
+            applies_before
+        })
+    }
 }
 
 struct ReplacedData<'a> {

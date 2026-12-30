@@ -23,7 +23,7 @@ under the License.
 
 [数据源](../README.md) · [创建第一张表](../../getting-started/first-iceberg-table.md) · [存储](../../storage/README.md)
 
-先确定 Catalog，再看表版本。**数据写入使用 Iceberg REST**。原生 AWS Glue 支持读取、创建和删除 Iceberg 基表。Hive Metastore 提供只读兼容访问，可读取已有表、元数据和历史快照，变更或维护请求会被拒绝。列举出的名称也可能属于 Hive 表，详见 [Catalog 和认证](catalog.md)。
+先确定 Catalog，再看表版本。Iceberg REST 和原生 AWS Glue 都可读写基表。原生 Glue 支持行级变更、[文件整理和清理](maintenance.md)及 ANALYZE。文件登记、分支和标签变更仍限于支持这些操作的 REST 目录。Hive Metastore 提供只读兼容访问，可读取已有表、元数据和历史快照，变更或维护请求会被拒绝。列举出的名称也可能属于 Hive 表，详见 [Catalog 和认证](catalog.md)。
 
 想实际操作一次，可用[三笔交易](changes.md)验证分支内试写、主分支合并和按标签回查。已有表需要排查慢查询时，先核实[分区规则](partitioning.md)和[文件清单](metadata-tables.md)。
 
@@ -51,7 +51,7 @@ under the License.
 
 | 操作 | V1 | V2 | V3 | 条件和限制 |
 |---|---|---|---|---|
-| 建表、追加、查询 | 支持 | 支持 | 支持 | CTAS 需要 REST 支持暂存建表。检查[类型](data-types.md)和目标列约束。 |
+| 建表、追加、查询 | 支持 | 支持 | 支持 | REST 的原子 CTAS 需要暂存建表。Glue 首次发布时写入完整快照。检查[类型](data-types.md)和目标列约束。 |
 | 从已有文件登记数据 | 有条件 | 有条件 | 不支持 | [`add_files`](dml.md#登记已有-parquet-文件) 要求启用过程、非分区表和带字段 ID 的 Parquet 等条件。 |
 | 删除 | 仅适用的元数据删除 | 可写位置删除 | 可写删除向量 | 有行过滤时走行级删除，V1 无法执行。有列掩码时拒绝。[无策略的主分支](dml.md#-delete-from)可在证明整文件匹配后移除文件引用。 |
 | 更新、合并 | 不支持 | 主分支 | 主分支和命名分支 | V2 使用位置删除，V3 按文件合并删除位置。[UPDATE 和 MERGE](dml.md) 需要可写的目标类型，关联更新用 MERGE。 |

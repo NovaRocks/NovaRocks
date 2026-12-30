@@ -30,6 +30,18 @@ use novarocks_connector_types::{
 };
 use serde::Deserialize;
 
+/// Match TableMetadata::read_from for historical and current metadata files.
+/// Decoding only the envelope lets the caller retain its own document schema.
+pub(crate) fn metadata_bytes(bytes: &[u8]) -> std::io::Result<std::borrow::Cow<'_, [u8]>> {
+    use std::io::Read;
+    if !bytes.starts_with(&[0x1f, 0x8b]) {
+        return Ok(std::borrow::Cow::Borrowed(bytes));
+    }
+    let mut decoded = Vec::new();
+    flate2::read::GzDecoder::new(bytes).read_to_end(&mut decoded)?;
+    Ok(std::borrow::Cow::Owned(decoded))
+}
+
 /// The physical envelope of the document actually handed to Serde. A further
 /// STRUCT level contributes type object + fields array + field object; LIST
 /// and MAP (including their permitted defaults) contribute no longer path.

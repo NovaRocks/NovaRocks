@@ -123,9 +123,6 @@ pub(crate) fn statistics_publication_owned_bytes(
     std::num::NonZeroU64::new(u64::try_from(peak).map_err(|_| overflow())?).ok_or_else(overflow)
 }
 
-/// Per-table switch for collect-on-write statistics.
-pub const COLLECT_ON_WRITE_PROPERTY: &str = "novarocks.statistics.collect-on-write";
-
 // Scoped CPU failures retain their exact Connector fact and cause through
 // the shared writer. Legacy callers still receive their original String API.
 #[derive(Debug)]

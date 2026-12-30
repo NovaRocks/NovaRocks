@@ -1,30 +1,30 @@
--- query 5
+-- query 4
 -- types	varchar	double	double	double	double	varchar	varchar
 column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
 id	NULL	1000.0	0.0	NULL	0	999
 k	NULL	100.0	0.0	NULL	0	99
 NULL	NULL	NULL	NULL	1000.0	NULL	NULL
 
--- query 7
+-- query 6
 -- types	varchar	double	double	double	double	varchar	varchar
 column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
 id	NULL	1001.0	0.0	NULL	0	1000
 k	NULL	101.0	0.0	NULL	0	100
 NULL	NULL	NULL	NULL	1001.0	NULL	NULL
 
--- query 9
+-- query 8
 -- types	varchar	double	double	double	double	varchar	varchar
 column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
 id	NULL	1001.0	0.0	NULL	0	1000
 k	NULL	101.0	0.0	NULL	0	100
 NULL	NULL	NULL	NULL	1001.0	NULL	NULL
 
--- query 11
+-- query 10
 -- types	bigint
 snapshots
 1
 
--- query 12
+-- query 11
 -- types	varchar	double	double	double	double	varchar	varchar
 column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
 id	NULL	1001.0	0.0	NULL	0	1000

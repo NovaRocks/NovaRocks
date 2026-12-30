@@ -21,9 +21,10 @@
 -- query 1
 -- @skip_result_check=true
 CREATE SCHEMA IF NOT EXISTS ice_rest.${case_db};
-CREATE TABLE ice_rest.${case_db}.spark_parent (id BIGINT, k BIGINT) WITH (statistics_collect_on_write = false);
+SET SESSION ice_rest.collect_extended_statistics_on_write = false;
+CREATE TABLE ice_rest.${case_db}.spark_parent (id BIGINT, k BIGINT);
 INSERT INTO ice_rest.${case_db}.spark_parent VALUES ROW(1, 10), ROW(2, 20);
-ALTER TABLE ice_rest.${case_db}.spark_parent SET PROPERTIES statistics_collect_on_write = true;
+SET SESSION ice_rest.collect_extended_statistics_on_write = true;
 
 -- query 2
 -- @result_contains=SPARK_CROSS_ENGINE_PARENT_OK

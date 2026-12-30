@@ -47,7 +47,7 @@ CREATE TABLE orders_native.scratch.copied AS SELECT * FROM orders_native.scratch
 ALTER TABLE orders_native.scratch.copied ADD COLUMN detail varchar;
 ```
 
-CTAS 在首次创建 Glue 条目时就指向完整快照，空结果也有一个追加快照。同名对象已存在时不会替换。已有表的追加、列修改和属性修改采用[条件更新](lake-publication.md#glue-条件更新)。下文的行级变更、文件登记等能力按目录分别开放，当前 Native Glue 不支持这些操作。
+CTAS 在首次创建 Glue 条目时就指向完整快照，空结果也有一个追加快照。同名对象已存在时不会替换。已有表的追加、列修改和属性修改采用[条件更新](lake-publication.md#glue-条件更新)。Native Glue 的 UPDATE、DELETE、MERGE、TRUNCATE 与整理操作也走条件更新。V2 使用位置删除文件，V3 使用删除向量。文件登记仍未开放。
 
 ## 并发提交政策
 

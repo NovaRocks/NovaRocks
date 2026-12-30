@@ -171,6 +171,17 @@ use super::write_stack::control::{
 };
 
 impl AttributionPlan {
+    pub(crate) fn observe_at_pointer(
+        &self,
+        metadata: &crate::iceberg::spec::TableMetadata,
+        pointer: Option<&str>,
+    ) -> Option<PositiveAttributionObservation> {
+        match self {
+            Self::Glue(_) => self.observe_glue(metadata, pointer),
+            _ => self.observe_table_metadata(metadata),
+        }
+    }
+
     pub(crate) fn observe_glue(
         &self,
         metadata: &crate::iceberg::spec::TableMetadata,
