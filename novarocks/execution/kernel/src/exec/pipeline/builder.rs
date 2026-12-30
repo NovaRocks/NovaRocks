@@ -52,7 +52,8 @@ pub(crate) use compiled::family_fixture::{
 };
 #[cfg(test)]
 pub(crate) use compiled::join_tests::{
-    run_selected_hash_join, with_hash_probe, with_open_nested_mark_probe,
+    OpenHashProbes, ProbeResidual, run_selected_hash_join, with_hash_probe,
+    with_open_nested_mark_probe,
 };
 #[cfg(test)]
 pub(crate) use compiled::observe_int64_membership_producer;

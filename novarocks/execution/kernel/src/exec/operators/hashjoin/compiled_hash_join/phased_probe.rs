@@ -166,6 +166,7 @@ impl OperatorFactory for JoinProbeOperatorFactory {
 }
 struct ProbeDefinition {
     kind: JoinType,
+    hash: bool,
     naa: bool,
     payload_only: bool,
     scope_keys: usize,
@@ -183,6 +184,7 @@ impl ProbeDefinition {
         let node = declaration.node();
         let graph_node = &declaration.program.graph().nodes()[node.index()];
         let kind;
+        let hash;
         let naa;
         let scope_keys;
         let key_count;
@@ -208,6 +210,7 @@ impl ProbeDefinition {
                     }
                     novarocks_local_program::JoinType::LeftMark => JoinType::LeftMark,
                 };
+                hash = true;
                 naa = condition.is_null_aware();
                 scope_keys = condition.scope_keys().len();
                 key_count = scope_keys
@@ -241,6 +244,7 @@ impl ProbeDefinition {
                         JoinType::NullAwareLeftAnti
                     }
                 };
+                hash = false;
                 naa = false;
                 scope_keys = 0;
                 key_count = 0;
@@ -260,6 +264,7 @@ impl ProbeDefinition {
         sites.extend(predicate);
         Ok(Self {
             kind,
+            hash,
             naa,
             payload_only: declaration.payload_only(),
             scope_keys,
@@ -279,6 +284,20 @@ impl ProbeDefinition {
                 | JoinType::RightSemi
                 | JoinType::RightAnti
         )
+    }
+    // Design: ADR-0469 (docs/adr/ADR-0469-build-either-side-of-preserving-joins.md)
+    /// One match settles a probe row, so its later candidates are not compared.
+    /// A null-aware row is settled this way only when its keys decide alone.
+    fn stops_after_match(&self) -> bool {
+        if self.naa {
+            self.kind != JoinType::LeftMark && self.predicate.is_none()
+        } else {
+            self.hash && matches!(self.kind, JoinType::LeftSemi | JoinType::LeftAnti)
+        }
+    }
+    /// Build rows are the output and one match settles each of them.
+    fn marks_build_rows_only(&self) -> bool {
+        self.hash && !self.naa && matches!(self.kind, JoinType::RightSemi | JoinType::RightAnti)
     }
     fn emits_pairs(&self) -> bool {
         matches!(
@@ -313,6 +332,12 @@ enum RowCandidates {
     Csr(Range<usize>),
     Physical(Range<usize>),
     Naa(NaaCandidates),
+    /// Equal keys alone match these CSR positions, which only need marking.
+    /// The probe that sets the first row's bit marks the rest of the group.
+    Group {
+        positions: Range<usize>,
+        claimed: bool,
+    },
 }
 /// Original per-probe match state. Hash mark joins obtain a three-valued
 /// result from the single-key presence lookup. Nested mark joins reduce the
@@ -1003,7 +1028,7 @@ fn prepare_lookup(
 fn begin_row(
     cursor: &mut ProbeCursor,
     loaded: &Loaded,
-    mark: bool,
+    definition: &ProbeDefinition,
 ) -> ExecutionResult<RowCandidates> {
     let row = cursor.row;
     Ok(match (&cursor.lookup, &loaded.lookup) {
@@ -1020,17 +1045,27 @@ fn begin_row(
         }
         (ProbeLookup::Ordinary(matches), LoadedLookup::Ordinary(index)) => {
             match matches.matches()[row] {
-                BulkMatch::Found(key) => RowCandidates::Csr(
-                    index
+                BulkMatch::Found(key) => {
+                    let positions = index
                         .groups
                         .as_ref()
                         .ok_or_else(|| build_contract("row-matching index has no CSR"))?
-                        .group(key)?,
-                ),
+                        .group(key)?;
+                    if definition.marks_build_rows_only() && definition.predicate.is_none() {
+                        RowCandidates::Group {
+                            positions,
+                            claimed: false,
+                        }
+                    } else {
+                        RowCandidates::Csr(positions)
+                    }
+                }
                 BulkMatch::Miss | BulkMatch::Unmatchable => RowCandidates::Empty,
             }
         }
-        (ProbeLookup::Naa(page), LoadedLookup::Naa(store)) if mark => {
+        (ProbeLookup::Naa(page), LoadedLookup::Naa(store))
+            if definition.kind == JoinType::LeftMark =>
+        {
             cursor.matched[row] = match store.mark_truth(page, row)? {
                 Some(true) => ProbeMatch::True,
                 Some(false) => ProbeMatch::False,
@@ -1072,6 +1107,9 @@ fn next_row(
                 "NAA cursor lost its original candidate store",
             )),
         },
+        RowCandidates::Group { .. } => {
+            Err(build_contract("a marked key group has no candidate pairs"))
+        }
         RowCandidates::Csr(range) | RowCandidates::Physical(range) => {
             if range.start == range.end {
                 return Ok(NaaCandidateStep::Finished);
@@ -1096,6 +1134,93 @@ fn next_row(
         }
     }
 }
+/// Mark one key group, or leave it to the probe that marked its first row.
+/// Returns false when this call has no visits left; the group then resumes.
+fn mark_group(
+    positions: &mut Range<usize>,
+    claimed: &mut bool,
+    loaded: &Loaded,
+    visits: &mut StepWork,
+    limit: usize,
+    control: &RuntimeKernelControl,
+) -> ExecutionResult<bool> {
+    let LoadedLookup::Ordinary(index) = &loaded.lookup else {
+        return Err(build_contract("key group lost its original index"));
+    };
+    let groups = index
+        .groups
+        .as_ref()
+        .ok_or_else(|| build_contract("row-matching index has no CSR"))?;
+    let bits = match_bits(loaded)?;
+    while !positions.is_empty() {
+        if visits.take(limit, 1) == 0 {
+            return Ok(false);
+        }
+        control.checkpoint(1)?;
+        let row = groups.row(positions.start)?;
+        if *claimed {
+            bits.mark(row)?;
+        } else {
+            // Most repeated keys end here without a write to the shared word.
+            #[cfg(test)]
+            observe_work(|work| work.first_reads += 1);
+            if bits.is_marked(row)? {
+                return Ok(true);
+            }
+            #[cfg(test)]
+            observe_work(|work| work.first_attempts += 1);
+            if !bits.mark_first(row)? {
+                return Ok(true);
+            }
+            #[cfg(test)]
+            observe_work(|work| work.groups_claimed += 1);
+            *claimed = true;
+        }
+        #[cfg(test)]
+        observe_work(|work| work.group_rows_marked += 1);
+        positions.start += 1;
+    }
+    Ok(true)
+}
+fn match_bits(loaded: &Loaded) -> ExecutionResult<&KeyBitmap> {
+    loaded
+        .data
+        .matches
+        .as_deref()
+        .ok_or_else(|| build_contract("build-row join has no match bitmap"))
+}
+
+/// What probes on this thread did, for tests that bound repeated work.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct ProbeWork {
+    pub(super) first_reads: usize,
+    pub(super) first_attempts: usize,
+    pub(super) groups_claimed: usize,
+    pub(super) group_rows_marked: usize,
+    pub(super) compared_pairs: usize,
+}
+#[cfg(test)]
+thread_local! {
+    static PROBE_WORK: std::cell::Cell<ProbeWork> = const { std::cell::Cell::new(ProbeWork {
+        first_reads: 0,
+        first_attempts: 0,
+        groups_claimed: 0,
+        group_rows_marked: 0,
+        compared_pairs: 0,
+    }) };
+}
+#[cfg(test)]
+pub(super) fn take_probe_work() -> ProbeWork {
+    PROBE_WORK.take()
+}
+#[cfg(test)]
+fn observe_work(record: impl FnOnce(&mut ProbeWork)) {
+    let mut work = PROBE_WORK.get();
+    record(&mut work);
+    PROBE_WORK.set(work);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn advance_probe(
     cursor: &mut ProbeCursor,
@@ -1121,11 +1246,15 @@ fn advance_probe(
             if visits.take(limit, 1) == 0 {
                 break;
             }
-            cursor.candidate = Some(begin_row(
-                cursor,
-                loaded,
-                prep.definition.kind == JoinType::LeftMark,
-            )?);
+            cursor.candidate = Some(begin_row(cursor, loaded, &prep.definition)?);
+        }
+        if let Some(RowCandidates::Group { positions, claimed }) = &mut cursor.candidate {
+            if !mark_group(positions, claimed, loaded, visits, limit, control)? {
+                break;
+            }
+            cursor.row += 1;
+            cursor.candidate = None;
+            continue;
         }
         let pair = if let Some(pair) = cursor.held.take() {
             pair
@@ -1149,6 +1278,12 @@ fn advance_probe(
                 }
             }
         };
+        // Another probe row, on any driver, may already have settled this row.
+        if prep.definition.marks_build_rows_only()
+            && match_bits(loaded)?.is_marked(pair.build.expect("candidate build row").index())?
+        {
+            continue;
+        }
         let bytes = gather.pair_bytes(Some(&cursor.input), &loaded.data.rows, pair, control)?;
         if !extent.try_push(bytes, policy) {
             cursor.held = Some(pair);
@@ -1157,6 +1292,8 @@ fn advance_probe(
         pair_page.push(pair)?;
     }
     let pairs = pair_page.rows();
+    #[cfg(test)]
+    observe_work(|work| work.compared_pairs += pairs.len());
     // Only NAA pair comparison can restrict the original pair-page domain.
     let naa_selection = if let (ProbeLookup::Naa(page), LoadedLookup::Naa(store)) =
         (&cursor.lookup, &loaded.lookup)
@@ -1309,9 +1446,9 @@ fn advance_probe(
             )?;
         }
     }
-    if prep.definition.naa
-        && prep.definition.kind != JoinType::LeftMark
-        && prep.definition.predicate.is_none()
+    // Drop what is left of a settled row, including a pair held for the next
+    // page. The empty cursor closes the row through the ordinary path.
+    if prep.definition.stops_after_match()
         && cursor.row < cursor.input.len()
         && cursor.matched[cursor.row] == ProbeMatch::True
     {
