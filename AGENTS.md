@@ -57,7 +57,7 @@ Its production runtime is the NovaRocks FE/BE role model:
 - **Sealed external connectors**
   - Server sealed manifest 注册 Iceberg、MySQL 和 Paimon。Iceberg 保持既有读写能力。
   - 可选关系下推分两轮处理。逻辑改写后处理单输入，成本搜索后沿获选连接树处理完整操作。编译器只保留位置引用，FE 冻结最终读取，见 ADR-0460。
-  - MySQL 使用角色本地静态目录。FE 按原语句解释元数据，BE 按冻结的关系和首批动态条件以单个 Split 流式读取。MySQL 方言与实时估计见 `novarocks/connector/mysql/src/{read/push,metadata/estimates}.rs`，写入尚未开放。见 ADR-0458、ADR-0459。
+  - MySQL 使用角色本地静态目录。FE 按原语句解释元数据，BE 按冻结的关系和首批动态条件以单个 Split 流式读取。MySQL 方言与实时估计见 `novarocks/connector/mysql/src/{read/push,metadata/estimates}.rs`，目录表函数和过程经入口授权后可执行原生 SQL。普通表写入尚未开放。见 ADR-0458、ADR-0459、ADR-0461。
   - Paimon 读取已暂停：catalog 配置与投影保留，目录和读取操作明确返回 Unsupported，
     不进入 pure catalogue。恢复须待 paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，
     并重新满足 ADR-0138 的授权读取边界；见 ADR-0204。

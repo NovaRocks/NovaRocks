@@ -69,6 +69,7 @@ impl ColumnHandle for Key {}
 pub(crate) struct Table {
     id: Id,
     remote: (String, String),
+    query: Option<crate::native::NativeQuery>,
     plan: Option<Box<push::Plan>>,
     columns: Vec<ColumnFacts>,
     row_count: String,
@@ -188,7 +189,7 @@ impl Table {
             creation.work(1)?;
             let (ty, value) = crate::discovery::typed(&c, creation)?;
             fields.push(creation.arc(Field::new(
-                c.original.name.to_lowercase(),
+                c.original.output_name(self.query.is_some()),
                 ty,
                 c.nullable,
             ))?);
@@ -256,10 +257,11 @@ impl TypedConnectorReadMetadata for Runtime {
         Box::pin(async move {
             if !matches!(
                 r.kind(),
-                ConnectorReadRelationPreparationKind::Table {
-                    version: ConnectorReadRelationVersion::Current,
-                    reference: None
-                }
+                ConnectorReadRelationPreparationKind::TableFunction
+                    | ConnectorReadRelationPreparationKind::Table {
+                        version: ConnectorReadRelationVersion::Current,
+                        reference: None
+                    }
             ) {
                 return Err(unsupported());
             }
@@ -269,7 +271,11 @@ impl TypedConnectorReadMetadata for Runtime {
             let source = original
                 .source
                 .value::<Binding>(catalog.key.catalog_name.as_str())?;
-            if original.table.owner() != &catalog.key.catalog_name
+            if matches!(
+                r.kind(),
+                ConnectorReadRelationPreparationKind::TableFunction
+            ) != source.query.is_some()
+                || original.table.owner() != &catalog.key.catalog_name
                 || source.identity.namespace.as_ref() != r.name().schema_name()
                 || source.identity.table.as_ref() != r.name().table_name()
                 || serde_json::to_vec(&source.remote)
@@ -290,6 +296,7 @@ impl TypedConnectorReadMetadata for Runtime {
             Ok(Some(Table {
                 id: uuid::Uuid::now_v7().into_bytes(),
                 remote: source.remote.clone(),
+                query: source.query.clone(),
                 plan: None,
                 columns: source
                     .columns
@@ -345,7 +352,7 @@ impl TypedConnectorReadMetadata for Runtime {
             .iter()
             .map(|c| {
                 TypedConnectorReadColumnBinding::new(
-                    c.name.to_lowercase(),
+                    c.output_name(t.query.is_some()),
                     Key(t.id, Some(c.ordinal)),
                     false,
                 )

@@ -31,6 +31,7 @@ pub(super) fn table() -> Table {
     Table {
         id: [1; 16],
         remote: ("Shop".into(), "Orders".into()),
+        query: None,
         plan: None,
         columns: vec![a, b],
         row_count: "$rows".into(),
@@ -153,6 +154,7 @@ async fn cannot_reopen_from_a_table_name() {
         source: novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
             key.clone(),
             Arc::new(Binding {
+                query: None,
                 pushdown: novarocks_connector_types::RelationPushdown::Automatic,
                 key: key.clone(),
                 identity: ConnectorTableIdentity {
@@ -196,6 +198,30 @@ fn codec_validates_envelopes_and_preserves_projection_order_without_io() {
         .project(&[assign(table.id, Some(2)), assign(table.id, Some(1))])
         .unwrap();
     let keys = selected.keys();
+    let mut query = selected.clone();
+    query.query = Some(crate::native::NativeQuery::new(
+        "SELECT private_value".into(),
+        &[crate::Column::new(crate::ColumnType::MYSQL_TYPE_LONG).with_name(b"a")],
+    ));
+    assert!(!format!("{query:?}").contains("private_value"));
+    let relation = |kind| {
+        ConnectorReadRelation::new(
+            kind,
+            adapter.wrap_table(query.clone()),
+            adapter.wrap_transaction(()),
+        )
+    };
+    assert!(
+        codec
+            .encode_relation_payload(&relation(ConnectorReadRelationKind::Table))
+            .is_err()
+    );
+    let payload = codec
+        .encode_relation_payload(&relation(ConnectorReadRelationKind::TableFunction))
+        .unwrap();
+    let decoded = codec.decode_relation_payload(&payload, &Control).unwrap();
+    assert_eq!(decoded.kind(), ConnectorReadRelationKind::TableFunction);
+    assert_eq!(adapter.table(decoded.table()).unwrap().keys(), keys);
     let handle = ConnectorReadRelation::new(
         ConnectorReadRelationKind::Table,
         adapter.wrap_table(selected),

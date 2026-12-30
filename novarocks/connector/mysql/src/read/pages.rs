@@ -64,7 +64,9 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
             return Err(invalid());
         }
         let columns = t.bound()?;
-        let (mut sql, parameters) = if let Some(plan) = &t.plan {
+        let (mut sql, parameters) = if let Some(query) = &t.query {
+            query.project(&t.columns)?
+        } else if let Some(plan) = &t.plan {
             plan.query().finish()
         } else {
             let query = Relation::<MySql>::table(
@@ -82,6 +84,7 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
             .query();
             (query.sql, query.parameters)
         };
+        let native = t.query.clone();
         let mut parameters = parameters;
         if let Some(condition) = &split.1 {
             let (expr, values) = condition.sql().finish();
@@ -96,9 +99,10 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
         let observer = counters.clone();
         let stream = async_stream::try_stream! {
             resources.checkpoint()?;
-            let (read,offset)=config.open_read().await?;
+            let (mut read,offset)=config.open_read().await?;
+            if let Some(native)=&native{native.verify_labels(&mut read).await?;}
             let params=parameters.into_iter().map(crate::Bind::into_value).collect();
-            let rows=read.rows(&sql,params,|header|decode::header::check(&columns,header));
+            let rows=read.rows(&sql,params,|header|if native.is_some(){crate::native::check_header(&columns,header)}else{decode::header::check(&columns,header)});
             let pages=pages(rows,&columns,offset,&resources,&turn,&observer);
             futures::pin_mut!(pages);
             while let Some(page)=pages.next().await {yield page?;}

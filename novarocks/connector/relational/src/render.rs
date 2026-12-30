@@ -33,6 +33,20 @@ impl<P> Sql<P> {
             params: self.params,
         }
     }
+    /// Name all derived outputs by position, independently of their SQL labels.
+    pub fn with_column_aliases(mut self, width: usize) -> Self {
+        let names = (0..width)
+            .map(|index| format!("c{index}"))
+            .collect::<Vec<_>>();
+        let aliases = if names.is_empty() {
+            String::new()
+        } else {
+            format!("({})", names.join(", "))
+        };
+        // A newline terminates a trailing line comment in native SQL.
+        self.text = format!("({}\n) AS t{aliases}", self.text);
+        self
+    }
     pub fn select(items: impl IntoIterator<Item = Self>, from: Self) -> Self {
         let mut sql = Self::text("SELECT ");
         let mut any = false;
@@ -99,17 +113,8 @@ impl<D: Dialect> Relation<D> {
         }
     }
 
-    pub(super) fn derived(mut source: Sql<D::Parameter>, fields: Vec<Field<D::Mapping>>) -> Self {
-        let names = (0..fields.len())
-            .map(|index| format!("c{index}"))
-            .collect::<Vec<_>>();
-        let aliases = if names.is_empty() {
-            String::new()
-        } else {
-            format!("({})", names.join(", "))
-        };
-        // A newline terminates a trailing line comment in native SQL.
-        source.text = format!("({}\n) AS t{aliases}", source.text);
+    pub(super) fn derived(source: Sql<D::Parameter>, fields: Vec<Field<D::Mapping>>) -> Self {
+        let source = source.with_column_aliases(fields.len());
         let items = fields
             .into_iter()
             .enumerate()

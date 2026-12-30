@@ -210,6 +210,18 @@ async fn view_checks_project_the_subject_and_delegation_for_both_actions() {
     let mut expected = vec![];
     for (target, delegated, action) in [
         (
+            AccessTarget::Function {
+                catalog: "ice".into(),
+                schema: "system".into(),
+                function: "query".into(),
+            },
+            true,
+            CatalogAction::CreateViewWithExecuteFunction {
+                schema: "system".into(),
+                function: "query".into(),
+            },
+        ),
+        (
             relation.clone(),
             false,
             CatalogAction::SelectFromColumns {

@@ -31,3 +31,10 @@ SELECT o.order_id, c.customer_id
 FROM mysql.shop.orders o
 JOIN ice_rest.${case_db}.customers c ON o.customer_id = c.customer_id
 ORDER BY o.order_id;
+
+-- query 5
+SELECT q.customer_id, CAST(q.order_ids AS VARCHAR) AS order_ids, s.segment
+FROM TABLE(mysql.system.query(query => 'SELECT customer_id, GROUP_CONCAT(order_id ORDER BY order_id) AS order_ids FROM shop.orders WHERE status_id = 1 GROUP BY customer_id')) q
+JOIN (SELECT customer_id, CAST('retail' AS VARCHAR) AS segment FROM ice_rest.${case_db}.customers) s
+  ON q.customer_id = s.customer_id
+ORDER BY q.customer_id;

@@ -151,7 +151,7 @@ pub(crate) struct Lookup<'a> {
     catalog: &'a Catalog,
     context: &'a ConnectorRequestContext,
     pub(crate) session: Option<ConnectorSession>,
-    options: crate::config::TypeOptions,
+    pub(crate) options: crate::config::TypeOptions,
     rules: Arc<MappingRules>,
     cache: Arc<Mutex<RawCache>>,
 }
@@ -165,8 +165,11 @@ pub(crate) fn remote(error: Failure) -> Error {
             code: 1049 | 1146, ..
         } => Kind::NotFound,
         Failure::UnsupportedVersion => Kind::Unsupported,
-        Failure::ParameterCount | Failure::ChangedText => Kind::InvalidRequest,
+        Failure::ParameterCount | Failure::PreparedResultSet | Failure::ChangedText => {
+            Kind::InvalidRequest
+        }
         Failure::UnexpectedResult => Kind::CorruptData,
+        Failure::UnexpectedCommandResult => Kind::CorruptData,
         _ => Kind::Unavailable,
     };
     Error::new(kind, error.to_string())
@@ -256,6 +259,10 @@ impl Lookup<'_> {
                 .map_err(remote)?;
             failure
         };
+        self.observe(run).await
+    }
+    pub(crate) async fn observe<T>(&self, run: impl Future<Output = Result<T>>) -> Result<T> {
+        let control = self.context.original_operation_control();
         let deadline = async {
             loop {
                 let at = control.deadline();

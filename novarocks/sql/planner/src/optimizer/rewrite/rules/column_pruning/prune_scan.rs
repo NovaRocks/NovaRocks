@@ -137,7 +137,8 @@ impl LogicalRewriteRule for PruneScanColumns {
                 node.columns.last()
             } else if matches!(
                 source.kind,
-                crate::planner::table::SqlScanKind::TableChanges { .. }
+                crate::planner::table::SqlScanKind::TableFunction
+                    | crate::planner::table::SqlScanKind::TableChanges { .. }
             ) {
                 node.columns.last()
             } else {

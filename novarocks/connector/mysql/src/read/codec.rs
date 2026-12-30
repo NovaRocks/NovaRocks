@@ -86,18 +86,32 @@ fn interrupted(e: novarocks_scalar_types::CompileControlError) -> Error {
         "MySQL read compilation stopped",
     )
 }
+fn verify_kind(t: &Table, kind: ConnectorReadRelationKind) -> Result<(), Error> {
+    let expected = if t.query.is_some() {
+        if t.plan.is_some() {
+            return Err(invalid());
+        }
+        ConnectorReadRelationKind::TableFunction
+    } else {
+        ConnectorReadRelationKind::Table
+    };
+    if kind != expected {
+        return Err(invalid());
+    }
+    Ok(())
+}
 fn relation(
     b: &ConnectorReadBinding,
     r: &ConnectorReadRelationPayload,
     control: &dyn PureCompileControl,
 ) -> Result<Table, Error> {
-    if b.connector_name().as_str() != crate::CONNECTOR_NAME
-        || r.kind() != ConnectorReadRelationKind::Table
-    {
+    if b.connector_name().as_str() != crate::CONNECTOR_NAME {
         return Err(invalid());
     }
     decode::<()>(b, r.view(), Category::ReadView, control)?;
-    decode(b, r.table(), Category::ReadTable, control)
+    let t = decode(b, r.table(), Category::ReadTable, control)?;
+    verify_kind(&t, r.kind())?;
+    Ok(t)
 }
 impl ConnectorReadWireEncoder for Codec {
     fn owner(&self) -> &str {
@@ -107,10 +121,8 @@ impl ConnectorReadWireEncoder for Codec {
         &self,
         r: &ConnectorReadRelation,
     ) -> Result<ConnectorReadRelationPayload, Error> {
-        if r.kind() != ConnectorReadRelationKind::Table {
-            return Err(invalid());
-        }
         let table = self.0.table(r.table()).map_err(domain)?;
+        verify_kind(table, r.kind())?;
         Ok(ConnectorReadRelationPayload::new(
             r.kind(),
             self.encode(Category::ReadTable, table)?,

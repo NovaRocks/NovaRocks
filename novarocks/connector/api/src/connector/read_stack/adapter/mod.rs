@@ -2141,10 +2141,12 @@ mod tests {
                     K::Delta { window } => self
                         .get_change_window_plan(session, name, *window)
                         .map(|v| v.map(|v| (v, None))),
-                    K::TableChanges { .. } => Err(crate::connector::ConnectorError::new(
-                        crate::connector::ConnectorErrorKind::Unsupported,
-                        "fixture has no file event relation",
-                    )),
+                    K::TableFunction | K::TableChanges { .. } => {
+                        Err(crate::connector::ConnectorError::new(
+                            crate::connector::ConnectorErrorKind::Unsupported,
+                            "fixture has no file event relation",
+                        ))
+                    }
                     K::RowMutationCurrent(_)
                     | K::RowMutationMatch { .. }
                     | K::FrozenMvTarget { .. }

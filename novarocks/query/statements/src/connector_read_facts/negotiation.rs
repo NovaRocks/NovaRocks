@@ -842,6 +842,7 @@ pub fn prepare_read_opening(
                                 relation,
                                 ConnectorReadRelationNeed::Data { .. }
                                     | ConnectorReadRelationNeed::FrozenInputSet { .. }
+                                    | ConnectorReadRelationNeed::TableFunction { .. }
                                     | ConnectorReadRelationNeed::TableChanges { .. }
                             ) && let Some(original) = &binding.source_metadata
                                 && let Some(source) = original.source_read_facts()
@@ -1065,6 +1066,7 @@ pub async fn prepare_observation(
                     *to_snapshot_id,
                 ),
             },
+            ConnectorReadRelationNeed::TableFunction { .. } => K::TableFunction,
             ConnectorReadRelationNeed::TableChanges {
                 start_snapshot_id,
                 end_snapshot_id,
@@ -1252,6 +1254,7 @@ fn relation_open_error(
     let name = &opening.name;
     let context = match relation {
         ConnectorReadRelationNeed::Data { .. }
+        | ConnectorReadRelationNeed::TableFunction { .. }
         | ConnectorReadRelationNeed::FrozenInputSet { .. } => {
             format!("connector read of {name} cannot be opened")
         }
@@ -1292,6 +1295,7 @@ fn relation_open_missing(
     let name = &opening.name;
     ConnectorReadError::Contract(match relation {
         ConnectorReadRelationNeed::Data { .. }
+        | ConnectorReadRelationNeed::TableFunction { .. }
         | ConnectorReadRelationNeed::FrozenInputSet { .. } => {
             format!("connector read of {name} is no longer resolvable after admission pinned it")
         }
@@ -1722,6 +1726,7 @@ pub fn frozen_input(
         // The binding retains the exact admitted generation. The endpoints
         // are stated by the Delta need and select the window at open time.
         ConnectorReadRelationNeed::Delta { .. }
+        | ConnectorReadRelationNeed::TableFunction { .. }
         | ConnectorReadRelationNeed::TableChanges { .. } => {
             return Ok(QueryFrozenReadInput::Current);
         }
@@ -1753,6 +1758,7 @@ fn unsupported_family(relation: &ConnectorReadRelationNeed) -> String {
         ConnectorReadRelationNeed::Delta { .. } => {
             ("change window", "incremental view maintenance")
         }
+        ConnectorReadRelationNeed::TableFunction { .. } => ("table function", "catalog"),
         ConnectorReadRelationNeed::TableChanges { .. } => ("file events", "table_changes"),
         ConnectorReadRelationNeed::MvTarget { .. }
         | ConnectorReadRelationNeed::MvContentTarget { .. } => {
@@ -1775,6 +1781,7 @@ fn relation_identity(relation: &ConnectorReadRelationNeed) -> &TableIdentity {
         | ConnectorReadRelationNeed::FrozenInputSet { relation, .. }
         | ConnectorReadRelationNeed::Metadata { relation, .. }
         | ConnectorReadRelationNeed::Delta { relation, .. }
+        | ConnectorReadRelationNeed::TableFunction { relation }
         | ConnectorReadRelationNeed::TableChanges { relation, .. }
         | ConnectorReadRelationNeed::MvTarget { relation, .. }
         | ConnectorReadRelationNeed::MvContentTarget { relation, .. }

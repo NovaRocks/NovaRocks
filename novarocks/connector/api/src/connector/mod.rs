@@ -145,12 +145,12 @@ pub use metadata::{
     ConnectorDerivedView, ConnectorDropPreparation, ConnectorListNamespacesRequest,
     ConnectorListTablesRequest, ConnectorMetadata, ConnectorMvSourceChoice,
     ConnectorMvSourceEvidence, ConnectorMvSourceWindow, ConnectorNamespacePageRequest,
-    ConnectorNamespaceRequest, ConnectorReadReferenceFactsRequest,
-    ConnectorTableJobAdmissionRequest, ConnectorTableJobKind, ConnectorTableMetadata,
-    ConnectorTableMetadataHeader, ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest,
-    ConnectorTableObjectRebindRequest, ConnectorTableObjectSnapshotFuture,
-    ConnectorTablePreparation, ConnectorTablePreparationFuture, ConnectorTableRequest,
-    ConnectorTableResolution,
+    ConnectorNamespaceRequest, ConnectorProcedure, ConnectorReadReferenceFactsRequest,
+    ConnectorSystemRoutine, ConnectorTableJobAdmissionRequest, ConnectorTableJobKind,
+    ConnectorTableMetadata, ConnectorTableMetadataHeader, ConnectorTableObjectBinding,
+    ConnectorTableObjectCaptureRequest, ConnectorTableObjectRebindRequest,
+    ConnectorTableObjectSnapshotFuture, ConnectorTablePreparation, ConnectorTablePreparationFuture,
+    ConnectorTableRequest, ConnectorTableResolution,
 };
 pub use metadata_discovery::{
     DiscoveredColumn, DiscoveredRelation, DiscoveryAllocation, DiscoveryColumnProjection,
