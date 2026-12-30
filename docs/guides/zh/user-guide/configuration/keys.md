@@ -36,6 +36,7 @@
 | [`iceberg.catalog.type`](connector-keys.md#icebergcatalogtype) | coordinator, worker | required |
 | [`iceberg.delete-after-commit-enabled`](connector-keys.md#icebergdelete-after-commit-enabled) | coordinator | supported |
 | [`iceberg.expire-snapshots.min-retention`](connector-keys.md#icebergexpire-snapshotsmin-retention) | coordinator | supported |
+| [`iceberg.extended-statistics.collect-on-write`](connector-keys.md#icebergextended-statisticscollect-on-write) | coordinator | supported |
 | [`iceberg.glue.cache-table-metadata`](connector-keys.md#iceberggluecache-table-metadata) | coordinator | supported |
 | [`iceberg.incremental-refresh-enabled`](connector-keys.md#icebergincremental-refresh-enabled) | coordinator | supported |
 | [`iceberg.materialized-views.refresh-max-snapshots-to-expire`](connector-keys.md#icebergmaterialized-viewsrefresh-max-snapshots-to-expire) | coordinator | supported |
@@ -63,6 +64,7 @@
 | [`iceberg.rest-catalog.warehouse`](connector-keys.md#icebergrest-catalogwarehouse) | coordinator | mapped |
 | [`iceberg.security`](connector-keys.md#icebergsecurity) | coordinator, worker | supported |
 | [`iceberg.split-manager-threads`](connector-keys.md#icebergsplit-manager-threads) | coordinator | supported |
+| [`iceberg.table-statistics-enabled`](connector-keys.md#icebergtable-statistics-enabled) | coordinator | supported |
 | [`iceberg.target-max-file-size`](connector-keys.md#icebergtarget-max-file-size) | coordinator | supported |
 | [`iceberg.unique-table-location`](connector-keys.md#icebergunique-table-location) | coordinator | supported |
 | [`parquet.max-read-block-row-count`](connector-keys.md#parquetmax-read-block-row-count) | coordinator | supported |
