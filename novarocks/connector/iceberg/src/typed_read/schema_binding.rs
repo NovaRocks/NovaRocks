@@ -1326,9 +1326,10 @@ pub(crate) fn metadata_target_field(
     let declared = parse_type(handle.type_json(), "type_json")?;
     expect_primitive(&declared, metadata.declared_type(), metadata)?;
     let data_type = match metadata {
-        IcebergMetadataColumn::Path
-        | IcebergMetadataColumn::FilePath
-        | IcebergMetadataColumn::PartitionPath => DataType::Utf8,
+        IcebergMetadataColumn::Path => DataType::Utf8,
+        IcebergMetadataColumn::FilePath | IcebergMetadataColumn::PartitionPath => {
+            DataType::Utf8View
+        }
         IcebergMetadataColumn::FileModifiedTime => {
             DataType::Timestamp(arrow::datatypes::TimeUnit::Microsecond, Some("UTC".into()))
         }
@@ -1849,14 +1850,16 @@ fn metadata_column(
     facts: &IcebergSplitFacts<'_>,
 ) -> Result<ArrayRef, ConnectorError> {
     let array: ArrayRef = match metadata {
-        IcebergMetadataColumn::PartitionPath => Arc::new(arrow::array::StringArray::from(vec![
+        IcebergMetadataColumn::PartitionPath => {
+            Arc::new(arrow::array::StringViewArray::from(vec![
                 facts
                     .partition_path
                     .ok_or_else(
                         || corrupt("Missing Iceberg file partition path")
                     )?;
                 row_count
-            ])),
+            ]))
+        }
         IcebergMetadataColumn::FileModifiedTime => Arc::new(
             arrow::array::TimestampMicrosecondArray::from(vec![
                 facts.modified_micros.ok_or_else(
@@ -1866,7 +1869,13 @@ fn metadata_column(
             ])
             .with_timezone("UTC"),
         ),
-        IcebergMetadataColumn::Path | IcebergMetadataColumn::FilePath => {
+        IcebergMetadataColumn::FilePath => {
+            Arc::new(arrow::array::StringViewArray::from(vec![
+                facts.path;
+                row_count
+            ]))
+        }
+        IcebergMetadataColumn::Path => {
             Arc::new(arrow::array::StringArray::from(vec![facts.path; row_count]))
         }
         IcebergMetadataColumn::RowPosition => {

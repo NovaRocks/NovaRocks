@@ -3024,9 +3024,10 @@ pub(crate) fn metadata_arrow_fields(names: &[String]) -> Result<Vec<Arc<Field>>,
                 .find(|metadata| metadata.column_name() == name)
                 .ok_or_else(|| corrupt(format!("unknown Iceberg metadata column `{name}`")))?;
             let data_type = match metadata {
-                IcebergMetadataColumn::Path
-                | IcebergMetadataColumn::FilePath
-                | IcebergMetadataColumn::PartitionPath => arrow::datatypes::DataType::Utf8,
+                IcebergMetadataColumn::Path => arrow::datatypes::DataType::Utf8,
+                IcebergMetadataColumn::FilePath | IcebergMetadataColumn::PartitionPath => {
+                    arrow::datatypes::DataType::Utf8View
+                }
                 IcebergMetadataColumn::PublicRowId | IcebergMetadataColumn::PublicSequence => {
                     arrow::datatypes::DataType::Int64
                 }

@@ -73,8 +73,6 @@ impl IcebergReadProjection {
         // These virtual fields carry the original mutation identity and
         // partition tuple. The storage writer consumes their exact layout.
         if field_id == IcebergMetadataColumn::Path.field_id()
-            || field_id == IcebergMetadataColumn::FilePath.field_id()
-            || field_id == IcebergMetadataColumn::PartitionPath.field_id()
             || mutation_partition::is_file_metadata(field_id)
         {
             Self::Storage

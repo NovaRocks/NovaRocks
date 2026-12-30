@@ -108,7 +108,7 @@ INSERT INTO ice_rest.iv38f_db_${uuid0}.buckets VALUES (1), (34), (-42);
 
 -- query 19
 -- @result_contains=BUCKET_OK
-SELECT IF(count_if("$partition"=concat('id_bucket=',CAST(ice_rest.system.bucket(id,16) AS VARCHAR)))=3
+SELECT IF(count_if("$partition"=concat('id_bucket_16=',CAST(ice_rest.system.bucket(id,16) AS VARCHAR)))=3
  AND ice_rest.system.bucket(34,16)=3 AND ice_rest.system.bucket(CAST(NULL AS BIGINT),16) IS NULL,
  'BUCKET_OK','wrong transform') FROM ice_rest.iv38f_db_${uuid0}.buckets;
 
