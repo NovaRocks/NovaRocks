@@ -6,6 +6,7 @@ use super::{Quota, ScenarioContext, TrinoClient, await_convergence, replay};
 use crate::failures::{self, Source};
 use crate::scenarios::statement_usage::{self, Check, Summary};
 use crate::scenarios::trino_protocol::{
+    await_settled_detail,
     query_observation::{OriginalQuery, with_original_query},
     require_error,
 };
@@ -131,7 +132,7 @@ pub(super) fn warm(
             holder_page(query, &actor, &mut rows)?;
         }
         ensure!(rows == 4, "incomplete control read");
-        let info = query.details.read(None)?.assert_success()?;
+        let info = await_settled_detail(context, &query.details)?;
         ensure!(
             info["resourceGroupId"] == json!(["control"]),
             "warmup charged a metered group"
@@ -226,7 +227,7 @@ pub(super) fn exercise(
             ensure!(rows == 4, "unexpected holder row count: {rows}");
             finished(holder, quota, false)?;
             if quota == Quota::Scan {
-                let bytes = sources(&holder.details.read(None)?.assert_success()?)?;
+                let bytes = sources(&await_settled_detail(context, &holder.details)?)?;
                 ensure!(
                     bytes
                         .cached_by_worker
