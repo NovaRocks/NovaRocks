@@ -103,9 +103,7 @@ pub enum ExecutionReason {
     PlanSchemaInvariant = 164,
     PlanSinkInvariant = 165,
     PlanInternalInvariant = 166,
-    CacheEvictionProbability = 167,
-    CachePriority = 168,
-    CacheTtl = 169,
+    // Codes 167 through 169 are retired.
     QueryMemoryOwnerAttempt = 170,
     QueryMemoryTaskAttempt = 171,
     QueryMemoryMissingTask = 172,

@@ -105,7 +105,7 @@ impl Scenario for ManualMaintenance {
         let catalog =
             TwoStagePublicationProxy::start(fixture.rest_uri(), root, "manual-maintenance")?;
         let objects = fixture.object_proxy()?;
-        let mut launch = fixture.static_launch_with_properties(
+        let launch = fixture.static_launch_with_properties(
             &root.join("catalog-snapshot"),
             CATALOG,
             catalog.entry.uri(),
@@ -113,9 +113,11 @@ impl Scenario for ManualMaintenance {
             std::collections::BTreeMap::from([(
                 "iceberg.incremental-refresh-enabled".into(),
                 "true".into(),
-            )]),
+            )])
+            .into_iter()
+            .chain(source_read_properties())
+            .collect(),
         )?;
-        disable_observation_caches(&mut launch);
         *self
             .fixture
             .lock()

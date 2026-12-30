@@ -1455,6 +1455,7 @@ message ConnectorReadRecipe {
   repeated uint32 column_payload_ids = 5;
 }
 message ConnectorScanFacts {
+  optional bool allow_dynamic_filter_pushdown = 11;
   repeated StaticScanAssignment assignments = 1;
   reserved 2, 3;
   reserved "enforced_predicate", "unenforced_predicate";

@@ -54,13 +54,8 @@ pub(super) fn prepare_reads(
         &effects,
         control,
     )?;
-    let (physical, needs, system_needs) = collect_connector_inputs(
-        physical,
-        0,
-        settings.connector_static_predicate_pushdown_enabled(),
-        materialize_system_tables,
-        &effects,
-    )?;
+    let (physical, needs, system_needs) =
+        collect_connector_inputs(physical, 0, settings, materialize_system_tables, &effects)?;
     Ok(Reads {
         physical,
         needs,

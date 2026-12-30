@@ -34,7 +34,10 @@ fn collect_connector_test_needs(
     collect_connector_needs(
         plan,
         next_need_ordinal,
-        offer_predicates,
+        &crate::optimizer::options::SessionOptimizerSettings {
+            enable_connector_static_predicate_pushdown: Some(offer_predicates),
+            ..Default::default()
+        },
         &crate::analysis::scalar_effects::ScalarEffectQuery {
             functions: Some(sql_catalog![Identity]),
             control,
@@ -925,6 +928,9 @@ fn complete_root_intrinsic_fixture(
                     SqlNeedBatch::MaterializedViews(_) => {
                         panic!("fixture disabled optional MV discovery")
                     }
+                    SqlNeedBatch::ConnectorRelations(_) => {
+                        panic!("root fixture has no relation provider")
+                    }
                     SqlNeedBatch::ConnectorInputs { .. } => {
                         panic!("root intrinsic fixture has no system tables")
                     }
@@ -1123,6 +1129,9 @@ fn complete_base_query_with_counters(
             }
             SqlNeedBatch::Statistics(_) => answer_statistics(compilation),
             SqlNeedBatch::ConnectorReads(_) => answer_connector(compilation),
+            SqlNeedBatch::ConnectorRelations(_) => {
+                panic!("base fixture has no relation provider")
+            }
             SqlNeedBatch::ConnectorInputs { .. } => {
                 panic!("base query fixture has no system tables")
             }

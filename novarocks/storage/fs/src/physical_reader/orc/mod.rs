@@ -131,11 +131,10 @@ pub async fn read_orc_footer_async(request: FileReadRequest) -> FileResult<OrcFo
     let reader = BoundChunkReader::new(
         request.file.clone(),
         request.context.clone(),
-        request.cache.clone(),
         Arc::clone(&metrics),
     )
     .with_prepared_input(request.prepared_input.clone())?;
-    let mut input = input::TailReader::new(reader.without_cache(), &request.context);
+    let mut input = input::TailReader::new(reader.clone(), &request.context);
     let metadata = read_metadata_async(&mut input)
         .await
         .map_err(input::file_error)?;

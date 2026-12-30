@@ -19,7 +19,7 @@ use super::*;
 
 #[test]
 fn task_driver_range_can_end_after_the_last_signed_id_without_wrapping() {
-    let state = RuntimeState::for_local_execution(None, None, None, None, None);
+    let state = RuntimeState::for_local_execution(None, None, None, None);
     let ctx = TaskContext::new(None, Arc::new(state), None, None, None);
     let last = i32::MAX as u32;
     ctx.next_driver_id.store(last - 1, Ordering::Relaxed);

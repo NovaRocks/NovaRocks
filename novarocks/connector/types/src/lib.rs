@@ -150,6 +150,7 @@ mod maintenance_data_size;
 pub use maintenance_data_size::{ConnectorDataSize, DataSizeParseFailure, parse_airlift_data_size};
 
 mod metadata_facts;
+pub mod relation;
 pub use metadata_facts::*;
 
 mod write_field_request;

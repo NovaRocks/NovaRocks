@@ -26,12 +26,16 @@ use std::{
 
 const ACCOUNT: &str = "123456789012";
 #[derive(Default)]
-struct Catalog {
+pub(super) struct Catalog {
+    pub(super) updates: Vec<Value>,
+    pub(super) lose_update: bool,
+    pub(super) reject_update: bool,
+    pub(super) lose_create: bool,
     db: Option<Value>,
-    tables: BTreeMap<String, Value>,
+    pub(super) tables: BTreeMap<String, Value>,
     deletes: usize,
-    creates: usize,
-    invalid: bool,
+    pub(super) creates: usize,
+    pub(super) invalid: bool,
 }
 impl Catalog {
     fn handle(&mut self, op: &str, v: Value) -> Option<(u16, Value)> {
@@ -81,6 +85,39 @@ impl Catalog {
                 table["VersionId"] = json!("1");
                 self.tables.insert(key, table);
                 self.creates += 1;
+                if std::mem::take(&mut self.lose_create) {
+                    return None;
+                }
+                ok
+            }
+            "UpdateTable" => {
+                self.updates.push(v.clone());
+                let mut table = v["TableInput"].clone();
+                let key = table["Name"].as_str()?.to_owned();
+                let Some(old) = self.tables.get_mut(&key) else {
+                    return Some(missing);
+                };
+                if old["VersionId"] != v["VersionId"] || std::mem::take(&mut self.reject_update) {
+                    return Some((400, json!({"__type":"ConcurrentModificationException"})));
+                }
+                if old["Parameters"]["metadata_location"]
+                    != table["Parameters"]["previous_metadata_location"]
+                    || old["StorageDescriptor"]["Location"]
+                        != table["StorageDescriptor"]["Location"]
+                    || old["Owner"] != table["Owner"]
+                    || v["SkipArchive"] != true
+                    || old["DatabaseName"] != v["DatabaseName"]
+                {
+                    self.invalid = true;
+                    return Some((400, json!({"__type":"InvalidInputException"})));
+                }
+                let version = old["VersionId"].as_str()?.parse::<usize>().ok()?;
+                table["VersionId"] = json!((version + 1).to_string());
+                table["DatabaseName"] = v["DatabaseName"].clone();
+                *old = table;
+                if std::mem::take(&mut self.lose_update) {
+                    return None;
+                }
                 ok
             }
             "DeleteTable" => {
@@ -105,14 +142,14 @@ impl Catalog {
     }
 }
 
-struct Fixtures {
-    glue: AwsProtocol,
-    storage: LoopbackS3Fixture,
-    state: Arc<Mutex<Catalog>>,
+pub(super) struct Fixtures {
+    pub(super) glue: AwsProtocol,
+    pub(super) storage: LoopbackS3Fixture,
+    pub(super) state: Arc<Mutex<Catalog>>,
 }
 #[derive(Default)]
 pub(super) struct GlueNativeLifecycle {
-    fixtures: Mutex<Option<Fixtures>>,
+    pub(super) fixtures: Mutex<Option<Fixtures>>,
 }
 impl Scenario for GlueNativeLifecycle {
     fn name(&self) -> &'static str {

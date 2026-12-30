@@ -317,6 +317,11 @@ pub(crate) struct SqlMvViewProjection {
 /// before connector submission.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SqlScanSource {
+    pub(crate) derived_estimate:
+        Option<std::sync::Arc<novarocks_connector_types::relation::RelationEstimate>>,
+    pub(crate) selected_relation: Option<crate::compiler::CompileNeedId>,
+    pub(crate) pushdown: novarocks_connector_types::RelationPushdown,
+    pub(crate) estimate: Option<std::sync::Arc<novarocks_connector_types::StatementEstimate>>,
     pub(crate) row_count_column: Option<std::sync::Arc<str>>,
     pub(crate) binding: SqlTableBindingId,
     pub(crate) table: SqlTableIdentity,
@@ -339,6 +344,10 @@ impl SqlScanSource {
         kind: SqlScanKind,
     ) -> Self {
         Self {
+            derived_estimate: None,
+            selected_relation: None,
+            pushdown: Default::default(),
+            estimate: None,
             row_count_column: None,
             binding,
             table,
@@ -410,6 +419,14 @@ impl SqlScanSource {
     pub(crate) fn with_ukfk_facts(mut self, facts: SqlUkFkTableFacts) -> Self {
         self.ukfk_facts = facts;
         self
+    }
+
+    /// A derived relation need not preserve any key of its input.
+    pub(crate) fn select_relation(&mut self, id: crate::compiler::CompileNeedId) {
+        self.selected_relation = Some(id);
+        self.row_count_column = None;
+        self.estimate = None;
+        self.ukfk_facts = SqlUkFkTableFacts::default();
     }
 
     pub(crate) fn ukfk_facts(&self) -> &SqlUkFkTableFacts {

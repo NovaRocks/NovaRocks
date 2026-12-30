@@ -304,6 +304,10 @@ async fn equality_delete_reuses_common_bodies_with_endpoint_specific_order_and_d
             assert_eq!(file.path, path);
             assert_eq!(file.read_domain().endpoint().snapshot_id(), snapshot);
             assert_eq!(file.logical_delete_set().member_count(), count);
+            assert_eq!(file.added_snapshot_id, Some(77));
+            for member in file.logical_delete_set().members() {
+                assert_eq!(member.added_snapshot_id(), Some(78));
+            }
         }
     }
     assert_eq!(probe.reads(), reads(&[2, 0, 1]));

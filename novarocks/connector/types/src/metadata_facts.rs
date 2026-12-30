@@ -372,11 +372,30 @@ impl ConnectorTableForeignKeyConstraint {
     }
 }
 
+/// Per-statement capability. Only Automatic asks for join cost inputs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RelationPushdown {
+    #[default]
+    Disabled,
+    Unary,
+    Eager,
+    Automatic,
+}
+
+/// Cost hints for one statement. They never authorize a versioned read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StatementEstimate {
+    pub rows: Option<u64>,
+    pub bytes: Option<u64>,
+    pub column_bytes: std::collections::BTreeMap<String, u64>,
+}
+
 /// Bounded connector-neutral facts needed by Core to materialize SQL table
 /// columns and optimizer UK/FK facts. Connectors that have no additional facts
 /// return [`Self::empty`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorTablePlanningFacts {
+    pushdown: RelationPushdown,
     row_count_column: Option<Arc<str>>,
     column_facts: Vec<ConnectorTableColumnPlanningFact>,
     unique_constraints: Vec<ConnectorTableUniqueConstraint>,
@@ -389,6 +408,7 @@ pub struct ConnectorTablePlanningFacts {
 impl Default for ConnectorTablePlanningFacts {
     fn default() -> Self {
         Self {
+            pushdown: RelationPushdown::Disabled,
             row_count_column: None,
             column_facts: Vec::new(),
             unique_constraints: Vec::new(),
@@ -399,6 +419,15 @@ impl Default for ConnectorTablePlanningFacts {
 }
 
 impl ConnectorTablePlanningFacts {
+    pub fn with_relation_pushdown(mut self, pushdown: RelationPushdown) -> Self {
+        self.pushdown = pushdown;
+        self
+    }
+
+    pub fn relation_pushdown(&self) -> RelationPushdown {
+        self.pushdown
+    }
+
     /// A hidden, non-null INT32 constant for reads which need only row multiplicity.
     pub fn with_row_count_column(mut self, name: Arc<str>) -> Self {
         self.row_count_column = Some(name);
@@ -460,6 +489,7 @@ impl ConnectorTablePlanningFacts {
         }
 
         Ok(Self {
+            pushdown: RelationPushdown::Disabled,
             row_count_column: None,
             column_facts,
             unique_constraints,

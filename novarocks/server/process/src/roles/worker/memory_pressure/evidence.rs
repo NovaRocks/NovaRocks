@@ -29,7 +29,7 @@ fn readings(s: &PressureSample) -> Value {
         "allocated":allocator.allocated_bytes(),
         "a":allocator.active_bytes(), "j":allocator.resident_bytes(),
         "q":s.accounted_bytes,"residual":s.residual_bytes,
-        "f":s.outstanding_growth_bytes,"k":s.cache_tagged_bytes,
+        "f":s.outstanding_growth_bytes,
         "source":format!("{:?}",allocator.stats),
     })
 }
@@ -102,8 +102,8 @@ pub(super) fn publish(
         "process":process.to_string(),"at_ns":time(started),"end_ns":time(Instant::now()),
         "cycle":cycle, "sample_bounds_ns": samples.map(|s|s.map(|(start,end)|[time(start),time(end)])),
         "p":layout.process_bound_bytes(),"h":layout.headroom_bytes(),"b":layout.pool_capacity_bytes(),
-        "c":layout.cache_budget_bytes(),"before":readings(&decision.before),"purge":purge,
-        "purge_ns":elapsed.as_nanos(),"after":after,"deduction":decision.cache_deduction_bytes,
+        "before":readings(&decision.before),"purge":purge,
+        "purge_ns":elapsed.as_nanos(),"after":after,
         "previous":decision.previous_target_bytes,"target":decision.target_bytes,
         "capacity":decision.effective_capacity_bytes,
         "spacing_ns":decision.since_last_submission.map(|duration|duration.as_nanos()),

@@ -828,7 +828,6 @@ fn inspect(fixture: &Fixture) -> ParquetMetadataInspection {
     let request = fixture.request(PARQUET, FileProjection::All, 1024, 1 << 20);
     inspect_parquet_metadata(
         fixture.file.clone(),
-        None,
         request.context,
         ParquetInterpretationPolicy::UseArrowHint,
     )

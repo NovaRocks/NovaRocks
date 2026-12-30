@@ -373,3 +373,24 @@ fn metadata_retention_and_retries_distinguish_catalog_defaults_from_absence() {
     explicit[3].1 = DdlPropertyValue::Integer(0);
     assert!(prepare_create_table_properties(&explicit, None, &Active).is_err());
 }
+
+#[test]
+fn commit_property_resets_require_the_bound_catalog_value() {
+    use novarocks_connector_types::DdlPropertyValue::{Boolean, Integer, Null};
+    for (name, value, expected) in [
+        ("max_commit_retry", Integer(0), "0"),
+        ("max_previous_versions", Integer(2), "2"),
+        ("delete_after_commit_enabled", Boolean(false), "false"),
+    ] {
+        let project = |change| {
+            validate_commit_property_reset(name, &change)?;
+            project_partial_raw_table_property(name, &change, ExtraPropertyWrite::Alter, &Active)
+        };
+        assert!(project(DdlPropertyChange::Reset(Null)).is_err());
+        assert!(project(DdlPropertyChange::Set(Null)).is_err());
+        let changes = project(DdlPropertyChange::Reset(value)).unwrap();
+        assert!(
+            matches!(changes.as_slice(), [ConnectorPropertyChange::Set { value, .. }] if value.as_ref() == expected)
+        );
+    }
+}

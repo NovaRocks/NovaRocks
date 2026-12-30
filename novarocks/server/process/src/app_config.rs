@@ -362,7 +362,6 @@ pub struct RuntimeConfig {
     pub runtime_filter_scan_wait_time_ms_override: Option<i64>,
     pub runtime_filter_wait_timeout_ms_override: Option<i64>,
     pub object_storage: ObjectStorageConfig,
-    pub cache: CacheConfig,
     pub memory: RuntimeMemoryConfig,
     pub path_rewrite: PathRewriteConfig,
     pub execution_services: ExecutionServicesConfig,
@@ -978,7 +977,6 @@ impl Default for RuntimeConfig {
             runtime_filter_scan_wait_time_ms_override: None,
             runtime_filter_wait_timeout_ms_override: None,
             object_storage: ObjectStorageConfig::default(),
-            cache: CacheConfig::default(),
             path_rewrite: PathRewriteConfig::default(),
             execution_services: ExecutionServicesConfig::default(),
         }
@@ -1080,11 +1078,10 @@ impl RuntimeConfig {
         if let Some(layout) = self.memory.worker_layout {
             return Ok(layout);
         }
-        Ok(WorkerMemoryLayout::with_cache_budget(
+        Ok(WorkerMemoryLayout::new(
             self.effective_process_mem_limit_bytes()?,
             self.memory.headroom_bytes,
             None,
-            self.cache.page_cache_capacity,
         )?)
     }
 
@@ -1141,64 +1138,6 @@ impl RuntimeConfig {
             std::thread::available_parallelism()
                 .map(|cores| cores.get().min(4))
                 .unwrap_or(1)
-        }
-    }
-}
-
-#[derive(Clone)]
-pub struct CacheConfig {
-    /// Bytes reserved outside the query pool for exact file ranges.
-    pub page_cache_capacity: u64,
-    pub(crate) private_cache_budget: bool,
-    pub datacache_enable: bool,
-    pub datacache_disk_path: String,
-    pub datacache_disk_size: u64,
-    pub datacache_block_size: u64,
-    pub datacache_checksum_enable: bool,
-    pub datacache_direct_io_enable: bool,
-    pub datacache_io_align_unit_size: u64,
-}
-
-fn default_datacache_enable() -> bool {
-    false
-}
-
-fn default_datacache_disk_path() -> String {
-    "/tmp/novarocks_datacache".to_string()
-}
-
-fn default_datacache_disk_size() -> u64 {
-    0
-}
-
-fn default_datacache_block_size() -> u64 {
-    1024 * 1024
-}
-
-fn default_datacache_checksum_enable() -> bool {
-    true
-}
-
-fn default_datacache_direct_io_enable() -> bool {
-    false
-}
-
-fn default_datacache_io_align_unit_size() -> u64 {
-    4096
-}
-
-impl Default for CacheConfig {
-    fn default() -> Self {
-        Self {
-            page_cache_capacity: 0,
-            private_cache_budget: false,
-            datacache_enable: default_datacache_enable(),
-            datacache_disk_path: default_datacache_disk_path(),
-            datacache_disk_size: default_datacache_disk_size(),
-            datacache_block_size: default_datacache_block_size(),
-            datacache_checksum_enable: default_datacache_checksum_enable(),
-            datacache_direct_io_enable: default_datacache_direct_io_enable(),
-            datacache_io_align_unit_size: default_datacache_io_align_unit_size(),
         }
     }
 }

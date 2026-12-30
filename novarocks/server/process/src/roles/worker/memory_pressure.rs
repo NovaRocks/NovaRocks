@@ -53,6 +53,7 @@ impl Stop {
 type Result = std::result::Result<(), WorkerApplicationError>;
 
 pub(super) struct Supervisor {
+    disk: Option<std::sync::Arc<novarocks_fs::file_system_cache::disk::DiskStore>>,
     request: RoleStopRequest,
     task: JoinHandle<Result>,
     #[cfg(novarocks_dev_controls)]
@@ -101,6 +102,7 @@ impl Supervisor {
         });
         Self {
             request,
+            disk: None,
             task,
             #[cfg(novarocks_dev_controls)]
             pages: None,
@@ -108,6 +110,9 @@ impl Supervisor {
     }
 
     pub(super) fn stop(&self) {
+        if let Some(store) = &self.disk {
+            store.stop();
+        }
         self.request.request();
         #[cfg(novarocks_dev_controls)]
         if let Some(pages) = &self.pages {
@@ -143,7 +148,7 @@ impl Supervisor {
 
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_memory::{
-    LaneShards, LocalMemoryManager, MemoryPool,
+    LocalMemoryManager, MemoryPool,
     observe::AllocatorSample,
     pressure::{self, InitialReading, PressureSample, PurgeError, PurgeOutcome},
     protection::WorkerMemoryLayout,
@@ -163,9 +168,9 @@ struct History {
 }
 
 struct Controller {
+    disk: Option<Arc<novarocks_fs::file_system_cache::disk::DiskStore>>,
     layout: WorkerMemoryLayout,
     pool: Arc<MemoryPool>,
-    cache: Option<LaneShards>,
     history: History,
 }
 
@@ -176,10 +181,6 @@ impl Controller {
             accounted_bytes: Some(self.pool.accounted_bytes()),
             outstanding_growth_bytes: Some(self.pool.outstanding_growth_bytes()),
             residual_bytes: Some(self.pool.residual_bytes()),
-            cache_tagged_bytes: match &self.cache {
-                Some(cache) => Some(cache.snapshot().tagged_bytes),
-                None => (self.layout.cache_budget_bytes() == 0).then_some(0),
-            },
         }
     }
 
@@ -203,7 +204,15 @@ impl Controller {
             return None;
         }
         let mut elapsed = Duration::ZERO;
-        let outcome = if pressure::classify(self.layout, &before) == InitialReading::Purge {
+        let reading = pressure::classify(self.layout, &before);
+        if let Some(store) = &self.disk {
+            match reading {
+                InitialReading::Purge => store.set_pressure(true),
+                InitialReading::Direct => store.set_pressure(false),
+                InitialReading::Unavailable => {}
+            }
+        }
+        let outcome = if reading == InitialReading::Purge {
             let started = Instant::now();
             let result = purge();
             elapsed = started.elapsed();
@@ -257,6 +266,7 @@ pub(super) fn install(
     host: &super::WorkerApplicationHost,
     memory: Arc<LocalMemoryManager>,
     observation: WorkerPressureObservation,
+    disk: Option<std::sync::Arc<novarocks_fs::file_system_cache::disk::DiskStore>>,
 ) -> Supervisor {
     let worker = Worker {
         process: host.process_descriptor().process_id(),
@@ -265,12 +275,12 @@ pub(super) fn install(
     };
     let layout = observation.layout;
     let mut controller = Controller {
+        disk: disk.clone(),
         layout,
         pool: worker
             .memory
             .pool_handle()
             .expect("Worker prepared with local pool"),
-        cache: observation.cache.clone(),
         history: History {
             previous_target: layout.pool_capacity_bytes(),
             last_submission: None,
@@ -356,12 +366,12 @@ pub(super) fn install(
             sampler.completed_cycle();
         }
     });
-    #[cfg(novarocks_dev_controls)]
-    let supervisor = Supervisor {
+    Supervisor {
+        disk,
+        #[cfg(novarocks_dev_controls)]
         pages,
         ..supervisor
-    };
-    supervisor
+    }
 }
 
 #[cfg(novarocks_dev_controls)]

@@ -64,11 +64,6 @@ novarocks_rpc_lane_streams{direction="outgoing",dimension="used"}
 | `novarocks_backend_execution_quiescence_snapshot_available` | `novarocks_execution_quiescence_snapshot_available` | worker | gauge | — | 0/1 | 按原观测来源及标签事件 | Whether this scrape sampled all original execution custodians. Unavailable omits the whole family, never a stale or default zero observation. |
 | `novarocks_backend_heartbeat_total` | `novarocks_worker_heartbeat_total` | coordinator | counter | `outcome` | 计数 | 按原观测来源及标签事件 | Cumulative outcomes of coordinator heartbeat probes to workers. |
 | `novarocks_backend_identity_verified` | `novarocks_worker_identity_verified` | coordinator | gauge | — | 计数 | 按原观测来源及标签事件 | Number of worker processes whose identity was verified through a coordinator heartbeat. |
-| — | `novarocks_file_cache_enabled` | worker | gauge | — | 0/1 | 始终 | 本节点是否已启用范围缓存 |
-| — | `novarocks_file_cache_budget_bytes` | worker | gauge | — | bytes | 始终 | 启动时从查询池外预留的容量 C |
-| — | `novarocks_file_cache_indexed_bytes` | worker | gauge | — | bytes | 始终 | 索引内键和副本的保留容量 W |
-| — | `novarocks_file_cache_tagged_bytes` | worker | gauge | — | bytes | 仅启用时 | 服务观察的有符号标记字节 L |
-| — | `novarocks_file_cache_over_budget_bytes` | worker | gauge | — | bytes | 仅启用时 | 有符号读数超过预算的部分 max(L − C, 0) |
 | `novarocks_backend_memory_attributed_bytes` | `novarocks_memory_attributed_bytes` | worker | gauge | `band`, `class` | bytes | 按原观测来源及标签事件 | Signed independent lane samples by fact band and responsibility class. Pinned batching can temporarily make samples negative; these are not physical measurements. |
 | `novarocks_backend_memory_attribution_faults_total` | `novarocks_memory_attribution_faults_total` | worker | counter | `kind` | 计数 | 按原观测来源及标签事件 | Cumulative attribution diagnostics sampled from fixed shards; observation never rejects SQL. |
 | `novarocks_backend_memory_attribution_reconcile_bytes` | `novarocks_memory_attribution_reconcile_bytes` | worker | gauge | — | bytes | 按原观测来源及标签事件 | Signed tagged-band live request bytes minus tagged lane facts including unattributed. Pending slot balances and in-flight events can explain a nonzero sample; this is not a settlement proof. |
@@ -76,7 +71,7 @@ novarocks_rpc_lane_streams{direction="outgoing",dimension="used"}
 | `novarocks_backend_memory_attribution_sequence_sum` | `novarocks_memory_attribution_sequence_sum` | worker | gauge | — | 采样序列号之和 | 按原观测来源及标签事件 | Wrapping sum of independently sampled lane publication sequences; not a settlement or freshness proof. |
 | `novarocks_memory_batch_pinned_slots` | `novarocks_memory_bound_threads` | worker | gauge | — | 计数 | 线程归属 slot pin 的独立采样 | 量子为 1 MiB，读取 pin 计数可估算尚未上报的字节上界。 |
 | — | `novarocks_memory_pool_capacity_bytes` | worker | gauge | — | bytes | 有 Worker 池 | Worker 当前有效容量 E。 |
-| — | `novarocks_memory_layout_bytes` | worker | gauge | component | bytes | 启动布局 | process、headroom、cache、pool 对应 P、H、C、B。 |
+| — | `novarocks_memory_layout_bytes` | worker | gauge | component | bytes | 启动布局 | process、headroom、pool 对应 P、H、B。 |
 | — | `novarocks_memory_waits_total` | worker | counter | — | 次 | 已安装运行时 | 真实停放次数。 |
 | — | `novarocks_memory_waits_active` | worker | gauge | — | 个 | 已安装运行时 | 正在等待的 driver。 |
 | — | `novarocks_memory_wait_seconds_total` | worker | counter | — | 秒 | 已安装运行时 | 已结束等待的累计时长。 |
@@ -84,7 +79,7 @@ novarocks_rpc_lane_streams{direction="outgoing",dimension="used"}
 | — | `novarocks_memory_pressure_sample_bytes` | worker | gauge | stage, source | bytes | 分项可用时 | 最近周期初读和重采，缺测见同前缀 sample_available。 |
 | — | `novarocks_memory_pressure_sample_timestamp_milliseconds` | worker | gauge | stage | ms | 有采样时 | 原采样 Unix 时间。 |
 | — | `novarocks_memory_pressure_allocator_epoch` | worker | gauge | stage | epoch | 刷新成功时 | 分配器统计代次。 |
-| — | `novarocks_memory_pressure_decision_bytes` | worker | gauge | component | bytes | 最近周期 | 缓存抵扣、目标和有效容量等。 |
+| — | `novarocks_memory_pressure_decision_bytes` | worker | gauge | component | bytes | 最近周期 | 目标和有效容量等。 |
 | — | `novarocks_memory_pressure_purge` | worker | gauge | outcome | 标志 | 最近周期 | 同步回收结果。 |
 | — | `novarocks_memory_process_protection_submissions_total` | worker | counter | — | 次 | 原进程 | 实际发起次数，包括首因竞争失败。 |
 | — | `novarocks_memory_pool_accounted_bytes` | worker | gauge | — | bytes | 有 Worker 池 | 池内已上报的查询和残留字节。 |
@@ -228,9 +223,17 @@ min_over_time(novarocks_detached_work_current[5m]) > 0
 grep -F 'NOVAROCKS_DETACHED_WORK' /path/to/server.log | grep -F 'query_id=<id> '
 ```
 
-## Worker 文件缓存指标
+## 文件系统缓存指标
 
-关闭时启用状态、C 和 W 均为零，L 和超额指标缺席。启用时逐出立即减少 W，仍被读者持有的副本在最后一个引用释放时才退还分配。构造中的副本也可能计入 L。标记分配沿用 512 B 边界，跨线程释放可能产生短暂负值。各项采样时刻可不同，不能把 W 与 L 相加或将 L 当作 RSS。请按 Worker 对照[容量配置](resources.md#worker-文件缓存)和节点池容量。
+分别查看 FE 和各 BE。下列指标为 gauge，累计值按进程生命周期统计。`manager` 区分 `memory` 和 `alluxio`，`catalog` 为目录名。相同进程的不同目录共享管理器，合计容量时只计一次。
+
+| 指标 | 标签 | 含义 |
+|---|---|---|
+| `novarocks_file_system_cache_manager` | manager, statistic | `capacity`、`retained`、`expanding` 分别为额度、占用和在途预留字节。`evictions` 为逐出数。磁盘另报就绪目录数 `ready`、条目数 `entries`、盘点数 `scanned` 和填充失败数 `fill_failures` |
+| `novarocks_file_system_cache_operations` | manager, catalog, outcome | `hit`、`miss` 和 `bypass` 分别记录命中、未命中和跳过。内存另报填充及失败 |
+| `novarocks_file_system_cache_bytes` | manager, catalog, kind | `cache` 为缓存交付，`external` 为成功回源，`failed` 为失败读取涉及的字节，内存另报填充量 |
+
+扩读和预取会改变回源量，请在[原查询](resources.md#文件系统缓存)核对物理输入。
 
 ## 发送与发布观测
 

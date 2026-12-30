@@ -479,8 +479,18 @@ pub(crate) const WEB_UI: DeclarationSet = DeclarationSet {
 pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     owner: SERVER,
     properties: role_inputs! {
-    Plugin, "cache-manager.name", Both, Supported(Enum(&["memory"])), Required,
+    Plugin, "cache-manager.name", Both, Supported(Enum(&["memory", "alluxio"])), Required,
         "Cache manager selected by literal name";
+    Plugin, "fs.cache.directories", Both, Supported(List), Required,
+        "Absolute local cache directories in capacity order";
+    Plugin, "fs.cache.max-sizes", Both, Supported(List), Trino(""),
+        "One data size per directory, mutually exclusive with disk usage percentages";
+    Plugin, "fs.cache.max-disk-usage-percentages", Both, Supported(List), Trino(""),
+        "One integer from 0 to 100 per directory, based on total filesystem space";
+    Plugin, "fs.cache.page-size", Both, Supported(DataSize), Trino("1MB"),
+        "Size of a cache page, from 64kB to 15MB";
+    Plugin, "fs.cache.ttl", Both, Supported(Duration), Trino("7d"),
+        "Time to retain a disk page, rounded to seconds";
     Plugin, "fs.memory-cache.max-size", Both, Supported(DataSize), DerivedByOwner("Process memory bound divided by 50"),
         "Total retained cache weight, defaulting to two percent of the process memory bound";
     Plugin, "fs.memory-cache.max-content-length", Both, Supported(DataSize), Trino("8MB"),
@@ -823,8 +833,6 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Authorize an exact whole-value reference for a published field";
     Sidecar, "novarocks.public-source.http-server.https.port", Both, Supported(Text), Unavailable,
         "Authorize an exact whole-value reference for a published field";
-    Sidecar, "novarocks.runtime.cache.page-cache-capacity", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Exact file range cache capacity in bytes (default 0, disabled)";
     Sidecar, "novarocks.runtime.catalog-bind-failed-retention-ms", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
     Sidecar, "novarocks.runtime.catalog-bind-max-failed", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),

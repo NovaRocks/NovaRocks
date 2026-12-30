@@ -70,11 +70,21 @@ struct State {
 
 #[derive(Default)]
 struct Index {
+    #[cfg(test)]
+    deny_next_growth: bool,
     recent: LinkedHashMap<PageKey, Entry>,
     writes: BTreeMap<(SystemTime, FileId), PageKey>,
 }
 
 impl Index {
+    fn reserve_entry(&mut self) -> bool {
+        #[cfg(test)]
+        if std::mem::take(&mut self.deny_next_growth) {
+            return false;
+        }
+        self.recent.try_reserve(1).is_ok()
+    }
+
     fn insert(&mut self, key: PageKey, entry: Entry) {
         self.writes.insert((entry.written, entry.id), key);
         self.recent.insert(key, entry);
@@ -145,6 +155,14 @@ impl Directory {
         }
     }
 
+    pub(super) fn needs_inventory(&self) -> bool {
+        if self.capacity == 0 || self.ttl.is_zero() {
+            return false;
+        }
+        let state = self.state();
+        !state.stopped && !state.stats.ready
+    }
+
     pub(crate) fn ready(&self) -> bool {
         self.state().stats.ready
     }
@@ -156,6 +174,11 @@ impl Directory {
         state.stats.ready
             && (self.capacity.saturating_sub(state.stats.reserved) >= len
                 || !state.abandoned.is_empty())
+    }
+
+    #[cfg(test)]
+    pub(super) fn deny_next_growth(&self) {
+        self.state().index.deny_next_growth = true;
     }
 
     pub(crate) fn shrink(&self) {
@@ -248,6 +271,9 @@ impl Directory {
                     .saturating_sub(used)
                     .saturating_sub(state.stats.reserved);
                 if entry.len <= available && !state.index.recent.contains_key(&key) {
+                    if !state.index.reserve_entry() {
+                        return Err(io::Error::from(io::ErrorKind::OutOfMemory));
+                    }
                     state.index.insert(key, entry);
                     used += entry.len;
                     continue;
@@ -482,6 +508,12 @@ impl PageFill {
         state.stats.reserved -= len;
         state.stats.used += len;
         if state.generation == self.generation && !state.index.recent.contains_key(&self.key) {
+            if !state.index.reserve_entry() {
+                state.stats.fill_failures += 1;
+                drop(state);
+                directory.shrink();
+                return;
+            }
             state.index.insert(self.key, entry);
         } else {
             drop(state);

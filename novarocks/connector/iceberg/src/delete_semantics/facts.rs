@@ -570,6 +570,8 @@ pub struct ManifestEntryProvenance {
 
 #[derive(Clone, Debug)]
 pub struct DeleteFact {
+    // Storage identity travels with the file, outside delete applicability.
+    added_snapshot_id: Option<i64>,
     application: DeleteApplication,
     metrics: FileMetrics,
     provenance: Option<ManifestEntryProvenance>,
@@ -581,6 +583,7 @@ impl DeleteFact {
     pub(super) fn for_window(&self) -> Self {
         Self {
             application: self.application.clone(),
+            added_snapshot_id: self.added_snapshot_id,
             metrics: FileMetrics::default(),
             provenance: None,
             physical_ordinal: None,
@@ -631,6 +634,7 @@ impl DeleteFact {
             *exact_target = params.metrics.exact_position_target();
         }
         Ok(Self {
+            added_snapshot_id: None,
             application: DeleteApplication {
                 address: params.address,
                 kind: params.kind,
@@ -644,6 +648,9 @@ impl DeleteFact {
         })
     }
 
+    pub(crate) fn added_snapshot_id(&self) -> Option<i64> {
+        self.added_snapshot_id
+    }
     pub fn application(&self) -> &DeleteApplication {
         &self.application
     }
@@ -704,6 +711,7 @@ impl DeleteFact {
 /// facts contain no placeholder sequence that a caller could accidentally use.
 #[derive(Clone, Debug)]
 pub struct RawDeleteEntry {
+    pub added_snapshot_id: Option<i64>,
     pub sequence: EntrySequence,
     pub file: RawDeleteFile,
 }
@@ -781,6 +789,7 @@ impl DeleteObservation {
                     read: entry.file.read,
                     metrics: entry.file.metrics,
                 })?;
+                fact.added_snapshot_id = entry.added_snapshot_id;
                 if let DeleteKind::DeletionVector { exact_target } = fact.kind()
                     && !dv_targets.insert(Arc::clone(exact_target))
                 {

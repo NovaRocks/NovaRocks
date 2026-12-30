@@ -1785,6 +1785,7 @@ pub fn encode_read_scans_observed(
                 column_payload_ids,
             }),
             facts: Some(w::ConnectorScanFacts {
+                allow_dynamic_filter_pushdown: Some(scan.allows_dynamic_filters()),
                 assignments,
                 enforced: Some(encode_predicate(
                     scan.enforced_predicate(),
@@ -2146,6 +2147,11 @@ fn decode_read_scans_core<H>(
             Some(id) => Some(decode_expr(id, expressions, &expression_index, work)?),
             None => None,
         };
+        let allow_dynamic_filters = required(
+            facts.allow_dynamic_filter_pushdown,
+            "dynamic filter pushdown setting absent",
+            work,
+        )?;
         let mut filters = reserve(facts.dynamic_filters.len(), work)?;
         for filter in &facts.dynamic_filters {
             let id = required(filter.filter_id, "dynamic filter ID absent", work)?;
@@ -2175,6 +2181,7 @@ fn decode_read_scans_core<H>(
                 work,
             )
             .map_err(E::from)?
+            .with_dynamic_filter_pushdown(allow_dynamic_filters)
         };
         m.complete(last)?;
         let (source, kind) = decode_public_source(public, work)?;

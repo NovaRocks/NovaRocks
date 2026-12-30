@@ -13,7 +13,7 @@ use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{QueryLifecycleStatementObservation, TestClusterOwner};
 use novarocks_observation_markers::ObservationAction;
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 pub(super) const SOURCE: &str = file!();
@@ -75,10 +75,12 @@ pub(super) fn overflow(context: &mut ScenarioContext, actor: &TrinoClient) -> Re
     })
 }
 
-#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+#[derive(Debug, Default, serde::Serialize)]
 pub(super) struct Sources {
     pub cached: u64,
     pub external: u64,
+    pub external_by_worker: BTreeMap<String, u64>,
+    pub cached_by_worker: BTreeMap<String, u64>,
 }
 
 fn sources(info: &serde_json::Value) -> Result<Sources> {
@@ -90,18 +92,27 @@ fn sources(info: &serde_json::Value) -> Result<Sources> {
         {
             if op["operatorKind"] == "scan" {
                 let metrics = &op["metrics"];
-                bytes.cached += metrics["bytesReadFromCache"]
+                let process = task["workerProcessId"].as_str().context("scan process")?;
+                let cached = metrics["bytesReadFromCache"]
                     .as_u64()
                     .context("missing cache input")?;
-                bytes.external += metrics["bytesReadExternally"]
+                let external = metrics["bytesReadExternally"]
                     .as_u64()
                     .context("missing external input")?;
+                if cached > 0 {
+                    *bytes.cached_by_worker.entry(process.into()).or_default() += cached;
+                }
+                if external > 0 {
+                    *bytes.external_by_worker.entry(process.into()).or_default() += external;
+                }
+                bytes.cached += cached;
+                bytes.external += external;
             }
         }
     }
     ensure!(
-        bytes.cached > 0,
-        "scan did not read cached input: {bytes:?}"
+        bytes.external > 0 || bytes.cached > 0,
+        "no scan source: {bytes:?}"
     );
     Ok(bytes)
 }
@@ -110,7 +121,7 @@ pub(super) fn warm(
     context: &mut ScenarioContext,
     actor: &TrinoClient,
     selected: SelectedStatement,
-) -> Result<()> {
+) -> Result<Sources> {
     let actor = actor.with_session(&[("x-trino-source", "control")]);
     let mut observation = None;
     let run = with_original_query(&actor, &selected.sql, |query| {
@@ -127,14 +138,23 @@ pub(super) fn warm(
         );
         let bytes = sources(&info)?;
         context.action(format!("control query {} read {bytes:?}", query.id));
-        Ok(())
+        Ok(bytes)
     });
     let Some(observation) = observation else {
         return run;
     };
-    let result = run.and_then(|()| {
+    let result = run.and_then(|bytes| {
         await_convergence(context)?;
-        evidence(context, &selected, &observation, Check::Scan).map(drop)
+        let usage = evidence(context, &selected, &observation, Check::Scan)?;
+        ensure!(
+            bytes
+                .external_by_worker
+                .keys()
+                .chain(bytes.cached_by_worker.keys())
+                .all(|id| usage.workers.contains(id)),
+            "control scan sources do not belong to this execution"
+        );
+        Ok(bytes)
     });
     failures::combine(
         result,
@@ -147,6 +167,7 @@ pub(super) fn exercise(
     context: &mut ScenarioContext,
     actor: &TrinoClient,
     quota: Quota,
+    populated: &BTreeMap<String, u64>,
     [first, second]: [SelectedStatement; 2],
 ) -> Result<()> {
     let actor = actor.with_session(&[("x-trino-source", quota.source())]);
@@ -205,7 +226,15 @@ pub(super) fn exercise(
             ensure!(rows == 4, "unexpected holder row count: {rows}");
             finished(holder, quota, false)?;
             if quota == Quota::Scan {
-                measured = Some(sources(&holder.details.read(None)?.assert_success()?)?);
+                let bytes = sources(&holder.details.read(None)?.assert_success()?)?;
+                ensure!(
+                    bytes
+                        .cached_by_worker
+                        .keys()
+                        .all(|worker| populated.contains_key(worker)),
+                    "holder used data on a process without a control read: {bytes:?}"
+                );
+                measured = Some(bytes);
             }
             let idle = await_queued(waiter, &waiter.id, deadline)?;
             ensure!(

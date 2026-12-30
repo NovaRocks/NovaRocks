@@ -891,7 +891,7 @@ fn cancelling_a_stream_scan_starts_its_scan_s_terminal_cleanup() {
 #[test]
 fn a_stream_scan_preserves_the_connector_hold_on_handoff() {
     let fragment = crate::runtime::layout_probe::LayoutProbe::new("fragment_under_test");
-    let state = RuntimeState::for_local_execution(None, None, None, None, None);
+    let state = RuntimeState::for_local_execution(None, None, None, None);
     let control = Arc::new(StreamControl::default());
     let (mut scan, _source, _) = observed_stream_scan_source_in(&control, &state);
     let mut input = one_row(3);

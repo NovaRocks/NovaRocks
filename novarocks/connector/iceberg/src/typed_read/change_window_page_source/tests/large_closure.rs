@@ -66,6 +66,7 @@ fn plan(
         .map(PathBuf::as_path)
         .chain([last])
         .map(|path| RawDeleteEntry {
+            added_snapshot_id: None,
             sequence: EntrySequence {
                 format_version: FormatVersion::V2,
                 status: ManifestStatus::Existing,

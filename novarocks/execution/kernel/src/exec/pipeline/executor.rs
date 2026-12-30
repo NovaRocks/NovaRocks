@@ -848,7 +848,6 @@ fn run_compiled_component_with_writers(
         None,
         None,
         None,
-        None,
         Some(runtime),
     ));
     run_compiled_component_with_state(program, state, writers)

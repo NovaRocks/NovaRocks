@@ -935,20 +935,14 @@ impl IcebergMetadataContext {
         request_context: &ConnectorRequestContext,
     ) -> Result<IcebergPhysicalTable, ConnectorError> {
         ConnectorOperationControl::check_active(request_context)?;
-        let renewal = loaded.attempt_access_if_vended();
         let binding = self
             .resources
             .planning_binding()
             .for_request(request_context.clone());
-        let mut scoped = IcebergPhysicalTable::request_scoped(
-            &loaded.table,
+        crate::loaded_table::IcebergAttemptTableAccess::freeze(loaded).reacquired_request_scoped(
             binding,
             self.resources.catalog_runtime().iceberg_runtime().clone(),
-        )?;
-        if let Some(renewal) = renewal {
-            scoped = scoped.with_attempt_access(renewal);
-        }
-        Ok(scoped)
+        )
     }
 
     /// Request-scoped variant retaining connector error classification for the
@@ -1339,20 +1333,7 @@ impl IcebergMetadataContext {
         };
         // A control-generation cache hit retains its generation FileIO. Rebuild
         // only this operation's table view before any manifest read can use it.
-        let renewal = loaded.attempt_access_if_vended();
-        let binding = self
-            .resources
-            .planning_binding()
-            .for_request(request_context.clone());
-        let mut scoped = IcebergPhysicalTable::request_scoped(
-            &loaded.table,
-            binding,
-            self.resources.catalog_runtime().iceberg_runtime().clone(),
-        )?;
-        if let Some(renewal) = renewal {
-            scoped = scoped.with_attempt_access(renewal);
-        }
-        Ok(scoped)
+        self.scope_original_observed_table(loaded, request_context)
     }
 
     fn load_table_original_unbound(
@@ -1638,6 +1619,7 @@ impl IcebergMetadataContext {
         snapshots: crate::catalog::SnapshotLoading,
     ) -> Result<IcebergPhysicalTable, ConnectorError> {
         let (namespace, table) = target;
+        let glue = loaded.glue.clone();
         let (materialization, access_delegation) = loaded.into_parts();
         if let Some(seed) = access_delegation.into_vended_lease_seed() {
             let request_binding = request_context.map_or_else(
@@ -1674,7 +1656,8 @@ impl IcebergMetadataContext {
             );
         }
         let loaded_table = materialization.into_static_table()?;
-        let physical = IcebergPhysicalTable::new(loaded_table);
+        let mut physical = IcebergPhysicalTable::new(loaded_table);
+        physical.glue = glue;
         // The catalog read may have built this table with a request-bound
         // FileIO. Only its resource-free facts may enter the request cache;
         // the complete table may enter the generation cache only without a

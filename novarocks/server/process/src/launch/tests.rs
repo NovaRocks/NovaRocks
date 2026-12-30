@@ -763,67 +763,34 @@ fn tcp_logging_is_rejected_for_the_formal_key_and_its_alias() {
 // The role report preserves the winning input source separately from the
 // derived pool. Both are private until launch has completed projection.
 #[test]
-fn worker_file_cache_capacity_and_pool_share_a_frozen_layout() {
+fn worker_pool_matches_the_prepared_layout() {
+    let pool = 756_000_000;
     use crate::deployment_config::RuntimeState;
     let fixture = tempfile::tempdir().unwrap();
-    const CAPACITY: &str = "novarocks.runtime.cache.page-cache-capacity";
-    for (setting, budget, pool) in [
-        (None, 0, 756_000_000),
-        (Some("0"), 0, 756_000_000),
-        (Some("67108864"), 67_108_864, 688_891_136),
-    ] {
-        let sidecar = setting
-            .map(|value| format!("{CAPACITY}={value}\n"))
-            .unwrap_or_default();
-        write_config(
-            fixture.path(),
-            false,
-            "127.0.0.1",
-            (19081, 18041, 19082),
-            "",
-            &format!("novarocks.runtime.mem-limit=1200000000B\n{sidecar}"),
-        );
-        let role = single(ClusterRole::Worker, fixture.path()).unwrap();
-        let layout = role
-            .config
-            .runtime
-            .effective_worker_memory_layout()
-            .unwrap();
-        assert_eq!(layout.headroom_bytes(), 324_000_000);
-        assert_eq!(
-            layout.query_memory_limit_per_node_bytes().get(),
-            324_000_000
-        );
-        assert_eq!(layout.cache_budget_bytes(), budget);
-        assert_eq!(layout.pool_capacity_bytes(), pool);
-        let capacity = role
-            .report
-            .properties
-            .iter()
-            .find(|row| row.property == CAPACITY)
-            .unwrap();
-        assert_eq!(capacity.source.line.is_some(), setting.is_some());
-        assert_eq!(
-            capacity.runtime,
-            RuntimeState::Effective(budget.to_string())
-        );
-        assert!(role.report.properties.iter().any(|row| {
-            row.property == "novarocks.effective.memory.pool-capacity-bytes"
-                && row.runtime == RuntimeState::Effective(pool.to_string())
-        }));
-    }
     write_config(
         fixture.path(),
         false,
         "127.0.0.1",
         (19081, 18041, 19082),
-        "memory.heap-headroom-per-node=25%\nquery.max-memory-per-node=75%\n",
-        &format!("novarocks.runtime.mem-limit=1200000000B\n{CAPACITY}=1\n"),
+        "",
+        "novarocks.runtime.mem-limit=1200000000B\n",
     );
-    let message = launch_error(single(ClusterRole::Worker, fixture.path()));
-    for fact in [CAPACITY, "1080000000", "270000000", "810000000", "1 bytes"] {
-        assert!(message.contains(fact), "{message}");
-    }
+    let role = single(ClusterRole::Worker, fixture.path()).unwrap();
+    let layout = role
+        .config
+        .runtime
+        .effective_worker_memory_layout()
+        .unwrap();
+    assert_eq!(layout.headroom_bytes(), 324_000_000);
+    assert_eq!(
+        layout.query_memory_limit_per_node_bytes().get(),
+        324_000_000
+    );
+    assert_eq!(layout.pool_capacity_bytes(), pool);
+    assert!(role.report.properties.iter().any(|row| {
+        row.property == "novarocks.effective.memory.pool-capacity-bytes"
+            && row.runtime == RuntimeState::Effective(pool.to_string())
+    }));
 }
 
 #[test]

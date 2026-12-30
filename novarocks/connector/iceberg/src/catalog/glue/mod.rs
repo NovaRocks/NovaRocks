@@ -7,6 +7,7 @@ use novarocks_connector_api::connector::ConnectorListingPageSize;
 use novarocks_connector_types::ConnectorError;
 use std::sync::Arc;
 
+pub(crate) mod candidate;
 mod client;
 mod listing;
 pub(crate) mod projection;
@@ -14,11 +15,20 @@ mod publication;
 pub(crate) mod read;
 #[cfg(test)]
 mod tests;
+pub(crate) mod update;
 use crate::access_binding::IcebergReadBinding;
 use novarocks_connector_api::connector::ConnectorRequestContext;
 pub(crate) mod create;
 pub(crate) mod drop;
 pub(crate) use client::GlueClient;
+
+/// The projection belongs to the same GetTable response as the Iceberg pointer.
+#[derive(Clone, Debug)]
+pub(crate) struct GlueBaseline {
+    pub version: Option<String>,
+    pub owner: Option<String>,
+    pub location: Option<String>,
+}
 
 pub(crate) struct GlueCatalog {
     client: Arc<GlueClient>,
@@ -120,21 +130,36 @@ impl NovaRocksCatalog for GlueCatalog {
 
     async fn prepare_frozen_publication(
         &self,
-        _request: crate::commit::model::FrozenRequest,
-        _operation: crate::catalog::admission::CatalogOperation,
-        _staged_expectation: Option<crate::catalog::StagedPublicationExpectation>,
-        _descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        _generation: novarocks_connector_types::LocalConnectorBindingEpoch,
-        _preparation: novarocks_connector_api::connector::ConnectorRequestContext,
+        request: crate::commit::model::FrozenRequest,
+        operation: crate::catalog::admission::CatalogOperation,
+        staged_expectation: Option<crate::catalog::StagedPublicationExpectation>,
+        descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
+        generation: novarocks_connector_types::LocalConnectorBindingEpoch,
+        preparation: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> crate::catalog::publication_send::PreparationResult<
         crate::catalog::publication_send::PreparedPublication,
     > {
-        Err(crate::catalog::publication_send::PreparationFailure(
-            novarocks_connector_api::connector::ConnectorMutationFailure::new(
-                novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
-                "Glue commit is unavailable",
-            ),
-        ))
+        use novarocks_connector_api::connector::ConnectorOperationControl;
+        preparation.check_active()?;
+        self.publication_generation.require(generation)?;
+        descriptor.validate_frozen(&request)?;
+        self.admit_operation(
+            &operation,
+            &CatalogTableName::from_identifier(request.identifier()).into(),
+        )
+        .map_err(super::admission::connector_unsupported)?;
+        if staged_expectation.is_some() {
+            return Err(read::invalid("Glue cannot publish a REST staged table").into());
+        }
+        if !request.has_updates() {
+            return Ok(super::publication_send::PreparedPublication::NoOp);
+        }
+        let crate::commit::publication_descriptor::AttributionPlan::Glue(facts) =
+            descriptor.attribution
+        else {
+            return Err(read::invalid("Missing Glue publication facts").into());
+        };
+        update::prepare(self.client.clone(), preparation, request, facts).await
     }
 
     fn positive_attribution_finalization(
@@ -169,7 +194,13 @@ impl NovaRocksCatalog for GlueCatalog {
             CatalogOperation::CreateNamespace
                 | CatalogOperation::DropNamespace
                 | CatalogOperation::DropTable
-                | CatalogOperation::CreateTable(super::CatalogCreateIntent::EmptyTable)
+                | CatalogOperation::CreateTable(
+                    super::CatalogCreateIntent::EmptyTable
+                        | super::CatalogCreateIntent::CreateTableAsSelect
+                )
+                | CatalogOperation::Append
+                | CatalogOperation::AlterSchema
+                | CatalogOperation::AlterProperties
         ) {
             return Ok(());
         }
@@ -309,6 +340,31 @@ impl NovaRocksCatalog for GlueCatalog {
             self.client.observe(table, binding.clone()),
         )
         .await
+    }
+
+    async fn load_commit_base_for_request(
+        &self,
+        table: CatalogTableName,
+        _file_io: crate::iceberg::io::FileIO,
+        snapshots: super::SnapshotLoading,
+        binding: IcebergReadBinding,
+    ) -> crate::iceberg::Result<super::CatalogCommitBase> {
+        let failure = |e: ConnectorError| {
+            crate::iceberg::Error::new(
+                crate::iceberg::ErrorKind::Unexpected,
+                "Could not load the Glue commit base",
+            )
+            .with_source(e)
+        };
+        let loaded = self
+            .observe_table_for_read(table, binding, snapshots)
+            .await
+            .map_err(|e| failure(e.into()))?;
+        let glue = loaded.glue.clone();
+        let table = loaded.into_parts().0.into_static_table().map_err(failure)?;
+        let mut base = super::CatalogCommitBase::from_table(table)?;
+        base.glue = glue;
+        Ok(base)
     }
 
     async fn view_exists(&self, view: CatalogTableName) -> Result<bool, ConnectorError> {

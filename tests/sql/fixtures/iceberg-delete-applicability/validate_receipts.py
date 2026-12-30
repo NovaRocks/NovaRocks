@@ -245,6 +245,43 @@ def validate_large_reads(records: list, mode: str, artifacts: list) -> dict:
     return cases
 
 
+def validate_orc_nested(records: list, artifacts: list) -> dict:
+    rows = [r for r in records if r["record"] == "orc-nested"]
+    cases = {r["case"]: r for r in rows}
+    sources = {item["path"]: item for item in artifacts}
+    if len(rows) != 3 or len({r["snapshot"] for r in rows}) != 3:
+        raise ValueError("Expected three distinct nested snapshots")
+
+    def fields(schema):
+        buyer = next(f for f in schema["fields"] if f["name"] == "buyer")
+        return {f["name"]: f for f in buyer["type"]["fields"]}
+
+    old = fields(cases["original"]["schema"])
+    for label, fmt, valid, identity in [
+        ("original", "ORC", [True, False], None),
+        ("evolved", "ORC", [True], "CN"),
+        ("mixed", "PARQUET", [True], "US"),
+    ]:
+        row = cases[label]
+        file = row["file"]
+        if (row["parent_valid"] != valid or row["identity"] != identity or file["format"] != fmt
+                or file["record_count"] != len(valid) or file["file_size"] != sources[file["path"]]["size"]):
+            raise ValueError(f"{label}: unexpected nested writer input")
+        physical = fields(row["physical"])
+        if label == "original":
+            if physical != old or "tier" in old or row["spec"]["fields"]:
+                raise ValueError("Unexpected historical schema or partition")
+            continue
+        spec, = row["spec"]["fields"]
+        if (spec["source-id"] != old["city"]["id"] or spec["transform"] != "identity"
+                or ("city" in physical) != (label == "mixed")
+                or physical["display_name"]["id"] != old["name"]["id"]
+                or physical["code"]["id"] != old["code"]["id"]
+                or physical["code"]["type"] != "long" or "tier" not in physical):
+            raise ValueError(f"{label}: unexpected nested evolution")
+    return cases
+
+
 def validate_orc_scalars(records: list, artifacts: list) -> dict:
     rows = [r for r in records if r["record"] == "orc-scalars"]
     cases = {r["case"]: r for r in rows}
@@ -373,7 +410,7 @@ def validate(log: pathlib.Path, output: pathlib.Path, mode: str,
     if len(names) != len(set(names)):
         raise ValueError("Duplicate case names")
     expected = {f"same_commit_{kind}" for kind in ("position", "equality", "dv")}
-    if mode in LARGE_READ_GROUPS or mode in ("lineage", "manifest-pruning", "orc-scan", "orc-scalars"):
+    if mode in LARGE_READ_GROUPS or mode in ("lineage", "manifest-pruning", "orc-scan", "orc-nested", "orc-scalars"):
         expected = set()
     elif mode == "mutation-seed":
         expected = {"materialization_seed"}
@@ -483,6 +520,8 @@ def validate(log: pathlib.Path, output: pathlib.Path, mode: str,
                "artifacts": artifacts, "registrations": registrations, "endpoint_oracles": endpoints}
     if mode in LARGE_READ_GROUPS:
         receipt["large_reads"] = validate_large_reads(records, mode, artifacts)
+    if mode == "orc-nested":
+        receipt["orc_nested"] = validate_orc_nested(records, artifacts)
     if mode == "orc-scalars":
         receipt["orc_scalars"] = validate_orc_scalars(records, artifacts)
     if mode == "orc-scan":
@@ -589,7 +628,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=pathlib.Path)
     parser.add_argument("--output", type=pathlib.Path, required=True)
-    parser.add_argument("--mode", choices=(*LARGE_READ_GROUPS, "orc-scan", "orc-scalars", "positive", "anomalies", "corpus", "promotion", "projection", "manifest-pruning", "lineage",
+    parser.add_argument("--mode", choices=(*LARGE_READ_GROUPS, "orc-scan", "orc-nested", "orc-scalars", "positive", "anomalies", "corpus", "promotion", "projection", "manifest-pruning", "lineage",
                                            "mutation-seed", "mutation-check"), required=True)
     parser.add_argument("--lineage-phase", choices=LINEAGE_PHASES)
     parser.add_argument("--lineage-seed-receipt", type=pathlib.Path)

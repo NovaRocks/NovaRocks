@@ -332,3 +332,50 @@ fn rest_session_preflight_reports_the_offending_property_before_role_start() {
         }
     }
 }
+
+#[test]
+fn cache_manager_zero_ttl_disk_satisfies_both_roles_without_affecting_catalog_identity() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut manifests = Vec::new();
+    for role in ["fe", "be"] {
+        let etc = temp.path().join(role);
+        let data = etc.join("data");
+        write_role(
+            &etc,
+            &data,
+            role,
+            &format!(
+                "cache-manager.config-files={}/disk.properties\n",
+                etc.display()
+            ),
+            "",
+        );
+        fs::write(
+            etc.join("disk.properties"),
+            format!("cache-manager.name=alluxio\nfs.cache.directories={}/cache\nfs.cache.max-sizes=1MB\nfs.cache.ttl=0s\n", data.display()),
+        ).unwrap();
+        fs::create_dir(etc.join("catalog")).unwrap();
+        for metadata in ["true", "false"] {
+            fs::write(
+                etc.join(format!("catalog/orders_{metadata}.properties")),
+                format!("{REST_DEFINITION}fs.cache.enabled=true\niceberg.metadata-cache.enabled={metadata}\n"),
+            ).unwrap();
+        }
+        let config = match resolve_role(role, &etc).unwrap() {
+            ResolvedServerLaunch::Fe(role) | ResolvedServerLaunch::Be(role) => role.config,
+            _ => panic!("expected one role"),
+        };
+        let disk = config.prepared_cache_managers.disk.as_ref().unwrap();
+        assert!(disk.ttl.is_zero());
+        assert_eq!(disk.directories[0].path, data.join("cache"));
+        manifests.push(
+            config
+                .require_prepared_catalogs()
+                .unwrap()
+                .manifest()
+                .unwrap(),
+        );
+        assert!(!data.exists());
+    }
+    assert_eq!(manifests[0].root(), manifests[1].root());
+}

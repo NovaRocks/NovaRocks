@@ -25,6 +25,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+mod metadata_history;
+
 fn token() -> OperationToken {
     OperationToken::from_write(ConnectorWriteOperationId::from_bytes([7; 16]))
 }
@@ -294,7 +296,11 @@ async fn every_stage_equals_canonical_prefix_and_whole_request() {
     assert!(engine.metadata().snapshot_for_ref("main").is_none());
     assert_eq!(
         facts(engine.metadata()),
-        facts(&super::normalize::replay(&base, None, engine.updates()).unwrap())
+        facts(
+            &super::normalize::replay(&base, None, engine.updates())
+                .unwrap()
+                .metadata
+        )
     );
     engine
         .stage(&AppendObserver {
@@ -314,7 +320,11 @@ async fn every_stage_equals_canonical_prefix_and_whole_request() {
     );
     assert_eq!(
         facts(engine.metadata()),
-        facts(&super::normalize::replay(&base, None, engine.updates()).unwrap())
+        facts(
+            &super::normalize::replay(&base, None, engine.updates())
+                .unwrap()
+                .metadata
+        )
     );
     let statistics = StatisticsFile {
         snapshot_id: 11,
@@ -340,7 +350,11 @@ async fn every_stage_equals_canonical_prefix_and_whole_request() {
     let request = engine.freeze().unwrap();
     assert_eq!(
         staged,
-        facts(&super::normalize::replay(&base, None, request.updates()).unwrap())
+        facts(
+            &super::normalize::replay(&base, None, request.updates())
+                .unwrap()
+                .metadata
+        )
     );
     assert!(
         request
@@ -872,6 +886,7 @@ async fn create_initialization_is_complete_and_only_asserts_create() {
     let writer = TestWriter::new();
     let mut engine = StagingEngine::begin(
         StagingBase::Create {
+            native: false,
             staged: StagedCreateIdentity::new(token(), Arc::new(base.clone())),
             initialization_updates: initialization(&base),
         },
@@ -883,6 +898,7 @@ async fn create_initialization_is_complete_and_only_asserts_create() {
         .stage_change(change(append(engine.metadata(), 11)))
         .unwrap();
     let request = engine.freeze().unwrap();
+    assert!(request.create_metadata.is_none());
     assert_eq!(request.requirements(), &[TableRequirement::NotExist]);
     assert_eq!(request.ref_snapshot_after("main"), Some(11));
     assert_eq!(
@@ -898,6 +914,7 @@ async fn create_initialization_is_complete_and_only_asserts_create() {
     assert!(
         StagingEngine::begin(
             StagingBase::Create {
+                native: false,
                 staged: StagedCreateIdentity::new(token(), Arc::new(base)),
                 initialization_updates: incomplete
             },
@@ -920,6 +937,7 @@ async fn frozen_requests_match_stable_rest_goldens() {
         let writer = TestWriter::new();
         let staging_base = if shape == RequestShape::Create {
             StagingBase::Create {
+                native: false,
                 staged: StagedCreateIdentity::new(token(), Arc::new(base.clone())),
                 initialization_updates: initialization(&base),
             }
@@ -993,7 +1011,9 @@ async fn frozen_requests_match_stable_rest_goldens() {
 #[test]
 fn snapshot_ids_are_nonzero_unique_and_never_reuse_existing_snapshot() {
     let base = fixture(FormatVersion::V2);
-    let base = super::normalize::replay(&base, None, &append(&base, 11)).unwrap();
+    let base = super::normalize::replay(&base, None, &append(&base, 11))
+        .unwrap()
+        .metadata;
     let ids: std::collections::HashSet<_> = (0..256).map(|_| new_snapshot_id(&base)).collect();
     assert_eq!(ids.len(), 256);
     assert!(!ids.contains(&0));
@@ -1077,6 +1097,7 @@ async fn create_rejects_metadata_initialization_that_contradicts_authority() {
         assert!(
             StagingEngine::begin(
                 StagingBase::Create {
+                    native: false,
                     staged: StagedCreateIdentity::new(token(), Arc::new(base.clone())),
                     initialization_updates: updates
                 },

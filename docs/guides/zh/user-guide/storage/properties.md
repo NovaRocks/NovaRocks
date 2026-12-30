@@ -218,13 +218,13 @@ s3.data.scope-prefixes-file=data.json
 
 <!-- doc:config catalog/*.properties -->
 
-Iceberg 目录的磁盘缓存开关，布尔值，默认 `false`。当前版本还不能开启，显式开启会在准备目录时失败。
+Iceberg 目录的磁盘缓存开关，布尔值，默认 `false`。开启后 FE 和 BE 按目录使用各自的 `alluxio` 管理器。两端都要[部署磁盘缓存](../administration/resources.md#文件系统缓存)。开发构建可在 CREATE CATALOG 的 WITH 中写 `"fs.cache.enabled" = 'true'`。
 
 ### `iceberg.metadata-cache.enabled`
 
 <!-- doc:config catalog/*.properties -->
 
-布尔值，默认 `true`。FE 选择快照后按当前访问绑定复用不可变的元数据文件。目录设置为 `false` 时直读。该属性不改变 BE 数据读取和会话属性。各角色使用一致的目录属性。容量和保留时间见[缓存管理器](../configuration/http-keys.md#cache-managerconfig-files)。
+布尔值，默认 `true`。FE 选择快照后按当前访问绑定复用不可变的元数据文件。仅在 `fs.cache.enabled=false` 时生效，此时关闭本项会直读。启用磁盘后，两种取值都走磁盘管理器。该属性不改变 BE 数据读取和会话属性。各角色使用一致的目录属性。容量和保留时间见[缓存管理器](../configuration/http-keys.md#cache-managerconfig-files)。
 
 开发构建在创建 Iceberg 目录时可写 `"iceberg.metadata-cache.enabled" = 'false'`。键名使用双引号，值为字符串常量表达式。
 

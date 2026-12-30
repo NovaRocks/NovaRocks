@@ -182,19 +182,6 @@ fn resolution_preserves_explicit_execution_settings() {
         enable_join_runtime_bitset_filter: Some(false),
         global_runtime_filter_build_max_size: Some(1 << 19),
         orc_use_column_names: true,
-        enable_file_metacache: true,
-        enable_file_pagecache: true,
-        cache: novarocks_execution_types::query_options::QueryCacheOptions {
-            enable_scan_datacache: true,
-            enable_populate_datacache: true,
-            enable_datacache_async_populate_mode: true,
-            enable_datacache_io_adaptor: true,
-            enable_cache_select: true,
-            datacache_evict_probability: Some(75),
-            datacache_priority: Some(2),
-            datacache_ttl_seconds: Some(3600),
-            datacache_sharing_work_period: Some(10),
-        },
     };
     let resolved = ResolvedQueryOptions::from_upstream(Some(options));
     let runtime = resolved.runtime_options();
@@ -210,12 +197,6 @@ fn resolution_preserves_explicit_execution_settings() {
     assert_eq!(runtime.enable_join_runtime_bitset_filter, Some(false));
     assert_eq!(runtime.global_runtime_filter_build_max_size, Some(1 << 19));
     assert!(runtime.orc_use_column_names);
-    assert!(runtime.enable_file_metacache);
-    assert!(runtime.enable_file_pagecache);
-    assert_eq!(runtime.cache.datacache_evict_probability, Some(75));
-    assert_eq!(runtime.cache.datacache_priority, Some(2));
-    assert_eq!(runtime.cache.datacache_ttl_seconds, Some(3600));
-    assert_eq!(runtime.cache.datacache_sharing_work_period, Some(10));
 }
 #[test]
 fn fragment_pipeline_dop_obeys_the_frozen_domain_without_changing_query_options() {

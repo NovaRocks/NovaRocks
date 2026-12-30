@@ -67,6 +67,7 @@ impl IcebergAccessDelegation {
 /// intentionally has no `Clone`, and its table accessor never embeds the
 /// delegation in Iceberg's `Table`/`FileIO` values.
 pub(crate) struct IcebergLoadedTable {
+    pub(crate) glue: Option<Arc<crate::catalog::glue::GlueBaseline>>,
     materialization: IcebergLoadedTableMaterialization,
     access_delegation: IcebergAccessDelegation,
 }
@@ -91,6 +92,7 @@ impl IcebergLoadedTable {
         Self {
             materialization: IcebergLoadedTableMaterialization::Materialized(table),
             access_delegation,
+            glue: None,
         }
     }
 
@@ -103,6 +105,7 @@ impl IcebergLoadedTable {
                 materialization,
             )),
             access_delegation,
+            glue: None,
         }
     }
 
@@ -885,6 +888,7 @@ fn unavailable(message: String) -> ConnectorError {
 
 #[derive(Clone)]
 pub struct IcebergPhysicalTable {
+    pub(crate) glue: Option<Arc<crate::catalog::glue::GlueBaseline>>,
     pub table: crate::iceberg::table::Table,
     attempt_access: Option<IcebergVendedS3RenewalCapability>,
 }
@@ -894,6 +898,7 @@ pub struct IcebergPhysicalTable {
 /// FileIO, cancellation scope, storage resolver, or resource ledger.
 #[derive(Clone)]
 pub(crate) struct IcebergAttemptTableAccess {
+    pub(crate) glue: Option<Arc<crate::catalog::glue::GlueBaseline>>,
     identifier: crate::iceberg::TableIdent,
     metadata: crate::iceberg::spec::TableMetadataRef,
     metadata_location: Option<String>,
@@ -917,6 +922,7 @@ impl IcebergAttemptTableAccess {
             metadata_location: table.table.metadata_location().map(str::to_owned),
             readonly: table.table.readonly(),
             renewal: table.attempt_access_if_vended(),
+            glue: table.glue,
         }
     }
 
@@ -980,7 +986,11 @@ impl IcebergAttemptTableAccess {
         }
         builder
             .build()
-            .map(IcebergPhysicalTable::new)
+            .map(|table| {
+                let mut physical = IcebergPhysicalTable::new(table);
+                physical.glue = self.glue.clone();
+                physical
+            })
             .map(|table| match &self.renewal {
                 Some(renewal) => table.with_attempt_access(renewal.clone()),
                 None => table,
@@ -1079,6 +1089,7 @@ impl IcebergPhysicalTable {
         Self {
             table,
             attempt_access: None,
+            glue: None,
         }
     }
 
@@ -1096,38 +1107,6 @@ impl IcebergPhysicalTable {
 
     pub fn into_table(self) -> crate::iceberg::table::Table {
         self.table
-    }
-
-    /// Rebuild a REST-vended table's FileIO from the request-local resolver.
-    ///
-    /// This copies only immutable metadata identity, never the source table's
-    /// FileIO. A later action can therefore derive its table from persisted
-    /// staged metadata without cloning or reusing the prepare action's
-    /// request-local object-store capability.
-    pub(crate) fn request_scoped(
-        table: &crate::iceberg::table::Table,
-        binding: crate::access_binding::IcebergReadBinding,
-        runtime: crate::iceberg::Runtime,
-    ) -> Result<Self, ConnectorError> {
-        let metadata_location = table.metadata_location().map(str::to_owned);
-        let file_io_location = metadata_location
-            .as_deref()
-            .unwrap_or_else(|| table.metadata().location());
-        let mut builder = crate::iceberg::table::Table::builder()
-            .runtime(runtime)
-            .identifier(table.identifier().clone())
-            .metadata(table.metadata_ref())
-            .readonly(table.readonly())
-            .file_io(crate::fs_io::metadata_file_io(file_io_location, binding));
-        if let Some(metadata_location) = metadata_location {
-            builder = builder.metadata_location(metadata_location);
-        }
-        builder.build().map(Self::new).map_err(|error| {
-            ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                format!("rebuild request-scoped Iceberg table: {error}"),
-            )
-        })
     }
 }
 

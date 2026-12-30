@@ -172,7 +172,9 @@ use crate::preparation::attempt_access::FrozenConnectorReadAccess;
 use crate::preparation::package_reads::FrozenReadEncoding;
 
 use crate::preparation::ConnectorCreatorMode;
+mod relations;
 pub struct CoordinatorConnectorReadFacts {
+    relations: relations::Relations,
     apply_operations_bytes: usize,
     creator_mode: ConnectorCreatorMode,
     read_purpose: ConnectorReadRelationPurpose,
@@ -234,6 +236,7 @@ impl CoordinatorConnectorReadFacts {
             context,
             blocking,
             capacity,
+            relations: Default::default(),
             source: tokio::sync::Mutex::new(ConnectorCreatorSource::default()),
             closing: AtomicBool::new(false),
             wake: Arc::new(ConnectorCreatorWake::default()),
@@ -264,6 +267,7 @@ impl CoordinatorConnectorReadFacts {
     pub async fn join_local_closed(&self) -> Result<(), Arc<dyn std::error::Error + Send + Sync>> {
         self.begin_local_close();
         let mut source = self.source.lock().await;
+        self.relations.lock().await.clear();
         if let Some(job) = source.job.as_mut() {
             job.close().await?;
         }
@@ -451,7 +455,11 @@ impl CoordinatorConnectorReadFacts {
                 &self.session_properties,
                 &prepared.opening.planning_pin,
             )?;
-            until_stopped(&self.context, prepare_observation(prepared, &session)).await?;
+            if let Some(id) = need.selected_relation() {
+                prepared.observation = Some(self.selected(id, prepared, &session).await?);
+            } else {
+                until_stopped(&self.context, prepare_observation(prepared, &session)).await?;
+            }
             let responsibility = source.responsibility.as_ref().expect("same original child");
             let scope = responsibility.scope().map_err(ConnectorReadError::from)?;
             #[cfg(any(test, feature = "test-support"))]
@@ -517,6 +525,7 @@ impl CoordinatorConnectorReadFacts {
                     .expect("same original result receiver")?,
             );
         }
+        self.relations.lock().await.clear();
         Ok(facts)
     }
 }
@@ -955,6 +964,7 @@ fn is_ordinary_data_selector(
 }
 
 pub enum ReadObservation {
+    Selected(Arc<relations::Planned>),
     Physical(novarocks_connector_api::connector::read_stack::ConnectorReadRelationPreparation),
     OriginalPreparedSource,
 }
@@ -1389,6 +1399,33 @@ fn finish_prepared_read_borrowed(
     deposits: &ReadAccessDeposit<FrozenConnectorReadAccess>,
     rejected_access: Option<&mut Option<FrozenReadAccess<FrozenConnectorReadAccess>>>,
 ) -> Result<ConnectorReadFact, ConnectorReadError> {
+    let selected = match prepared.observation.as_ref() {
+        Some(ReadObservation::Selected(r)) => Some(r.clone()),
+        _ => None,
+    };
+    let opened = open_prepared(prepared, session)?;
+    finish_read_from_opened(
+        apply_operations_bytes,
+        &prepared.need,
+        session,
+        context,
+        deposits,
+        &prepared.opening,
+        opened,
+        selected.as_deref(),
+        rejected_access,
+    )
+}
+
+type OpenedRelation = (
+    ConnectorReadTableHandle,
+    Option<RuntimeSplitPlacement>,
+    Option<ConnectorReadMetadataKind>,
+);
+fn open_prepared(
+    prepared: &mut PreparedConnectorRead,
+    session: &ConnectorSession,
+) -> Result<OpenedRelation, ConnectorReadError> {
     let PreparedConnectorRead {
         need,
         observation,
@@ -1401,6 +1438,7 @@ fn finish_prepared_read_borrowed(
     })?;
     let metadata = opening.request_control.metadata();
     let opened = match observation {
+        ReadObservation::Selected(r) => (r.handle.clone(), None, None),
         ReadObservation::OriginalPreparedSource => open_relation(
             metadata.as_ref(),
             session,
@@ -1441,16 +1479,7 @@ fn finish_prepared_read_borrowed(
             (handle, placement, kind)
         }
     };
-    finish_read_from_opened(
-        apply_operations_bytes,
-        need,
-        session,
-        context,
-        deposits,
-        opening,
-        opened,
-        rejected_access,
-    )
+    Ok(opened)
 }
 
 fn finish_read_from_opened(
@@ -1465,6 +1494,7 @@ fn finish_read_from_opened(
         Option<RuntimeSplitPlacement>,
         Option<ConnectorReadMetadataKind>,
     ),
+    selected: Option<&relations::Planned>,
     rejected_access: Option<&mut Option<FrozenReadAccess<FrozenConnectorReadAccess>>>,
 ) -> Result<ConnectorReadFact, ConnectorReadError> {
     let relation = need.relation();
@@ -1476,16 +1506,20 @@ fn finish_read_from_opened(
     let (handle, metadata_placement, frozen_metadata_kind) = opened;
     let placement = placement_of(relation, metadata_placement);
 
-    // 2. Bind the requested projection to the connector's own columns. The
-    //    request's ordinals are the output authority; the connector is asked for
-    //    each column by its own schema spelling.
-    let column_bindings = metadata
-        .get_column_bindings(session, &handle)
-        .map_err(|error| {
-            ConnectorReadError::from(error)
-                .context(format!("connector read of {name} cannot read its columns"))
-        })?;
-    let assignments = assignments_for(need.columns(), &column_bindings, name)?;
+    let assignments = if let Some(relation) = selected {
+        relation.assignments(need)?
+    } else {
+        // 2. Bind the requested projection to the connector's own columns. The
+        //    request's ordinals are the output authority; the connector is asked for
+        //    each column by its own schema spelling.
+        let column_bindings = metadata
+            .get_column_bindings(session, &handle)
+            .map_err(|error| {
+                ConnectorReadError::from(error)
+                    .context(format!("connector read of {name} cannot read its columns"))
+            })?;
+        assignments_for(need.columns(), &column_bindings, name)?
+    };
     let columns_by_ordinal = assignments
         .iter()
         .enumerate()
@@ -1497,15 +1531,22 @@ fn finish_read_from_opened(
     //    about the read it will actually perform rather than about three
     //    unrelated fragments of it.
     let offer = offered_ops(need, &assignments, &column_ordinals(&assignments))?;
-    let (offer, negotiated) = select_read_offer(
-        need,
-        offer,
-        &handle,
-        apply_operations_bytes,
-        &ReadDomainControl(context),
-        |operation| metadata.negotiate(session, operation),
-    )
-    .map_err(|error| error.context(format!("connector read of {name} could not be negotiated")))?;
+    let (offer, negotiated) = if selected.is_some() {
+        let negotiated = ReadNegotiated::unchanged(handle, offer.ops.len());
+        (offer, negotiated)
+    } else {
+        select_read_offer(
+            need,
+            offer,
+            &handle,
+            apply_operations_bytes,
+            &ReadDomainControl(context),
+            |operation| metadata.negotiate(session, operation),
+        )
+        .map_err(|error| {
+            error.context(format!("connector read of {name} could not be negotiated"))
+        })?
+    };
 
     // 4. Commit it. Everything after this point describes a read that is no
     //    longer negotiable.
@@ -1607,6 +1648,7 @@ fn finish_read_from_opened(
                     generation: planning_pin.clone(),
                     catalog: catalog_properties,
                     encoding: FrozenReadEncoding {
+                        allow_dynamic_filters: need.allows_dynamic_filters(),
                         detail_relation: Some(detail_relation_name(relation)?.into_boxed_str()),
                         columns: named_columns,
                         assignments: assignments.clone(),
@@ -2608,6 +2650,12 @@ pub fn request_control_for(
 #[async_trait]
 impl ConnectorReadFactPort for CoordinatorConnectorReadFacts {
     type Access = FrozenConnectorReadAccess;
+    async fn resolve_connector_relations(
+        &self,
+        needs: &[novarocks_sql::compiler::ConnectorRelationNeed],
+    ) -> Result<Vec<novarocks_sql::compiler::ConnectorRelationFact>, String> {
+        self.plan_relations(needs).await.map_err(|e| e.to_string())
+    }
     async fn resolve_connector_reads(
         &self,
         needs: &[ConnectorReadNeed],

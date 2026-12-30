@@ -488,6 +488,19 @@ pub trait ConnectorMetadata: Send + Sync {
         Ok(None)
     }
 
+    /// Optional live statistics of the exact admitted observation. Never cached
+    /// in the snapshot statistics resolver or used to identify a read version.
+    fn statement_estimate<'a>(
+        &'a self,
+        _table: &'a ConnectorTableMetadata,
+        _context: &'a ConnectorRequestContext,
+    ) -> futures::future::BoxFuture<
+        'a,
+        Result<Option<novarocks_connector_types::StatementEstimate>, ConnectorError>,
+    > {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Project visible DDL properties from the same table observation as its schema.
     /// No second table lookup or access to the raw property map is implied.
     fn table_definition_properties(

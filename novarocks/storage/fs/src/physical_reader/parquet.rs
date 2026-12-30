@@ -36,10 +36,10 @@ use parquet::file::statistics::Statistics;
 use super::chunk_reader::{BoundChunkReader, ReaderMetrics, SmallFileBuffer};
 use super::range_io::{coalesce_ranges, read_decoder_ranges, read_decoder_ranges_async};
 use crate::{
-    BoundFile, DataCachePolicy, FileBatch, FileBatchReader, FileError, FileErrorKind, FileFormat,
-    FileIdentity, FileMetricsSnapshot, FileProjection, FileReadContext, FileReadRange,
-    FileReadRequest, FileReaderOptions, FileResult, ParquetInterpretationPolicy,
-    ParquetLeafPredicate, PreparedFileInput,
+    BoundFile, FileBatch, FileBatchReader, FileError, FileErrorKind, FileFormat, FileIdentity,
+    FileMetricsSnapshot, FileProjection, FileReadContext, FileReadRange, FileReadRequest,
+    FileReaderOptions, FileResult, ParquetInterpretationPolicy, ParquetLeafPredicate,
+    PreparedFileInput,
 };
 use novarocks_connector_types::StorageAccessDomainId;
 
@@ -530,11 +530,9 @@ pub fn plan_parquet_input_ranges(
     .collect()
 }
 
-/// Read and freeze the Parquet footer for this scan. Inspections bypass
-/// the shared range cache regardless of the data read policy.
+/// Read and freeze the Parquet footer for this scan.
 pub fn inspect_parquet_metadata(
     file: BoundFile,
-    _cache: Option<DataCachePolicy>,
     context: FileReadContext,
     policy: ParquetInterpretationPolicy,
 ) -> FileResult<ParquetMetadataInspection> {
@@ -546,7 +544,6 @@ pub fn inspect_parquet_metadata(
 /// the source's range service.
 pub async fn inspect_parquet_metadata_async(
     file: BoundFile,
-    _cache: Option<DataCachePolicy>,
     context: FileReadContext,
     policy: ParquetInterpretationPolicy,
 ) -> FileResult<ParquetMetadataInspection> {
@@ -660,13 +657,9 @@ impl InspectionReader {
         context.check_active()?;
         let access_domain = file.access_domain();
         let identity = file.identity().clone();
-        let chunk_reader = BoundChunkReader::new(
-            file,
-            context.clone(),
-            None,
-            Arc::new(ReaderMetrics::default()),
-        )
-        .with_prepared_input(prepared)?;
+        let chunk_reader =
+            BoundChunkReader::new(file, context.clone(), Arc::new(ReaderMetrics::default()))
+                .with_prepared_input(prepared)?;
         Ok(Self {
             chunk_reader,
             context,
@@ -896,7 +889,6 @@ impl ReaderOpen {
         let chunk_reader = BoundChunkReader::new(
             request.file.clone(),
             request.context.clone(),
-            request.cache.clone(),
             Arc::clone(&metrics),
         )
         .with_prepared_input(request.prepared_input.clone())?;
@@ -913,11 +905,7 @@ impl ReaderOpen {
     }
 
     fn load_footer(&self) -> FileResult<ArrowReaderMetadata> {
-        load_metadata(
-            &self.chunk_reader.without_cache(),
-            self.policy,
-            "open Parquet metadata",
-        )
+        load_metadata(&self.chunk_reader, self.policy, "open Parquet metadata")
     }
 
     async fn load_footer_async(
@@ -925,7 +913,7 @@ impl ReaderOpen {
         context: &FileReadContext,
     ) -> FileResult<ArrowReaderMetadata> {
         load_metadata_async(
-            &self.chunk_reader.without_cache(),
+            &self.chunk_reader,
             self.policy,
             context,
             "open Parquet metadata",

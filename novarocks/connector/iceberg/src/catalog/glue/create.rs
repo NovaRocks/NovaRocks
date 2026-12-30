@@ -182,7 +182,7 @@ async fn encode_empty(
     ))
 }
 
-async fn put_new(
+pub(super) async fn put_new(
     path: &str,
     bytes: Bytes,
     binding: &IcebergReadBinding,

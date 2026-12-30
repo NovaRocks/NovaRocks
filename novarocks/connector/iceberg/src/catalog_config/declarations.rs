@@ -453,6 +453,10 @@ const RULES: &[Rule] = rules! {
     "hive.metastore.glue.max-connections", GLUE, Supported(Text), Trino("30"), Role(Fe),
         "Maximum simultaneous Glue calls"
         => digest(DigestDefault::Glue);
+    "hive.metastore.glue.skip-archive", GLUE, Supported(Boolean), Trino("true"), Role(Fe),
+        "Skip archival of previous Glue table versions on update"
+        => canonicalize(Canonicalization::Boolean)
+        => digest(DigestDefault::Glue);
     "hive.metastore.glue.max-error-retries", GLUE, Supported(Text), Trino("10"), Role(Fe),
         "Maximum number of Glue attempts including the initial request"
         => digest(DigestDefault::Glue);
@@ -567,7 +571,7 @@ const RULES: &[Rule] = rules! {
         "Trino local filesystem access must remain disabled"
         => disabled_capability("Provide an equivalent Trino local filesystem binding", Binding::Core);
     FS_CACHE_ENABLED, ALL, Supported(Boolean), Trino("false"), Role(Both),
-        "Select the file system cache on every node (disk caching is not available)"
+        "Select the alluxio file system cache on every node"
         => check(Check::Boolean, Canonicalization::Boolean)
         => digest(DigestDefault::Always);
     METADATA_CACHE_ENABLED, ALL, Supported(Boolean), Trino("true"), Role(Both),

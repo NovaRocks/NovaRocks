@@ -41,7 +41,7 @@ impl Scenario for Roundtrip {
         proxy
             .control()?
             .begin_request_recording(&root.join("roundtrip-requests.jsonl"))?;
-        let mut launch = rest.launch_catalog(
+        let launch = rest.launch_catalog(
             &root.join("catalogs"),
             &["lake_a", "lake_b"],
             proxy.uri(),
@@ -49,9 +49,11 @@ impl Scenario for Roundtrip {
             std::collections::BTreeMap::from([(
                 "iceberg.incremental-refresh-enabled".into(),
                 "true".into(),
-            )]),
+            )])
+            .into_iter()
+            .chain(source_read_properties())
+            .collect(),
         )?;
-        disable_observation_caches(&mut launch);
         *self
             .fixture
             .lock()

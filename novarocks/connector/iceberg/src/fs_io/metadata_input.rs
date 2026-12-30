@@ -29,7 +29,18 @@ use std::sync::{Arc, OnceLock};
 
 pub(super) type InputSlot = Arc<tokio::sync::OnceCell<Arc<PreparedRead>>>;
 
-pub(super) struct PreparedRead {
+use novarocks_fs::{BoundFile, FileCancellation, FileReadRange};
+
+pub(super) enum PreparedRead {
+    Memory(MemoryRead),
+    Disk {
+        access: IcebergFsAccess,
+        file: Box<BoundFile>,
+        stop: FileCancellation,
+    },
+}
+
+pub(super) struct MemoryRead {
     pub(super) access: IcebergFsAccess,
     key: MetadataKey,
     store: Arc<MemoryStore>,
@@ -37,7 +48,7 @@ pub(super) struct PreparedRead {
     bytes: OnceLock<Bytes>,
 }
 
-impl std::fmt::Debug for PreparedRead {
+impl std::fmt::Debug for MemoryRead {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PreparedRead")
             .field("length", &self.length)
@@ -52,6 +63,33 @@ impl IcebergFsStorage {
         };
         let input = slot
             .get_or_try_init(|| async {
+                if binding.disk_enabled() {
+                    let (handle, _) =
+                        binding
+                            .authorized_metadata_access(path)
+                            .await
+                            .map_err(|e| {
+                                Error::new(
+                                    ErrorKind::DataInvalid,
+                                    "metadata source authorization failed",
+                                )
+                                .with_source(e)
+                            })?;
+                    self.check_read_active("prepare metadata")?;
+                    let stop = binding
+                        .request_context()
+                        .map(FileCancellation::from_connector_request)
+                        .unwrap_or_default();
+                    let file = handle
+                        .bind_metadata(path, &stop)
+                        .await
+                        .map_err(disk_error)?;
+                    return Ok(Arc::new(PreparedRead::Disk {
+                        access: IcebergFsAccess::new(handle),
+                        file: Box::new(file),
+                        stop,
+                    }));
+                }
                 let (handle, key, store) =
                     binding.authorized_metadata(path).await.map_err(|e| {
                         Error::new(
@@ -67,13 +105,13 @@ impl IcebergFsStorage {
                     let _ = length.set(hit.len() as u64);
                     let _ = bytes.set(hit);
                 }
-                Ok::<_, Error>(Arc::new(PreparedRead {
+                Ok::<_, Error>(Arc::new(PreparedRead::Memory(MemoryRead {
                     access: IcebergFsAccess::new(handle),
                     key,
                     store,
                     length,
                     bytes,
-                }))
+                })))
             })
             .await?;
         Ok(Some(input.clone()))
@@ -106,7 +144,59 @@ impl Drop for Invalidation {
     }
 }
 
+fn disk_error(error: novarocks_fs::FileError) -> Error {
+    Error::new(ErrorKind::DataInvalid, "metadata file read failed")
+        .with_source(crate::file_reader::map_file_error(error))
+}
+
+impl std::fmt::Debug for PreparedRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedRead").finish_non_exhaustive()
+    }
+}
 impl PreparedRead {
+    pub(super) fn access(&self) -> &IcebergFsAccess {
+        match self {
+            Self::Memory(m) => &m.access,
+            Self::Disk { access, .. } => access,
+        }
+    }
+    pub(super) fn relative(&self) -> Result<&str> {
+        self.access()
+            .single_relative_path()
+            .map_err(|e| Error::new(ErrorKind::DataInvalid, e))
+    }
+    pub(super) async fn size(&self) -> Result<u64> {
+        match self {
+            Self::Memory(m) => m.size().await,
+            Self::Disk { file, .. } => Ok(file.identity().file_size()),
+        }
+    }
+    pub(super) async fn read(
+        &self,
+        range: Option<Range<u64>>,
+        control: Option<&Arc<dyn super::ConnectorOperationControl>>,
+    ) -> Result<Bytes> {
+        let (file, stop) = match self {
+            Self::Memory(m) => return m.read(range, control).await,
+            Self::Disk { file, stop, .. } => (file, stop),
+        };
+        check_read_active(control, "metadata input")?;
+        let range = match range {
+            Some(r) if r.start > r.end || r.end > file.identity().file_size() => {
+                return Err(invalid_range());
+            }
+            Some(r) if r.is_empty() => return Ok(Bytes::new()),
+            Some(r) => FileReadRange::bounded(r.start, r.end - r.start).map_err(disk_error)?,
+            None => FileReadRange::WholeFile,
+        };
+        let data = file.read(range, stop).await.map_err(disk_error)?;
+        check_read_active(control, "metadata read")?;
+        Ok(data)
+    }
+}
+
+impl MemoryRead {
     pub(super) fn relative(&self) -> Result<&str> {
         self.access
             .single_relative_path()

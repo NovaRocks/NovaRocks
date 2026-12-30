@@ -84,6 +84,8 @@ impl From<super::model::AttemptToken> for Attempt {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FrozenPublicationFacts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    glue: Option<super::publication_descriptor::GluePublication>,
     authority: Authority,
     operation_id: [u8; 16],
     attempt: Attempt,
@@ -153,6 +155,7 @@ impl FrozenPublicationFacts {
             }
         };
         let facts = Self {
+            glue: super::publication_descriptor::GluePublication::from_request(request),
             authority: operation.token().authority().into(),
             operation_id: operation.token().to_bytes(),
             attempt: request.artifacts().attempt().into(),
@@ -236,6 +239,7 @@ mod tests {
         );
         (
             FrozenPublicationFacts {
+                glue: None,
                 authority: operation.authority().into(),
                 operation_id: operation.to_bytes(),
                 attempt: attempt.into(),

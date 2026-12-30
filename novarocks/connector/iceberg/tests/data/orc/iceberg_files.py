@@ -73,3 +73,38 @@ if __name__ == "__main__":
                         (7, 1, literals([-1, 0, 11016, 120530]))])
         file(f"scalars_{encoding}", types,
              [stripe(4, [0, 0] + [encoding] * 4 + [0, 0], streams)])
+
+    # Keep parent validity, element order, NULL map values and empty
+    # containers independent of the schema used by the reader.
+    from datetime import date
+
+    item = pa.struct([("sku", pa.int32())])
+    buyer = pa.struct([("old_id", pa.int32()), ("name", pa.string()), ("joined", pa.date32())])
+    orders = pa.table({
+        "order_id": [11, 12, 13, 14],
+        "customer": pa.array([(42, "Lin", date(1969, 12, 31)), None,
+                              (43, None, None), (42, "Lin", date(2024, 2, 29))], type=buyer),
+        "items": pa.array([[(1,), None, (3,)], [], None, [(1,)]], type=pa.list_(item)),
+        "by_code": pa.array([[(4, (8,)), (1, None)], None, [], [(4, (8,))]],
+                            type=pa.map_(pa.int32(), item)),
+    })
+    save("nested", annotate(write(orders, dictionary_key_size_threshold=1.0),
+                            {i: i for i in range(1, 13)}))
+
+    from stripes import timestamp
+    types = [root(b"id", b"buyer"), scalar(4, 1),
+             {**root(b"number", b"us", b"ns", b"fixed", b"uuid", ids=[3, 4, 5, 6, 7]),
+              **scalar(12, 2)},
+             scalar(3, 3), scalar(9, 4), scalar(18, 5, **{"timestamp-unit": "NANOS"}),
+             scalar(8, 6, **{"binary-type": "FIXED", "length": 16}),
+             scalar(8, 7, **{"binary-type": "UUID"})]
+    for encoding in range(4):
+        streams = [(1, 1, literals([11, 12, 13, 14])), (2, 0, b"\xff\xb0"),
+                   (3, 1, literals([1, 2, 3]))]
+        streams.extend(timestamp(4, [(-1, 1000), (0, 0), (10413792000, 123456000)]))
+        streams.extend(timestamp(5, [(-1, 1000), (0, 1), (1, 500)]))
+        for col in (6, 7):
+            length = b"\x00\x10" if encoding >= 2 else b"\x00\x00\x10"
+            streams.extend([(col, 1, bytes(range(128, 144)) * 3), (col, 2, length)])
+        file(f"nested_{encoding}", types,
+             [stripe(4, [0] * 6 + [encoding] * 2, streams, b"UTC")])

@@ -159,16 +159,6 @@ pub fn flush_page_source_file_metrics(
             ProfileUnit::Unit,
             delta.batches_delivered,
         ),
-        (
-            "ConnectorFileCacheHits",
-            ProfileUnit::Unit,
-            delta.cache_hits,
-        ),
-        (
-            "ConnectorFileCacheMisses",
-            ProfileUnit::Unit,
-            delta.cache_misses,
-        ),
         ("ConnectorFileIoTime", ProfileUnit::TimeNs, delta.io_time_ns),
         (
             "ConnectorFileDecodeTime",

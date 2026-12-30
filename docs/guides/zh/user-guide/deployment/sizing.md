@@ -27,8 +27,8 @@ under the License.
 
 1. 分别取得进程可见内存 V、主机共享总额和其他服务的用量。Linux 上核实进程所在控制组及父级限制，启动日志查 `process visible memory detected`。不要根据 CPU 型号猜配额。
 2. `novarocks.runtime.mem-limit` 按字节、K/M/G/T 二进制单位或 V 的百分比解析。当前版本再乘 0.9，取整后不超过 V，得到进程上界 P。默认 90% 在上界未被截断时约为 V 的 81%。四个同机进程各自按整机默认值计算会超订。进程上界也无法代替操作系统的资源隔离。
-3. 每个 BE 独立计算预留 H、文件缓存 C 和布局池 B。`B = P − H − C`。headroom 和节点查询限制的百分比都以 P 为基数。缓存用整数字节。节点查询限制须大于零且不超过 B。实际可用池还会[随进程压力缩小](../administration/resources.md#worker-压力与进程保护)。
-4. 每个文件系统另算安装包、日志峰值、临时目录、发布时的新旧两版和空闲空间。例有 40 GiB 可用，保留 12 GiB 系统余量、8 GiB 安装和替换、四个目录各 4 GiB，剩 4 GiB。目录若跨盘逐盘重算。对象存储容量另计。这里的文件缓存占内存，不能从磁盘预算扣减。
+3. 每个 BE 独立计算预留 H 和布局池 B。`B = P − H`。headroom 和节点查询限制的百分比都以 P 为基数。节点查询限制须大于零且不超过 B。实际可用池还会[随进程压力缩小](../administration/resources.md#worker-压力与进程保护)。
+4. 每个文件系统另算安装包、日志峰值、临时目录、发布时的新旧两版和空闲空间。例有 40 GiB 可用，保留 12 GiB 系统余量、8 GiB 安装和替换、四个目录各 4 GiB，剩 4 GiB。目录若跨盘逐盘重算。对象存储容量另计。启用[磁盘缓存](../administration/resources.md#文件系统缓存)时另计各目录额度。
 
 ## 同机四进程
 
@@ -41,14 +41,6 @@ under the License.
 ```properties
 novarocks.runtime.mem-limit=5G
 novarocks.runtime.coordination-runtime-worker-threads=1
-```
-
-仅三个 BE 的 `novarocks.properties` 另加一行。
-
-<!-- example:budget be novarocks.properties -->
-
-```properties
-novarocks.runtime.cache.page-cache-capacity=536870912
 ```
 
 FE 的 `config.properties` 设置单次查询跨执行进程的用户内存和包含可撤销内存在内的总内存上限。
@@ -73,20 +65,19 @@ query.max-memory-per-node=1GB
 |---|---|---:|
 | P | 5 × 0.9 GiB | 4831838208 |
 | H | 4.5 GiB × 25% | 1207959552 |
-| C | 512 MiB | 536870912 |
-| B | 2.875 GiB | 3087007744 |
+| B | 3.375 GiB | 3623878656 |
 | 节点查询上限 | 1 GiB | 1073741824 |
 
-在本机三个 BE 的管理端口分别查看 `/metrics`。`novarocks_memory_layout_bytes` 中 process、headroom、cache、pool 四个分量与表中一致。空闲时 `novarocks_memory_pool_capacity_bytes` 也为 3087007744。FE 用全查询限制，不能从 FE 端假定有同样一个节点池。
+在本机三个 BE 的管理端口分别查看 `/metrics`。`novarocks_memory_layout_bytes` 中 process、headroom、pool 三个分量与表中一致。空闲时 `novarocks_memory_pool_capacity_bytes` 也为 3623878656。FE 用全查询限制，不能从 FE 端假定有同样一个节点池。
 
 ## 一台 FE 和三台独立 BE
 
 假设 FE 主机能使用 8 个逻辑 CPU、16 GiB 内存，每台 BE 主机能使用 16 个逻辑 CPU、32 GiB 内存。Catalog 和存储在其他机器。保留 2 个 CPU 的调度余量，进程由编排层分别配 6 和 14 个 CPU。只在与此假设相符的角色上使用下列数值。
 
-| 每台主机 | 可见内存 | 进程 P | 系统及其他进程余量 | H | C | B | 单查询节点上限 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| FE | 16 | 9 | 7 | — | — | — | — |
-| 每台 BE | 32 | 27 | 5 | 6.75 | 2 | 18.25 | 8 |
+| 每台主机 | 可见内存 | 进程 P | 系统及其他进程余量 | H | B | 单查询节点上限 |
+|---|---:|---:|---:|---:|---:|---:|
+| FE | 16 | 9 | 7 | — | — | — |
+| 每台 BE | 32 | 27 | 5 | 6.75 | 20.25 | 8 |
 
 表中单位均为 GiB。每台 BE 的 P 由 30 × 0.9 得到。三个节点的查询节点上限之和为 24 GiB，FE 将该查询用户内存限制在 18 GiB，含可撤销部分共 24 GiB。流量倾斜时单台 BE 仍可能先触发 8 GiB。不能把集群上限当作某台 BE 可用的额外容量。
 
@@ -107,7 +98,6 @@ query.max-total-memory=24GB
 ```properties
 novarocks.runtime.mem-limit=30G
 novarocks.runtime.coordination-runtime-worker-threads=2
-novarocks.runtime.cache.page-cache-capacity=2147483648
 ```
 
 ```properties
@@ -115,14 +105,14 @@ memory.heap-headroom-per-node=25%
 query.max-memory-per-node=8GB
 ```
 
-上述大主机数值是算例。把同一 BE 配置复制到只看见 24 GiB 的进程，27 GiB 会截为 24 GiB，H 变为 6 GiB，B 为 16 GiB。即使预检成功也没有验到 32 GiB 主机的容量。预检中的 mem-limit 可保留输入字符串，要看归一的预留字节和启动后实际布局。
+上述大主机数值是算例。把同一 BE 配置复制到只看见 24 GiB 的进程，27 GiB 会截为 24 GiB，H 变为 6 GiB，B 为 18 GiB。即使预检成功也没有验到 32 GiB 主机的容量。预检中的 mem-limit 可保留输入字符串，要看归一的预留字节和启动后实际布局。
 
 ## 从预检到真实查询
 
 先备份目录，按[分角色预检](../configuration/lookup.md#声明角色和允许设置的角色)逐个检查。用同机配置的副本验证以下差异。
 
 - 把节点查询上限放到 FE，得到 `unfulfilled-protection`。从 FE 删去这一行。
-- BE 将 1GB 改成 3GB，超过 2.875 GiB，返回 `preparation-error`。只在副本将缓存改为 0，池变为 3.375 GiB，3GB 可以通过。对照后恢复原两项，禁止在配置文件里保留重复键。
+- BE 将 1GB 改成 4GB，超过 3.375 GiB，返回 `preparation-error`。在配置副本改成 3GB 可通过，对照后恢复原值。
 
 静态配置重启对应角色才生效。检查[线程设置](../configuration/runtime-keys.md#novarocksruntimecoordination-runtime-worker-threads)、进程可见量和每个节点的指标后，在独占可写 REST Schema 中用新表执行下列语句。第四句是受控的失败例，请单独执行。
 

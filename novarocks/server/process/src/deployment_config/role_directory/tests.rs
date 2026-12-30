@@ -518,30 +518,34 @@ fn alias_conflicts_and_sidecar_wrong_domain_are_rejected() {
 // Inject the reference before runtime projection so neither the test process
 // environment nor another role can supply a public value.
 #[test]
-fn worker_file_cache_redacts_the_input_derived_pool_and_conflict() {
+fn worker_headroom_redacts_the_input_derived_pool_and_conflict() {
     use crate::app_config::{NovaRocksConfig, role_settings::apply_runtime_and_state};
-    const KEY: &str = "novarocks.runtime.cache.page-cache-capacity";
+    const KEY: &str = "memory.heap-headroom-per-node";
     let temp = tempfile::tempdir().unwrap();
     let cwd = temp.path().canonicalize().unwrap();
-    fs::write(cwd.join("config.properties"), "coordinator=false\n").unwrap();
     fs::write(
-        cwd.join("novarocks.properties"),
-        format!("novarocks.runtime.mem-limit=1200000000B\n{KEY}=${{ENV:CACHE_BYTES}}\n"),
+        cwd.join("config.properties"),
+        format!("coordinator=false\n{KEY}=${{ENV:HEADROOM_BYTES}}\n"),
     )
     .unwrap();
-    for bytes in ["67108864", "922222222"] {
+    fs::write(
+        cwd.join("novarocks.properties"),
+        "novarocks.runtime.mem-limit=1200000000B\n",
+    )
+    .unwrap();
+    for bytes in ["67108864B", "922222222B"] {
         let mut input =
             RoleDirectory::read_with_env(&cwd, &cwd, &cwd, ClusterRole::Worker, true, move |key| {
-                assert_eq!(key, "CACHE_BYTES");
+                assert_eq!(key, "HEADROOM_BYTES");
                 Some(OsString::from(bytes))
             })
             .unwrap();
         let mut config = NovaRocksConfig::default();
         config.cluster.role = ClusterRole::Worker;
         let result = apply_runtime_and_state(&mut input, &mut config);
-        if bytes == "67108864" {
+        if bytes == "67108864B" {
             result.unwrap();
-            assert!(config.runtime.cache.private_cache_budget);
+
             for property in [KEY, "novarocks.effective.memory.pool-capacity-bytes"] {
                 let row = input
                     .report_mut()
@@ -553,7 +557,7 @@ fn worker_file_cache_redacts_the_input_derived_pool_and_conflict() {
             }
         } else {
             let error = result.unwrap_err().to_string();
-            assert!(error.contains("page-cache-capacity"), "{error}");
+            assert!(error.contains("heap headroom"), "{error}");
             assert!(!error.contains(bytes));
         }
     }

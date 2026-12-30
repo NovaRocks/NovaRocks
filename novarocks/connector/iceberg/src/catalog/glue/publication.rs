@@ -82,7 +82,7 @@ impl GlueCatalog {
     }
 }
 
-fn rejected(failure: Failure) -> Evidence {
+pub(super) fn rejected(failure: Failure) -> Evidence {
     let kind = match failure.code.as_str() {
         "AlreadyExistsException" => Kind::AlreadyExists,
         "EntityNotFoundException" => Kind::NotFound,
@@ -110,7 +110,7 @@ fn rejected(failure: Failure) -> Evidence {
     }
 }
 
-fn not_sent(error: ConnectorError) -> CatalogSendCompletion {
+pub(super) fn not_sent(error: ConnectorError) -> CatalogSendCompletion {
     CatalogSendCompletion::evidence(Evidence::NotSent {
         failure: MutationFailure::from_connector(error),
     })
@@ -289,14 +289,19 @@ impl PreparedCatalogSend for Publication {
                     })
                     .await;
                 if let Err(e) = result {
-                    if e.uncertain {
-                        if !client
+                    let observed = if e.uncertain || e.code == "AlreadyExistsException" {
+                        client
                             .owns_candidate(&namespace, &name, &candidate, &binding)
                             .await
-                        {
-                            return CatalogSendCompletion::evidence(rejected(e));
-                        }
                     } else {
+                        Some(false)
+                    };
+                    if observed.is_none() || (e.uncertain && observed != Some(true)) {
+                        let mut unknown = e;
+                        unknown.uncertain = true;
+                        return CatalogSendCompletion::evidence(rejected(unknown));
+                    }
+                    if observed == Some(false) {
                         discard(&binding, &candidate).await;
                         if e.code == "AlreadyExistsException" && no_op_if_exists {
                             return applied(CommitProof::no_op());
@@ -323,20 +328,20 @@ impl GlueClient {
         name: &str,
         candidate: &create::InitialTable,
         binding: &IcebergReadBinding,
-    ) -> bool {
-        let Ok(record) = self.get_table(&namespace.namespace, name).await else {
-            return false;
-        };
+    ) -> Option<bool> {
+        let record = self.get_table(&namespace.namespace, name).await.ok()?;
         if !read::is_iceberg(&record) {
-            return false;
+            return Some(false);
         }
-        let Some(location) = read::metadata_location(&record) else {
-            return false;
-        };
-        location == candidate.metadata_location
-            || read::read_metadata(location, binding.clone())
-                .await
-                .is_ok_and(|m| m.uuid() == candidate.metadata.uuid())
+        let location = read::metadata_location(&record)?;
+        Some(
+            location == candidate.metadata_location
+                || read::read_metadata(location, binding.clone())
+                    .await
+                    .ok()?
+                    .uuid()
+                    == candidate.metadata.uuid(),
+        )
     }
 }
 

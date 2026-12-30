@@ -26,9 +26,10 @@ use novarocks_iceberg::catalog_config::declarations::{
     REST_SECURITY, S3_ENABLED, STORAGE_PROTOCOL,
 };
 use novarocks_iceberg::catalog_config::{
-    IcebergCatalogDefinitionValue, IcebergCatalogReference, IcebergCatalogTemplateSegment,
-    IcebergEcsStorageScopes, IcebergRestCredentialOrigins, IcebergSensitiveTemplateSegment,
-    REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY, static_iceberg_catalog_version,
+    IcebergCacheConfig, IcebergCachePolicy, IcebergCatalogDefinitionValue, IcebergCatalogReference,
+    IcebergCatalogTemplateSegment, IcebergEcsStorageScopes, IcebergRestCredentialOrigins,
+    IcebergSensitiveTemplateSegment, REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY,
+    static_iceberg_catalog_version,
 };
 
 use super::catalog_files::CatalogFiles;
@@ -68,12 +69,12 @@ impl PreparedIcebergDeclaration {
         &self,
         inputs: &IcebergRoleInputs,
         role: novarocks_cluster_types::ClusterRole,
-    ) -> Result<novarocks_iceberg::catalog_config::IcebergCacheConfig> {
-        let config = novarocks_iceberg::catalog_config::IcebergCacheConfig::parse(|key| {
-            inputs.for_connector(key).map(|text| text.value)
-        })
-        .map_err(anyhow::Error::msg)?;
-        config.select(role).map_err(|reason| {
+        has_disk: bool,
+    ) -> Result<(IcebergCacheConfig, IcebergCachePolicy)> {
+        let config =
+            IcebergCacheConfig::parse(|key| inputs.for_connector(key).map(|text| text.value))
+                .map_err(anyhow::Error::msg)?;
+        let policy = config.select(role, has_disk).map_err(|reason| {
             match self.properties.get(iceberg::FS_CACHE_ENABLED) {
                 Some(entry) => {
                     anyhow::anyhow!("{}:{} {reason}", entry.source.display(), entry.line)
@@ -81,7 +82,7 @@ impl PreparedIcebergDeclaration {
                 None => anyhow::Error::msg(reason),
             }
         })?;
-        Ok(config)
+        Ok((config, policy))
     }
 
     pub fn declares_property(&self, canonical_key: &str) -> bool {

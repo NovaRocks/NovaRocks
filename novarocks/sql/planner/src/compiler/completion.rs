@@ -56,10 +56,11 @@ use crate::planning::dml::DmlStatisticsEvidence;
 // Design: ADR-0374 (docs/adr/ADR-0374-keep-sql-completion-independent-of-estimated-batch-bytes.md)
 /// UEA-4 completion limits shared by every physical-plan producer.
 pub const DEFAULT_COMPLETION_LIMITS: CompletionLimits = CompletionLimits {
-    // Eight fixed phases: initial catalog, relation policies, read authorization,
-    // table changes, sequence arguments, MV discovery, statistics, and connector inputs.
+    // Ten fixed phases: initial catalog, relation policies, read authorization,
+    // table changes, sequence arguments, MV discovery, statistics,
+    // unary relations, selected joins and final connector inputs.
     // Catalog follow-ups that discover new dependencies are counted separately.
-    max_rounds: 8,
+    max_rounds: 10,
     max_distinct_needs: 4096,
 };
 
@@ -116,6 +117,7 @@ pub enum NeedKind {
     CatalogRelation,
     Statistics,
     MaterializedView,
+    ConnectorRelation,
     ConnectorRead,
     ConnectorInputs,
 }
@@ -321,12 +323,21 @@ impl CatalogRelationNeed {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StatisticsNeed {
+    join_estimate: bool,
     id: CompileNeedId,
     binding: SqlTableBindingId,
     metrics: Box<[StatisticsMetric]>,
 }
 
 impl StatisticsNeed {
+    pub(super) fn with_join_estimate(mut self, enabled: bool) -> Self {
+        self.join_estimate = enabled;
+        self
+    }
+    pub fn needs_join_estimate(&self) -> bool {
+        self.join_estimate
+    }
+
     pub(super) fn try_new(
         id: CompileNeedId,
         binding: SqlTableBindingId,
@@ -346,6 +357,7 @@ impl StatisticsNeed {
             });
         }
         Ok(Self {
+            join_estimate: false,
             id,
             binding,
             metrics,
@@ -722,9 +734,48 @@ impl fmt::Debug for ConnectorReadPredicateNeed {
     }
 }
 
+/// One post-order proposal. Inputs can refer to an earlier accepted
+/// relation in this batch or in the previous planning phase.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RelationRequest {
+    Base {
+        read: Box<ConnectorReadNeed>,
+        estimate: novarocks_connector_types::relation::RelationEstimate,
+    },
+    Apply {
+        inputs: Vec<CompileNeedId>,
+        proposal: novarocks_connector_types::relation::RelationProposal,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConnectorRelationNeed {
+    pub id: CompileNeedId,
+    pub request: RelationRequest,
+}
+
+#[derive(Clone, Debug)]
+pub struct ConnectorRelationFact {
+    pub id: CompileNeedId,
+    pub guarantee: Option<novarocks_connector_types::relation::RelationGuarantee>,
+    pub estimate: novarocks_connector_types::relation::RelationEstimate,
+}
+
+impl ConnectorRelationFact {
+    pub fn declined(need: &ConnectorRelationNeed) -> Self {
+        Self {
+            id: need.id,
+            guarantee: None,
+            estimate: Default::default(),
+        }
+    }
+}
+
 /// Static connector negotiation input. No runtime connector capability enters it.
 #[derive(Clone, PartialEq)]
 pub struct ConnectorReadNeed {
+    pub(super) selected_relation: Option<CompileNeedId>,
+    allow_dynamic_filters: bool,
     id: CompileNeedId,
     occurrence: ConnectorReadOccurrenceId,
     binding: SqlTableBindingId,
@@ -785,8 +836,21 @@ impl ConnectorReadNeed {
             filter,
             predicates,
             limit,
+            selected_relation: None,
+            allow_dynamic_filters: true,
             split_samples: Box::default(),
         })
+    }
+
+    pub fn selected_relation(&self) -> Option<CompileNeedId> {
+        self.selected_relation
+    }
+    pub fn allows_dynamic_filters(&self) -> bool {
+        self.allow_dynamic_filters
+    }
+    pub(super) fn with_dynamic_filters(mut self, enabled: bool) -> Self {
+        self.allow_dynamic_filters = enabled;
+        self
     }
 
     pub(super) fn with_split_samples(mut self, ratios: &[f64]) -> Self {
@@ -1250,6 +1314,7 @@ pub enum SqlNeedBatch {
     CatalogRelations(Box<[CatalogRelationNeed]>),
     Statistics(Box<[StatisticsNeed]>),
     MaterializedViews(Box<[MaterializedViewNeed]>),
+    ConnectorRelations(Box<[ConnectorRelationNeed]>),
     ConnectorReads(Box<[ConnectorReadNeed]>),
     ConnectorInputs {
         reads: Box<[ConnectorReadNeed]>,
@@ -1266,6 +1331,7 @@ impl SqlNeedBatch {
             Self::CatalogRelations(_) => NeedKind::CatalogRelation,
             Self::Statistics(_) => NeedKind::Statistics,
             Self::MaterializedViews(_) => NeedKind::MaterializedView,
+            Self::ConnectorRelations(_) => NeedKind::ConnectorRelation,
             Self::ConnectorReads(_) => NeedKind::ConnectorRead,
             Self::ConnectorInputs { .. } => NeedKind::ConnectorInputs,
         }
@@ -1279,6 +1345,7 @@ impl SqlNeedBatch {
             Self::CatalogRelations(needs) => needs.len(),
             Self::Statistics(needs) => needs.len(),
             Self::MaterializedViews(needs) => needs.len(),
+            Self::ConnectorRelations(batch) => batch.len(),
             Self::ConnectorReads(needs) => needs.len(),
             Self::ConnectorInputs {
                 reads,
@@ -1301,6 +1368,7 @@ impl SqlNeedBatch {
             Self::CatalogRelations(needs) => Box::new(needs.iter().map(CatalogRelationNeed::id)),
             Self::Statistics(needs) => Box::new(needs.iter().map(StatisticsNeed::id)),
             Self::MaterializedViews(needs) => Box::new(needs.iter().map(MaterializedViewNeed::id)),
+            Self::ConnectorRelations(batch) => Box::new(batch.iter().map(|r| r.id)),
             Self::ConnectorReads(needs) => Box::new(needs.iter().map(ConnectorReadNeed::id)),
             Self::ConnectorInputs {
                 reads,
@@ -1791,6 +1859,7 @@ fn catalog_lookup_target_matches_table(
 
 #[derive(Debug)]
 pub struct StatisticsFact {
+    pub(super) statement_estimate: Option<novarocks_connector_types::StatementEstimate>,
     id: CompileNeedId,
     binding: SqlTableBindingId,
     metrics: Box<[StatisticsMetric]>,
@@ -1798,6 +1867,14 @@ pub struct StatisticsFact {
 }
 
 impl StatisticsFact {
+    pub fn with_statement_estimate(
+        mut self,
+        estimate: Option<novarocks_connector_types::StatementEstimate>,
+    ) -> Self {
+        self.statement_estimate = estimate;
+        self
+    }
+
     pub fn try_new(
         need: &StatisticsNeed,
         metrics: impl Into<Box<[StatisticsMetric]>>,
@@ -1820,6 +1897,7 @@ impl StatisticsFact {
         Ok(Self {
             id: need.id,
             binding: need.binding,
+            statement_estimate: None,
             metrics,
             evidence,
         })
@@ -2269,6 +2347,7 @@ pub enum SqlFactBatch {
     CatalogRelations(Box<[CatalogRelationFact]>),
     Statistics(Box<[StatisticsFact]>),
     MaterializedViews(Box<[MaterializedViewFact]>),
+    ConnectorRelations(Box<[ConnectorRelationFact]>),
     ConnectorReads(Box<[ConnectorReadFact]>),
     ConnectorInputs {
         reads: Box<[ConnectorReadFact]>,
@@ -2285,6 +2364,7 @@ impl SqlFactBatch {
             Self::CatalogRelations(_) => NeedKind::CatalogRelation,
             Self::Statistics(_) => NeedKind::Statistics,
             Self::MaterializedViews(_) => NeedKind::MaterializedView,
+            Self::ConnectorRelations(_) => NeedKind::ConnectorRelation,
             Self::ConnectorReads(_) => NeedKind::ConnectorRead,
             Self::ConnectorInputs { .. } => NeedKind::ConnectorInputs,
         }
@@ -2298,6 +2378,7 @@ impl SqlFactBatch {
             Self::CatalogRelations(facts) => facts.len(),
             Self::Statistics(facts) => facts.len(),
             Self::MaterializedViews(facts) => facts.len(),
+            Self::ConnectorRelations(batch) => batch.len(),
             Self::ConnectorReads(facts) => facts.len(),
             Self::ConnectorInputs {
                 reads,
@@ -2316,6 +2397,7 @@ impl SqlFactBatch {
             Self::CatalogRelations(facts) => Box::new(facts.iter().map(CatalogRelationFact::id)),
             Self::Statistics(facts) => Box::new(facts.iter().map(StatisticsFact::id)),
             Self::MaterializedViews(facts) => Box::new(facts.iter().map(MaterializedViewFact::id)),
+            Self::ConnectorRelations(batch) => Box::new(batch.iter().map(|r| r.id)),
             Self::ConnectorReads(facts) => Box::new(facts.iter().map(ConnectorReadFact::id)),
             Self::ConnectorInputs {
                 reads,
@@ -2532,6 +2614,7 @@ pub(crate) enum CompilerContinuation {
     Catalog(Box<super::SqlCatalogCompletionState>),
     Statistics(Box<super::SqlStatisticsCompletionState>),
     MaterializedView(Box<super::SqlPostAnalysisState>),
+    ConnectorRelation(Box<super::completion_driver::relations::Pending>),
     ConnectorRead(Box<super::SqlConnectorReadCompletionState>),
     #[cfg(test)]
     Test(NeedKind),
@@ -2858,6 +2941,10 @@ impl SqlCompiler {
             (CompilerContinuation::Catalog(state), SqlFactBatch::CatalogRelations(facts)) => {
                 super::resume_catalog(*state, facts, control)?
             }
+            (
+                CompilerContinuation::ConnectorRelation(state),
+                SqlFactBatch::ConnectorRelations(facts),
+            ) => state.resume(facts, control)?,
             (CompilerContinuation::Statistics(state), SqlFactBatch::Statistics(facts)) => {
                 super::resume_statistics(*state, facts, control)?
             }
@@ -2904,6 +2991,7 @@ impl CompilerContinuation {
             Self::Catalog(_) => NeedKind::CatalogRelation,
             Self::Statistics(_) => NeedKind::Statistics,
             Self::MaterializedView(_) => NeedKind::MaterializedView,
+            Self::ConnectorRelation(_) => NeedKind::ConnectorRelation,
             Self::ConnectorRead(state) => state.kind(),
             #[cfg(test)]
             Self::Test(kind) => *kind,
@@ -3675,6 +3763,37 @@ fn validate_fact_semantics(
                 }
             }
         }
+        (SqlNeedBatch::ConnectorRelations(needs), SqlFactBatch::ConnectorRelations(facts)) => {
+            let expected = needs
+                .iter()
+                .map(|n| (n.id, &n.request))
+                .collect::<BTreeMap<_, _>>();
+            let accepted = facts
+                .iter()
+                .filter_map(|f| f.guarantee.as_ref().map(|g| (f.id, g)))
+                .collect::<BTreeMap<_, _>>();
+            for (&id, guarantee) in &accepted {
+                let valid = match &expected[&id] {
+                    RelationRequest::Base { .. } => matches!(
+                        guarantee,
+                        novarocks_connector_types::relation::RelationGuarantee::Exact
+                    ),
+                    RelationRequest::Apply { inputs, proposal } => {
+                        guarantee.validates(&proposal.operation)
+                            && inputs.iter().all(|input| {
+                                !expected.contains_key(input)
+                                    || accepted.get(input).is_some_and(|g| g.complete())
+                            })
+                    }
+                };
+                if !valid {
+                    return Err(CompletionProtocolError::InvalidFact {
+                        id,
+                        reason: "invalid connector relation guarantee",
+                    });
+                }
+            }
+        }
         (SqlNeedBatch::ConnectorReads(needs), SqlFactBatch::ConnectorReads(facts)) => {
             let expected = needs
                 .iter()
@@ -4082,6 +4201,14 @@ pub mod fixtures {
         referenced_relations: impl Into<Box<[TableIdentity]>>,
     ) -> Result<MaterializedViewNeed, CompletionProtocolError> {
         MaterializedViewNeed::try_new(CompileNeedId::new(id), referenced_relations)
+    }
+
+    pub fn select_relation_for_read(mut need: ConnectorReadNeed, id: u32) -> ConnectorReadNeed {
+        need.selected_relation = Some(CompileNeedId::new(id));
+        for column in need.columns.iter_mut() {
+            column.relation_column_index = Some(column.ordinal);
+        }
+        need
     }
 
     pub fn connector_read_need(

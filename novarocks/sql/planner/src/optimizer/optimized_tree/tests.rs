@@ -36,6 +36,8 @@ fn physical_node_carries_execution_properties() {
             output_property: crate::optimizer::property::PhysicalPropertySet::broadcast(),
             child_output_properties: vec![crate::optimizer::property::PhysicalPropertySet::any()],
             join_distribution: Some(JoinExecutionDistribution::Broadcast),
+            split_origin: None,
+            enforcer: false,
             scalar_arena: None,
         },
     };

@@ -131,6 +131,7 @@ struct UnionKey {
 }
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct DecodeKey {
+    live: Option<([u8; 16], i64)>,
     address: DeleteContentAddress,
     format: DeleteFormat,
     size: u64,

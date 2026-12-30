@@ -238,7 +238,8 @@ impl StorageFactory for IcebergFileSystemFactory {
             )
         })?;
         Ok(Arc::new(IcebergFsStorage {
-            immutable_metadata: self.immutable_metadata && binding.metadata_store().is_some(),
+            immutable_metadata: self.immutable_metadata
+                && (binding.metadata_store().is_some() || binding.disk_enabled()),
             input: None,
             binding: Some(binding),
             admission: self.admission.clone(),
@@ -431,7 +432,7 @@ impl Storage for IcebergFsStorage {
         let _io = optional_io_permit(self.admission.as_ref()).await?;
         let input = self.prepared_input(path).await?;
         let (access, relative_path) = match &input {
-            Some(prepared) => (prepared.access.clone(), prepared.relative()?.to_owned()),
+            Some(prepared) => (prepared.access().clone(), prepared.relative()?.to_owned()),
             None => self.resolve_path("reader", path).await?,
         };
         self.check_read_active("reader")?;

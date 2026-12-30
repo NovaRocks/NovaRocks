@@ -136,6 +136,8 @@ pub struct SessionOptimizerSettings {
     /// Session override for transparent MV query rewrite.
     /// `None` means the default (enabled).
     pub enable_materialized_view_rewrite: Option<bool>,
+    /// Optional connector work only. Reading the requested columns remains mandatory.
+    pub allow_pushdown_into_connectors: Option<bool>,
     /// Session override for connector static predicate pushdown.
     /// `None` means the default (enabled). This controls only whether Core
     /// offers static predicates to a connector; it never changes residual
@@ -189,6 +191,7 @@ impl SessionOptimizerSettings {
             ),
             enable_global_runtime_filter: Some(empty.global_runtime_filter_enabled()),
             enable_materialized_view_rewrite: Some(empty.mv_rewrite_enabled()),
+            allow_pushdown_into_connectors: Some(empty.connector_pushdown_enabled()),
             enable_connector_static_predicate_pushdown: Some(
                 empty.connector_static_predicate_pushdown_enabled(),
             ),
@@ -216,14 +219,20 @@ impl SessionOptimizerSettings {
         self.enable_materialized_view_rewrite.unwrap_or(true)
     }
 
+    pub fn connector_pushdown_enabled(&self) -> bool {
+        self.allow_pushdown_into_connectors.unwrap_or(true)
+    }
+
     /// Return the frozen connector static-predicate admission policy.
     ///
     /// This controls only whether application scan preparation offers static
     /// predicates to a connector; SQL and Core always retain residual
     /// predicate evaluation.
     pub fn connector_static_predicate_pushdown_enabled(&self) -> bool {
-        self.enable_connector_static_predicate_pushdown
-            .unwrap_or(true)
+        self.connector_pushdown_enabled()
+            && self
+                .enable_connector_static_predicate_pushdown
+                .unwrap_or(true)
     }
 }
 

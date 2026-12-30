@@ -111,7 +111,6 @@ struct Candidate {
     sequence: i64,
 }
 struct Group {
-    #[cfg(novarocks_dev_controls)]
     decode: DecodeKey,
     delete: IcebergDeleteFile,
     applications: Vec<Candidate>,
@@ -125,7 +124,6 @@ struct Target {
 
 // Design: ADR-0347 (docs/adr/ADR-0347-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md)
 struct PhysicalRead {
-    #[cfg(novarocks_dev_controls)]
     decode: DecodeKey,
     context: FileReadContext,
     binding: IcebergReadBinding,
@@ -255,7 +253,13 @@ impl PhysicalRead {
         let result = async {
             let access = self
                 .binding
-                .resolve_access_for_locations_async([delete.path()], &self.context)
+                .resolve_file_input(
+                    delete.path(),
+                    &self.context,
+                    self.decode
+                        .live
+                        .map(|(uuid, id)| novarocks_fs::FileReference::Snapshot(uuid, id)),
+                )
                 .await?;
             let spec = physical_delete_spec(&delete)?;
             #[cfg(test)]
@@ -371,7 +375,6 @@ impl DeleteManager {
         let mut context = self.context.clone();
         context.turn = Some(Arc::new(current_turn));
         let read = PhysicalRead {
-            #[cfg(novarocks_dev_controls)]
             decode: group.decode,
             context,
             binding: self.binding.clone(),
@@ -417,6 +420,7 @@ impl DeleteManager {
         let mut pending = Pending::new();
         let mut joined = Joined::new();
         for side in sides {
+            let uuid = *side.domain.endpoint().table_uuid().as_bytes();
             let domain = {
                 let mut state = self.state.lock().map_err(|e| corrupt(e.to_string()))?;
                 let next = state.domains.len();
@@ -434,6 +438,7 @@ impl DeleteManager {
                 };
                 let target = group.is_none().then(|| Arc::from(split.path()));
                 let decode = DecodeKey {
+                    live: delete.added_snapshot_id().map(|id| (uuid, id)),
                     address: fact.address().clone(),
                     format: fact.read().format,
                     size: fact.read().file_size,
@@ -484,7 +489,6 @@ impl DeleteManager {
                 };
                 let entry = *index.entry(decode).or_insert_with_key(|_decode| {
                     groups.push(Group {
-                        #[cfg(novarocks_dev_controls)]
                         decode: _decode.clone(),
                         delete,
                         applications: Vec::new(),
@@ -548,6 +552,7 @@ impl DeleteManager {
         application_key: ApplicationKey,
         sizing: ReaderSizing,
     ) -> Result<Bitmap, ConnectorError> {
+        let live = decode_key.live;
         let (decode, application) = {
             let mut state = self.state.lock().map_err(|e| corrupt(e.to_string()))?;
             let decode = state.decodes.entry(decode_key).or_default().clone();
@@ -572,9 +577,12 @@ impl DeleteManager {
                             async move {
                                 loaded.attempted.fetch_add(1, Ordering::Relaxed);
                                 let access = binding
-                                    .resolve_access_for_locations_async(
-                                        [delete.path()],
+                                    .resolve_file_input(
+                                        delete.path(),
                                         &load_context,
+                                        live.map(|(uuid, id)| {
+                                            novarocks_fs::FileReference::Snapshot(uuid, id)
+                                        }),
                                     )
                                     .await?;
                                 let spec = physical_delete_spec(&delete)?;

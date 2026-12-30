@@ -89,7 +89,6 @@ impl IngressFixture {
             .unwrap_or_else(crate::runtime::execution_runtime::test_execution_runtime);
         Arc::new(RuntimeState::new(
             state.query_options().cloned(),
-            state.cache_options().cloned(),
             None,
             Some(UniqueId::new(946801, 946802)),
             Some(runtime),

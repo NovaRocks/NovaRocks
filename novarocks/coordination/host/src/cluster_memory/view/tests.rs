@@ -35,8 +35,7 @@ fn cluster_memory_report_couples_effective_capacity_with_its_original_balance() 
     use std::num::NonZeroUsize;
 
     const G: u64 = 1024 * MIB;
-    let layout =
-        WorkerMemoryLayout::with_cache_budget(16 * G, Some(4 * G), Some(10 * G), 2 * G).unwrap();
+    let layout = WorkerMemoryLayout::new(16 * G, Some(6 * G), Some(10 * G)).unwrap();
     let manager = LocalMemoryManager::from_worker_layout(layout).unwrap();
     let query = manager.open_query(ExternalRef::new(1, 2), None).unwrap();
     let context = query

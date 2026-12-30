@@ -60,7 +60,6 @@ impl Fixture {
         let source = error.task_identity().expect("original Task owner");
         let state = RuntimeState::new(
             None,
-            None,
             Some(source.query_execution_id().query_id()),
             Some(UniqueId::new(1, 2)),
             Some(runtime),

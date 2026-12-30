@@ -97,6 +97,7 @@ pub struct IcebergCacheConfig {
 pub enum IcebergCachePolicy {
     Direct,
     MetadataMemory,
+    Disk,
 }
 
 impl IcebergCacheConfig {
@@ -125,12 +126,12 @@ impl IcebergCacheConfig {
         })
     }
 
-    /// Every role loads a memory manager. No role provides a disk manager yet.
-    pub fn select(self, role: ClusterRole) -> Result<IcebergCachePolicy, String> {
+    /// Each role checks its own manager, even when the configured TTL is zero.
+    pub fn select(self, role: ClusterRole, has_disk: bool) -> Result<IcebergCachePolicy, String> {
         if self.file_system_enabled {
-            return Err(
-                "fs.cache.enabled requires a disk cache manager, which is not supported".into(),
-            );
+            return has_disk.then_some(IcebergCachePolicy::Disk).ok_or_else(|| {
+                "fs.cache.enabled requires a local alluxio cache manager".to_owned()
+            });
         }
         if self.metadata_enabled && role == ClusterRole::Coordinator {
             Ok(IcebergCachePolicy::MetadataMemory)

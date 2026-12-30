@@ -25,7 +25,6 @@ pub fn test_process_memory() -> crate::worker_metrics::ProcessMemoryObservation 
         pressure: None,
         memory_pool: None,
         file_system_cache: None,
-        file_cache: Arc::new(|| crate::worker_metrics::FileCacheSnapshot::Disabled),
         allocator: "test",
         allocator_settings: Vec::new(),
         visible_memory: None,

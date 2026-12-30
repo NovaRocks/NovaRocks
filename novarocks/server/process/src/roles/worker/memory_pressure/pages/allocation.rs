@@ -102,7 +102,6 @@ impl Layout {
             || !jem.is_power_of_two()
             || page as u64 != window.page_bytes
             || layout.process_bound_bytes() != window.process_bytes
-            || layout.cache_budget_bytes() != 0
             || window.chunks.is_empty()
         {
             return Err(invalid("incompatible Worker page sizes or memory layout"));

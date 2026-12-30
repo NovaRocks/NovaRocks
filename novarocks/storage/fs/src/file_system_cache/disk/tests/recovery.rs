@@ -199,7 +199,7 @@ fn restart_and_hits_preserve_the_original_expiration() {
             UNIX_EPOCH + Duration::from_secs(time.load(Ordering::Relaxed))
         })
         .unwrap();
-        Recovery::new().run([&dir]).unwrap();
+        Recovery::new().run_if([&dir], || true).unwrap();
         dir
     };
     {
@@ -280,9 +280,9 @@ fn pressure_interrupts_an_inventory_between_directories() {
             recovery.suspend(&dirs, false);
         }
     });
-    recovery.run(pass).unwrap();
+    recovery.run_if(pass, || true).unwrap();
     assert!(dirs.iter().all(|dir| !dir.ready()));
-    recovery.run(&dirs).unwrap();
+    recovery.run_if(&dirs, || true).unwrap();
     assert!(dirs.iter().all(|dir| dir.ready()));
 }
 
@@ -303,4 +303,57 @@ fn a_failed_inventory_can_retry_without_blocking_other_directories() {
     store.recover().unwrap();
     assert!(store.snapshot()[0].ready);
     assert!(store.read(key(4), 4, 0, &mut [0; 4]));
+}
+
+#[test]
+fn pressure_recovery_waits_for_clearance_and_never_reopens_stopped_directories() {
+    let root = tempfile::tempdir().unwrap();
+    let store = DiskStore::open(config(&root, &[65536])).unwrap();
+    store.recover().unwrap();
+    assert!(store.snapshot()[0].ready);
+    store.set_pressure(true);
+    store.recover().unwrap();
+    assert!(!store.snapshot()[0].ready);
+    store.set_pressure(false);
+    assert!(store.snapshot()[0].ready);
+    store.set_pressure(true);
+    store.stop();
+    store.set_pressure(false);
+    assert!(!store.snapshot()[0].ready);
+}
+
+#[test]
+fn denied_index_growth_releases_entries_without_losing_published_bytes() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = Directory::open(root.path(), 16, Duration::from_secs(300)).unwrap();
+    let recovery = Recovery::new();
+    recovery.run_if([&dir], || true).unwrap();
+    for slot in [0, 1] {
+        let fill = dir.reserve(key(slot), 4).unwrap();
+        assert!(fill.write(0, b"data"));
+        if slot == 1 {
+            assert_eq!(dir.snapshot().entries, 1);
+            dir.deny_next_growth();
+        }
+        fill.complete(0..4);
+    }
+    let suspended = dir.snapshot();
+    assert_eq!((suspended.entries, suspended.index_capacity), (0, 0));
+    assert_eq!((suspended.used, suspended.reserved), (8, 0));
+    assert_eq!(suspended.fill_failures, 1);
+    assert!(!suspended.ready);
+    assert!(dir.reserve(key(2), 4).is_none());
+    dir.deny_next_growth();
+    assert_eq!(
+        recovery.run_if([&dir], || true).unwrap_err().kind(),
+        std::io::ErrorKind::OutOfMemory
+    );
+    assert!(!dir.ready());
+    recovery.run_if([&dir], || true).unwrap();
+    assert_eq!(dir.snapshot().entries, 2);
+    for slot in [0, 1] {
+        let mut bytes = [0; 4];
+        assert!(dir.read(key(slot), 4, 0, &mut bytes));
+        assert_eq!(&bytes, b"data");
+    }
 }

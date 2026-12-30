@@ -276,15 +276,6 @@ mod tests {
         settings
             .set_runtime_filter_wait_timeout_ms(3)
             .expect("positive timeout is valid");
-        for (read, fill) in [(true, true), (true, false), (false, true), (false, false)] {
-            let mut permissions = settings.clone();
-            permissions.set_enable_scan_datacache(read);
-            permissions.set_enable_populate_datacache(fill);
-            let options = query_options_from_session_settings(&permissions);
-            assert_eq!(options.cache.enable_scan_datacache, read);
-            assert_eq!(options.cache.enable_populate_datacache, fill);
-        }
-
         let options = query_options_from_session_settings(&settings);
         let proto = novarocks_coordinator_rpc::query_options::encode_query_options(&options);
 
@@ -293,8 +284,6 @@ mod tests {
         assert_eq!(proto.task_concurrency, Some(4));
         assert_eq!(proto.runtime_filter_scan_wait_time_ms, Some(0));
         assert_eq!(proto.runtime_filter_wait_timeout_ms, Some(3));
-        assert!(proto.enable_scan_datacache);
-        assert!(proto.enable_populate_datacache);
     }
 
     #[test]

@@ -22,10 +22,13 @@ use std::io::Read;
 use std::time::Duration;
 
 use novarocks_config_value::{parse_data_size, parse_duration};
+use novarocks_fs::file_system_cache::disk::DiskConfig;
 
 use super::properties;
 use super::report::{Diagnostic, DiagnosticKind, FilePurpose, Impact, RuntimeState, Source};
 use super::{RoleDirectory, declared};
+
+mod disk;
 
 const NAME: &str = "cache-manager.name";
 const SIZE: &str = "fs.memory-cache.max-size";
@@ -34,13 +37,23 @@ const TTL: &str = "fs.memory-cache.ttl";
 const FILE: Option<&str> = Some("Cache manager properties");
 
 pub(super) fn is_property(key: &str) -> bool {
-    matches!(key, NAME | SIZE | CONTENT | TTL)
+    matches!(key, NAME | SIZE | CONTENT | TTL) || disk::is_property(key)
 }
 
 /// One shared budget per role, independent of the number of catalogs.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct PreparedCacheManagers {
     pub memory: PreparedMemoryCache,
+    pub disk: Option<DiskConfig>,
+}
+
+impl std::fmt::Debug for PreparedCacheManagers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedCacheManagers")
+            .field("memory", &self.memory)
+            .field("has_disk", &self.disk.is_some())
+            .finish()
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -71,6 +84,7 @@ impl PreparedMemoryCache {
 #[derive(Default)]
 pub(super) struct Loader {
     memory: Option<PreparedMemoryCache>,
+    disk: Option<DiskConfig>,
 }
 
 impl Loader {
@@ -119,14 +133,14 @@ impl Loader {
                     Some("Duplicate memory cache manager"),
                 ));
             }
-            "memory" => {}
-            "alluxio" => {
+            "alluxio" if self.disk.is_some() => {
                 return Err(directory.error(
                     &name.source,
-                    DiagnosticKind::UnsupportedPlugin(Impact::Performance),
-                    Some("Disk cache manager is not supported"),
+                    DiagnosticKind::InvalidValue,
+                    Some("Duplicate alluxio cache manager"),
                 ));
             }
+            "memory" | "alluxio" => {}
             _ => {
                 return Err(directory.error(
                     &name.source,
@@ -141,12 +155,16 @@ impl Loader {
             RuntimeState::Effective(name.as_str().to_owned()),
             declared(FilePurpose::Plugin, NAME).description,
         );
+        if name.as_str() == "alluxio" {
+            self.disk = Some(disk::prepare(directory, origin, settings)?);
+            return Ok(());
+        }
         record_defaults(directory, origin, |key| settings.contains_key(key));
         let mut memory = PreparedMemoryCache::default();
         for (key, raw) in settings {
             let field = source(Some(key.clone()), Some(raw.line));
             let value = directory.resolve_plugin(&key, field, raw)?;
-            if !is_property(&key) {
+            if !matches!(key.as_str(), SIZE | CONTENT | TTL) {
                 return Err(directory.error(&value.source, DiagnosticKind::UnknownKey, FILE));
             }
             let declaration = declared(FilePurpose::Plugin, &key);
@@ -196,6 +214,7 @@ impl Loader {
         }
         PreparedCacheManagers {
             memory: self.memory.unwrap_or_default(),
+            disk: self.disk,
         }
     }
 }

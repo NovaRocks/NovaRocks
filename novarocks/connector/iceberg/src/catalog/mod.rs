@@ -266,6 +266,7 @@ impl std::fmt::Display for CatalogTableName {
 /// credentials never replace the original operation's storage authority.
 #[derive(Debug)]
 pub(crate) struct CatalogCommitBase {
+    pub glue: Option<Arc<crate::catalog::glue::GlueBaseline>>,
     pub metadata: crate::iceberg::spec::TableMetadata,
     pub metadata_location: String,
 }
@@ -284,6 +285,7 @@ impl CatalogCommitBase {
         Ok(Self {
             metadata: table.metadata().clone(),
             metadata_location,
+            glue: None,
         })
     }
 }

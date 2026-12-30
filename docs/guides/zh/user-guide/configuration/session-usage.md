@@ -329,7 +329,7 @@ DROP TABLE sales;
 
 `SET SESSION novarocks_enable_ukfk_opt = true` · `RESET SESSION novarocks_enable_ukfk_opt`
 
-## 过滤预算与文件缓存
+## 过滤预算
 
 ### `novarocks_global_runtime_filter_build_max_size`
 
@@ -378,22 +378,6 @@ DROP TABLE sales;
 `bigint`，非负毫秒数。没有固定公开值，来源为内置。扫描侧等待运行时过滤器的时间，另核对 worker 部署覆盖。观察延迟与减少的扫描量。
 
 `SET SESSION novarocks_runtime_filter_scan_wait_time = 100` · `RESET SESSION novarocks_runtime_filter_scan_wait_time`
-
-### `novarocks_enable_populate_datacache`
-
-<!-- doc:session 系统 -->
-
-`boolean`，true 或 false。公开基准为 `true`，来源为内置。允许为本次扫描填充 BE 文件缓存。关闭写入仍可能命中已有缓存，检查写入量和已有命中。
-
-`SET SESSION novarocks_enable_populate_datacache = false` · `RESET SESSION novarocks_enable_populate_datacache`
-
-### `novarocks_enable_scan_datacache`
-
-<!-- doc:session 系统 -->
-
-`boolean`，true 或 false。公开基准为 `true`，来源为内置。允许读取已有文件缓存。需要 BE 配置正容量，用同一快照的重复读取比较命中量。
-
-`SET SESSION novarocks_enable_scan_datacache = false` · `RESET SESSION novarocks_enable_scan_datacache`
 
 ## Iceberg 目录属性
 

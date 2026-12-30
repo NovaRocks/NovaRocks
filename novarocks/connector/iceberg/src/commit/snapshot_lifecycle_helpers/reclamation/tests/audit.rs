@@ -124,6 +124,7 @@ async fn audit_fixture(io: &FileIO) -> (CatalogCommitBase, CommitProof, String, 
     };
     (
         CatalogCommitBase {
+            glue: None,
             metadata: latest,
             metadata_location: latest_path.into(),
         },

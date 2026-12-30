@@ -225,3 +225,116 @@ fn only_reachable_dates_must_fit_the_target_unit() {
         );
     }
 }
+
+#[test]
+fn unchanged_structs_and_unmodified_siblings_reuse_their_arrays() {
+    let v3 = Some(FormatVersion::V3);
+    let first = Arc::new(Date32Array::from(vec![Some(1), None])) as ArrayRef;
+    let second = Arc::new(Date32Array::from(vec![Some(2), Some(3)])) as ArrayRef;
+    let physical = Arc::new(StructArray::new(
+        Fields::from(vec![
+            field(2, "a", DataType::Date32, true),
+            field(3, "b", DataType::Date32, true),
+        ]),
+        vec![first.clone(), second.clone()],
+        None,
+    )) as ArrayRef;
+    let date = |id, name| Arc::new(NestedField::optional(id, name, PrimitiveType::Date.into()));
+    let same = Type::Struct(StructType::new(vec![date(2, "a"), date(3, "b")]));
+    let unchanged = read(same, v3, physical.clone()).unwrap();
+    assert!(Arc::ptr_eq(&physical, &unchanged));
+
+    let reordered = Type::Struct(StructType::new(vec![date(3, "b"), date(2, "renamed")]));
+    let output = read(reordered, v3, physical).unwrap();
+    let output = output.as_any().downcast_ref::<StructArray>().unwrap();
+    assert_eq!(output.fields()[1].name(), "renamed");
+    assert!(Arc::ptr_eq(&second, output.column(0)));
+    assert!(Arc::ptr_eq(&first, output.column(1)));
+}
+
+#[test]
+fn rebuilding_a_zero_member_struct_keeps_its_length_and_validity() {
+    let v3 = Some(FormatVersion::V3);
+    let validity = NullBuffer::from(vec![true, false]);
+    let input = StructArray::new(
+        Fields::from(vec![field(2, "removed", DataType::Date32, true)]),
+        vec![Arc::new(Date32Array::from(vec![1, 2]))],
+        Some(validity.clone()),
+    );
+    let target = Type::Struct(StructType::new(vec![]));
+    let empty = read(target, v3, Arc::new(input)).unwrap();
+    assert_eq!(empty.len(), 2);
+    assert_eq!(empty.nulls(), Some(&validity));
+    assert_eq!(empty.data_type(), &DataType::Struct(Fields::empty()));
+
+    let target = Type::Struct(StructType::new(vec![Arc::new(NestedField::optional(
+        3,
+        "new",
+        PrimitiveType::Date.into(),
+    ))]));
+    let added = read(target, v3, empty).unwrap();
+    let added = added.as_any().downcast_ref::<StructArray>().unwrap();
+    assert_eq!(added.nulls(), Some(&validity));
+    assert_eq!(added.column(0).len(), 2);
+    assert_eq!(added.column(0).null_count(), 2);
+}
+
+#[test]
+fn map_ids_cannot_swap_roles_and_list_elements_must_match() {
+    let v3 = Some(FormatVersion::V3);
+    let dates = Arc::new(Date32Array::from(vec![1, 2])) as ArrayRef;
+    let values = Arc::new(Date32Array::from(vec![Some(3), None])) as ArrayRef;
+    let offsets = OffsetBuffer::new(vec![0, 2, 2].into());
+    let target = Type::Map(MapType::new(
+        Arc::new(NestedField::map_key_element(2, PrimitiveType::Date.into())),
+        Arc::new(NestedField::map_value_element(
+            3,
+            PrimitiveType::Date.into(),
+            false,
+        )),
+    ));
+    let map = |key, value| {
+        let entries = StructArray::new(
+            Fields::from(vec![
+                field(key, "key", DataType::Date32, false),
+                field(value, "value", DataType::Date32, true),
+            ]),
+            vec![dates.clone(), values.clone()],
+            None,
+        );
+        Arc::new(MapArray::new(
+            Arc::new(Field::new("entries", entries.data_type().clone(), false)),
+            offsets.clone(),
+            entries,
+            None,
+            false,
+        )) as ArrayRef
+    };
+    let swapped = read(target.clone(), v3, map(3, 2)).unwrap_err();
+    assert_eq!(swapped.kind(), ConnectorErrorKind::CorruptData);
+    let output = read(target, v3, map(2, 3)).unwrap();
+    let output = output.as_any().downcast_ref::<MapArray>().unwrap();
+    assert_eq!(output.value_offsets(), [0, 2, 2]);
+    assert_eq!(output.keys().to_data(), dates.to_data());
+    assert_eq!(output.values().to_data(), values.to_data());
+
+    let list = |id| {
+        Arc::new(ListArray::new(
+            Arc::new(field(id, "element", DataType::Date32, true)),
+            offsets.clone(),
+            values.clone(),
+            None,
+        )) as ArrayRef
+    };
+    let target = Type::List(ListType::new(Arc::new(NestedField::list_element(
+        2,
+        PrimitiveType::Date.into(),
+        false,
+    ))));
+    let wrong = read(target.clone(), v3, list(3)).unwrap_err();
+    assert_eq!(wrong.kind(), ConnectorErrorKind::CorruptData);
+    let output = read(target, v3, list(2)).unwrap();
+    let output = output.as_any().downcast_ref::<ListArray>().unwrap();
+    assert_eq!(output.value_offsets(), [0, 2, 2]);
+    assert_eq!(output.values().to_data(), values.to_data());
+}
