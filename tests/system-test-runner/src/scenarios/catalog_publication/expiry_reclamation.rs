@@ -14,7 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Compare the objects written by four individual appends and five snapshots
+//! Compare the objects written by four individual appends and six snapshots
 //! with independent MinIO HEAD requests before and after expiration.
 
 use super::*;
@@ -36,7 +36,7 @@ pub(super) fn input() -> OwnedInput {
 pub(super) fn run(context: &mut ScenarioContext, fixture: &PublicationFixture) -> Result<()> {
     let tagged = Table::prepare(context, fixture, MANUAL, true)?;
     tagged.expire_on_primary(context, fixture)?;
-    context.action("Verified tagged and current rows, four data files and five manifest lists after manual expiration");
+    context.action("Verified tagged and current rows, four data files and six manifest lists after manual expiration");
 
     let shared = Table::prepare(context, fixture, SHARED, false)?;
     let root = context.scenario_root().join("expiry-peer-catalogs");
@@ -183,6 +183,7 @@ impl Table {
                 .iter()
                 .map(|entry| entry["summary"]["operation"].as_str())
                 .eq([
+                    Some("append"), // definition-only CREATE
                     Some("append"),
                     Some("append"),
                     Some("append"),
@@ -192,18 +193,18 @@ impl Table {
                 && snapshots
                     .windows(2)
                     .all(|pair| pair[1]["parent-snapshot-id"] == pair[0]["snapshot-id"]),
-            "{name} did not record the expected five snapshots"
+            "{name} did not record the expected six snapshots"
         );
         let current = before["current-snapshot-id"]
             .as_i64()
             .context("missing current snapshot")?;
         ensure!(
-            snapshots[4]["snapshot-id"] == current,
+            snapshots[5]["snapshot-id"] == current,
             "last append is not current"
         );
         if let Some(id) = keep {
             ensure!(
-                snapshots[1]["snapshot-id"] == id && before["refs"]["keep"]["snapshot-id"] == id,
+                snapshots[2]["snapshot-id"] == id && before["refs"]["keep"]["snapshot-id"] == id,
                 "keep is not on the second append"
             );
         }
@@ -225,8 +226,8 @@ impl Table {
             }
         }
         ensure!(
-            expected.len() == 9,
-            "{name} must have four distinct data files and five distinct lists"
+            expected.len() == 10,
+            "{name} must have four distinct data files and six distinct lists"
         );
         let table = Self {
             name,

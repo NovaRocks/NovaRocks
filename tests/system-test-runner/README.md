@@ -429,7 +429,7 @@ default suite. Select each exact name with a fresh `--artifact-root`:
   boundary, adds a tag pointing to an exact candidate snapshot externally,
   observes the original CAS conflict, and requires reprepare to retain that
   ref, snapshot, and manifest-list object. Exact source rows remain readable.
-  Manual expiration also checks all four data files from `$files` and five
+  Manual expiration also checks all four data files from `$files` and six
   manifest lists from REST metadata against MinIO. The tag keeps rows 1 and 2,
   main keeps row 4, and the unreferenced file for row 3 disappears.
   A second 1FE+3BE cluster then shares the same REST proxy and warehouse for

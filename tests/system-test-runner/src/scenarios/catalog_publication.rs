@@ -147,6 +147,8 @@ impl Scenario for PublicationScenario {
             declaration.owned_inputs.push(termination::input());
         } else if matches!(self.property, Property::ExpiryConcurrency) {
             declaration.owned_inputs.push(expiry_reclamation::input());
+        } else if matches!(self.property, Property::AtomicReplacement) {
+            declaration.owned_inputs.push(atomic_replacement::input());
         }
         declaration
     }
@@ -1197,7 +1199,7 @@ fn seed(
     fixture: &PublicationFixture,
     table: &str,
     format_version: u8,
-) -> Result<Value> {
+) -> Result<(Value, i64)> {
     sql(
         context,
         &format!(
@@ -1210,7 +1212,7 @@ fn seed(
             &format!("INSERT INTO publication_setup.ns.{table} VALUES ROW({value})"),
         )?;
     }
-    // Truncate makes the first snapshot's data unreachable from main.
+    // Truncate makes the first INSERT's data unreachable from main.
     // The independent source read must depend on that snapshot's own files.
     sql(
         context,
@@ -1236,22 +1238,26 @@ fn seed(
             .iter()
             .map(|snapshot| snapshot["summary"]["operation"].as_str())
             .eq([
+                Some("append"), // definition-only CREATE
                 Some("append"),
                 Some("append"),
                 Some("append"),
                 Some("delete"),
                 Some("append"),
             ]),
-        "seed must retain three original appends followed by truncate and append"
+        "seed must retain the empty creation and three original appends followed by truncate and append"
     );
     ensure!(
         snapshots
             .windows(2)
             .all(|pair| pair[1]["parent-snapshot-id"] == pair[0]["snapshot-id"])
-            && metadata["current-snapshot-id"] == snapshots[4]["snapshot-id"],
+            && metadata["current-snapshot-id"] == snapshots[5]["snapshot-id"],
         "seed replacement lost its exact main snapshot lineage"
     );
-    Ok(metadata)
+    let first_insert = snapshots[1]["snapshot-id"]
+        .as_i64()
+        .context("missing first INSERT snapshot")?;
+    Ok((metadata, first_insert))
 }
 fn snapshot_list(metadata: &Value, snapshot: i64) -> Result<String> {
     Ok(metadata["snapshots"]
@@ -1456,8 +1462,7 @@ fn expiry_properties(context: &mut ScenarioContext, fixture: &PublicationFixture
         // Branch writes are admitted only for format v3; the other races
         // deliberately retain their existing format-v2 fixture.
         let format_version = if case == "new_branch" { 3 } else { 2 };
-        let mut before = seed(context, fixture, &table, format_version)?;
-        let candidate = oldest(&before)?;
+        let (mut before, candidate) = seed(context, fixture, &table, format_version)?;
         let candidate_list = snapshot_list(&before, candidate)?;
         let source = register_source(fixture, &table)?;
         ensure!(
@@ -1717,8 +1722,7 @@ fn expiry_unknown_window(
     // the already issued expiration takes effect.
     let control = fixture.proxy()?;
     let table = "expiry_unknown_window";
-    let before = seed(context, fixture, table, 2)?;
-    let candidate = oldest(&before)?;
+    let (before, candidate) = seed(context, fixture, table, 2)?;
     let list = snapshot_list(&before, candidate)?;
     let source = register_source(fixture, table)?;
     let unknown_count = control.mutation_counts("ns", table).table_commit_forwarded;

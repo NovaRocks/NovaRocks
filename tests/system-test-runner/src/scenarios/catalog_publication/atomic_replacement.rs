@@ -19,6 +19,11 @@
 
 use super::*;
 use crate::actors::sql::expect_update_count;
+use novarocks_test_functional_catalog::{InputKind, OwnedInput};
+
+pub(super) fn input() -> OwnedInput {
+    crate::scenario::definition_input(file!(), InputKind::Member)
+}
 
 const COMPETITOR: &str = "publication_competitor.ns.orders";
 
