@@ -6178,3 +6178,60 @@ fn row_projection_tracks_visible_names_and_one_scalar_apply() {
         }
     }
 }
+
+#[test]
+fn wildcard_uses_the_visible_relation_path_before_lookup_in_outer_queries() {
+    use crate::analyze_error::AnalyzeErrorKind;
+    for (sql, expected) in [
+        ("SELECT p.t1.* FROM p.t1", None),
+        ("SELECT t1.* FROM p.t1", None),
+        (
+            "SELECT p.t1.* FROM p.t1 AS t1",
+            Some(AnalyzeErrorKind::UnknownTable),
+        ),
+        (
+            "SELECT fake.t1.* FROM p.t1",
+            Some(AnalyzeErrorKind::UnknownTable),
+        ),
+        (
+            "SELECT \"p.t1\".* FROM p.t1",
+            Some(AnalyzeErrorKind::UnknownTable),
+        ),
+        (
+            "SELECT p.t1.* FROM p.t1 CROSS JOIN (VALUES ROW(ROW(1,2))) p(t1)",
+            Some(AnalyzeErrorKind::AmbiguousName),
+        ),
+    ] {
+        let query = parse_query(sql).unwrap();
+        let result = analyze(
+            sql_catalog![Collection, Value],
+            &query,
+            &TestCatalog,
+            "default",
+        );
+        assert_eq!(result.err().map(|error| error.kind()), expected, "{sql}");
+    }
+}
+
+#[test]
+fn independent_volatile_row_expansions_have_distinct_producers() {
+    let query =
+        parse_query("SELECT (SELECT ROW(rand(),rand())).*, (SELECT ROW(rand(),rand())).*").unwrap();
+    let (resolved, _, factory) = analyze(
+        sql_catalog![Numeric, Collection, Value],
+        &query,
+        &TestCatalog,
+        "default",
+    )
+    .unwrap();
+    let outputs = resolved
+        .output_columns
+        .iter()
+        .map(|field| factory.row_producers[&field.column_id])
+        .collect::<Vec<_>>();
+    assert_eq!(outputs.len(), 4);
+    assert_eq!(outputs[0], outputs[1]);
+    assert_eq!(outputs[2], outputs[3]);
+    assert_ne!(outputs[0], outputs[2]);
+    assert_eq!(select_body(&resolved).apply_specs.len(), 2);
+}

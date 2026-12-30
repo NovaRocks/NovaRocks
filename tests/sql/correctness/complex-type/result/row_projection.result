@@ -167,3 +167,23 @@ a
 -- types	integer	integer
 a	b
 1	1
+
+-- query 49
+-- types	integer	integer
+a	b
+2	2
+
+-- query 50
+-- types	integer	integer
+_col0	_col1
+1	2
+
+-- query 51
+-- types	integer	integer
+_col0	_col1
+NULL	NULL
+
+-- query 52
+-- types	integer
+_col0
+1

@@ -1020,6 +1020,9 @@ fn is_insert_row_filter_violation(input: &ExecutionFailureInput) -> bool {
 }
 
 fn execution_message(input: &ExecutionFailureInput, code: Code) -> PublicMessage<'_> {
+    if matches!(code, Code::SubqueryMultipleRows) {
+        return PublicMessage::Borrowed("Scalar sub-query has returned multiple rows");
+    }
     if is_insert_row_filter_violation(input) {
         return PublicMessage::Borrowed(
             novarocks_execution_types::failure::kernel_reason::INSERT_ROW_FILTER_MESSAGE,

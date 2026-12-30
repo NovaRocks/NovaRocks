@@ -170,3 +170,35 @@ SELECT a FROM (SELECT ROW(1,2).* AS (a,b));
 
 -- query 43
 SELECT (SELECT x AS a,x AS b FROM (VALUES 1) t(x)).*;
+
+-- query 44
+-- @expect_trino_error=INVALID_COLUMN_REFERENCE,USER_ERROR
+SELECT (SELECT ROW(1,2).* GROUP BY 3).*;
+
+-- query 45
+-- @expect_trino_error=EXPRESSION_NOT_AGGREGATE,USER_ERROR
+SELECT (SELECT ROW(i,i).* AS (a,b) FROM (VALUES 1,1) t(i) GROUP BY 1,2).*;
+
+-- query 46
+-- @expect_trino_error=EXPRESSION_NOT_AGGREGATE,USER_ERROR
+SELECT ROW(i,i+1).* AS (a,b) FROM (VALUES 1,1) t(i) GROUP BY 1,2;
+
+-- query 47
+-- @expect_trino_error=EXPRESSION_NOT_AGGREGATE,USER_ERROR
+SELECT ROW(i,i+1).* AS (a,b) FROM (VALUES 1,1) t(i) GROUP BY 2;
+
+-- query 48
+-- @expect_trino_error=EXPRESSION_NOT_AGGREGATE,USER_ERROR
+SELECT ROW(i, count(*)).* FROM (VALUES 1) t(i) GROUP BY AUTO;
+
+-- query 49
+SELECT (SELECT i AS a, i AS b FROM (VALUES 1,2) t(i) ORDER BY 1 DESC LIMIT 1).*;
+
+-- query 50
+SELECT (SELECT ROW(1,2)).*;
+
+-- query 51
+SELECT (SELECT ROW(1,2) WHERE false).*;
+
+-- query 52
+SELECT (SELECT r.* FROM (VALUES 1) r(x)) FROM (VALUES 2) r(y);

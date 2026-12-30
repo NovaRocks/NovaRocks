@@ -3221,9 +3221,14 @@ impl<'a> AnalyzerContext<'a> {
         // the subquery's own columns, not outer scope columns) but use
         // merged_scope for column/expression resolution so that correlated
         // references can resolve against the outer scope.
-        let (mut projection, output_columns, output_spans) = self
-            .analyze_spanned_projection(&select.projection, |items| {
-                self.analyze_projection_with_wildcard_scope(items, &merged_scope, &inner_scope)
+        let (mut projection, output_columns, output_spans) =
+            self.analyze_spanned_projection(&select.projection, |items| {
+                self.analyze_projection_with_wildcard_scope(
+                    items,
+                    &merged_scope,
+                    &inner_scope,
+                    select.group_by.is_some(),
+                )
             })?;
         for item in &mut projection {
             self.check_control()?;
@@ -3236,8 +3241,15 @@ impl<'a> AnalyzerContext<'a> {
         }
         // --- GROUP BY ---
         let mut group_by = Vec::with_capacity(group_by_exprs.len());
+        let mut seen_ordinals = std::collections::HashSet::new();
         for gb_expr in group_by_exprs {
             self.check_control()?;
+            if let Some(index) = super::group_ordinal(gb_expr, &projection, &output_spans)? {
+                if seen_ordinals.insert(index) {
+                    group_by.push(projection[index].expr.clone());
+                }
+                continue;
+            }
             group_by.push(qualify_inner_shadowing_column_refs(
                 self.analyze_expr(gb_expr, &merged_scope)?,
                 &inner_scope,

@@ -72,6 +72,7 @@ impl AnalyzerContext<'_> {
         columns: &ast::AllColumns,
         scope: &AnalyzerScope,
         local: &AnalyzerScope,
+        grouped: bool,
     ) -> Result<Projection, AnalyzeError> {
         let Some(target) = &columns.target else {
             if !columns.aliases.is_empty() {
@@ -83,7 +84,7 @@ impl AnalyzerContext<'_> {
             return self.expand_relation(columns, local.iter_columns().collect());
         };
         let Some(chain) = ast::identifier_chain_observed(target, |_| self.check_control())? else {
-            return self.expand_row(columns, self.analyze_expr(target, scope)?, scope);
+            return self.expand_row(columns, self.analyze_expr(target, scope)?, scope, grouped);
         };
         let mut parts = chain
             .iter_rev()
@@ -128,7 +129,7 @@ impl AnalyzerContext<'_> {
                         columns.span,
                     ));
                 }
-                return self.expand_row(columns, self.analyze_expr(target, layer)?, scope);
+                return self.expand_row(columns, self.analyze_expr(target, layer)?, scope, grouped);
             }
             if !relation.is_empty() {
                 return self.expand_relation(columns, relation);
@@ -204,6 +205,7 @@ impl AnalyzerContext<'_> {
         columns: &ast::AllColumns,
         base: TypedExpr,
         scope: &AnalyzerScope,
+        grouped: bool,
     ) -> Result<Projection, AnalyzeError> {
         let ValueKind::Struct(fields) = base.value_type.value_type().kind() else {
             return Err(AnalyzeError::type_mismatch(
@@ -214,10 +216,11 @@ impl AnalyzerContext<'_> {
         check_width(columns, fields.len())?;
         let mut items = Vec::with_capacity(fields.len());
         let mut outputs = Vec::with_capacity(fields.len());
-        // A constructor exposes independent arguments. Keep unused expressions
+        // GROUP BY must see the original ROW, including for positional keys.
+        // Outside grouping, a constructor exposes independent arguments. Keep unused expressions
         // eligible for projection pruning, including ones that can fail.
         let constructor = match &base.kind {
-            ExprKind::FunctionCall { name, args, .. } if name == "row" => Some(args),
+            ExprKind::FunctionCall { name, args, .. } if !grouped && name == "row" => Some(args),
             _ => None,
         };
         let producer = if constructor.is_none() {

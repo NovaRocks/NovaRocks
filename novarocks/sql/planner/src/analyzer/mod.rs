@@ -2031,9 +2031,14 @@ impl<'a> AnalyzerContext<'a> {
         let has_aggregation =
             self.analyze_select_inputs(select, scope, select.group_by.is_some())?;
         // --- SELECT list (before GROUP BY so ordinals and AUTO can reuse its items) ---
-        let (projection, output_columns, output_spans) = self
-            .analyze_spanned_projection(&select.projection, |items| {
-                self.analyze_projection_with_wildcard_scope(items, scope, scope)
+        let (projection, output_columns, output_spans) =
+            self.analyze_spanned_projection(&select.projection, |items| {
+                self.analyze_projection_with_wildcard_scope(
+                    items,
+                    scope,
+                    scope,
+                    select.group_by.is_some(),
+                )
             })?;
 
         if let Some(state) = self.grouping_scope.borrow().as_ref() {
@@ -2058,58 +2063,10 @@ impl<'a> AnalyzerContext<'a> {
                 group_by.push(typed);
                 continue;
             }
-            if let ast::Expr::Literal(ast::Literal {
-                kind:
-                    ast::LiteralKind::Long {
-                        parsed_value: n, ..
-                    },
-                ..
-            }) = gb_expr
-            {
-                let pos = usize::try_from(*n).map_err(|e| {
-                    AnalyzeError::invalid_literal(
-                        format!("invalid GROUP BY position: {e}"),
-                        gb_expr.span(),
-                    )
-                })?;
-                if pos == 0 || pos > projection.len() {
-                    return Err(AnalyzeError::at(
-                        AnalyzeErrorKind::InvalidColumnReference,
-                        format!(
-                            "GROUP BY position {pos} is out of range (1..{})",
-                            projection.len()
-                        ),
-                        gb_expr.span(),
-                    ));
+            if let Some(index) = group_ordinal(gb_expr, &projection, &output_spans)? {
+                if grouping.is_some() || seen_ordinals.insert(index) {
+                    group_by.push(projection[index].expr.clone());
                 }
-                if grouping.is_none() && !seen_ordinals.insert(pos) {
-                    continue;
-                }
-                let expression = &projection[pos - 1].expr;
-                if crate::analysis::any_expression(expression, &|e| {
-                    matches!(e.kind, ExprKind::WindowCall { .. })
-                }) {
-                    return Err(AnalyzeError::at(
-                        AnalyzeErrorKind::ExpressionNotScalar,
-                        "GROUP BY clause cannot contain window functions",
-                        output_spans[pos - 1],
-                    ));
-                }
-                if crate::analysis::any_expression(expression, &|e| {
-                    matches!(e.kind, ExprKind::AggregateCall { .. })
-                }) {
-                    return Err(AnalyzeError::invalid_argument(
-                        format!("GROUP BY position {pos} cannot reference an aggregate expression"),
-                        gb_expr.span(),
-                    ));
-                }
-                if contains_subquery_placeholder(&projection[pos - 1].expr) {
-                    return Err(AnalyzeError::unsupported_query_shape(
-                        "subquery is not supported in GROUP BY",
-                        gb_expr.span(),
-                    ));
-                }
-                group_by.push(projection[pos - 1].expr.clone());
                 continue;
             }
             let typed = self.analyze_expr(gb_expr, scope)?;
@@ -2357,6 +2314,7 @@ impl<'a> AnalyzerContext<'a> {
         items: &[ast::SelectItem],
         scope: &AnalyzerScope,
         wildcard_scope: &AnalyzerScope,
+        grouped: bool,
     ) -> Result<(Vec<ProjectItem>, Vec<OutputColumn>), AnalyzeError> {
         let mut projection: Vec<ProjectItem> = Vec::new();
         let mut output_columns = Vec::new();
@@ -2464,7 +2422,8 @@ impl<'a> AnalyzerContext<'a> {
                     }
                 }
                 ast::SelectItem::AllColumns(columns) => {
-                    let (items, fields) = self.expand_columns(columns, scope, wildcard_scope)?;
+                    let (items, fields) =
+                        self.expand_columns(columns, scope, wildcard_scope, grouped)?;
                     projection.extend(items);
                     output_columns.extend(fields);
                 }
@@ -2871,6 +2830,62 @@ fn natural_field_name(expr: &ast::Expr) -> Option<String> {
             _ => return None,
         }
     }
+}
+
+/// Bind a positional GROUP BY key to the expanded output list in either SELECT path.
+fn group_ordinal(
+    gb_expr: &ast::Expr,
+    projection: &[ProjectItem],
+    output_spans: &[novarocks_sql_parser::Span],
+) -> Result<Option<usize>, AnalyzeError> {
+    if let ast::Expr::Literal(ast::Literal {
+        kind: ast::LiteralKind::Long {
+            parsed_value: n, ..
+        },
+        ..
+    }) = gb_expr
+    {
+        let pos = usize::try_from(*n).map_err(|e| {
+            AnalyzeError::invalid_literal(format!("invalid GROUP BY position: {e}"), gb_expr.span())
+        })?;
+        if pos == 0 || pos > projection.len() {
+            return Err(AnalyzeError::at(
+                AnalyzeErrorKind::InvalidColumnReference,
+                format!(
+                    "GROUP BY position {pos} is out of range (1..{})",
+                    projection.len()
+                ),
+                gb_expr.span(),
+            ));
+        }
+        let expression = &projection[pos - 1].expr;
+        if crate::analysis::any_expression(expression, &|e| {
+            matches!(e.kind, ExprKind::WindowCall { .. })
+        }) {
+            return Err(AnalyzeError::at(
+                AnalyzeErrorKind::ExpressionNotScalar,
+                "GROUP BY clause cannot contain window functions",
+                output_spans[pos - 1],
+            ));
+        }
+        if crate::analysis::any_expression(expression, &|e| {
+            matches!(e.kind, ExprKind::AggregateCall { .. })
+        }) {
+            return Err(AnalyzeError::invalid_argument(
+                format!("GROUP BY position {pos} cannot reference an aggregate expression"),
+                gb_expr.span(),
+            ));
+        }
+        if contains_subquery_placeholder(&projection[pos - 1].expr) {
+            return Err(AnalyzeError::unsupported_query_shape(
+                "subquery is not supported in GROUP BY",
+                gb_expr.span(),
+            ));
+        }
+
+        return Ok(Some(pos - 1));
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
