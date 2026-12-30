@@ -60,10 +60,15 @@ def add_commands(sub):
     status = sub.add_parser('dev-status', help='Recover the original instance and candidate round')
     status.add_argument('--task', required=True)
     status.add_argument('--follow', action='store_true')
+    extend = sub.add_parser('dev-extend', help='Extend this development instance and the deadline for new rounds')
+    extend.add_argument('--task', required=True)
+    extend.add_argument('--instance-id', required=True, help='Current instance ID from dev-status')
+    extend.add_argument('--auto-release', required=True, metavar='YYYY-MM-DDTHH:MM:00Z',
+                        help='New absolute UTC release time including the original upload and teardown reserves')
     close = sub.add_parser('dev-close', help='Recover evidence and release the original instance')
     close.add_argument('--task', required=True)
     close.add_argument('--cancel', action='store_true', help='Cancel an active writer and wait for its actual exit')
-    for parser in (run, status, close, resume):
+    for parser in (run, status, close, resume, extend):
         parser.add_argument('--evidence-root', type=Path, help='Worktree-local parent directory for this observation')
 
 
@@ -84,6 +89,9 @@ def execute(config, args):
     if args.command == 'dev-status':
         value = status_dev(config, services['ecs'], services['oss'], task=args.task, follow=args.follow, **args_root)
         return value, 0
+    if args.command == 'dev-extend':
+        return extend_dev(config, services['ecs'], services['oss'], task=args.task, instance_id=args.instance_id,
+                          auto_release=args.auto_release, **args_root), 0
     value = close_dev(config, services['ecs'], services['oss'], task=args.task, cancel=args.cancel, **args_root)
     return value, int(value.get('compute') != 'released' or value.get('archive') not in ('verified', 'not_run')
                       or ('disk' in value and value['disk']['state'] not in ('retained', 'not_acquired')))
@@ -103,7 +111,6 @@ class Actions:
     def __init__(self, config, oss, opening, ecs=None):
         self.config, self.ecs, self.oss, self.opening = config, ecs, oss, opening
         self.names = {}
-        self.opening_expiry = opening['auto_release']
         self.root = cloud.attempt_root(config, opening)
 
     def base(self, slot):
@@ -116,6 +123,21 @@ class Actions:
                 raise ValueError('wrong task action slot')
             yield record
             number += 1
+
+    def check_request(self, request, action, identifier):
+        expected = make_request(self.opening, action, identifier)
+        if request['deadline'] != expected['deadline']:
+            # A staged request and its systemd timeout belong to the original round.
+            base = cloud.extension_root(self.root, request['deadline'])
+            receipt = cloud.optional(self.oss, base + '/confirmed.json')
+            if receipt and receipt['instance_id'] == identifier:
+                expected['deadline'] = receipt['previous_deadline']
+        if request != expected:
+            raise ValueError('saved candidate request differs from its original ownership')
+
+    def require_open(self):
+        if any(action['kind'] == 'close' for action in self.rows()):
+            raise ValueError('the original task is closing')
 
     def result(self, action):
         slot = action['slot']
@@ -176,7 +198,9 @@ class Actions:
         else:
             if rows:
                 previous = self.result(rows[-1])
-                if not previous or not previous.get('writers_exited') or previous['cleanup'] != 'passed':
+                if not previous or not previous.get('writers_exited') or (
+                        previous['cleanup'] != 'passed'
+                        and (previous['state'], previous['cleanup']) != ('not_started', 'not_run')):
                     raise ValueError('previous round has unconfirmed writer exit or cleanup; recover it before switching SHA')
             slot = len(rows) + 1
             actual = cloud.elect(self.oss, self.base(slot) + '/action.json', dict(proposal, slot=slot))
@@ -391,6 +415,13 @@ def observe_round(oss, actions, action, request, guest, timeline, *, allow_start
             raise ValueError('guest did not establish the original event stream')
         receive(timeline, ready, received, request, live)
         if allow_start:
+            if now() >= parse_time(request['deadline']):
+                dispatch = cloud.elect(oss, base + '/dispatch.json', {'state': 'cancelled', 'observer': timeline.observer})
+                if dispatch['state'] == 'cancelled':
+                    result = missing_result(actions, action, actions.opening, request['instance_id'], 'not_started')
+                    put_local(timeline.directory, 'result.json', result)
+                    return result
+                raise TimeoutError('original round deadline expired after dispatch, recover with dev-status')
             dispatch = cloud.elect(oss, base + '/dispatch.json', {'state': 'issued', 'observer': timeline.observer})
             if dispatch['state'] != 'issued':
                 raise ValueError('dispatch was closed before a job could start')
@@ -427,7 +458,7 @@ def observe_round(oss, actions, action, request, guest, timeline, *, allow_start
             return finish_round(oss, actions, action, request, end, guest, timeline, live)
         if status['state'] != 'running':
             raise ValueError('guest cannot confirm exit after its terminal event')
-        if now() >= parse_time(actions.opening_expiry):
+        if now() >= parse_time(actions.opening['auto_release']):
             raise TimeoutError('worker exit could not be observed before auto release')
         sleep(1)
 
@@ -513,8 +544,8 @@ def run_attempt(config, ecs, oss, opening, source_dir, manifest, test, rust_filt
             instance = cloud.allocate(config, ecs, oss, opening, timeline, now, sleep)
             if upload is not None:
                 upload.result()
-        request = make_request(opening, action, instance['InstanceId'])
-        oss.put(base + '/request.json', cloud.encode(request), write_once=True)
+        request = cloud.elect(oss, base + '/request.json', make_request(opening, action, instance['InstanceId']))
+        actions.check_request(request, action, instance['InstanceId'])
         with guest_connection(guest_factory, config, ecs, opening, instance, timeline.directory, timeline, now, sleep, oss=oss) as guest:
             for filename in ('host.json', 'storage.json'):
                 path = timeline.directory / filename
@@ -600,8 +631,7 @@ def recover_round(config, ecs, oss, opening, actions, action, instance, timeline
     request = cloud.optional(oss, base + '/request.json')
     if not request or not cloud.optional(oss, base + '/staged.json'):
         return {'task': opening['task'], 'round': action['slot'], 'state': 'staging', 'compute': 'retained'}
-    if request != make_request(opening, action, identifier):
-        raise ValueError('saved candidate request differs from its original ownership')
+    actions.check_request(request, action, identifier)
     cloud.check_role(ecs, opening, identifier)
     with guest_connection(guest_factory, config, ecs, opening, instance, timeline.directory, timeline, now, sleep, oss=oss) as guest:
         status = guest.status(request)
@@ -638,6 +668,7 @@ def follow_pending(config, ecs, oss, opening, actions, action, observed, timelin
         if (result := actions.result(action)) is not None:
             return {**result, 'timing': saved_timing(oss, base, timeline)}
         sleep(2)
+        cloud.refresh_deadlines(oss, actions.root, opening)
         identifier, instance = existing_instance(config, ecs, oss, opening)
         if instance:
             observed = recover_round(config, ecs, oss, opening, actions, action, instance, timeline,
@@ -646,6 +677,18 @@ def follow_pending(config, ecs, oss, opening, actions, action, observed, timelin
             observed = missing_result(actions, action, opening, identifier, 'instance_disappeared')
     return observed
 
+
+def extend_dev(config, ecs, oss, *, task, instance_id, auto_release, evidence_root=None, now=cloud.utcnow):
+    opening, closed = cloud.latest(config, oss, task)
+    if not opening or closed or opening['purpose'] != 'development' or opening['qualify']:
+        raise ValueError('dev-extend requires an open development task')
+    actions = Actions(config, oss, opening)
+    timeline = Timeline(evidence_parent(task, Path.cwd(), evidence_root))
+    put_local(timeline.directory, 'invocation.json', dict(command='dev-extend', task=task, instance_id=instance_id,
+                                                         auto_release=auto_release))
+    result = cloud.extend(config, ecs, oss, opening, instance_id, auto_release, now, actions.require_open)
+    put_local(timeline.directory, 'extend.json', result)
+    return result
 
 
 def status_dev(config, ecs, oss, *, task, follow=False, evidence_root=None, guest_factory=SSHGuest,
@@ -684,7 +727,8 @@ def status_dev(config, ecs, oss, *, task, follow=False, evidence_root=None, gues
     compute = ('active' if instance else 'released' if confirmed_absent else 'unknown')
     value = {'task': task, 'attempt': opening['attempt'], 'instance_id': identifier, 'compute': compute,
              'state': 'closing' if rows and rows[-1]['kind'] == 'close' else 'open',
-             'template': opening['template'], 'auto_release': opening['auto_release'], 'rounds': []}
+             'template': opening['template'], 'deadline': opening['deadline'],
+             'auto_release': opening['auto_release'], 'rounds': []}
     if 'work_disk' in opening:
         value.update(storage_layout=opening['storage_layout'], data_disk_size_gib=opening['data_disk_size_gib'])
     for action in rounds:
@@ -708,9 +752,11 @@ def status_dev(config, ecs, oss, *, task, follow=False, evidence_root=None, gues
         if last.get('instance_id'):
             # The instance may have disappeared while following the detached
             # job, including after an earlier round already archived successfully.
+            cloud.refresh_deadlines(oss, actions.root, opening)
             identifier, current = existing_instance(config, ecs, oss, opening)
             value['instance_id'] = identifier
             value['compute'] = 'active' if current else 'released' if cloud.optional(oss, actions.root + '/seen.json') else 'unknown'
+        value.update(deadline=opening['deadline'], auto_release=opening['auto_release'])
     if 'disk_owner' in opening:
         value.update(disk=dev_disk.disposition(config, ecs, oss, opening),
                      previous_instance_id=opening.get('previous_instance_id'),

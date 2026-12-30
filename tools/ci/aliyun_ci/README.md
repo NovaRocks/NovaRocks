@@ -54,6 +54,8 @@ python3 -m aliyun_ci --config "$dev_config" dev-run \
 
 需要 200 GiB 时，在新任务的第一次 `dev-run` 传入 `--data-disk-size-gib 200`。两个容量可共用同一镜像和模板版本。控制端将容量写入任务尝试记录，之后各轮可省略该参数。改变独立盘容量需新任务。原机断线先 `dev-status --task "$task" --follow`，确认已释放后 `dev-resume --task "$task"` 按原盘接回现场。普通关闭在受管回归仍活动时返回占用，只有退出、清理和归档已核实才正常卸载。分别回查实例释放和原盘保留，保留盘继续计费。受管输入和凭据边界见[控制端说明](../../../.agents/skills/workbench/skills/novarocks-aliyun-ecs-dev/references/controller.md#受管运行)。旧版双盘镜像继续按原数据快照恢复。
 
+时间不足时按[原机续期](../../../.agents/skills/workbench/skills/novarocks-aliyun-ecs-dev/SKILL.md#原机续期)操作。`dev-status` 显示工作截止时间 `deadline` 和自动释放时间 `auto_release`。下一轮开始前，`dev-extend` 可以同步延后这两个时间，保留原机和工作盘。已交付的轮次仍遵守原超时。
+
 ### 按 ID 接用已结束任务的工作盘
 
 前一任务须完成清理、归档和计算释放。已挂载的盘还须有正常卸载回执。接盘任务若在挂载前结束，须能确认原卷未被使用。用阿里云控制台或 `DescribeDisks` 选取原工作盘，核对任务回执、真实 DiskId、同区可用和 `DeleteWithInstance=false`。接盘与原任务换机只能有一个成功。仅被抢占的任务仍需按原名恢复。
