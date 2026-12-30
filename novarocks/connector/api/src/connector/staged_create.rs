@@ -813,7 +813,6 @@ pub struct ConnectorStagedCreateReceipt {
     operation_id: ConnectorStagedCreateOperationId,
     phase: ConnectorStagedCreateReceiptPhase,
     effect: ExternalMutationEffect,
-    created_table: bool,
     connector_payload: Bytes,
 }
 
@@ -865,27 +864,8 @@ impl ConnectorStagedCreateReceipt {
             operation_id,
             phase,
             effect,
-            created_table: false,
             connector_payload,
         })
-    }
-
-    /// The catalog published the empty table during preparation. This
-    /// effect survives a later failure or cancellation of the data load.
-    pub fn for_created_table(mut self) -> Result<Self, ConnectorError> {
-        if self.phase != ConnectorStagedCreateReceiptPhase::Prepared
-            || self.effect != ExternalMutationEffect::Applied
-        {
-            return Err(invalid(
-                "An immediate table creation requires an applied prepare receipt",
-            ));
-        }
-        self.created_table = true;
-        Ok(self)
-    }
-
-    pub const fn created_table(&self) -> bool {
-        self.created_table
     }
 
     pub fn owner(&self) -> &LocalConnectorBindingKey {

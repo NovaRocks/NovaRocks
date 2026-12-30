@@ -176,7 +176,7 @@ fn ctas_stages_explicit_and_derived_locations_and_retains_an_immediate_create_re
             panic!("REST create with an admitted table location: {outcome:?}");
         };
         let immediate = explicit.is_none() && namespace.is_none();
-        assert_eq!(receipt.created_table(), immediate);
+        assert_eq!(receipt.target_visible_at_prepare(), immediate);
         let post = server.requests_to("POST", "/v1/namespaces/db/tables");
         let body: serde_json::Value = serde_json::from_slice(&post[0].body).unwrap();
         assert_eq!(body["stage-create"] == true, !immediate);
@@ -498,7 +498,7 @@ fn replace_missing_stages_even_when_rest_assigns_the_location() {
     let ConnectorStagedCreatePrepareOutcome::Prepared { receipt, .. } = outcome else {
         panic!("replacement needs a staged target: {outcome:?}")
     };
-    assert!(!receipt.created_table());
+    assert!(!receipt.target_visible_at_prepare());
     let posts = server.requests_to("POST", "/v1/namespaces/db/tables");
     assert_eq!(posts.len(), 1);
     let body: serde_json::Value = serde_json::from_slice(&posts[0].body).unwrap();

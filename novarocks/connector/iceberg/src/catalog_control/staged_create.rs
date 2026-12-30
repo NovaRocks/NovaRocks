@@ -521,9 +521,9 @@ fn bind_typed_staged_table(
 ///
 /// The application receives an ordinary opaque table handle from
 /// [`ConnectorStagedCreate::plan_write`] and continues through the normal
-/// prepare/activate/write lifecycle. This capability retains only the
-/// invisible target and the sealed writer aggregate required for one atomic
-/// assert-create publication.
+/// prepare/activate/write lifecycle. The connector retains the original
+/// creation or replacement evidence and the sealed writer aggregate for
+/// the final publication.
 #[derive(Clone)]
 pub struct IcebergStagedCreateAdapter {
     descriptor: CatalogConnectorBinding,
@@ -1517,7 +1517,7 @@ impl IcebergStagedCreateAdapter {
             },
             &mut stage_publication,
             typed,
-            ConnectorStagedCreateReceipt::for_created_table,
+            |receipt| Ok(receipt.with_visible_target()),
             |_| Ok(()),
         )
         .await;

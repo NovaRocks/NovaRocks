@@ -1530,7 +1530,7 @@ impl GovernedStatementAction for CtasAction {
             source
                 .stage_effect
                 .as_ref()
-                .filter(|(receipt, _)| receipt.created_table())
+                .filter(|(receipt, _)| receipt.target_visible_at_prepare())
                 .map(|_| StatementExternalEffectDisposition::KnownCommitted)
         });
         let load=(|| {
