@@ -527,7 +527,7 @@ mod tests {
                 novarocks_cluster_types::testkit::worker_process_id(),
             );
             let key = FinalTaskInfoKey::new(task, TaskStopVersion::FIRST);
-            let info = FinalTaskInfo::try_new(key, rows, truncated).unwrap();
+            let info = FinalTaskInfo::new(key, rows, truncated);
             apply_profile_task(
                 task,
                 fragment,

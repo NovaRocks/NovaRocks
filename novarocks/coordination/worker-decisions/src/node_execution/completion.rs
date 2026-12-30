@@ -166,7 +166,7 @@ impl NodeExecutionCore {
         if output.is_some_and(|facts| !facts.responsibility_complete()) {
             return Err(CoreError::IllegalFact);
         }
-        record.set_final_statistics(outcome.final_statistics)?;
+        record.operators = outcome.final_statistics;
         if let Some(output) = output {
             record.output = output;
         }
@@ -253,11 +253,7 @@ impl NodeExecutionCore {
         let info = record
             .operators
             .take()
-            .map(|sample| {
-                FinalTaskInfo::try_new(key, sample.statistics, sample.truncated).map(Arc::new)
-            })
-            .transpose()
-            .map_err(|_| CoreError::IllegalFact)?;
+            .map(|sample| Arc::new(FinalTaskInfo::new(key, sample.statistics, sample.truncated)));
         let available = info.is_some();
         record.final_info = Some(FrozenFinalTaskInfo { key, info });
         effects.push(Effect::PublishFinalCounters(

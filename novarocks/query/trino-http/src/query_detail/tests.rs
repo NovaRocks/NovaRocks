@@ -59,7 +59,7 @@ fn original_task_scan_counters_retain_zero_and_explain_truncated_values() {
     let cache = || OperatorCounter::new(SafeDetail::new("bytesReadFromCache").unwrap(), 0);
     let external = OperatorCounter::new(SafeDetail::new("bytesReadExternally").unwrap(), 4096);
     let scan = |id| OperatorStats::new(id, SafeDetail::new("scan").unwrap());
-    let info = FinalTaskInfo::try_new(
+    let info = FinalTaskInfo::new(
         FinalTaskInfoKey::new(identity, TaskStopVersion::FIRST),
         vec![
             scan(4).with_counters(vec![cache(), external]),
@@ -68,8 +68,7 @@ fn original_task_scan_counters_retain_zero_and_explain_truncated_values() {
                 .with_counters_truncated(),
         ],
         false,
-    )
-    .unwrap();
+    );
     let task = StatementDetailTask {
         identity,
         acceptance: None,

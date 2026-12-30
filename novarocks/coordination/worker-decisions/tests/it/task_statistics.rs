@@ -17,8 +17,8 @@
 
 use super::node_support::*;
 use novarocks_execution_types::{
-    FINAL_TASK_INFO_MAX_OPERATORS, OperatorStats, PlanNodeId, SafeDetail, SplitProgress,
-    TaskExecutionCounters, TaskFinalCounters, TaskResourceFacts, TaskStopVersion, TaskWriterFacts,
+    OperatorStats, PlanNodeId, SafeDetail, SplitProgress, TaskExecutionCounters, TaskFinalCounters,
+    TaskResourceFacts, TaskStopVersion, TaskWriterFacts,
 };
 use novarocks_worker_decisions::node_execution::Statistics;
 
@@ -319,24 +319,6 @@ fn a_second_outcome_cannot_replace_a_sealed_sample() {
     assert_eq!(status.state(), TaskState::Finished);
     assert_eq!(status.execution_counters(), Some(usage(9)));
     assert_eq!(m.core.status(task(1)), Some(&status));
-}
-
-#[test]
-fn oversized_final_statistics_never_publish_the_terminal_snapshot() {
-    let mut m = Model::running();
-    m.send(Input::DriversStopped { task: task(1) });
-    let mut input = outcome(true);
-    if let Input::ExecutionOutcome { outcome, .. } = &mut input {
-        outcome.final_statistics = Some(TerminalStatistics {
-            statistics: vec![
-                OperatorStats::new(1, SafeDetail::truncating("scan"));
-                FINAL_TASK_INFO_MAX_OPERATORS + 1
-            ],
-            truncated: true,
-        });
-    }
-    m.reject(input);
-    assert_eq!(m.state(1), TaskState::Running);
 }
 
 #[test]

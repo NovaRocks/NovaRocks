@@ -26,8 +26,7 @@ pub enum StatisticsSubmission {
 }
 
 use novarocks_execution_types::{
-    FINAL_TASK_INFO_MAX_OPERATORS, SplitProgressSnapshot, TaskExecutionCounters, TaskIdentity,
-    TaskResourceFacts,
+    SplitProgressSnapshot, TaskExecutionCounters, TaskIdentity, TaskResourceFacts,
 };
 use novarocks_worker_decisions::node_execution::{Statistics, TerminalStatistics};
 use std::sync::{Arc, Mutex, Weak};
@@ -122,15 +121,6 @@ pub struct TaskStatisticsFinalizer {
     producer: TaskStatisticsProducer,
 }
 
-fn normalize(mut snapshot: TerminalStatistics) -> TerminalStatistics {
-    snapshot.truncated |= snapshot.statistics.len() > FINAL_TASK_INFO_MAX_OPERATORS;
-    snapshot.statistics.truncate(FINAL_TASK_INFO_MAX_OPERATORS);
-    if snapshot.statistics.capacity() > FINAL_TASK_INFO_MAX_OPERATORS {
-        snapshot.statistics = snapshot.statistics.into_boxed_slice().into_vec();
-    }
-    snapshot
-}
-
 impl TaskStatisticsProducer {
     pub(crate) fn new(
         task: TaskIdentity,
@@ -188,7 +178,7 @@ impl TaskStatisticsProducer {
     }
 
     pub fn submit(&self, snapshot: TerminalStatistics) -> StatisticsSubmission {
-        self.record(Some(normalize(snapshot)), None)
+        self.record(Some(snapshot), None)
     }
 
     /// A split can leave the queue without producing any rows or counters.
@@ -196,7 +186,7 @@ impl TaskStatisticsProducer {
         let Some(pending) = self.collect_execution() else {
             return StatisticsSubmission::Sealed;
         };
-        self.record(operators.map(normalize), Some(pending))
+        self.record(operators, Some(pending))
     }
 
     fn collect_execution(&self) -> Option<PendingExecution> {
@@ -329,8 +319,7 @@ impl TaskStatisticsProducer {
             (state.latest_operators.take(), state.split_sampler.take())
         };
         let operators = match final_snapshot {
-            Some(snapshot) => {
-                let mut snapshot = normalize(snapshot);
+            Some(mut snapshot) => {
                 snapshot.truncated |= latest.is_some_and(|old| old.truncated);
                 Some(snapshot)
             }

@@ -595,11 +595,32 @@ impl WorkerService for WorkerRpcService {
             )
         })?;
         let deadline = ownership.deadline();
+        let max_bytes = ownership.response_max_bytes();
         let raw = request.into_inner();
         let _ownership = ownership;
         let response = self
             .task_execution_ingress
-            .get_final_task_info(raw, deadline)
+            .get_final_task_info(raw, deadline, max_bytes)
+            .await?;
+        Ok(tonic::Response::new(response))
+    }
+
+    async fn get_task_info(
+        &self,
+        request: tonic::Request<proto::GetTaskInfoRequest>,
+    ) -> Result<tonic::Response<proto::GetTaskInfoResponse>, tonic::Status> {
+        let ownership = ingress_ownership(&request).ok_or_else(|| {
+            tonic::Status::internal(
+                "get_task_info request is missing original RPC ingress ownership",
+            )
+        })?;
+        let deadline = ownership.deadline();
+        let max_bytes = ownership.response_max_bytes();
+        let raw = request.into_inner();
+        let _ownership = ownership;
+        let response = self
+            .task_execution_ingress
+            .get_task_info(raw, deadline, max_bytes)
             .await?;
         Ok(tonic::Response::new(response))
     }

@@ -1073,6 +1073,15 @@ fn status_bound_includes_every_scan_and_peak_memory() {
         split_progress: progress,
         resources: Some(resources),
         execution_counters: Some(counters),
+        diagnostics: Some(novarocks::TaskDiagnostics {
+            created_unix_millis: Some(u64::MAX),
+            first_start_unix_millis: Some(u64::MAX),
+            last_start_unix_millis: Some(u64::MAX),
+            last_end_unix_millis: Some(u64::MAX),
+            ended_unix_millis: Some(u64::MAX),
+            blocked_nanos: Some(u64::MAX),
+            buffered_bytes: Some(u64::MAX),
+        }),
         ..Default::default()
     };
     assert!(size::task_status_reply_bound().unwrap() >= status.encoded_len());

@@ -1212,11 +1212,43 @@ pub fn encode_fetch_dynamic_filters(
 }
 
 /// Encodes a final info read request.
-pub fn encode_get_final_task_info(key: FinalTaskInfoKey) -> novarocks::GetFinalTaskInfoRequest {
+///
+/// The reader states the largest reply it accepts, so an oversized answer
+/// comes back as an explicit refusal.
+pub fn encode_get_final_task_info(
+    key: FinalTaskInfoKey,
+    response_max_bytes: NonZeroU64,
+) -> novarocks::GetFinalTaskInfoRequest {
     novarocks::GetFinalTaskInfoRequest {
         identity: Some(crate::identity::encode_task_identity(key.identity())),
         actual_stop_version: key.stop_version().get(),
+        response_max_bytes: response_max_bytes.get(),
     }
+}
+
+pub fn encode_get_task_info(
+    identity: TaskIdentity,
+    response_max_bytes: NonZeroU64,
+) -> novarocks::GetTaskInfoRequest {
+    novarocks::GetTaskInfoRequest {
+        identity: Some(crate::identity::encode_task_identity(identity)),
+        response_max_bytes: response_max_bytes.get(),
+    }
+}
+
+pub fn decode_get_task_info(
+    src: &novarocks::GetTaskInfoRequest,
+    path: FieldPath,
+) -> Result<(TaskIdentity, NonZeroU64), ProtocolError> {
+    let target = path.clone().field("identity");
+    let identity = src
+        .identity
+        .as_ref()
+        .ok_or_else(|| missing(target.clone(), "a Task info read requires an exact Task"))?;
+    Ok((
+        crate::identity::decode_task_identity(identity, target)?,
+        decode_apply_response_limit(src.response_max_bytes, path)?,
+    ))
 }
 
 /// Encodes the credential receipt of one node execution.

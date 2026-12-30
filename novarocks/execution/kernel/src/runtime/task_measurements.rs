@@ -28,8 +28,8 @@ const SAMPLE_INTERVAL_NS: i64 = 100_000_000;
 
 use novarocks_connector_api::connector::{ConnectorIoBytes, write_stack::ConnectorWriteEffects};
 use novarocks_execution_types::{
-    FINAL_TASK_INFO_MAX_OPERATORS, OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStats,
-    PlanNodeId, SAFE_DETAIL_MAX_BYTES, SafeDetail, TaskExecutionCounters, TaskResourceFacts,
+    OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStats, PlanNodeId, SAFE_DETAIL_MAX_BYTES,
+    SafeDetail, TaskExecutionCounters, TaskResourceFacts,
     result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
 };
 use novarocks_functions::{KernelDiagnostic, KernelFailure};
@@ -457,18 +457,6 @@ impl TaskExecutionMeasurements {
             return None;
         };
         let key = (node, label);
-        let full = operators.entries.len() == FINAL_TASK_INFO_MAX_OPERATORS;
-        if full && !operators.entries.contains_key(&key) {
-            operators.truncated = true;
-            if operators
-                .entries
-                .last_key_value()
-                .is_some_and(|(last, _)| last < &key)
-            {
-                return None;
-            }
-            operators.entries.pop_last();
-        }
         let entry = match operators.entries.entry(key) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry.insert(Arc::default()),
@@ -477,7 +465,7 @@ impl TaskExecutionMeasurements {
     }
 
     /// The original Task completion owner calls this after its work actually
-    /// stopped. Only the kept physical operator prefix is copied out.
+    /// stopped.
     pub fn operator_snapshot(&self) -> (Vec<OperatorStats>, bool) {
         let operators = self.operators.lock().expect("Task operator inventory");
         // Protobuf base row: one-byte tags, up to ten bytes per varint
@@ -492,7 +480,7 @@ impl TaskExecutionMeasurements {
         const BASE_ROW_BOUND: usize =
             LANE_INPUT_BOUND + 5 * 11 + (3 + SAFE_DETAIL_MAX_BYTES) + 2 + 4 + 6 * (24 + 24);
         let mut diagnostic_bytes = RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
-            .saturating_sub(1024 + FINAL_TASK_INFO_MAX_OPERATORS * BASE_ROW_BOUND);
+            .saturating_sub(1024 + operators.entries.len() * BASE_ROW_BOUND);
         let statistics = operators
             .entries
             .iter()

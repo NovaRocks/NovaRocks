@@ -589,7 +589,15 @@ pub trait TaskExecutionIngress: Send + Sync {
         &self,
         request: proto::GetFinalTaskInfoRequest,
         deadline: Instant,
+        max_bytes: usize,
     ) -> Result<proto::GetFinalTaskInfoResponse, tonic::Status>;
+
+    async fn get_task_info(
+        &self,
+        request: proto::GetTaskInfoRequest,
+        deadline: Instant,
+        max_bytes: usize,
+    ) -> Result<proto::GetTaskInfoResponse, tonic::Status>;
 }
 
 #[cfg(test)]

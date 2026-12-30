@@ -29,13 +29,13 @@ use std::time::Duration;
 
 use novarocks_execution_types::task_execution::domain::DomainVersion;
 use novarocks_execution_types::task_execution::status::{
-    AbortCause, CancelReason, DynamicFilterAdvertisement, FINAL_TASK_INFO_MAX_OPERATORS,
-    FinalTaskInfo, LaneInputStats, OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStats,
-    SAFE_DETAIL_MAX_BYTES, SafeDetail, TaskFailure, TaskFailurePhase, TaskOutputFacts,
-    TaskResourceFacts, TaskState, TaskStatus, TaskStatusVersion, TaskWriterFacts,
-    TerminationDetail,
+    AbortCause, CancelReason, DriverStats, DynamicFilterAdvertisement, FinalTaskInfo,
+    LaneInputStats, OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorPosition, OperatorStats,
+    OperatorTime, OperatorTimes, SAFE_DETAIL_MAX_BYTES, SafeDetail, TaskDiagnostics, TaskFailure,
+    TaskFailurePhase, TaskInfo, TaskInfoUnavailable, TaskOutputFacts, TaskResourceFacts, TaskState,
+    TaskStatus, TaskStatusVersion, TaskWriterFacts, TerminationDetail, UnixMillis,
 };
-use novarocks_execution_types::{FinalTaskInfoKey, TaskStopVersion};
+use novarocks_execution_types::{FinalTaskInfoKey, TaskIdentity, TaskStopVersion};
 use novarocks_proto::novarocks;
 
 use crate::{FieldPath, ProtocolError};
@@ -569,10 +569,43 @@ pub fn decode_task_status(
         Some(writer) => status.with_writer(decode_writer(writer)),
         None => status,
     };
+    let status = match &src.diagnostics {
+        Some(diagnostics) => status.with_diagnostics(decode_diagnostics(diagnostics)),
+        None => status,
+    };
     Ok(match &src.execution_counters {
         Some(counters) => status.with_execution_counters(decode_execution_counters(counters)),
         None => status,
     })
+}
+
+fn decode_diagnostics(src: &novarocks::TaskDiagnostics) -> TaskDiagnostics {
+    TaskDiagnostics {
+        created_at: src.created_unix_millis.map(UnixMillis),
+        first_start_at: src.first_start_unix_millis.map(UnixMillis),
+        last_start_at: src.last_start_unix_millis.map(UnixMillis),
+        last_end_at: src.last_end_unix_millis.map(UnixMillis),
+        ended_at: src.ended_unix_millis.map(UnixMillis),
+        blocked: src.blocked_nanos.map(Duration::from_nanos),
+        buffered_bytes: src.buffered_bytes,
+    }
+}
+
+fn encode_diagnostics(value: TaskDiagnostics) -> novarocks::TaskDiagnostics {
+    novarocks::TaskDiagnostics {
+        created_unix_millis: value.created_at.map(|time| time.0),
+        first_start_unix_millis: value.first_start_at.map(|time| time.0),
+        last_start_unix_millis: value.last_start_at.map(|time| time.0),
+        last_end_unix_millis: value.last_end_at.map(|time| time.0),
+        ended_unix_millis: value.ended_at.map(|time| time.0),
+        blocked_nanos: value.blocked.map(nanos),
+        buffered_bytes: value.buffered_bytes,
+    }
+}
+
+/// A nanosecond count that fills 64 bits stands for more than five centuries.
+fn nanos(value: Duration) -> u64 {
+    u64::try_from(value.as_nanos()).unwrap_or(u64::MAX)
 }
 
 pub(crate) fn decode_execution_counters(
@@ -702,6 +735,7 @@ pub fn encode_task_status(value: &TaskStatus) -> novarocks::TaskStatus {
             })
             .collect(),
         execution_counters: value.execution_counters().map(encode_execution_counters),
+        diagnostics: value.diagnostics().map(encode_diagnostics),
     }
 }
 
@@ -801,63 +835,147 @@ pub fn decode_final_task_info(
             "final task info does not answer the requested actual-stop version",
         ));
     }
-    if src.operator_stats.len() > FINAL_TASK_INFO_MAX_OPERATORS {
-        return Err(out_of_range(
-            path.clone().field("operator_stats"),
-            "operator statistics count exceeds the hard limit",
-        ));
-    }
-    let mut statistics = Vec::with_capacity(src.operator_stats.len());
-    for (index, entry) in src.operator_stats.iter().enumerate() {
-        let entry_path = path.clone().field("operator_stats").index(index);
-        let operator = decode_safe_detail(&entry.operator, entry_path.field("operator"))?;
-        let mut stats = OperatorStats::new(entry.plan_node_id, operator);
-        // The two row counts are decoded independently because the wire, the
-        // domain type and the producing profile all model them independently.
-        // Requiring both would drop a counter the producer did observe and
-        // report it as never observed.
-        if let Some(input) = entry.input_rows {
-            stats = stats.with_input_rows(input);
+    let operator_stats = decode_operator_rows(&src.operator_stats, &path)?;
+    Ok(FinalTaskInfo::new(
+        key,
+        operator_stats,
+        src.operator_stats_truncated,
+    ))
+}
+
+fn decode_operator_rows(
+    rows: &[novarocks::TaskOperatorStats],
+    path: &FieldPath,
+) -> Result<Vec<OperatorStats>, ProtocolError> {
+    let path = path.clone().field("operator_stats");
+    rows.iter()
+        .enumerate()
+        .map(|(index, row)| decode_operator_stats(row, path.clone().index(index)))
+        .collect()
+}
+
+fn decode_operator_stats(
+    entry: &novarocks::TaskOperatorStats,
+    path: FieldPath,
+) -> Result<OperatorStats, ProtocolError> {
+    let operator = decode_safe_detail(&entry.operator, path.clone().field("operator"))?;
+    let mut stats = OperatorStats::new(entry.plan_node_id, operator);
+    match (entry.pipeline_id, entry.operator_id) {
+        (Some(pipeline_id), Some(operator_id)) => {
+            stats = stats.with_position(OperatorPosition {
+                pipeline_id,
+                operator_id,
+            });
         }
-        if let Some(output) = entry.output_rows {
-            stats = stats.with_output_rows(output);
-        }
-        if let Some(millis) = entry.wall_time_millis {
-            stats = stats.with_wall_time(Duration::from_millis(millis));
-        }
-        if let Some(peak) = entry.peak_memory_bytes {
-            stats = stats.with_peak_memory_bytes(peak);
-        }
-        if let Some(inputs) = &entry.lane_inputs {
-            stats = stats
-                .with_lane_inputs(decode_lane_inputs(inputs, entry_path.field("lane_inputs"))?);
-        }
-        if entry.counters.len() > OPERATOR_COUNTER_BUDGET {
-            return Err(out_of_range(
-                entry_path.field("counters"),
-                "operator counter count exceeds the hard limit",
+        (None, None) => {}
+        _ => {
+            return Err(inconsistent(
+                path,
+                "a pipeline and an operator position must be reported together",
             ));
         }
-        if !entry.counters.is_empty() {
-            let mut counters = Vec::with_capacity(entry.counters.len());
-            for (counter_index, counter) in entry.counters.iter().enumerate() {
-                let counter_path = entry_path.clone().field("counters").index(counter_index);
-                let name = decode_safe_detail(&counter.name, counter_path.field("name"))?;
-                counters.push(OperatorCounter::new(name, counter.value));
-            }
-            stats = stats.with_counters(counters);
-        }
-        // Preserved rather than recomputed: the producer is the only owner
-        // that knows whether its subtree had more counters than fitted, and a
-        // set that arrives exactly at the budget is indistinguishable from one
-        // that was cut to it.
-        if entry.counters_truncated {
-            stats = stats.with_counters_truncated();
-        }
-        statistics.push(stats);
     }
-    FinalTaskInfo::try_new(key, statistics, src.operator_stats_truncated)
-        .map_err(|error| inconsistent(path, error.to_string()))
+    if let Some(bytes) = entry.input_bytes {
+        stats = stats.with_input_bytes(bytes);
+    }
+    if let Some(bytes) = entry.output_bytes {
+        stats = stats.with_output_bytes(bytes);
+    }
+    if let Some(instances) = entry.instances {
+        stats = stats.with_instances(instances);
+    }
+    if let Some(times) = &entry.times {
+        let time = |cpu, wall| OperatorTime {
+            cpu: Duration::from_nanos(cpu),
+            wall: Duration::from_nanos(wall),
+        };
+        stats = stats.with_times(OperatorTimes {
+            add_input: time(times.add_input_cpu_nanos, times.add_input_wall_nanos),
+            get_output: time(times.get_output_cpu_nanos, times.get_output_wall_nanos),
+            finish: time(times.finish_cpu_nanos, times.finish_wall_nanos),
+            blocked: Duration::from_nanos(times.blocked_wall_nanos),
+        });
+    }
+    // The two row counts are decoded independently because the wire, the
+    // domain type and the producing profile all model them independently.
+    // Requiring both would drop a counter the producer did observe and
+    // report it as never observed.
+    if let Some(input) = entry.input_rows {
+        stats = stats.with_input_rows(input);
+    }
+    if let Some(output) = entry.output_rows {
+        stats = stats.with_output_rows(output);
+    }
+    if let Some(millis) = entry.wall_time_millis {
+        stats = stats.with_wall_time(Duration::from_millis(millis));
+    }
+    if let Some(peak) = entry.peak_memory_bytes {
+        stats = stats.with_peak_memory_bytes(peak);
+    }
+    if let Some(inputs) = &entry.lane_inputs {
+        stats = stats.with_lane_inputs(decode_lane_inputs(
+            inputs,
+            path.clone().field("lane_inputs"),
+        )?);
+    }
+    if entry.counters.len() > OPERATOR_COUNTER_BUDGET {
+        return Err(out_of_range(
+            path.clone().field("counters"),
+            "operator counter count exceeds the hard limit",
+        ));
+    }
+    if !entry.counters.is_empty() {
+        let mut counters = Vec::with_capacity(entry.counters.len());
+        for (counter_index, counter) in entry.counters.iter().enumerate() {
+            let counter_path = path.clone().field("counters").index(counter_index);
+            let name = decode_safe_detail(&counter.name, counter_path.field("name"))?;
+            counters.push(OperatorCounter::new(name, counter.value));
+        }
+        stats = stats.with_counters(counters);
+    }
+    // Preserved rather than recomputed: the producer is the only owner
+    // that knows whether its subtree had more counters than fitted, and a
+    // set that arrives exactly at the budget is indistinguishable from one
+    // that was cut to it.
+    if entry.counters_truncated {
+        stats = stats.with_counters_truncated();
+    }
+    Ok(stats)
+}
+
+fn encode_operator_stats(entry: &OperatorStats) -> novarocks::TaskOperatorStats {
+    novarocks::TaskOperatorStats {
+        plan_node_id: entry.plan_node_id(),
+        operator: entry.operator().as_str().to_owned(),
+        input_rows: entry.input_rows(),
+        output_rows: entry.output_rows(),
+        wall_time_millis: entry.wall_time().map(|value| value.as_millis() as u64),
+        counters: entry
+            .counters()
+            .iter()
+            .map(|counter| novarocks::TaskOperatorCounter {
+                name: counter.name().as_str().to_owned(),
+                value: counter.value(),
+            })
+            .collect(),
+        counters_truncated: entry.counters_truncated(),
+        peak_memory_bytes: entry.peak_memory_bytes(),
+        lane_inputs: entry.lane_inputs().map(encode_lane_inputs),
+        pipeline_id: entry.position().map(|position| position.pipeline_id),
+        operator_id: entry.position().map(|position| position.operator_id),
+        input_bytes: entry.input_bytes(),
+        output_bytes: entry.output_bytes(),
+        instances: entry.instances(),
+        times: entry.times().map(|times| novarocks::TaskOperatorTimes {
+            add_input_cpu_nanos: nanos(times.add_input.cpu),
+            add_input_wall_nanos: nanos(times.add_input.wall),
+            get_output_cpu_nanos: nanos(times.get_output.cpu),
+            get_output_wall_nanos: nanos(times.get_output.wall),
+            finish_cpu_nanos: nanos(times.finish.cpu),
+            finish_wall_nanos: nanos(times.finish.wall),
+            blocked_wall_nanos: nanos(times.blocked),
+        }),
+    }
 }
 
 pub fn encode_final_task_info(value: &FinalTaskInfo) -> novarocks::FinalTaskInfo {
@@ -867,25 +985,103 @@ pub fn encode_final_task_info(value: &FinalTaskInfo) -> novarocks::FinalTaskInfo
         operator_stats: value
             .operator_stats()
             .iter()
-            .map(|entry| novarocks::TaskOperatorStats {
-                plan_node_id: entry.plan_node_id(),
-                operator: entry.operator().as_str().to_owned(),
-                input_rows: entry.input_rows(),
-                output_rows: entry.output_rows(),
-                wall_time_millis: entry.wall_time().map(|value| value.as_millis() as u64),
-                counters: entry
-                    .counters()
-                    .iter()
-                    .map(|counter| novarocks::TaskOperatorCounter {
-                        name: counter.name().as_str().to_owned(),
-                        value: counter.value(),
-                    })
-                    .collect(),
-                counters_truncated: entry.counters_truncated(),
-                peak_memory_bytes: entry.peak_memory_bytes(),
-                lane_inputs: entry.lane_inputs().map(encode_lane_inputs),
-            })
+            .map(encode_operator_stats)
             .collect(),
         operator_stats_truncated: value.operator_stats_truncated(),
+    }
+}
+
+/// The inner result is the worker's answer about exactly this Task.
+pub fn decode_task_info_response(
+    expected: TaskIdentity,
+    src: &novarocks::GetTaskInfoResponse,
+    path: FieldPath,
+) -> Result<Result<TaskInfo, TaskInfoUnavailable>, ProtocolError> {
+    use novarocks::get_task_info_response::Result as Reply;
+    let info = match &src.result {
+        Some(Reply::Info(info)) => info,
+        Some(Reply::Unavailable(reason)) => {
+            use novarocks::TaskInfoUnavailable as Wire;
+            return Ok(Err(match Wire::try_from(*reason) {
+                Ok(Wire::NotFound) => TaskInfoUnavailable::NotFound,
+                Ok(Wire::NotReadable) => TaskInfoUnavailable::NotReadable,
+                Ok(Wire::ReplyCapacityExceeded) => TaskInfoUnavailable::ReplyCapacityExceeded,
+                Ok(Wire::Unspecified) | Err(_) => {
+                    return Err(invalid_enum(
+                        path.field("unavailable"),
+                        "the reason must be a known non-default value",
+                    ));
+                }
+            }));
+        }
+        None => return Err(missing(path, "a Task info reply requires a result")),
+    };
+    let path = path.field("info");
+    let status_path = path.clone().field("status");
+    let status = info
+        .status
+        .as_ref()
+        .ok_or_else(|| missing(status_path.clone(), "Task info requires a status"))?;
+    let status = decode_task_status(status, status_path.clone())?;
+    expected
+        .verify_matches(status.identity())
+        .map_err(|error| inconsistent(status_path.field("identity"), error.to_string()))?;
+    let drivers = info
+        .drivers
+        .iter()
+        .enumerate()
+        .map(|(index, driver)| {
+            Ok(DriverStats {
+                pipeline_id: driver.pipeline_id,
+                started_at: driver.started_unix_millis.map(UnixMillis),
+                cpu: Duration::from_nanos(driver.cpu_nanos),
+                scheduled: Duration::from_nanos(driver.scheduled_nanos),
+                blocked: Duration::from_nanos(driver.blocked_nanos),
+                operators: decode_operator_rows(
+                    &driver.operator_stats,
+                    &path.clone().field("drivers").index(index),
+                )?,
+            })
+        })
+        .collect::<Result<_, ProtocolError>>()?;
+    Ok(Ok(TaskInfo {
+        status,
+        operators: decode_operator_rows(&info.operator_stats, &path)?,
+        drivers,
+    }))
+}
+
+pub fn encode_task_info_response(
+    value: Result<&TaskInfo, TaskInfoUnavailable>,
+) -> novarocks::GetTaskInfoResponse {
+    use novarocks::get_task_info_response::Result as Reply;
+    let result = match value {
+        Ok(info) => Reply::Info(novarocks::TaskInfo {
+            status: Some(encode_task_status(&info.status)),
+            operator_stats: info.operators.iter().map(encode_operator_stats).collect(),
+            drivers: info
+                .drivers
+                .iter()
+                .map(|driver| novarocks::TaskDriverStats {
+                    pipeline_id: driver.pipeline_id,
+                    started_unix_millis: driver.started_at.map(|time| time.0),
+                    cpu_nanos: nanos(driver.cpu),
+                    scheduled_nanos: nanos(driver.scheduled),
+                    blocked_nanos: nanos(driver.blocked),
+                    operator_stats: driver.operators.iter().map(encode_operator_stats).collect(),
+                })
+                .collect(),
+        }),
+        Err(reason) => {
+            use novarocks::TaskInfoUnavailable as Wire;
+            Reply::Unavailable(match reason {
+                TaskInfoUnavailable::NotFound => Wire::NotFound,
+                TaskInfoUnavailable::NotReadable => Wire::NotReadable,
+                TaskInfoUnavailable::ReplyCapacityExceeded => Wire::ReplyCapacityExceeded,
+            } as i32)
+        }
+    };
+    novarocks::GetTaskInfoResponse {
+        result: Some(result),
     }
 }

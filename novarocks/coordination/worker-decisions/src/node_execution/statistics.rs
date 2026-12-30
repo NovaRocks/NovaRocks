@@ -33,7 +33,7 @@ impl NodeExecutionCore {
             return Ok(());
         }
         if let Some(operators) = statistics.operators {
-            record.set_final_statistics(Some(operators))?;
+            record.operators = Some(operators);
         }
         let mut changed = false;
         if !statistics.split_progress.is_empty() && statistics.split_progress != record.progress {
@@ -112,19 +112,6 @@ impl NodeExecutionCore {
 }
 
 impl TaskRecord {
-    pub(super) fn set_final_statistics(
-        &mut self,
-        sample: Option<TerminalStatistics>,
-    ) -> Result<(), CoreError> {
-        if sample
-            .as_ref()
-            .is_some_and(|s| s.statistics.len() > FINAL_TASK_INFO_MAX_OPERATORS)
-        {
-            return Err(CoreError::IllegalFact);
-        }
-        self.operators = sample;
-        Ok(())
-    }
     fn publish_metrics(
         &mut self,
         next: MonotonicInstant,

@@ -214,14 +214,11 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
         1
     );
     assert!(!detail(false, 5).pruned);
-    let info = Arc::new(
-        FinalTaskInfo::try_new(
-            FinalTaskInfoKey::new(root, stop.version()),
-            Vec::new(),
-            false,
-        )
-        .unwrap(),
-    );
+    let info = Arc::new(FinalTaskInfo::new(
+        FinalTaskInfoKey::new(root, stop.version()),
+        Vec::new(),
+        false,
+    ));
     writer.observe_final_task_info(Arc::clone(&info)).unwrap();
     let ready = detail(false, 6);
     let profile = &ready.attempts[0].stages[0].tasks[0].operators;
@@ -352,7 +349,7 @@ fn closing_operator_details_concludes_only_tasks_without_a_result() {
     }
     let info = |task| {
         let key = FinalTaskInfoKey::new(task, TaskStopVersion::FIRST);
-        Arc::new(FinalTaskInfo::try_new(key, Vec::new(), false).unwrap())
+        Arc::new(FinalTaskInfo::new(key, Vec::new(), false))
     };
     let original = info(read);
     writer.observe_final_task_info(original.clone()).unwrap();

@@ -909,7 +909,7 @@ fn finished_task_info(stage: u32, task: u32, operators: Vec<OperatorStats>) -> F
         novarocks_cluster_types::testkit::worker_process_id(),
     );
     let key = FinalTaskInfoKey::new(identity, TaskStopVersion::FIRST);
-    FinalTaskInfo::try_new(key, operators, false).expect("a matching final info")
+    FinalTaskInfo::new(key, operators, false)
 }
 
 fn scan_operator(cache: Option<i64>, external: Option<i64>) -> OperatorStats {
@@ -1080,7 +1080,11 @@ fn absent_task_operator_or_summary_and_truncation_leave_lane_inputs_incomplete()
         None,
         Some(other.clone()),
         Some(finished_task_info(2, 5, vec![unobserved])),
-        Some(FinalTaskInfo::try_new(other.key(), vec![lane_operator("sort", &[1])], true).unwrap()),
+        Some(FinalTaskInfo::new(
+            other.key(),
+            vec![lane_operator("sort", &[1])],
+            true,
+        )),
     ] {
         let mut builder = ProfileTerminalBuilder::new();
         builder

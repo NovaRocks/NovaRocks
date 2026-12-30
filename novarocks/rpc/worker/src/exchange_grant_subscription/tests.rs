@@ -1037,7 +1037,16 @@ impl crate::task_protocol::TaskExecutionIngress for UnusedIngress {
         &self,
         _: wire::GetFinalTaskInfoRequest,
         _: std::time::Instant,
+        _: usize,
     ) -> Result<wire::GetFinalTaskInfoResponse, Status> {
+        unreachable!()
+    }
+    async fn get_task_info(
+        &self,
+        _: wire::GetTaskInfoRequest,
+        _: std::time::Instant,
+        _: usize,
+    ) -> Result<wire::GetTaskInfoResponse, Status> {
         unreachable!()
     }
 }

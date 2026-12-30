@@ -110,6 +110,12 @@ fn generated_dtos_and_descriptor_match_the_schema_contract() {
             false,
         ),
         (
+            "GetTaskInfo",
+            "novarocks.GetTaskInfoRequest",
+            "novarocks.GetTaskInfoResponse",
+            false,
+        ),
+        (
             "GetFinalNodeExecutionInfo",
             "novarocks.GetFinalNodeExecutionInfoRequest",
             "novarocks.GetFinalNodeExecutionInfoResponse",

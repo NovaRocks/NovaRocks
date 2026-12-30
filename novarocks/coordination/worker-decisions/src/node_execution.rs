@@ -41,10 +41,10 @@ use crate::{
 };
 use novarocks_execution_types::{
     AbortCause, CancelReason, DomainProgression, DomainVersion, DynamicFilterAdvertisement,
-    ExchangeEdgeId, FINAL_TASK_INFO_MAX_OPERATORS, FinalTaskInfo, FinalTaskInfoKey,
-    NodeExecutionRef, NodeExecutionState, OperationOutcome, SplitProgressSnapshot, TaskConclusion,
-    TaskDomainApplication, TaskExecutionCounters, TaskFinalCounters, TaskIdentity, TaskOutputFacts,
-    TaskResourceFacts, TaskState, TaskStatus, TaskStopVersion, TaskWriterFacts, TerminationDetail,
+    ExchangeEdgeId, FinalTaskInfo, FinalTaskInfoKey, NodeExecutionRef, NodeExecutionState,
+    OperationOutcome, SplitProgressSnapshot, TaskConclusion, TaskDomainApplication,
+    TaskExecutionCounters, TaskFinalCounters, TaskIdentity, TaskOutputFacts, TaskResourceFacts,
+    TaskState, TaskStatus, TaskStopVersion, TaskWriterFacts, TerminationDetail,
     root_lifetime::RootRetentionClose,
 };
 use novarocks_execution_types::{

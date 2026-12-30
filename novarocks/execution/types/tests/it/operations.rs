@@ -551,3 +551,22 @@ fn stop_versions_are_nonzero_and_advance_without_wrapping() {
     assert_eq!(TaskStopVersion::FIRST.next().unwrap().get(), 2);
     assert_eq!(TaskStopVersion::new(u64::MAX).unwrap().next(), None);
 }
+
+#[test]
+fn protocol_retention_covers_the_retry_window_and_the_longest_call() {
+    use novarocks_execution_types::{OperationWaitCaps, ProtocolRetention};
+    use std::time::Duration;
+    let window = Duration::from_secs(60);
+    for (create, update) in [(15, 5), (5, 15)] {
+        let caps = OperationWaitCaps::new(Duration::from_secs(create), Duration::from_secs(update))
+            .unwrap();
+        assert_eq!(
+            caps.protocol_retention(window).get(),
+            Duration::from_secs(75)
+        );
+    }
+    // The wire carries whole milliseconds, so a fraction rounds up.
+    let retention = ProtocolRetention::new(Duration::from_micros(1_001)).unwrap();
+    assert_eq!(retention.as_millis(), 2);
+    assert!(ProtocolRetention::new(Duration::ZERO).is_none());
+}

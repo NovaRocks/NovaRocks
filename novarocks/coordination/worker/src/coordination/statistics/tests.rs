@@ -135,26 +135,18 @@ fn actual_stop_keeps_lane_inputs_independent_of_the_last_periodic_report() {
 }
 
 #[test]
-fn backing_capacity_is_released_and_only_omitted_entries_set_truncation() {
-    for count in [1, FINAL_TASK_INFO_MAX_OPERATORS + 1] {
-        let (_inbox, producer, finalizer) = fixture();
-        let mut statistics = Vec::with_capacity(FINAL_TASK_INFO_MAX_OPERATORS * 2);
-        statistics.resize(count, OperatorStats::new(1, SafeDetail::truncating("scan")));
-        let input = TerminalStatistics {
-            statistics,
-            truncated: false,
-        };
-        producer.submit(input.clone());
-        let periodic = producer.take().unwrap().operators.unwrap();
-        let terminal = finalizer.seal_for_terminal(Some(input)).unwrap();
-        for snapshot in [periodic, terminal] {
-            assert_eq!(
-                snapshot.statistics.len(),
-                count.min(FINAL_TASK_INFO_MAX_OPERATORS)
-            );
-            assert!(snapshot.statistics.capacity() <= FINAL_TASK_INFO_MAX_OPERATORS);
-            assert_eq!(snapshot.truncated, count > FINAL_TASK_INFO_MAX_OPERATORS);
-        }
+fn every_operator_of_a_wide_task_reaches_the_reader() {
+    let (_inbox, producer, finalizer) = fixture();
+    let input = TerminalStatistics {
+        statistics: vec![OperatorStats::new(1, SafeDetail::truncating("scan")); 5_000],
+        truncated: false,
+    };
+    producer.submit(input.clone());
+    let periodic = producer.take().unwrap().operators.unwrap();
+    let terminal = finalizer.seal_for_terminal(Some(input)).unwrap();
+    for snapshot in [periodic, terminal] {
+        assert_eq!(snapshot.statistics.len(), 5_000);
+        assert!(!snapshot.truncated);
     }
 }
 

@@ -139,7 +139,7 @@ async fn content_of_another_task_or_stop_is_discarded() {
     turn().await;
     let other_task = info(restopped);
     let key = FinalTaskInfoKey::new(restopped, TaskStopVersion::new(2).unwrap());
-    let other_stop = Arc::new(FinalTaskInfo::try_new(key, Vec::new(), false).unwrap());
+    let other_stop = Arc::new(FinalTaskInfo::new(key, Vec::new(), false));
     let dropped = [Arc::downgrade(&other_task), Arc::downgrade(&other_stop)];
     for (task, content) in [(foreign, other_task), (restopped, other_stop)] {
         run.workers

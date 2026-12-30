@@ -1124,15 +1124,27 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
                 execution.attempt_id().get()
             );
         }
-        fit_final_node_reply(node_execution, response, limit)
+        fit_reply(response, limit, || {
+            encode_final_node_execution_info(
+                node_execution,
+                Err(OperationOutcome::ReplyCapacityExceeded),
+            )
+        })
     }
 
     async fn get_final_task_info(
         &self,
         request: proto::GetFinalTaskInfoRequest,
         deadline: Instant,
+        max_bytes: usize,
     ) -> Result<proto::GetFinalTaskInfoResponse, Status> {
         use novarocks_rpc_codec::FieldPath;
+        let limit = novarocks_rpc_codec::operation::decode_apply_response_limit(
+            request.response_max_bytes,
+            FieldPath::root("get_final_task_info"),
+        )
+        .map_err(|error| Status::invalid_argument(error.to_string()))?;
+        let limit = max_bytes.min(limit.get() as usize);
         let request = novarocks_rpc_codec::operation::decode_get_final_task_info(
             &request,
             TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
@@ -1186,26 +1198,53 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
                 ));
             }
         };
-        Ok(proto::GetFinalTaskInfoResponse {
-            result: Some(result),
-        })
+        fit_reply(
+            proto::GetFinalTaskInfoResponse {
+                result: Some(result),
+            },
+            limit,
+            || proto::GetFinalTaskInfoResponse {
+                result: Some(proto::get_final_task_info_response::Result::Unavailable(
+                    novarocks_rpc_codec::operation::encode_operation_outcome(
+                        OperationOutcome::ReplyCapacityExceeded,
+                    ),
+                )),
+            },
+        )
+    }
+
+    async fn get_task_info(
+        &self,
+        request: proto::GetTaskInfoRequest,
+        _deadline: Instant,
+        max_bytes: usize,
+    ) -> Result<proto::GetTaskInfoResponse, Status> {
+        use novarocks_execution_types::TaskInfoUnavailable;
+        use novarocks_rpc_codec::status::encode_task_info_response;
+        let (_, limit) = novarocks_rpc_codec::operation::decode_get_task_info(
+            &request,
+            novarocks_rpc_codec::FieldPath::root("get_task_info"),
+        )
+        .map_err(|error| Status::invalid_argument(error.to_string()))?;
+        // P05 connects the details this worker keeps.
+        fit_reply(
+            encode_task_info_response(Err(TaskInfoUnavailable::NotReadable)),
+            max_bytes.min(limit.get() as usize),
+            || encode_task_info_response(Err(TaskInfoUnavailable::ReplyCapacityExceeded)),
+        )
     }
 }
 
-fn fit_final_node_reply(
-    node_execution: novarocks_execution_types::NodeExecutionRef,
-    response: proto::GetFinalNodeExecutionInfoResponse,
+/// An answer beyond what the reader accepts becomes an explicit refusal.
+fn fit_reply<M: prost::Message>(
+    response: M,
     limit: usize,
-) -> Result<proto::GetFinalNodeExecutionInfoResponse, Status> {
-    use novarocks_rpc_codec::operation::encode_final_node_execution_info;
-    use prost::Message;
+    refusal: impl FnOnce() -> M,
+) -> Result<M, Status> {
     if response.encoded_len() <= limit {
         return Ok(response);
     }
-    let refusal = encode_final_node_execution_info(
-        node_execution,
-        Err(OperationOutcome::ReplyCapacityExceeded),
-    );
+    let refusal = refusal();
     if refusal.encoded_len() <= limit {
         return Ok(refusal);
     }

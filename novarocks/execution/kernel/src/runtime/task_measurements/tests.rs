@@ -148,22 +148,18 @@ fn counter_clipping_preserves_the_independently_measured_peak() {
 }
 
 #[test]
-fn bounded_operator_inventory_keeps_the_stable_prefix_and_reports_missing_metrics() {
+fn operator_inventory_keeps_every_operator_and_reports_missing_metrics() {
+    const NODES: i32 = 5_000;
     let task = TaskExecutionMeasurements::default();
-    for node in (1..=FINAL_TASK_INFO_MAX_OPERATORS as i32).rev() {
+    for node in (1..NODES).rev() {
         task.driver_operator(node, "scan", "scan").unwrap();
     }
     let reader = task.receiver_measurement(0).unwrap();
     reader.received_rows(u64::MAX);
     reader.received_rows(1);
     let (rows, truncated) = task.operator_snapshot();
-    assert!(truncated);
-    assert_eq!(rows.len(), FINAL_TASK_INFO_MAX_OPERATORS);
-    assert_eq!(rows[0].plan_node_id(), 0);
+    assert!(!truncated);
+    assert!(rows.iter().map(|row| row.plan_node_id()).eq(0..NODES));
     assert!(rows[0].counters_truncated());
     assert!(rows[0].counters().is_empty());
-    assert_eq!(
-        rows.last().unwrap().plan_node_id(),
-        FINAL_TASK_INFO_MAX_OPERATORS as i32 - 1
-    );
 }

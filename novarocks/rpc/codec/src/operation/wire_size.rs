@@ -188,6 +188,7 @@ fn task_status_reply_bound() -> SizeResult {
         uint(10, 1),
         message(11, task_execution_counters_bound()?)?,
         nodes,
+        message(13, sum((1..=7).map(max_u64))?)?,
     ])
 }
 

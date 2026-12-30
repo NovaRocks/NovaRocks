@@ -326,7 +326,7 @@ fn stopped(task: TaskIdentity) -> TaskFinalCounters {
 
 fn info(task: TaskIdentity) -> Arc<FinalTaskInfo> {
     let key = FinalTaskInfoKey::new(task, TaskStopVersion::FIRST);
-    Arc::new(FinalTaskInfo::try_new(key, Vec::new(), false).unwrap())
+    Arc::new(FinalTaskInfo::new(key, Vec::new(), false))
 }
 
 fn read(task: TaskIdentity) -> Reply<FinalTaskInfoRead> {
