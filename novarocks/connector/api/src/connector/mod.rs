@@ -120,11 +120,12 @@ pub use distributed_rewrite::{
     ConnectorDistributedRewritePlan, ConnectorDistributedRewritePlanSummary,
     ConnectorDistributedRewritePlanningRequest, ConnectorDistributedRewriteReceipt,
     ConnectorDistributedRewriteReceiptSummary, ConnectorDistributedRewriteResolver,
-    ConnectorDistributedRewriteShape, ConnectorRewriteCohortRead, ConnectorRewriteOptions,
-    ConnectorRewritePlanSource, ConnectorRewritePrepared, ConnectorRewriteSelection,
-    ConnectorRewriteSourceRequest, ConnectorRewriteWriteBeginSource,
+    ConnectorDistributedRewriteShape, ConnectorRewriteCohortRead, ConnectorRewriteFilter,
+    ConnectorRewriteOptions, ConnectorRewritePlanSource, ConnectorRewritePrepared,
+    ConnectorRewriteSelection, ConnectorRewriteSourceRequest, ConnectorRewriteWriteBeginSource,
     MAX_CONNECTOR_DISTRIBUTED_REWRITE_CONNECTOR_PAYLOAD_BYTES, REWRITE_DATA_FILES_KIND,
-    RewriteCpuInput, RewriteCpuPort, RewritePlanCpuSource, SharedConnectorDistributedRewrite,
+    RewriteComparison, RewriteCpuInput, RewriteCpuPort, RewritePlanCpuSource,
+    SharedConnectorDistributedRewrite,
 };
 pub use document_storage::*;
 pub use execution::{ConnectorPrepareSplitRequest, MAX_CONNECTOR_PREPARED_SCAN_UNITS_PER_SPLIT};

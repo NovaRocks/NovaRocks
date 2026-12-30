@@ -421,7 +421,9 @@ pub fn bind_trino_table_execute<'a>(
         ));
     }
     let procedure = resolve_table_procedure(connector, &statement.procedure_name)?;
-    if let Some(selection) = &statement.selection {
+    if let Some(selection) = &statement.selection
+        && procedure.kind() != super::table_procedure::TableProcedureKind::Optimize
+    {
         use super::table_procedure::TableProcedureKind;
         if matches!(
             procedure.kind(),

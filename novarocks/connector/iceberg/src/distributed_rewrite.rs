@@ -219,16 +219,54 @@ impl IcebergDistributedRewriteControl {
                     fields,
                     &request.context,
                 )
+                .map_err(ConnectorError::with_public_failure_detail)
             })
             .transpose()?;
-        let groups = plan_optimize_groups(
-            files
-                .into_iter()
-                .map(data_file_with_stats_to_iceberg_data_file_info)
-                .collect(),
+        let selection =
+            selection::Selection::bind(metadata, &observed_entries.data_specs, &options.filters)?;
+        let mut selected = Vec::new();
+        for file in files {
+            validate_context(&request.context)?;
+            if selection.includes(metadata, &file)? {
+                selected.push(data_file_with_stats_to_iceberg_data_file_info(file));
+            }
+        }
+        let mut groups = plan_optimize_groups(
+            selected,
             metadata.default_partition_spec_id(),
             *file_size_threshold_bytes,
         )?;
+        if selection.limited_files() || selection.limited_partitions() {
+            // Keep every read attachment. A partition-scoped rewrite cannot
+            // retire global equality deletes. File-scoped rewrites cannot
+            // retire shared position deletes either, but must retire each
+            // selected DV entry together with its referenced data file.
+            let mut keep = std::collections::BTreeSet::new();
+            for file in groups.iter().flat_map(|g| &g.data_files) {
+                for delete in &file.delete_files {
+                    if delete.file_content == IcebergDeleteFileContent::Equality {
+                        let spec = delete
+                            .partition_spec_id
+                            .and_then(|id| metadata.partition_spec_by_id(id))
+                            .ok_or_else(|| corrupt("Missing equality delete partition spec"))?;
+                        if spec.is_unpartitioned() {
+                            keep.insert(delete_entry_identity(delete)?);
+                        }
+                    }
+                }
+            }
+            for group in &mut groups {
+                group.owned_data_delete_files.retain(|id| {
+                    if selection.limited_files() {
+                        matches!(id, EntryIdentity::DeletionVector { .. })
+                    } else {
+                        !keep.contains(id)
+                    }
+                });
+            }
+            refresh_data_group_digests(&mut groups)?;
+            groups.sort_by(|a, b| a.group_digest_hex.cmp(&b.group_digest_hex));
+        }
         let mut artifact = IcebergFrozenRewriteArtifactV1 {
             version: ARTIFACT_VERSION,
             operation_kind: request.operation().kind().to_string(),
@@ -319,11 +357,13 @@ impl IcebergDistributedRewriteControl {
                 .iter()
                 .map(|group| group.data_files.len() as u64)
                 .sum(),
-            input_delete_files: artifact
-                .groups
-                .iter()
-                .map(|group| group.owned_data_delete_files.len() as u64)
-                .sum(),
+            // File-scoped DV withdrawal follows data removal and does not
+            // contribute to the explicit removed_delete_files_count.
+            input_delete_files: if selection.limited_files() {
+                0
+            } else {
+                delete_count as u64
+            },
             input_bytes: artifact
                 .groups
                 .iter()
@@ -355,6 +395,7 @@ impl IcebergDistributedRewriteControl {
 }
 
 pub(crate) mod async_plan;
+pub(crate) mod selection;
 impl ConnectorDistributedRewrite for IcebergDistributedRewriteControl {
     fn planning_initial_dependencies(
         &self,

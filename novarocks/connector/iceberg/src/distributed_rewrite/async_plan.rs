@@ -165,7 +165,9 @@ impl RewritePlanCpuSource for RewritePlanOriginal {
                             .metadata()
                             .uuid(),
                     )?;
-                    if body.source_request.require_partition_filter {
+                    if body.source_request.require_partition_filter
+                        && matches!(&body.source_request.selection, ConnectorRewriteSelection::Optimize{options,..} if options.filters.is_empty())
+                    {
                         metadata.validate_unfiltered_scan()?;
                     }
                     let ConnectorRewriteSelection::Optimize {
@@ -397,7 +399,19 @@ impl RewritePlanSource {
             drive_read_snapshot(source, metadata_cpu).await?;
             let mut result = None;
             source.take_read_snapshot_in(&mut result)?;
-            let snapshot = result.expect("same Rewrite snapshot receiver")?;
+            let mut snapshot = result.expect("same Rewrite snapshot receiver")?;
+            let ConnectorRewriteSelection::Optimize { options, .. } = &request.selection;
+            selection::filter_modified(
+                &mut snapshot.files,
+                &options.filters,
+                &control
+                    .runtime
+                    .resources()
+                    .planning_binding()
+                    .for_request(request.context.clone()),
+                &request.context,
+            )
+            .await?;
             {
                 let mut loan = BodyLoan::take(&self.original);
                 loan.body.as_mut().unwrap().snapshot_result = Some(snapshot);

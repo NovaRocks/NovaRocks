@@ -35,9 +35,10 @@ use super::{
 
 mod async_plan;
 pub use async_plan::{
-    ConnectorRewriteOptions, ConnectorRewritePlanSource, ConnectorRewritePrepared,
-    ConnectorRewriteSelection, ConnectorRewriteSourceRequest, ConnectorRewriteWriteBeginSource,
-    RewriteCpuInput, RewriteCpuPort, RewritePlanCpuSource,
+    ConnectorRewriteFilter, ConnectorRewriteOptions, ConnectorRewritePlanSource,
+    ConnectorRewritePrepared, ConnectorRewriteSelection, ConnectorRewriteSourceRequest,
+    ConnectorRewriteWriteBeginSource, RewriteComparison, RewriteCpuInput, RewriteCpuPort,
+    RewritePlanCpuSource,
 };
 
 pub const CONNECTOR_DISTRIBUTED_REWRITE_CONTRACT_VERSION: u16 = 1;

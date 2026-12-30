@@ -91,6 +91,7 @@ pub fn prepare(
     )
     .map_err(crate::domain::application::connector_application_error)
     .map_err(procedure_command_error)?;
+    let procedure_kind = procedure.kind();
     let resolve = Box::pin(async move {
         let view = crate::domain::maintenance::maintenance_view(&pin, &public, context.clone())
             .await
@@ -115,7 +116,7 @@ pub fn prepare(
             },
         )
         .await?;
-        OwnedStorage::resolve(pin, view, context, procedure.kind(), activity)
+        OwnedStorage::resolve(pin, view, context, procedure_kind, activity)
             .await
             .map_err(document_application_error)
     });

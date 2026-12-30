@@ -325,7 +325,10 @@ pub fn project_maintenance(
             };
             return Ok(BoundMaintenanceProcedure::Optimize {
                 file_size_threshold_bytes,
-                options: novarocks_connector_api::connector::ConnectorRewriteOptions { sorted_by },
+                options: novarocks_connector_api::connector::ConnectorRewriteOptions {
+                    sorted_by,
+                    filters: Vec::new(),
+                },
             });
         }
         TableProcedureKind::OptimizeManifests => {
