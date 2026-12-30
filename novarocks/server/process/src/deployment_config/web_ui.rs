@@ -132,12 +132,13 @@ fn mode(input: &mut RoleDirectory, sql_methods: &[Method]) -> Result<Mode, Diagn
             let kind = match name.as_str() {
                 "fixed" => None,
                 "form" => Some(FormKind::Password),
+                "jwt" => Some(FormKind::Jwt),
                 "insecure" => Some(FormKind::Insecure),
                 _ => {
                     return Err(input.error(
                         &value.source,
                         DiagnosticKind::Unsupported(Impact::Security),
-                        Some("Supported web UI authentication types are FORM, INSECURE and FIXED"),
+                        Some("Supported web UI authentication types are FORM, INSECURE, JWT and FIXED"),
                     ));
                 }
             };
@@ -149,24 +150,18 @@ fn mode(input: &mut RoleDirectory, sql_methods: &[Method]) -> Result<Mode, Diagn
                 FormKind::Password
             } else if sql_methods.first() == Some(&Method::Insecure) {
                 FormKind::Insecure
-            } else if sql_methods.first() == Some(&Method::OAuth2) {
-                return Err(input.error(
-                    &input.source(FilePurpose::Server, TYPE),
-                    DiagnosticKind::MissingValue,
-                    Some("The web UI cannot use OAuth2. Select FORM, INSECURE or FIXED, or disable the web UI"),
-                ));
+            } else if sql_methods.first() == Some(&Method::Jwt) {
+                FormKind::Jwt
             } else {
-                // Pointing at the SQL list would suggest removing a valid method.
                 return Err(input.error(
                     &input.source(FilePurpose::Server, TYPE),
                     DiagnosticKind::MissingValue,
-                    Some(
-                        "The web UI cannot use JWT, the first method of http-server.authentication.type. Select FORM, INSECURE or FIXED, or disable the web UI",
-                    ),
+                    Some("The web UI cannot use OAuth2. Select FORM, INSECURE, JWT or FIXED, or disable the web UI"),
                 ));
             };
             let name = match kind {
                 FormKind::Password => "form",
+                FormKind::Jwt => "jwt",
                 FormKind::Insecure => "insecure",
             };
             derived_default(input, TYPE, name.to_owned(), description);

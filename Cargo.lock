@@ -6058,6 +6058,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "bytes",
  "cookie",
  "mime",
@@ -6067,6 +6068,7 @@ dependencies = [
  "novarocks-http-access",
  "novarocks-http-security",
  "novarocks-secret",
+ "ring",
  "serde",
  "serde_json",
  "tempfile",

@@ -306,7 +306,8 @@ fn is_forwarding_header(name: &header::HeaderName) -> bool {
     name.as_str().starts_with("x-forwarded-")
 }
 
-fn unauthorized(challenges: Challenges) -> Response {
+/// Use the ordered challenges from the selected authentication methods.
+pub fn unauthorized(challenges: Challenges) -> Response {
     let mut response = (StatusCode::UNAUTHORIZED, "Authentication required").into_response();
     for value in challenges.0.iter() {
         response

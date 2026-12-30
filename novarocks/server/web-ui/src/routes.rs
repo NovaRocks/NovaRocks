@@ -29,7 +29,7 @@ use axum::{
     routing::get,
 };
 use novarocks_access_control::UserGroups;
-use novarocks_http_access::{AccessLevel, Authenticator, HttpAccess, PublicOrigin, WebUiViewer, WebUiViewers};
+use novarocks_http_access::{AccessLevel, Authenticator, Challenges, HttpAccess, Method, PublicOrigin, WebUiViewer, WebUiViewers, unauthorized};
 use novarocks_http_security::RoleAuthentication;
 use std::sync::Arc;
 
@@ -118,6 +118,12 @@ async fn entry(
     Extension(origin): Extension<PublicOrigin>,
     headers: HeaderMap,
 ) -> Response {
+    if ui.uses_jwt(&origin) {
+        if let Err(response) = ui.jwt_viewer(&headers).await {
+            return no_store(response).await;
+        }
+        return with_cache_control(serve(&ui, AssetTable::ENTRY_PATH), "no-cache");
+    }
     let usable = matches!(ui.prepared.mode, LoginMode::Fixed(_))
         || ui.login_enabled(origin.secure)
         || ui.prepared.local_viewer(&headers).is_some();
@@ -148,15 +154,32 @@ fn serve(ui: &WebUi, public_path: &str) -> Response {
     }
 }
 
+impl WebUi {
+    pub(crate) fn uses_jwt(&self, origin: &PublicOrigin) -> bool {
+        origin.secure && self.prepared.requires_jwt()
+    }
+
+    pub(crate) async fn jwt_viewer(&self, headers: &HeaderMap) -> Result<WebUiViewer, Response> {
+        match self.authentication.jwt_viewer(headers).await {
+            Ok(Some(viewer)) => Ok(viewer),
+            Ok(None) => Err(unauthorized(Challenges::for_methods(&[Method::Jwt], None))),
+            Err(_) => Err(StatusCode::SERVICE_UNAVAILABLE.into_response()),
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl WebUiViewers for WebUi {
     async fn viewer(
         &self,
-        _origin: &PublicOrigin,
+        origin: &PublicOrigin,
         _method: &axum::http::Method,
         _uri: &Uri,
         headers: &HeaderMap,
     ) -> Result<WebUiViewer, Response> {
+        if self.uses_jwt(origin) {
+            return self.jwt_viewer(headers).await;
+        }
         self.prepared.local_viewer(headers).ok_or_else(|| (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, "Trino-Form-Login")],

@@ -452,7 +452,7 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     properties: role_inputs! {
     Server, "web-ui.enabled", Fe, Supported(Boolean), DerivedByOwner("Installed web UI files"),
         "Serve the installed web UI";
-    Server, "web-ui.authentication.type", Fe, Supported(Enum(&["FORM", "INSECURE", "FIXED"])), DerivedByOwner("SQL authentication methods"),
+    Server, "web-ui.authentication.type", Fe, Supported(Enum(&["FORM", "INSECURE", "FIXED", "JWT"])), DerivedByOwner("SQL authentication methods"),
         "Web UI authentication";
     Server, "web-ui.user", Fe, Supported(NonEmptyText), Unavailable,
         "Fixed web UI identity";

@@ -28,11 +28,13 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-/// Which credentials the login page submits.
+/// Authentication modes that use Trino’s form frontend.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FormKind {
     Insecure,
     Password,
+    /// Verify a Bearer token on HTTPS. Only HTTP can submit a username.
+    Jwt,
 }
 
 pub(crate) enum LoginMode {
@@ -85,9 +87,11 @@ impl PreparedWebUi {
             }
         )
     }
-}
 
-impl PreparedWebUi {
+    pub fn requires_jwt(&self) -> bool {
+        matches!(self.mode, LoginMode::Form { kind: FormKind::Jwt, .. })
+    }
+
     pub(crate) fn local_viewer(&self, headers: &HeaderMap) -> Option<WebUiViewer> {
         match &self.mode {
             LoginMode::Fixed(user) => Some(WebUiViewer::local(user.clone())),
