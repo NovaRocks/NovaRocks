@@ -126,7 +126,7 @@ pub trait SourceJobs: Send + Sized + 'static {
     type Refusal: Display + Send + 'static;
     fn retire_opened(source: Self::Opened) -> Self::Retired;
     fn retire_deferred(source: Self::Deferred) -> Self::Retired;
-    fn first_wait(source: &Self::Opened) -> Duration;
+    fn first_wait(source: &Self::Opened, cap: Option<Duration>) -> Duration;
     #[cfg(novarocks_dev_controls)]
     fn observe_first_wait(source: &Self::Opened, outcome: &'static str);
     fn open(
@@ -218,7 +218,7 @@ pub struct SplitSupply<P: SourceJobs> {
     targets: BTreeMap<TaskIdentity, AssignmentTarget>,
     sources: BTreeMap<ScanNodeKey, SourceState<P>>,
     waits: BTreeMap<ScanNodeKey, FirstWait<P::Inquiry>>,
-    wait_cap: Duration,
+    wait_cap: Option<Duration>,
     phase: Phase,
     stop: SplitAssignmentStop,
     /// Something happened that placement or sending may react to.
@@ -242,7 +242,7 @@ impl<P: SourceJobs> SplitSupply<P> {
         scheduler: SplitAssignmentScheduler,
         targets: BTreeMap<TaskIdentity, AssignmentTarget>,
         scans: BTreeMap<ScanNodeKey, InitialScan<P>>,
-        wait_cap: Duration,
+        wait_cap: Option<Duration>,
         blocking_io: P,
         published: Option<ProfileCallback>,
     ) -> Self {
@@ -399,7 +399,7 @@ impl<P: SourceJobs> SplitSupply<P> {
             .iter()
             .filter_map(|(scan, state)| match state {
                 SourceState::Idle(source) if !self.waits[scan].over => {
-                    Some(since.saturating_add(P::first_wait(source).min(self.wait_cap)))
+                    Some(since.saturating_add(P::first_wait(source, self.wait_cap)))
                 }
                 _ => None,
             })
@@ -603,7 +603,7 @@ impl<P: SourceJobs> SplitSupply<P> {
         let Some(SourceState::Idle(source)) = self.sources.get(&scan) else {
             return false;
         };
-        let limit = P::first_wait(source).min(self.wait_cap);
+        let limit = P::first_wait(source, self.wait_cap);
         let expired = now.has_reached(since.saturating_add(limit));
         wait.over =
             expired || wait.unfiltered || wait.feedback != InitialSplitFeedbackWait::Pending;

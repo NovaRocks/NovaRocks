@@ -61,8 +61,18 @@ impl TypeOptions {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum AggregateWire {
+    Count,
+    IntegerSum,
+    DecimalSum,
+    Floating,
+    DecimalAverage,
+}
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ColumnFacts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) aggregate: Option<AggregateWire>,
     pub is_view: bool,
     pub name: String,
     pub ordinal: u32,
@@ -104,7 +114,7 @@ impl ColumnFacts {
         };
         let mut source = NativeType::Other(self.declaration.clone());
         let mut read = Conversion::Identity;
-        let output = if forced.contains(&typename) {
+        let output = if self.aggregate.is_none() && forced.contains(&typename) {
             read = Conversion::ToVarchar;
             ValueKind::String
         } else {

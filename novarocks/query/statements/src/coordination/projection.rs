@@ -126,7 +126,7 @@ pub struct Projection<D: ProjectionTransport> {
     data_runtime: D,
     dispatcher: DispatchExecutor,
     task_update_retry_policy: TaskUpdateRetryPolicy,
-    split_initial_wait_cap: Duration,
+    split_initial_wait_cap: Option<Duration>,
     split_affinity: novarocks_coordination::split::SplitAffinityPolicy,
     lifecycle_diagnostics: Arc<crate::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics>,
     #[cfg(novarocks_dev_controls)]
@@ -173,7 +173,7 @@ impl<D: ProjectionTransport> Projection<D> {
         data_runtime: D,
         dispatcher: DispatchExecutor,
         task_update_retry_policy: TaskUpdateRetryPolicy,
-        split_initial_wait_cap: Duration,
+        split_initial_wait_cap: Option<Duration>,
         split_affinity: novarocks_coordination::split::SplitAffinityPolicy,
         lifecycle_diagnostics: Arc<crate::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics>,
         #[cfg(novarocks_dev_controls)] split_open_control: Option<

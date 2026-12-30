@@ -64,20 +64,31 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
             return Err(invalid());
         }
         let columns = t.bound()?;
-        let query = Relation::<MySql>::table(
-            &t.remote.0,
-            &t.remote.1,
-            columns
-                .iter()
-                .map(|c| {
-                    c.mapping
-                        .clone()
-                        .field(c.original.name.clone(), c.original.nullable)
-                })
-                .collect(),
-        )
-        .query();
-        let sql = query.sql + &t.suffix;
+        let (mut sql, parameters) = if let Some(plan) = &t.plan {
+            plan.query().finish()
+        } else {
+            let query = Relation::<MySql>::table(
+                &t.remote.0,
+                &t.remote.1,
+                columns
+                    .iter()
+                    .map(|c| {
+                        c.mapping
+                            .clone()
+                            .field(c.original.name.clone(), c.original.nullable)
+                    })
+                    .collect(),
+            )
+            .query();
+            (query.sql, query.parameters)
+        };
+        let mut parameters = parameters;
+        if let Some(condition) = &split.1 {
+            let (expr, values) = condition.sql().finish();
+            sql = format!("SELECT t0.* FROM ({sql}) AS t0 WHERE {expr}");
+            parameters.extend(values);
+        }
+        sql.push_str(&t.suffix);
         let config = self.0.clone();
         let resources = self.1.clone();
         let turn = turn.clone();
@@ -86,7 +97,7 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
         let stream = async_stream::try_stream! {
             resources.checkpoint()?;
             let (read,offset)=config.open_read().await?;
-            let params=query.parameters.into_iter().map(crate::Bind::into_value).collect();
+            let params=parameters.into_iter().map(crate::Bind::into_value).collect();
             let rows=read.rows(&sql,params,|header|decode::header::check(&columns,header));
             let pages=pages(rows,&columns,offset,&resources,&turn,&observer);
             futures::pin_mut!(pages);

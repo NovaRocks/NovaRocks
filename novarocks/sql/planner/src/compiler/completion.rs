@@ -761,6 +761,8 @@ impl ConnectorRelationFact {
 /// Static connector negotiation input. No runtime connector capability enters it.
 #[derive(Clone, PartialEq)]
 pub struct ConnectorReadNeed {
+    pub(super) remote_operations: Vec<&'static str>,
+    pub(super) estimate_origin: novarocks_connector_types::relation::EstimateOrigin,
     pub(super) selected_relation: Option<CompileNeedId>,
     allow_dynamic_filters: bool,
     id: CompileNeedId,
@@ -823,6 +825,8 @@ impl ConnectorReadNeed {
             filter,
             predicates,
             limit,
+            remote_operations: Vec::new(),
+            estimate_origin: Default::default(),
             selected_relation: None,
             allow_dynamic_filters: true,
             split_samples: Box::default(),
@@ -2398,6 +2402,8 @@ pub enum SqlDisplayIntent {
 /// request projection, never the connector's opaque column or read payload.
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct ConnectorFilterDisplay {
+    pub(crate) remote_operations: Vec<&'static str>,
+    pub(crate) estimate_origin: novarocks_connector_types::relation::EstimateOrigin,
     pub(crate) disposition: Option<ReadPushdownDisposition>,
     pub(crate) columns: Box<[Box<str>]>,
     pub(crate) predicates: BTreeMap<ConnectorPredicateOccurrenceId, ConnectorConstraintDisplay>,
@@ -2498,6 +2504,8 @@ impl SqlDisplayAnnotation {
             filters.insert(
                 need.occurrence,
                 ConnectorFilterDisplay {
+                    remote_operations: need.remote_operations,
+                    estimate_origin: need.estimate_origin,
                     disposition: fact.filter_disposition,
                     columns: need
                         .columns

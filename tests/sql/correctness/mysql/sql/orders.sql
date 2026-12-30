@@ -76,18 +76,15 @@ ORDER BY o.order_id;
 SELECT count(*) AS orders_count FROM mysql.shop.orders;
 
 -- query 13
--- @only_trino=true
 -- @skip_result_check=true
 -- @exact_explain_estimates=true
 EXPLAIN SELECT count(*) AS orders_count FROM mysql.shop.orders;
 
 -- query 14
--- @only_trino=true
 WITH SESSION allow_pushdown_into_connectors = false
 SELECT count(*) AS orders_count FROM mysql.shop.orders;
 
 -- query 15
--- @only_trino=true
 -- @skip_result_check=true
 -- @exact_explain_estimates=true
 EXPLAIN WITH SESSION allow_pushdown_into_connectors = false
@@ -97,7 +94,20 @@ SELECT count(*) AS orders_count FROM mysql.shop.orders;
 SELECT count(*) AS orders_count FROM mysql.shop.orders;
 
 -- query 17
--- @only_trino=true
 -- @skip_result_check=true
 -- @exact_explain_estimates=true
 EXPLAIN SELECT count(*) AS orders_count FROM mysql.shop.orders;
+
+-- query 18
+SELECT customer_id, count(*) AS paid_count FROM mysql.shop.orders WHERE status_id = 1 GROUP BY customer_id HAVING count(*) >= 2 ORDER BY paid_count DESC, customer_id LIMIT 10;
+
+-- query 19
+WITH SESSION allow_pushdown_into_connectors = false
+SELECT customer_id, count(*) AS paid_count FROM mysql.shop.orders WHERE status_id = 1 GROUP BY customer_id HAVING count(*) >= 2 ORDER BY paid_count DESC, customer_id LIMIT 10;
+
+-- query 20
+SELECT customer_id, count(*) AS paid_count FROM mysql.shop.orders WHERE status = 'PAID' GROUP BY customer_id HAVING count(*) >= 2 ORDER BY customer_id;
+
+-- query 21
+WITH SESSION allow_pushdown_into_connectors = false
+SELECT customer_id, count(*) AS paid_count FROM mysql.shop.orders WHERE status = 'PAID' GROUP BY customer_id HAVING count(*) >= 2 ORDER BY customer_id;

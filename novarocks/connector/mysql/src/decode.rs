@@ -144,6 +144,11 @@ fn array(
         Scalar(Int8) => integer!(Int8Array, i8),
         Scalar(Int16) => integer!(Int16Array, i16),
         Scalar(Int32) => integer!(Int32Array, i32),
+        Scalar(Int64)
+            if c.original.aggregate == Some(crate::columns::AggregateWire::IntegerSum) =>
+        {
+            primitive!(Int64Array,Value::Bytes(text)=>utf8(text)?.parse::<i64>().map_err(|_|invalid("MySQL integer sum overflow"))?)
+        }
         Scalar(Int64) => integer!(Int64Array, i64),
         Scalar(Float32) => primitive!(Float32Array,Value::Float(n)=>*n),
         Scalar(Float64) => primitive!(Float64Array,Value::Double(n)=>*n),

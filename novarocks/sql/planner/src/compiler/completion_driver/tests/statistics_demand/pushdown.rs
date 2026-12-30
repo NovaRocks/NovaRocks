@@ -536,12 +536,18 @@ fn accepting_just_the_join_keeps_aggregation_in_the_engine() {
 }
 
 fn mapped_step(sql: &str) -> SqlCompilation {
-    let catalog = catalog_step(query(sql));
+    let mut seed = query(sql);
+    seed.session
+        .optimizer_settings
+        .disabled_rules
+        .retain(|rule| rule != "FoldConstant");
+    let catalog = catalog_step(seed);
     let answers = catalog_facts_with(&catalog, |need| {
         let columns = [
             ("exact_amount", DataType::Decimal128(18, 0)),
             ("rounded_amount", DataType::Decimal128(18, 0)),
             ("converted_date", DataType::Date32),
+            ("region", DataType::Utf8),
         ]
         .into_iter()
         .map(
@@ -702,4 +708,39 @@ fn count_stays_local_when_a_converted_date_can_turn_into_null() {
         shape.iter().any(|s| s.starts_with("aggregate")),
         "{shape:?}"
     );
+}
+
+#[test]
+fn mysql_constants_reach_the_dialect_with_their_bound_types() {
+    for (predicate, expected) in [
+        (
+            "converted_date = DATE '2024-02-29'",
+            RelationValue::Date(19782),
+        ),
+        (
+            "exact_amount = DECIMAL '12'",
+            RelationValue::Decimal("12".into()),
+        ),
+        ("region = 'West'", RelationValue::Text("West".into())),
+    ] {
+        let step = mapped_step(&format!("select region from orders where {predicate}"));
+        let (ops, _, _) = complete(step, |_| true);
+        assert!(
+            ops.iter().any(|op| {
+                let RelationOperation::Filter(parts) = op else {
+                    return false;
+                };
+                parts.iter().any(|part| match &part.expression {
+                    RelationScalar::Call { arguments, .. } => arguments
+                        .iter()
+                        .any(|e| e.expression == RelationScalar::Literal(expected.clone())),
+                    RelationScalar::Equal(l, r) => [l, r]
+                        .iter()
+                        .any(|e| e.expression == RelationScalar::Literal(expected.clone())),
+                    _ => false,
+                })
+            }),
+            "{predicate}: {ops:?}"
+        );
+    }
 }

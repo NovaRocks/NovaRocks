@@ -242,7 +242,7 @@ impl MySqlBatch {
         self.client.execute(
             "root",
             "mysql",
-            "SET GLOBAL log_output='TABLE'; SET GLOBAL general_log=ON;",
+            "SET GLOBAL log_output='TABLE'; SET GLOBAL general_log=ON; SET GLOBAL long_query_time=0; SET GLOBAL slow_query_log=ON;",
             Instant::now() + self.client.timeout,
         )?;
         Ok(())
@@ -250,6 +250,14 @@ impl MySqlBatch {
     pub fn executed_reads(&self) -> Result<NativeRows> {
         let data=self.client.execute("root","mysql",
             "SELECT thread_id, CONVERT(argument USING utf8mb4) AS statement_text FROM mysql.general_log WHERE command_type='Execute' AND SUBSTRING_INDEX(user_host,'[',1)='novarocks_ro' ORDER BY event_time, thread_id;",
+            Instant::now()+self.client.timeout)?;
+        NativeRows::decode(&data)
+    }
+    /// Inspect completed statements only. MySQL records the actual transfer
+    /// separately from the general log's execution-start entry.
+    pub fn completed_reads(&self) -> Result<NativeRows> {
+        let data=self.client.execute("root","mysql",
+            "SELECT thread_id, rows_sent, CONVERT(sql_text USING utf8mb4) AS statement_text FROM mysql.slow_log WHERE SUBSTRING_INDEX(user_host,'[',1)='novarocks_ro' ORDER BY start_time,thread_id;",
             Instant::now()+self.client.timeout)?;
         NativeRows::decode(&data)
     }

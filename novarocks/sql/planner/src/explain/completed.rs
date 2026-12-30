@@ -3622,6 +3622,16 @@ pub(super) fn render_connector_filter(
     let filter = filters
         .get(&scan)
         .ok_or_else(|| invalid_request("EXPLAIN scan has no matching connector filter display"))?;
+    if !filter.remote_operations.is_empty()
+        || filter.estimate_origin != novarocks_connector_types::relation::EstimateOrigin::Unknown
+    {
+        lines.push(format_args!(
+            "{pad}connector-operations scan=cr{} remote=[{}] estimate={:?}",
+            scan.get(),
+            filter.remote_operations.join(", "),
+            filter.estimate_origin
+        ))?;
+    }
     let disposition = match filter.disposition {
         Some(ReadPushdownDisposition::Unsupported) => "unsupported",
         Some(ReadPushdownDisposition::PruningOnly) => "pruning-only",

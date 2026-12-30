@@ -1639,10 +1639,12 @@
 | `s3.role-name` | `novarocks/catalog-extensions/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | ECS RAM role name |
 | `s3.session-token` | `novarocks/catalog-extensions/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Role-local S3 session token |
 | `s3.storage-protocol` | `novarocks/catalog-extensions/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Literal S3 or native OSS storage protocol shared by all roles |
+| `aggregation-pushdown.enabled` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Allow full aggregation pushdown |
 | `case-insensitive-name-matching` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Resolve mixed-case names |
 | `case-insensitive-name-matching.cache-ttl` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Identifier cache lifetime |
 | `case-insensitive-name-matching.config-file` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Identifier mapping rules |
 | `case-insensitive-name-matching.config-file.refresh-period` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Identifier mapping refresh period |
+| `complex-expression-pushdown.enabled` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Allow complex predicate pushdown |
 | `connection-credential-file` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Role-local credential properties |
 | `connection-password` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Static MySQL password |
 | `connection-url` | `novarocks/catalog/*.properties` | coordinator, worker | required |  | novarocks-mysql | Single MySQL instance URL |
@@ -1651,7 +1653,14 @@
 | `decimal-default-scale` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Scale for oversized decimals |
 | `decimal-mapping` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Oversized decimal mapping |
 | `decimal-rounding-mode` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Decimal rounding |
+| `domain-compaction-threshold` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Compact larger value sets |
+| `dynamic-filtering.enabled` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Apply dynamic filters to reads |
+| `dynamic-filtering.wait-timeout` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Wait for the first dynamic filter |
+| `experimental.join-pushdown.automatic.max-join-to-tables-ratio` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Exclusive automatic join size ratio |
+| `experimental.join-pushdown.automatic.max-table-size` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Maximum automatic join input size |
 | `jdbc-types-mapped-to-varchar` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Read specific types as text |
+| `join-pushdown.enabled` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Allow joins in this catalog |
+| `join-pushdown.strategy` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Choose cost-based or eager join pushdown |
 | `metadata.cache-maximum-size` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Maximum metadata entries |
 | `metadata.cache-missing` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Remember confirmed negative lookups |
 | `metadata.cache-ttl` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Table definition lifetime |
@@ -1662,6 +1671,8 @@
 | `mysql.jdbc.use-information-schema` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Read information schema |
 | `paimon.catalog.type` | `novarocks/catalog/*.properties` | coordinator, worker | required |  | novarocks-paimon | Resume Paimon reads when paimon-rust and its readers support Arrow 60 and zstd 0.14 (ADR-0204) |
 | `query.comment-format` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Remote query comment template |
+| `statistics.enabled` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Read current table estimates |
+| `topn-pushdown.enabled` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Allow TopN pushdown |
 | `unsupported-type-handling` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Unsupported column policy |
 | `warehouse` | `novarocks/catalog/*.properties` | coordinator, worker | required |  | novarocks-paimon | Resume Paimon reads when paimon-rust and its readers support Arrow 60 and zstd 0.14 (ADR-0204) |
 | `access-control.name` | `plugin properties` | coordinator, worker | required |  | novarocks-server-process | System access control implementation |

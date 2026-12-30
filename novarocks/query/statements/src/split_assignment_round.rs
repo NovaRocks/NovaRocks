@@ -212,7 +212,7 @@ impl RoundSplitSourceRecipe {
 pub struct RoundSplitAssignmentPlan {
     targets: BTreeMap<ScanNodeKey, Vec<AssignmentTarget>>,
     sources: Vec<OwnedSource>,
-    initial_dynamic_filter_wait_cap: std::time::Duration,
+    initial_dynamic_filter_wait_cap: Option<std::time::Duration>,
     blocking_io: ConnectorBlockingIoSupervisor,
     deferred: DeferredSources,
 }
@@ -381,13 +381,13 @@ impl RoundSplitAssignmentPlan {
     pub fn new(
         targets: BTreeMap<ScanNodeKey, Vec<AssignmentTarget>>,
         sources: Vec<OwnedSource>,
-        initial_dynamic_filter_wait_cap: std::time::Duration,
+        initial_dynamic_filter_wait_cap: impl Into<Option<std::time::Duration>>,
         blocking_io: ConnectorBlockingIoSupervisor,
     ) -> Self {
         Self {
             targets,
             sources,
-            initial_dynamic_filter_wait_cap,
+            initial_dynamic_filter_wait_cap: initial_dynamic_filter_wait_cap.into(),
             blocking_io,
             deferred: BTreeMap::new(),
         }
@@ -409,7 +409,7 @@ impl RoundSplitAssignmentPlan {
         std::mem::take(&mut self.targets)
     }
 
-    pub const fn first_wait_cap(&self) -> std::time::Duration {
+    pub const fn first_wait_cap(&self) -> Option<std::time::Duration> {
         self.initial_dynamic_filter_wait_cap
     }
 

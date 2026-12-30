@@ -120,7 +120,12 @@ impl<const LINE: u8> Scenario for Reads<LINE> {
                 properties,
             }
         };
+        let mut no_stats = catalog("no_stats", "UTC", false);
+        no_stats
+            .properties
+            .insert("statistics.enabled".into(), "false".into());
         let shared = vec![
+            no_stats,
             catalog("live", "UTC", true),
             catalog("east", "%2B08:00", false),
         ];
@@ -154,6 +159,9 @@ impl<const LINE: u8> Scenario for Reads<LINE> {
         ]);
         f.signatures(&client)?;
         f.observe(&client)?;
+        f.pushdown(&client)?;
+        f.dynamic_filters(&client, cx.deadline())?;
+        cx.action("Checked actual MySQL aggregate transfers and join placement");
         cx.action("Verified MySQL read identities, types, time zones and data execution counts");
         f.stream(&client, cx.deadline())?;
         for mode in [
@@ -205,6 +213,7 @@ impl Fixture {
             CREATE VIEW clock_read AS SELECT CAST(UNIX_TIMESTAMP('2024-03-01 00:00:00') AS SIGNED) AS epoch, CAST(CONNECTION_ID() AS SIGNED) AS cid;
             CREATE TABLE seq (id INT PRIMARY KEY);
             INSERT INTO seq WITH RECURSIVE n AS (SELECT 1 AS i UNION ALL SELECT i+1 FROM n WHERE i<512) SELECT i FROM n;
+            CREATE VIEW gate_keys AS SELECT id FROM seq WHERE id = 7 AND GET_LOCK('{db}',120) = 1;
             CREATE VIEW chunks AS SELECT id, REPEAT('a',131072) AS body FROM seq;
             CREATE VIEW blocked AS SELECT id, IF(id=1,IF(GET_LOCK('{db}',120), 'end','timeout'),'next') AS body FROM seq;
             CREATE VIEW partial_rows AS SELECT id, IF(id<=16,REPEAT('a',131072),IF(GET_LOCK('{db}',120),REPEAT('b',131072),'timeout')) AS body FROM seq;"))?;
@@ -294,7 +303,7 @@ impl Fixture {
         let log = self.data("durations")?;
         ensure!(
             log.len() == 1
-                && log[0][1].contains("1 AS c0")
+                && log[0][1].contains("COUNT(*)")
                 && !log[0][1].contains("elapsed")
                 && log[0][1].ends_with(&format!("/*{id} shop reader mysql-test*/")),
             "{log:?}"
@@ -320,6 +329,141 @@ impl Fixture {
         let failed = actor.execute(&format!("SELECT count(*) FROM unplaced.{db}.durations"))?;
         let terminal = failed.last().context("missing terminal page")?.json()?;
         ensure!(terminal["error"].is_object() && self.data("durations")?.len() == 1);
+        Ok(())
+    }
+    fn pushdown(&self, actor: &TrinoClient) -> Result<()> {
+        let db = &self.db;
+        let table = format!("live.{db}.seq");
+        let estimates = || -> Result<usize> {
+            Ok(self
+                .batch
+                .executed_reads()?
+                .rows
+                .iter()
+                .filter(|r| r[1].contains("information_schema.COLUMN_STATISTICS"))
+                .count())
+        };
+        let initial = estimates()?;
+        for source in [
+            format!("no_stats.{db}.seq"),
+            format!("live.{db}.clock_read"),
+        ] {
+            let (_, rows) = query(actor, &format!("SHOW STATS FOR {source}"))?;
+            ensure!(!rows.is_empty() && rows.iter().all(|r| r[4].is_null()));
+        }
+        ensure!(estimates()? == initial);
+        let (_, rows) = query(actor, &format!("SHOW STATS FOR {table}"))?;
+        ensure!(rows.iter().any(|r| r[0].is_null() && r[4].is_number()));
+        ensure!(estimates()? == initial + 1);
+        let off = "WITH SESSION allow_pushdown_into_connectors = false ";
+        for (prefix, pushed, sent) in [("", true, "1"), (off, false, "512"), ("", true, "1")] {
+            let before = self.data("seq")?.len();
+            let sql = format!("{prefix}SELECT count(*) FROM {table}");
+            let (_, plan) = query(actor, &format!("EXPLAIN {sql}"))?;
+            let plan = format!("{plan:?}").to_ascii_lowercase();
+            ensure!(plan.contains("connector-operations") == pushed, "{plan}");
+            let (_, rows) = query(actor, &sql)?;
+            ensure!(rows == [json!([512])]);
+            let log = self.data("seq")?;
+            ensure!(
+                log.len() == before + 1 && log[before][1].contains("COUNT(*)") == pushed,
+                "{log:?}"
+            );
+            let observed = self.batch.completed_reads()?.rows;
+            ensure!(
+                observed.iter().any(|r| r[0] == log[before][0]
+                    && r[1] == sent
+                    && r[2].contains(&format!("FROM `{db}`.`seq`"))),
+                "Missing {sent} transferred rows on the data connection"
+            );
+        }
+        let eager = "WITH SESSION join_reordering_strategy='NONE',join_distribution_type='PARTITIONED',enable_dynamic_filtering=false,live.join_pushdown_strategy='EAGER' ";
+        for (prefix, right, join) in [
+            (eager, "live", true),
+            (
+                "WITH SESSION live.join_pushdown_enabled=false ",
+                "live",
+                false,
+            ),
+            (eager, "east", false),
+            (off, "east", false),
+        ] {
+            let before = self.data("seq")?.len();
+            let sql = format!(
+                "{prefix}SELECT count(*) FROM {table} l JOIN {right}.{db}.seq r ON l.id=r.id"
+            );
+            ensure!(query(actor, &sql)?.1 == [json!([512])]);
+            let log = self.data("seq")?;
+            let reads = &log[before..];
+            ensure!(reads.len() == if join { 1 } else { 2 });
+            ensure!(
+                reads.iter().any(|r| r[1].contains(" JOIN ")) == join,
+                "{reads:?}"
+            );
+            if prefix == off {
+                ensure!(reads.iter().all(|r| !r[1].contains(" WHERE ")));
+            }
+        }
+        let before = self.data("seq")?.len();
+        let previous = estimates()?;
+        let sql = format!(
+            "WITH SESSION join_reordering_strategy='NONE',join_distribution_type='PARTITIONED',enable_dynamic_filtering=false,live.join_pushdown_strategy='AUTOMATIC' SELECT count(*) FROM {table} l JOIN {table} r ON l.id=r.id"
+        );
+        ensure!(query(actor, &sql)?.1 == [json!([512])]);
+        ensure!(estimates()? > previous);
+        let reads = self.data("seq")?;
+        ensure!(
+            reads.len() == before + 1 && reads[before][1].contains(" JOIN "),
+            "{reads:?}"
+        );
+        Ok(())
+    }
+    fn dynamic_filters(&self, actor: &TrinoClient, deadline: Instant) -> Result<()> {
+        let db = &self.db;
+        let sql = |options: &str| {
+            format!(
+                "WITH SESSION join_distribution_type='BROADCAST', join_reordering_strategy='NONE', enable_dynamic_filtering=true, {options} SELECT l.id FROM live.{db}.seq l JOIN east.{db}.gate_keys r ON l.id=r.id"
+            )
+        };
+        for (options, filtered) in [
+            ("allow_pushdown_into_connectors=false", false),
+            ("live.dynamic_filtering_wait_timeout='20s'", true),
+        ] {
+            let before = self.data("seq")?.len();
+            ensure!(query(actor, &sql(options))?.1 == [json!([7])]);
+            self.verify_probe(before, filtered)?;
+        }
+        let before = self.data("seq")?.len();
+        let delayed = sql("live.dynamic_filtering_wait_timeout='0s'");
+        // Release the build only after observing the probe on MySQL.
+        std::thread::scope(|scope| -> Result<()> {
+            let read = self.with_lock(|| {
+                let handle = scope.spawn(|| query(actor, &delayed));
+                wait(deadline, || Ok(self.data("seq")?.len() > before))?;
+                Ok(handle)
+            })?;
+            let (_, rows) = read
+                .join()
+                .map_err(|_| anyhow::anyhow!("Delayed join panicked"))??;
+            ensure!(rows == [json!([7])]);
+            Ok(())
+        })?;
+        self.verify_probe(before, false)
+    }
+    fn verify_probe(&self, before: usize, filtered: bool) -> Result<()> {
+        let log = self.data("seq")?;
+        ensure!(
+            log.len() == before + 1 && log[before][1].contains(" WHERE ") == filtered,
+            "{log:?}"
+        );
+        let sent = if filtered { "1" } else { "512" };
+        let observed = self.batch.completed_reads()?.rows;
+        ensure!(
+            observed.iter().any(|r| r[0] == log[before][0]
+                && r[1] == sent
+                && r[2].contains(&format!("FROM `{}`.`seq`", self.db))),
+            "Wrong transfer for dynamic filter {filtered}"
+        );
         Ok(())
     }
     fn stream(&self, actor: &TrinoClient, deadline: Instant) -> Result<()> {
@@ -353,7 +497,7 @@ impl Fixture {
         ensure!(seen.len() == 512 && self.data("chunks")?.len() == 1);
         Ok(())
     }
-    fn stop(&self, actor: &TrinoClient, deadline: Instant, mode: Stop) -> Result<()> {
+    fn with_lock<T>(&self, body: impl FnOnce() -> Result<T>) -> Result<T> {
         use mysql_async::{Conn, OptsBuilder, prelude::Queryable};
         let (user, password) = MySqlSide::NovaRocks.credentials(false);
         let opts = OptsBuilder::default()
@@ -370,7 +514,7 @@ impl Fixture {
             ensure!(got == Some(1));
             Ok::<_, anyhow::Error>(holder)
         })?;
-        let result = self.while_locked(actor, deadline, mode);
+        let result = body();
         self.runtime.block_on(async {
             let released: Option<i32> = holder
                 .exec_first("SELECT RELEASE_LOCK(?)", (&self.db,))
@@ -379,7 +523,10 @@ impl Fixture {
             holder.disconnect().await?;
             Ok::<_, anyhow::Error>(())
         })?;
-        result?;
+        result
+    }
+    fn stop(&self, actor: &TrinoClient, deadline: Instant, mode: Stop) -> Result<()> {
+        self.with_lock(|| self.while_locked(actor, deadline, mode))?;
         wait(deadline, || Ok(self.batch.reader_states()?.rows.is_empty()))?;
         ensure!(
             query(
@@ -402,7 +549,15 @@ impl Fixture {
         wait(deadline, || Ok(self.active.load(Relaxed) == 0))?;
         let start = self.bytes.load(Relaxed);
         let executions = self.data(table)?.len();
-        let mut page = actor.submit(&format!("SELECT body FROM live.{}.{table}{tail}", self.db))?;
+        let prefix = if mode == Stop::Limit {
+            "WITH SESSION allow_pushdown_into_connectors = false "
+        } else {
+            ""
+        };
+        let mut page = actor.submit(&format!(
+            "{prefix}SELECT body FROM live.{}.{table}{tail}",
+            self.db
+        ))?;
         // Starting GET is required for some client result producers to advance.
         while page.assert_success()?["stats"]["state"] == "QUEUED" {
             page = actor.get(&page.next_uri()?.context("query ended before admission")?)?;

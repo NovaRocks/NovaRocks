@@ -29,6 +29,7 @@ fn one_definition_produces_the_same_typed_columns_for_show_and_planning() {
     };
     let catalog_name = CatalogName::parse("orders").unwrap();
     let binding = || Binding {
+        pushdown: novarocks_connector_types::RelationPushdown::Automatic,
         row_count: "$rows".into(),
         key: LocalConnectorBindingKey {
             catalog_name: catalog_name.clone(),

@@ -239,20 +239,24 @@ impl StatisticsReadService {
         let origin = capacity.try_window_alias().map_err(fail)?;
         let access = self.target_resolver.statement_access(context)?;
         let planning = self.target_resolver.planning_pin(&target)?;
-        if planning.binding().descriptor().connector_name.as_str() != "iceberg" {
-            return Err(
-                application::StatisticsApplicationError::from_connector_error(
-                    unsupported_relation("non-Iceberg tables"),
-                ),
-            );
-        }
-
-        let statistics_session = planning
-            .derive_statistics_lease()
-            .map_err(application::StatisticsApplicationError::from_connector_error)?;
-        let profile = statistics_session
-            .collection_io_profile()
-            .map_err(application::StatisticsApplicationError::from_connector_error)?;
+        let project_error = application::StatisticsApplicationError::from_connector_error;
+        let (statistics_session, profile) = if let Some(profile) = planning
+            .binding()
+            .metadata()
+            .statement_estimate_profile()
+            .map_err(project_error)?
+        {
+            (None, profile)
+        } else {
+            if planning.binding().statistics().is_none() {
+                return Err(project_error(unsupported_relation(
+                    "tables without statistics",
+                )));
+            }
+            let session = planning.derive_statistics_lease().map_err(project_error)?;
+            let profile = session.collection_io_profile().map_err(project_error)?;
+            (Some(session), profile)
+        };
         // The same action's inline declaration is responsibility only.
         let metadata = std::mem::size_of::<StatisticsReadAction>() as u64;
         let io =
@@ -270,7 +274,7 @@ impl StatisticsReadService {
             origin,
             scope: capacity.scope().clone(),
             planning: Some(planning),
-            statistics_session: Some(statistics_session),
+            statistics_session,
             target,
             context: Some(context),
             blocking: self.blocking.clone(),
@@ -292,7 +296,80 @@ impl StatisticsReadService {
     }
 }
 impl StatisticsReadAction {
+    fn start_live(&mut self) -> Result<(), QueryServiceError> {
+        let pin = self.planning.as_ref().unwrap().clone();
+        let context = self.context.as_ref().unwrap().clone();
+        let target = self.target.clone();
+        let access = self.access.clone();
+        let projection = self.projection.clone();
+        let receiver = self.receiver.clone();
+        let cancellation = self.cancellation.clone();
+        let request = ConnectorTableRequest {
+            table: ConnectorTableIdentity {
+                catalog_name: CatalogName::parse(&target.catalog).map_err(service_error)?,
+                namespace: Arc::from(target.namespace.as_str()),
+                table: Arc::from(target.table.as_str()),
+            },
+            resolution: ConnectorTableResolution::StrictBaseTable,
+            context: context.clone(),
+        };
+        self.future = Some(Box::pin(async move {
+            let load = async {
+                let connector = pin.binding().metadata();
+                let metadata =
+                    novarocks_catalog::connector::schema_creation::load_coordinator_table_async(
+                        connector.as_ref(),
+                        request,
+                    )
+                    .await
+                    .map_err(|e| target_error(e, &target))?;
+                let fields = metadata.schema().fields();
+                let check_policies = target.check_show_stats(&access, fields).await?;
+                let names = application::sql_visible_columns(fields)
+                    .into_iter()
+                    .map(|field| Arc::from(field.name().as_str()))
+                    .collect();
+                let estimate = connector
+                    .statement_estimate(&metadata, &context)
+                    .await
+                    .map_err(connector_error)?
+                    .unwrap_or_default();
+                let input = novarocks_sql::compiler::SqlEstimateInput::Live {
+                    names,
+                    estimate: Arc::new(estimate),
+                };
+                if !check_policies {
+                    return Ok(planning::display(input));
+                }
+                let projection = projection
+                    .ok_or_else(|| service_error("SHOW STATS requires its statement planner"))?;
+                projection
+                    .project(
+                        &target,
+                        &access,
+                        planning::Observation {
+                            metadata,
+                            input: Some(input),
+                        },
+                        pin,
+                        context,
+                    )
+                    .await
+            };
+            let result = tokio::select! {
+                biased;
+                reason=cancellation.cancelled()=>Err(novarocks_query::session_outcome::cancellation_error(reason)),
+                result=load=>result,
+            };
+            *receiver.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+            Ok(())
+        }));
+        Ok(())
+    }
     fn start(&mut self) -> Result<(), QueryServiceError> {
+        if self.statistics_session.is_none() {
+            return self.start_live();
+        }
         let (cpu, metadata) = self
             .blocking
             .connector_creator_cpu()
@@ -366,7 +443,8 @@ impl StatisticsReadAction {
                     return Ok(DisplayStatistics::from_read(result.summary,result.binding.metadata.schema().fields()));
                 }
                 let projection = projection.ok_or_else(|| service_error("SHOW STATS requires its statement planner"))?;
-                projection.project(&target, &access, result, planning, context).await
+                let observed=planning::Observation{metadata:result.binding.metadata,input:result.summary.map(novarocks_sql::compiler::SqlEstimateInput::Stored)};
+                projection.project(&target, &access, observed, planning, context).await
             }.await;
             let mut slot = receiver.lock().unwrap_or_else(|poison| poison.into_inner());
             assert!(slot.is_none(), "one original SHOW STATS result");
@@ -382,7 +460,7 @@ impl StatisticsReadAction {
     }
     fn poll_read(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), QueryServiceError>> {
         self.wake.0.register(cx.waker());
-        if self.source.is_none() {
+        if self.future.is_none() && !self.read_finished {
             self.start()?;
         }
         if let Some(future) = self.future.as_mut() {

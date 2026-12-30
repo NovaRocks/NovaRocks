@@ -57,3 +57,16 @@ INSERT INTO required_dates VALUES (1, '0000-00-00', '0000-00-00 00:00:00'), (2,'
 SELECT count(d) AS days_present, count(dt) AS times_present,
        count_if(d IS NULL) AS days_missing, count_if(dt IS NULL) AS times_missing
 FROM mysql_zero.${mysql_db}.required_dates;
+
+-- query 9
+-- @skip_trino=The local date decoder must report an invalid date before comparison.
+-- @expect_error_tier=drift
+-- @expect_error=MySQL zero date cannot be converted
+SELECT id FROM mysql.${mysql_db}.required_dates WHERE d = DATE '2024-02-29';
+
+-- query 10
+-- @skip_trino=The local date decoder must report an invalid date before comparison.
+-- @expect_error_tier=drift
+-- @expect_error=MySQL zero date cannot be converted
+WITH SESSION allow_pushdown_into_connectors = false
+SELECT id FROM mysql.${mysql_db}.required_dates WHERE d = DATE '2024-02-29';

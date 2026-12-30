@@ -93,7 +93,9 @@ pub(crate) use completion_driver::{
 pub use dml_catalog::{
     SqlDmlAnalysisProgress, SqlDmlCatalogPreparation, SqlDmlRelationArgumentAnalysis,
 };
-pub use logical_explain::{SqlColumnEstimates, SqlLogicalExplainCatalog, SqlOutputEstimates};
+pub use logical_explain::{
+    SqlColumnEstimates, SqlEstimateInput, SqlLogicalExplainCatalog, SqlOutputEstimates,
+};
 pub use mv_rewrite::{
     MvRewriteDefinitionIndex, SqlImvAggregateContractFacts, SqlImvAggregateExecutionFacts,
     SqlImvAggregateExecutionStateColumnFacts, SqlImvAggregateStateColumnFacts,

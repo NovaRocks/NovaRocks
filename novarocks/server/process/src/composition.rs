@@ -710,9 +710,11 @@ pub(crate) fn compose_coordinator_role_config(
         optimized: runtime_config.optimized_local_scheduling,
         preferred_count: runtime_config.cache_preferred_hosts_count,
     })
-    .with_connector_split_initial_dynamic_filter_wait_cap(Duration::from_millis(
-        runtime_config.connector_split_initial_dynamic_filter_wait_cap_ms,
-    ))
+    .with_connector_split_initial_dynamic_filter_wait_cap(
+        runtime_config
+            .connector_split_initial_dynamic_filter_wait_cap_ms
+            .map(Duration::from_millis),
+    )
     .with_catalog_materialization_config(
         novarocks_catalog::CatalogMaterializationConfig::try_new(
             Duration::from_millis(runtime_config.catalog_materialization_attempt_timeout_ms),

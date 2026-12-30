@@ -132,8 +132,8 @@ impl OwnedSource {
 
     /// How long this source would like to wait for its dynamic filters before
     /// the first batch.
-    pub const fn first_wait(&self) -> Duration {
-        self.first_wait
+    pub fn first_wait(&self, cap: Option<Duration>) -> Duration {
+        initial_wait(self.first_wait, cap, self.source.default_initial_wait_cap())
     }
 
     /// Asks for one batch and measures it. The last batch is handed over only
@@ -343,4 +343,25 @@ impl FailureProjection for SourceClosePanic {
             ),
         )
     }
+}
+
+fn initial_wait(
+    request: Duration,
+    cap: Option<Duration>,
+    source_default: Option<Duration>,
+) -> Duration {
+    cap.or(source_default)
+        .map_or(request, |limit| limit.min(request))
+}
+
+#[test]
+fn mysql_wait_uses_explicit_cap_and_respects_shorter_requests() {
+    let second = Duration::from_secs(1);
+    let ready = 2 * second;
+    let poll = |request, cap, default| initial_wait(request, cap, default).min(ready);
+    assert_eq!(poll(20 * second, None, None), ready);
+    assert_eq!(poll(20 * second, Some(second), None), second);
+    assert_eq!(poll(second / 2, Some(second), None), second / 2);
+    assert_eq!(poll(20 * second, None, Some(second)), second);
+    assert_eq!(poll(20 * second, Some(3 * second), Some(second)), ready);
 }

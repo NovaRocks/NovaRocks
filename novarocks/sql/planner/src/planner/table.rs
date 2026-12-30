@@ -319,6 +319,7 @@ pub(crate) struct SqlMvViewProjection {
 pub struct SqlScanSource {
     pub(crate) derived_estimate:
         Option<std::sync::Arc<novarocks_connector_types::relation::RelationEstimate>>,
+    pub(crate) remote_operations: Vec<&'static str>,
     pub(crate) selected_relation: Option<crate::compiler::CompileNeedId>,
     pub(crate) pushdown: novarocks_connector_types::RelationPushdown,
     pub(crate) estimate: Option<std::sync::Arc<novarocks_connector_types::StatementEstimate>>,
@@ -345,6 +346,7 @@ impl SqlScanSource {
     ) -> Self {
         Self {
             derived_estimate: None,
+            remote_operations: Vec::new(),
             selected_relation: None,
             pushdown: Default::default(),
             estimate: None,
