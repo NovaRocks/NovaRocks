@@ -1731,10 +1731,10 @@ impl CoordinatorApplicationHost {
         self.memory_metrics.clone()
     }
 
-    #[allow(
-        dead_code,
-        reason = "Read-only view for resource group memory accounting"
-    )]
+    pub(crate) fn worker_calls(&self) -> novarocks_coordinator_rpc::data_runtime::WorkerCalls {
+        self.data_runtime.calls.clone()
+    }
+
     pub(crate) fn subscribe_cluster_memory(&self) -> Option<crate::cluster_memory::Subscription> {
         self.memory_manager
             .as_ref()

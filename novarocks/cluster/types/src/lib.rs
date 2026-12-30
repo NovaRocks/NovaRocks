@@ -22,6 +22,7 @@ mod encoded_host;
 pub mod identity;
 pub mod network;
 mod node_identity;
+mod node_reading;
 
 pub use cluster_role::ClusterRole;
 pub use encoded_host::{decode_ip_hostname, encode_ip_as_hostname};
@@ -33,6 +34,8 @@ pub use network::{AdvertiseEndpoint, CanonicalDnsName, ReferenceHost, RpcEndpoin
 pub use node_identity::{
     EmptyNodeVersion, InstallationNodeId, InvalidInstallationNodeId, NodeVersion,
 };
+
+pub use node_reading::{NodeReader, NodeReading};
 
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod testkit;

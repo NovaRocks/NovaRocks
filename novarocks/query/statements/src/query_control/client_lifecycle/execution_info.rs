@@ -29,7 +29,7 @@ use novarocks_coordination_types::{
 use novarocks_execution_types::{
     FinalTaskInfo, TaskExecutionCounters, TaskFinalCounters, TaskIdentity, TaskState, TaskStatus,
 };
-use novarocks_execution_types::{QueryExecutionId, StageId};
+use novarocks_execution_types::{QueryExecutionId, QueryId, StageId};
 use novarocks_query_results::ResultPayloadBytes;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -1035,6 +1035,11 @@ impl StatementExecutionInfo {
                 .attempts
                 .values()
                 .any(|graph| graph.detail_pending(now))
+    }
+
+    pub(super) fn queries(&self) -> BTreeSet<QueryId> {
+        let state = self.state.lock().unwrap();
+        state.attempts.keys().map(|id| id.query_id()).collect()
     }
 
     pub(super) fn release_history_details(&self) -> ReleasedStatementDetails {

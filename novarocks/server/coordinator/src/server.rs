@@ -82,6 +82,8 @@ pub struct CoordinatorManagementConfig {
     pub environment: String,
     pub node_version: NodeVersion,
     pub started_at: std::time::Instant,
+    /// Read when a viewer opens this node.
+    pub node_reader: novarocks_cluster_types::NodeReader,
     pub forwarded: ForwardedPolicy,
     pub internal_https: bool,
     pub local_memory: Arc<novarocks_memory::LocalMemoryManager>,
@@ -822,6 +824,7 @@ pub struct CoordinatorManagementServer {
     convergence_reader: Arc<crate::metrics::LateBoundQueryLifecycleConvergenceReader>,
     /// Installed with the SQL routes. It stays readable after they leave.
     query_reader: Arc<std::sync::OnceLock<novarocks_query::session_control::QueryControlService>>,
+    node_readings: Arc<std::sync::OnceLock<Arc<dyn web_ui::node::ClusterReadings>>>,
     #[cfg(test)]
     listener_error: Arc<std::sync::Mutex<Option<String>>>,
     metrics_http_server: PrimaryHttpServers,
@@ -909,6 +912,8 @@ fn start_management_with_web_ui_business(
         serving: Arc::clone(&serving_reader),
         workers: Arc::clone(&cluster_reader),
         queries: Arc::default(),
+        own: config.node_reader.clone(),
+        cluster: Arc::default(),
     };
     let info = NodeInfo::new(
         identity.node_id().to_owned(),
@@ -1058,6 +1063,7 @@ fn start_management_with_web_ui_business(
         cluster_reader,
         convergence_reader,
         query_reader: monitor.queries,
+        node_readings: monitor.cluster,
         #[cfg(test)]
         listener_error: Arc::default(),
         metrics_http_server,
@@ -1293,6 +1299,14 @@ async fn run_client_listeners_with_supervision(
         if shutdown.requested_at().is_some() {
             management_server.begin_final_cleanup(host, shutdown, cleanup_timeout);
             return Ok(());
+        }
+        if let Some(memory) = host.subscribe_cluster_memory() {
+            let readings = web_ui::node::WorkerReadings {
+                calls: host.worker_calls(),
+                memory,
+            };
+            management_server.node_readings.set(Arc::new(readings))
+                .map_err(|_| CoordinatorApplicationError::server("coordinator node reader is already installed"))?;
         }
         management_server.query_reader.set(query_control.clone())
             .map_err(|_| CoordinatorApplicationError::server("coordinator query reader is already installed"))?;

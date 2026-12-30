@@ -895,6 +895,32 @@ impl QueryControlService {
         Ok((queries, cursor))
     }
 
+    /// The client query behind each execution, as far as this viewer may see it.
+    pub async fn visible_executions(
+        &self,
+        access: &novarocks_access_control::StatementAccess,
+        executions: &std::collections::BTreeSet<novarocks_execution_types::QueryId>,
+        now: ClientQueryTime,
+    ) -> novarocks_access_control::AccessResult<
+        std::collections::BTreeMap<novarocks_execution_types::QueryId, String>,
+    > {
+        let running = self
+            .readable_queries()?
+            .executing_client_queries(executions);
+        let ids = running
+            .iter()
+            .map(|(_, id)| id.as_str().to_owned())
+            .collect::<std::collections::BTreeSet<_>>();
+        let (visible, _) = self
+            .visible_queries(access, Some(&ids), None, ids.len(), now)
+            .await?;
+        Ok(running
+            .into_iter()
+            .filter(|(_, id)| visible.iter().any(|query| query.0.as_str() == id.as_str()))
+            .map(|(execution, id)| (execution, id.as_str().to_owned()))
+            .collect())
+    }
+
     pub fn subscribe_client_query_history(
         &self,
     ) -> Option<tokio::sync::watch::Receiver<Option<std::time::Instant>>> {

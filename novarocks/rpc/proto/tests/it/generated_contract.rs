@@ -74,6 +74,12 @@ fn generated_dtos_and_descriptor_match_the_schema_contract() {
             false,
         ),
         (
+            "GetNodeStatus",
+            "novarocks.GetNodeStatusRequest",
+            "novarocks.GetNodeStatusResponse",
+            false,
+        ),
+        (
             "ApplyTaskOperations",
             "novarocks.ApplyTaskOperationsRequest",
             "novarocks.ApplyTaskOperationsResponse",

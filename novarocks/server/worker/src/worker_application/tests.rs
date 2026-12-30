@@ -236,6 +236,7 @@ fn worker_config_with_ports(
         catalog_deployment: None,
         execution_role_binding_factories: Vec::new(),
         static_plan_interpreter: super::test_compiled_static_plan(),
+        node_reader: crate::worker_test_support::test_node_reader(),
         process_memory: crate::worker_test_support::test_process_memory(),
     }
 }

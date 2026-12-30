@@ -25,6 +25,7 @@ use novarocks_execution_types::{
     AttemptId, QueryExecutionId, QueryId, StageId, TaskId, task_execution::identity::TaskIdentity,
 };
 use novarocks_memory::ExternalRef;
+use novarocks_rpc_codec::node_status;
 use novarocks_rpc_codec::{
     TransportMessageLimits,
     identity::{encode_node_execution_ref, encode_task_identity, encode_task_operation_id},
@@ -515,6 +516,24 @@ async fn real_control_reads_allow_abort_receipts_and_installed_root_progress() {
                 .code(),
             tonic::Code::FailedPrecondition
         );
+        let ask = node_status::request(process);
+        let reading = control.get_node_status(ask.clone()).await.unwrap();
+        assert_eq!(
+            node_status::decode(process, reading.into_inner()).unwrap(),
+            crate::worker_test_support::test_node_reader()()
+        );
+        let other = novarocks_cluster_types::testkit::worker_process_id();
+        for (client, ask, refusal) in [
+            (&mut data, ask, tonic::Code::Unimplemented),
+            (
+                &mut control,
+                node_status::request(other),
+                tonic::Code::FailedPrecondition,
+            ),
+        ] {
+            let refused = client.get_node_status(ask).await.unwrap_err();
+            assert_eq!(refused.code(), refusal);
+        }
         let worker = test_backend_rpc_trust();
         worker
             .bind_process_identity(RpcProcessIdentity::Worker(process))

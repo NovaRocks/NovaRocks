@@ -24,13 +24,20 @@ use super::{
     reconciliation::{management_config, products},
 };
 use axum::{Extension, Router, http::StatusCode, routing::get};
+use futures::future::BoxFuture;
 use novarocks_access_control::AccessError;
 use novarocks_access_control_testkit::TestPolicy;
+use novarocks_cluster_types::{NodeReader, NodeReading, WorkerProcessId};
+use novarocks_coordination::cluster_memory::MemoryInfo;
 use novarocks_http_access::{AccessLevel, WebUiViewer};
 use novarocks_http_security::{outbound::client_tls, tls::HttpTls};
 use novarocks_node_management::role_stop::role_stop_channel;
 use novarocks_web_ui::{AssetTable, FormKind, PreparedWebUi, QueryAccess};
-use std::{fs, path::Path, sync::OnceLock};
+use std::{
+    fs,
+    path::Path,
+    sync::{Mutex, OnceLock},
+};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::TcpStream,
@@ -139,6 +146,38 @@ fn dual_listeners(dir: &Path, web_ui: bool) -> (CoordinatorManagementConfig, std
         ))
     });
     (config, pem)
+}
+
+pub(super) fn node_reader() -> NodeReader {
+    Arc::new(|| READING)
+}
+
+/// This source could not tell how busy the machine is.
+const READING: NodeReading = NodeReading {
+    processors: 6,
+    uptime: Duration::from_secs(90),
+    process_cpu_load: Some(0.25),
+    system_cpu_load: None,
+    memory_limit_bytes: 64 << 20,
+    allocator_bytes: Some(8 << 20),
+    other_resident_bytes: Some(2 << 20),
+};
+
+/// Answers for every worker alike.
+#[derive(Default)]
+struct FixedReadings {
+    reading: Mutex<Option<NodeReading>>,
+    memory: Mutex<Option<Arc<MemoryInfo>>>,
+}
+
+impl web_ui::node::ClusterReadings for FixedReadings {
+    fn memory(&self, _: WorkerProcessId) -> Option<Arc<MemoryInfo>> {
+        self.memory.lock().unwrap().clone()
+    }
+
+    fn read(&self, _: WorkerProcessId) -> BoxFuture<'static, Option<NodeReading>> {
+        Box::pin(std::future::ready(*self.reading.lock().unwrap()))
+    }
 }
 
 fn own_cores() -> usize {
@@ -388,10 +427,14 @@ async fn the_monitor_reports_the_original_statements_and_members() {
     use novarocks_cluster_types::InstallationNodeId;
     use novarocks_coordination::{HeartbeatOutcome, topology::CoordinatorNodeManager};
     use novarocks_execution_types::{
-        RuntimeEndpoint, WorkerProcessDescriptor, WorkerReportedState,
+        AttemptId, QueryExecutionId, QueryId, RuntimeEndpoint, StageId, TaskId, TaskIdentity,
+        WorkerProcessDescriptor, WorkerReportedState,
     };
     use novarocks_query::{
-        query_control::{ClientQueryConclusion, ClientQueryStart, ClientQueryTime},
+        query_control::{
+            ClientQueryConclusion, ClientQueryStart, ClientQueryTime, StatementExecutionWriter,
+            StatementStagePlan,
+        },
         session_control::SessionIdentity,
         statement_usage::UsageSums,
     };
@@ -402,6 +445,9 @@ async fn the_monitor_reports_the_original_statements_and_members() {
     config.started_at = Instant::now()
         .checked_sub(Duration::from_secs(90))
         .expect("the clock has run for 90 seconds");
+    let policy = Arc::new(TestPolicy::default());
+    let authentication = config.primary_http.authentication.clone();
+    config.primary_http.authentication = authentication.with_access_control(policy.clone());
     let mut host = open_serving_test_host().await;
     let (_request, stop) = role_stop_channel();
     let management =
@@ -587,20 +633,98 @@ async fn the_monitor_reports_the_original_statements_and_members() {
             node("worker-c", "::1", "novarocks-00000071", false, "inactive"),
         ])
     );
-    for (id, status) in [
-        ("mv-test", 501),
-        ("worker-a", 501),
-        ("worker-b", 404),
-        ("worker-c", 404),
-        ("missing", 404),
+    let readings = Arc::new(FixedReadings::default());
+    assert!(management.node_readings.set(readings.clone()).is_ok());
+    let worker_page = "/ui/api/worker/worker-a/status";
+    // An unreachable worker is not a missing one.
+    assert_eq!(client.get(true, worker_page, &alice).await.status, 503);
+    *readings.reading.lock().unwrap() = Some(READING);
+    for (id, page_status, threads) in [
+        ("mv-test", 200, 501),
+        ("worker-a", 200, 501),
+        ("worker-b", 404, 404),
+        ("worker-c", 404, 404),
+        ("missing", 404, 404),
     ] {
-        for page in ["status", "thread"] {
+        for (page, status) in [("status", page_status), ("thread", threads)] {
             let path = format!("/ui/api/worker/{id}/{page}");
             assert_eq!(client.get(true, &path, &alice).await.status, status, "{id}");
             // The refusal does not tell which nodes exist.
             assert_eq!(client.get(true, &path, "").await.status, 401);
         }
     }
+    let page = |id: &str, version: &str, host: &str, coordinator: bool| {
+        json!({
+            "nodeId": id, "nodeVersion": {"version": version}, "environment": "test",
+            "coordinator": coordinator, "uptime": "1.50m",
+            "externalAddress": host, "internalAddress": host,
+            "memoryInfo": {"availableProcessors": 6}, "processors": 6,
+            "processCpuLoad": 0.25, "heapUsed": 8 << 20, "heapAvailable": 64 << 20,
+            "nonHeapUsed": 2 << 20,
+        })
+    };
+    assert_eq!(
+        client
+            .json(false, "/ui/api/worker/mv-test/status", &alice)
+            .await,
+        page("mv-test", "novarocks-test", "127.0.0.1", true)
+    );
+    let mut worker = page("worker-a", "novarocks-00000071", "::1", false);
+    assert_eq!(client.json(false, worker_page, &alice).await, worker);
+
+    // One statement ran twice. Nobody here submitted the third execution.
+    let executions = [1, 2, 3].map(|low| QueryId::new(7, low));
+    let (query, _, statement) = &mut statements[1];
+    let writer = control
+        .statement_execution_writer(statement.token())
+        .unwrap();
+    let window = statement
+        .execution_owner_slot()
+        .as_ref()
+        .unwrap()
+        .results()
+        .preparation();
+    for execution in &executions[..2] {
+        let root = TaskIdentity::new(
+            QueryExecutionId::new(*execution, AttemptId::new(1).unwrap()).unwrap(),
+            StageId::new(1).unwrap(),
+            TaskId::new(1).unwrap(),
+            a.process_id(),
+        );
+        let bytes = StatementExecutionWriter::attempt_retention_bytes(1, [(1, 0)]).unwrap();
+        writer
+            .register_retained_attempt(
+                root,
+                vec![StatementStagePlan {
+                    stage: root.stage_id(),
+                    tasks: [root].into(),
+                    upstream: Box::new([]),
+                    table_scan: true,
+                }],
+                true,
+                None,
+                window.track_payload_bytes(bytes).unwrap(),
+            )
+            .unwrap();
+    }
+    *readings.memory.lock().unwrap() = Some(Arc::new(MemoryInfo {
+        process_id: a.process_id(),
+        capacity_bytes: 1000,
+        accounted_bytes: 700,
+        residual_bytes: 50,
+        balances: executions.into_iter().zip([300, 200, 150]).collect(),
+    }));
+    worker["memoryInfo"]["pool"] = json!({
+        "maxBytes": 1000, "freeBytes": 300, "reservedBytes": 700,
+        "reservedRevocableBytes": 0,
+        "queryMemoryReservations": {query.id().as_str(): 500},
+        "queryMemoryRevocableReservations": {},
+    });
+    assert_eq!(client.json(true, worker_page, &alice).await, worker);
+    // The total stays when the viewer may not see whose memory it is.
+    policy.hide_query_owner("bob");
+    worker["memoryInfo"]["pool"]["queryMemoryReservations"] = json!({});
+    assert_eq!(client.json(true, worker_page, &alice).await, worker);
     drop(statements);
     management.stop().unwrap();
     host.shutdown().await.unwrap();

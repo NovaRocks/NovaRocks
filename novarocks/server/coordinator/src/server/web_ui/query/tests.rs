@@ -228,6 +228,8 @@ fn unbound() -> MonitorReaders {
         ))),
         workers: Arc::new(LateBoundWorkerClusterSnapshotReader::new(version)),
         queries: Arc::default(),
+        own: Arc::new(|| unreachable!()),
+        cluster: Arc::default(),
     }
 }
 

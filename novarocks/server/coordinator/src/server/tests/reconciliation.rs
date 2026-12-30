@@ -53,6 +53,7 @@ pub(super) fn management_config() -> CoordinatorManagementConfig {
         environment: "test".into(),
         node_version: NodeVersion::try_new("novarocks-test").unwrap(),
         started_at: Instant::now(),
+        node_reader: super::web_ui::node_reader(),
         forwarded: ForwardedPolicy::Reject,
         internal_https: false,
         local_memory: Arc::new(novarocks_memory::LocalMemoryManager::for_coordinator(

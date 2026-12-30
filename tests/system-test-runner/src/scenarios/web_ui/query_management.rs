@@ -682,22 +682,101 @@ fn labelled(cx: &mut ScenarioContext, ui: &Ui) -> Result<()> {
 fn workers(cx: &mut ScenarioContext, ui: &Ui) -> Result<()> {
     let nodes = ui.auditor.expect("/ui/api/worker", 200)?.json()?;
     let nodes = nodes.as_array().context("the node list")?;
+    let mut workers = Vec::new();
+    for node in nodes {
+        let id = node["nodeId"].as_str().context("a node without an ID")?;
+        let path = format!("/ui/api/worker/{id}");
+        let coordinator = node["coordinator"] == true;
+        // The Worker's allocator and its memory pool are sampled periodically.
+        let page = until(
+            cx,
+            "observe the readings of a node",
+            || ui.auditor.expect(&format!("{path}/status"), 200)?.json(),
+            |page| {
+                page.get("heapUsed").is_some()
+                    && (coordinator || page["memoryInfo"].get("pool").is_some())
+            },
+        )?;
+        ensure!(
+            page["nodeId"] == id
+                && page["coordinator"] == coordinator
+                && page["nodeVersion"]["version"] == node["nodeVersion"]
+                && page["internalAddress"] == node["nodeIp"],
+            "a page describes another node {page}"
+        );
+        let positive = |value: &Value| value.as_f64().is_some_and(|value| value > 0.0);
+        let share = |value: &Value| {
+            value
+                .as_f64()
+                .is_some_and(|value| (0.0..=1.0).contains(&value))
+        };
+        ensure!(
+            positive(&page["processors"])
+                && positive(&page["heapUsed"])
+                && positive(&page["heapAvailable"])
+                && positive(&page["nonHeapUsed"])
+                && share(&page["processCpuLoad"])
+                && share(&page["systemCpuLoad"]),
+            "unexpected readings {page}"
+        );
+        let pool = page["memoryInfo"].get("pool");
+        ensure!(
+            pool.is_some() != coordinator && pool.is_none_or(|pool| positive(&pool["maxBytes"])),
+            "unexpected memory pool {page}"
+        );
+        // Java threads are never shown as an empty list.
+        ui.auditor.expect(&format!("{path}/thread"), 501)?;
+        if !coordinator {
+            workers.push(path);
+        }
+    }
     ensure!(
-        nodes.len() == 4
-            && nodes
-                .iter()
-                .filter(|node| node["coordinator"] == false)
-                .count()
-                == 3,
+        nodes.len() == 4 && workers.len() == 3,
         "unexpected nodes {nodes:?}"
     );
-    // These pages stay listed as not implemented, never as an empty answer.
-    let node = nodes[0]["nodeId"]
-        .as_str()
-        .context("a node without an ID")?;
-    ui.auditor
-        .expect(&format!("/ui/api/worker/{node}/status"), 501)?;
-    cx.action("Listed one coordinator and three Workers and refused their absent status pages");
+
+    let holder = client(cx, "holder", "memory-holder")?;
+    // The smaller side stays in memory for as long as the join runs.
+    let join = "SELECT sum(a.n * b.n % 7) FROM TABLE(sequence(1, 10000000)) a(n) \
+                CROSS JOIN TABLE(sequence(1, 1000000)) b(n)";
+    with_original_query(&holder, join, |running| {
+        let pool = |browser: &Browser, path: &str| -> Result<Value> {
+            let page = browser.expect(&format!("{path}/status"), 200)?.json()?;
+            Ok(page["memoryInfo"]["pool"].clone())
+        };
+        let mut place = "";
+        until(
+            cx,
+            "observe the memory of a running query",
+            || {
+                running.get(&holder)?.assert_success()?;
+                for path in &workers {
+                    let seen = pool(&ui.auditor, path)?;
+                    let held = &seen["queryMemoryReservations"][&running.id];
+                    if held.as_i64().is_some_and(|held| held > 1 << 20) {
+                        place = path;
+                        return Ok(seen);
+                    }
+                }
+                Ok(Value::Null)
+            },
+            |seen| !seen.is_null(),
+        )?;
+        let hidden = pool(&ui.stranger, place)?;
+        ensure!(
+            hidden["queryMemoryReservations"] == json!({})
+                && hidden["reservedBytes"]
+                    .as_i64()
+                    .is_some_and(|held| held > 1 << 20),
+            "a node page shows a query without its right {hidden}"
+        );
+        stopped_twice(&ui.operator, &running.id)?;
+        while running.open {
+            running.get(&holder)?;
+        }
+        Ok(())
+    })?;
+    cx.action("Read one coordinator and three Workers, and a query's memory only with its right");
     Ok(())
 }
 

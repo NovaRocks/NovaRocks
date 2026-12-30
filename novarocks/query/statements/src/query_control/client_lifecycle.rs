@@ -26,8 +26,9 @@ use crate::session_control::{
     StatementToken,
 };
 use crate::statement_error::StatementError;
+use novarocks_execution_types::QueryId;
 use novarocks_statement_context::statement_usage::StatementSample;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -781,6 +782,12 @@ pub trait ClientQueryLifecyclePort: Send + Sync {
         after: Option<&str>,
         now: ClientQueryTime,
     ) -> Option<(ClientQueryText, ClientQueryText)>;
+    /// The live client query behind each of these executions. An execution whose
+    /// details were given up is left out.
+    fn executing_client_queries(
+        &self,
+        executions: &BTreeSet<QueryId>,
+    ) -> Vec<(QueryId, ClientQueryText)>;
     fn subscribe_client_query_history(&self) -> tokio::sync::watch::Receiver<Option<Instant>>;
     fn client_query_summary(&self) -> ClientQuerySummary;
     fn client_query_history_status(&self) -> ClientQueryHistoryStatus;
@@ -1708,6 +1715,29 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         }
         let row = queries.history.get(expected.as_str())?;
         Arc::ptr_eq(&expected.0, &row.id.0).then(|| row.describe(now))
+    }
+
+    fn executing_client_queries(
+        &self,
+        executions: &BTreeSet<QueryId>,
+    ) -> Vec<(QueryId, ClientQueryText)> {
+        let live = self
+            .lock()
+            .client_queries
+            .active
+            .values()
+            .map(|live| (live.id.clone(), live.registration.0.execution.clone()))
+            .collect::<Vec<_>>();
+        live.into_iter()
+            .flat_map(|(id, execution)| {
+                execution
+                    .upgrade()
+                    .into_iter()
+                    .flat_map(|execution| execution.queries())
+                    .filter(|query| executions.contains(query))
+                    .map(move |query| (query, id.clone()))
+            })
+            .collect()
     }
 
     fn subscribe_client_query_history(&self) -> tokio::sync::watch::Receiver<Option<Instant>> {

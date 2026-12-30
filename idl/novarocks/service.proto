@@ -56,6 +56,8 @@ service WorkerService {
       returns (FetchCatalogManifestPageResponse);
   // Complete pool and live query balances from one Worker process.
   rpc GetMemoryInfo(GetMemoryInfoRequest) returns (GetMemoryInfoResponse);
+  // Processor, uptime and process memory facts, read when a viewer opens the node.
+  rpc GetNodeStatus(GetNodeStatusRequest) returns (GetNodeStatusResponse);
 
   // Task mutations, observation reads, status subscription and Root results.
   //
@@ -141,6 +143,23 @@ message GetMemoryInfoResponse {
   optional sint64 accounted_bytes = 3;
   optional sint64 residual_bytes = 4;
   repeated QueryMemoryBalance balances = 5;
+}
+
+message GetNodeStatusRequest {
+  WorkerProcessId expected_process_id = 1;
+}
+
+message GetNodeStatusResponse {
+  WorkerProcessId process_id = 1;
+  optional uint32 processors = 2;
+  optional uint64 uptime_millis = 3;
+  // Shares from 0 to 1 since the previous reading. Absent when unknown.
+  optional double process_cpu_load = 4;
+  optional double system_cpu_load = 5;
+  optional uint64 memory_limit_bytes = 6;
+  // Resident bytes inside and outside the allocator. Absent when unknown.
+  optional uint64 allocator_bytes = 7;
+  optional uint64 other_resident_bytes = 8;
 }
 
 message FetchCatalogManifestPageRequest {

@@ -487,6 +487,13 @@ pub(crate) fn compose_worker_server_config(
             BackendCatalogDeployment::DevMemory
         }
     };
+    let memory_limit_bytes = local_memory.process_bound_bytes();
+    let process_memory =
+        worker_process_memory_observation(local_memory.clone(), layout, &filesystem);
+    let pressure = process_memory
+        .pressure
+        .clone()
+        .expect("a worker observes its memory pressure");
     Ok(WorkerServerConfig {
         coordination,
         build_identity: build.build_identity.to_owned(),
@@ -562,7 +569,20 @@ pub(crate) fn compose_worker_server_config(
             &test_slots,
         )?,
         static_plan_interpreter: static_plan.backend_interpreter(),
-        process_memory: worker_process_memory_observation(local_memory, layout, &filesystem),
+        node_reader: crate::node_reading::node_reader(
+            started_at,
+            memory_limit_bytes,
+            // Refreshing the allocator statistics belongs to the pressure cycle.
+            move || {
+                pressure
+                    .snapshot()?
+                    .decision
+                    .latest_sample()
+                    .allocator
+                    .resident_bytes()
+            },
+        ),
+        process_memory,
     })
 }
 
@@ -794,6 +814,9 @@ pub(crate) fn compose_coordinator_role_config(
     primary_http.authentication = primary_http
         .authentication
         .with_access_control(connector_control.access_control());
+    let local_memory = std::sync::Arc::new(novarocks_memory::LocalMemoryManager::for_coordinator(
+        runtime_config.effective_process_mem_limit_bytes()?,
+    ));
     Ok(CoordinatorRoleConfig {
         disk: filesystem.disk_store().cloned(),
         application: CoordinatorApplicationOpenConfig {
@@ -815,13 +838,14 @@ pub(crate) fn compose_coordinator_role_config(
             environment: http.environment.clone(),
             node_version: node_version.clone(),
             started_at,
+            node_reader: crate::node_reading::node_reader(
+                started_at,
+                local_memory.process_bound_bytes(),
+                || crate::memory_observation::sample_allocator().resident_bytes(),
+            ),
             forwarded: http.forwarded,
             internal_https: http.internal_https,
-            local_memory: std::sync::Arc::new(
-                novarocks_memory::LocalMemoryManager::for_coordinator(
-                    runtime_config.effective_process_mem_limit_bytes()?,
-                ),
-            ),
+            local_memory,
             process_memory: Some(coordinator_process_memory_observation(&filesystem)),
         },
         serving: CoordinatorServingConfig {

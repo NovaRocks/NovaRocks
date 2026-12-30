@@ -50,6 +50,7 @@ pub struct WorkerRpcService {
     heartbeat: WorkerHeartbeatResponder,
     catalog_manifest: Option<WorkerCatalogManifestAuthority>,
     local_memory: Option<Arc<novarocks_memory::LocalMemoryManager>>,
+    node_reader: Option<novarocks_cluster_types::NodeReader>,
     exchange_data_plane: RpcExchangeDataPlane,
     exchange_demand_runtime: Option<tokio::runtime::Handle>,
     observation: Option<novarocks_memory::LaneShards>,
@@ -94,6 +95,7 @@ impl WorkerRpcService {
             heartbeat,
             catalog_manifest: None,
             local_memory: None,
+            node_reader: None,
             exchange_demand_runtime: None,
             exchange_data_plane: RpcExchangeDataPlane::new_with_observation(
                 exchange_endpoints,
@@ -109,6 +111,11 @@ impl WorkerRpcService {
     }
     pub fn with_local_memory(mut self, manager: Arc<novarocks_memory::LocalMemoryManager>) -> Self {
         self.local_memory = Some(manager);
+        self
+    }
+
+    pub fn with_node_reader(mut self, reader: novarocks_cluster_types::NodeReader) -> Self {
+        self.node_reader = Some(reader);
         self
     }
 
@@ -421,6 +428,18 @@ impl WorkerService for WorkerRpcService {
             request,
             self.heartbeat.process_id(),
             self.local_memory.as_deref(),
+        )
+        .map(tonic::Response::new)
+    }
+
+    async fn get_node_status(
+        &self,
+        request: tonic::Request<proto::GetNodeStatusRequest>,
+    ) -> Result<tonic::Response<proto::GetNodeStatusResponse>, tonic::Status> {
+        crate::worker_memory_info::node_status(
+            request,
+            self.heartbeat.process_id(),
+            self.node_reader.as_ref(),
         )
         .map(tonic::Response::new)
     }
