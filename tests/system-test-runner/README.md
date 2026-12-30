@@ -165,6 +165,22 @@ remove the generated runtime directory.
 
 ## Web UI 的 JWT 对照
 
+### OAuth2 迁移验收
+
+以下成员都在 `oauth/` 下，按需显式执行。每轮指定同一包的服务程序、三台 Worker、独立证据目录和相同的角色模板。逐项先带 `--check-run-inputs` 预检，再移除此参数执行。用已供应的 484 镜像、JDBC、私有 REST 和隔离数据，缺输入时保留缺测。参考端与候选端分开回调、临时身份、浏览器和可写副本。
+
+| 验收 | 成员 | 预期与取证 |
+|---|---|---|
+| A1、A2 | `access-tokens`、`external-authentication`、`refresh` | 无网页的安装根。核对端点、回调、仅轮询、实际登记与原查询链接 |
+| A3 | `session-authorization` | 连续切换和撤权。拒绝后仍用原连接检查用户与组 |
+| A4、A5 | `rest-user-sessions`、`explicit-catalog-credentials`、`table-storage-credentials` | 比较目录主体、原表提交、各角色实际取权与文件结果。REST 物化视图仅验本项目 |
+| A3～A5 | `migration-sql-catalog` | 相同订单，Alice 只读东区，reporter 读两行且金额均为空。被拒后保持 reporter，RESET 恢复 Alice。按 NONE 与 USER 的目录事件区分可见范围 |
+| A6 | `gateway-cutover` | 双活两套集群，分别切换首次重发与原查询。记录数据库关联和实际后端 |
+| A7 | `web-ui-jwt`、`web-ui-oauth2` | 使用原版 JAR，分开核对本人身份、查询权限、回调、重发和退出。JWT 另有长流程 |
+| A7 | `migration-edge-ui` | 复用上述浏览器、网关和数据库输入。固定一个后端，同一主机区分两类回调，按实际请求记录授权、刷新及重发顺序 |
+
+网页成员从 `NOVA_WEB_UI_JAR` 在各自私有安装根解包。保留服务程序与网页的摘要，和已核实的原版逐项比较。单独检查每项的 `scenario-evidence.json`、`scenario-teardown.json`、运行节点与清理。显式场景缺测时，不从默认检查推断迁移结论。严禁记录授权头、令牌、登录地址、Cookie、凭据或页面内容。
+
 `--only oauth/web-ui-oauth2` 复用下列 JWT 浏览器环境，另需已供应的 484 CLI、JDBC 和 JDK。先用相同参数执行 `--check-run-inputs`。显式场景验证单开与双开、分片、真实菜单和终止按钮、双向续期与退出。单次轮换以提供方实际接收顺序为准。只保留脱敏状态和计数，不采集浏览器配置、回调、头和 Cookie。
 
 `--only oauth/web-ui-jwt` 需要三台 Worker、私有 REST、已供应的 Trino 484 镜像、`NOVA_WEB_UI_JAR` 原版包、Python 3、OpenSSL、Chromium、匹配的 chromedriver 和 certutil。先以同一组输入执行 `--check-run-inputs`。默认 `NOVA_AUTH_G5_JWKS_SEQUENCE=initial`，核对页眉、用户切换、查询授权、明文入口、表单与密钥选择。再设置 `NOVA_AUTH_G5_JWKS_SEQUENCE=loss-and-removal` 和 `--timeout-secs 3600`，等待两次真实密钥刷新。仅保留阶段、样例用户、响应状态和版本，禁止收集原始请求与浏览器记录。两轮均属显式场景。
