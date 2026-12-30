@@ -81,8 +81,8 @@ SELECT IF(count_if(key='provider' AND value='iceberg')=1 AND count_if(key='forma
 
 -- query 15
 -- @result_contains=LOG_OK
-SELECT IF(count(DISTINCT latest_snapshot_id)=2 AND max(latest_sequence_number)=2 AND min(latest_schema_id) IS NOT NULL
- AND count_if(latest_snapshot_id IS NULL)>0 AND count(DISTINCT file)=count(*)
+SELECT IF(count(DISTINCT latest_snapshot_id)=3 AND max(latest_sequence_number)=3 AND min(latest_schema_id) IS NOT NULL
+ AND count(DISTINCT file)=count(*)
  AND min(typeof("timestamp"))='timestamp(3) with time zone','LOG_OK','wrong log') FROM ice_rest.iv38m_db_${uuid0}."t_${uuid0}$metadata_log_entries";
 
 -- query 16
@@ -94,8 +94,9 @@ CREATE TABLE ice_rest.iv38m_db_${uuid0}.empty_table (n BIGINT);
 SELECT IF(file_count=0 AND record_count IS NULL AND total_size IS NULL,'EMPTY_OK','wrong aggregate') FROM ice_rest.iv38m_db_${uuid0}."empty_table$partitions";
 
 -- query 18
--- @result_contains=NONE_OK
-SELECT IF(value='none','NONE_OK','wrong snapshot') FROM ice_rest.iv38m_db_${uuid0}."empty_table$properties" WHERE key='current-snapshot-id';
+-- @result_contains=INITIAL_OK
+-- A NovaRocks CREATE writes an initial empty append.
+SELECT IF(value=(SELECT CAST(snapshot_id AS VARCHAR) FROM ice_rest.iv38m_db_${uuid0}."empty_table$snapshots"),'INITIAL_OK','wrong snapshot') FROM ice_rest.iv38m_db_${uuid0}."empty_table$properties" WHERE key='current-snapshot-id';
 
 -- query 19
 -- @skip_result_check=true

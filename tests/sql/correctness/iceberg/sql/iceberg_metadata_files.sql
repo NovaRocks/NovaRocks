@@ -73,8 +73,8 @@ SELECT IF(count(*)=2 AND count(DISTINCT "$path")=2 AND count_if("$partition"=con
 
 -- query 11
 -- @result_contains=LINEAGE_OK
-SELECT IF(count(DISTINCT "$row_id")=2 AND min("$last_updated_sequence_number")=1
- AND max("$last_updated_sequence_number")=2,'LINEAGE_OK','wrong lineage') FROM ice_rest.iv38f_db_${uuid0}.t_${uuid0};
+SELECT IF(count(DISTINCT "$row_id")=2 AND min("$last_updated_sequence_number")=2
+ AND max("$last_updated_sequence_number")=3,'LINEAGE_OK','wrong lineage') FROM ice_rest.iv38f_db_${uuid0}.t_${uuid0};
 
 -- query 12
 -- @result_contains=FILTER_OK
@@ -122,7 +122,7 @@ UPDATE ice_rest.iv38f_db_${uuid0}.t_${uuid0} SET v=40 WHERE id=1;
 
 -- query 22
 -- @result_contains=LINEAGE_AFTER_OK
-SELECT IF(count(DISTINCT "$row_id")=2 AND count_if(id=1 AND "$last_updated_sequence_number"=3)=1 AND count_if(id=2 AND "$last_updated_sequence_number"=2)=1,'LINEAGE_AFTER_OK','wrong lineage') FROM ice_rest.iv38f_db_${uuid0}.t_${uuid0};
+SELECT IF(count(DISTINCT "$row_id")=2 AND count_if(id=1 AND "$last_updated_sequence_number"=4)=1 AND count_if(id=2 AND "$last_updated_sequence_number"=3)=1,'LINEAGE_AFTER_OK','wrong lineage') FROM ice_rest.iv38f_db_${uuid0}.t_${uuid0};
 
 -- query 23
 -- @skip_result_check=true

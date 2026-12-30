@@ -9,5 +9,5 @@ n_ancestors
 3
 
 -- query 7
--- types	timestamp(6) with time zone	bigint	bigint	boolean
+-- types	timestamp(3) with time zone	bigint	bigint	boolean
 made_current_at	snapshot_id	parent_id	is_current_ancestor

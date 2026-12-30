@@ -56,7 +56,9 @@ impl MetadataColumn {
     }
 
     fn timestamp_with_time_zone(name: &str) -> Self {
-        let declaration = TemporalType::TimestampWithTimeZone(TemporalPrecision::MICROSECONDS);
+        let declaration = TemporalType::TimestampWithTimeZone(
+            TemporalPrecision::new(3).expect("metadata timestamp precision"),
+        );
         Self {
             name: name.to_string(),
             data_type: declaration.carrier(),

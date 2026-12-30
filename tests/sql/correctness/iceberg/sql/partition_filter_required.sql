@@ -117,7 +117,7 @@ DELETE FROM ice_rest.filter_${uuid0}.orders;
 
 -- query 25
 -- @result_contains=UNCHANGED_OK
-SELECT IF(count(*)=1,'UNCHANGED_OK','unexpected writes') FROM ice_rest.filter_${uuid0}."orders$snapshots";
+SELECT IF(count(*)=2,'UNCHANGED_OK','unexpected writes') FROM ice_rest.filter_${uuid0}."orders$snapshots";
 
 -- query 26
 -- @skip_result_check=true
