@@ -62,10 +62,16 @@ impl Scenario for IcebergComplexDefaults {
         let catalog = dates::catalog(root, move |request| {
             if request.method == "POST" && request.path() == MAPPED_PATH {
                 let commit: serde_json::Value = serde_json::from_slice(&request.body).ok()?;
-                if commit["updates"]
+                // Staged creation also installs a schema. Hold only an ALTER
+                // against an existing schema, after the initial empty append.
+                if commit["requirements"]
                     .as_array()?
                     .iter()
-                    .any(|u| u["action"] == "add-schema")
+                    .any(|r| r["type"] == "assert-current-schema-id")
+                    && commit["updates"]
+                        .as_array()?
+                        .iter()
+                        .any(|u| u["action"] == "add-schema")
                 {
                     return if String::from_utf8_lossy(&request.body).contains("future") {
                         add(request)
@@ -259,11 +265,16 @@ async fn external_append(catalog: &RestTestCatalog, id: i64) -> Result<serde_jso
         metadata.default_partition_spec().as_ref().clone(),
     )
     .build_v2_data();
-    manifest.add_file(data, id)?;
+    let sequence = metadata.next_sequence_number();
+    manifest.add_file(data, sequence)?;
     let list_path = format!("{root}/legacy-list-{id}.avro");
     let parent = metadata.current_snapshot_id();
-    let mut list =
-        ManifestListWriter::v2(io.new_output(&list_path)?.writer().await?, id, parent, id);
+    let mut list = ManifestListWriter::v2(
+        io.new_output(&list_path)?.writer().await?,
+        id,
+        parent,
+        sequence,
+    );
     list.add_manifests(std::iter::once(manifest.write_manifest_file().await?))?;
     if let Some(previous) = metadata.current_snapshot() {
         let raw = io.new_input(previous.manifest_list())?.read().await?;
@@ -271,12 +282,13 @@ async fn external_append(catalog: &RestTestCatalog, id: i64) -> Result<serde_jso
         list.add_manifests(prior.consume_entries().into_iter())?;
     }
     list.close().await?;
-    let mut snapshot = json!({"snapshot-id":id,"sequence-number":id,"timestamp-ms":metadata.last_updated_ms()+1,
+    let mut snapshot = json!({"snapshot-id":id,"sequence-number":sequence,"timestamp-ms":metadata.last_updated_ms()+1,
         "schema-id":metadata.current_schema_id(),"manifest-list":list_path,"summary":{"operation":"append"}});
     let mut updates = Vec::new();
     if let Some(previous) = parent {
         snapshot["parent-snapshot-id"] = json!(previous);
-    } else {
+    }
+    if id == 1 {
         updates.push(json!({"action":"set-properties","updates":{(MAPPING):r#"[{"field-id":1,"names":["a"]}]"#}}));
     }
     updates.push(json!({"action":"add-snapshot","snapshot":snapshot}));
