@@ -794,28 +794,30 @@ async fn refused_lookup_credentials_precede_an_impersonation_denial() {
     role.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn directory_groups_follow_the_role_and_need_no_caller_runtime() {
+// The test thread never enters the runtime that serves the role and its directory.
+#[test]
+fn directory_groups_follow_the_role_and_need_no_caller_runtime() {
+    use futures::executor::block_on;
     use novarocks_access_control::{AccessError, UserGroups};
-    let server = staff_directory().await;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let server = runtime.block_on(staff_directory());
     let mut cfg = config();
     cfg.groups = Some(directory_groups(&server));
     let prepared = PreparedAuthentication::prepare(cfg).unwrap();
-    let unavailable = |result| assert!(matches!(result, Err(AccessError::SourceUnavailable(_))));
-    unavailable(prepared.subject("alice").await);
-    let role = prepared.start(0).unwrap();
-    let caller = prepared.clone();
-    let subject = tokio::task::spawn_blocking(move || {
-        std::thread::spawn(move || futures::executor::block_on(caller.subject("alice")))
-            .join()
-            .unwrap()
-    })
-    .await
-    .unwrap()
-    .unwrap();
+    let unavailable = || {
+        let result = block_on(prepared.subject("alice"));
+        assert!(matches!(result, Err(AccessError::SourceUnavailable(_))));
+    };
+    unavailable();
+    let role = runtime.block_on(async { prepared.start(0) }).unwrap();
+    let subject = block_on(prepared.subject("alice")).unwrap();
     assert_eq!(subject.groups(), ["staff"]);
-    role.shutdown().await;
-    unavailable(prepared.subject("alice").await);
+    runtime.block_on(role.shutdown());
+    unavailable();
 }
 
 // A single short-form BindResponse with the same message ID as the request.

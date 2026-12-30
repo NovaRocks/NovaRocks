@@ -63,6 +63,10 @@ impl Drop for LdapServer {
 
 impl LdapServer {
     /// `answer` returns the result code and the entries that precede it.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Dropping the server aborts its accept task, whose JoinSet owns every connection."
+    )]
     pub async fn start(
         answer: impl Fn(&Request) -> (u8, Vec<Entry>) + Send + Sync + 'static,
     ) -> Self {

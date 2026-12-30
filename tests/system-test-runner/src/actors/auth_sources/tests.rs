@@ -135,7 +135,8 @@ async fn directory_adds_references_unless_the_client_manages_them() -> Result<()
             .with_timeout(Duration::from_secs(5))
             .search(BASE, ldap3::Scope::Base, "(uid=a)", ["1.1"])
             .await?;
-        assert_eq!(result.0.iter().any(|entry| entry.is_ref()), !managed);
+        // The library collects references apart from entries.
+        assert_eq!(result.1.refs.is_empty(), managed);
     }
     drop(ldap);
     driver.await??;
