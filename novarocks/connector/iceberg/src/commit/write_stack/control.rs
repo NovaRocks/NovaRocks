@@ -2978,7 +2978,13 @@ impl IcebergWriteSessionControl {
         ) {
             Default::default()
         } else {
-            crate::commit::file_layout::FileLayout::bind(writer_metadata, sorted, None)?
+            crate::commit::file_layout::FileLayout::bind(
+                writer_metadata,
+                sorted,
+                frozen_rewrite
+                    .as_ref()
+                    .and_then(|plan| plan.sort_order.as_ref()),
+            )?
         };
         let material = IcebergSessionMaterial {
             write_binding: self.adapter.binding().clone(),

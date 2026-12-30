@@ -211,7 +211,7 @@ impl Action {
                 self.command.connector_context(),
                 target,
                 self.planning.clone(),
-                self.procedure,
+                self.procedure.clone(),
                 self.family,
                 Some(MvMaintenanceStep {
                     table: owned.table().clone(),

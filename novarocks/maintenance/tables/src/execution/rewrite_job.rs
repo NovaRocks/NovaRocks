@@ -24,8 +24,8 @@ use super::{
 use crate::{product::RewriteFailure, runtime::TerminalError};
 use novarocks_connector_api::connector::{
     ConnectorMetadataCpuPort, ConnectorRequestContext, ConnectorRewritePlanSource,
-    ConnectorRewritePrepared, ConnectorRewriteSelection, ConnectorRewriteSourceRequest,
-    RewriteCpuPort, SharedConnectorDistributedRewrite,
+    ConnectorRewritePrepared, ConnectorRewriteSourceRequest, RewriteCpuPort,
+    SharedConnectorDistributedRewrite,
 };
 use novarocks_connector_types::LakePublicationDisposition;
 use novarocks_query::cancellation::deadlines::StatementContext;
@@ -699,13 +699,7 @@ async fn begin_original(
     }
     let identity = RequestScopedMaintenanceEngine::target_identity(target)
         .map_err(TerminalError::pre_effect_failed)?;
-    let selection = match intent {
-        crate::product::RewriteIntent::Optimize {
-            file_size_threshold_bytes,
-        } => ConnectorRewriteSelection::Optimize {
-            file_size_threshold_bytes,
-        },
-    };
+    let selection = intent;
     original.engine.trace_mv_operation(operation_id);
     let mut request = Some(ConnectorRewriteSourceRequest {
         require_partition_filter: novarocks_query::connector_read_facts::partition_filter_required(

@@ -767,6 +767,7 @@ fn planning_refuses_hms_before_rewrite_artifacts() {
 #[test]
 fn frozen_rewrite_artifacts_accept_large_groups_and_many_cohorts() {
     let mut artifact = IcebergFrozenRewriteArtifactV1 {
+        sort_order: None,
         version: ARTIFACT_VERSION,
         operation_kind: novarocks_connector_api::connector::REWRITE_DATA_FILES_KIND.to_string(),
         namespace: "db".to_string(),

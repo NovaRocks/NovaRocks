@@ -250,6 +250,7 @@ async fn exercise_original_terminal(effect: ExecutionEffect, outcome: ConnectorO
         &target,
         RewriteIntent::Optimize {
             file_size_threshold_bytes: 1,
+            options: Default::default(),
         },
     );
     tokio::pin!(original);
@@ -502,6 +503,7 @@ async fn originating_mutation_failure_keeps_one_cause_through_product_and_statem
                 &target,
                 RewriteIntent::Optimize {
                     file_size_threshold_bytes: 1,
+                    options: Default::default(),
                 },
             )
             .await

@@ -170,6 +170,7 @@ impl RewritePlanCpuSource for RewritePlanOriginal {
                     }
                     let ConnectorRewriteSelection::Optimize {
                         file_size_threshold_bytes,
+                        ..
                     } = body.source_request.selection;
                     let operation = ConnectorDistributedRewriteOperation::OptimizeDataFiles {
                         table: metadata.table.clone(),
@@ -220,6 +221,9 @@ impl RewritePlanCpuSource for RewritePlanOriginal {
                             body.table.as_ref().unwrap(),
                             files,
                             observed_entries,
+                            match &body.source_request.selection {
+                                ConnectorRewriteSelection::Optimize { options, .. } => options,
+                            },
                             retention,
                             creation,
                         )

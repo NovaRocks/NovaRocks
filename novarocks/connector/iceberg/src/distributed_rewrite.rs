@@ -161,7 +161,15 @@ impl IcebergDistributedRewriteControl {
             None => (Vec::new(), RewriteEntries::default()),
         };
         validate_context(&request.context)?;
-        self.build_loaded_plan(request, &table, files, removals, None, creation)
+        self.build_loaded_plan(
+            request,
+            &table,
+            files,
+            removals,
+            &Default::default(),
+            None,
+            creation,
+        )
     }
 
     /// Pure group/schema/artifact author, called only by the bound closed CPU source on the async route.
@@ -171,6 +179,7 @@ impl IcebergDistributedRewriteControl {
         table: &crate::iceberg::table::Table,
         files: Vec<DataFileWithStats>,
         observed_entries: RewriteEntries,
+        options: &novarocks_connector_api::connector::ConnectorRewriteOptions,
         removal_retention: Option<
             novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
         >,
@@ -201,6 +210,17 @@ impl IcebergDistributedRewriteControl {
             file_size_threshold_bytes,
             ..
         } = request.operation();
+        let sort_order = options
+            .sorted_by
+            .as_ref()
+            .map(|fields| {
+                crate::table_properties::layout::bind_sort(
+                    metadata.current_schema(),
+                    fields,
+                    &request.context,
+                )
+            })
+            .transpose()?;
         let groups = plan_optimize_groups(
             files
                 .into_iter()
@@ -220,6 +240,7 @@ impl IcebergDistributedRewriteControl {
             base_sequence_number,
             schema_id: metadata.current_schema_id(),
             default_spec_id: metadata.default_partition_spec_id(),
+            sort_order,
             groups,
         };
         let data_count = artifact
@@ -470,6 +491,7 @@ pub(crate) struct IcebergFrozenRewriteArtifactV1 {
     pub base_sequence_number: i64,
     pub schema_id: i32,
     pub default_spec_id: i32,
+    pub sort_order: Option<crate::iceberg::spec::SortOrder>,
     pub groups: Vec<IcebergFrozenRewriteGroupV1>,
 }
 

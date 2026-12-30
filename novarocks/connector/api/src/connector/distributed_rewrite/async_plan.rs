@@ -22,9 +22,18 @@ use std::task::{Context, Poll};
 
 /// The selected logical target precedes metadata I/O. The concrete Connector
 /// freezes its real table handle and planning digest after original observation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ConnectorRewriteOptions {
+    /// Absent inherits the table order. An empty list explicitly disables sorting.
+    pub sorted_by: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConnectorRewriteSelection {
-    Optimize { file_size_threshold_bytes: u64 },
+    Optimize {
+        file_size_threshold_bytes: u64,
+        options: ConnectorRewriteOptions,
+    },
 }
 #[derive(Clone)]
 pub struct ConnectorRewriteSourceRequest {
