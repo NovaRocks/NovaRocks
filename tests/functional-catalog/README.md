@@ -740,6 +740,7 @@ Iceberg metadata and data compatibility across engines
 - `sql-case:iceberg-compatibility/spark_rest_delete_materialization`
 - `sql-case:iceberg-compatibility/spark_rest_manifest_historical_encoding`
 - `sql-case:iceberg-compatibility/spark_rest_manifest_lineage_mixed`
+- `sql-case:iceberg-compatibility/spark_rest_minio_orc_scalars`
 - `sql-case:iceberg-compatibility/spark_rest_minio_orc_scan`
 - `sql-case:iceberg-compatibility/spark_rest_minio_v3_complex_nested`
 - `sql-case:iceberg-compatibility/spark_rest_minio_v3_metadata_tables`
@@ -804,6 +805,10 @@ Iceberg partition specs and evolution of partition transforms
 - `sql-case:iceberg-ddl/partition_evolution_basic`
 - `sql-case:iceberg-ddl/partition_evolution_replace`
 - `sql-case:iceberg-ddl/partition_evolution_unsupported`
+
+**SQL secondary**
+
+- `sql-case:iceberg-ddl/schema_evolution_date_to_timestamp_widen`
 
 ### `iceberg.pruning`
 
@@ -984,6 +989,14 @@ Iceberg field evolution, stable identity, and supported type changes
 - `sql-case:iceberg-ddl/schema_evolution_reorder`
 - `sql-case:iceberg-ddl/schema_evolution_s3`
 - `sql-case:iceberg-ddl/schema_evolution_widen_reject`
+
+**SQL secondary**
+
+- `sql-case:iceberg-ddl/default_date`
+
+**System secondary**
+
+- `system-scenario:connector/iceberg-complex-defaults` · [definition](../system-test-runner/src/scenarios/iceberg_complex_defaults.rs)
 
 ### `join`
 
@@ -2371,6 +2384,8 @@ Statistics collection, publication, visibility, and cardinality estimation
 
 **SQL secondary**
 
+- `sql-case:iceberg-compatibility/spark_rest_minio_orc_scalars`
+- `sql-case:iceberg-ddl/schema_evolution_date_to_timestamp_widen`
 - `sql-case:trino-reference/iceberg_table_changes_window`
 
 **System primary**
@@ -2381,6 +2396,7 @@ Statistics collection, publication, visibility, and cardinality estimation
 
 - `system-scenario:auth-g2/actions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-metadata` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:connector/iceberg-complex-defaults` · [definition](../system-test-runner/src/scenarios/iceberg_complex_defaults.rs)
 
 ### `subquery`
 

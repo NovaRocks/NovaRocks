@@ -266,6 +266,95 @@ fn live_files(
 }
 
 #[test]
+fn registration_checks_date_promotion_before_publishing_even_without_statistics() {
+    use crate::iceberg::spec::StructType;
+    use arrow::array::{Date32Array, Int32Array, StructArray};
+    let field = |id: i32, name: &str, ty| {
+        Field::new(name, ty, true).with_metadata(HashMap::from([(
+            parquet::arrow::PARQUET_FIELD_ID_META_KEY.to_owned(),
+            id.to_string(),
+        )]))
+    };
+    for version in [FormatVersion::V1, FormatVersion::V2] {
+        let day = Arc::new(Date32Array::from(vec![1])) as ArrayRef;
+        let nested = StructArray::from(vec![(
+            Arc::new(field(2, "d", DataType::Date32)),
+            day.clone(),
+        )]);
+        for (input, target, success) in [
+            (
+                day.clone(),
+                Type::Primitive(PrimitiveType::Timestamp),
+                false,
+            ),
+            (
+                Arc::new(nested) as ArrayRef,
+                Type::Struct(StructType::new(vec![Arc::new(NestedField::optional(
+                    2,
+                    "d",
+                    PrimitiveType::Timestamp.into(),
+                ))])),
+                false,
+            ),
+            (
+                Arc::new(Int32Array::from(vec![42])) as ArrayRef,
+                Type::Primitive(PrimitiveType::Long),
+                true,
+            ),
+        ] {
+            let (_runtime, _warehouse, connector) = exact_connector_with_table(
+                version,
+                NestedField::optional(1, "value", target),
+                vec![],
+                None,
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("dates.parquet");
+            let schema = Arc::new(ArrowSchema::new(vec![field(
+                1,
+                "value",
+                input.data_type().clone(),
+            )]));
+            let props = WriterProperties::builder()
+                .set_statistics_enabled(parquet::file::properties::EnabledStatistics::None)
+                .build();
+            let mut writer = ArrowWriter::try_new(
+                std::fs::File::create(&path).unwrap(),
+                schema.clone(),
+                Some(props),
+            )
+            .unwrap();
+            writer
+                .write(&RecordBatch::try_new(schema, vec![input]).unwrap())
+                .unwrap();
+            writer.close().unwrap();
+            let before = read_table(&connector).metadata().current_snapshot_id();
+            let outcome = execute(
+                &connector,
+                format!("file://{}", path.display()),
+                &Budget::new(8 * 1024 * 1024),
+            );
+            if success {
+                assert_committed(outcome, 1, 1, std::fs::metadata(&path).unwrap().len());
+            } else {
+                let ExternalMutationOutcome::KnownUncommitted { failure, .. } = outcome else {
+                    panic!("expected rejection, got {outcome:?}")
+                };
+                assert_eq!(
+                    failure.failure_fact().reason(),
+                    connector_reason::SOURCE_TYPE_MISMATCH,
+                    "{failure}"
+                );
+                assert_eq!(
+                    read_table(&connector).metadata().current_snapshot_id(),
+                    before
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn registration_publishes_real_footer_metrics_and_preserves_external_data() {
     for version in [FormatVersion::V1, FormatVersion::V2] {
         let (runtime, _warehouse, connector) = exact_connector_with_table(

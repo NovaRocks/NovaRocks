@@ -171,8 +171,13 @@ impl RegistrationPreparation<'_> {
                 .byte_author
                 .reserve_owned_bytes(vector_bytes::<i32>(columns)?)?;
             let mut bound_leaf_ids = Vec::with_capacity(columns);
-            let resolved = preview_registration(&footer, schema, &mut bound_leaf_ids)
-                .map_err(preview_error)?;
+            let resolved = preview_registration(
+                &footer,
+                schema,
+                source.format_version(),
+                &mut bound_leaf_ids,
+            )
+            .map_err(preview_error)?;
 
             if first_duplicate.is_none()
                 && entries

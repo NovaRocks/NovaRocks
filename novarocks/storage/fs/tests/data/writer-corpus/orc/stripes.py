@@ -49,7 +49,7 @@ def stripe(rows, columns, streams, zone=None):
     return rows, data, pack(tail)
 
 
-def file(name, types, stripes, compressed=False):
+def file(name, types, stripes, compressed=False, calendar=None):
     directory = []
     data = bytearray(b"ORC")
     total = 0
@@ -64,6 +64,8 @@ def file(name, types, stripes, compressed=False):
     if compressed:
         ps[3] = [262144]
     footer = {1: [3], 2: [len(data)-3], 3: directory, 4: [pack(t) for t in types], 6: [total]}
+    if calendar is not None:
+        footer[11] = [calendar]
     save(name, combine(bytes(data), {}, footer, ps))
 
 
@@ -121,5 +123,50 @@ def make():
              [stripe(2048, [0,0], [(1,1,first+second)])], compressed=True)
 
 
+def literals(values, signed=True):
+    # RLEv1 literal run. Only DATA is signed for timestamps.
+    if signed:
+        values = [2 * n if n >= 0 else -2 * n - 1 for n in values]
+    return bytes([256 - len(values)]) + b"".join(varint(n) for n in values)
+
+
+def timestamp(column, pairs):
+    seconds = literals([s - 1420070400 for s, _ in pairs])
+    nanos = literals([n << 3 for _, n in pairs], signed=False)
+    return [(column, 1, seconds), (column, 5, nanos)]
+
+
+def times():
+    types = [root(b"local_us", b"local_ns", b"instant_us", b"instant_ns")]
+    streams = []
+    for column in range(1, 5):
+        micros = column in (1, 3)
+        attrs = [pack({1: [b"iceberg.id"], 2: [str(column).encode()]}),
+                 pack({1: [b"iceberg.timestamp-unit"], 2: [b"MICROS" if micros else b"NANOS"]})]
+        types.append({1: [9 if column <= 2 else 18], 7: attrs})
+        streams.append((column, 0, b"\xff\xdf"))  # NULL at row 2
+        streams.extend(timestamp(column, [
+            (-1, 0), (-1, 1000), (-1, 1000000), (0, 1000),
+            (10413792000, 123456000) if micros else (-2, 1),
+            (1583650799, 0), (1583650800, 0),
+        ]))
+    for label, zone in [("missing", None), ("utc", b"UTC"), ("local", b"America/New_York"), ("empty", b"")]:
+        file("time_" + label, types, [stripe(8, [0]*5, streams, zone)])
+
+    # A NULL parent followed by one list containing one DATE -> TIMESTAMP entry.
+    types = [root(b"wrapper"), root(b"events", ids=[2]), {1: [10], 2: [b"\x03"]},
+             {1: [11], 2: [b"\x04\x05"]}, {1: [15]}, {1: [9]}]
+    nested = [(1, 0, b"\xff\x40"), (2, 2, b"\xff\x01"), (3, 2, b"\xff\x01"), (4, 1, literals([1]))]
+    file("time_nested", types, [stripe(2, [0]*6, nested + timestamp(5, [(-1, 1000)]))])
+
+    # Both sides of the Julian/Gregorian transition, in epoch days.
+    days = [-141427, -141428]
+    types = [root(b"day", b"midnight"), {1: [15]}, {1: [9]}]
+    streams = [(1, 1, literals(days))] + timestamp(2, [(day * 86400, 0) for day in days])
+    for label, calendar in [("unmarked", None), ("hybrid", 1), ("proleptic", 2)]:
+        file("time_" + label, types, [stripe(2, [0]*3, streams)], calendar=calendar)
+
+
 if __name__ == "__main__":
     make()
+    times()

@@ -26,6 +26,10 @@ CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_source_${uuid0} (id BIGINT, no
 INSERT INTO ice_rest_add_files.${case_db}.rwm17c_source_${uuid0} VALUES ROW(11, 'alpha'), ROW(22, 'beta');
 CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_null_source_${uuid0} (id BIGINT, note VARCHAR) WITH (format_version = 2);
 INSERT INTO ice_rest_add_files.${case_db}.rwm17c_null_source_${uuid0} VALUES ROW(NULL, 'null-value');
+CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_date_source_${uuid0} (v DATE) WITH (format_version = 2);
+INSERT INTO ice_rest_add_files.${case_db}.rwm17c_date_source_${uuid0} VALUES DATE '2000-02-29';
+CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_int_source_${uuid0} (v INT) WITH (format_version = 2);
+INSERT INTO ice_rest_add_files.${case_db}.rwm17c_int_source_${uuid0} VALUES 42;
 
 -- query 2
 -- @result_contains=OBJECTS_READY
@@ -43,6 +47,8 @@ store copy "$(table rwm17c_source_${uuid0} location)/data/" \
   "$root/mixed/z/nested.parquet" "$root/v1/top.parquet" \
   "$root/incompatible/top.parquet" "$root/missing-column/top.parquet"
 store copy "$(table rwm17c_null_source_${uuid0} location)/data/" "$root/nullable/top.parquet"
+store copy "$(table rwm17c_date_source_${uuid0} location)/data/" "$root/date/top.parquet"
+store copy "$(table rwm17c_int_source_${uuid0} location)/data/" "$root/int/top.parquet"
 invalid="$(mktemp "${TMPDIR:-/tmp}/novarocks-add-files-XXXXXX")"
 trap 'rm -f "$invalid"' EXIT
 printf 'not Parquet' > "$invalid"
@@ -58,6 +64,10 @@ table rwm17c_main_${uuid0} create id long note string --property format-version=
 -- @skip_result_check=true
 DROP TABLE ice_rest_add_files.${case_db}.rwm17c_source_${uuid0};
 DROP TABLE ice_rest_add_files.${case_db}.rwm17c_null_source_${uuid0};
+DROP TABLE ice_rest_add_files.${case_db}.rwm17c_date_source_${uuid0};
+DROP TABLE ice_rest_add_files.${case_db}.rwm17c_int_source_${uuid0};
+CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_timestamp_${uuid0} (v TIMESTAMP(6)) WITH (format_version = 2);
+CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_long_${uuid0} (v BIGINT) WITH (format_version = 2);
 
 -- query 4
 CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_write_control_${uuid0} (id BIGINT) WITH (format_version = 2);
@@ -226,6 +236,30 @@ print("RWM17C_REST_MAPPING_AND_EMPTY_APPEND_VERIFIED")
 PYTHON
 
 -- query 42
+-- @skip_trino=Trino 484 path-based add_files does not check the physical DATE against the timestamp target before publication.
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_timestamp_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/date', format => 'PARQUET');
+
+-- query 43
+SELECT (SELECT count(*) FROM ice_rest_add_files.${case_db}."rwm17c_timestamp_${uuid0}$snapshots") AS snapshots,
+       (SELECT count(*) FROM ice_rest_add_files.${case_db}."rwm17c_timestamp_${uuid0}$files") AS files,
+       (SELECT count(*) FROM ice_rest_add_files.${case_db}.rwm17c_timestamp_${uuid0}) AS rows_seen;
+
+-- query 44
+ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_long_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/int', format => 'PARQUET');
+
+-- query 45
+SELECT v FROM ice_rest_add_files.${case_db}.rwm17c_long_${uuid0};
+
+-- query 46
+-- @result_contains=DATE_SOURCE_RETAINED
+shell: set -eu
+python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/object_store.py" present '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/date/top.parquet'
+echo DATE_SOURCE_RETAINED
+
+-- query 47
+DROP TABLE ice_rest_add_files.${case_db}.rwm17c_timestamp_${uuid0};
+DROP TABLE ice_rest_add_files.${case_db}.rwm17c_long_${uuid0};
 DROP TABLE ice_rest_add_files.${case_db}.rwm17c_main_${uuid0};
 DROP TABLE ice_rest_add_files.${case_db}.rwm17c_partitioned_${uuid0};
 DROP TABLE ice_rest_add_files.${case_db}.rwm17c_single_${uuid0};

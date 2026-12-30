@@ -507,18 +507,26 @@ pub(crate) async fn extract_data_files_with_stats_at_with_control(
     .await
 }
 
+/// The optimizer needs the original file format and typed bounds as well as
+/// the size projection. Both come from the same pinned read.
+#[derive(Clone)]
+pub(crate) struct StatisticsFile {
+    pub stats: DataFileWithStats,
+    pub manifest: std::sync::Arc<crate::read_model::IcebergDataFileMetadata>,
+}
+
 pub(crate) async fn extract_data_files_with_requested_average_sizes_at(
     table: &Table,
     snapshot_id: i64,
     source: ObservationSource<'_>,
     average_size_columns: &[&str],
-) -> Result<Vec<DataFileWithStats>, novarocks_connector_types::ConnectorError> {
+) -> Result<Vec<StatisticsFile>, novarocks_connector_types::ConnectorError> {
     extract_data_files_with_stats_at_projected(
         table,
         snapshot_id,
         source,
         average_size_columns,
-        |stats, _, _| stats,
+        |stats, manifest, _| StatisticsFile { stats, manifest },
     )
     .await
 }

@@ -40,6 +40,7 @@
 mod adaptation;
 pub(crate) mod mutation_partition;
 mod orc;
+mod orc_scalar;
 pub(crate) mod registration;
 pub(crate) use mutation_partition::MutationMetadataSchema;
 pub(super) use orc::{admit_orc_columns, orc_file_schema};
@@ -50,7 +51,7 @@ use std::sync::Arc;
 use arrow::array::{Array, ArrayRef, RecordBatch, StructArray, UInt64Array, make_array};
 use arrow::buffer::NullBuffer;
 use arrow::compute::{CastOptions, cast, cast_with_options};
-use arrow::datatypes::{DataType, Field, FieldRef, Schema as ArrowSchema, SchemaRef, TimeUnit};
+use arrow::datatypes::{DataType, Field, FieldRef, Schema as ArrowSchema, SchemaRef};
 use novarocks_connector_types::{ConnectorError, ConnectorValueType, TupleDomain};
 use novarocks_fs::ParquetLeafPredicate;
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
@@ -228,8 +229,6 @@ pub enum IcebergTypePromotion {
     IntToLong,
     FloatToDouble,
     DecimalPrecisionWidening,
-    DateToTimestamp,
-    DateToTimestampNs,
     UnknownToAny,
 }
 
@@ -665,6 +664,8 @@ pub(super) struct MaterializedScanColumn {
 
 /// Everything binding needs, and nothing a worker would have to resolve.
 pub struct IcebergSchemaBindingRequest<'a> {
+    /// Special relations such as change windows carry no table format version.
+    pub table_version: Option<crate::iceberg::spec::FormatVersion>,
     /// The frozen table schema the scan was planned against.
     pub table_schema: &'a Schema,
     /// The immutable Arrow schema of the data file's footer.
@@ -775,8 +776,7 @@ fn bind_columns(
                 handle,
                 &read_schema,
                 request.table_schema,
-                &physical,
-                mapped_physical.as_ref(),
+                (input, &physical, mapped_physical.as_ref()),
                 &identity_partitions,
                 stored_row_lineage,
             )?
@@ -842,6 +842,7 @@ fn bind_columns(
                 Some(resolved_schema.field(original_slot)),
                 &bound.base_target,
                 request.table_schema,
+                request.table_version,
             )
             .map_err(AdaptationError::into_read_error)?;
             entry.insert(BoundPhysicalRoot { slot, adaptation });
@@ -944,12 +945,6 @@ fn iceberg_promotion(source: &DataType, target: &DataType) -> Option<IcebergType
             DataType::Decimal128(precision, scale),
         ) if source_scale == scale && source_precision <= precision => {
             Some(IcebergTypePromotion::DecimalPrecisionWidening)
-        }
-        (DataType::Date32, DataType::Timestamp(TimeUnit::Microsecond, _)) => {
-            Some(IcebergTypePromotion::DateToTimestamp)
-        }
-        (DataType::Date32, DataType::Timestamp(TimeUnit::Nanosecond, _)) => {
-            Some(IcebergTypePromotion::DateToTimestampNs)
         }
         _ => None,
     }
@@ -1082,8 +1077,7 @@ fn bind_one_column(
     handle: &IcebergColumnHandle,
     read_schema: &SchemaRef,
     table_schema: &Schema,
-    physical: &PhysicalIndex,
-    mapped_physical: Option<&PhysicalIndex>,
+    indexes: (BindingInput, &PhysicalIndex, Option<&PhysicalIndex>),
     identity_partitions: &HashMap<i32, Option<Literal>>,
     stored_row_lineage: StoredRowLineageIndices,
 ) -> Result<IcebergBoundColumn, ConnectorError> {
@@ -1111,9 +1105,14 @@ fn bind_one_column(
         None => target,
     };
 
-    // 1. a physical field with the same field id in the file schema.
-    if let Some(index) = physical.index_of(base_field_id) {
-        let _ = index;
+    // Trino reads an ORC timestamp identity slot even when a physical
+    // value exists. The original partition value can differ near epoch.
+    let (input, physical, mapped_physical) = indexes;
+    let use_identity = matches!(input, BindingInput::Orc)
+        && handle.is_base_column()
+        && matches!(target.data_type(), DataType::Timestamp(_, _))
+        && identity_partitions.contains_key(&base_field_id);
+    if !use_identity && physical.index_of(base_field_id).is_some() {
         return Ok(IcebergBoundColumn {
             handle: handle.clone(),
             target,

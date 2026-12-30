@@ -229,6 +229,7 @@ primary = "iceberg.defaults"
 
 [case_functions.default_date]
 primary = "iceberg.defaults"
+secondary = ["iceberg.schema"]
 
 [case_functions.default_decimal]
 primary = "iceberg.defaults"
@@ -277,6 +278,7 @@ primary = "iceberg.schema"
 
 [case_functions.schema_evolution_date_to_timestamp_widen]
 primary = "iceberg.schema"
+secondary = ["statistics", "iceberg.partitioning"]
 
 [case_functions.schema_evolution_decimal_widen]
 primary = "iceberg.schema"

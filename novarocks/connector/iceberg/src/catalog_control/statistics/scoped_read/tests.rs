@@ -25,6 +25,14 @@ use crate::iceberg::spec::{
 };
 
 fn table(primitive: PrimitiveType, identity: bool) -> TableMetadata {
+    versioned_table(primitive, identity, FormatVersion::V2)
+}
+
+fn versioned_table(
+    primitive: PrimitiveType,
+    identity: bool,
+    version: FormatVersion,
+) -> TableMetadata {
     let schema = Arc::new(
         Schema::builder()
             .with_fields(vec![Arc::new(NestedField::optional(
@@ -49,7 +57,7 @@ fn table(primitive: PrimitiveType, identity: bool) -> TableMetadata {
         spec,
         SortOrder::unsorted_order(),
         "/tmp/show-stats-facts".into(),
-        FormatVersion::V2,
+        version,
         HashMap::new(),
     )
     .unwrap()
@@ -63,8 +71,8 @@ fn file(
     size: Option<i64>,
     lower: Option<Vec<u8>>,
     upper: Option<Vec<u8>>,
-) -> DataFileWithStats {
-    DataFileWithStats {
+) -> StatisticsFile {
+    file_with_empty_manifest(DataFileWithStats {
         path: "data.parquet".into(),
         size: 100,
         record_count: Some(rows),
@@ -87,9 +95,9 @@ fn file(
         first_row_id: None,
         data_sequence_number: None,
         delete_files: Vec::new(),
-    }
+    })
 }
-fn facts(metadata: &TableMetadata, files: &[DataFileWithStats]) -> summary::ColumnFacts {
+fn facts(metadata: &TableMetadata, files: &[StatisticsFile]) -> summary::ColumnFacts {
     let files = files.iter().map(IndexedFile::new).collect::<Vec<_>>();
     summary::column_facts(
         metadata,
@@ -140,12 +148,12 @@ fn all_null_files_do_not_participate_in_bounds_but_unknown_null_counts_do() {
 fn identity_null_partitions_supply_counts_and_values_supply_bounds() {
     let metadata = table(PrimitiveType::Long, true);
     let mut null = file(3, None, None, None, None);
-    null.partition_spec_id = Some(metadata.default_partition_spec_id());
-    null.partition_values = Some([None].into_iter().collect());
+    null.stats.partition_spec_id = Some(metadata.default_partition_spec_id());
+    null.stats.partition_values = Some([None].into_iter().collect());
     assert_eq!(facts(&metadata, &[null]), (Some(3), None, None, None));
     let mut value = file(2, Some(0), None, None, None);
-    value.partition_spec_id = Some(metadata.default_partition_spec_id());
-    value.partition_values = Some(
+    value.stats.partition_spec_id = Some(metadata.default_partition_spec_id());
+    value.stats.partition_values = Some(
         [Some(crate::iceberg::spec::Literal::long(7))]
             .into_iter()
             .collect(),
@@ -155,6 +163,68 @@ fn identity_null_partitions_supply_counts_and_values_supply_bounds() {
         (Some(0), None, Some(7.0), Some(7.0))
     );
 }
+#[test]
+fn orc_timestamp_identity_including_null_replaces_writer_bounds() {
+    use crate::iceberg::spec::{DataFileFormat, Datum, Literal};
+    let metadata = table(PrimitiveType::Timestamp, true);
+    let mut data = file(3, None, None, None, None);
+    data.stats.partition_spec_id = Some(metadata.default_partition_spec_id());
+    let manifest = Arc::make_mut(&mut data.manifest);
+    manifest.file_format = DataFileFormat::Orc;
+    manifest
+        .lower_bounds
+        .insert(1, Datum::timestamp_micros(-999999));
+    manifest
+        .upper_bounds
+        .insert(1, Datum::timestamp_micros(-999999));
+    data.stats.partition_values = Some([Some(Literal::long(-1))].into_iter().collect());
+    assert_eq!(
+        facts(&metadata, std::slice::from_ref(&data)),
+        (None, None, Some(-1.0), Some(-1.0))
+    );
+    data.stats.partition_values = Some([None].into_iter().collect());
+    assert_eq!(facts(&metadata, &[data]), (Some(3), None, None, None));
+}
+
+#[test]
+fn old_date_extrema_use_the_target_unit_and_the_missing_side_stays_unknown() {
+    use crate::iceberg::spec::{DataFileFormat, Datum};
+    let metadata = versioned_table(PrimitiveType::TimestampNs, false, FormatVersion::V3);
+    let mut old = file(
+        3,
+        Some(0),
+        Some(12),
+        Some((-2i32).to_le_bytes().to_vec()),
+        None,
+    );
+    let manifest = Arc::make_mut(&mut old.manifest);
+    manifest.file_format = DataFileFormat::Orc;
+    manifest.lower_bounds.insert(1, Datum::date(-2));
+    manifest.upper_bounds.insert(1, Datum::date(120530));
+    let mut recent = file(2, Some(0), Some(16), None, None);
+    let manifest = Arc::make_mut(&mut recent.manifest);
+    manifest.lower_bounds.insert(1, Datum::timestamp_nanos(-15));
+    manifest
+        .upper_bounds
+        .insert(1, Datum::timestamp_nanos(17001));
+    assert_eq!(
+        facts(&metadata, &[old.clone(), recent.clone()]),
+        (Some(0), Some(28), Some(-172800000000.0), None)
+    );
+    let manifest = Arc::make_mut(&mut old.manifest);
+    manifest.upper_bounds.insert(1, Datum::date(3));
+    manifest.lower_bounds.clear();
+    assert_eq!(
+        facts(&metadata, &[old.clone(), recent.clone()]),
+        (Some(0), Some(28), None, Some(259200000000.0))
+    );
+    Arc::make_mut(&mut recent.manifest).file_format = DataFileFormat::Orc;
+    assert_eq!(
+        facts(&metadata, &[old, recent]),
+        (Some(0), Some(28), None, None)
+    );
+}
+
 #[test]
 fn decimal_and_timestamp_bounds_preserve_their_source_domains() {
     let decimal = PrimitiveType::Decimal {
@@ -197,7 +267,7 @@ fn no_data_files_have_no_column_facts() {
         (None, None, None, None)
     );
     assert_eq!(
-        summary::physical_row_count::<DataFileWithStats>(&[], || Ok(())).unwrap(),
+        summary::physical_row_count::<StatisticsFile>(&[], || Ok(())).unwrap(),
         0
     );
     assert_eq!(

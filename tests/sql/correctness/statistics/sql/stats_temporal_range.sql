@@ -95,4 +95,28 @@ SELECT id FROM ${case_db}.temporal_rows WHERE nz >= TIMESTAMP '2024-01-03 00:00:
 -- query 15
 SELECT id FROM ${case_db}.temporal_rows WHERE nz >= TIMESTAMP '2024-01-03 00:00:00.000000000 UTC' AND nz < TIMESTAMP '2024-01-08 00:00:00.000000000 UTC' ORDER BY id;
 -- query 16
+-- @skip_trino=Iceberg Java does not publish v3 DATE to TIMESTAMP changes.
+ALTER TABLE ${case_db}.temporal_rows ALTER COLUMN d SET DATA TYPE TIMESTAMP(6);
+-- query 17
+-- @skip_trino=The predicate and statistics use d after the NovaRocks-only v3 DATE promotion.
+SHOW STATS FOR ${case_db}.temporal_rows;
+-- query 18
+-- @skip_trino=The predicate and statistics use d after the NovaRocks-only v3 DATE promotion.
+-- @skip_result_check=true
+-- @result_contains=Estimates: {rows: 5 (
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
+SELECT id FROM ${case_db}.temporal_rows WHERE d >= TIMESTAMP '2024-01-03 00:00:00.000000' AND d < TIMESTAMP '2024-01-08 00:00:00.000000';
+-- query 19
+-- @skip_trino=The predicate and statistics use d after the NovaRocks-only v3 DATE promotion.
+SELECT id FROM ${case_db}.temporal_rows WHERE d >= TIMESTAMP '2024-01-03 00:00:00.000000' AND d < TIMESTAMP '2024-01-08 00:00:00.000000' ORDER BY id;
+
+-- query 20
+-- @skip_result_check=true
+-- @result_contains=Estimates: {rows: 5 (
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
+SELECT id FROM ${case_db}.temporal_rows WHERE ts >= TIMESTAMP '2024-01-03 00:00:00.000000' AND ts < TIMESTAMP '2024-01-08 00:00:00.000000';
+-- query 21
+SELECT id FROM ${case_db}.temporal_rows WHERE ts >= TIMESTAMP '2024-01-03 00:00:00.000000' AND ts < TIMESTAMP '2024-01-08 00:00:00.000000' ORDER BY id;
+
+-- query 22
 DROP TABLE ${case_db}.temporal_rows;
