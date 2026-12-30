@@ -145,3 +145,7 @@ primary = "variant"
 
 [case_functions.trc11_legacy_json_exchange]
 primary = "json"
+
+[case_functions.row_projection]
+primary = "row-type"
+secondary = ["projection", "subquery"]
