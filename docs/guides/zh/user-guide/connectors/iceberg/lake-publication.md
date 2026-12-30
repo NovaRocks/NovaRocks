@@ -63,7 +63,7 @@ Connector 请求从现有查询选项获得有限期限，缺省为 300 秒。�
 
 [建表位置](dml.md)决定普通新表何时可见。已知位置时先暂存，定义和首个快照一起提交。位置由 REST 服务分配时，普通新表可能先以空表可见。**建表成功不代表装载成功**。检查服务返回的表 UUID 和后续追加的快照，避免 `IF NOT EXISTS` 跳过未完成的装载。即使装载失败也不要直接删表，期间可能已有其他写者提交。
 
-`CREATE OR REPLACE TABLE` 在缺表时始终暂存。目标已存在时按原 UUID 和主快照提交新定义与新根，查询可以读取替换前的表。若其他写者先移动主快照，需重新核对来源，不能将过期的结果直接覆盖到最新版本。详见 [ADR-0462](../../../../../adr/ADR-0462-publish-iceberg-replacements-against-the-original-table.md)。写入文件的清理边界见
+`CREATE OR REPLACE TABLE` 在缺表时始终暂存。目标已存在时按原 UUID 和主快照提交新定义与新根，查询可以读取替换前的表。若其他写者先移动主快照，需重新核对来源，不能将过期的结果直接覆盖到最新版本。详见 [ADR-0468](../../../../../adr/ADR-0468-publish-iceberg-replacements-against-the-original-table.md)。写入文件的清理边界见
 [ADR-0262](../../../../../adr/ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md)。
 
 ANALYZE 只在准备时检查测得统计的快照存在，发布统计时不做目标 ref CAS。检查后快照被并发过期，
