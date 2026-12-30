@@ -281,6 +281,13 @@ pub(crate) struct CallSpec<'a> {
 fn aggregate_distribution(input: &Distribution, output: &[ValueId]) -> Distribution {
     match input {
         Distribution::Singleton => Distribution::Singleton,
+        // Unequal VARIANT rows are spread one by one, so no key owns a place.
+        Distribution::Hash { scheme, .. }
+            if scheme.definition.algorithm
+                == novarocks_scalar_types::PartitionHashAlgorithm::VariantGroupingV1 =>
+        {
+            Distribution::Unconstrained
+        }
         Distribution::Hash { keys, .. } | Distribution::BucketShuffle { keys, .. }
             if keys.iter().all(|key| output.contains(key)) =>
         {

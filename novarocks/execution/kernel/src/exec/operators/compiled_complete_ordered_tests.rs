@@ -31,7 +31,7 @@ use crate::runtime::layout_probe::LayoutProbe;
 use arrow::array::ArrayRef;
 
 #[derive(Clone, Copy, Debug)]
-enum CompleteMode {
+pub(in crate::exec::operators) enum CompleteMode {
     Single,
     ZeroCalls,
     FinalMerge,
@@ -293,7 +293,7 @@ fn complete_fixture_with_types(
     }
 }
 
-fn run_complete(mode: CompleteMode, dop: usize, live_bound: bool) {
+pub(in crate::exec::operators) fn run_complete(mode: CompleteMode, dop: usize, live_bound: bool) {
     run_complete_typed(
         mode,
         dop,
@@ -392,11 +392,8 @@ fn run_complete_typed(
         .unwrap_or_else(|e| panic!("{mode:?}/dop{dop}/bound{live_bound}: {e:?}"));
     assert!(running.stopped_fact().is_some());
     assert_eq!(source.claims(), 1);
-    let expected_partitions = if matches!(mode, CompleteMode::FinalMerge) {
-        1
-    } else {
-        dop as u32
-    };
+    // Every driver completes its own groups, so each one owns an endpoint.
+    let expected_partitions = dop as u32;
     let opened = producer.opened.lock().unwrap();
     assert_eq!(
         opened.len(),
@@ -489,22 +486,6 @@ fn run_complete_typed(
         .join()
         .unwrap();
     assert_eq!(tracker.current(), 0);
-}
-
-#[test]
-fn compiled_ordered_complete_actual_final_operators_preserve_results_partitions_and_last_projection()
- {
-    for mode in [
-        CompleteMode::Single,
-        CompleteMode::ZeroCalls,
-        CompleteMode::FinalMerge,
-    ] {
-        for dop in [1, 2] {
-            for live in [false, true] {
-                run_complete(mode, dop, live);
-            }
-        }
-    }
 }
 
 #[test]

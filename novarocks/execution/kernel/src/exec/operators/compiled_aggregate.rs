@@ -523,16 +523,12 @@ impl AggregationOperatorFactory {
         })
     }
 
-    pub(crate) fn requires_raw_group_input(&self) -> bool {
-        self.calls
-            .iter()
-            .any(|call| call.contract.merge_state().is_none())
-    }
-
     /// Every call must have prepared its original local stages before the
-    /// pipeline can exchange intermediate states.
+    /// pipeline can exchange intermediate states. Without calls there is no
+    /// state to shrink, so the groups complete in one stage.
     pub(crate) fn requires_local_update_stages(&self) -> bool {
         self.completes_groups()
+            && !self.calls.is_empty()
             && self.calls.iter().all(|call| {
                 call.contract.phase() == novarocks_functions::AggregateKernelPhase::Single
                     && call.handle.local_stages().is_some()
@@ -630,6 +626,9 @@ impl AggregationOperatorFactory {
     /// The actual output key slots also prefix the prepared partial schema.
     pub(crate) fn local_group_partition_slots(&self) -> Vec<novarocks_local_program::SlotId> {
         self.output_layout.slots()[..self.groups].to_vec()
+    }
+    pub(crate) fn has_group_keys(&self) -> bool {
+        self.groups > 0
     }
     /// Whether this aggregate produces groups that no input row belongs to.
     pub(crate) fn starts_empty_groups(&self) -> bool {
@@ -1626,10 +1625,6 @@ use super::{aggregate_fixture, family_fixture};
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-#[path = "compiled_aggregate_zero_calls_tests.rs"]
-mod compiled_aggregate_zero_calls_tests;
 
 #[cfg(test)]
 #[path = "copy_root_scratch_host_tests.rs"]

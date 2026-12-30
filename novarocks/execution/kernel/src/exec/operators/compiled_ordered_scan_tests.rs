@@ -633,4 +633,4 @@ fn compiled_ordered_scan_query_failure_publishes_no_effect_and_real_bind_refusal
 }
 
 #[path = "compiled_ordered_pipeline_tests.rs"]
-mod pipeline_tests;
+pub(in crate::exec::operators) mod pipeline_tests;

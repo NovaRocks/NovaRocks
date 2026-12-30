@@ -31,6 +31,7 @@ use super::super::{
     family_fixture::{cell, int64},
 };
 
+mod placement;
 mod two_phase;
 
 pub(in super::super) const SOURCE: FragmentId = FragmentId::new(1);

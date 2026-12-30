@@ -16,6 +16,8 @@
 // under the License.
 
 mod numeric_histogram;
+mod ordered_filter;
+mod zero_calls;
 
 use super::aggregate_fixture::{
     CallSpec, add_aggregate, aggregate_catalog, bind, compile, finish, packages, values,
