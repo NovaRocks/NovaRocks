@@ -1117,6 +1117,7 @@ mod data_stream_sink_hash_partition {
             },
         )
     }
+    #[cfg(test)]
     pub(crate) fn partition_chunk_by_hash_arrays_created<'a>(
         chunk: &Chunk,
         keys: &[ArrayRef],
@@ -1561,11 +1562,11 @@ mod data_stream_sink_hash_partition {
     }
 }
 
-#[cfg(test)]
-pub(crate) use data_stream_sink_hash_partition::partition_chunk_by_hash_arrays;
 use data_stream_sink_hash_partition::partition_chunk_by_hash_arrays_created_with;
+pub(crate) use data_stream_sink_hash_partition::take_partition_rows_created;
+#[cfg(test)]
 pub(crate) use data_stream_sink_hash_partition::{
-    partition_chunk_by_hash_arrays_created, take_partition_rows_created,
+    partition_chunk_by_hash_arrays, partition_chunk_by_hash_arrays_created,
 };
 
 /// The caller freezes the partition algorithm independently of the transport

@@ -753,7 +753,10 @@ fn local_exchange_closed_partition_does_not_block_necessary_sibling() {
     let local_exchange = LocalExchange::with_watermark(
         2,
         1,
-        LocalExchangePartitionSpec::InputSlotIds(vec![SlotId::new(1)]),
+        LocalExchangePartitionSpec::HierarchicalInputSlotIds(vec![(
+            SlotId::new(1),
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
+        )]),
         1,
     );
     let sink_factory = LocalExchangeSinkOperatorFactory::new(-1, Arc::clone(&local_exchange));

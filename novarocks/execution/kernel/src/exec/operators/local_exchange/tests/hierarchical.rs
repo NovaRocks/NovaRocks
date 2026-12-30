@@ -19,7 +19,7 @@
 
 use super::super::*;
 use crate::exec::{
-    hash_table::partition_keys::exchange_v1_hashes_observed,
+    hash_table::partition_keys::{exchange_v1_hashes_observed, exchange_v2_hashes_observed},
     pipeline::driver_step::{DriverStep, DriverTurn},
 };
 use arrow::{
@@ -203,6 +203,162 @@ fn instance_and_driver_levels_keep_one_author_and_use_multiple_drivers() {
         assert!(coverage.iter().all(|drivers| drivers.len() > 1));
     }
 }
+
+/// One row per id: an INTEGER key equal to the id, or the MAP
+/// `{id: 0, id + 1: 1}` whose two entries `reversed` writes the other way.
+fn grouped_keys(ids: &[i64], map: bool, reversed: bool) -> (Chunk, FunctionValueType) {
+    use arrow::array::{Int64Array, MapArray, StructArray};
+    use arrow::buffer::OffsetBuffer;
+    use arrow::datatypes::{Field, Fields};
+
+    let keys: ArrayRef = if map {
+        let fields = Fields::from(vec![
+            Field::new("key", DataType::Int64, false),
+            Field::new("value", DataType::Int64, false),
+        ]);
+        let entries = ids
+            .iter()
+            .flat_map(|&id| {
+                let (first, second) = ((id, 0), (id + 1, 1));
+                if reversed {
+                    [second, first]
+                } else {
+                    [first, second]
+                }
+            })
+            .collect::<Vec<_>>();
+        let entries = StructArray::new(
+            fields.clone(),
+            vec![
+                Arc::new(Int64Array::from_iter_values(entries.iter().map(|e| e.0))) as ArrayRef,
+                Arc::new(Int64Array::from_iter_values(entries.iter().map(|e| e.1))),
+            ],
+            None,
+        );
+        Arc::new(MapArray::new(
+            Arc::new(Field::new("entries", DataType::Struct(fields), false)),
+            OffsetBuffer::from_lengths(std::iter::repeat_n(2, ids.len())),
+            entries,
+            None,
+            false,
+        ))
+    } else {
+        Arc::new(Int64Array::from(ids.to_vec()))
+    };
+    let ty = FunctionValueType::new(keys.data_type().clone(), false);
+    let chunk = crate::exec::chunk::typed_fixture::columns(
+        &["key", "id"],
+        &[SlotId::new(1), SlotId::new(2)],
+        &[ty.clone(), FunctionValueType::new(DataType::Int64, false)],
+        vec![keys, Arc::new(Int64Array::from(ids.to_vec()))],
+        ids.len(),
+    );
+    (chunk, ty)
+}
+
+// A grouped network edge addresses Tasks by the plain remainder of the same
+// canonical hash. The keys of one Task still have to reach all its drivers,
+// also where the two counts share a factor.
+#[test]
+fn remote_remainder_leaves_every_driver_reachable_and_keeps_equal_keys_together() {
+    use arrow::array::Int64Array;
+
+    let rt = RuntimeState::default();
+    let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
+        crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
+        LayoutProbe::new("remote remainder partition fixture"),
+        rt.error_state(),
+    )
+    .unwrap();
+    let ids = (0..4096).collect::<Vec<i64>>();
+    for map in [false, true] {
+        let hashes = [false, true].map(|reversed| {
+            let (source, ty) = grouped_keys(&ids, map, reversed);
+            let hash = if map {
+                exchange_v2_hashes_observed
+            } else {
+                exchange_v1_hashes_observed
+            };
+            let owner = factory.begin_input_construction(&source).unwrap();
+            let batch = hash(
+                &source.columns()[..1],
+                &[ty],
+                &ReachableRows::all(source.len()),
+                &mut ValueConversionContext::default(),
+                owner.as_ref(),
+                &|| Ok(()),
+            )
+            .unwrap();
+            batch
+                .as_slice()
+                .iter()
+                .map(|hash| hash.unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(hashes[0], hashes[1], "entry order is not part of a MAP key");
+        for (tasks, drivers) in [(2, 2), (4, 4), (2, 8), (3, 8)] {
+            let mut received = 0;
+            for task in 0..tasks {
+                let own = ids
+                    .iter()
+                    .copied()
+                    .filter(|&id| hashes[0][id as usize] % tasks == task)
+                    .collect::<Vec<_>>();
+                let ty = grouped_keys(&own, map, false).1;
+                let slots = vec![(SlotId::new(1), ty)];
+                let exchange = LocalExchange::with_watermark(
+                    drivers,
+                    2,
+                    if map {
+                        LocalExchangePartitionSpec::CanonicalMapInputSlots(slots)
+                    } else {
+                        LocalExchangePartitionSpec::HierarchicalInputSlotIds(slots)
+                    },
+                    1 << 30,
+                );
+                let mut routes = HashMap::<i64, Vec<usize>>::new();
+                for reversed in [false, true] {
+                    let (chunk, _) = grouped_keys(&own, map, reversed);
+                    let mut cursor = 0;
+                    let parts = with_test_step(&rt, |step| {
+                        exchange.partition_chunk_created(
+                            &chunk,
+                            factory.as_ref(),
+                            step,
+                            &mut cursor,
+                        )
+                    })
+                    .unwrap();
+                    for (driver, part) in parts {
+                        let ids = part.columns()[1]
+                            .as_any()
+                            .downcast_ref::<Int64Array>()
+                            .unwrap();
+                        for &id in ids.values() {
+                            routes.entry(id).or_default().push(driver);
+                        }
+                    }
+                }
+                assert_eq!(routes.len(), own.len());
+                assert!(
+                    routes
+                        .values()
+                        .all(|drivers| drivers.len() == 2 && drivers[0] == drivers[1]),
+                    "both copies of a key take one driver"
+                );
+                let covered = routes.values().flatten().collect::<HashSet<_>>();
+                assert_eq!(
+                    covered.len(),
+                    drivers,
+                    "map={map}, task {task} of {tasks} with {drivers} drivers"
+                );
+                received += own.len();
+            }
+            assert_eq!(received, ids.len());
+        }
+    }
+}
+
 #[test]
 fn conditional_local_uses_explicit_l_when_actual_string_is_dictionary() {
     use arrow::array::{BooleanArray, DictionaryArray, StringArray};

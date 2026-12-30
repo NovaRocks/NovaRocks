@@ -343,7 +343,7 @@ fn grouped_body(with_count: bool) -> (Body, u64) {
 }
 
 #[test]
-fn compiled_aggregate_operator_stats_keep_the_two_real_stages_without_a_profiler_dependency() {
+fn compiled_aggregate_operator_stats_keep_the_real_stages_without_a_profiler_dependency() {
     use novarocks_execution_types::root_result::RootReadOutcome;
     use novarocks_result_types::RootOutputKind;
     // The original high-cardinality input posts its key directory first.
@@ -478,12 +478,24 @@ fn compiled_aggregate_operator_stats_keep_the_two_real_stages_without_a_profiler
         };
         let receiver = lookup(RECEIVER as i32, "remoteSource");
         assert_eq!(receiver.output_rows(), Some(groups * 2));
-        let partial = lookup(GROUP as i32, "COMPILED_AGGREGATE (node=1) LOCAL_PARTIAL");
-        let final_stage = lookup(GROUP as i32, "COMPILED_AGGREGATE (node=1) LOCAL_FINAL");
-        assert_eq!(partial.input_rows(), Some(groups * 2));
-        assert_eq!(final_stage.output_rows(), Some(groups));
-        assert_eq!(partial.output_rows(), final_stage.input_rows());
-        assert!(partial.output_rows().unwrap() >= groups);
+        let stages = if with_count {
+            let partial = lookup(GROUP as i32, "COMPILED_AGGREGATE (node=1) LOCAL_PARTIAL");
+            let final_stage = lookup(GROUP as i32, "COMPILED_AGGREGATE (node=1) LOCAL_FINAL");
+            assert_eq!(partial.output_rows(), final_stage.input_rows());
+            assert!(partial.output_rows().unwrap() >= groups);
+            vec![partial, final_stage]
+        } else {
+            // Without calls the groups complete in one stage.
+            vec![lookup(GROUP as i32, "COMPILED_AGGREGATE (node=1)")]
+        };
+        assert_eq!(stages[0].input_rows(), Some(groups * 2));
+        assert_eq!(stages.last().unwrap().output_rows(), Some(groups));
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.operator().as_str().starts_with("COMPILED_AGGREGATE"))
+                .count(),
+            stages.len()
+        );
         assert_eq!(
             fixture
                 .facts
@@ -493,7 +505,7 @@ fn compiled_aggregate_operator_stats_keep_the_two_real_stages_without_a_profiler
                 .outstanding_growth_bytes(),
             0
         );
-        for row in [partial, final_stage] {
+        for row in stages {
             assert!(row.peak_memory_bytes().unwrap() > 512, "{row:?}");
         }
         let helper = rows

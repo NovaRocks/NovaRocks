@@ -229,4 +229,4 @@ fn compiled_ordered_pipeline_direct_checked_scan_runs_the_actual_two_partition_c
 }
 
 #[path = "compiled_complete_ordered_tests.rs"]
-mod complete_tests;
+pub(in crate::exec::operators) mod complete_tests;

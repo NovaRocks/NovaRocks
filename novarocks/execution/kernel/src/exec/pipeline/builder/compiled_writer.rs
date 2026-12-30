@@ -86,8 +86,18 @@ pub(super) fn build_table_writer(
                 )?;
             }
             CompiledExchangeRouting::Hash {
-                algorithm: PartitionHashAlgorithm::HierarchicalV1,
+                algorithm:
+                    PartitionHashAlgorithm::ExchangeV2
+                    | PartitionHashAlgorithm::VariantV1
+                    | PartitionHashAlgorithm::VariantGroupingV1,
             } => {
+                return Err(program_failure(
+                    FragmentBindingErrorKind::LayoutMismatch,
+                    "relational canonical exchange is not a writer route",
+                ));
+            }
+            CompiledExchangeRouting::Hash { .. }
+            | CompiledExchangeRouting::BucketShuffle { .. } => {
                 let output = program.graph().nodes()[input.index()].output_layout();
                 let keys = frozen_routing_keys(
                     receiver.routing_layout.as_ref().unwrap_or(output),
@@ -101,27 +111,6 @@ pub(super) fn build_table_writer(
                         ),
                     ));
                 }
-            }
-            CompiledExchangeRouting::Hash {
-                algorithm:
-                    PartitionHashAlgorithm::ExchangeV2
-                    | PartitionHashAlgorithm::VariantV1
-                    | PartitionHashAlgorithm::VariantGroupingV1,
-            } => {
-                return Err(program_failure(
-                    FragmentBindingErrorKind::LayoutMismatch,
-                    "relational canonical exchange is not a writer route",
-                ));
-            }
-            CompiledExchangeRouting::Hash { .. }
-            | CompiledExchangeRouting::BucketShuffle { .. } => {
-                build = shuffle_compiled_group_input_slots(
-                    build,
-                    ctx,
-                    owner,
-                    receiver.hash_partition_slots.to_vec(),
-                    partitions,
-                )?;
             }
             CompiledExchangeRouting::Unpartitioned | CompiledExchangeRouting::RoundRobin => {}
         }

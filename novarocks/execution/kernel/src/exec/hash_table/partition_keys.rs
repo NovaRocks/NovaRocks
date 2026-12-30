@@ -245,7 +245,8 @@ pub(crate) fn exchange_v1_hashes_observed(
 }
 
 /// Ordinary exchange V2 uses the same typed combination, with unordered MAP
-/// identity on the affected components. The callers apply ordinary modulo.
+/// identity on the affected components. The network sender applies ordinary
+/// modulo; a local exchange mixes with DriverV1 first.
 pub(crate) fn exchange_v2_hashes_observed(
     arrays: &[ArrayRef],
     key_types: &[FunctionValueType],

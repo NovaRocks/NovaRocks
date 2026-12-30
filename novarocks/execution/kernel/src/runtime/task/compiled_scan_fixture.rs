@@ -146,15 +146,8 @@ fn typed_frozen_read_with_distribution(
             .map(|(name, ty)| {
                 StaticScanAssignment::new(
                     Arc::from(name),
-                    match ty.data_type() {
-                        DataType::Int64 => ConnectorValueType::BigInt,
-                        DataType::Utf8 => ConnectorValueType::Varchar,
-                        _ if novarocks_local_program::is_aggregate_topn_key_type(ty) => {
-                            novarocks_connector_types::connector_type_for_value_type(ty)
-                                .expect("declared ordered fixture connector assignment")
-                        }
-                        other => panic!("undeclared fixture scan type: {other:?}"),
-                    },
+                    novarocks_connector_types::connector_type_for_value_type(ty)
+                        .unwrap_or_else(|| panic!("undeclared fixture scan type: {ty:?}")),
                 )
             })
             .collect(),

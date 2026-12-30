@@ -1342,23 +1342,9 @@ fn finish_linear_aggregate(
         id: display_id(id)?,
         node: Some(&program.graph().nodes()[id.index()]),
     };
-    // Preserve the original Partial -> exchange -> Final driver placement.
+    // Design: ADR-0467. Complete groups are divided by their whole key, so
+    // every driver of the Task finishes the groups that only it owns.
     let complete = factory.completes_groups();
-    let variant_grouping = match program.graph().nodes()[id.index()].kind() {
-        ProgramNodeKind::Aggregate { group_by, .. } => group_by.iter().any(|reference| {
-            program
-                .unit(reference.unit)
-                .and_then(|unit| {
-                    let root = unit.root(reference.root)?;
-                    match unit.types().get(root.definition.index())? {
-                        novarocks_scalar_types::FunctionArgumentType::Value(ty) => Some(ty),
-                        _ => None,
-                    }
-                })
-                .is_some_and(|ty| novarocks_scalar_types::contains_variant(ty.value_type()))
-        }),
-        _ => false,
-    };
     if factory.requires_local_update_stages() && build.pipeline.dop > 1 {
         let partition_slots = factory.local_group_partition_slots();
         let (partial, final_stage) = factory.into_local_update_stages()?;
@@ -1367,10 +1353,10 @@ fn finish_linear_aggregate(
         build = place_compiled_aggregate_groups(build, ctx, owner, layout, partition_slots)?;
         factory = final_stage;
     } else if complete
-        && (factory.requires_raw_group_input() || variant_grouping)
+        && build.pipeline.dop > 1
+        && factory.has_group_keys()
         // One driver must produce a group that no row routes to a driver.
         && !factory.starts_empty_groups()
-        && build.pipeline.dop > 1
     {
         let ProgramNodeKind::Aggregate {
             input, group_by, ..
@@ -1393,7 +1379,7 @@ fn finish_linear_aggregate(
                 direct_slot.ok_or_else(|| {
                     program_failure(
                         FragmentBindingErrorKind::InvalidAssignment,
-                        "single-stage aggregate grouping key has no direct raw input slot",
+                        "aggregate grouping key has no direct input slot",
                     )
                 })
             })
@@ -1443,6 +1429,8 @@ fn place_compiled_aggregate_groups(
     }
     let partitions = positive_dop(build.pipeline.dop)?;
     let keys = frozen_routing_keys(layout, &slots)?;
+    // Design: ADR-0467. The input may already hold one remainder class of the
+    // same hash; the exchange mixes it before choosing a driver.
     use novarocks_scalar_types::PartitionHashAlgorithm;
     let algorithm = PartitionHashAlgorithm::for_grouping_value_types(keys.iter().map(|(_, ty)| ty));
     match algorithm {
@@ -1457,7 +1445,7 @@ fn place_compiled_aggregate_groups(
         PartitionHashAlgorithm::ExchangeV2 => {
             shuffle_compiled_map_group_keys(build, ctx, owner, keys, partitions)
         }
-        _ => shuffle_compiled_group_input_slots(build, ctx, owner, slots, partitions),
+        _ => shuffle_compiled_typed_keys(build, ctx, owner, keys, None, partitions),
     }
 }
 
