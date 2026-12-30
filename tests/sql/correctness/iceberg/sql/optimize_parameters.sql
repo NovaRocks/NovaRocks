@@ -46,9 +46,8 @@ ALTER TABLE ${case_db}.opt_size EXECUTE optimize(file_size_threshold => '0B');
 ALTER TABLE ${case_db}.opt_size EXECUTE optimize(file_size_threshold => 'abc');
 
 -- query 6
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @expect_error=[sql.admit.unsupported_statement] Table procedure OPTIMIZE argument 'sorted_by' is not supported: it requires support for writing files in the specified sort order
-ALTER TABLE ${case_db}.opt_size EXECUTE optimize(sorted_by => ARRAY['a']);
+-- @expect_error=Cannot find source column: missing_key
+ALTER TABLE ${case_db}.opt_size EXECUTE optimize(sorted_by => ARRAY['missing_key']);
 
 -- query 7
 -- A positive limit below every file still produces no work.

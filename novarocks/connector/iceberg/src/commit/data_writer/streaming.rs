@@ -683,6 +683,228 @@ mod tests {
         assert!(io.exists(files[0].data_file.file_path()).await.unwrap());
     }
 
+    #[test]
+    fn object_layout_uses_url_safe_little_endian_hash_and_table_context() {
+        use crate::commit::data_writer::ObjectLayout;
+        let table = "s3://lake/ns/t";
+        assert_eq!(
+            ObjectLayout::new(table, "s3://lake/ns/t/data", false).location(None, "foo"),
+            "s3://lake/ns/t/data/IMSl9g/foo"
+        );
+        assert_eq!(
+            ObjectLayout::new(table, "s3://objects/files", false).location(None, "foo"),
+            "s3://objects/files/IMSl9g/ns/t/foo"
+        );
+    }
+
+    #[tokio::test]
+    async fn ordinary_layout_sorts_across_row_groups_and_writes_bloom_and_codec() {
+        use crate::commit::file_layout::{FileLayout, FileSortKey};
+        use arrow::array::Int32Array;
+        use parquet::{
+            arrow::arrow_reader::ParquetRecordBatchReaderBuilder,
+            basic::Compression,
+            file::{
+                properties::ReaderProperties,
+                reader::{FileReader, SerializedFileReader},
+                serialized_reader::ReadOptionsBuilder,
+            },
+        };
+        let table = build_local_fs_test_table("stream_ordinary_layout", false).await;
+        let journal = StagedPathJournal::default();
+        let layout = FileLayout {
+            keys: vec![FileSortKey {
+                field_id: 1,
+                path: vec![0],
+                descending: true,
+                nulls_first: false,
+            }],
+            bloom_columns: vec!["id".into()],
+            object_store: true,
+            ..Default::default()
+        };
+        let context = tracked_context(&table, &journal, Some(1))
+            .with_file_layout(Compression::SNAPPY, Arc::new(layout));
+        let io = context.file_io().clone();
+        let mut writer = StreamingStagedDataFileWriter::new(context, &journal)
+            .unwrap()
+            .with_execution_resources(
+                &[],
+                crate::commit::write_stack::test_support::writer_resources(),
+            )
+            .unwrap();
+        for page in [[5, 6], [3, 4], [2, 7]] {
+            writer.append(test_batch(&page)).await.unwrap();
+        }
+        let mut contents = Vec::new();
+        for file in writer.finish().await.unwrap() {
+            let path = file.data_file.file_path();
+            assert_eq!(path.rsplit('/').nth(1).unwrap().len(), 6);
+            let bytes = io.new_input(path).unwrap().read().await.unwrap();
+            let reader = SerializedFileReader::new_with_options(
+                bytes.clone(),
+                ReadOptionsBuilder::new()
+                    .with_reader_properties(
+                        ReaderProperties::builder()
+                            .set_read_bloom_filter(true)
+                            .build(),
+                    )
+                    .build(),
+            )
+            .unwrap();
+            assert!(reader.num_row_groups() > 1);
+            let mut values = Vec::new();
+            for i in 0..reader.num_row_groups() {
+                let group = reader.get_row_group(i).unwrap();
+                assert_eq!(
+                    group.metadata().column(0).compression(),
+                    Compression::SNAPPY
+                );
+                let filter = group
+                    .get_column_bloom_filter(0)
+                    .expect("id has a bloom filter");
+                for batch in ParquetRecordBatchReaderBuilder::try_new(bytes.clone())
+                    .unwrap()
+                    .with_row_groups(vec![i])
+                    .build()
+                    .unwrap()
+                {
+                    let batch = batch.unwrap();
+                    let ids = batch
+                        .column(0)
+                        .as_any()
+                        .downcast_ref::<Int32Array>()
+                        .unwrap();
+                    for id in ids.values() {
+                        assert!(filter.check(id));
+                        values.push(*id);
+                    }
+                }
+            }
+            contents.push(values);
+        }
+        contents.sort();
+        assert_eq!(contents, [vec![6, 5, 4, 3], vec![7, 2]]);
+    }
+
+    #[tokio::test]
+    async fn nested_sort_observes_parent_nulls_and_moves_whole_rows_in_parquet() {
+        use crate::commit::file_layout::{FileLayout, FileSortKey};
+        use crate::iceberg::spec::{NestedField, PrimitiveType, Schema, StructType, Type};
+        use arrow::array::{Array, Int32Array, StructArray};
+        use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+        let table = build_local_fs_test_table("stream_nested_layout", false).await;
+        let journal = StagedPathJournal::default();
+        let mut context = tracked_context(&table, &journal, None);
+        let schema = Schema::builder()
+            .with_fields(vec![
+                NestedField::required(1, "id", Type::Primitive(PrimitiveType::Int)).into(),
+                NestedField::optional(
+                    2,
+                    "row_t",
+                    Type::Struct(StructType::new(vec![
+                        NestedField::optional(3, "other", Type::Primitive(PrimitiveType::Int))
+                            .into(),
+                        NestedField::optional(4, "name", Type::Primitive(PrimitiveType::Int))
+                            .into(),
+                    ])),
+                )
+                .into(),
+            ])
+            .build()
+            .unwrap();
+        let arrow = Arc::new(crate::iceberg::arrow::schema_to_arrow_schema(&schema).unwrap());
+        context.writer_schema = Arc::new(schema);
+        context.annotated_schema = arrow.clone();
+        context.layout = Arc::new(FileLayout {
+            keys: vec![FileSortKey {
+                field_id: 4,
+                path: vec![1, 1],
+                descending: false,
+                nulls_first: true,
+            }],
+            ..Default::default()
+        });
+        let io = context.file_io().clone();
+        let mut writer = StreamingStagedDataFileWriter::new(context, &journal)
+            .unwrap()
+            .with_execution_resources(
+                &[],
+                crate::commit::write_stack::test_support::writer_resources(),
+            )
+            .unwrap();
+        let arrow::datatypes::DataType::Struct(fields) = arrow.field(1).data_type() else {
+            panic!()
+        };
+        let rows = StructArray::new(
+            fields.clone(),
+            vec![
+                Arc::new(Int32Array::from(vec![1, 9, 5, 4])),
+                Arc::new(Int32Array::from(vec![Some(9), Some(1), Some(7), None])),
+            ],
+            Some(arrow::buffer::NullBuffer::from(vec![
+                true, true, false, true,
+            ])),
+        );
+        writer
+            .append(
+                RecordBatch::try_new(
+                    arrow,
+                    vec![
+                        Arc::new(Int32Array::from(vec![10, 20, 30, 40])),
+                        Arc::new(rows),
+                    ],
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let files = writer.finish().await.unwrap();
+        assert_eq!(files.len(), 1);
+        let bytes = io
+            .new_input(files[0].data_file.file_path())
+            .unwrap()
+            .read()
+            .await
+            .unwrap();
+        let mut reader = ParquetRecordBatchReaderBuilder::try_new(bytes)
+            .unwrap()
+            .build()
+            .unwrap();
+        let batch = reader.next().unwrap().unwrap();
+        let ids = batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int32Array>()
+            .unwrap();
+        assert!(matches!(
+            &ids.values()[..],
+            [30, 40, 20, 10] | [40, 30, 20, 10]
+        ));
+        let row = batch
+            .column(1)
+            .as_any()
+            .downcast_ref::<StructArray>()
+            .unwrap();
+        assert_eq!(row.null_count(), 1);
+        assert_eq!(
+            &row.column(0)
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .unwrap()
+                .values()[2..],
+            &[9, 1]
+        );
+        assert_eq!(
+            &row.column(1)
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .unwrap()
+                .values()[2..],
+            &[1, 9]
+        );
+    }
+
     #[tokio::test]
     async fn aggregate_state_pages_open_new_sorted_run_at_a_key_inversion() {
         use arrow::array::Int32Array;

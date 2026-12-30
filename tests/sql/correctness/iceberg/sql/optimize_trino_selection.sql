@@ -122,6 +122,64 @@ FROM ice_rest.trc_opt_${uuid0}."partition_rows$files"
 WHERE content = 0 ORDER BY record_count DESC;
 
 -- query 21
+-- @skip_result_check=true
+ALTER TABLE ice_rest.trc_opt_${uuid0}.partition_rows SET PROPERTIES sorted_by=ARRAY['k'];
+INSERT INTO ice_rest.trc_opt_${uuid0}.partition_rows VALUES ROW(8, 'a'), ROW(7, 'a');
+INSERT INTO ice_rest.trc_opt_${uuid0}.partition_rows VALUES ROW(6, 'b');
+
+-- query 22
+-- A row filter must not become a rewrite of the containing partition.
+-- @expect_error=cannot handle provided WHERE expression
+ALTER TABLE ice_rest.trc_opt_${uuid0}.partition_rows EXECUTE optimize WHERE k=7;
+
+-- query 23
+ALTER TABLE ice_rest.trc_opt_${uuid0}.partition_rows EXECUTE optimize WHERE "$path" = 'missing';
+
+-- query 24
+ALTER TABLE ice_rest.trc_opt_${uuid0}.partition_rows EXECUTE optimize WHERE "$file_modified_time" < TIMESTAMP '1970-01-01 00:00:00 UTC';
+
+-- query 25
+-- @skip_result_check=true
+SET SESSION ice_rest.query_partition_filter_required=true;
+
+-- query 26
+-- A temporary order does not register a new sort ID. Keep b untouched.
+-- @skip_result_check=true
+ALTER TABLE ice_rest.trc_opt_${uuid0}.partition_rows EXECUTE optimize(sorted_by => ARRAY['k DESC NULLS LAST']) WHERE p='a';
+
+-- query 27
+-- @result_contains=TEMPORARY_OK
+SELECT IF(sum(IF(sort_order_id>0,record_count,0))=1 AND sum(record_count)=8,'TEMPORARY_OK','unexpected order')
+FROM ice_rest.trc_opt_${uuid0}."partition_rows$files" WHERE content=0;
+
+-- query 28
+-- @skip_result_check=true
+ALTER TABLE ice_rest.trc_opt_${uuid0}.partition_rows EXECUTE optimize WHERE "$partition"='p=b';
+
+-- query 29
+-- @skip_result_check=true
+RESET SESSION ice_rest.query_partition_filter_required;
+INSERT INTO ice_rest.trc_opt_${uuid0}.partition_rows VALUES ROW(9, 'a');
+
+-- query 30
+-- @result_contains=INHERITED_OK
+SELECT IF(sum(IF(sort_order_id>0,record_count,0))=4 AND sum(record_count)=9,'INHERITED_OK','unexpected order')
+FROM ice_rest.trc_opt_${uuid0}."partition_rows$files" WHERE content=0;
+
+-- query 31
+-- @skip_result_check=true
+ALTER TABLE ice_rest.trc_opt_${uuid0}.partition_rows EXECUTE optimize(sorted_by => ARRAY[]) WHERE p IN ('a');
+
+-- query 32
+-- @result_contains=DISABLED_OK
+SELECT IF(sum(IF(sort_order_id>0,record_count,0))=3 AND sum(record_count)=9,'DISABLED_OK','unexpected order')
+FROM ice_rest.trc_opt_${uuid0}."partition_rows$files" WHERE content=0;
+
+-- query 33
+SELECT p, count(*) AS row_count, sum(k) AS key_sum
+FROM ice_rest.trc_opt_${uuid0}.partition_rows GROUP BY p ORDER BY p;
+
+-- query 34
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ice_rest.trc_opt_${uuid0}.empty_rows ;
