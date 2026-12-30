@@ -209,7 +209,10 @@ fn the_explicit_type_precedes_the_sql_methods() {
     let settings = format!("web-ui.enabled=false\n{TYPE}=JWT\n{jwt}");
     let failure = deployment.refuse(&settings);
     assert_eq!(failure.kind, DiagnosticKind::WrongBinding);
-    assert_eq!(failure.source.key.as_deref(), Some("http-server.authentication.jwt.key-file"));
+    assert_eq!(
+        failure.source.key.as_deref(),
+        Some("http-server.authentication.jwt.key-file")
+    );
 }
 
 #[test]
@@ -221,7 +224,11 @@ fn ui_settings_belong_to_their_login_and_keep_their_source() {
     let unsupported = DiagnosticKind::Unsupported(Impact::Security);
     for (settings, kind, key) in [
         (format!("{TYPE}=OAUTH2\n"), unsupported, TYPE),
-        (format!("{TYPE}=JWT\n"), DiagnosticKind::MissingValue, "http-server.authentication.jwt.key-file"),
+        (
+            format!("{TYPE}=JWT\n"),
+            DiagnosticKind::MissingValue,
+            "http-server.authentication.jwt.key-file",
+        ),
         (format!("{TYPE}=private-type\n"), unsupported, TYPE),
         (
             format!("{TYPE}=FIXED\n"),

@@ -64,7 +64,7 @@ fn shared(declaration: &mut ScenarioDeclaration, path: &str) {
 }
 
 /// Files behind every scenario of this group.
-fn inputs(declaration: &mut ScenarioDeclaration) {
+pub(super) fn inputs(declaration: &mut ScenarioDeclaration) {
     for path in [
         "src/runner/installation.rs",
         "src/scenarios/web_ui/mod.rs",
@@ -72,6 +72,10 @@ fn inputs(declaration: &mut ScenarioDeclaration) {
     ] {
         shared(declaration, path);
     }
+}
+
+pub(super) fn install_package(root: &Path, deadline: Instant) -> Result<()> {
+    unpack(&PathBuf::from(PACKAGE.read()?), &package_root(root), deadline)
 }
 
 /// Where this scenario's own servers look for the UI files.

@@ -290,9 +290,14 @@ async fn web_ui(mut request: Request, next: Next) -> Response {
     let Some(origin) = request.extensions().get::<PublicOrigin>() else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let uri = request.extensions().get::<axum::extract::OriginalUri>()
+    let uri = request
+        .extensions()
+        .get::<axum::extract::OriginalUri>()
         .map_or(request.uri(), |original| &original.0);
-    let viewer = match viewers.viewer(origin, request.method(), uri, request.headers()).await {
+    let viewer = match viewers
+        .viewer(origin, request.method(), uri, request.headers())
+        .await
+    {
         Ok(viewer) => viewer,
         Err(response) => return response,
     };

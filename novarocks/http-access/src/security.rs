@@ -86,7 +86,10 @@ pub struct WebUiViewer {
 
 impl WebUiViewer {
     pub fn local(user: String) -> Self {
-        Self { principal: user.clone(), user }
+        Self {
+            principal: user.clone(),
+            user,
+        }
     }
 }
 

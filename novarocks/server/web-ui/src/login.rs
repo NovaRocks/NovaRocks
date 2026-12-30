@@ -81,7 +81,8 @@ async fn info(
         password_allowed,
         authenticated: username.is_some(),
         username,
-    }).into_response()
+    })
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -137,8 +138,14 @@ fn signed_in(sessions: &Sessions, headers: &HeaderMap, user: &str, secure: bool)
     no_content(cookies)
 }
 
-async fn logout(State(ui): State<WebUi>, Extension(origin): Extension<PublicOrigin>, headers: HeaderMap) -> Response {
-    if ui.uses_jwt(&origin) && let Err(response) = ui.jwt_viewer(&headers).await {
+async fn logout(
+    State(ui): State<WebUi>,
+    Extension(origin): Extension<PublicOrigin>,
+    headers: HeaderMap,
+) -> Response {
+    if ui.uses_jwt(&origin)
+        && let Err(response) = ui.jwt_viewer(&headers).await
+    {
         return response;
     }
     no_content(session::clear(&headers, origin.secure))
@@ -178,7 +185,9 @@ impl WebUi {
             return Err(DENIED);
         }
         let user = match (kind, secure, password) {
-            (FormKind::Insecure, _, None) | (FormKind::Jwt, false, None) => self.authentication.map_insecure_user(&username),
+            (FormKind::Insecure, _, None) | (FormKind::Jwt, false, None) => {
+                self.authentication.map_insecure_user(&username)
+            }
             // Trino 484 keeps the asserted name on plaintext password forms.
             (FormKind::Password, false, None) => Some(username),
             (FormKind::Password, true, Some(password)) => self

@@ -24,6 +24,7 @@ mod external_authentication;
 mod fixture;
 mod refresh;
 mod session_authorization;
+mod web_ui_jwt;
 
 use crate::scenario::Scenario;
 
@@ -34,5 +35,6 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(external_authentication::ExternalAuthentication::default()),
         Box::new(refresh::Refresh::default()),
         Box::new(session_authorization::SessionAuthorization::default()),
+        Box::new(web_ui_jwt::WebUiJwt::default()),
     ]
 }

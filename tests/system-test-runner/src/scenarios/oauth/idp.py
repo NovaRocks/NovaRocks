@@ -267,6 +267,8 @@ class Provider(BaseHTTPRequestHandler):
                 doc["end_session_endpoint"] = issuer + "/logout"
             return self.reply("discovery", 200, doc, logout=bool(mode.get("logout")))
         if route == "/jwks":
+            if mode.get("jwks_unavailable"):
+                return self.reply("jwks", 503, {})
             keys = read(private / "keys.json")
             current = mode.get("key", "first")
             return self.reply("jwks", 200, {"keys": [keys["monitor"], keys[current]]}, key=current)

@@ -116,6 +116,11 @@ def chromium(private, report):
                     command(port, "POST", path + "/url", {"url": url})
                     return command(port, "GET", path + "/url")
 
+                def evaluate(script, asynchronous=False):
+                    endpoint = "/execute/async" if asynchronous else "/execute/sync"
+                    return command(port, "POST", path + endpoint, dict(script=script, args=[]))
+
+                navigate.evaluate = evaluate
                 yield navigate
             finally:
                 if not closed:

@@ -487,7 +487,8 @@ fn authentication(
             .is_some_and(|ui| ui.requires_password_sources());
     let (insecure_mapping, insecure_source) = mapping(input, "insecure", true)?;
     let (password_mapping, password_source) = mapping(input, "password", password)?;
-    let selected = methods.contains(&Method::Jwt) || web_ui.as_ref().is_some_and(|ui| ui.requires_jwt());
+    let selected =
+        methods.contains(&Method::Jwt) || web_ui.as_ref().is_some_and(|ui| ui.requires_jwt());
     let (jwt_mapping, jwt_mapping_source) = mapping(input, "jwt", selected)?;
     let (jwt, jwt_source) = jwt_config(input, selected, jwt_mapping)?;
     let selected = methods.contains(&Method::OAuth2);

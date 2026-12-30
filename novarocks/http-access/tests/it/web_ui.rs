@@ -45,7 +45,11 @@ impl WebUiViewers for Sessions {
         headers: &HeaderMap,
     ) -> Result<WebUiViewer, Response> {
         let Some(name) = headers.get("session") else {
-            return Err((StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Trino-Form-Login")]).into_response());
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, "Trino-Form-Login")],
+            )
+                .into_response());
         };
         Ok(WebUiViewer::local(name.to_str().unwrap().to_owned()))
     }

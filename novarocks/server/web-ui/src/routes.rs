@@ -29,7 +29,10 @@ use axum::{
     routing::get,
 };
 use novarocks_access_control::UserGroups;
-use novarocks_http_access::{AccessLevel, Authenticator, Challenges, HttpAccess, Method, PublicOrigin, WebUiViewer, WebUiViewers, unauthorized};
+use novarocks_http_access::{
+    AccessLevel, Authenticator, Challenges, HttpAccess, Method, PublicOrigin, WebUiViewer,
+    WebUiViewers, unauthorized,
+};
 use novarocks_http_security::RoleAuthentication;
 use std::sync::Arc;
 
@@ -180,9 +183,12 @@ impl WebUiViewers for WebUi {
         if self.uses_jwt(origin) {
             return self.jwt_viewer(headers).await;
         }
-        self.prepared.local_viewer(headers).ok_or_else(|| (
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Trino-Form-Login")],
-        ).into_response())
+        self.prepared.local_viewer(headers).ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, "Trino-Form-Login")],
+            )
+                .into_response()
+        })
     }
 }
