@@ -885,7 +885,7 @@ pub struct IcebergDataBranchRecipe {
     partition_column_names: Vec<String>,
     transform_exprs: Vec<String>,
     aggregate_state_sort_fields: Vec<i32>,
-    pub(crate) layout: crate::commit::file_layout::FileLayout,
+    pub(crate) layout: Arc<crate::commit::file_layout::FileLayout>,
     /// Descriptive only. Input lineage columns select the reserved definitions.
     row_lineage: bool,
     _source_retention: Option<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard>,
@@ -982,7 +982,7 @@ impl IcebergDataBranchRecipe {
         &self.transform_exprs
     }
     pub(crate) fn with_layout(mut self, layout: crate::commit::file_layout::FileLayout) -> Self {
-        self.layout = layout;
+        self.layout = Arc::new(layout);
         self
     }
 

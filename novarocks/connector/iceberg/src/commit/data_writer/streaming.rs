@@ -18,7 +18,7 @@
 // Design: ADR-0235 (docs/adr/ADR-0235-iceberg-write-layout-and-data-plane-capacity.md)
 
 //! One driver's real partition writers, retained across input pages and close waits.
-use super::sorted_runs::{AggregateStateFileSort, SortTail};
+use super::sorted_runs::{FileSort, SortTail};
 use super::{
     IcebergDataFileWriterBuilder, PartitionRows, StagedDataFile, StagedPathJournal,
     StagedWriteContext, StagedWriteProgress, retag_data_file_partition_spec_id,
@@ -143,7 +143,7 @@ pub(crate) struct StreamingStagedDataFileWriter {
     written_since_idle_check: u64,
     pending_idle_closes: Vec<Partition>,
     finishing: bool,
-    aggregate_sort: Option<AggregateStateFileSort>,
+    file_sort: Option<FileSort>,
 }
 impl StreamingStagedDataFileWriter {
     pub(crate) fn new(context: StagedWriteContext, journal: &StagedPathJournal) -> Result<Self> {
@@ -171,7 +171,7 @@ impl StreamingStagedDataFileWriter {
             written_since_idle_check: 0,
             pending_idle_closes: Vec::new(),
             finishing: false,
-            aggregate_sort: None,
+            file_sort: None,
         })
     }
 
@@ -185,9 +185,15 @@ impl StreamingStagedDataFileWriter {
             splitter.install_resources(resources.clone());
         }
         if !field_ids.is_empty() {
-            self.aggregate_sort = Some(AggregateStateFileSort::try_new(
+            self.file_sort = Some(FileSort::try_new(
                 self.context.schema(),
                 field_ids,
+                resources,
+            )?);
+        } else if !self.context.layout.keys.is_empty() {
+            self.file_sort = Some(FileSort::from_layout(
+                self.context.schema(),
+                &self.context.layout.keys,
                 resources,
             )?);
         }
@@ -253,7 +259,7 @@ impl StreamingStagedDataFileWriter {
         // This context has exactly one frozen partition spec. Use its actual
         // typed tuple, including NULLs, rather than a lossy path spelling.
         let key = partition.as_ref().map(|partition| partition.data().clone());
-        let (sorted, sort_tail) = if let Some(sort) = &self.aggregate_sort {
+        let (sorted, sort_tail) = if let Some(sort) = &self.file_sort {
             let sorted = sort.order(&batch)?;
             let breaks_run = match self
                 .writers

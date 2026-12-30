@@ -1692,7 +1692,10 @@ fn bind_struct_dereference(
 }
 
 /// Extract through the frozen slots, propagating every ancestor's mask.
-fn dereference_struct_path(base: &ArrayRef, slots: &[usize]) -> Result<ArrayRef, ConnectorError> {
+pub(crate) fn dereference_struct_path(
+    base: &ArrayRef,
+    slots: &[usize],
+) -> Result<ArrayRef, ConnectorError> {
     let mut current = Arc::clone(base);
     for &index in slots {
         let parent = current
