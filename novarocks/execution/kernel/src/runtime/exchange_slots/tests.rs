@@ -718,3 +718,375 @@ fn one_window_per_task_and_node_keeps_sibling_streams_and_queries_independent() 
     assert_eq!(other.facts(other.a).receiver_closed, None);
     assert_eq!(other.snapshot().live_instances, 2);
 }
+
+#[test]
+fn optional_merge_credit_skips_an_oversized_source_but_never_its_head() {
+    const MIB: u64 = 1 << 20;
+    let limits = ExchangeFlowLimits::try_new(
+        4 << 20,
+        Duration::from_secs(30),
+        NonZeroUsize::new(2 << 20).unwrap(),
+    )
+    .unwrap();
+    let f = Fixture::build(
+        Arc::new(ExchangeEndpointFactory::new(limits, None)),
+        QueryExecutionId::new(QueryId::new(101, 102), AttemptId::new(1).unwrap()).unwrap(),
+        novarocks_cluster_types::testkit::worker_process_id(),
+        FragmentNodeId::new(7),
+        ExchangeInputOrder::MergeSorted,
+        None,
+    );
+    f.backlog(f.a, 1, 0, 2 * MIB, &[2 * MIB]);
+    f.backlog(f.b, 1, 0, MIB, &[MIB]);
+    let a = f.backlog(f.a, 2, 2 * MIB, 2 * MIB + 1, &[2 * MIB, 1]);
+    assert_eq!(a.credit_end_offset, 2 * MIB);
+    let b = f.backlog(f.b, 2, MIB, MIB / 2, &[MIB / 2]);
+    assert_eq!(b.credit_end_offset, MIB + MIB / 2);
+    assert_eq!(f.facts(f.a).credit_end_offset, 2 * MIB);
+    assert_eq!(f.snapshot().reserved_heads, 0);
+    f.deliver(f.a, 1, 0, 2 * MIB);
+    let _first = f.owner.claim(0, Some(f.a.source())).unwrap().unwrap();
+    assert_eq!(f.facts(f.a).credit_end_offset, 4 * MIB + 1);
+    assert_eq!(f.snapshot().floor_grants, 2);
+}
+
+#[test]
+fn each_missing_merge_head_can_cross_the_window_once_until_published() {
+    let sibling = Fixture::new(16, ExchangeInputOrder::Unordered);
+    let (mut input, streams) = fixture::input(sibling.a.destination(), 8, 3);
+    input.order = ExchangeInputOrder::MergeSorted;
+    let f = Fixture {
+        factory: Arc::clone(&sibling.factory),
+        owner: sibling.factory.create(input).unwrap(),
+        a: streams[0],
+        b: streams[1],
+    };
+    let c = streams[2];
+    let pin = f.owner.consumer().unwrap();
+    f.backlog(f.a, 1, 0, 16, &[16]);
+    assert_eq!(f.backlog(f.b, 1, 0, 80, &[40, 40]).credit_end_offset, 40);
+    assert_eq!(f.backlog(c, 1, 0, 48, &[24, 24]).credit_end_offset, 24);
+    assert_eq!(f.snapshot().granted_not_received_bytes, 80);
+    assert_eq!(f.snapshot().floor_grants, 3);
+    for (stream, length) in [(f.b, 40), (c, 24)] {
+        f.deliver(stream, 1, 0, length);
+        assert_eq!(pin.merge_head(stream.source()).unwrap(), MergeHead::Ready);
+        assert_eq!(
+            f.deliver(stream, 1, 0, length),
+            ExchangeAdmissionVerdict::Idempotent
+        );
+        let first = f.owner.claim(0, Some(stream.source())).unwrap().unwrap();
+        assert_eq!(first.sequence, sequence(1));
+        assert_eq!(
+            pin.merge_head(stream.source()).unwrap(),
+            MergeHead::Pending {
+                handoff_needed: true
+            }
+        );
+        assert_eq!(
+            f.backlog(stream, 1, 0, length * 2, &[length, length])
+                .credit_end_offset,
+            length
+        );
+        let unaccepted = pin.handoff(vec![(stream, first.sequence)]);
+        drop(unaccepted);
+        assert_eq!(f.facts(stream).credit_end_offset, length);
+    }
+    assert_eq!(f.snapshot().floor_grants, 3);
+    assert_eq!(f.snapshot().granted_not_received_bytes, 16);
+    // No more claims or new advertisements are required.
+    pin.handoff(vec![(f.b, sequence(1)), (c, sequence(1))])
+        .publish()
+        .unwrap();
+    assert_eq!(f.facts(f.b).credit_end_offset, 80);
+    assert_eq!(f.facts(c).credit_end_offset, 48);
+    assert_eq!(f.snapshot().floor_grants, 5);
+    assert_eq!(f.snapshot().granted_not_received_bytes, 80);
+    assert_eq!(
+        pin.merge_head(f.b.source()).unwrap(),
+        MergeHead::Pending {
+            handoff_needed: false
+        }
+    );
+}
+
+#[test]
+fn merge_head_observation_requires_the_exact_contiguous_prefix() {
+    let f = Fixture::new(16, ExchangeInputOrder::MergeSorted);
+    let receiver = f.owner.consumer().unwrap();
+    f.end(f.a, 3, 8);
+    f.end(f.b, 1, 0);
+    assert_eq!(receiver.merge_head(f.b.source()).unwrap(), MergeHead::End);
+    f.backlog(f.a, 1, 0, 8, &[3, 5]);
+    f.deliver(f.a, 2, 3, 5);
+    assert_eq!(
+        receiver.merge_head(f.a.source()).unwrap(),
+        MergeHead::Pending {
+            handoff_needed: false
+        }
+    );
+    assert!(f.owner.claim(0, Some(f.a.source())).unwrap().is_none());
+    f.deliver(f.a, 1, 0, 3);
+    assert_eq!(receiver.merge_head(f.a.source()).unwrap(), MergeHead::Ready);
+    let first = f.owner.claim(0, Some(f.a.source())).unwrap().unwrap();
+    assert!(f.owner.claim(1, Some(f.a.source())).unwrap().is_none());
+    assert_eq!(receiver.merge_head(f.a.source()).unwrap(), MergeHead::Ready);
+    let second = f.owner.claim(0, Some(f.a.source())).unwrap().unwrap();
+    assert_eq!(receiver.merge_head(f.a.source()).unwrap(), MergeHead::End);
+    assert!(
+        receiver
+            .final_handoff(vec![(f.a, second.sequence)])
+            .publish()
+            .is_err()
+    );
+    assert!(f.owner.is_open());
+    assert_eq!(f.facts(f.a).receiver_closed, None);
+    receiver
+        .final_handoff(vec![(f.a, first.sequence), (f.a, second.sequence)])
+        .publish()
+        .unwrap();
+    for (stream, end) in [(f.a, 3), (f.b, 1)] {
+        assert_eq!(
+            f.facts(stream).receiver_closed,
+            Some(ExchangeUnitCloseDisposition::Consumed {
+                final_sequence: sequence(end)
+            })
+        );
+    }
+}
+
+fn prepare_optional_merge_growth(f: &Fixture) {
+    f.backlog(f.a, 1, 0, 3, &[3]);
+    f.deliver(f.a, 1, 0, 3);
+    let _claimed = f.owner.claim(0, Some(f.a.source())).unwrap().unwrap();
+    let mut state = f.owner.state();
+    let flow = state.window.flow(f.a);
+    flow.units.shrink_to_fit();
+    assert_eq!(flow.units.capacity(), 1);
+    flow.register(
+        &ExchangeBacklog {
+            next_sequence: sequence(2),
+            start_offset: 3,
+            pending_wire_bytes: 10,
+            head_wire_bytes: 5,
+            following_wire_lengths: vec![5],
+        },
+        1024,
+    )
+    .unwrap();
+}
+
+fn refuse_records() -> ExchangeFailure {
+    ExchangeSlotError::Receipt(ExchangeReceiptError::RecordStorageAllocation { bytes: 1 }).into()
+}
+
+#[test]
+fn optional_refusal_still_funds_a_concurrent_first_head_without_a_release() {
+    for caller in [RefillCaller::Service, RefillCaller::DataClaim] {
+        let f = Fixture::new(16, ExchangeInputOrder::MergeSorted);
+        let receiver = f.owner.consumer().unwrap();
+        prepare_optional_merge_growth(&f);
+        let before = receiver.observable().generation();
+        let mut attempts = Vec::new();
+        let progress = f
+            .owner
+            .refill_with(caller, |intake, capacity| {
+                attempts.push(capacity);
+                if attempts.len() == 1 {
+                    assert_eq!(f.backlog(f.b, 1, 0, 5, &[5]).credit_end_offset, 0);
+                }
+                if capacity == 1 {
+                    return prepare_records(intake, capacity);
+                }
+                assert!(
+                    attempts.len() <= 2,
+                    "optional head retried without progress"
+                );
+                Err(refuse_records())
+            })
+            .unwrap();
+        if caller == RefillCaller::DataClaim {
+            assert!(progress == RefillProgress::EndDataStep);
+            assert_eq!(attempts, [3, 2]);
+            assert!(receiver.merge_refill_pending());
+            assert!(receiver.observable().generation() > before);
+            assert_eq!(f.facts(f.b).credit_end_offset, 0);
+            assert!(!receiver.resume_merge_refill().unwrap());
+        } else {
+            assert!(progress == RefillProgress::Continue);
+            assert_eq!(attempts, [3, 2, 1]);
+        }
+        assert_eq!(f.facts(f.b).credit_end_offset, 5);
+        assert_eq!(f.facts(f.a).credit_end_offset, 3);
+        assert!(!receiver.merge_refill_pending());
+        assert!(!f.owner.state().window.granting);
+    }
+}
+
+#[test]
+fn an_unfunded_required_merge_head_keeps_its_record_failure() {
+    use novarocks_failure_types::FailureProjection;
+    for caller in [RefillCaller::Service, RefillCaller::DataClaim] {
+        let f = Fixture::new(16, ExchangeInputOrder::MergeSorted);
+        prepare_optional_merge_growth(&f);
+        let mut attempts = Vec::new();
+        let result = f.owner.refill_with(caller, |_, capacity| {
+            attempts.push(capacity);
+            if attempts.len() == 1 {
+                f.backlog(f.b, 1, 0, 5, &[5]);
+            }
+            Err(refuse_records())
+        });
+        let failure = if caller == RefillCaller::DataClaim {
+            assert!(matches!(result, Ok(RefillProgress::EndDataStep)));
+            assert_eq!(attempts, [3, 2]);
+            f.owner
+                .refill_with(RefillCaller::DataContinuation, |_, capacity| {
+                    attempts.push(capacity);
+                    Err(refuse_records())
+                })
+                .err()
+                .unwrap()
+        } else {
+            result.err().unwrap()
+        };
+        assert_eq!(attempts, [3, 2, 1]);
+        assert_eq!(failure.failure_fact(), refuse_records().failure_fact());
+        assert_eq!(f.facts(f.b).credit_end_offset, 0);
+        assert!(f.owner.state().window.refused.is_some());
+    }
+}
+
+#[test]
+fn optional_merge_growth_never_hides_a_task_limit_or_reopens_a_closed_input() {
+    use novarocks_failure_types::{FailureProjection, memory_reason};
+    let (manager, scope) = receiver_pool(1 << 20, 1024);
+    let f = Fixture::with_memory(
+        16,
+        ExchangeInputOrder::MergeSorted,
+        Some((&manager, &scope)),
+    );
+    prepare_optional_merge_growth(&f);
+    let failure = f
+        .owner
+        .refill_with(RefillCaller::DataClaim, |intake, capacity| {
+            f.backlog(f.b, 1, 0, 5, &[5]);
+            let _block = tagged_allocation(&scope, 2048);
+            prepare_records(intake, capacity)
+        })
+        .err()
+        .unwrap();
+    assert_eq!(
+        failure.failure_fact().reason(),
+        memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
+    );
+    assert!(f.owner.state().window.refused.is_some());
+    assert_eq!(f.facts(f.b).credit_end_offset, 0);
+    assert_eq!(scope.accounted_bytes(), 0);
+
+    let f = Fixture::new(16, ExchangeInputOrder::MergeSorted);
+    let mut receiver = f.owner.consumer().unwrap();
+    prepare_optional_merge_growth(&f);
+    f.owner
+        .refill_with(RefillCaller::Service, |intake, capacity| {
+            receiver.end_merge_demand().unwrap();
+            prepare_records(intake, capacity)
+        })
+        .unwrap();
+    assert!(f.owner.is_normally_closed());
+    assert_eq!(f.snapshot().granted_not_received_bytes, 0);
+    assert_eq!(f.snapshot().credit_publications, 1);
+    assert!(!receiver.release_retired());
+    assert!(receiver.release_retired());
+}
+
+#[test]
+fn merge_withdrawal_and_task_cleanup_return_a_late_copy_once() {
+    let f = Fixture::new(16, ExchangeInputOrder::MergeSorted);
+    let mut receiver = f.owner.consumer().unwrap();
+    f.backlog(f.a, 1, 0, 8, &[3, 5]);
+    f.deliver(f.a, 1, 0, 3);
+    let range = ExchangeUnitRange {
+        sequence: sequence(2),
+        start_offset: 3,
+        wire_bytes: 5,
+    };
+    let taken = f.owner.take_custody_with(f.a, range, 5, |intake| {
+        receiver.final_handoff(vec![]).publish().unwrap();
+        receiver.end_merge_demand().unwrap();
+        assert!(!receiver.release_retired());
+        assert!(!receiver.release_retired());
+        assert!(receiver.release_retired());
+        f.owner.shut(EndpointClose::Normal);
+        f.owner.shut(EndpointClose::Normal);
+        assert_eq!(f.snapshot().preparing, 1);
+        assert_eq!(f.snapshot().granted_not_received_bytes, 5);
+        assert_eq!(f.snapshot().received_not_claimed_bytes, 0);
+        AlignedExchangeUnit::copy_from(&[1; 5], &intake.recipe)
+    });
+    assert!(!taken.unwrap());
+    assert_eq!(f.snapshot().preparing, 0);
+    assert_eq!(f.snapshot().granted_not_received_bytes, 0);
+    let facts = f
+        .owner
+        .register(ExchangeDemandEntry::test_end(f.a, 3, 8))
+        .unwrap()
+        .facts;
+    assert_eq!(facts.custody_through, 1);
+    assert_eq!(
+        facts.receiver_closed,
+        Some(ExchangeUnitCloseDisposition::Withdrawn)
+    );
+}
+
+#[test]
+fn final_merge_handoff_propagates_the_original_eof_memory_check() {
+    use novarocks_failure_types::{FailureProjection, memory_reason};
+    let (manager, scope) = receiver_pool(1 << 20, 1024);
+    let f = Fixture::with_memory(
+        16,
+        ExchangeInputOrder::MergeSorted,
+        Some((&manager, &scope)),
+    );
+    let receiver = f.owner.consumer().unwrap();
+    f.backlog(f.a, 1, 0, 3, &[3]);
+    f.deliver(f.a, 1, 0, 3);
+    f.end(f.a, 2, 3);
+    f.end(f.b, 1, 0);
+    let unit = f.owner.claim(0, Some(f.a.source())).unwrap().unwrap();
+    let handoff = receiver.final_handoff(vec![(unit.stream, unit.sequence)]);
+    let block = tagged_allocation(&scope, 2048);
+    let failure = handoff.publish().unwrap_err();
+    drop(block);
+    assert_eq!(
+        failure.failure_fact().reason(),
+        memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
+    );
+    assert!(f.owner.is_open());
+    assert!(receiver.end_merge_demand().is_err());
+    assert_eq!(f.facts(f.a).receiver_closed, None);
+    assert_eq!(f.facts(f.b).receiver_closed, None);
+}
+
+#[test]
+fn interleaved_merge_handoffs_validate_every_prefix_before_retiring_any() {
+    let f = Fixture::new(16, ExchangeInputOrder::MergeSorted);
+    for stream in [f.a, f.b] {
+        f.backlog(stream, 1, 0, 8, &[3, 5]);
+        f.deliver(stream, 1, 0, 3);
+        f.deliver(stream, 2, 3, 5);
+        f.end(stream, 3, 8);
+        for _ in 0..2 {
+            f.owner.claim(0, Some(stream.source())).unwrap().unwrap();
+        }
+    }
+    let a1 = (f.a, sequence(1));
+    let a2 = (f.a, sequence(2));
+    let b1 = (f.b, sequence(1));
+    let b2 = (f.b, sequence(2));
+    assert!(f.owner.publish_handoffs(0, &[a1, b1, a1]).is_err());
+    assert!(f.owner.publish_handoffs(0, &[a1, b2]).is_err());
+    assert!(f.owner.publish_handoffs(1, &[a1, b1]).is_err());
+    f.owner.publish_handoffs(0, &[a1, b1, b2, a2]).unwrap();
+    assert_eq!(f.owner.state().window.drained_streams(), 2);
+}

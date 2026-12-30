@@ -17,29 +17,96 @@
 
 // Design: ADR-0293 (docs/adr/ADR-0293-partial-limits-pair-with-exclusive-demand-driven-gathers.md)
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{ValidationContext, ValidationError};
 use crate::{
-    DeliveryRequirement, Distribution, EdgeKind, EdgePartitioning, ExchangePayloadContract,
-    Fragment, FragmentCuts, FragmentOutputPort, FragmentSink, LimitPhase, NodeKind, PhysicalNode,
-    RowMultiplicity,
+    DeliveryRequirement, Distribution, EdgeKind, EdgePartitioning, ExchangeInputOrder,
+    ExchangePayloadContract, Fragment, FragmentCuts, FragmentOutputPort, FragmentSink, LimitPhase,
+    NodeKind, PhysicalNode, RowMultiplicity,
 };
 
-fn is_limit_gather(
+fn is_gather(
     kind: EdgeKind,
     source_port: FragmentOutputPort,
-    delivery: DeliveryRequirement,
     partitioning: &EdgePartitioning,
 ) -> bool {
     kind == EdgeKind::Stream
         && source_port == FragmentOutputPort::Root
-        && delivery == DeliveryRequirement::DemandDriven
         && partitioning.source == Distribution::Singleton
         && partitioning.destination == Distribution::Singleton
         && partitioning.source_multiplicity == RowMultiplicity::SingleCopy
         && partitioning.destination_multiplicity == RowMultiplicity::SingleCopy
         && partitioning.routing_only.is_empty()
+}
+
+fn blocking_producer(fragment: &Fragment, keys: &[crate::OrderingKey]) -> bool {
+    use crate::wait_graph::{InputConsumption, input_consumption};
+    let mut id = fragment.root();
+    // A malformed fragment may contain a cycle before graph validation.
+    for _ in 0..fragment.nodes().len() {
+        let Some(node) = fragment.nodes().get(&id) else {
+            return false;
+        };
+        if node.output_properties.ordering.as_ref() != keys {
+            return false;
+        }
+        match (&node.kind, node.inputs.as_ref()) {
+            (NodeKind::Project { .. }, [input]) => id = *input,
+            (
+                NodeKind::Sort { .. }
+                | NodeKind::TopN {
+                    phase: crate::TopNPhase::Partial,
+                    reduction: crate::TopNReduction::Rows,
+                    offset: 0,
+                    ..
+                },
+                [_],
+            ) => return input_consumption(&node.kind, 0) == InputConsumption::DrainedBeforeOutput,
+            _ => return false,
+        }
+    }
+    false
+}
+
+pub(super) fn valid_merge_output(
+    fragment: &Fragment,
+    cuts: &FragmentCuts,
+    cut: &crate::OutboundFragmentCut,
+) -> bool {
+    cuts.outbound.len() == 1
+        && matches!(fragment.sink(), FragmentSink::Stream { edge } if *edge == cut.edge)
+        && is_gather(cut.kind, cut.source_port, &cut.partitioning)
+        && blocking_producer(fragment, &cut.merge_keys)
+        && covers_keys(
+            &cut.merge_keys,
+            cut.projection.iter().map(|column| column.value),
+        )
+}
+
+pub(super) fn valid_merge_input(fragment: &Fragment, cut: &crate::InboundFragmentCut) -> bool {
+    fragment.stage_placement() == &crate::StagePlacementPolicy::Singleton
+        && is_gather(cut.kind, cut.source_port, &cut.partitioning)
+        && covers_keys(
+            &cut.merge_keys,
+            cut.imports.iter().map(|import| import.destination),
+        )
+        && cut.merge_keys.iter().all(|key| {
+            fragment.values().get(&key.value).is_some_and(|value| {
+                crate::OrderedComparisonAlgorithm::ScalarOrderV1.supports_value_type(&value.ty)
+            })
+        })
+}
+
+fn covers_keys(keys: &[crate::OrderingKey], columns: impl Iterator<Item = crate::ValueId>) -> bool {
+    let mut missing = keys.iter().map(|key| key.value).collect::<BTreeSet<_>>();
+    for column in columns {
+        missing.remove(&column);
+        if missing.is_empty() {
+            return true;
+        }
+    }
+    false
 }
 
 pub(super) fn validate_limit_cuts(
@@ -58,8 +125,10 @@ pub(super) fn validate_limit_cuts(
                 let valid = fragment.root() == node.id
                     && matches!(cuts.outbound.as_ref(), [cut]
                         if matches!(fragment.sink(), FragmentSink::Stream { edge } if *edge == cut.edge)
+                        && cut.order == ExchangeInputOrder::Unordered
                         && matches!(cut.payload, ExchangePayloadContract::Relational)
-                        && is_limit_gather(cut.kind, cut.source_port, cut.delivery, &cut.partitioning));
+                        && cut.delivery == DeliveryRequirement::DemandDriven
+                && is_gather(cut.kind, cut.source_port, &cut.partitioning));
                 if !valid {
                     errors.push(ValidationError::new(
                         format!("fragments[{}].nodes[{}]", fragment.id().get(), node.id.get()),
@@ -67,14 +136,17 @@ pub(super) fn validate_limit_cuts(
                     ));
                 }
             }
-            LimitPhase::Final { .. } => {
+            LimitPhase::Final { .. } | LimitPhase::OrderedFinal => {
                 if let [input] = node.inputs.as_ref()
                     && let Some(PhysicalNode {
                         kind: NodeKind::ExchangeSource { edge, .. },
                         ..
                     }) = fragment.nodes().get(input)
                 {
-                    final_inputs.insert((*input, *edge), (node.id, 0usize, false));
+                    final_inputs.insert(
+                        (*input, *edge),
+                        (node.id, 0usize, false, phase == LimitPhase::OrderedFinal),
+                    );
                 } else {
                     errors.push(ValidationError::new(
                         format!(
@@ -95,9 +167,18 @@ pub(super) fn validate_limit_cuts(
         return;
     }
     for cut in &cuts.inbound {
-        if let Some((_, _, valid)) = final_inputs.get_mut(&(cut.destination_node, cut.edge)) {
-            *valid = matches!(cut.payload, ExchangePayloadContract::Relational)
-                && is_limit_gather(cut.kind, cut.source_port, cut.delivery, &cut.partitioning);
+        if let Some((_, _, valid, ordered)) =
+            final_inputs.get_mut(&(cut.destination_node, cut.edge))
+        {
+            let expected = if *ordered {
+                ExchangeInputOrder::MergeSorted
+            } else {
+                ExchangeInputOrder::Unordered
+            };
+            *valid = cut.order == expected
+                && matches!(cut.payload, ExchangePayloadContract::Relational)
+                && cut.delivery == DeliveryRequirement::DemandDriven
+                && is_gather(cut.kind, cut.source_port, &cut.partitioning);
         }
     }
     for input in fragment.nodes().values().flat_map(|node| &node.inputs) {
@@ -105,16 +186,17 @@ pub(super) fn validate_limit_cuts(
             kind: NodeKind::ExchangeSource { edge, .. },
             ..
         }) = fragment.nodes().get(input)
-            && let Some((_, consumers, _)) = final_inputs.get_mut(&(*input, *edge))
+            && let Some((_, consumers, _, _)) = final_inputs.get_mut(&(*input, *edge))
         {
             *consumers += 1;
         }
     }
-    for (node, consumers, valid_cut) in final_inputs.into_values() {
+    for (node, consumers, valid_cut, ordered) in final_inputs.into_values() {
         if consumers != 1 || !valid_cut {
             errors.push(ValidationError::new(
                 format!("fragments[{}].nodes[{}]", fragment.id().get(), node.get()),
-                "final limit requires exclusive consumption of a demand-driven ordinary gather source",
+                if ordered { "ordered final limit requires exclusive consumption of a demand-driven merging exchange" }
+                else { "final limit requires exclusive consumption of a demand-driven ordinary gather source" },
             ));
             if errors.is_saturated() {
                 return;

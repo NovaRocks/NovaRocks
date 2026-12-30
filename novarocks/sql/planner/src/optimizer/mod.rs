@@ -474,6 +474,8 @@ fn optimize_recorded(
         control,
     )?;
     let mut memo = Memo::with_scalar_arena(arena.borrow().clone());
+    memo.topn_policy = options.topn_policy();
+    memo.topn_workers = options.topn_workers;
     memo.hash_join_enabled = options.is_enabled("JoinToHashJoin");
     memo.function_catalog = Some(function_catalog);
     memo.factory = factory;
@@ -510,7 +512,14 @@ fn optimize_recorded(
             cascades_rules::mv_rewrite::rule::MvRewriteRule::new(mv_candidates),
         ));
     }
-    explore(&mut memo, &transform_rules, &options, control, recorder)?;
+    explore_with_stats(
+        &mut memo,
+        &transform_rules,
+        &options,
+        control,
+        recorder,
+        &stats_input,
+    )?;
 
     control.checkpoint(CompilePhase::Validate, 0)?;
 
@@ -721,12 +730,31 @@ pub(crate) fn test_optimizer_control() -> &'static dyn PureCompileControl {
 /// - Wall-clock deadline exceeded
 const EXPLORE_MAX_ITERATIONS: usize = 16;
 
+#[cfg(test)]
 fn explore(
     memo: &mut Memo,
     rules: &[Box<dyn Rule>],
     options: &options::OptimizerOptions,
     control: &dyn PureCompileControl,
     recorder: &RuleRecorder,
+) -> Result<(), SqlCompileError> {
+    explore_with_stats(
+        memo,
+        rules,
+        options,
+        control,
+        recorder,
+        &OptimizerStatsInput::from_query_stats(&QueryStatsSnapshot::empty()),
+    )
+}
+
+fn explore_with_stats(
+    memo: &mut Memo,
+    rules: &[Box<dyn Rule>],
+    options: &options::OptimizerOptions,
+    control: &dyn PureCompileControl,
+    recorder: &RuleRecorder,
+    stats_input: &OptimizerStatsInput,
 ) -> Result<(), SqlCompileError> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
     for _round in 0..EXPLORE_MAX_ITERATIONS {
@@ -760,6 +788,14 @@ fn explore(
                         )?;
                     }
                 }
+            }
+        }
+        // The next round can match a candidate against a newly formed
+        // project, join or union. Derive its bindings before that happens.
+        for id in num_groups..memo.groups.len() {
+            work.step()?;
+            if memo.groups[id].logical_props.is_none() {
+                stats::derive_group_statistics_for(memo, id, stats_input, control)?;
             }
         }
         if !changed {

@@ -45,6 +45,7 @@ INSERT INTO ${case_db}.topn_outer_right
 ANALYZE ${case_db}.topn_outer_left;
 ANALYZE ${case_db}.topn_outer_right;
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
@@ -63,6 +64,7 @@ RIGHT JOIN ${case_db}.topn_outer_right r ON l.id = r.id
 ORDER BY r.payload DESC
 LIMIT 5;
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = 'PushTopNThroughJoin';
 
 -- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
@@ -73,6 +75,7 @@ LEFT JOIN ${case_db}.topn_outer_right r ON l.id = r.id
 ORDER BY l.score ASC
 LIMIT 5;
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
@@ -91,4 +94,5 @@ INNER JOIN ${case_db}.topn_outer_right r ON l.id = r.id
 ORDER BY l.score ASC
 LIMIT 5;
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = '';

@@ -104,9 +104,14 @@ pub(crate) enum AggMode {
 }
 
 #[allow(dead_code)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub(crate) enum TopNPhase {
     Partial,
+    /// A local candidate reduction, independent of a paired partial/final.
+    /// These bindings feed predicates that must observe the original rows.
+    Local {
+        required: super::property::ColumnIdSet,
+    },
     #[default]
     Final,
 }
@@ -489,6 +494,19 @@ pub(crate) struct TopNOp {
     pub offset: Option<i64>,
     pub phase: TopNPhase,
     pub is_split: bool,
+}
+
+impl TopNOp {
+    pub(crate) fn can_push(&self) -> bool {
+        !self.is_split && !matches!(self.phase, TopNPhase::Partial)
+    }
+
+    pub(crate) fn required_inputs(&self) -> super::property::ColumnIdSet {
+        match &self.phase {
+            TopNPhase::Local { required } => required.clone(),
+            _ => Default::default(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

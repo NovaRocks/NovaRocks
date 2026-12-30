@@ -106,6 +106,7 @@ fn source_package_with_input(
             )
             .unwrap();
         inbound.push(p::InboundFragmentCut {
+            merge_keys: Box::default(),
             order: p::ExchangeInputOrder::Unordered,
             edge: INPUT_EDGE,
             kind: p::EdgeKind::Stream,
@@ -240,6 +241,8 @@ fn source_package_with_input(
                 ty: int64(),
             };
             p::OutboundFragmentCut {
+                merge_keys: Box::default(),
+                order: novarocks_physical_plan::ExchangeInputOrder::Unordered,
                 edge: route.edge,
                 kind: p::EdgeKind::ChangeStreamRouter,
                 destination_fragment: p::FragmentId::new(62 + index as u32),
@@ -282,6 +285,8 @@ fn source_package_with_input(
         .map(|value| p::CutValue { value, ty: int64() })
         .collect::<Vec<_>>();
     outbound.push(p::OutboundFragmentCut {
+        merge_keys: Box::default(),
+        order: novarocks_physical_plan::ExchangeInputOrder::Unordered,
         edge: summary_edge,
         kind: p::EdgeKind::Stream,
         destination_fragment: p::FragmentId::new(64),
@@ -463,6 +468,8 @@ fn upstream_package(
 
             cuts: p::FragmentCuts {
                 outbound: Box::from([p::OutboundFragmentCut {
+                    merge_keys: Box::default(),
+                    order: novarocks_physical_plan::ExchangeInputOrder::Unordered,
                     edge: INPUT_EDGE,
                     kind: p::EdgeKind::Stream,
                     destination_fragment: p::FragmentId::new(61),

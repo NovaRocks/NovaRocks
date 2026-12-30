@@ -205,6 +205,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.extend(task_creation::scenarios());
     scenarios.extend(exchange_normal_close::scenarios());
     scenarios.extend(exchange_flow::scenarios());
+    scenarios.extend(exchange_flow::merging_exchange::scenarios());
     scenarios.extend(preparation_capacity::scenarios());
     scenarios.extend(execution_failure::scenarios(options));
     scenarios.extend(execution_failure_representation::scenarios());

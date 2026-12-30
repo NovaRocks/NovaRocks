@@ -34,6 +34,7 @@ FROM (
 ORDER BY alias_score DESC, alias_id ASC
 LIMIT 2;
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = 'PushTopNIntoScan,PushTopNThroughProject';
 
 -- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
@@ -46,4 +47,99 @@ FROM (
 ORDER BY alias_score DESC, alias_id ASC
 LIMIT 2;
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
+SET SESSION novarocks_disable_optimizer_rules = '';
+
+SET SESSION use_partial_topn = false;
+
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
+-- @skip_result_check=true
+-- @result_contains=TOP-N (limit=1, offset=1)
+-- @result_not_contains=LOCAL TOP-N
+-- @result_not_contains=MERGING-EXCHANGE
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
+SELECT id, score FROM ${case_db}.topn_compactness_project_src
+ORDER BY score DESC, id ASC OFFSET 1 LIMIT 1;
+
+SELECT id, score FROM ${case_db}.topn_compactness_project_src
+ORDER BY score DESC, id ASC OFFSET 1 LIMIT 1;
+
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
+-- @skip_result_check=true
+-- @result_contains=LOCAL TOP-N (limit=2, offset=0) [score DESC NULLS LAST, id ASC NULLS LAST]
+-- @result_contains=MERGING-EXCHANGE [score DESC NULLS LAST, id ASC NULLS LAST]
+-- @result_contains=LIMIT (limit=1, offset=1)
+EXPLAIN WITH SESSION use_partial_topn = true, novarocks_explain_detail = 'VERBOSE'
+SELECT id, score FROM ${case_db}.topn_compactness_project_src
+ORDER BY score DESC, id ASC OFFSET 1 LIMIT 1;
+
+WITH SESSION use_partial_topn = true
+SELECT id, score FROM ${case_db}.topn_compactness_project_src
+ORDER BY score DESC, id ASC OFFSET 1 LIMIT 1;
+
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
+-- @skip_result_check=true
+-- @result_contains=TOP-N (limit=1, offset=1)
+-- @result_not_contains=LOCAL TOP-N
+-- @result_not_contains=MERGING-EXCHANGE
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
+SELECT id, score FROM ${case_db}.topn_compactness_project_src
+ORDER BY score DESC, id ASC OFFSET 1 LIMIT 1;
+
+SELECT id, score FROM ${case_db}.topn_compactness_project_src
+ORDER BY score DESC, id ASC OFFSET 1 LIMIT 1;
+
+RESET SESSION use_partial_topn;
+
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
+-- @skip_result_check=true
+-- @result_contains=LOCAL TOP-N (limit=2, offset=0) [score DESC NULLS LAST, id ASC NULLS LAST]
+-- @result_contains=MERGING-EXCHANGE [score DESC NULLS LAST, id ASC NULLS LAST]
+-- @result_contains=LIMIT (limit=1, offset=1)
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
+SELECT id, score FROM ${case_db}.topn_compactness_project_src
+ORDER BY score DESC, id ASC OFFSET 1 LIMIT 1;
+
+SELECT id, score FROM ${case_db}.topn_compactness_project_src
+ORDER BY score DESC, id ASC OFFSET 1 LIMIT 1;
+
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
+SET SESSION novarocks_disable_optimizer_rules = 'SplitTopN';
+
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
+-- @skip_result_check=true
+-- @result_contains=TOP-N (limit=1, offset=1)
+-- @result_not_contains=LOCAL TOP-N
+-- @result_not_contains=MERGING-EXCHANGE
+EXPLAIN WITH SESSION use_partial_topn = true, novarocks_explain_detail = 'VERBOSE'
+SELECT id, score FROM ${case_db}.topn_compactness_project_src
+ORDER BY score DESC, id ASC OFFSET 1 LIMIT 1;
+
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
+SET SESSION novarocks_disable_optimizer_rules = 'SortLimitToTopN';
+
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
+-- @skip_result_check=true
+-- @result_contains=SORT
+-- @result_contains=LIMIT
+-- @result_not_contains=TOP-N
+-- @result_not_contains=MERGING-EXCHANGE
+EXPLAIN WITH SESSION use_partial_topn = true, novarocks_explain_detail = 'VERBOSE'
+SELECT id, score FROM ${case_db}.topn_compactness_project_src
+ORDER BY score DESC, id ASC OFFSET 1 LIMIT 1;
+
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
+SET SESSION novarocks_disable_optimizer_rules = 'TopNToPhysical';
+
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
+-- @skip_result_check=true
+-- @result_contains=SORT
+-- @result_contains=LIMIT
+-- @result_not_contains=TOP-N
+-- @result_not_contains=MERGING-EXCHANGE
+EXPLAIN WITH SESSION use_partial_topn = true, novarocks_explain_detail = 'VERBOSE'
+SELECT id, score FROM ${case_db}.topn_compactness_project_src
+ORDER BY score DESC, id ASC OFFSET 1 LIMIT 1;
+
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = '';

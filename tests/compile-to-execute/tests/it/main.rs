@@ -30,6 +30,7 @@ mod signed_cast_nullability;
 #[cfg(debug_assertions)]
 mod write_layout;
 
+mod merging_exchange;
 mod partition_topn;
 #[cfg(debug_assertions)]
 mod table_sequence;

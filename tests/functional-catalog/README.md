@@ -443,6 +443,15 @@ Exchange flow control, backpressure, and progress
 - `system-scenario:exchange/bounded-backpressure` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:exchange/control-liveness` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:exchange/long-wait-without-idle-failure` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-cancel` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-cancel-held-head` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-consumed` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-keeps-sibling` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-missing-head` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-parent-keeps-sibling` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-query-limit` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-restricted-input` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-unit-replay` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 
 **System secondary**
 
@@ -486,6 +495,15 @@ Exchange identity, route replay, and independently closing delivery edges
 
 **System secondary**
 
+- `system-scenario:exchange/merging-cancel` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-cancel-held-head` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-consumed` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-keeps-sibling` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-missing-head` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-parent-keeps-sibling` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-query-limit` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-restricted-input` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-unit-replay` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:query-cancel/unreachable-peer-local-exit` · [definition](../system-test-runner/src/scenarios/query_lifecycle/unreachable_peer.rs)
 
 ### `filter`
@@ -1800,6 +1818,8 @@ Query cancellation and cleanup of canceled execution
 - `system-scenario:catalog-publication/late-commit-observation` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
 - `system-scenario:catalog/sdk-listing-cancellation` · [definition](../system-test-runner/src/scenarios/listing.rs)
 - `system-scenario:connector/paimon-cancel-and-budget` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:exchange/merging-cancel` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-cancel-held-head` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/terminal-releases-slot` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
@@ -1829,6 +1849,8 @@ Runtime query memory attribution and retention
 **System secondary**
 
 - `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:exchange/merging-query-limit` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:exchange/merging-restricted-input` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:execution-failure/window-retention` · [definition](../system-test-runner/src/scenarios/execution_failure/window.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:rpc-ingress/concurrent-frame-receive` · [definition](../system-test-runner/src/scenarios/rpc_ingress/receive.rs)

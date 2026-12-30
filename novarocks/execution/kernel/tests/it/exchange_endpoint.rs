@@ -259,3 +259,103 @@ fn inputs_of_other_queries_workers_and_nodes_close_independently() {
     sibling.assert_receiving();
     other_query.assert_receiving();
 }
+
+#[test]
+fn local_merge_withdrawal_publishes_frozen_facts_before_task_cleanup() {
+    use novarocks_execution::exec::chunk::ChunkSchema;
+    use novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
+    use novarocks_execution::exec::pipeline::pipeline::representation_construction_profile;
+    use novarocks_execution::runtime::exchange::{
+        ExchangeEndpointFactory, ExchangeEndpointInput, ExchangeKey,
+    };
+    use novarocks_execution::runtime::layout_probe::LayoutProbe;
+    use novarocks_execution_types::{
+        ExchangeDeliveryRequirement, ExchangeInbound, ExchangeInputOrder, ExchangeTopology,
+    };
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
+
+    let task = task(4);
+    let node = FragmentNodeId::new(NODE);
+    let sources = [0, 1].map(|ordinal| {
+        let sender = TaskIdentity::new(
+            task.query_execution_id(),
+            StageId::new(99).unwrap(),
+            TaskId::new(ordinal + 1).unwrap(),
+            task.worker_process_id(),
+        );
+        ExchangeSource::new(sender, ordinal)
+    });
+    let inbound = ExchangeInbound::try_new(
+        node,
+        sources.to_vec(),
+        ExchangeDeliveryRequirement::DemandDriven,
+    )
+    .unwrap();
+    let topology = ExchangeTopology::try_new(Vec::new(), vec![inbound]).unwrap();
+    let schema =
+        Arc::new(ChunkSchema::try_new_typed(Vec::new(), ValueTypeStorageLifetime::pure()).unwrap());
+    let factory = ExchangeEndpointFactory::default();
+    let endpoint = factory
+        .create(ExchangeEndpointInput {
+            key: ExchangeKey {
+                task,
+                node_id: NODE,
+            },
+            inbound: Arc::clone(topology.inbound_index()),
+            order: ExchangeInputOrder::MergeSorted,
+            wire_schema: Arc::clone(&schema),
+            local_schema: schema,
+            creation_factory: try_runtime_input_construction_factory(
+                representation_construction_profile().unwrap(),
+                LayoutProbe::new("merge endpoint"),
+                Arc::default(),
+            )
+            .unwrap(),
+            control: Arc::default(),
+            memory: None,
+            #[cfg(novarocks_dev_controls)]
+            observer: None,
+        })
+        .unwrap();
+    let [first, second] =
+        sources.map(|source| ExchangeStreamIdentity::try_new(source, task, node).unwrap());
+    let input = Input { endpoint, first };
+    let sibling = Input::new(task, NODE + 1);
+    input.endpoint.register(backlog(first)).unwrap();
+    input.endpoint.deliver(unit(first, 1, 0, 3)).unwrap();
+    input.endpoint.register(end(second, 1, 0)).unwrap();
+    let mut pin = input.endpoint.consumer().unwrap();
+    let before = pin.observable().generation();
+    pin.end_merge_demand().unwrap();
+    assert!(pin.observable().generation() > before);
+    assert!(input.endpoint.is_normally_closed());
+    assert_eq!(input.endpoint.snapshot().queued_units, 0);
+    assert!(input.endpoint.consumer().is_err());
+    let last = input.endpoint.register(backlog(first)).unwrap().facts;
+    assert_eq!(last.credit_end_offset, 8);
+    assert_eq!(last.custody_through, 1);
+    assert_eq!(
+        last.receiver_closed,
+        Some(ExchangeUnitCloseDisposition::Withdrawn)
+    );
+    assert_eq!(
+        input
+            .endpoint
+            .register(end(second, 1, 0))
+            .unwrap()
+            .facts
+            .receiver_closed,
+        Some(ExchangeUnitCloseDisposition::Withdrawn)
+    );
+    for answer in input.answers() {
+        assert_eq!(answer.unwrap(), last);
+    }
+    sibling.assert_receiving();
+    input.endpoint.shut(EndpointClose::Normal);
+    assert!(!pin.release_retired());
+    assert!(!pin.release_retired());
+    assert!(pin.release_retired());
+    for answer in input.answers() {
+        assert_eq!(answer.unwrap(), last);
+    }
+}

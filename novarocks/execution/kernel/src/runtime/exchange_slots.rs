@@ -30,10 +30,10 @@ use novarocks_execution_types::exchange_stream::{
 use novarocks_execution_types::{ExchangeInputOrder, ExchangeSource, ExchangeStreamIdentity};
 
 use super::exchange::endpoint::{
-    Admission, EndpointState, ExchangeReceiveEndpoint, ExchangeRefusal, Gate, Intake,
+    Admission, EndpointState, ExchangeReceiveEndpoint, ExchangeRefusal, Gate, Intake, MergeHead,
 };
 use super::exchange::online_unit::AlignedExchangeUnit;
-use super::exchange::{ExchangeFailure, exchange_stopped};
+use super::exchange::{ExchangeFailure, exchange_contract, exchange_stopped};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExchangeSlotError {
@@ -97,6 +97,9 @@ struct Stream {
     end: Option<ExchangeEnd>,
     advertised: VecDeque<ExchangeUnitRange>,
     units: VecDeque<Unit>,
+    // Scratch for validating one interleaved merge publication under the
+    // window lock. Always zero between publications, including on error.
+    publication_index: usize,
     drained: bool,
 }
 
@@ -210,8 +213,28 @@ impl Stream {
         })
     }
 
+    // Merge claims always form a prefix held by one consumer. A page of
+    // short Units need not rescan all earlier claims for each new cursor.
+    fn merge_ready_index(&self) -> Option<usize> {
+        let index = self
+            .units
+            .partition_point(|unit| matches!(unit.phase, UnitPhase::Claimed(_)));
+        let unit = self.units.get(index)?;
+        (unit.range.sequence.get() <= self.facts.custody_through
+            && matches!(unit.phase, UnitPhase::Ready(_)))
+        .then_some(index)
+    }
+
     fn ready_index(&self, consumer: u64, order: ExchangeInputOrder) -> Option<usize> {
-        if order == ExchangeInputOrder::OrderedPerStream
+        if order == ExchangeInputOrder::MergeSorted {
+            if self.units.front().is_some_and(
+                |unit| matches!(unit.phase, UnitPhase::Claimed(owner) if owner != consumer),
+            ) {
+                return None;
+            }
+            return self.merge_ready_index();
+        }
+        if order != ExchangeInputOrder::Unordered
             && self
                 .units
                 .iter()
@@ -231,11 +254,33 @@ impl Stream {
             .position(|unit| unit.range == range && matches!(unit.phase, UnitPhase::Preparing))
     }
 
+    fn contiguous_end(&self) -> bool {
+        self.end
+            .is_some_and(|end| self.facts.custody_through == end.sequence.get())
+    }
+
     fn consumed(&self) -> bool {
-        self.units.is_empty()
-            && self
-                .end
-                .is_some_and(|end| self.facts.custody_through == end.sequence.get())
+        self.units.is_empty() && self.contiguous_end()
+    }
+
+    /// The caller has spent its cursor. Earlier claims may still belong to
+    /// its unaccepted page. Only an actual handoff can settle those claims.
+    fn merge_head(&self, consumer: u64) -> MergeHead {
+        if self
+            .ready_index(consumer, ExchangeInputOrder::MergeSorted)
+            .is_some()
+        {
+            return MergeHead::Ready;
+        }
+        let all_claimed = self.units.back().is_none_or(
+            |unit| matches!(unit.phase, UnitPhase::Claimed(owner) if owner == consumer),
+        );
+        if all_claimed && self.contiguous_end() {
+            return MergeHead::End;
+        }
+        MergeHead::Pending {
+            handoff_needed: all_claimed && !self.units.is_empty(),
+        }
     }
 }
 
@@ -264,16 +309,8 @@ impl WindowPolicy {
         Self { order }
     }
 
-    fn floor_eligible(&self, used: u64) -> bool {
-        match self.order {
-            ExchangeInputOrder::Unordered | ExchangeInputOrder::OrderedPerStream => used == 0,
-        }
-    }
-
-    fn reserve_when_full(&self) -> bool {
-        match self.order {
-            ExchangeInputOrder::Unordered | ExchangeInputOrder::OrderedPerStream => true,
-        }
+    pub(super) fn merging(&self) -> bool {
+        self.order == ExchangeInputOrder::MergeSorted
     }
 }
 
@@ -304,6 +341,7 @@ enum RefillProgress {
 
 struct Candidate {
     stream: ExchangeStreamIdentity,
+    head: ExchangeUnitRange,
     count: usize,
     records: usize,
     capacity: usize,
@@ -402,23 +440,68 @@ impl Window {
         self.granted_bytes + self.queued_bytes
     }
 
+    /// Called outside the lock on the detached queue, once per exit step.
+    pub(super) fn release_one(&mut self) -> bool {
+        if let Some(mut entry) = self.streams.first_entry() {
+            let flow = entry.get_mut();
+            flow.units.pop_front();
+            if flow.units.is_empty() {
+                entry.remove();
+            }
+        }
+        self.streams.is_empty()
+    }
+
+    fn choose_head(
+        &self,
+        eligible: impl Fn(&Stream, ExchangeUnitRange) -> bool,
+    ) -> Option<ExchangeStreamIdentity> {
+        self.streams
+            .iter()
+            .filter(|(_, flow)| flow.head().is_some_and(|head| eligible(flow, head)))
+            .min_by_key(|(stream, _)| {
+                (
+                    self.last_grant.is_some_and(|last| **stream <= last),
+                    **stream,
+                )
+            })
+            .map(|(stream, _)| *stream)
+    }
+
+    // Design: ADR-0459 (docs/adr/ADR-0459-merge-ordered-exchange-inputs-before-the-final-window.md)
+    /// An outstanding grant, copy, queued Unit or claim already covers this
+    /// stream. Only publication of the last claim can make it eligible again.
+    fn required_head(&self) -> Option<Candidate> {
+        let stream = self.choose_head(|flow, _| flow.units.is_empty())?;
+        let flow = &self.streams[&stream];
+        Some(Candidate {
+            stream,
+            head: flow.head().expect("required head"),
+            count: 1,
+            records: 0,
+            capacity: flow.units.capacity(),
+            necessary: true,
+            occupied_bytes: self.occupied_bytes(),
+        })
+    }
+
     fn candidate(
         &mut self,
         cap: u64,
         policy: &WindowPolicy,
         continuation: Option<RefillContinuation>,
     ) -> Option<Candidate> {
+        let merging = policy.merging();
+        if merging && let Some(head) = self.required_head() {
+            return Some(head);
+        }
         let occupied_bytes = self.occupied_bytes();
         let available = cap.saturating_sub(occupied_bytes);
-        let necessary = policy.floor_eligible(occupied_bytes);
-        let active = self
-            .streams
-            .values()
-            .filter(|stream| stream.head().is_some())
-            .count() as u64;
+        let necessary = !merging && occupied_bytes == 0;
+        let fits = |range: ExchangeUnitRange| !merging || range.wire_bytes <= available;
         let retry = match continuation {
             Some(RefillContinuation::Retry(stream, range))
-                if self.streams[&stream].head() == Some(range) =>
+                if fits(range) && self.streams[&stream].head() == Some(range) =>
             {
                 Some(stream)
             }
@@ -427,28 +510,22 @@ impl Window {
         let stream = retry
             .or_else(|| {
                 self.retained_head
-                    .filter(|stream| self.streams[stream].head().is_some())
+                    .filter(|stream| !merging && self.streams[stream].head().is_some())
             })
-            .or_else(|| {
-                self.streams
-                    .iter()
-                    .filter(|(_, flow)| flow.head().is_some())
-                    .min_by_key(|(stream, _)| {
-                        (
-                            self.last_grant.is_some_and(|last| **stream <= last),
-                            **stream,
-                        )
-                    })
-                    .map(|(stream, _)| *stream)
-            })?;
+            .or_else(|| self.choose_head(|_, head| fits(head)))?;
         let flow = &self.streams[&stream];
         let head = flow.head().expect("chosen stream has a head");
         if head.wire_bytes > available && !necessary {
-            if policy.reserve_when_full() {
-                self.retained_head = Some(stream);
-            }
+            self.retained_head = Some(stream);
             return None;
         }
+        // Recompute the share each round. An idle or oversized stream
+        // lends its unused share, but never grants past its own head.
+        let active = self
+            .streams
+            .values()
+            .filter(|stream| stream.head().is_some_and(fits))
+            .count() as u64;
         let budget = (available / active).max(head.wire_bytes);
         let mut prefix_bytes = 0_u64;
         let mut end = head.start_offset;
@@ -472,12 +549,115 @@ impl Window {
             .count();
         Some(Candidate {
             stream,
+            head,
             count,
             records: flow.units.len(),
             capacity: flow.units.capacity(),
             necessary,
             occupied_bytes,
         })
+    }
+
+    pub(super) fn refill_pending(&self) -> bool {
+        self.refill_continuation.is_some()
+    }
+
+    pub(super) fn check_refusal(&self) -> Result<(), ExchangeFailure> {
+        match &self.refused {
+            Some(failure) => Err(ExchangeFailure::Execution(failure.clone())),
+            None => Ok(()),
+        }
+    }
+
+    pub(super) fn merge_head(
+        &self,
+        consumer: u64,
+        stream: ExchangeStreamIdentity,
+    ) -> Result<MergeHead, ExchangeFailure> {
+        self.streams
+            .get(&stream)
+            .map(|flow| flow.merge_head(consumer))
+            .ok_or_else(|| exchange_contract("merge source is outside the input roster"))
+    }
+
+    /// A merge page can cover many short Units from interleaved streams.
+    /// Check each claimed prefix once, without allocating under the lock.
+    fn retire_merge_prefixes(
+        &mut self,
+        consumer: u64,
+        through: &[(ExchangeStreamIdentity, ExchangeUnitSequence)],
+    ) -> Result<(), ExchangeSlotError> {
+        for (index, (stream, sequence)) in through.iter().enumerate() {
+            if let Some(flow) = self.streams.get_mut(stream)
+                && let Some(unit) = flow.units.get(flow.publication_index)
+                && unit.range.sequence == *sequence
+                && matches!(unit.phase, UnitPhase::Claimed(owner) if owner == consumer)
+            {
+                flow.publication_index += 1;
+                continue;
+            }
+            for (stream, _) in &through[..index] {
+                self.flow(*stream).publication_index = 0;
+            }
+            return Err(ExchangeReceiptError::HandoffGap.into());
+        }
+        for (stream, _) in through {
+            let flow = self.flow(*stream);
+            let count = std::mem::take(&mut flow.publication_index);
+            if count != 0 {
+                flow.units.drain(..count);
+                self.refresh_stream(*stream, ExchangeInputOrder::MergeSorted);
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate the entire publication before retiring any of its claims.
+    pub(super) fn retire_handoffs(
+        &mut self,
+        consumer: u64,
+        order: ExchangeInputOrder,
+        through: &[(ExchangeStreamIdentity, ExchangeUnitSequence)],
+    ) -> Result<(), ExchangeSlotError> {
+        if order == ExchangeInputOrder::MergeSorted {
+            return self.retire_merge_prefixes(consumer, through);
+        }
+        for (index, (stream, seq)) in through.iter().enumerate() {
+            if through[..index].contains(&(*stream, *seq)) {
+                return Err(ExchangeReceiptError::HandoffGap.into());
+            }
+            let flow = self
+                .streams
+                .get(stream)
+                .ok_or(ExchangeReceiptError::HandoffGap)?;
+            let mut earlier = false;
+            let mut found = false;
+            for unit in &flow.units {
+                if unit.range.sequence == *seq {
+                    found = matches!(unit.phase, UnitPhase::Claimed(owner) if owner == consumer);
+                    break;
+                }
+                if order != ExchangeInputOrder::Unordered
+                    && !through[..index].contains(&(*stream, unit.range.sequence))
+                {
+                    earlier = true;
+                }
+            }
+            if !found || earlier {
+                return Err(ExchangeReceiptError::HandoffGap.into());
+            }
+        }
+        for (stream, seq) in through {
+            let flow = self.flow(*stream);
+            let index = flow
+                .units
+                .iter()
+                .position(|unit| unit.range.sequence == *seq)
+                .expect("validated claim");
+            flow.units.remove(index);
+            self.refresh_stream(*stream, order);
+        }
+        Ok(())
     }
 
     /// The caller matched the stream against the roster and holds the queue.
@@ -536,15 +716,19 @@ impl Window {
         self.granted_bytes -= range.wire_bytes;
     }
 
-    fn refresh_stream(&mut self, stream: ExchangeStreamIdentity) {
+    fn refresh_stream(&mut self, stream: ExchangeStreamIdentity, order: ExchangeInputOrder) {
         let flow = self
             .streams
             .get_mut(&stream)
             .expect("installed Exchange roster");
-        let ready = flow.units.iter().any(|unit| {
-            unit.range.sequence.get() <= flow.facts.custody_through
-                && matches!(unit.phase, UnitPhase::Ready(_))
-        });
+        let ready = if order == ExchangeInputOrder::MergeSorted {
+            flow.merge_ready_index().is_some()
+        } else {
+            flow.units.iter().any(|unit| {
+                unit.range.sequence.get() <= flow.facts.custody_through
+                    && matches!(unit.phase, UnitPhase::Ready(_))
+            })
+        };
         match (
             self.ready_streams
                 .iter()
@@ -670,21 +854,32 @@ impl ExchangeReceiveEndpoint {
                 return Ok(RefillProgress::Continue);
             }
             state.granting = true;
-            let continuation = if caller == RefillCaller::DataContinuation {
+            let continuation = if caller == RefillCaller::DataContinuation
+                || (self.policy.merging() && caller == RefillCaller::Service)
+            {
                 state.refill_continuation.take()
             } else {
                 None
             };
             (intake, continuation)
         };
+        // After an optional allocation refusal, service newly eligible
+        // heads without retrying the refused optional allocation in a loop.
+        let mut required_only =
+            self.policy.merging() && matches!(continuation, Some(RefillContinuation::Recheck));
         loop {
             let candidate = {
                 let mut state = self.state();
                 let open = state.gate == Gate::Open;
                 let state = &mut state.window;
                 let reserved = state.retained_head;
-                let candidate = if !open || state.refused.is_some() {
+                let candidate = if !open
+                    || state.refused.is_some()
+                    || (self.policy.merging() && intake.control.is_stopped())
+                {
                     None
+                } else if required_only {
+                    state.required_head()
                 } else {
                     state.candidate(self.window_bytes, &self.policy, continuation.take())
                 };
@@ -743,9 +938,26 @@ impl ExchangeReceiveEndpoint {
                 }
                 result => result,
             };
+            if self.policy.merging() && state.gate == Gate::Open {
+                if let Some(failure) = state
+                    .window
+                    .refused
+                    .clone()
+                    .or_else(|| intake.control.error())
+                {
+                    state.window.granting = false;
+                    drop(state);
+                    drop(prepared);
+                    return Err(ExchangeFailure::Execution(failure));
+                }
+                if intake.control.is_stopped() {
+                    state.window.granting = false;
+                    return Ok(RefillProgress::Continue);
+                }
+            }
             if state.gate != Gate::Open
                 || state.window.refused.is_some()
-                || state.window.streams[&candidate.stream].head().is_none()
+                || state.window.streams[&candidate.stream].head() != Some(candidate.head)
             {
                 if caller.ends_data_step() && prepared.is_err() {
                     drop(state);
@@ -762,6 +974,22 @@ impl ExchangeReceiveEndpoint {
             let mut replacement = match prepared {
                 Ok(replacement) => replacement,
                 Err(failure) => {
+                    // A different stream may have advertised its first Unit
+                    // while we prepared records. The registrar saw granting
+                    // and returned, even if no window bytes were released.
+                    if self.policy.merging()
+                        && !candidate.necessary
+                        && state.window.required_head().is_some()
+                    {
+                        if caller.ends_data_step() {
+                            return Ok(
+                                self.finish_data_refill(state, Some(RefillContinuation::Recheck))
+                            );
+                        }
+                        required_only = true;
+                        drop(state);
+                        continue;
+                    }
                     let released_records = state.window.occupied_bytes() < candidate.occupied_bytes
                         || state.window.streams[&candidate.stream].units.len() < records;
                     if caller.ends_data_step() && (!candidate.necessary || released_records) {
@@ -800,6 +1028,17 @@ impl ExchangeReceiveEndpoint {
             #[cfg(novarocks_dev_controls)]
             let first = flow.advertised[0];
             let growth = credit.end_offset() - flow.facts.credit_end_offset;
+            if growth > u64::MAX - window.granted_bytes - window.queued_bytes {
+                window.granting = false;
+                let failure = ExchangeFailure::from(ExchangeSlotError::Receipt(
+                    ExchangeReceiptError::OffsetOverflow,
+                ))
+                .into_execution();
+                window.refused = Some(failure.clone());
+                drop(state);
+                drop(replacement);
+                return Err(ExchangeFailure::Execution(failure));
+            }
             if let Some(new) = &mut replacement {
                 new.append(&mut flow.units);
                 std::mem::swap(&mut flow.units, new);
@@ -902,7 +1141,7 @@ impl ExchangeReceiveEndpoint {
         let original = flow.facts;
         let published = flow.publish_end(end);
         let facts = flow.facts;
-        state.window.refresh_stream(stream);
+        state.window.refresh_stream(stream, self.policy.order);
         drop(state);
         published
             .map_err(|error| intake.refuse_announcement(ExchangeSlotError::from(error).into()))?;
@@ -1021,7 +1260,7 @@ impl ExchangeReceiveEndpoint {
         window.queued_bytes -= range.wire_bytes;
         window.ready_units -= 1;
         window.last_claim = Some(stream);
-        window.refresh_stream(stream);
+        window.refresh_stream(stream, self.policy.order);
         drop(state);
         let progress = self.refill_for(caller).inspect_err(|_| {
             self.observable.defer_notify().arm();
@@ -1040,50 +1279,33 @@ impl ExchangeReceiveEndpoint {
         &self,
         consumer: u64,
         through: &[(ExchangeStreamIdentity, ExchangeUnitSequence)],
-    ) -> Result<(), ExchangeSlotError> {
+    ) -> Result<(), ExchangeFailure> {
         let mut state = self.state();
-        if state.gate != Gate::Open {
+        if state.gate == Gate::Closed {
             return Ok(());
         }
-        let window = &mut state.window;
-        for (index, (stream, seq)) in through.iter().enumerate() {
-            if through[..index].contains(&(*stream, *seq)) {
-                return Err(ExchangeReceiptError::HandoffGap.into());
-            }
-            let flow = window
-                .streams
-                .get(stream)
-                .ok_or(ExchangeReceiptError::HandoffGap)?;
-            let mut earlier = false;
-            let mut found = false;
-            for unit in &flow.units {
-                if unit.range.sequence == *seq {
-                    found = matches!(unit.phase, UnitPhase::Claimed(owner) if owner == consumer);
-                    break;
-                }
-                if self.policy.order == ExchangeInputOrder::OrderedPerStream
-                    && !through[..index].contains(&(*stream, unit.range.sequence))
-                {
-                    earlier = true;
-                }
-            }
-            if !found || earlier {
-                return Err(ExchangeReceiptError::HandoffGap.into());
-            }
+        if self.policy.merging() {
+            state.check_consumer()?;
+        } else if state.gate != Gate::Open {
+            return Ok(());
         }
-        for (stream, seq) in through {
-            let flow = window.flow(*stream);
-            let index = flow
-                .units
-                .iter()
-                .position(|unit| unit.range.sequence == *seq)
-                .expect("validated claim");
-            flow.units.remove(index);
-            window.refresh_stream(*stream);
-        }
+        state
+            .window
+            .retire_handoffs(consumer, self.policy.order, through)?;
         drop(state);
         self.observable.defer_notify().arm();
+        if self.policy.merging() {
+            // Returning a claim can make a head necessary without freeing
+            // any bytes. Do not wait for another claim or announcement.
+            self.refill_for(RefillCaller::DataClaim)?;
+        }
         Ok(())
+    }
+
+    pub(super) fn resume_merge_refill(&self) -> Result<bool, ExchangeFailure> {
+        self.state().check_consumer()?;
+        self.refill_for(RefillCaller::DataContinuation)
+            .map(|progress| progress == RefillProgress::EndDataStep)
     }
 
     pub(super) fn status(&self, consumer: u64) -> (usize, usize, bool, bool) {
@@ -1120,6 +1342,9 @@ impl ExchangeReceiveEndpoint {
     /// The source operator exhausted every stream to its End.
     pub(super) fn settle_consumed(&self) -> Result<(), ExchangeFailure> {
         let mut state = self.state();
+        if self.policy.merging() {
+            state.check_consumer()?;
+        }
         let open = state.gate == Gate::Open;
         let window = &mut state.window;
         if !open || window.refused.is_some() || !window.streams.values().all(Stream::consumed) {
@@ -1190,7 +1415,7 @@ impl CustodyObligation<'_> {
         window.granted_bytes -= self.range.wire_bytes;
         window.queued_bytes += self.range.wire_bytes;
         window.ready_units += 1;
-        window.refresh_stream(self.stream);
+        window.refresh_stream(self.stream, self.endpoint.policy.order);
         if let Some(measurements) = intake.control.execution_measurements() {
             measurements.record_exchange_bytes(self.range.wire_bytes);
         }

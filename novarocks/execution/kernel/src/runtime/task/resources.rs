@@ -106,8 +106,9 @@ impl TaskExchangeEndpoints {
         }
     }
 
-    /// Close every input. This destroys queued data and decode material, so it
-    /// belongs in the job's blocking cleanup, after the source operators left.
+    /// Close the inputs still held by the Task. The endpoint skips any
+    /// queue already transferred to a retiring merge source. Destruction of
+    /// all other queued data belongs in the job's blocking cleanup.
     pub fn close(mut self, how: EndpointClose) {
         self.shut(how);
     }

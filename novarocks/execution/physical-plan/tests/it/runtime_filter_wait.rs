@@ -56,6 +56,7 @@ fn content_demand_waits_only_on_the_weighted_input() {
         edges.insert(
             *edge,
             Edge {
+                merge_keys: None,
                 id: *edge,
                 kind: EdgeKind::Stream,
                 role: OutputRole::Relational,

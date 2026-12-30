@@ -114,6 +114,8 @@ pub struct SessionOptimizerSettings {
     pub enable_table_prune_on_update: bool,
     pub enable_eliminate_agg: bool,
     pub disabled_rules: Vec<String>,
+    /// Trino's hidden switch. An absent override enables partial TopN.
+    pub use_partial_topn: Option<bool>,
     /// Session override for common-subexpression reuse (None = default true).
     pub enable_common_subexpr_reuse: Option<bool>,
     /// Session override for the RF build-side maximum size gate (bytes).
@@ -170,6 +172,7 @@ impl SessionOptimizerSettings {
         let original = OptimizerOptions::default_settings();
         let empty = Self::default();
         Self {
+            use_partial_topn: Some(true),
             enable_common_subexpr_reuse: Some(
                 original.is_enabled(crate::optimizer::cse_pass::CSE_RULE),
             ),
@@ -231,6 +234,7 @@ impl SessionOptimizerSettings {
 /// shared across logical rewrite and CBO rules; names must be unique across
 /// both rule families.
 pub(crate) struct OptimizerOptions {
+    pub(crate) topn_workers: Option<f64>,
     disabled_rules: HashSet<String>,
     /// Hard cap on each logical rewrite stage's tree-level fixed-point loop.
     pub rewrite_max_iterations: usize,
@@ -279,7 +283,33 @@ pub(crate) struct OptimizerOptions {
     pub cost_options: CostOptions,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TopNPolicy {
+    pub(crate) split: bool,
+    pub(crate) convert: bool,
+}
+
+impl Default for TopNPolicy {
+    fn default() -> Self {
+        OptimizerOptions::default_settings().topn_policy()
+    }
+}
+
+impl TopNPolicy {
+    pub(crate) fn can_convert(self, limit: Option<i64>, partition_limit: Option<usize>) -> bool {
+        self.convert
+            && super::cascades_rules::sort_limit_to_top_n::can_form_topn(limit, partition_limit)
+    }
+}
+
 impl OptimizerOptions {
+    pub(crate) fn topn_policy(&self) -> TopNPolicy {
+        TopNPolicy {
+            split: self.is_enabled("SplitTopN"),
+            convert: self.is_enabled("SortLimitToTopN") && self.is_enabled("TopNToPhysical"),
+        }
+    }
+
     pub(crate) fn default_settings() -> Self {
         Self {
             disabled_rules: HashSet::new(),
@@ -294,6 +324,7 @@ impl OptimizerOptions {
             join_reordering_strategy: JoinReorderingStrategy::default(),
             max_reordered_joins: SessionOptimizerSettings::DEFAULT_MAX_REORDERED_JOINS,
             cost_options: CostOptions::default(),
+            topn_workers: None,
         }
     }
 
@@ -312,6 +343,11 @@ impl OptimizerOptions {
         let mut opts = Self::default_settings();
         for rule_name in &settings.disabled_rules {
             opts.disable(rule_name);
+        }
+        if settings.use_partial_topn == Some(false) {
+            for name in ["SplitTopN", "PushTopNThroughSetOp", "PushTopNThroughJoin"] {
+                opts.disable(name);
+            }
         }
         if settings.enable_common_subexpr_reuse == Some(false) {
             opts.disable(crate::optimizer::cse_pass::CSE_RULE);
@@ -353,6 +389,7 @@ impl OptimizerOptions {
             .or(workers.get().map(|count| f64::from(count.get())))
         {
             profile.effective_backend_count = v;
+            opts.topn_workers = Some(v);
         }
         opts.cost_options.apply_profile(profile);
         opts

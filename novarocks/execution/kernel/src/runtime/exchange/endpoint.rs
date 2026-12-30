@@ -64,6 +64,15 @@ pub use events::ExchangeEndpointObserver;
 use factory::FactoryCore;
 pub use factory::{ExchangeEndpointFactory, ExchangeFlowSnapshot};
 
+/// The state of one merge stream whose cursor has been spent. A pending
+/// head can require publication of the current page before it can be funded.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MergeHead {
+    Ready,
+    End,
+    Pending { handoff_needed: bool },
+}
+
 /// How the execution job closes its Task's inputs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EndpointClose {
@@ -227,12 +236,40 @@ pub(in crate::runtime) struct EndpointState {
 }
 
 impl EndpointState {
+    pub(in crate::runtime) fn check_consumer(&self) -> Result<(), ExchangeFailure> {
+        if self.gate != Gate::Open {
+            return Err(super::exchange_stopped());
+        }
+        let intake = self.intake.as_ref().expect("an open endpoint has intake");
+        if let Some(failure) = intake.control.error() {
+            return Err(ExchangeFailure::Execution(failure));
+        }
+        if intake.control.is_stopped() {
+            return Err(super::exchange_stopped());
+        }
+        self.window.check_refusal()
+    }
+
     /// The intake of an open endpoint.
     pub(in crate::runtime) fn open_intake(&self) -> Option<Arc<Intake>> {
         (self.gate == Gate::Open)
             .then(|| self.intake.clone())
             .flatten()
     }
+}
+
+/// A unique transfer from the endpoint to either blocking Task cleanup or
+/// the local merge source. A copy already in flight keeps its own intake.
+struct DetachedInput {
+    queue: Window,
+    _intake: Arc<Intake>,
+}
+
+struct ClosedInput {
+    retired: DetachedInput,
+    changed: Vec<(ExchangeStreamIdentity, ExchangeStreamFacts)>,
+    copying: Option<usize>,
+    how: EndpointClose,
 }
 
 pub(in crate::runtime) enum Admission {
@@ -729,37 +766,51 @@ impl ExchangeReceiveEndpoint {
     /// Close on behalf of the Task's execution job. This may run long
     /// destructors, so it belongs in the job's blocking cleanup.
     pub fn shut(&self, how: EndpointClose) {
-        let (retired, finals, copying) = {
-            let mut state = self.state();
-            let opened = state.gate == Gate::Open;
-            if opened {
-                state.gate = match how {
-                    EndpointClose::Normal => Gate::Closed,
-                    EndpointClose::FailureStop => Gate::FailureStopped,
-                };
-            }
-            let finals = (opened && how == EndpointClose::Normal).then(|| {
-                let EndpointState { window, finals, .. } = &mut *state;
-                window.settle_finals(finals)
-            });
-            // An endpoint its node already stopped still holds its queue.
-            let retired = state
-                .intake
-                .take()
-                .map(|intake| (state.window.take_queue(), intake));
-            let copying = opened.then(|| self.preparing.load(Ordering::Acquire));
-            (retired, finals, copying)
+        let closed = self.detach(&mut self.state(), how);
+        if let Some(closed) = closed {
+            drop(self.publish_close(closed));
+        }
+    }
+
+    /// Taking the intake and queue is one decision. A prior local withdrawal
+    /// owns both already, including when the Task closes during a late copy.
+    fn detach(&self, state: &mut EndpointState, how: EndpointClose) -> Option<ClosedInput> {
+        let intake = state.intake.take()?;
+        let opened = state.gate == Gate::Open;
+        if opened {
+            state.gate = match how {
+                EndpointClose::Normal => Gate::Closed,
+                EndpointClose::FailureStop => Gate::FailureStopped,
+            };
+        }
+        let changed = if opened && how == EndpointClose::Normal {
+            state.window.settle_finals(&mut state.finals)
+        } else {
+            Vec::new()
         };
-        drop(retired);
-        if let Some(copying) = copying {
-            self.log_close(how, copying);
+        Some(ClosedInput {
+            retired: DetachedInput {
+                queue: state.window.take_queue(),
+                _intake: intake,
+            },
+            changed,
+            copying: opened.then(|| self.preparing.load(Ordering::Acquire)),
+            how,
+        })
+    }
+
+    /// Publish before releasing the first queued payload, outside the lock.
+    fn publish_close(&self, closed: ClosedInput) -> DetachedInput {
+        if let Some(copying) = closed.copying {
+            self.log_close(closed.how, copying);
         }
         self.observable.defer_notify().arm();
-        for (stream, facts) in finals.into_iter().flatten() {
+        for (stream, facts) in closed.changed {
             self.publish(stream, facts);
             #[cfg(novarocks_dev_controls)]
             self.observe_consumed(stream, facts);
         }
+        closed.retired
     }
 
     /// Stop the endpoint because its node execution ended without a normal

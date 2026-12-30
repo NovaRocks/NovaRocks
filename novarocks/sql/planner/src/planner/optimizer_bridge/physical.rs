@@ -88,13 +88,37 @@ impl BridgeCtx<'_> {
 
         let output_columns = physical_node_output_columns(node)?;
 
-        let plan = PhysicalPlanNode {
+        let mut plan = PhysicalPlanNode {
             kind,
             children,
             output_columns,
             stats: planner_stats(node),
             probe_runtime_filters: vec![],
         };
+        // A sort may only become adjacent to the limit during extraction.
+        // Honor both conversion rules and the statement's split permission.
+        let policy = node.execution_props.topn_policy;
+        if policy.split
+            && let PhysicalPlanKind::Limit(limit) = &plan.kind
+            && let [child] = plan.children.as_mut_slice()
+            && let PhysicalPlanKind::Sort(sort) = &mut child.kind
+            && policy.can_convert(limit.limit, sort.partition_limit)
+            && sort.offset.unwrap_or(0) == 0
+            && sort.analytic_partition_by.is_empty()
+            && !sort.for_window
+            && sort.topn_type.is_none()
+        {
+            plan.kind = PhysicalPlanKind::TopN(PhysicalTopNNode {
+                with_ties: limit.with_ties,
+                items: std::mem::take(&mut sort.items),
+                limit: limit.limit,
+                offset: limit.offset,
+                phase: TopNPhase::Final,
+                allow_split: true,
+                is_split: false,
+            });
+            plan.children = std::mem::take(&mut child.children);
+        }
         self.materialize_change_window_sign(node, plan)
     }
 
@@ -323,7 +347,8 @@ impl BridgeCtx<'_> {
                 limit: op.limit,
                 with_ties: op.with_ties,
                 offset: op.offset,
-                phase: map_topn_phase(op.phase),
+                phase: map_topn_phase(&op.phase),
+                allow_split: node.execution_props.topn_policy.split,
                 is_split: op.is_split,
             })),
             Operator::PhysicalHashAggregate(op) => {
@@ -911,10 +936,11 @@ fn map_agg_mode(mode: crate::optimizer::operator::AggMode) -> AggMode {
     }
 }
 
-fn map_topn_phase(phase: crate::optimizer::operator::TopNPhase) -> TopNPhase {
+fn map_topn_phase(phase: &crate::optimizer::operator::TopNPhase) -> TopNPhase {
     use crate::optimizer::operator::TopNPhase as O;
     match phase {
         O::Partial => TopNPhase::Partial,
+        O::Local { .. } => TopNPhase::Local,
         O::Final => TopNPhase::Final,
     }
 }
@@ -1315,6 +1341,7 @@ mod tests {
             explain_stats: Default::default(),
             output_columns: vec![],
             execution_props: PlanExecutionProps {
+                topn_policy: Default::default(),
                 output_property: PhysicalPropertySet::gather(),
                 child_output_properties: vec![],
                 join_distribution: None,
@@ -1367,6 +1394,73 @@ mod tests {
             })),
             Arc::new(ScalarArena::new()),
         )
+    }
+
+    #[test]
+    fn bridge_keeps_local_candidates_distinct_and_honors_normalization_policy() {
+        use crate::optimizer::operator::{LimitOp, SortOp, TopNOp, TopNPhase as Phase};
+        let control = crate::optimizer::test_optimizer_control();
+        let mut local = base_node(Operator::PhysicalTopN(TopNOp {
+            with_ties: false,
+            items: vec![],
+            limit: Some(4),
+            offset: Some(0),
+            phase: Phase::Local {
+                required: Default::default(),
+            },
+            is_split: false,
+        }));
+        local.children.push(raw_values_node());
+        local.execution_props.topn_policy.split = false;
+        let local = attach_arena(local, Arc::new(ScalarArena::new()));
+        let plan = materialize_physical_plan(&local, control).unwrap();
+        assert!(matches!(
+            plan.kind,
+            PhysicalPlanKind::TopN(PhysicalTopNNode {
+                phase: TopNPhase::Local,
+                allow_split: false,
+                ..
+            })
+        ));
+        for split in [true, false] {
+            for convert in [true, false] {
+                let mut sort = base_node(Operator::PhysicalSort(SortOp {
+                    items: vec![],
+                    analytic_partition_exprs: vec![],
+                    partition_limit: None,
+                    topn_type: None,
+                }));
+                sort.children.push(raw_values_node());
+                let mut limit = base_node(Operator::PhysicalLimit(LimitOp {
+                    with_ties: false,
+                    requires_order: true,
+                    limit: Some(2),
+                    offset: Some(2),
+                }));
+                limit.execution_props.topn_policy.split = split;
+                limit.execution_props.topn_policy.convert = convert;
+                limit.children.push(sort);
+                let limit = attach_arena(limit, Arc::new(ScalarArena::new()));
+                let plan = materialize_physical_plan(&limit, control).unwrap();
+                if split && convert {
+                    assert!(matches!(
+                        plan.kind,
+                        PhysicalPlanKind::TopN(PhysicalTopNNode {
+                            phase: TopNPhase::Final,
+                            allow_split: true,
+                            is_split: false,
+                            limit: Some(2),
+                            offset: Some(2),
+                            ..
+                        })
+                    ));
+                    assert!(matches!(plan.children[0].kind, PhysicalPlanKind::Values(_)));
+                } else {
+                    assert!(matches!(plan.kind, PhysicalPlanKind::Limit(_)));
+                    assert!(matches!(plan.children[0].kind, PhysicalPlanKind::Sort(_)));
+                }
+            }
+        }
     }
 
     #[test]

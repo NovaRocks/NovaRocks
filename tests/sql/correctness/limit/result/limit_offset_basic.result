@@ -97,3 +97,9 @@ _col0
 -- types	bigint
 _col0
 7
+
+-- query 26
+-- types	varchar	bigint
+region	n
+AFRICA	2
+AUS	2

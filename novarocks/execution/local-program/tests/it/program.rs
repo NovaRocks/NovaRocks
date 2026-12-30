@@ -860,3 +860,67 @@ fn compile_program_stream_sink_uses_same_control_and_exact_projected_layout() {
         assert_eq!(*control.trace.lock().unwrap(), trace);
     }
 }
+
+#[test]
+fn merging_exchange_requires_a_single_relational_stream_with_bound_keys() {
+    let check = |order, role, single, has_key| {
+        let (_, layout) = values();
+        let id = ProgramNodeId::new(0);
+        let units = read_units(&layout);
+        let source = ProgramNode::new_local(
+            id,
+            vec![],
+            ProgramNodeKind::ExchangeSource {
+                runtime_filters: vec![].into(),
+                hash_partition_exprs: vec![],
+            },
+            layout.clone(),
+        )
+        .with_stream(ProgramStream {
+            single,
+            hash_slots: vec![],
+            ordering: if has_key {
+                vec![StreamOrderingKey {
+                    slot: layout.slots()[0],
+                    ascending: false,
+                    nulls_first: false,
+                }]
+            } else {
+                vec![]
+            },
+        });
+        let requirements = BindingRequirements::try_new(vec![
+            BindingRequirement::ExchangeInput {
+                order,
+                role,
+                delivery: novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain,
+                node: id,
+                layout: layout.clone(),
+            },
+            BindingRequirement::ResultSink { layout },
+        ])
+        .unwrap();
+        LocalProgramGraph::try_new_with_sink(
+            vec![source],
+            id,
+            &units,
+            profile(),
+            requirements,
+            Some(StaticSinkProgram::Result),
+        )
+    };
+    let merge = ExchangeInputOrder::MergeSorted;
+    let relational = ProgramOutputRole::Relational;
+    check(merge, relational, true, true).unwrap();
+    for (order, role, single, keys) in [
+        (merge, relational, true, false),
+        (merge, relational, false, true),
+        (merge, ProgramOutputRole::WriterResults, true, true),
+        (ExchangeInputOrder::Unordered, relational, true, true),
+    ] {
+        assert!(matches!(
+            check(order, role, single, keys),
+            Err(LocalProgramError::InvalidRequirement)
+        ));
+    }
+}
