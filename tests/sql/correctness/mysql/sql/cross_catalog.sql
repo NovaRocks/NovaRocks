@@ -63,3 +63,30 @@ SELECT paid_count, customer_id + 100 FROM ice_rest.${case_db}.published;
 -- query 10
 -- @mysql_native={"op":"read","db":"case","role":"observer","columns":["customer_id","paid_count"],"rows":[["17","3"],["23","2"],["117","3"],["123","2"]]}
 SELECT customer_id, paid_count FROM customer_totals ORDER BY customer_id;
+
+-- query 11
+-- @mysql_native={"op":"prepare","db":"case","role":"setup"}
+CREATE TABLE top_customers (shop_id INT, customer_id INT, paid_count INT, PRIMARY KEY (shop_id,customer_id));
+INSERT INTO top_customers VALUES (1,17,3), (2,17,5);
+
+-- query 12
+-- @expect_update_count=2
+CREATE TABLE ice_rest.${case_db}.daily_counts AS
+SELECT * FROM (VALUES (1,17,4), (1,23,2)) AS s(shop_id,customer_id,paid_count);
+
+-- query 13
+-- @expect_update_count=NULL
+SET SESSION mysql.non_transactional_merge = true;
+
+-- query 14
+-- @expect_update_count=2
+MERGE INTO mysql.${mysql_db}.top_customers t
+USING ice_rest.${case_db}.daily_counts s
+ON t.shop_id = s.shop_id AND t.customer_id = s.customer_id
+WHEN MATCHED THEN UPDATE SET paid_count = s.paid_count
+WHEN NOT MATCHED THEN INSERT (shop_id,customer_id,paid_count)
+VALUES (s.shop_id,s.customer_id,s.paid_count);
+
+-- query 15
+-- @mysql_native={"op":"read","db":"case","role":"observer","columns":["shop_id","customer_id","paid_count"],"rows":[["1","17","4"],["1","23","2"],["2","17","5"]]}
+SELECT shop_id, customer_id, paid_count FROM top_customers ORDER BY shop_id, customer_id;

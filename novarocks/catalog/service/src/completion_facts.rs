@@ -254,7 +254,8 @@ impl<V: CatalogViews> CatalogFactPort for CoordinatorCatalogFacts<V> {
                 .scope
                 .query_local_overlays
                 .iter()
-                .find_map(|overlay| overlay.mutation_access(read));
+                .find_map(|overlay| overlay.checked_mutation_access(read))
+                .transpose()?;
             check_access_record(
                 self.scope.access.connector_context().stop(),
                 &access,

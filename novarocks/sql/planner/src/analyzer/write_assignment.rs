@@ -348,7 +348,9 @@ impl super::AnalyzerContext<'_> {
         let merge = assignments
             .merge
             .as_ref()
-            .map(|(layout, clauses)| self.merge_inputs(&query, layout, clauses))
+            .map(|(layout, clauses, send_old_row)| {
+                self.merge_inputs(&query, layout, clauses, *send_old_row)
+            })
             .transpose()?;
         let alias = "__nr_write_source";
         for (ordinal, field) in original.iter().enumerate() {

@@ -56,7 +56,7 @@ pub(in crate::read) enum Agg {
     VarPopulation,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(in crate::read) enum Op {
+pub(crate) enum Op {
     Eq,
     Ne,
     Lt,

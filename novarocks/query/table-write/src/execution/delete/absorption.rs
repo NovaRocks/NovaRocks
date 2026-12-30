@@ -133,63 +133,13 @@ async fn prove_delete_path(
     if statement.target.branch_is_explicit() {
         return Ok(decision);
     }
-    let execution = context.execution();
-    let capacity = execution
-        .result_capacity()
-        .cloned()
-        .ok_or_else(|| "DELETE predicate probe has no original result capacity".to_owned())?;
-    let bindings = Arc::new(WriteBindings::try_new()?);
-    let overlay = original_target_overlay(target, original)?.with_target_policies(policies);
-    let control =
-        novarocks_query::preparation::planning::sql_compile_control_from_execution(execution);
-    let scope = WriteScope::binding_only(
-        execution.view_owners(),
-        Arc::clone(&bindings),
-        connector.clone(),
-        context.session().current_catalog(),
-        capacity.scope(),
-        capacity.clone(),
+    let (probe, bindings) = command_predicate(
+        state, target, original, predicate, policies, context, connector, facts,
     )
-    .map_err(|error| error.to_string())?
-    .with_query_local_overlays(vec![overlay])
-    .with_snapshot_planning_owned(control.clone(), execution.cancellation().clone());
+    .await?;
+    let execution = context.execution();
     let session = connector_session(connector)?;
-    facts.install(
-        scope,
-        session.clone(),
-        Arc::clone(execution.session_property_inputs()),
-    )?;
-
-    let cpu = crate::execution::planning_cpu::WritePlanningCpu::new(state, execution)?;
-    let target = target.clone();
-    let predicate = predicate.clone();
-    let (bound, ()) = cpu
-        .bind(
-            state,
-            execution,
-            &bindings,
-            facts,
-            SqlSessionContext {
-                sql_semantics: execution.sql_semantics().clone(),
-                current_catalog: context.session().current_catalog().map(str::to_owned),
-                current_database: context.session().current_database().to_owned(),
-                optimizer_settings: execution.optimizer_settings().clone(),
-            },
-            SqlCompileIntent::IcebergWrite {
-                root_distribution: RootDistributionRequirement::Any,
-            },
-            true,
-            move |_| Ok((predicate_query(&target, Some((*predicate).clone()))?, ())),
-            |_, _| Ok(None),
-        )
-        .await?;
-    cpu.publish_references(&bound);
     let planning = async {
-        let probe = cpu
-            .run("delete_probe", move |control| {
-                bound.plan()?.probe_delete_absorption(&control)
-            })
-            .await?;
         if decision.snapshot_id.is_none() {
             decision.path = DeletePath::Empty;
             return Ok(decision);
@@ -315,4 +265,79 @@ fn project_connector_error(error: connector_read_facts::ConnectorReadError) -> D
         Ok(cause) => DmlExecutionError::Compilation(cause),
         Err(error) => error.to_string().into(),
     }
+}
+
+pub(crate) async fn command_predicate(
+    state: &DmlExecutionKernel,
+    target: &ResolvedTableTarget,
+    original: &ConnectorWriteTargetBinding,
+    predicate: &ast::Expr,
+    policies: novarocks_sql::compiler::RelationPolicyFacts,
+    context: &RequestContext,
+    connector: &ConnectorRequestContext,
+    facts: &WriteSource,
+) -> Result<(DeleteAbsorption, Arc<WriteBindings>), DmlExecutionError> {
+    let execution = context.execution();
+    let capacity = execution
+        .result_capacity()
+        .cloned()
+        .ok_or_else(|| "DELETE predicate probe has no original result capacity".to_owned())?;
+    let bindings = Arc::new(WriteBindings::try_new()?);
+    let overlay = original_target_overlay(target, original)?.with_target_policies(policies);
+    let control =
+        novarocks_query::preparation::planning::sql_compile_control_from_execution(execution);
+    let scope = WriteScope::binding_only(
+        execution.view_owners(),
+        Arc::clone(&bindings),
+        connector.clone(),
+        context.session().current_catalog(),
+        capacity.scope(),
+        capacity.clone(),
+    )
+    .map_err(|error| error.to_string())?
+    .with_query_local_overlays(vec![overlay])
+    .with_snapshot_planning_owned(control.clone(), execution.cancellation().clone());
+    let session = connector_session(connector)?;
+    facts.install(
+        scope,
+        session.clone(),
+        Arc::clone(execution.session_property_inputs()),
+    )?;
+
+    let cpu = crate::execution::planning_cpu::WritePlanningCpu::new(state, execution)?;
+    let target = target.clone();
+    let predicate = predicate.clone();
+    let (bound, ()) = cpu
+        .bind(
+            state,
+            execution,
+            &bindings,
+            facts,
+            SqlSessionContext {
+                sql_semantics: execution.sql_semantics().clone(),
+                current_catalog: context.session().current_catalog().map(str::to_owned),
+                current_database: context.session().current_database().to_owned(),
+                optimizer_settings: execution.optimizer_settings().clone(),
+            },
+            SqlCompileIntent::IcebergWrite {
+                root_distribution: RootDistributionRequirement::Any,
+            },
+            true,
+            move |_| Ok((predicate_query(&target, Some(predicate))?, ())),
+            |_, _| Ok(None),
+        )
+        .await?;
+    cpu.publish_references(&bound);
+    let planning = async {
+        let probe = cpu
+            .run("delete_probe", move |control| {
+                bound.plan()?.probe_delete_absorption(&control)
+            })
+            .await?;
+        Ok::<_, DmlExecutionError>((probe, bindings))
+    };
+    execution
+        .cancellation()
+        .within_planning_limit(planning, DmlExecutionError::from_compile)
+        .await
 }

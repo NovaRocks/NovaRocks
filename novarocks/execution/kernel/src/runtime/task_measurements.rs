@@ -26,7 +26,7 @@ use std::time::Instant;
 // best-effort and stays independent of the user-selected profile cadence.
 const SAMPLE_INTERVAL_NS: i64 = 100_000_000;
 
-use novarocks_connector_api::connector::ConnectorIoBytes;
+use novarocks_connector_api::connector::{ConnectorIoBytes, write_stack::ConnectorWriteEffects};
 use novarocks_execution_types::{
     FINAL_TASK_INFO_MAX_OPERATORS, OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStats,
     PlanNodeId, SAFE_DETAIL_MAX_BYTES, SafeDetail, TaskExecutionCounters, TaskResourceFacts,
@@ -42,6 +42,7 @@ pub struct TaskExecutionMeasurements {
     cpu_readings: OnceLock<Mutex<std::collections::VecDeque<Option<u64>>>>,
     physical_input: ConnectorIoBytes,
     physical_written: ConnectorIoBytes,
+    write_effects: OnceLock<ConnectorWriteEffects>,
     last_sample_ns: AtomicI64,
     operators: Mutex<TaskOperators>,
     multicast_sink: OnceLock<PlanNodeId>,
@@ -62,6 +63,7 @@ impl Default for TaskExecutionMeasurements {
             cpu_readings: OnceLock::new(),
             physical_input: ConnectorIoBytes::default(),
             physical_written: ConnectorIoBytes::default(),
+            write_effects: OnceLock::new(),
             last_sample_ns: AtomicI64::new(-SAMPLE_INTERVAL_NS),
             operators: Mutex::new(TaskOperators::default()),
             multicast_sink: OnceLock::new(),
@@ -247,6 +249,12 @@ impl TaskExecutionMeasurements {
         self.physical_written.clone()
     }
 
+    pub fn write_effects(&self) -> ConnectorWriteEffects {
+        self.write_effects
+            .get_or_init(ConnectorWriteEffects::default)
+            .clone()
+    }
+
     pub fn snapshot(&self) -> TaskExecutionCounters {
         let mut counters = {
             let live = self.counters.lock().expect("Task execution counters");
@@ -261,6 +269,11 @@ impl TaskExecutionMeasurements {
         counters.physical_input_read_nanos = self.physical_input.read_nanos();
         counters.physical_input_rows = self.physical_input.rows();
         counters.physical_written_bytes = self.physical_written.snapshot();
+        if let Some(effects) = self.write_effects.get() {
+            let (committed, unknown) = effects.snapshot();
+            counters.committed_write_rows = Some(committed);
+            counters.unknown_write_rows = Some(unknown);
+        }
         counters
     }
 

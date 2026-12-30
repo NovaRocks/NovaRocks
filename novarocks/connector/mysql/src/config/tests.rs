@@ -133,7 +133,8 @@ pub(crate) fn column(kind: &str, declaration: &str) -> ColumnFacts {
         collation: None,
         nullable: false,
         comment: None,
-        key: String::new(),
+        primary_key_ordinal: None,
+        locator: None,
     }
 }
 #[test]
@@ -186,6 +187,45 @@ fn preserve_unsigned_bounds_and_nullable_conversion() {
         .unwrap();
     assert_eq!(forced.mapping.read, crate::Conversion::ToVarchar);
     assert!(forced.mapping.write.is_none());
+}
+
+#[test]
+fn write_switches_are_independent_and_statement_local() {
+    use novarocks_connector_types::ConnectorValue as V;
+    let defaults = parse(&[]).unwrap();
+    assert!(!defaults.non_transactional_insert(None).unwrap());
+    assert!(!defaults.non_transactional_merge(None).unwrap());
+    for (insert, merge) in [(false, false), (false, true), (true, false), (true, true)] {
+        let config = parse(&[
+            (
+                "insert.non-transactional-insert.enabled",
+                if insert { "true" } else { "false" },
+            ),
+            (
+                "merge.non-transactional-merge.enabled",
+                if merge { "true" } else { "false" },
+            ),
+        ])
+        .unwrap();
+        let session = ConnectorSession::try_new("q", "u", "UTC", "en", std::time::UNIX_EPOCH)
+            .unwrap()
+            .try_with_properties(BTreeMap::from([
+                ("non_transactional_insert".into(), V::Boolean(!insert)),
+                ("non_transactional_merge".into(), V::Boolean(!merge)),
+            ]))
+            .unwrap();
+        assert_eq!(
+            config.non_transactional_insert(Some(&session)).unwrap(),
+            !insert
+        );
+        assert_eq!(
+            config.non_transactional_merge(Some(&session)).unwrap(),
+            !merge
+        );
+        assert_eq!(config.non_transactional_insert(None).unwrap(), insert);
+        assert_eq!(config.non_transactional_merge(None).unwrap(), merge);
+    }
+    assert!(parse(&[("merge.non-transactional-merge.enabled", "yes")]).is_err());
 }
 
 #[test]

@@ -433,6 +433,7 @@ impl ConnectorMutationMatchContract {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum ConnectorRowMutationStrategy {
+    PrimaryKey,
     PositionDelete,
     DeletionVector,
     MergeOnRead,

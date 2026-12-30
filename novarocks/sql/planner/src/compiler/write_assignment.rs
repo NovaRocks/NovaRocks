@@ -102,6 +102,7 @@ pub struct SqlWriteAssignments {
     pub(crate) merge: Option<(
         crate::planning::dml::DmlMatchLayout,
         Vec<crate::planning::dml::DmlMergeClause>,
+        bool,
     )>,
     pub(crate) insert_source: bool,
     pub(crate) insert_policy: Option<std::sync::Arc<SqlInsertPolicy>>,
@@ -131,8 +132,9 @@ impl SqlWriteAssignments {
         mut self,
         layout: crate::planning::dml::DmlMatchLayout,
         clauses: Vec<crate::planning::dml::DmlMergeClause>,
+        send_old_row: bool,
     ) -> Self {
-        self.merge = Some((layout, clauses));
+        self.merge = Some((layout, clauses, send_old_row));
         self
     }
     /// The original UPDATE/MERGE source projects complete SET/INSERT sites

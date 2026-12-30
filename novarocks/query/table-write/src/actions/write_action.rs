@@ -410,6 +410,13 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
             }
         }
         if self.selected.is_none() {
+            if self
+                .session()
+                .is_some_and(|s| s.targets().iter().any(|t| t.allows_early_effects()))
+                && let Some(decision) = cancellation.decision()
+            {
+                decision.allow_early_writes();
+            }
             match self.poll_computation(owner, cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Err(error)) => self.fail(error),

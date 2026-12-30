@@ -222,18 +222,57 @@ impl TruncateEngine for DmlExecutionKernel {
                 plan_connector_failure(error)
             }
         })?;
-        if target.connector_name.as_str() != "iceberg" {
-            return Err(plan_string_failure(format!(
-                "TRUNCATE TABLE only supports iceberg tables: {}.{}",
-                target.namespace, target.table
-            )));
-        }
         let connector_context = self
             .connector_request_context_for_execution(
                 request.query_options.as_ref(),
                 &request.execution,
             )
             .map_err(plan_string_failure)?;
+        let pin = novarocks_catalog::connector::acquire_metadata_planning_pin(
+            self.connector_control().as_ref(),
+            &target.catalog,
+        )
+        .map_err(|e| plan_string_failure(e.to_string()))?;
+        let write = pin
+            .derive_write_lease()
+            .map_err(|e| plan_string_failure(e.to_string()))?;
+        if write.keyed_dml().is_some() {
+            let stack = self
+                .connector_control_host()
+                .acquire_exact_write_stack(pin.control_runtime_id())
+                .map_err(plan_connector_failure)?;
+            let profile = stack
+                .session()
+                .io_profile()
+                .map_err(plan_connector_failure)?;
+            let capacity = request
+                .execution
+                .result_capacity()
+                .ok_or_else(|| plan_string_failure("TRUNCATE requires a result capacity".into()))?;
+            let bytes = profile.geometry().metadata_bytes().get();
+            let io = novarocks_query::io_admission::MetadataIoAdmission::new(
+                capacity.root_scope().clone(),
+                profile,
+                bytes,
+            )
+            .map_err(|e| plan_string_failure(e.to_string()))?;
+            return Ok(PreparedTruncate {
+                facts: TruncatePlanFacts {
+                    catalog: target.catalog.clone(),
+                    namespace: target.namespace.clone(),
+                    table: target.table.clone(),
+                    target_ref: "main".into(),
+                },
+                handle: Arc::new(RemoteTruncate {
+                    kernel: self.clone(),
+                    target,
+                    pin,
+                    write,
+                    context: connector_context.with_io_admission(io.clone()),
+                    io,
+                }),
+            });
+        }
         let catalog_name =
             novarocks_connector_types::CatalogName::parse(&target.catalog).map_err(|error| {
                 plan_string_failure(format!(
@@ -498,6 +537,77 @@ fn contract_outcome(
             message: message.into(),
         },
         send_state,
+    }
+}
+
+pub(crate) struct RemoteTruncate {
+    kernel: DmlExecutionKernel,
+    target: novarocks_catalog::resolver::ResolvedTableTarget,
+    pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
+    write: novarocks_connector_api::connector::ConnectorWrite,
+    context: novarocks_connector_api::connector::ConnectorRequestContext,
+    io: Arc<novarocks_query::io_admission::MetadataIoAdmission>,
+}
+
+impl TruncatePrepared for RemoteTruncate {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+impl RemoteTruncate {
+    pub(crate) async fn execute(
+        &self,
+        owner: &novarocks_query::cancellation::deadlines::StatementContext,
+    ) -> Result<(), novarocks_query::session_error::QueryServiceError> {
+        use novarocks_connector_api::connector::keyed_dml::{CommandChoice, TableCommand};
+        use novarocks_query::session_error::QueryServiceError;
+        use std::task::Poll;
+        let failure = |e| QueryServiceError::from_failure_cause(SharedFailureCause::new(e));
+        let operation = async {
+            let original = super::mutation_match_read::load_row_mutation_target(
+                &self.target,
+                self.pin.clone(),
+                &self.context,
+            )
+            .await
+            .map_err(|error| {
+                novarocks_query::command_result::routed_execution_service_error(
+                    crate::actions::dml_result::<()>(Err(error.into_dml_error(None))).unwrap_err(),
+                )
+            })?;
+            self.kernel.protection().check_admitted(
+                &self.pin,
+                &self.target,
+                crate::protection::WriteMutation::Truncate,
+                original.metadata(),
+                self.context.clone(),
+            )?;
+            match self
+                .write
+                .keyed_dml()
+                .expect("pinned command owner")
+                .command(original.metadata(), TableCommand::Truncate, &self.context)
+                .await
+                .map_err(failure)?
+            {
+                CommandChoice::NoCount => Ok(()),
+                _ => Err(failure(ConnectorError::new(
+                    ConnectorErrorKind::CorruptData,
+                    "TRUNCATE requires a complete command without a row count",
+                ))),
+            }
+        };
+        let mut operation = std::pin::pin!(operation);
+        let result = std::future::poll_fn(|cx| match self.io.poll_progress(owner, cx) {
+            Ok(false) => Poll::Pending,
+            Ok(true) => operation.as_mut().poll(cx),
+            Err(e) => Poll::Ready(Err(
+                novarocks_query::statement_computation::statement_work_error(e),
+            )),
+        })
+        .await;
+        let closed = std::future::poll_fn(|cx| self.io.poll_quiescent(owner, cx)).await;
+        result.and(closed.map_err(novarocks_query::statement_computation::statement_work_error))
     }
 }
 

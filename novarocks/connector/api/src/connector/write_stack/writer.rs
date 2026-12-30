@@ -20,11 +20,11 @@
 //! One driver's asynchronous owner task exclusively owns exactly one
 //! [`ConnectorBatchWriter`] for its whole lifetime: it opens it, appends to it,
 //! and either finishes or aborts it. No writer is shared between drivers, so
-//! the append path holds no cross-driver lock and there is no "last driver
-//! finishes" protocol.
+//! no driver waits for another writer to finish. Early-effect writers share
+//! only short synchronous updates to their Task's effect totals.
 
 use std::num::NonZeroU32;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use arrow_array::RecordBatch;
 use arrow_schema::SchemaRef;
@@ -146,6 +146,71 @@ impl ConnectorPreparedWriter {
     }
 }
 
+/// The Task retains this evidence independently of the driver, its connection,
+/// and its success fragments. One snapshot covers all writers of this Task.
+#[derive(Clone, Default)]
+pub struct ConnectorWriteEffects(Arc<Mutex<WriteEffects>>);
+
+#[derive(Default)]
+struct WriteEffects {
+    committed: u64,
+    unknown: u128,
+}
+
+impl ConnectorWriteEffects {
+    /// Register a possible externally visible write before polling the send.
+    /// Staging a private artifact does not affect the destination.
+    pub fn begin(&self, rows: u64) -> ConnectorPendingWrite {
+        let mut state = self.0.lock().expect("Task write effects");
+        state.unknown += u128::from(rows);
+        ConnectorPendingWrite {
+            effects: self.clone(),
+            rows,
+        }
+    }
+
+    /// Confirmed affected rows and rows whose outcome is still unknown.
+    pub fn snapshot(&self) -> (u64, u64) {
+        let state = self.0.lock().expect("Task write effects");
+        (
+            state.committed,
+            u64::try_from(state.unknown).unwrap_or(u64::MAX),
+        )
+    }
+}
+
+/// Each send may be settled once. Dropping the future on cancellation or
+/// connection loss leaves its full unresolved range in the Task.
+#[must_use = "leave the send unresolved only when its effect is unknown"]
+pub struct ConnectorPendingWrite {
+    effects: ConnectorWriteEffects,
+    rows: u64,
+}
+
+impl ConnectorPendingWrite {
+    /// Register another execution owned by the same transaction before sending it.
+    pub fn extend(&mut self, rows: u64) {
+        let mut state = self.effects.0.lock().expect("Task write effects");
+        state.unknown += u128::from(rows);
+        self.rows += rows;
+    }
+
+    pub fn committed(self, affected: u64) {
+        self.partial(affected, 0);
+    }
+
+    pub fn rolled_back(self) {
+        self.partial(0, 0);
+    }
+
+    /// Resolve the known portion, keeping only the uncertain part outstanding.
+    pub fn partial(self, committed: u64, unknown: u64) {
+        let mut state = self.effects.0.lock().expect("Task write effects");
+        state.unknown -= u128::from(self.rows - unknown);
+        state.committed = state.committed.saturating_add(committed);
+    }
+}
+
 /// Everything one driver needs to open its own writer.
 pub struct ConnectorOpenWriterRequest {
     pub prepared: ConnectorPreparedWriter,
@@ -171,10 +236,12 @@ pub trait ConnectorPreparedWriterFinish: Send {
 ///
 /// Every lifecycle future is polled by the writer's single-owner I/O task, never
 /// by the driver. `finish` returns zero or more independent commit fragments — one per written
-/// artifact — instead of a single opaque report document. A writer that fails
-/// any step must leave the destination unpublished. A shared staging table
-/// may contain committed batches. Its coordinator owns both cleanup and
-/// publication, and only imports rows from confirmed writer fragments.
+/// artifact — instead of a single opaque report document. By default a failure
+/// leaves the destination unpublished. The coordinator owns staging cleanup
+/// and only imports rows from confirmed fragments. An explicitly admitted
+/// early-effect target can commit batches before finish. Those writers record
+/// possible and confirmed changes in the original Task before relinquishing
+/// control. A missing fragment never proves that no such change took place.
 #[async_trait::async_trait]
 pub trait ConnectorBatchWriter: Send {
     async fn append(&mut self, batch: RecordBatch) -> Result<(), ConnectorError>;
@@ -267,4 +334,27 @@ pub trait ConnectorWriteExecutionFactory: Send + Sync {
         &self,
         properties: &crate::connector::CatalogProperties,
     ) -> Result<Arc<dyn ConnectorWriteExecution>, ConnectorError>;
+}
+
+#[cfg(test)]
+mod effect_tests {
+    use super::ConnectorWriteEffects;
+
+    #[test]
+    fn write_effects_keep_committed_and_uncertain_rows_without_a_fragment() {
+        let task = ConnectorWriteEffects::default();
+        let a = task.clone();
+        let b = task.clone();
+        a.begin(6).committed(5);
+        let mut first = a.begin(1);
+        first.extend(2);
+        let second = b.begin(4);
+        assert_eq!(task.snapshot(), (5, 7));
+        first.rolled_back();
+        second.partial(2, 1);
+        assert_eq!(task.snapshot(), (7, 1));
+        drop(b.begin(2));
+        drop((a, b));
+        assert_eq!(task.snapshot(), (7, 3));
+    }
 }

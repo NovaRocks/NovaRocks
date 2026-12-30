@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Visible-target CTAS. A failed stage must settle the destination it created.
+//! CTAS publishes by importing into a visible target or renaming a private table.
 use super::*;
 use ConnectorMetadataCleanupResponsibility as Cleanup;
 use ConnectorMutationFailure as Problem;
@@ -34,6 +34,35 @@ use std::{
     task::{Context, Poll},
 };
 
+fn create_statements(
+    stage: &Stage,
+    mut columns: Vec<ConnectorColumnDefinition>,
+    properties: &[(Arc<str>, DdlPropertyValue)],
+    comment: Option<&str>,
+) -> Result<(String, Option<String>)> {
+    let ddl = |name: &str, columns: &[ConnectorColumnDefinition]| {
+        crate::ddl::create_table_sql(&stage.schema, name, columns, properties, comment)
+    };
+    let first = ddl(stage.created_name(), &columns)?;
+    if stage.rename {
+        return Ok((first, None));
+    }
+    columns.push(ConnectorColumnDefinition {
+        name: stage.id.clone().into(),
+        data_type: ConnectorDataType::BigInt,
+        nullable: true,
+        default: None,
+    });
+    Ok((first, Some(ddl(&stage.temp, &columns)?)))
+}
+
+fn target_exists() -> Problem {
+    Problem::new(
+        ConnectorMutationFailureKind::AlreadyExists,
+        "MySQL CTAS target already exists",
+    )
+}
+
 impl Control {
     async fn prepare_target(&self, r: ConnectorStagedCreatePrepareRequest) -> Result<Prepared> {
         let ConnectorStagedCreateMode::OrdinaryTyped { storage } = r.mode else {
@@ -47,25 +76,13 @@ impl Control {
             .iter()
             .map(|c| c.name.to_string())
             .collect::<Vec<_>>();
-        let stage = Stage::new(schema, target, names.clone(), &names);
-        let mut columns = r.columns;
-        let ddl = |name: &str, columns: &[ConnectorColumnDefinition]| {
-            crate::ddl::create_table_sql(
-                &stage.schema,
-                name,
-                columns,
-                storage.properties(),
-                storage.comment(),
-            )
-        };
-        let destination = ddl(&stage.target, &columns)?;
-        columns.push(ConnectorColumnDefinition {
-            name: stage.id.clone().into(),
-            data_type: ConnectorDataType::BigInt,
-            nullable: true,
-            default: None,
-        });
-        let staging = ddl(&stage.temp, &columns)?;
+        let mut stage = Stage::new(schema, target, names.clone(), &names);
+        stage.rename = self
+            .catalog
+            .config
+            .non_transactional_insert(lookup.session.as_ref())?;
+        let (first, staging) =
+            create_statements(&stage, r.columns, storage.properties(), storage.comment())?;
         let handle =
             ConnectorStagedTableHandle::try_new(r.owner.clone(), r.operation_id, stage.encode()?)?;
         let receipt = Receipt::try_new(
@@ -73,24 +90,27 @@ impl Control {
             r.operation_id,
             Phase::Prepared,
             ExternalMutationEffect::Applied,
-            stage.target.clone().into(),
-        )?
-        .with_visible_target();
-        if let Err(e) = create(&self.catalog, &r.context, &destination).await {
+            stage.created_name().to_owned().into(),
+        )?;
+        let receipt = if stage.rename {
+            receipt
+        } else {
+            receipt.with_visible_target()
+        };
+        if let Err(e) = create(&self.catalog, &r.context, &first).await {
             return Ok(match e {
-                crate::Failure::Rejected { code: 1050, .. } => Prepared::Conflict {
-                    failure: Problem::new(
-                        ConnectorMutationFailureKind::AlreadyExists,
-                        "MySQL CTAS target already exists",
-                    ),
-                },
+                crate::Failure::Rejected { code: 1050, .. } if !stage.rename => {
+                    Prepared::Conflict {
+                        failure: target_exists(),
+                    }
+                }
                 other if stage::unknown(&other) => Prepared::CommitUnknown {
                     failure: Problem::from_connector(remote(other)),
                     evidence: evidence(
                         self,
                         r.operation_id,
                         "staged-create-prepare",
-                        &stage.target,
+                        stage.created_name(),
                     )?,
                 },
                 other => Prepared::KnownUncommitted {
@@ -102,7 +122,9 @@ impl Control {
             .lock()
             .expect("MySQL CTAS")
             .insert(r.operation_id);
-        if let Err(e) = create(&self.catalog, &r.context, &staging).await {
+        if let Some(staging) = staging
+            && let Err(e) = create(&self.catalog, &r.context, &staging).await
+        {
             let outcome = Stage::drop_one(
                 &self.catalog,
                 &r.context,
@@ -154,20 +176,73 @@ impl Control {
             ExternalMutationEffect::Applied,
             stage.target.clone().into(),
         )?;
-        let result = stage
-            .publish(self, &r.context, r.operation_id, ids, Some(sent))
-            .await?;
+        let outcome = if stage.rename {
+            self.rename_target(&stage, &r, receipt, sent).await?
+        } else {
+            match stage
+                .publish(self, &r.context, r.operation_id, ids, Some(sent))
+                .await?
+            {
+                Imported::Applied(n, finalization) => Published::Applied {
+                    receipt: receipt.with_affected_rows(n),
+                    finalization,
+                },
+                Imported::Refused(failure, cleanup) => {
+                    Published::KnownUncommitted { failure, cleanup }
+                }
+                Imported::Unknown(failure, evidence) => {
+                    Published::CommitUnknown { failure, evidence }
+                }
+            }
+        };
         self.active
             .lock()
             .expect("MySQL CTAS")
             .remove(&r.handle.operation_id());
-        Ok(match result {
-            Imported::Applied(n, finalization) => Published::Applied {
-                receipt: receipt.with_affected_rows(n),
-                finalization,
+        Ok(outcome)
+    }
+
+    async fn rename_target(
+        &self,
+        stage: &Stage,
+        r: &ConnectorStagedCreatePublishRequest,
+        receipt: Receipt,
+        sent: &AtomicBool,
+    ) -> Result<Published> {
+        let outcome = stage::send(
+            &self.catalog,
+            &stage.rename_sql(),
+            vec![],
+            &r.context,
+            Some(sent),
+            stage::Command::Stage,
+        )
+        .await;
+        self.catalog.invalidate();
+        Ok(match outcome {
+            // The sealed write supplies the row count. RENAME reports DDL counts.
+            Ok(_) => Published::Applied {
+                receipt,
+                finalization: Complete,
             },
-            Imported::Refused(failure, cleanup) => Published::KnownUncommitted { failure, cleanup },
-            Imported::Unknown(failure, evidence) => Published::CommitUnknown { failure, evidence },
+            Err(e) if stage::unknown(&e) => Published::CommitUnknown {
+                failure: Problem::from_connector(remote(e)),
+                evidence: evidence(self, r.operation_id, "staged-create-publish", &stage.target)?,
+            },
+            Err(e) => {
+                // A competing creator owns the target, even when it appeared after prepare.
+                let cleanup = stage.cleanup(&self.catalog, &r.context, None, false).await;
+                match e {
+                    crate::Failure::Rejected { code: 1050, .. } => Published::Conflict {
+                        failure: target_exists(),
+                        cleanup,
+                    },
+                    other => Published::KnownUncommitted {
+                        failure: Problem::from_connector(remote(other)),
+                        cleanup,
+                    },
+                }
+            }
         })
     }
 }
@@ -315,7 +390,9 @@ impl ConnectorStagedCreate for Control {
                 .expect("MySQL CTAS")
                 .remove(&r.handle.operation_id());
             let finalization = if active {
-                stage.cleanup(&self.catalog, &r.context, None, true).await
+                stage
+                    .cleanup(&self.catalog, &r.context, None, !stage.rename)
+                    .await
             } else {
                 Complete
             };
@@ -329,7 +406,7 @@ impl ConnectorStagedCreate for Control {
                     } else {
                         ExternalMutationEffect::NoOp
                     },
-                    stage.target.into(),
+                    stage.created_name().to_owned().into(),
                 )?,
                 finalization,
             })
@@ -370,7 +447,7 @@ impl ConnectorStagedCreate for Control {
         Ok(Observed::CommitUnknown {
             failure: Problem::new(
                 ConnectorMutationFailureKind::Unavailable,
-                "MySQL CTAS import outcome is unknown",
+                "MySQL CTAS publication outcome is unknown",
             ),
             evidence: r.evidence,
         })
@@ -380,5 +457,29 @@ impl ConnectorStagedCreate for Control {
         r: ConnectorStagedCreatePublicationAdjudicationRequest,
     ) -> BoxFuture<'_, Result<Observed>> {
         Box::pin(async move { self.adjudicate_publication(r) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rename_creates_only_the_final_schema_under_a_private_name() {
+        let mut stage = Stage::new("db".into(), "report".into(), vec!["x".into()], &[]);
+        let columns = vec![ConnectorColumnDefinition {
+            name: "x".into(),
+            data_type: ConnectorDataType::BigInt,
+            nullable: false,
+            default: None,
+        }];
+        let (public, staging) =
+            create_statements(&stage, columns.clone(), &[], Some("report")).unwrap();
+        assert!(staging.unwrap().contains(&stage.id));
+        stage.rename = true;
+        let (private, staging) = create_statements(&stage, columns, &[], Some("report")).unwrap();
+        assert!(staging.is_none());
+        assert_eq!(private, public.replace("`report`", &quote(&stage.temp)));
+        assert!(!private.contains(&stage.id));
     }
 }

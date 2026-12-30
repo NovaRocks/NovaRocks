@@ -166,20 +166,32 @@ impl ConnectorWriteTargetBinding {
         intent: ConnectorRowMutationIntent,
         context: ConnectorRequestContext,
     ) -> Result<(ConnectorWrite, ConnectorRowMutationPreparation), DmlExecutionError> {
+        self.prepare_changes(target_ref, operation_id, intent, context, &[])
+    }
+
+    pub fn prepare_changes(
+        &self,
+        target_ref: &str,
+        operation_id: ConnectorWriteOperationId,
+        intent: ConnectorRowMutationIntent,
+        context: ConnectorRequestContext,
+        changes: &[novarocks_connector_api::connector::keyed_dml::KeyedChange],
+    ) -> Result<(ConnectorWrite, ConnectorRowMutationPreparation), DmlExecutionError> {
         let connector_write = self
             .derive_write_lease()
             .map_err(|error| format!("derive connector row-mutation write lease: {error}"))?;
-        let preparation = row_mutation_preparation(connector_write.prepare_row_mutation(
-            ConnectorRowMutationPreparationRequest {
-                operation_id,
-                table: self.handle().clone(),
-                target_ref: ConnectorWriteTargetRef::parse(target_ref).map_err(|error| {
-                    format!("validate connector row-mutation target ref: {error}")
-                })?,
-                intent,
-                context,
-            },
-        ))?;
+        let request = ConnectorRowMutationPreparationRequest {
+            operation_id,
+            table: self.handle().clone(),
+            target_ref: ConnectorWriteTargetRef::parse(target_ref)
+                .map_err(|error| format!("validate connector row-mutation target ref: {error}"))?,
+            intent,
+            context,
+        };
+        let preparation = row_mutation_preparation(match connector_write.keyed_dml() {
+            Some(keyed) => keyed.prepare_keyed(request, self.metadata(), changes),
+            None => connector_write.prepare_row_mutation(request),
+        })?;
         Ok((connector_write, preparation))
     }
 }

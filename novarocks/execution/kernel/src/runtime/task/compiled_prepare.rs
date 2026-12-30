@@ -177,9 +177,11 @@ impl CompiledWriterBindings {
     pub fn install_resource_factory(
         &mut self,
         factory: crate::exec::node::table_writer::WriterResourceFactory,
+        effects: novarocks_connector_api::connector::write_stack::ConnectorWriteEffects,
     ) {
         for writer in self.writers.values_mut() {
             writer.resource_factory = Some(factory);
+            writer.write_effects = Some(effects.clone());
         }
     }
 

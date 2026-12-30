@@ -151,7 +151,7 @@ fn task_execution_counters_bound() -> SizeResult {
     sum([
         sum((1..=10).map(max_u64))?,
         uint(11, 1),
-        sum((12..=20).map(max_u64))?,
+        sum((12..=22).map(max_u64))?,
     ])
 }
 

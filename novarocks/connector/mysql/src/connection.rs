@@ -417,12 +417,15 @@ impl Write {
 
     pub(crate) async fn prepare_batch(
         mut self,
-        sql: &str,
-        width: usize,
+        commands: &[(&str, usize)],
     ) -> Result<PreparedWrite, Failure> {
-        let statement = self.0.prepare(sql, width).await?;
-        if statement.num_columns() != 0 {
-            return Err(Failure::PreparedResultSet);
+        let mut statements = Vec::with_capacity(commands.len());
+        for &(sql, width) in commands {
+            let statement = self.0.prepare(sql, width).await?;
+            if statement.num_columns() != 0 {
+                return Err(Failure::PreparedResultSet);
+            }
+            statements.push(statement);
         }
         self.0
             .conn()
@@ -431,34 +434,63 @@ impl Write {
             .map_err(classify(Stage::Configure))?;
         Ok(PreparedWrite {
             write: self,
-            statement,
+            statements,
+            can_rollback: true,
         })
     }
 }
 
-/// A single non-pooled session. Discarding it abandons an unfinished batch.
+/// One unpooled writer session. Each action has its own parameter order.
 pub(crate) struct PreparedWrite {
     write: Write,
-    statement: Statement,
+    statements: Vec<Statement>,
+    can_rollback: bool,
 }
 
 impl PreparedWrite {
-    pub(crate) async fn append(&mut self, params: Vec<Value>) -> Result<(), Failure> {
-        self.write.execute(&self.statement, params).await?;
-        Ok(())
+    pub(crate) async fn append(
+        &mut self,
+        action: usize,
+        params: Vec<Value>,
+    ) -> Result<u64, Failure> {
+        let statement = self.statements.get(action).ok_or(Failure::ParameterCount)?;
+        let result = self.write.execute(statement, params).await;
+        self.can_rollback = matches!(result, Ok(_) | Err(Failure::Rejected { .. }));
+        result
     }
 
     pub(crate) async fn commit(&mut self) -> Result<(), Failure> {
+        // A subsequent successful ROLLBACK cannot settle a lost COMMIT.
+        self.can_rollback = false;
         self.write
             .0
             .conn()
             .query_drop("COMMIT")
             .await
+            .map_err(classify(Stage::Execute))?;
+        self.can_rollback = true;
+        Ok(())
+    }
+
+    pub(crate) async fn rollback(&mut self) -> Result<(), Failure> {
+        if !self.can_rollback {
+            return Err(Failure::OutcomeUnknown);
+        }
+        self.write
+            .0
+            .conn()
+            .query_drop("ROLLBACK")
+            .await
             .map_err(classify(Stage::Execute))
     }
 
-    pub(crate) async fn close(self) {
-        self.write.0.finish(self.statement).await;
+    pub(crate) async fn close(mut self) {
+        if let Some(mut conn) = self.write.0.conn.take() {
+            for statement in self.statements {
+                let _ = conn.close(statement).await;
+            }
+            let _ = conn.disconnect().await;
+        }
     }
 }
 

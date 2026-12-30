@@ -19,8 +19,8 @@
 //! expression tree below is shipped to the worker, never a SQL template.
 mod aggregate;
 pub(super) mod dynamic;
-mod predicates;
-mod render;
+pub(super) mod predicates;
+pub(super) mod render;
 #[cfg(test)]
 mod tests;
 
@@ -269,7 +269,10 @@ pub(super) fn apply(
     p: &RelationProposal,
     settings: Pushdown,
 ) -> RelationApplication<Table, Key> {
-    if inputs.iter().any(|i| i.table.query.is_some()) {
+    if inputs
+        .iter()
+        .any(|i| i.table.query.is_some() || i.table.mutation.is_some())
+    {
         return Ok(None);
     }
     let first = inputs.first().ok_or_else(invalid)?;

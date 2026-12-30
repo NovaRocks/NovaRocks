@@ -83,7 +83,8 @@ fn result(ty: &FunctionValueType, wire: Wire) -> Option<ColumnFacts> {
         collation: None,
         nullable: ty.nullable(),
         comment: None,
-        key: String::new(),
+        primary_key_ordinal: None,
+        locator: None,
     })
 }
 impl Scope<'_> {

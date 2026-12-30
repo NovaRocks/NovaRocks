@@ -68,6 +68,8 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
             query.project(&t.columns)?
         } else if let Some(plan) = &t.plan {
             plan.query().finish()
+        } else if t.columns.iter().any(|c| c.locator.is_some()) {
+            key_scan(t).finish()
         } else {
             let query = Relation::<MySql>::table(
                 &t.remote.0,
@@ -115,6 +117,25 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
             metrics: PageSourceMetrics::default(),
         }))
     }
+}
+
+pub(super) fn key_scan(table: &Table) -> novarocks_relational::Sql<crate::Bind> {
+    use crate::Dialect;
+    use novarocks_relational::Sql;
+    let fields = table.columns.iter().map(|column| {
+        Sql::text(match &column.locator {
+            Some(original) => format!("CAST({} AS BINARY)", MySql::quote(original)),
+            None => MySql::quote(&column.name),
+        })
+    });
+    Sql::select(
+        fields,
+        Sql::text(format!(
+            "{}.{}",
+            MySql::quote(&table.remote.0),
+            MySql::quote(&table.remote.1),
+        )),
+    )
 }
 
 #[derive(Default)]

@@ -42,6 +42,7 @@ fn one_definition_produces_the_same_typed_columns_for_show_and_planning() {
             table: "orders".into(),
         },
         remote: ("Shop".into(), "Orders".into()),
+        raw: Arc::from([]),
         columns: [
             "decimal",
             "bigint",

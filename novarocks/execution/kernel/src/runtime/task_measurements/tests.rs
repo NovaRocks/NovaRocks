@@ -19,6 +19,21 @@
 use super::*;
 
 #[test]
+fn write_effects_outlive_the_writer_and_keep_pending_changes_in_the_stop_sample() {
+    let task = TaskExecutionMeasurements::default();
+    let writer = task.write_effects();
+    let sent = writer.begin(3);
+    let other = task.write_effects().begin(2);
+    assert_eq!(task.snapshot().unknown_write_rows, Some(5));
+    sent.committed(3);
+    drop(other);
+    drop(writer);
+    let final_sample = task.snapshot();
+    assert_eq!(final_sample.committed_write_rows, Some(3));
+    assert_eq!(final_sample.unknown_write_rows, Some(2));
+}
+
+#[test]
 fn memory_samples_integrate_known_intervals_and_preserve_absent_current() {
     let now = Instant::now();
     let mut samples = MemorySamples::default();

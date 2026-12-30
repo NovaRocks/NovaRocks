@@ -221,7 +221,8 @@ pub(crate) fn describe(c: &Column, index: usize) -> Result<ColumnFacts, Error> {
         collation,
         nullable: !c.flags().contains(Flags::NOT_NULL_FLAG),
         comment: None,
-        key: String::new(),
+        primary_key_ordinal: None,
+        locator: None,
     })
 }
 

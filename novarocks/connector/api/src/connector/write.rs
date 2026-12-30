@@ -1702,6 +1702,10 @@ pub trait ConnectorWriteControl: Send + Sync {
     /// Plans a logical row mutation under this exact write control generation.
     /// This contract is intentionally separate from ordinary write preparation:
     /// connectors own strategy, identity, opaque routes, and cohorts.
+    fn keyed_dml(&self) -> Option<&dyn super::keyed_dml::ConnectorKeyedDml> {
+        None
+    }
+
     fn prepare_row_mutation(
         &self,
         _request: super::ConnectorRowMutationPreparationRequest,
@@ -1780,6 +1784,10 @@ struct ConnectorWriteReleaseGuard {
 }
 
 impl ConnectorWrite {
+    pub fn keyed_dml(&self) -> Option<&dyn super::keyed_dml::ConnectorKeyedDml> {
+        self.control.keyed_dml()
+    }
+
     pub fn writes_explicit_columns(&self) -> bool {
         self.control.writes_explicit_columns()
     }

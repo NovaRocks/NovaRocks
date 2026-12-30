@@ -499,6 +499,33 @@ fn project_source(
     effect: Option<StatementExternalEffectDisposition>,
     registration: Option<&ClientQueryRegistration>,
 ) -> TrinoQueryError {
+    let effects = match &source {
+        TrinoErrorSource::Service { error, .. } => error.early_writes(),
+        TrinoErrorSource::Session {
+            error: StatementSessionError::Service(error),
+            ..
+        } => error.early_writes(),
+        _ => None,
+    };
+    let mut result = project_failure(query_id, source, effect, registration);
+    if let Some(e) = effects {
+        let suffix = format!(
+            " Partial write effects, do not retry (committed_rows={}, unknown_rows={}, lost_tasks={})",
+            e.committed_rows, e.unknown_rows, e.lost_tasks
+        );
+        let mut message = diagnostics::bound_display(format_args!("{}{suffix}", result.message));
+        message.preserve_truncated_suffix(&suffix);
+        result.message = message.message;
+    }
+    result
+}
+
+fn project_failure(
+    query_id: Option<&str>,
+    source: TrinoErrorSource<'_>,
+    effect: Option<StatementExternalEffectDisposition>,
+    registration: Option<&ClientQueryRegistration>,
+) -> TrinoQueryError {
     let (input, original_effect) = match &source {
         TrinoErrorSource::Execution { error, .. } => (error.execution_failure(), None),
         TrinoErrorSource::Service { error, .. } => (

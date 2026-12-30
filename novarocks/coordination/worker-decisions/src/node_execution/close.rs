@@ -169,9 +169,13 @@ impl NodeExecutionCore {
         effects: &mut Vec<Effect>,
     ) -> Result<(), CoreError> {
         match panic {
-            JobPanic::Execute { task, failure } => {
+            JobPanic::Execute {
+                task,
+                failure,
+                counters,
+            } => {
                 self.proposals(task, completion::single(*failure), effects)?;
-                self.execution_exited(task, None, effects)
+                self.execution_exited(task, Some(*counters), effects)
             }
             JobPanic::Apply {
                 task,

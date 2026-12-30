@@ -115,9 +115,9 @@ use arrow::record_batch::RecordBatch;
 
 use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_connector_api::connector::write_stack::{
-    ConnectorOpenWriterRequest, ConnectorWriteExecution, WRITE_RELATION_COLUMN_COUNT,
-    WRITE_RELATION_FRAGMENT_INDEX, WRITE_RELATION_ROW_COUNT_INDEX, WriterRowKind,
-    row_count_to_wire, target_ordinal_to_wire,
+    ConnectorOpenWriterRequest, ConnectorWriteEffects, ConnectorWriteExecution,
+    WRITE_RELATION_COLUMN_COUNT, WRITE_RELATION_FRAGMENT_INDEX, WRITE_RELATION_ROW_COUNT_INDEX,
+    WriterRowKind, row_count_to_wire, target_ordinal_to_wire,
 };
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_functions::selected_copy::null_array_buffer_capacity;
@@ -163,6 +163,7 @@ struct LocalPreparedWriterPartial {
 /// The immutable per-node facts every driver copies when it opens its writer.
 struct TableWriterPlan {
     resource_factory: Option<WriterResourceFactory>,
+    write_effects: Option<ConnectorWriteEffects>,
     physical_written_bytes: Option<novarocks_connector_api::connector::ConnectorIoBytes>,
     position_shards: Option<Arc<crate::exec::node::table_writer::PositionShardWriterSources>>,
     prepared: novarocks_connector_api::connector::write_stack::ConnectorPreparedWriter,
@@ -265,6 +266,7 @@ impl TableWriterOperatorFactory {
             name,
             plan: Arc::new(TableWriterPlan {
                 resource_factory: binding.resource_factory,
+                write_effects: binding.write_effects.clone(),
                 partial_columns: partial_columns.into(),
                 physical_written_bytes: binding.physical_written_bytes.clone(),
                 position_shards: binding.position_shards.clone(),
@@ -363,9 +365,13 @@ impl TableWriterOperatorFactory {
         let resource_view = plan.resource_factory.map(|create| create());
         let request = ConnectorOpenWriterRequest {
             resources: resource_view.as_ref().map(|view| {
-                novarocks_connector_api::connector::ConnectorExecutionResources::from_admitted_ledger(
+                let resources = novarocks_connector_api::connector::ConnectorExecutionResources::from_admitted_ledger(
                     view.clone(),
-                )
+                );
+                match &plan.write_effects {
+                    Some(effects) => resources.with_write_effects(effects.clone()),
+                    None => resources,
+                }
             }),
             physical_written_bytes: physical_written_bytes
                 .as_ref()

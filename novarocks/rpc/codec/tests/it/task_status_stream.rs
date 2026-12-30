@@ -342,6 +342,8 @@ fn terminal_progress_and_final_counters_use_independent_versions_and_presence() 
     let progress = TaskExecutionCounters {
         completed_drivers: Some(1),
         physical_written_bytes: Some(0),
+        committed_write_rows: Some(10),
+        unknown_write_rows: Some(3),
         cpu_time_nanos: Some(1_500_001),
         ..TaskExecutionCounters::default()
     };
@@ -359,6 +361,8 @@ fn terminal_progress_and_final_counters_use_independent_versions_and_presence() 
         TaskStopVersion::FIRST,
         TaskExecutionCounters {
             physical_written_bytes: Some(24),
+            committed_write_rows: Some(13),
+            unknown_write_rows: Some(0),
             cpu_time_nanos: Some(1_500_002),
             ..progress
         },

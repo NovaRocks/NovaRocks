@@ -131,6 +131,7 @@ pub enum JobPanic {
     Execute {
         task: TaskIdentity,
         failure: Box<Proposal>,
+        counters: Box<TaskExecutionCounters>,
     },
     Apply {
         task: TaskIdentity,

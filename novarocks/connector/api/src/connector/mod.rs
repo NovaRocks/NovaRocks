@@ -30,6 +30,7 @@ mod execution;
 pub mod implementation;
 mod io_admission;
 mod io_bytes;
+pub mod keyed_dml;
 mod listing;
 mod metadata;
 mod metadata_discovery;

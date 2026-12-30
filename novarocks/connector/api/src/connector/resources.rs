@@ -24,7 +24,7 @@ use std::alloc::Layout;
 use std::fmt::{Debug, Formatter};
 use std::sync::{Arc, Mutex};
 
-use super::{ConnectorError, ConnectorErrorKind};
+use super::{ConnectorError, ConnectorErrorKind, write_stack::ConnectorWriteEffects};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ConnectorResourceClass {
@@ -94,19 +94,33 @@ pub trait ConnectorResourceLedger: Send + Sync {
     }
 }
 
-/// Mandatory resource capability for a backend reader or page source.
+/// Mandatory resource capability for an admitted backend reader or writer.
 ///
 /// A role host obtains this only after the exact task's tracker is installed.
 /// The type makes the execution dependency explicit; the host's admission
 /// check and real tracker tests establish the provenance of its ledger.
 #[derive(Clone)]
 pub struct ConnectorExecutionResources {
+    write_effects: Option<ConnectorWriteEffects>,
     ledger: Arc<dyn ConnectorResourceLedger>,
 }
 
 impl ConnectorExecutionResources {
     pub fn from_admitted_ledger(ledger: Arc<dyn ConnectorResourceLedger>) -> Self {
-        Self { ledger }
+        Self {
+            ledger,
+            write_effects: None,
+        }
+    }
+
+    pub fn with_write_effects(mut self, effects: ConnectorWriteEffects) -> Self {
+        self.write_effects = Some(effects);
+        self
+    }
+
+    /// Only a writer bound to the original Task has an effect recorder.
+    pub fn write_effects(&self) -> Option<&ConnectorWriteEffects> {
+        self.write_effects.as_ref()
     }
 
     pub fn checkpoint(&self) -> Result<ConnectorResourceCheckpoint, ConnectorError> {

@@ -54,16 +54,22 @@ fn bind_only_the_supplied_columns_and_append_the_writer_id() {
     ])
     .unwrap();
     let columns = [Column::new(ValueKind::String), existing("int", "int")];
+    let command = Command {
+        sql: String::new(),
+        inputs: vec![0, 1],
+        sink_id: Some(-73),
+        visibility: Visibility::Private,
+    };
     let row = |i| {
-        parameters(
-            &columns,
-            &batch,
-            i,
-            SessionOffset(0),
-            -73,
-            &mut RowWork::new(None),
-        )
-        .unwrap()
+        command
+            .parameters(
+                &columns,
+                &batch,
+                i,
+                SessionOffset(0),
+                &mut RowWork::new(None),
+            )
+            .unwrap()
     };
     assert_eq!(
         row(0),
@@ -179,4 +185,98 @@ fn midnight_rollover_and_instant_offset_apply_only_to_temporal_types() {
         bind(&existing("date", "date"), &dates, 0).unwrap(),
         Value::Date(1969, 12, 31, 0, 0, 0, 0)
     );
+}
+
+#[test]
+fn assignments_use_old_key_bytes_only_for_matched_actions() {
+    let old = &[0xff, 0, 0x7f][..];
+    let batch = RecordBatch::try_from_iter([
+        ("new", Arc::new(Int32Array::from(vec![9, 10])) as ArrayRef),
+        (
+            "old",
+            Arc::new(BinaryViewArray::from(vec![Some(old), None])) as ArrayRef,
+        ),
+    ])
+    .unwrap();
+    let columns = [existing("int", "int"), Column::old_key()];
+    let mut command = Command {
+        sql: String::new(),
+        inputs: vec![0, 1],
+        sink_id: None,
+        visibility: Visibility::Transactional,
+    };
+    let row = |cmd: &Command, i| {
+        cmd.parameters(
+            &columns,
+            &batch,
+            i,
+            SessionOffset(0),
+            &mut RowWork::new(None),
+        )
+    };
+    assert_eq!(
+        row(&command, 0).unwrap(),
+        [Value::Int(9), Value::Bytes(old.to_vec())]
+    );
+    assert!(row(&command, 1).is_err());
+    command.inputs = vec![0];
+    assert_eq!(row(&command, 1).unwrap(), [Value::Int(10)]);
+}
+
+#[test]
+fn action_numbers_are_one_based_and_must_be_present() {
+    let actions = Int64Array::from(vec![Some(1), Some(2), Some(0), Some(-1), None]);
+    assert_eq!(action_index(None, 0).unwrap(), 0);
+    assert_eq!(action_index(Some(&actions), 0).unwrap(), 0);
+    assert_eq!(action_index(Some(&actions), 1).unwrap(), 1);
+    for row in 2..5 {
+        assert!(action_index(Some(&actions), row).is_err());
+    }
+}
+
+#[test]
+fn transactional_effects_wait_for_commit_and_survive_lost_replies() {
+    let effects = ConnectorWriteEffects::default();
+    let mut txn = Transaction::default();
+    let send = |t: &mut Transaction| {
+        t.sending(Visibility::Transactional, Some(&effects))
+            .unwrap()
+    };
+    for affected in [1, 0] {
+        let token = send(&mut txn);
+        txn.executed(token, affected);
+    }
+    assert_eq!(effects.snapshot(), (0, 2));
+    txn.committed();
+    assert_eq!(effects.snapshot(), (1, 0));
+    let token = send(&mut txn);
+    txn.executed(token, 1);
+    assert!(send(&mut txn).is_none());
+    txn.rolled_back();
+    assert_eq!(effects.snapshot(), (1, 0));
+    {
+        let mut lost = txn;
+        let token = send(&mut lost);
+        lost.executed(token, 1);
+    }
+    assert_eq!(effects.snapshot(), (1, 1));
+}
+
+#[test]
+fn immediate_effects_survive_rollback_and_private_writes_are_invisible() {
+    let effects = ConnectorWriteEffects::default();
+    let mut txn = Transaction::default();
+    assert!(txn.sending(Visibility::Immediate, None).is_err());
+    let token = txn.sending(Visibility::Private, None).unwrap();
+    txn.executed(token, 10);
+    txn.committed();
+    assert_eq!(effects.snapshot(), (0, 0));
+    let first = txn.sending(Visibility::Immediate, Some(&effects)).unwrap();
+    txn.executed(first, 1);
+    assert_eq!(effects.snapshot(), (1, 0));
+    {
+        let _lost = txn.sending(Visibility::Immediate, Some(&effects)).unwrap();
+    }
+    txn.rolled_back();
+    assert_eq!(effects.snapshot(), (1, 1));
 }

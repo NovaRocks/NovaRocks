@@ -944,6 +944,8 @@ fn full_width_counters() -> novarocks::TaskExecutionCounters {
         physical_input_bytes: Some(u64::MAX),
         internal_network_input_bytes: Some(u64::MAX),
         physical_written_bytes: Some(u64::MAX),
+        committed_write_rows: Some(u64::MAX),
+        unknown_write_rows: Some(u64::MAX),
         cpu_time_nanos: Some(u64::MAX),
         blocked_drivers: Some(u64::MAX),
         waiting_for_memory: Some(true),

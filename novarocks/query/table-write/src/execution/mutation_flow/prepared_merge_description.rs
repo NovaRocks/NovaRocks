@@ -19,12 +19,13 @@ pub async fn describe_merge(
         return Err("MERGE description requires the original MERGE statement".into());
     };
     let target = admit_described_mutation_target(state, &input).await?;
+    let signed = target.sign(&input)?;
     let (mut query, kind, _) = build_merge_mor_producer(
         &target.target,
         statement,
         &target.columns,
         &target.reference,
-        super::MutationIdentity::from_contract(target.signed.match_contract())?,
+        super::MutationIdentity::from_preparation(&signed)?,
     )?;
     let Relation::Join(join) = mutation_match_select(&mut query)? else {
         return Err("generated MERGE lost its match target join".into());
@@ -33,7 +34,7 @@ pub async fn describe_merge(
         &target.target,
         join.right.as_mut(),
         true,
-        &target.signed,
+        &signed,
         target.binding.metadata(),
         target.binding.planning_pin(),
     )?
@@ -44,13 +45,9 @@ pub async fn describe_merge(
             .branch_is_explicit()
             .then_some(target.reference),
     );
-    let assignments = describe_mutation_write_assignments(
-        &query,
-        &kind,
-        target.signed.match_contract(),
-        &input.control,
-    )
-    .map_err(DmlExecutionError::from_compile)?;
+    let assignments =
+        describe_mutation_write_assignments(&query, &kind, signed.match_contract(), &input.control)
+            .map_err(DmlExecutionError::from_compile)?;
     Ok(PreparedMutationDescription {
         query,
         assignments,
