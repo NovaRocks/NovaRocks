@@ -43,7 +43,6 @@ impl TypedConnectorPageSourceProviderFactory<Runtime> for Factory {
         &self,
         _: &ConnectorRequestContext,
         resources: ConnectorExecutionResources,
-        _: ConnectorPageSourceProviderOptions,
     ) -> Result<Arc<dyn TypedConnectorPageSourceProvider<Runtime>>, Error> {
         Ok(Arc::new(Provider(self.0.clone(), resources)))
     }
