@@ -35,8 +35,8 @@ use novarocks_connector_api::connector::{
     ConnectorStagedCreatePublishOutcome, ConnectorStagedCreatePublishRequest,
     ConnectorStagedCreateReceipt, ConnectorStagedCreateReceiptPhase, ConnectorStagedCtasProperties,
     ConnectorStagedTableHandle, ConnectorStagedWritePlanningBinding,
-    ConnectorStagedWritePlanningRequest, ConnectorStagedWriteProof,
-    ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization,
+    ConnectorStagedWritePlanningRequest, ConnectorStagedWriteProof, ExternalMutationEffect,
+    ExternalMutationEvidence, ExternalMutationFinalization,
 };
 use novarocks_connector_types::ConnectorColumnDefinition;
 use novarocks_connector_types::{
@@ -1017,10 +1017,11 @@ fn authorize_stage(
         // The staging side effect may already exist at this point;
         // report an unusable applied stage instead of returning a handle
         // whose credentials can expire without a legal renewal path.
-        if !immediate && seed
-            .credentials
-            .iter()
-            .any(|item| item.refresh_endpoint.is_none())
+        if !immediate
+            && seed
+                .credentials
+                .iter()
+                .any(|item| item.refresh_endpoint.is_none())
         {
             return Err(RestStagedPrepareFailure::AppliedButUnusable(
                 "REST staged create vended credentials have no independent renewal endpoint"
