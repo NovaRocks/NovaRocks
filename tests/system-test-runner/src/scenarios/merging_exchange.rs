@@ -276,6 +276,65 @@ impl Run {
         }
         Ok(events)
     }
+    /// The receiving Task counts each merged row once, whether it is then
+    /// skipped or returned. A repeated delivery adds nothing. One BIGINT
+    /// value has eight bytes.
+    fn receiver_work(
+        context: &mut ScenarioContext,
+        candidate: &ExchangeFaultCandidate,
+        evidence: &mut Value,
+    ) -> Result<()> {
+        let task = candidate.target.stream().destination();
+        let id = task.query_execution_id();
+        let identity = [
+            format!(
+                "execution_id={}:{}:{}",
+                id.query_id().high(),
+                id.query_id().low(),
+                id.attempt_id().get()
+            ),
+            format!("stage={}", task.stage_id().get()),
+            format!("task={}", task.task_id().get()),
+            format!("backend={}", task.worker_process_id()),
+        ];
+        let expected = [
+            ("processed_rows", OFFSET + LIMIT),
+            ("processed_bytes", 8 * (OFFSET + LIMIT)),
+            ("output_rows", LIMIT),
+            ("output_bytes", 8 * LIMIT),
+        ];
+        loop {
+            context.remaining("observe the final work of the receiving Task")?;
+            let mut last = None;
+            for backend in 0..REQUIRED_BACKENDS {
+                let log = context.handle().be_stdout_contents(backend, usize::MAX)?;
+                last = last.or_else(|| {
+                    log.lines()
+                        .filter(|line| {
+                            let words = line.split_ascii_whitespace().collect::<Vec<_>>();
+                            line.contains(novarocks_observation_markers::TASK_USAGE_SAMPLED)
+                                && identity.iter().all(|key| words.contains(&key.as_str()))
+                                && !words.contains(&"source=running")
+                        })
+                        .next_back()
+                        .map(str::to_owned)
+                });
+            }
+            let Some(line) = last else {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                continue;
+            };
+            phase(evidence, json!({"receiving_task": line}));
+            for (key, value) in expected {
+                ensure!(
+                    line.split_ascii_whitespace()
+                        .any(|word| word == format!("{key}=Some({value})")),
+                    "the receiving Task reported another {key} than {value}: {line}"
+                );
+            }
+            return Ok(());
+        }
+    }
     pub(super) fn account(
         self,
         context: &mut ScenarioContext,
@@ -367,6 +426,7 @@ impl Run {
         );
         if self == Self::Replay {
             ensure!(replayed > 0, "no physical replay on selected input");
+            Self::receiver_work(context, candidate, evidence)?;
         } else {
             ensure!(
                 large.len() >= 2,

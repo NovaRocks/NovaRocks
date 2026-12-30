@@ -57,7 +57,21 @@ struct Sample {
     completed: Option<u64>,
     memory_waiting: Option<bool>,
     memory: Option<u64>,
+    page: [Option<u64>; PAGE.len()],
 }
+
+/// Work that only a statement's own page shows, under its marker keys.
+const PAGE: [&str; 9] = [
+    "scheduled_ns",
+    "read_ns",
+    "input_rows",
+    "network_rows",
+    "processed_bytes",
+    "output_rows",
+    "output_bytes",
+    "written_rows",
+    "logical_written_bytes",
+];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Latest {
@@ -69,6 +83,7 @@ struct Latest {
     total: Option<u64>,
     completed: Option<u64>,
     memory: Option<u64>,
+    page: [Option<u64>; PAGE.len()],
     /// The last reading's queued, started and blocked drivers.
     drivers: [Option<u64>; 3],
     memory_waiting: bool,
@@ -87,7 +102,10 @@ impl Latest {
             (&mut self.input, sample.input),
             (&mut self.network, sample.network),
             (&mut self.rows, sample.rows),
-        ] {
+        ]
+        .into_iter()
+        .chain(self.page.iter_mut().zip(sample.page))
+        {
             if let Some(value) = value {
                 ensure!(
                     last.is_none_or(|old| old <= value),
@@ -137,6 +155,10 @@ fn sample(line: &str) -> Result<(Task<'_>, &str, u64, Sample)> {
             .map(Some)
     };
     let counter = |key| -> Result<Option<u64>> { Ok(reported(key)?.map(str::parse).transpose()?) };
+    let mut page = [None; PAGE.len()];
+    for (value, key) in page.iter_mut().zip(PAGE) {
+        *value = counter(key)?;
+    }
     Ok((
         Task {
             execution: field(line, "execution_id")?,
@@ -159,8 +181,43 @@ fn sample(line: &str) -> Result<(Task<'_>, &str, u64, Sample)> {
             completed: counter("completed_drivers")?,
             memory_waiting: reported("memory_waiting")?.map(str::parse).transpose()?,
             memory: counter("user_memory")?,
+            page,
         },
     ))
+}
+
+/// What the accepted samples say of each stage of one statement. The keys are
+/// those of the markers, and a stage holds only what its Tasks reported.
+pub(super) fn stage_work(
+    log: &str,
+    token: &str,
+) -> Result<BTreeMap<(String, u32), BTreeMap<&'static str, u64>>> {
+    let mut tasks = BTreeMap::<Task<'_>, Latest>::new();
+    for line in accepted(log) {
+        if field(line, "token")? == token {
+            let (task, source, _, values) = sample(line)?;
+            tasks.entry(task).or_default().accept(source, values)?;
+        }
+    }
+    let mut stages = BTreeMap::new();
+    for (task, row) in tasks {
+        let stage: &mut BTreeMap<_, _> = stages
+            .entry((task.execution.to_owned(), task.stage))
+            .or_default();
+        let shared = [
+            ("cpu_ns", row.nanos),
+            ("input_bytes", row.input),
+            ("written_bytes", row.written),
+            ("network_bytes", row.network),
+            ("processed_rows", row.rows),
+        ];
+        for (key, value) in shared.into_iter().chain(PAGE.into_iter().zip(row.page)) {
+            if let Some(value) = value {
+                *stage.entry(key).or_default() += value;
+            }
+        }
+    }
+    Ok(stages)
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize)]

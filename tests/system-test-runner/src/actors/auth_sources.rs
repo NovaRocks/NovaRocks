@@ -40,7 +40,7 @@ mod issuer;
 mod tests;
 
 pub(crate) use directory::{BASE, Directory, LdapProxy};
-pub(crate) use docker::jdbc;
+pub(crate) use docker::{jdbc, submit_labelled};
 pub(crate) use issuer::{Algorithm, Issuer, SigningKey};
 
 pub(crate) struct TlsFixture {

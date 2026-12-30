@@ -1,0 +1,263 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! The web UI of a real coordinator, read by an ordinary HTTP client. What a
+//! page draws from these answers is checked by a person.
+
+use crate::{
+    runner::installation::installation_root,
+    scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioEnv},
+};
+use anyhow::{Context, Result, ensure};
+use novarocks_test_support::{ManagedCommand, capture_command_until};
+use reqwest::{
+    Method,
+    blocking::Client,
+    header::{HeaderMap, SET_COOKIE},
+};
+use serde_json::Value;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+mod authentication;
+mod installation;
+mod query_management;
+
+pub(super) const PACKAGE: ScenarioEnv = ScenarioEnv::required_file(
+    "NOVA_WEB_UI_JAR",
+    "Unmodified io.trino:trino-web-ui:484 JAR",
+);
+
+pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
+    vec![
+        Box::new(installation::Installation),
+        Box::new(authentication::Authentication::default()),
+        Box::new(query_management::QueryManagement::default()),
+    ]
+}
+
+fn shared(declaration: &mut ScenarioDeclaration, path: &str) {
+    declaration
+        .owned_inputs
+        .push(crate::scenario::definition_input(
+            path,
+            novarocks_test_functional_catalog::InputKind::Container,
+        ));
+}
+
+/// Files behind every scenario of this group.
+fn inputs(declaration: &mut ScenarioDeclaration) {
+    for path in [
+        "src/runner/installation.rs",
+        "src/scenarios/web_ui/mod.rs",
+        "src/scenarios/web_ui/unpack.py",
+    ] {
+        shared(declaration, path);
+    }
+}
+
+/// Where this scenario's own servers look for the UI files.
+fn package_root(scenario_root: &Path) -> PathBuf {
+    installation_root(scenario_root).join("web-ui")
+}
+
+/// The smallest installation that a coordinator accepts.
+fn install_minimal(root: &Path) -> Result<()> {
+    for tree in ["assets", "static"] {
+        fs::create_dir_all(root.join(tree))?;
+    }
+    fs::write(root.join("index.html"), "<html>minimal</html>")?;
+    fs::write(root.join("assets/app.js"), "export {}\n")?;
+    Ok(())
+}
+
+/// Take `webapp/dist` out of the official JAR and leave the rest of it.
+fn unpack(jar: &Path, root: &Path, deadline: Instant) -> Result<()> {
+    let mut command = ManagedCommand::new("python3");
+    command
+        .args(["-I", "-B"])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/scenarios/web_ui/unpack.py"))
+        .arg(jar)
+        .arg(root);
+    command.observe_group_exit_until(deadline);
+    let run = capture_command_until(
+        command,
+        tempfile::tempfile()?,
+        tempfile::tempfile()?,
+        deadline,
+    )?;
+    let ok = run.group_exit_observed()
+        && !run.timed_out
+        && run.failures.is_empty()
+        && run.output.status.success();
+    let detail = String::from_utf8_lossy(&run.output.stderr).into_owned();
+    run.release_diagnostics()?;
+    ensure!(ok, "unpack the web UI package: {detail}");
+    Ok(())
+}
+
+struct Reply {
+    status: u16,
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+
+impl Reply {
+    fn header(&self, name: &str) -> &str {
+        self.headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+    }
+
+    fn json(&self) -> Result<Value> {
+        ensure!(
+            self.status == 200,
+            "expected JSON, got HTTP {}",
+            self.status
+        );
+        serde_json::from_slice(&self.body).context("decode a web UI answer")
+    }
+}
+
+/// Keeps the one session cookie, as a browser would, and follows nothing.
+#[derive(Clone)]
+struct Browser {
+    client: Client,
+    origin: String,
+    cookie: Option<String>,
+}
+
+impl Browser {
+    fn new(client: Client, origin: impl Into<String>) -> Self {
+        Self {
+            client,
+            origin: origin.into(),
+            cookie: None,
+        }
+    }
+
+    fn plain(port: u16, deadline: Instant) -> Result<Self> {
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(deadline.saturating_duration_since(Instant::now()))
+            .build()?;
+        Ok(Self::new(client, format!("http://127.0.0.1:{port}")))
+    }
+
+    fn send(&self, method: Method, path: &str, body: Option<(&str, String)>) -> Result<Reply> {
+        let mut request = self
+            .client
+            .request(method.clone(), format!("{}{path}", self.origin));
+        if let Some(cookie) = &self.cookie {
+            request = request.header("cookie", cookie);
+        }
+        if let Some((kind, body)) = body {
+            request = request.header("content-type", kind).body(body);
+        }
+        let response = request
+            .send()
+            .map_err(reqwest::Error::without_url)
+            .with_context(|| format!("{method} {path}"))?;
+        Ok(Reply {
+            status: response.status().as_u16(),
+            headers: response.headers().clone(),
+            body: response
+                .bytes()
+                .map_err(reqwest::Error::without_url)?
+                .to_vec(),
+        })
+    }
+
+    fn get(&self, path: &str) -> Result<Reply> {
+        self.send(Method::GET, path, None)
+    }
+
+    fn expect(&self, path: &str, status: u16) -> Result<Reply> {
+        let reply = self.get(path)?;
+        ensure!(
+            reply.status == status,
+            "GET {path} answered {} instead of {status}",
+            reply.status
+        );
+        Ok(reply)
+    }
+
+    /// Log in and keep the session of a successful answer.
+    fn login(&mut self, user: &str, password: Option<&str>) -> Result<Reply> {
+        let form = serde_json::json!({"username": user, "password": password});
+        let reply = self.send(
+            Method::POST,
+            "/ui/auth/login",
+            Some(("application/json", form.to_string())),
+        )?;
+        self.keep(&reply)?;
+        Ok(reply)
+    }
+
+    fn keep(&mut self, reply: &Reply) -> Result<()> {
+        for value in reply.headers.get_all(SET_COOKIE) {
+            let value = value.to_str()?;
+            let pair = value.split(';').next().unwrap_or_default();
+            self.cookie = (!value.contains("Max-Age=0")).then(|| pair.to_owned());
+        }
+        Ok(())
+    }
+
+    fn logged_in(&self, user: &str) -> Result<Self> {
+        self.logged_in_with(user, None)
+    }
+
+    fn logged_in_with(&self, user: &str, password: Option<&str>) -> Result<Self> {
+        let mut browser = self.clone();
+        browser.cookie = None;
+        let reply = browser.login(user, password)?;
+        ensure!(
+            reply.status == 204 && browser.cookie.is_some(),
+            "{user} cannot log in: HTTP {}",
+            reply.status
+        );
+        Ok(browser)
+    }
+
+    /// The buttons of the official pages send this text.
+    fn kill(&self, id: &str) -> Result<u16> {
+        let path = format!("/ui/api/query/{id}/killed");
+        let body = Some(("text/plain", "Canceled via web UI".to_owned()));
+        Ok(self.send(Method::PUT, &path, body)?.status)
+    }
+}
+
+/// Every query-bearing entry of a coordinator without the UI.
+fn verify_closed(browser: &Browser) -> Result<()> {
+    for path in [
+        "/",
+        "/ui",
+        "/ui/",
+        "/ui/auth/info",
+        "/ui/api/query",
+        "/ui/api/stats",
+        "/ui/assets/app.js",
+    ] {
+        browser.expect(path, 404)?;
+    }
+    Ok(())
+}

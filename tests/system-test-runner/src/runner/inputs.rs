@@ -366,6 +366,38 @@ mod tests {
     }
 
     #[test]
+    fn only_web_ui_scenarios_ask_for_the_package_and_an_installation() {
+        let registry = crate::scenarios::all();
+        let mut selected = Vec::new();
+        for scenario in &registry {
+            let package = scenario
+                .declaration()
+                .env_inputs
+                .iter()
+                .any(|input| input.name == "NOVA_WEB_UI_JAR");
+            assert_eq!(
+                package,
+                scenario.private_installation(),
+                "{}",
+                scenario.name()
+            );
+            if package {
+                assert!(scenario.is_explicit_stage(), "{}", scenario.name());
+                selected.push(scenario.name());
+            }
+        }
+        selected.sort_unstable();
+        assert_eq!(
+            selected,
+            [
+                "web-ui/authentication",
+                "web-ui/installation",
+                "web-ui/query-management",
+            ]
+        );
+    }
+
+    #[test]
     fn only_selected_consumers_require_external_inputs() {
         let registry = crate::scenarios::all();
         let scenario = |name: &str| registry.iter().find(|s| s.name() == name).unwrap();

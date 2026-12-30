@@ -100,6 +100,7 @@ mod task_creation;
 mod task_evidence;
 mod trino_interop;
 mod trino_protocol;
+mod web_ui;
 mod work_termination;
 mod worker_membership;
 mod write_after_worker_exit;
@@ -226,6 +227,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.extend(auth_g2::scenarios());
     scenarios.extend(auth_g5::scenarios());
     scenarios.extend(auth_sources::scenarios());
+    scenarios.extend(web_ui::scenarios());
     scenarios.extend(trino_interop::scenarios());
     #[cfg(unix)]
     scenarios.push(Box::<role_directories::RoleDirectories>::default());
