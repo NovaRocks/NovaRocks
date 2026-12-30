@@ -342,7 +342,7 @@ USE ${case_db};
 select array_agg(subject ORDER BY score, subject), count(distinct id), max(score)  from ss group by id order by 1,2,3;
 
 -- query 75
--- @expect_sql_code=sql.analyze.invalid_argument
+-- @expect_sql_code=sql.analyze.invalid_column_reference
 -- @expect_error=ORDER BY position 4 is out of range
 USE ${case_db};
 select array_agg(name ORDER BY score, name), count(distinct id), max(score)  from ss group by id ORDER BY 4;
@@ -452,7 +452,7 @@ USE ${case_db};
 select array_agg(subject ORDER BY score, subject), count(distinct id), max(score)  from ss order by 1;
 
 -- query 102
--- @expect_sql_code=sql.analyze.invalid_argument
+-- @expect_sql_code=sql.analyze.invalid_column_reference
 -- @expect_error=ORDER BY position 4 is out of range
 USE ${case_db};
 select array_agg(name ORDER BY score, name), count(distinct id), max(score)  from ss ORDER BY 4;
@@ -566,7 +566,7 @@ USE ${case_db};
 select array_agg(subject ORDER BY score, subject), count(distinct id), max(score)  from ss group by id order by 1,2,3;
 
 -- query 130
--- @expect_sql_code=sql.analyze.invalid_argument
+-- @expect_sql_code=sql.analyze.invalid_column_reference
 -- @expect_error=ORDER BY position 4 is out of range
 USE ${case_db};
 select array_agg(name ORDER BY score, name), count(distinct id), max(score)  from ss group by id ORDER BY 4;
@@ -677,7 +677,7 @@ USE ${case_db};
 select array_agg(subject ORDER BY score, subject), count(distinct id), max(score)  from ss order by 1;
 
 -- query 157
--- @expect_sql_code=sql.analyze.invalid_argument
+-- @expect_sql_code=sql.analyze.invalid_column_reference
 -- @expect_error=ORDER BY position 4 is out of range
 USE ${case_db};
 select array_agg(name ORDER BY score, name), count(distinct id), max(score)  from ss ORDER BY 4;
@@ -843,7 +843,7 @@ USE ${case_db};
 select array_agg(subject ORDER BY score, subject), count(distinct id), max(score)  from ss group by id order by 1, 2, 3;
 
 -- query 198
--- @expect_sql_code=sql.analyze.invalid_argument
+-- @expect_sql_code=sql.analyze.invalid_column_reference
 -- @expect_error=ORDER BY position 4 is out of range
 USE ${case_db};
 select array_agg(name ORDER BY score, name), count(distinct id), max(score)  from ss group by id ORDER BY 4;
@@ -953,7 +953,7 @@ USE ${case_db};
 select array_agg(subject ORDER BY score, subject), count(distinct id), max(score)  from ss order by 1;
 
 -- query 225
--- @expect_sql_code=sql.analyze.invalid_argument
+-- @expect_sql_code=sql.analyze.invalid_column_reference
 -- @expect_error=ORDER BY position 4 is out of range
 USE ${case_db};
 select array_agg(name ORDER BY score, name), count(distinct id), max(score)  from ss ORDER BY 4;

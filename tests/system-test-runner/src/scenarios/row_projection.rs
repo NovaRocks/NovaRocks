@@ -45,8 +45,8 @@ use std::{
 const CATALOG: &str = "row_projection";
 const TABLE: &str = "row_projection.fixture.profiles";
 const BATCHES: i64 = 4096;
-const COMPLETE: &str = "SELECT batch, p.profile.* AS (id,name), row_number() OVER (PARTITION BY batch ORDER BY seq) AS rn, repeat('x',256) AS payload FROM row_projection.fixture.profiles p ORDER BY 1,4";
-const CANCEL: &str = "SELECT p.profile.* AS (id,name), repeat(CAST(batch AS varchar), 4096) AS payload FROM row_projection.fixture.profiles p";
+const COMPLETE: &str = "SELECT batch, p.profile.* AS (id,name), row_number() OVER (PARTITION BY batch ORDER BY seq) AS rn, rpad('',256,'x') AS payload FROM row_projection.fixture.profiles p ORDER BY 1,4";
+const CANCEL: &str = "SELECT p.profile.* AS (id,name), rpad('', 12288, CAST(batch AS varchar)) AS payload FROM row_projection.fixture.profiles p";
 
 #[derive(Default)]
 pub(super) struct RowProjection {
