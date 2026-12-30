@@ -43,7 +43,7 @@ under the License.
 | Trino 名称或动作 | 目标行为 | 何时不能替换 |
 |---|---|---|
 | `sorted_by` | 普通表不支持[表写出排序](../connectors/iceberg/table-properties.md#sorted_by)，也不能给 optimize 指定它 | ORDER BY 只排列查询输出。下游依赖物理顺序或原文件布局时另做验证 |
-| `iceberg.query-partition-filter-required`、`iceberg.query-partition-filter-required-schemas` | 拒绝显式部署键。[会话项](../configuration/session-usage.md#query_partition_filter_required)只接受关闭和空范围 | 手写分区条件不能强制其他用户也过滤。原集群依赖该保护时，缺等价约束就停止 |
+| `iceberg.query-partition-filter-required`、`iceberg.query-partition-filter-required-schemas` | 支持部署键和[会话项](../configuration/session-usage.md#query_partition_filter_required) | 默认关闭。开启后用[双表连接](../connectors/iceberg/partitioning.md#要求分区过滤)分别核对两侧扫描 |
 | `system.register_table`、`system.unregister_table`、`system.migrate` | 原生 Glue 支持[注册和注销](../connectors/iceberg/procedures.md#登记与注销-glue-基表)，不支持 `migrate` | 暂停所有写入和清理，核对最后提交的文件名。不要用 DROP TABLE 替代注销 |
 | `add_files`、`add_files_from_table` | 只有[按位置登记](../connectors/iceberg/dml.md#登记已有-parquet-文件)。须显式启用，限 main、非分区 V1/V2、带字段 ID 的 Parquet。没有按来源表登记入口 | 若原表仍会清理这些文件，先解决所有权，不能让两表分别清理同一批文件 |
 | `ALTER TABLE … EXECUTE optimize … WHERE` | Trino 可限制整理范围，目标[拒绝 WHERE](../sql-statements/alter-table.md#execute-表过程)。文件大小阈值只影响候选 | 仅获准整理一个分区时不能直接删掉 WHERE。无条件整理也要先核对被删除记录和候选文件 |
@@ -55,8 +55,8 @@ under the License.
 ## 第三关，能否复现历史查询和审计
 
 - **FOR TIMESTAMP AS OF**。Trino 支持 DATE 和带时区的 TIMESTAMP 等写法。目标用 RFC 3339 字符串、UTC 的 `'YYYY-MM-DD HH:MM:SS'` 或 Unix 毫秒整数。原条件若是维也纳当地 2022-03-23 零点，先按当地时区转换，写成 `FOR TIMESTAMP AS OF '2022-03-22T23:00:00Z'`。不直接传日期运算表达式。沿[快照和引用](../connectors/iceberg/time-travel.md)核对实际 ID。
-- **历史元数据**。Trino 的 `$all_entries`、`$all_manifests` 和 `$metadata_log_entries` 在目标不支持。`$entries` 和 `$manifests` 对应本次查询的当前快照，前者可含已删除条目，后者在 V1 受限。不能对[元数据表做时间旅行](../connectors/iceberg/metadata-tables.md#时间旅行的限制)。`$history` 和 `$snapshots` 也无法重建完整元数据日志。需要追溯全部历史文件时，保留原审计入口。
-- **Catalog 清单**。没有等价的 `catalog.system.iceberg_tables`。SHOW TABLES 列名称，逐表核验类型、UUID 和位置。[列清单缺行](../connectors/iceberg/catalog.md#列清单缺少表时)可能来自定义加载失败，不能直接判定表不存在。
+- **历史元数据**。从[元数据表](../connectors/iceberg/metadata-tables.md)读取 `$metadata_log_entries`、`$all_manifests` 和 `$all_entries`。前者受元数据日志保留范围限制，后两者只覆盖保留的快照。同一清单可被多个快照引用。
+- **Catalog 清单**。从 `lake.system.iceberg_tables` 获取当前用户可见的表名。逐表核验类型、UUID 和位置。[列清单缺行](../connectors/iceberg/catalog.md#列清单缺少表时)可能来自定义加载失败，不能直接判定表不存在。
 
 ## 写入后还能续读吗
 

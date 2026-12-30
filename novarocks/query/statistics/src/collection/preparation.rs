@@ -223,6 +223,7 @@ pub async fn prepare_statistics_computation_in(
             services.blocking.clone(),
             scope.capacity().clone(),
         )
+        .for_analyze()
         .with_creator_mode(scope.creator_mode()),
     );
     custody.sink = Some(ReadAccessSink::new());

@@ -177,6 +177,7 @@ pub struct CoordinatorConnectorReadFacts {
     relations: relations::Relations,
     apply_operations_bytes: usize,
     creator_mode: ConnectorCreatorMode,
+    for_analyze: bool,
     read_purpose: ConnectorReadRelationPurpose,
     control: Arc<dyn PlanningReads>,
     bindings: Arc<dyn ReadBindings>,
@@ -228,6 +229,7 @@ impl CoordinatorConnectorReadFacts {
         Self {
             apply_operations_bytes,
             creator_mode: ConnectorCreatorMode::BindingOnly,
+            for_analyze: false,
             read_purpose: ConnectorReadRelationPurpose::FullObservation,
             control,
             bindings,
@@ -244,6 +246,11 @@ impl CoordinatorConnectorReadFacts {
             fixture_cpu: None,
         }
     }
+    pub fn for_analyze(mut self) -> Self {
+        self.for_analyze = true;
+        self
+    }
+
     pub fn with_creator_mode(mut self, mode: ConnectorCreatorMode) -> Self {
         self.creator_mode = mode;
         self
@@ -450,13 +457,15 @@ impl CoordinatorConnectorReadFacts {
                 self.read_purpose,
             )?);
             let prepared = source.prepared.as_mut().expect("stable opening");
-            if matches!(
-                need.relation(),
-                ConnectorReadRelationNeed::Data {
-                    version: ConnectorReadVersionNeed::Current,
-                    ..
-                }
-            ) && prepared.opening.original_reference.is_none()
+            if !self.for_analyze
+                && matches!(
+                    need.relation(),
+                    ConnectorReadRelationNeed::Data {
+                        version: ConnectorReadVersionNeed::Current,
+                        ..
+                    }
+                )
+                && prepared.opening.original_reference.is_none()
             {
                 prepared.opening.require_partition_filter = partition_filter_required(
                     &self.session_properties,

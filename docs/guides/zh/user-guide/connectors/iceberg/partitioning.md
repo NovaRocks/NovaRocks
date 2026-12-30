@@ -92,3 +92,35 @@ SELECT id,region FROM lake.demo_shop.t ORDER BY id;
 在上述空表上，两次检查均为零行。确认属于本次演练且没有未决发布后，再执行 `DROP TABLE lake.demo_shop.t` 并清理独占 Schema。另按[异常对照中的停机观察](../../administration/lifecycle.md#退出码是-0还需要看什么)检查最终超时标记、退出和监听释放。追加结果和进程退出是两项独立观察。
 
 参见[按版本对照订单删除与分区变更](changes.md#同一笔删除在三个版本上有什么不同)。
+
+## 核对分桶
+
+在 Iceberg 目录 `lake` 上，`SELECT lake.system.bucket(34, 16)` 返回桶号 `3`。第二个参数是正 INTEGER，桶号从 0 开始。第一个参数支持整数、DECIMAL、VARCHAR、VARBINARY、DATE 和带或不带时区的 TIMESTAMP。带时区的时间戳按同一时刻分桶。任一输入为 NULL 时结果为 NULL。
+
+若表按 `bucket(id, 16)` 分区，可以同时查看文件的实际分区路径和当前计算的桶号。修改过分区规则的表要按写入文件时的桶数核对。
+
+```sql
+SELECT id, "$partition", lake.system.bucket(id, 16) AS bucket_id
+FROM lake.sales.orders;
+```
+
+## 要求分区过滤
+
+在协调节点的 `catalog/lake.properties` 中设置以下两项，可以要求查询在扫描 `sales`、`finance` 中的分区表时给出过滤条件。第一项默认为 false。第二项留空或省略时，开启后适用于所有 Schema。
+
+```properties
+iceberg.query-partition-filter-required=true
+iceberg.query-partition-filter-required-schemas=sales,finance
+```
+
+假设 `orders` 按 `ds` 分区，同一张表的两个别名也要分别满足要求。在下面的内连接中，等值条件让优化器可以将日期限制传递到 `b.ds`。如果改为只按 `a.id = b.id` 连接，还需在 `b` 一侧明确限制日期。
+
+```sql
+SELECT a.id, b.id
+FROM lake.sales.orders a JOIN lake.sales.orders b ON a.ds = b.ds
+WHERE a.ds = DATE '2026-10-01';
+```
+
+缺少条件时返回 `QUERY_REJECTED`，错误信息列出表名和可用的分区源列。按天分区的时间戳要限制原时间戳列。连接器能够完整执行的文件条件也可满足要求，例如 `"$path" = 's3://warehouse/orders/data/a.parquet'`。仅有统计裁剪或运行时动态过滤不能保证通过。通过检查也不保证一定减少读取量。
+
+无分区表、ANALYZE 和未绑定当前分区定义的历史读取不受影响。UPDATE、DELETE、MERGE 和无条件 `EXECUTE optimize` 也要考虑目标表的限制。有权修改会话配置的用户可在当前连接使用[目录会话项](../../configuration/session-usage.md#query_partition_filter_required)覆盖配置。RESET 恢复该目录的部署值。
