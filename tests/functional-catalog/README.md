@@ -758,6 +758,7 @@ Iceberg metadata and data compatibility across engines
 - `sql-case:iceberg-compatibility/spark_rest_delete_materialization`
 - `sql-case:iceberg-compatibility/spark_rest_manifest_historical_encoding`
 - `sql-case:iceberg-compatibility/spark_rest_manifest_lineage_mixed`
+- `sql-case:iceberg-compatibility/spark_rest_minio_orc_nested`
 - `sql-case:iceberg-compatibility/spark_rest_minio_orc_scalars`
 - `sql-case:iceberg-compatibility/spark_rest_minio_orc_scan`
 - `sql-case:iceberg-compatibility/spark_rest_minio_v3_complex_nested`
@@ -787,6 +788,10 @@ Iceberg metadata and data compatibility across engines
 **System primary**
 
 - `system-scenario:connector/aws-hms-read` · [definition](../system-test-runner/src/scenarios/aws_hms.rs)
+
+**System secondary**
+
+- `system-scenario:connector/iceberg-complex-defaults` · [definition](../system-test-runner/src/scenarios/iceberg_complex_defaults.rs)
 
 ### `iceberg.metadata`
 
@@ -922,6 +927,10 @@ Iceberg scan results, lineage, and data decoding
 - `sql-case:iceberg/variant_get`
 - `sql-case:iceberg/variant_relational_keys`
 
+**SQL secondary**
+
+- `sql-case:iceberg-compatibility/spark_rest_minio_orc_nested`
+
 **System primary**
 
 - `system-scenario:connector/iceberg-cold-projection` · [definition](../system-test-runner/src/scenarios/iceberg_progressive_discovery/cold_projection.rs)
@@ -937,6 +946,7 @@ Iceberg scan results, lineage, and data decoding
 - `system-scenario:auth-g2/change-window` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g2/metadata` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-events` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:connector/iceberg-complex-defaults` · [definition](../system-test-runner/src/scenarios/iceberg_complex_defaults.rs)
 - `system-scenario:connector/iceberg-large-schema-statements` · [definition](../system-test-runner/src/scenarios/iceberg_large_schema.rs)
 
 ### `iceberg.refs`
@@ -1014,6 +1024,7 @@ Iceberg field evolution, stable identity, and supported type changes
 
 **SQL secondary**
 
+- `sql-case:iceberg-compatibility/spark_rest_minio_orc_nested`
 - `sql-case:iceberg-ddl/default_date`
 
 **System secondary**

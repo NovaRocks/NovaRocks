@@ -1497,3 +1497,4 @@ fn missing_required_list_member_only_fails_for_reachable_elements() {
 }
 
 mod orc;
+mod sources;

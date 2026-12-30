@@ -101,24 +101,33 @@ impl OrcScalar {
         values: &ArrayRef,
         name: &str,
         path: &str,
+        reachable: Option<&arrow::buffer::NullBuffer>,
     ) -> Result<ArrayRef, ConnectorError> {
         let error = |reason: &str| corrupt(format!("Iceberg ORC field {name} in {path}: {reason}"));
+        // The caller combined ancestor validity, active offsets and leaf nulls.
+        let valid = |i| reachable.is_none_or(|mask| mask.is_valid(i));
+        let nulls = reachable.or_else(|| values.nulls()).cloned();
         match self {
             Self::Fixed(width) => {
                 let bytes = values
                     .as_any()
                     .downcast_ref::<BinaryArray>()
                     .ok_or_else(|| error("expected BINARY"))?;
-                let fixed =
-                    FixedSizeBinaryArray::try_from_sparse_iter_with_size(bytes.iter(), width)
-                        .map_err(|cause| match cause {
-                            arrow::error::ArrowError::MemoryError(message) => {
-                                ConnectorError::new(ConnectorErrorKind::ResourceExhausted, message)
-                            }
-                            _ => error(&format!(
-                                "expected exactly {width} bytes per value: {cause}"
-                            )),
-                        })?;
+                let fixed = FixedSizeBinaryArray::try_from_sparse_iter_with_size(
+                    bytes
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| v.filter(|_| valid(i))),
+                    width,
+                )
+                .map_err(|cause| match cause {
+                    arrow::error::ArrowError::MemoryError(message) => {
+                        ConnectorError::new(ConnectorErrorKind::ResourceExhausted, message)
+                    }
+                    _ => error(&format!(
+                        "expected exactly {width} bytes per value: {cause}"
+                    )),
+                })?;
                 Ok(Arc::new(fixed))
             }
             Self::Time => {
@@ -128,14 +137,15 @@ impl OrcScalar {
                     .ok_or_else(|| error("expected LONG"))?;
                 if times
                     .iter()
-                    .flatten()
+                    .enumerate()
+                    .filter_map(|(i, v)| v.filter(|_| valid(i)))
                     .any(|v| !(0..86_400_000_000).contains(&v))
                 {
                     return Err(error("TIME is outside a day"));
                 }
                 Ok(Arc::new(Time64MicrosecondArray::new(
                     times.values().clone(),
-                    times.nulls().cloned(),
+                    nulls,
                 )))
             }
             Self::Micros | Self::Nanos => {
@@ -151,8 +161,8 @@ impl OrcScalar {
                     1
                 };
                 let mut ticks = Vec::with_capacity(wide.len());
-                for ns in wide.iter() {
-                    let Some(ns) = ns else {
+                for (i, ns) in wide.iter().enumerate() {
+                    let Some(ns) = ns.filter(|_| valid(i)) else {
                         ticks.push(0);
                         continue;
                     };
@@ -164,7 +174,6 @@ impl OrcScalar {
                             .map_err(|_| error("timestamp exceeds declared range"))?,
                     );
                 }
-                let nulls = wide.nulls().cloned();
                 if matches!(self, Self::Micros) {
                     Ok(Arc::new(TimestampMicrosecondArray::new(
                         ticks.into(),

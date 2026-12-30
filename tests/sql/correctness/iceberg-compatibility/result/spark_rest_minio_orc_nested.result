@@ -1,0 +1,32 @@
+-- query 2
+-- types	bigint	row(code bigint, display_name varchar, city varchar, tier integer)	array(integer)	map(varchar, integer)
+id	buyer	items	counts
+1	[42,"Lin","CN",null]	[1,null,3]	{"x":2}
+2	NULL	NULL	NULL
+3	[43,"Wei","CN",1]	[]	{}
+4	[44,"Yan","US",2]	[1,null,3]	{"x":2}
+
+-- query 3
+-- types	bigint	varchar	varchar	integer
+id	display_name	city	tier
+1	Lin	CN	NULL
+2	NULL	NULL	NULL
+3	Wei	CN	1
+4	Yan	US	2
+
+-- query 4
+-- types	bigint
+id
+1
+3
+
+-- query 5
+-- types	bigint	varchar	array(integer)
+id	city	items
+1	CN	[1,null,3]
+2	NULL	NULL
+
+-- query 6
+-- types	bigint
+id
+1
