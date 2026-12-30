@@ -278,9 +278,9 @@ v3 的 lineage 能力由格式版本决定。REST 替换要求原表为 V2 或 V
 替换 V3 表时，请指定 `WITH (format_version = 3)` 或从来源继承该版本。缺省的 2 会导致降级失败。
 Native Glue 只支持首次创建，不支持 `OR REPLACE`。
 
-REST 普通定义建表、`WITH NO DATA` 和零行结果都发布空 append
-快照并跳过写时统计。`IF NOT EXISTS` 在分析阶段发现表已存在时返回 0 行。分析后被并发建表抢先时，
-返回 `TABLE_ALREADY_EXISTS`。确定拒绝时清理本语句拥有的对象，结果未知时按
+REST 普通定义建表、`WITH NO DATA` 和零行查询结果都发布空追加快照并跳过写时统计。
+普通定义建表按 DDL 完成。CTAS 返回写入行数，`IF NOT EXISTS` 在分析阶段发现表已存在时返回 0 行。
+CTAS 分析后被并发建表抢先时，返回 `TABLE_ALREADY_EXISTS`。确定拒绝时清理本语句拥有的对象，结果未知时按
 [lake publication](lake-publication.md#不确定提交) 核对。
 
 ## 大表定义与内部请求大小

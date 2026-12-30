@@ -42,11 +42,11 @@ table_element = column_name type [ DEFAULT value ] [ NOT NULL ] [ COMMENT 'text'
 |---|---|---|---|
 | 显式列 | 逐列给出 SQL 类型和约束 | 空 | 目标 Catalog 的默认值以及 WITH |
 | LIKE | 按书写顺序展开来源列，可以和显式列混排 | 空 | 默认仅复制列。最多一个来源可写 INCLUDING PROPERTIES |
-| AS 查询 | 按查询输出的名称和类型 | 写入查询结果 | 目标默认值以及 AS 前的 WITH |
+| AS 查询 | 按查询输出确定类型，可指定列名 | 默认写入查询结果，WITH NO DATA 只建表 | 目标默认值以及 AS 前的 WITH |
 
 `LIKE` 保留列的类型、可空性、默认值和注释。展开后的列名不能重复。需要来源列的读取权限。跨 Catalog 只能复制列。同一 Catalog 使用 `INCLUDING PROPERTIES` 还需查看来源定义的权限，目标显式设置优先。注意 `location` 也可能随属性继承。要为普通新表指定独立的空目录，避免误用已有数据的位置。
 
-`IF NOT EXISTS` 在发现目标已存在时可以直接结束，不核对已有定义。它不能与 `OR REPLACE` 同用。后者替换已有的 Iceberg V2 或 V3 表时，保留 UUID 和位置，将当前内容切换到空快照。需要保留或变换行时请使用[查询替换](create-table-as.md#用查询替换已有表)。
+`IF NOT EXISTS` 在发现目标已存在时可以直接结束，不核对已有定义。它不能与 `OR REPLACE` 同用。在 Iceberg REST 目录中，`OR REPLACE` 替换已有 V2 或 V3 表时，保留 UUID 和位置，将当前内容切换到空快照。替换 V3 表时须指定或继承 `format_version = 3`，否则默认值 2 会触发降级错误。需要保留或变换行时请使用[查询替换](create-table-as.md#用查询替换已有表)。
 
 格式版本决定可用能力。这里指定 3，列默认值请先核对[字面量、空值及历史数据](../connectors/iceberg/default-values.md)。有分区和排序要求时在建表前确认[转换与字段](../connectors/iceberg/partitioning.md)。
 
