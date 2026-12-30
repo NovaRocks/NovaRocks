@@ -906,6 +906,45 @@ fn misaligned_probe_stops_at_redistribute() {
 }
 
 #[test]
+fn a_preserved_partitioned_build_filters_the_other_input_across_its_exchange() {
+    // Aligned partitions let one build partition judge a row early. Any other
+    // partitioning would need every partition, so the filter stays above it.
+    for kind in [JoinKind::LeftSemi, JoinKind::LeftAnti, JoinKind::LeftOuter] {
+        for (partition_key, crosses) in [(2, true), (99, false)] {
+            let build = leaf(vec![out_col(1, "kept_key")]);
+            let probe = leaf(vec![out_col(2, "probe_key"), out_col(99, "other_key")]);
+            let mut join = hash_join_node(
+                kind,
+                JoinDistribution::Shuffle,
+                Some(JoinExecutionMode::Partitioned),
+                vec![eq_cond(
+                    col_ref(1, "kept_key"),
+                    col_ref(2, "probe_key"),
+                    false,
+                )],
+                vec![build, hash_redistribute_node(vec![partition_key], probe)],
+                stats_with_columns(10.0, &[(1, 8.0), (2, 8.0), (99, 8.0)]),
+            );
+            let PhysicalPlanKind::HashJoin(hash) = &mut join.kind else {
+                unreachable!()
+            };
+            hash.build_side = PhysicalHashJoinBuildSide::Left;
+            let mut next = 0;
+            place_node(&mut join, &permissive_config(1024), &mut next);
+
+            assert_eq!(expect_hash_join(&join).build_runtime_filters.len(), 1);
+            assert!(join.children[0].probe_runtime_filters.is_empty());
+            let scan = &join.children[1].children[0];
+            if crosses {
+                assert_probe_filter(scan, 0, 2);
+            } else {
+                assert!(scan.probe_runtime_filters.is_empty(), "{kind:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_hash_partition_key_cannot_replace_the_exchange_output_column() {
     let child = leaf(vec![out_col(1, "probe_key")]);
     let mut exchange = hash_redistribute_node(vec![1], child);
