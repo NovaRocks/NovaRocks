@@ -309,7 +309,10 @@ fn self_join_masks_both_inputs_before_using_their_outputs() {
         assert_ne!(inputs[0].occurrence(), inputs[1].occurrence());
         for input in inputs {
             let names = input.columns().iter().map(|c| c.name()).collect::<Vec<_>>();
-            assert!(names.contains(&"status_id") && names.contains(&"order_key"), "{names:?}");
+            assert!(
+                names.contains(&"status_id") && names.contains(&"order_key"),
+                "{names:?}"
+            );
             assert!(!names.contains(&"customer_id"), "{names:?}");
         }
         let (ops, reads, _) = complete(step, |op| {
@@ -676,7 +679,10 @@ fn rounding_sensitive_equality_blocks_the_whole_disjunction() {
         .collect::<Vec<_>>();
     positions.sort_unstable();
     assert_eq!(positions, [0, 1]);
-    assert!(!ops.iter().any(|op| matches!(op, RelationOperation::Limit(_))));
+    assert!(
+        !ops.iter()
+            .any(|op| matches!(op, RelationOperation::Limit(_)))
+    );
     assert_eq!(reads.len(), 1);
     assert_eq!(reads[0].columns().len(), 2);
 }

@@ -545,9 +545,9 @@ pub(super) fn system_declarations(
                 property.default_visibility = baseline.max_recursion_depth_visibility;
                 property.default_source = Source::Deployment("max-recursion-depth");
             }
-            "cost_estimation_worker_count" | "use_partial_topn" | "allow_pushdown_into_connectors" => {
-                property.hidden = true
-            }
+            "cost_estimation_worker_count"
+            | "use_partial_topn"
+            | "allow_pushdown_into_connectors" => property.hidden = true,
             "join_distribution_type" => {
                 property.default_visibility = baseline.join_distribution_type_visibility;
                 property.default_source = Source::Deployment("join-distribution-type");

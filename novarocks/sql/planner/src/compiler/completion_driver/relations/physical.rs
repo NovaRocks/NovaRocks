@@ -248,6 +248,7 @@ pub(super) fn replace(
     // The selected subtree's own exchanges vanish. Reproduce only the
     // property advertised to its immediate consumer, without another search.
     let required = node.execution_props.output_property.clone();
+    let topn_policy = node.execution_props.topn_policy;
     let mut arena = node
         .execution_props
         .scalar_arena
@@ -260,6 +261,7 @@ pub(super) fn replace(
         explain_stats: Default::default(),
         output_columns: node.output_columns.clone(),
         execution_props: PlanExecutionProps {
+            topn_policy,
             scalar_arena: Some(arena.clone()),
             ..Default::default()
         },
@@ -274,6 +276,7 @@ pub(super) fn replace(
             explain_stats: Default::default(),
             output_columns: child.output_columns.clone(),
             execution_props: PlanExecutionProps {
+                topn_policy,
                 enforcer: true,
                 child_output_properties: vec![child.execution_props.output_property.clone()],
                 output_property,

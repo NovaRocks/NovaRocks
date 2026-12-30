@@ -17,7 +17,6 @@
 
 use super::*;
 use expressions::{Scope, limit};
-use optimizer::cascades_rules::sort_limit_to_top_n::can_form_topn;
 
 pub(super) fn replace(
     root: &mut OptExpr,
@@ -243,7 +242,7 @@ impl Batch {
                 };
                 let op = match &node.children[0].op {
                     Op::LogicalSort(s)
-                        if can_form_topn(l.limit, s.partition_limit)
+                        if plan.topn_policy.can_convert(l.limit, s.partition_limit)
                             && s.analytic_partition_exprs.is_empty()
                             && s.topn_type.is_none() =>
                     {

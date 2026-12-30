@@ -368,6 +368,7 @@ fn recorded<'a, T>(
 /// Owned boundary between logical rewrite and Memo construction.
 /// No environment, borrowed control, callback or mutable Memo crosses it.
 pub(crate) struct Rewritten {
+    pub topn_policy: options::TopNPolicy,
     pub expr: OptExpr,
     pub arena: ScalarArena,
     pub stats: OptimizerStatsInput,
@@ -546,6 +547,7 @@ fn rewrite_recorded(
         .unwrap_or_else(|_| panic!("rewrite retained its scalar arena"))
         .into_inner();
     Ok(Rewritten {
+        topn_policy: options.topn_policy(),
         expr: rewritten_expr,
         arena,
         stats: stats_input,
