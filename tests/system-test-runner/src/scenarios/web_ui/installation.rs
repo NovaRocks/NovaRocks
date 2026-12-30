@@ -190,7 +190,12 @@ fn preview(cx: &mut ScenarioContext) -> Result<String> {
     command
         .args(["run", "--etc-dir"])
         .arg(&etc)
-        .args(["--print-config", "--format", "json"]);
+        .args(["--print-config", "--format", "json"])
+        // The role file refers to the launch secret. A preview joins nothing.
+        .env(
+            "NOVAROCKS_SYSTEM_RPC_TRUST_SECRET",
+            "preview-only-not-a-shared-deployment",
+        );
     command.observe_group_exit_until(deadline);
     let run = capture_command_until(
         command,
@@ -207,15 +212,11 @@ fn preview(cx: &mut ScenarioContext) -> Result<String> {
         .as_array()
         .context("preview without properties")?
         .iter()
-        .find(|row| row["property"] == "web-ui.enabled")
+        .find(|row| row["key"] == "web-ui.enabled")
         .context("preview without the UI decision")?;
-    // The state is either the value or an object that carries it.
-    let state = &row["runtime"];
-    let value = state
+    let value = row["value"]["text"]
         .as_str()
-        .or_else(|| state["value"].as_str())
-        .or_else(|| state["effective"].as_str())
-        .with_context(|| format!("unexpected UI decision {state}"))?;
+        .with_context(|| format!("unexpected UI decision {row}"))?;
     Ok(value.to_owned())
 }
 

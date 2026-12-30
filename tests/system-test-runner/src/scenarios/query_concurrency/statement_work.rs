@@ -66,6 +66,17 @@ pub(in crate::scenarios) fn with_selected<T>(
         context.deadline(),
         &context.scenario_root().join(step),
     )?;
+    with_selected_client(context, step, selected, actor, body)
+}
+
+/// The same hold for a client the scenario configured itself.
+pub(in crate::scenarios) fn with_selected_client<T>(
+    context: &mut ScenarioContext,
+    step: &str,
+    selected: &SelectedStatement,
+    actor: TrinoClient,
+    body: impl FnOnce(&mut ScenarioContext, &TrinoClient, &mut OriginalQuery, RawResponse) -> Result<T>,
+) -> Result<T> {
     with_original_query(&actor, &selected.sql, |query| {
         let observation = selected.arm_client_query(context, &query.id, &selected.sql)?;
         query.observation = Some(observation.clone());

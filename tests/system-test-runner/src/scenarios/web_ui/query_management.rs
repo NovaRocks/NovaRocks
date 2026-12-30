@@ -39,6 +39,7 @@ use novarocks_cluster_harness::{
     RoleFile, RoleTarget, TestClusterOwner, reference_inputs::ReferenceInput,
     test_sessions::ClusterTestSessionPlan,
 };
+use novarocks_observation_markers::ObservationAction;
 use serde_json::json;
 use std::{sync::Mutex, time::Duration};
 use tempfile::TempDir;
@@ -81,7 +82,7 @@ impl Scenario for QueryManagement {
         let mut declaration = ScenarioDeclaration::container(file!())
             .with_workers(3)
             .with_heavy(EXPLICIT_DISTRIBUTED)
-            .with_fixture(ScenarioFixture::Docker)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_references(&[ReferenceInput::TrinoImage, ReferenceInput::TrinoJdbcDriver])
             .with_observation(ScenarioObservation::Prelaunch(
@@ -97,7 +98,6 @@ impl Scenario for QueryManagement {
             "src/scenarios/auth_g5/edge.py",
             "src/scenarios/auth_g5/https_client.py",
             "src/actors/auth_sources/docker.rs",
-            "src/scenarios/mv_uea7.rs",
         ] {
             shared(&mut declaration, path);
         }
@@ -160,7 +160,9 @@ impl Scenario for QueryManagement {
             // The sleep follows the gather, so every earlier report is in.
             sql: "SELECT sleep(count(*)) FROM TABLE(sequence(1, 1))".into(),
             faults: (0..cluster_size).map(|index| (index, COUNTERS)).collect(),
-            observations: Vec::new(),
+            observations: (0..cluster_size)
+                .map(|index| (index, ObservationAction::TaskProtocol.as_str(), Some(1)))
+                .collect(),
         };
         let plan = self
             .intent
@@ -305,8 +307,14 @@ fn reported(cx: &mut ScenarioContext, token: &str, detail: &Value) -> Result<()>
 /// query is over and its successor runs, but its figures are not final.
 fn settled(cx: &mut ScenarioContext, selected: &SelectedStatement, ui: &Ui) -> Result<()> {
     let mut active = selected.faults.clone();
-    let result =
-        statement_work::with_selected(cx, "settled", selected, |cx, actor, query, first| {
+    let user = cx.sql_user().to_owned();
+    let actor = client(cx, &user, "settled")?;
+    let result = statement_work::with_selected_client(
+        cx,
+        "settled",
+        selected,
+        actor,
+        |cx, actor, query, first| {
             let id = query.id.clone();
             let mut page = first;
             while page.assert_success()?.get("data").is_none() {
@@ -351,7 +359,8 @@ fn settled(cx: &mut ScenarioContext, selected: &SelectedStatement, ui: &Ui) -> R
             );
             reported(cx, &selected.token, &last)?;
             Ok(())
-        });
+        },
+    );
     let mut cleanup = Ok(());
     for (index, kind) in active {
         let ended = cx
@@ -388,23 +397,34 @@ fn queued_and_running(cx: &mut ScenarioContext, ui: &Ui) -> Result<()> {
             ensure!(ui.auditor.kill(&queued.id)? == 403);
             ensure!(ui.stranger.kill(&queued.id)? == 403);
             let own = ui.auditor.logged_in("waiter")?;
-            ensure!(own.kill(&queued.id)? == 202 && own.kill(&queued.id)? == 409);
+            stopped_twice(&own, &queued.id)?;
             let page = queued.get(&waiter)?;
             ensure!(!queued.open, "a stopped query kept its cursor");
             ended(&page.json()?, &ui.detail(&queued.id)?)
         })?;
-        ensure!(ui.operator.kill(&running.id)? == 202);
-        ensure!(ui.operator.kill(&running.id)? == 409);
+        stopped_twice(&ui.operator, &running.id)?;
         while running.open {
             let page = running.get(&holder)?;
             if !running.open {
                 ended(&page.json()?, &ui.detail(&running.id)?)?;
             }
         }
+        ensure!(ui.operator.kill(&running.id)? == 409);
         Ok(())
     })?;
     ensure!(ui.operator.kill("20260101_000000_00000_aaaaa")? == 410);
     cx.action("Stopped a queued and a running query from the UI, once each");
+    Ok(())
+}
+
+/// The first request stands. A second one may still meet a running query.
+fn stopped_twice(browser: &Browser, id: &str) -> Result<()> {
+    ensure!(browser.kill(id)? == 202, "the stop was not received");
+    let repeated = browser.kill(id)?;
+    ensure!(
+        matches!(repeated, 202 | 409),
+        "a repeated stop got {repeated}"
+    );
     Ok(())
 }
 
@@ -503,7 +523,9 @@ fn written_and_scanned(cx: &mut ScenarioContext, ui: &Ui) -> Result<()> {
         written["updateType"]
     );
 
-    let (read, page) = finished(cx, ui, &actor, JOIN)?;
+    // A broadcast join would share a stage, and so its input, with a scan.
+    let apart = actor.with_session(&[("x-trino-session", "join_distribution_type=PARTITIONED")]);
+    let (read, page) = finished(cx, ui, &apart, JOIN)?;
     // Each side reads the table once. The join's input is not a scan.
     ensure!(
         number(&read, "processedInputPositions")? == 10_000,
@@ -515,7 +537,7 @@ fn written_and_scanned(cx: &mut ScenarioContext, ui: &Ui) -> Result<()> {
         "the root returned another row count"
     );
     ensure!(
-        number(&read, "physicalInputPositions")? >= 10_000
+        number(&read, "physicalInputPositions")? == 10_000
             && page["stats"]["physicalInputBytes"].is_u64(),
         "the scan lost its physical input"
     );
@@ -555,8 +577,10 @@ fn written_and_scanned(cx: &mut ScenarioContext, ui: &Ui) -> Result<()> {
 /// What each statement read, by the names and users of its own analysis, and
 /// still so after the objects are gone.
 fn referenced(cx: &mut ScenarioContext, ui: &Ui) -> Result<()> {
-    let owner = client(cx, "operator", "own the referenced objects")?;
-    let reader = client(cx, "visitor", "read through a view")?;
+    // A view stores the catalog and schema of the session that created it.
+    let session = [("x-trino-catalog", CATALOG), ("x-trino-schema", "ui")];
+    let owner = client(cx, "operator", "own the referenced objects")?.with_session(&session);
+    let reader = client(cx, "visitor", "read through a view")?.with_session(&session);
     owner.execute("CREATE TABLE lake.ui.notes (k BIGINT, v BIGINT)")?;
     owner.execute("INSERT INTO lake.ui.notes VALUES (-1, 10), (2, 20)")?;
     let mut kept = Vec::new();
