@@ -18,7 +18,7 @@
 //! Matching consumes complete ordered partitions, like a window group.
 
 use crate::optimizer::operator::RowPatternOp;
-use crate::optimizer::property::{OrderingSpec, PhysicalPropertySet};
+use crate::optimizer::property::{DistributionSpec, OrderingSpec, PhysicalPropertySet};
 use crate::optimizer::scalar::ScalarArena;
 
 use super::{DeriveOutput, DeriveRequired};
@@ -44,9 +44,20 @@ impl DeriveRequired for RowPatternOp {
         _parent: &PhysicalPropertySet,
         _n: usize,
     ) -> Vec<PhysicalPropertySet> {
+        let distribution = super::window::partition_distribution(scalars, &self.spec.partition_by);
+        let ordering = if distribution == DistributionSpec::Gather {
+            super::partition_then_order(
+                scalars,
+                &self.spec.partition_by,
+                &self.spec.order_by,
+                &[],
+            )
+        } else {
+            OrderingSpec::Any
+        };
         vec![PhysicalPropertySet {
-            distribution: super::window::partition_distribution(scalars, &self.spec.partition_by),
-            ordering: OrderingSpec::Any,
+            distribution,
+            ordering,
         }]
     }
 }

@@ -914,6 +914,7 @@ fn run_plan(
                             limit,
                             offset,
                             with_ties: false,
+                            ..
                         },
                     ..
                 },

@@ -26,6 +26,7 @@ use novarocks_scalar_types::JoinKeyMatch;
 
 use crate::column_id::ColumnId;
 use crate::common::{JoinKind, OutputColumn};
+use crate::optimizer::derive::check_order_columns;
 use crate::optimizer::hash_join_key::{
     KeySource, ScalarHashJoinEqCondition, comparison_key, orient_eq_pair, place_hash_join_key,
     safe_key_operand,
@@ -849,7 +850,7 @@ impl Rule for SortToPhysical {
     fn apply(
         &self,
         expr: &MExpr,
-        _memo: &mut Memo,
+        memo: &mut Memo,
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
@@ -857,6 +858,7 @@ impl Rule for SortToPhysical {
         let Operator::LogicalSort(op) = &expr.op else {
             return Ok(vec![]);
         };
+        check_order_columns(&memo.scalars, op.items.iter().map(|key| &key.expr))?;
         Ok(vec![NewExpr {
             op: Operator::PhysicalSort(SortOp {
                 items: op.items.clone(),
@@ -902,7 +904,7 @@ impl Rule for LimitToPhysical {
         // switches and per-partition sorts still require a real Limit.
         if let [child] = expr.children.as_slice()
             && memo.groups[*child].logical_exprs.iter().any(|m| {
-                matches!(&m.op, Operator::LogicalSort(sort) if memo.topn_policy.can_convert(op.limit, sort.partition_limit))
+                matches!(&m.op, Operator::LogicalSort(sort) if memo.order_policy.can_convert(op.limit, sort.partition_limit))
             })
         {
             return Ok(vec![]);
@@ -973,7 +975,7 @@ impl Rule for TopNToPhysical {
     fn apply(
         &self,
         expr: &MExpr,
-        _memo: &mut Memo,
+        memo: &mut Memo,
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
@@ -981,6 +983,7 @@ impl Rule for TopNToPhysical {
         let Operator::LogicalTopN(op) = &expr.op else {
             return Ok(vec![]);
         };
+        check_order_columns(&memo.scalars, op.items.iter().map(|key| &key.expr))?;
         Ok(vec![NewExpr {
             op: Operator::PhysicalTopN(op.clone()),
             children: expr.children.clone(),
@@ -1007,7 +1010,7 @@ impl Rule for WindowToPhysical {
     fn apply(
         &self,
         expr: &MExpr,
-        _memo: &mut Memo,
+        memo: &mut Memo,
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
@@ -1018,8 +1021,17 @@ impl Rule for WindowToPhysical {
         if expr.children.len() != 1 {
             return Ok(vec![]);
         }
-        // Search enforces co-location for the surviving group. Local ordering
-        // depends on the selected child and the target Task width.
+        if let Some(call) = op.window_exprs.first() {
+            check_order_columns(
+                &memo.scalars,
+                call.partition_by
+                    .iter()
+                    .chain(call.order_by.iter().map(|key| &key.expr)),
+            )?;
+        }
+        // Search enforces co-location for the surviving group, and the whole
+        // order when there is no effective partition. The order inside a
+        // partition depends on the selected child and the target Task width.
         Ok(vec![NewExpr {
             op: Operator::PhysicalWindow(op.clone()),
             children: expr.children.clone(),
@@ -1042,12 +1054,19 @@ impl Rule for RowPatternToPhysical {
     fn apply(
         &self,
         expr: &MExpr,
-        _memo: &mut Memo,
+        memo: &mut Memo,
         _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let Operator::LogicalRowPattern(op) = &expr.op else {
             return Ok(vec![]);
         };
+        check_order_columns(
+            &memo.scalars,
+            op.spec
+                .partition_by
+                .iter()
+                .chain(op.spec.order_by.iter().map(|key| &key.expr)),
+        )?;
         // Like a window group: search colocates each partition and the winner
         // selects the local ordering.
         Ok(vec![NewExpr {

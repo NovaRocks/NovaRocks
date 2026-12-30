@@ -479,7 +479,8 @@ fn queries() -> Vec<Case> {
             .collect();
         cases.push(Case {
             types: &[],
-            sort: "Full",
+            // Without partitions the merged exchange delivers the whole order.
+            sort: if grouped { "Full" } else { "Direct" },
             sql,
             expected,
             exchanges: 1,

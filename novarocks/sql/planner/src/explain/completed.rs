@@ -486,6 +486,8 @@ pub enum SqlExplainUnavailableReason {
     Cancelled,
     Failed,
     RuntimeDidNotReport,
+    /// The node bound no operator, because one lane needs no local exchange.
+    PassedThrough,
 }
 
 impl SqlExplainUnavailableReason {
@@ -495,6 +497,7 @@ impl SqlExplainUnavailableReason {
             Self::Cancelled => "cancelled",
             Self::Failed => "failed",
             Self::RuntimeDidNotReport => "runtime-did-not-report",
+            Self::PassedThrough => "passed-through",
         }
     }
 }
@@ -2706,6 +2709,29 @@ impl fmt::Display for ExchangeDisplay<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
             novarocks_physical_plan::LocalExchange::Gather => f.write_str("Gather"),
+            novarocks_physical_plan::LocalExchange::BatchesToLanes => {
+                f.write_str("BatchesToLanes width=TaskDOP passthrough=MultipleLanes")
+            }
+            novarocks_physical_plan::LocalExchange::MergeLanes { keys, limit } => {
+                f.write_str("MergeLanes keys=[")?;
+                for (i, key) in keys.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(
+                        f,
+                        "v{} {} {}",
+                        key.value.get(),
+                        sort_direction(key.direction),
+                        null_ordering(key.null_ordering)
+                    )?;
+                }
+                f.write_str("]")?;
+                if let Some(limit) = limit {
+                    write!(f, " limit={limit}")?;
+                }
+                f.write_str(" passthrough=OneLane")
+            }
             novarocks_physical_plan::LocalExchange::HashToLanes(keys) => {
                 f.write_str("HashToLanes H=[")?;
                 for (i, key) in keys.iter().enumerate() {
@@ -2805,6 +2831,14 @@ fn render_operator_profile(
                     "{pad}  lane-input [{operator}]: {}",
                     LaneInputDisplay(input)
                 ))?;
+                if operator == "LOCAL_MERGE_SINK"
+                    && let SqlExplainLaneInput::Complete { instances, sum, .. } = input
+                {
+                    lines.push(format_args!(
+                        "{pad}  local-merge: lanes={instances}, input-rows={sum}, output-rows={}",
+                        metrics.output_rows
+                    ))?;
+                }
             }
             Ok(())
         }
@@ -3111,6 +3145,10 @@ condition,
         NodeKind::Sort { order_by, mode } => match mode {
                 novarocks_physical_plan::SortMode::Global => lines.push(format_args!(
                     "{pad}  mode=global, order-by=[{}]",
+                    format_sort_exprs(plan, fragment_id, fragment, node.id, order_by)
+                )),
+                novarocks_physical_plan::SortMode::Lanes => lines.push(format_args!(
+                    "{pad}  mode=lanes, order-by=[{}]",
                     format_sort_exprs(plan, fragment_id, fragment, node.id, order_by)
                 )),
                 novarocks_physical_plan::SortMode::Analytic { partition_by, known_prefix } => lines.push(format_args!(

@@ -168,6 +168,7 @@ code-anchors:
 
 ### pipeline-execution
 
+- [ADR-0471](ADR-0471-merge-ordered-lanes-inside-each-task.md) — 全局有序怎样分摊到各 Worker 和 Task 内的各路，再由谁合成一条有序流（active）
 - [ADR-0469](ADR-0469-build-key-indexes-from-routed-pages.md) — 多个 Driver 怎样按整页归类、按分区各自建表，每行的键编号为何要带显式行号交付（active，部分替代 ADR-0205 的片段合并和 ADR-0212 的路由游标规则）
 - [ADR-0467](ADR-0467-complete-aggregate-groups-on-every-driver-of-a-task.md) — 完整分组在 Task 内由哪个 Driver 完成，本地选路为何独立于远端选路，直接供数的写者怎样随之变多（active）
 - [ADR-0461](ADR-0461-reuse-strict-winners-for-distinct-extrema-windows.md) — 布尔与极值窗口何时可复用普通折叠及如何保留首个胜者（active）
@@ -539,6 +540,7 @@ code-anchors:
 ### sql-compiler
 
 - [ADR-0471](ADR-0471-build-either-side-of-preserving-joins.md) — 半连接、反连接和左右外连接可以由哪一侧建表，何时能广播或过滤，一行命中后省去什么（active）
+- [ADR-0471](ADR-0471-merge-ordered-lanes-inside-each-task.md) — 全局有序怎样分摊到各 Worker 和 Task 内的各路，再由谁合成一条有序流（active）
 - [ADR-0470](ADR-0470-skip-query-ordering-that-no-reader-observes.md) — 查询里的 ORDER BY 什么时候不用执行，写入源和物化视图刷新的最外层怎样判断（active）
 - [ADR-0463](ADR-0463-execute-row-patterns-over-ordered-partitions.md) — MATCH_RECOGNIZE 为何是独立的关系节点，条件和度量怎样读取已归类的行（active）
 - [ADR-0461](ADR-0461-reuse-strict-winners-for-distinct-extrema-windows.md) — 布尔与极值窗口何时可复用普通折叠及如何保留首个胜者（active）

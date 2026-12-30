@@ -338,13 +338,24 @@ fn render_completed_profile(
                     };
                     return Ok((key, observation));
                 }
+                // One lane needs no exchange operator. Its absence only means
+                // that when every Task reported all of its operators.
+                let absent = if matches!(
+                    node.kind,
+                    novarocks_physical_plan::NodeKind::LocalExchange(_)
+                ) && crate::completion::profile::operators_are_complete(
+                    node_inputs,
+                    *fragment_id,
+                ) {
+                    SqlExplainUnavailableReason::PassedThrough
+                } else {
+                    SqlExplainUnavailableReason::RuntimeDidNotReport
+                };
                 let observation = actuals
                     .get(fragment_id)
                     .and_then(|nodes| nodes.get(&wire_id))
                     .map_or(
-                        SqlExplainObservation::Unavailable(
-                            SqlExplainUnavailableReason::RuntimeDidNotReport,
-                        ),
+                        SqlExplainObservation::Unavailable(absent),
                         |metrics| {
                             let inputs = node_inputs
                                 .get(&(*fragment_id, wire_id))

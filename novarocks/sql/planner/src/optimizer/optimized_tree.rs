@@ -39,11 +39,13 @@ pub(crate) enum JoinExecutionDistribution {
 
 #[derive(Clone, Debug)]
 pub(crate) struct PlanExecutionProps {
-    pub topn_policy: super::options::TopNPolicy,
+    pub order_policy: super::options::OrderPolicy,
     /// Logical operation of the actual two-stage winner, before state columns.
     pub split_origin: Option<Box<Operator>>,
     pub enforcer: bool,
     pub output_property: PhysicalPropertySet,
+    /// What the consumer asked of this group. The group can deliver more.
+    pub required_property: PhysicalPropertySet,
     #[allow(
         dead_code,
         reason = "Retained for staged SQL planner migration consumers and test helpers."
@@ -59,8 +61,9 @@ pub(crate) struct PlanExecutionProps {
 impl Default for PlanExecutionProps {
     fn default() -> Self {
         Self {
-            topn_policy: Default::default(),
+            order_policy: Default::default(),
             output_property: PhysicalPropertySet::any(),
+            required_property: PhysicalPropertySet::any(),
             child_output_properties: Vec::new(),
             join_distribution: None,
             split_origin: None,

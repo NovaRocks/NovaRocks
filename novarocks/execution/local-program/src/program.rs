@@ -591,6 +591,11 @@ pub enum PartitionRank {
 pub enum LocalExchangeAction {
     Gather,
     HashToLanes(Vec<SlotId>),
+    BatchesToLanes,
+    MergeLanes {
+        keys: Vec<StreamOrderingKey>,
+        limit: Option<NonZeroUsize>,
+    },
 }
 
 /// The original bound window function and SQL partition expressions survive
@@ -607,6 +612,8 @@ pub struct LocalRowNumber {
 #[derive(Clone, Debug)]
 pub enum LocalSortMode {
     Full,
+    /// The complete order of each lane on its own.
+    Lanes,
     Partitioned {
         known_prefix: usize,
         partition_by: Vec<SortExpression>,
@@ -616,6 +623,8 @@ pub enum LocalSortMode {
         offset: usize,
         /// Rows equal to the last kept row are kept as well.
         with_ties: bool,
+        /// The bound applies to each lane instead of to one gathered stream.
+        per_lane: bool,
     },
     PartitionTopN {
         partition_by: Vec<SortExpression>,
@@ -630,7 +639,7 @@ impl LocalSortMode {
             Self::Partitioned { partition_by, .. } | Self::PartitionTopN { partition_by, .. } => {
                 partition_by
             }
-            Self::Full | Self::RowsTopN { .. } => &[],
+            Self::Full | Self::Lanes | Self::RowsTopN { .. } => &[],
         }
     }
 }
@@ -2763,7 +2772,7 @@ fn validate_shape(
         }
         ProgramNodeKind::Sort { order_by, mode, .. }
             if match mode {
-                LocalSortMode::Full => order_by.is_empty(),
+                LocalSortMode::Full | LocalSortMode::Lanes => order_by.is_empty(),
                 LocalSortMode::RowsTopN { limit, offset, .. } => {
                     order_by.is_empty() || offset.checked_add(*limit).is_none()
                 }
@@ -2948,6 +2957,12 @@ fn validate_shape(
         }
         ProgramNodeKind::LocalExchange {
             action: LocalExchangeAction::HashToLanes(keys),
+            ..
+        } if keys.is_empty() => {
+            return Err(LocalProgramError::InvalidNodeShape.into());
+        }
+        ProgramNodeKind::LocalExchange {
+            action: LocalExchangeAction::MergeLanes { keys, .. },
             ..
         } if keys.is_empty() => {
             return Err(LocalProgramError::InvalidNodeShape.into());

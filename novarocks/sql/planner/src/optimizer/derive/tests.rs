@@ -24,7 +24,7 @@ use crate::column_id::ColumnId;
 fn needed_enforcers_distribution_mismatch() {
     let required = PhysicalPropertySet::gather();
     let provided = PhysicalPropertySet::any();
-    let enforcers = needed_enforcers(&required, &provided, None);
+    let enforcers = needed_enforcers(&required, &provided, None, true);
     assert_eq!(enforcers.len(), 1);
     assert!(matches!(
         enforcers[0],
@@ -36,7 +36,7 @@ fn needed_enforcers_distribution_mismatch() {
 fn needed_enforcers_no_mismatch() {
     let required = PhysicalPropertySet::any();
     let provided = PhysicalPropertySet::gather();
-    let enforcers = needed_enforcers(&required, &provided, None);
+    let enforcers = needed_enforcers(&required, &provided, None, true);
     assert!(enforcers.is_empty());
 }
 
@@ -87,6 +87,7 @@ fn distribution_enforcer_cost_estimate_has_network_dimension() {
     };
     let estimate = estimate_enforcer_cost_estimate(
         &EnforcerKind::Distribution(DistributionSpec::Gather),
+        &DistributionSpec::Gather,
         &stats,
         &crate::optimizer::cost::CostOptions::default(),
     );
@@ -105,6 +106,7 @@ fn sort_enforcer_cost_estimate_saturates_huge_and_sanitizes_invalid_stats() {
     };
     let huge_estimate = estimate_enforcer_cost_estimate(
         &EnforcerKind::Sort(OrderingSpec::Any),
+        &DistributionSpec::Gather,
         &huge_stats,
         &options,
     );
@@ -122,6 +124,7 @@ fn sort_enforcer_cost_estimate_saturates_huge_and_sanitizes_invalid_stats() {
     };
     let invalid_estimate = estimate_enforcer_cost_estimate(
         &EnforcerKind::Sort(OrderingSpec::Any),
+        &DistributionSpec::Gather,
         &invalid_stats,
         &options,
     );
@@ -144,7 +147,7 @@ fn shuffle_join_output_needs_enforcer_for_narrower_shuffle_agg_requirement() {
         ordering: OrderingSpec::Any,
     };
 
-    let enforcers = needed_enforcers(&required, &provided, None);
+    let enforcers = needed_enforcers(&required, &provided, None, true);
     assert_eq!(enforcers.len(), 1);
     match &enforcers[0] {
         EnforcerKind::Distribution(DistributionSpec::HashPartitioned { cols, source }) => {
@@ -171,7 +174,84 @@ fn exchanging_an_ordered_input_requires_sorting_again() {
         ordering,
     };
     assert!(matches!(
-        needed_enforcers(&required, &provided, None).as_slice(),
-        [EnforcerKind::Distribution(_), EnforcerKind::Sort(_)]
+        needed_enforcers(&required, &provided, None, false).as_slice(),
+        [
+            EnforcerKind::Distribution(DistributionSpec::Gather),
+            EnforcerKind::Sort(_)
+        ]
     ));
+    // Every producer sorts below the gather that merges them.
+    let steps = needed_enforcers(&required, &provided, None, true);
+    assert!(matches!(steps.as_slice(), [EnforcerKind::Sort(_)]));
+    assert_eq!(enforcer_output(&steps[0], &provided), required);
+}
+
+#[test]
+fn a_global_sort_does_not_read_a_broadcast_copy_directly() {
+    let required = PhysicalPropertySet {
+        distribution: DistributionSpec::Gather,
+        ordering: ordered(&[1]),
+    };
+    assert!(matches!(
+        needed_enforcers(&required, &PhysicalPropertySet::broadcast(), None, true).as_slice(),
+        [
+            EnforcerKind::Distribution(DistributionSpec::Gather),
+            EnforcerKind::Sort(_)
+        ]
+    ));
+}
+
+#[test]
+fn one_ordered_stream_serves_every_prefix_of_its_order() {
+    let provided = PhysicalPropertySet {
+        distribution: DistributionSpec::Gather,
+        ordering: ordered(&[1, 2]),
+    };
+    for (columns, steps) in [(vec![1], 0), (vec![1, 2], 0), (vec![2], 1), (vec![1, 2, 3], 1)] {
+        let required = PhysicalPropertySet {
+            distribution: DistributionSpec::Gather,
+            ordering: ordered(&columns),
+        };
+        for distributed in [false, true] {
+            assert_eq!(
+                needed_enforcers(&required, &provided, None, distributed).len(),
+                steps,
+                "{columns:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_global_sort_pays_for_one_gather_unless_the_rows_are_together() {
+    let options = CostOptions::default();
+    let stats = Statistics {
+        output_row_count: 1000.0,
+        ..Default::default()
+    };
+    let sort = EnforcerKind::Sort(ordered(&[1]));
+    let network = |input: DistributionSpec| {
+        estimate_enforcer_cost_estimate(&sort, &input, &stats, &options).network_cost
+    };
+    let gather = estimate_enforcer_cost_estimate(
+        &EnforcerKind::Distribution(DistributionSpec::Gather),
+        &DistributionSpec::Any,
+        &stats,
+        &options,
+    );
+    assert_eq!(network(DistributionSpec::Gather), 0.0);
+    assert_eq!(network(DistributionSpec::Any), gather.network_cost);
+}
+
+fn ordered(columns: &[u32]) -> OrderingSpec {
+    OrderingSpec::Required(
+        columns
+            .iter()
+            .map(|column| crate::optimizer::property::SortKey {
+                column: ColumnId(*column),
+                asc: true,
+                nulls_first: false,
+            })
+            .collect(),
+    )
 }

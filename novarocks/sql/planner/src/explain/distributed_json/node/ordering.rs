@@ -17,7 +17,7 @@
 
 use super::{Context, Description, Result};
 use novarocks_physical_plan::{
-    LimitPhase, NullOrdering, PartitionTopNType, SortDirection, SortExpr, SortMode, TopNPhase,
+    LimitPhase, NullOrdering, OrderingKey, PartitionTopNType, SortDirection, SortExpr, SortMode, TopNPhase,
     TopNReduction,
 };
 
@@ -53,26 +53,42 @@ impl Description {
     }
 }
 
+fn direction_text(direction: SortDirection, nulls: NullOrdering) -> &'static str {
+    match (direction, nulls) {
+        (SortDirection::Ascending, NullOrdering::First) => "ASC NULLS FIRST",
+        (SortDirection::Ascending, NullOrdering::Last) => "ASC NULLS LAST",
+        (SortDirection::Descending, NullOrdering::First) => "DESC NULLS FIRST",
+        (SortDirection::Descending, NullOrdering::Last) => "DESC NULLS LAST",
+    }
+}
+
 impl Context<'_> {
     pub(super) fn ordering(&self, items: &[SortExpr]) -> Result<String> {
         let keys = items
             .iter()
             .map(|item| {
-                let direction = match item.direction {
-                    SortDirection::Ascending => "ASC",
-                    SortDirection::Descending => "DESC",
-                };
-                let nulls = match item.null_ordering {
-                    NullOrdering::First => "FIRST",
-                    NullOrdering::Last => "LAST",
-                };
                 Ok(format!(
-                    "{} {direction} NULLS {nulls}",
-                    self.expression(item.expr)?
+                    "{} {}",
+                    self.expression(item.expr)?,
+                    direction_text(item.direction, item.null_ordering)
                 ))
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(keys.join(", "))
+    }
+
+    pub(super) fn ordering_keys(&self, keys: &[OrderingKey]) -> Result<String> {
+        let keys = keys
+            .iter()
+            .map(|key| {
+                Ok(format!(
+                    "{} {}",
+                    self.symbol(key.value)?,
+                    direction_text(key.direction, key.null_ordering)
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(format!("[{}]", keys.join(", ")))
     }
 
     pub(super) fn order_by(&self, items: &[SortExpr]) -> Result<String> {
@@ -87,7 +103,7 @@ impl Context<'_> {
     ) -> Result<()> {
         desc.put("orderBy", self.order_by(order_by)?);
         match mode {
-            SortMode::Global => {}
+            SortMode::Global | SortMode::Lanes => {}
             SortMode::Analytic {
                 known_prefix,
                 partition_by,

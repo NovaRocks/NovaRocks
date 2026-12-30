@@ -60,7 +60,7 @@ const TABLE: &str = "ord_mem.fixture.samples";
 fn query(limit: usize, ordered: bool) -> String {
     let suffix = if ordered { " ORDER BY payload" } else { "" };
     format!(
-        "WITH SESSION task_concurrency = 1, query_max_memory_per_node = '{limit}B' SELECT payload FROM {TABLE}{suffix}"
+        "WITH SESSION task_concurrency = 1, distributed_sort = false, query_max_memory_per_node = '{limit}B' SELECT payload FROM {TABLE}{suffix}"
     )
 }
 

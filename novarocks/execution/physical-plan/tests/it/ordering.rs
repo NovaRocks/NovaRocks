@@ -498,6 +498,114 @@ fn sort_modes_close_global_analytic_and_partition_topn_contracts() {
     ));
 }
 
+/// `ExchangeSource -> Sort(Lanes) -> MergeLanes`, sorted by the second column.
+fn finish_lane_merge(
+    source: SourceDistribution,
+    hashed: bool,
+    change: impl FnOnce(&mut LocalExchange),
+) -> Result<Fragment, ValidationErrors> {
+    let mut builder = FragmentBuilder::new(FragmentId::new(405));
+    let (input, _, order, _) =
+        novarocks_physical_plan::testkit::ordering::append_exchange_source_with_layout(
+            &mut builder,
+            405,
+            source,
+            false,
+            |key| match hashed {
+                true => LocalLayout::Hash(Box::from([key])),
+                false => LocalLayout::Unknown,
+            },
+        );
+    let sort = builder.reserve_node_id().unwrap();
+    let expression = builder
+        .define(sort, ty(DataType::Int64, false), ExprKind::input(order))
+        .unwrap();
+    let expression = builder.root_definition(
+        sort,
+        expression,
+        novarocks_scalar_types::EvaluationDemand::Value,
+        novarocks_expression_types::RootScope::Port(0),
+    );
+    builder
+        .add_sort(
+            sort,
+            input,
+            Box::from([sort_expr(expression, NullOrdering::Last)]),
+            SortMode::Lanes,
+        )
+        .unwrap();
+    let mut action = LocalExchange::MergeLanes {
+        keys: Box::from([ordering(order, NullOrdering::Last)]),
+        limit: None,
+    };
+    change(&mut action);
+    let merge = builder.reserve_node_id().unwrap();
+    builder.add_local_exchange(merge, sort, action).unwrap();
+    builder.finish_fixture_definition(
+        merge,
+        FragmentSink::Noop,
+        dop(),
+        novarocks_physical_plan::StagePlacementPolicy::Singleton,
+    )
+}
+
+#[test]
+fn lane_sort_keeps_its_layout_and_only_a_merge_makes_one_ordered_stream() {
+    for (source, hashed, scope) in [
+        (SourceDistribution::Singleton, false, OrderScope::Lanes),
+        (SourceDistribution::Hash(73), true, OrderScope::PartitionLanes),
+    ] {
+        let fragment = finish_lane_merge(source, hashed, |_| {}).unwrap();
+        let merge = &fragment.nodes()[&fragment.root()];
+        let sort = &fragment.nodes()[&merge.inputs[0]];
+        let input = &fragment.nodes()[&sort.inputs[0]].output_properties;
+        assert_eq!(sort.output_properties.order_scope(), Some(scope));
+        assert_eq!(sort.output_properties.local, input.local);
+        assert_eq!(sort.output_properties.distribution, input.distribution);
+        assert_eq!(
+            merge.output_properties.order_scope(),
+            Some(OrderScope::InstanceStream)
+        );
+        assert_eq!(merge.output_properties.distribution, input.distribution);
+        assert_eq!(
+            merge.output_properties.ordering,
+            sort.output_properties.ordering
+        );
+    }
+}
+
+#[test]
+fn a_lane_merge_refuses_an_order_its_lanes_do_not_have() {
+    for change in [
+        (|action: &mut LocalExchange| {
+            if let LocalExchange::MergeLanes { keys, .. } = action {
+                keys[0].direction = SortDirection::Descending;
+            }
+        }) as fn(&mut LocalExchange),
+        |action| {
+            if let LocalExchange::MergeLanes { keys, .. } = action {
+                *keys = Box::default();
+            }
+        },
+    ] {
+        assert!(finish_lane_merge(SourceDistribution::Singleton, false, change).is_err());
+    }
+}
+
+#[test]
+fn spreading_batches_drops_the_order_of_one_stream() {
+    let input = PhysicalProperties {
+        local: LocalLayout::Single,
+        distribution: Distribution::Singleton,
+        row_multiplicity: RowMultiplicity::SingleCopy,
+        ordering: Box::from([ordering(ValueId::new(1), NullOrdering::Last)]),
+    };
+    let output = LocalExchange::BatchesToLanes.output_properties(&input);
+    assert_eq!(output.local, LocalLayout::Unknown);
+    assert_eq!(output.distribution, input.distribution);
+    assert!(output.ordering.is_empty());
+}
+
 #[test]
 fn topn_phase_contract_separates_global_and_partial_completion() {
     let mut fixture_constants =

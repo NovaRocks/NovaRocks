@@ -19,7 +19,7 @@ use super::*;
 use crate::common::JoinKind;
 use expressions::{Scope, limit};
 use optimizer::optimized_tree::PlanExecutionProps;
-use optimizer::{DistributionSpec, OrderingSpec, PhysicalPropertySet};
+use optimizer::PhysicalPropertySet;
 
 pub(super) struct Selected {
     input: Candidate,
@@ -257,93 +257,86 @@ pub(super) fn replace(
     path: &[usize],
     scan: ScanOp,
     keep: bool,
+    costs: &optimizer::cost::CostOptions,
     control: &SqlCompileControl,
 ) -> ResultOf<()> {
-    let mut node = root;
-    for &index in path {
-        node = &mut node.children[index];
+    // The exchanges and sorts directly above the selected operator exist to
+    // serve one consumer. They leave with the selection and are derived again
+    // from what that consumer asked for.
+    let mut top = 0;
+    let mut steps = path.to_vec();
+    let mut selected = &*root;
+    for (depth, &index) in path.iter().enumerate() {
+        if !selected.execution_props.enforcer {
+            top = depth + 1;
+        }
+        selected = &selected.children[index];
     }
     if keep {
-        node = &mut node.children[0];
-        while node.execution_props.enforcer
-            || matches!(&node.op,Op::PhysicalTopN(t) if t.phase==TopNPhase::Partial)
-        {
-            node = &mut node.children[0];
+        loop {
+            if !selected.execution_props.enforcer {
+                top = steps.len() + 1;
+            }
+            steps.push(0);
+            selected = &selected.children[0];
+            let above = selected.execution_props.enforcer
+                || matches!(&selected.op, Op::PhysicalTopN(t) if t.phase == TopNPhase::Partial);
+            if !above {
+                break;
+            }
         }
     }
-    // The selected subtree's own exchanges vanish. Reproduce only the
-    // property advertised to its immediate consumer, without another search.
-    let required = node.execution_props.output_property.clone();
-    let topn_policy = node.execution_props.topn_policy;
-    let mut arena = node
-        .execution_props
-        .scalar_arena
-        .clone()
-        .expect("extracted arena");
+    let props = &selected.execution_props;
+    let mut arena = props.scalar_arena.clone().expect("extracted arena");
+    let order_policy = props.order_policy;
+    let requested = props.required_property.clone();
     let mut current = OptimizedOperatorNode {
         op: Op::PhysicalScan(scan),
         children: Vec::new(),
-        stats: node.stats.clone(),
+        stats: selected.stats.clone(),
         explain_stats: Default::default(),
-        output_columns: node.output_columns.clone(),
+        output_columns: selected.output_columns.clone(),
         execution_props: PlanExecutionProps {
-            topn_policy,
-            scalar_arena: Some(arena.clone()),
+            order_policy,
+            required_property: requested.clone(),
             ..Default::default()
         },
     };
-    let enforce = |child: OptimizedOperatorNode,
-                   op: Op,
-                   output_property: PhysicalPropertySet,
-                   arena: Arc<ScalarArena>| {
-        OptimizedOperatorNode {
-            op,
-            stats: child.stats.clone(),
-            explain_stats: Default::default(),
-            output_columns: child.output_columns.clone(),
-            execution_props: PlanExecutionProps {
-                topn_policy,
-                enforcer: true,
-                child_output_properties: vec![child.execution_props.output_property.clone()],
-                output_property,
-                scalar_arena: Some(arena),
-                ..Default::default()
-            },
-            children: vec![child],
-        }
-    };
-    if required.distribution != DistributionSpec::Any {
-        current = enforce(
-            current,
-            Op::PhysicalDistribution(PhysicalDistributionOp {
-                spec: required.distribution.clone(),
-            }),
-            PhysicalPropertySet {
-                ordering: OrderingSpec::Any,
-                distribution: required.distribution.clone(),
-            },
-            arena.clone(),
-        );
+    let mut node = root;
+    for &index in &steps[..top] {
+        node = &mut node.children[index];
     }
-    if required.ordering != OrderingSpec::Any {
-        let items = optimizer::extract::ordering_spec_to_sort_keys(
+    // Ancestors can have bound their own work to the layout that was selected.
+    // An order beyond the request is a coincidence and does not return.
+    let required = PhysicalPropertySet {
+        distribution: node.execution_props.output_property.distribution.clone(),
+        ordering: requested.ordering,
+    };
+    let needed = optimizer::derive::needed_enforcers(
+        &required,
+        &current.execution_props.output_property,
+        None,
+        order_policy.distributed_sort,
+    );
+    for step in &needed {
+        let input = &current.execution_props.output_property;
+        let output = optimizer::derive::enforcer_output(step, input);
+        let cost = optimizer::derive::estimate_enforcer_cost_estimate(
+            step,
+            &input.distribution,
+            &current.stats,
+            costs,
+        );
+        current = optimizer::extract::enforce(
+            current,
+            step,
+            output,
+            cost,
             Arc::make_mut(&mut arena),
-            &required.ordering,
-            &current.output_columns,
             control,
         )?;
-        current = enforce(
-            current,
-            Op::PhysicalSort(SortOp {
-                items,
-                analytic_partition_exprs: Vec::new(),
-                partition_limit: None,
-                topn_type: None,
-            }),
-            required,
-            arena,
-        );
     }
+    optimizer::optimized_tree::attach_scalar_arena(&mut current, arena);
     *node = current;
     Ok(())
 }

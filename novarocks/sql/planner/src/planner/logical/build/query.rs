@@ -388,6 +388,7 @@ fn apply_query_modifiers(
                 offset: None,
                 partition_limit: None,
                 topn_type: None,
+                distributed: false,
             }),
             vec![plan],
             None,

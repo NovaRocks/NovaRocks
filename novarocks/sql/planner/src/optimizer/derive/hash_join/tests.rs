@@ -924,7 +924,7 @@ fn null_extended_keys_require_original_downstream_group_and_join_enforcers() {
                 "{kind:?}: NULL extension must not satisfy {required:?}"
             );
             assert!(
-                matches!(needed_enforcers(&required, &out, None).as_slice(), [EnforcerKind::Distribution(distribution)] if *distribution == required_distribution)
+                matches!(needed_enforcers(&required, &out, None, true).as_slice(), [EnforcerKind::Distribution(distribution)] if *distribution == required_distribution)
             );
         }
         assert!(out.satisfies(&PhysicalPropertySet {
@@ -950,7 +950,7 @@ fn null_extended_keys_require_original_downstream_group_and_join_enforcers() {
     };
     assert!(!out.satisfies(&extended));
     assert!(matches!(
-        needed_enforcers(&extended, &out, None).as_slice(),
+        needed_enforcers(&extended, &out, None, true).as_slice(),
         [EnforcerKind::Distribution(_)]
     ));
 }
@@ -993,7 +993,7 @@ fn right_outer_shuffle_output_retains_chosen_parent_aligned_composite_key_order(
     };
     assert!(!out.satisfies(&reordered));
     assert!(matches!(
-        needed_enforcers(&reordered, &out, None).as_slice(),
+        needed_enforcers(&reordered, &out, None, true).as_slice(),
         [EnforcerKind::Distribution(_)]
     ));
     // Keep the original chosen hash source, rather than reauthoring it.

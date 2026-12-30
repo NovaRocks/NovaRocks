@@ -826,7 +826,16 @@ message LocalExchangeNode {
   oneof action {
     novarocks.physical_control_v2.Empty gather = 1;
     ValueIds hash_to_lanes = 2;
+    // Widens one stream to the Task width. Wider inputs pass through.
+    novarocks.physical_control_v2.Empty batches_to_lanes = 3;
+    MergeLanes merge_lanes = 4;
   }
+}
+// Merges individually ordered lanes into one ordered stream.
+message MergeLanes {
+  repeated OrderingKey keys = 1;
+  // Rows of the merged stream that a consumer can need.
+  optional uint64 limit = 2;
 }
 message RowNumberNode {
   optional uint64 limit = 1;
@@ -840,6 +849,8 @@ message SortMode {
     novarocks.physical_control_v2.Empty global = 1;
     AnalyticSort analytic = 2;
     PartitionTopN partition_top_n = 3;
+    // Each lane orders its own rows completely.
+    novarocks.physical_control_v2.Empty lanes = 4;
   }
 }
 message AnalyticSort {

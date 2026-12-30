@@ -69,7 +69,7 @@ pub(crate) struct Winner {
     pub(crate) total_cost: TotalCost,
     /// Applied in order from the physical expression outwards.
     pub(crate) enforcers: Vec<EnforcerInfo>,
-    /// The delivered layout. A sort enforcer changes only the ordering.
+    /// The delivered layout, after every enforcement step.
     pub(crate) output: PhysicalPropertySet,
     pub(crate) alt_kind: PropertyAlternativeKind,
     pub(crate) child_props: Vec<PhysicalPropertySet>,
@@ -443,6 +443,16 @@ impl<'a> SearchContext<'a> {
                             super::cost::distributed_topn_cost(&cost_input, topn, memo.topn_workers)
                         }
                     }
+                } else if let super::operator::Operator::PhysicalSort(sort) = &expr.op
+                    && sort.analytic_partition_exprs.is_empty()
+                    && let [child] = child_outputs.as_slice()
+                {
+                    super::derive::global_sort_cost_estimate(
+                        compute_cost_estimate(&cost_input),
+                        &child.distribution,
+                        child_stats_refs[0],
+                        &self.cost_options,
+                    )
                 } else {
                     compute_cost_estimate(&cost_input)
                 }
@@ -456,6 +466,7 @@ impl<'a> SearchContext<'a> {
                     required,
                     &actual_output,
                     group.logical_props.as_ref(),
+                    memo.order_policy.distributed_sort,
                 );
                 if !kinds.is_empty() {
                     let group_stats = stats_for_group(
@@ -468,6 +479,7 @@ impl<'a> SearchContext<'a> {
                         work.step()?;
                         let cost_estimate = super::derive::estimate_enforcer_cost_estimate(
                             &kind,
+                            &actual_output.distribution,
                             &group_stats,
                             &self.cost_options,
                         )

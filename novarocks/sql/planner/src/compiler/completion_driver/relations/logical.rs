@@ -269,7 +269,7 @@ impl Batch {
                 };
                 let op = match &node.children[0].op {
                     Op::LogicalSort(s)
-                        if plan.topn_policy.can_convert(l.limit, s.partition_limit)
+                        if plan.order_policy.can_convert(l.limit, s.partition_limit)
                             && s.analytic_partition_exprs.is_empty()
                             && s.topn_type.is_none() =>
                     {

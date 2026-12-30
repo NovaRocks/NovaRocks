@@ -85,7 +85,7 @@ pub fn sort_package(
                 null_ordering: NullOrdering::Last,
             }]);
         }
-        SortMode::Global => {}
+        SortMode::Global | SortMode::Lanes => {}
     }
     let order: Box<[_]> = (0..keys)
         .map(|i| SortExpr {

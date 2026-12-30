@@ -1479,7 +1479,7 @@ fn derive_node_output_properties_from(
             };
             let required = node.required_inputs.first();
             let partition_by = match mode {
-                crate::SortMode::Global => &[][..],
+                crate::SortMode::Global | crate::SortMode::Lanes => &[][..],
                 crate::SortMode::Analytic { partition_by, .. }
                 | crate::SortMode::PartitionTopN { partition_by, .. } => partition_by,
             };
@@ -1512,6 +1512,13 @@ fn derive_node_output_properties_from(
                     }) && input.distribution == Distribution::Singleton
                         && actual.distribution == Distribution::Singleton
                 }
+                crate::SortMode::Lanes => {
+                    required.is_some_and(|required| {
+                        required.ordering.is_empty()
+                            && required.distribution == input.distribution
+                            && properties_satisfy(input, required)
+                    }) && input.distribution == actual.distribution
+                }
                 crate::SortMode::Analytic { .. } | crate::SortMode::PartitionTopN { .. } => {
                     required.is_some_and(|required| {
                         let prefix = match mode {
@@ -1531,7 +1538,7 @@ fn derive_node_output_properties_from(
                 }
             };
             let multiplicity_valid = match mode {
-                crate::SortMode::Global => {
+                crate::SortMode::Global | crate::SortMode::Lanes => {
                     required.is_some_and(|required| {
                         required.row_multiplicity == RowMultiplicity::SingleCopy
                     }) && input.row_multiplicity == RowMultiplicity::SingleCopy
@@ -1571,7 +1578,7 @@ fn derive_node_output_properties_from(
             let expected_ordering = derive_ordering(fragment, node.id, &[], order_by);
             let expected = crate::PhysicalProperties {
                 local: if matches!(phase, crate::TopNPhase::Partial) {
-                    crate::LocalLayout::Unknown
+                    crate::partial_top_n_layout(&input.local)
                 } else {
                     crate::LocalLayout::Single
                 },
@@ -1644,6 +1651,8 @@ fn derive_node_output_properties_from(
             let expected = exchange.output_properties(input);
             if target.actual(node, &expected) != &expected
                 || input.row_multiplicity != RowMultiplicity::SingleCopy
+                || matches!(exchange, crate::LocalExchange::MergeLanes { keys, .. }
+                    if *keys != input.ordering)
             {
                 errors.push(ValidationError::new(
                     path,

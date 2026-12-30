@@ -1821,11 +1821,11 @@ fn explicit_ordering_sorts_the_full_prefix_after_the_exchange() {
 }
 
 #[test]
-fn extraction_preserves_topn_policy_before_and_after_an_enforcer() {
+fn extraction_preserves_order_policy_before_and_after_an_enforcer() {
     for (split, convert) in [(true, false), (false, true)] {
         let (mut memo, root, winners, required, _) = make_enforced_limit_winner_for_test();
-        memo.topn_policy.split = split;
-        memo.topn_policy.convert = convert;
+        memo.order_policy.split = split;
+        memo.order_policy.convert = convert;
         let node = extract_best(
             &mut memo,
             root,
@@ -1835,7 +1835,7 @@ fn extraction_preserves_topn_policy_before_and_after_an_enforcer() {
         )
         .unwrap();
         for stage in [&node, &node.children[0]] {
-            let policy = stage.execution_props.topn_policy;
+            let policy = stage.execution_props.order_policy;
             assert_eq!(policy.split, split);
             assert_eq!(policy.can_convert(Some(1), None), convert);
         }
