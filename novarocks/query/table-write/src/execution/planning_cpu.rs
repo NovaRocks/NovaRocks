@@ -168,10 +168,12 @@ impl WritePlanningCpu {
                 })
                 .await?;
         }
+        // Function descriptions can still observe source tables after named
+        // relations have been resolved. Seal before planning the bound query.
+        let bound = source.bind_dml_source(self, preparation, state).await?;
         if seal_catalog {
             bindings.seal_catalog_observations().await;
         }
-        let bound = source.bind_dml_source(self, preparation, state).await?;
         Ok((bound, extra))
     }
 
