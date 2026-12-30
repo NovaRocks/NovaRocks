@@ -158,7 +158,14 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             .await
             .map_err(|error| {
                 if error.kind() == ConnectorErrorKind::NotFound {
-                    error.map_message(|_| "Iceberg table namespace does not exist".into())
+                    use novarocks_failure_types::connector_reason::CatalogDdlFailure;
+                    ConnectorError::from_domain(
+                        ConnectorErrorKind::NotFound,
+                        CatalogDdlFailure::IcebergCreateNamespaceNotFound(format!(
+                            "Schema {} not found",
+                            table.namespace
+                        )),
+                    )
                 } else {
                     error
                 }
