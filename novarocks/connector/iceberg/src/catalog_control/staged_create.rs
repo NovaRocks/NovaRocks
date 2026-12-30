@@ -55,7 +55,6 @@ use crate::iceberg::{
 
 mod existing_layout;
 mod native;
-#[path = "staged_create/publication.rs"]
 mod publication;
 pub(in crate::catalog_control) use publication::publish_definition;
 mod replacement;

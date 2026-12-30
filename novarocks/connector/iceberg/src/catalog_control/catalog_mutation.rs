@@ -81,7 +81,6 @@ mod keyed;
 pub(super) mod mapping;
 #[path = "catalog_mutation/materialized_views.rs"]
 pub(super) mod materialized_views;
-use crate::schema_mapping::promotion;
 #[path = "catalog_mutation/view_authorization.rs"]
 mod view_authorization;
 
@@ -1180,7 +1179,7 @@ fn freeze_ordinary_create(
         .novarocks_catalog()
         .freeze_create_publication(CatalogCreatePublicationRequest {
             operation_id: request.operation_id.to_bytes(),
-            namespace: CatalogNamespaceName::new(namespace.clone()),
+            namespace: CatalogNamespaceName::new(facts.namespace.clone()),
             creation,
             no_op_if_exists: policy == CreatePolicy::NoOpIfExists,
         })?;
