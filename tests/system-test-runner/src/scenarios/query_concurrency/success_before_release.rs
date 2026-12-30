@@ -36,20 +36,33 @@ const SQL: &str = "SELECT sleep(1) FROM TABLE(sequence(1, 1))";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Case {
     AfterGather,
+    /// Every reply to the Release is lost until the budget is spent.
     Complete,
+    /// Only the first replies are lost, and a later one confirms the closure.
+    Resent,
     Cutoff,
     Deadline,
     Lost,
 }
-const CASES: [Case; 5] = [
+const CASES: [Case; 6] = [
     Case::AfterGather,
     Case::Complete,
+    Case::Resent,
     Case::Cutoff,
     Case::Deadline,
     Case::Lost,
 ];
 
 impl Case {
+    fn drops(self) -> bool {
+        matches!(self, Self::Complete | Self::Resent)
+    }
+
+    /// Its last counter arrives before the terminal page is read.
+    fn complete(self) -> bool {
+        matches!(self, Self::AfterGather | Self::Complete | Self::Resent)
+    }
+
     fn statement(self) -> StatementSpec {
         // The ordered stream holds the last stop. For a distributed
         // sequence that can be an upstream Task whose terminal need not
@@ -68,7 +81,7 @@ impl Case {
             query.faults.push((index, COUNTERS));
             query
                 .faults
-                .push((index, if self == Self::Complete { DROP } else { ACK }));
+                .push((index, if self.drops() { DROP } else { ACK }));
         }
         query
     }
@@ -233,7 +246,7 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
             let published = Instant::now();
             let index = await_fresh_task_create(context, &before, selected, Some(1))?;
             let stream = Stream::counter_stream(context, index, selected)?;
-            let marker = if case == Case::Complete {
+            let marker = if case.drops() {
                 mark::NODE_EXECUTION_RELEASE_ACK_DROPPED
             } else {
                 mark::NODE_EXECUTION_RELEASE_ACK_HELD
@@ -353,7 +366,7 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
                 state.diagnostic()
             ));
             match case {
-                Case::AfterGather | Case::Complete => {
+                Case::AfterGather | Case::Complete | Case::Resent => {
                     execute_follow_up_query(context)?;
                     let current = coordinator_state(context)?.workload.governance;
                     ensure!(
@@ -416,7 +429,7 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
                 stats["state"] == "FINISHED",
                 "success changed during settlement: {body}"
             );
-            if matches!(case, Case::AfterGather | Case::Complete) {
+            if case.complete() {
                 statement_usage::verify(context, &selected.token, Check::Complete)?;
                 let deadline = context.deadline();
                 let kept = context
@@ -488,6 +501,43 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
                 context.action(format!(
                     "original Release retired with {count} sends, {drops} dropped replies, {}",
                     retired.diagnostic()
+                ));
+            }
+            if case == Case::Resent {
+                let lost = hits(
+                    &context.handle().be_log_contents(index)?,
+                    marker,
+                    &stream,
+                    selected,
+                );
+                end(context, selected, &mut active, DROP)?;
+                let confirmed = await_coordinator_state(
+                    context,
+                    "await a Release reply after the lost ones",
+                    |state| {
+                        state.workload.governance.remote_tracking.active
+                            <= baseline.remote_tracking.active
+                    },
+                )?;
+                ensure!(
+                    confirmed.workload.governance.remote_tracking.ended_unknown
+                        == baseline.remote_tracking.ended_unknown,
+                    "a confirmed closure ended as unknown: {}",
+                    confirmed.diagnostic()
+                );
+                let count = stream.sends(context, "Release", CLEANUP_MS)?;
+                ensure!(
+                    lost >= 1 && count > lost,
+                    "no Release was sent again: sends={count}, lost={lost}"
+                );
+                let log = context.handle().be_log_contents(index)?;
+                let applied = log
+                    .lines()
+                    .filter(|line| stream.matches(line, mark::NODE_EXECUTION_RELEASE_APPLIED))
+                    .count();
+                ensure!(applied == 1, "a repeated Release closed again: {applied}");
+                context.action(format!(
+                    "the original Release was confirmed after {lost} lost replies and {count} sends"
                 ));
             }
             for kind in [ACK, DROP] {

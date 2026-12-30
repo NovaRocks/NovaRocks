@@ -951,7 +951,7 @@ impl Scenario for BlockingSaturationControl {
             RoleTarget::AllBe,
             RoleFile::Config,
             "task.client.timeout",
-            "3s",
+            "5s",
         );
         Ok(launch)
     }
@@ -1099,7 +1099,7 @@ impl Scenario for BlockingSaturationControl {
                     .join("ordinary-full-original-timer.json"),
                 serde_json::to_vec_pretty(
                     &serde_json::json!({"node_execution":format!("{expiring:?}"),
-"task_client_timeout_ms":3000,
+"task_client_timeout_ms":5000,
                     "before_probe_execution_custody":after_expiry,
                     "before_expiry_execution_custody":before_expiry,
 "outcome":"Abandoned"}),

@@ -748,7 +748,10 @@ async fn the_monitor_reports_the_original_statements_and_members() {
     let graph = OutputGraph::register(&writer, &window, QueryId::new(7, 4), &workers);
     let query_page = format!("/ui/api/query/{}", query.id().as_str());
     let detail = client.json(true, &query_page, &alice).await;
-    let leaf = detail["stages"][1]["stageId"].as_str().unwrap().to_owned();
+    let leaf = detail["stages"]["stages"][1]["stageId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let page = |node: &str, task: &str| format!("/ui/api/worker/{node}/task/{task}");
     let shown = page("worker-a", &format!("{leaf}.0.0"));
     for (path, headers, status) in [
