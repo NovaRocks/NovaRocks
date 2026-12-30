@@ -332,6 +332,7 @@ pub(super) fn id_key(deep: &FunctionValueType) -> (Arc<LocalProgram>, ProgramRoo
     builder.add_fragment(consumer).unwrap();
     builder
         .add_edge(Edge {
+            merge_keys: None,
             id: edge,
             role: OutputRole::Relational,
             delivery: DeliveryRequirement::DemandDriven,

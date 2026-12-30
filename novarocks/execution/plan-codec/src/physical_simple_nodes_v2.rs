@@ -764,6 +764,7 @@ fn emit_encode(
             use wire::limit_phase::Kind;
             let kind = match phase {
                 p::LimitPhase::Single => Kind::Single(Empty {}),
+                p::LimitPhase::OrderedFinal => Kind::OrderedFinal(Empty {}),
                 p::LimitPhase::Partial { sequence } => Kind::PartialSequenceId(sequence.get()),
                 p::LimitPhase::Final { sequence } => Kind::FinalSequenceId(sequence.get()),
             };
@@ -898,6 +899,7 @@ fn emit_decode(
             use wire::limit_phase::Kind;
             let phase = match v.phase.as_ref().and_then(|phase| phase.kind.as_ref()) {
                 Some(Kind::Single(_)) => p::LimitPhase::Single,
+                Some(Kind::OrderedFinal(_)) => p::LimitPhase::OrderedFinal,
                 Some(Kind::PartialSequenceId(id)) => p::LimitPhase::Partial {
                     sequence: p::LimitSequenceId::new(*id),
                 },

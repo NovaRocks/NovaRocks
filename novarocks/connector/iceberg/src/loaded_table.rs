@@ -168,7 +168,7 @@ impl IcebergLoadedTableMaterialization {
         match self {
             Self::Materialized(table) => Ok(table),
             Self::DeferredRest(frozen) => frozen
-                .materialize(crate::fs_io::build_file_io_for_location("", binding))
+                .materialize(crate::fs_io::metadata_file_io("", binding))
                 .map_err(|error| {
                     ConnectorError::new(
                         ConnectorErrorKind::InvalidRequest,
@@ -966,10 +966,7 @@ impl IcebergAttemptTableAccess {
             .identifier(self.identifier.clone())
             .metadata(Arc::clone(&self.metadata))
             .readonly(self.readonly)
-            .file_io(crate::fs_io::build_file_io_for_location(
-                file_io_location,
-                binding,
-            ));
+            .file_io(crate::fs_io::metadata_file_io(file_io_location, binding));
         if let Some(metadata_location) = &self.metadata_location {
             builder = builder.metadata_location(metadata_location.clone());
         }
@@ -1113,10 +1110,7 @@ impl IcebergPhysicalTable {
             .identifier(table.identifier().clone())
             .metadata(table.metadata_ref())
             .readonly(table.readonly())
-            .file_io(crate::fs_io::build_file_io_for_location(
-                file_io_location,
-                binding,
-            ));
+            .file_io(crate::fs_io::metadata_file_io(file_io_location, binding));
         if let Some(metadata_location) = metadata_location {
             builder = builder.metadata_location(metadata_location);
         }

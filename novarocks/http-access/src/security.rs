@@ -39,6 +39,7 @@ pub struct RequestIdentity {
     pub principal: String,
     pub mapped_user: String,
     pub original_user: String,
+    pub original_groups: std::sync::Arc<[String]>,
     pub user: String,
     pub groups: Vec<String>,
     pub method: Method,

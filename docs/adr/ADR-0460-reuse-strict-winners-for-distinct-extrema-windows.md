@@ -1,5 +1,5 @@
 ---
-id: ADR-0459
+id: ADR-0460
 title: "Reuse strict winners for DISTINCT extrema windows"
 domain: [sql-compiler, pipeline-execution]
 status: active

@@ -24,6 +24,7 @@
 
 use crate::CONNECTOR_NAME;
 use crate::catalog_config::parse_catalog_configuration_with_object_store_endpoint_binding;
+use crate::catalog_config::{IcebergCacheConfig, IcebergCachePolicy};
 use crate::catalog_control::IcebergCatalogControlState;
 use crate::catalog_control::cleanup_maintenance::IcebergCleanupMaintenanceAdapter;
 use crate::catalog_control::data_mutation::IcebergDataMutationAdapter;
@@ -37,6 +38,7 @@ use crate::metadata::IcebergMetadata;
 use crate::metadata_context::IcebergMetadataContext;
 use crate::resources::IcebergMetadataResources;
 use crate::typed_boundary::{IcebergTypedBoundary, IcebergTypedRequestControlFactory};
+use novarocks_cluster_types::ClusterRole;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorReadMetadata, ConnectorReadRegistrationPin, ConnectorReadRequestControlFactory,
     ConnectorSplitManager,
@@ -146,11 +148,19 @@ impl IcebergConnectorFactory {
                 "Iceberg control factory received catalog properties for another connector",
             ));
         }
+        let cache = match &self.role_deployment {
+            Some(deployment) => deployment.cache,
+            None => IcebergCacheConfig::from_execution_properties(catalog_properties)
+                .map_err(invalid)?,
+        };
+        let policy = cache.select(ClusterRole::Coordinator).map_err(invalid)?;
+        let metadata_cache = policy == IcebergCachePolicy::MetadataMemory;
         if let Some(deployment) = &self.role_deployment {
             let planning_binding = self
                 .control_resources
                 .planning_binding()
-                .bind_role_deployment(catalog_properties, deployment.storage.as_ref())?;
+                .bind_role_deployment(catalog_properties, deployment.storage.as_ref())?
+                .with_metadata_cache_enabled(metadata_cache);
             let resources = self
                 .control_resources
                 .clone()
@@ -198,7 +208,8 @@ impl IcebergConnectorFactory {
         let planning_binding = self
             .control_resources
             .planning_binding()
-            .bind_catalog(catalog_properties)?;
+            .bind_catalog(catalog_properties)?
+            .with_metadata_cache_enabled(metadata_cache);
         let control_resources = self
             .control_resources
             .clone()

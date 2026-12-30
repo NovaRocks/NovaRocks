@@ -607,6 +607,7 @@ pub fn build_scan(spec: Spec, catalogue: &PureEngineFunctionCatalog) -> Fixture 
     if let Some((fragment, column, imported)) = build_fragment {
         plan.add_fragment(fragment).unwrap();
         plan.add_edge(Edge {
+            merge_keys: None,
             role: novarocks_physical_plan::OutputRole::Relational,
             delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
             id: BUILD_EDGE,
@@ -675,6 +676,7 @@ pub fn build_scan(spec: Spec, catalogue: &PureEngineFunctionCatalog) -> Fixture 
             )
             .unwrap();
             plan.add_edge(Edge {
+                merge_keys: None,
                 role: novarocks_physical_plan::OutputRole::Relational,
                 delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
                 id: EDGE,

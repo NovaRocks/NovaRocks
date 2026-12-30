@@ -606,6 +606,7 @@ fn change_event_expand_output_columns_are_declared_schema() {
     let expand_group = memo.new_group(MExpr {
         id: memo.next_expr_id(),
         op: Operator::PhysicalChangeEventExpand(ChangeEventExpandOp {
+            old_row_selection: None,
             events: vec![ChangeEventSpec {
                 predicate: None,
                 effect: novarocks_connector_types::ConnectorRowMutationEffect::Delete,

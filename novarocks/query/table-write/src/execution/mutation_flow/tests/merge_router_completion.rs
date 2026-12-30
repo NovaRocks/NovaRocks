@@ -63,7 +63,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
         &columns,
         &[("v", "CAST(s.v AS BIGINT)")],
         &[("id", "CAST(s.id AS BIGINT)"), ("v", "CAST(s.v AS BIGINT)")],
-        Some(MERGE_ACTION_MATCHED_UPDATE),
+        Some(MergeEffect::Replace),
         true,
     );
     let control = SqlCompileControl::unbounded();
@@ -208,9 +208,17 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
             kind: DmlChangeStreamKind::Merge {
                 layout: fixture_merge_layout(),
                 target_columns: columns,
-                matched_update: true,
-                matched_delete: false,
-                not_matched_insert: true,
+                primary: None,
+                clauses: vec![
+                    DmlMergeClause {
+                        effect: MergeEffect::Replace,
+                        values: vec![(1, 9)],
+                    },
+                    DmlMergeClause {
+                        effect: MergeEffect::Insert,
+                        values: vec![(0, 10), (1, 11)],
+                    },
+                ],
             },
             routes,
             statistics_targets: (0..2)
@@ -305,7 +313,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
                 );
                 assert_eq!(
                     labels.as_ref(),
-                    ["_file", "_pos", "__nr_merge_action"].map(Box::<str>::from)
+                    ["_file", "_pos", "__nr_merge_clause"].map(Box::<str>::from)
                 );
                 assert_eq!(keys.len(), 3);
                 // The generated CASE retains the original Int32 action tags.

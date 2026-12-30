@@ -1,0 +1,185 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! The stream owns the unfinished connection. No worker runs ahead of a poll.
+#[cfg(test)]
+mod tests;
+use super::{Key, Runtime, Split, Table, invalid};
+use crate::{MySql, Relation, Row, config::Config, decode, metadata::remote};
+use futures::{Stream, StreamExt, future::BoxFuture, stream::BoxStream};
+use novarocks_connector_api::connector::{
+    ConnectorExecutionResources, ConnectorRequestContext, ConnectorResourceClass,
+    read_stack::{adapter::*, *},
+};
+use novarocks_connector_types::ConnectorError as Error;
+use std::{
+    pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    task::{Context, Poll},
+    time::Instant,
+};
+
+pub(crate) struct Factory(pub(crate) Arc<Config>);
+struct Provider(Arc<Config>, ConnectorExecutionResources);
+impl TypedConnectorPageSourceProviderFactory<Runtime> for Factory {
+    fn create_page_source_provider(
+        &self,
+        _: &ConnectorRequestContext,
+        resources: ConnectorExecutionResources,
+        _: ConnectorPageSourceProviderOptions,
+    ) -> Result<Arc<dyn TypedConnectorPageSourceProvider<Runtime>>, Error> {
+        Ok(Arc::new(Provider(self.0.clone(), resources)))
+    }
+}
+
+impl TypedConnectorPageSourceProvider<Runtime> for Provider {
+    fn create_page_stream(
+        &self,
+        _: &ConnectorSession,
+        t: &Table,
+        _: Option<&()>,
+        split: &Split,
+        _: u64,
+        keys: &[Assignment<Key>],
+        _: &Arc<dyn DynamicFilter<Key>>,
+        turn: &ConnectorTurn,
+    ) -> Result<OwnedConnectorPageStream, Error> {
+        if t.id != split.0 || t.keys().iter().ne(keys.iter().map(Assignment::column)) {
+            return Err(invalid());
+        }
+        let columns = t.bound()?;
+        let query = Relation::<MySql>::table(
+            &t.remote.0,
+            &t.remote.1,
+            columns
+                .iter()
+                .map(|c| {
+                    c.mapping
+                        .clone()
+                        .field(c.original.name.clone(), c.original.nullable)
+                })
+                .collect(),
+        )
+        .query();
+        let sql = query.sql + &t.suffix;
+        let config = self.0.clone();
+        let resources = self.1.clone();
+        let turn = turn.clone();
+        let counters = Arc::<Counters>::default();
+        let observer = counters.clone();
+        let stream = async_stream::try_stream! {
+            resources.checkpoint()?;
+            let (read,offset)=config.open_read().await?;
+            let params=query.parameters.into_iter().map(crate::Bind::into_value).collect();
+            let rows=read.rows(&sql,params,|header|decode::header::check(&columns,header));
+            let pages=pages(rows,&columns,offset,&resources,&turn,&observer);
+            futures::pin_mut!(pages);
+            while let Some(page)=pages.next().await {yield page?;}
+        };
+        Ok(Box::pin(Pages {
+            stream: stream.boxed(),
+            counters,
+            metrics: PageSourceMetrics::default(),
+        }))
+    }
+}
+
+#[derive(Default)]
+struct Counters {
+    bytes: AtomicU64,
+    retained: AtomicU64,
+}
+
+fn pages(
+    rows: impl Stream<Item = Result<Row, crate::Failure>>,
+    columns: &[crate::columns::BoundColumn],
+    offset: crate::SessionOffset,
+    resources: &ConnectorExecutionResources,
+    turn: &ConnectorTurn,
+    counters: &Counters,
+) -> impl Stream<Item = Result<SourcePage, Error>> {
+    async_stream::try_stream! {
+        futures::pin_mut!(rows);
+        let policy=ENGINE_OUTPUT_POLICY;
+        let mut eof=false;
+        while !eof {
+            let mut batch=Vec::new();
+            let mut memory=resources.try_reserve(ConnectorResourceClass::ReaderState,size_of::<Vec<Row>>() as u64)?;
+            let mut bytes=0;
+            while batch.len()<policy.max_rows.get() as usize && bytes<policy.soft_target_new_column_bytes {
+                turn.cooperate().await;
+                resources.checkpoint()?;
+                let Some(row)=rows.next().await else {eof=true;break};
+                let row=row.map_err(remote)?;
+                let payload=(0..row.len()).filter_map(|i|row.as_ref(i)).map(|v|v.bin_len()).sum::<u64>();
+                let state=(size_of::<Row>()+row.len()*size_of::<Option<crate::Value>>()) as u64;
+                memory.try_grow(state+payload)?;
+                counters.retained.store(memory.bytes(),Relaxed);
+                counters.bytes.fetch_add(payload,Relaxed);
+                bytes+=payload.max(row.len() as u64);
+                batch.push(row);
+            }
+            if batch.is_empty(){break}
+            let page=decode::page(&batch,columns,offset,resources,bytes)?;
+            drop(batch);
+            drop(memory);
+            counters.retained.store(0,Relaxed);
+            yield page;
+        }
+    }
+}
+
+struct Pages {
+    stream: BoxStream<'static, Result<SourcePage, Error>>,
+    counters: Arc<Counters>,
+    metrics: PageSourceMetrics,
+}
+impl Stream for Pages {
+    type Item = Result<SourcePage, Error>;
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let start = Instant::now();
+        let next = self.stream.as_mut().poll_next(cx);
+        self.metrics.read_time_nanos = self
+            .metrics
+            .read_time_nanos
+            .saturating_add(start.elapsed().as_nanos() as u64);
+        self.metrics.completed_bytes = self.counters.bytes.load(Relaxed);
+        if let Poll::Ready(Some(Ok(page))) = &next {
+            self.metrics.completed_positions += page.position_count() as u64;
+        }
+        if matches!(next, Poll::Ready(None | Some(Err(_)))) {
+            self.stream = futures::stream::empty().boxed();
+            self.counters.retained.store(0, Relaxed);
+        }
+        next
+    }
+}
+impl ConnectorPageStream for Pages {
+    fn metrics(&self) -> PageSourceMetrics {
+        self.metrics
+    }
+    fn memory_usage_bytes(&self) -> u64 {
+        self.counters.retained.load(Relaxed)
+    }
+    fn close(self: Pin<Box<Self>>) -> BoxFuture<'static, Result<(), Error>> {
+        drop(self);
+        Box::pin(async { Ok(()) })
+    }
+}

@@ -35,6 +35,7 @@ use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -157,11 +158,39 @@ pub(super) fn produce_delete_receipt(
     })
 }
 
+/// A missing or delayed request is evidence only when every role reads the source.
+pub(super) fn source_read_properties() -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("fs.cache.enabled".into(), "false".into()),
+        ("iceberg.metadata-cache.enabled".into(), "false".into()),
+    ])
+}
+
 pub(super) fn delete_launch_config(
     root: &Path,
     rest: &IsolatedIcebergRestFixture,
     cache: bool,
     s3_endpoint: &str,
+) -> Result<ScenarioLaunchConfig> {
+    delete_launch_with_properties(root, rest, cache, s3_endpoint, BTreeMap::new())
+}
+
+pub(super) fn delete_launch_with_properties(
+    root: &Path,
+    rest: &IsolatedIcebergRestFixture,
+    cache: bool,
+    s3_endpoint: &str,
+    properties: BTreeMap<String, String>,
+) -> Result<ScenarioLaunchConfig> {
+    delete_catalogs(root, rest, cache, s3_endpoint, [(CATALOG, properties)])
+}
+
+pub(super) fn delete_catalogs(
+    root: &Path,
+    rest: &IsolatedIcebergRestFixture,
+    cache: bool,
+    s3_endpoint: &str,
+    catalogs: impl IntoIterator<Item = (&'static str, BTreeMap<String, String>)>,
 ) -> Result<ScenarioLaunchConfig> {
     let mut config_overlay = CrossProcessConfigOverlay::default();
     set_page_cache(&mut config_overlay, cache);
@@ -177,15 +206,20 @@ pub(super) fn delete_launch_config(
         ..Default::default()
     };
     let endpoints = rest.endpoints();
-    let catalog = role_local_rest_catalog(
-        CATALOG,
-        &endpoints.rest_uri,
-        &endpoints.rest_warehouse,
-        s3_endpoint,
-        (ACCESS_ENV, SECRET_ENV),
-        Default::default(),
-    );
-    install_role_local_catalogs(root, &mut launch, &[catalog])?;
+    let definitions = catalogs
+        .into_iter()
+        .map(|(name, properties)| {
+            role_local_rest_catalog(
+                name,
+                &endpoints.rest_uri,
+                &endpoints.rest_warehouse,
+                s3_endpoint,
+                (ACCESS_ENV, SECRET_ENV),
+                properties,
+            )
+        })
+        .collect::<Vec<_>>();
+    install_role_local_catalogs(root, &mut launch, &definitions)?;
     Ok(launch)
 }
 
@@ -383,7 +417,13 @@ impl Scenario for IcebergDeleteApplicability {
             anomaly,
             proxy,
         });
-        delete_launch_config(root, &fixture.rest, false, input.proxy.endpoint())
+        delete_launch_with_properties(
+            root,
+            &fixture.rest,
+            false,
+            input.proxy.endpoint(),
+            source_read_properties(),
+        )
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {

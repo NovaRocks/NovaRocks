@@ -45,6 +45,7 @@ mod aliyun_ecs_credentials;
 mod cache;
 mod catalog_properties;
 mod error;
+pub mod file_system_cache;
 mod hdfs_service;
 mod http_transport;
 

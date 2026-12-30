@@ -717,6 +717,7 @@ fn topn_discards_null_distribution_and_keeps_the_payload_width() {
             is_split: false,
             with_ties: false,
         },
+        None,
     );
     assert!(
         stat_by_name(&result.column_statistics, "txt")

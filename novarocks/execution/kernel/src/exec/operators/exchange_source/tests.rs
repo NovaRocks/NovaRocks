@@ -38,7 +38,7 @@ use crate::runtime::task::io::exchange::test_support::Fixture;
 use novarocks_execution_types::ExchangeInputOrder;
 use novarocks_local_program::SlotId;
 
-fn int32_chunk(values: Vec<i32>) -> Chunk {
+pub(super) fn int32_chunk(values: Vec<i32>) -> Chunk {
     let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int32, false)]));
     let array = Arc::new(Int32Array::from(values)) as arrow::array::ArrayRef;
     let batch = RecordBatch::try_new(schema, vec![array]).expect("test batch");
@@ -52,7 +52,7 @@ fn int32_chunk(values: Vec<i32>) -> Chunk {
     )
 }
 
-fn int32_wire_layout() -> novarocks_local_program::StaticLayout {
+pub(super) fn int32_wire_layout() -> novarocks_local_program::StaticLayout {
     let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int32, false)]));
     crate::exec::chunk::typed_fixture::layout(
         schema,
@@ -64,7 +64,7 @@ fn int32_wire_layout() -> novarocks_local_program::StaticLayout {
     )
 }
 
-fn int32_receiver(
+pub(super) fn int32_receiver(
     fixture: &Fixture,
     key: exchange::ExchangeKey,
     sources: &[UniqueId],
@@ -73,7 +73,7 @@ fn int32_receiver(
     fixture.receiver(key, sources, order, &int32_wire_layout())
 }
 
-fn int32_values(chunk: &Chunk) -> Vec<i32> {
+pub(super) fn int32_values(chunk: &Chunk) -> Vec<i32> {
     let array = chunk
         .column_by_slot_id(SlotId::new(1))
         .expect("slot column");
@@ -95,7 +95,7 @@ fn deliver_fixture_unit(
     deliver_fixture_item(fixture, binding, source, ordinal, (1, 0), chunk, end)
 }
 
-fn deliver_fixture_item(
+pub(super) fn deliver_fixture_item(
     fixture: &Fixture,
     binding: &Arc<ExchangeReceiveEndpoint>,
     source: UniqueId,
@@ -283,7 +283,7 @@ fn test_guard_failure(message: &str) -> crate::runtime::task::ExecutionFailure {
     .into()
 }
 
-fn assert_input_consumed(binding: &ExchangeReceiveEndpoint, senders: usize) {
+pub(super) fn assert_input_consumed(binding: &ExchangeReceiveEndpoint, senders: usize) {
     let facts = binding.stream_closes();
     assert_eq!(facts.len(), senders);
     assert!(facts.iter().all(|fact| matches!(

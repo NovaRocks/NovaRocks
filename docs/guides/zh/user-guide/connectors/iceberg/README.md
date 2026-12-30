@@ -23,7 +23,7 @@ under the License.
 
 [数据源](../README.md) · [创建第一张表](../../getting-started/first-iceberg-table.md) · [存储](../../storage/README.md)
 
-先确定 Catalog，再看表版本。**写入使用 Iceberg REST**。Hive Metastore 提供只读兼容访问，可读取已有表、元数据和历史快照，变更或维护请求会被拒绝。列举出的名称也可能属于 Hive 表，详见 [Catalog 和认证](catalog.md)。
+先确定 Catalog，再看表版本。**数据写入使用 Iceberg REST**。原生 AWS Glue 支持读取、创建和删除 Iceberg 基表。Hive Metastore 提供只读兼容访问，可读取已有表、元数据和历史快照，变更或维护请求会被拒绝。列举出的名称也可能属于 Hive 表，详见 [Catalog 和认证](catalog.md)。
 
 想实际操作一次，可用[三笔交易](changes.md)验证分支内试写、主分支合并和按标签回查。已有表需要排查慢查询时，先核实[分区规则](partitioning.md)和[文件清单](metadata-tables.md)。
 
@@ -35,12 +35,15 @@ under the License.
 
 | 读取内容 | 当前条件 |
 |---|---|
-| 顶层列 | 支持 Iceberg boolean、int、long、float、double、string。按字段 ID 绑定，完全无 ID 时走名称映射。暂不支持复杂路径、Decimal 和时间列。 |
+| 顶层列 | 支持 Iceberg boolean、int、long、float、double、string、date、time、binary、fixed 和 uuid。按字段 ID 绑定，完全无 ID 时走名称映射。暂不支持复杂路径和 ORC 实列 decimal。 |
+| 时间戳 | 支持有区与无区微秒时间戳，V3 另支持纳秒时间戳。列的单位、时区语义必须匹配。无区时间戳要求写者时区为 UTC 或未标注。1582-10-15 以前的日期和时间戳要求文件明确采用前推格里高利历。 |
 | 行位置和身份 | `_pos` 从文件首行的 0 起算，跨条带连续。V3 读已存的行身份，缺失时按清单继承规则计算。 |
 | 删除 | ORC 数据文件有关联删除候选时拒绝读取。只关联到 Parquet 文件的删除仍按原规则处理。 |
 | 其他操作 | 变化窗口、专用扫描和写入不启用 ORC。建表、写出和文件登记的格式限制见下表。 |
 
-旧写者的纪元前小数秒可能与实际读值跨日。不能确定文件格式或时间语义时，相关统计不用于排除数据。元数据删除若无法证明完整匹配会报告提交冲突。外部表中带时区的纪元前非整秒默认值受目录编解码限制，仅读整数列也可能在加载表时失败。
+读取 ORC 实列时按 Trino 484 解释负时间戳。例如，写入的无区时间戳 `1969-12-31 23:59:59.000001` 可能读成 `1970-01-01 00:00:00.000001`，与另一条纪元后的记录相同。按该读值筛选时两条都要保留。直接取自 identity 分区的列使用分区值。
+
+写入时的纪元前小数秒可能与实际读值跨日。不能确定文件格式或时间语义时，相关统计不用于排除数据。元数据删除若无法证明完整匹配会报告提交冲突。外部表中带时区的纪元前非整秒默认值受目录编解码限制，仅读整数列也可能在加载表时失败。
 
 ## 选择表版本
 
@@ -100,7 +103,7 @@ sql "ALTER TABLE $T EXECUTE optimize(sorted_by => ARRAY['region'])"
 
 | 读者手上的信息 | 下一步 | 还需要核实 |
 |---|---|---|
-| 只知道 Catalog | [REST 与 HMS](catalog.md) → [列举 Schema、表和字段](../../sql-statements/metadata.md) | 目录、对象存储和执行节点的访问条件分别核对。[Paimon](../paimon.md) 仍暂停读取 |
+| 只知道 Catalog | [REST、AWS Glue 与 HMS](catalog.md) → [列举 Schema、表和字段](../../sql-statements/metadata.md) | 目录、对象存储和执行节点的访问条件分别核对。[Paimon](../paimon.md) 仍暂停读取 |
 | 拿到建表定义 | [列映射](data-types.md) → [默认值](default-values.md) → [演进](schema-evolution.md) | 新建使用 Parquet。ORC、AVRO 建表和 sorted_by 属性目前拒绝。查询 ORDER BY 不会设置文件排序 |
 | 打算删改行 | [变更与版本对照](../../sql-statements/mutation-checks.md) → [删除文件](deletion-vectors.md) → [行血缘](row-lineage.md) | V1 要证明整文件命中，V2 可按文件路径和位置删除，V3 需核对删除向量与已有删除记录，更新时检查行标识和最后更新序号 |
 | 知道某次发布或快照 | [分支和标签](branches-and-tags.md) → [时间旅行](time-travel.md) → [逐文件核实](metadata-tables.md) | 保留历史还需要保留关联的数据和删除文件。整理前后用同一业务查询对照 |

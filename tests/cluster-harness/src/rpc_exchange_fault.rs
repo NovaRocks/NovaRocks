@@ -2469,7 +2469,10 @@ async fn forward_grants(
                     && Instant::now() < capture.deadline
                 {
                     let actual = batch.states.iter().find(|state| {
-                        capture.selector.matches(state.stream, backend_index)
+                        // A watch may open before demand. Cut only after the
+                        // stream has credit for the rebuilt snapshot to retain.
+                        state.facts.credit_end_offset > 0
+                            && capture.selector.matches(state.stream, backend_index)
                             && capture
                                 .cut_unit
                                 .as_ref()
@@ -2981,7 +2984,51 @@ mod tests {
         pause_unit_reply: AtomicBool,
         unit_reply_release: Notify,
         partial_snapshot: AtomicBool,
+        grant_after_snapshot: bool,
     }
+
+    fn grant_messages(
+        subscription: DecodedExchangeGrantSubscription,
+        stream: ExchangeStreamIdentity,
+        state: &WireState,
+        credit: u64,
+    ) -> Result<Bytes> {
+        let custody_through = state
+            .seen
+            .lock()
+            .unwrap()
+            .last()
+            .copied()
+            .unwrap_or_default();
+        let message = |snapshot, credit_end_offset| -> Result<Bytes> {
+            let batch = codec::DecodedExchangeGrantBatch {
+                generation: subscription.generation,
+                snapshot,
+                snapshot_complete: snapshot && !state.partial_snapshot.load(Ordering::Acquire),
+                states: vec![codec::DecodedExchangeStreamState {
+                    stream,
+                    facts: novarocks_execution_types::exchange_stream::ExchangeStreamFacts {
+                        custody_through,
+                        credit_end_offset,
+                        ..Default::default()
+                    },
+                }],
+            };
+            Ok(encoded(codec::encode_grant_batch(
+                &batch,
+                subscription.pair,
+                FieldPath::root("real_h2_grant_batch"),
+            )?))
+        };
+        if state.grant_after_snapshot && subscription.generation.get() == 1 {
+            // The watch can see the open stream before the first demand.
+            return Ok(Bytes::from(
+                [message(true, 0)?, message(false, credit)?].concat(),
+            ));
+        }
+        message(true, credit)
+    }
+
     async fn reply_message(mut reply: server::SendResponse<Bytes>, body: Bytes) -> Result<()> {
         let mut output = reply.send_response(Response::new(()), false)?;
         send_bytes(&mut output, body).await?;
@@ -3031,11 +3078,8 @@ mod tests {
                                 if action==ExchangeFaultAction::DropAcceptedReply {
                                     loop {let changed=state.applied.notified();tokio::pin!(changed);changed.as_mut().enable();if !state.seen.lock().unwrap().is_empty(){break}changed.await;}
                                 }
-                                let custody=state.seen.lock().unwrap().last().copied().unwrap_or_default();
                                 let credit_end_offset = if action == ExchangeFaultAction::DropAcceptedReply { 8 } else { 4 };
-                                let batch=codec::DecodedExchangeGrantBatch{generation:expected.generation,snapshot:true,snapshot_complete:!state.partial_snapshot.load(Ordering::Acquire),states:vec![codec::DecodedExchangeStreamState{stream,
-                                    facts:novarocks_execution_types::exchange_stream::ExchangeStreamFacts{custody_through:custody,credit_end_offset,..Default::default()}}]};
-                                reply_message(reply,encoded(codec::encode_grant_batch(&batch,expected.pair,FieldPath::root("real_h2_grant_batch"))?)).await?;
+                                reply_message(reply, grant_messages(expected, stream, &state, credit_end_offset)?).await?;
                             },
                             ROOT_PATH=>{
                                 let request=decode_read(&wire::FetchRootResultRequest::decode(single_message(&body)?)?,FieldPath::root("real_h2_root_read"))?;
@@ -3114,7 +3158,10 @@ mod tests {
         let fixture_core = super::super::tests::core();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let upstream = listener.local_addr()?;
-        let state = Arc::new(WireState::default());
+        let state = Arc::new(WireState {
+            grant_after_snapshot: action == ExchangeFaultAction::CutGrantSubscription && !probe,
+            ..Default::default()
+        });
         let service = tokio::spawn(wire_service(
             listener,
             stream,
@@ -3312,6 +3359,8 @@ mod tests {
             unit.await??;
             let observed = control.exchange_observation();
             assert_eq!(observed.subscriptions_cut, 1);
+            let original = observed.original_subscription_state.unwrap();
+            assert_eq!(original.credit_end_offset, 4);
             assert_eq!(observed.rebuilt_generation, Some(2));
             assert!(observed.rebuilt_snapshot_complete);
             assert_eq!(observed.rebuilt_stream.unwrap().stream(), stream);

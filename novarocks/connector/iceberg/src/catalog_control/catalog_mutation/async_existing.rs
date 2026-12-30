@@ -662,53 +662,58 @@ async fn drop_table(
                 let target =
                     CatalogTableName::discovery(table.namespace.clone(), table.table.clone());
                 let canonical = target.canonical();
-                let catalog = Arc::clone(connector.runtime().novarocks_catalog());
-                let binding = connector
+                let source = connector
                     .runtime()
-                    .resources()
-                    .planning_binding()
-                    .for_request(request.context.clone());
-                let exists = catalog
-                    .table_exists_for_read(target.clone(), binding)
-                    .await?;
-                request.context.check_active()?;
-                if !exists {
-                    if *policy == DropPolicy::NoOpIfMissing {
-                        return Ok(None);
-                    }
-                    return Err(not_found("Iceberg table does not exist").into());
-                }
-                let binding = connector
-                    .runtime()
-                    .resources()
-                    .planning_binding()
-                    .for_request(request.context.clone());
-                let loaded = catalog.load_table_for_read(target.clone(), binding).await;
-                request.context.check_active()?;
-                // Preserve the original conservative capture rule. A failed load may
-                // leak objects; it never grants collection of an unidentified target.
-                let captured = match loaded {
-                    Ok(loaded) => {
-                        validate_managed_drop_current(managed.as_ref(), &loaded)?;
-                        let OriginalTable::Catalog(loaded) =
-                            original.retain_table(OriginalTable::Catalog(loaded))
-                        else {
-                            unreachable!("drop preparation retains its original catalog table")
-                        };
-                        crate::catalog::CatalogDropTableReceipt {
-                            table_uuid: Some(Arc::from(loaded.metadata().uuid().to_string())),
-                            table_location: Some(Arc::from(loaded.metadata().location())),
-                            metadata_location: loaded.metadata_location().map(Arc::from),
-                            last_updated_ms: loaded.metadata().last_updated_ms(),
+                    .novarocks_catalog()
+                    .prepared_drop()
+                    .map(|owner| {
+                        owner.consume(&request.context, request.operation_id.to_bytes(), &target)
+                    })
+                    .transpose()?;
+                let captured = if let Some(source) = &source {
+                    source.receipt()
+                } else {
+                    let catalog = Arc::clone(connector.runtime().novarocks_catalog());
+                    let binding = connector
+                        .runtime()
+                        .resources()
+                        .planning_binding()
+                        .for_request(request.context.clone());
+                    let exists = catalog
+                        .table_exists_for_read(target.clone(), binding)
+                        .await?;
+                    request.context.check_active()?;
+                    if !exists {
+                        if *policy == DropPolicy::NoOpIfMissing {
+                            return Ok(None);
                         }
+                        return Err(not_found("Iceberg table does not exist").into());
                     }
-                    Err(error) if managed.is_some() => return Err(error.into()),
-                    Err(_) => crate::catalog::CatalogDropTableReceipt {
-                        table_uuid: None,
-                        table_location: None,
-                        metadata_location: None,
-                        last_updated_ms: 0,
-                    },
+                    let binding = connector
+                        .runtime()
+                        .resources()
+                        .planning_binding()
+                        .for_request(request.context.clone());
+                    let loaded = catalog.load_table_for_read(target.clone(), binding).await;
+                    request.context.check_active()?;
+
+                    match loaded {
+                        Ok(loaded) => {
+                            validate_managed_drop_current(managed.as_ref(), &loaded)?;
+                            let OriginalTable::Catalog(loaded) =
+                                original.retain_table(OriginalTable::Catalog(loaded))
+                            else {
+                                unreachable!("drop preparation retains its original catalog table")
+                            };
+                            crate::catalog::CatalogDropTableReceipt {
+                                table_uuid: Some(Arc::from(loaded.metadata().uuid().to_string())),
+                                table_location: Some(Arc::from(loaded.metadata().location())),
+                                metadata_location: loaded.metadata_location().map(Arc::from),
+                                last_updated_ms: loaded.metadata().last_updated_ms(),
+                            }
+                        }
+                        Err(error) => return Err(super::drop_capture_error(error).into()),
+                    }
                 };
                 let external = evidence(
                     connector,
@@ -721,13 +726,17 @@ async fn drop_table(
                         before_uuid: captured.table_uuid.as_ref().map(ToString::to_string),
                     },
                 )?;
-                let frozen = CatalogPublicationRequest::DropTable {
+                let publication = CatalogPublicationRequest::DropTable {
                     table: target,
                     no_op_if_missing: *policy == DropPolicy::NoOpIfMissing,
                     purge: *data_disposition == ConnectorDropTableDataDisposition::Purge,
                     capture: Some(captured.clone()),
-                }
-                .freeze(request.operation_id.to_bytes())?;
+                };
+                let mut frozen = connector
+                    .runtime()
+                    .novarocks_catalog()
+                    .freeze_catalog_request(publication, request.operation_id.to_bytes())?;
+                frozen.attach_drop(source);
                 Ok::<_, PreparationFailure>(Some((frozen, external, canonical, captured)))
             },
             |error| error.0.clone(),

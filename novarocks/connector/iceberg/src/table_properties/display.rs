@@ -77,7 +77,7 @@ fn raw_value(
         DdlPropertyType::Integer => raw
             .parse::<i32>()
             .ok()
-            .filter(|value| *value >= 0)
+            .filter(|value| *value >= i32::from(name == "max_previous_versions"))
             .map(Value::Integer)
             .ok_or_else(|| corrupt_property(name)),
         DdlPropertyType::Varchar

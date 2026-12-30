@@ -64,6 +64,15 @@ mod process_memory;
 use probe::Layout;
 pub(super) use probe::Probe;
 
+/// Ordered-input scenarios fill the same worker pool with the original
+/// memory schedule. Only the selected receiving Worker needs the ballast.
+pub(in crate::scenarios) fn exchange_memory_layout() -> (u64, u64, u64, u64) {
+    let Layout(process, headroom, per_query) = budget::LAYOUT;
+    (process, headroom, per_query, UNIT_BYTES)
+}
+
+pub(in crate::scenarios) const EXCHANGE_BUDGET_INPUTS: [&str; 2] = [file!(), budget::INPUT];
+
 pub(super) struct ClusterMemory {
     probe: Option<Probe>,
     pressure: bool,

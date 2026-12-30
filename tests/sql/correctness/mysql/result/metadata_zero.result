@@ -1,0 +1,17 @@
+-- query 2
+-- types	varchar	varchar	varchar	varchar
+Column	Type	Extra	Comment
+d	date	""	""
+dt	timestamp(6)	""	""
+
+-- query 3
+-- types	varchar	varchar
+column_name	is_nullable
+d	NO
+dt	NO
+
+-- query 4
+-- types	varchar	varchar
+column_name	is_nullable
+d	YES
+dt	YES

@@ -415,6 +415,7 @@ mod tests {
         let sampled = Arc::clone(&resident);
         let registry = CoordinatorMetricsRegistry::with_role_observations(
             Some(CoordinatorProcessMemoryObservation {
+                file_system_cache: None,
                 allocator: "jemalloc",
                 sample: Arc::new(move || PhysicalMemoryReading {
                     cgroup_anonymous_bytes: None,

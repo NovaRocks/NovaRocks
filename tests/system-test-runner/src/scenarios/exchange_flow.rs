@@ -52,6 +52,8 @@ use std::time::{Duration, Instant};
 
 #[path = "exchange_flow_cte_retained.rs"]
 mod cte_retained;
+#[path = "merging_exchange.rs"]
+pub(super) mod merging_exchange;
 
 const REQUIRED_BACKENDS: usize = 3;
 
@@ -451,6 +453,17 @@ impl QueryJob {
             consumed = true;
             sql_terminal = matches!(&actual, Ok(_) | Err(StatementFailure::Trino(_)));
             match (expected, actual) {
+                (Outcome::Ordered { skip, take }, Ok(result)) => {
+                    let rows = sql::integer_column(&result)?;
+                    ensure!(
+                        rows.iter().copied().eq(skip + 1..=ROWS.min(skip + take)),
+                        "ordered Exchange returned a wrong position, duplicate or missing row"
+                    );
+                    Ok(
+                        json!({"outcome":"rows","client_query_id":self.client_query_id,
+                        "rows":rows.len(),"first":rows.first(),"last":rows.last(),"offset":skip,"limit":take}),
+                    )
+                }
                 (Outcome::Rows, Ok(result)) => {
                     let mut rows = sql::integer_column(&result)?;
                     rows.sort_unstable();
@@ -518,11 +531,11 @@ impl QueryJob {
             .handle()
             .await_query_lifecycle_statement_observation(
                 &self.observation,
-                matches!(expected, Outcome::Rows) && primary.is_ok(),
+                matches!(expected, Outcome::Rows | Outcome::Ordered { .. }) && primary.is_ok(),
                 self.deadline,
             );
         cleanup = combine(cleanup, terminal.and_then(|terminal| {
-            if let Outcome::QueryMemoryLimitPerNode(limit, held_producer) = expected {
+            if let Outcome::QueryMemoryLimitPerNode(limit, held_producer, artifact) = expected {
                 let Some(novarocks_cluster_harness::QueryLifecycleFailureSite::Task {
                     identity,
                     phase: novarocks_execution_types::TaskFailurePhase::Execution,
@@ -561,7 +574,7 @@ impl QueryJob {
                     "live": resource.live,
                     "worker_node_executions_converged": terminal.worker_node_executions_converged,
                 });
-                retain(context, "cte-retained-original-query-memory-limit-per-node.json", &query_memory_limit_per_node)?;
+                retain(context, artifact, &query_memory_limit_per_node)?;
                 if let Ok(primary) = &mut primary {
                     primary["query_memory_limit_per_node"] = query_memory_limit_per_node;
                 }
@@ -660,7 +673,7 @@ fn expected_failure(failure: StatementFailure, expected: Outcome) -> Result<Trin
                 Outcome::QueryMemoryLimitPerNode(..) => {
                     super::execution_failure::assert_query_memory_per_node_error(&error).is_ok()
                 }
-                Outcome::Rows => false,
+                Outcome::Rows | Outcome::Ordered { .. } => false,
             } =>
         {
             Ok(error)
@@ -673,7 +686,8 @@ fn expected_failure(failure: StatementFailure, expected: Outcome) -> Result<Trin
 #[derive(Clone, Copy)]
 enum Outcome {
     Rows,
-    QueryMemoryLimitPerNode(u64, novarocks_execution_types::TaskIdentity),
+    Ordered { skip: i64, take: i64 },
+    QueryMemoryLimitPerNode(u64, novarocks_execution_types::TaskIdentity, &'static str),
     Deadline,
     Cancelled,
 }
@@ -855,6 +869,7 @@ pub(super) fn settings(partitioned: bool, seconds: u64) -> Vec<String> {
 
 #[derive(Clone, Copy)]
 enum Case {
+    Merge(merging_exchange::Run),
     Bounded,
     CrossQuery,
     Replay,
@@ -895,7 +910,7 @@ impl ExchangeFlow {
 
     fn warehouse_profile(&self) -> ScenarioFixture {
         match self.case {
-            Case::Bounded | Case::Replay => ScenarioFixture::PrivateWarehouseRest,
+            Case::Merge(_) | Case::Bounded | Case::Replay => ScenarioFixture::PrivateWarehouseRest,
             _ => ScenarioFixture::PrivateLocalWarehouseRest,
         }
     }
@@ -910,6 +925,7 @@ impl ExchangeFlow {
         match self.case {
             // The selected shuffle stream holds two Units totaling about 22 KiB.
             // Keep one funded while its successor waits for receive credit.
+            Case::Merge(run) => run.window(),
             Case::Bounded => BOUNDED_RECEIVE_WINDOW_BYTES,
             Case::Replay => REPLAY_RECEIVE_WINDOW_BYTES,
             _ => RECEIVE_WINDOW_BYTES,
@@ -918,6 +934,7 @@ impl ExchangeFlow {
 
     fn sqls(&self) -> Vec<String> {
         match self.case {
+            Case::Merge(run) => run.queries(),
             Case::Bounded => vec![
                 gather_sql(),
                 broadcast_join_sql(),
@@ -971,8 +988,13 @@ fn exchange_launch_config(receive_window_bytes: u64) -> Result<ScenarioLaunchCon
 }
 
 impl Scenario for ExchangeFlow {
+    fn is_explicit_stage(&self) -> bool {
+        matches!(self.case, Case::Merge(_))
+    }
+
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary(match self.case {
+            Case::Merge(run) => return run.features(),
             Case::Bounded | Case::LongWait | Case::Control => "exchange.flow",
             Case::CrossQuery | Case::Replay | Case::Rebuild => "exchange.lifecycle",
         })
@@ -980,6 +1002,7 @@ impl Scenario for ExchangeFlow {
 
     fn name(&self) -> &'static str {
         match self.case {
+            Case::Merge(run) => run.name(),
             Case::Bounded => "exchange/bounded-backpressure",
             Case::CrossQuery => "exchange/cross-query-probe-build",
             Case::Replay => "exchange/unit-replay",
@@ -990,11 +1013,20 @@ impl Scenario for ExchangeFlow {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::container(file!())
-        .with_workers(REQUIRED_BACKENDS)
-        .with_fixture(self.warehouse_profile())
-        .with_environment(DOCKER_ENVIRONMENT)
-        .with_observation(ScenarioObservation::Prelaunch("Task protocol and Exchange snapshots for the selected SQL and its original replay hold"))
+        let mut declaration = ScenarioDeclaration::container(file!());
+        if let Case::Merge(run) = self.case {
+            declaration
+                .owned_inputs
+                .extend(run.declaration().owned_inputs);
+            declaration = declaration.with_heavy(super::declarations::EXPLICIT_DISTRIBUTED);
+        }
+        declaration
+            .with_workers(REQUIRED_BACKENDS)
+            .with_fixture(self.warehouse_profile())
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Task protocol and Exchange snapshots for the selected SQL and its original holds",
+            ))
     }
 
     fn required_launch_profile(&self) -> Option<LaunchProfile> {
@@ -1011,6 +1043,9 @@ impl Scenario for ExchangeFlow {
 
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
         let mut config = exchange_launch_config(self.receive_window_bytes())?;
+        if let Case::Merge(run) = self.case {
+            run.configure(&mut config);
+        }
         if matches!(self.case, Case::Control) {
             config.config_overlay.set(
                 RoleTarget::AllBe,
@@ -1062,7 +1097,8 @@ impl Scenario for ExchangeFlow {
             .map(|(ordinal, sql)| StatementSpec {
                 sql,
                 faults: match (self.case, ordinal) {
-                    (Case::Replay, _) | (Case::Control, 2) => (0..cluster_size)
+                    (Case::Replay | Case::Merge(merging_exchange::Run::Replay), _)
+                    | (Case::Control, 2) => (0..cluster_size)
                         .map(|index| (index, REPLAY_SEND_HOLD))
                         .collect(),
                     // Only the selected receiver should lose its blocking
@@ -1090,6 +1126,14 @@ impl Scenario for ExchangeFlow {
                     .collect(),
             })
             .collect();
+        if let Case::Merge(run) = self.case
+            && let Some(memory) = run.memory_schedule()
+        {
+            return self
+                .intent
+                .freeze_memory(specs, &memory, None, cluster_size, deadline)
+                .map(Some);
+        }
         Ok(Some(self.intent.freeze(
             specs,
             &[],
@@ -1126,6 +1170,7 @@ impl Scenario for ExchangeFlow {
         let mut evidence = json!({"schema_version":1,"scenario":self.name(),"rows":ROWS,
             "oracle":"full unique integer domain, independent of received rows", "phases":[]});
         let primary = match self.case {
+            Case::Merge(run) => self.merge(run, context, &fault, &mut jobs, &mut evidence),
             Case::Bounded => self.bounded(context, &fault, &mut jobs, &mut evidence),
             Case::CrossQuery => self.cross_query(context, &fault, &mut jobs, &mut evidence),
             Case::Replay => require_unknown_route_refusal(context, &mut evidence)
@@ -2505,7 +2550,7 @@ impl ExchangeFlow {
     ) -> Result<()> {
         let selected = self.intent.take(0)?;
         let token = selected.token.clone();
-        let primary = Self::replay_with_held_backlog(context, fault, jobs, evidence, selected);
+        let primary = self.replay_with_held_backlog(context, fault, jobs, evidence, selected);
         if primary.is_err() {
             fault.release_exchange();
         }
@@ -2513,13 +2558,20 @@ impl ExchangeFlow {
     }
 
     fn replay_with_held_backlog(
+        &self,
         context: &mut ScenarioContext,
         fault: &RootReplyFaultControl,
         jobs: &mut Vec<QueryJob>,
         evidence: &mut Value,
         selected: SelectedStatement,
     ) -> Result<()> {
-        let receiver = explain_gather(context, "exchange-replay-plan.json")?;
+        let (receiver, expected) = match self.case {
+            Case::Merge(run) => (run.receiver(context)?, run.outcome()),
+            _ => (
+                explain_gather(context, "exchange-replay-plan.json")?,
+                Outcome::Rows,
+            ),
+        };
         let before = await_flow_idle(context)?;
         let token = selected.token.clone();
         jobs.push(QueryJob::start(context, selected, settings(false, 120))?);
@@ -2606,9 +2658,12 @@ impl ExchangeFlow {
         }
         fault.release_exchange();
         end_replay_holds(context, &token)?;
-        let rows = jobs[0].finish(context, Outcome::Rows)?;
+        let rows = jobs[0].finish(context, expected)?;
         let receipt = await_fault_exit(context, fault)?;
         let after = await_flow_idle(context)?;
+        if let Case::Merge(run) = self.case {
+            run.account(context, &candidate, evidence)?;
+        }
         // The fault identifies the receiver. Compute sender deltas across all
         // workers, matching each process's counters before summing them.
         ensure!(

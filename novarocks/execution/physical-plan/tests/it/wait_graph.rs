@@ -75,6 +75,7 @@ fn resolve(shared: [usize; 2], kind: SetOperationKind) -> WaitResolution {
         edges.insert(
             id,
             Edge {
+                merge_keys: None,
                 id,
                 role: OutputRole::Relational,
                 delivery: DeliveryRequirement::DemandDriven,
@@ -167,4 +168,18 @@ fn set_op_build_and_probe_sharing_a_producer_still_form_a_cycle() {
 #[test]
 fn union_all_still_allows_shared_input() {
     assert!(resolve([0, 2], SetOperationKind::UnionAll).is_acyclic());
+}
+
+#[test]
+fn blocking_merge_producers_and_passthrough_projections_keep_gather_waits_acyclic() {
+    for offset in [None, Some(0)] {
+        let plan =
+            novarocks_physical_plan::testkit::ordering::merging_plan(offset, Some((1, 1)), |_| {})
+                .unwrap();
+        let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate).unwrap();
+        let mut graph =
+            WaitGraph::build_observed(plan.fragments(), plan.edges(), [], &mut work).unwrap();
+        assert!(graph.resolve_observed(&mut work).unwrap().is_acyclic());
+        work.finish().unwrap();
+    }
 }

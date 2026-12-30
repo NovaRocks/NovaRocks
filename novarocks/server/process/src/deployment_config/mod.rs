@@ -21,6 +21,7 @@ mod node_properties;
 mod properties;
 mod references;
 
+mod cache_managers;
 mod catalog_batch;
 mod catalog_declaration;
 mod catalog_files;
@@ -38,6 +39,7 @@ mod role_directory;
 mod value;
 mod web_ui;
 
+pub use cache_managers::{PreparedCacheManagers, PreparedMemoryCache};
 pub(crate) use catalog_batch::prepare_role_catalogs;
 pub use catalog_batch::{
     PreparedCatalogDeployment, PreparedRoleCatalog, PreparedRoleIcebergCatalog, RoleIcebergCatalog,

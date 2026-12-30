@@ -1,0 +1,86 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# MySQL 静态目录
+
+在 FE 和各 BE 的 `etc/catalog/shop.properties` 安装同名目录。每个角色从本机环境读取凭据。示例要求 MySQL 8 或 9，使用本地 PEM 根证书验证服务身份。
+
+```properties
+connector.name=mysql
+connection-url=jdbc:mysql://mysql.example.org:3306/?sslMode=VERIFY_IDENTITY&trustCertificateKeyStoreType=PEM&trustCertificateKeyStoreUrl=file:///etc/mysql/root.pem&connectionTimeZone=UTC
+connection-user=${ENV:SHOP_USER}
+connection-password=${ENV:SHOP_PASSWORD}
+```
+
+```sql
+SHOW SCHEMAS FROM shop;
+SHOW TABLES FROM shop.sales;
+DESCRIBE shop.sales.orders;
+SELECT column_name, data_type, is_nullable
+FROM shop.information_schema.columns
+WHERE table_schema = 'sales' AND table_name = 'orders'
+ORDER BY ordinal_position;
+```
+
+远端视图按表列举。远端账号只能看到已授权的库、表和列，FE 再按当前调用者权限筛选。写入和动态建目录尚未开放。安装成功只能证明本地配置有效，首次元数据请求才会验证远端连接。MySQL 8 和 9 的连接探针已覆盖认证与 TLS，目录级 SQL 和 System 验收待运行。
+
+## 扫描与转换
+
+```sql
+SELECT customer_id, count(*) AS paid_count
+FROM shop.sales.orders
+WHERE status_id = 1
+GROUP BY customer_id
+HAVING count(*) >= 2
+ORDER BY paid_count DESC, customer_id
+LIMIT 10;
+```
+
+每次表扫描由一个匹配目录版本的 BE 发起。上例从 MySQL 取出 `customer_id` 和 `status_id`，NovaRocks 执行过滤、聚合、排序和截取。单独查询 `count(*)` 时每行只取一个常量，`count(status)` 则需要读取并转换该列。读取较大的表时要考虑跨网络返回的行数。
+
+扫描使用独立连接。自连接的两个输入可能看见不同的提交，不支持指定历史版本或重试读取。远端 TIME 必须落在一天内，负时长或超过 24 小时的值会报错。TIMESTAMP 以连接的偏移换算成时间点，DATETIME 保留本地日历字段。数值比较和空值判断在转换后进行。比如按 HALF_UP 读作整数时，原列中的 12.01 会命中 `amount = 12`。
+
+## 连接与身份
+
+只接受单实例地址，默认端口 3306。URL 中禁止填写数据库或用户。默认 `credential-provider.type=INLINE`，设置 `FILE` 时改用 `connection-credential-file` 指向本机 Java 属性文件，内含 `connection-user` 和 `connection-password`。两种来源不能混用。KEYSTORE、查询级凭据、自动重连和关闭信息模式都不支持。
+
+`mysql.connection-timeout` 默认为 10 秒，原操作期限依然有效。默认 `sslMode=REQUIRED` 只要求加密。VERIFY_CA 额外验证证书链，VERIFY_IDENTITY 同时验证主机名。两种验证都要求示例中的 PEM 信任设置。Connector/J 的 PREFERRED 可能退回明文，当前驱动拒绝该选项。隔离测试可显式指定 `sslMode=DISABLED&allowPublicKeyRetrieval=true`。该模式不保护传输内容。
+
+`connectionTimeZone` 默认取本次建连时的本机 UTC 偏移，支持 UTC 和分钟偏移，例如 `%2B08:00`。固定偏移不能覆盖地区夏令时变化。具名地区覆盖会被拒绝。默认零日期报错，`zeroDateTimeBehavior=convertToNull` 会使对应日期和时间戳列可空。可选 `query.comment-format` 支持 `$QUERY_ID`、`$USER`、`$SOURCE` 和 `$TRACE_TOKEN`。后两项缺失时为空，插值含 `*/` 将阻止发送。
+
+## 按语句解释列
+
+| 目录属性 | 会话属性 | 默认值及行为 |
+| --- | --- | --- |
+| `decimal-mapping` | `decimal_mapping` | MAP_TO_NUMBER 将精度超过 38 的小数显示为 NUMBER。STRICT 交给未支持类型策略。ALLOW_OVERFLOW 使用精度 38 和原标度与指定标度的较小者 |
+| `decimal-default-scale` | `decimal_default_scale` | 0，范围为 0 到 38 |
+| `decimal-rounding-mode` | `decimal_rounding_mode` | UNNECESSARY，可选 UP、DOWN、CEILING、FLOOR、HALF_UP、HALF_DOWN、HALF_EVEN |
+| `unsupported-type-handling` | `unsupported_type_handling` | IGNORE 略去该列，CONVERT_TO_VARCHAR 显示为无界 VARCHAR |
+
+`SET SESSION shop.decimal_mapping = 'STRICT'` 改变本会话的列解释，`RESET SESSION shop.decimal_mapping` 恢复目录默认值。全列略去时表仍存在，描述该表会失败。逗号分隔的 `jdbc-types-mapped-to-varchar` 优先于方言映射。BIGINT UNSIGNED 默认映射到 DECIMAL(20,0)，DATETIME 映射到 TIMESTAMP，TIMESTAMP 映射到 TIMESTAMP WITH TIME ZONE。
+
+## 名称与缓存
+
+`case-insensitive-name-matching` 默认关闭。开启后按远端原名匹配，重名时报告歧义。名称缓存默认一分钟，可用 `case-insensitive-name-matching.cache-ttl` 调整。可设置 `case-insensitive-name-matching.config-file` 为本地 JSON 文件，并用同名属性后缀 `.refresh-period` 指定刷新间隔。
+
+```json
+{"schemas":[{"remoteSchema":"Sales","mapping":"sales"}],"tables":[{"remoteSchema":"Sales","remoteTable":"Orders","mapping":"orders_us"}]}
+```
+
+`metadata.cache-ttl` 默认 0 秒。启用后，`metadata.schemas.cache-ttl` 和 `metadata.tables.cache-ttl` 默认沿用该值。`metadata.cache-maximum-size` 默认 10000。显式配置这三项要求总有效期非零。`metadata.cache-missing` 默认关闭。外部变更可能在缓存到期前不可见。

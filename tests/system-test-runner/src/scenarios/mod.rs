@@ -25,6 +25,7 @@ mod execution_failure;
 mod execution_failure_prepared;
 mod execution_failure_representation;
 mod execution_failure_streaming;
+mod glue_native_lifecycle;
 mod iceberg_complex_defaults;
 mod iceberg_delete_applicability;
 mod iceberg_delete_oracle;
@@ -46,6 +47,8 @@ mod mv_recovery;
 mod mv_uea7;
 mod mv_uea7_documents;
 mod mv_uea7_storage;
+mod mysql_metadata;
+mod mysql_reads;
 mod oauth;
 mod observation_records;
 mod ordered_memory;
@@ -164,6 +167,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.extend(connector::scenarios());
     scenarios.push(Box::<aws_hms::AwsHmsRead>::default());
     scenarios.push(Box::<aws_storage::AwsStorageIdentity>::default());
+    scenarios.push(Box::<glue_native_lifecycle::GlueNativeLifecycle>::default());
     scenarios.push(Box::<iceberg_complex_defaults::IcebergComplexDefaults>::default());
     scenarios.extend(iceberg_delete_warm::scenarios());
     scenarios.extend(iceberg_large_read::scenarios());
@@ -201,6 +205,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.extend(task_creation::scenarios());
     scenarios.extend(exchange_normal_close::scenarios());
     scenarios.extend(exchange_flow::scenarios());
+    scenarios.extend(exchange_flow::merging_exchange::scenarios());
     scenarios.extend(preparation_capacity::scenarios());
     scenarios.extend(execution_failure::scenarios(options));
     scenarios.extend(execution_failure_representation::scenarios());
@@ -219,6 +224,10 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<role_directories::RoleHealthTrino484>::default());
     scenarios.push(Box::<role_startup::RoleStartupSigterm>::default());
     scenarios.extend(trino_protocol::scenarios());
+    scenarios.push(Box::<mysql_metadata::Metadata<8>>::default());
+    scenarios.push(Box::<mysql_metadata::Metadata<9>>::default());
+    scenarios.push(Box::<mysql_reads::Reads<8>>::default());
+    scenarios.push(Box::<mysql_reads::Reads<9>>::default());
     scenarios.push(Box::new(
         show_metadata_type_signatures::ShowMetadataTypeSignatures,
     ));

@@ -347,6 +347,7 @@ fn complete_plan_preserves_repeated_result_occurrences_and_exact_cuts() {
     plan.add_fragment(source).unwrap();
     plan.add_fragment(destination).unwrap();
     plan.add_edge(Edge {
+        merge_keys: None,
         role: novarocks_physical_plan::OutputRole::Relational,
         delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
         id: edge,
@@ -479,6 +480,7 @@ fn edge_rejects_a_receiver_that_narrows_nullability_before_plan_publication() {
     plan.add_fragment(source).unwrap();
     plan.add_fragment(destination).unwrap();
     plan.add_edge(Edge {
+        merge_keys: None,
         role: novarocks_physical_plan::OutputRole::Relational,
         delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
         id: edge,
@@ -557,6 +559,7 @@ fn edge_accepts_a_receiver_that_admits_null_the_sender_never_writes() {
     plan.add_fragment(source).unwrap();
     plan.add_fragment(destination).unwrap();
     plan.add_edge(Edge {
+        merge_keys: None,
         role: novarocks_physical_plan::OutputRole::Relational,
         delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
         id: edge,
@@ -637,6 +640,7 @@ fn broadcast_edge_plan(
     plan.add_fragment(source).unwrap();
     plan.add_fragment(destination).unwrap();
     plan.add_edge(Edge {
+        merge_keys: None,
         role: novarocks_physical_plan::OutputRole::Relational,
         delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
         id: edge,
@@ -1009,6 +1013,7 @@ fn cte_import_is_proven_by_the_exact_multicast_cut() {
     builder.add_fragment(consumer).unwrap();
     builder
         .add_edge(Edge {
+            merge_keys: None,
             role: novarocks_physical_plan::OutputRole::Relational,
             delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
             id: edge,
@@ -1042,6 +1047,7 @@ fn cte_import_is_proven_by_the_exact_multicast_cut() {
 
     let wrong = FragmentCuts {
         inbound: Box::from([InboundFragmentCut {
+            merge_keys: Box::default(),
             order: novarocks_physical_plan::ExchangeInputOrder::Unordered,
             edge,
             kind: EdgeKind::Stream,
@@ -1473,6 +1479,7 @@ fn exchange_partitioning_maps_source_and_destination_value_domains() {
     plan.add_fragment(source).unwrap();
     plan.add_fragment(receiver).unwrap();
     plan.add_edge(Edge {
+        merge_keys: None,
         role: novarocks_physical_plan::OutputRole::Relational,
         delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
         id: edge,
@@ -1931,6 +1938,8 @@ fn independent_fragment_cut_checks_complete_valid_value_binding() {
     let cuts = FragmentCuts {
         inbound: Box::default(),
         outbound: Box::from([OutboundFragmentCut {
+            merge_keys: Box::default(),
+            order: novarocks_physical_plan::ExchangeInputOrder::Unordered,
             edge: EdgeId::new(44),
             kind: EdgeKind::Stream,
             destination_fragment: FragmentId::new(34),

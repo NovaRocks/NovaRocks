@@ -50,8 +50,68 @@ pub fn register_gauge(
     Ok(gauge)
 }
 
+/// The composition root supplies samples, without exposing filesystem
+/// credentials or connector-specific types to the management listener.
+pub type CacheObservation = std::sync::Arc<dyn Fn(&FileSystemCacheMetrics) + Send + Sync>;
+
+pub struct FileSystemCacheMetrics {
+    shared: IntGaugeVec,
+    operations: IntGaugeVec,
+    bytes: IntGaugeVec,
+}
+
+impl FileSystemCacheMetrics {
+    fn register(registry: &Registry) -> Result<Self, String> {
+        Ok(Self {
+            shared: register_gauge(
+                registry,
+                "novarocks_file_system_cache_manager",
+                "Shared manager samples. Capacity, retained and expanding are bytes. Evictions count entries.",
+                &["manager", "statistic"],
+            )?,
+            operations: register_gauge(
+                registry,
+                "novarocks_file_system_cache_operations",
+                "Cumulative file system cache operations by outcome.",
+                &["manager", "catalog", "outcome"],
+            )?,
+            bytes: register_gauge(
+                registry,
+                "novarocks_file_system_cache_bytes",
+                "Cumulative file system cache bytes by source or destination.",
+                &["manager", "catalog", "kind"],
+            )?,
+        })
+    }
+
+    pub fn manager(&self, name: &str, values: &[(&str, u64)]) {
+        for &(statistic, value) in values {
+            self.shared
+                .with_label_values(&[name, statistic])
+                .set(i64::try_from(value).unwrap_or(i64::MAX));
+        }
+    }
+
+    pub fn catalog(
+        &self,
+        name: &str,
+        catalog: &str,
+        operations: &[(&str, u64)],
+        bytes: &[(&str, u64)],
+    ) {
+        for (gauge, values) in [(&self.operations, operations), (&self.bytes, bytes)] {
+            for &(kind, value) in values {
+                gauge
+                    .with_label_values(&[name, catalog, kind])
+                    .set(i64::try_from(value).unwrap_or(i64::MAX));
+            }
+        }
+    }
+}
+
 /// Process-wide memory samples from the installed allocator and OS probes.
 pub struct ProcessMemoryMetrics {
+    cache: Option<(FileSystemCacheMetrics, CacheObservation)>,
     physical: IntGaugeVec,
     allocator: IntGaugeVec,
 }
@@ -67,6 +127,7 @@ impl ProcessMemoryMetrics {
         .with_label_values(&[allocator])
         .set(1);
         Ok(Self {
+            cache: None,
             physical: register_gauge(
                 registry,
                 "novarocks_process_physical_memory_bytes",
@@ -80,6 +141,17 @@ impl ProcessMemoryMetrics {
                 &["statistic"],
             )?,
         })
+    }
+
+    pub fn with_cache(
+        mut self,
+        registry: &Registry,
+        observation: Option<CacheObservation>,
+    ) -> Result<Self, String> {
+        if let Some(observation) = observation {
+            self.cache = Some((FileSystemCacheMetrics::register(registry)?, observation));
+        }
+        Ok(self)
     }
 
     pub fn publish(&self, reading: PhysicalMemoryReading) {
@@ -112,6 +184,9 @@ impl ProcessMemoryMetrics {
         reading: PhysicalMemoryReading,
         [allocated, active, resident]: [Option<u64>; 3],
     ) {
+        if let Some((metrics, sample)) = &self.cache {
+            sample(metrics);
+        }
         let set_or_remove = |gauge: &IntGaugeVec, label: &str, value: Option<u64>| match value {
             Some(bytes) => gauge
                 .with_label_values(&[label])

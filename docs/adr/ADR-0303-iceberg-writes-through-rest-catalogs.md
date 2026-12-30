@@ -26,6 +26,8 @@ date: 2026-12-05
 provenance:
   - "discussion: 2026-12-05 Iceberg publication and Hadoop catalog retirement"
 code-anchors:
+  - "novarocks/connector/iceberg/src/catalog/glue/publication.rs (Publication::send_once)"
+  - "novarocks/connector/iceberg/src/catalog/glue/drop.rs (Cleanup::run)"
   - "novarocks/connector/iceberg/src/catalog_config.rs (parse_catalog_configuration_with_binding_facts)"
   - "novarocks/connector/iceberg/src/catalog_control/add_files.rs (RegistrationPreparation::collect)"
   - "novarocks-server/library/src/deployment_config/catalog_declaration.rs (prepare_iceberg_catalog_file)"
@@ -48,8 +50,9 @@ Hadoop catalog 曾使用固定版本文件及 hint 做发现，依赖存储服�
 
 ## 裁决
 
-1. 角色配置的 Iceberg 定义使用 Trino 格式，并显式声明 `rest` 或 `hive_metastore`。开发内存目录同样要求显式绑定 REST 或 HMS。配置错误在准备阶段返回。
-2. REST 是唯一 Iceberg 写入入口，HMS 的变更在副作用前拒绝。进程内 Rust 测试使用可执行提交要求的 REST 服务，SQL 与 System 使用实际 REST 服务。
+1. 角色配置的 Iceberg 定义使用 Trino 格式，并显式声明 `rest`、`glue` 或 `hive_metastore`。开发内存目录同样要求显式绑定 REST 或 HMS。配置错误在准备阶段返回。
+2. REST 目录通过 REST 服务发布，HMS 的变更在副作用前拒绝。Native Glue 目录由 FE 使用 SDK 执行库创建和删除、普通空表创建及按名删除。目录和文件身份独立安装。普通空表先在独占位置生成初始清单列表和元数据，再用一次 CreateTable 发布指针。未确认效果时保留候选文件。
+   按名删除没有版本条件。用户须避开同名并发修改。仅在 DeleteTable 明确成功后执行必要收尾，按原观察清理引用和适用的表目录。失答后即使查无此名也不重新删除或清理文件。文件清理失败保留已删除的目录效果。REST 继续由服务端执行 purge。
 3. 受管产物使用分配后的独占物理键、普通对象写与原操作清理。创建归属按准确对象和固定读回取证。本地私有文件安装保留 inode 边界。 [ADR-0301](ADR-0301-iceberg-managed-files-own-exclusive-object-keys.md)
 4. Hadoop 固定版本文件与 hint 退出目录发现。维护继续核对当前表身份、准确元数据指针、日志与可达引用，并按原保留期逐批删除。
 5. ADD FILES 要求嵌入式 Parquet field ID，缺失时准备阶段拒绝，外部目录收到零提交。已登记文件的名称映射读取沿原读取作者。

@@ -148,6 +148,7 @@ fn edge(
     destination_distribution: Distribution,
 ) -> Edge {
     Edge {
+        merge_keys: None,
         id,
         role,
         delivery: DeliveryRequirement::MustDrain,
@@ -517,6 +518,7 @@ fn packages_with_content(
         .iter()
         .enumerate()
         .map(|(index, ordinal)| ChangeStreamRoute {
+            when_true: None,
             route_id: ConnectorWriteRouteId::from_bytes([index as u8 + 1; 32]),
             write_target_ordinal: *ordinal,
             accepted_effects: if index == 0 {
@@ -1272,6 +1274,7 @@ fn physical_router_requires_unique_tokens_real_mappings_and_data_values() {
         let a = ConnectorWriteFieldToken::from_bytes([1; 32]);
         let b = ConnectorWriteFieldToken::from_bytes([2; 32]);
         let mut route = ChangeStreamRoute {
+            when_true: None,
             route_id: ConnectorWriteRouteId::from_bytes([3; 32]),
             write_target_ordinal: WriteTargetOrdinal::try_new(0).unwrap(),
             accepted_effects: Box::from([ConnectorRowMutationEffect::Insert]),

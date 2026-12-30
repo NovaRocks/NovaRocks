@@ -1,0 +1,28 @@
+{
+  "format-version": 3,
+  "last-sequence-number": 1,
+  "last-updated-ms": 1700000001000,
+  "last-column-id": 1,
+  "current-schema-id": 0,
+  "schemas": [
+    {"type": "struct", "schema-id": 0, "fields": [
+      {"id": 1, "name": "d", "required": false, "type": "date"}
+    ]}
+  ],
+  "default-spec-id": 0,
+  "partition-specs": [{"spec-id": 0, "fields": []}],
+  "last-partition-id": 999,
+  "sort-orders": [{"order-id": 0, "fields": []}],
+  "default-sort-order-id": 0,
+  "current-snapshot-id": 77,
+  "refs": {"main": {"type": "branch", "snapshot-id": 77}},
+  "snapshots": [{
+    "snapshot-id": 77,
+    "sequence-number": 1,
+    "timestamp-ms": 1700000000000,
+    "schema-id": 0,
+    "first-row-id": 0,
+    "summary": {"operation": "append"}
+  }],
+  "snapshot-log": [{"timestamp-ms": 1700000000000, "snapshot-id": 77}]
+}

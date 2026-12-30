@@ -83,6 +83,7 @@ async fn prepare_phase(
             mutation_flow::prepare_mutation_facts_async(
                 &input.kernel,
                 &input.statement,
+                &input.sql,
                 &input.target,
                 &input.reference,
                 input.request.session().current_catalog(),
@@ -102,7 +103,11 @@ async fn prepare_phase(
             .map(PhaseValue::Mor),
 
         PhaseRequest::CompileMor(prepared, custody) => prepared
-            .compile_async(custody.as_ref(), Some(input.options.clone()))
+            .compile_async(
+                input.request.session(),
+                custody.as_ref(),
+                Some(input.options.clone()),
+            )
             .await
             .map(Box::new)
             .map(PhaseValue::Assembly),

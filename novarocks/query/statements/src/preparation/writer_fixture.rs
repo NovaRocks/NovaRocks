@@ -514,6 +514,7 @@ pub fn insert_values_plan_writing(
     plan.add_fragment(producer).expect("add writer fragment");
     plan.add_fragment(consumer).expect("add finish fragment");
     plan.add_edge(p::Edge {
+        merge_keys: None,
         role: p::OutputRole::WriterResults,
         delivery: p::DeliveryRequirement::MustDrain,
         id: edge,

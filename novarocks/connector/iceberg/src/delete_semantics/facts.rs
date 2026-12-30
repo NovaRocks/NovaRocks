@@ -100,6 +100,14 @@ impl CanonicalScalar {
         // Physical historical values, stored partition constants and current
         // data keys must converge on the same resolved field type.
         match (value, value_type) {
+            (PrimitiveLiteral::Long(micros), PrimitiveType::Time)
+                if !(0..86_400_000_000).contains(micros) =>
+            {
+                return Err(Error::new(
+                    Kind::InvalidFieldBinding,
+                    "Iceberg TIME value is outside the day",
+                ));
+            }
             (PrimitiveLiteral::Int(value), PrimitiveType::Long) => {
                 return Ok(Self::Long(i64::from(*value)));
             }

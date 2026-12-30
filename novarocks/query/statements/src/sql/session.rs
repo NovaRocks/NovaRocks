@@ -146,6 +146,12 @@ impl SessionSqlState {
         }
     }
 
+    pub(crate) fn set_connector_origin(
+        &mut self,
+        origin: novarocks_connector_api::connector::read_stack::ConnectorSession,
+    ) {
+        self.property_inputs.origin = Some(Arc::new(origin));
+    }
     pub fn property_inputs(&self) -> &SessionPropertyInputs {
         &self.property_inputs
     }

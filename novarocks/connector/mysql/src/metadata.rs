@@ -1,0 +1,512 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! One catalog generation and static remote principal own the raw cache.
+//! Authorization and public type selection are applied after each lookup.
+use crate::{
+    Failure, Row, Value,
+    columns::{BoundColumn, ColumnFacts},
+    config::Config,
+    names::MappingRules,
+};
+use novarocks_connector_api::connector::{
+    ConnectorOperationControl, ConnectorRequestContext, read_stack::ConnectorSession,
+};
+use novarocks_connector_types::{
+    ConnectorControlRuntimeId, ConnectorError as Error, ConnectorErrorKind as Kind,
+    LocalConnectorBindingKey,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    hash::Hash,
+    ops::ControlFlow,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+type Result<T> = std::result::Result<T, Error>;
+type Names = Arc<[String]>;
+type Definition = Arc<[ColumnFacts]>;
+type Object = (String, String);
+
+struct Cache<K, V> {
+    entries: HashMap<K, (Instant, V)>,
+    limit: usize,
+}
+impl<K: Eq + Hash + Clone, V: Clone> Cache<K, V> {
+    fn new(limit: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            limit,
+        }
+    }
+    fn get(&self, key: &K, ttl: Duration) -> Option<V> {
+        self.entries
+            .get(key)
+            .filter(|(start, _)| start.elapsed() < ttl)
+            .map(|(_, v)| v.clone())
+    }
+    fn insert(&mut self, key: K, value: V, ttl: Duration) {
+        if ttl.is_zero() {
+            return;
+        }
+        if self.entries.len() >= self.limit
+            && !self.entries.contains_key(&key)
+            && let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, pair)| pair.0)
+                .map(|(key, _)| key.clone())
+        {
+            self.entries.remove(&oldest);
+        }
+        self.entries.insert(key, (Instant::now(), value));
+    }
+}
+
+#[derive(Default)]
+struct Page(Mutex<HashMap<(ConnectorControlRuntimeId, Object), Option<Definition>>>);
+
+struct RawCache {
+    names: Cache<Option<String>, Names>,
+    matching: Cache<Option<String>, Names>,
+    definitions: Cache<Object, Option<Definition>>,
+}
+impl RawCache {
+    fn new(limit: usize) -> Self {
+        Self {
+            names: Cache::new(limit),
+            matching: Cache::new(limit),
+            definitions: Cache::new(limit),
+        }
+    }
+}
+pub struct Catalog {
+    pub(crate) key: LocalConnectorBindingKey,
+    pub(crate) runtime: ConnectorControlRuntimeId,
+    pub(crate) config: Arc<Config>,
+    cache: Mutex<Arc<Mutex<RawCache>>>,
+}
+impl Catalog {
+    pub(crate) fn new(
+        key: LocalConnectorBindingKey,
+        runtime: ConnectorControlRuntimeId,
+        config: Arc<Config>,
+    ) -> Self {
+        let cache = Mutex::new(Arc::new(Mutex::new(RawCache::new(config.cache.capacity))));
+        Self {
+            key,
+            runtime,
+            config,
+            cache,
+        }
+    }
+    /// An old request can finish filling its own snapshot after invalidation.
+    pub fn invalidate(&self) {
+        *self.cache.lock().expect("metadata cache") =
+            Arc::new(Mutex::new(RawCache::new(self.config.cache.capacity)));
+    }
+    pub(crate) async fn operation<'a>(
+        &'a self,
+        context: &'a ConnectorRequestContext,
+    ) -> Result<Lookup<'a>> {
+        context.original_operation_control().check_active()?;
+        let session = context.metadata_session(&self.key, self.runtime)?;
+        let options = self
+            .config
+            .types
+            .effective(session.as_ref())
+            .map_err(|e| Error::new(Kind::InvalidRequest, e.to_string()))?;
+        let rules = self.config.rules.snapshot().await.map_err(|_| {
+            Error::new(
+                Kind::InvalidRequest,
+                "Could not load MySQL identifier rules",
+            )
+        })?;
+        Ok(Lookup {
+            catalog: self,
+            context,
+            session,
+            options,
+            rules,
+            cache: self.cache.lock().expect("metadata cache").clone(),
+        })
+    }
+}
+pub(crate) struct Lookup<'a> {
+    catalog: &'a Catalog,
+    context: &'a ConnectorRequestContext,
+    session: Option<ConnectorSession>,
+    options: crate::config::TypeOptions,
+    rules: Arc<MappingRules>,
+    cache: Arc<Mutex<RawCache>>,
+}
+pub(crate) fn remote(error: Failure) -> Error {
+    let kind = match &error {
+        Failure::Rejected {
+            code: 1044 | 1045 | 1142 | 1143 | 1227,
+            ..
+        } => Kind::PermissionDenied,
+        Failure::Rejected {
+            code: 1049 | 1146, ..
+        } => Kind::NotFound,
+        Failure::UnsupportedVersion => Kind::Unsupported,
+        Failure::ParameterCount | Failure::ChangedText => Kind::InvalidRequest,
+        Failure::UnexpectedResult => Kind::CorruptData,
+        _ => Kind::Unavailable,
+    };
+    Error::new(kind, error.to_string())
+}
+fn invalid() -> Error {
+    Error::new(Kind::CorruptData, "Invalid MySQL information schema row")
+}
+fn decode(row: &Row) -> Result<ColumnFacts> {
+    macro_rules! get {
+        ($i:literal) => {
+            row.get_opt($i)
+                .ok_or_else(invalid)?
+                .map_err(|_| invalid())?
+        };
+    }
+    let nullable: String = get!(11);
+    let table_type: String = get!(14);
+    Ok(ColumnFacts {
+        is_view: match table_type.as_str() {
+            "VIEW" => true,
+            "BASE TABLE" => false,
+            _ => return Err(invalid()),
+        },
+        name: get!(1),
+        ordinal: get!(2),
+        kind: get!(3),
+        declaration: get!(4),
+        precision: get!(5),
+        scale: get!(6),
+        fractional: get!(7),
+        characters: get!(8),
+        bytes: get!(9),
+        collation: get!(10),
+        nullable: match nullable {
+            ref v if v == "YES" => true,
+            ref v if v == "NO" => false,
+            _ => return Err(invalid()),
+        },
+        comment: get!(12),
+        key: get!(13),
+    })
+}
+
+fn column_query(schema: &str, names: &[String]) -> (String, Vec<Value>) {
+    let mut sql = String::from(
+        "SELECT TABLE_NAME,COLUMN_NAME,ORDINAL_POSITION,DATA_TYPE,COLUMN_TYPE,NUMERIC_PRECISION,NUMERIC_SCALE,DATETIME_PRECISION,CHARACTER_MAXIMUM_LENGTH,CHARACTER_OCTET_LENGTH,COLLATION_NAME,IS_NULLABLE,COLUMN_COMMENT,COLUMN_KEY,TABLE_TYPE FROM information_schema.COLUMNS JOIN information_schema.TABLES USING (TABLE_SCHEMA,TABLE_NAME) WHERE TABLE_SCHEMA = CAST(? AS BINARY) AND TABLE_NAME ",
+    );
+    let mut params = vec![Value::from(schema)];
+    if names.len() == 1 {
+        sql.push_str("= CAST(? AS BINARY)")
+    } else {
+        sql.push_str("IN (");
+        sql.push_str(&vec!["CAST(? AS BINARY)"; names.len()].join(","));
+        sql.push(')');
+    }
+    params.extend(names.iter().map(|s| Value::from(s.as_str())));
+    sql.push_str(" ORDER BY TABLE_NAME,ORDINAL_POSITION");
+    (sql, params)
+}
+impl Lookup<'_> {
+    async fn query(
+        &self,
+        sql: &str,
+        params: Vec<Value>,
+        mut receive: impl FnMut(Row) -> Result<()> + Send,
+    ) -> Result<()> {
+        let config = &self.catalog.config;
+        let sql = config
+            .annotate(sql, self.session.as_ref())
+            .map_err(|e| Error::new(Kind::InvalidRequest, e.to_string()))?;
+        let control = self.context.original_operation_control();
+        control.check_active()?;
+        let run = async {
+            let (connection, _) = config.open_read().await?;
+            let mut failure = Ok(());
+            connection
+                .stream(&sql, params, |row| {
+                    failure = receive(row);
+                    std::future::ready(if failure.is_err() {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(())
+                    })
+                })
+                .await
+                .map_err(remote)?;
+            failure
+        };
+        let deadline = async {
+            loop {
+                let at = control.deadline();
+                tokio::select! {
+                  _=control.deadline_shortened_since(at)=>continue,
+                  _=tokio::time::sleep_until(at.into())=>break,
+                }
+            }
+        };
+        tokio::select! {
+         biased;
+         _=self.context.stop().stopped()=>Err(Error::new(Kind::Cancelled,"MySQL metadata operation cancelled")),
+         _=deadline=>Err(Error::new(Kind::DeadlineExceeded,"MySQL metadata deadline exceeded")),
+         result=run=>result,
+        }
+    }
+    async fn names(
+        &self,
+        schema: Option<&str>,
+        matching: bool,
+        required: Option<&str>,
+    ) -> Result<Names> {
+        let config = &self.catalog.config;
+        let key = schema.map(str::to_owned);
+        let ttl = if matching {
+            config.names_ttl
+        } else if schema.is_some() {
+            config.cache.tables
+        } else {
+            config.cache.schemas
+        };
+        {
+            let cache = self.cache.lock().expect("metadata cache");
+            let map = if matching {
+                &cache.matching
+            } else {
+                &cache.names
+            };
+            // A newly created object can be absent from a warm name map.
+            if let Some(names) = map.get(&key, ttl)
+                && required.is_none_or(|wanted| {
+                    names
+                        .iter()
+                        .any(|name| self.rules.public(schema, name) == wanted)
+                })
+            {
+                return Ok(names);
+            }
+        }
+        let (sql, params) = match schema {
+            None => (
+                "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA",
+                vec![],
+            ),
+            Some(schema) => (
+                "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = CAST(? AS BINARY) AND TABLE_TYPE IN ('BASE TABLE','VIEW')",
+                vec![Value::from(schema)],
+            ),
+        };
+        let mut names = Vec::new();
+        self.query(sql, params, |row| {
+            let name: String = row.get_opt(0).ok_or_else(invalid)?.map_err(|_| invalid())?;
+            if schema.is_some() || !internal(&name) {
+                names.push(name);
+            }
+            Ok(())
+        })
+        .await?;
+        let names: Names = names.into();
+        let mut cache = self.cache.lock().expect("metadata cache");
+        let map = if matching {
+            &mut cache.matching
+        } else {
+            &mut cache.names
+        };
+        map.insert(key, names.clone(), ttl);
+        Ok(names)
+    }
+    pub(crate) async fn list(&self, schema: Option<&str>) -> Result<BTreeSet<String>> {
+        Ok(self
+            .names(schema, false, None)
+            .await?
+            .iter()
+            .map(|name| self.rules.public(schema, name))
+            .collect())
+    }
+    pub(crate) async fn resolve(&self, schema: Option<&str>, name: &str) -> Result<String> {
+        if schema.is_none() && internal(name) {
+            return Err(missing());
+        }
+        if !self.catalog.config.case_insensitive {
+            return Ok(name.to_owned());
+        }
+        let names = self.names(schema, true, Some(name)).await?;
+        let mut matches = names
+            .iter()
+            .filter(|s| self.rules.public(schema, s) == name);
+        let result = matches.next().ok_or_else(missing)?;
+        if matches.next().is_some() {
+            return Err(Error::new(
+                Kind::InvalidRequest,
+                format!("Ambiguous MySQL identifier: {name}"),
+            ));
+        }
+        Ok(result.clone())
+    }
+    pub(crate) async fn schema_exists(&self, name: &str) -> Result<bool> {
+        if internal(name) {
+            return Ok(false);
+        }
+        if self.catalog.config.case_insensitive {
+            return match self.resolve(None, name).await {
+                Ok(_) => Ok(true),
+                Err(e) if e.kind() == Kind::NotFound => Ok(false),
+                Err(e) => Err(e),
+            };
+        }
+        let mut exists = false;
+        self.query(
+            "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = CAST(? AS BINARY)",
+            vec![Value::from(name)],
+            |_| {
+                exists = true;
+                Ok(())
+            },
+        )
+        .await?;
+        Ok(exists)
+    }
+    pub(crate) async fn object(&self, schema: &str, table: &str) -> Result<Object> {
+        let schema = self.resolve(None, schema).await?;
+        let table = self.resolve(Some(&schema), table).await?;
+        Ok((schema, table))
+    }
+    async fn load(&self, schema: &str, tables: &[String]) -> Result<BTreeMap<String, Definition>> {
+        let mut rows: BTreeMap<String, Vec<ColumnFacts>> = BTreeMap::new();
+        let (sql, params) = column_query(schema, tables);
+        self.query(&sql, params, |row| {
+            let name: String = row.get_opt(0).ok_or_else(invalid)?.map_err(|_| invalid())?;
+            rows.entry(name).or_default().push(decode(&row)?);
+            Ok(())
+        })
+        .await?;
+        let ttl = self.catalog.config.cache.definitions;
+        let mut result = BTreeMap::new();
+        let mut cache = self.cache.lock().expect("metadata cache");
+        for (name, columns) in rows {
+            let columns: Definition = columns.into();
+            cache.definitions.insert(
+                (schema.to_owned(), name.clone()),
+                Some(columns.clone()),
+                ttl,
+            );
+            result.insert(name, columns);
+        }
+        Ok(result)
+    }
+    pub(crate) async fn prefetch(&self, schema: &str, tables: &[String]) -> Result<()> {
+        let schema = self.resolve(None, schema).await?;
+        let mut pending = Vec::new();
+        let mut page = HashMap::new();
+        for name in tables {
+            let table = self.resolve(Some(&schema), name).await?;
+            let object = (schema.clone(), table.clone());
+            let cached = self
+                .cache
+                .lock()
+                .expect("metadata cache")
+                .definitions
+                .get(&object, self.catalog.config.cache.definitions);
+            if let Some(found) = cached {
+                page.insert((self.catalog.runtime, object), found);
+            } else {
+                pending.push(table)
+            }
+        }
+        if !pending.is_empty() {
+            let mut loaded = self.load(&schema, &pending).await?;
+            for table in pending {
+                let found = loaded.remove(&table);
+                page.insert((self.catalog.runtime, (schema.clone(), table)), found);
+            }
+        }
+        let current = self
+            .context
+            .request_scope_extension_or_insert_with(Page::default);
+        let mut slot = current.0.lock().expect("metadata page");
+        slot.retain(|(runtime, _), _| *runtime != self.catalog.runtime);
+        slot.extend(page);
+        Ok(())
+    }
+    pub(crate) async fn definition(&self, object: &Object) -> Result<Definition> {
+        let page = self
+            .context
+            .request_scope_extension_or_insert_with(Page::default);
+        if let Some(found) = page
+            .0
+            .lock()
+            .expect("metadata page")
+            .remove(&(self.catalog.runtime, object.clone()))
+        {
+            return found.ok_or_else(missing);
+        }
+        let policy = self.catalog.config.cache;
+        if let Some(found) = self
+            .cache
+            .lock()
+            .expect("metadata cache")
+            .definitions
+            .get(object, policy.definitions)
+        {
+            return found.ok_or_else(missing);
+        }
+        let (schema, table) = object;
+        let found = self
+            .load(schema, std::slice::from_ref(table))
+            .await?
+            .remove(table);
+        if found.is_none() && policy.missing {
+            self.cache
+                .lock()
+                .expect("metadata cache")
+                .definitions
+                .insert(object.clone(), None, policy.definitions);
+        }
+        found.ok_or_else(missing)
+    }
+    pub(crate) fn bind(&self, raw: &[ColumnFacts]) -> Result<Vec<BoundColumn>> {
+        let config = &self.catalog.config;
+        let columns = raw
+            .iter()
+            .filter_map(|c| {
+                c.bind(self.options, &config.forced, config.zero_to_null)
+                    .transpose()
+            })
+            .collect::<anyhow::Result<Vec<_>>>()
+            .map_err(|e| Error::new(Kind::CorruptData, e.to_string()))?;
+        if columns.is_empty() {
+            return Err(Error::new(
+                Kind::Unsupported,
+                "Table has no supported columns",
+            ));
+        }
+        Ok(columns)
+    }
+}
+#[cfg(test)]
+mod tests;
+fn internal(name: &str) -> bool {
+    ["information_schema", "mysql", "sys"]
+        .iter()
+        .any(|v| v.eq_ignore_ascii_case(name))
+}
+pub(crate) fn missing() -> Error {
+    Error::new(Kind::NotFound, "MySQL table or schema does not exist")
+}

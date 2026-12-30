@@ -378,6 +378,7 @@ fn finish_topn_reduction(
     plan.add_fragment(partial).unwrap();
     plan.add_fragment(final_stage).unwrap();
     plan.add_edge(Edge {
+        merge_keys: None,
         role: novarocks_physical_plan::OutputRole::Relational,
         delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
         id: partial_edge,
@@ -405,6 +406,7 @@ fn finish_topn_reduction(
     })
     .unwrap();
     plan.add_edge(Edge {
+        merge_keys: None,
         role: novarocks_physical_plan::OutputRole::Relational,
         delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
         id: final_edge,
@@ -793,6 +795,7 @@ fn limit_pair_fixture(
         )
         .unwrap();
     let gather = Edge {
+        merge_keys: None,
         id: edge,
         role: OutputRole::Relational,
         delivery,
@@ -968,4 +971,181 @@ fn window_accepts_singleton_coarser_hash_and_stronger_ordering() {
     );
     assert_eq!(node.output_properties.ordering.len(), 2);
     finish_window(frame, WindowFixtureLayout::StrongerOrdering).unwrap();
+}
+
+#[test]
+fn merging_gather_checks_both_key_domains_and_each_independent_cut() {
+    use novarocks_physical_plan::testkit::ordering::merging_plan;
+    let max = i64::MAX as u64;
+    for (offset, counts) in [(Some(0), Some((max, max))), (None, None)] {
+        let plan = merging_plan(offset, counts, |_| {}).unwrap();
+        let edge = &plan.edges()[&EdgeId::new(1)];
+        let keys = edge.merge_keys.as_ref().unwrap();
+        let source = &plan.fragments()[&edge.source.fragment];
+        let dest = &plan.fragments()[&edge.destination.fragment];
+        let mut sent = fragment_cuts(&plan, source.id()).unwrap();
+        let mut received = fragment_cuts(&plan, dest.id()).unwrap();
+        assert_eq!(sent.outbound[0].merge_keys, keys.source);
+        assert_eq!(received.inbound[0].merge_keys, keys.destination);
+        assert_ne!(keys.source[0].value, keys.destination[0].value);
+        assert_eq!(
+            dest.nodes()[&dest.root()].output_properties.ordering,
+            keys.destination
+        );
+        validate_fragment(source, &sent).unwrap();
+        validate_fragment(dest, &received).unwrap();
+        sent.outbound[0].merge_keys[0].null_ordering = NullOrdering::First;
+        assert!(validate_fragment(source, &sent).is_err());
+        received.inbound[0].order = ExchangeInputOrder::Unordered;
+        assert!(validate_fragment(dest, &received).is_err());
+        received.inbound[0].order = ExchangeInputOrder::MergeSorted;
+        received.inbound[0].merge_keys = Box::default();
+        assert!(validate_fragment(dest, &received).is_err());
+    }
+    for change in 0..6 {
+        assert!(
+            merging_plan(Some(0), Some((2, 1)), |edge| {
+                let keys = edge.merge_keys.as_mut().unwrap();
+                match change {
+                    0 => keys.destination[1].direction = SortDirection::Ascending,
+                    1 => keys.source[0].null_ordering = NullOrdering::First,
+                    2 => keys.destination[0].value = keys.destination[1].value,
+                    3 => keys.source = keys.source[..1].to_vec().into(),
+                    4 => edge.delivery = DeliveryRequirement::MustDrain,
+                    _ => edge.merge_keys = None,
+                }
+            })
+            .is_err()
+        );
+    }
+    assert!(merging_plan(Some(1), Some((2, 1)), |_| {}).is_err());
+}
+
+#[test]
+fn ordered_final_refuses_zero_and_overflow_before_publication() {
+    let mut builder = FragmentBuilder::new(FragmentId::new(1));
+    let (input, _, _, _) =
+        append_exchange_source(&mut builder, 1, SourceDistribution::Singleton, false);
+    for (limit, offset) in [(Some(0), 0), (None, 3), (Some(u64::MAX), 1)] {
+        let id = builder.reserve_node_id().unwrap();
+        assert!(matches!(
+            builder.add_limit(id, input, limit, offset, LimitPhase::OrderedFinal),
+            Err(BuildError::InvalidLimitCounts(_))
+        ));
+    }
+}
+
+#[test]
+fn ordered_inputs_cannot_be_relayed_or_shared_by_a_final_limit() {
+    use novarocks_physical_plan::testkit::ordering::merging_plan;
+    let plan = merging_plan(None, None, |_| {}).unwrap();
+    let edge = &plan.edges()[&EdgeId::new(1)];
+    let destination = edge.destination.fragment;
+    let mut cuts = fragment_cuts(&plan, destination).unwrap();
+    let incoming = &cuts.inbound[0];
+    let source = incoming.destination_node;
+    let build = || {
+        let mut receiver = FragmentBuilder::new(destination);
+        let mut seen = std::collections::BTreeSet::new();
+        for import in &incoming.imports {
+            if seen.insert(import.destination) {
+                let value = receiver
+                    .add_value(
+                        import.source.ty.clone(),
+                        ValueOrigin::ExchangeImport {
+                            edge: incoming.edge,
+                            source_value: import.source.value,
+                        },
+                    )
+                    .unwrap();
+                assert_eq!(value, import.destination);
+            }
+        }
+        receiver
+            .add_exchange_source_with_ordering(
+                source,
+                incoming.edge,
+                edge.destination.receive_mapping.clone(),
+                incoming.imports.iter().map(|i| i.destination).collect(),
+                Distribution::Singleton,
+                RowMultiplicity::SingleCopy,
+                incoming.merge_keys.clone(),
+            )
+            .unwrap();
+        receiver
+    };
+    let mut shared = build();
+    let limits = [NodeId::new(10), NodeId::new(11)];
+    for node in limits {
+        shared
+            .add_limit(node, source, Some(1), 0, LimitPhase::OrderedFinal)
+            .unwrap();
+    }
+    let root = NodeId::new(12);
+    shared
+        .add_row_consuming(
+            root,
+            Box::new(limits),
+            RequiredInputs::Singleton,
+            Distribution::Singleton,
+            Box::default(),
+            NodeKind::SetOp {
+                kind: SetOperationKind::UnionAll,
+                input_mappings: Box::new([Box::default(), Box::default()]),
+            },
+        )
+        .unwrap();
+    let shared = shared
+        .finish_definition(
+            root,
+            FragmentSink::Noop,
+            dop(),
+            StagePlacementPolicy::Singleton,
+        )
+        .unwrap();
+    let error = validate_fragment(&shared, &cuts).unwrap_err().to_string();
+    assert!(error.contains("exclusive consumption"), "{error}");
+
+    // A previously merged input has the right key order but never absorbs
+    // its upstream before sending. It cannot serve as a new merge producer.
+    let outbound = EdgeId::new(2);
+    let relay = build()
+        .finish_definition(
+            source,
+            FragmentSink::Stream { edge: outbound },
+            dop(),
+            StagePlacementPolicy::Singleton,
+        )
+        .unwrap();
+    let projected: Vec<_> = incoming
+        .imports
+        .iter()
+        .map(|i| CutValue {
+            value: i.destination,
+            ty: i.source.ty.clone(),
+        })
+        .collect();
+    cuts.outbound = Box::new([OutboundFragmentCut {
+        edge: outbound,
+        kind: EdgeKind::Stream,
+        destination_fragment: FragmentId::new(3),
+        destination_node: NodeId::new(0),
+        order: incoming.order,
+        merge_keys: incoming.merge_keys.clone(),
+        delivery: incoming.delivery,
+        partitioning: incoming.partitioning.clone(),
+        source_port: incoming.source_port,
+        payload: incoming.payload.clone(),
+        destination_imports: projected
+            .iter()
+            .cloned()
+            .map(|source| CutImport {
+                destination: source.value,
+                source,
+            })
+            .collect(),
+        projection: projected.into_boxed_slice(),
+    }]);
+    let error = validate_fragment(&relay, &cuts).unwrap_err().to_string();
+    assert!(error.contains("producer contract"), "{error}");
 }

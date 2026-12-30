@@ -490,6 +490,7 @@ fn plan_with_cells(
     plan.add_fragment(producer).unwrap();
     plan.add_fragment(consumer).unwrap();
     plan.add_edge(Edge {
+        merge_keys: None,
         role: novarocks_physical_plan::OutputRole::WriterResults,
         delivery: novarocks_physical_plan::DeliveryRequirement::MustDrain,
         id: EDGE,

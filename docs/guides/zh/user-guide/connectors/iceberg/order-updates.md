@@ -169,6 +169,33 @@ SELECT count(*), count(DISTINCT _row_id), count(DISTINCT id) FROM dup_orders;
 
 订单 2 在匹配时不存在，两条新行都写入。预期 (1,first)、(2,x)、(2,y)，三行、三个不同的行 ID、两个业务键。
 
+## 同一订单上的多次操作
+
+接着上面的练习，订单 1 只有一行。以下两条来源都匹配它，分别走第一条和第二条 UPDATE。
+
+```sql
+MERGE INTO dup_orders t
+USING (VALUES (1,'A','left'), (1,'B','right')) AS s(id,op,v)
+ON t.id=s.id
+WHEN MATCHED AND s.op='A' THEN UPDATE SET v=s.v
+WHEN MATCHED AND s.op='B' THEN UPDATE SET v=s.v
+WHEN MATCHED THEN DELETE;
+SELECT id,v FROM dup_orders WHERE id=1 ORDER BY v;
+```
+
+返回计数 2，读到 (1,left) 和 (1,right)。两次赋值都以原行为基础，即使写入相同值也会留下两行。V3 为两份结果分别分配新行 ID。若应用要求每个订单只有一行，应在写入前按业务规则选出唯一来源。
+
+下面每组都从订单 1 只有一行的状态开始。判重依据是**同一物理目标行和同一条 WHEN**。两次都未选动作也算重复。不同来源的先后顺序不决定结果。
+
+| 两条来源分别选择 | 计数 | 订单 1 的结果 |
+|---|---|---|
+| 同一条 UPDATE | 语句失败 | 原行不变 |
+| 不同的 UPDATE | 2 | 两份更新值 |
+| 一条 DELETE 和一条 UPDATE | 2 | 一份更新值，沿用可继承的行 ID |
+| 两条不同的 DELETE | 2 | 没有剩余行，原位置只删除一次 |
+| UPDATE 和无动作 | 1 | 一份更新值 |
+| 都无动作 | 语句失败 | 原行不变 |
+
 ## 清理演练对象
 
 只在确认所有写入、保留核对结果、结束演练且无消费者需要这些快照后，分别删除自己创建的 `dup_orders`、`lake.demo_sync.batch_a`、`lake.demo_sync.target_orders` 和 `lake.demo_sync.source_orders`，再删除对应的空 Schema，撤回实验权限。提交未决或下游仍需追溯时保留对象。

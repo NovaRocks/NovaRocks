@@ -171,6 +171,7 @@ pub(crate) fn frozen_package(
             edges.insert(
                 edge_id,
                 p::Edge {
+                    merge_keys: None,
                     role: novarocks_physical_plan::OutputRole::Relational,
                     delivery,
                     id: edge_id,
@@ -189,6 +190,8 @@ pub(crate) fn frozen_package(
                 },
             );
             cuts.outbound = vec![p::OutboundFragmentCut {
+                merge_keys: Box::default(),
+                order: novarocks_physical_plan::ExchangeInputOrder::Unordered,
                 edge: edge_id,
                 kind: p::EdgeKind::Stream,
                 destination_fragment: target_fragment,

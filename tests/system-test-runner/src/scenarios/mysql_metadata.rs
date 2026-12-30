@@ -1,0 +1,250 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Role manifests, local TLS and caller filtering against a single G0 batch.
+use super::{
+    catalog_manifest_pages::read_static_catalogs,
+    declarations::{CONNECTOR_FIXTURE, DOCKER_ENVIRONMENT},
+    show_metadata_type_signatures::query,
+};
+use crate::{
+    actors::trino_protocol::TrinoClient,
+    scenario::{
+        Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioFixture,
+        ScenarioLaunchConfig, workspace_root,
+    },
+};
+use anyhow::{Context, Result, ensure};
+use novarocks_cluster_harness::{
+    RoleFile, RoleTarget, TestClusterOwner,
+    mysql::{MySqlBatch, MySqlSide, MySqlTestTls},
+    preconfigured_catalog::{PreparedRoleCatalogDirectory, RoleCatalogFixture},
+};
+use novarocks_test_functional_catalog::{InputKind, OwnedInput};
+use serde_json::json;
+use std::{collections::BTreeMap, fs, path::Path, sync::Mutex, time::Instant};
+
+#[derive(Default)]
+pub(super) struct Metadata<const LINE: u8>(Mutex<Option<MySqlBatch>>);
+
+impl<const LINE: u8> Scenario for Metadata<LINE> {
+    fn name(&self) -> &'static str {
+        match LINE {
+            8 => "mysql/metadata-8",
+            9 => "mysql/metadata-9",
+            _ => unreachable!(),
+        }
+    }
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("mysql")
+    }
+    fn is_explicit_stage(&self) -> bool {
+        true
+    }
+    fn declaration(&self) -> ScenarioDeclaration {
+        let mut declaration = ScenarioDeclaration::container(file!())
+            .with_workers(3)
+            .with_heavy(CONNECTOR_FIXTURE)
+            .with_fixture(ScenarioFixture::Docker)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_programs(&["docker"]);
+        for path in [
+            "tests/sql/correctness/mysql/shop.sql",
+            "tests/cluster-harness/src/mysql/tls.rs",
+            "tests/cluster-harness/src/mysql.rs",
+        ] {
+            declaration.owned_inputs.push(OwnedInput {
+                path: path.into(),
+                kind: InputKind::Container,
+            });
+        }
+        declaration
+    }
+    fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
+        let tls = MySqlTestTls::generate()?;
+        let batch = MySqlBatch::start_with_tls(
+            workspace_root()?,
+            root,
+            LINE,
+            &tls,
+            deadline
+                .checked_duration_since(Instant::now())
+                .context("MySQL startup deadline")?,
+        )?;
+        *self.0.lock().unwrap() = Some(batch);
+        let guard = self.0.lock().unwrap();
+        let batch = guard.as_ref().unwrap();
+        batch.grant_order_id_only()?;
+        fs::write(root.join("trusted.pem"), tls.ca)?;
+        fs::write(root.join("other.pem"), MySqlTestTls::generate()?.ca)?;
+        let catalog = |name: &str, ca: &str, (user, password): (&str, &str)| {
+            let address = batch.host_address();
+            let trust = root.join(ca);
+            RoleCatalogFixture {
+                name: name.into(),
+                trino_compatible: true,
+                extension: None,
+                properties: BTreeMap::from([
+                    ("connector.name".into(), "mysql".into()),
+                    ("connection-user".into(), user.into()),
+                    ("connection-password".into(), password.into()),
+                    (
+                        "connection-url".into(),
+                        format!(
+                            "jdbc:mysql://{address}/?sslMode=VERIFY_IDENTITY&trustCertificateKeyStoreType=PEM&trustCertificateKeyStoreUrl=file://{}&connectionTimeZone=UTC",
+                            trust.display()
+                        ),
+                    ),
+                    ("metadata.cache-ttl".into(), "1m".into()),
+                ]),
+            }
+        };
+        let side = MySqlSide::NovaRocks;
+        let reader = side.credentials(true);
+        let full = catalog("full_shop", "trusted.pem", reader);
+        let limited = catalog("limited_shop", "trusted.pem", side.limited_credentials());
+        let mut launch = ScenarioLaunchConfig::default();
+        let mut install = |target, folder: &str, entries: &[RoleCatalogFixture]| -> Result<()> {
+            PreparedRoleCatalogDirectory::prepare(&root.join(folder), entries)?
+                .apply_to_overlay(&mut launch.config_overlay, target);
+            Ok(())
+        };
+        install(
+            RoleTarget::Fe,
+            "fe-input",
+            &[
+                full.clone(),
+                limited.clone(),
+                catalog("wrong_trust", "other.pem", reader),
+                catalog(
+                    "wrong_login",
+                    "trusted.pem",
+                    (reader.0, "invalid-fixture-password"),
+                ),
+            ],
+        )?;
+        install(
+            RoleTarget::Be(0),
+            "first-input",
+            &[full.clone(), limited.clone()],
+        )?;
+        let mut changed = limited;
+        changed
+            .properties
+            .insert("metadata.cache-ttl".into(), "2m".into());
+        install(RoleTarget::Be(1), "second-input", &[full.clone(), changed])?;
+        install(RoleTarget::Be(2), "third-input", &[full])?;
+        let rules = root.join("visibility.json");
+        fs::write(
+            &rules,
+            serde_json::to_vec(&json!({"tables":[
+              {"user":"masked_reader","catalog":"full_shop","schema":"shop","table":"orders","privileges":["SELECT"],"columns":[{"name":"status","allow":false}]},
+              {"privileges":["SELECT"]}
+            ]}))?,
+        )?;
+        let policy = root.join("visibility.properties");
+        fs::write(
+            &policy,
+            format!(
+                "access-control.name=file\nsecurity.config-file={}\n",
+                rules.display()
+            ),
+        )?;
+        launch.config_overlay.set(
+            RoleTarget::Fe,
+            RoleFile::Config,
+            "access-control.config-files",
+            policy.display().to_string(),
+        );
+        Ok(launch)
+    }
+    fn run(&self, cx: &mut ScenarioContext) -> Result<()> {
+        let server = self
+            .0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .server_version()
+            .to_owned();
+        ensure!(
+            server.starts_with(&format!("{LINE}.")),
+            "Wrong MySQL version {server}"
+        );
+        cx.action(format!("MySQL {server} with a role-local trust root"));
+        ensure!(cx.handle().be_count() == 3);
+        let workers = cx.handle().launched_worker_topology()?;
+        let names = ["full_shop".to_owned(), "limited_shop".to_owned()];
+        let mut manifests = Vec::new();
+        for (index, worker) in workers.iter().enumerate() {
+            let expected = if index == 2 { &names[..1] } else { &names[..] };
+            let manifest =
+                read_static_catalogs(cx, index, worker.verified_process_id()?, expected)?;
+            cx.action(format!(
+                "Worker {index} advertised {:?}",
+                manifest.handles()
+            ));
+            manifests.push(manifest);
+        }
+        let first = manifests[0].handles();
+        ensure!(first[0] == manifests[1].handles()[0] && first[0] == manifests[2].handles()[0]);
+        ensure!(first[1] != manifests[1].handles()[1]);
+        let client = |user| {
+            TrinoClient::new(
+                cx.trino_port(),
+                user,
+                cx.deadline(),
+                &cx.scenario_root().join(user),
+            )
+        };
+        let reader = client("shop_reader")?;
+        let masked = client("masked_reader")?;
+        let describe = "DESCRIBE full_shop.shop.orders";
+        let (_, before) = query(&reader, describe)?;
+        ensure!(
+            before.len() == 5 && before[0][1] == "decimal(20,0)" && before[3][0] == "status",
+            "Unexpected MySQL columns {before:?}"
+        );
+        let (_, columns) = query(&masked, describe)?;
+        ensure!(columns.len() == 4 && !columns.iter().any(|row| row[0] == "status"));
+        let (_, limited) = query(&reader, "DESCRIBE limited_shop.shop.orders")?;
+        ensure!(limited.len() == 1 && limited[0][0] == "order_id");
+        for (catalog, cause) in [
+            ("wrong_login", "1045"),
+            ("wrong_trust", "CertificateRejected"),
+        ] {
+            let pages = reader.execute(&format!("DESCRIBE {catalog}.shop.orders"))?;
+            let page = pages.last().context("missing error page")?.json()?;
+            let message = page["error"]["message"]
+                .as_str()
+                .context("expected MySQL connection error")?;
+            ensure!(
+                message.contains(cause) && !message.contains("invalid-fixture-password"),
+                "Expected {cause} from {catalog}"
+            );
+        }
+        ensure!(query(&reader, describe)?.1 == before);
+        cx.action("Checked remote grants, FE column filtering, isolated authentication and certificate rejection");
+        Ok(())
+    }
+    fn teardown(&self) -> Result<()> {
+        if let Some(batch) = self.0.lock().unwrap().take() {
+            batch.close()?;
+        }
+        Ok(())
+    }
+}

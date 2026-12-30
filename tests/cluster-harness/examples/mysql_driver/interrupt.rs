@@ -96,15 +96,15 @@ async fn interrupt(endpoint: &Endpoint, stop: Stop, lock: &str) -> Result<u32> {
         let mut rows = 0;
         let first = Notify::new();
         {
-            let stream = read.stream(&sql, vec![], async |row| {
+            let stream = read.stream(&sql, vec![], |row| {
                 rows += 1;
                 assert_eq!(row.get::<Vec<u8>, _>(0).unwrap().len(), 131072);
                 first.notify_one();
-                if stop == Stop::Limit {
+                std::future::ready(if stop == Stop::Limit {
                     ControlFlow::Break(())
                 } else {
                     ControlFlow::Continue(())
-                }
+                })
             });
             if stop == Stop::Limit {
                 ensure!(stream.await? == ReadEnd::Stopped);
@@ -139,16 +139,14 @@ pub(super) async fn verify(endpoint: &Endpoint) -> Result<()> {
             let end = endpoint
                 .read()
                 .await?
-                .stream(
-                    &format!("SELECT GET_LOCK('{lock}',0)"),
-                    vec![],
-                    async |row| {
-                        assert_eq!(row.get::<u8, _>(0), Some(1));
+                .stream(&format!("SELECT GET_LOCK('{lock}',0)"), vec![], |row| {
+                    assert_eq!(row.get::<u8, _>(0), Some(1));
+                    async {
                         held.notify_one();
                         release.notified().await;
                         ControlFlow::Continue(())
-                    },
-                )
+                    }
+                })
                 .await?;
             ensure!(end == ReadEnd::Eof);
             Ok::<_, anyhow::Error>(())

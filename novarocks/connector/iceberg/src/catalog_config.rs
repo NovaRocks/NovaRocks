@@ -86,6 +86,60 @@ impl IcebergEcsStorageScopes {
     }
 }
 
+/// The two catalog switches are independent of role-local manager settings.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IcebergCacheConfig {
+    file_system_enabled: bool,
+    metadata_enabled: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IcebergCachePolicy {
+    Direct,
+    MetadataMemory,
+}
+
+impl IcebergCacheConfig {
+    pub fn parse<'a>(lookup: impl Fn(&str) -> Option<&'a str>) -> Result<Self, String> {
+        let flag = |key: &str, default| {
+            lookup(key).map_or(Ok(default), |value| {
+                novarocks_config_value::parse_boolean(value)
+                    .map_err(|_| format!("Iceberg catalog property {key} requires true or false"))
+            })
+        };
+        Ok(Self {
+            file_system_enabled: flag(declarations::FS_CACHE_ENABLED, false)?,
+            metadata_enabled: flag(declarations::METADATA_CACHE_ENABLED, true)?,
+        })
+    }
+
+    pub(crate) fn from_execution_properties(
+        properties: &novarocks_connector_types::CatalogProperties,
+    ) -> Result<Self, String> {
+        Self::parse(|key| {
+            properties
+                .execution_properties()
+                .iter()
+                .find(|property| property.key() == key)
+                .map(|property| property.value())
+        })
+    }
+
+    /// Every role loads a memory manager. No role provides a disk manager yet.
+    pub fn select(self, role: ClusterRole) -> Result<IcebergCachePolicy, String> {
+        if self.file_system_enabled {
+            return Err(
+                "fs.cache.enabled requires a disk cache manager, which is not supported".into(),
+            );
+        }
+        if self.metadata_enabled && role == ClusterRole::Coordinator {
+            Ok(IcebergCachePolicy::MetadataMemory)
+        } else {
+            Ok(IcebergCachePolicy::Direct)
+        }
+    }
+}
+
 /// Catalog property declaring which request headers a REST server may supply
 /// through `/v1/config` and still route an execution node's requests (L15).
 ///
@@ -417,8 +471,13 @@ expire_snapshots_min_retention: retention(EXPIRE_SNAPSHOTS_MIN_RETENTION)?,
     }
 }
 
+mod glue;
+pub(crate) use glue::GlueSettings;
+pub use glue::prepare_glue_deployment_configuration;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IcebergCatalogKind {
+    Glue,
     Rest,
     Hive,
 }
@@ -446,6 +505,8 @@ pub struct IcebergCatalogConfiguration {
     pub warehouse_uri: String,
     pub rest_uri: Option<String>,
     pub hms_uris: Option<String>,
+    pub(crate) glue: Option<GlueSettings>,
+    pub(crate) table_defaults: crate::table_properties::TableDefaults,
     pub properties: Vec<(String, String)>,
     pub object_store_config: Option<ObjectStoreConfig>,
     pub write: IcebergCatalogWriteConfig,
@@ -885,6 +946,16 @@ fn valid_hms_domain(host: &str) -> bool {
     })
 }
 
+impl IcebergCatalogConfiguration {
+    pub fn apply_table_defaults<'a>(
+        &mut self,
+        input: impl Fn(&'static str) -> Option<&'a str>,
+    ) -> Result<(), &'static str> {
+        self.table_defaults = crate::table_properties::TableDefaults::parse(input)?;
+        Ok(())
+    }
+}
+
 impl Debug for IcebergCatalogConfiguration {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         let warehouse = if self.deployment_sensitivity.warehouse {
@@ -1074,6 +1145,8 @@ fn normalize_rest_configuration(
         kind: IcebergCatalogKind::Rest,
         warehouse_uri,
         rest_uri: uri,
+        glue: None,
+        table_defaults: Default::default(),
         hms_uris: None,
         properties: sorted_properties(&properties),
         object_store_config,
@@ -1151,6 +1224,8 @@ fn parse_hive_configuration(
         kind: IcebergCatalogKind::Hive,
         warehouse_uri,
         rest_uri: None,
+        glue: None,
+        table_defaults: Default::default(),
         hms_uris: Some(hms_uris),
         properties: sorted_properties(&properties),
         object_store_config,

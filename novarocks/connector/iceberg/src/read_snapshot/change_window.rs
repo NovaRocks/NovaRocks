@@ -245,7 +245,7 @@ impl WindowRead<'_> {
         );
         let result = if let Some((gate, _)) = self.original {
             let bytes = gate.read(&file.manifest_path).await?;
-            crate::manifest::parse_manifest_checked(&bytes)
+            super::manifest_decode::parse(&bytes, self.table.metadata().format_version())
                 .map_err(|error| original_scan_failure(raw_read_failure(error)))
         } else {
             EncodedManifest::read(self.table, file, None)

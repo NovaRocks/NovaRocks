@@ -298,6 +298,7 @@ pub fn add_edge_with_kind(
     kind: EdgeKind,
 ) {
     plan.add_edge(Edge {
+        merge_keys: None,
         role: crate::OutputRole::Relational,
         delivery: crate::DeliveryRequirement::DemandDriven,
         id,

@@ -542,7 +542,7 @@ struct ContractLoweringVisitor<'a> {
     write_stage_placements: BTreeMap<FragmentId, novarocks_physical_plan::StagePlacementPolicy>,
     next_limit_sequence: u32,
     next_aggregate_call: u32,
-    /// Whether the innermost final TopN actually received local pruning.
+    /// Whether the innermost final TopN includes grouped-state pruning.
     pending_topn: Option<bool>,
     /// Runtime filters this plan cannot state, decided once before anything
     /// is lowered so that a filter's producer and its consumer make the same
@@ -2791,13 +2791,17 @@ impl<'a> ContractLoweringVisitor<'a> {
         let producer_fragment = self.allocate_fragment()?;
         self.current_fragment = producer_fragment;
         let producer_root = self.lower_node(&produce_plan.children[0])?;
-        if producer_root.fragment != producer_fragment {
+        if producer_root.fragment != producer_fragment
+            && !self.completions.contains_key(&producer_fragment)
+        {
             return Err(ContractLoweringError::UnexpectedFragment {
                 node: "CTEProduce",
                 expected: producer_fragment,
                 actual: producer_root.fragment,
             });
         }
+        // A nested request may have closed its original sender.
+        let producer_fragment = producer_root.fragment;
         require_single_copy_input("CTEProduce", &producer_root.properties)?;
         if producer_root.output.len() != produce.output_columns.len() {
             return Err(ContractLoweringError::ArityMismatch {
@@ -2986,6 +2990,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             .expect("the exchange source was just inserted")
             .clone();
         let edge_contract = Edge {
+            merge_keys: None,
             role: novarocks_physical_plan::OutputRole::Relational,
             delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
             id: edge,
@@ -3415,6 +3420,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             .expect("the writer exchange source was just inserted")
             .clone();
         let edge_contract = Edge {
+            merge_keys: None,
             id: edge,
             role: novarocks_physical_plan::OutputRole::Relational,
             delivery: self.relational_delivery(),
@@ -4215,6 +4221,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             RowMultiplicity::SingleCopy,
         )?;
         let edge_contract = Edge {
+            merge_keys: None,
             id: edge,
             role: novarocks_physical_plan::OutputRole::PositionShards {
                 group: group.group,
@@ -4284,6 +4291,18 @@ impl<'a> ContractLoweringVisitor<'a> {
             self.work.step()?;
             let edge = self.plan_builder.reserve_edge_id()?;
             let ordinal = route.write_target_ordinal;
+            use crate::planner::distributed::write::contract::SqlWriteSinkMode;
+            let when_true = match route.sink.contract.mode {
+                SqlWriteSinkMode::PositionDeletes | SqlWriteSinkMode::DeletionVectors => dag
+                    .old_row_selection
+                    .map(|index| {
+                        source.output.get(index).copied().ok_or_else(|| {
+                            invalid_write("MERGE old row selection is out of range".into())
+                        })
+                    })
+                    .transpose()?,
+                _ => None,
+            };
             let materialization = route.sink.position_materialization.take();
             let writer_fragment = if let Some(group) = &materialization {
                 match groups.entry(ordinal) {
@@ -4562,6 +4581,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 .expect("the exchange source was just inserted")
                 .clone();
             let edge_contract = Edge {
+                merge_keys: None,
                 id: edge,
                 role: novarocks_physical_plan::OutputRole::ConnectorRoute {
                     target: route.write_target_ordinal,
@@ -4586,6 +4606,7 @@ impl<'a> ContractLoweringVisitor<'a> {
 
             self.work.step()?;
             router_routes.push(ContractChangeStreamRoute {
+                when_true,
                 route_id: route.route_id,
                 write_target_ordinal: route.write_target_ordinal,
                 accepted_effects: route.accepted_effects.into_boxed_slice(),
@@ -4753,6 +4774,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             RowMultiplicity::SingleCopy,
         )?;
         let edge = Edge {
+            merge_keys: None,
             id: summary.edge,
             role: OutputRole::Summary(summary.kind()),
             delivery: novarocks_physical_plan::DeliveryRequirement::MustDrain,
@@ -4917,6 +4939,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 }
             }
             let edge_contract = Edge {
+                merge_keys: None,
                 id: edge,
                 role: novarocks_physical_plan::OutputRole::WriterResults,
                 delivery: novarocks_physical_plan::DeliveryRequirement::MustDrain,
@@ -5229,7 +5252,9 @@ impl<'a> ContractLoweringVisitor<'a> {
         let lowered = self.lower_node(plan);
         self.current_fragment = destination;
         let source = lowered?;
-        if source.fragment != source_fragment {
+        // A nested global row request can finish the first fragment with
+        // its own sender and continue on its singleton receiver.
+        if source.fragment != source_fragment && !self.completions.contains_key(&source_fragment) {
             return Err(ContractLoweringError::UnexpectedFragment {
                 node: owner,
                 expected: source_fragment,
@@ -5361,14 +5386,36 @@ impl<'a> ContractLoweringVisitor<'a> {
             output.push(imported);
         }
 
+        let merge_keys = if matches!(layout, ExchangeLayout::OrderedGather) {
+            let mut destination = Vec::with_capacity(source.properties.ordering.len());
+            for key in &source.properties.ordering {
+                self.work.step()?;
+                let value = imported_by_source.get(&key.value).copied().ok_or(
+                    ContractLoweringError::UnsupportedTopNShape {
+                        detail: "ordered exchange key is absent from the sender output",
+                    },
+                )?;
+                destination.push(OrderingKey { value, ..*key });
+            }
+            Some(novarocks_physical_plan::MergeKeys {
+                source: source.properties.ordering.clone(),
+                destination: destination.into_boxed_slice(),
+            })
+        } else {
+            None
+        };
         let partitioning = exchange_partitioning(layout, &source.columns, &columns)?;
-        self.fragment_mut().add_exchange_source(
+        self.fragment_mut().add_exchange_source_with_ordering(
             receiver,
             edge,
             receive_mapping.clone().into_boxed_slice(),
             output.clone().into_boxed_slice(),
             partitioning.destination.clone(),
             partitioning.destination_multiplicity,
+            merge_keys
+                .as_ref()
+                .map(|keys| keys.destination.clone())
+                .unwrap_or_default(),
         )?;
         let properties = self
             .fragment_mut()
@@ -5417,6 +5464,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 .map_err(Self::state_source_error)?;
         }
         let edge_contract = Edge {
+            merge_keys,
             role: novarocks_physical_plan::OutputRole::Relational,
             delivery: self.relational_delivery(),
             id: edge,
@@ -7950,12 +7998,21 @@ impl<'a> ContractLoweringVisitor<'a> {
             });
         }
         let child = self.lower_node_with_parent_projection(&plan.children[0], true)?;
+        self.append_project(child, items, &plan.output_columns)
+    }
+
+    fn append_project(
+        &mut self,
+        child: LoweredNode,
+        items: &[crate::analysis::ProjectItem],
+        output_columns: &[OutputColumn],
+    ) -> Result<LoweredNode, ContractLoweringError> {
         let node = self.fragment_mut().reserve_node_id()?;
         let mut expressions = Vec::with_capacity(items.len());
         let mut output = Vec::with_capacity(items.len());
         let mut columns = BTreeMap::new();
 
-        for (ordinal, (item, column)) in items.iter().zip(&plan.output_columns).enumerate() {
+        for (ordinal, (item, column)) in items.iter().zip(output_columns).enumerate() {
             if item.output_column_id != column.column_id {
                 return Err(ContractLoweringError::OutputColumnMismatch {
                     node: "Project",
@@ -8289,30 +8346,6 @@ impl<'a> ContractLoweringVisitor<'a> {
         if topn.items.is_empty() {
             return Err(ContractLoweringError::EmptyOrdering { node: "TopN" });
         }
-        if topn.phase == SqlTopNPhase::Partial {
-            let used =
-                self.pending_topn
-                    .as_mut()
-                    .ok_or(ContractLoweringError::UnsupportedTopNShape {
-                        detail: "partial TopN has no enclosing final TopN",
-                    })?;
-            let limit = topn
-                .limit
-                .ok_or(ContractLoweringError::InvalidRowCount {
-                    context: "TopN limit",
-                    value: -1,
-                    detail: "TopN has no finite limit",
-                })
-                .and_then(|value| non_negative_row_count("TopN limit", value))?;
-            if topn.offset.unwrap_or(0) != 0 {
-                return Err(ContractLoweringError::UnsupportedTopNShape {
-                    detail: "partial TopN carries an offset",
-                });
-            }
-            *used = true;
-            let child = self.lower_node(&plan.children[0])?;
-            return self.append_topn(child, topn, limit, 0, ContractTopNPhase::Partial);
-        }
         let limit = topn
             .limit
             .ok_or(ContractLoweringError::InvalidRowCount {
@@ -8321,67 +8354,359 @@ impl<'a> ContractLoweringVisitor<'a> {
                 detail: "TopN has no finite limit",
             })
             .and_then(|value| non_negative_row_count("TopN limit", value))?;
-        let offset = topn
-            .offset
-            .map(|value| non_negative_row_count("TopN offset", value))
-            .transpose()?
-            .unwrap_or(0);
-        limit
+        let offset = non_negative_row_count("TopN offset", topn.offset.unwrap_or(0))?;
+        let prefix = limit
             .checked_add(offset)
             .ok_or(ContractLoweringError::RowCountOverflow { node: "TopN" })?;
+        let window = TopNWindow {
+            limit,
+            offset,
+            with_ties: topn.with_ties,
+        };
+        if topn.phase != SqlTopNPhase::Final {
+            if offset != 0 {
+                return Err(ContractLoweringError::UnsupportedTopNShape {
+                    detail: "partial TopN carries an offset",
+                });
+            }
+            if topn.phase == SqlTopNPhase::Partial && self.pending_topn.is_none() {
+                return Err(ContractLoweringError::UnsupportedTopNShape {
+                    detail: "partial TopN has no enclosing final TopN",
+                });
+            }
+            let child = self.lower_node(&plan.children[0])?;
+            if topn.phase == SqlTopNPhase::Partial {
+                // A paired sender is consumed directly by its final request.
+                // Only a reduction of grouped states can occur further down.
+                if !self.requires_grouped_topn(&child, ContractTopNPhase::Partial)?
+                    || topn.with_ties
+                    || !topn.is_split
+                {
+                    return Err(ContractLoweringError::UnsupportedTopNShape {
+                        detail: "an unpaired partial TopN must reduce grouped states",
+                    });
+                }
+                self.pending_topn = Some(true);
+                let node = self.fragment_mut().reserve_node_id()?;
+                let order = self.lower_ordering(node, &topn.items, &child.columns)?;
+                return self.append_grouped_topn(
+                    node,
+                    child,
+                    order.expressions,
+                    limit,
+                    0,
+                    ContractTopNPhase::Partial,
+                );
+            }
+            return self.append_local_topn(
+                child,
+                &plan.output_columns,
+                &topn.items,
+                window,
+                ContractTopNPhase::Partial,
+            );
+        }
 
-        // Adjacency determines the Gather. A non-adjacent partial can also
-        // prune groups below an aggregate in this scope.
-        let adjacent_partial = matches!(
-            &plan.children[0].kind,
-            PhysicalPlanKind::TopN(child) if child.phase == SqlTopNPhase::Partial
-        );
+        let child = &plan.children[0];
+        let (input, sender) = match &child.kind {
+            PhysicalPlanKind::TopN(partial)
+                if partial.phase == SqlTopNPhase::Partial && !partial.is_split =>
+            {
+                self.begin_lower_node(child)?;
+                expect_children(child, 1)?;
+                require_passthrough_shape("TopN", &child.output_columns, &child.children[0])?;
+                self.check_topn_sender(topn, partial, prefix)?;
+                (&child.children[0], Some(child))
+            }
+            _ => (child, None),
+        };
+        // A dedicated Gather may be removed, never a hash repartition, a
+        // grouping boundary, or an independently ordered inner request.
+        let (input, gather) = if let PhysicalPlanKind::Redistribute(redistribute) = &input.kind
+            && matches!(redistribute.mode, RedistributeMode::Gather)
+        {
+            self.begin_lower_node(input)?;
+            let before = redistribute_input(input, redistribute)?;
+            self.redistribute_layout(redistribute, None)?;
+            (before, Some(input))
+        } else {
+            (input, None)
+        };
+        if let PhysicalPlanKind::CTEConsume(consume) = &input.kind {
+            if topn.is_split || sender.is_some() {
+                return Err(ContractLoweringError::UnsupportedTopNShape {
+                    detail: "a direct CTE consumer cannot be an ordered sender",
+                });
+            }
+            let source = self.lower_fused_cte_consume(input, consume, ExchangeLayout::Gather)?;
+            if let Some(gather) = gather {
+                self.finish_lower_node(gather, &source)?;
+            } else {
+                self.annotate_node(input, &source)?;
+            }
+            return self.append_local_topn(
+                source,
+                &plan.output_columns,
+                &topn.items,
+                window,
+                ContractTopNPhase::Single,
+            );
+        }
+
+        // An already populated destination may own another join/set input.
+        // In that case the sender cannot close this fragment under its sibling.
         let destination = self.current_fragment;
-        if adjacent_partial {
-            // The partial prunes in its own fragment and this final finishes
-            // what that fragment gathers.
+        let has_other_input = self.fragment_mut().construction_nodes().next().is_some();
+        let separate = has_other_input && !self.is_set_op_singleton_source(input)?;
+        if separate {
             self.current_fragment = self.allocate_fragment()?;
         }
         let outer = self.pending_topn.replace(false);
-        let child_result = self.lower_node(&plan.children[0]);
-        let used = std::mem::replace(&mut self.pending_topn, outer) == Some(true);
-        self.current_fragment = destination;
-        let child = child_result?;
-        if !used {
-            let child = self.ensure_singleton(child, &plan.output_columns)?;
-            return self.append_topn(child, topn, limit, offset, ContractTopNPhase::Single);
+        let source = self.lower_node(input);
+        let grouped = std::mem::replace(&mut self.pending_topn, outer) == Some(true);
+        let mut source = source?;
+        if topn.is_split != sender.is_some() {
+            return Err(ContractLoweringError::UnsupportedTopNShape {
+                detail: "a split final TopN requires its direct sending partial",
+            });
         }
-        let child = if adjacent_partial {
-            self.append_exchange(child, &plan.output_columns, ExchangeLayout::Gather)?
-        } else {
-            child
+        let singleton = source.properties.distribution == Distribution::Singleton
+            && source.properties.row_multiplicity == RowMultiplicity::SingleCopy;
+        // A row-count limit cannot decide where the boundary peer group ends.
+        let eligible = !topn.with_ties
+            && topn.allow_split
+            && !singleton
+            && source.properties.row_multiplicity == RowMultiplicity::SingleCopy
+            && self.relational_delivery()
+                == novarocks_physical_plan::DeliveryRequirement::DemandDriven
+            && !self.completions.contains_key(&source.fragment);
+        let merge = eligible && limit > 0;
+        let filter_parent = matches!(&input.kind,
+            PhysicalPlanKind::HashAggregate(aggregate) if !aggregate.topn_runtime_filter_builds.is_empty());
+        let keep_sender = merge || (sender.is_some() && (!singleton || filter_parent));
+        let mut projection = None;
+        if keep_sender {
+            projection = self.topn_sender_projection(&plan.output_columns, &topn.items)?;
+            if let Some(keys) = &projection {
+                source = self.append_project(source, &keys.items, &keys.columns)?;
+                self.annotate_output_display_names(&source);
+            }
+        }
+        let (columns, items) = match &projection {
+            Some(keys) => (&keys.columns, &keys.order),
+            None => (&plan.output_columns, &topn.items),
         };
-        self.append_topn(child, topn, limit, offset, ContractTopNPhase::Final)
+        if keep_sender {
+            source = self.append_topn(
+                source,
+                items,
+                TopNWindow {
+                    limit: prefix,
+                    offset: 0,
+                    ..window
+                },
+                ContractTopNPhase::Partial,
+            )?;
+            if let Some(sender) = sender {
+                self.finish_lower_node(sender, &source)?;
+            }
+        } else if let Some(sender) = sender {
+            self.record_runtime_filter_probes(sender, &source)?;
+        }
+        if !singleton || separate {
+            self.current_fragment = if separate {
+                destination
+            } else {
+                self.allocate_fragment()?
+            };
+            let layout = if merge {
+                ExchangeLayout::OrderedGather
+            } else {
+                ExchangeLayout::Gather
+            };
+            source = self.append_exchange(source, columns, layout)?;
+        }
+        if let Some(gather) = gather {
+            if merge || singleton {
+                // A superseded gather does not charge a second transfer.
+                self.record_runtime_filter_probes(gather, &source)?;
+            } else {
+                self.finish_lower_node(gather, &source)?;
+            }
+        }
+
+        let result = if eligible {
+            let phase = if merge {
+                LimitPhase::OrderedFinal
+            } else {
+                LimitPhase::Single
+            };
+            self.append_limit(source, Some(limit), offset, phase)?
+        } else {
+            let phase = if grouped || keep_sender {
+                ContractTopNPhase::Final
+            } else {
+                ContractTopNPhase::Single
+            };
+            self.append_local_topn(source, columns, items, window, phase)?
+        };
+        if let Some(keys) = projection {
+            self.append_project(
+                result,
+                &keys.items[..plan.output_columns.len()],
+                &plan.output_columns,
+            )
+        } else {
+            Ok(result)
+        }
+    }
+
+    fn check_topn_sender(
+        &mut self,
+        request: &crate::planner::physical::PhysicalTopNNode,
+        partial: &crate::planner::physical::PhysicalTopNNode,
+        prefix: u64,
+    ) -> Result<(), ContractLoweringError> {
+        if !request.is_split
+            || !request.allow_split
+            || !partial.allow_split
+            || partial.with_ties != request.with_ties
+            || request.limit == Some(0)
+            || partial.offset.unwrap_or(0) != 0
+            || partial.limit.and_then(|k| u64::try_from(k).ok()) != Some(prefix)
+            || partial.items.len() != request.items.len()
+        {
+            return Err(ContractLoweringError::UnsupportedTopNShape {
+                detail: "sending partial TopN does not match the final window",
+            });
+        }
+        for (sender, receiver) in partial.items.iter().zip(&request.items) {
+            self.work.step()?;
+            if sender.asc != receiver.asc
+                || sender.nulls_first != receiver.nulls_first
+                || !crate::analysis::expr_identity::typed_expr_semantically_eq(
+                    &sender.expr,
+                    &receiver.expr,
+                    self.control,
+                )
+                .map_err(|error| typed_expression_error("TopN key", error))?
+            {
+                return Err(ContractLoweringError::UnsupportedTopNShape {
+                    detail: "sending partial TopN does not match the final ordering",
+                });
+            }
+        }
+        Ok(())
+    }
+
+    // Computed keys need a typed slot from the original evaluation point
+    // through the merge. Give each occurrence its own slot, even if two
+    // volatile calls have the same syntax. A direct alias already has one.
+    fn topn_sender_projection(
+        &mut self,
+        output: &[OutputColumn],
+        order: &[crate::analysis::SortItem],
+    ) -> Result<Option<TopNSenderProjection>, ContractLoweringError> {
+        if order
+            .iter()
+            .all(|key| identity_column_ref(&key.expr).is_some())
+        {
+            return Ok(None);
+        }
+        let reference = |column: &OutputColumn| TypedExpr {
+            kind: ExprKind::ColumnRef {
+                column_id: column.column_id,
+                column: column.name.clone(),
+                qualifier: None,
+            },
+            value_type: column.value_type.clone(),
+        };
+        let mut columns = output.to_vec();
+        let mut items = Vec::with_capacity(output.len() + order.len());
+        let mut last = 0;
+        for column in output {
+            self.work.step()?;
+            last = last.max(column.column_id.0);
+            items.push(crate::analysis::ProjectItem {
+                expr: reference(column),
+                output_column_id: column.column_id,
+                output_name: column.name.clone(),
+            });
+        }
+        let mut order = order.to_vec();
+        for key in &mut order {
+            self.work.step()?;
+            if identity_column_ref(&key.expr).is_some() {
+                continue;
+            }
+            // These column identities are private to this projection and
+            // its receiving projection. Only ValueIds cross the stream.
+            last = last
+                .checked_add(1)
+                .ok_or(ContractLoweringError::IdentitySpaceExhausted("TopN column"))?;
+            let hidden = OutputColumn {
+                column_id: ColumnId(last),
+                name: format!("__topn_key_{last}"),
+                value_type: key.expr.value_type.clone(),
+                is_internal: true,
+            };
+            items.push(crate::analysis::ProjectItem {
+                expr: std::mem::replace(&mut key.expr, reference(&hidden)),
+                output_column_id: hidden.column_id,
+                output_name: hidden.name.clone(),
+            });
+            columns.push(hidden);
+        }
+        Ok(Some(TopNSenderProjection {
+            columns,
+            items,
+            order,
+        }))
+    }
+
+    /// A TopN outside an ordered exchange owns its computed keys only
+    /// until this operation has finished.
+    fn append_local_topn(
+        &mut self,
+        child: LoweredNode,
+        columns: &[OutputColumn],
+        items: &[crate::analysis::SortItem],
+        window: TopNWindow,
+        phase: ContractTopNPhase,
+    ) -> Result<LoweredNode, ContractLoweringError> {
+        let Some(keys) = self.topn_sender_projection(columns, items)? else {
+            return self.append_topn(child, items, window, phase);
+        };
+        let input = self.append_project(child, &keys.items, &keys.columns)?;
+        self.annotate_output_display_names(&input);
+        let result = self.append_topn(input, &keys.order, window, phase)?;
+        self.append_project(result, &keys.items[..columns.len()], columns)
     }
 
     fn append_topn(
         &mut self,
         child: LoweredNode,
-        topn: &crate::planner::physical::PhysicalTopNNode,
-        limit: u64,
-        offset: u64,
+        items: &[crate::analysis::SortItem],
+        window: TopNWindow,
         phase: ContractTopNPhase,
     ) -> Result<LoweredNode, ContractLoweringError> {
         let node = self.fragment_mut().reserve_node_id()?;
         let LoweredOrdering {
             expressions: order_by,
             ..
-        } = self.lower_ordering(node, &topn.items, &child.columns)?;
+        } = self.lower_ordering(node, items, &child.columns)?;
         if self.requires_grouped_topn(&child, phase)? {
-            if topn.with_ties {
-                return Err(ContractLoweringError::UnsupportedTopNShape {
-                    detail: "grouped partial TopN cannot keep ties",
-                });
-            }
-            return self.append_grouped_topn(node, child, order_by, limit, offset, phase);
+            return Err(ContractLoweringError::UnsupportedTopNShape {
+                detail: "a row budget cannot reduce incomplete aggregate states",
+            });
         }
         let fragment = self.fragment_mut();
-        if topn.with_ties {
+        let TopNWindow {
+            limit,
+            offset,
+            with_ties,
+        } = window;
+        if with_ties {
             fragment.add_top_n_with_ties(node, child.node, order_by, limit, offset, phase)?;
         } else {
             fragment.add_top_n(node, child.node, order_by, limit, offset, phase)?;
@@ -8449,7 +8774,12 @@ impl<'a> ContractLoweringVisitor<'a> {
                 &plan.children[0].output_columns,
                 ExchangeLayout::ConditionalKey {
                     applies,
-                    keys: assertion.group_key_column_ids.clone().into_boxed_slice(),
+                    keys: assertion
+                        .partition_keys
+                        .as_ref()
+                        .unwrap_or(&assertion.group_key_column_ids)
+                        .clone()
+                        .into_boxed_slice(),
                     scheme,
                 },
             )?
@@ -10822,6 +11152,19 @@ struct NullableConstructionOrder {
     events: Vec<NullableEmission>,
 }
 
+#[derive(Clone, Copy)]
+struct TopNWindow {
+    limit: u64,
+    offset: u64,
+    with_ties: bool,
+}
+
+struct TopNSenderProjection {
+    columns: Vec<OutputColumn>,
+    items: Vec<crate::analysis::ProjectItem>,
+    order: Vec<crate::analysis::SortItem>,
+}
+
 struct LoweredOrdering {
     expressions: Box<[SortExpr]>,
     properties: Box<[OrderingKey]>,
@@ -10839,6 +11182,7 @@ struct HashJoinRequirement<'a> {
 
 enum ExchangeLayout {
     Gather,
+    OrderedGather,
     Broadcast,
     RoundRobin,
     ConditionalKey {
@@ -10873,7 +11217,7 @@ fn exchange_partitioning(
     destination_columns: &BTreeMap<ColumnId, ValueId>,
 ) -> Result<EdgePartitioning, ContractLoweringError> {
     let (source_distribution, destination_distribution, destination_multiplicity) = match layout {
-        ExchangeLayout::Gather => (
+        ExchangeLayout::Gather | ExchangeLayout::OrderedGather => (
             Distribution::Singleton,
             Distribution::Singleton,
             RowMultiplicity::SingleCopy,
@@ -11403,6 +11747,13 @@ fn result_field_identities(
 }
 
 fn result_label_error(error: crate::compiler::SqlCompileError) -> ContractLoweringError {
+    typed_expression_error("result label", error)
+}
+
+fn typed_expression_error(
+    kind: &'static str,
+    error: crate::compiler::SqlCompileError,
+) -> ContractLoweringError {
     use crate::compiler::SqlCompileError;
     match error {
         SqlCompileError::Cancelled => {
@@ -11415,7 +11766,7 @@ fn result_label_error(error: crate::compiler::SqlCompileError) -> ContractLoweri
             ContractLoweringError::Control(CompileControlError::ResourceExhausted)
         }
         error => ContractLoweringError::InvalidLiteral {
-            kind: "result label",
+            kind,
             detail: error.to_string(),
         },
     }

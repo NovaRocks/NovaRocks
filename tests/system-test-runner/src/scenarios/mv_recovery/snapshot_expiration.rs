@@ -670,7 +670,7 @@ fn append(conn: &mut SqlSession, label: &str) -> Result<()> {
     Ok(())
 }
 fn properties(delete: bool, max: usize) -> String {
-    format!("extra_properties = MAP(ARRAY['{DELETE}','{MAX}'],ARRAY['{delete}','{max}'])")
+    format!("delete_after_commit_enabled = {delete}, max_previous_versions = {max}")
 }
 fn rotation(
     c: &ScenarioContext,

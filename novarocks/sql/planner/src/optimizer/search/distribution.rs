@@ -67,6 +67,43 @@ fn original_input(memo: &Memo, group: GroupId, private: bool) -> GroupId {
     memo.groups[group].physical_exprs[0].children[0]
 }
 
+fn paired_sender_exists(
+    memo: &Memo,
+    forms: &[crate::optimizer::memo::MExpr],
+    original: &crate::optimizer::memo::MExpr,
+    request: &crate::optimizer::operator::TopNOp,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<bool, SqlCompileError> {
+    use crate::optimizer::operator::TopNPhase;
+    let Some(prefix) =
+        crate::optimizer::cascades_rules::split_top_n::split_window(request.limit, request.offset)
+    else {
+        return Ok(false);
+    };
+    for form in forms {
+        work.step()?;
+        if let Operator::PhysicalTopN(final_op) = &form.op
+            && final_op.phase == TopNPhase::Final
+            && final_op.is_split
+            && final_op.limit == request.limit
+            && final_op.offset == request.offset
+            && final_op.items == request.items
+            && let [child] = form.children.as_slice()
+            && let [sender] = memo.groups[*child].physical_exprs.as_slice()
+            && sender.children == original.children
+            && let Operator::PhysicalTopN(partial) = &sender.op
+            && partial.phase == TopNPhase::Partial
+            && !partial.is_split
+            && partial.limit == Some(prefix.limit)
+            && partial.offset.unwrap_or(0) == 0
+            && partial.items == request.items
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 // Design: ADR-0377 (docs/adr/ADR-0377-qualify-broadcast-by-grounded-build-size.md)
 pub(super) fn candidates(
     ctx: &SearchContext<'_>,
@@ -81,8 +118,30 @@ pub(super) fn candidates(
     let options = &ctx.cost_options;
     for (index, expr) in exprs.iter().enumerate() {
         work.step()?;
-        let requirements =
-            derive_required_alternatives(&expr.op, &memo.scalars, required, expr.children.len());
+        // Decide this before selecting a child winner. An ordinary unsplit
+        // request that can add its own ordered sender must see the same
+        // distributed input as its explicitly paired alternative. A large
+        // i64 offset can still be represented by the u64 lowering window.
+        let requirements = if let Operator::PhysicalTopN(topn) = &expr.op
+            && topn.phase == crate::optimizer::operator::TopNPhase::Final
+            && !topn.is_split
+            && memo.topn_policy.split
+            && topn.limit.is_some_and(|n| n > 0)
+            && topn.offset.unwrap_or(0) >= 0
+            && !crate::optimizer::cascades_rules::split_top_n::direct_cte(memo, &expr.children)
+        {
+            if paired_sender_exists(memo, exprs, expr, topn, work)? {
+                // Both representations read exactly this group under Any.
+                // Keep the explicit sender so that aggregate threshold
+                // placement can see its direct parent before lowering.
+                continue;
+            }
+            vec![ChildRequirementAlternative::default(vec![
+                PhysicalPropertySet::any(),
+            ])]
+        } else {
+            derive_required_alternatives(&expr.op, &memo.scalars, required, expr.children.len())
+        };
         let Operator::PhysicalHashJoin(join) = &expr.op else {
             result[index] = requirements
                 .into_iter()

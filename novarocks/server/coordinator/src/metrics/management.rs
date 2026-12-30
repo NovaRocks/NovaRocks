@@ -1220,6 +1220,7 @@ mod tests {
         let cluster = Arc::new(TestClusterReader::new(cluster_snapshot(0, 0)));
         let registry = CoordinatorMetricsRegistry::with_role_observations(
             Some(crate::metrics::CoordinatorProcessMemoryObservation {
+                file_system_cache: None,
                 allocator: "jemalloc",
                 sample: Arc::new(|| PhysicalMemoryReading {
                     cgroup_anonymous_bytes: None,

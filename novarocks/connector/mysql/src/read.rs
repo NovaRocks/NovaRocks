@@ -1,0 +1,470 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Current reads pin a metadata observation, never a database snapshot.
+pub(crate) mod codec;
+pub(crate) mod pages;
+#[cfg(test)]
+mod tests;
+use crate::{
+    columns::{BoundColumn, ColumnFacts},
+    config::{self, TypeOptions},
+    discovery::Binding,
+    metadata::Catalog,
+};
+use arrow_schema::{DataType, Field, Schema};
+use futures::future::BoxFuture;
+use novarocks_connector_api::connector::{
+    ConnectorMetadataMaintenanceIoGeometry, ConnectorPlanningContext,
+    read_stack::{adapter::*, *},
+};
+use novarocks_connector_types::{
+    ConnectorError as Error, ConnectorErrorKind as Kind, ConnectorPinnedFileSet,
+    ConnectorReadArtifactCoverage, ConnectorReadBinding, ConnectorReadChangeWindow,
+    ConnectorReadDistribution, ConnectorReadExecutionSchema, ConnectorReadInputVersion,
+    ConnectorReadProperties, ConnectorReadRelationVersion, ConnectorReadStaticFacts,
+    ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape, Constraint, PureConnectorCompileError,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeSet, sync::Arc};
+
+type Id = [u8; 16];
+fn invalid() -> Error {
+    Error::new(Kind::InvalidRequest, "Invalid MySQL read binding")
+}
+fn unsupported() -> Error {
+    Error::new(
+        Kind::Unsupported,
+        "MySQL requires a current table observation",
+    )
+}
+
+pub(crate) struct Runtime {
+    pub(crate) binding: ConnectorReadBinding,
+    pub(crate) catalog: Option<Arc<Catalog>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) struct Key(Id, Option<u32>);
+impl ColumnHandle for Key {}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Table {
+    id: Id,
+    remote: (String, String),
+    columns: Vec<ColumnFacts>,
+    row_count: String,
+    suffix: String,
+    decimals: String,
+    scale: u8,
+    rounding: String,
+    unsupported: String,
+    forced: BTreeSet<String>,
+    zero: bool,
+}
+impl std::fmt::Debug for Table {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MySqlRead")
+            .field("id", &self.id)
+            .field("width", &self.columns.len())
+            .finish()
+    }
+}
+impl Table {
+    fn project(&self, keys: &[Assignment<Key>]) -> Result<Self, Error> {
+        let mut out = self.clone();
+        out.columns.clear();
+        if keys.len() == 1 && keys[0].column() == &Key(self.id, None) {
+            return Ok(out);
+        }
+        if keys.is_empty() {
+            return Err(invalid());
+        }
+        let by_ordinal = self
+            .columns
+            .iter()
+            .map(|c| (c.ordinal, c))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        for k in keys {
+            let Key(id, Some(ordinal)) = k.column() else {
+                return Err(invalid());
+            };
+            if id != &self.id {
+                return Err(invalid());
+            }
+            out.columns
+                .push((*by_ordinal.get(ordinal).ok_or_else(invalid)?).clone());
+        }
+        Ok(out)
+    }
+    fn keys(&self) -> Vec<Key> {
+        if self.columns.is_empty() {
+            vec![Key(self.id, None)]
+        } else {
+            self.columns
+                .iter()
+                .map(|c| Key(self.id, Some(c.ordinal)))
+                .collect()
+        }
+    }
+    fn bound(&self) -> Result<Vec<BoundColumn>, Error> {
+        if self.scale > 38
+            || (!self.suffix.is_empty()
+                && !self
+                    .suffix
+                    .strip_prefix(" /*")
+                    .and_then(|s| s.strip_suffix("*/"))
+                    .is_some_and(|s| !s.contains("*/")))
+        {
+            return Err(invalid());
+        }
+        let options = TypeOptions {
+            decimals: config::enum_value(config::DECIMALS, &self.decimals).ok_or_else(invalid)?,
+            rounding: config::enum_value(config::ROUNDING, &self.rounding).ok_or_else(invalid)?,
+            unsupported: config::enum_value(config::UNSUPPORTED, &self.unsupported)
+                .ok_or_else(invalid)?,
+            scale: self.scale,
+        };
+        self.columns
+            .iter()
+            .map(|c| {
+                c.bind(options, &self.forced, self.zero)
+                    .map_err(|_| invalid())?
+                    .ok_or_else(invalid)
+            })
+            .collect()
+    }
+    fn facts(&self) -> Result<ConnectorReadStaticFacts<Key>, Error> {
+        let digest = Sha256::digest(serde_json::to_vec(self).map_err(|_| invalid())?).into();
+        ConnectorReadStaticFacts::try_new(
+            ConnectorReadInputVersion::try_new(self.id.to_vec())?,
+            digest,
+            ConnectorReadProperties::try_new(ConnectorReadDistribution::Unconstrained, vec![])?,
+            ConnectorReadArtifactCoverage::NoArtifactInputs,
+            Vec::new(),
+        )
+    }
+    fn schema(
+        &self,
+        creation: &mut ConnectorReadSchemaCreation<'_>,
+    ) -> Result<ConnectorReadPublicSchema, PureConnectorCompileError<Error>> {
+        let mut fields = creation.reserve(self.columns.len().max(1))?;
+        let mut types = creation.reserve(self.columns.len().max(1))?;
+        if self.columns.is_empty() {
+            fields.push(creation.arc(Field::new(&self.row_count, DataType::Int32, false))?);
+            types.push(novarocks_scalar_types::FunctionValueType::new(
+                DataType::Int32,
+                false,
+            ));
+        }
+        for c in self.bound()? {
+            creation.work(1)?;
+            let (ty, value) = crate::discovery::typed(&c, creation)?;
+            fields.push(creation.arc(Field::new(
+                c.original.name.to_lowercase(),
+                ty,
+                c.nullable,
+            ))?);
+            types.push(value);
+        }
+        let schema = creation.arc(Schema::new(fields))?;
+        let execution = ConnectorReadExecutionSchema::try_new(
+            schema.clone(),
+            types.into_boxed_slice(),
+            creation.storage(),
+        )?;
+        let shape = ConnectorSourceSchemaShape::try_new(schema, creation.storage())?;
+        let source = ConnectorSourceSchemaFacts::try_new(
+            shape,
+            Default::default(),
+            Box::default(),
+            creation.storage(),
+        )?;
+        let storage = creation.storage();
+        let (request, work) = creation.observers();
+        ConnectorReadPublicSchema::try_new_typed_observed(
+            &execution,
+            &source,
+            storage,
+            |layout| request(layout).map_err(PureConnectorCompileError::Control),
+            |units| work(units).map_err(PureConnectorCompileError::Control),
+        )
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Split(Id);
+impl ConnectorSplit for Split {
+    fn retained_size_in_bytes(&self) -> u64 {
+        size_of::<Self>() as u64
+    }
+}
+
+impl TypedConnectorReadRuntime for Runtime {
+    type Table = Table;
+    type Transaction = ();
+    type Column = Key;
+    type Execution = ();
+    type Split = Split;
+    fn binding(&self) -> &ConnectorReadBinding {
+        &self.binding
+    }
+    fn transaction(&self) {}
+}
+impl TypedConnectorReadMetadata for Runtime {
+    type PreparedSourceRead = UnsupportedPreparedSourceRead;
+    type PreparedRelation = Table;
+    fn prepare_relation<'a>(
+        &'a self,
+        session: &'a ConnectorSession,
+        r: &'a ConnectorReadRelationPreparationRequest,
+    ) -> BoxFuture<'a, Result<Option<Table>, Error>> {
+        Box::pin(async move {
+            if !matches!(
+                r.kind(),
+                ConnectorReadRelationPreparationKind::Table {
+                    version: ConnectorReadRelationVersion::Current,
+                    reference: None
+                }
+            ) {
+                return Err(unsupported());
+            }
+            let catalog = self.catalog.as_ref().ok_or_else(invalid)?;
+            let original = r.original_table().ok_or_else(invalid)?;
+            original.source.validate_owner(&catalog.key)?;
+            let source = original
+                .source
+                .value::<Binding>(catalog.key.catalog_name.as_str())?;
+            if original.table.owner() != &catalog.key.catalog_name
+                || source.identity.namespace.as_ref() != r.name().schema_name()
+                || source.identity.table.as_ref() != r.name().table_name()
+                || serde_json::to_vec(&source.remote)
+                    .map_err(|_| invalid())?
+                    .as_slice()
+                    != original.table.payload().as_ref()
+            {
+                return Err(invalid());
+            }
+            let config = &catalog.config;
+            let types = config
+                .types
+                .effective(Some(session))
+                .map_err(|_| invalid())?;
+            let suffix = config
+                .annotate("", Some(session))
+                .map_err(|_| Error::new(Kind::InvalidRequest, "Invalid MySQL query comment"))?;
+            Ok(Some(Table {
+                id: uuid::Uuid::now_v7().into_bytes(),
+                remote: source.remote.clone(),
+                columns: source
+                    .columns
+                    .iter()
+                    .map(|c| {
+                        let mut facts = c.original.clone();
+                        facts.comment = None;
+                        facts.key.clear();
+                        facts
+                    })
+                    .collect(),
+                row_count: source.row_count.to_string(),
+                suffix,
+                decimals: types.decimals.into(),
+                rounding: types.rounding.into(),
+                scale: types.scale,
+                unsupported: types.unsupported.into(),
+                forced: config.forced.clone(),
+                zero: config.zero_to_null,
+            }))
+        })
+    }
+    fn create_prepared_relation(
+        &self,
+        t: Table,
+    ) -> Result<Option<TypedConnectorReadOpenedRelation<Table>>, Error> {
+        Ok(Some(TypedConnectorReadOpenedRelation::new(t, None)))
+    }
+    fn get_table_handle(
+        &self,
+        _: &ConnectorSession,
+        _: &SchemaTableName,
+        _: ConnectorReadRelationVersion,
+        _: Option<&str>,
+    ) -> Result<Option<Table>, Error> {
+        Err(unsupported())
+    }
+    fn get_pinned_file_set_handle(
+        &self,
+        _: &ConnectorSession,
+        _: &SchemaTableName,
+        _: &ConnectorPinnedFileSet,
+    ) -> Result<Option<Table>, Error> {
+        Err(unsupported())
+    }
+    fn get_column_bindings(
+        &self,
+        _: &ConnectorSession,
+        t: &Table,
+    ) -> Result<Vec<TypedConnectorReadColumnBinding<Key>>, Error> {
+        let mut cols: Vec<_> = t
+            .columns
+            .iter()
+            .map(|c| {
+                TypedConnectorReadColumnBinding::new(
+                    c.name.to_lowercase(),
+                    Key(t.id, Some(c.ordinal)),
+                    false,
+                )
+            })
+            .collect();
+        cols.push(TypedConnectorReadColumnBinding::new(
+            &t.row_count,
+            Key(t.id, None),
+            true,
+        ));
+        Ok(cols)
+    }
+    fn final_static_facts(
+        &self,
+        _: &ConnectorSession,
+        t: &Table,
+    ) -> Result<ConnectorReadStaticFacts<Key>, Error> {
+        t.facts()
+    }
+    fn read_public_schema(
+        &self,
+        _: &ConnectorSession,
+        t: &Table,
+        keys: &[&Key],
+        creation: &mut ConnectorReadSchemaCreation<'_>,
+    ) -> Result<ConnectorReadPublicSchema, PureConnectorCompileError<Error>> {
+        if t.keys().iter().ne(keys.iter().copied()) {
+            return Err(invalid().into());
+        }
+        t.schema(creation)
+    }
+    fn apply_filter(
+        &self,
+        _: &ConnectorSession,
+        _: &Table,
+        _: &Constraint<Key>,
+    ) -> TypedConnectorReadFilterResult<Table, Key> {
+        Ok(None)
+    }
+    fn apply_limit(
+        &self,
+        _: &ConnectorSession,
+        _: &Table,
+        _: u64,
+    ) -> Result<Option<TypedConnectorReadLimitApplication<Table>>, Error> {
+        Ok(None)
+    }
+    fn apply_projection(
+        &self,
+        _: &ConnectorSession,
+        t: &Table,
+        keys: &[Assignment<Key>],
+    ) -> Result<Option<Table>, Error> {
+        Ok(Some(t.project(keys)?))
+    }
+    fn get_system_table_plan(
+        &self,
+        _: &ConnectorSession,
+        _: &SchemaTableName,
+    ) -> Result<Option<TypedConnectorReadSystemTablePlan<Table>>, Error> {
+        Ok(None)
+    }
+    fn get_change_window_plan(
+        &self,
+        _: &ConnectorSession,
+        _: &SchemaTableName,
+        _: ConnectorReadChangeWindow,
+    ) -> Result<Option<Table>, Error> {
+        Err(unsupported())
+    }
+}
+
+struct Single(Option<Split>);
+impl TypedConnectorSplitSource<Runtime> for Single {
+    fn next_batch(
+        &mut self,
+        max_size: usize,
+        _: &DynamicFilterSnapshot<Key>,
+    ) -> Result<ConnectorSplitBatch<Split>, Error> {
+        if max_size == 0 && self.0.is_some() {
+            return Ok(ConnectorSplitBatch::empty());
+        }
+        Ok(ConnectorSplitBatch::new(
+            self.0.take().into_iter().collect(),
+            true,
+        ))
+    }
+    fn is_finished(&self) -> bool {
+        self.0.is_none()
+    }
+    fn close(&mut self) -> Result<(), Error> {
+        self.0 = None;
+        Ok(())
+    }
+}
+impl TypedConnectorSplitManager for Runtime {
+    fn get_splits<'a>(
+        &'a self,
+        _: &'a ConnectorSession,
+        t: &'a Table,
+        _: &'a [Assignment<Key>],
+        _: &'a BTreeSet<Key>,
+        _: &'a Constraint<Key>,
+    ) -> BoxFuture<'a, Result<Box<dyn TypedConnectorSplitSource<Self>>, Error>> {
+        Box::pin(async move {
+            Ok(Box::new(Single(Some(Split(t.id)))) as Box<dyn TypedConnectorSplitSource<Self>>)
+        })
+    }
+}
+pub(crate) struct Planning(pub(crate) Arc<ReadRuntimeAdapter<Runtime>>);
+impl ConnectorReadRequestControlFactory for Planning {
+    fn for_planning(
+        &self,
+        _: &ConnectorPlanningContext,
+    ) -> Result<ConnectorReadRequestControl, Error> {
+        Ok(ConnectorReadRequestControl::static_attempt_access(
+            self.0.clone(),
+            self.0.clone(),
+            self.0.binding().clone(),
+        ))
+    }
+    // Preparing the read references only the original local metadata. The
+    // data connection is opened later by the worker's page stream.
+    fn visit_planning_dependencies(
+        &self,
+        visit: &mut dyn FnMut(&novarocks_resource_api::SharedDependency) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        visit(&novarocks_resource_api::SharedDependency::LocalHost)
+    }
+    fn planning_io_geometry(&self) -> Result<ConnectorMetadataMaintenanceIoGeometry, Error> {
+        read_io_geometry()
+    }
+}
+pub fn read_io_geometry() -> Result<ConnectorMetadataMaintenanceIoGeometry, Error> {
+    let bytes = std::num::NonZeroU64::new(size_of::<Table>() as u64).ok_or_else(invalid)?;
+    Ok(ConnectorMetadataMaintenanceIoGeometry::new(
+        std::num::NonZeroUsize::MIN,
+        bytes,
+        bytes,
+    ))
+}

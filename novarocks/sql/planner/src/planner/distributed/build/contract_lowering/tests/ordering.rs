@@ -404,6 +404,7 @@ fn lowers_unsplit_final_topn_as_a_single_exact_phase() {
     let input = column(1, "number", DataType::Int64, false);
     let topn = PhysicalPlanNode {
         kind: PhysicalPlanKind::TopN(PhysicalTopNNode {
+            allow_split: true,
             items: vec![sort_item(&input, true, false)],
             limit: Some(10),
             offset: Some(3),
@@ -431,67 +432,256 @@ fn lowers_unsplit_final_topn_as_a_single_exact_phase() {
     ));
 }
 
+pub(super) fn topn_request(
+    mut child: PhysicalPlanNode,
+    k: i64,
+    m: i64,
+    paired: bool,
+) -> PhysicalPlanNode {
+    let output_columns = child.output_columns.clone();
+    let topn = |child, phase, limit, offset| PhysicalPlanNode {
+        kind: PhysicalPlanKind::TopN(PhysicalTopNNode {
+            with_ties: false,
+            allow_split: true,
+            items: vec![sort_item(&output_columns[0], false, true)],
+            limit: Some(limit),
+            offset: Some(offset),
+            phase,
+            is_split: paired && phase == SqlTopNPhase::Final,
+        }),
+        children: vec![child],
+        output_columns: output_columns.clone(),
+        stats: stats(),
+        probe_runtime_filters: Vec::new(),
+    };
+    if paired {
+        child = topn(child, SqlTopNPhase::Partial, k + m, 0);
+    }
+    topn(child, SqlTopNPhase::Final, k, m)
+}
+
+#[test]
+fn fetch_with_ties_preserves_rank_on_both_sides_of_an_unordered_gather() {
+    let mut request = topn_request(distributed_limit_input(), 7, 3, true);
+    for kind in [&mut request.kind, &mut request.children[0].kind] {
+        let PhysicalPlanKind::TopN(topn) = kind else {
+            unreachable!()
+        };
+        topn.with_ties = true;
+    }
+    let plan = finish_for_test(&request).unwrap();
+    assert!(plan.edges().values().all(|edge| edge.merge_keys.is_none()));
+    let nodes = plan.fragments().values().flat_map(|f| f.nodes().values());
+    let mut windows = Vec::new();
+    for node in nodes {
+        if let NodeKind::TopN {
+            limit,
+            offset,
+            phase,
+            reduction,
+            ..
+        } = &node.kind
+        {
+            assert_eq!(
+                *reduction,
+                novarocks_physical_plan::TopNReduction::RowsWithTies
+            );
+            windows.push((*limit, *offset, *phase));
+        }
+    }
+    assert_eq!(windows.len(), 2);
+    assert!(windows.contains(&(10, 0, ContractTopNPhase::Partial)));
+    assert!(windows.contains(&(7, 3, ContractTopNPhase::Final)));
+}
+
 #[test]
 fn split_topn_uses_partial_and_final_stages_across_a_gather_edge() {
-    let input = column(1, "number", DataType::Int64, false);
-    // The planner splits a TopN into two nodes of its own, the way
-    // `SplitTopN` does: a partial that prunes and a final above it.
-    let partial = PhysicalPlanNode {
-        kind: PhysicalPlanKind::TopN(PhysicalTopNNode {
-            items: vec![sort_item(&input, true, false)],
-            limit: Some(10),
-            offset: Some(0),
-            phase: SqlTopNPhase::Partial,
-            is_split: false,
-            with_ties: false,
-        }),
-        children: vec![values(vec![input.clone()], vec![vec![literal_int(7)]])],
-        output_columns: vec![input.clone()],
-        stats: stats(),
-        probe_runtime_filters: Vec::new(),
-    };
-    let split = PhysicalPlanNode {
-        kind: PhysicalPlanKind::TopN(PhysicalTopNNode {
-            items: vec![sort_item(&input, true, false)],
-            limit: Some(10),
-            offset: None,
-            phase: SqlTopNPhase::Final,
-            is_split: true,
-            with_ties: false,
-        }),
-        children: vec![partial],
-        output_columns: vec![input.clone()],
-        stats: stats(),
-        probe_runtime_filters: Vec::new(),
-    };
-    let final_plan = finish_for_test(&split).unwrap();
-    assert_eq!(final_plan.fragments().len(), 2);
-    assert_eq!(final_plan.edges().len(), 1);
-    let edge = final_plan.edges().values().next().unwrap();
-    assert_eq!(edge.partitioning.destination, Distribution::Singleton);
-    let source = final_plan.fragments().get(&edge.source.fragment).unwrap();
-    let destination = final_plan
-        .fragments()
-        .get(&edge.destination.fragment)
+    for paired in [true, false] {
+        for dedicated in [false, true] {
+            let child = distributed_limit_input();
+            let child = if dedicated {
+                redistribute(child, RedistributeMode::Gather)
+            } else {
+                child
+            };
+            let request = topn_request(child, 7, 3, paired);
+            let plan = finish_for_test(&request).unwrap();
+            assert_eq!(plan.fragments().len(), 3);
+            assert_eq!(plan.edges().len(), 2);
+            let mut merges = plan.edges().values().filter(|e| e.merge_keys.is_some());
+            let edge = merges.next().expect("one ordered gather");
+            assert!(merges.next().is_none());
+            assert_eq!(edge.partitioning.destination, Distribution::Singleton);
+            assert_eq!(
+                edge.delivery,
+                novarocks_physical_plan::DeliveryRequirement::DemandDriven
+            );
+            let source = &plan.fragments()[&edge.source.fragment];
+            let destination = &plan.fragments()[&edge.destination.fragment];
+            let sender = &source.nodes()[&source.root()];
+            assert!(matches!(
+                sender.kind,
+                NodeKind::TopN {
+                    limit: 10,
+                    offset: 0,
+                    reduction: novarocks_physical_plan::TopNReduction::Rows,
+                    phase: ContractTopNPhase::Partial,
+                    ..
+                }
+            ));
+            let keys = edge.merge_keys.as_ref().unwrap();
+            assert_eq!(keys.source, sender.output_properties.ordering);
+            assert_eq!(keys.source.len(), 1);
+            let mapping = edge.destination.receive_mapping[0];
+            assert_eq!(keys.source[0].value, mapping.0);
+            assert_eq!(keys.destination[0].value, mapping.1);
+            for key in [&keys.source[0], &keys.destination[0]] {
+                assert_eq!(key.direction, SortDirection::Descending);
+                assert_eq!(key.null_ordering, NullOrdering::First);
+            }
+            let root = &destination.nodes()[&destination.root()];
+            assert_eq!(root.inputs.as_ref(), &[edge.destination.node]);
+            assert_eq!(
+                root.kind,
+                NodeKind::Limit {
+                    limit: Some(7),
+                    offset: 3,
+                    phase: LimitPhase::OrderedFinal,
+                }
+            );
+            assert_eq!(root.output_properties.ordering, keys.destination);
+            assert_eq!(
+                plan.fragments()
+                    .values()
+                    .flat_map(|f| f.nodes().values())
+                    .filter(|n| matches!(n.kind, NodeKind::TopN { .. }))
+                    .count(),
+                1
+            );
+        }
+    }
+}
+
+#[test]
+fn ordered_sender_requires_its_own_exact_window_and_keys() {
+    for mismatch in ["offset", "limit", "direction", "nulls", "key", "phase"] {
+        let mut request = topn_request(distributed_limit_input(), 7, 3, true);
+        let PhysicalPlanKind::TopN(partial) = &mut request.children[0].kind else {
+            unreachable!()
+        };
+        match mismatch {
+            "offset" => partial.offset = Some(1),
+            "limit" => partial.limit = Some(7),
+            "direction" => partial.items[0].asc = true,
+            "nulls" => partial.items[0].nulls_first = false,
+            "key" => partial.items[0].expr = literal_int(3),
+            "phase" => partial.phase = SqlTopNPhase::Local,
+            _ => unreachable!(),
+        }
+        assert!(
+            matches!(
+                finish_for_test(&request),
+                Err(ContractLoweringError::UnsupportedTopNShape { .. })
+            ),
+            "{mismatch}"
+        );
+    }
+}
+
+#[test]
+fn singleton_discards_a_redundant_partial_and_dedicated_gather() {
+    for dedicated in [false, true] {
+        let input = column(1, "number", DataType::Int64, false);
+        let child = values(vec![input], vec![vec![literal_int(7)]]);
+        let child = if dedicated {
+            redistribute(child, RedistributeMode::Gather)
+        } else {
+            child
+        };
+        let plan = finish_for_test(&topn_request(child, 7, 3, true)).unwrap();
+        assert!(plan.edges().is_empty());
+        let fragment = &plan.fragments()[&ROOT_FRAGMENT_ID];
+        assert_eq!(fragment.nodes().len(), 2);
+        assert!(matches!(
+            fragment.nodes()[&fragment.root()].kind,
+            NodeKind::TopN {
+                phase: ContractTopNPhase::Single,
+                limit: 7,
+                offset: 3,
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
+fn distributed_topn_observes_zero_and_split_permission() {
+    for (k, allowed) in [(0, true), (0, false), (5, false)] {
+        let mut input = topn_request(distributed_limit_input(), k, 2, false);
+        let PhysicalPlanKind::TopN(topn) = &mut input.kind else {
+            unreachable!()
+        };
+        topn.allow_split = allowed;
+        let plan = finish_for_test(&input).unwrap();
+        assert!(plan.edges().values().all(|e| e.merge_keys.is_none()));
+        let fragment = &plan.fragments()[&plan.result_port().unwrap().fragment];
+        let root = &fragment.nodes()[&fragment.root()];
+        if allowed {
+            assert_eq!(
+                root.kind,
+                NodeKind::Limit {
+                    limit: Some(0),
+                    offset: 2,
+                    phase: LimitPhase::Single
+                }
+            );
+        } else {
+            assert!(
+                matches!(root.kind, NodeKind::TopN { phase: ContractTopNPhase::Single, limit, offset:2, .. } if limit == k as u64)
+            );
+        }
+    }
+}
+
+#[test]
+fn computed_ordering_survives_the_merge_and_is_removed_after_the_limit() {
+    let mut input = topn_request(distributed_limit_input(), 2, 1, true);
+    for node in [&mut input.kind, &mut input.children[0].kind] {
+        let PhysicalPlanKind::TopN(topn) = node else {
+            unreachable!()
+        };
+        let mut key = topn.items[0].clone();
+        key.expr = super::fixtures::scalar_call("abs", vec![key.expr]);
+        topn.items.insert(0, key);
+    }
+    let plan = finish_for_test(&input).unwrap();
+    let edge = plan
+        .edges()
+        .values()
+        .find(|e| e.merge_keys.is_some())
         .unwrap();
-    let NodeKind::TopN {
-        limit: 10,
-        offset: 0,
-        phase: ContractTopNPhase::Partial,
-        ..
-    } = source.nodes().get(&source.root()).unwrap().kind
-    else {
-        panic!("expected partial TopN at source fragment root");
-    };
-    let NodeKind::TopN {
-        limit: 10,
-        offset: 0,
-        phase: ContractTopNPhase::Final,
-        ..
-    } = destination.nodes().get(&destination.root()).unwrap().kind
-    else {
-        panic!("expected final TopN at destination fragment root");
-    };
+    let keys = edge.merge_keys.as_ref().unwrap();
+    assert_eq!(keys.source.len(), 2);
+    assert_eq!(keys.source[0].value, edge.source.projection[1]);
+    assert_eq!(keys.source[1].value, edge.source.projection[0]);
+    let sender = &plan.fragments()[&edge.source.fragment];
+    let partial = &sender.nodes()[&sender.root()];
+    let project = &sender.nodes()[&partial.inputs[0]];
+    assert!(matches!(project.kind, NodeKind::Project { .. }));
+    assert_eq!(project.output.columns.len(), 2);
+    let receiver = &plan.fragments()[&edge.destination.fragment];
+    let visible = &receiver.nodes()[&receiver.root()];
+    assert!(matches!(visible.kind, NodeKind::Project { .. }));
+    assert_eq!(visible.output.columns.len(), 1);
+    assert_eq!(visible.output.columns[0], keys.destination[1].value);
+    assert!(matches!(
+        receiver.nodes()[&visible.inputs[0]].kind,
+        NodeKind::Limit {
+            phase: LimitPhase::OrderedFinal,
+            limit: Some(2),
+            offset: 1
+        }
+    ));
 }
 
 #[test]
@@ -545,5 +735,213 @@ fn partition_sort_fails_without_exact_ordering_facts() {
         .err()
         .expect("partition sort must fail"),
         ContractLoweringError::UnsupportedSortMode { .. }
+    ));
+}
+
+#[test]
+fn local_rows_do_not_consume_an_enclosing_final_request() {
+    let input = column(1, "number", DataType::Int64, false);
+    let topn = |phase, child, limit, offset| PhysicalPlanNode {
+        kind: PhysicalPlanKind::TopN(PhysicalTopNNode {
+            with_ties: false,
+            allow_split: false,
+            items: vec![sort_item(&input, true, false)],
+            limit: Some(limit),
+            offset: Some(offset),
+            phase,
+            is_split: false,
+        }),
+        children: vec![child],
+        output_columns: vec![input.clone()],
+        stats: stats(),
+        probe_runtime_filters: Vec::new(),
+    };
+    let source = values(vec![input.clone()], vec![vec![literal_int(7)]]);
+    let local = topn(SqlTopNPhase::Local, source, 3, 0);
+    let request = topn(SqlTopNPhase::Final, local, 2, 1);
+    let plan = finish_for_test(&request).unwrap();
+    assert!(plan.edges().is_empty());
+    let fragment = &plan.fragments()[&ROOT_FRAGMENT_ID];
+    let root = &fragment.nodes()[&fragment.root()];
+    assert!(matches!(
+        root.kind,
+        NodeKind::TopN {
+            phase: ContractTopNPhase::Single,
+            limit: 2,
+            offset: 1,
+            ..
+        }
+    ));
+    assert!(matches!(
+        fragment.nodes()[&root.inputs[0]].kind,
+        NodeKind::TopN {
+            reduction: novarocks_physical_plan::TopNReduction::Rows,
+            phase: ContractTopNPhase::Partial,
+            limit: 3,
+            offset: 0,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn independent_volatile_order_keys_use_independent_sender_values() {
+    let mut input = topn_request(distributed_limit_input(), 4, 0, false);
+    let PhysicalPlanKind::TopN(topn) = &mut input.kind else {
+        unreachable!()
+    };
+    topn.items[0].expr = super::fixtures::scalar_call("rand", vec![]);
+    topn.items.push(topn.items[0].clone());
+    let plan = finish_for_test(&input).unwrap();
+    let edge = plan
+        .edges()
+        .values()
+        .find(|edge| edge.merge_keys.is_some())
+        .unwrap();
+    let keys = edge.merge_keys.as_ref().unwrap();
+    assert_eq!(keys.source.len(), 2);
+    assert_ne!(keys.source[0].value, keys.source[1].value);
+    assert_ne!(keys.destination[0].value, keys.destination[1].value);
+    assert_eq!(plan.result_port().unwrap().fields.len(), 1);
+    let sender = &plan.fragments()[&edge.source.fragment];
+    let partial = &sender.nodes()[&sender.root()];
+    let project = &sender.nodes()[&partial.inputs[0]];
+    assert!(matches!(project.kind, NodeKind::Project { .. }));
+    assert_eq!(project.output.columns.len(), 3);
+}
+
+#[test]
+fn grouped_sql_issues_two_independent_budgets_and_one_ordered_limit() {
+    use novarocks_physical_plan::{AggregateGrouping, TopNReduction};
+    let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Aggregate],
+        "SELECT order_key, COUNT(*), MIN(order_key), MAX(order_key) FROM orders GROUP BY order_key ORDER BY order_key LIMIT 2",
+    );
+    let plan = owner.plan();
+    let mut merges = plan
+        .edges()
+        .values()
+        .filter(|edge| edge.merge_keys.is_some());
+    let edge = merges
+        .next()
+        .expect("one ordered edge from complete groups");
+    assert!(merges.next().is_none());
+    let sender = &plan.fragments()[&edge.source.fragment];
+    let rows = &sender.nodes()[&sender.root()];
+    assert!(matches!(
+        rows.kind,
+        NodeKind::TopN {
+            reduction: TopNReduction::Rows,
+            limit: 2,
+            offset: 0,
+            phase: ContractTopNPhase::Partial,
+            ..
+        }
+    ));
+    let complete = &sender.nodes()[&rows.inputs[0]];
+    assert!(matches!(
+        complete.kind,
+        NodeKind::Aggregate {
+            grouping: AggregateGrouping::Complete,
+            ..
+        }
+    ));
+    let keys = edge.merge_keys.as_ref().unwrap();
+    assert_eq!(keys.source, rows.output_properties.ordering);
+    assert_eq!(keys.source[0].value, complete.output.columns[0]);
+    let states = plan
+        .fragments()
+        .values()
+        .flat_map(|f| f.nodes().values().map(move |n| (f, n)))
+        .find(|(_, n)| {
+            matches!(
+                n.kind,
+                NodeKind::TopN {
+                    reduction: TopNReduction::GroupedStates { .. },
+                    limit: 2,
+                    offset: 0,
+                    phase: ContractTopNPhase::Partial,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    let local = &states.0.nodes()[&states.1.inputs[0]];
+    assert!(matches!(
+        local.kind,
+        NodeKind::Aggregate {
+            grouping: AggregateGrouping::Partial,
+            ..
+        }
+    ));
+    let receiver = &plan.fragments()[&edge.destination.fragment];
+    let limit = receiver
+        .nodes()
+        .values()
+        .find(|node| node.inputs.as_ref() == [edge.destination.node])
+        .unwrap();
+    assert_eq!(
+        limit.kind,
+        NodeKind::Limit {
+            limit: Some(2),
+            offset: 0,
+            phase: LimitPhase::OrderedFinal
+        }
+    );
+}
+
+#[test]
+fn a_local_prefix_and_an_independent_window_cannot_take_the_senders_place() {
+    let mut local = topn_request(distributed_limit_input(), 8, 0, false);
+    let PhysicalPlanKind::TopN(op) = &mut local.kind else {
+        unreachable!()
+    };
+    op.phase = SqlTopNPhase::Local;
+    let explicit = topn_request(local, 7, 1, false);
+    let request = topn_request(explicit, 2, 2, false);
+    let plan = finish_for_test(&request).unwrap();
+    let edge = plan
+        .edges()
+        .values()
+        .find(|edge| edge.merge_keys.is_some())
+        .unwrap();
+    let sender = &plan.fragments()[&edge.source.fragment];
+    let partial = &sender.nodes()[&sender.root()];
+    assert!(matches!(
+        partial.kind,
+        NodeKind::TopN {
+            phase: ContractTopNPhase::Partial,
+            limit: 8,
+            offset: 0,
+            ..
+        }
+    ));
+    assert!(matches!(
+        sender.nodes()[&partial.inputs[0]].kind,
+        NodeKind::TopN {
+            phase: ContractTopNPhase::Partial,
+            limit: 8,
+            offset: 0,
+            ..
+        }
+    ));
+    let receiver = &plan.fragments()[&edge.destination.fragment];
+    let outer = &receiver.nodes()[&receiver.root()];
+    assert!(matches!(
+        outer.kind,
+        NodeKind::TopN {
+            phase: ContractTopNPhase::Single,
+            limit: 2,
+            offset: 2,
+            ..
+        }
+    ));
+    assert!(matches!(
+        receiver.nodes()[&outer.inputs[0]].kind,
+        NodeKind::Limit {
+            phase: LimitPhase::OrderedFinal,
+            limit: Some(7),
+            offset: 1
+        }
     ));
 }

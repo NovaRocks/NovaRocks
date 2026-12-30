@@ -27,10 +27,7 @@
 
 use std::collections::HashSet;
 
-use novarocks_scalar_types::OperatorFunction;
-
 use super::*;
-use crate::common::binary_operator::typed_operands;
 
 impl LateralPlanner<'_> {
     pub(super) fn push_aggregate(
@@ -43,10 +40,7 @@ impl LateralPlanner<'_> {
             return Err(self.unsupported());
         }
         let columns = plan_output_columns(&left)?;
-        let key = self.item("__lateral_row", self.lateral.row_key.clone());
-        let mut items = pass_through(&columns);
-        items.push(key.clone());
-        let numbered = projected(left, items);
+        let (numbered, key) = self.number_rows(left)?;
 
         let input = if aggregate.group_by.is_empty() {
             let input = self.mark_input_rows(input, &mut aggregate)?;
@@ -59,7 +53,7 @@ impl LateralPlanner<'_> {
         // is already there.
         let present = ids(&aggregate.output_columns);
         let left_ids = ids(&columns);
-        let mut keys = vec![output_column(&key)];
+        let mut keys = vec![key];
         let mut items = pass_through(&columns);
         for column in columns {
             if present.contains(&column.column_id) {
@@ -188,76 +182,25 @@ impl LateralPlanner<'_> {
         if aggregate.group_by.is_empty() || !aggregate.empty_groups.is_empty() {
             return Err(self.unsupported());
         }
-        let body = self.decompose(input, left_ids)?;
-        let Some(mut base) = body.base else {
-            return Err(self.unsupported());
+        let KeyedBody {
+            base,
+            keys,
+            equalities,
+            correlated,
+            ..
+        } = {
+            let body = self.decompose(input, left_ids)?;
+            self.keyed_body(body, left_ids)?
         };
-        let reads_left = |expr: &TypedExpr| expression_reads(expr, left_ids);
-        let mut equalities = Vec::new();
-        let mut keys = Vec::new();
-        for filter in body.filters.into_iter().flat_map(split) {
-            if !reads_left(&filter.expr) {
-                base = filtered(base, Some(filter.expr));
-                continue;
-            }
-            // Equal keys fall into one group. No other predicate is constant
-            // in a group.
-            let inner = match typed_operands(&filter.expr) {
-                Some((OperatorFunction::Equal, [first, second])) if !filter.volatile => {
-                    let base_ids = ids(&plan_output_columns(&base)?);
-                    [(first, second), (second, first)]
-                        .into_iter()
-                        .position(|(inner, outer)| {
-                            !reads_left(inner) && !expression_reads(outer, &base_ids)
-                        })
-                }
-                _ => None,
-            };
-            let Some(inner) = inner else {
-                return Err(self.unsupported());
-            };
-            let mut equality = filter.expr;
-            let ExprKind::FunctionCall { args, .. } = &mut equality.kind else {
-                return Err(self.unsupported());
-            };
-            let key = self.item("__lateral_key", args[inner].clone());
-            args[inner] = item_ref(&key);
-            keys.push(key);
-            equalities.push(Predicate {
-                expr: equality,
-                volatile: false,
-            });
-        }
-
-        let mut correlated = left_ids.clone();
-        let mut items = Vec::new();
-        for output in body.outputs {
-            if output.read && output.volatile {
-                return Err(self.unsupported());
-            }
-            if reads_left(&output.item.expr) {
-                correlated.insert(output.item.output_column_id);
-            } else {
-                items.push(output.item);
-            }
-        }
-        let key_columns: Vec<_> = keys.iter().map(output_column).collect();
-        items.extend(keys);
         let outputs = outputs(pass_through(&aggregate.output_columns));
-        aggregate
-            .group_by
-            .extend(key_columns.iter().map(column_ref));
-        aggregate.output_columns.extend(key_columns);
+        aggregate.group_by.extend(keys.iter().map(column_ref));
+        aggregate.output_columns.extend(keys);
         let kind = LogicalPlanKind::Aggregate(aggregate);
         if node_reads(&kind, &correlated) {
             return Err(self.unsupported());
         }
         Ok(Body {
-            base: Some(LogicalPlanNode::new(
-                kind,
-                vec![projected(base, items)],
-                None,
-            )),
+            base: Some(LogicalPlanNode::new(kind, vec![base], None)),
             filters: equalities,
             outputs,
         })
@@ -272,6 +215,9 @@ pub(super) fn has_one_row(plan: &LogicalPlanNode) -> bool {
             aggregate.group_by.is_empty() && aggregate.empty_groups.is_empty()
         }
         LogicalPlanKind::Sort(sort) if is_relation_order(sort) => has_one_row(&plan.children[0]),
+        LogicalPlanKind::Limit(limit) => {
+            limit::keeps_first_row(limit) && has_one_row(&plan.children[0])
+        }
         LogicalPlanKind::Project(_) => has_one_row(&plan.children[0]),
         _ => false,
     }
@@ -284,29 +230,4 @@ fn is_group_key_type(value_type: &FunctionValueType) -> bool {
     value_type.non_comparable_leaf().is_none()
         && (!value_type.contains_json_leaf()
             || logical == novarocks_scalar_types::ValueLogicalType::Json)
-}
-
-#[recursive::recursive]
-fn split(predicate: Predicate) -> Vec<Predicate> {
-    let Predicate { expr, volatile } = predicate;
-    let sides = match expr.kind {
-        ExprKind::BooleanConnective {
-            left,
-            op: BooleanOp::And,
-            right,
-        } => [left.into_inner(), right.into_inner()],
-        kind => {
-            let expr = TypedExpr { kind, ..expr };
-            return vec![Predicate { expr, volatile }];
-        }
-    };
-    sides
-        .into_iter()
-        .flat_map(|expr| {
-            split(Predicate {
-                volatile: is_volatile(&expr),
-                expr,
-            })
-        })
-        .collect()
 }

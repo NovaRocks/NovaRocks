@@ -572,6 +572,7 @@ fn cuts() -> FragmentCuts {
     };
     FragmentCuts {
         inbound: Box::from([InboundFragmentCut {
+            merge_keys: Box::default(),
             order: crate::ExchangeInputOrder::Unordered,
             edge: EdgeId::new(0),
             kind: EdgeKind::Stream,
@@ -584,6 +585,8 @@ fn cuts() -> FragmentCuts {
             payload: crate::ExchangePayloadContract::WriterResults(writer.clone()),
         }]),
         outbound: Box::from([OutboundFragmentCut {
+            merge_keys: Box::default(),
+            order: crate::ExchangeInputOrder::Unordered,
             edge: EdgeId::new(1),
             kind: EdgeKind::Stream,
             destination_fragment: FragmentId::new(2),

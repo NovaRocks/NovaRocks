@@ -736,9 +736,33 @@ default 拒绝冒充及系统信息写。allow-all 全放行。read-only 限制�
 
 <!-- doc:config config.properties -->
 
-选择缓存管理器文件，已选性能插件没有运行效果。需要当前文件缓存时查 BE 的 page-cache-capacity。
+在每台 FE 和 BE 上按逗号分隔的列表加载文件。重复赋值以最后一个完整列表为准。以 `etc/` 开头的路径相对所选配置目录，其他相对路径从角色数据根解析。未选择内存管理器时仍自动安装一个。显式选择时同类只允许一份。可在[存储配置](../storage/properties.md#icebergmetadata-cacheenabled)中为每个 Iceberg 目录选择是否使用。
 
 `config.properties` · FE、BE · 路径列表 · 默认值为 `空列表`。示例为 `cache-manager.config-files=/etc/novarocks/cache-manager.properties`。
+
+### `cache-manager.name`
+
+<!-- doc:config plugin properties -->
+
+缓存管理器文件中的必填名称。当前支持 `memory`。名称按字面选择工厂，不能写环境变量引用。下面三个属性的值可使用已有的环境变量引用语法。属性按管理器文件设置，不能放入目录或会话。
+
+### `fs.memory-cache.max-size`
+
+<!-- doc:config plugin properties -->
+
+DataSize，例如 `128MB`，覆盖整个角色所有目录的共享容量。省略时取进程内存上界的 2%，向下取整到字节。不能显式写 `2%`。`0B` 不保留副本。容量包含键和保留的文件内容，读者仍在使用的副本可能在逐出后继续占用内存。
+
+### `fs.memory-cache.max-content-length`
+
+<!-- doc:config plugin properties -->
+
+单个文件可保留的最大长度，类型为 DataSize，默认为 `8MB`，最高 `15MB`。等于上限时仍可缓存，超过上限时直接读取。
+
+### `fs.memory-cache.ttl`
+
+<!-- doc:config plugin properties -->
+
+从成功写入起计的保留时间，类型为 Duration，默认为 `1h`。命中不会续期，`0s` 关闭保留。重启后重新读取。
 
 ### `event-listener.config-files`
 

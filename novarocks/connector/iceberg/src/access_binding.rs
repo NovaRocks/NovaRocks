@@ -46,6 +46,8 @@ use sha2::{Digest, Sha256};
 
 use crate::catalog_config::{IcebergS3Deployment, IcebergS3DeploymentAuthority};
 
+use novarocks_fs::file_system_cache::{MemoryScope, MemoryStore, MetadataKey};
+
 mod grouping;
 
 /// Role-local resolver for exact deployment-bound credential references.
@@ -193,6 +195,7 @@ enum DeploymentS3Material {
 
 #[derive(Clone)]
 pub struct IcebergReadBinding {
+    metadata_scope: Option<MemoryScope>,
     deployment_catalog: Option<Arc<CatalogProperties>>,
     development_catalogs: bool,
     execution_rest_authority: Option<Arc<crate::IcebergExecutionRestAuthority>>,
@@ -291,6 +294,7 @@ impl IcebergReadBinding {
             request_context: None,
             catalog_runtime: None,
             execution_rest_authority: None,
+            metadata_scope: None,
             deployment_catalog: None,
             development_catalogs: false,
             #[cfg(novarocks_dev_controls)]
@@ -332,6 +336,7 @@ impl IcebergReadBinding {
             request_context: None,
             catalog_runtime: None,
             execution_rest_authority: None,
+            metadata_scope: None,
             deployment_catalog: None,
             development_catalogs: false,
             #[cfg(novarocks_dev_controls)]
@@ -356,6 +361,7 @@ impl IcebergReadBinding {
             request_context: None,
             catalog_runtime: None,
             execution_rest_authority: None,
+            metadata_scope: None,
             deployment_catalog: None,
             development_catalogs: false,
             #[cfg(novarocks_dev_controls)]
@@ -496,6 +502,7 @@ impl IcebergReadBinding {
             request_context: None,
             catalog_runtime: None,
             execution_rest_authority: None,
+            metadata_scope: None,
             deployment_catalog: None,
             development_catalogs: false,
             #[cfg(novarocks_dev_controls)]
@@ -658,6 +665,7 @@ impl IcebergReadBinding {
         Ok(Self {
             catalog_runtime: self.catalog_runtime.clone(),
             execution_rest_authority: self.execution_rest_authority.clone(),
+            metadata_scope: self.metadata_scope.clone(),
             deployment_catalog: self.deployment_catalog.clone(),
             development_catalogs: self.development_catalogs,
             #[cfg(novarocks_dev_controls)]
@@ -815,11 +823,66 @@ impl IcebergReadBinding {
             request_context: None,
             catalog_runtime: None,
             execution_rest_authority: None,
+            metadata_scope: None,
             deployment_catalog: None,
             development_catalogs: false,
             #[cfg(novarocks_dev_controls)]
             observation_slot: None,
         }
+    }
+
+    /// Called at catalog materialization, never per statement. Reinstalling
+    /// the same template can change both the endpoint and the credentials.
+    pub(crate) fn with_metadata_cache_enabled(mut self, enabled: bool) -> Self {
+        self.metadata_scope = if enabled
+            && self.credential_purpose == CatalogCredentialPurpose::ObjectStoreMetadata
+        {
+            self.deployment_catalog
+                .as_ref()
+                .map(|properties| MemoryScope::new(properties.handle().clone()))
+        } else {
+            None
+        };
+        self
+    }
+
+    pub(crate) fn metadata_store(&self) -> Option<&Arc<MemoryStore>> {
+        self.metadata_scope.as_ref()?;
+        self.resources.memory_store()
+    }
+
+    /// Iceberg calls this only for immutable metadata reached through a live
+    /// table observation. Use the exact same selection for the lookup and GET.
+    pub(crate) async fn authorized_metadata(
+        &self,
+        location: &str,
+    ) -> Result<(FsAccessHandle, MetadataKey, Arc<MemoryStore>), ConnectorError> {
+        let (Some(scope), Some(store)) = (&self.metadata_scope, self.resources.memory_store())
+        else {
+            return Err(invalid("metadata input has no bound cache"));
+        };
+        let (domain, locations, credentials) = self.access_resolution([location])?;
+        let request = self.request_context();
+        let cancellation = request
+            .map(novarocks_fs::FileCancellation::from_connector_request)
+            .unwrap_or_default();
+        if let Some(access) = &credentials {
+            access
+                .authorize_cache(request, &cancellation)
+                .await
+                .map_err(file_error)?;
+        }
+        let handle = self
+            .resources
+            .access_resolver()
+            .resolve_locations_async(domain, locations, credentials, &cancellation)
+            .await
+            .map_err(file_error)?;
+        let handle = match request {
+            Some(request) => handle.with_request_context(request.clone()),
+            None => handle,
+        };
+        Ok((handle, scope.key(domain, location), Arc::clone(store)))
     }
 
     /// Bind this provider template to one admitted request. This local view is
@@ -840,6 +903,7 @@ impl IcebergReadBinding {
             request_context: Some(request_context),
             catalog_runtime: self.catalog_runtime.clone(),
             execution_rest_authority: self.execution_rest_authority.clone(),
+            metadata_scope: self.metadata_scope.clone(),
             deployment_catalog: self.deployment_catalog.clone(),
             development_catalogs: self.development_catalogs,
             #[cfg(novarocks_dev_controls)]

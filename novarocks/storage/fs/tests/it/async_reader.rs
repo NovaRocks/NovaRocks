@@ -953,3 +953,161 @@ fn orc_exact_range_cache_is_reused_across_independent_reads() {
         }
     }
 }
+
+#[test]
+fn orc_timestamp_leaves_keep_trino_fractions_nulls_and_wide_dates() {
+    use crate::common::orc::{fixture, request, time_rows};
+    use arrow::{
+        array::{Array, AsArray},
+        datatypes::Decimal128Type,
+    };
+    use novarocks_fs::{open_orc_footer_read, read_orc_footer_async};
+    for (name, ids) in [
+        ("time_missing", vec![1usize, 2, 3, 4]),
+        ("time_utc", vec![4, 1, 2, 1, 3]),
+        ("time_local", vec![3, 4]),
+    ] {
+        let file = fixture(name);
+        let handle = file.io.handle();
+        let footer = handle
+            .block_on(read_orc_footer_async(request(&file)))
+            .unwrap();
+        for &id in &ids {
+            let node = &footer.facts().types[id];
+            assert_eq!(node.kind, if id <= 2 { 9 } else { 18 });
+            let unit = if matches!(id, 2 | 4) {
+                "NANOS"
+            } else {
+                "MICROS"
+            };
+            assert!(
+                node.attributes
+                    .iter()
+                    .any(|(k, v)| k.as_deref() == Some("iceberg.timestamp-unit")
+                        && v.as_deref() == Some(unit))
+            );
+        }
+        let projection = FileProjection::RootIndices(ids.iter().map(|id| id - 1).collect());
+        let mut reader = open_orc_footer_read(footer, projection, true).unwrap();
+        let mut row = 0;
+        while let Some(batch) = handle.block_on(reader.next_batch()).unwrap() {
+            let positions = batch.physical_row_positions.unwrap();
+            for i in 0..batch.batch.num_rows() {
+                assert_eq!(positions.value(i), row as u64);
+                for (slot, &id) in ids.iter().enumerate() {
+                    let column = batch.batch.column(slot);
+                    assert_eq!(column.data_type(), &DataType::Decimal128(38, 9));
+                    let times = column.as_primitive::<Decimal128Type>();
+                    let raw = time_rows(id)[row];
+                    assert_eq!(
+                        times.is_valid(i).then(|| times.value(i)),
+                        raw.map(|(_, _, ns)| ns),
+                        "{name} type {id} row {row} source {raw:?}"
+                    );
+                }
+                row += 1;
+            }
+        }
+        assert_eq!(row, 8);
+    }
+}
+
+#[test]
+fn orc_timestamp_zone_and_cancellation_fail_without_another_delivery() {
+    use crate::common::orc::{fixture, request};
+    for (name, kind) in [
+        ("time_local", FileErrorKind::Unsupported),
+        ("time_empty", FileErrorKind::Unsupported),
+        ("time_utc", FileErrorKind::Cancelled),
+    ] {
+        let file = fixture(name);
+        let handle = file.io.handle();
+        let req = request(&file);
+        let stop = req.context.cancellation.clone();
+        let mut reader = handle.block_on(open_file_reader_async(req, None)).unwrap();
+        if kind == FileErrorKind::Cancelled {
+            handle.block_on(reader.next_batch()).unwrap().unwrap();
+            stop.cancel();
+        }
+        let error = handle.block_on(reader.next_batch()).unwrap_err();
+        assert_eq!(error.kind(), kind);
+        assert_eq!(
+            reader.metrics_snapshot().batches_delivered,
+            u64::from(kind == FileErrorKind::Cancelled)
+        );
+        assert!(handle.block_on(reader.next_batch()).unwrap().is_none());
+    }
+}
+
+#[test]
+fn orc_timestamp_in_a_nested_map_preserves_parent_nulls_and_offsets() {
+    use crate::common::orc::{fixture, request};
+    use arrow::{
+        array::{Array, AsArray},
+        datatypes::{Date32Type, Decimal128Type},
+    };
+    let file = fixture("time_nested");
+    let handle = file.io.handle();
+    let mut reader = handle
+        .block_on(open_file_reader_async(request(&file), None))
+        .unwrap();
+    // Variable widths start at a single row.
+    let first = handle.block_on(reader.next_batch()).unwrap().unwrap();
+    assert!(first.batch.column(0).as_struct().is_null(0));
+    let second = handle.block_on(reader.next_batch()).unwrap().unwrap();
+    let lists = second
+        .batch
+        .column(0)
+        .as_struct()
+        .column(0)
+        .as_list::<i32>();
+    assert_eq!(lists.value_offsets(), &[0, 1]);
+    let map = lists.values().as_map();
+    assert_eq!(map.value_offsets(), &[0, 1]);
+    assert_eq!(map.keys().as_primitive::<Date32Type>().value(0), 1);
+    assert_eq!(
+        map.values().as_primitive::<Decimal128Type>().value(0),
+        -1_999_999_000
+    );
+    assert!(handle.block_on(reader.next_batch()).unwrap().is_none());
+}
+
+#[test]
+fn orc_day_and_timestamp_require_calendar_evidence_only_before_the_cutover() {
+    use crate::common::orc::fixture;
+    use arrow::{
+        array::AsArray,
+        datatypes::{Date32Type, Decimal128Type},
+    };
+    for name in ["time_unmarked", "time_hybrid", "time_proleptic"] {
+        let file = fixture(name);
+        let handle = file.io.handle();
+        for slot in 0..2 {
+            let req = file.request(
+                FileFormat::Orc,
+                FileProjection::RootIndices(vec![slot]),
+                1,
+                1024,
+            );
+            let mut reader = handle.block_on(open_file_reader_async(req, None)).unwrap();
+            for day in [-141_427, -141_428] {
+                let result = handle.block_on(reader.next_batch());
+                if name != "time_proleptic" && day == -141_428 {
+                    assert_eq!(result.unwrap_err().kind(), FileErrorKind::Unsupported);
+                    break;
+                }
+                let batch = result.unwrap().unwrap();
+                let column = batch.batch.column(0);
+                if slot == 0 {
+                    assert_eq!(column.as_primitive::<Date32Type>().value(0), day);
+                } else {
+                    assert_eq!(
+                        column.as_primitive::<Decimal128Type>().value(0),
+                        i128::from(day) * 86_400_000_000_000
+                    );
+                }
+            }
+            assert!(handle.block_on(reader.next_batch()).unwrap().is_none());
+        }
+    }
+}

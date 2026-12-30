@@ -678,6 +678,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-sdk-glue"
+version = "1.186.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "709102930f35febdf3dd1fb575e8edffe0214e137bddf10112cc449b20c689a3"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-types",
+ "bytes",
+ "fastrand",
+ "http",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
 name = "aws-sdk-sso"
 version = "1.123.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4637,6 +4662,8 @@ dependencies = [
  "apache-avro",
  "arrow",
  "async-trait",
+ "aws-credential-types",
+ "aws-sdk-glue",
  "base64 0.22.1",
  "bytes",
  "crc32fast",
@@ -4888,15 +4915,31 @@ dependencies = [
 name = "novarocks-mysql"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "arrow-array",
  "arrow-schema",
+ "async-stream",
  "chrono",
+ "futures",
  "mysql_async",
  "mysql_common",
+ "novarocks-access-control-rules",
+ "novarocks-config-declaration",
+ "novarocks-config-value",
+ "novarocks-connector-api",
+ "novarocks-connector-types",
+ "novarocks-functions",
  "novarocks-relational",
+ "novarocks-resource-api",
  "novarocks-scalar-types",
  "novarocks-secret",
  "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
  "tokio",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -5315,6 +5358,7 @@ dependencies = [
  "novarocks-local-program",
  "novarocks-memory",
  "novarocks-mv",
+ "novarocks-mysql",
  "novarocks-node-management",
  "novarocks-observation-markers",
  "novarocks-paimon",
@@ -5594,6 +5638,7 @@ dependencies = [
  "http",
  "ldap3",
  "libc",
+ "mysql_async",
  "novarocks-cluster-harness",
  "novarocks-cluster-types",
  "novarocks-connector-api",

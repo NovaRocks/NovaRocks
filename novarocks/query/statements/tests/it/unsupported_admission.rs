@@ -7,7 +7,7 @@ use novarocks_query::{
     sql::{
         property_evaluation::table,
         trino_admission::{
-            TrinoQueryAction, TrinoStatementAction, TrinoStatementPreparation,
+            TrinoQueryAction, TrinoSessionAction, TrinoStatementAction, TrinoStatementPreparation,
             admit_trino_statement, admit_trino_statement_in_namespace,
         },
         trino_table_command,
@@ -67,7 +67,6 @@ fn statement_witnesses() -> impl Iterator<
                     | "grantObject"
                     | "grantor"
                     | "principal"
-                    | "authorizationUser"
             )
         {
             return None;
@@ -104,7 +103,6 @@ fn expected_subject(rule: &str, alternative: &str) -> &'static str {
         "entityKind" | "grantObject" => return "SHOW GRANTS",
         "ownedEntityKind" | "principal" => return "SET AUTHORIZATION",
         "grantor" => return "CREATE ROLE",
-        "authorizationUser" => return "SET SESSION AUTHORIZATION",
         "statement" => {}
         _ => panic!("missing statement oracle for {rule}"),
     }
@@ -149,8 +147,6 @@ fn expected_subject(rule: &str, alternative: &str) -> &'static str {
         "69" => "SHOW STATS FOR",
         "70" => "SHOW ROLES",
         "71" => "SHOW ROLE GRANTS",
-        "76" => "SET SESSION AUTHORIZATION",
-        "77" => "RESET SESSION AUTHORIZATION",
         "80" => "START TRANSACTION",
         "90" => "SET PATH",
         _ => panic!("missing statement oracle for alternative {alternative}"),
@@ -284,7 +280,7 @@ fn each_pure_parsed_only_statement_witness_has_its_typed_gate() {
         exercised += 1;
     }
     assert_eq!(
-        exercised, 193,
+        exercised, 189,
         "reconcile the statement gate with the grammar ledger"
     );
 }
@@ -610,5 +606,69 @@ fn explain_delete_execute_immediate_preserves_body_parameter_positions() {
         admitted.action,
         TrinoStatementAction::Prepare(TrinoStatementPreparation::ExplainDelete(node))
             if node.predicate.is_some()
+    ));
+}
+
+#[test]
+fn parsed_only_statements_and_transactions_return_distinct_typed_errors() {
+    for (sql, subject) in [
+        ("CREATE ROLE reader", "CREATE ROLE"),
+        ("PREPARE q FROM SELECT 1", "PREPARE"),
+        ("EXECUTE q", "EXECUTE"),
+        ("SET PATH a.b", "SET PATH"),
+        ("START TRANSACTION READ ONLY", "START TRANSACTION"),
+        ("SHOW STATS FOR (SELECT 1)", "SHOW STATS FOR a query"),
+    ] {
+        let error = admit_trino_statement(sql, parse_statement(sql).unwrap()).unwrap_err();
+        let user = error.user_error().unwrap();
+        assert_eq!(user.code().as_str(), UNSUPPORTED, "{sql}");
+        assert_eq!(
+            user.message(),
+            format!("{subject} is not supported"),
+            "{sql}"
+        );
+        assert_eq!(user.location().unwrap().column(), 1);
+    }
+    for sql in ["COMMIT", "COMMIT WORK", "ROLLBACK", "ROLLBACK WORK"] {
+        let error = admit_trino_statement(sql, parse_statement(sql).unwrap()).unwrap_err();
+        let user = error.user_error().unwrap();
+        assert_eq!(user.code().as_str(), "sql.admit.not_in_transaction");
+        assert!(user.location().is_none());
+    }
+}
+
+#[test]
+fn session_authorization_preserves_targets_and_keeps_properties_distinct() {
+    use TrinoSessionAction::*;
+    let session = |sql: &str| {
+        let Ok(TrinoStatementAction::Session(action)) =
+            admit_trino_statement(sql, parse_statement(sql).unwrap())
+        else {
+            panic!("expected a session command for {sql}");
+        };
+        action
+    };
+    for (input, expected) in [
+        ("RePort", "RePort"),
+        (r#""Example User""#, "Example User"),
+        ("'Example User'", "Example User"),
+        ("DEFAULT", "DEFAULT"),
+        ("''", ""),
+        ("U&'rep!006Frter' UESCAPE '!'", "reporter"),
+    ] {
+        let action = session(&format!("SET SESSION AUTHORIZATION {input}"));
+        assert!(matches!(action, SetAuthorization(name) if name == expected));
+    }
+    assert!(matches!(
+        session("RESET SESSION AUTHORIZATION"),
+        ResetAuthorization
+    ));
+    assert!(matches!(
+        session("SET SESSION authorization = 'x'"),
+        Set { .. }
+    ));
+    assert!(matches!(
+        session("RESET SESSION authorization.x"),
+        Reset { .. }
     ));
 }

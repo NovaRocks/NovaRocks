@@ -911,6 +911,32 @@ fn applicability_is_one_original_reference_without_a_new_buffer() {
 }
 
 #[test]
+fn merge_assertion_round_trips_target_position_clause_and_scope_together() {
+    let control = Control::default();
+    let mut defs = definitions();
+    defs[0].ty = FunctionValueType::new(DataType::Utf8, true);
+    defs[1].ty = FunctionValueType::new(DataType::Int64, true);
+    defs[2].ty = FunctionValueType::new(DataType::Int32, false);
+    defs[3].ty = FunctionValueType::new(DataType::Boolean, false);
+    with_namespaces(&defs, &control, |encoded, decoded| {
+        let node = source(p::RowCountAssertionSpec::PerKeyAtMostOne {
+            applicability: p::AssertionApplicability::WhenTrue(p::ValueId::new(3)),
+            keys: [0, 1, 2].map(p::ValueId::new).into(),
+            labels: ["_file", "_pos", "__nr_merge_clause"]
+                .map(Box::<str>::from)
+                .into(),
+            declared_violation: Some(
+                novarocks_failure_types::sql_reason::MERGE_TARGET_ROW_MULTIPLE_MATCHES,
+            ),
+            message: "duplicate selected target".into(),
+        });
+        let (wire, _) = encode_assert_rows_node(&node, encoded, SOURCE, limits()).unwrap();
+        let (decoded, _) = decode_assert_rows_node(&wire, decoded, SOURCE, limits()).unwrap();
+        assert_eq!(decoded, node);
+    });
+}
+
+#[test]
 fn declared_sql_assertion_reason_round_trips_and_unknown_identity_refuses() {
     use novarocks_failure_types::sql_reason;
     let control = Control::default();

@@ -633,6 +633,7 @@ pub struct ProcessMemoryObservation {
     pub file_cache: Arc<dyn Fn() -> FileCacheSnapshot + Send + Sync>,
     /// The allocator that serves this process, as a stable label.
     pub allocator: &'static str,
+    pub file_system_cache: Option<novarocks_node_management::node_metrics::CacheObservation>,
     /// Allocator settings that took effect, by stable name; empty when the
     /// allocator publishes none.
     pub allocator_settings: Vec<(&'static str, i64)>,
@@ -1181,7 +1182,8 @@ impl WorkerMetricsRegistry {
              the cgroup limit or physical memory.",
             "bound",
         )?;
-        let common = ProcessMemoryMetrics::register(registry, observation.allocator)?;
+        let common = ProcessMemoryMetrics::register(registry, observation.allocator)?
+            .with_cache(registry, observation.file_system_cache.clone())?;
         let allocator_setting = gauge_vec(
             "novarocks_process_allocator_setting",
             "Allocator settings that took effect in this worker process, one series per \

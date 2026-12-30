@@ -63,6 +63,7 @@ impl Authenticator for FixedManagement {
             principal: "monitor".into(),
             mapped_user: "monitor".into(),
             original_user: "monitor".into(),
+            original_groups: Arc::default(),
             user: "monitor".into(),
             groups: vec![],
             method: AuthMethod::FixedManagement,

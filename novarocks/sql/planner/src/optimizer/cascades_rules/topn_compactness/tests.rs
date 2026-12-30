@@ -312,6 +312,7 @@ fn assert_single_branch_topn(
     );
     match &branch_expr.op {
         Operator::LogicalTopN(branch_topn) => {
+            assert!(matches!(branch_topn.phase, TopNPhase::Local { .. }));
             assert_eq!(branch_topn.limit, Some(expected_limit));
             assert_eq!(branch_topn.offset, Some(expected_offset));
             assert_eq!(branch_topn.items.len(), 1);
@@ -1612,3 +1613,96 @@ fn setop_pushdown_fails_closed_when_branch_window_overflows() {
 }
 
 mod exact_type;
+
+#[test]
+fn local_union_maps_predicate_inputs_by_position_and_reuses_only_equal_demands() {
+    let mut memo = Memo::new();
+    let a = values_group(&mut memo, &[11, 12]);
+    let b = values_group(&mut memo, &[21, 22]);
+    let union = union_group_with_outputs(
+        &mut memo,
+        true,
+        vec![a, b],
+        vec![output_column(1, "s"), output_column(2, "j")],
+    );
+    let control = crate::compiler::SqlCompileControl::unbounded();
+    let mut groups = vec![];
+    for demand in [2, 1, 2] {
+        let op = topn(
+            &mut memo,
+            7,
+            0,
+            TopNPhase::Local {
+                required: ColumnIdSet::single(ColumnId(demand)),
+            },
+            false,
+            union,
+        );
+        let result = PushTopNThroughSetOp
+            .apply(&op, &mut memo, &control)
+            .unwrap();
+        let union_id = result[0].children[0];
+        groups.push(union_id);
+        let union = &memo.groups[union_id].logical_exprs[0];
+        for (branch, base) in union.children.iter().zip([10, 20]) {
+            let Operator::LogicalTopN(local) = &memo.groups[*branch].logical_exprs[0].op else {
+                panic!("missing branch TopN")
+            };
+            assert_eq!(
+                local.required_inputs(),
+                ColumnIdSet::single(ColumnId(base + demand))
+            );
+        }
+    }
+    assert_ne!(groups[0], groups[1]);
+    assert_eq!(groups[0], groups[2]);
+}
+
+#[test]
+fn an_internal_assertion_is_required_even_without_a_visible_consumer() {
+    use crate::optimizer::join_graph::fixtures::{column, compare, int};
+    use crate::optimizer::rewrite::rules::subquery::assert_true;
+    let mut memo = Memo::new();
+    let input = values_group(&mut memo, &[1]);
+    let project =
+        project_group_with_items(&mut memo, vec![project_item(col(1), 10, "score")], input);
+    let score = column(&mut memo.scalars, 1);
+    let one = int(&mut memo.scalars, 1);
+    let condition = compare(&mut memo.scalars, crate::common::BinOp::Le, score, one);
+    let catalog = sql_catalog![System].snapshot();
+    let control = crate::optimizer::test_optimizer_control();
+    let assertion = assert_true(
+        catalog.as_ref(),
+        &mut memo.scalars,
+        condition,
+        "one row",
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
+        control,
+    )
+    .unwrap();
+    let Operator::LogicalProject(projection) = &mut memo.groups[project].logical_exprs[0].op else {
+        unreachable!()
+    };
+    projection
+        .items
+        .push(crate::optimizer::operator::ScalarProjectItem {
+            expr: assertion,
+            output_name: "internal".to_owned(),
+            output_column_id: ColumnId(11),
+            expr_display: None,
+        });
+    for phase in [
+        TopNPhase::Final,
+        TopNPhase::Local {
+            required: Default::default(),
+        },
+    ] {
+        let request = topn_with_item(&mut memo, sort_item(10), 2, 0, phase, false, project);
+        assert!(
+            PushTopNThroughProject
+                .apply(&request, &mut memo, control)
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
