@@ -123,6 +123,18 @@ impl BoundFile {
 }
 
 impl LocalGeneration {
+    pub(super) fn update_digest(&self, hash: &mut sha2::Sha256) {
+        use sha2::Digest;
+
+        hash.update(self.device.to_le_bytes());
+        hash.update(self.inode.to_le_bytes());
+        hash.update(self.length.to_le_bytes());
+        for (seconds, nanos) in [self.modified, self.changed] {
+            hash.update(seconds.to_le_bytes());
+            hash.update(nanos.to_le_bytes());
+        }
+    }
+
     async fn observe(file: &File) -> FileResult<Option<Self>> {
         let metadata = file
             .metadata()
@@ -164,41 +176,64 @@ impl LocalGeneration {
         &self,
         source: &BoundFile,
         offset: u64,
-        target: &mut [u8],
+        expected: usize,
+        target: super::ReadTarget<'_>,
         cancellation: &FileCancellation,
     ) -> FileResult<()> {
-        let read = async {
-            let mut file = source.open_local_source().await?;
-            self.check(&file).await?;
-            if offset != 0 {
-                file.seek(std::io::SeekFrom::Start(offset))
-                    .await
-                    .map_err(|error| map_local_install_error("seek bound local file", error))?;
-            }
-            let mut partial = IncompleteRead {
-                observed: 0,
-                failed: &source.access.failed_read_bytes,
-            };
-            while partial.observed < target.len() {
-                let read = file
-                    .read(&mut target[partial.observed..])
-                    .await
-                    .map_err(|error| map_local_install_error("read bound local file", error))?;
-                if read == 0 {
-                    return Err(FileError::new(
-                        FileErrorKind::Corrupt,
-                        "bound local file ended early",
-                    ));
+        let read =
+            async {
+                let mut file = source.open_local_source().await?;
+                self.check(&file).await?;
+                if offset != 0 {
+                    file.seek(std::io::SeekFrom::Start(offset))
+                        .await
+                        .map_err(|error| map_local_install_error("seek bound local file", error))?;
                 }
-                partial.observed += read;
-            }
-            self.check(&file).await?;
-            partial.observed = 0;
-            if let Some(counter) = source.recorder() {
-                counter.record_external(target.len() as u64);
-            }
-            Ok(())
-        };
+                let mut partial = IncompleteRead {
+                    observed: 0,
+                    file: source,
+                };
+                match target {
+                    super::ReadTarget::Direct(target) => {
+                        while partial.observed < target.len() {
+                            let read = file.read(&mut target[partial.observed..]).await.map_err(
+                                |error| map_local_install_error("read bound local file", error),
+                            )?;
+                            if read == 0 {
+                                return Err(FileError::new(
+                                    FileErrorKind::Corrupt,
+                                    "bound local file ended early",
+                                ));
+                            }
+                            partial.observed += read;
+                        }
+                    }
+                    super::ReadTarget::Stream(consume) => {
+                        use tokio::io::AsyncBufReadExt;
+                        let mut stream = tokio::io::BufReader::new(file.take(expected as u64));
+                        while partial.observed < expected {
+                            let chunk = stream.fill_buf().await.map_err(|error| {
+                                map_local_install_error("read bound local file", error)
+                            })?;
+                            if chunk.is_empty() {
+                                return Err(FileError::new(
+                                    FileErrorKind::Corrupt,
+                                    "bound local file ended early",
+                                ));
+                            }
+                            let length = chunk.len();
+                            consume(offset + partial.observed as u64, chunk);
+                            partial.observed += length;
+                            stream.consume(length);
+                        }
+                        file = stream.into_inner().into_inner();
+                    }
+                }
+                self.check(&file).await?;
+                partial.observed = 0;
+                source.record_source(expected);
+                Ok(())
+            };
         tokio::select! {
             result = read => result?,
             error = cancellation.ended() => return Err(error),

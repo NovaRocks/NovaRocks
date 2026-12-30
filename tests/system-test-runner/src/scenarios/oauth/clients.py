@@ -174,11 +174,17 @@ s3.aws-access-key={lake['access']}
 s3.aws-secret-key={lake['secret']}
 """)
     properties = read(directory / "properties.json")
-    issuer = properties[PREFIX + "issuer"].replace("127.0.0.1", "auth.test")
-    properties.update({PREFIX + "issuer": issuer, PREFIX + "oidc.discovery": "false",
-                       PREFIX + "auth-url": issuer + "/authorize", PREFIX + "jwks-url": issuer + "/jwks",
-                       PREFIX + "token-url": probe.endpoint, PREFIX + "userinfo-url": issuer + "/userinfo",
-                       "internal-communication.shared-secret": "$" + "{ENV:INTERNAL_SECRET}",
+    if probe.phase == "session-authorization":
+        for name in ("monitor.pem", "resources.json"):
+            source = directory if name == "monitor.pem" else probe.root
+            (mount / name).write_bytes((source / name).read_bytes())
+        properties["http-server.authentication.jwt.key-file"] = "/probe/monitor.pem"
+    else:
+        issuer = properties[PREFIX + "issuer"].replace("127.0.0.1", "auth.test")
+        properties.update({PREFIX + "issuer": issuer, PREFIX + "oidc.discovery": "false",
+                           PREFIX + "auth-url": issuer + "/authorize", PREFIX + "jwks-url": issuer + "/jwks",
+                           PREFIX + "token-url": probe.endpoint, PREFIX + "userinfo-url": issuer + "/userinfo"})
+    properties.update({"internal-communication.shared-secret": "$" + "{ENV:INTERNAL_SECRET}",
                        "http-server.https.enabled": "true", "http-server.https.port": "8443",
                        "http-server.https.keystore.path": "/probe/server.pem",
                        "http-server.authentication.allow-insecure-over-http": "false",
@@ -210,6 +216,9 @@ exec bin/launcher run --etc-dir /tmp/oauth"""
         boot = boot.replace("cd /tmp/oauth", """cd /tmp/oauth
 keytool -importcert -noprompt -alias provider -file /probe/ca.pem -keystore /tmp/provider.jks -storepass changeit
 printf '\\n-Djavax.net.ssl.trustStore=/tmp/provider.jks\\n-Djavax.net.ssl.trustStorePassword=changeit\\n' >> jvm.config""")
+    if probe.phase == "session-authorization":
+        boot = boot.replace("cd /tmp/oauth", """cd /tmp/oauth
+printf 'resource-groups.configuration-manager=file\\nresource-groups.config-file=/probe/resources.json\\n' > resource-groups.properties""")
     cid = docker(*probe.run_args, "--log-driver=none", "-d", "-p", "127.0.0.1::8443", "--entrypoint", "/bin/bash",
                  "--mount", f"type=bind,src={mount},dst=/probe,readonly",
                  probe.image, "-ec", boot).stdout.decode().strip()
@@ -564,7 +573,15 @@ class Probe:
         check(self.pages(SQL, token(self.directory, current, typ=typ)) == [["etl"]], "local mapping")
 
     def run(self):
-        if self.phase.startswith("refresh-"):
+        if self.phase == "session-authorization":
+            from session_authorization import exercise
+            for engine in ("novarocks", "trino"):
+                if engine == "trino":
+                    self.port = stock(self)
+                    self.nova = False
+                with edge(self) as origin:
+                    exercise(self, origin, self.report.setdefault(engine, {}))
+        elif self.phase.startswith("refresh-"):
             from refresh import exercise
             self.authorize = read(self.directory / "properties.json")[PREFIX + "auth-url"]
             self.endpoint = read(self.directory / "properties.json")[PREFIX + "token-url"]
@@ -633,7 +650,10 @@ def main(directory, root, action, phase, port):
     os.umask(0o077)
     report = dict(phase=phase, action=action, passed=False)
     try:
-        if action == "configure":
+        if action == "configure" and phase == "session-authorization":
+            from session_authorization import configure as configure_session
+            configure_session(directory, root)
+        elif action == "configure":
             configure(directory, phase)
         elif action == "probe":
             try:

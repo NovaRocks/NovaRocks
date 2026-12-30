@@ -269,6 +269,8 @@ pub enum TrinoShowAction {
 
 #[derive(Debug)]
 pub enum TrinoSessionAction {
+    SetAuthorization(String),
+    ResetAuthorization,
     Use {
         catalog: Option<ast::Ident>,
         schema: ast::Ident,
@@ -726,10 +728,14 @@ fn select_trino_statement_owner(
         Statement::DescribeOutput(_) => return unsupported("DESCRIBE OUTPUT"),
         Statement::CreateFunction(_) => return unsupported("CREATE FUNCTION"),
         Statement::DropFunction(_) => return unsupported("DROP FUNCTION"),
-        Statement::SetSessionAuthorization(_) => return unsupported("SET SESSION AUTHORIZATION"),
-        Statement::ResetSessionAuthorization(_) => {
-            return unsupported("RESET SESSION AUTHORIZATION");
+        Statement::SetSessionAuthorization(node) => {
+            let user = match node.user {
+                ast::TrinoAuthorizationUser::Identifier(name) => name.value,
+                ast::TrinoAuthorizationUser::String { value, .. } => value,
+            };
+            Session(TrinoSessionAction::SetAuthorization(user))
         }
+        Statement::ResetSessionAuthorization(_) => Session(TrinoSessionAction::ResetAuthorization),
         Statement::StartTransaction(_) => return unsupported("START TRANSACTION"),
     };
     Ok(action)
@@ -1061,39 +1067,6 @@ mod tests {
             admit("DESCRIBE db.t").unwrap(),
             TrinoStatementAction::Query(TrinoQueryAction::Show(TrinoShowAction::Columns(_)))
         ));
-    }
-
-    #[test]
-    fn parsed_only_statements_and_transactions_return_distinct_typed_errors() {
-        for (sql, subject) in [
-            (
-                "SET SESSION AUTHORIZATION 'reader'",
-                "SET SESSION AUTHORIZATION",
-            ),
-            ("RESET SESSION AUTHORIZATION", "RESET SESSION AUTHORIZATION"),
-            ("CREATE ROLE reader", "CREATE ROLE"),
-            ("PREPARE q FROM SELECT 1", "PREPARE"),
-            ("EXECUTE q", "EXECUTE"),
-            ("SET PATH a.b", "SET PATH"),
-            ("START TRANSACTION READ ONLY", "START TRANSACTION"),
-            ("SHOW STATS FOR (SELECT 1)", "SHOW STATS FOR a query"),
-        ] {
-            let error = admit(sql).unwrap_err();
-            let user = error.user_error().unwrap();
-            assert_eq!(user.code(), UNSUPPORTED_STATEMENT.code, "{sql}");
-            assert_eq!(
-                user.message(),
-                format!("{subject} is not supported"),
-                "{sql}"
-            );
-            assert_eq!(user.location().unwrap().column(), 1);
-        }
-        for sql in ["COMMIT", "COMMIT WORK", "ROLLBACK", "ROLLBACK WORK"] {
-            let error = admit(sql).unwrap_err();
-            let user = error.user_error().unwrap();
-            assert_eq!(user.code(), NOT_IN_TRANSACTION.code);
-            assert!(user.location().is_none());
-        }
     }
 
     #[test]

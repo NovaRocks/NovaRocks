@@ -190,17 +190,16 @@ fn exercise_result_storage_reset(
             DdlPropertyValue::ArrayVarchar(vec![Some("region".into())]),
         ),
     ];
-    let mut extra = Vec::new();
     if let Some(value) = supplied {
-        extra.push((cleanup.into(), Some(value.into())));
+        properties.push((
+            "delete_after_commit_enabled".into(),
+            DdlPropertyValue::Boolean(value.parse().unwrap()),
+        ));
     }
     if let Some(value) = max {
-        extra.push((limit.into(), Some(value.into())));
-    }
-    if !extra.is_empty() {
         properties.push((
-            "extra_properties".into(),
-            DdlPropertyValue::MapVarcharVarchar(extra),
+            "max_previous_versions".into(),
+            DdlPropertyValue::Integer(value.parse().unwrap()),
         ));
     }
     let definition = ConnectorMvStorageResetDefinition {

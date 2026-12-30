@@ -1841,3 +1841,58 @@ fn frozen_file_bytes_ground_a_scan_without_a_row_count() {
     assert_eq!(estimate.cpu_cost, 4_096.0);
     assert!(estimate.known.cpu);
 }
+
+#[test]
+fn paired_and_implicit_sender_price_the_same_executable_stages() {
+    let base = stats(10000., 8.);
+    let candidates = stats(21., 8.);
+    let result = stats(5., 8.);
+    let options = CostOptions::default();
+    let estimate = |op: TopNOp, child: &Statistics, own: &Statistics| {
+        distributed_topn_cost(
+            &CostInput {
+                op: &Operator::PhysicalTopN(op.clone()),
+                own_stats: own,
+                child_stats: &[child],
+                alt_kind: &PropertyAlternativeKind::Default,
+                scalars: None,
+                stats_input: None,
+                options: &options,
+            },
+            &op,
+            Some(3.),
+        )
+    };
+    let mut request = TopNOp {
+        with_ties: false,
+        items: vec![],
+        limit: Some(5),
+        offset: Some(2),
+        phase: TopNPhase::Final,
+        is_split: false,
+    };
+    let unsplit = estimate(request.clone(), &base, &result);
+    let sender = estimate(
+        TopNOp {
+            with_ties: false,
+            items: vec![],
+            limit: Some(7),
+            offset: Some(0),
+            phase: TopNPhase::Partial,
+            is_split: false,
+        },
+        &base,
+        &candidates,
+    );
+    request.is_split = true;
+    let merge = estimate(request, &candidates, &result);
+    let explicit = sender.add_sanitized(&merge);
+    assert_eq!(merge.cpu_cost, 3. + 7. * 3_f64.log2() + 5. * 0.001);
+    assert_eq!(merge.memory_cost, 3. * 8. + 21. * 8. * 0.05);
+    assert_eq!(sender.memory_cost, 21. * 8.);
+    assert_eq!(unsplit.cpu_cost, explicit.cpu_cost);
+    assert_eq!(unsplit.memory_cost, explicit.memory_cost);
+    assert_eq!(unsplit.network_cost, 21. * 8.);
+    assert_eq!(unsplit.network_cost, explicit.network_cost);
+    assert_eq!(sender.network_cost, 0.);
+}

@@ -25,6 +25,41 @@ under the License.
 
 Catalog 负责按名称查找表定义和提交快照。按[角色配置与类型选择](../../configuration/catalogs.md)安装同名文件。公开定义应匹配，访问凭据由各角色从本地取得。
 
+## AWS Glue
+
+在每个角色的 `catalog/orders_native.properties` 安装相同的公开定义。FE 使用 AWS SDK 访问 Glue Data Catalog。FE 与每台 BE 分别按[本机 S3 配置](../../storage/properties.md#s3auth-type)读取文件。示例假设各角色已有可用的 AWS 默认凭据，仓库路径归这个测试目录独占。请替换账号和桶。
+
+```properties
+connector.name=iceberg
+iceberg.catalog.type=glue
+hive.metastore.glue.region=eu-west-1
+hive.metastore.glue.catalogid=123456789012
+hive.metastore.glue.default-warehouse-dir=s3://example-bucket/iceberg
+fs.s3.enabled=true
+s3.region=eu-west-1
+```
+
+`hive.metastore.glue.catalogid` 选择目标账号，省略时使用调用身份的目录。跨账号需要授权源身份访问目标目录，并单独授予文件权限。指定 `hive.metastore.glue.endpoint-url` 时一并设置 Glue 区域。`hive.metastore.glue.pin-client-to-current-region` 默认关闭，未指定区域时由 SDK 的区域链查找。角色切换的 `hive.metastore.glue.sts.region` 独立解析，`hive.metastore.glue.sts.endpoint` 只和 STS 区域配合使用。
+
+Glue 身份按以下次序选择。文件访问不会继承 Glue 的角色或静态密钥。
+
+1. `hive.metastore.glue.use-web-identity-token-credentials-provider=true` 时使用 Web Identity。
+2. 否则，配置 `hive.metastore.glue.iam-role` 时，由初始身份向 STS 请求该角色。可同时指定 `hive.metastore.glue.external-id`。
+3. 初始身份或直接调用身份使用成对配置的 `hive.metastore.glue.aws-access-key` 和 `hive.metastore.glue.aws-secret-key`。未配齐时使用默认凭据链。请通过环境变量引用密钥。
+
+`hive.metastore.glue.max-connections` 默认 30，至少为 1。`hive.metastore.glue.max-error-retries` 默认 10，包含首次请求。配置检查接受 0，安装客户端时要求正数。按名删除失答后不自动重删。`iceberg.metadata.parallelism` 默认 8，设为 1 时串行列举各库。`iceberg.glue.cache-table-metadata` 默认开启。列清单可以复用与当前元数据指针对应的列投影。读取数据仍使用 Iceberg 元数据文件。
+
+```sql
+CREATE SCHEMA orders_native.scratch;
+CREATE TABLE orders_native.scratch.receipts (id bigint, amount decimal(12, 2));
+SELECT count(*) FROM orders_native.scratch.receipts;
+SELECT snapshot_id FROM orders_native.scratch."receipts$snapshots";
+```
+
+新空表带有初始快照。表 `location` 优先，其次是库的 `location`，再其次是仓库下的 `<库名>.db`。`iceberg.unique-table-location` 默认 true，自动生成的位置带随机后缀，显式指定的位置保持原样。删除前先读[文件责任](lifecycle.md#删除-glue-基表)。
+
+混合目录可列出其他表和视图。直接读取要求 Iceberg 基表，不会跳转到其他 Connector。展示时被拒绝或已消失的库可能没有表名，不能据此认定库为空。当前范围为库的创建与删除、已有基表读取、普通建表及删表。暂不支持 Native 视图管理或 Lake Formation 授权。真实 AWS 上的跨账号授权和清理效果需要另行验收。
+
 ## REST 本地测试
 
 [第一张 Iceberg 表](../../getting-started/first-iceberg-table.md)列出 REST、MinIO、两份角色目录和一次完整读写。已有服务时核实 REST URI、仓库、文件系统、地域以及是否需要额外认证。不要把宿主机端口带进同一 Compose 网络的容器。使用仓库生成的目录时，测试名称通常为 `ice_rest`，本教程创建的是 `lake`。

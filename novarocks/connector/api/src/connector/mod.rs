@@ -142,9 +142,10 @@ pub use io_admission::{
 pub use io_bytes::{ConnectorIoBytes, ConnectorIoBytesRecorder};
 pub use listing::{ConnectorListingCollector, ConnectorListingPageSize};
 pub use metadata::{
-    ConnectorDerivedView, ConnectorListNamespacesRequest, ConnectorListTablesRequest,
-    ConnectorMetadata, ConnectorMvSourceChoice, ConnectorMvSourceEvidence, ConnectorMvSourceWindow,
-    ConnectorNamespacePageRequest, ConnectorNamespaceRequest, ConnectorReadReferenceFactsRequest,
+    ConnectorDerivedView, ConnectorDropPreparation, ConnectorListNamespacesRequest,
+    ConnectorListTablesRequest, ConnectorMetadata, ConnectorMvSourceChoice,
+    ConnectorMvSourceEvidence, ConnectorMvSourceWindow, ConnectorNamespacePageRequest,
+    ConnectorNamespaceRequest, ConnectorReadReferenceFactsRequest,
     ConnectorTableJobAdmissionRequest, ConnectorTableJobKind, ConnectorTableMetadata,
     ConnectorTableMetadataHeader, ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest,
     ConnectorTableObjectRebindRequest, ConnectorTableObjectSnapshotFuture,
@@ -154,7 +155,8 @@ pub use metadata::{
 pub use metadata_discovery::{
     DiscoveredColumn, DiscoveredRelation, DiscoveryAllocation, DiscoveryColumnProjection,
     DiscoveryProjection, DiscoveryRelationKind, DiscoveryTableColumnsStage,
-    DiscoveryTableColumnsUnavailable, DiscoveryViewDomainUnavailable,
+    DiscoveryTableColumnsUnavailable, DiscoveryViewDomainUnavailable, ListedRelation,
+    ListedRelationKind,
 };
 pub use metadata_maintenance::{
     CONNECTOR_METADATA_MAINTENANCE_CONTRACT_VERSION, ConnectorExpireSnapshotsExecute,

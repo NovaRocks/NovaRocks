@@ -97,6 +97,12 @@ exception、backend-specific stage-create fallback 与未闭合的 rollback clea
 
 ## 裁决
 
+### Native Glue 的适用范围
+
+由 `NovaRocksCatalog` 具体实现决定请求能否执行。Native Glue 与 REST 使用同一发布日志。SDK 响应、目录记录、文件指针及清理材料留在 Iceberg Connector。SQL 引擎只取得缺表、已识别损坏或供保护检查的文档视图。一次操作只能消费一次原观察，目录代次和对象名不变。混合目录的列举结果仅供展示，库删除使用完整的未过滤清单。详见 [ADR-0303](ADR-0303-iceberg-writes-through-rest-catalogs.md)。
+
+### 通用目录边界
+
 - 在 `novarocks-connector-iceberg` 内建立 provider-private 的宽接口 `NovaRocksCatalog`，作为 Iceberg
   metadata/catalog 语义的**唯一** concrete dispatch boundary。它不进入 SPI、Core、Frontend 或 native wire。
 - `NovaRocksCatalogFactory` 为一个 exact Connector control generation 创建且只创建一个

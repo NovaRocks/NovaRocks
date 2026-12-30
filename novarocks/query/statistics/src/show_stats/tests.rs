@@ -202,6 +202,27 @@ fn captured_bound_spellings_are_exact() {
     assert_eq!(java_round(-1.6), -2);
 }
 #[test]
+fn an_independent_timestamp_endpoint_does_not_cap_ndv() {
+    let kind = Kind::Timestamp {
+        precision: 6,
+        with_time_zone: false,
+    };
+    let mut input = column(kind, Some(0), Some(3), None, None);
+    input.upper_bound = Some(0.0);
+    let high = normalize(3, &input).unwrap();
+    assert_eq!(high.ndv, Some(3.0));
+    assert_eq!(high.low, None);
+    assert_eq!(high.high.as_deref(), Some("1970-01-01 00:00:00.000000"));
+    input.upper_bound = None;
+    input.lower_bound = Some(-86_400_000_000.0);
+    let low = normalize(3, &input).unwrap();
+    assert_eq!(low.ndv, Some(3.0));
+    assert_eq!(low.low.as_deref(), Some("1969-12-31 00:00:00.000000"));
+    assert_eq!(low.high, None);
+    assert_eq!(normalize(0, &input).unwrap(), ColumnOutput::zero());
+}
+
+#[test]
 fn non_finite_or_incomplete_ranges_and_unordered_types_render_no_bounds() {
     for range in [
         (f64::NAN, 1.0),

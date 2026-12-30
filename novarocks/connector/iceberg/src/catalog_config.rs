@@ -471,8 +471,13 @@ expire_snapshots_min_retention: retention(EXPIRE_SNAPSHOTS_MIN_RETENTION)?,
     }
 }
 
+mod glue;
+pub(crate) use glue::GlueSettings;
+pub use glue::prepare_glue_deployment_configuration;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IcebergCatalogKind {
+    Glue,
     Rest,
     Hive,
 }
@@ -500,6 +505,8 @@ pub struct IcebergCatalogConfiguration {
     pub warehouse_uri: String,
     pub rest_uri: Option<String>,
     pub hms_uris: Option<String>,
+    pub(crate) glue: Option<GlueSettings>,
+    pub(crate) table_defaults: crate::table_properties::TableDefaults,
     pub properties: Vec<(String, String)>,
     pub object_store_config: Option<ObjectStoreConfig>,
     pub write: IcebergCatalogWriteConfig,
@@ -939,6 +946,16 @@ fn valid_hms_domain(host: &str) -> bool {
     })
 }
 
+impl IcebergCatalogConfiguration {
+    pub fn apply_table_defaults<'a>(
+        &mut self,
+        input: impl Fn(&'static str) -> Option<&'a str>,
+    ) -> Result<(), &'static str> {
+        self.table_defaults = crate::table_properties::TableDefaults::parse(input)?;
+        Ok(())
+    }
+}
+
 impl Debug for IcebergCatalogConfiguration {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         let warehouse = if self.deployment_sensitivity.warehouse {
@@ -1128,6 +1145,8 @@ fn normalize_rest_configuration(
         kind: IcebergCatalogKind::Rest,
         warehouse_uri,
         rest_uri: uri,
+        glue: None,
+        table_defaults: Default::default(),
         hms_uris: None,
         properties: sorted_properties(&properties),
         object_store_config,
@@ -1205,6 +1224,8 @@ fn parse_hive_configuration(
         kind: IcebergCatalogKind::Hive,
         warehouse_uri,
         rest_uri: None,
+        glue: None,
+        table_defaults: Default::default(),
         hms_uris: Some(hms_uris),
         properties: sorted_properties(&properties),
         object_store_config,

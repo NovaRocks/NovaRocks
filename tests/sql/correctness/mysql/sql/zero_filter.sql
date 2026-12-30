@@ -78,3 +78,11 @@ SELECT count(dt) AS present_count FROM mysql_zero.${mysql_db}.dates;
 -- @exact_explain_estimates=true
 EXPLAIN WITH SESSION allow_pushdown_into_connectors = false
 SELECT count(dt) AS present_count FROM mysql_zero.${mysql_db}.dates;
+
+-- query 13
+-- @skip_trino=Local null filtering follows zero-date conversion.
+SELECT id FROM mysql_zero.${mysql_db}.dates WHERE dt IS NULL ORDER BY id;
+
+-- query 14
+-- @skip_trino=Local counting follows zero-date conversion.
+SELECT count(dt) AS present_count FROM mysql_zero.${mysql_db}.dates;

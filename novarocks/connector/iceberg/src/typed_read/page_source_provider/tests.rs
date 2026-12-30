@@ -333,6 +333,121 @@ fn ids_of(page: SourcePage) -> Vec<i64> {
 }
 
 #[test]
+fn table_changes_rejects_unversioned_date_but_promotes_integer_files() {
+    use crate::typed_read::{
+        TableChangesChangeType, TableChangesFunctionHandle, TableChangesFunctionHandleParams,
+        TableChangesReadIdentity, TableChangesSplit, TableChangesSplitParams,
+    };
+    use arrow::array::{ArrayRef, Date32Array, Int32Array};
+    let (runtime, directory, fixture, _) = staged_small_file();
+    for date in [false, true] {
+        let (source, target, values): (_, _, ArrayRef) = if date {
+            (
+                PrimitiveType::Date,
+                PrimitiveType::Timestamp,
+                Arc::new(Date32Array::from(vec![1])),
+            )
+        } else {
+            (
+                PrimitiveType::Int,
+                PrimitiveType::Long,
+                Arc::new(Int32Array::from(vec![1])),
+            )
+        };
+        let schema = |ty: PrimitiveType| {
+            Schema::builder()
+                .with_fields([Arc::new(NestedField::required(1, "id", ty.into()))])
+                .build()
+                .unwrap()
+        };
+        let end = schema(target);
+        let path = directory.path().join(format!("historical-{date}.parquet"));
+        let arrow = Arc::new(ArrowSchema::new(vec![
+            Field::new("id", values.data_type().clone(), false).with_metadata(
+                std::collections::HashMap::from([(
+                    PARQUET_FIELD_ID_META_KEY.to_owned(),
+                    "1".to_owned(),
+                )]),
+            ),
+        ]));
+        let mut writer =
+            ArrowWriter::try_new(std::fs::File::create(&path).unwrap(), arrow.clone(), None)
+                .unwrap();
+        writer
+            .write(&RecordBatch::try_new(arrow, vec![values]).unwrap())
+            .unwrap();
+        writer.close().unwrap();
+        let size = std::fs::metadata(&path).unwrap().len() as i64;
+        let read_identity =
+            TableChangesReadIdentity::try_new(uuid::Uuid::from_u128(1), [41; 32], 11, 9).unwrap();
+        let handle = TableChangesFunctionHandle::try_new(TableChangesFunctionHandleParams {
+            schema_table_name: fixture.table.schema_table_name().clone(),
+            table_schema_json: serde_json::to_string(&end).unwrap(),
+            name_mapping_json: None,
+            read_identity,
+        })
+        .unwrap();
+        let split = TableChangesSplit::try_new(TableChangesSplitParams {
+            read_identity,
+            change_type: TableChangesChangeType::DeletedFile,
+            snapshot_id: 9,
+            snapshot_timestamp_millis: 1_700_000_000_123,
+            change_ordinal: 2,
+            path: path.to_str().unwrap().to_owned(),
+            start: 0,
+            length: size,
+            file_size: size,
+            file_record_count: 1,
+            file_format: IcebergFileFormat::Parquet,
+            partition_spec_id: 0,
+            partition_data_json: r#"{"version":1,"values":[]}"#.to_owned(),
+            manifest_schema_json: Arc::from(serde_json::to_string(&schema(source)).unwrap()),
+            manifest_partition_spec_json: Arc::from(
+                serde_json::to_string(&fixture.table.parse_partition_spec(0).unwrap()).unwrap(),
+            ),
+            decryption_data: None,
+            split_weight: SplitWeight::STANDARD,
+        })
+        .unwrap();
+        let columns = [IcebergColumnHandle::base_column_of(&end, 1).unwrap()];
+        let (host, turn) = connector_test_turn();
+        let stream = create_table_changes_page_stream(
+            TableChangesPageSourceRequest {
+                handle: &handle,
+                split: &split,
+                columns: &columns,
+                footers: fixture.footers.clone(),
+                access_binding: fixture.access_binding.clone(),
+                context: fixture.context.clone(),
+                cache: None,
+                budget: fixture.sizing,
+                reader_options: fixture.options.reader_options,
+                parquet_policy: fixture.parquet_policy,
+                scheduled_split_sequence_id: 0,
+            },
+            &turn,
+        )
+        .unwrap();
+        let mut stream = DrivenStream::new(&runtime, stream, host);
+        if date {
+            let error = stream.next_page().unwrap_err();
+            assert_eq!(
+                error.kind(),
+                novarocks_connector_types::ConnectorErrorKind::Unsupported,
+                "{error}"
+            );
+            assert!(
+                error.message().contains("pinned table format version"),
+                "{error}"
+            );
+        } else {
+            assert_eq!(ids_of(stream.next_page().unwrap().unwrap()), vec![1]);
+        }
+        stream.close().unwrap();
+    }
+}
+
+#[test]
 fn table_changes_decodes_two_ranges_and_keeps_their_actual_row_counts() {
     use crate::typed_read::{
         TableChangesChangeType, TableChangesColumnRole as Role, TableChangesFunctionHandle,

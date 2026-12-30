@@ -472,6 +472,7 @@ mod plan_tests {
             offset: Some(3),
         });
         let topn = PhysicalPlanKind::TopN(PhysicalTopNNode {
+            allow_split: true,
             items: vec![],
             limit: Some(10),
             with_ties: false,

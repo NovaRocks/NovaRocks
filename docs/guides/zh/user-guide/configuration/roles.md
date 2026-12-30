@@ -118,6 +118,8 @@ Worker 的 `config.properties` 可设置 `task.max-local-exchange-buffer-size=12
 RPC ingress 的 worker 容量按 listener 生效。worker 的 `config.properties` 中，
 `exchange.max-buffer-size` 设置每个接收实例的线路字节窗口，`sink.max-buffer-size` 设置每个输出缓冲
 的发送留存软阈值，两项默认均为 `32MB`。空窗口可为首个完整 Unit 授信，即使该 Unit 大于配置窗口。
+有序归并需要每个活跃来源的下一行才能比较。缺少队首的来源可各获一个完整 Unit 的信用，
+即使合计超过共享窗口。后续预取共用剩余窗口，所有实际分配仍受查询内存限制。
 发送留存达到阈值时，生产者等留存释放后再开始下一次编码。Exchange 数据消息受接收端的 [消息上限](query-keys.md#exchangehttp-clientmax-response-content-length) 约束。
 Control 监听使用独立的 Tokio 运行时。`novarocks.runtime.internal-communication-ingress.control-worker-threads`
 只设置 Control 监听线程数。协调和 Task 准备各有独立的线程配置。

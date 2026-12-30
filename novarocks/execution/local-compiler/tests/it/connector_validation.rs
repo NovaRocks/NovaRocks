@@ -333,6 +333,8 @@ fn add_writer(
         inbound: Box::default(),
         runtime_filters: Box::default(),
         outbound: Box::from([OutboundFragmentCut {
+            merge_keys: Box::default(),
+            order: novarocks_physical_plan::ExchangeInputOrder::Unordered,
             edge: EdgeId::new(8),
             kind: EdgeKind::Stream,
             destination_fragment: FragmentId::new(100),

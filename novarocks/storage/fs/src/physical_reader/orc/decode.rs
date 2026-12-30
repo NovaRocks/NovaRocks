@@ -26,7 +26,7 @@ use orc_rust::{
     stripe::Stripe,
 };
 
-use super::{corrupt, present::Present, sizing::BatchSizing};
+use super::{corrupt, present::Present, scalar, sizing::BatchSizing};
 use crate::{FileError, FileErrorKind, FileResult, ReaderSizing};
 
 /// Own the current stripe's projected streams until the last batch or
@@ -36,6 +36,7 @@ pub(super) struct Decoder {
     schema: SchemaRef,
     present: Present,
     sizing: BatchSizing,
+    calendar: Option<i32>,
 }
 
 impl Decoder {
@@ -43,6 +44,7 @@ impl Decoder {
         stripe: &Stripe,
         schema: &SchemaRef,
         sizing: ReaderSizing,
+        calendar: Option<i32>,
     ) -> FileResult<Self> {
         let roots = stripe
             .columns()
@@ -58,6 +60,7 @@ impl Decoder {
             schema: Arc::clone(schema),
             present: Present::new(stripe),
             sizing: BatchSizing::new(schema, sizing),
+            calendar,
         })
     }
 
@@ -74,7 +77,7 @@ impl Decoder {
             if values.len() != rows || values.data_type() != field.data_type() {
                 return Err(corrupt("unexpected ORC array length or type"));
             }
-            arrays.push(values);
+            arrays.push(scalar::finish(values, self.calendar)?);
         }
         self.present.check(&arrays)?;
         self.sizing.observe(&arrays, rows);

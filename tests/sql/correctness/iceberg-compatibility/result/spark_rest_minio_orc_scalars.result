@@ -1,0 +1,60 @@
+-- query 2
+-- types	bigint	timestamp(6)	timestamp(6) with time zone	time(6)	varchar	uuid	date
+id	ts	instant	tm	hex_bytes	u	d
+11	1970-01-01 00:00:00.000001	1969-12-31 23:59:58.000001 UTC	00:00:01.500000	00112233445566778899AABBCCDDEEFF	00112233-4455-6677-8899-aabbccddeeff	2000-02-29
+12	1970-01-01 00:00:00.000001	1970-01-01 00:00:00.000001 UTC	23:59:59.999999		NULL	1969-12-31
+13	1969-12-31 23:59:58.000001	1969-12-31 23:59:57.000001 UTC	NULL	NULL	NULL	2024-02-29
+14	NULL	NULL	NULL	NULL	NULL	NULL
+
+-- query 3
+-- types	timestamp(6)	bigint
+ts	n
+1969-12-31 23:59:58.000001	1
+1970-01-01 00:00:00.000001	2
+
+-- query 4
+-- types	bigint	timestamp(9)	timestamp(9) with time zone
+id	ns	instant_ns
+1	1969-12-31 23:59:56.000000001	1969-12-31 23:59:56.000000001 UTC
+2	2020-03-08 01:59:59.999999999	2020-03-08 06:59:59.999999999 UTC
+3	2020-03-08 03:00:00.000000001	2020-03-08 07:00:00.000000001 UTC
+4	NULL	NULL
+
+-- query 6
+-- types	bigint	timestamp(9)	timestamp(9) with time zone
+id	ns	instant_ns
+1	1969-12-31 23:59:56.000000001	1969-12-31 18:59:56.000000001 America/New_York
+2	2020-03-08 01:59:59.999999999	2020-03-08 01:59:59.999999999 America/New_York
+3	2020-03-08 03:00:00.000000001	2020-03-08 03:00:00.000000001 America/New_York
+4	NULL	NULL
+
+-- query 8
+-- types	bigint	timestamp(6)
+id	ts
+11	1970-01-01 00:00:00.000001
+12	1970-01-01 00:00:00.000001
+
+-- query 9
+-- types	bigint
+id
+11
+12
+
+-- query 10
+-- types	bigint
+id
+11
+12
+
+-- query 11
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+id	NULL	NULL	NULL	NULL	NULL	NULL
+ts	NULL	NULL	NULL	NULL	NULL	NULL
+NULL	NULL	NULL	NULL	2.0	NULL	NULL
+
+-- query 12
+-- types	bigint	date	varchar	varchar	uuid	time(6)
+id	d	bytes_hex	fixed_hex	u	tm
+21	2000-02-29	00112233445566778899AABBCCDDEEFF	00112233445566778899AABBCCDDEEFF	00112233-4455-6677-8899-aabbccddeeff	00:00:01.500000
+22	2000-02-29	00112233445566778899AABBCCDDEEFF	00112233445566778899AABBCCDDEEFF	00112233-4455-6677-8899-aabbccddeeff	00:00:01.500000

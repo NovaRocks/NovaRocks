@@ -153,6 +153,7 @@ fn singleton() -> EdgePartitioning {
 
 fn inbound(cut: &OutboundFragmentCut, order: PhysicalOrder) -> InboundFragmentCut {
     InboundFragmentCut {
+        merge_keys: Box::default(),
         edge: cut.edge,
         kind: cut.kind,
         source_fragment: PRODUCER,
@@ -213,6 +214,8 @@ fn relational_stream_has_symmetric_unordered_contracts() {
         }]),
     };
     let cut = OutboundFragmentCut {
+        merge_keys: Box::default(),
+        order: novarocks_physical_plan::ExchangeInputOrder::Unordered,
         edge: STREAM,
         kind: EdgeKind::Stream,
         destination_fragment: CONSUMER,
@@ -281,6 +284,8 @@ fn ordinary_projection(width: usize, positions: &[usize]) -> Arc<FragmentPackage
         })
         .collect();
     let cut = OutboundFragmentCut {
+        merge_keys: Box::default(),
+        order: novarocks_physical_plan::ExchangeInputOrder::Unordered,
         edge: STREAM,
         kind: EdgeKind::Stream,
         destination_fragment: CONSUMER,
@@ -474,6 +479,7 @@ fn position_shard(
             .collect(),
     };
     let cut = InboundFragmentCut {
+        merge_keys: Box::default(),
         edge,
         kind: EdgeKind::ChangeStreamRouter,
         source_fragment: FragmentId::new(3),
@@ -673,6 +679,8 @@ fn compiled_shard_writer(
         FragmentCuts {
             inbound: Box::from([inbound(cut, PhysicalOrder::OrderedPerStream)]),
             outbound: Box::from([OutboundFragmentCut {
+                merge_keys: Box::default(),
+                order: novarocks_physical_plan::ExchangeInputOrder::Unordered,
                 edge: results,
                 kind: EdgeKind::Stream,
                 destination_fragment: FragmentId::new(4),
@@ -725,6 +733,8 @@ fn position_shards_stream_has_symmetric_ordered_contracts() {
         Distribution::Singleton
     });
     let cut = OutboundFragmentCut {
+        merge_keys: Box::default(),
+        order: novarocks_physical_plan::ExchangeInputOrder::OrderedPerStream,
         edge: STREAM,
         kind: EdgeKind::Stream,
         destination_fragment: CONSUMER,

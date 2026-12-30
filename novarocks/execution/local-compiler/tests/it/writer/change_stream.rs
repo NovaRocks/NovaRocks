@@ -148,6 +148,7 @@ fn edge(
     destination_distribution: Distribution,
 ) -> Edge {
     Edge {
+        merge_keys: None,
         id,
         role,
         delivery: DeliveryRequirement::MustDrain,

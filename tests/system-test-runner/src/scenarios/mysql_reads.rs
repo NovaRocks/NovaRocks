@@ -1,0 +1,505 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! One observed read per scan and demand-driven connection shutdown.
+use super::{
+    declarations::{CONNECTOR_FIXTURE, DOCKER_ENVIRONMENT},
+    show_metadata_type_signatures::query,
+};
+use crate::{
+    actors::trino_protocol::TrinoClient,
+    scenario::{
+        Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioFixture,
+        ScenarioLaunchConfig, workspace_root,
+    },
+};
+use anyhow::{Context, Result, ensure};
+use novarocks_cluster_harness::{
+    RoleTarget, TestClusterOwner,
+    mysql::{MySqlBatch, MySqlSide, MySqlTestTls, private_database},
+    preconfigured_catalog::{PreparedRoleCatalogDirectory, RoleCatalogFixture},
+};
+use novarocks_test_functional_catalog::{InputKind, OwnedInput};
+use serde_json::json;
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    time::{Duration, Instant},
+};
+
+#[derive(Default)]
+pub(super) struct Reads<const LINE: u8>(Mutex<Option<Fixture>>);
+
+impl<const LINE: u8> Scenario for Reads<LINE> {
+    fn name(&self) -> &'static str {
+        match LINE {
+            8 => "mysql/reads-8",
+            9 => "mysql/reads-9",
+            _ => unreachable!(),
+        }
+    }
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("mysql")
+    }
+    fn is_explicit_stage(&self) -> bool {
+        true
+    }
+    fn declaration(&self) -> ScenarioDeclaration {
+        let mut declaration = ScenarioDeclaration::container(file!())
+            .with_workers(3)
+            .with_heavy(CONNECTOR_FIXTURE)
+            .with_fixture(ScenarioFixture::Docker)
+            .with_environment(DOCKER_ENVIRONMENT)
+            .with_programs(&["docker"]);
+        for path in [
+            "tests/sql/correctness/mysql/shop.sql",
+            "tests/cluster-harness/src/mysql/tls.rs",
+            "tests/cluster-harness/src/mysql.rs",
+        ] {
+            declaration.owned_inputs.push(OwnedInput {
+                path: path.into(),
+                kind: InputKind::Container,
+            });
+        }
+        declaration
+    }
+    fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
+        let batch = MySqlBatch::start_with_tls(
+            workspace_root()?,
+            root,
+            LINE,
+            &MySqlTestTls::generate()?,
+            deadline
+                .checked_duration_since(Instant::now())
+                .context("startup deadline")?,
+        )?;
+        let fixture = Fixture::new(batch)?;
+        let mut launch = ScenarioLaunchConfig::default();
+        let (user, pass) = MySqlSide::NovaRocks.credentials(true);
+        let catalog = |name: &str, zone: &str, comment: bool| {
+            let mut properties = BTreeMap::from([
+                ("connector.name".into(), "mysql".into()),
+                ("connection-user".into(), user.into()),
+                ("connection-password".into(), pass.into()),
+                (
+                    "connection-url".into(),
+                    format!(
+                        "jdbc:mysql://127.0.0.1:{}/?sslMode=DISABLED&allowPublicKeyRetrieval=true&connectionTimeZone={zone}",
+                        fixture.port
+                    ),
+                ),
+            ]);
+            if comment {
+                properties.insert(
+                    "query.comment-format".into(),
+                    "$QUERY_ID $SOURCE $USER $TRACE_TOKEN".into(),
+                );
+            }
+            RoleCatalogFixture {
+                name: name.into(),
+                trino_compatible: true,
+                extension: None,
+                properties,
+            }
+        };
+        let shared = vec![
+            catalog("live", "UTC", true),
+            catalog("east", "%2B08:00", false),
+        ];
+        let mut all = shared.clone();
+        all.push(catalog("unplaced", "UTC", true));
+        *self.0.lock().unwrap() = Some(fixture);
+        PreparedRoleCatalogDirectory::prepare(&root.join("read-fe"), &all)?
+            .apply_to_overlay(&mut launch.config_overlay, RoleTarget::Fe);
+        for be in 0..3 {
+            PreparedRoleCatalogDirectory::prepare(&root.join(format!("read-be-{be}")), &shared)?
+                .apply_to_overlay(&mut launch.config_overlay, RoleTarget::Be(be));
+        }
+        Ok(launch)
+    }
+    fn run(&self, cx: &mut ScenarioContext) -> Result<()> {
+        let guard = self.0.lock().unwrap();
+        let f = guard.as_ref().unwrap();
+        ensure!(
+            cx.handle().be_count() == 3
+                && f.batch.server_version().starts_with(&format!("{LINE}."))
+        );
+        let client = TrinoClient::new(
+            cx.trino_port(),
+            "reader",
+            cx.deadline(),
+            &cx.scenario_root().join("read-http"),
+        )?
+        .with_session(&[
+            ("x-trino-source", "shop"),
+            ("x-trino-trace-token", "mysql-test"),
+        ]);
+        f.signatures(&client)?;
+        f.observe(&client)?;
+        cx.action("Verified MySQL read identities, types, time zones and data execution counts");
+        f.stream(&client, cx.deadline())?;
+        for mode in [
+            Stop::Before,
+            Stop::During,
+            Stop::Limit,
+            Stop::Disconnect,
+            Stop::Timeout,
+        ] {
+            f.stop(&client, cx.deadline(), mode)?;
+            cx.action(format!("Verified {mode:?} and isolated the next scan"));
+        }
+        Ok(())
+    }
+    fn teardown(&self) -> Result<()> {
+        if let Some(f) = self.0.lock().unwrap().take() {
+            drop(f.runtime);
+            f.batch.close()?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Stop {
+    Before,
+    During,
+    Limit,
+    Disconnect,
+    Timeout,
+}
+
+struct Fixture {
+    batch: MySqlBatch,
+    db: String,
+    runtime: tokio::runtime::Runtime,
+    port: u16,
+    active: Arc<AtomicU64>,
+    bytes: Arc<AtomicU64>,
+    cut: tokio::sync::watch::Sender<u64>,
+}
+
+impl Fixture {
+    fn new(batch: MySqlBatch) -> Result<Self> {
+        let db = private_database();
+        let input = batch.bind(MySqlSide::NovaRocks, Some(&db))?;
+        input.prepare(&format!("CREATE TABLE amounts (amount DECIMAL(40,8)); INSERT INTO amounts VALUES(12),(12.01);
+            CREATE TABLE durations (elapsed TIME NOT NULL); INSERT INTO durations VALUES ('26:00:00');
+            CREATE VIEW clock_read AS SELECT CAST(UNIX_TIMESTAMP('2024-03-01 00:00:00') AS SIGNED) AS epoch, CAST(CONNECTION_ID() AS SIGNED) AS cid;
+            CREATE TABLE seq (id INT PRIMARY KEY);
+            INSERT INTO seq WITH RECURSIVE n AS (SELECT 1 AS i UNION ALL SELECT i+1 FROM n WHERE i<512) SELECT i FROM n;
+            CREATE VIEW chunks AS SELECT id, REPEAT('a',131072) AS body FROM seq;
+            CREATE VIEW blocked AS SELECT id, IF(id=1,IF(GET_LOCK('{db}',120), 'end','timeout'),'next') AS body FROM seq;
+            CREATE VIEW partial_rows AS SELECT id, IF(id<=16,REPEAT('a',131072),IF(GET_LOCK('{db}',120),REPEAT('b',131072),'timeout')) AS body FROM seq;"))?;
+        batch.observe_statements()?;
+        let runtime = tokio::runtime::Runtime::new()?;
+        let listener = runtime.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))?;
+        let port = listener.local_addr()?.port();
+        let active = Arc::new(AtomicU64::default());
+        let bytes = Arc::new(AtomicU64::default());
+        let (cut, watch) = tokio::sync::watch::channel(0);
+        let address = batch.host_address();
+        let open = active.clone();
+        let total = bytes.clone();
+        runtime.spawn(async move {
+            while let Ok((client, _)) = listener.accept().await {
+                let open = open.clone();
+                let total = total.clone();
+                let mut watch = watch.clone();
+                watch.borrow_and_update();
+                open.fetch_add(1, Relaxed);
+                tokio::spawn(async move {
+                    tokio::select! {
+                        _=watch.changed()=>{},
+                        _=relay(client,address,total)=>{},
+                    }
+                    open.fetch_sub(1, Relaxed);
+                });
+            }
+        });
+        Ok(Self {
+            batch,
+            db,
+            runtime,
+            port,
+            active,
+            bytes,
+            cut,
+        })
+    }
+    fn signatures(&self, client: &TrinoClient) -> Result<()> {
+        let capable = client.with_session(&[("x-trino-client-capabilities", "NUMBER")]);
+        for (actor, name) in [(client, "varchar"), (&capable, "number")] {
+            let (cols, rows) = query(
+                actor,
+                &format!(
+                    "SELECT amount, CAST(amount AS VARCHAR) AS txt FROM live.{}.amounts ORDER BY amount",
+                    self.db
+                ),
+            )?;
+            ensure!(cols[0]["typeSignature"] == json!({"rawType":name,"arguments":[]}));
+            ensure!(
+                cols[1]["typeSignature"]
+                    == json!({"rawType":"varchar","arguments":[{"kind":"LONG","value":2147483647}]})
+            );
+            ensure!(rows == [json!(["12", "12"]), json!(["12.01", "12.01"])]);
+        }
+        Ok(())
+    }
+    fn data(&self, table: &str) -> Result<Vec<Vec<String>>> {
+        let name = format!("FROM `{}`.`{table}`", self.db);
+        Ok(self
+            .batch
+            .executed_reads()?
+            .rows
+            .into_iter()
+            .filter(|r| r[1].contains(&name))
+            .collect())
+    }
+    fn observe(&self, actor: &TrinoClient) -> Result<()> {
+        let db = &self.db;
+        let sql = format!("SELECT count(*) FROM live.{db}.durations");
+        query(actor, &format!("EXPLAIN {sql}"))?;
+        ensure!(self.data("durations")?.is_empty());
+        let pages = actor.execute(&sql)?;
+        let id = pages[0].json()?["id"]
+            .as_str()
+            .context("query id")?
+            .to_owned();
+        let mut rows = vec![];
+        for page in pages {
+            let doc = page.assert_success()?;
+            if let Some(data) = doc["data"].as_array() {
+                rows.extend(data.iter().cloned())
+            }
+        }
+        ensure!(rows == [json!([1])]);
+        let log = self.data("durations")?;
+        ensure!(
+            log.len() == 1
+                && log[0][1].contains("1 AS c0")
+                && !log[0][1].contains("elapsed")
+                && log[0][1].ends_with(&format!("/*{id} shop reader mysql-test*/")),
+            "{log:?}"
+        );
+        let mut connections = std::collections::BTreeSet::new();
+        for (catalog, epoch) in [
+            ("east", 1709222400),
+            ("live", 1709251200),
+            ("east", 1709222400),
+        ] {
+            let (_, rows) = query(
+                actor,
+                &format!("SELECT epoch,cid FROM {catalog}.{db}.clock_read"),
+            )?;
+            ensure!(rows.len() == 1 && rows[0][0] == epoch);
+            let log = self.data("clock_read")?;
+            let last = log.last().context("missing clock statement")?;
+            ensure!(rows[0][1].to_string().trim_matches('"') == last[0]);
+            ensure!(connections.insert(last[0].clone()));
+            ensure!(last[1].contains("/*") == (catalog == "live"));
+        }
+        query(actor, &format!("DESCRIBE unplaced.{db}.durations"))?;
+        let failed = actor.execute(&format!("SELECT count(*) FROM unplaced.{db}.durations"))?;
+        let terminal = failed.last().context("missing terminal page")?.json()?;
+        ensure!(terminal["error"].is_object() && self.data("durations")?.len() == 1);
+        Ok(())
+    }
+    fn stream(&self, actor: &TrinoClient, deadline: Instant) -> Result<()> {
+        wait(deadline, || Ok(self.active.load(Relaxed) == 0))?;
+        let baseline = self.bytes.load(Relaxed);
+        let mut page = actor.submit(&format!("SELECT id,body FROM live.{}.chunks", self.db))?;
+        let mut seen = std::collections::BTreeSet::new();
+        loop {
+            let doc = page.assert_success()?;
+            if let Some(rows) = doc["data"].as_array() {
+                for row in rows {
+                    let id = row[0].as_u64().context("missing id")?;
+                    ensure!((1..=512).contains(&id) && seen.insert(id));
+                    ensure!(row[1].as_str().is_some_and(|s| s.len() == 131072));
+                }
+            }
+            let Some(next) = page.next_uri()? else { break };
+            if !seen.is_empty() && seen.len() == doc["data"].as_array().map_or(0, Vec::len) {
+                // Hold the continuation until the relay stops advancing with
+                // an unfinished result. Resume below and verify every row.
+                let mut previous = None;
+                wait(deadline, || {
+                    let current = self.bytes.load(Relaxed);
+                    ensure!(current - baseline < 512 * 131072, "read the entire result");
+                    ensure!(self.active.load(Relaxed) > 0);
+                    Ok(previous.replace(current) == Some(current))
+                })?;
+            }
+            page = actor.get(&next)?;
+        }
+        ensure!(seen.len() == 512 && self.data("chunks")?.len() == 1);
+        Ok(())
+    }
+    fn stop(&self, actor: &TrinoClient, deadline: Instant, mode: Stop) -> Result<()> {
+        use mysql_async::{Conn, OptsBuilder, prelude::Queryable};
+        let (user, password) = MySqlSide::NovaRocks.credentials(false);
+        let opts = OptsBuilder::default()
+            .ip_or_hostname("127.0.0.1")
+            .tcp_port(self.batch.host_address().port())
+            .user(Some(user))
+            .pass(Some(password))
+            .prefer_socket(false);
+        let mut holder = self.runtime.block_on(async {
+            let mut holder = Conn::new(opts).await?;
+            let got: Option<i32> = holder
+                .exec_first("SELECT GET_LOCK(?,0)", (&self.db,))
+                .await?;
+            ensure!(got == Some(1));
+            Ok::<_, anyhow::Error>(holder)
+        })?;
+        let result = self.while_locked(actor, deadline, mode);
+        self.runtime.block_on(async {
+            let released: Option<i32> = holder
+                .exec_first("SELECT RELEASE_LOCK(?)", (&self.db,))
+                .await?;
+            ensure!(released == Some(1));
+            holder.disconnect().await?;
+            Ok::<_, anyhow::Error>(())
+        })?;
+        result?;
+        wait(deadline, || Ok(self.batch.reader_states()?.rows.is_empty()))?;
+        ensure!(
+            query(
+                actor,
+                &format!("SELECT count(*) FROM live.{}.durations", self.db)
+            )?
+            .1 == [json!([1])]
+        );
+        Ok(())
+    }
+    fn while_locked(&self, actor: &TrinoClient, deadline: Instant, mode: Stop) -> Result<()> {
+        let timed = actor.with_session(&[("x-trino-session", "query_max_run_time=5s")]);
+        let actor = if mode == Stop::Timeout { &timed } else { actor };
+        let table = if matches!(mode, Stop::During | Stop::Limit) {
+            "partial_rows"
+        } else {
+            "blocked"
+        };
+        let tail = if mode == Stop::Limit { " LIMIT 1" } else { "" };
+        wait(deadline, || Ok(self.active.load(Relaxed) == 0))?;
+        let start = self.bytes.load(Relaxed);
+        let executions = self.data(table)?.len();
+        let mut page = actor.submit(&format!("SELECT body FROM live.{}.{table}{tail}", self.db))?;
+        // Starting GET is required for some client result producers to advance.
+        while page.assert_success()?["stats"]["state"] == "QUEUED" {
+            page = actor.get(&page.next_uri()?.context("query ended before admission")?)?;
+        }
+        wait(deadline, || {
+            Ok(self
+                .batch
+                .reader_states()?
+                .rows
+                .iter()
+                .any(|r| r[1].eq_ignore_ascii_case("User lock")))
+        })?;
+        if mode == Stop::Disconnect {
+            self.cut.send_modify(|v| *v += 1);
+        }
+        match mode {
+            Stop::Before | Stop::During => {
+                if mode == Stop::During {
+                    while page.assert_success()?["data"]
+                        .as_array()
+                        .is_none_or(Vec::is_empty)
+                    {
+                        page = actor.get(&page.next_uri()?.context("missing first batch")?)?;
+                    }
+                }
+                let cancel = actor.delete(
+                    &page
+                        .next_uri()?
+                        .context("no continuation for cancellation")?,
+                )?;
+                ensure!(cancel.status == 204, "cancel returned {}", cancel.status);
+            }
+            Stop::Limit | Stop::Timeout | Stop::Disconnect => {
+                let mut count = 0;
+                loop {
+                    let doc = page.json()?;
+                    count += doc["data"].as_array().map_or(0, Vec::len);
+                    let Some(next) = page.next_uri()? else {
+                        if mode == Stop::Limit {
+                            page.assert_success()?;
+                            ensure!(count == 1);
+                        } else {
+                            ensure!(doc["error"].is_object() && count == 0);
+                            if mode == Stop::Timeout {
+                                ensure!(
+                                    doc["error"]["errorName"] == "EXCEEDED_TIME_LIMIT",
+                                    "{}",
+                                    doc["error"]
+                                );
+                            }
+                        }
+                        break;
+                    };
+                    page = actor.get(&next)?;
+                }
+            }
+        }
+        wait(deadline, || Ok(self.active.load(Relaxed) == 0))?;
+        ensure!(self.data(table)?.len() == executions + 1);
+        ensure!(
+            self.bytes.load(Relaxed) - start < 512 * 131072,
+            "drained blocked stream"
+        );
+        Ok(())
+    }
+}
+
+fn wait(deadline: Instant, mut ready: impl FnMut() -> Result<bool>) -> Result<()> {
+    while !ready()? {
+        ensure!(Instant::now() < deadline, "MySQL observation deadline");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+// Observe the client's FIN independently of a server still waiting on a lock.
+async fn relay(
+    mut client: tokio::net::TcpStream,
+    address: std::net::SocketAddr,
+    total: Arc<AtomicU64>,
+) -> std::io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut remote = tokio::net::TcpStream::connect(address).await?;
+    let (mut down_read, mut down_write) = client.split();
+    let (mut up_read, mut up_write) = remote.split();
+    let upload = tokio::io::copy(&mut down_read, &mut up_write);
+    tokio::pin!(upload);
+    let mut buf = [0; 16384];
+    loop {
+        tokio::select! {
+            _=&mut upload=>return Ok(()),
+            read=up_read.read(&mut buf)=>{
+                let n=read?;
+                if n==0 {return Ok(())}
+                total.fetch_add(n as u64,Relaxed);
+                down_write.write_all(&buf[..n]).await?;
+            }
+        }
+    }
+}

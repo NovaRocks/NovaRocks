@@ -116,6 +116,8 @@ fn producer_input_with_hash(
             })
             .collect();
         OutboundFragmentCut {
+            merge_keys: Box::default(),
+            order: novarocks_physical_plan::ExchangeInputOrder::Unordered,
             edge: EdgeId::new(edge),
             kind: EdgeKind::CteMulticast(CteDeliveryMode::Coupled),
             destination_fragment: FragmentId::new(consumer),
@@ -254,6 +256,7 @@ fn consumer_input(cut: &OutboundFragmentCut) -> FragmentPackageInput {
         fragment,
         FragmentCuts {
             inbound: Box::from([InboundFragmentCut {
+                merge_keys: Box::default(),
                 order: novarocks_physical_plan::ExchangeInputOrder::Unordered,
                 edge: cut.edge,
                 kind: cut.kind,

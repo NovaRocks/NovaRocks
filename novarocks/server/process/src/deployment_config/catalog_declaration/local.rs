@@ -380,7 +380,11 @@ impl PreparedIcebergDeclaration {
         let can_switch_s3 = self.has_template(S3_ENABLED);
         let can_switch_auth = self.has_template(REST_SECURITY);
         let mut alternatives = Vec::new();
-        for alternate_kind in [IcebergCatalogKind::Hive, IcebergCatalogKind::Rest] {
+        for alternate_kind in [
+            IcebergCatalogKind::Hive,
+            IcebergCatalogKind::Glue,
+            IcebergCatalogKind::Rest,
+        ] {
             if alternate_kind != kind && !can_switch_type {
                 continue;
             }
@@ -389,7 +393,7 @@ impl PreparedIcebergDeclaration {
                     continue;
                 }
                 for alternate_oauth in [false, true] {
-                    if alternate_kind == IcebergCatalogKind::Hive && alternate_oauth {
+                    if alternate_kind != IcebergCatalogKind::Rest && alternate_oauth {
                         continue;
                     }
                     if alternate_kind == IcebergCatalogKind::Rest
@@ -431,6 +435,7 @@ fn profile_id(
         IcebergCatalogKind::Rest if oauth2 => "rest-oauth2",
         IcebergCatalogKind::Rest => "rest",
         IcebergCatalogKind::Hive => "hms",
+        IcebergCatalogKind::Glue => "glue",
     };
     let s3 = if s3_enabled { "-s3" } else { "" };
     let role = match role {

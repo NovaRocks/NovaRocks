@@ -781,6 +781,7 @@ pub fn finish_router_writer_fixture(
             .unwrap();
         union_writer_fragment = Some(local_fragment);
         union_writer_edge = Some(Edge {
+            merge_keys: None,
             role: crate::OutputRole::WriterResults,
             delivery: crate::DeliveryRequirement::MustDrain,
             id: union_edge,
@@ -1022,6 +1023,7 @@ pub fn finish_router_writer_fixture(
         }
     };
     plan.add_edge(Edge {
+        merge_keys: None,
         role: crate::OutputRole::ConnectorRoute {
             target: write_target_ordinal(0),
         },
@@ -1042,6 +1044,7 @@ pub fn finish_router_writer_fixture(
     })
     .unwrap();
     plan.add_edge(Edge {
+        merge_keys: None,
         role: crate::OutputRole::WriterResults,
         delivery: crate::DeliveryRequirement::MustDrain,
         id: finish_edge,
@@ -1070,6 +1073,7 @@ pub fn finish_router_writer_fixture(
     })
     .unwrap();
     plan.add_edge(Edge {
+        merge_keys: None,
         id: summary_edge,
         role: crate::OutputRole::Summary(crate::SummaryKind::WriteCounts),
         delivery: crate::DeliveryRequirement::MustDrain,

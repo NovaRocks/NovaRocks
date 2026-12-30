@@ -34,6 +34,7 @@ pub trait RootInputObservation: Send + Sync {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Position {
+    MergeHead,
     BeforeBlock(usize),
     AcceptedRoot(u64),
     Input(usize),

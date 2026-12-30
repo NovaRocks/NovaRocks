@@ -30,6 +30,25 @@ use super::{
     read_stack::ConnectorReadSchemaCreation,
 };
 
+/// A name in a heterogeneous catalog. Only a readable table can carry an
+/// observation for subsequent column discovery. View visibility does not
+/// imply that the connector can read a view definition.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ListedRelationKind {
+    Table,
+    ForeignTable,
+    View,
+    MaterializedView,
+}
+
+#[derive(Debug)]
+pub struct ListedRelation {
+    pub identity: ConnectorTableIdentity,
+    pub kind: ListedRelationKind,
+    pub columns: Option<super::ConnectorTablePreparation>,
+    pub retention: ValueTypeStorageLifetime,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DiscoveryRelationKind {
     Table,

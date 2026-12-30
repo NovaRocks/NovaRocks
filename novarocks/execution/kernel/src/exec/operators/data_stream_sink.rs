@@ -3007,7 +3007,9 @@ impl DataStreamSinkOperator {
             }
             EdgeSendState::Open => {}
         }
-        let outcome = self.send_group.publish(stream, &pending.payload)?;
+        let outcome = self
+            .send_group
+            .publish(stream, &pending.payload, pending.rows)?;
         if matches!(outcome, GroupPublication::Published) {
             if pending.rows != 0
                 && let Some(measurement) = &self.multicast_measurement

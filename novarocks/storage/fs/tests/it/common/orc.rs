@@ -193,3 +193,23 @@ fn serve(mut socket: std::net::TcpStream, data: &[u8], deny: bool) -> std::ops::
     socket.write_all(&data[range.clone()]).unwrap();
     range
 }
+
+/// Independent (ORC seconds relative to Unix epoch, fraction) and
+/// expected Trino 484 nanoseconds, indexed by physical type ID and row.
+pub fn time_rows(type_id: usize) -> [Option<(i64, u32, i128)>; 8] {
+    let precision = match type_id {
+        1 | 3 => (10_413_792_000, 123_456_000, 10_413_792_000_123_456_000),
+        2 | 4 => (-2, 1, -2_999_999_999),
+        _ => panic!("unexpected timestamp type ID"),
+    };
+    [
+        Some((-1, 0, -1_000_000_000)),
+        Some((-1, 1_000, -1_999_999_000)),
+        None,
+        Some((-1, 1_000_000, -1_999_000_000)),
+        Some((0, 1_000, 1_000)),
+        Some(precision),
+        Some((1_583_650_799, 0, 1_583_650_799_000_000_000)),
+        Some((1_583_650_800, 0, 1_583_650_800_000_000_000)),
+    ]
+}

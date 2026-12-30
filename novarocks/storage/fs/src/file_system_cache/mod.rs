@@ -20,3 +20,4 @@ mod memory;
 mod source;
 pub use memory::{ExpansionPermit, MemoryCatalogStats, MemorySnapshot, MemoryStore};
 pub use source::{MemoryScope, MetadataKey};
+pub mod disk;

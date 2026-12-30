@@ -406,21 +406,15 @@ pub(super) async fn prepare_snapshot_change_with_summary(
         manifests,
     )
     .await?;
-    let snapshot = Snapshot::builder()
-        .with_snapshot_id(snapshot_id)
-        .with_parent_snapshot_id(parent)
-        .with_sequence_number(metadata.next_sequence_number())
-        .with_timestamp_ms(now_ms().max(metadata.last_updated_ms()))
-        .with_manifest_list(list.object.path().to_string())
-        .with_schema_id(metadata.current_schema_id())
-        .with_summary(Summary {
-            operation,
-            additional_properties: properties,
-        });
-    let snapshot = match list.row_range {
-        Some((first, count)) => snapshot.with_row_range(first, count).build(),
-        None => snapshot.build(),
-    };
+    let snapshot = build_snapshot(
+        metadata,
+        snapshot_id,
+        parent,
+        list.object.path().to_owned(),
+        list.row_range,
+        operation,
+        properties,
+    );
     let retention = metadata
         .refs()
         .get(intent.target_ref())
@@ -489,6 +483,53 @@ pub(crate) fn set_physical_rows_after_removal(
         .ok_or_else(|| invalid("Physical data-record total overflow or underflow"))?;
     summary.insert("total-records".into(), total.to_string());
     Ok(())
+}
+
+fn build_snapshot(
+    metadata: &crate::iceberg::spec::TableMetadata,
+    snapshot_id: i64,
+    parent: Option<i64>,
+    manifest_list: String,
+    row_range: Option<(u64, u64)>,
+    operation: Operation,
+    properties: HashMap<String, String>,
+) -> Snapshot {
+    let snapshot = Snapshot::builder()
+        .with_snapshot_id(snapshot_id)
+        .with_parent_snapshot_id(parent)
+        .with_sequence_number(metadata.next_sequence_number())
+        .with_timestamp_ms(now_ms().max(metadata.last_updated_ms()))
+        .with_manifest_list(manifest_list)
+        .with_schema_id(metadata.current_schema_id())
+        .with_summary(Summary {
+            operation,
+            additional_properties: properties,
+        });
+    match row_range {
+        Some((first, count)) => snapshot.with_row_range(first, count).build(),
+        None => snapshot.build(),
+    }
+}
+
+/// An empty CREATE is an append with the same counters and engine stamp as
+/// a sealed, zero-row staged write. No snapshot precedes it.
+pub(crate) fn empty_create_snapshot(
+    metadata: &crate::iceberg::spec::TableMetadata,
+    snapshot_id: i64,
+    manifest_list: String,
+    row_range: Option<(u64, u64)>,
+) -> Snapshot {
+    let properties =
+        finalize_snapshot_summary(compact_append_summary(Default::default()), None, false);
+    build_snapshot(
+        metadata,
+        snapshot_id,
+        None,
+        manifest_list,
+        row_range,
+        Operation::Append,
+        properties,
+    )
 }
 
 pub(crate) fn compact_append_summary(

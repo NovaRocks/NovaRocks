@@ -10,6 +10,7 @@ use novarocks_query::query_control::{
 };
 use novarocks_query_admission::AdmissionConfig;
 
+mod authorization;
 mod operation_access;
 mod planning_limit;
 mod selection;

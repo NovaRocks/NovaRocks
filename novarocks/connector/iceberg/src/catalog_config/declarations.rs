@@ -38,8 +38,7 @@ use super::{
 
 pub const CONNECTOR_NAME: &str = "connector.name";
 pub const CATALOG_TYPE: &str = "iceberg.catalog.type";
-pub const CATALOG_TYPE_GUIDANCE: &str =
-    "requires REST or HIVE_METASTORE; see docs/guides/zh/user-guide/configuration/catalogs.md";
+pub const CATALOG_TYPE_GUIDANCE: &str = "requires REST, GLUE or HIVE_METASTORE; see docs/guides/zh/user-guide/configuration/catalogs.md";
 pub const FS_CACHE_ENABLED: &str = "fs.cache.enabled";
 pub const METADATA_CACHE_ENABLED: &str = "iceberg.metadata-cache.enabled";
 pub const S3_ENABLED: &str = "fs.s3.enabled";
@@ -63,7 +62,8 @@ const OWNER: Component = Component {
 };
 const HMS: &[&str] = &["HIVE_METASTORE"];
 const REST: &[&str] = &["REST"];
-const ALL: &[&str] = &["HIVE_METASTORE", "REST"];
+const GLUE: &[&str] = &["GLUE"];
+const ALL: &[&str] = &["HIVE_METASTORE", "REST", "GLUE"];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CatalogPropertySource {
@@ -138,6 +138,7 @@ enum DigestDefault {
     S3,
     Rest,
     RestOAuth2,
+    Glue,
 }
 
 #[derive(Clone, Copy)]
@@ -324,7 +325,7 @@ const RULES: &[Rule] = rules! {
     CONNECTOR_NAME, ALL, Policy::Required, Required, Role(Both),
         "Literal Iceberg connector name";
     CATALOG_TYPE, ALL, Supported(Enum(ALL)), Required, Role(Both),
-        "Explicit writable REST or read-only Hive Metastore catalog"
+        "Explicit REST, Glue or read-only Hive Metastore catalog"
         => check(Check::CatalogType, Canonicalization::CatalogType);
     S3_ENABLED, ALL, Supported(Boolean), Trino("false"), Role(Both),
         "Enable the S3 filesystem"
@@ -420,6 +421,61 @@ const RULES: &[Rule] = rules! {
         => binding(Binding::OAuth2)
         => canonicalize(Canonicalization::Boolean)
         => digest(DigestDefault::RestOAuth2);
+    "hive.metastore.glue.catalogid", GLUE, Supported(Text), Unavailable, Role(Fe),
+        "Glue Data Catalog ID";
+    "hive.metastore.glue.region", GLUE, Supported(Text), Unavailable, Role(Fe),
+        "Glue service region";
+    "hive.metastore.glue.endpoint-url", GLUE, Supported(Text), Unavailable, Role(Fe),
+        "Glue service endpoint";
+    "hive.metastore.glue.pin-client-to-current-region", GLUE, Supported(Boolean), Trino("false"), Role(Fe),
+        "Resolve the current AWS region when no explicit region is supplied"
+        => canonicalize(Canonicalization::Boolean)
+        => digest(DigestDefault::Glue);
+    "hive.metastore.glue.aws-access-key", GLUE, Supported(Text), Unavailable, Role(Fe),
+        "Coordinator access key for Glue"
+        => sensitive();
+    "hive.metastore.glue.aws-secret-key", GLUE, Supported(Text), Unavailable, Role(Fe),
+        "Coordinator secret key for Glue"
+        => sensitive();
+    "hive.metastore.glue.use-web-identity-token-credentials-provider", GLUE, Supported(Boolean), Trino("false"), Role(Fe),
+        "Use a web identity token for Glue"
+        => canonicalize(Canonicalization::Boolean)
+        => digest(DigestDefault::Glue);
+    "hive.metastore.glue.iam-role", GLUE, Supported(Text), Unavailable, Role(Fe),
+        "IAM role ARN for Glue";
+    "hive.metastore.glue.external-id", GLUE, Supported(Text), Unavailable, Role(Fe),
+        "External ID for the Glue role"
+        => sensitive();
+    "hive.metastore.glue.sts.region", GLUE, Supported(Text), Unavailable, Role(Fe),
+        "Region of STS for Glue";
+    "hive.metastore.glue.sts.endpoint", GLUE, Supported(Text), Unavailable, Role(Fe),
+        "Endpoint of STS for Glue";
+    "hive.metastore.glue.max-connections", GLUE, Supported(Text), Trino("30"), Role(Fe),
+        "Maximum simultaneous Glue calls"
+        => digest(DigestDefault::Glue);
+    "hive.metastore.glue.max-error-retries", GLUE, Supported(Text), Trino("10"), Role(Fe),
+        "Maximum number of Glue attempts including the initial request"
+        => digest(DigestDefault::Glue);
+    "hive.metastore.glue.default-warehouse-dir", GLUE, Supported(Text), Unavailable, Role(Fe),
+        "Fallback warehouse directory for Glue";
+    "iceberg.glue.cache-table-metadata", GLUE, Supported(Boolean), Trino("true"), Role(Fe),
+        "Cache Iceberg column metadata in Glue"
+        => canonicalize(Canonicalization::Boolean)
+        => digest(DigestDefault::Glue);
+    "iceberg.metadata.parallelism", ALL, Supported(Text), Trino("8"), Role(Fe),
+        "Maximum concurrent database listings"
+        => digest(DigestDefault::Always);
+    "iceberg.unique-table-location", ALL, Supported(Boolean), Trino("true"), Role(Fe),
+        "Append a random identifier to generated table locations"
+        => canonicalize(Canonicalization::Boolean)
+        => digest(DigestDefault::Always);
+    "iceberg.max-commit-retry", ALL, Supported(Text), Unavailable, Role(Fe),
+        "Default number of additional Iceberg commit retries";
+    "iceberg.max-previous-versions", ALL, Supported(Text), Unavailable, Role(Fe),
+        "Default retained Iceberg metadata versions";
+    "iceberg.delete-after-commit-enabled", ALL, Supported(Boolean), Unavailable, Role(Fe),
+        "Default cleanup of old metadata after commit"
+        => canonicalize(Canonicalization::Boolean);
     "hive.metastore.uri", HMS, Supported(NonEmptyText), Required, Role(Fe),
         "Hive Metastore Thrift endpoint"
         => requires_hive();
@@ -602,6 +658,7 @@ impl std::error::Error for Rejection {}
 
 fn catalog_kind_label(kind: IcebergCatalogKind) -> &'static str {
     match kind {
+        IcebergCatalogKind::Glue => "GLUE",
         IcebergCatalogKind::Hive => "HIVE_METASTORE",
         IcebergCatalogKind::Rest => "REST",
     }
@@ -614,6 +671,7 @@ fn canonical_catalog_type(value: &str) -> Result<&'static str, Rejection> {
 /// Interpret the catalog type before choosing the role's active Trino profile.
 pub fn catalog_kind(value: Option<&str>) -> Result<IcebergCatalogKind, Rejection> {
     match canonical_catalog_type(value.ok_or(Rejection::RequiresTrinoCatalogType)?)? {
+        "GLUE" => Ok(IcebergCatalogKind::Glue),
         "REST" => Ok(IcebergCatalogKind::Rest),
         "HIVE_METASTORE" => Ok(IcebergCatalogKind::Hive),
         _ => Err(Rejection::RequiresTrinoCatalogType),
@@ -719,6 +777,7 @@ pub fn digest_defaults(
             DigestDefault::Always => true,
             DigestDefault::S3 => s3_enabled,
             DigestDefault::Rest => rest,
+            DigestDefault::Glue => kind == Some(IcebergCatalogKind::Glue),
             DigestDefault::RestOAuth2 => rest && oauth2,
         };
         match (include, row.declaration.default) {

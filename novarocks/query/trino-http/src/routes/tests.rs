@@ -1503,7 +1503,7 @@ async fn first_get_uses_the_original_mapped_user_groups_headers_and_prepared_def
     let original_headers = post.headers().clone();
     let initial = json(router.clone().oneshot(post).await.unwrap()).await;
     assert!(observer.0.lock().unwrap().is_none());
-    std::fs::write(&groups, "operators:alice.smith\n").unwrap();
+    std::fs::write(&groups, "operators:alice.smith\nproxies:delegate\n").unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let current = role
@@ -1548,6 +1548,7 @@ async fn first_get_uses_the_original_mapped_user_groups_headers_and_prepared_def
         Some("alice.smith")
     );
     assert_eq!(first.identity.original_user.as_ref(), "alice.smith");
+    assert_eq!(first.identity.original_groups.as_ref(), ["analysts"]);
     assert_eq!(first.identity.user().as_ref(), "alice.smith");
     assert_eq!(first.identity.groups(), ["analysts"]);
     assert_eq!(first.inputs.source.as_deref(), Some("jdbc#bi.v2"));
@@ -1574,6 +1575,7 @@ async fn first_get_uses_the_original_mapped_user_groups_headers_and_prepared_def
     let allowed = claim(&later).await;
     assert_eq!(allowed.inputs.authenticated_user.as_deref(), Some("proxy"));
     assert_eq!(allowed.identity.original_user.as_ref(), "delegate");
+    assert_eq!(allowed.identity.original_groups.as_ref(), ["proxies"]);
     assert_eq!(allowed.identity.user().as_ref(), "alice.smith");
     assert_eq!(allowed.identity.groups(), ["operators"]);
 

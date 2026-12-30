@@ -228,7 +228,7 @@ async fn catalog_requests_send_raw_json_and_bind_the_exact_encoded_target() {
         )
         .unwrap();
         frozen.validate_descriptor(&descriptor).unwrap();
-        let (route, expectation) = frozen.rest_protocol();
+        let (route, expectation) = frozen.rest_protocol().unwrap();
         let stop = StopSource::new();
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),

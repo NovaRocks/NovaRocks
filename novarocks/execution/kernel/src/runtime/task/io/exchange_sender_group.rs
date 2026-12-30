@@ -369,6 +369,7 @@ impl ExchangeSenderGroup {
         self: &Arc<Self>,
         stream: ExchangeStreamIdentity,
         payload: &ExchangeRetainedPayload,
+        rows: usize,
     ) -> ExecutionResult<GroupPublication> {
         if let Some(failure) = self.failure() {
             return Err(failure);
@@ -381,7 +382,7 @@ impl ExchangeSenderGroup {
             ExchangeStreamSenderStatus::Withdrawn => return Ok(GroupPublication::Withdrawn),
             _ => {}
         }
-        match entry.sender.publish_retained(payload) {
+        match entry.sender.publish_retained(payload, rows) {
             Ok(_) => Ok(GroupPublication::Published),
             Err(ExchangeUnitSenderError::Stopped) => self.stopped_publication(&entry),
             Err(error) => Err(sender_error(error)),
@@ -568,6 +569,15 @@ impl ExchangeFrameTransmitter for MeasuredTransmitter {
         self.inner.exchange_backlog_fits(stream, backlog)
     }
 
+    #[cfg(novarocks_dev_controls)]
+    fn test_send_rows(
+        &self,
+        frame: &super::exchange_unit::ExchangeUnitReceiverFrame,
+        previous: u64,
+        first_rows: u64,
+    ) {
+        self.inner.test_send_rows(frame, previous, first_rows);
+    }
     #[cfg(novarocks_dev_controls)]
     fn test_send_backlog_sealed(
         &self,

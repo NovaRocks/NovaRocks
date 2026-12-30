@@ -245,6 +245,47 @@ def validate_large_reads(records: list, mode: str, artifacts: list) -> dict:
     return cases
 
 
+def validate_orc_scalars(records: list, artifacts: list) -> dict:
+    rows = [r for r in records if r["record"] == "orc-scalars"]
+    cases = {r["case"]: r for r in rows}
+    expected = {"events": ["ORC"], "nano": ["ORC"], "buckets": ["ORC", "ORC"],
+                "mixed": ["ORC", "PARQUET"]}
+    if len(rows) != len(expected) or cases.keys() != expected.keys():
+        raise ValueError("Incomplete ORC scalar matrix")
+    sources = {item["path"]: item for item in artifacts}
+    digests = {
+        "events": "e551572c7cb8e22335ab97f0e468546e740bb12aca51a5dbeaa60aae9325d599",
+        "nano": "c1257654c9540ab55f0c001d84ac57035070ebcc07a1a07cff753955f9346961",
+        "bucket4": "cdafdbd4bf6500b850c33646aa95eeebbfa372aa7818f784753d63a3095c9c4b",
+        "bucket14": "624153bee55397cabc444bf0dd8cfd23318199f6f334c3426047f5a49659dd4e",
+    }
+    for label, case in cases.items():
+        files = case["files"]
+        if not case["snapshot"] or sorted(r["file"]["format"] for r in files) != expected[label]:
+            raise ValueError(f"{label}: missing snapshot or unexpected formats")
+        if label == "buckets" and ({r["bucket"] for r in files} != {4, 14}
+                                   or len({r["manifest"] for r in files}) != 2):
+            raise ValueError("Expected separate manifests for the two writer buckets")
+        for row in files:
+            file = row["file"]
+            source = sources[file["path"]]
+            count = 4 if label in ("events", "nano") else 1
+            if (row["manifest"] not in sources or file["record_count"] != count
+                    or source["size"] != file["file_size"]):
+                raise ValueError(f"{label}: invalid scalar input")
+            key = label
+            if label == "buckets":
+                key = f'bucket{row["bucket"]}'
+                micros = -999999 if row["bucket"] == 14 else 1
+                for name in ("lower_bounds_base64", "upper_bounds_base64"):
+                    raw = base64.b64decode(file[name]["2"], validate=True)
+                    if raw != micros.to_bytes(8, "little", signed=True):
+                        raise ValueError(f"{key}: unexpected writer bound")
+            if label != "mixed" and source["sha256"] != digests[key]:
+                raise ValueError(f"{key}: distinct from Trino 484 writer output")
+    return cases
+
+
 def validate_orc(records: list, artifacts: list) -> dict:
     scans = [r for r in records if r["record"] == "orc-scan"]
     cases = {r["case"]: r for r in scans}
@@ -332,7 +373,7 @@ def validate(log: pathlib.Path, output: pathlib.Path, mode: str,
     if len(names) != len(set(names)):
         raise ValueError("Duplicate case names")
     expected = {f"same_commit_{kind}" for kind in ("position", "equality", "dv")}
-    if mode in LARGE_READ_GROUPS or mode in ("lineage", "manifest-pruning", "orc-scan"):
+    if mode in LARGE_READ_GROUPS or mode in ("lineage", "manifest-pruning", "orc-scan", "orc-scalars"):
         expected = set()
     elif mode == "mutation-seed":
         expected = {"materialization_seed"}
@@ -442,6 +483,8 @@ def validate(log: pathlib.Path, output: pathlib.Path, mode: str,
                "artifacts": artifacts, "registrations": registrations, "endpoint_oracles": endpoints}
     if mode in LARGE_READ_GROUPS:
         receipt["large_reads"] = validate_large_reads(records, mode, artifacts)
+    if mode == "orc-scalars":
+        receipt["orc_scalars"] = validate_orc_scalars(records, artifacts)
     if mode == "orc-scan":
         receipt["orc"] = validate_orc(records, artifacts)
     if mode == "manifest-pruning":
@@ -546,7 +589,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=pathlib.Path)
     parser.add_argument("--output", type=pathlib.Path, required=True)
-    parser.add_argument("--mode", choices=(*LARGE_READ_GROUPS, "orc-scan", "positive", "anomalies", "corpus", "promotion", "projection", "manifest-pruning", "lineage",
+    parser.add_argument("--mode", choices=(*LARGE_READ_GROUPS, "orc-scan", "orc-scalars", "positive", "anomalies", "corpus", "promotion", "projection", "manifest-pruning", "lineage",
                                            "mutation-seed", "mutation-check"), required=True)
     parser.add_argument("--lineage-phase", choices=LINEAGE_PHASES)
     parser.add_argument("--lineage-seed-receipt", type=pathlib.Path)

@@ -76,6 +76,9 @@ pub async fn open_file_reader_async(
 /// Bind physical roots after inspecting the same authorized ORC file.
 /// Direct readers always request positions. Connectors can omit them for
 /// whole-file scans without any consumers of physical row numbers.
+/// Timestamp leaves use Decimal128(38,9) for exact epoch nanoseconds with
+/// Trino 484's negative-second adjustment already applied. Use the original
+/// ORC type ID to distinguish local timestamps from UTC instants.
 pub fn open_orc_footer_read(
     footer: OrcFooterRead,
     projection: FileProjection,

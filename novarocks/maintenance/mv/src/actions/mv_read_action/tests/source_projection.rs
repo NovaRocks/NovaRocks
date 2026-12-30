@@ -1652,9 +1652,17 @@ impl MvStorageObservationPort for SourceFixture {
     ) -> Result<MvSourceBindingObservation, ConnectorError> {
         use novarocks_scalar_types::CanonicalFactWriter;
 
-        assert_eq!(metadata.table.payload().as_ref(), b"original-source-18");
-        let object_id = self.initial_object();
-        let fields = self.observed_source_fields(true);
+        let (initial, snapshot_id) = match metadata.table.payload().as_ref() {
+            b"original-source-18" => (true, 18),
+            b"prepared-source-from-17" => (false, 17),
+            _ => panic!("source binding must use the original pin or a selected snapshot"),
+        };
+        let object_id = if initial {
+            self.initial_object()
+        } else {
+            self.object()
+        };
+        let fields = self.observed_source_fields(initial);
         let mut path_fact = CanonicalFactWriter::new("fixture.mv.source-paths", 1);
         let mut type_fact = CanonicalFactWriter::new("fixture.mv.source-types", 1);
         path_fact.sequence(paths.len());
@@ -1707,7 +1715,7 @@ impl MvStorageObservationPort for SourceFixture {
                     b"old mapping".to_vec()
                 })
             }),
-            endpoint_visibility: MvSourceEndpointVisibility::Unproven { snapshot_id: 18 },
+            endpoint_visibility: MvSourceEndpointVisibility::Unproven { snapshot_id },
         })
     }
 

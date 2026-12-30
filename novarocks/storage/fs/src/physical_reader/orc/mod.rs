@@ -24,6 +24,7 @@ mod input;
 mod present;
 mod projection;
 mod reader;
+mod scalar;
 mod sizing;
 mod streams;
 

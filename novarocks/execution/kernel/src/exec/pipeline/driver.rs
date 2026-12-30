@@ -2459,19 +2459,21 @@ impl Driver {
                 step.next,
                 NextStep::NeedInput | NextStep::Finished | NextStep::Runnable
             );
+        // The original source edge owns input accounting. Merged positions
+        // include OFFSET and exclude rows left unconfirmed in live Units.
+        if e == 0
+            && self.task_input_pipeline
+            && let Some(measurements) = control.execution_measurements()
+            && let Some(rows) = step
+                .merged_input_rows
+                .or_else(|| step.output.as_ref().map(|chunk| chunk.len() as u64))
+        {
+            measurements.record_input_rows(rows);
+        }
         if let Some(chunk) = step.output {
-            // The input pipeline contributes once at its original source
-            // edge. Local continuations and subsequent operator pulls
-            // cannot add those positions again.
             let rows = chunk.len() as u64;
             if let Some(measurement) = &upstream.measurement {
                 measurement.output_rows(rows);
-            }
-            if e == 0
-                && self.task_input_pipeline
-                && let Some(measurements) = control.execution_measurements()
-            {
-                measurements.record_input_rows(rows);
             }
             if self.profiler.is_some() {
                 let counters = &self.operator_counters[upstream_idx];

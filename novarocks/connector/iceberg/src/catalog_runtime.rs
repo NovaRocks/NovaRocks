@@ -33,6 +33,7 @@ use crate::catalog_config::{
 /// client; REST retains only the connector-owned endpoints and their session.
 /// Production has no generic REST SDK facade or second configuration owner.
 pub struct IcebergCatalogClient {
+    pub(crate) glue: Option<Arc<crate::catalog::glue::GlueClient>>,
     hms: Option<Arc<crate::iceberg_catalog_hms::HmsCatalog>>,
     rest_endpoints: Option<Arc<crate::rest_protocol::endpoints::RestEndpoints>>,
     rest_access_delegation: RestAccessDelegationMode,
@@ -312,14 +313,30 @@ pub(crate) async fn build_catalog_client_with_rest_access_delegation(
             )
             .await?;
             Ok(IcebergCatalogClient {
+                glue: None,
                 hms: None,
                 rest_endpoints: Some(endpoints),
                 rest_access_delegation,
             })
         }
+        IcebergCatalogKind::Glue => {
+            let settings = configuration
+                .glue
+                .clone()
+                .ok_or("Glue configuration is missing")?;
+            let glue =
+                crate::catalog::glue::GlueClient::install(settings, binding, runtime).await?;
+            Ok(IcebergCatalogClient {
+                glue: Some(Arc::new(glue)),
+                hms: None,
+                rest_endpoints: None,
+                rest_access_delegation: RestAccessDelegationMode::Static,
+            })
+        }
         IcebergCatalogKind::Hive => {
             let hms = Arc::new(build_hms_catalog(configuration, binding, runtime).await?);
             Ok(IcebergCatalogClient {
+                glue: None,
                 hms: Some(hms),
                 rest_endpoints: None,
                 rest_access_delegation: RestAccessDelegationMode::Static,

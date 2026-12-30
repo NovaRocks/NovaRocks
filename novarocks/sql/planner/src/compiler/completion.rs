@@ -422,6 +422,7 @@ impl ConnectorPredicateOccurrenceId {
 
 #[derive(Clone, PartialEq)]
 pub struct ConnectorReadColumnNeed {
+    pub(super) row_count: bool,
     ordinal: u32,
     relation_column_index: Option<u32>,
     name: Box<str>,
@@ -448,6 +449,7 @@ impl ConnectorReadColumnNeed {
         }
         Ok(Self {
             ordinal,
+            row_count: false,
             relation_column_index: None,
             name,
             engine_type,
@@ -457,6 +459,10 @@ impl ConnectorReadColumnNeed {
 
     pub const fn ordinal(&self) -> u32 {
         self.ordinal
+    }
+
+    pub fn is_row_count(&self) -> bool {
+        self.row_count
     }
 
     /// Position in the original relation, before projection or output aliasing.

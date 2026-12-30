@@ -377,6 +377,7 @@ impl ConnectorTableForeignKeyConstraint {
 /// return [`Self::empty`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorTablePlanningFacts {
+    row_count_column: Option<Arc<str>>,
     column_facts: Vec<ConnectorTableColumnPlanningFact>,
     unique_constraints: Vec<ConnectorTableUniqueConstraint>,
     foreign_key_constraints: Vec<ConnectorTableForeignKeyConstraint>,
@@ -388,6 +389,7 @@ pub struct ConnectorTablePlanningFacts {
 impl Default for ConnectorTablePlanningFacts {
     fn default() -> Self {
         Self {
+            row_count_column: None,
             column_facts: Vec::new(),
             unique_constraints: Vec::new(),
             foreign_key_constraints: Vec::new(),
@@ -397,6 +399,15 @@ impl Default for ConnectorTablePlanningFacts {
 }
 
 impl ConnectorTablePlanningFacts {
+    /// A hidden, non-null INT32 constant for reads which need only row multiplicity.
+    pub fn with_row_count_column(mut self, name: Arc<str>) -> Self {
+        self.row_count_column = Some(name);
+        self
+    }
+    pub fn row_count_column(&self) -> Option<&Arc<str>> {
+        self.row_count_column.as_ref()
+    }
+
     pub fn empty() -> Self {
         Self::default()
     }
@@ -449,6 +460,7 @@ impl ConnectorTablePlanningFacts {
         }
 
         Ok(Self {
+            row_count_column: None,
             column_facts,
             unique_constraints,
             foreign_key_constraints,

@@ -182,7 +182,11 @@ impl Context<'_> {
                 for &(from, to) in &edge.destination.receive_mapping {
                     desc.assignment(self.symbol(to)?, self.symbols.name(source, from)?);
                 }
-                "RemoteSource"
+                if edge.merge_keys.is_some() {
+                    "RemoteMerge"
+                } else {
+                    "RemoteSource"
+                }
             }
             NodeKind::LocalExchange(exchange) => {
                 desc.put(

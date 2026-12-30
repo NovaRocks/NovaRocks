@@ -476,8 +476,14 @@ impl RoleAuthentication {
                 *echo = Some(&mapped_user)
             }
         }
-        let user = requested.unwrap_or(&mapped_user);
-        let original = original.unwrap_or(user);
+        let user = requested
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&mapped_user);
+        let original = original
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(user);
         let group_snapshot = self.config.group_snapshot(&self.files).await?;
         let subject = |name: &str| {
             group_snapshot
@@ -501,15 +507,19 @@ impl RoleAuthentication {
             user: name.into(),
         };
         check(&mapped, set(original)).await?;
-        if original != mapped_user {
+        let actor = if original != mapped_user {
             check(&mapped, SystemAction::Impersonate(original.into())).await?;
-        }
-        if original != user {
-            let actor = subject(original)?;
+            subject(original)?
+        } else {
+            mapped
+        };
+        let effective = if original != user {
             check(&actor, set(user)).await?;
             check(&actor, SystemAction::Impersonate(user.into())).await?;
-        }
-        let effective = subject(user)?;
+            subject(user)?
+        } else {
+            actor.clone()
+        };
         match purpose {
             IdentityUse::Statement => {}
             IdentityUse::ManagementRead => {
@@ -523,6 +533,7 @@ impl RoleAuthentication {
         Ok(RequestIdentity {
             principal: principal.into(),
             original_user: original.into(),
+            original_groups: actor.groups().into(),
             user: user.into(),
             mapped_user,
             groups,

@@ -411,3 +411,25 @@ SHOW SESSION LIKE 'task!_concurrency' ESCAPE '!';
 -- @skip_result_check=true
 -- @result_contains=max_drivers_per_task			integer
 SHOW SESSION LIKE 'max!_drivers!_per!_task' ESCAPE '!';
+
+-- query 94
+-- @skip_result_check=true
+-- @result_not_contains=use_partial_topn
+SHOW SESSION LIKE 'use!_partial!_topn' ESCAPE '!';
+
+-- query 95
+SET SESSION use_partial_topn = false;
+
+-- query 96
+-- @skip_result_check=true
+-- @result_not_contains=use_partial_topn
+SHOW SESSION LIKE 'use!_partial!_topn' ESCAPE '!';
+
+-- query 97
+-- @expect_update_count=NULL
+RESET SESSION use_partial_topn;
+
+-- query 98
+-- @skip_result_check=true
+-- @result_not_contains=use_partial_topn
+SHOW SESSION LIKE 'use!_partial!_topn' ESCAPE '!';

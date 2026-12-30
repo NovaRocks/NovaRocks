@@ -65,6 +65,13 @@ const fn clamp_counter(value: u64) -> i64 {
 const SCAN_CONJUNCT_INPUT_ROWS: &str = "ScanConjunctInputRows";
 const SCAN_CONJUNCT_OUTPUT_ROWS: &str = "ScanConjunctOutputRows";
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct OperatorPeak {
+    node: i32,
+    remote_source: bool,
+    bytes: u64,
+}
+
 /// One runtime profile tree together with the fragment its facts belong to.
 ///
 /// The sealed FragmentId travels beside the tree. Plan node IDs are local to
@@ -82,7 +89,7 @@ pub struct FragmentProfileTree {
     tree: RuntimeProfileTree,
     // FinalTaskInfo carries unsigned peaks. Preserve their full range and
     // original node identity outside the signed diagnostic counter tree.
-    operator_peaks: Vec<(i32, u64)>,
+    operator_peaks: Vec<OperatorPeak>,
 }
 
 impl FragmentProfileTree {
@@ -268,9 +275,6 @@ impl ProfileTerminalBuilder {
         let inputs = self.inputs.entry(fragment_id).or_default();
         inputs.tasks += 1;
         inputs.truncated |= info.operator_stats_truncated();
-        if info.operator_stats().is_empty() && !info.operator_stats_truncated() {
-            return Ok(());
-        }
         let identity = info.key().identity();
         let task = RuntimeProfile::new(format!(
             "Task (stage={} task={})",
@@ -294,7 +298,11 @@ impl ProfileTerminalBuilder {
                 .or_default()
                 .record(statistics);
             if let Some(peak) = statistics.peak_memory_bytes() {
-                operator_peaks.push((statistics.plan_node_id(), peak));
+                operator_peaks.push(OperatorPeak {
+                    node: statistics.plan_node_id(),
+                    remote_source: statistics.operator().as_str() == "remoteSource",
+                    bytes: peak,
+                });
             }
             // The plan node id travels in the name because that is where every
             // reader of these trees already looks for it: `ProfileNode.node_id`
@@ -786,6 +794,53 @@ pub(crate) fn collect_actuals_by_plan_node_id_from_profile_trees(
     actuals
 }
 
+/// The physical edge supplies the receiver identity. One original Task
+/// contributes one record, even when its final report was incomplete.
+pub(crate) fn collect_merge_tasks(
+    profiles: &[FragmentProfileTree],
+    fragment: FragmentId,
+    node: i32,
+) -> Vec<novarocks_sql::compiler::SqlExplainMergeTask> {
+    let label = format!("remoteSource (plan_node_id={node})");
+    profiles
+        .iter()
+        .filter(|p| p.fragment_id() == Some(fragment))
+        .map(|p| {
+            let root = &p.tree.root;
+            let operator = root.children.iter().find(|op| op.name == label);
+            let counter = |group: &str, name: &str| {
+                let group = operator?
+                    .children
+                    .iter()
+                    .find(|child| child.name == group)?;
+                observed_profile_counter(group, name)
+            };
+            novarocks_sql::compiler::SqlExplainMergeTask {
+                scope: root.name.clone(),
+                received: counter(OPERATOR_COUNTERS, "receivedRows"),
+                merged: counter(OPERATOR_COUNTERS, "mergedRows"),
+                skipped: counter(OPERATOR_COUNTERS, "skippedRows"),
+                output: counter(COMMON_METRICS, TASK_OPERATOR_OUTPUT_ROWS),
+                time_ns: counter(COMMON_METRICS, TASK_OPERATOR_TOTAL_TIME),
+                peak_bytes: operator.and_then(|_| {
+                    p.operator_peaks
+                        .iter()
+                        .find(|peak| peak.node == node && peak.remote_source)
+                        .map(|peak| peak.bytes)
+                }),
+                counters_truncated: counter(OPERATOR_COUNTERS, OPERATOR_COUNTERS_TRUNCATED)
+                    .is_some_and(|v| v != 0),
+                operators_truncated: root
+                    .children
+                    .iter()
+                    .find(|child| child.name == COMMON_METRICS)
+                    .and_then(|group| observed_profile_counter(group, OPERATOR_STATS_TRUNCATED))
+                    .is_some_and(|v| v != 0),
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn collect_per_fragment_actuals(
     profiles: &[FragmentProfileTree],
 ) -> HashMap<FragmentId, HashMap<i32, ActualMetrics>> {
@@ -796,9 +851,9 @@ pub(crate) fn collect_per_fragment_actuals(
         {
             let nodes = actuals.entry(fragment_id).or_default();
             collect_tree_rec(&profile.tree.root, nodes);
-            for &(node, peak) in &profile.operator_peaks {
-                if let Some(metrics) = nodes.get_mut(&node) {
-                    metrics.peak_mem_bytes = metrics.peak_mem_bytes.max(Some(peak));
+            for peak in &profile.operator_peaks {
+                if let Some(metrics) = nodes.get_mut(&peak.node) {
+                    metrics.peak_mem_bytes = metrics.peak_mem_bytes.max(Some(peak.bytes));
                 }
             }
         }
@@ -1004,6 +1059,10 @@ pub(crate) fn collect_per_fragment_profile_summaries(
 // to an operator counter. Keep its diagnostic node without treating absence
 // as an observed zero-time fragment in either summary projection.
 fn profile_tree_has_runtime_statistics(tree: &RuntimeProfileTree) -> bool {
+    // An empty operator inventory still identifies an expected Task.
+    if tree.root.children.is_empty() && tree.root.counters.is_empty() {
+        return false;
+    }
     !tree
         .root
         .children

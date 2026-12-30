@@ -60,6 +60,7 @@ impl IcebergDataPageSource {
         }
         let schema = orc_file_schema(footer.facts())?;
         let binding = bind_orc_columns(IcebergSchemaBindingRequest {
+            table_version: self.table_version,
             table_schema: &self.table_schema,
             file_schema: &schema,
             name_mapping: self.name_mapping.clone(),

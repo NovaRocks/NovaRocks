@@ -425,7 +425,28 @@ impl<'a> SearchContext<'a> {
                     stats_input: Some(&self.stats_input),
                     options: &self.cost_options,
                 };
-                let operator_estimate = compute_cost_estimate(&cost_input).sanitized();
+                let operator_estimate = if let super::operator::Operator::PhysicalTopN(topn) =
+                    &expr.op
+                    && let [child] = child_outputs.as_slice()
+                {
+                    use super::operator::TopNPhase;
+                    match (&child.distribution, &topn.phase, topn.is_split) {
+                        // The child already priced one complete heap on the
+                        // singleton. There is no ordered transfer or merge.
+                        (DistributionSpec::Gather, TopNPhase::Final, true) => {
+                            CostEstimate::default()
+                        }
+                        (DistributionSpec::Gather, _, _) | (_, TopNPhase::Partial, true) => {
+                            compute_cost_estimate(&cost_input)
+                        }
+                        _ => {
+                            super::cost::distributed_topn_cost(&cost_input, topn, memo.topn_workers)
+                        }
+                    }
+                } else {
+                    compute_cost_estimate(&cost_input)
+                }
+                .sanitized();
                 let operator_cumulative_cost =
                     child_cost_estimate.add_sanitized(&operator_estimate);
                 let mut candidate_estimate = operator_cumulative_cost.clone();
