@@ -22,8 +22,8 @@ id	v
 -- types	varchar	bigint
 metric_name	metric_value
 processed_manifests_count	0
-active_files_count	3
-scanned_files_count	3
+active_files_count	2
+scanned_files_count	2
 deleted_files_count	0
 deleted_bytes	0
 

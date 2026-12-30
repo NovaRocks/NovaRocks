@@ -60,159 +60,154 @@ ALTER SCHEMA reject_ice.reject_ns RENAME TO next_ns;
 -- query 10
 -- @non_trino=Trino refuses this with TABLE_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-COMMENT ON COLUMN reject_ice.reject_ns.t.id IS NULL;
-
--- query 11
--- @non_trino=Trino refuses this with TABLE_NOT_FOUND.
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 COMMENT ON VIEW reject_ice.reject_ns.v IS 'note';
 
--- query 12
+-- query 11
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
 COMMENT ON MATERIALIZED VIEW reject_ice.reject_ns.mv 'note';
 
--- query 13
+-- query 12
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
 COMMENT ON COLUMN reject_ice.reject_ns.t.id IS 42;
 
--- query 14
+-- query 13
 -- @non_trino=Trino looks up the missing source before checking the cross-catalog rename.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 ALTER TABLE reject_ice.reject_ns.t RENAME TO other_ice.reject_ns.t2;
 
--- query 15
+-- query 14
 -- @non_trino=Trino refuses this with TABLE_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 ALTER TABLE reject_ice.reject_ns.t ALTER COLUMN id SET DEFAULT 1;
 
--- query 16
+-- query 15
 -- @non_trino=Trino refuses this with TABLE_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 ALTER TABLE reject_ice.reject_ns.t ALTER COLUMN id DROP DEFAULT;
 
--- query 17
+-- query 16
 -- @non_trino=Trino refuses this with CATALOG_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 ALTER TABLE reject_ice.reject_ns.t SET AUTHORIZATION ROLE reader;
 
--- query 18
+-- query 17
 -- @non_trino=Trino refuses this with MISSING_SCHEMA_NAME.
 -- @expect_trino_error=INVALID_GRACE_PERIOD,USER_ERROR
 CREATE MATERIALIZED VIEW reject_mv GRACE PERIOD INTERVAL - '1' DAY AS SELECT 1 AS x;
 
--- query 19
+-- query 18
 -- @non_trino=Trino refuses this with MISSING_SCHEMA_NAME.
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 CREATE MATERIALIZED VIEW reject_mv GRACE PERIOD INTERVAL '1' MONTH WHEN STALE FAIL AS SELECT 1 AS x;
 
--- query 20
+-- query 19
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
 CREATE MATERIALIZED VIEW reject_mv COMMENT 42 AS SELECT 1 AS x;
 
--- query 21
+-- query 20
 -- @non_trino=Trino refuses this with MISSING_SCHEMA_NAME.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 CREATE VIEW reject_view WITH (a = DEFAULT) AS SELECT 1 AS x;
 
--- query 22
+-- query 21
 -- @expect_trino_error=MISSING_SCHEMA_NAME,USER_ERROR
 -- @expect_error=[sql.admit.mv_rename_missing_schema] Schema must be specified when session schema is not set
 ALTER MATERIALIZED VIEW IF EXISTS reject_mv RENAME TO reject_mv2;
 
--- query 23
+-- query 22
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
 ALTER MATERIALIZED VIEW reject_mv EXECUTE optimize WHERE;
 
--- query 24
+-- query 23
 -- @non_trino=Trino refuses this with MISSING_SCHEMA_NAME.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 ALTER VIEW v RENAME TO w;
 
--- query 25
+-- query 24
 -- @non_trino=Trino refuses this with MISSING_SCHEMA_NAME.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 ALTER VIEW v REFRESH;
 
--- query 26
+-- query 25
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 CREATE OR REPLACE FUNCTION f(x bigint) RETURNS bigint RETURN x;
 
--- query 27
+-- query 26
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 DROP FUNCTION IF EXISTS f(x bigint);
 
--- query 28
+-- query 27
 -- @non_trino=Trino refuses this with TABLE_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 CREATE BRANCH dev IN TABLE reject_ice.reject_ns.t FROM work;
 
--- query 29
+-- query 28
 -- @non_trino=Trino refuses this with TABLE_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 ALTER BRANCH work IN TABLE reject_ice.reject_ns.t FAST FORWARD TO dev;
 
--- query 30
+-- query 29
 -- @non_trino=Trino refuses this with CATALOG_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SHOW BRANCHES FROM TABLE reject_ice.reject_ns.t;
 
--- query 31
+-- query 30
 -- @non_trino=Trino refuses this with CATALOG_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 CREATE ROLE reader WITH ADMIN CURRENT_USER IN reject_ice;
 
--- query 32
+-- query 31
 -- @non_trino=Trino refuses this with CATALOG_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 DROP ROLE IF EXISTS reader IN reject_ice;
 
--- query 33
+-- query 32
 -- @non_trino=Trino refuses this with ROLE_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 GRANT r TO USER u;
 
--- query 34
+-- query 33
 -- @non_trino=Trino refuses this with TABLE_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 GRANT SELECT ON TABLE reject_ice.reject_ns.t TO USER u;
 
--- query 35
+-- query 34
 -- @non_trino=Trino refuses this with ROLE_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 REVOKE r FROM USER u;
 
--- query 36
+-- query 35
 -- @non_trino=Trino refuses this with TABLE_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 REVOKE SELECT ON TABLE reject_ice.reject_ns.t FROM USER u;
 
--- query 37
+-- query 36
 -- @non_trino=Trino refuses this with TABLE_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 DENY SELECT ON TABLE reject_ice.reject_ns.t TO USER u;
 
--- query 38
+-- query 37
 -- @non_trino=Trino refuses this with TABLE_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SHOW GRANTS ON TABLE reject_ice.reject_ns.t;
 
--- query 39
+-- query 38
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 EXPLAIN (FORMAT GRAPHVIZ) SELECT 1 AS answer;
 
--- query 40
+-- query 39
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 EXPLAIN (FORMAT JSON) INSERT INTO t SELECT 1 AS answer;
 
--- query 41
+-- query 40
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 EXPLAIN (TYPE VALIDATE) DROP TABLE t;
 
--- query 42
+-- query 41
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 EXPLAIN (TYPE IO, FORMAT GRAPHVIZ) SELECT 1 AS answer;
 
--- query 43
+-- query 42
 -- @expect_trino_error=MISSING_CATALOG_NAME,USER_ERROR
 -- @expect_error=[sql.admit.mv_rename_missing_catalog] Catalog must be specified when session catalog is not set
 ALTER MATERIALIZED VIEW IF EXISTS reject_ns.reject_mv RENAME TO reject_mv2;

@@ -104,6 +104,11 @@ CREATE TABLE p14_bad_table (n mystery);
 SELECT * FROM p14_bad_table;
 
 -- query 22
+-- @non_trino=Trino supports removing the table comment. NovaRocks Iceberg rejects it after catalog binding.
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+COMMENT ON TABLE p14_source IS NULL;
+
+-- query 23
 -- @skip_result_check=true
 -- @cleanup=true
 DROP MATERIALIZED VIEW IF EXISTS ice_rest.p14_reject_${uuid0}.p14_bad_mv;

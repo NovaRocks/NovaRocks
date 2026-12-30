@@ -72,7 +72,13 @@ SELECT id, v FROM ice_rest.${case_db}.orphan_gc_disabled FOR VERSION AS OF 'befo
 
 -- query 10
 -- @skip_result_check=true
-CREATE TABLE ice_rest.${case_db}.empty_v2 (id INT) WITH (format_version = 2);
+-- Pin the location so the REST catalog stages one metadata JSON file
+-- and the empty creation snapshot has one manifest list and no manifests.
+CREATE TABLE ice_rest.${case_db}.empty_v2 (id INT)
+WITH (
+    format_version = 2,
+    location = '${iceberg_rest_warehouse}/${case_db}/empty_v2'
+);
 
 -- query 11
 ALTER TABLE ice_rest.${case_db}.empty_v2 EXECUTE remove_orphan_files(retention_threshold => '0s');
