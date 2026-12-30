@@ -48,14 +48,24 @@ async fn manifests_without_a_matching_file_give_way_between_polls() {
     for manifest in 0..MANIFESTS {
         probe.release(manifest);
     }
-    let _all = futures::future::join_all((0..MANIFESTS).map(|_| jobs.claim())).await;
-    settle().await;
+    // Decode returns its slot before the async job publishes its result.
+    // Requeue those exact results and wait for every join to be observable
+    // before measuring the poll budget, independent of blocking-pool timing.
+    let completed = std::mem::take(&mut source.running).join_all().await;
+    assert_eq!(completed.len(), MANIFESTS);
+    let handles: Vec<_> = completed
+        .into_iter()
+        .map(|result| source.running.spawn(std::future::ready(result)))
+        .collect();
+    while handles.iter().any(|task| !task.is_finished()) {
+        tokio::task::yield_now().await;
+    }
 
     let wakes = Arc::new(Wakes::default());
     let waker = Waker::from(Arc::clone(&wakes));
     let mut cx = Context::from_waker(&waker);
     for poll in 1..=2 {
-        settle().await;
+        tokio::task::yield_now().await;
         assert!(
             source
                 .poll_next_batch(&mut cx, 256, &everything)
@@ -63,7 +73,7 @@ async fn manifests_without_a_matching_file_give_way_between_polls() {
         );
         assert_eq!(wakes.0.load(Ordering::SeqCst), poll);
     }
-    settle().await;
+    tokio::task::yield_now().await;
     let Poll::Ready(Ok(last)) = source.poll_next_batch(&mut cx, 256, &everything) else {
         panic!("the last manifest ended before this poll");
     };

@@ -53,11 +53,17 @@ use crate::catalog::{CatalogTableName, SnapshotLoading};
 use crate::document_storage::observation::committed_version_from_metadata;
 use crate::iceberg::puffin::APACHE_DATASKETCHES_THETA_V1;
 use crate::iceberg::spec::Type;
-use crate::manifest::{DataFileWithStats, extract_data_files_with_requested_average_sizes_at};
+#[cfg(test)]
+use crate::manifest::DataFileWithStats;
+use crate::manifest::{StatisticsFile, extract_data_files_with_requested_average_sizes_at};
+use crate::read_model::IcebergDataFileMetadata;
+#[path = "statistics/temporal_bounds.rs"]
+mod temporal_bounds;
 use crate::metadata::{IcebergMetadata, IcebergTablePayload};
 use crate::read_snapshot::ObservationSource;
 use crate::statistics_ancestry::{AncestorNdvObservation, observe_ancestor_ndv_from_metadata};
 use crate::statistics_codec::{statistics_data_version, statistics_metric_column};
+use temporal_bounds::TemporalTarget;
 #[path = "statistics/async_publication.rs"]
 mod async_publication;
 #[path = "statistics/publication.rs"]
@@ -439,6 +445,7 @@ pub(crate) fn original_statistics_pin<'a>(
 /// Only the file facts needed by table statistics; a scoped read borrows its
 /// original read snapshot instead of cloning the scan/delete graph.
 trait StatisticsFileFacts {
+    fn manifest(&self) -> &IcebergDataFileMetadata;
     fn file_size(&self) -> i64;
     fn record_count(&self) -> Option<i64>;
     fn stats(&self) -> Option<&HashMap<String, crate::scan_model::IcebergColumnStats>>;
@@ -446,27 +453,33 @@ trait StatisticsFileFacts {
     fn partition_spec_id(&self) -> Option<i32>;
     fn partition_values(&self) -> Option<&crate::iceberg::spec::Struct>;
 }
-impl StatisticsFileFacts for DataFileWithStats {
+impl StatisticsFileFacts for StatisticsFile {
+    fn manifest(&self) -> &IcebergDataFileMetadata {
+        &self.manifest
+    }
     fn file_size(&self) -> i64 {
-        self.size
+        self.stats.size
     }
     fn record_count(&self) -> Option<i64> {
-        self.record_count
+        self.stats.record_count
     }
     fn stats(&self) -> Option<&HashMap<String, crate::scan_model::IcebergColumnStats>> {
-        self.column_stats.as_ref()
+        self.stats.column_stats.as_ref()
     }
     fn has_deletes(&self) -> bool {
-        !self.delete_files.is_empty()
+        !self.stats.delete_files.is_empty()
     }
     fn partition_spec_id(&self) -> Option<i32> {
-        self.partition_spec_id
+        self.stats.partition_spec_id
     }
     fn partition_values(&self) -> Option<&crate::iceberg::spec::Struct> {
-        self.partition_values.as_ref()
+        self.stats.partition_values.as_ref()
     }
 }
 impl StatisticsFileFacts for crate::read_model::IcebergReadFile {
+    fn manifest(&self) -> &IcebergDataFileMetadata {
+        &self.manifest
+    }
     fn file_size(&self) -> i64 {
         self.size
     }
@@ -561,7 +574,18 @@ fn project_statistics_evidence<F: StatisticsFileFacts>(
     let data_types = arrow_schema
         .fields()
         .iter()
-        .map(|field| (field.name().to_ascii_lowercase(), field.data_type().clone()))
+        .zip(schema.as_struct().fields())
+        .map(|(field, target)| {
+            let kind = target
+                .field_type
+                .as_primitive_type()
+                .and_then(|ty| TemporalTarget::new(metadata, ty))
+                .map_or_else(
+                    || BoundTarget::Scalar(field.data_type().clone()),
+                    BoundTarget::Temporal,
+                );
+            (field.name().to_ascii_lowercase(), kind)
+        })
         .collect::<HashMap<_, _>>();
     // Two independent questions that used to share one boolean. Whether the
     // manifest accounts for every row is a coverage fact; whether delete
@@ -588,10 +612,10 @@ fn project_statistics_evidence<F: StatisticsFileFacts>(
                 field_ids,
                 has_deletes,
                 expected,
-            );
-            (metric, state)
+            )?;
+            Ok((metric, state))
         })
-        .collect();
+        .collect::<Result<_, ConnectorError>>()?;
 
     let row_count_ceiling = row_count_ceiling(&metrics);
     for metric in request.metrics.metrics() {
@@ -1392,14 +1416,19 @@ fn pinned_data_version(
     ))
 }
 
+enum BoundTarget<'a> {
+    Scalar(DataType),
+    Temporal(TemporalTarget<'a>),
+}
+
 fn manifest_metric<F: StatisticsFileFacts>(
     metric: &StatisticsMetric,
     files: &[IndexedFile<'_, F>],
-    data_types: &HashMap<String, DataType>,
+    data_types: &HashMap<String, BoundTarget<'_>>,
     field_ids: &HashMap<String, i32>,
     has_deletes: bool,
     basis_version: &StatisticsDataVersion,
-) -> StatisticsMetricState {
+) -> Result<StatisticsMetricState, ConnectorError> {
     // Every manifest-derived value is measured on the queried snapshot itself;
     // only the numeric direction varies.
     let available = |value: StatisticsMetricValue| {
@@ -1410,7 +1439,7 @@ fn manifest_metric<F: StatisticsFileFacts>(
             manifest_numeric_nature(metric, has_deletes),
         ))
     };
-    match metric {
+    Ok(match metric {
         StatisticsMetric::DataFileBytes => files
             .iter()
             .try_fold(0_u64, |total, file| {
@@ -1429,7 +1458,7 @@ fn manifest_metric<F: StatisticsFileFacts>(
             .unwrap_or_else(|| incomplete("Iceberg manifest does not report every row count")),
         StatisticsMetric::NullCount { column } => {
             let Some(&field_id) = field_ids.get(&column.to_ascii_lowercase()) else {
-                return missing_column(column);
+                return Ok(missing_column(column));
             };
             files
                 .iter()
@@ -1454,7 +1483,7 @@ fn manifest_metric<F: StatisticsFileFacts>(
         }
         StatisticsMetric::AverageSize { column } => {
             let Some(&field_id) = field_ids.get(&column.to_ascii_lowercase()) else {
-                return missing_column(column);
+                return Ok(missing_column(column));
             };
             let total_rows = files.iter().try_fold(0_u64, |total, file| {
                 total.checked_add(u64::try_from(file.facts.record_count()?).ok()?)
@@ -1476,33 +1505,40 @@ fn manifest_metric<F: StatisticsFileFacts>(
             let name = column.to_ascii_lowercase();
             let (Some(data_type), Some(&field_id)) = (data_types.get(&name), field_ids.get(&name))
             else {
-                return missing_column(column);
+                return Ok(missing_column(column));
             };
-            let mut values = files.iter().map(|file| {
-                let stats = file.column_stats(field_id)?;
-                let bytes = if lower {
-                    stats.lower_bound.as_deref()?
-                } else {
-                    stats.upper_bound.as_deref()?
+            let mut reduced = None;
+            for file in files {
+                let value = match data_type {
+                    BoundTarget::Temporal(target) => target
+                        .file_bound(file.facts, field_id, lower)?
+                        .map(StatisticsMetricValue::I64),
+                    BoundTarget::Scalar(ty) => file.column_stats(field_id).and_then(|stats| {
+                        let bytes = if lower {
+                            stats.lower_bound.as_deref()?
+                        } else {
+                            stats.upper_bound.as_deref()?
+                        };
+                        decode_bound(bytes, ty)
+                    }),
                 };
-                decode_bound(bytes, data_type)
-            });
-            let reduced = values.try_fold(None, |state, value| match (state, value) {
-                (None, Some(value)) => Some(Some(value)),
-                (Some(current), Some(value)) => compare_bound(current, value, lower).map(Some),
-                _ => None,
-            });
-            match reduced.flatten() {
-                Some(value) => available(value),
-                None => missing_column(column),
+                reduced = match (reduced, value) {
+                    (None, Some(value)) => Some(value),
+                    (Some(current), Some(value)) => compare_bound(current, value, lower),
+                    _ => None,
+                };
+                if reduced.is_none() {
+                    return Ok(missing_column(column));
+                }
             }
+            reduced.map_or_else(|| missing_column(column), available)
         }
         // NDV is never manifest-derivable; it comes from Puffin, possibly from
         // an ancestor snapshot, and is assembled by the caller.
         StatisticsMetric::ThetaNdv { .. } => {
             incomplete("Iceberg NDV is resolved from Puffin, not from the manifest")
         }
-    }
+    })
 }
 
 fn decode_bound(bytes: &[u8], data_type: &DataType) -> Option<StatisticsMetricValue> {
@@ -1512,20 +1548,12 @@ fn decode_bound(bytes: &[u8], data_type: &DataType) -> Option<StatisticsMetricVa
             [1] => Some(StatisticsMetricValue::I64(1)),
             _ => None,
         },
-        DataType::Int8
-        | DataType::Int16
-        | DataType::Int32
-        | DataType::Date32
-        | DataType::Time32(_) => Some(StatisticsMetricValue::I64(i64::from(i32::from_le_bytes(
-            bytes.try_into().ok()?,
-        )))),
-        DataType::Int64
-        | DataType::Date64
-        | DataType::Timestamp(_, _)
-        | DataType::Time64(_)
-        | DataType::Duration(_) => Some(StatisticsMetricValue::I64(i64::from_le_bytes(
-            bytes.try_into().ok()?,
-        ))),
+        DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Time32(_) => Some(
+            StatisticsMetricValue::I64(i64::from(i32::from_le_bytes(bytes.try_into().ok()?))),
+        ),
+        DataType::Int64 | DataType::Date64 | DataType::Time64(_) | DataType::Duration(_) => Some(
+            StatisticsMetricValue::I64(i64::from_le_bytes(bytes.try_into().ok()?)),
+        ),
         DataType::Float32 => Some(StatisticsMetricValue::F64(f64::from(f32::from_le_bytes(
             bytes.try_into().ok()?,
         )))),
@@ -1633,6 +1661,23 @@ fn future3_bytes<A, B, C, F: std::future::Future>(_: fn(A, B, C) -> F) -> usize 
 }
 
 #[cfg(test)]
+fn file_with_empty_manifest(stats: DataFileWithStats) -> StatisticsFile {
+    StatisticsFile {
+        stats,
+        manifest: Arc::new(IcebergDataFileMetadata {
+            file_format: crate::iceberg::spec::DataFileFormat::Parquet,
+            split_offsets: vec![],
+            key_metadata: vec![],
+            value_counts: HashMap::new(),
+            null_value_counts: HashMap::new(),
+            nan_value_counts: HashMap::new(),
+            lower_bounds: HashMap::new(),
+            upper_bounds: HashMap::new(),
+        }),
+    }
+}
+
+#[cfg(test)]
 mod tests {
     mod integer_statistics;
 
@@ -1651,7 +1696,7 @@ mod tests {
     use crate::metadata_context::IcebergMetadataContext;
     use crate::resources::IcebergMetadataResources;
 
-    fn context() -> ConnectorRequestContext {
+    pub(super) fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + std::time::Duration::from_secs(5),
             novarocks_resource_api::stop::StopSource::new().view(),
@@ -1687,7 +1732,7 @@ mod tests {
         .expect("connector complete type author")
     }
 
-    fn connector() -> (
+    pub(super) fn connector() -> (
         tokio::runtime::Runtime,
         crate::testkit::rest_catalog::RestTestCatalog,
         IcebergMetadata,
@@ -2166,12 +2211,8 @@ mod tests {
         }
     }
 
-    fn manifest_file(
-        record_count: Option<i64>,
-        column: &str,
-        has_deletes: bool,
-    ) -> DataFileWithStats {
-        DataFileWithStats {
+    fn manifest_file(record_count: Option<i64>, column: &str, has_deletes: bool) -> StatisticsFile {
+        file_with_empty_manifest(DataFileWithStats {
             path: "data.parquet".to_string(),
             size: 64,
             record_count,
@@ -2213,7 +2254,7 @@ mod tests {
             } else {
                 Vec::new()
             },
-        }
+        })
     }
 
     // Count access to the original manifest map, including across different metrics.
@@ -2221,9 +2262,12 @@ mod tests {
     fn manifest_metrics_share_one_field_index_per_file() {
         struct CountedFile {
             reads: std::cell::Cell<usize>,
-            facts: DataFileWithStats,
+            facts: StatisticsFile,
         }
         impl StatisticsFileFacts for CountedFile {
+            fn manifest(&self) -> &IcebergDataFileMetadata {
+                self.facts.manifest()
+            }
             fn stats(&self) -> Option<&HashMap<String, crate::scan_model::IcebergColumnStats>> {
                 self.reads.set(self.reads.get() + 1);
                 self.facts.stats()
@@ -2246,7 +2290,7 @@ mod tests {
         }
         let files = [1, 2].map(|n| {
             let mut facts = manifest_file(Some(4), "k", false);
-            let map = facts.column_stats.as_mut().unwrap();
+            let map = facts.stats.column_stats.as_mut().unwrap();
             let mut other = map["k"].clone();
             other.field_id = Some(7);
             other.null_count = Some(n);
@@ -2258,7 +2302,7 @@ mod tests {
             }
         });
         let indexed = files.each_ref().map(IndexedFile::new);
-        let types = HashMap::from([("k".to_owned(), DataType::Int32)]);
+        let types = HashMap::from([("k".to_owned(), BoundTarget::Scalar(DataType::Int32))]);
         let ids = HashMap::from([("k".to_owned(), 1), ("other".to_owned(), 7)]);
         let basis = StatisticsDataVersion::new(Bytes::from_static(b"table-v1"));
         for (metric, expected) in [
@@ -2284,7 +2328,7 @@ mod tests {
             ),
         ] {
             let StatisticsMetricState::Available(value) =
-                manifest_metric(&metric, &indexed, &types, &ids, false, &basis)
+                manifest_metric(&metric, &indexed, &types, &ids, false, &basis).unwrap()
             else {
                 panic!("missing manifest metric {metric:?}");
             };
@@ -2300,11 +2344,12 @@ mod tests {
         has_deletes: bool,
     ) -> Option<StatisticsNumericNature> {
         let file = manifest_file(Some(4), "k", has_deletes);
-        let data_types = HashMap::from([("k".to_string(), DataType::Int32)]);
+        let data_types = HashMap::from([("k".to_string(), BoundTarget::Scalar(DataType::Int32))]);
         let basis = StatisticsDataVersion::new(Bytes::from_static(b"table-v1"));
         let field_ids = HashMap::from([("k".to_string(), 1)]);
         let files = [IndexedFile::new(&file)];
-        match manifest_metric(metric, &files, &data_types, &field_ids, has_deletes, &basis) {
+        match manifest_metric(metric, &files, &data_types, &field_ids, has_deletes, &basis).unwrap()
+        {
             StatisticsMetricState::Available(observation) => Some(observation.numeric_nature()),
             _ => None,
         }
@@ -2325,7 +2370,9 @@ mod tests {
             &HashMap::new(),
             true,
             &basis,
-        ) {
+        )
+        .unwrap()
+        {
             StatisticsMetricState::Available(observation) => observation,
             other => panic!("expected mandatory manifest field: {other:?}"),
         };
@@ -2350,7 +2397,8 @@ mod tests {
                 &HashMap::new(),
                 false,
                 &basis,
-            ),
+            )
+            .unwrap(),
             StatisticsMetricState::Missing(_)
         ));
     }
@@ -2362,12 +2410,18 @@ mod tests {
             column: Arc::from("k"),
         };
         let fields = HashMap::from([("k".to_string(), 1)]);
-        let observe = |files: &[DataFileWithStats]| {
+        let observe = |files: &[StatisticsFile]| {
             let files = files.iter().map(IndexedFile::new).collect::<Vec<_>>();
-            manifest_metric(&metric, &files, &HashMap::new(), &fields, false, &basis)
+            manifest_metric(&metric, &files, &HashMap::new(), &fields, false, &basis).unwrap()
         };
         let mut file = manifest_file(Some(4), "k", false);
-        let stats = file.column_stats.as_mut().unwrap().get_mut("k").unwrap();
+        let stats = file
+            .stats
+            .column_stats
+            .as_mut()
+            .unwrap()
+            .get_mut("k")
+            .unwrap();
         stats.null_count = Some(4);
         stats.lower_bound = None;
         stats.upper_bound = None;
@@ -2378,7 +2432,13 @@ mod tests {
         assert_eq!(valid.numeric_nature(), StatisticsNumericNature::Exact);
         for (field_id, count, bound) in [(2, 4, None), (1, 5, None), (1, 4, Some(vec![1]))] {
             let mut invalid = file.clone();
-            let stats = invalid.column_stats.as_mut().unwrap().get_mut("k").unwrap();
+            let stats = invalid
+                .stats
+                .column_stats
+                .as_mut()
+                .unwrap()
+                .get_mut("k")
+                .unwrap();
             stats.field_id = Some(field_id);
             stats.null_count = Some(count);
             stats.upper_bound = bound;
@@ -2547,7 +2607,7 @@ mod tests {
         // delete-file effect belongs to numeric nature, not to coverage.
         let files = [manifest_file(Some(4), "k", true)];
         assert!(
-            files.iter().all(|file| file.record_count.is_some()),
+            files.iter().all(|file| file.record_count().is_some()),
             "the coverage predicate must not consult delete files"
         );
     }

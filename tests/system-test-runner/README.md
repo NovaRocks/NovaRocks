@@ -161,6 +161,8 @@ remove the generated runtime directory.
 
 `--only oauth/refresh` 复用上述浏览器、参考服务和三台 Worker 输入。先用 `--check-run-inputs` 预检。独立 IdP 控制访问期限、令牌轮换、拒绝与端点中断。CLI 与 JDBC 探针分别核对轮询、业务重发、查询登记及写入结果。JDBC 在隔离目录中使用共享缓存，随参考镜像内的 Java 运行 `RefreshProbe.java`。此显式场景不进入默认批次。
 
+`--only oauth/session-authorization` 使用 JWT、文件组与策略、独立的 REST 目录和三台 Worker。预检需 Python、OpenSSL、Docker、已绑定的 Trino 484 镜像和 JDBC 驱动。设置 `--timeout-secs 900` 并先执行 `--check-run-inputs`。场景在两端分别核对同一连接上的切换、拒绝、RESET、连续 SET、角色头、行列策略、视图和查询归属。客户端凭据只保留在私有目录。协议、授权或驱动变化时复跑。
+
 ## 受保护部署的显式验收
 
 `auth-g5/` 下的 `remote-auth`、`proxy`、`objects`、`views-mv`、`policies`、`nodes`、`gateway` 和 `errors` 都使用[四机指南](../../docs/guides/zh/user-guide/deployment/linux-cluster.md#四台主机启用密码与加密)的角色目录。每组独立创建临时凭据和私有 REST 湖。通过 `--list-declarations` 确认输入，先逐组加 `--check-run-inputs` 预检，再以相同选择和独立的空目录运行。例如在仓库根目录执行下面的代理检查，`runner` 指向开发构建的 System runner，`server` 指向解包后的正式程序。
@@ -517,3 +519,5 @@ both be inspected; a successful SQL prefix cannot discharge unfinished cleanup.
 
 默认场景 `connector/aws-storage-identity` 使用预置的 Iceberg REST 镜像与回环 S3，核对 FE 和三台 BE 的本机授权及单台拒绝。
 提供 `NOVA_AWS_EMULATOR_RESULT` 时，场景先按[镜像回执](../../docker/fixture-inputs/README.md#aws-emulator-独立输入)启动独占模拟器，独立签名探测 STS、Glue 和 S3，保存脱敏的能力记录并回收容器。任一探测失败都会使场景失败。未提供回执的结果只覆盖回环服务。
+
+默认场景 `connector/glue-native-lifecycle` 通过 1 FE 和 3 BE 上的 Trino HTTP 核对 Glue 目录与 S3 身份、首次快照、混合目录保护、文件删除和失答后同名重建。使用进程独占的回环服务。`NOVA_AWS_EMULATOR_RESULT` 指定的镜像仅供独立 STS、Glue 与 S3 探测，不能据此推断 AWS 上的 IAM 权限或并发效果。

@@ -1530,12 +1530,10 @@ fn typed_mv_staged_preflight_binds_visible_partition_and_refuses_hidden_partitio
             let mut properties = storage.properties().to_vec();
             properties.retain(|(key, _)| key.as_ref() != "extra_properties");
             properties.push((
-                "extra_properties".into(),
-                DdlPropertyValue::MapVarcharVarchar(vec![
-                    (cleanup.into(), Some("false".into())),
-                    (limit.into(), Some("7".into())),
-                ]),
+                "delete_after_commit_enabled".into(),
+                DdlPropertyValue::Boolean(false),
             ));
+            properties.push(("max_previous_versions".into(), DdlPropertyValue::Integer(7)));
             *storage = Arc::new(
                 novarocks_connector_api::connector::ConnectorStagedMvStorageProperties::new(
                     storage.visible_partition_sources().to_vec(),

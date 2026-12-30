@@ -56,7 +56,7 @@ Its production runtime is the NovaRocks FE/BE role model:
 
 - **Sealed external connectors**
   - Server sealed manifest 注册 Iceberg、MySQL 和 Paimon。Iceberg 保持既有读写能力。
-  - MySQL 使用角色本地静态目录。FE 提供元数据，业务扫描和写入尚未开放，见 ADR-0458。
+  - MySQL 使用角色本地静态目录。FE 按原语句解释元数据，BE 每次扫描以单个 Split 流式读取表或视图，写入尚未开放。见 ADR-0458、ADR-0459。
   - Paimon 读取已暂停：catalog 配置与投影保留，目录和读取操作明确返回 Unsupported，
     不进入 pure catalogue。恢复须待 paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，
     并重新满足 ADR-0138 的授权读取边界；见 ADR-0204。
@@ -1818,7 +1818,7 @@ the guide differ.
   [ADR-0370](docs/adr/ADR-0370-run-each-logical-execution-with-one-writer.md)。
 
 - **Connector behavior**：读取 `novarocks/connector/**` 与 `novarocks/storage/fs/**`。
-  sealed manifest 注册 Iceberg、MySQL 和 Paimon。MySQL 当前支持元数据，Paimon 能力已暂停。
+  sealed manifest 注册 Iceberg、MySQL 和 Paimon。MySQL 支持元数据与当前读取，Paimon 能力已暂停。
   恢复须待上游支持 Arrow 60 与 zstd 0.14，并满足 ADR-0138，见 ADR-0204。
   StarRocks is retired and must not be restored through a local-binding config
   or runtime fallback.

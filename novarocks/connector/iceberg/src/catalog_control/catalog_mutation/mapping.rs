@@ -68,7 +68,7 @@ pub(super) fn prepare(
     checked.map_err(unavailable)?
 }
 
-// Design: ADR-0459 (docs/adr/ADR-0459-preserve-iceberg-logical-types-and-retained-field-identity.md)
+// Design: ADR-0460 (docs/adr/ADR-0460-preserve-iceberg-logical-types-and-retained-field-identity.md)
 fn stage(
     metadata: &TableMetadata,
     change: &ConnectorSchemaChange,

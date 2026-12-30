@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 type ListFieldWrapper = Box<dyn FnOnce(Arc<Field>) -> DataType>;
 
+pub(crate) mod date_promotion;
 pub(crate) mod nominal_declaration;
 pub(crate) mod typed_value;
 
@@ -387,7 +388,7 @@ pub(crate) fn visit_physical_fields(
     Ok(())
 }
 
-// Design: ADR-0459 (docs/adr/ADR-0459-preserve-iceberg-logical-types-and-retained-field-identity.md)
+// Design: ADR-0460 (docs/adr/ADR-0460-preserve-iceberg-logical-types-and-retained-field-identity.md)
 /// Ignore only IDs reserved for metadata columns by the Iceberg format.
 /// A retired ID below the high-water mark is safe because it cannot be reused.
 pub(crate) fn check_registration_ids(

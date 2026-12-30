@@ -382,6 +382,16 @@ pub(super) fn system_declarations(
         }
     );
     declaration!(
+        "use_partial_topn",
+        Boolean,
+        optimizer.use_partial_topn.map(V::Boolean),
+        "Use partial TopN",
+        Any,
+        |state, value| {
+            state.optimizer_settings.use_partial_topn = Some(*value);
+        }
+    );
+    declaration!(
         "join_distribution_type",
         Varchar,
         Some(V::Varchar(baseline.join_distribution_type.as_str().into())),
@@ -525,7 +535,7 @@ pub(super) fn system_declarations(
                 property.default_visibility = baseline.max_recursion_depth_visibility;
                 property.default_source = Source::Deployment("max-recursion-depth");
             }
-            "cost_estimation_worker_count" => property.hidden = true,
+            "cost_estimation_worker_count" | "use_partial_topn" => property.hidden = true,
             "join_distribution_type" => {
                 property.default_visibility = baseline.join_distribution_type_visibility;
                 property.default_source = Source::Deployment("join-distribution-type");

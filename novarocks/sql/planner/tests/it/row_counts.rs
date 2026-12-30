@@ -104,31 +104,61 @@ fn fetch_first_only_plans_the_same_steps_as_limit() {
         assert!(!steps.is_empty(), "{fetch}");
         assert_eq!(steps, row_steps(limit), "{fetch}");
     }
+    for (fetch, k, m) in [
+        (
+            "SELECT a FROM t ORDER BY b OFFSET 1 ROW FETCH NEXT 2 ROWS ONLY",
+            2,
+            1,
+        ),
+        (
+            "SELECT a FROM t ORDER BY b OFFSET 3 ROWS FETCH FIRST ROW ONLY",
+            1,
+            3,
+        ),
+    ] {
+        assert_eq!(
+            row_steps(fetch),
+            [
+                format!("Limit Some({k}) after {m}, OrderedFinal"),
+                format!("TopN {} after 0, Partial", k + m),
+            ]
+        );
+    }
 }
 
 #[test]
 fn fetch_with_ties_keeps_peers_in_every_step_it_prunes() {
-    for (ties, limit) in [
+    for (ties, limit, count, offset) in [
         (
             "SELECT a FROM t ORDER BY b OFFSET 1 ROW FETCH NEXT 2 ROWS WITH TIES",
             "SELECT a FROM t ORDER BY b OFFSET 1 LIMIT 2",
+            2,
+            1,
         ),
         (
             "SELECT a FROM t ORDER BY b % 2, a FETCH FIRST ROW WITH TIES",
             "SELECT a FROM t ORDER BY b % 2, a LIMIT 1",
+            1,
+            0,
         ),
     ] {
-        let kept = row_steps(ties);
-        assert!(!kept.is_empty(), "{ties}");
-        assert!(
-            kept.iter().all(|step| step.contains(" with ties")),
-            "{ties}: {kept:?}"
+        let prefix = count + offset;
+        assert_eq!(
+            row_steps(ties),
+            [
+                format!("TopN {count} after {offset} with ties, Final"),
+                format!("TopN {prefix} after 0 with ties, Partial"),
+            ],
+            "{ties}"
         );
-        let plain = kept
-            .iter()
-            .map(|step| step.replace(" with ties", ""))
-            .collect::<Vec<_>>();
-        assert_eq!(plain, row_steps(limit), "{ties}");
+        assert_eq!(
+            row_steps(limit),
+            [
+                format!("Limit Some({count}) after {offset}, OrderedFinal"),
+                format!("TopN {prefix} after 0, Partial"),
+            ],
+            "{limit}"
+        );
     }
 }
 
@@ -152,15 +182,13 @@ fn an_exact_inner_cut_stays_below_an_outer_limit_with_ties() {
         "SELECT a FROM (SELECT a FROM t ORDER BY a FETCH FIRST 3 ROWS ONLY) AS cut \
          ORDER BY a FETCH FIRST 3 ROWS WITH TIES",
     );
-    assert!(
-        steps.iter().any(|step| step.contains(" with ties")),
-        "{steps:?}"
-    );
-    assert!(
-        steps
-            .iter()
-            .any(|step| step.starts_with("TopN 3 after 0,") && !step.contains("Partial")),
-        "{steps:?}"
+    assert_eq!(
+        steps,
+        [
+            "Limit Some(3) after 0, OrderedFinal",
+            "TopN 3 after 0 with ties, Single",
+            "TopN 3 after 0, Partial",
+        ]
     );
 }
 
@@ -171,7 +199,10 @@ fn the_largest_counts_stay_apart_and_exact() {
         row_steps(&format!(
             "SELECT a FROM t ORDER BY b OFFSET {max} ROWS FETCH NEXT {max} ROWS ONLY"
         )),
-        [format!("TopN {max} after {max}, Single")]
+        [
+            format!("Limit Some({max}) after {max}, OrderedFinal"),
+            format!("TopN {} after 0, Partial", u64::MAX - 1),
+        ]
     );
 }
 
@@ -262,5 +293,108 @@ fn rejected_row_counts_name_their_clause() {
             sql.find(at).unwrap(),
             "{sql}"
         );
+    }
+}
+
+#[test]
+fn physical_topn_requires_conversion_and_the_effective_split_permission() {
+    use novarocks_physical_plan::{LimitPhase, TopNPhase};
+    use novarocks_sql_testkit::{fixture_optimizer_settings, try_sql_source_with_optimizer_in};
+    let sql = "SELECT a FROM fixture.source ORDER BY a OFFSET 2 LIMIT 7";
+    for (rule, session, workers) in [
+        ("", None, None),
+        ("", Some(true), Some(1)),
+        ("", Some(false), Some(3)),
+        ("SplitTopN", Some(true), Some(3)),
+        ("SortLimitToTopN", None, None),
+        ("TopNToPhysical", None, None),
+        ("PushTopNThroughProject", None, Some(3)),
+        ("PushTopNThroughSetOp", None, None),
+        ("PushTopNThroughJoin", None, None),
+        ("PushDownTopNToPreAgg", None, None),
+    ] {
+        let mut settings = fixture_optimizer_settings();
+        settings.use_partial_topn = session;
+        settings.cost_estimation_worker_count = workers;
+        if !rule.is_empty() {
+            settings.disabled_rules.push(rule.into());
+        }
+        let source = try_sql_source_with_optimizer_in(
+            installed![Aggregate, Numeric, Value],
+            sql,
+            &[Field::new("a", DataType::Int32, true)],
+            Default::default(),
+            settings,
+        )
+        .unwrap_or_else(|error| panic!("{rule} {session:?}: {error:?}"));
+        let plan = source.plan();
+        let nodes = || plan.fragments().values().flat_map(|f| f.nodes().values());
+        let convert = !matches!(rule, "TopNToPhysical" | "SortLimitToTopN");
+        let split = convert && session != Some(false) && rule != "SplitTopN";
+        assert_eq!(
+            plan.edges()
+                .values()
+                .filter(|edge| edge.merge_keys.is_some())
+                .count(),
+            usize::from(split),
+            "{rule} {session:?}"
+        );
+        assert_eq!(
+            nodes().any(|n| matches!(n.kind, NodeKind::Sort { .. })),
+            !convert,
+            "{rule} {session:?}"
+        );
+        if split {
+            assert!(nodes().any(|n| matches!(
+                n.kind,
+                NodeKind::TopN {
+                    phase: TopNPhase::Partial,
+                    limit: 9,
+                    offset: 0,
+                    ..
+                }
+            )));
+            assert!(nodes().any(|n| matches!(
+                n.kind,
+                NodeKind::Limit {
+                    phase: LimitPhase::OrderedFinal,
+                    limit: Some(7),
+                    offset: 2
+                }
+            )));
+            assert_eq!(
+                nodes()
+                    .filter(|n| matches!(n.kind, NodeKind::TopN { .. }))
+                    .count(),
+                1
+            );
+        } else if convert {
+            assert!(nodes().any(|n| matches!(
+                n.kind,
+                NodeKind::TopN {
+                    phase: TopNPhase::Single,
+                    limit: 7,
+                    offset: 2,
+                    ..
+                }
+            )));
+            assert!(!nodes().any(|n| matches!(
+                n.kind,
+                NodeKind::TopN {
+                    phase: TopNPhase::Partial,
+                    ..
+                }
+            )));
+        } else {
+            assert!(!nodes().any(|n| matches!(n.kind, NodeKind::TopN { .. })));
+            assert!(nodes().any(|n| matches!(
+                n.kind,
+                NodeKind::Limit {
+                    phase: LimitPhase::Single,
+                    limit: Some(7),
+                    offset: 2
+                }
+            )));
+        }
     }
 }

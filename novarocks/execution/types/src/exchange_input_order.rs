@@ -20,4 +20,6 @@
 pub enum ExchangeInputOrder {
     Unordered,
     OrderedPerStream,
+    /// One consumer merges individually ordered sender streams.
+    MergeSorted,
 }

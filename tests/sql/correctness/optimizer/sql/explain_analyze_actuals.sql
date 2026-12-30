@@ -65,3 +65,12 @@ SELECT k, v FROM ${case_db}.explain_analyze_actuals_l;
 -- @result_contains=ConnectorTaskPeakActiveSplits=1
 EXPLAIN ANALYZE WITH SESSION task_concurrency = 4, max_drivers_per_task = 1
 SELECT k, v FROM ${case_db}.explain_analyze_actuals_l;
+
+-- @skip_trino=NovaRocks per-Task accounting and physical operator names.
+-- @skip_result_check=true
+-- @result_contains=Rows: 1
+-- @result_contains=fused with MERGING-EXCHANGE
+-- @result_contains=receivedRows=
+-- @result_contains=mergedRows=2, skippedRows=1, rows=1
+-- @result_contains=peak-mem=
+EXPLAIN ANALYZE SELECT k FROM ${case_db}.explain_analyze_actuals_l ORDER BY k OFFSET 1 LIMIT 1;

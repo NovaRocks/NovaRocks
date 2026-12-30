@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0459
+  - id: ADR-0460
     scope: "Allow UUID and unshredded V3 VARIANT data writes with type-aware Parquet output."
-    link: "ADR-0459-preserve-iceberg-logical-types-and-retained-field-identity.md"
+    link: "ADR-0460-preserve-iceberg-logical-types-and-retained-field-identity.md"
 partially-supersedes:
   - id: ADR-0174
     scope: "Core U8 Arrow writer schema override retention; Variant read capability deferral; all unrelated baseline and patch exit rules remain active"

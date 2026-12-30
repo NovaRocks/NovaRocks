@@ -121,13 +121,16 @@ esac
 
     fn start(&self) -> Result<ReferenceRun> {
         let script = |name: &str| vec!["sh".into(), self.0.path().join(name).into()];
+        let health_timeout = Duration::from_millis(500);
         ReferenceRun::start_with(
             Tools {
                 helper: script("helper.sh"),
                 docker: script("docker.sh"),
                 launch_timeout: Duration::from_secs(20),
-                health_timeout: Duration::from_millis(500),
-                health_interval: Duration::from_millis(20),
+                health_timeout,
+                // A permanently starting fake needs one retry. Leave time to
+                // spawn its monitor instead of polling up to the deadline.
+                health_interval: health_timeout / 2,
             },
             Path::new("/repository"),
             Some(Path::new("/fixture/env.sh")),
@@ -292,6 +295,7 @@ fn stop_failures_are_reported_alone_and_beside_the_original_failure() {
     let error = format!("{:#}", fake.start().unwrap_err());
     assert!(error.contains("did not become healthy"), "{error}");
     assert!(error.contains("original stop failure"), "{error}");
+    fake.assert_stopped_once();
 }
 
 #[test]

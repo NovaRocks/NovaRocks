@@ -152,6 +152,7 @@ async fn password_mapping_is_method_local_and_rewrites_only_the_selected_echo() 
     assert_eq!(alice.user, "alice_ops");
     assert_eq!(alice.mapped_user, "alice_ops");
     assert_eq!(alice.original_user, "alice_ops");
+    assert_eq!(alice.original_groups.as_ref(), alice.groups);
     assert_eq!(alice.principal, "ALICE@acme");
     assert_eq!(alice.method, Method::Password);
     assert_eq!(
@@ -871,6 +872,7 @@ async fn each_username_and_impersonation_check_uses_its_original_subject() {
         .unwrap();
     assert_eq!(identity.user, "carol");
     assert_eq!(identity.original_user, "bob");
+    assert_eq!(identity.original_groups.as_ref(), ["sales"]);
     assert_eq!(identity.groups, ["audit"]);
     let set = |name: &str| SystemAction::SetUser {
         principal: "alice".into(),
@@ -909,6 +911,69 @@ async fn each_username_and_impersonation_check_uses_its_original_subject() {
         role.authenticate(&headers, origin(false), Statement).await,
         Err(Error::Unavailable)
     );
+    role.shutdown().await;
+}
+
+#[tokio::test]
+async fn submitted_original_groups_survive_a_refresh_between_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let groups = dir.path().join("groups");
+    write(&groups, "staff:proxy\neast:alice\nreports:reporter").unwrap();
+    let mut cfg = config();
+    cfg.groups = Some(GroupFile {
+        path: groups.clone(),
+        refresh: Duration::from_millis(1),
+        case: GroupCase::Keep,
+    });
+    let role = PreparedAuthentication::prepare(cfg)
+        .unwrap()
+        .with_access_control(std::sync::Arc::new(
+            novarocks_access_control_testkit::TestPolicy::default(),
+        ))
+        .start(1)
+        .unwrap();
+    let mut headers = basic(b"proxy:");
+    headers.insert("x-trino-original-user", " alice ".parse().unwrap());
+    headers.insert("x-trino-user", " reporter ".parse().unwrap());
+    let submitted = role
+        .authenticate(&headers, origin(false), Statement)
+        .await
+        .unwrap();
+    assert_eq!(submitted.original_user, "alice");
+    assert_eq!(submitted.user, "reporter");
+    assert_eq!(submitted.groups, ["reports"]);
+
+    write(&groups, "staff:proxy\nwest:alice\nreports:reporter").unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let next = role
+                .authenticate(&headers, origin(false), Statement)
+                .await
+                .unwrap();
+            if next.original_groups.as_ref() == ["west"] {
+                assert_eq!(next.groups, ["reports"]);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(submitted.original_groups.as_ref(), ["east"]);
+
+    for original in [Some("  "), None] {
+        if let Some(value) = original {
+            headers.insert("x-trino-original-user", value.parse().unwrap());
+        } else {
+            headers.remove("x-trino-original-user");
+        }
+        let next = role
+            .authenticate(&headers, origin(false), Statement)
+            .await
+            .unwrap();
+        assert_eq!(next.original_user, "reporter");
+        assert_eq!(next.original_groups.as_ref(), ["reports"]);
+    }
     role.shutdown().await;
 }
 

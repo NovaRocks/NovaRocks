@@ -451,6 +451,8 @@ pub struct OperatorMeasurement {
     read_sources: OnceLock<ReadSources>,
     published: Counter,
     received: Counter,
+    merged: Counter,
+    skipped: Counter,
     profile_alias: OnceLock<SafeDetail>,
     instances: Mutex<Option<Vec<novarocks_memory::MemoryTrackingObservation>>>,
 }
@@ -479,10 +481,12 @@ fn attach_diagnostics(
             counter.name().as_str(),
             "bytesReadExternally"
                 | "bytesReadFromCache"
+                | "mergedRows"
                 | "readerCloses"
                 | "readerOpens"
                 | "receivedRows"
                 | "rowsPublished"
+                | "skippedRows"
         ) {
             continue;
         }
@@ -581,6 +585,13 @@ impl OperatorMeasurement {
         self.published.add(rows);
     }
 
+    pub(crate) fn merge_rows(&self, merged: u64, skipped: u64) {
+        self.merged.enable();
+        self.skipped.enable();
+        self.merged.add(merged);
+        self.skipped.add(skipped);
+    }
+
     pub(crate) fn received_rows(&self, rows: u64) {
         self.received.add(rows);
     }
@@ -621,10 +632,12 @@ impl OperatorMeasurement {
             }
         }
         for (name, counter) in [
+            ("mergedRows", &self.merged),
             ("readerCloses", &self.reader_closes),
             ("readerOpens", &self.reader_opens),
             ("receivedRows", &self.received),
             ("rowsPublished", &self.published),
+            ("skippedRows", &self.skipped),
         ] {
             match counter.final_value() {
                 Ok(Some(value)) => match i64::try_from(value) {

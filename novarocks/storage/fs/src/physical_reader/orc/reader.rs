@@ -130,6 +130,7 @@ impl State {
                     &opened,
                     &self.layout.decoded,
                     file.request.sizing,
+                    file.facts.calendar,
                 )?)
             };
             self.current = Some(Current {

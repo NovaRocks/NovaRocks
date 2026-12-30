@@ -204,6 +204,7 @@ code-anchors:
 - [ADR-0330](ADR-0330-commit-nested-scalar-output-at-the-parent-row.md) — 嵌套标量函数如何核对同型复制、按父行撤回子项并保留借用来源（active）
 - [ADR-0331](ADR-0331-separate-byte-layout-admission-row-demand-and-materialization.md) — 标量字节值如何按已选布局准入、按严格位置确定需求、按真实输出核对容量与字典复用（active，已绑定实参的逐批复查由 ADR-0432 替代，严格位置规则保留）
 - [ADR-0322](ADR-0322-author-scalar-functions-through-one-registration.md) — 各函数族如何一次登记签名、效应、依赖与实现，按原重载传递身份、诊断及聚合语义（active，受检安装见 ADR-0285，第 5 条中普通未知调用的诊断顺序由 ADR-0348 替代，重载选择、参数上限和排序规则保留）
+- [ADR-0459](ADR-0459-merge-ordered-exchange-inputs-before-the-final-window.md) — 归并接收端怎样取得每路必要头，按有序位置交付并在截断后仅关闭独占输入（active，扩展 ADR-0311 的共享信用）
 - [ADR-0434](ADR-0434-split-oversized-exchange-batches-before-encoding.md) — 发送端为何先按已知字节切开超限批次，再由编码长度复核（active，部分替代 ADR-0363 第 1 条的切分时机）
 - [ADR-0363](ADR-0363-let-exchange-receivers-bound-delivery.md) — 生产端如何独立切批，接收端如何给出合包目标并执行投递上限（active，部分替代 ADR-0319 第 4 条，首次切分的时机见 ADR-0434）
 - [ADR-0319](ADR-0319-share-partitioned-output-batches.md) — Exchange 如何按目的流和顺序要求积累、共享广播载荷并逐步刷尾（active，细化 ADR-0313 的发送收尾粒度，重切条件由 ADR-0363 替代，普通无序 Gather 的构建器与封批见 ADR-0422，流协调与其他分发规则保留）
@@ -259,12 +260,14 @@ code-anchors:
 
 ### provider-spi
 
+- [ADR-0459](ADR-0459-stream-current-mysql-reads.md) — MySQL 如何按当前表绑定枚举一个 Split 并按需交付结果（active）
 - [ADR-0458](ADR-0458-bind-mysql-metadata-per-statement.md) — 静态 MySQL 目录如何共享远端事实并逐句决定公开列（active）
 - [ADR-0453](ADR-0453-compose-relations-inside-sql-connectors.md) — 关系型 Connector 怎样保留列绑定、操作顺序和参数，MySQL 如何隔离连接并中止读取（active）
 - [ADR-0451](ADR-0451-publish-materialized-view-inputs-by-occurrence.md) — 物化视图按引用位置选择来源，按展开路径授权，按表发布单快照并重开（active）
 - [ADR-0450](ADR-0450-install-scan-drivers-independently-of-computation.md) — 扫描组、共享在途上限与计算宽度为何分别确定（active）
 - [ADR-0423](ADR-0423-compare-iceberg-endpoints-once-and-recheck-frozen-descriptors.md) — Iceberg 如何按依赖次序比较两个端点，复核冻结描述并按需切分差异（active，部分替代 ADR-0207、ADR-0271 及 Iceberg 版 ADR-0406 的刷新读取条款）
 - [ADR-0453](ADR-0453-bind-iceberg-row-changes-to-the-target-version.md) — Iceberg 行变更如何绑定目标版本和赋值位置，升级旧行怎样继承序列号（active，部分替代 ADR-0219、ADR-0233）
+- [ADR-0459](ADR-0459-interpret-iceberg-temporal-values-by-source.md) — Iceberg 如何按文件、分区或默认值解释时间，并据此确定统计和裁剪边界（active）
 - [ADR-0411](ADR-0411-maintain-owned-iceberg-storage-through-the-public-materialized-view.md) — 如何通过公开物化视图授权、确认存储归属并逐表执行 Iceberg 维护（active）
 - [ADR-0421](ADR-0421-expire-owned-iceberg-snapshots-after-refresh.md) — 刷新后如何选择原物理表、按批量过期快照并在原语句中核实与回收（active）
 - [ADR-0408](ADR-0408-reclaim-expired-iceberg-files-by-physical-reference.md) — Iceberg 过期后怎样按物理引用保护文件，在原语句期限内逐批授权删除（active，部分取代 ADR-0179 第 4、7 条）
@@ -307,8 +310,8 @@ code-anchors:
 - [ADR-0248](ADR-0248-parquet-reader-sizing-and-scan-output-policy.md) — Iceberg 如何按准确语句冻结 Parquet reader 设置，最终输出和来源保管为何归实际 producer 与持有方（active，部分替代 ADR-0014 及会话属性 ADR-0222，扫描上方表示投影由 ADR-0284 替代，Driver 调度协作见 [ADR-0313](ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md)）
 - [ADR-0247](ADR-0247-footer-derived-parquet-reader-representation.md) — FS 如何从验证后的 footer 导出解码表示，并隔离解释缓存、原表字段身份及 reader 局部范围（active，部分替代 ADR-0213，开发布局选择与默认 offsets 由 ADR-0284 替代）。ADR-0336 替代共享缓存条款，保留扫描内解释和表示要求。
 - [ADR-0336](ADR-0336-worker-file-cache-budget-and-ownership.md) — Worker 如何单独预留文件缓存预算，按服务分配精确范围，并区分索引逐出与读者释放（active，部分替代 ADR-0213 和 ADR-0247）。
-- [ADR-0459](ADR-0459-preserve-iceberg-logical-types-and-retained-field-identity.md) — Iceberg 文件如何保留 UUID 和 VARIANT 逻辑类型，字段演进如何保护历史数据的归属（active，部分替代 ADR-0178、ADR-0246）
-- [ADR-0246](ADR-0246-iceberg-add-files-uses-read-binding-and-atomic-registration.md) — Iceberg ADD FILES 为何共用读取绑定，如何按准确 main 核对候选并保管登记条目（active；部分替代 ADR-0024、lake-publication ADR-0110、ADR-0171 及 Iceberg ADR-0239 的 ADD FILES 条款；无 field ID 文件登记由 ADR-0303 退役） 部分规则由 ADR-0459 替代。
+- [ADR-0460](ADR-0460-preserve-iceberg-logical-types-and-retained-field-identity.md) — Iceberg 文件如何保留 UUID 和 VARIANT 逻辑类型，字段演进如何保护历史数据的归属（active，部分替代 ADR-0178、ADR-0246）
+- [ADR-0246](ADR-0246-iceberg-add-files-uses-read-binding-and-atomic-registration.md) — Iceberg ADD FILES 为何共用读取绑定，如何按准确 main 核对候选并保管登记条目（active；部分替代 ADR-0024、lake-publication ADR-0110、ADR-0171 及 Iceberg ADR-0239 的 ADD FILES 条款；无 field ID 文件登记由 ADR-0303 退役） 部分规则由 ADR-0460 替代。
 - [ADR-0244](ADR-0244-iceberg-row-dml-conflict-validation.md) — 普通 Iceberg 行级 DML 为何共享准入观察，按隔离级别核对每轮连续快照窗口，并保留 Catalog 三态结果（active，部分替代 ADR-0171 与 ADR-0239 的行级冲突政策；按 [ADR-0251](ADR-0251-iceberg-maintenance-commits-by-operation.md) 由 Provider 撰写提交失败消息，行级窗口、对外错误形状与原 Catalog 结论保留）
 - [ADR-0243](ADR-0243-statement-authorized-iceberg-metadata-maintenance.md) — Iceberg 元数据维护为何由原语句和准确表对象授权，如何保留 Trino 结果形状、完整有效文件集合与已确认删除事实（active；部分替代 ADR-0110/0198 的显式扫描和自有 ref 条款，以及 ADR-0111/0114/0232 的首次观察状态。内建无表锚 CTAS 扫描由 [ADR-0262](ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md) 退役）
 - [ADR-0239](ADR-0239-iceberg-compact-receiving-and-rolling-manifests.md) — Iceberg 为何在同一窗口内紧凑接收，由 operation 在发布期顺序滚动写出新增 manifest，并按条目核对覆盖（active。部分替代 ADR-0171 的紧凑新增文件表示与 ADR-0234 的紧凑新增 manifest 沿用和覆盖，完整接收屏障与原物理对象责任继续有效；登记来源的覆盖由 [ADR-0246](ADR-0246-iceberg-add-files-uses-read-binding-and-atomic-registration.md) 承接。整份保留由 [ADR-0262](ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md) 退役）
@@ -330,7 +333,7 @@ code-anchors:
 - [ADR-0192](ADR-0192-provider-work-units-share-one-runtime-split-path.md) — Provider 工作单元为何统一走 runtime split，单例提示为何只影响放置，分布聚合与恢复为何各守原 owner（active）
 - [ADR-0182](ADR-0182-iceberg-recursive-nominal-field-identities.md) — Iceberg 递归名义领域为何由 Provider 按稳定 field ID 持久声明，并在当前、历史与所选 schema 上严格验证（active，私有 LARGEINT 声明见 ADR-0346，稳定 ID 与历史校验保留，当前声明范围见 ADR-0358）
 - [ADR-0179](ADR-0179-iceberg-publication-lifecycle-and-evidence.md) — Iceberg 发布为何由冻结请求、唯一 journal 与独立证据期限拥有，正面核查为何只追加准确归属与收尾事实（active；部分替代 ADR-0118/0171 的 Transaction 与 late carrier、ADR-0175 的会话/生命周期、ADR-0174 的 P2/U4 退出路由；保留认证/路由及 IRU-6b/6c 边界；永久依赖图守卫由 ADR-0190 部分替代，本地表级协调由 ADR-0321 退役，回收期限和文件保护由 ADR-0408 更新，其余发布生命周期裁决保留）
-- [ADR-0178](ADR-0178-iceberg-write-type-boundary-and-variant-layering.md) — Iceberg 写出为何冻结完整存储 schema、在 Provider 适配执行载体，并按逻辑类型判定 Variant（active；部分替代 ADR-0174 的 U8/Variant 读取暂缓条款与 ADR-0055 的 Variant 写入载体分歧；其余来源、退出与策略所有权保留） 部分规则由 ADR-0459 替代。
+- [ADR-0178](ADR-0178-iceberg-write-type-boundary-and-variant-layering.md) — Iceberg 写出为何冻结完整存储 schema、在 Provider 适配执行载体，并按逻辑类型判定 Variant（active；部分替代 ADR-0174 的 U8/Variant 读取暂缓条款与 ADR-0055 的 Variant 写入载体分歧；其余来源、退出与策略所有权保留） 部分规则由 ADR-0460 替代。
 
 - ADR-0006 — 可替换 provider 契约为何统一进入一个系统 SPI，而普通跨 crate port 不进入（active；其中「Connector 与 StateStore 共用同一个物理 SPI package」这一条前提已由 ADR-0140 替换，其余原则仍有效）
 - [ADR-0014](ADR-0014-connector-neutral-file-foundation.md) — 共享文件访问与 Parquet/ORC 物理解码为何属于无 Connector identity 的独立基础（active，批预算归属由 ADR-0248 部分替代）
@@ -454,6 +457,7 @@ code-anchors:
 - [ADR-0329](ADR-0329-start-each-logical-execution-at-most-once.md) — 每段分布式计算为何只启动一次，如何区分原操作重放、显式重提与 MV 持久核验（active，部分替代 ADR-0161、0198、0237、0278 的 MV 决策及 ADR-0310）
 - [ADR-0328](ADR-0328-isolate-frontend-control-sends-and-observation-connections.md) — FE 收尾和观察发送为何退出逐次联合准入，如何隔离订阅与短读，并按参与历史处理本地拒绝（active，长连接数量和票据路径由 ADR-0350 部分替代，保留控制与短观察隔离，部分替代 ADR-0227 规则 6 和 ADR-0230 的 FE 控制预付条款）（ADR-0335 部分替代，保留控制推进和长短连接隔离）
 - [ADR-0325](ADR-0325-select-root-formats-by-consumer.md) — 根结果按消费用途选择格式，物理端口逐列核对逻辑类型与结果域（active，部分替代 ADR-0217、ADR-0273）
+- [ADR-0459](ADR-0459-plan-file-cache-pages-before-range-dispatch.md) — 先按原请求合并页缺口，再经现有窗口派发并独立确认回源与交付（active）
 - [ADR-0454](ADR-0454-share-immutable-iceberg-metadata-per-role.md) — 角色共享容量，FE 按已授权的不可变文件复用 Iceberg 元数据（active）
 - [ADR-0453](ADR-0453-count-physical-input-at-reader-delivery.md) — 读者按新取得的字节计物理输入，共享缓存交付和回源独立观察（active，部分替代 ADR-0416）
 - [ADR-0452](ADR-0452-report-statement-progress-and-usage-from-the-original-statement.md) — 系统表、详情、分页和集群首页的语句进展与用量由谁提供，结束、裁剪和迟到报告后怎样保持一致（active，补充 ADR-0312、ADR-0416、ADR-0432）
@@ -516,6 +520,7 @@ code-anchors:
 
 ### sql-compiler
 
+- [ADR-0459](ADR-0459-limit-lateral-rows-by-window-position.md) — 读左列的 LATERAL 怎样按左行排序取行，LEFT 展开左数组时怎样区分元素和补行（active）
 - [ADR-0454](ADR-0454-keep-numeric-aggregate-order-and-result-types.md) — 数值窗口如何按帧判重并保持分组、窗口和物化视图的返回类型与溢出语义（active）
 - [ADR-0453](ADR-0453-bind-statistical-arguments-before-window-deduplication.md) — 统计窗口何时转换实参、按整对判重和重建离差（active）
 - [ADR-0449](ADR-0449-group-lateral-aggregates-by-a-row-key.md) — 读左列的 LATERAL 聚合为何按左行编号分组，空明细、参数错误和 LEFT 补行怎样处理（active）
@@ -717,6 +722,7 @@ normalizer、AST mutation或printer生成的内部表示。运行期可以按请
 - [ADR-0444](ADR-0444-authenticate-oauth2-access-tokens-at-the-coordinator.md) — FE 如何区分 OAuth2 与 JWT，保留挑战顺序并交接已映射身份（active）
 - [ADR-0447](ADR-0447-deliver-browser-login-results-on-the-original-coordinator.md) — CLI 与 JDBC 如何从原 FE 取得浏览器授权结果并独立重发 SQL（active）
 - [ADR-0457](ADR-0457-renew-coordinator-sessions-before-sql-admission.md) — FE 怎样验证会话、按需续期并把重发留给客户端（active）
+- [ADR-0459](ADR-0459-authorize-session-changes-as-the-original-user.md) — SQL 切换身份时由谁判权，排队期间哪些事实保持不变，客户端如何取得成功效果（active）
 - [ADR-0334](ADR-0334-authenticate-http-requests-and-freeze-statement-identities.md) — 角色主监听怎样取得客户端身份、冻结语句用户和组并隔离节点公告与数据源凭据（active，部分替代 ADR-0203、0217、角色配置 0282 和 0310）（保留认证和登记，冒充及查询权限见 ADR-0362）
 
 领域哲学：生产运行时只由 FE/BE 角色组成。FE 拥有 SQL admission 和

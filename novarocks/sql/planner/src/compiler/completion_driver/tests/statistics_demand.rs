@@ -291,7 +291,19 @@ fn disabled_choices_are_not_statistics_consumers() {
         ),
         (
             "select order_key from orders order by order_key limit 7",
-            &["SplitTopN", "PushTopNThroughProject"],
+            &["PushTopNThroughProject"],
+        ),
+        (
+            "select order_key from orders order by order_key offset 2 limit 7",
+            &["PushTopNThroughProject"],
+        ),
+        (
+            "select order_key from orders order by order_key limit 7",
+            &["SortLimitToTopN"],
+        ),
+        (
+            "select order_key from orders order by order_key limit 7",
+            &["TopNToPhysical"],
         ),
         (
             "select o.order_key from orders o join items i on i.order_key = o.order_key",
@@ -448,6 +460,71 @@ fn explain_analyze_still_observes_projection_statistics() {
         },
     );
     let _ = finish(bind_tables(seed), &[41]);
+}
+
+#[test]
+fn ordered_limit_consumes_one_candidate_transfer_and_the_original_row_estimate() {
+    use novarocks_physical_plan::{LimitPhase, TopNPhase};
+    for (rows, m, k, candidates, result) in
+        [(30, 2, 2, 12, 2), (1, 2, 2, 1, 0), (100, 90, 20, 100, 10)]
+    {
+        let sql = format!("select order_key from orders order by order_key offset {m} limit {k}");
+        for convert in [true, false] {
+            let mut request = query(&sql).for_show();
+            if !convert {
+                request
+                    .session
+                    .optimizer_settings
+                    .disabled_rules
+                    .push("TopNToPhysical".into());
+            }
+            let step = bind_tables(request);
+            let reads = incomplete(answer_exact_statistics(step, rows));
+            let owner = answer_connector(reads).into_complete().unwrap();
+            let plan = owner.plan();
+            let final_phase = if convert {
+                LimitPhase::OrderedFinal
+            } else {
+                LimitPhase::Single
+            };
+            let final_estimates = node_estimates(
+                plan,
+                |op| matches!(op,NodeKind::Limit { phase, .. } if *phase == final_phase),
+            );
+            let [estimate] = final_estimates.as_slice() else {
+                panic!("expected one final limit: {final_estimates:?}");
+            };
+            assert!(
+                estimate.starts_with(&format!("{{rows: {result} (")),
+                "{estimate}"
+            );
+            let senders = node_estimates(plan, |op| {
+                matches!(
+                    op,
+                    NodeKind::TopN {
+                        phase: TopNPhase::Partial,
+                        ..
+                    }
+                )
+            });
+            if convert {
+                let [sender] = senders.as_slice() else {
+                    panic!("expected one priced sender: {senders:?}");
+                };
+                assert!(
+                    sender.starts_with(&format!("{{rows: {candidates} (")),
+                    "{sender}"
+                );
+                assert!(sender.contains("network: 0B"), "{sender}");
+                assert!(
+                    estimate.contains(&format!("network: {}B", candidates * 9)),
+                    "{estimate}"
+                );
+            } else {
+                assert!(senders.is_empty());
+            }
+        }
+    }
 }
 
 #[test]

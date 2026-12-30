@@ -520,52 +520,99 @@ pub(crate) fn execute_drop_table_statement(
         }
         Err(error)
     };
-    match context
-        .table_protection()
-        .check_drop(&exact_lease, &target, connector_context.clone())
-    {
-        Ok(()) => {}
-        Err(error) if error.target_missing() => {
-            return missing_table(error.to_string().into());
-        }
-        Err(error) => return Err(error.to_string().into()),
-    }
-    match crate::connector::metadata_load_connector_table_with_planning_pin_typed(
-        &exact_lease,
-        connector_context.clone(),
-        &target.namespace,
-        &target.table,
-        novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
-    ) {
-        Ok(_) => {}
-        Err(error)
-            if target.connector_name.as_str() == "iceberg"
-                && error.kind() == ConnectorErrorKind::NotFound =>
-        {
-            return missing_table(error.to_string().into());
-        }
-        Err(error) => return Err(error.to_string().into()),
-    };
-    let lease = exact_lease
-        .derive_mutation_lease()
-        .map_err(crate::connector::mutation::command_error_from_connector)?;
     let connector_context = novarocks_query::preparation::request::context_for_planning_pin_typed(
         &exact_lease,
         connector_context.clone(),
     )
     .map_err(crate::connector::mutation::command_error_from_connector)?;
     let catalog_name = exact_lease.binding().descriptor().catalog_name.clone();
+    use novarocks_connector_api::connector::{
+        ConnectorDropPreparation, ConnectorTableRequest, ConnectorTableResolution,
+    };
+    let operation = novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
+        uuid::Uuid::now_v7().into_bytes(),
+    );
+    let table = ConnectorTableIdentity {
+        catalog_name: catalog_name.clone(),
+        namespace: Arc::from(target.namespace.as_str()),
+        table: Arc::from(target.table.as_str()),
+    };
+    let prepared = exact_lease
+        .binding()
+        .metadata()
+        .prepare_table_drop(
+            ConnectorTableRequest {
+                table: table.clone(),
+                resolution: ConnectorTableResolution::StrictBaseTable,
+                context: connector_context.clone(),
+            },
+            operation,
+            exact_lease.binding().execution_catalog_handle().cloned(),
+        )
+        .map_err(crate::connector::mutation::command_error_from_connector)?;
+    match prepared {
+        Some(ConnectorDropPreparation::Missing) => {
+            return missing_table(
+                format!(
+                    "Iceberg table {}.{} does not exist",
+                    target.namespace, target.table
+                )
+                .into(),
+            );
+        }
+        Some(ConnectorDropPreparation::Ready(view)) => context
+            .table_protection()
+            .check_prepared_drop(&target, &view)
+            .map_err(|e| e.to_string())?,
+        Some(ConnectorDropPreparation::Damaged) => {}
+        None => {
+            match context.table_protection().check_drop(
+                &exact_lease,
+                &target,
+                connector_context.clone(),
+            ) {
+                Ok(()) => {}
+                Err(error) if error.target_missing() => {
+                    return missing_table(error.to_string().into());
+                }
+                Err(crate::protection::StorageGuardError::TableBinding(error))
+                    if error.kind() == ConnectorErrorKind::CorruptData =>
+                {
+                    return Err(crate::connector::mutation::command_error_from_connector(
+                        novarocks_connector_types::ConnectorError::new(
+                            ConnectorErrorKind::Unsupported,
+                            "Dropping a corrupted table is not supported by this catalog",
+                        ),
+                    ));
+                }
+                Err(error) => return Err(error.to_string().into()),
+            }
+            match crate::connector::metadata_load_connector_table_with_planning_pin_typed(
+                &exact_lease,
+                connector_context.clone(),
+                &target.namespace,
+                &target.table,
+                novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
+            ) {
+                Ok(_) => {}
+                Err(error)
+                    if target.connector_name.as_str() == "iceberg"
+                        && error.kind() == ConnectorErrorKind::NotFound =>
+                {
+                    return missing_table(error.to_string().into());
+                }
+                Err(error) => return Err(error.to_string().into()),
+            };
+        }
+    }
+    let lease = exact_lease
+        .derive_mutation_lease()
+        .map_err(crate::connector::mutation::command_error_from_connector)?;
     match crate::connector::mutation::resolve_catalog_mutation_with_lease(
         &lease,
-        novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
-            uuid::Uuid::now_v7().into_bytes(),
-        ),
+        operation,
         ConnectorCatalogMutationOperation::DropTable {
-            table: ConnectorTableIdentity {
-                catalog_name: catalog_name.clone(),
-                namespace: Arc::from(target.namespace.as_str()),
-                table: Arc::from(target.table.as_str()),
-            },
+            table,
             policy: if if_exists {
                 DropPolicy::NoOpIfMissing
             } else {

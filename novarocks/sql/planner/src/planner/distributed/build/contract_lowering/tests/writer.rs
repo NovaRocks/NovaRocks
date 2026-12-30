@@ -234,6 +234,117 @@ fn writer_edge_alone_does_not_author_local_join_draining() {
 }
 
 #[test]
+fn the_ordered_window_respects_the_query_input_policy_of_a_writer() {
+    let installation = installation![Identity];
+
+    use crate::planner::distributed::write::contract::test_support::simple_sql_write_plan_input;
+    use novarocks_physical_plan::{FragmentInputCompletion, OutputRole};
+
+    let key = column(1, "order_id", DataType::Int64, false);
+    for (k, paired) in [(7, true), (7, false), (0, false)] {
+        let source = redistribute(
+            values(vec![key.clone()], vec![vec![literal_int(7)]]),
+            RedistributeMode::Hash {
+                cols: vec![key.column_id],
+                source: crate::planner::physical::HashSource::ShuffleAgg,
+            },
+        );
+        let input = super::ordering::topn_request(source, k, 3, paired);
+        for policy in [
+            FragmentInputCompletion::MayShortCircuit,
+            FragmentInputCompletion::MustDrain,
+        ] {
+            let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
+            let auxiliary = WriterAuxiliaryPlan::without_requirements([ordinal]).unwrap();
+            let targets = FinalizedWriteTargetSet::try_new([(ordinal, write_handle())]).unwrap();
+            let mut write =
+                simple_sql_write_plan_input(ConnectorWriteInputBinding::RootOutputByOrdinal);
+            write.input_completion = policy;
+            let control = crate::compiler::SqlCompileControl::unbounded();
+            let plan = lower_final_physical_write_plan(
+                &input,
+                version(),
+                dop(),
+                FinalWriteLowering {
+                    reads: None,
+                    write,
+                    write_target_ordinal: ordinal,
+                    auxiliary: &auxiliary,
+                    targets,
+                },
+                crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+                installation.clone(),
+                crate::constant::test_constant_policy(),
+                &control,
+            )
+            .unwrap()
+            .finish_observed(&control)
+            .unwrap();
+
+            let plan = plan.plan();
+            let edge = plan
+                .edges()
+                .values()
+                .find(|e| e.role == OutputRole::WriterResults)
+                .unwrap();
+            assert_eq!(
+                edge.delivery,
+                novarocks_physical_plan::DeliveryRequirement::MustDrain
+            );
+            let gather = plan
+                .edges()
+                .values()
+                .find(|e| {
+                    e.role == OutputRole::Relational
+                        && e.partitioning.destination == Distribution::Singleton
+                })
+                .unwrap();
+            let stage = &plan.fragments()[&gather.destination.fragment];
+            assert_eq!(stage.input_completion(), policy);
+            let window = stage
+                .nodes()
+                .values()
+                .find(|node| node.inputs.as_ref() == [gather.destination.node])
+                .unwrap();
+            if policy == FragmentInputCompletion::MayShortCircuit {
+                assert_eq!(
+                    gather.delivery,
+                    novarocks_physical_plan::DeliveryRequirement::DemandDriven
+                );
+                assert_eq!(gather.merge_keys.is_some(), k > 0);
+                assert_eq!(
+                    window.kind,
+                    NodeKind::Limit {
+                        limit: Some(k as u64),
+                        offset: 3,
+                        phase: if k > 0 {
+                            LimitPhase::OrderedFinal
+                        } else {
+                            LimitPhase::Single
+                        }
+                    }
+                );
+            } else {
+                assert_eq!(
+                    gather.delivery,
+                    novarocks_physical_plan::DeliveryRequirement::MustDrain
+                );
+                assert!(gather.merge_keys.is_none());
+                assert!(
+                    matches!(window.kind, NodeKind::TopN{ phase: ContractTopNPhase::Final | ContractTopNPhase::Single, limit, offset:3,..} if limit == k as u64)
+                );
+                assert!(
+                    stage
+                        .nodes()
+                        .values()
+                        .all(|node| !matches!(node.kind, NodeKind::Limit { .. }))
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn ordinary_writer_does_not_require_the_hash_layout_of_a_grouped_source() {
     let installation = installation![Identity];
 

@@ -578,6 +578,7 @@ pub(super) fn exchange() -> (Fixture, FragmentCuts) {
     );
     let cuts = FragmentCuts {
         inbound: Box::from([InboundFragmentCut {
+            merge_keys: Box::default(),
             order: crate::ExchangeInputOrder::Unordered,
             edge,
             kind: EdgeKind::Stream,

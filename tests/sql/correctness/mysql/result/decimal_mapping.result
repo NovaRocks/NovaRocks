@@ -4,7 +4,13 @@ customer_code	logical_type	amount
 7	number	12
 9	number	12.01
 
--- query 7
+-- query 4
+-- types	integer	varchar	varchar
+customer_code	logical_type	amount
+7	number	12
+9	number	12.01
+
+-- query 8
 -- types	integer	varchar	decimal(38, 0)
 customer_code	logical_type	amount
 7	decimal(38,0)	12

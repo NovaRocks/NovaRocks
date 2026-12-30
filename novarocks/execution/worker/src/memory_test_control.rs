@@ -275,6 +275,7 @@ impl Action {
     }
 
     async fn run(&self) -> ExecutionResult<()> {
+        let mut target = self.location.bytes;
         let mut balance = self.location.memory.growth();
         // Drop before the original balance even on abort. A late observer
         // must distinguish natural Task retirement from premature withdrawal.
@@ -307,7 +308,15 @@ impl Action {
                 if self.stop.is_stopped() || !cancellation.is_active() {
                     return Ok(());
                 }
-                balance.set_bytes(self.location.bytes).map_err(|cause| {
+                if self.location.position == Position::MergeHead {
+                    // The granted amount is a ceiling here. Leave the actual
+                    // over-limit request to the original driver, after Advance.
+                    let query = self.location.memory.query();
+                    let used =
+                        u64::try_from(query.accounted_bytes().max(0)).expect("nonnegative usage");
+                    target = target.min(query.limit_bytes().saturating_sub(used));
+                }
+                balance.set_bytes(target).map_err(|cause| {
                     ExecutionFailure::growth_refusal(&self.location.memory, cause)
                 })?;
                 self.observe("reserved");
@@ -316,7 +325,7 @@ impl Action {
             if self.gate.completed.get().is_none()
                 && self.signals.received(Signal::Advance).map_err(invalid)?
             {
-                if balance.remaining_bytes() != self.location.bytes {
+                if balance.remaining_bytes() != target {
                     return Err(invalid("advance before reservation"));
                 }
                 self.gate.finish(Ok(true));
@@ -443,6 +452,7 @@ impl MemoryHold {
             return Ok(Some((current.gate.clone(), None)));
         }
         let point = match position {
+            Position::MergeHead => MemoryPoint::MergeHead,
             Position::BeforeBlock(_) => MemoryPoint::BeforeBlock,
             Position::AcceptedRoot(_) => MemoryPoint::AcceptedRoot,
             Position::Input(_) => MemoryPoint::Input,

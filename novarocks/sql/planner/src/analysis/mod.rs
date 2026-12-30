@@ -371,6 +371,10 @@ pub(crate) struct Lateral {
     pub span: novarocks_sql_parser::Span,
     /// A call whose value differs between any two rows it is evaluated for.
     pub row_key: TypedExpr,
+    pub row_number: crate::binding::SqlFunctionBinding,
+    pub rank: crate::binding::SqlFunctionBinding,
+    /// `<=` over positions.
+    pub at_most: crate::binding::SqlFunctionBinding,
 }
 
 /// A column that both join inputs share through USING.

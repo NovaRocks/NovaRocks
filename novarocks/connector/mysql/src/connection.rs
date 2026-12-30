@@ -277,14 +277,34 @@ impl Read {
     /// The caller controls backpressure and cancellation by polling this future.
     /// A row carries the actual execution metadata, including aliases and flags.
     pub async fn stream<F: Future<Output = ControlFlow<()>>>(
-        mut self,
+        self,
         sql: &str,
         params: Vec<Value>,
         mut consume: impl FnMut(Row) -> F,
     ) -> Result<ReadEnd, Failure> {
+        use futures::StreamExt;
+        let rows = self.rows(sql, params, |_| Ok(()));
+        futures::pin_mut!(rows);
+        while let Some(row) = rows.next().await {
+            if consume(row?).await.is_break() {
+                return Ok(ReadEnd::Stopped);
+            }
+        }
+        Ok(ReadEnd::Eof)
+    }
+
+    /// Validate the execution header before fetching, even for an empty result.
+    /// Dropping this stream also drops the unfinished operation.
+    pub(crate) fn rows(
+        mut self,
+        sql: &str,
+        params: Vec<Value>,
+        check: impl FnOnce(&[Column]) -> Result<(), Failure>,
+    ) -> impl futures::Stream<Item = Result<Row, Failure>> {
+        async_stream::try_stream! {
         let statement = self.0.prepare(sql, params.len()).await?;
         if statement.num_columns() == 0 {
-            return Err(Failure::UnexpectedResult);
+            Err(Failure::UnexpectedResult)?;
         }
         let expected = statement.columns();
         self.0.may_have_rows = true;
@@ -301,19 +321,18 @@ impl Read {
                     .zip(result.columns_ref())
                     .all(|(p, a)| same_output(p, a))
             {
-                return Err(Failure::UnexpectedResult);
+                Err(Failure::UnexpectedResult)?;
             }
+            check(result.columns_ref())?;
             while let Some(row) = result.next().await.map_err(classify(Stage::Read))? {
-                if consume(row).await.is_break() {
-                    return Ok(ReadEnd::Stopped);
-                }
+                yield row;
             }
             if !result.is_empty() {
-                return Err(Failure::UnexpectedResult);
+                Err(Failure::UnexpectedResult)?;
             }
         }
         self.0.finish(statement).await;
-        Ok(ReadEnd::Eof)
+        }
     }
 }
 

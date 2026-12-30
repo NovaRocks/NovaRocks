@@ -37,7 +37,6 @@ pub(super) fn promote_field(field: &mut NestedField, target: Type) -> Result<(),
 enum Promotion {
     Integer,
     Float,
-    Date { units_per_day: i64 },
     Decimal,
 }
 
@@ -48,14 +47,6 @@ impl Promotion {
             (Self::Integer, Literal::Primitive(P::Int(n))) => Ok(Literal::long(*n)),
             (Self::Float, Literal::Primitive(P::Float(n))) => Ok(Literal::double(n.0)),
             (Self::Decimal, Literal::Primitive(P::Int128(_))) => Ok(value.clone()),
-            (Self::Date { units_per_day }, Literal::Primitive(P::Int(days))) => i64::from(*days)
-                .checked_mul(*units_per_day)
-                .map(Literal::timestamp)
-                .ok_or_else(|| {
-                    invalid(format!(
-                        "Iceberg date default for {name} exceeds the target timestamp range"
-                    ))
-                }),
             _ => Err(invalid(format!(
                 "Iceberg default for {name} does not match its source type"
             ))),
@@ -69,16 +60,6 @@ impl Promotion {
             }
             (Type::Primitive(PrimitiveType::Float), Type::Primitive(PrimitiveType::Double)) => {
                 Ok(Self::Float)
-            }
-            (Type::Primitive(PrimitiveType::Date), Type::Primitive(PrimitiveType::Timestamp)) => {
-                Ok(Self::Date {
-                    units_per_day: 86_400_000_000,
-                })
-            }
-            (Type::Primitive(PrimitiveType::Date), Type::Primitive(PrimitiveType::TimestampNs)) => {
-                Ok(Self::Date {
-                    units_per_day: 86_400_000_000_000,
-                })
             }
             (
                 Type::Primitive(PrimitiveType::Decimal {

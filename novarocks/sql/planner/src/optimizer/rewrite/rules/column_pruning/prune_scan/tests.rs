@@ -279,3 +279,38 @@ fn prune_scan_names_one_column_for_a_row_count_read() {
     // otherwise. One column is named, not all of them.
     assert_eq!(req.len(), 1, "a row-count read still names one column");
 }
+
+#[test]
+fn row_count_uses_fresh_internal_column_only_when_values_are_unneeded() {
+    use crate::planner::table::ScanSource;
+    let factory = Rc::new(RefCell::new(crate::column_id::ColumnRefFactory::new()));
+    let id = factory.borrow_mut().create(
+        None,
+        "x".into(),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
+    );
+    for needed in [HashSet::new(), HashSet::from([id])] {
+        let mut scan = make_scan(&[("x", id)]);
+        let ScanSource::Sql(source) = &mut scan.table.source;
+        source.row_count_column = Some("$rows".into());
+        let mut ctx = ctx_with_arena();
+        ctx.set_column_ref_factory(factory.clone());
+        let result = PruneScanColumns
+            .apply(scan_expr(scan, Some(needed.clone())), &mut ctx)
+            .unwrap();
+        let RewriteResult::Changed(expr) = result else {
+            panic!()
+        };
+        let Operator::LogicalScan(scan) = expr.op else {
+            panic!()
+        };
+        let outputs = scan.required_columns.unwrap();
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(scan.table.columns.len(), 1);
+        assert_eq!(outputs[0] == id, !needed.is_empty());
+        if needed.is_empty() {
+            assert!(scan.columns[1].is_internal);
+            assert_eq!(outputs[0], scan.columns[1].column_id);
+        }
+    }
+}

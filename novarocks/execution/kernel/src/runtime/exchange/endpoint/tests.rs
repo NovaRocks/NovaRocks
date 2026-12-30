@@ -37,9 +37,14 @@ const NODE: i32 = 3;
 impl Input {
     /// Two senders. The first announced eight bytes and delivered three.
     fn new() -> Self {
+        Self::with_order(ExchangeInputOrder::Unordered)
+    }
+
+    fn with_order(order: ExchangeInputOrder) -> Self {
         let task = Owner::new();
         let control = Arc::new(task.view(TaskFailurePhase::Execution));
         let (mut input, streams) = fixture::input(control.identity(), NODE, 2);
+        input.order = order;
         input.control = Arc::new(RuntimeErrorState::for_task(control));
         let endpoint = ExchangeEndpointFactory::default().create(input).unwrap();
         let input = Self {
@@ -251,4 +256,165 @@ fn opening_a_receive_window_reports_the_registered_roster_and_initial_credit() {
     assert_eq!(fields["window_bytes"], endpoint.window_bytes.to_string());
     assert_eq!(fields["granted_before"], "0");
     assert_eq!(fields["queued_before"], "0");
+}
+
+#[test]
+fn final_merge_publication_or_parent_exit_transfers_the_queue_exactly_once() {
+    for parent_stopped in [false, true] {
+        let input = Input::with_order(ExchangeInputOrder::MergeSorted);
+        let mut receiver = input.endpoint.consumer().unwrap();
+        let intake = Arc::downgrade(input.endpoint.state().intake.as_ref().unwrap());
+        let first = input.streams[0];
+        let claimed = input
+            .endpoint
+            .claim(0, Some(first.source()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed.sequence, ExchangeUnitSequence::FIRST);
+        let final_page = receiver.final_handoff(Vec::new());
+        assert!(input.endpoint.is_open());
+        input.endpoint.deliver(unit(first, 2, 3, 5)).unwrap();
+        assert_eq!(input.endpoint.snapshot().queued_units, 1);
+        let progress = receiver.observable().generation();
+        if parent_stopped {
+            drop(final_page);
+            assert!(input.endpoint.is_open());
+            receiver.end_merge_demand().unwrap();
+        } else {
+            final_page.publish().unwrap();
+        }
+        assert!(receiver.observable().generation() > progress);
+        assert!(input.endpoint.is_normally_closed());
+        assert!(input.endpoint.state().intake.is_none());
+        assert_eq!(input.endpoint.snapshot().queued_units, 0);
+        receiver.end_merge_demand().unwrap();
+        input.endpoint.shut(EndpointClose::Normal);
+        input.endpoint.shut(EndpointClose::FailureStop);
+        assert!(
+            intake.upgrade().is_some(),
+            "source owns the detached intake"
+        );
+        for answer in input.answers() {
+            let facts = answer.unwrap();
+            assert_eq!(facts.custody_through, 2);
+            assert_eq!(
+                facts.receiver_closed,
+                Some(ExchangeUnitCloseDisposition::Withdrawn)
+            );
+        }
+        assert!(!receiver.release_retired());
+        assert!(intake.upgrade().is_some());
+        assert!(!receiver.release_retired());
+        assert!(receiver.release_retired());
+        assert!(intake.upgrade().is_none());
+        assert!(receiver.release_retired());
+    }
+}
+
+#[test]
+fn failed_or_canceled_merge_inputs_never_publish_a_normal_withdrawal() {
+    let cause: ExecutionFailure = novarocks_functions::KernelFailure::DeadlineExceeded.into();
+    for proposal in [
+        TaskConclusionProposal::Canceled(CancelReason::UpstreamNoLongerNeeded),
+        TaskConclusionProposal::Aborted(AbortCause::PeerTaskFailed),
+        TaskConclusionProposal::Failed {
+            cause,
+            phase: TaskFailurePhase::Execution,
+        },
+    ] {
+        let input = Input::with_order(ExchangeInputOrder::MergeSorted);
+        let receiver = input.endpoint.consumer().unwrap();
+        let first = input.streams[0];
+        let unit = input
+            .endpoint
+            .claim(0, Some(first.source()))
+            .unwrap()
+            .unwrap();
+        let final_page = receiver.final_handoff(vec![(unit.stream, unit.sequence)]);
+        input.conclude(proposal);
+        assert!(final_page.publish().is_err());
+        assert!(receiver.end_merge_demand().is_err());
+        assert!(input.endpoint.is_open());
+        assert_eq!(
+            input.endpoint.state().window.facts(first).receiver_closed,
+            None
+        );
+        assert!(input.endpoint.state().intake.is_some());
+        input.endpoint.shut(EndpointClose::FailureStop);
+        assert_all_stopped(&input);
+    }
+}
+
+#[test]
+fn an_empty_merge_unit_is_claimed_and_handed_off_in_its_own_stream() {
+    use crate::exec::chunk::Chunk;
+    use crate::exec::operators::compiled_expression::RuntimeKernelControl;
+    use arrow::datatypes::Schema;
+    use arrow::record_batch::{RecordBatch, RecordBatchOptions};
+
+    let owner = Owner::new();
+    let control = Arc::new(owner.view(TaskFailurePhase::Execution));
+    let (mut input, streams) = fixture::input(control.identity(), NODE, 2);
+    input.order = ExchangeInputOrder::MergeSorted;
+    input.control = Arc::new(RuntimeErrorState::for_task(control));
+    let kernel = RuntimeKernelControl::new(Arc::clone(&input.control));
+    let batch = RecordBatch::try_new_with_options(
+        Arc::new(Schema::empty()),
+        vec![],
+        &RecordBatchOptions::new().with_row_count(Some(0)),
+    )
+    .unwrap();
+    let chunk = Chunk::try_new_with_chunk_schema(batch, Arc::clone(&input.wire_schema)).unwrap();
+    let payload = crate::runtime::exchange::tests::online_unit_as(&chunk, &input.wire_schema);
+    let endpoint = ExchangeEndpointFactory::default().create(input).unwrap();
+    let pin = endpoint.consumer().unwrap();
+    let first = streams[0];
+    let other = streams[1];
+    endpoint
+        .register(ExchangeDemandEntry::test_backlog(
+            first,
+            1,
+            0,
+            payload.len() as u64,
+        ))
+        .unwrap();
+    endpoint
+        .deliver(ExchangeUnitReceiverFrame::test_single_unit(
+            first,
+            2,
+            1,
+            0,
+            bytes::Bytes::from(payload),
+            true,
+        ))
+        .unwrap();
+    assert!(matches!(
+        pin.poll_data_step_unit(Some(other.source()), &kernel, true)
+            .unwrap(),
+        (ExchangeUnitPoll::Pending, false)
+    ));
+    assert_eq!(pin.merge_head(first.source()).unwrap(), MergeHead::Ready);
+    let (ExchangeUnitPoll::Unit(unit), false) = pin
+        .poll_data_step_unit(Some(first.source()), &kernel, true)
+        .unwrap()
+    else {
+        panic!("expected the empty Unit")
+    };
+    assert_eq!(unit.stream, first);
+    assert!(unit.chunk.is_empty());
+    assert_eq!(pin.merge_head(first.source()).unwrap(), MergeHead::End);
+    pin.handoff(vec![(unit.stream, unit.sequence)])
+        .publish()
+        .unwrap();
+    assert!(pin.poll_drained_unit_eof(&kernel).unwrap().is_none());
+    endpoint
+        .register(ExchangeDemandEntry::test_end(other, 1, 0))
+        .unwrap();
+    assert!(pin.poll_drained_unit_eof(&kernel).unwrap().is_some());
+    pin.complete_input_consumption().unwrap();
+    assert!(
+        endpoint.stream_closes().iter().all(|close| {
+            matches!(close.disposition, ExchangeCloseDisposition::Consumed { .. })
+        })
+    );
 }

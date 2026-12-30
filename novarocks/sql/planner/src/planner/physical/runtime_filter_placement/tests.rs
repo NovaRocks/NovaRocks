@@ -1936,6 +1936,7 @@ fn top_n_and_partition_top_n_keep_their_original_candidates() {
     let sort = sort_item(probe.clone());
     for kind in [
         PhysicalPlanKind::TopN(crate::planner::physical::PhysicalTopNNode {
+            allow_split: true,
             items: vec![sort.clone()],
             limit: Some(1),
             offset: None,

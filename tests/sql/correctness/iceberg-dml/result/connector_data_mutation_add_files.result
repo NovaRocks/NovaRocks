@@ -76,3 +76,18 @@ renamed	note	fee
 id	fee
 11	NULL
 22	NULL
+
+-- query 49
+-- types	bigint	bigint	bigint
+snapshots	files	rows_seen
+0	0	0
+
+-- query 50
+-- types	varchar	bigint
+metric_name	metric_value
+added_data_files	1
+
+-- query 51
+-- types	bigint
+v
+42

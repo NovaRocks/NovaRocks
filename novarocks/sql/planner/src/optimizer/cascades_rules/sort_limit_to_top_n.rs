@@ -53,6 +53,9 @@ impl Rule for SortLimitToTopN {
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
+        if !memo.topn_policy.convert {
+            return Ok(vec![]);
+        }
 
         let Operator::LogicalLimit(limit_op) = &expr.op else {
             return Ok(vec![]);
@@ -105,6 +108,9 @@ impl Rule for SortLimitToTopN {
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
+        if !memo.topn_policy.convert {
+            return Ok(vec![]);
+        }
 
         // interior 0 = Limit, interior 1 = Sort (binder guarantees both kinds;
         // field predicates live in `rewrite_one_sort`).

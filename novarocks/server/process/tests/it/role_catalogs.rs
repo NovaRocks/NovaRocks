@@ -129,6 +129,45 @@ fn deployable_coordinator_reads_the_default_catalog_directory_before_starting() 
 }
 
 #[test]
+fn role_preflight_separates_glue_and_file_service_configuration() {
+    for role in ["fe", "be"] {
+        let temp = tempfile::tempdir().unwrap();
+        let etc = temp.path().join("role");
+        let data = temp.path().join("data");
+        write_role(&etc, &data, role, "", "");
+        let catalogs = etc.join("catalog");
+        fs::create_dir(&catalogs).unwrap();
+        let path = catalogs.join("glue.properties");
+        let definition = concat!(
+            "connector.name=iceberg\niceberg.catalog.type=glue\n",
+            "hive.metastore.glue.catalogid=123456789012\n",
+            "hive.metastore.glue.endpoint-url=http://127.0.0.1:1\n",
+            "hive.metastore.glue.aws-access-key=private-id\n",
+            "hive.metastore.glue.aws-secret-key=private-key\n",
+            "hive.metastore.glue.external-id=private-tenant\n",
+            "fs.s3.enabled=true\ns3.region=eu-west-1\n",
+        );
+        fs::write(
+            &path,
+            format!("{definition}hive.metastore.glue.region=us-east-2\n"),
+        )
+        .unwrap();
+        resolve_role(role, &etc).unwrap();
+        if role == "fe" {
+            assert_eq!(coordinator_catalog_names(&etc), ["glue"]);
+            fs::write(&path, definition).unwrap();
+            let error = resolve_role(role, &etc)
+                .err()
+                .expect("S3 region cannot select the Glue endpoint");
+            let message = format!("{error:#}");
+            assert!(message.contains("hive.metastore.glue.region"));
+            assert!(!message.contains("private-"));
+        }
+        assert!(!data.exists());
+    }
+}
+
+#[test]
 fn cache_manager_paths_follow_the_role_data_root_and_precede_catalog_setup() {
     for role in ["fe", "be"] {
         let temp = tempfile::tempdir().unwrap();

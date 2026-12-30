@@ -1428,6 +1428,28 @@ pub(super) fn connector_columns(
             )));
         }
         let (index, logical) = matches[0];
+        if logical.is_internal && source.row_count_column.as_deref() == Some(logical.name.as_str())
+        {
+            let ty = novarocks_scalar_types::FunctionValueType::new(
+                arrow::datatypes::DataType::Int32,
+                false,
+            );
+            if output.value_type != ty || logical.value_type != ty || output.name != logical.name {
+                return Err(SqlCompileError::Compilation(
+                    "Invalid row count projection".into(),
+                ));
+            }
+            let mut need = ConnectorReadColumnNeed::try_new(
+                u32::try_from(columns.len()).map_err(|_| SqlCompileError::ResourceExhausted)?,
+                logical.name.clone(),
+                ty,
+                novarocks_connector_types::ConnectorValueType::Integer,
+            )
+            .map_err(|e| SqlCompileError::Compilation(e.to_string()))?;
+            need.row_count = true;
+            columns.push(need);
+            continue;
+        }
         let source = if table_changes {
             scan.table.columns.get(index)
         } else {

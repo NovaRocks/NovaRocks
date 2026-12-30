@@ -1,5 +1,5 @@
 ---
-id: ADR-0459
+id: ADR-0460
 title: "Preserve Iceberg logical types and retained field identity"
 domain: [provider-spi]
 status: active

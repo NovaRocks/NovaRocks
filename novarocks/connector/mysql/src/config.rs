@@ -423,6 +423,24 @@ impl Config {
         }
         Ok(endpoint)
     }
+    pub(crate) async fn open_read(
+        &self,
+    ) -> Result<(crate::Read, SessionOffset), novarocks_connector_types::ConnectorError> {
+        use novarocks_connector_types::{ConnectorError as Error, ConnectorErrorKind as Kind};
+        let endpoint = self
+            .endpoint()
+            .map_err(|e| Error::new(Kind::InvalidRequest, e.to_string()))?;
+        let read = if self.timeout.is_zero() {
+            endpoint.read().await
+        } else {
+            tokio::time::timeout(self.timeout, endpoint.read())
+                .await
+                .map_err(|_| Error::new(Kind::DeadlineExceeded, "MySQL connection timed out"))?
+        }
+        .map_err(crate::metadata::remote)?;
+        Ok((read, endpoint.offset))
+    }
+
     pub fn annotate(&self, sql: &str, session: Option<&ConnectorSession>) -> Result<String> {
         match &self.comment {
             None => Ok(sql.to_owned()),

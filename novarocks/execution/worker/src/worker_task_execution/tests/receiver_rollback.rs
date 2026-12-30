@@ -49,6 +49,7 @@ fn receiver_rollback_retires_a_complete_dormant_batch_when_the_second_binding_fa
             )
             .unwrap();
         cuts.push(InboundFragmentCut {
+            merge_keys: Box::default(),
             edge,
             kind: EdgeKind::Stream,
             source_fragment: FragmentId::new(id as u32),

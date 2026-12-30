@@ -2114,7 +2114,11 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
     fn ctas_property_declarations(
         &self,
     ) -> Result<Vec<novarocks_connector_types::DdlPropertyDeclaration>, ConnectorError> {
-        crate::table_properties::table_property_declarations()
+        self.runtime
+            .control_state()
+            .configuration()
+            .table_defaults
+            .declarations()
             .map_err(|error| internal(format!("declare Iceberg CTAS properties: {error}")))
     }
 
@@ -2164,8 +2168,10 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
     fn mv_storage_property_declarations(
         &self,
     ) -> Result<Vec<novarocks_connector_types::DdlPropertyDeclaration>, ConnectorError> {
-        crate::table_properties::mv_storage_property_declarations()
-            .map_err(|error| internal(format!("declare Iceberg MV storage properties: {error}")))
+        crate::table_properties::mv_storage_property_declarations(
+            self.runtime.control_state().configuration().table_defaults,
+        )
+        .map_err(|error| internal(format!("declare Iceberg MV storage properties: {error}")))
     }
 
     fn begin_publish_original(

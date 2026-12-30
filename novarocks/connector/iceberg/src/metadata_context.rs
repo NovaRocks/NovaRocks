@@ -491,6 +491,24 @@ impl IcebergMetadataContext {
                 );
                 dependencies.push(fact);
             }
+            crate::catalog_config::IcebergCatalogKind::Glue => {
+                if let Some(endpoint) = config.glue.as_ref().and_then(|g| g.endpoint.as_ref()) {
+                    let url = url::Url::parse(endpoint).map_err(|_| {
+                        ConnectorError::new(
+                            ConnectorErrorKind::InvalidRequest,
+                            "Invalid Glue endpoint",
+                        )
+                    })?;
+                    dependencies.push(SharedDependency::Network(
+                        NetworkServiceOrigin::from_selected_url(&url).map_err(|_| {
+                            ConnectorError::new(
+                                ConnectorErrorKind::InvalidRequest,
+                                "Invalid Glue origin",
+                            )
+                        })?,
+                    ));
+                }
+            }
             crate::catalog_config::IcebergCatalogKind::Hive => {
                 // The existing catalog author permanently refuses these two
                 // mutations. This does not remove any HMS read capability.

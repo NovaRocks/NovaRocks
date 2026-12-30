@@ -1098,6 +1098,7 @@ fn receiver_withdrawal_obeys_delivery_requirement_and_consumed_requires_exact_en
         if !through_demand {
             transport.notice(sender.config.stream, ExchangeGrantNotice::Facts(facts));
         }
+        assert_eq!(sender.snapshot().first_offer_rows, 0);
         assert_eq!(
             transport.queued(),
             0,
@@ -1223,6 +1224,55 @@ fn byte_credit_sends_the_longest_complete_message_and_replays_only_the_unacknowl
     }
 }
 
+#[test]
+fn a_retry_can_include_newly_credited_rows_in_the_same_message() {
+    let transport = Arc::new(Scripted::default());
+    transport.target_bytes.store(16, Ordering::Relaxed);
+    let scheduler = scheduler(1);
+    let sender = sender(
+        transport.clone(),
+        scheduler.clone(),
+        1,
+        ExchangeDeliveryRequirement::MustDrain,
+    );
+    sender
+        .publish_bytes(&Bytes::from_static(b"one"), 5, None, false)
+        .unwrap();
+    sender
+        .publish_bytes(&Bytes::from_static(b"two"), 7, None, true)
+        .unwrap();
+    let grant = |credit_end_offset| {
+        transport.notice(
+            sender.config.stream,
+            ExchangeGrantNotice::Facts(ExchangeStreamFacts {
+                credit_end_offset,
+                ..Default::default()
+            }),
+        )
+    };
+    grant(3);
+    let first = transport.take();
+    assert_eq!(sender.snapshot().first_offer_rows, 5);
+    (first.done)(ExchangeCallOutcome::Unknown("lost first reply".into()));
+    // Keep the sole permit until both the retry and the new grant are ready.
+    transport.retry();
+    grant(6);
+    assert_eq!(transport.queued(), 0);
+    drop(first.activity);
+    let mixed = transport.take();
+    assert_eq!(mixed.frame.receiver.units.len(), 2);
+    assert_eq!(mixed.frame.receiver.units[0].range.sequence.get(), 1);
+    assert_eq!(mixed.frame.receiver.units[1].range.sequence.get(), 2);
+    assert_eq!(sender.snapshot().first_offer_rows, 12);
+    let counters = scheduler.snapshot().counters;
+    assert_eq!((counters.data_units, counters.replay_units), (3, 1));
+    mixed.complete(3);
+    assert_eq!(
+        sender.snapshot().status,
+        ExchangeStreamSenderStatus::CustodyComplete
+    );
+}
+
 fn replay_suffix(failure: ExchangeCallOutcome) {
     let transport = Arc::new(Scripted::default());
     transport.target_bytes.store(8, Ordering::Relaxed);
@@ -1244,9 +1294,16 @@ fn replay_suffix(failure: ExchangeCallOutcome) {
         1,
         ExchangeDeliveryRequirement::MustDrain,
     );
-    publish(&sender, b"one", false);
-    publish(&sender, b"two", false);
-    publish(&sender, b"end", true);
+    sender
+        .publish_bytes(&Bytes::from_static(b"one"), 5, None, false)
+        .unwrap();
+    sender
+        .publish_bytes(&Bytes::from_static(b"two"), 7, None, false)
+        .unwrap();
+    sender
+        .publish_bytes(&Bytes::from_static(b"end"), 11, None, true)
+        .unwrap();
+    assert_eq!(sender.snapshot().first_offer_rows, 0);
     transport.notice(
         sender.config.stream,
         ExchangeGrantNotice::Facts(ExchangeStreamFacts {
@@ -1255,6 +1312,7 @@ fn replay_suffix(failure: ExchangeCallOutcome) {
         }),
     );
     let first = transport.take();
+    assert_eq!(sender.snapshot().first_offer_rows, 12);
     assert_eq!(send_totals(), (1, 2, 0, 6, 0));
     assert_eq!(first.frame.receiver.units.len(), 2);
     assert_eq!(first.frame.receiver.units[0].range.start_offset, 0);
@@ -1273,11 +1331,13 @@ fn replay_suffix(failure: ExchangeCallOutcome) {
     assert_eq!(sender.snapshot().retention.payload_bytes, 6);
     transport.retry();
     let last = transport.take();
+    assert_eq!(sender.snapshot().first_offer_rows, 23);
     assert_eq!(send_totals(), (2, 3, 0, 9, 0));
     assert_eq!(last.frame.receiver.units[0].range.sequence.get(), 3);
     assert_eq!(last.frame.receiver.terminal_end.unwrap().sequence.get(), 4);
     last.complete(1);
     let replay = transport.take();
+    assert_eq!(sender.snapshot().first_offer_rows, 23);
     assert_eq!(send_totals(), (3, 4, 1, 12, 3));
     assert_eq!(replay.frame.receiver.units[0].range.sequence.get(), 2);
     assert_eq!(replay.frame.receiver.units[0].payload.as_ptr(), unreleased);
@@ -1391,7 +1451,7 @@ fn granted_busy_reuses_the_unit_without_releasing_shared_pressure() {
     let buffer = Arc::new(ExchangeSendBuffer::new(3, Arc::new(AtomicUsize::new(0))));
     let mut payload = ExchangeRetainedPayload::new(b"one".to_vec());
     assert!(payload.charge_send_buffer(&buffer));
-    sender.publish_retained(&payload).unwrap();
+    sender.publish_retained(&payload, 1).unwrap();
     drop(payload);
     let first = transport.take();
     let original = first.frame.receiver.units[0].clone();
@@ -2156,7 +2216,7 @@ fn a_demand_retry_keeps_the_sender_group_live_until_the_timer_exits() {
     let stream = stream_in_query(1, 1);
     let (group, _) = open_group(&[stream], transport.clone(), None);
     group
-        .publish(stream, &ExchangeRetainedPayload::new(b"one".to_vec()))
+        .publish(stream, &ExchangeRetainedPayload::new(b"one".to_vec()), 1)
         .unwrap();
     assert_eq!(transport.retries.lock().unwrap().len(), 1);
     group.cancel();
@@ -2181,7 +2241,7 @@ fn a_stopped_stream_starts_no_wire_request_while_its_local_call_exits() {
         let stream = stream_in_query(1, 1);
         let (group, _) = open_group(&[stream], transport.clone(), None);
         group
-            .publish(stream, &ExchangeRetainedPayload::new(b"one".to_vec()))
+            .publish(stream, &ExchangeRetainedPayload::new(b"one".to_vec()), 1)
             .unwrap();
         let started = transport.wire_requests();
         assert!(started > 0, "the peer has been contacted");
@@ -2228,7 +2288,7 @@ fn a_stopped_group_waits_only_for_its_local_call_whatever_the_peer_does() {
         let stream = stream_in_query(1, 1);
         let (group, gates) = open_group(&[stream], transport.clone(), Some(&scope));
         group
-            .publish(stream, &ExchangeRetainedPayload::new(b"one".to_vec()))
+            .publish(stream, &ExchangeRetainedPayload::new(b"one".to_vec()), 1)
             .unwrap();
         assert_eq!(transport.queued(), 1);
 
@@ -2281,7 +2341,7 @@ fn withdrawing_one_stream_lets_another_deliver_its_final_batch_and_end() {
     .unwrap();
     let (group, gates) = open_group(&[withdrawn, healthy], transport.clone(), None);
     group
-        .publish(withdrawn, &ExchangeRetainedPayload::new(b"one".to_vec()))
+        .publish(withdrawn, &ExchangeRetainedPayload::new(b"one".to_vec()), 1)
         .unwrap();
     let pending = transport.watches.lock().unwrap()[&withdrawn].clone();
     gates
@@ -2302,7 +2362,7 @@ fn withdrawing_one_stream_lets_another_deliver_its_final_batch_and_end() {
     assert_eq!(demands_of_withdrawn(&transport), 1);
 
     group
-        .publish(healthy, &ExchangeRetainedPayload::new(b"last".to_vec()))
+        .publish(healthy, &ExchangeRetainedPayload::new(b"last".to_vec()), 1)
         .unwrap();
     group.finish(healthy).unwrap();
     let cancelled = transport.take();
@@ -2390,7 +2450,7 @@ fn register_panic_without_credit_reports_the_original_group_immediately() {
     let stream = stream_in_query(1, 1);
     let (group, _) = open_group(&[stream], transport.clone(), None);
     group
-        .publish(stream, &ExchangeRetainedPayload::new(b"one".to_vec()))
+        .publish(stream, &ExchangeRetainedPayload::new(b"one".to_vec()), 1)
         .unwrap();
     assert!(!transport.panic_register.load(Ordering::Acquire));
     assert!(group.failure().is_some());
@@ -2606,7 +2666,7 @@ fn a_normal_gate_withdrawal_during_installation_keeps_the_original_task_healthy(
     std::thread::scope(|scope| {
         scope.spawn(|| {
             group
-                .publish(stream, &ExchangeRetainedPayload::new(b"one".to_vec()))
+                .publish(stream, &ExchangeRetainedPayload::new(b"one".to_vec()), 1)
                 .unwrap();
         });
         ready.wait();

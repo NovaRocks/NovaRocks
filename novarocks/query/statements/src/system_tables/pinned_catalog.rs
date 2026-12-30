@@ -94,6 +94,68 @@ impl PinnedCatalogListing {
             })
             .await
     }
+    pub async fn list_relations(
+        &self,
+        schemas: Vec<String>,
+        columns: bool,
+        cpu: Arc<dyn ConnectorMetadataCpuPort>,
+    ) -> Result<Option<Vec<novarocks_connector_api::connector::ListedRelation>>, ConnectorError>
+    {
+        self.context.check_active()?;
+        let namespaces = schemas.iter().map(|name| self.namespace(name)).collect();
+        let listed = self
+            .pin
+            .binding()
+            .metadata()
+            .list_relations_async(namespaces, cpu, columns, self.context.clone())
+            .await?;
+        self.context.check_active()?;
+        if let Some(entries) = &listed {
+            let allowed = schemas
+                .iter()
+                .map(String::as_str)
+                .collect::<std::collections::BTreeSet<_>>();
+            let expected = &self.pin.binding().descriptor().catalog_name;
+            if entries.iter().any(|e| {
+                &e.identity.catalog_name != expected
+                    || !allowed.contains(e.identity.namespace.as_ref())
+            }) {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::CorruptData,
+                    "system relation listing returned an unrequested namespace",
+                ));
+            }
+        }
+        Ok(listed)
+    }
+
+    pub async fn discover_listed_relation(
+        &self,
+        entry: novarocks_connector_api::connector::ListedRelation,
+        projection: DiscoveryProjection,
+        cpu: Arc<dyn ConnectorMetadataCpuPort>,
+    ) -> Result<Option<DiscoveredRelation>, ConnectorError> {
+        self.context.check_active()?;
+        let request = ConnectorTableRequest {
+            table: entry.identity.clone(),
+            resolution: ConnectorTableResolution::StrictBaseTable,
+            context: self.context.clone(),
+        };
+        let observed = entry.columns.ok_or_else(|| {
+            ConnectorError::new(
+                ConnectorErrorKind::CorruptData,
+                "Listed table has no column observation",
+            )
+        })?;
+        let result = self
+            .pin
+            .binding()
+            .metadata()
+            .discover_listed_table_async(request, observed, projection, cpu)
+            .await?;
+        Self::check_discovery(result, &entry.identity, DiscoveryRelationKind::Table)
+    }
+
     pub async fn prefetch_table_columns(
         &self,
         schema: &str,

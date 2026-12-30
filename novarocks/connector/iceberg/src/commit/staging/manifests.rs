@@ -334,6 +334,27 @@ pub struct ManifestListOutput {
     pub row_range: Option<(u64, u64)>,
 }
 
+pub(crate) fn manifest_list_writer(
+    output: Box<dyn crate::iceberg::io::FileWrite>,
+    metadata: &TableMetadata,
+    snapshot_id: i64,
+    parent: Option<i64>,
+) -> ManifestListWriter {
+    match metadata.format_version() {
+        FormatVersion::V1 => ManifestListWriter::v1(output, snapshot_id, parent),
+        FormatVersion::V2 => {
+            ManifestListWriter::v2(output, snapshot_id, parent, metadata.next_sequence_number())
+        }
+        FormatVersion::V3 => ManifestListWriter::v3(
+            output,
+            snapshot_id,
+            parent,
+            metadata.next_sequence_number(),
+            Some(metadata.next_row_id()),
+        ),
+    }
+}
+
 pub async fn write_manifest_list(
     artifacts: &dyn ArtifactWriter,
     metadata: &TableMetadata,
@@ -350,22 +371,7 @@ pub async fn write_manifest_list(
         .map(|manifest| manifest.manifest_path.clone())
         .collect();
     let first = metadata.next_row_id();
-    let mut writer = match metadata.format_version() {
-        FormatVersion::V1 => ManifestListWriter::v1(output.writer().await?, snapshot_id, parent),
-        FormatVersion::V2 => ManifestListWriter::v2(
-            output.writer().await?,
-            snapshot_id,
-            parent,
-            metadata.next_sequence_number(),
-        ),
-        FormatVersion::V3 => ManifestListWriter::v3(
-            output.writer().await?,
-            snapshot_id,
-            parent,
-            metadata.next_sequence_number(),
-            Some(first),
-        ),
-    };
+    let mut writer = manifest_list_writer(output.writer().await?, metadata, snapshot_id, parent);
     writer.add_manifests(manifests.into_iter())?;
     let row_range = writer
         .next_row_id()

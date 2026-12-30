@@ -27,6 +27,7 @@ INSERT INTO ${case_db}.t_pushdown_topn_preagg
     FROM TABLE(sequence(1, 100000)) AS generate_series(generate_series);
 ANALYZE ${case_db}.t_pushdown_topn_preagg;
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- Default pruning adds a lower budget over Partial grouped states. Its
@@ -38,6 +39,7 @@ SET SESSION novarocks_disable_optimizer_rules = '';
 -- @result_contains=HASH AGGREGATE (LOCAL, group by: [city])
 -- @result_not_contains=domain = OrderedBound
 -- @result_not_contains=activation = NonBlockingLive(Batch)
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT city, SUM(sales)
 FROM (
@@ -49,6 +51,7 @@ GROUP BY city
 ORDER BY city
 LIMIT 10;
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = 'PushDownTopNToPreAgg';
 
 -- Disable only pre-aggregate pruning. SplitTopN still ranks complete Global
@@ -58,6 +61,7 @@ SET SESSION novarocks_disable_optimizer_rules = 'PushDownTopNToPreAgg';
 -- @result_contains=HASH AGGREGATE (GLOBAL, group by: [city])
 -- @result_contains=domain = OrderedBound(key=Int32 ASC NULLS LAST, inclusive=true)
 -- @result_contains=activation = NonBlockingLive(Batch)
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT city, SUM(sales)
 FROM (
@@ -69,6 +73,7 @@ GROUP BY city
 ORDER BY city
 LIMIT 10;
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = 'SplitTopN';
 
 -- A single Rows budget still completes the answer, without a split producer.
@@ -77,6 +82,7 @@ SET SESSION novarocks_disable_optimizer_rules = 'SplitTopN';
 -- @result_contains=HASH AGGREGATE (
 -- @result_not_contains=LOCAL TOP-N
 -- @result_not_contains=domain = OrderedBound
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT city, SUM(sales)
 FROM (
@@ -88,12 +94,14 @@ GROUP BY city
 ORDER BY city
 LIMIT 10;
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- Ranking an aggregate result cannot publish a bound on its input group key.
 -- @skip_result_check=true
 -- @result_contains=sum(sales) DESC NULLS LAST
 -- @result_not_contains=domain = OrderedBound
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT city, SUM(sales) AS s
 FROM (
@@ -109,6 +117,7 @@ LIMIT 10;
 -- @skip_result_check=true
 -- @result_contains=group by: [city, sales]
 -- @result_not_contains=domain = OrderedBound
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT city, sales, SUM(sales) AS s
 FROM (
@@ -120,4 +129,59 @@ GROUP BY city, sales
 ORDER BY city
 LIMIT 10;
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
+SET SESSION novarocks_disable_optimizer_rules = '';
+
+SELECT sales FROM ${case_db}.t_pushdown_topn_preagg ORDER BY sales OFFSET 9999 LIMIT 1;
+
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
+-- @skip_result_check=true
+-- @result_contains=HASH AGGREGATE
+-- @result_contains=k ASC NULLS LAST
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
+SELECT k, SUM(v) AS total
+FROM (
+    SELECT 1 AS k, 2 AS v FROM ${case_db}.t_pushdown_topn_preagg WHERE sales = 1
+    UNION ALL
+    SELECT 1 AS k, 3 AS v FROM ${case_db}.t_pushdown_topn_preagg WHERE sales = 2
+    UNION ALL
+    SELECT sales AS k, 100 AS v FROM ${case_db}.t_pushdown_topn_preagg WHERE sales > 2
+) u GROUP BY k ORDER BY k LIMIT 1;
+
+SELECT k, SUM(v) AS total
+FROM (
+    SELECT 1 AS k, 2 AS v FROM ${case_db}.t_pushdown_topn_preagg WHERE sales = 1
+    UNION ALL
+    SELECT 1 AS k, 3 AS v FROM ${case_db}.t_pushdown_topn_preagg WHERE sales = 2
+    UNION ALL
+    SELECT sales AS k, 100 AS v FROM ${case_db}.t_pushdown_topn_preagg WHERE sales > 2
+) u GROUP BY k ORDER BY k LIMIT 1;
+
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
+SET SESSION novarocks_disable_optimizer_rules = 'PushDownTopNToPreAgg';
+
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
+-- @skip_result_check=true
+-- @result_contains=HASH AGGREGATE
+-- @result_contains=k ASC NULLS LAST
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
+SELECT k, SUM(v) AS total
+FROM (
+    SELECT 1 AS k, 2 AS v FROM ${case_db}.t_pushdown_topn_preagg WHERE sales = 1
+    UNION ALL
+    SELECT 1 AS k, 3 AS v FROM ${case_db}.t_pushdown_topn_preagg WHERE sales = 2
+    UNION ALL
+    SELECT sales AS k, 100 AS v FROM ${case_db}.t_pushdown_topn_preagg WHERE sales > 2
+) u GROUP BY k ORDER BY k LIMIT 1;
+
+SELECT k, SUM(v) AS total
+FROM (
+    SELECT 1 AS k, 2 AS v FROM ${case_db}.t_pushdown_topn_preagg WHERE sales = 1
+    UNION ALL
+    SELECT 1 AS k, 3 AS v FROM ${case_db}.t_pushdown_topn_preagg WHERE sales = 2
+    UNION ALL
+    SELECT sales AS k, 100 AS v FROM ${case_db}.t_pushdown_topn_preagg WHERE sales > 2
+) u GROUP BY k ORDER BY k LIMIT 1;
+
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = '';

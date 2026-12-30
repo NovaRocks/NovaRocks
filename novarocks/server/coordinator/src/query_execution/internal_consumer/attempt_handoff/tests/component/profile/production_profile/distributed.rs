@@ -102,6 +102,7 @@ pub(super) fn description(
     plan.add_fragment(leaf).unwrap();
     plan.add_fragment(root).unwrap();
     plan.add_edge(p::Edge {
+        merge_keys: None,
         id: edge,
         role: p::OutputRole::Relational,
         delivery: p::DeliveryRequirement::DemandDriven,

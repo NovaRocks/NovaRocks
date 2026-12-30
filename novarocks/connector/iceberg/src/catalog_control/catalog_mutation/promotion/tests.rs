@@ -44,7 +44,7 @@ fn independently_promotes_defaults_through_schema_json() {
 }
 
 #[test]
-fn promotes_real_decimal_and_date_defaults_in_target_units() {
+fn promotes_real_and_decimal_defaults_in_target_units() {
     use PrimitiveType as T;
     let decimal = Literal::Primitive(PrimitiveLiteral::Int128(-123));
     for (source, target, before, after) in [
@@ -66,18 +66,6 @@ fn promotes_real_decimal_and_date_defaults_in_target_units() {
             decimal.clone(),
             decimal,
         ),
-        (
-            T::Date,
-            T::Timestamp,
-            Literal::date(-1),
-            Literal::timestamp(-86_400_000_000),
-        ),
-        (
-            T::Date,
-            T::TimestampNs,
-            Literal::date(1),
-            Literal::timestamp(86_400_000_000_000),
-        ),
     ] {
         let mut field =
             NestedField::optional(2, "v", Type::Primitive(source)).with_initial_default(before);
@@ -85,14 +73,4 @@ fn promotes_real_decimal_and_date_defaults_in_target_units() {
         assert_eq!(field.initial_default, Some(after));
         assert!(field.write_default.is_none());
     }
-}
-
-#[test]
-fn unrepresentable_write_default_leaves_the_field_unchanged() {
-    let mut field = NestedField::optional(3, "day", Type::Primitive(PrimitiveType::Date))
-        .with_initial_default(Literal::date(0))
-        .with_write_default(Literal::date(200_000));
-    let original = field.clone();
-    assert!(promote_field(&mut field, Type::Primitive(PrimitiveType::TimestampNs)).is_err());
-    assert_eq!(field, original);
 }
