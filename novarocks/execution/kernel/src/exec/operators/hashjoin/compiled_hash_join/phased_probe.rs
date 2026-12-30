@@ -31,6 +31,7 @@ use super::*;
 use crate::exec::{
     chunk::output_batch::OutputExtent, hash_table::allocation::AggregateVec,
     operators::output_batch::BatchedOutput, pipeline::driver_step::WorkPages,
+    shared_stage::key_bitmap::KeyBitmap,
 };
 use crate::exec::{
     hash_table::key_index::{
