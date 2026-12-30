@@ -124,6 +124,71 @@ struct Totals {
     sums: UsageSums,
     peak_user_memory_bytes: u64,
     advanced: bool,
+    settled: bool,
+    /// Taken once, when the statement has settled and nothing is awaited.
+    fixed: Option<Box<StatementSample>>,
+}
+
+impl Totals {
+    /// Two executions can leave a moment with nothing awaited, so only a
+    /// settled statement is complete.
+    fn fix_when_complete(&mut self) {
+        if self.settled && self.sums.awaited_tasks == 0 && self.fixed.is_none() {
+            self.fixed = Some(Box::new(self.sample()));
+        }
+    }
+
+    fn sample(&self) -> StatementSample {
+        let sums = &self.sums;
+        let scheduled = sums.stages > 0 && sums.unscheduled_stages == 0;
+        let percentage = |part: i128, unknown: i128| {
+            (scheduled && unknown == 0 && sums.total_drivers > 0)
+                .then(|| (part as f64 * 100.0 / sums.total_drivers as f64).min(100.0))
+        };
+        StatementSample {
+            work: StatementWork {
+                cpu_time_nanos: project(sums.cpu_time_nanos),
+                physical_input_bytes: project(sums.physical_input_bytes),
+                network_input_bytes: project(sums.network_input_bytes),
+                processed_rows: project(sums.processed_rows),
+            },
+            query: QueryWork {
+                planning_cpu_nanos: project(sums.planning_cpu_nanos),
+                scheduled_nanos: project(sums.scheduled_nanos),
+                physical_input_read_nanos: project(sums.physical_input_read_nanos),
+                physical_input_rows: project(sums.physical_input_rows),
+                network_input_rows: project(sums.network_input_rows),
+                scanned_rows: project(sums.scanned_rows),
+                scanned_bytes: project(sums.scanned_bytes),
+                output_rows: project(sums.output_rows),
+                output_bytes: project(sums.output_bytes),
+                written_rows: project(sums.written_rows),
+                logical_written_bytes: project(sums.logical_written_bytes),
+                physical_written_bytes: project(sums.physical_written_bytes),
+            },
+            awaited_tasks: project(sums.awaited_tasks),
+            user_memory_bytes: project(sums.user_memory_bytes),
+            peak_user_memory_bytes: self.peak_user_memory_bytes,
+            cumulative_user_memory_byte_millis: (sums.tasks_without_cumulative_memory == 0)
+                .then_some(sums.cumulative_user_memory_byte_millis),
+            reported_user_memory_byte_millis: sums.cumulative_user_memory_byte_millis,
+            total_drivers: project(sums.total_drivers),
+            completed_drivers: project(sums.completed_drivers),
+            queued_drivers: project(sums.queued_drivers),
+            runnable_drivers: project(sums.runnable_drivers),
+            blocked_drivers: project(sums.blocked_drivers),
+            fully_blocked: sums.unfinished_tasks > 0
+                && sums.fully_blocked_tasks == sums.unfinished_tasks,
+            waiting_for_memory: sums.memory_waiting_tasks > 0,
+            scheduled,
+            progress_percentage: percentage(sums.completed_drivers, sums.tasks_without_progress),
+            running_percentage: percentage(
+                sums.runnable_drivers,
+                sums.tasks_without_progress + sums.tasks_without_activity,
+            ),
+            advanced: self.advanced,
+        }
+    }
 }
 
 /// Executions retain only the counters, independent of the statement's permit.
@@ -150,6 +215,8 @@ pub struct StatementSample {
     pub peak_user_memory_bytes: u64,
     /// Unknown while a Task that may hold memory has not reported any.
     pub cumulative_user_memory_byte_millis: Option<f64>,
+    /// The part that was reported, for a page that cannot show an unknown.
+    pub reported_user_memory_byte_millis: f64,
     pub total_drivers: u64,
     pub completed_drivers: u64,
     pub queued_drivers: u64,
@@ -211,6 +278,16 @@ impl StatementUsageWriter {
         totals.peak_user_memory_bytes = totals
             .peak_user_memory_bytes
             .max(project(totals.sums.user_memory_bytes));
+        totals.fix_when_complete();
+    }
+
+    /// Called once, when the statement's conclusion is chosen. The home page
+    /// adds up what this returns.
+    pub fn settle(&self) -> StatementSample {
+        let mut totals = lock(&self.0);
+        totals.settled = true;
+        totals.fix_when_complete();
+        totals.sample()
     }
 
     /// Add coordinator CPU. It never enters the CPU that quotas read.
@@ -259,58 +336,22 @@ impl StatementUsageReader {
     }
 
     pub fn sample(&self) -> StatementSample {
-        let Totals {
-            sums,
-            peak_user_memory_bytes,
-            advanced,
-        } = *lock(&self.0);
-        let scheduled = sums.stages > 0 && sums.unscheduled_stages == 0;
-        let percentage = |part: i128, unknown: i128| {
-            (scheduled && unknown == 0 && sums.total_drivers > 0)
-                .then(|| (part as f64 * 100.0 / sums.total_drivers as f64).min(100.0))
-        };
-        StatementSample {
-            work: StatementWork {
-                cpu_time_nanos: project(sums.cpu_time_nanos),
-                physical_input_bytes: project(sums.physical_input_bytes),
-                network_input_bytes: project(sums.network_input_bytes),
-                processed_rows: project(sums.processed_rows),
-            },
-            query: QueryWork {
-                planning_cpu_nanos: project(sums.planning_cpu_nanos),
-                scheduled_nanos: project(sums.scheduled_nanos),
-                physical_input_read_nanos: project(sums.physical_input_read_nanos),
-                physical_input_rows: project(sums.physical_input_rows),
-                network_input_rows: project(sums.network_input_rows),
-                scanned_rows: project(sums.scanned_rows),
-                scanned_bytes: project(sums.scanned_bytes),
-                output_rows: project(sums.output_rows),
-                output_bytes: project(sums.output_bytes),
-                written_rows: project(sums.written_rows),
-                logical_written_bytes: project(sums.logical_written_bytes),
-                physical_written_bytes: project(sums.physical_written_bytes),
-            },
-            awaited_tasks: project(sums.awaited_tasks),
-            user_memory_bytes: project(sums.user_memory_bytes),
-            peak_user_memory_bytes,
-            cumulative_user_memory_byte_millis: (sums.tasks_without_cumulative_memory == 0)
-                .then_some(sums.cumulative_user_memory_byte_millis),
-            total_drivers: project(sums.total_drivers),
-            completed_drivers: project(sums.completed_drivers),
-            queued_drivers: project(sums.queued_drivers),
-            runnable_drivers: project(sums.runnable_drivers),
-            blocked_drivers: project(sums.blocked_drivers),
-            fully_blocked: sums.unfinished_tasks > 0
-                && sums.fully_blocked_tasks == sums.unfinished_tasks,
-            waiting_for_memory: sums.memory_waiting_tasks > 0,
-            scheduled,
-            progress_percentage: percentage(sums.completed_drivers, sums.tasks_without_progress),
-            running_percentage: percentage(
-                sums.runnable_drivers,
-                sums.tasks_without_progress + sums.tasks_without_activity,
-            ),
-            advanced,
+        lock(&self.0).sample()
+    }
+
+    /// The reading a query page keeps, and whether it can still change. Once
+    /// fixed it ignores reports that quotas and diagnostics still take.
+    pub fn page_sample(&self) -> (StatementSample, bool) {
+        let totals = lock(&self.0);
+        match &totals.fixed {
+            Some(fixed) => (**fixed, true),
+            None => (totals.sample(), false),
         }
+    }
+
+    /// The totals and a fixed reading, which outlive the statement in history.
+    pub fn retained_bytes(&self) -> usize {
+        size_of::<Mutex<Totals>>() + size_of::<StatementSample>()
     }
 }
 

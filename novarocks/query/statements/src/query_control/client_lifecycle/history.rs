@@ -19,14 +19,14 @@
 
 use super::execution_info::{ReleasedStatementDetails, StatementExecutionInfo};
 use super::{
-    ClientQueryColumns, ClientQueryDetail, ClientQueryFacts, ClientQueryFailure,
-    ClientQueryHistoryConfig, ClientQueryHistoryStatus, ClientQueryObservation, ClientQueryState,
-    ClientQueryText, ClientQueryTime, LiveQuery, ObservationTimes, StatementDetailStage,
-    StatementExecutionSnapshot,
+    ClientQueryColumns, ClientQueryDescription, ClientQueryDetail, ClientQueryFacts,
+    ClientQueryFailure, ClientQueryHistoryConfig, ClientQueryHistoryStatus, ClientQueryObservation,
+    ClientQueryState, ClientQueryText, ClientQueryTime, LiveQuery, ObservationTimes,
+    StatementDetailStage, StatementExecutionSnapshot,
 };
 use crate::optimizer_rules::OptimizerRuleSummary;
 use novarocks_query_results::ResultPayloadBytes;
-use novarocks_statement_context::statement_usage::StatementSample;
+use novarocks_statement_context::statement_usage::{StatementSample, StatementUsageReader};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 use std::sync::{Arc, Weak};
@@ -66,7 +66,12 @@ pub(super) struct HistoricalQuery {
     facts_bytes: usize,
     text: Option<ClientQueryText>,
     error: Option<ClientQueryFailure>,
+    principal: Arc<str>,
+    original_user: Arc<str>,
     times: ObservationTimes,
+    /// Late reports reach the query pages through it. It holds no permit and no
+    /// execution, and is absent for a statement that never ran.
+    usage: Option<StatementUsageReader>,
     ended: SystemTime,
     pub(super) created_at: Instant,
     pub(super) ended_at: Instant,
@@ -137,6 +142,26 @@ impl HistoricalQuery {
             storage_unavailable: self.storage_unavailable
                 || storage_unavailable
                 || matches!(message, Some(None)),
+        }
+    }
+
+    pub(super) fn describe(&self, now: ClientQueryTime) -> ClientQueryDescription {
+        let mut observation = self.observe(ClientQueryColumns::ALL, now);
+        let mut fixed = true;
+        if let Some(usage) = &self.usage {
+            (observation.usage, fixed) = usage.page_sample();
+        }
+        // One reading decides both the text and whether it is still awaited.
+        let message = self.message.as_ref().map(|slot| slot.text.get());
+        ClientQueryDescription {
+            observation,
+            facts: Arc::clone(&self.facts),
+            principal: Arc::clone(&self.principal),
+            original_user: Arc::clone(&self.original_user),
+            elapsed: self.ended_at.saturating_duration_since(self.created_at),
+            current_group: None,
+            failure_message: message.flatten().cloned().flatten(),
+            finalized: fixed && !matches!(message, Some(None)),
         }
     }
 
@@ -365,7 +390,14 @@ impl RecentClientQueries {
                 .expect("single history handoff");
             slot
         });
-        let facts_bytes = live.facts.retained_bytes();
+        let page_usage = live
+            .decision
+            .as_ref()
+            .map(|decision| decision.usage_reader());
+        let facts_bytes = live.facts.retained_bytes()
+            + page_usage
+                .as_ref()
+                .map_or(0, StatementUsageReader::retained_bytes);
         self.facts_bytes += facts_bytes;
         let row = HistoricalQuery {
             message,
@@ -376,7 +408,10 @@ impl RecentClientQueries {
             source: live.source,
             text,
             error,
+            principal: Arc::clone(&live.registration.statement().principal),
+            original_user: Arc::clone(&live.registration.statement().original_user),
             times,
+            usage: page_usage,
             ended: time.wall_clock,
             created_at: live.created.monotonic,
             ended_at: time.monotonic,

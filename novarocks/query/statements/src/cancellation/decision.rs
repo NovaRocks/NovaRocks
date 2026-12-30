@@ -242,6 +242,10 @@ impl StatementDecision {
         self.usage.reader()
     }
 
+    pub(crate) fn settle_usage(&self) -> crate::statement_usage::StatementSample {
+        self.usage.settle()
+    }
+
     /// This statement does its work without Tasks from here on.
     pub fn begin_execution(&self) {
         self.progress.begin_execution(ClientQueryTime::now());

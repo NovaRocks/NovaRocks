@@ -547,6 +547,14 @@ pub struct ClientQueryColumns {
     pub query: bool,
 }
 
+impl ClientQueryColumns {
+    const ALL: Self = Self {
+        user: true,
+        source: true,
+        query: true,
+    };
+}
+
 #[derive(Debug)]
 pub struct ClientQueryObservation {
     pub query_id: ClientQueryText,
@@ -603,6 +611,28 @@ pub struct ClientQueryDetail {
     pub pruned: bool,
     pub storage_unavailable: bool,
 }
+
+/// What the query pages show of one statement. It needs no execution graph,
+/// so discarding the graph changes nothing here.
+#[derive(Debug)]
+pub struct ClientQueryDescription {
+    /// Its usage is the page's own reading, which late reports still raise
+    /// until it is fixed.
+    pub observation: ClientQueryObservation,
+    pub facts: Arc<ClientQueryFacts>,
+    pub principal: Arc<str>,
+    pub original_user: Arc<str>,
+    pub elapsed: Duration,
+    pub current_group: Option<novarocks_query_admission::AdmissionPath>,
+    pub failure_message: Option<ClientQueryText>,
+    /// The statement has settled, its usage is fixed and its public failure
+    /// text is known or will never be.
+    pub finalized: bool,
+}
+
+/// The original registration a viewer may see. It can leave history before it
+/// is described.
+pub struct VisibleQuery(pub(crate) ClientQueryText);
 
 #[derive(Debug)]
 #[allow(
@@ -736,6 +766,11 @@ pub trait ClientQueryLifecyclePort: Send + Sync {
         pruned: bool,
         now: ClientQueryTime,
     ) -> ClientQueryDetailLookup;
+    fn describe_client_query(
+        &self,
+        expected: &ClientQueryText,
+        now: ClientQueryTime,
+    ) -> Option<ClientQueryDescription>;
     fn query_owner(
         &self,
         id: &str,
@@ -1299,7 +1334,12 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             live.facts.finish_references();
         }
         // Reports that arrive later still count for quotas and diagnostics.
-        let usage = live.usage();
+        // A statement that was never installed used nothing.
+        let usage = live
+            .decision
+            .as_ref()
+            .map(|decision| decision.settle_usage())
+            .unwrap_or_default();
         queries.settled.add(&usage.work);
         let decision = live.decision.clone();
         if live.claimed.is_some() {
@@ -1633,6 +1673,41 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             pruned,
             queries.history.reported_rule_stats_limit(),
         ))
+    }
+
+    fn describe_client_query(
+        &self,
+        expected: &ClientQueryText,
+        now: ClientQueryTime,
+    ) -> Option<ClientQueryDescription> {
+        let state = self.lock();
+        let queries = &state.client_queries;
+        if let Some(live) = queries.active.get(expected.as_str()) {
+            if !Arc::ptr_eq(&expected.0, &live.id.0) {
+                return None;
+            }
+            let admission = live
+                .registration
+                .admission()
+                .map(|source| source.admission.clone());
+            let mut description = ClientQueryDescription {
+                observation: live.observe(ClientQueryColumns::ALL, now),
+                facts: Arc::clone(&live.facts),
+                principal: Arc::clone(&live.registration.statement().principal),
+                original_user: Arc::clone(&live.registration.statement().original_user),
+                elapsed: now
+                    .monotonic
+                    .saturating_duration_since(live.created.monotonic),
+                current_group: None,
+                failure_message: None,
+                finalized: false,
+            };
+            drop(state);
+            description.current_group = admission.and_then(|source| source.active_path());
+            return Some(description);
+        }
+        let row = queries.history.get(expected.as_str())?;
+        Arc::ptr_eq(&expected.0, &row.id.0).then(|| row.describe(now))
     }
 
     fn subscribe_client_query_history(&self) -> tokio::sync::watch::Receiver<Option<Instant>> {

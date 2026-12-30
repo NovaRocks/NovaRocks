@@ -191,3 +191,51 @@ fn shares_replace_what_is_held_and_keep_what_was_done() {
     let sample = replace(&UsageSums::default(), &unscheduled);
     assert!(!sample.scheduled && sample.progress_percentage.is_none());
 }
+
+/// `awaited` and the counters that arrive with it change together.
+fn report(rows: i128, awaited: i128) -> UsageSums {
+    UsageSums {
+        scanned_rows: rows,
+        processed_rows: rows,
+        awaited_tasks: awaited,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_page_reading_is_fixed_by_whichever_comes_last() {
+    let page = |reader: &super::StatementUsageReader| {
+        let (sample, fixed) = reader.page_sample();
+        (sample.query.scanned_rows, fixed)
+    };
+    // The last stop report arrives after settlement.
+    let writer = StatementUsageWriter::new();
+    let reader = writer.reader();
+    writer.apply(&report(100, 2), true);
+    writer.apply(&report(10, -1), true);
+    assert_eq!(writer.settle().work.processed_rows, 110);
+    assert_eq!(page(&reader), (110, false));
+    writer.apply(&report(5, 0), true);
+    assert_eq!(page(&reader), (115, false));
+    writer.apply(&report(1, -1), true);
+    assert_eq!(page(&reader), (116, true));
+    // Quotas and diagnostics still take what a page no longer shows.
+    writer.apply(&report(50, 0), false);
+    assert_eq!(page(&reader), (116, true));
+    assert_eq!(reader.sample().query.scanned_rows, 166);
+
+    // Nothing is awaited between two executions, which completes nothing.
+    let writer = StatementUsageWriter::new();
+    let reader = writer.reader();
+    writer.apply(&report(0, 1), true);
+    writer.apply(&report(7, -1), true);
+    assert_eq!(page(&reader), (7, false));
+    writer.apply(&report(0, 1), true);
+    writer.apply(&report(3, -1), true);
+    assert_eq!(writer.settle().query.scanned_rows, 10);
+    assert_eq!(page(&reader), (10, true));
+
+    let unused = StatementUsageWriter::new();
+    unused.settle();
+    assert_eq!(page(&unused.reader()), (0, true));
+}

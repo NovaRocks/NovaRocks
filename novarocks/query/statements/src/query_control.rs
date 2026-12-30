@@ -39,7 +39,9 @@ pub use client_lifecycle::{
     StatementStagePlan, StatementStageSnapshot, StatementStageState, StatementTaskAcceptance,
     StatementTaskObservation, USER_CANCELED,
 };
-pub use client_lifecycle::{ClientQueryDetail, ClientQueryDetailLookup};
+pub use client_lifecycle::{
+    ClientQueryDescription, ClientQueryDetail, ClientQueryDetailLookup, VisibleQuery,
+};
 pub use novarocks_coordination_types::CounterObservation;
 
 use crate::cancellation::deadlines::CancellationReceipt;
