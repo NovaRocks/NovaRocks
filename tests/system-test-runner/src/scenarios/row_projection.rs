@@ -192,7 +192,8 @@ impl Scenario for RowProjection {
         })();
         let cleanup = session
             .execute("DROP SCHEMA row_projection.fixture CASCADE")
-            .map(|_| ());
+            .map(|_| ())
+            .context("drop projection fixture schema");
         with_cleanup(
             with_cleanup(result, cleanup),
             context
