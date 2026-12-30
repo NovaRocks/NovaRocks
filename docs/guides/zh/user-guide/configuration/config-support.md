@@ -1090,7 +1090,7 @@
 | `node-manager.http.authentication.krb5.use-canonical-hostname` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `node-scheduler.allocator-type` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `node-scheduler.allowed-no-matching-node-period` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `node-scheduler.cache-preferred-hosts-count` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `node-scheduler.cache-preferred-hosts-count` | `config.properties` | coordinator | supported |  | novarocks-server-process | Number of preferred workers per split cache key, from 1 to 2147483647 |
 | `node-scheduler.exhausted-node-wait-period` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `node-scheduler.include-coordinator` | `config.properties` | coordinator | accepted-no-effect | performance | novarocks-server-process | Trino coordinator scheduling preference |
 | `node-scheduler.location-aware-scheduling-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
@@ -1106,7 +1106,7 @@
 | `node-scheduler.min-pending-splits-per-task` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `node-scheduler.multiple-tasks-per-node-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `node-scheduler.network-topology` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `node-scheduler.optimized-local-scheduling` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `node-scheduler.optimized-local-scheduling` | `config.properties` | coordinator, worker | supported |  | novarocks-server-process | Prefer local workers for eligible splits on the coordinator, with no effect on workers |
 | `node-scheduler.policy` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `node-scheduler.splits-balancing-policy` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `node.annotation-file` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |

@@ -212,6 +212,7 @@ Task placement against installed or advertised catalog definitions
 
 - `system-scenario:auth-g2/rule-lifecycle` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:membership/discovery-iceberg` · [definition](../system-test-runner/src/scenarios/worker_membership.rs)
+- `system-scenario:scan/iceberg-cache-catalog-eligibility` · [definition](../system-test-runner/src/scenarios/connector.rs)
 
 ### `catalog.planning`
 
@@ -2219,6 +2220,13 @@ Data-split placement and scan producer execution across pipelines
 
 **System primary**
 
+- `system-scenario:scan/iceberg-cache-affinity` · [definition](../system-test-runner/src/scenarios/iceberg_large_read.rs)
+- `system-scenario:scan/iceberg-cache-catalog-eligibility` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:scan/iceberg-cache-preference-off` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:scan/iceberg-cache-preferred-default` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:scan/iceberg-cache-preferred-one` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:scan/iceberg-cache-zero-ttl-off` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:scan/iceberg-cache-zero-ttl-on` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:scan/multi-split-dop` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:scan/producer-readiness` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/scan_readiness.rs)
 

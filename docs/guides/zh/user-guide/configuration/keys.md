@@ -27,6 +27,7 @@
 | [`hive.metastore.glue.max-error-retries`](connector-keys.md#hivemetastoregluemax-error-retries) | coordinator | supported |
 | [`hive.metastore.glue.pin-client-to-current-region`](connector-keys.md#hivemetastoregluepin-client-to-current-region) | coordinator | supported |
 | [`hive.metastore.glue.region`](connector-keys.md#hivemetastoreglueregion) | coordinator | supported |
+| [`hive.metastore.glue.skip-archive`](connector-keys.md#hivemetastoreglueskip-archive) | coordinator | supported |
 | [`hive.metastore.glue.sts.endpoint`](connector-keys.md#hivemetastoregluestsendpoint) | coordinator | supported |
 | [`hive.metastore.glue.sts.region`](connector-keys.md#hivemetastoregluestsregion) | coordinator | supported |
 | [`hive.metastore.glue.use-web-identity-token-credentials-provider`](connector-keys.md#hivemetastoreglueuse-web-identity-token-credentials-provider) | coordinator | supported |
@@ -168,6 +169,8 @@
 | [`management.user.https-enabled`](http-keys.md#managementuserhttps-enabled) | coordinator, worker | supported |
 | [`max-recursion-depth`](query-keys.md#max-recursion-depth) | coordinator | supported |
 | [`memory.heap-headroom-per-node`](query-keys.md#memoryheap-headroom-per-node) | worker | resource-protection (delete if unavailable) |
+| [`node-scheduler.cache-preferred-hosts-count`](query-keys.md#node-schedulercache-preferred-hosts-count) | coordinator | supported |
+| [`node-scheduler.optimized-local-scheduling`](query-keys.md#node-scheduleroptimized-local-scheduling) | coordinator, worker | supported |
 | [`node.ip`](node-keys.md#nodeip) | coordinator, worker | supported |
 | [`optimizer.join-reordering-strategy`](session-usage.md#optimizerjoin-reordering-strategy) | coordinator | supported |
 | [`optimizer.max-reordered-joins`](session-usage.md#optimizermax-reordered-joins) | coordinator | supported |
