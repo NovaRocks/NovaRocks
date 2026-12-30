@@ -60,7 +60,7 @@ FROM lake.sales."orders$metadata_log_entries"
 ORDER BY "timestamp";
 ```
 
-没有快照时，属性 `current-snapshot-id` 返回字符串 `none`。默认排序规则的变换全部为 identity 时，`sort-order` 展示排序列。元数据日志包含当前文件，每条记录按当时已成为当前版本的快照关联。一次修改表属性也会生成元数据文件，多条记录可能对应同一个快照。没有对应事实的快照、模式或序列号列为 NULL。时间列为 `TIMESTAMP(3) WITH TIME ZONE`。
+没有快照时，属性 `current-snapshot-id` 返回字符串 `none`。默认排序规则的变换全部为 identity 时，`sort-order` 展示排序列。元数据日志包含当前文件，每条记录关联不晚于文件时间的最近一次快照切换。同一毫秒有多次切换时，取日志中第一条。一次修改表属性也会生成元数据文件，多条记录可能对应同一个快照。没有对应事实的快照、模式或序列号列为 NULL。时间列为 `TIMESTAMP(3) WITH TIME ZONE`。
 
 ```sql
 SELECT path, count(DISTINCT reference_snapshot_id) AS snapshots_using_manifest

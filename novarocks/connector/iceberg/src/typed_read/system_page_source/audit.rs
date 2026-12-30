@@ -112,23 +112,34 @@ pub(super) struct LogEntry {
     id: Option<i64>,
     facts: Option<SnapshotFacts>,
 }
+// A rollback may revisit an old snapshot, and coordinator clocks can move
+// backwards. Iceberg keeps the first switch when multiple entries tie.
+// Index the history once for all metadata files in this scan.
+fn switch_times(history: impl Iterator<Item = (i64, i64)>) -> std::collections::BTreeMap<i64, i64> {
+    let mut times = std::collections::BTreeMap::new();
+    for (ms, id) in history {
+        times.entry(ms).or_insert(id);
+    }
+    times
+}
+
 pub(super) fn log_entries(
     metadata: &TableMetadata,
     location: &str,
 ) -> Result<Vec<LogEntry>, ConnectorError> {
-    let history = metadata.history();
+    let history = switch_times(
+        metadata
+            .history()
+            .iter()
+            .map(|switch| (switch.timestamp_ms, switch.snapshot_id)),
+    );
     metadata
         .metadata_log()
         .iter()
         .map(|entry| (entry.timestamp_ms, entry.metadata_file.as_str()))
         .chain(std::iter::once((metadata.last_updated_ms(), location)))
         .map(|(ms, file)| {
-            // Match the log of current snapshots, including rollbacks, not the
-            // creation times of snapshots still reachable through other refs.
-            let id = history
-                .partition_point(|change| change.timestamp_ms <= ms)
-                .checked_sub(1)
-                .map(|index| history[index].snapshot_id);
+            let id = history.range(..=ms).next_back().map(|(_, id)| *id);
             let facts = id
                 .and_then(|id| metadata.snapshot_by_id(id))
                 .map(|snapshot| SnapshotFacts {
@@ -182,4 +193,17 @@ pub(super) fn log_columns(
             Ok(array)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn metadata_files_track_the_first_switch_at_each_millisecond() {
+        let times = super::switch_times([(10, 1), (30, 2), (20, 3), (30, 4), (40, 1)].into_iter());
+        let at = |ms: i64| times.range(..=ms).next_back().map(|(_, id)| *id);
+        assert_eq!(at(9), None);
+        assert_eq!(at(25), Some(3));
+        assert_eq!(at(30), Some(2));
+        assert_eq!(at(41), Some(1));
+    }
 }
