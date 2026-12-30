@@ -2053,6 +2053,10 @@ pub fn metadata_kind(
         MetadataTableKind::Refs => "$refs",
         MetadataTableKind::Files => "$files",
         MetadataTableKind::Manifests => "$manifests",
+        MetadataTableKind::AllEntries => "$all_entries",
+        MetadataTableKind::AllManifests => "$all_manifests",
+        MetadataTableKind::Properties => "$properties",
+        MetadataTableKind::MetadataLogEntries => "$metadata_log_entries",
         MetadataTableKind::Partitions => {
             return Err("invariant: $partitions is a SQL view over $files".into());
         }

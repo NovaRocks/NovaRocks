@@ -2147,7 +2147,10 @@ pub(crate) fn build_table_metadata_with_domains(
     } = input;
     let metadata = loaded.table.metadata();
     crate::schema_capability::check_metadata_defaults(metadata)?;
-    if metadata_table_type == Some(MetadataTableType::Manifests) {
+    if matches!(
+        metadata_table_type,
+        Some(MetadataTableType::Manifests | MetadataTableType::AllManifests)
+    ) {
         crate::typed_read::system_table::require_supported_manifests_format(
             metadata.format_version(),
         )?;
@@ -3220,6 +3223,10 @@ fn parse_metadata_table_type(value: &str) -> Option<MetadataTableType> {
     match value.trim().to_ascii_uppercase().as_str() {
         "FILES" => Some(MetadataTableType::Files),
         "MANIFESTS" => Some(MetadataTableType::Manifests),
+        "ALL_ENTRIES" => Some(MetadataTableType::AllEntries),
+        "ALL_MANIFESTS" => Some(MetadataTableType::AllManifests),
+        "PROPERTIES" => Some(MetadataTableType::Properties),
+        "METADATA_LOG_ENTRIES" => Some(MetadataTableType::MetadataLogEntries),
         "LOGICAL_ICEBERG_METADATA" | "ENTRIES" => Some(MetadataTableType::LogicalIcebergMetadata),
         "SNAPSHOTS" => Some(MetadataTableType::Snapshots),
         "HISTORY" => Some(MetadataTableType::History),

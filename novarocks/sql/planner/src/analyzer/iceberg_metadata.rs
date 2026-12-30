@@ -221,11 +221,25 @@ pub fn metadata_table_schema_with(
 ) -> Vec<MetadataColumn> {
     match kind {
         SqlMetadataTableKind::Files => files_columns(derived),
-        SqlMetadataTableKind::Entries => entries_columns(derived),
+        SqlMetadataTableKind::Entries | SqlMetadataTableKind::AllEntries => {
+            entries_columns(derived)
+        }
+        SqlMetadataTableKind::Properties => vec![
+            MetadataColumn::new("key", varchar(), false),
+            MetadataColumn::new("value", varchar(), false),
+        ],
+        SqlMetadataTableKind::MetadataLogEntries => vec![
+            MetadataColumn::timestamp_with_time_zone("timestamp"),
+            MetadataColumn::new("file", varchar(), false),
+            MetadataColumn::new("latest_snapshot_id", bigint(), true),
+            MetadataColumn::new("latest_schema_id", integer(), true),
+            MetadataColumn::new("latest_sequence_number", bigint(), true),
+        ],
+        SqlMetadataTableKind::AllManifests => manifests_columns(true),
         SqlMetadataTableKind::Snapshots => snapshots_columns(),
         SqlMetadataTableKind::History => history_columns(),
         SqlMetadataTableKind::Refs => refs_columns(),
-        SqlMetadataTableKind::Manifests => manifests_columns(),
+        SqlMetadataTableKind::Manifests => manifests_columns(false),
         SqlMetadataTableKind::Partitions => partitions_columns(derived),
     }
 }
@@ -378,30 +392,53 @@ fn refs_columns() -> Vec<MetadataColumn> {
 /// (`added_data_files_count`, `added_rows_count`, `existing_...`) rather than
 /// grouping all file counts before all row counts. That is Trino's order and
 /// therefore the order a ported `SELECT *` expects.
-fn manifests_columns() -> Vec<MetadataColumn> {
-    vec![
+fn manifests_columns(all: bool) -> Vec<MetadataColumn> {
+    let mut columns = vec![
         MetadataColumn::new("content", integer(), false),
         MetadataColumn::new("path", varchar(), false),
         MetadataColumn::new("length", bigint(), false),
         MetadataColumn::new("partition_spec_id", integer(), false),
         MetadataColumn::new("added_snapshot_id", bigint(), true),
-        MetadataColumn::new("added_data_files_count", integer(), true),
-        MetadataColumn::new("added_rows_count", bigint(), true),
-        MetadataColumn::new("existing_data_files_count", integer(), true),
-        MetadataColumn::new("existing_rows_count", bigint(), true),
-        MetadataColumn::new("deleted_data_files_count", integer(), true),
-        MetadataColumn::new("deleted_rows_count", bigint(), true),
-        MetadataColumn::new(
-            "partition_summaries",
-            array_of(row_of(vec![
-                field("contains_null", boolean(), true),
-                field("contains_nan", boolean(), true),
-                field("lower_bound", varchar(), true),
-                field("upper_bound", varchar(), true),
-            ])),
-            true,
-        ),
-    ]
+    ];
+    if all {
+        for name in [
+            "added_data_files_count",
+            "existing_data_files_count",
+            "deleted_data_files_count",
+            "added_delete_files_count",
+            "existing_delete_files_count",
+            "deleted_delete_files_count",
+        ] {
+            columns.push(MetadataColumn::new(name, integer(), true));
+        }
+    } else {
+        for (files, rows) in [
+            ("added_data_files_count", "added_rows_count"),
+            ("existing_data_files_count", "existing_rows_count"),
+            ("deleted_data_files_count", "deleted_rows_count"),
+        ] {
+            columns.push(MetadataColumn::new(files, integer(), true));
+            columns.push(MetadataColumn::new(rows, bigint(), true));
+        }
+    }
+    columns.push(MetadataColumn::new(
+        "partition_summaries",
+        array_of(row_of(vec![
+            field("contains_null", boolean(), true),
+            field("contains_nan", boolean(), true),
+            field("lower_bound", varchar(), true),
+            field("upper_bound", varchar(), true),
+        ])),
+        true,
+    ));
+    if all {
+        columns.push(MetadataColumn::new(
+            "reference_snapshot_id",
+            bigint(),
+            false,
+        ));
+    }
+    columns
 }
 
 /// SQL partition aggregation over data-file rows; per-column metrics are not exposed.

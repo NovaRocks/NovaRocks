@@ -608,8 +608,11 @@ fn refs(creation: &mut ConnectorReadSchemaCreation<'_>) -> Result<Columns, Failu
     )?;
     Ok(columns)
 }
-fn manifests(creation: &mut ConnectorReadSchemaCreation<'_>) -> Result<Columns, Failure> {
-    let mut columns = creation.reserve(12)?;
+fn manifests(
+    all: bool,
+    creation: &mut ConnectorReadSchemaCreation<'_>,
+) -> Result<Columns, Failure> {
+    let mut columns = creation.reserve(if all { 13 } else { 12 })?;
     for (name, ty) in [
         ("content", DataType::Int32),
         ("path", DataType::Utf8View),
@@ -625,15 +628,28 @@ fn manifests(creation: &mut ConnectorReadSchemaCreation<'_>) -> Result<Columns, 
         true,
         creation,
     )?;
-    for (name, ty) in [
-        ("added_data_files_count", DataType::Int32),
-        ("added_rows_count", DataType::Int64),
-        ("existing_data_files_count", DataType::Int32),
-        ("existing_rows_count", DataType::Int64),
-        ("deleted_data_files_count", DataType::Int32),
-        ("deleted_rows_count", DataType::Int64),
-    ] {
-        s(&mut columns, name, ty, true, creation)?;
+    if all {
+        for name in [
+            "added_data_files_count",
+            "existing_data_files_count",
+            "deleted_data_files_count",
+            "added_delete_files_count",
+            "existing_delete_files_count",
+            "deleted_delete_files_count",
+        ] {
+            s(&mut columns, name, DataType::Int32, true, creation)?;
+        }
+    } else {
+        for (name, ty) in [
+            ("added_data_files_count", DataType::Int32),
+            ("added_rows_count", DataType::Int64),
+            ("existing_data_files_count", DataType::Int32),
+            ("existing_rows_count", DataType::Int64),
+            ("deleted_data_files_count", DataType::Int32),
+            ("deleted_rows_count", DataType::Int64),
+        ] {
+            s(&mut columns, name, ty, true, creation)?;
+        }
     }
     let mut summary = creation.reserve(4)?;
     s(
@@ -667,6 +683,15 @@ fn manifests(creation: &mut ConnectorReadSchemaCreation<'_>) -> Result<Columns, 
     let summary = row(summary, true, creation)?;
     let summary = list(summary, true, creation)?;
     add(&mut columns, "partition_summaries", summary, creation)?;
+    if all {
+        s(
+            &mut columns,
+            "reference_snapshot_id",
+            DataType::Int64,
+            false,
+            creation,
+        )?;
+    }
     Ok(columns)
 }
 pub(super) fn columns(
@@ -677,7 +702,9 @@ pub(super) fn columns(
 ) -> Result<Columns, Failure> {
     if matches!(
         kind,
-        IcebergSystemTableType::Files | IcebergSystemTableType::Entries
+        IcebergSystemTableType::Files
+            | IcebergSystemTableType::Entries
+            | IcebergSystemTableType::AllEntries
     ) {
         let partition = partition_facts_for_specs(schema, specs, creation)?;
         return columns_from_facts(kind, schema, &partition, creation);
@@ -698,7 +725,7 @@ pub(crate) fn columns_from_facts(
             let bounds = bounds(schema, creation)?;
             files(partition, bounds, creation)
         }
-        IcebergSystemTableType::Entries => {
+        IcebergSystemTableType::Entries | IcebergSystemTableType::AllEntries => {
             let partition = partition(facts, creation)?;
             entries(partition, creation)
         }
@@ -713,11 +740,49 @@ pub(super) fn fixed_columns(
     creation.work(1)?;
     match kind {
         IcebergSystemTableType::Files => files(None, None, creation),
-        IcebergSystemTableType::Entries => entries(None, creation),
+        IcebergSystemTableType::Entries | IcebergSystemTableType::AllEntries => {
+            entries(None, creation)
+        }
         IcebergSystemTableType::Snapshots => snapshots(creation),
         IcebergSystemTableType::History => history(creation),
         IcebergSystemTableType::Refs => refs(creation),
-        IcebergSystemTableType::Manifests => manifests(creation),
+        IcebergSystemTableType::Manifests => manifests(false, creation),
+        IcebergSystemTableType::AllManifests => manifests(true, creation),
+        IcebergSystemTableType::Properties => {
+            let mut columns = creation.reserve(2)?;
+            for name in ["key", "value"] {
+                s(&mut columns, name, DataType::Utf8View, false, creation)?;
+            }
+            Ok(columns)
+        }
+        IcebergSystemTableType::MetadataLogEntries => {
+            let mut columns = creation.reserve(5)?;
+            let time = primitive(&PrimitiveType::Timestamptz, false, creation)?;
+            add(&mut columns, "timestamp", time, creation)?;
+            s(&mut columns, "file", DataType::Utf8View, false, creation)?;
+            s(
+                &mut columns,
+                "latest_snapshot_id",
+                DataType::Int64,
+                true,
+                creation,
+            )?;
+            s(
+                &mut columns,
+                "latest_schema_id",
+                DataType::Int32,
+                true,
+                creation,
+            )?;
+            s(
+                &mut columns,
+                "latest_sequence_number",
+                DataType::Int64,
+                true,
+                creation,
+            )?;
+            Ok(columns)
+        }
     }
 }
 
@@ -728,7 +793,9 @@ pub(crate) fn output_columns(
 ) -> Result<Columns, Failure> {
     if matches!(
         kind,
-        IcebergSystemTableType::Files | IcebergSystemTableType::Entries
+        IcebergSystemTableType::Files
+            | IcebergSystemTableType::Entries
+            | IcebergSystemTableType::AllEntries
     ) {
         let facts = partition_facts(metadata, creation)?;
         columns_from_facts(kind, metadata.current_schema(), &facts, creation)
@@ -1147,6 +1214,10 @@ mod tests {
             IcebergSystemTableType::History,
             IcebergSystemTableType::Refs,
             IcebergSystemTableType::Manifests,
+            IcebergSystemTableType::AllEntries,
+            IcebergSystemTableType::AllManifests,
+            IcebergSystemTableType::Properties,
+            IcebergSystemTableType::MetadataLogEntries,
         ] {
             let original = system_relation_schema(kind, &schema, &[]).unwrap();
             let Type::Struct(row) = metadata_relation_row(&original).unwrap() else {
@@ -1244,6 +1315,13 @@ mod tests {
                 (M::History, IcebergSystemTableType::History),
                 (M::Refs, IcebergSystemTableType::Refs),
                 (M::Manifests, IcebergSystemTableType::Manifests),
+                (M::AllEntries, IcebergSystemTableType::AllEntries),
+                (M::AllManifests, IcebergSystemTableType::AllManifests),
+                (M::Properties, IcebergSystemTableType::Properties),
+                (
+                    M::MetadataLogEntries,
+                    IcebergSystemTableType::MetadataLogEntries,
+                ),
             ] {
                 let mut requests = 0;
                 let mut units = 0;

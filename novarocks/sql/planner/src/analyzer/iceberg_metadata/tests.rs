@@ -28,6 +28,10 @@ fn metadata_relation_suffix(kind: SqlMetadataTableKind) -> &'static str {
         SqlMetadataTableKind::History => "$history",
         SqlMetadataTableKind::Refs => "$refs",
         SqlMetadataTableKind::Manifests => "$manifests",
+        SqlMetadataTableKind::AllEntries => "$all_entries",
+        SqlMetadataTableKind::AllManifests => "$all_manifests",
+        SqlMetadataTableKind::Properties => "$properties",
+        SqlMetadataTableKind::MetadataLogEntries => "$metadata_log_entries",
         SqlMetadataTableKind::Partitions => "$partitions",
     }
 }
@@ -66,13 +70,17 @@ fn full_derivation() -> IcebergMetadataDerivedTypes {
         .expect("ROW derivations")
 }
 
-const ALL_RELATIONS: [SqlMetadataTableKind; 7] = [
+const ALL_RELATIONS: [SqlMetadataTableKind; 11] = [
     SqlMetadataTableKind::Files,
     SqlMetadataTableKind::Entries,
     SqlMetadataTableKind::Snapshots,
     SqlMetadataTableKind::History,
     SqlMetadataTableKind::Refs,
     SqlMetadataTableKind::Manifests,
+    SqlMetadataTableKind::AllEntries,
+    SqlMetadataTableKind::AllManifests,
+    SqlMetadataTableKind::Properties,
+    SqlMetadataTableKind::MetadataLogEntries,
     SqlMetadataTableKind::Partitions,
 ];
 
@@ -550,4 +558,47 @@ fn derived_types_reject_a_non_row_derivation() {
     let error = IcebergMetadataDerivedTypes::try_new(None, Some(map_of(integer(), varchar())))
         .expect_err("a MAP bounds derivation is a caller bug");
     assert!(error.contains("bounds"), "{error}");
+}
+
+#[test]
+fn metadata_table_kind_parses_the_supported_relation_suffixes() {
+    for (suffix, expected) in [
+        ("snapshots", SqlMetadataTableKind::Snapshots),
+        ("history", SqlMetadataTableKind::History),
+        ("refs", SqlMetadataTableKind::Refs),
+        ("files", SqlMetadataTableKind::Files),
+        ("manifests", SqlMetadataTableKind::Manifests),
+        ("partitions", SqlMetadataTableKind::Partitions),
+        ("entries", SqlMetadataTableKind::Entries),
+        ("all_entries", SqlMetadataTableKind::AllEntries),
+        ("all_manifests", SqlMetadataTableKind::AllManifests),
+        ("properties", SqlMetadataTableKind::Properties),
+        (
+            "metadata_log_entries",
+            SqlMetadataTableKind::MetadataLogEntries,
+        ),
+    ] {
+        assert_eq!(
+            SqlMetadataTableKind::parse(suffix),
+            Ok(expected),
+            "lowercase {suffix}"
+        );
+        assert_eq!(
+            SqlMetadataTableKind::parse(&suffix.to_uppercase()),
+            Ok(expected),
+            "uppercase {suffix}"
+        );
+    }
+}
+
+#[test]
+fn unknown_metadata_suffix_is_refused_naming_the_closed_set() {
+    for unknown in ["no_such_table", ""] {
+        let error = SqlMetadataTableKind::parse(unknown).unwrap_err();
+        assert!(
+            error.contains("unsupported Iceberg metadata table type"),
+            "{error}"
+        );
+        assert!(error.contains("metadata_log_entries"), "{error}");
+    }
 }

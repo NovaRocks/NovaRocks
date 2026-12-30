@@ -151,6 +151,10 @@ pub enum IcebergSystemRelation {
     History,
     Refs,
     Manifests,
+    AllEntries,
+    AllManifests,
+    Properties,
+    MetadataLogEntries,
 }
 
 impl IcebergSystemRelation {
@@ -162,32 +166,20 @@ impl IcebergSystemRelation {
         crate::typed_read::IcebergSystemTableType,
         SystemTableUnitHint,
     ) {
-        match self {
-            Self::Files => (
-                crate::typed_read::IcebergSystemTableType::Files,
-                SystemTableUnitHint::ManyUnits,
-            ),
-            Self::Entries => (
-                crate::typed_read::IcebergSystemTableType::Entries,
-                SystemTableUnitHint::ManyUnits,
-            ),
-            Self::Snapshots => (
-                crate::typed_read::IcebergSystemTableType::Snapshots,
-                SystemTableUnitHint::SingleUnit,
-            ),
-            Self::History => (
-                crate::typed_read::IcebergSystemTableType::History,
-                SystemTableUnitHint::SingleUnit,
-            ),
-            Self::Refs => (
-                crate::typed_read::IcebergSystemTableType::Refs,
-                SystemTableUnitHint::SingleUnit,
-            ),
-            Self::Manifests => (
-                crate::typed_read::IcebergSystemTableType::Manifests,
-                SystemTableUnitHint::SingleUnit,
-            ),
-        }
+        use crate::typed_read::IcebergSystemTableType as Kind;
+        let kind = match self {
+            Self::Files => Kind::Files,
+            Self::Entries => Kind::Entries,
+            Self::Snapshots => Kind::Snapshots,
+            Self::History => Kind::History,
+            Self::Refs => Kind::Refs,
+            Self::Manifests => Kind::Manifests,
+            Self::AllEntries => Kind::AllEntries,
+            Self::AllManifests => Kind::AllManifests,
+            Self::Properties => Kind::Properties,
+            Self::MetadataLogEntries => Kind::MetadataLogEntries,
+        };
+        (kind, kind.unit_hint())
     }
 }
 
@@ -932,14 +924,11 @@ impl IcebergTypedBoundary {
         Ok(metadata.clone())
     }
 
-    /// The manifest-list entries of the snapshot a `$files` reference pins.
+    /// Deduplicate historical manifests before splitting work across workers.
     async fn pinned_snapshot_manifests(
         &self,
         reference: &IcebergSystemTableReference,
     ) -> Result<Vec<TrinoManifestFile>, ConnectorError> {
-        let snapshot_id = reference.snapshot_id().ok_or_else(|| {
-            corrupt("iceberg $files reference carries no pinned snapshot to walk")
-        })?;
         self.check_request_active()?;
         let physical = self
             .load_pinned_relation_async(reference.schema_table_name())
@@ -950,18 +939,35 @@ impl IcebergTypedBoundary {
                 "iceberg pinned metadata location differs from the system scan",
             ));
         }
-        let table = physical.table.clone();
-        let control = self.request_context.clone();
-        let result = (async move {
-            pinned_snapshot_manifest_list(&table, snapshot_id, control.as_ref()).await
-        })
-        .await;
-        self.check_request_active()?;
-        let entries = result.map_err(unavailable)?;
-        entries
-            .iter()
-            .map(TrinoManifestFile::from_manifest_file)
-            .collect()
+        let table = &physical.table;
+        let all =
+            reference.system_table_type() == crate::typed_read::IcebergSystemTableType::AllEntries;
+        let ids: Vec<_> = if all {
+            table
+                .metadata()
+                .snapshots()
+                .filter(|snapshot| {
+                    !crate::commit::write_fence::is_fence_marker_snapshot(snapshot.summary())
+                })
+                .map(|snapshot| snapshot.snapshot_id())
+                .collect()
+        } else {
+            reference.snapshot_id().into_iter().collect()
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut manifests = Vec::new();
+        for id in ids {
+            let entries = pinned_snapshot_manifest_list(table, id, self.request_context.as_ref())
+                .await
+                .map_err(unavailable)?;
+            for entry in entries {
+                self.check_request_active()?;
+                if !all || seen.insert(entry.manifest_path.clone()) {
+                    manifests.push(TrinoManifestFile::from_manifest_file(&entry)?);
+                }
+            }
+        }
+        Ok(manifests)
     }
 
     /// Split placement follows this catalog generation, including when a zero
@@ -3588,7 +3594,9 @@ impl IcebergTypedBoundary {
                 split: Some(SystemRelationSplit::try_new(reference.clone())?),
             }));
         }
-        if reference.snapshot_id().is_none() {
+        if reference.system_table_type() != crate::typed_read::IcebergSystemTableType::AllEntries
+            && reference.snapshot_id().is_none()
+        {
             return Ok(Box::new(RuntimeSystemRelationSource {
                 split: None,
                 closed: false,
@@ -4595,6 +4603,10 @@ fn system_relation_of(table_name: &str) -> Option<(String, IcebergSystemRelation
         "HISTORY" => IcebergSystemRelation::History,
         "REFS" => IcebergSystemRelation::Refs,
         "MANIFESTS" => IcebergSystemRelation::Manifests,
+        "ALL_ENTRIES" => IcebergSystemRelation::AllEntries,
+        "ALL_MANIFESTS" => IcebergSystemRelation::AllManifests,
+        "PROPERTIES" => IcebergSystemRelation::Properties,
+        "METADATA_LOG_ENTRIES" => IcebergSystemRelation::MetadataLogEntries,
         _ => return None,
     };
     Some((base_table.to_string(), relation))

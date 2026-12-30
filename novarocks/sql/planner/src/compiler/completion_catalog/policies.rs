@@ -292,6 +292,10 @@ impl CatalogCompletionState {
                                 SqlMetadataTableKind::History => "history",
                                 SqlMetadataTableKind::Refs => "refs",
                                 SqlMetadataTableKind::Manifests => "manifests",
+                                SqlMetadataTableKind::AllEntries => "all_entries",
+                                SqlMetadataTableKind::AllManifests => "all_manifests",
+                                SqlMetadataTableKind::Properties => "properties",
+                                SqlMetadataTableKind::MetadataLogEntries => "metadata_log_entries",
                                 SqlMetadataTableKind::Entries => "entries",
                                 SqlMetadataTableKind::Partitions => {
                                     unreachable!("partitions uses files")

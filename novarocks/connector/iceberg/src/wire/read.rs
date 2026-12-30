@@ -1926,6 +1926,12 @@ fn encode_system_table(value: &IcebergSystemTableReference) -> dto::IcebergSyste
             IcebergSystemTableType::History => dto::IcebergSystemTableType::History,
             IcebergSystemTableType::Refs => dto::IcebergSystemTableType::Refs,
             IcebergSystemTableType::Manifests => dto::IcebergSystemTableType::Manifests,
+            IcebergSystemTableType::AllEntries => dto::IcebergSystemTableType::AllEntries,
+            IcebergSystemTableType::AllManifests => dto::IcebergSystemTableType::AllManifests,
+            IcebergSystemTableType::Properties => dto::IcebergSystemTableType::Properties,
+            IcebergSystemTableType::MetadataLogEntries => {
+                dto::IcebergSystemTableType::MetadataLogEntries
+            }
         } as i32,
         metadata_file_location: value.metadata_file_location().to_string(),
         table_uuid: value.table_uuid().to_string(),
@@ -1947,6 +1953,12 @@ fn decode_system_table(
             Ok(dto::IcebergSystemTableType::History) => IcebergSystemTableType::History,
             Ok(dto::IcebergSystemTableType::Refs) => IcebergSystemTableType::Refs,
             Ok(dto::IcebergSystemTableType::Manifests) => IcebergSystemTableType::Manifests,
+            Ok(dto::IcebergSystemTableType::AllEntries) => IcebergSystemTableType::AllEntries,
+            Ok(dto::IcebergSystemTableType::AllManifests) => IcebergSystemTableType::AllManifests,
+            Ok(dto::IcebergSystemTableType::Properties) => IcebergSystemTableType::Properties,
+            Ok(dto::IcebergSystemTableType::MetadataLogEntries) => {
+                IcebergSystemTableType::MetadataLogEntries
+            }
             Ok(dto::IcebergSystemTableType::Unspecified) | Err(_) => {
                 return Err(codec_error(
                     "system_table.system_table_type",
@@ -2035,8 +2047,10 @@ fn decode_system_scan(
             ));
         }
     };
-    if reference.system_table_type() == IcebergSystemTableType::Manifests
-        && format_version == FormatVersion::V1
+    if matches!(
+        reference.system_table_type(),
+        IcebergSystemTableType::Manifests | IcebergSystemTableType::AllManifests
+    ) && format_version == FormatVersion::V1
     {
         return Err(codec_error(
             "system_scan.format_version",
