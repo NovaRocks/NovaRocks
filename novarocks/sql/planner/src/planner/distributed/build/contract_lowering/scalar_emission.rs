@@ -850,15 +850,18 @@ impl ScalarEmission<'_, '_> {
             return self.original_emission_channel(expression, ordinal, captured);
         }
         let mut expression = self.lower_expression(argument, visible)?;
-        // Scalar Apply declares nullable ROW fields for the empty input.
-        // A proven singleton or a decorrelated COUNT can produce a required
-        // value. Widen that operand before it becomes a nested declaration.
+        // A scalar subquery can be empty, even when the chosen plan proves
+        // this instance is a singleton. Preserve the selected nullability
+        // both for the fields of a multi-column scalar and for the parent
+        // of a single ROW-valued scalar before extracting its fields.
+        let binding = captured.binding();
         if let FunctionArgumentType::Value(field) = expected
             && field.nullable()
-            && matches!(
-                captured.binding().result_constraint_origin(),
+            && (matches!(
+                binding.result_constraint_origin(),
                 crate::binding::SqlResultConstraintOrigin::RowConstructor
-            )
+            ) || (ordinal == 0
+                && binding.function_id.as_str() == "builtin.scalar/__row_field/v1"))
         {
             let actual = self.expression_value_type(expression)?;
             if !actual.nullable()
@@ -869,7 +872,7 @@ impl ScalarEmission<'_, '_> {
                 expression = self.convert_expression_to(
                     expression,
                     field,
-                    captured.binding().decimal_overflow_policy(),
+                    binding.decimal_overflow_policy(),
                     None,
                 )?;
             }
