@@ -1,5 +1,5 @@
 ---
-id: ADR-0464
+id: ADR-0465
 title: "Skip query ordering that no reader observes"
 domain: [sql-compiler]
 status: active

@@ -16,7 +16,7 @@
 // under the License.
 //! Which query orders reach the plan. An order below the statement root counts
 //! only when its own query layer also limits or skips rows.
-// Design: ADR-0464 (docs/adr/ADR-0464-skip-query-ordering-that-no-reader-observes.md)
+// Design: ADR-0465 (docs/adr/ADR-0465-skip-query-ordering-that-no-reader-observes.md)
 use arrow::datatypes::{DataType, Field};
 use novarocks_physical_plan::{NodeKind, PhysicalPlan};
 use novarocks_sql::analyze_error::{AnalyzeError, AnalyzeErrorKind};
