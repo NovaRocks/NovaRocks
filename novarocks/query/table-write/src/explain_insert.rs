@@ -167,8 +167,10 @@ async fn bind(
         )
         .await?;
     if mode == ExplainInsertMode::Validate {
+        cpu.publish_references(&bound);
         return Ok(PreparedAsyncExplain::Valid);
     }
+    let references = bound.references().clone();
     let planning = async {
         let workers = current_worker_count(execution)?;
         let pipeline_dop = completed_plan_dop_domain(Some(&input.options))?;
@@ -219,6 +221,9 @@ async fn bind(
             io,
         )
         .await?;
+        // Naming a hidden object fails the statement, so nothing is described
+        // before that check.
+        execution.cancellation().publish_references(references);
         let text = cpu
             .run("encode_io", move |control| io.encode(&control))
             .await?;

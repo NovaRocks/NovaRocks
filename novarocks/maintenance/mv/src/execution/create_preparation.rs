@@ -223,9 +223,11 @@ async fn prepare_create_inner(
         )
         .await?
         .checks;
+        analysis.references = policy.references;
     }
     io.check_definition_access(&input.ports, &analysis.access, &input.context)
         .await?;
+    io.publish_references(std::mem::take(&mut analysis.references));
     analysis.refresh_input.validate_persistent_views()?;
     let persistence = analysis
         .refresh_input

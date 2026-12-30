@@ -263,6 +263,12 @@ impl CoordinatorQueryCompiler {
         else {
             return Ok(Err(bind_error(connector_source)));
         };
+        // SHOW names no relation. The query behind it is the engine's own.
+        execution.cancellation().publish_references(if is_show {
+            Default::default()
+        } else {
+            authorized.references()
+        });
         let workers = match wait_for_workers(execution, &authorized).await {
             Ok(workers) => workers,
             Err(error) => return Ok(Err(error)),

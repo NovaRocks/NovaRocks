@@ -183,6 +183,7 @@ async fn prove_delete_path(
             |_, _| Ok(None),
         )
         .await?;
+    cpu.publish_references(&bound);
     let planning = async {
         let probe = cpu
             .run("delete_probe", move |control| {

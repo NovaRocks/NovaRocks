@@ -63,6 +63,7 @@ mod order_by;
 )]
 pub(crate) mod query_prepass;
 mod recursive_cte;
+pub(crate) mod references;
 mod resolve_expr;
 mod window_inputs;
 pub(crate) use resolve_expr::{
@@ -210,6 +211,10 @@ impl AdmittedMvDefinition {
     pub(crate) fn take_access(&mut self) -> Vec<access_columns::AccessRecord> {
         self.2.access.take()
     }
+
+    pub(crate) fn take_references(&mut self) -> references::StatementReferences {
+        std::mem::take(&mut self.2.access.references)
+    }
 }
 
 /// Analyze the defining query of a materialized view with its binding diagnostics.
@@ -250,6 +255,7 @@ pub(crate) fn analyze_mv_policies(
             Default::default(),
         )?;
     let mut report = factory.access.take_mv_policy();
+    report.references = std::mem::take(&mut factory.access.references);
     report.simple_scan = crate::planning::mv::expanded_simple_scan(&resolved, &registry)
         && !report.non_deterministic
         && report.bindings.is_empty()
@@ -515,7 +521,9 @@ pub(crate) fn describe_prepared_query(
         .prepared_description
         .take()
         .expect("description state belongs to the original analysis");
-    Ok(description.into_description(resolved.output_columns, factory.access.take()))
+    let access = factory.access.take();
+    let references = std::mem::take(&mut factory.access.references);
+    Ok(description.into_description(resolved.output_columns, access, references))
 }
 
 /// Test-only analysis helper that threads an existing [`ColumnRefFactory`] so that

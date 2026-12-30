@@ -447,9 +447,14 @@ impl ViewService for QueryViewService {
         preparation: SqlCapturedCatalogPreparation,
         statement_session: Option<&StatementSessionEnvironment>,
     ) -> Result<PreparedViewCreation, CommandError> {
-        let (columns, reads) = engine.analyze_view_definition(preparation, statement_session)?;
+        let (columns, reads, references) =
+            engine.analyze_view_definition(preparation, statement_session)?;
         let publication = self.prepare_publication(pending, columns)?;
-        Ok(PreparedViewCreation { reads, publication })
+        Ok(PreparedViewCreation {
+            reads,
+            references,
+            publication,
+        })
     }
 
     fn publish_create(

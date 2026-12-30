@@ -149,7 +149,7 @@ impl ViewEngine for SessionViewEngine {
                 crate::application::test_constant_policy(),
                 statement_session,
             )
-            .map(|(columns, reads)| (columns.into_vec(), reads))
+            .map(|(columns, reads, references)| (columns.into_vec(), reads, references))
     }
 }
 

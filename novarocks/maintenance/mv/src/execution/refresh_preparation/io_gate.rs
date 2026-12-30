@@ -1266,6 +1266,15 @@ impl MvRefreshPreparationIo {
         result
     }
 
+    /// The first checked definition describes the statement. A later layout
+    /// round reads the same one.
+    pub(crate) fn publish_references(
+        &self,
+        references: novarocks_sql::compiler::StatementReferences,
+    ) {
+        self.services.cancellation.publish_references(references);
+    }
+
     pub(super) async fn check_access(
         &self,
         records: Box<[novarocks_sql::compiler::AccessRecord]>,

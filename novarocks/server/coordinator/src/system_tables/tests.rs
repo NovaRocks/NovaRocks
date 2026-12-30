@@ -1034,6 +1034,7 @@ impl novarocks_query::view::ViewEngine for ViewEngine {
                 value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             }],
             vec![],
+            Default::default(),
         ))
     }
 }

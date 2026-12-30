@@ -20,6 +20,7 @@
 //! admitted fact is entered at most once. Nothing here is a credential.
 
 use novarocks_resource_group_types::{ClientTags, QueryType};
+use novarocks_sql::compiler::StatementReferences;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
@@ -63,6 +64,7 @@ pub struct ClientQueryFacts {
     statement_session: OnceLock<ClientQuerySession>,
     update_type: OnceLock<&'static str>,
     warnings: OnceLock<&'static [ClientQueryWarning]>,
+    references: OnceLock<StatementReferences>,
 }
 
 impl std::fmt::Debug for ClientQueryFacts {
@@ -114,6 +116,12 @@ impl ClientQueryFacts {
         self.warnings.get().copied().unwrap_or_default()
     }
 
+    /// Absent until every access check of the statement has passed, and for
+    /// good when one was refused.
+    pub fn references(&self) -> Option<&StatementReferences> {
+        self.references.get()
+    }
+
     fn effective_session(&self) -> Option<&ClientQuerySession> {
         self.statement_session.get().or_else(|| self.session.get())
     }
@@ -143,6 +151,17 @@ impl ClientQueryFacts {
 
     pub(crate) fn record_warnings(&self, warnings: &'static [ClientQueryWarning]) {
         let _ = self.warnings.set(warnings);
+    }
+
+    /// The first authorized analysis is the statement's own. Later rounds and
+    /// the queries a refresh composes add nothing.
+    pub(crate) fn record_references(&self, references: StatementReferences) {
+        let _ = self.references.set(references);
+    }
+
+    /// A statement that succeeded without an analysis of its own read nothing.
+    pub(super) fn finish_references(&self) {
+        self.references.get_or_init(StatementReferences::default);
     }
 
     /// Requested bytes behind these facts, excluding allocator rounding.
@@ -177,5 +196,22 @@ impl ClientQueryFacts {
                 .filter_map(OnceLock::get)
                 .map(|session| map(&session.properties))
                 .sum::<usize>()
+            + self.references.get().map_or(0, |references| {
+                references
+                    .relations
+                    .iter()
+                    .map(|relation| {
+                        size_of_val(relation)
+                            + relation.catalog.capacity()
+                            + relation.schema.capacity()
+                            + relation.table.capacity()
+                    })
+                    .sum::<usize>()
+                    + references
+                        .functions
+                        .iter()
+                        .map(|function| size_of_val(function) + function.name.capacity())
+                        .sum::<usize>()
+            })
     }
 }

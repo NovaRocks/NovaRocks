@@ -24,6 +24,7 @@ use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_sql_parser::{SYNTHETIC, Span};
 
 use crate::analyze_error::AnalyzeError;
+use crate::analyzer::references::{FunctionReference, RelationReference, StatementReferences};
 use crate::catalog::{PlannerTableProvider, ResolvedAnalyzerTable, SqlViewDefinition};
 use crate::column_id::ColumnId;
 use crate::compiler::{
@@ -116,6 +117,8 @@ pub(super) struct ViewFrame {
     context: CheckContext,
     catalog_subject: CheckSubject,
     argument_settings: Option<SqlSemanticSettings>,
+    /// The body is the connector's own, so nothing in it was written by a user.
+    generated: bool,
 }
 
 /// An original SQL occurrence, retained in authorization order.
@@ -191,6 +194,8 @@ pub(crate) struct AccessColumns {
     physical: Vec<(usize, crate::binding::SqlTableBindingId, String)>,
     pub(super) mv_policy: Option<SqlMvPolicyAnalysis>,
     next_definition_view: usize,
+    /// Independent of the authorization records, which `take` hands over.
+    pub(crate) references: StatementReferences,
     /// The identity in effect outside every view body.
     root: CheckContext,
 }
@@ -492,6 +497,7 @@ impl AccessColumns {
             context: policy.context.clone(),
             catalog_subject: policy.catalog_subject.clone(),
             argument_settings: None,
+            generated: false,
         });
     }
 
@@ -573,7 +579,7 @@ impl AccessColumns {
                 span,
             )
         })?;
-
+        self.relation_reference(&view.identity, span);
         let occurrence = self.bind(view.identity.clone(), span, []);
         let site = self.policy_site(catalog, occurrence, span)?;
         let catalog_subject = match &view.execution_mode {
@@ -599,6 +605,7 @@ impl AccessColumns {
             definition_view,
             occurrence,
             argument_settings: Some(subject.argument_settings(view, settings)),
+            generated: false,
             context: parent.enter(subject, settings),
             catalog_subject,
         });
@@ -611,6 +618,7 @@ impl AccessColumns {
         span: Span,
         catalog: &dyn PlannerTableProvider,
     ) -> Result<(), AnalyzeError> {
+        self.relation_reference(identity, span);
         let occurrence = self.bind(identity.clone(), span, []);
         let site = self.policy_site(catalog, occurrence, span)?;
         self.views.push(ViewFrame {
@@ -621,17 +629,64 @@ impl AccessColumns {
             context: self.context(),
             catalog_subject: self.catalog_subject(),
             argument_settings: None,
+            generated: true,
         });
         Ok(())
     }
 
+    /// Record a relation under the public name SQL text gave it. A synthetic
+    /// name is a scan the engine composed for a write target or SHOW.
+    pub(super) fn relation_reference(&mut self, relation: &TableIdentity, span: Span) {
+        if span == SYNTHETIC || self.views.iter().any(|frame| frame.generated) {
+            return;
+        }
+        let user = self.reference_user();
+        self.references.relations.insert(RelationReference {
+            catalog: relation.catalog.clone(),
+            schema: relation.namespace.clone(),
+            table: relation.table.clone(),
+            user,
+            direct: self.views.is_empty(),
+        });
+    }
+
+    /// Record a call written with function syntax in the statement or a view.
+    /// Policy expressions stay private to the policy.
+    pub(super) fn function_reference(&mut self, call: &novarocks_sql_parser::ast::FunctionCall) {
+        if call.span == SYNTHETIC
+            || self
+                .views
+                .iter()
+                .any(|frame| frame.generated || frame.policy_input.is_some())
+        {
+            return;
+        }
+        let Some(name) = call.name.parts.last() else {
+            return;
+        };
+        let user = self.reference_user();
+        self.references.functions.insert(FunctionReference {
+            name: name.value.to_ascii_lowercase(),
+            user,
+        });
+    }
+
+    fn reference_user(&self) -> Option<std::sync::Arc<str>> {
+        let context = self.views.last().map_or(&self.root, |frame| &frame.context);
+        match &context.subject {
+            CheckSubject::Statement => None,
+            CheckSubject::Explicit(subject) => Some(std::sync::Arc::clone(subject.user())),
+        }
+    }
+
     /// Direct calls have already been checked while acquiring the description.
-    pub(super) fn catalog_function(&mut self, table: &ResolvedAnalyzerTable) {
+    pub(super) fn catalog_function(&mut self, table: &ResolvedAnalyzerTable, call: Span) {
         if matches!(&table.planner.source, crate::planner::table::ScanSource::Sql(source) if matches!(source.kind,crate::planner::table::SqlScanKind::TableFunction))
         {
             // Every invocation, including stored calls, was authorized before description.
             return;
         }
+        self.relation_reference(&table.catalog.identity, call);
         let Some(outer) = self.views.first() else {
             return;
         };
@@ -708,6 +763,7 @@ impl AccessColumns {
         self.policy_applied = state.policy_applied;
         self.display_policies = state.display_policies;
         self.reader_filters = state.reader_filters;
+        self.references = state.references;
         for index in state.generated_targets.into_iter().rev() {
             if state.reads[index].bound_relation_mut().columns.is_empty() {
                 state.reads.remove(index);

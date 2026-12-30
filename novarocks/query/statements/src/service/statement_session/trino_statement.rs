@@ -1243,6 +1243,7 @@ impl CoordinatorQuerySession {
         let start = statement.command_start();
 
         let access = self.access.clone();
+        let description = input.cancellation.clone();
         let worker = Box::pin(async move {
             let publisher = view.clone();
             let user = access.subject.user().clone();
@@ -1369,6 +1370,7 @@ impl CoordinatorQuerySession {
                         )
                     })?;
                 }
+                description.publish_references(prepared.references.clone());
                 execute_product_command_edge(
                     executor,
                     input.request,

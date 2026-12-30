@@ -19,6 +19,7 @@
 //! Connector's read preparation and statistics can be held, so a test chooses
 //! where planning waits when its limit is reached.
 
+mod references;
 mod worker_wait;
 mod write_cpu;
 
@@ -640,6 +641,7 @@ impl Lake<'_> {
             )
             .await
             .unwrap();
+        let references = registration.facts().unwrap().references().cloned();
         session.close();
         control.settle_client_query(
             &registration,
@@ -650,6 +652,7 @@ impl Lake<'_> {
         Outcome {
             result,
             planning: rows[0].planning,
+            references,
         }
     }
 
@@ -671,6 +674,8 @@ impl Lake<'_> {
 struct Outcome {
     result: Result<(), QueryServiceError>,
     planning: Option<Duration>,
+    /// As published by the time the statement returned.
+    references: Option<novarocks_sql::compiler::StatementReferences>,
 }
 impl Outcome {
     #[track_caller]

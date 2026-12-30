@@ -1189,6 +1189,7 @@ fn client_query_lifecycle_retired_registration_cannot_install_work_in_its_old_se
     ));
 }
 
+mod references;
 mod statement_execution;
 mod summary;
 

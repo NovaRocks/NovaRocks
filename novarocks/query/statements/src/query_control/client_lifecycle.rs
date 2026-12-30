@@ -1018,6 +1018,7 @@ impl ClientQueries {
         live.statement = Some(token);
         if let Some(decision) = &decision {
             let _ = live.registration.0.decision.set(Arc::downgrade(decision));
+            decision.describe_in(&live.facts, live.registration.statement().user());
         }
         live.decision = decision;
         Ok(())
@@ -1294,6 +1295,9 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             .execution
             .upgrade()
             .expect("original execution information belongs to the active delivery");
+        if matches!(conclusion, ClientQueryConclusion::Finished) {
+            live.facts.finish_references();
+        }
         // Reports that arrive later still count for quotas and diagnostics.
         let usage = live.usage();
         queries.settled.add(&usage.work);

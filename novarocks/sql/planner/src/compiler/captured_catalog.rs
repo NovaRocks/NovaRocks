@@ -393,7 +393,7 @@ impl SqlCapturedCatalogPreparation {
             policy,
             statement_session,
         )
-        .map(|(columns, _)| columns)
+        .map(|(columns, _, _)| columns)
     }
 
     /// Preserve all invoker reads until the statement owner has checked the
@@ -408,6 +408,7 @@ impl SqlCapturedCatalogPreparation {
         (
             Box<[crate::catalog::SqlViewColumn]>,
             Vec<super::AccessRecord>,
+            super::StatementReferences,
         ),
         SqlCompileError,
     > {
@@ -464,7 +465,9 @@ impl SqlCapturedCatalogPreparation {
             });
         }
         work.finish()?;
-        Ok((columns.into_boxed_slice(), factory.access.take()))
+        let access = factory.access.take();
+        let references = std::mem::take(&mut factory.access.references);
+        Ok((columns.into_boxed_slice(), access, references))
     }
 
     pub fn needs(&self) -> &[CatalogRelationNeed] {

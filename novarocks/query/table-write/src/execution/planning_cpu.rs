@@ -175,6 +175,13 @@ impl WritePlanningCpu {
         Ok((bound, extra))
     }
 
+    /// Describe the statement by its bound source. Engine-composed target
+    /// scans are not part of it.
+    pub fn publish_references(&self, bound: &SqlBoundQuery) {
+        self.cancellation
+            .publish_references(bound.references().clone());
+    }
+
     /// Unlike speculative work, final encoding consumes the original access
     /// set. The completion owner keeps the job until its actual exit.
     pub async fn encode(
