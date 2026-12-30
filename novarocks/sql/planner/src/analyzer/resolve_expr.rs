@@ -2468,12 +2468,6 @@ impl<'a> super::AnalyzerContext<'a> {
         }
 
         if name == "array_agg" && is_distinct && func.window.is_none() {
-            if args_typed
-                .first()
-                .is_some_and(is_non_groupable_map_constructor)
-            {
-                return Err(AnalyzeError::invalid_argument("Unknown error", func.span));
-            }
             if let Some(semantic_type) = args_typed.first().and_then(|arg| {
                 if arg.value_type.logical_type() == novarocks_scalar_types::ValueLogicalType::Json {
                     return None;
@@ -3938,17 +3932,6 @@ fn data_type_is_complex(data_type: &DataType) -> bool {
         data_type,
         DataType::List(_) | DataType::LargeList(_) | DataType::Map(_, _) | DataType::Struct(_)
     )
-}
-
-#[recursive::recursive]
-fn is_non_groupable_map_constructor(expr: &TypedExpr) -> bool {
-    match &expr.kind {
-        ExprKind::FunctionCall { name, .. } => name == "map",
-        ExprKind::Cast { expr, .. } | ExprKind::Nested(expr) => {
-            is_non_groupable_map_constructor(expr)
-        }
-        _ => false,
-    }
 }
 
 /// Strict unary operators retain NULL's own domain and still evaluate its child.

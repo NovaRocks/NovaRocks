@@ -28,3 +28,19 @@ map_count	original_order
 -- types	bigint
 n
 2
+
+-- query 14
+-- types	bigint	bigint	bigint	bigint	integer	boolean	boolean
+maps	map_items	row_values	row_items	price	has_key	null_price
+1	1	1	1	11	true	true
+
+-- query 15
+-- types	bigint	bigint
+value_lists	items
+2	2
+
+-- query 16
+-- types	integer	bigint	bigint
+id	value_lists	items
+1	1	1
+2	1	1

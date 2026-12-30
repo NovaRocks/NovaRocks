@@ -3258,12 +3258,6 @@ fn classify_count_distinct_input(
     functions: &dyn SqlFunctionCatalog,
     args: &[&Expr],
 ) -> Result<AggregateInput, String> {
-    if args.len() > 1 {
-        return Err(format!(
-            "COUNT(DISTINCT) with {} arguments is not supported in incremental materialized views; multi-column DISTINCT cannot be incrementally maintained",
-            args.len()
-        ));
-    }
     let [arg] = args else {
         return Err("COUNT(DISTINCT) requires exactly one column expression".to_string());
     };
@@ -4389,17 +4383,6 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("DISTINCT"), "got: {err}");
-    }
-
-    #[test]
-    fn classify_count_distinct_multi_arg_rejected() {
-        let err = classify_sql(
-            sql_catalog![Aggregate],
-            "select region, count(distinct user_id, session_id) from ice.ns.events group by region",
-        )
-        .unwrap_err();
-
-        assert!(err.contains("multi-column DISTINCT"), "got: {err}");
     }
 
     #[test]

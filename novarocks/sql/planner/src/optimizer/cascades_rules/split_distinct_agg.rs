@@ -100,7 +100,7 @@ impl Rule for SplitDistinctAgg {
         // Validate single-DISTINCT-column precondition.
         let distinct_col = match extract_single_distinct_col(&memo.scalars, &agg.aggregates) {
             Some(c) => c,
-            None => return Ok(vec![]), // multi-column DISTINCT, or multiple different DISTINCT cols
+            None => return Ok(vec![]), // several arguments, or different DISTINCT columns
         };
 
         // Partition aggregates into DISTINCT-bearing (which are deduped away at LOCAL)
@@ -252,7 +252,7 @@ impl Rule for SplitDistinctAgg {
 /// one argument and all such arguments are the same simple `ColumnRef`.
 /// Returns `None` for:
 ///   - no DISTINCT calls at all (shouldn't happen -- `matches` filters this)
-///   - multi-arg DISTINCT (`count(distinct a, b)`)
+///   - a call with several arguments (`regr_slope(distinct y, x)`)
 ///   - multiple distinct columns (`count(distinct a), count(distinct b)`)
 ///   - DISTINCT arg that is not a plain ColumnRef
 fn extract_single_distinct_col(

@@ -50,11 +50,11 @@ select count(distinct c5), count(c3+c1+3) from skew_agg group by c2;
 
 -- query 6
 USE ${case_db};
-select count(distinct c0, c5), sum(c3) from skew_agg group by c2;
+select count(distinct ROW(c0, c5)) FILTER (WHERE c0 IS NOT NULL AND c5 IS NOT NULL), sum(c3) from skew_agg group by c2;
 
 -- query 7
 USE ${case_db};
-select count(distinct c1, c2, c3), avg(c3) from skew_agg group by c4;
+select count(distinct ROW(c1, c2, c3)) FILTER (WHERE c1 IS NOT NULL AND c2 IS NOT NULL AND c3 IS NOT NULL), avg(c3) from skew_agg group by c4;
 
 -- query 8
 USE ${case_db};
@@ -86,11 +86,11 @@ select count(distinct c5), count(c3+c1+3) from skew_agg group by 'abc';
 
 -- query 15
 USE ${case_db};
-select count(distinct c0, c5), sum(c3) from skew_agg group by 'abc';
+select count(distinct ROW(c0, c5)) FILTER (WHERE c0 IS NOT NULL AND c5 IS NOT NULL), sum(c3) from skew_agg group by 'abc';
 
 -- query 16
 USE ${case_db};
-select count(distinct c1, c2, c3), avg(c3) from skew_agg group by 'abc';
+select count(distinct ROW(c1, c2, c3)) FILTER (WHERE c1 IS NOT NULL AND c2 IS NOT NULL AND c3 IS NOT NULL), avg(c3) from skew_agg group by 'abc';
 
 -- query 17
 USE ${case_db};
@@ -118,11 +118,11 @@ select count(distinct c5), count(c3+c1+3) from skew_agg;
 
 -- query 23
 USE ${case_db};
-select count(distinct c0, c5), sum(c3) from skew_agg;
+select count(distinct ROW(c0, c5)) FILTER (WHERE c0 IS NOT NULL AND c5 IS NOT NULL), sum(c3) from skew_agg;
 
 -- query 24
 USE ${case_db};
-select count(distinct c1, c2, c3), avg(c3) from skew_agg;
+select count(distinct ROW(c1, c2, c3)) FILTER (WHERE c1 IS NOT NULL AND c2 IS NOT NULL AND c3 IS NOT NULL), avg(c3) from skew_agg;
 
 -- query 25
 USE ${case_db};
@@ -172,23 +172,23 @@ select       cardinality(array_agg(a1)) as cnt from (select split('a,b,c', ',') 
 
 -- query 36
 USE ${case_db};
-select count(distinct c1, c2) from skew_agg limit 5;
+select count(distinct ROW(c1, c2)) FILTER (WHERE c1 IS NOT NULL AND c2 IS NOT NULL) from skew_agg limit 5;
 
 -- query 37
 USE ${case_db};
-select count(distinct c1, c2, c3) from skew_agg group by c4 limit 500;
+select count(distinct ROW(c1, c2, c3)) FILTER (WHERE c1 IS NOT NULL AND c2 IS NOT NULL AND c3 IS NOT NULL) from skew_agg group by c4 limit 500;
 
 -- query 38
 USE ${case_db};
-select count(distinct c1, c2), count(distinct c2, c3), sum(c2) from skew_agg limit 5;
+select count(distinct ROW(c1, c2)) FILTER (WHERE c1 IS NOT NULL AND c2 IS NOT NULL), count(distinct ROW(c2, c3)) FILTER (WHERE c2 IS NOT NULL AND c3 IS NOT NULL), sum(c2) from skew_agg limit 5;
 
 -- query 39
 USE ${case_db};
-select count(distinct c1, c2, c3), count(distinct c2, c3), sum(c2) from skew_agg group by c4 limit 500;
+select count(distinct ROW(c1, c2, c3)) FILTER (WHERE c1 IS NOT NULL AND c2 IS NOT NULL AND c3 IS NOT NULL), count(distinct ROW(c2, c3)) FILTER (WHERE c2 IS NOT NULL AND c3 IS NOT NULL), sum(c2) from skew_agg group by c4 limit 500;
 
 -- query 40
 USE ${case_db};
-select count(distinct t1.c1, if(t2.c3 is null, 1, 0)), sum(t1.c2 + if(t2.c3 is null, 1, 0)) from skew_agg t1 left join skew_agg t2 on t1.c4 > t2.c4 group by t1.c4 limit 500;
+select count(distinct ROW(t1.c1, if(t2.c3 is null, 1, 0))) FILTER (WHERE t1.c1 IS NOT NULL), sum(t1.c2 + if(t2.c3 is null, 1, 0)) from skew_agg t1 left join skew_agg t2 on t1.c4 > t2.c4 group by t1.c4 limit 500;
 
 -- query 41
 USE ${case_db};
@@ -264,8 +264,8 @@ select sum(c2),  CAST('a' AS VARCHAR) as a from (select t1.* from skew_agg t0 jo
 
 -- query 59
 USE ${case_db};
-select sum(c0), count(distinct c2, c3) from skew_agg where c0 = 480816 and c1 = 2 group by c4;
+select sum(c0), count(distinct ROW(c2, c3)) FILTER (WHERE c2 IS NOT NULL AND c3 IS NOT NULL) from skew_agg where c0 = 480816 and c1 = 2 group by c4;
 
 -- query 60
 USE ${case_db};
-select count(distinct 1, 2), count(distinct 1), count(distinct null), LISTAGG(DISTINCT concat(CAST('a' AS VARCHAR), CAST('b' AS VARCHAR)), ',') WITHIN GROUP (ORDER BY concat(CAST('a' AS VARCHAR), CAST('b' AS VARCHAR))), count(distinct c2) from skew_agg;
+select count(distinct ROW(1, 2)), count(distinct 1), count(distinct null), LISTAGG(DISTINCT concat(CAST('a' AS VARCHAR), CAST('b' AS VARCHAR)), ',') WITHIN GROUP (ORDER BY concat(CAST('a' AS VARCHAR), CAST('b' AS VARCHAR))), count(distinct c2) from skew_agg;
