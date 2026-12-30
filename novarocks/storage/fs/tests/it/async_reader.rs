@@ -620,7 +620,7 @@ fn orc_footer_uses_bound_ranges_and_preserves_permission_errors() {
         let read = local
             .io
             .handle()
-            .block_on(read_orc_footer_async(req))
+            .block_on(read_orc_footer_async(req, false))
             .unwrap();
         assert_eq!(read.row_count(), 4);
         assert_eq!(
@@ -637,7 +637,7 @@ fn orc_footer_uses_bound_ranges_and_preserves_permission_errors() {
     let error = local
         .io
         .handle()
-        .block_on(read_orc_footer_async(req))
+        .block_on(read_orc_footer_async(req, false))
         .err()
         .unwrap();
     assert_eq!(error.kind(), FileErrorKind::Permission);
@@ -658,7 +658,7 @@ fn orc_footer_stops_on_failed_prefix_read_or_cancellation() {
         let mut req = request(&file);
         req.context.io_spawner = gates.clone();
         let stop = req.context.cancellation.clone();
-        let reading = handle.spawn(read_orc_footer_async(req));
+        let reading = handle.spawn(read_orc_footer_async(req, false));
         handle.block_on(gates.wait_for_pair());
         if cancel {
             stop.cancel();
@@ -675,7 +675,7 @@ fn orc_footer_stops_on_failed_prefix_read_or_cancellation() {
         );
         assert_eq!(
             handle
-                .block_on(read_orc_footer_async(request(&file)))
+                .block_on(read_orc_footer_async(request(&file), false))
                 .unwrap()
                 .row_count(),
             4
@@ -697,10 +697,14 @@ fn orc_stripe_requests_share_the_footer_and_charge_every_returned_byte() {
         req.sizing.max_read_rows = NonZeroUsize::new(4096).unwrap();
         req.options.coalesce_reads = coalesce;
         req.options.coalesce_max_gap = 1515;
-        let footer = handle.block_on(read_orc_footer_async(req)).unwrap();
-        let mut reader =
-            open_orc_footer_read(footer, FileProjection::RootIndices(vec![4, 2, 0, 0]), true)
-                .unwrap();
+        let footer = handle.block_on(read_orc_footer_async(req, false)).unwrap();
+        let mut reader = open_orc_footer_read(
+            footer,
+            FileProjection::RootIndices(vec![4, 2, 0, 0]),
+            true,
+            &[],
+        )
+        .unwrap();
         let mut row = 0u64;
         while let Some(b) = handle.block_on(reader.next_batch()).unwrap() {
             for (slot, expected) in [5., 3., 1., 1.].into_iter().enumerate() {
@@ -941,7 +945,7 @@ fn orc_timestamp_leaves_keep_trino_fractions_nulls_and_wide_dates() {
         let file = fixture(name);
         let handle = file.io.handle();
         let footer = handle
-            .block_on(read_orc_footer_async(request(&file)))
+            .block_on(read_orc_footer_async(request(&file), false))
             .unwrap();
         for &id in &ids {
             let node = &footer.facts().types[id];
@@ -959,7 +963,7 @@ fn orc_timestamp_leaves_keep_trino_fractions_nulls_and_wide_dates() {
             );
         }
         let projection = FileProjection::RootIndices(ids.iter().map(|id| id - 1).collect());
-        let mut reader = open_orc_footer_read(footer, projection, true).unwrap();
+        let mut reader = open_orc_footer_read(footer, projection, true, &[]).unwrap();
         let mut row = 0;
         while let Some(batch) = handle.block_on(reader.next_batch()).unwrap() {
             let positions = batch.physical_row_positions.unwrap();

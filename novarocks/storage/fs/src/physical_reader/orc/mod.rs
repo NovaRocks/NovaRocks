@@ -26,6 +26,7 @@ mod projection;
 mod reader;
 mod scalar;
 mod sizing;
+mod statistics;
 mod streams;
 
 pub(super) use reader::Reader;
@@ -37,7 +38,7 @@ use orc_rust::reader::metadata::{FileMetadata, read_metadata_async};
 use super::chunk_reader::{BoundChunkReader, ReaderMetrics};
 use crate::{
     FileError, FileErrorKind, FileFormat, FileIdentity, FileMetricsSnapshot, FileReadRequest,
-    FileResult,
+    FileResult, OrcRootPredicate,
 };
 
 /// Metadata and the original, authorized reader stay together through binding.
@@ -47,6 +48,7 @@ pub struct OrcFooterRead {
     metrics: Arc<ReaderMetrics>,
     metadata: FileMetadata,
     facts: OrcFileFacts,
+    statistics: Option<statistics::Retained>,
 }
 
 impl OrcFooterRead {
@@ -64,6 +66,15 @@ impl OrcFooterRead {
 
     pub fn facts(&self) -> &OrcFileFacts {
         &self.facts
+    }
+
+    fn take_pruning(&mut self, predicates: &[OrcRootPredicate]) -> FileResult<statistics::Pruning> {
+        statistics::Pruning::bind(
+            self.statistics.take(),
+            &self.facts.types,
+            predicates,
+            &self.request.context,
+        )
     }
 
     pub fn metrics_snapshot(&self) -> FileMetricsSnapshot {
@@ -115,7 +126,11 @@ fn corrupt(message: &'static str) -> FileError {
 }
 
 /// Inspect a file before choosing its physical projection. No stripe is opened.
-pub async fn read_orc_footer_async(request: FileReadRequest) -> FileResult<OrcFooterRead> {
+/// Retain stripe statistics only if binding might produce root predicates.
+pub async fn read_orc_footer_async(
+    request: FileReadRequest,
+    retain_statistics: bool,
+) -> FileResult<OrcFooterRead> {
     if !matches!(request.format, FileFormat::Orc) {
         return Err(FileError::invalid(
             "reading an ORC footer requires ORC format",
@@ -134,12 +149,12 @@ pub async fn read_orc_footer_async(request: FileReadRequest) -> FileResult<OrcFo
         Arc::clone(&metrics),
     )
     .with_prepared_input(request.prepared_input.clone())?;
-    let mut input = input::TailReader::new(reader.clone(), &request.context);
+    let mut input = input::TailReader::new(reader.clone(), &request.context, retain_statistics);
     let metadata = read_metadata_async(&mut input)
         .await
         .map_err(input::file_error)?;
     request.context.check_active()?;
-    let facts = input.finish(metadata.compression())?;
+    let (facts, statistics) = input.finish(metadata.compression())?;
     request.context.check_active()?;
     Ok(OrcFooterRead {
         request,
@@ -147,5 +162,6 @@ pub async fn read_orc_footer_async(request: FileReadRequest) -> FileResult<OrcFo
         metrics,
         metadata,
         facts,
+        statistics,
     })
 }

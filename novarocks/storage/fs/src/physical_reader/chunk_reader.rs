@@ -45,6 +45,9 @@ pub(crate) struct ReaderMetrics {
     decode_time_ns: AtomicU64,
     row_groups_read: AtomicU64,
     row_groups_pruned: AtomicU64,
+    orc_stripes_considered: AtomicU64,
+    orc_stripes_pruned: AtomicU64,
+    orc_stripes_opened: AtomicU64,
     delayed_materialization_ranges: AtomicU64,
     page_index_attempts: AtomicU64,
     page_index_fallbacks: AtomicU64,
@@ -64,6 +67,9 @@ impl ReaderMetrics {
             decode_time_ns: self.decode_time_ns.load(Ordering::Relaxed),
             row_groups_read: self.row_groups_read.load(Ordering::Relaxed),
             row_groups_pruned: self.row_groups_pruned.load(Ordering::Relaxed),
+            orc_stripes_considered: self.orc_stripes_considered.load(Ordering::Relaxed),
+            orc_stripes_pruned: self.orc_stripes_pruned.load(Ordering::Relaxed),
+            orc_stripes_opened: self.orc_stripes_opened.load(Ordering::Relaxed),
             delayed_materialization_ranges: self
                 .delayed_materialization_ranges
                 .load(Ordering::Relaxed),
@@ -90,6 +96,18 @@ impl ReaderMetrics {
             .fetch_add(selected as u64, Ordering::Relaxed);
         self.row_groups_pruned
             .fetch_add(total.saturating_sub(selected) as u64, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_orc_stripe_considered(&self) {
+        saturating_add(&self.orc_stripes_considered, 1);
+    }
+
+    pub(crate) fn record_orc_stripe_pruned(&self) {
+        saturating_add(&self.orc_stripes_pruned, 1);
+    }
+
+    pub(crate) fn record_orc_stripe_opened(&self) {
+        saturating_add(&self.orc_stripes_opened, 1);
     }
 
     pub(crate) fn record_page_index(&self, fallback: bool, rows_considered: u64, rows_pruned: u64) {

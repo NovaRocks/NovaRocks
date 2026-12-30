@@ -168,9 +168,9 @@ fn single_row(cancel: bool) {
     let handle = file.io.handle();
     let req = file.request(FileFormat::Orc, FileProjection::All, 1, 0);
     let stop = req.context.cancellation.clone();
-    let footer = handle.block_on(read_orc_footer_async(req)).unwrap();
+    let footer = handle.block_on(read_orc_footer_async(req, false)).unwrap();
     let mut reader =
-        open_orc_footer_read(footer, FileProjection::RootIndices(vec![0]), false).unwrap();
+        open_orc_footer_read(footer, FileProjection::RootIndices(vec![0]), false, &[]).unwrap();
     let one = handle.block_on(reader.next_batch()).unwrap().unwrap();
     assert!(one.physical_row_positions.is_none());
     if cancel {

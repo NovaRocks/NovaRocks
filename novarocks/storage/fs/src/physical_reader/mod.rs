@@ -68,7 +68,12 @@ pub async fn open_file_reader_async(
                 ));
             }
             let projection = request.projection.clone();
-            open_orc_footer_read(read_orc_footer_async(request).await?, projection, true)
+            open_orc_footer_read(
+                read_orc_footer_async(request, false).await?,
+                projection,
+                true,
+                &[],
+            )
         }
     }
 }
@@ -79,13 +84,18 @@ pub async fn open_file_reader_async(
 /// Timestamp leaves use Decimal128(38,9) for exact epoch nanoseconds with
 /// Trino 484's negative-second adjustment already applied. Use the original
 /// ORC type ID to distinguish local timestamps from UTC instants.
+/// Predicates name directly comparable physical roots. They only exclude
+/// stripes. The caller must still filter the rows of every surviving batch.
 pub fn open_orc_footer_read(
     footer: OrcFooterRead,
     projection: FileProjection,
     positions: bool,
+    predicates: &[crate::OrcRootPredicate],
 ) -> FileResult<AsyncFileBatchReader> {
     Ok(AsyncFileBatchReader {
-        inner: FormatReader::Orc(Box::new(orc::Reader::open(footer, projection, positions)?)),
+        inner: FormatReader::Orc(Box::new(orc::Reader::open(
+            footer, projection, positions, predicates,
+        )?)),
     })
 }
 

@@ -1066,3 +1066,25 @@ fn splits_that_open_together_load_one_page_index() {
     assert_eq!(days.harness.footers.len().unwrap(), 1);
     assert_eq!(days.read(), one_after_the_other + footer);
 }
+
+#[test]
+fn orc_stripe_counters_merge_across_readers_without_counting_parquet_groups() {
+    use novarocks_fs::FileMetricsSnapshot;
+    let read = |considered, pruned, opened| FileMetricsSnapshot {
+        orc_stripes_considered: considered,
+        orc_stripes_pruned: pruned,
+        orc_stripes_opened: opened,
+        ..Default::default()
+    };
+    let metrics =
+        page_source_file_metrics(file_metrics_saturating_add(read(4, 1, 3), read(5, 3, 2)));
+    assert_eq!(metrics.orc_stripes_considered, 9);
+    assert_eq!(metrics.orc_stripes_pruned, 4);
+    assert_eq!(metrics.orc_stripes_opened, 5);
+    assert_eq!((metrics.row_groups_read, metrics.row_groups_pruned), (0, 0));
+    let large = read(u64::MAX, u64::MAX, u64::MAX);
+    let saturated = file_metrics_saturating_add(large, read(2, 1, 1));
+    assert_eq!(saturated.orc_stripes_considered, u64::MAX);
+    assert_eq!(saturated.orc_stripes_pruned, u64::MAX);
+    assert_eq!(saturated.orc_stripes_opened, u64::MAX);
+}

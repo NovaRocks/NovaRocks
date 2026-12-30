@@ -27,7 +27,7 @@ use orc_rust::{
 };
 use prost::Message;
 
-use super::{BoundChunkReader, OrcFileFacts, corrupt, footer};
+use super::{BoundChunkReader, OrcFileFacts, corrupt, footer, statistics::Retained};
 use crate::{FileError, FileErrorKind, FileReadContext, FileResult};
 
 /// Intercept the SDK's suffix and optional prefix read. Never reopen the object.
@@ -35,7 +35,8 @@ pub(super) struct TailReader<'a> {
     reader: BoundChunkReader,
     context: &'a FileReadContext,
     tail: Option<Tail>,
-    plain: Option<OrcFileFacts>,
+    retain_statistics: bool,
+    plain: Option<(OrcFileFacts, Option<Retained>)>,
 }
 
 struct Tail {
@@ -105,22 +106,29 @@ impl Tail {
         Ok(())
     }
 
-    fn decode(self, compression: Option<Compression>) -> FileResult<OrcFileFacts> {
+    fn decode(
+        self,
+        compression: Option<Compression>,
+        retain_statistics: bool,
+    ) -> FileResult<(OrcFileFacts, Option<Retained>)> {
         let at = self
             .bytes
             .len()
             .checked_sub(self.footer_length)
             .ok_or_else(|| corrupt("incomplete ORC footer"))?;
         let body = self.bytes.slice(at..);
-        let footer = match compression {
+        let (footer, statistics) = match compression {
             None => {
                 let footer = Footer::decode(body).map_err(decode_error)?;
                 footer::check_buckets(&footer.statistics)?;
                 let metadata = Metadata::decode(self.bytes.slice(..at)).map_err(decode_error)?;
-                for stripe in metadata.stripe_stats {
+                for stripe in &metadata.stripe_stats {
                     footer::check_buckets(&stripe.col_stats)?;
                 }
-                footer
+                (
+                    footer,
+                    retain_statistics.then_some(Retained::Plain(metadata)),
+                )
             }
             Some(codec) => {
                 let mut decoded = Vec::new();
@@ -133,20 +141,36 @@ impl Tail {
                             err,
                         )
                     })?;
-                Footer::decode(decoded.as_slice()).map_err(decode_error)?
+                // Keep only Metadata. A slice could pin the entire tail probe
+                // or even a much larger shared input during connector binding.
+                let statistics = (retain_statistics && at != 0).then(|| {
+                    Retained::Compressed(Bytes::copy_from_slice(&self.bytes[..at]), codec)
+                });
+                (
+                    Footer::decode(decoded.as_slice()).map_err(decode_error)?,
+                    statistics,
+                )
             }
         };
-        footer::facts(footer, self.postscript, self.start)
+        Ok((
+            footer::facts(footer, self.postscript, self.start)?,
+            statistics,
+        ))
     }
 }
 
 impl<'a> TailReader<'a> {
-    pub(super) fn new(reader: BoundChunkReader, context: &'a FileReadContext) -> Self {
+    pub(super) fn new(
+        reader: BoundChunkReader,
+        context: &'a FileReadContext,
+        retain_statistics: bool,
+    ) -> Self {
         Self {
             reader,
             context,
             tail: None,
             plain: None,
+            retain_statistics,
         }
     }
 
@@ -167,20 +191,23 @@ impl<'a> TailReader<'a> {
         };
         if tail.missing == 0 && tail.postscript.compression() == CompressionKind::None {
             // Guard the SDK's unchecked boolean bucket access before passing it the bytes.
-            self.plain = Some(tail.decode(None)?);
+            self.plain = Some(tail.decode(None, self.retain_statistics)?);
         } else {
             self.tail = Some(tail);
         }
         Ok(bytes)
     }
 
-    pub(super) fn finish(self, compression: Option<Compression>) -> FileResult<OrcFileFacts> {
+    pub(super) fn finish(
+        self,
+        compression: Option<Compression>,
+    ) -> FileResult<(OrcFileFacts, Option<Retained>)> {
         if let Some(facts) = self.plain {
             return Ok(facts);
         }
         self.tail
             .ok_or_else(|| corrupt("missing ORC file tail"))?
-            .decode(compression)
+            .decode(compression, self.retain_statistics)
     }
 }
 

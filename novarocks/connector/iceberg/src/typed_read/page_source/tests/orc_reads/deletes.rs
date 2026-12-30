@@ -451,3 +451,111 @@ fn stored_lineage_after_deletion_is_not_reassigned() {
         [vec![70, 1001, 900], vec![0, 1, 3]]
     );
 }
+
+fn matching(column: IcebergColumnHandle, value: i64) -> TupleDomain<IcebergColumnHandle> {
+    let domain = Domain::single_value(ConnectorValue::BigInt(value)).unwrap();
+    TupleDomain::with_column_domains([(column, domain)].into_iter().collect()).unwrap()
+}
+
+#[test]
+fn pruning_preserves_absolute_deletes_and_inherited_row_ids() {
+    let schema = iceberg_schema();
+    let id = id_column(&schema).remove(0);
+    let position = metadata_handle(IcebergMetadataColumn::RowPosition);
+    let lineage = metadata_handle(IcebergMetadataColumn::RowId);
+    let range = novarocks_connector_types::Range::try_new(
+        ConnectorValueType::BigInt,
+        Bound::Inclusive(ConnectorValue::BigInt(13)),
+        Bound::Unbounded,
+    )
+    .unwrap();
+    let domain = Domain::new(
+        novarocks_connector_types::ValueSet::of_ranges(ConnectorValueType::BigInt, vec![range])
+            .unwrap(),
+        false,
+    );
+    let predicate =
+        TupleDomain::with_column_domains([(id.clone(), domain)].into_iter().collect()).unwrap();
+    for dv in [false, true] {
+        let h = fixture("orders_ids");
+        let delete = if dv {
+            deletion_vector_of(&h, &[2])
+        } else {
+            positions(&h)
+        };
+        let split = build_split(
+            &h.file_name,
+            SplitOptions {
+                deletes: vec![delete, key::<Int32Type>(&h, 1, "int32 old_id", 12)],
+                first_row_id: Some(1000),
+                ..whole(&h)
+            },
+        );
+        for (filter, expected, skipped) in [
+            (TupleDomain::all(), [vec![0, 3], vec![1000, 1003]], 0),
+            (predicate.clone(), [vec![3], vec![1003]], 1),
+        ] {
+            let table = versioned_table_handle(&schema, false, filter, if dv { 3 } else { 2 });
+            let mut columns = vec![position.clone(), lineage.clone()];
+            let mut expected = Vec::from(expected);
+            if skipped != 0 {
+                // The residual filter must use an output channel. An equality
+                // delete alone is allowed to read this key privately.
+                columns.push(id.clone());
+                expected.push(vec![14]);
+            }
+            let mut scan = h.page_source(&split, &table, &columns).unwrap();
+            assert_eq!(drain_i64_columns(&mut scan, columns.len()), expected);
+            let file = scan.metrics().file;
+            assert_eq!(
+                (
+                    file.orc_stripes_considered,
+                    file.orc_stripes_pruned,
+                    file.orc_stripes_opened
+                ),
+                (2, skipped, 2 - skipped)
+            );
+        }
+    }
+    let h = fixture("lineage");
+    let split = build_split(
+        &h.file_name,
+        SplitOptions {
+            first_row_id: Some(1000),
+            ..whole(&h)
+        },
+    );
+    // 1001 is outside the stored [70, 900] interval but inherited by row 1.
+    let table = versioned_table_handle(&schema, false, matching(lineage.clone(), 1001), 3);
+    let mut scan = h.page_source(&split, &table, &[position, lineage]).unwrap();
+    assert_eq!(drain_i64_columns(&mut scan, 2), [vec![1], vec![1001]]);
+    assert_eq!(scan.metrics().file.orc_stripes_pruned, 0);
+}
+
+#[test]
+fn hidden_binary_key_encoding_is_checked_only_in_retained_stripes() {
+    let h = fixture("pruning_binary");
+    let schema = scalar_schema(&[PrimitiveType::Long, PrimitiveType::Binary]);
+    let cols = projected(&schema, &[1]);
+    let split = build_split(
+        &h.file_name,
+        SplitOptions {
+            deletes: vec![key::<ByteArrayType>(
+                &h,
+                2,
+                "binary k",
+                b"a".to_vec().into(),
+            )],
+            ..whole(&h)
+        },
+    );
+    let table = versioned_table_handle(&schema, false, matching(cols[0].clone(), 12), 2);
+    let mut scan = h.page_source(&split, &table, &cols).unwrap();
+    assert_eq!(drain_i64_columns(&mut scan, 1), [vec![12]]);
+    assert_eq!(scan.metrics().file.orc_stripes_pruned, 1);
+    let table = versioned_table_handle(&schema, false, matching(cols[0].clone(), 14), 2);
+    let mut scan = h.page_source(&split, &table, &cols).unwrap();
+    let err = scan.next_page().expect_err("invalid retained encoding");
+    assert_eq!(err.kind(), ConnectorErrorKind::CorruptData);
+    assert!(err.message().contains("incompatible encoding"), "{err}");
+}

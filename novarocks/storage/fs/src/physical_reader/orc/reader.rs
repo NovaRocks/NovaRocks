@@ -25,7 +25,7 @@ use arrow::{
 
 use super::{
     OrcFooterRead, ReaderMetrics, corrupt, cursor::Cursor, decode::Decoder, projection::Layout,
-    streams,
+    statistics::Pruning, streams,
 };
 use crate::{FileBatch, FileError, FileErrorKind, FileMetricsSnapshot, FileProjection, FileResult};
 
@@ -38,6 +38,7 @@ struct State {
     file: OrcFooterRead,
     layout: Layout,
     cursor: Cursor,
+    pruning: Pruning,
     positions: bool,
     current: Option<Current>,
 }
@@ -50,19 +51,22 @@ struct Current {
 
 impl Reader {
     pub(crate) fn open(
-        file: OrcFooterRead,
+        mut file: OrcFooterRead,
         projection: FileProjection,
         positions: bool,
+        predicates: &[crate::OrcRootPredicate],
     ) -> FileResult<Self> {
         file.request.context.check_active()?;
         let layout = Layout::bind(&file, projection)?;
         let cursor = Cursor::new(file.request.range, file.file_size(), &file.facts.stripes)?;
+        let pruning = file.take_pruning(predicates)?;
         Ok(Self {
             metrics: Arc::clone(&file.metrics),
             state: Some(State {
                 file,
                 layout,
                 cursor,
+                pruning,
                 positions,
                 current: None,
             }),
@@ -114,17 +118,24 @@ impl State {
         let file = &self.file;
         let context = &file.request.context;
         context.cooperate().await?;
-        if self.current.is_none() {
+        while self.current.is_none() {
             let Some(index) = self.cursor.next() else {
                 return Ok(None);
             };
             let stripe = &file.facts.stripes[index];
+            file.metrics.record_orc_stripe_considered();
+            if self.pruning.should_skip(stripe)? {
+                file.metrics.record_orc_stripe_pruned();
+                context.cooperate().await?;
+                continue;
+            }
             let remaining = usize::try_from(stripe.row_count)
                 .map_err(|_| corrupt("ORC stripe row count exceeds platform capacity"))?;
             let decoder = if self.layout.slots.is_empty() {
                 None
             } else {
                 let opened = streams::open(file, &self.layout.roots, stripe).await?;
+                file.metrics.record_orc_stripe_opened();
                 context.check_active()?;
                 Some(Decoder::new(
                     &opened,

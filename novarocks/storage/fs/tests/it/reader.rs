@@ -938,10 +938,14 @@ fn orc_continuation_can_omit_positions_and_read_all_rows() {
     let handle = file.io.handle();
     for positions in [true, false] {
         let footer = handle
-            .block_on(read_orc_footer_async(crate::common::orc::request(&file)))
+            .block_on(read_orc_footer_async(
+                crate::common::orc::request(&file),
+                false,
+            ))
             .unwrap();
         let mut reader =
-            open_orc_footer_read(footer, FileProjection::RootIndices(vec![2]), positions).unwrap();
+            open_orc_footer_read(footer, FileProjection::RootIndices(vec![2]), positions, &[])
+                .unwrap();
         let mut result = Vec::new();
         while let Some(b) = handle.block_on(reader.next_batch()).unwrap() {
             assert_eq!(b.physical_row_positions.is_some(), positions);

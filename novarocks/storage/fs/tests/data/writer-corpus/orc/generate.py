@@ -267,9 +267,25 @@ def decimals():
              scalar(b"amount", {1: [14], 5: [9], 6: [2]}, {1: [0]}, streams))
 
 
+def pruning():
+    table = pa.table({"id": [-4, 1, 5, 6, 9, 10], "payload": ["x"] * 6})
+    body, m, f, ps = split(write(table, stripe_size=1, batch_size=2))
+    assert len(m[1]) == 3
+    # Omit the first lower endpoint. The upper endpoint is positive.
+    first = fields(m[1][0])
+    stats = fields(first[1][1])
+    bounds = fields(stats[2][0])
+    del bounds[1]
+    stats[2] = [pack(bounds)]
+    first[1][1] = pack(stats)
+    m[1][0] = pack(first)
+    save("pruning", combine(body, m, f, ps))
+
+
 if __name__ == "__main__":
     orders()
     attributes()
     booleans()
     binary()
     decimals()
+    pruning()

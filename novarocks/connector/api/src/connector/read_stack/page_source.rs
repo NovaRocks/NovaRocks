@@ -220,6 +220,12 @@ pub struct PageSourceFileMetrics {
     pub decode_time_ns: u64,
     pub row_groups_read: u64,
     pub row_groups_pruned: u64,
+    /// In-range stripes reached by the reader, including count-only reads.
+    pub orc_stripes_considered: u64,
+    /// Stripes excluded by statistics before opening any data streams.
+    pub orc_stripes_pruned: u64,
+    /// Stripes whose projected data streams were opened successfully.
+    pub orc_stripes_opened: u64,
     pub delayed_materialization_ranges: u64,
     pub page_index_attempts: u64,
     pub page_index_fallbacks: u64,
@@ -244,6 +250,15 @@ impl PageSourceFileMetrics {
             row_groups_pruned: self
                 .row_groups_pruned
                 .saturating_sub(previous.row_groups_pruned),
+            orc_stripes_considered: self
+                .orc_stripes_considered
+                .saturating_sub(previous.orc_stripes_considered),
+            orc_stripes_pruned: self
+                .orc_stripes_pruned
+                .saturating_sub(previous.orc_stripes_pruned),
+            orc_stripes_opened: self
+                .orc_stripes_opened
+                .saturating_sub(previous.orc_stripes_opened),
             delayed_materialization_ranges: self
                 .delayed_materialization_ranges
                 .saturating_sub(previous.delayed_materialization_ranges),
