@@ -402,7 +402,7 @@ impl DisplayFragment {
         if let Some((_, node)) = physical().find(|(id, _)| id.get() == local) {
             return Some(node);
         }
-        let (last, _) = physical().last()?;
+        let (last, _) = physical().next_back()?;
         (self.multicast && last.get().checked_add(1) == Some(local))
             .then(|| &self.nodes[self.physical_root])
     }
