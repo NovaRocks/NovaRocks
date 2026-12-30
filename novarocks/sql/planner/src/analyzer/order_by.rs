@@ -161,19 +161,26 @@ impl AnalyzerContext<'_> {
                     continue;
                 };
                 if grouped {
-                    // SELECT outputs are available on every grouped row.
+                    // SELECT outputs are available on every grouped row. Columns
+                    // of an enclosing query hold one value for all rows.
                     let mut inputs = key.clone();
+                    let mut keys = select.group_by.clone();
                     rewrite_expression(&mut inputs, &mut |expr| {
                         if scope.bindings.position(expr).is_some() {
                             expr.kind = ExprKind::StaticMark;
+                        } else if let ExprKind::ColumnRef { column_id, .. } = &expr.kind
+                            && (scope.names.level(*column_id) > 0
+                                || self.is_enclosing_column(*column_id))
+                        {
+                            keys.push(expr.clone());
                         }
                         true
                     });
                     self.check_grouped_window_inputs(
                         &inputs,
-                        &select.group_by,
+                        &keys,
                         original.sort_key.span(),
-                        false,
+                        true,
                     )?;
                     self.check_auto_grouped(&inputs, original.sort_key.span())?;
                 }

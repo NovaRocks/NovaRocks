@@ -218,7 +218,7 @@ fn a_skipped_order_still_shapes_its_query_body() {
 
 #[test]
 fn a_skipped_order_is_still_analyzed() {
-    use AnalyzeErrorKind::TypeMismatch;
+    use AnalyzeErrorKind::{ExpressionNotAggregate, TypeMismatch};
     let rejection = |sql: &str, skip| -> AnalyzeError {
         match try_compile(sql, skip) {
             Err(SqlCompileProgressError::Compile(SqlCompileError::Analyze(error))) => error,
@@ -234,6 +234,14 @@ fn a_skipped_order_is_still_analyzed() {
             Some(TypeMismatch),
         ),
         ("SELECT DISTINCT a FROM fixture.source ORDER BY b", None),
+        (
+            "SELECT a FROM fixture.source GROUP BY a ORDER BY b",
+            Some(ExpressionNotAggregate),
+        ),
+        (
+            "SELECT max(b) FROM fixture.source ORDER BY a",
+            Some(ExpressionNotAggregate),
+        ),
     ] {
         let sql = format!("SELECT 1 FROM ({inner}) t");
         let [skipped, kept] = [None, Some(false)].map(|skip| rejection(&sql, skip));
@@ -242,6 +250,21 @@ fn a_skipped_order_is_still_analyzed() {
         assert_eq!(skipped.span(), kept.span(), "{sql}");
         if let Some(kind) = kind {
             assert_eq!(skipped.kind(), kind, "{sql}");
+        }
+    }
+}
+
+#[test]
+fn a_grouped_order_reads_keys_aggregates_and_enclosing_columns() {
+    for sql in [
+        "SELECT a + 1 AS x FROM fixture.source GROUP BY a + 1 ORDER BY x * 2, a + 1, max(b)",
+        "SELECT a FROM fixture.source GROUP BY ROLLUP(a) ORDER BY a + 1",
+        // An enclosing column holds one value for all rows of the group.
+        "SELECT * FROM fixture.source o, LATERAL
+         (SELECT a FROM fixture.source s GROUP BY a ORDER BY o.k + a LIMIT 1) t",
+    ] {
+        for skip in [None, Some(false)] {
+            assert!(orders(compile(sql, skip).plan()) > 0, "{sql} {skip:?}");
         }
     }
 }
