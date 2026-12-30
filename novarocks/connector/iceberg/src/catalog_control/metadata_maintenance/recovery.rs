@@ -68,6 +68,26 @@ impl MetadataEdit {
     }
 }
 
+pub(super) fn require_ordinary_table(
+    name: &str,
+    metadata: &TableMetadata,
+) -> Result<(), ConnectorError> {
+    if novarocks_connector_api::connector::is_private_mv_table_name(name)
+        || metadata
+            .properties()
+            .contains_key(crate::storage_inspector::MV_DESCRIPTOR_PACKAGE_ID_PROP)
+        || crate::document_storage::keyed::view::mv_binding_root(metadata)
+            .map_err(crate::document_storage::observation::keyed_read_error)?
+            .is_some()
+    {
+        return Err(
+            invalid("This procedure cannot modify materialized view storage")
+                .with_public_failure_detail(),
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn rollback(
     metadata: &TableMetadata,
     snapshot_id: i64,

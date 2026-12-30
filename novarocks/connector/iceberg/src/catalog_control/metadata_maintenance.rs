@@ -345,6 +345,20 @@ impl MaintenanceEngine {
                 (None, None, false)
             };
         let table_uuid = metadata.uuid().to_string();
+        if matches!(
+            request.operation(),
+            ConnectorMetadataMaintenanceOperation::SetCurrentSnapshot { .. }
+                | ConnectorMetadataMaintenanceOperation::RemoveTableStatistics { .. }
+        ) && target
+            .table_info
+            .as_ref()
+            .and_then(|info| info.table_uuid.as_deref())
+            != Some(&table_uuid)
+        {
+            return Err(invalid(
+                "Iceberg recovery requires the originally resolved table UUID",
+            ));
+        }
         if let Some(target) = request.operation().mv_target()
             && table_uuid.as_bytes() != target.object.as_bytes().as_ref()
         {
@@ -968,6 +982,9 @@ impl MaintenanceEngine {
                     observed
                 };
                 let metadata = loaded.table.metadata();
+                if matches!(edit, MetadataEdit::Rollback(_) | MetadataEdit::DropStats) {
+                    recovery::require_ordinary_table(&payload.table, metadata)?;
+                }
                 let (retention, change, shape, removed_statistics_count) = match edit {
                     MetadataEdit::Rollback(id) => (
                         None,
