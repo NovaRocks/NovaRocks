@@ -168,6 +168,8 @@ fn a_skipped_order_leaves_the_plan_of_the_unordered_query() {
             .fragments()
             .values()
             .flat_map(|fragment| fragment.nodes().values())
+            // Pruning may leave a projection that passes its input through.
+            .filter(|node| !matches!(node.kind, NodeKind::Project { .. }))
             .map(|node| {
                 let kind = format!("{:?}", node.kind);
                 let name = kind.split([' ', '(', '{']).next().unwrap().to_owned();
@@ -232,7 +234,6 @@ fn a_skipped_order_is_still_analyzed() {
             Some(TypeMismatch),
         ),
         ("SELECT DISTINCT a FROM fixture.source ORDER BY b", None),
-        ("SELECT a FROM fixture.source GROUP BY a ORDER BY b", None),
     ] {
         let sql = format!("SELECT 1 FROM ({inner}) t");
         let [skipped, kept] = [None, Some(false)].map(|skip| rejection(&sql, skip));

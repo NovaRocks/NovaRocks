@@ -70,3 +70,10 @@ n
 -- types	bigint
 n
 1
+
+-- query 14
+-- types	integer
+x
+1
+2
+3

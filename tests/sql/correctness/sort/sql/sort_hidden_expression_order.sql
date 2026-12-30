@@ -99,3 +99,7 @@ FROM (SELECT 1 FROM (VALUES 1, 2) t(x) ORDER BY count(*)) q;
 WITH SESSION skip_redundant_sort = false
 SELECT count(*) AS n
 FROM (SELECT 1 FROM (VALUES 1, 2) t(x) ORDER BY count(*)) q;
+
+-- query 14
+-- OFFSET 0 skips no row, and its layer keeps the order.
+SELECT x FROM (VALUES 3, 1, 2) t(x) ORDER BY x OFFSET 0;

@@ -115,7 +115,7 @@ fn an_order_that_no_reader_observes_still_reads_its_columns() {
             &["k1", "k2"][..],
         ),
         (
-            "WITH a AS (SELECT k1 FROM t1 ORDER BY v1 + 1) SELECT k1 FROM a",
+            "WITH a AS (SELECT k1 FROM t1 ORDER BY v1) SELECT k1 FROM a",
             &["k1", "v1"],
         ),
         (

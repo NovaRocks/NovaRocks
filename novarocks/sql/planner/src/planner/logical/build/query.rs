@@ -394,7 +394,8 @@ fn apply_query_modifiers(
         );
     }
 
-    if limit.is_some() || offset.is_some() {
+    // OFFSET 0 alone skips no row.
+    if limit.is_some() || offset.is_some_and(|rows| rows != 0) {
         plan = LogicalPlanNode::new(
             LogicalPlanKind::Limit(PlanLimitNode {
                 limit,
