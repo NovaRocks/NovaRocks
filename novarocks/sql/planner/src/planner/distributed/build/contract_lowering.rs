@@ -5558,7 +5558,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 detail: "hash join has no equality keys",
             });
         }
-        let kind = lower_join_kind(join.join_type);
+        let kind = join.join_type.physical();
         if matches!(
             kind,
             ContractJoinKind::NullAwareLeftAnti | ContractJoinKind::LeftMark
@@ -5575,10 +5575,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 detail: "cross join cannot use hash-join lowering",
             });
         }
-        let build_side = match join.build_side {
-            PhysicalHashJoinBuildSide::Left => ContractJoinSide::Left,
-            PhysicalHashJoinBuildSide::Right => ContractJoinSide::Right,
-        };
+        let build_side = join.build_side.physical();
         let distribution = resolve_hash_join_distribution(join)?;
 
         // A partitioned join's two inputs stand in one partition space. An
@@ -6012,7 +6009,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 detail: "children prove neither singleton/singleton nor single-copy-left/broadcast-right placement",
             });
         };
-        let kind = lower_join_kind(join.join_type);
+        let kind = join.join_type.physical();
         if distribution == NestLoopJoinDistribution::BroadcastRight
             && !matches!(
                 kind,
@@ -12025,22 +12022,6 @@ fn require_no_partition_expressions(
     }
 }
 
-fn lower_join_kind(kind: crate::common::JoinKind) -> ContractJoinKind {
-    match kind {
-        crate::common::JoinKind::LeftMark { .. } => ContractJoinKind::LeftMark,
-        crate::common::JoinKind::Cross => ContractJoinKind::Cross,
-        crate::common::JoinKind::Inner => ContractJoinKind::Inner,
-        crate::common::JoinKind::LeftOuter => ContractJoinKind::LeftOuter,
-        crate::common::JoinKind::RightOuter => ContractJoinKind::RightOuter,
-        crate::common::JoinKind::FullOuter => ContractJoinKind::FullOuter,
-        crate::common::JoinKind::LeftSemi => ContractJoinKind::LeftSemi,
-        crate::common::JoinKind::RightSemi => ContractJoinKind::RightSemi,
-        crate::common::JoinKind::LeftAnti => ContractJoinKind::LeftAnti,
-        crate::common::JoinKind::RightAnti => ContractJoinKind::RightAnti,
-        crate::common::JoinKind::NullAwareLeftAnti => ContractJoinKind::NullAwareLeftAnti,
-    }
-}
-
 fn resolve_hash_join_distribution(
     join: &crate::planner::physical::PhysicalHashJoinNode,
 ) -> Result<ContractJoinDistribution, ContractLoweringError> {
@@ -12111,19 +12092,7 @@ fn hash_join_required_inputs(
             // An exchange establishes replication. Deterministic projects
             // and filters can preserve it above that exchange, so the join
             // consumes the exact lowered properties rather than its spelling.
-            let safe = match kind {
-                ContractJoinKind::Inner => true,
-                ContractJoinKind::LeftOuter
-                | ContractJoinKind::LeftSemi
-                | ContractJoinKind::LeftAnti
-                | ContractJoinKind::NullAwareLeftAnti
-                | ContractJoinKind::LeftMark => build_side == ContractJoinSide::Right,
-                ContractJoinKind::RightOuter
-                | ContractJoinKind::RightSemi
-                | ContractJoinKind::RightAnti => build_side == ContractJoinSide::Left,
-                ContractJoinKind::FullOuter | ContractJoinKind::Cross => false,
-            };
-            if !safe {
+            if !kind.build_side_can_be_broadcast(build_side) {
                 return Err(ContractLoweringError::InvalidJoin {
                     node: "HashJoin",
                     detail: "broadcast build would duplicate build-side output rows",

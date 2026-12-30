@@ -697,6 +697,10 @@ fn disabled_optimizer_rules_are_registered_names_through_every_entry() {
             " PushDownPredicateScan ,\tCommonSubexpressionReuse ",
             &["PushDownPredicateScan", "CommonSubexpressionReuse"][..],
         ),
+        (
+            "ChooseHashJoinBuildSide, JoinToHashJoin",
+            &["ChooseHashJoinBuildSide", "JoinToHashJoin"][..],
+        ),
         ("", &[][..]),
         ("  ", &[][..]),
     ] {

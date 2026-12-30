@@ -150,6 +150,7 @@ code-anchors:
 
 ### join-execution
 
+- [ADR-0469](ADR-0469-build-either-side-of-preserving-joins.md) — 半连接、反连接和左右外连接可以由哪一侧建表，何时能广播或过滤，一行命中后省去什么（active）
 - [ADR-0357](ADR-0357-separate-call-arity-scalar-demand-and-relational-probes.md) — 调用宽度、标量选行与子查询探测如何分别决定合法性和错误范围（active，部分替代 ADR-0255 和 ADR-0288）
 - [ADR-0288](ADR-0288-json-relations-use-canonical-keys-and-original-representatives.md) — JSON 关系为何共用同一规范键、并按真实输入元组交付分组代表（active，外层条件保护探测的规则由 ADR-0357 部分替代，保留规范键、分组和 FILTER）
 - [ADR-0255](ADR-0255-collection-calls-and-relational-sequence.md) — 不相关复合 IN 如何用实际左右关系、普通等值和可空标记保留三值（active，外层条件保护探测的规则由 ADR-0357 部分替代，保留集合定型和复合等值）
@@ -532,6 +533,7 @@ code-anchors:
 
 ### sql-compiler
 
+- [ADR-0469](ADR-0469-build-either-side-of-preserving-joins.md) — 半连接、反连接和左右外连接可以由哪一侧建表，何时能广播或过滤，一行命中后省去什么（active）
 - [ADR-0463](ADR-0463-execute-row-patterns-over-ordered-partitions.md) — MATCH_RECOGNIZE 为何是独立的关系节点，条件和度量怎样读取已归类的行（active）
 - [ADR-0461](ADR-0461-reuse-strict-winners-for-distinct-extrema-windows.md) — 布尔与极值窗口何时可复用普通折叠及如何保留首个胜者（active）
 - [ADR-0459](ADR-0459-limit-lateral-rows-by-window-position.md) — 读左列的 LATERAL 怎样按左行排序取行，LEFT 展开左数组时怎样区分元素和补行（active）

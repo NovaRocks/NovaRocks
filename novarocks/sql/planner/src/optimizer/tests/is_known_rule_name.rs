@@ -576,6 +576,11 @@ fn is_known_rule_name_does_not_recognize_removed_push_topn_through_aggregate_rul
 }
 
 #[test]
+fn is_known_rule_name_recognizes_the_build_side_choice() {
+    assert!(is_known_rule_name("ChooseHashJoinBuildSide"));
+}
+
+#[test]
 fn is_known_rule_name_rejects_typos() {
     assert!(!is_known_rule_name("TotallyNotARealRule"));
     assert!(!is_known_rule_name(""));
