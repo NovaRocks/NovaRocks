@@ -1,4 +1,9 @@
--- query 8
+-- query 9
+-- types	bigint	bigint	bigint
+files	min_rows	max_rows
+4	20000	20000
+
+-- query 11
 -- types	bigint	integer	integer	bigint
 live_rows	min_id	max_id	total_amount
 8000	18001	80000	392004000

@@ -18,3 +18,55 @@ carried
 x	r
 1	1
 NULL	2
+
+-- query 7
+-- types	integer
+id
+1
+2
+3
+4
+5
+
+-- query 8
+-- types	integer
+id
+1
+2
+3
+4
+5
+
+-- query 9
+-- types	integer	integer
+id	base
+1	10
+2	8
+3	5
+4	NULL
+5	7
+
+-- query 10
+-- types	integer
+id
+3
+5
+
+-- query 11
+-- types	integer	integer
+id	base
+1	10
+2	8
+5	7
+3	5
+4	NULL
+
+-- query 12
+-- types	bigint
+n
+1
+
+-- query 13
+-- types	bigint
+n
+1

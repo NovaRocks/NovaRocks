@@ -149,11 +149,11 @@ FROM (VALUES 2,1) t(x) ORDER BY x;
 
 | 位置 | 例子 |
 |---|---|
-| 子查询、CTE 和视图定义 | `SELECT id FROM (SELECT id FROM t ORDER BY id) s` |
+| 子查询和 CTE | `SELECT id FROM (SELECT id FROM t ORDER BY id) s` |
 | 整条放在括号里的查询 | `(SELECT id FROM t ORDER BY id)` |
 | 写入的源查询 | `INSERT INTO target SELECT id FROM t ORDER BY id`，`CREATE TABLE … AS` 相同 |
 
-同一层写了 `LIMIT`、`OFFSET` 或 `FETCH` 时，排序决定取哪些行，照常执行。需要顺序时，把它写在使用顺序的地方。
+同一层写了 `LIMIT`、`OFFSET` 或 `FETCH` 时，排序决定取哪些行，照常执行。视图定义最外层的排序也会执行，但读取视图的查询仍要自己写 `ORDER BY` 才能保证次序。需要顺序时，把它写在使用顺序的地方。
 
 ```sql
 SELECT array_agg(id ORDER BY id) AS ids FROM (VALUES 3,1,2) t(id);
