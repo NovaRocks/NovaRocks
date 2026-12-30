@@ -881,12 +881,15 @@ impl ConnectorViewMetadata for IcebergMetadata {
             use async_listing::{Listed, Listing};
             ensure_request(self, &request.namespace.catalog_name, &request.context)?;
             let catalog = self.runtime().novarocks_catalog();
-            let rest = catalog.rest_view_endpoints().ok_or_else(|| {
-                ConnectorError::new(
-                    ConnectorErrorKind::Unsupported,
-                    "Iceberg catalog cannot inspect physical namespace occupancy",
-                )
-            })?;
+            let Some(rest) = catalog.rest_view_endpoints() else {
+                return catalog
+                    .native_namespace_occupancy(
+                        &request.namespace.namespace,
+                        request.page_size,
+                        &request.context,
+                    )
+                    .await;
+            };
             let context = request.context.clone();
             let source = IcebergMetadataCpuOriginal::view_listing(
                 self.clone(),

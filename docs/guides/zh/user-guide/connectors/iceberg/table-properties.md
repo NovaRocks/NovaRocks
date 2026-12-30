@@ -83,7 +83,7 @@ VARCHAR，带单位的行组大小。CREATE、CTAS 默认不覆盖，可改。`w
 
 <!-- doc:table 公开 -->
 
-INTEGER，非负，单位为首次尝试之后的次数。CREATE、CTAS 默认 NULL，即不设置 `commit.retry.num-retries`。可改，0 表示不追加重试，DEFAULT 撤销表级覆盖。没有原始键时，[提交方](lake-publication.md#冲突与重新准备)对允许重试的冲突使用 4 次预算，期限或依赖检查可能更早结束。客户端收到未知结果时仍须停止重提，建表发布也不因此自动重复。
+INTEGER，非负，单位为首次尝试之后的次数。新表未显式指定时取 `iceberg.max-commit-retry`，目录未配置时不写入 `commit.retry.num-retries`。可改，0 表示不追加重试，DEFAULT 撤销表级覆盖。没有原始键时，[提交方](lake-publication.md#冲突与重新准备)对允许重试的冲突使用 4 次预算，期限或依赖检查可能更早结束。客户端收到未知结果时仍须停止重提，建表发布也不因此自动重复。
 
 ### `statistics_collect_on_write`
 
@@ -93,11 +93,23 @@ BOOLEAN。CREATE、CTAS 默认无表级覆盖，可改。DEFAULT 移除 `novaroc
 
 ## 维护与保留
 
+### `delete_after_commit_enabled`
+
+<!-- doc:table 公开 -->
+
+BOOLEAN，对应 `write.metadata.delete-after-commit.enabled`。新表未显式指定时取 `iceberg.delete-after-commit-enabled`。两处均省略时不写入该键。此项控制提交后的旧元数据清理，独立于删表时的数据文件处理。
+
+### `max_previous_versions`
+
+<!-- doc:table 公开 -->
+
+INTEGER，至少 1，对应 `write.metadata.previous-versions-max`。新表未显式指定时取 `iceberg.max-previous-versions`。两处均省略时不写入该键。它决定历史元数据文件保留数量，与数据快照保留数量不同。
+
 ### `gc_enabled`
 
 <!-- doc:table 公开 -->
 
-BOOLEAN，CREATE 与 CTAS 默认没有原始键。可改，DEFAULT 删除 `gc.enabled`，快照清理逻辑缺省按 true 判断。false 会阻止快照过期，但不会阻止 `remove_orphan_files` 扫描删除。设为 true 不会自行调度清理，也不表示目录已独占。先读[维护前检查](maintenance.md)。
+BOOLEAN，CREATE 与 CTAS 默认没有原始键。可改，DEFAULT 删除 `gc.enabled`，快照清理逻辑缺省按 true 判断。false 会阻止快照过期，但不会阻止 `remove_orphan_files` 扫描删除。设为 true 不会自行调度清理，也不表示目录已独占。先读[维护前检查](maintenance.md)和[删除 Glue 基表](lifecycle.md#删除-glue-基表)。
 
 ### `maintenance_enabled`
 
@@ -172,18 +184,6 @@ SHOW TABLES LIKE 't';
 <!-- doc:table 受限 -->
 
 不能通过该 SQL 属性选择普通表压缩算法。已有文件的编码按文件元数据核对。
-
-### `delete_after_commit_enabled`
-
-<!-- doc:table 受限 -->
-
-没有此提交后删除开关。清理前检查表引用和保留策略。
-
-### `max_previous_versions`
-
-<!-- doc:table 受限 -->
-
-不能通过该键配置历史元数据文件数量。它与保留的数据快照数含义不同。
 
 ### `orc_bloom_filter_columns`
 

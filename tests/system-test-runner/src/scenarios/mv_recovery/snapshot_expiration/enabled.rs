@@ -1046,14 +1046,10 @@ fn log_policy(c: &mut ScenarioContext, a: &mut SqlSession, lake: &Lake<'_>) -> R
         json!({"action":"set-properties","updates":{(DELETE):"false",(MAX):"5"}}),
     )?;
     for (props, expected_max, expected_delete) in [
-        (
-            format!("WITH (extra_properties=MAP(ARRAY['{MAX}'],ARRAY['3']))"),
-            "3",
-            "false",
-        ),
+        ("WITH (max_previous_versions=3)".to_owned(), "3", "false"),
         (String::new(), "3", "false"),
         (
-            format!("WITH (extra_properties=MAP(ARRAY['{DELETE}'],ARRAY['true']))"),
+            "WITH (delete_after_commit_enabled=true)".to_owned(),
             "3",
             "true",
         ),

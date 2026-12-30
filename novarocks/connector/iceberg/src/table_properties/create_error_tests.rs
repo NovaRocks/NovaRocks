@@ -206,7 +206,7 @@ fn staged_mv_storage_uses_v3_default_and_original_create_projection() {
         "Iceberg materialized-view storage requires format_version = 3"
     );
 
-    let mut managed = defaults(mv_storage_property_declarations().unwrap());
+    let mut managed = defaults(mv_storage_property_declarations(TableDefaults::default()).unwrap());
     managed.push((
         "extra_properties".into(),
         DdlPropertyValue::MapVarcharVarchar(vec![(
@@ -316,4 +316,60 @@ fn staged_mv_preserves_original_property_data_and_control_failures() {
         .expect("actual connector control is stopped");
     assert_eq!(error.failure_fact(), control_error.failure_fact());
     assert_eq!(error.message(), control_error.message());
+}
+
+#[test]
+fn metadata_retention_and_retries_distinguish_catalog_defaults_from_absence() {
+    let project = |defaults: TableDefaults| {
+        let inputs = defaults
+            .declarations()
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.default_value() != &DdlPropertyValue::Null)
+            .map(|entry| (Arc::from(entry.name()), entry.default_value().clone()))
+            .collect::<Vec<_>>();
+        prepare_create_table_properties(&inputs, None, &Active)
+            .unwrap()
+            .raw_properties
+    };
+    let defaults = TableDefaults::parse(|key| match key {
+        "iceberg.max-commit-retry" => Some("0"),
+        "iceberg.max-previous-versions" => Some("1"),
+        "iceberg.delete-after-commit-enabled" => Some("true"),
+        _ => None,
+    })
+    .unwrap();
+    let with = project(defaults);
+    let without = project(TableDefaults::default());
+    for (key, expected) in [
+        ("commit.retry.num-retries", "0"),
+        ("write.metadata.previous-versions-max", "1"),
+        ("write.metadata.delete-after-commit.enabled", "true"),
+    ] {
+        assert_eq!(with[key], expected);
+        assert!(!without.contains_key(key));
+    }
+    for (key, bad) in [
+        ("iceberg.max-commit-retry", "-1"),
+        ("iceberg.max-previous-versions", "0"),
+        ("iceberg.delete-after-commit-enabled", "1"),
+    ] {
+        assert_eq!(
+            TableDefaults::parse(|name| (name == key).then_some(bad)).unwrap_err(),
+            key
+        );
+    }
+    let mut explicit = properties();
+    explicit.push(("max_previous_versions".into(), DdlPropertyValue::Integer(2)));
+    explicit.push((
+        "delete_after_commit_enabled".into(),
+        DdlPropertyValue::Boolean(false),
+    ));
+    let raw = prepare_create_table_properties(&explicit, None, &Active)
+        .unwrap()
+        .raw_properties;
+    assert_eq!(raw["write.metadata.previous-versions-max"], "2");
+    assert_eq!(raw["write.metadata.delete-after-commit.enabled"], "false");
+    explicit[3].1 = DdlPropertyValue::Integer(0);
+    assert!(prepare_create_table_properties(&explicit, None, &Active).is_err());
 }

@@ -162,6 +162,13 @@ impl novarocks_catalog::protection::TableProtection for PrivateTableProtection {
         check_iceberg_mv_table_mutation(pin, target, IcebergMvUserMutation::AlterTable, context)
             .map_err(|e| e.to_string())
     }
+    fn check_prepared_drop(
+        &self,
+        target: &ResolvedTableTarget,
+        view: &novarocks_connector_api::connector::KeyedDocumentView,
+    ) -> Result<(), IcebergMvMutationGuardError> {
+        check_documents(target, IcebergMvUserMutation::DropTable, view)
+    }
     fn check_drop(
         &self,
         pin: &ConnectorControlPlanningPin,
@@ -246,13 +253,21 @@ pub fn check_iceberg_mv_table_mutation(
         Ok(view) => view,
         Err(error) => return Err(format!("observe MV mutation guard: {error}").into()),
     };
+    check_documents(target, mutation, &view)
+}
+
+fn check_documents(
+    target: &ResolvedTableTarget,
+    mutation: IcebergMvUserMutation,
+    view: &novarocks_connector_api::connector::KeyedDocumentView,
+) -> Result<(), IcebergMvMutationGuardError> {
     if novarocks_connector_api::connector::aggregate_state_storage_owner(&view.slots)
         .map_err(|error| format!("observe aggregate state ownership: {error}"))?
         .is_some()
     {
         return Err(private_state_denial(target).into());
     }
-    if is_materialized_view_documents(&view) {
+    if is_materialized_view_documents(view) {
         // The Connector marker decides denial. Keep its actual negative
         // management observation, without refreshing an unrelated Accelerator.
         return Err(format!(

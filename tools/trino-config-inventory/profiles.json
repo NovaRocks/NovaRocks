@@ -534,5 +534,55 @@
       "http-server.authentication.type": "OAUTH2",
       "http-server.https.enabled": "true"
     }
+  },
+  {
+    "domain": "catalog",
+    "id": "iceberg-glue-coordinator",
+    "properties": {
+      "hive.metastore.glue.region": "us-east-1"
+    },
+    "role": "coordinator",
+    "selectors": {
+      "fs.s3.enabled": "false",
+      "iceberg.catalog.type": "glue"
+    }
+  },
+  {
+    "domain": "catalog",
+    "id": "iceberg-glue-s3-coordinator",
+    "properties": {
+      "hive.metastore.glue.region": "us-east-1",
+      "s3.region": "us-east-1"
+    },
+    "role": "coordinator",
+    "selectors": {
+      "fs.s3.enabled": "true",
+      "iceberg.catalog.type": "glue"
+    }
+  },
+  {
+    "domain": "catalog",
+    "id": "iceberg-glue-worker",
+    "properties": {
+      "hive.metastore.glue.region": "us-east-1"
+    },
+    "role": "worker",
+    "selectors": {
+      "fs.s3.enabled": "false",
+      "iceberg.catalog.type": "glue"
+    }
+  },
+  {
+    "domain": "catalog",
+    "id": "iceberg-glue-s3-worker",
+    "properties": {
+      "hive.metastore.glue.region": "us-east-1",
+      "s3.region": "us-east-1"
+    },
+    "role": "worker",
+    "selectors": {
+      "fs.s3.enabled": "true",
+      "iceberg.catalog.type": "glue"
+    }
   }
 ]
