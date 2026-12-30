@@ -244,10 +244,8 @@ pub async fn prepare_change_read<M: Default>(
         .map_err(SqlCompileError::Compilation)?;
 
     let name = &selectors.relation;
-    let window = ConnectorReadChangeWindow::new(
-        selectors.start_snapshot_id,
-        selectors.end_snapshot_id,
-    );
+    let window =
+        ConnectorReadChangeWindow::new(selectors.start_snapshot_id, selectors.end_snapshot_id);
     let (original, pin) = {
         let mut sources = bindings.table_changes_sources.lock().await;
         let inputs = sources.entry(name.clone()).or_default();
@@ -300,7 +298,11 @@ pub async fn prepare_change_read<M: Default>(
         } else {
             schema_creation::with_schema_creation(context, |creation| {
                 pin.binding().metadata().bind_observed_input(
-                    first, &authorized, Some(window), context, creation,
+                    first,
+                    &authorized,
+                    Some(window),
+                    context,
+                    creation,
                 )
             })
             .map_err(schema_creation::connector_schema_error)

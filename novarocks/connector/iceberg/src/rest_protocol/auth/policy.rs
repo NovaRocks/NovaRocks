@@ -63,10 +63,15 @@ impl RestAuthOwner {
         merged.extend(overrides);
         // A deleted endpoint selects Iceberg's default. It still has to
         // match the destination authorized by this role.
-        if merged.get(PROP_OAUTH2_SERVER_URI).is_some_and(Option::is_none)
+        if merged
+            .get(PROP_OAUTH2_SERVER_URI)
+            .is_some_and(Option::is_none)
             && self.has_deployed_oauth()
         {
-            merged.insert(PROP_OAUTH2_SERVER_URI.to_owned(), Some("v1/oauth/tokens".to_owned()));
+            merged.insert(
+                PROP_OAUTH2_SERVER_URI.to_owned(),
+                Some("v1/oauth/tokens".to_owned()),
+            );
         }
     }
 

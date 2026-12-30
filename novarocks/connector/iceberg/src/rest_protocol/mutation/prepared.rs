@@ -569,8 +569,24 @@ mod tests {
             .load_table_with_snapshots_in(&table, false, All, &request)
             .await
             .unwrap();
-        endpoints.load_table_with_snapshots_in(&table, false, All, &RequestContext::from_connector(&original)).await.unwrap();
-        endpoints.reload_commit_base(&table, false, All, &RequestContext::from_connector(&original)).await.unwrap();
+        endpoints
+            .load_table_with_snapshots_in(
+                &table,
+                false,
+                All,
+                &RequestContext::from_connector(&original),
+            )
+            .await
+            .unwrap();
+        endpoints
+            .reload_commit_base(
+                &table,
+                false,
+                All,
+                &RequestContext::from_connector(&original),
+            )
+            .await
+            .unwrap();
         endpoints
             .load_table_with_snapshots_in(
                 &table,

@@ -82,7 +82,9 @@ impl ObjectSession {
                 } else {
                     self.actor.clone()
                 };
-                self.child.authorize(owner, context, grant.clone(), actor).await?
+                self.child
+                    .authorize(owner, context, grant.clone(), actor)
+                    .await?
             }
             None if self.actor.reusable(now, refresh) => self.actor.clone(),
             None => return owner.authorize_in(headers, context).await,

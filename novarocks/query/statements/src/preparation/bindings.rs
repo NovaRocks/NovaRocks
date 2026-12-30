@@ -862,7 +862,9 @@ pub struct StatementTables<C: CatalogBindings> {
     pub catalog: C,
     pub observed_relations: tokio::sync::Mutex<C::Observations>,
     catalog_observations_sealed: AtomicBool,
-    pub table_changes_sources: tokio::sync::Mutex<HashMap<novarocks_catalog_types::naming::TableIdentity,TableChangesInputs>>,
+    pub table_changes_sources: tokio::sync::Mutex<
+        HashMap<novarocks_catalog_types::naming::TableIdentity, TableChangesInputs>,
+    >,
     pub table_changes_calls: tokio::sync::Mutex<
         Vec<(
             novarocks_sql::compiler::TableChangesInvocation,

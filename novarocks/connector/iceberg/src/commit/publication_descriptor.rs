@@ -267,9 +267,7 @@ impl AttributionPlan {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum RecoveryPrincipalScope {
     Anonymous,
-    CatalogGeneration {
-        generation: [u8; 16],
-    },
+    CatalogGeneration { generation: [u8; 16] },
     // The enclosing recovery binding already fixes the catalog generation.
     Operation { operation: [u8; 16] },
 }
