@@ -23,9 +23,9 @@ use novarocks_execution_types::failure::connector_reason::{
     CatalogDdlFailure, DDL_CATALOG_ALREADY_EXISTS, DDL_CATALOG_NOT_FOUND, DDL_COLUMN_NOT_FOUND,
     DDL_DROP_MATERIALIZED_VIEW_NOT_FOUND, DDL_MATERIALIZED_VIEW_ALREADY_EXISTS, DDL_NOT_SUPPORTED,
     DDL_RELATION_ALREADY_EXISTS, DDL_RELATION_NOT_FOUND, DDL_SCHEMA_NOT_EMPTY,
-    DDL_SCHEMA_NOT_FOUND, ICEBERG_COMMIT_ERROR, ICEBERG_DUPLICATE_ROW_FIELD_NAME,
-    ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA, ICEBERG_TABLE_ALREADY_EXISTS,
-    PROCEDURE_ARGUMENT_INVALID, REGISTER_TABLE_DISABLED,
+    DDL_SCHEMA_NOT_FOUND, ICEBERG_COMMIT_ERROR, ICEBERG_CREATE_NAMESPACE_NOT_FOUND,
+    ICEBERG_DUPLICATE_ROW_FIELD_NAME, ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA,
+    ICEBERG_TABLE_ALREADY_EXISTS, PROCEDURE_ARGUMENT_INVALID, REGISTER_TABLE_DISABLED,
 };
 use novarocks_execution_types::failure::{
     FailureClass, FailureEvidence, FailureProjection, domain,
@@ -1098,6 +1098,9 @@ fn catalog_ddl_failure_code(input: &ExecutionFailureInput) -> Option<Code> {
         DDL_NOT_SUPPORTED => Some(Code::NotSupported),
         DDL_SCHEMA_NOT_EMPTY => Some(Code::SchemaNotEmpty),
         DDL_SCHEMA_NOT_FOUND => Some(Code::SchemaNotFound),
+        // Trino REST location lookup raises the SPI SchemaNotFoundException,
+        // which extends NotFoundException, unlike analyzer schema resolution.
+        ICEBERG_CREATE_NAMESPACE_NOT_FOUND => Some(Code::NotFound),
         _ => None,
     }
 }

@@ -133,9 +133,11 @@ async fn prepare_sql(lookup: &Lookup<'_>, op: &Op) -> Result<Option<String>, Rej
             Op::DropTable { table, .. } => {
                 Ok(format!("DROP TABLE {}", table_name(lookup, table).await?))
             }
-            Op::AlterSchema { table, changes } => {
-                sql::alter_sql(&table_name(lookup, table).await?, changes)
-            }
+            Op::AlterSchema {
+                table,
+                changes,
+                column_condition: novarocks_connector_types::ColumnCondition::Unconditional,
+            } => sql::alter_sql(&table_name(lookup, table).await?, changes),
             Op::AlterProperties { table, changes, .. } => {
                 let comment = match changes.as_slice() {
                     [ConnectorPropertyChange::Set { key, value }] if key.as_ref() == "comment" => {

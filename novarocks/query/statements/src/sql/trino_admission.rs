@@ -215,12 +215,20 @@ pub(super) fn unsupported_statement_detail(
     span: Span,
     message: String,
 ) -> QueryServiceError {
-    QueryServiceError::from_user_error(UserError::from_descriptor(
+    QueryServiceError::from_user_error(unsupported_statement_error(message, Some((source, span))))
+}
+
+/// Catalog-specific admission may reject a command after lowering has consumed its AST.
+pub fn unsupported_statement_error(
+    message: impl Into<String>,
+    statement: Option<(&str, Span)>,
+) -> UserError {
+    UserError::from_descriptor(
         UNSUPPORTED_STATEMENT,
         message,
-        Some(span.to_user_error_location(source)),
+        statement.map(|(source, span)| span.to_user_error_location(source)),
         RetryClass::Never,
-    ))
+    )
 }
 
 pub fn no_transaction_in_progress() -> QueryServiceError {
@@ -565,19 +573,11 @@ fn select_trino_statement_owner(
         }
         Statement::RenameSchema(_) => return unsupported("ALTER SCHEMA RENAME"),
         Statement::CreateTable(node) => {
-            if node.save_mode == ast::StatementSaveMode::Replace {
-                return unsupported("CREATE OR REPLACE TABLE");
-            }
             // The original action checks the target before its LIKE and column
             // validator so IF NOT EXISTS can finish without analyzing them.
             Prepare(Preparation::CreateTable(node))
         }
-        Statement::CreateTableAsSelect(node) => {
-            if node.save_mode == ast::StatementSaveMode::Replace {
-                return unsupported("CREATE OR REPLACE TABLE AS");
-            }
-            Prepare(Preparation::CreateTableAsSelect(node))
-        }
+        Statement::CreateTableAsSelect(node) => Prepare(Preparation::CreateTableAsSelect(node)),
         Statement::DropTable(node) => catalog(CatalogSqlCommand::DropTable {
             name: lower_object_name(&node.table_name),
             if_exists: node.exists,
@@ -1208,46 +1208,28 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_create_options_are_rejected_from_their_real_nodes() {
-        use crate::sql::{
-            dml_admission::DmlAdmissionError,
-            property_evaluation::table::validate_trino_create_table,
-        };
+    fn replacement_and_like_reach_target_preparation() {
+        use crate::sql::property_evaluation::table::validate_trino_create_table;
         use novarocks_sql::compiler::SqlCompileControl;
 
-        let error = admit("CREATE OR REPLACE TABLE t (id BIGINT)").unwrap_err();
-        let user = error.user_error().unwrap();
-        assert_eq!(user.code(), UNSUPPORTED_STATEMENT.code);
-        assert_eq!(user.message(), "CREATE OR REPLACE TABLE is not supported");
+        assert!(matches!(
+            admit("CREATE OR REPLACE TABLE t AS SELECT 1 AS id").unwrap(),
+            TrinoStatementAction::Prepare(TrinoStatementPreparation::CreateTableAsSelect(table))
+                if table.save_mode == ast::StatementSaveMode::Replace
+        ));
 
         let control = SqlCompileControl::unbounded();
-        for (sql, message) in [
-            (
-                "CREATE TABLE t (LIKE s INCLUDING PROPERTIES)",
-                "CREATE TABLE LIKE INCLUDING PROPERTIES is not supported",
-            ),
-            (
-                "CREATE TABLE t (id BIGINT, LIKE s)",
-                "CREATE TABLE LIKE must be the only table element",
-            ),
+        for sql in [
+            "CREATE OR REPLACE TABLE t (id BIGINT)",
+            "CREATE TABLE t (LIKE s INCLUDING PROPERTIES)",
+            "CREATE TABLE t (id BIGINT, LIKE s)",
         ] {
             let TrinoStatementAction::Prepare(TrinoStatementPreparation::CreateTable(table)) =
                 admit(sql).unwrap()
             else {
                 panic!("CREATE TABLE must reach target preparation: {sql}");
             };
-            let ast::TrinoTableElement::Like(like) = table.elements.last().unwrap() else {
-                panic!("expected the original LIKE element: {sql}");
-            };
-            let error = validate_trino_create_table(sql, &table, &control).unwrap_err();
-            assert_eq!(
-                error.user_error(),
-                Some(
-                    &DmlAdmissionError::CreateTableUnsupportedForm
-                        .to_user_error(sql, like.span, message)
-                ),
-                "{sql}"
-            );
+            validate_trino_create_table(sql, &table, &control).unwrap();
         }
     }
 }

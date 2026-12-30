@@ -148,7 +148,21 @@ fn install_observed(
             )
             .build()
             .unwrap();
-        entries.push(RegisteredFile::try_new(file, object, path_receipt, file_receipt).unwrap());
+        entries.push(
+            RegisteredFile::try_new(
+                file,
+                crate::commit::RegisteredColumns {
+                    _retention: author
+                        .reserve_owned_bytes(ids.len() * size_of::<i32>())
+                        .unwrap(),
+                    leaf_ids: ids,
+                },
+                object,
+                path_receipt,
+                file_receipt,
+            )
+            .unwrap(),
+        );
         external.push(path);
     }
     let files =

@@ -113,13 +113,15 @@ impl RootOutputSemantics {
 
     pub(crate) fn definition_column_names(
         &self,
+        aliases: Option<&[String]>,
     ) -> Result<Vec<String>, crate::analyze_error::AnalyzeError> {
-        crate::analysis::schema::validate_definition_field_names(
+        crate::analysis::schema::ctas_names(
             self.field_names
                 .iter()
                 .zip(self.definition_internal.iter())
                 .filter(|(_, internal)| !**internal)
                 .map(|(name, _)| name.as_deref()),
+            aliases,
             self.source_span,
         )
     }

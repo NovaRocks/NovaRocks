@@ -38,7 +38,6 @@ INSERT INTO ${case_db}.rwm18_identity VALUES
   ROW(5, NULL, 1);
 
 -- query 3
--- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snapshots FROM ${case_db}."rwm18_identity$snapshots";
 
 -- query 4
@@ -89,7 +88,6 @@ WHERE r.name = 'main';
 SELECT id FROM ${case_db}.rwm18_identity ORDER BY id;
 
 -- query 11
--- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snapshots FROM ${case_db}."rwm18_identity$snapshots";
 
 -- query 12
@@ -110,7 +108,6 @@ FROM ${case_db}."rwm18_identity$snapshots"
 WHERE operation = 'delete' AND element_at(summary, 'deleted-records') IS NULL;
 
 -- query 15
--- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snapshots FROM ${case_db}."rwm18_identity$snapshots";
 
 -- query 16
@@ -126,7 +123,6 @@ DELETE FROM ${case_db}.rwm18_identity WHERE FALSE;
 DELETE FROM ${case_db}.rwm18_identity WHERE p < 10 AND p >= 10;
 
 -- query 18
--- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snapshots FROM ${case_db}."rwm18_identity$snapshots";
 
 -- query 19
@@ -138,24 +134,20 @@ CREATE TABLE ${case_db}.rwm18_c9_empty (id BIGINT, p INTEGER)
 WITH (partitioning = ARRAY['p'], format_version = 3);
 
 -- query 21
--- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snapshots FROM ${case_db}."rwm18_c9_empty$snapshots";
 
 -- query 22
 -- @skip_result_check=true
--- @result_contains=Values (0 rows)
--- @result_not_contains=TableDelete
+-- @result_contains=TableDelete
 EXPLAIN DELETE FROM ${case_db}.rwm18_c9_empty WHERE p = 10;
 
 -- query 23
--- @skip_trino=Trino reports no row count when a metadata-only delete matches nothing.
 -- @skip_result_check=true
--- @expect_update_count=0
+-- @expect_update_count=NULL
 -- @statement_stats=nodes=0
 DELETE FROM ${case_db}.rwm18_c9_empty WHERE p = 10;
 
 -- query 24
--- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snapshots FROM ${case_db}."rwm18_c9_empty$snapshots";
 
 -- query 25

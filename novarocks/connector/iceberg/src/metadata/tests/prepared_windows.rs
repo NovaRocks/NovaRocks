@@ -104,6 +104,7 @@ fn original_async_change_window_reads_both_manifest_endpoints_across_a_rename() 
                 incarnation: connector.incarnation,
             },
             operation: ConnectorCatalogMutationOperation::AlterSchema {
+                column_condition: novarocks_connector_types::ColumnCondition::Unconditional,
                 table: ConnectorTableIdentity {
                     catalog_name: connector.descriptor.catalog_name.clone(),
                     namespace: "endpoint_window".into(),

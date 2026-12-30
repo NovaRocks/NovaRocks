@@ -228,6 +228,7 @@ pub enum ConnectorDefaultValue {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConnectorColumnDefinition {
+    pub comment: Option<Arc<str>>,
     pub name: Arc<str>,
     pub data_type: ConnectorDataType,
     pub nullable: bool,
@@ -257,6 +258,13 @@ pub enum ConnectorColumnPosition {
     First,
     After { column: Arc<str> },
     Before { column: Arc<str> },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ColumnCondition {
+    Unconditional,
+    IfExists,
+    IfNotExists,
 }
 
 #[derive(Clone, Debug, PartialEq)]

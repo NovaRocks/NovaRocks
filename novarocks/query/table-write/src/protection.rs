@@ -25,6 +25,7 @@ pub enum WriteMutation {
     Delete,
     Merge,
     Truncate,
+    ReplaceTable,
 }
 #[async_trait::async_trait]
 pub trait WriteProtection: Send + Sync {

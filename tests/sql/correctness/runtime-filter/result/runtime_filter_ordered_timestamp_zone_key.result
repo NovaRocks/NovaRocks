@@ -1,9 +1,9 @@
--- query 6
+-- query 5
 -- types	bigint
 snapshots_at_first_commit
 1
 
--- query 8
+-- query 7
 -- types	bigint
 snapshots_at_first_commit
 1

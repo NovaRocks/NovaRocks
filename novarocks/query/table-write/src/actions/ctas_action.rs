@@ -332,10 +332,21 @@ fn prepare_from_preflight(
         .current_catalog()
         .map(ToOwned::to_owned);
     let current_database = input.context.session().current_database().to_string();
-    let policy = if command.if_not_exists {
-        CreatePolicy::NoOpIfExists
-    } else {
-        CreatePolicy::FailIfExists
+    let policy = match command.policy {
+        novarocks_connector_types::CreateOrReplacePolicy::NoOpIfExists => {
+            CreatePolicy::NoOpIfExists
+        }
+        novarocks_connector_types::CreateOrReplacePolicy::FailIfExists => {
+            CreatePolicy::FailIfExists
+        }
+        novarocks_connector_types::CreateOrReplacePolicy::ReplaceIfExists => {
+            if command.storage.replacement().is_none() {
+                return Err(DmlError::executor("Replacement requires a bound target"));
+            }
+            // The original target is carried by the staged request. A racing
+            // create against an absent target must still fail.
+            CreatePolicy::FailIfExists
+        }
     };
     let initial = InitialComputationReservation::new(
         input
@@ -1514,7 +1525,15 @@ impl GovernedStatementAction for CtasAction {
     fn external_effect_disposition(
         &self,
     ) -> Option<novarocks_query::api::StatementExternalEffectDisposition> {
-        (|| {
+        use novarocks_query::api::StatementExternalEffectDisposition;
+        let creation = self.source.as_ref().and_then(|source| {
+            source
+                .stage_effect
+                .as_ref()
+                .filter(|(receipt, _)| receipt.target_visible_at_prepare())
+                .map(|_| StatementExternalEffectDisposition::KnownCommitted)
+        });
+        let load=(|| {
             let source = self.source.as_ref()?;
             let observation = source.controls.publication_original.observation();
             if observation.applied_receipt().is_some() {
@@ -1572,7 +1591,8 @@ impl GovernedStatementAction for CtasAction {
             }
             source.disposition
         })()
-        .map(novarocks_query::preparation::request::external_effect_from_lake)
+        .map(novarocks_query::preparation::request::external_effect_from_lake);
+        StatementExternalEffectDisposition::combine(creation, load)
     }
     fn handoff_residual_in(
         &mut self,

@@ -511,10 +511,6 @@ pub(crate) fn describe_prepared_query(
             view::ViewAnalysisStack::default(),
         )?;
     if ctas_source {
-        crate::analysis::schema::validate_definition_column_names(
-            &resolved.output_columns,
-            query.span,
-        )?;
         crate::planning::mv::validate_persistable_output(&resolved, &factory)
             .map_err(crate::compiler::SqlCompileError::Compilation)?;
     }

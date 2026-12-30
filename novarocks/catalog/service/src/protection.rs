@@ -31,7 +31,7 @@ pub trait TableProtection: Send + Sync {
         pin: &ConnectorControlPlanningPin,
         target: &ResolvedTableTarget,
         context: ConnectorRequestContext,
-    ) -> Result<(), String>;
+    ) -> Result<(), StorageGuardError>;
     fn check_prepared_drop(
         &self,
         _target: &ResolvedTableTarget,

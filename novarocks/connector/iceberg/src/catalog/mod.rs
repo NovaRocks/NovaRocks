@@ -64,7 +64,7 @@ pub(crate) mod glue;
 pub(crate) use glue::drop::{DropSource, PreparedTableDrop};
 pub(crate) mod hive;
 
-mod create_location;
+pub(crate) mod create_location;
 pub(crate) mod listing_admission;
 pub(crate) mod metadata_read;
 #[cfg(test)]
@@ -437,6 +437,10 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         _binding: &crate::access_binding::IcebergReadBinding,
     ) -> Result<(), ConnectorError> {
         Ok(())
+    }
+
+    fn creates_with_snapshot(&self) -> bool {
+        false
     }
 
     async fn ordinary_create_table_location(

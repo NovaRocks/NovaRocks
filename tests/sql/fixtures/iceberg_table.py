@@ -124,12 +124,18 @@ class Table:
                 {"name": alias, "metadata-location": location})
 
     def set_snapshot_id(self, chosen):
-        """Rename the only snapshot, so that a case can name it in its SQL text."""
+        """Give the latest data snapshot a stable ID without changing its ancestors."""
         loaded = request("GET", self.url)
         metadata = loaded["metadata"]
-        snapshot, = metadata["snapshots"]
-        for owner in (snapshot, *metadata["refs"].values(), *metadata["snapshot-log"]):
-            owner["snapshot-id"] = chosen
+        current = metadata["current-snapshot-id"]
+        snapshots = metadata["snapshots"]
+        if any(item["snapshot-id"] == chosen for item in snapshots):
+            raise ValueError(f"snapshot ID {chosen} already exists")
+        snapshot, = [item for item in snapshots if item["snapshot-id"] == current]
+        for owner in (snapshot, *metadata["refs"].values(), *metadata["snapshot-log"],
+                      *metadata.get("statistics", []), *metadata.get("partition-statistics", [])):
+            if owner["snapshot-id"] == current:
+                owner["snapshot-id"] = chosen
         metadata["current-snapshot-id"] = chosen
         directory = loaded["metadata-location"].rpartition("/")[0]
         location = f"{directory}/90000-snapshot-{chosen}.metadata.json"
@@ -305,7 +311,7 @@ def main():
     widen.add_argument("type")
     actions.add_parser("add-partition-field").add_argument("field", metavar="TRANSFORM(COLUMN)")
     actions.add_parser("set-properties").add_argument("property", nargs="+", type=property_pair)
-    actions.add_parser("set-snapshot-id", help="give the only snapshot this ID") \
+    actions.add_parser("set-snapshot-id", help="give the current snapshot this ID") \
         .add_argument("id", type=int)
     actions.add_parser("upgrade").add_argument("version", type=int)
 

@@ -85,7 +85,7 @@ printf '%s\n' "$spark_out" | grep -F "SPARK_CROSS_ENGINE_PARENT_OK"
 INSERT INTO ice_rest.${case_db}.spark_parent VALUES ROW(2, 20), ROW(3, 30);
 
 -- query 4
--- @result_contains=SKETCHES 1:id=2,k=2 2:id=3,k=3
+-- @result_contains=SKETCHES 1:- 2:id=2,k=2 3:id=3,k=3
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' '${case_db}' 'spark_parent' sketches
 
 -- query 5

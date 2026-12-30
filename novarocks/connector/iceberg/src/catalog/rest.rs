@@ -345,7 +345,14 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             .await
             .map_err(|error| {
                 if error.kind() == ConnectorErrorKind::NotFound {
-                    error.map_message(|_| "Iceberg table namespace does not exist".into())
+                    use novarocks_failure_types::connector_reason::CatalogDdlFailure;
+                    ConnectorError::from_domain(
+                        ConnectorErrorKind::NotFound,
+                        CatalogDdlFailure::IcebergCreateNamespaceNotFound(format!(
+                            "Schema {} not found",
+                            table.namespace
+                        )),
+                    )
                 } else {
                     error
                 }
@@ -377,6 +384,10 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
                 super::create_location::check_empty(location, binding),
             )
             .await
+    }
+
+    fn creates_with_snapshot(&self) -> bool {
+        true
     }
 
     async fn ordinary_create_table_location(
@@ -702,14 +713,13 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
                 }
             }
             BaseIdentity::Create { staged } => {
-                if operation
-                    != super::admission::CatalogOperation::CreateTable(
-                        super::CatalogCreateIntent::CreateTableAsSelect,
-                    )
-                {
+                if !matches!(
+                    operation,
+                    super::admission::CatalogOperation::CreateTable(_)
+                ) {
                     return Err(crate::iceberg::Error::new(
                         crate::iceberg::ErrorKind::DataInvalid,
-                        "Staged publication requires its actual create-table-as-select operation",
+                        "Staged publication requires a create table operation",
                     )
                     .into());
                 }
@@ -2115,8 +2125,10 @@ mod tests {
         };
         let operations = [
             ConnectorCatalogMutationOperation::CreateTable {
+                replacement: None,
                 table: table("present"),
                 columns: vec![ConnectorColumnDefinition {
+                    comment: None,
                     name: Arc::from("id"),
                     data_type: ConnectorDataType::BigInt,
                     nullable: false,

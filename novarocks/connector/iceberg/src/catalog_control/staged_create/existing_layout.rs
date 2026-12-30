@@ -417,6 +417,15 @@ fn prepare_layout(
             "Iceberg MV layout replacement requires format version 3",
         ));
     }
+    prepare_table_layout(metadata, schema, spec, sort)
+}
+
+pub(super) fn prepare_table_layout(
+    metadata: &TableMetadata,
+    schema: Schema,
+    spec: UnboundPartitionSpec,
+    sort: SortOrder,
+) -> Result<(PreparedChange, TableMetadata), ConnectorError> {
     // The old default spec or sort can reference a retired field. Validate the
     // new schema, spec and sort together before selecting any of them.
     let mut partitioning = UnboundPartitionSpecBuilder::new();
@@ -425,7 +434,7 @@ fn prepare_layout(
         field.field_id = None;
         partitioning = partitioning
             .add_partition_fields([field])
-            .map_err(|error| invalid(format!("prepare Iceberg MV partition layout: {error}")))?;
+            .map_err(|error| invalid(format!("prepare Iceberg partition layout: {error}")))?;
     }
     let build = metadata
         .clone()
@@ -435,7 +444,7 @@ fn prepare_layout(
         .and_then(|builder| builder.add_sort_order(sort))
         .and_then(|builder| builder.set_default_sort_order(-1))
         .and_then(|builder| builder.build())
-        .map_err(|error| invalid(format!("prepare Iceberg MV layout: {error}")))?;
+        .map_err(|error| invalid(format!("prepare Iceberg layout: {error}")))?;
     let next = build.metadata;
     let updates = build
         .changes

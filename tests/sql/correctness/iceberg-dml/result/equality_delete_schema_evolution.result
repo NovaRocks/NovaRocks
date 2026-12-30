@@ -1,12 +1,12 @@
 -- query 2
 -- types	bigint
 snapshot_count_before_equality_delete
-1
+2
 
 -- query 5
 -- types	bigint
 snapshot_count_after_equality_delete
-2
+3
 
 -- query 7
 -- types	integer	bigint
@@ -24,7 +24,7 @@ id	amount
 -- query 12
 -- types	bigint	boolean	bigint
 snapshots	unchanged	delete_files
-1	true	0
+2	true	0
 
 -- query 13
 -- types	integer	real
@@ -43,7 +43,7 @@ id	amount
 -- query 17
 -- types	bigint	boolean	bigint
 snapshots	unchanged	delete_files
-1	true	0
+2	true	0
 
 -- query 18
 -- types	integer	double

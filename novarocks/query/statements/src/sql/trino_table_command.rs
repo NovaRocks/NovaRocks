@@ -17,6 +17,7 @@
 
 //! Lower typed table statements to the existing command and binding owners.
 
+use novarocks_connector_types::ColumnCondition;
 use novarocks_connector_types::{
     ConnectorName, DdlPropertyChange, DdlPropertyDeclaration, DdlPropertyValue,
 };
@@ -29,7 +30,7 @@ use novarocks_sql::semantic::{
         IcebergTableSqlAction,
     },
 };
-use novarocks_sql_parser::{Span, ast};
+use novarocks_sql_parser::ast;
 
 use super::property_admit::DdlPropertyScope;
 use super::property_evaluation::{
@@ -89,12 +90,6 @@ pub fn lower_trino_add_column(
     statement: &ast::TrinoAddColumn,
     control: &dyn PureCompileControl,
 ) -> Result<CatalogSqlCommand, QueryServiceError> {
-    reject_existence_clause(
-        source,
-        statement.span,
-        statement.table_exists || statement.column_not_exists,
-        "ADD COLUMN with an existence condition",
-    )?;
     let column = &statement.column;
     if column.comment.is_some() || !column.properties.is_empty() {
         return Err(unsupported_statement(
@@ -126,6 +121,12 @@ pub fn lower_trino_add_column(
         }
     };
     Ok(schema_command(
+        statement.table_exists,
+        if statement.column_not_exists {
+            ColumnCondition::IfNotExists
+        } else {
+            ColumnCondition::Unconditional
+        },
         &statement.name,
         IcebergSchemaSqlChange::AddColumn {
             path: lower_object_name(&column.name).parts,
@@ -138,16 +139,16 @@ pub fn lower_trino_add_column(
 }
 
 pub fn lower_trino_rename_column(
-    source: &str,
+    _source: &str,
     statement: &ast::TrinoRenameColumn,
 ) -> Result<CatalogSqlCommand, QueryServiceError> {
-    reject_existence_clause(
-        source,
-        statement.span,
-        statement.table_exists || statement.column_exists,
-        "RENAME COLUMN with an existence condition",
-    )?;
     Ok(schema_command(
+        statement.table_exists,
+        if statement.column_exists {
+            ColumnCondition::IfExists
+        } else {
+            ColumnCondition::Unconditional
+        },
         &statement.table,
         IcebergSchemaSqlChange::RenameColumn {
             from: lower_object_name(&statement.source).parts,
@@ -157,16 +158,16 @@ pub fn lower_trino_rename_column(
 }
 
 pub fn lower_trino_drop_column(
-    source: &str,
+    _source: &str,
     statement: &ast::TrinoDropColumn,
 ) -> Result<CatalogSqlCommand, QueryServiceError> {
-    reject_existence_clause(
-        source,
-        statement.span,
-        statement.table_exists || statement.column_exists,
-        "DROP COLUMN with an existence condition",
-    )?;
     Ok(schema_command(
+        statement.table_exists,
+        if statement.column_exists {
+            ColumnCondition::IfExists
+        } else {
+            ColumnCondition::Unconditional
+        },
         &statement.table,
         IcebergSchemaSqlChange::DropColumn {
             path: lower_object_name(&statement.field).parts,
@@ -179,13 +180,9 @@ pub fn lower_trino_set_column_type(
     statement: &ast::TrinoSetColumnType,
     control: &dyn PureCompileControl,
 ) -> Result<CatalogSqlCommand, QueryServiceError> {
-    reject_existence_clause(
-        source,
-        statement.span,
-        statement.table_exists,
-        "SET DATA TYPE with a table existence condition",
-    )?;
     Ok(schema_command(
+        statement.table_exists,
+        ColumnCondition::Unconditional,
         &statement.table_name,
         IcebergSchemaSqlChange::ModifyColumn {
             path: lower_object_name(&statement.column_name).parts,
@@ -195,16 +192,12 @@ pub fn lower_trino_set_column_type(
 }
 
 pub fn lower_trino_drop_not_null(
-    source: &str,
+    _source: &str,
     statement: &ast::TrinoDropNotNullConstraint,
 ) -> Result<CatalogSqlCommand, QueryServiceError> {
-    reject_existence_clause(
-        source,
-        statement.span,
-        statement.table_exists,
-        "DROP NOT NULL with a table existence condition",
-    )?;
     Ok(schema_command(
+        statement.table_exists,
+        ColumnCondition::Unconditional,
         &statement.table,
         IcebergSchemaSqlChange::AlterColumn {
             path: vec![statement.column.value.clone()],
@@ -552,27 +545,27 @@ fn optional_property(
     }))
 }
 
-fn reject_existence_clause(
-    source: &str,
-    span: Span,
-    conditional: bool,
-    subject: &str,
-) -> Result<(), QueryServiceError> {
-    if conditional {
-        return Err(unsupported_statement(source, span, subject));
-    }
-    Ok(())
-}
-
-fn schema_command(name: &ast::ObjectName, schema: IcebergSchemaSqlChange) -> CatalogSqlCommand {
-    table_command(
-        lower_object_name(name),
-        IcebergTableSqlAction::Schema(schema),
-    )
+fn schema_command(
+    if_table_exists: bool,
+    column_condition: ColumnCondition,
+    name: &ast::ObjectName,
+    schema: IcebergSchemaSqlChange,
+) -> CatalogSqlCommand {
+    CatalogSqlCommand::AlterIcebergTable(AlterIcebergTableSqlCommand {
+        table: lower_object_name(name),
+        if_table_exists,
+        column_condition,
+        action: IcebergTableSqlAction::Schema(schema),
+    })
 }
 
 fn table_command(table: ObjectName, action: IcebergTableSqlAction) -> CatalogSqlCommand {
-    CatalogSqlCommand::AlterIcebergTable(AlterIcebergTableSqlCommand { table, action })
+    CatalogSqlCommand::AlterIcebergTable(AlterIcebergTableSqlCommand {
+        table,
+        if_table_exists: false,
+        column_condition: ColumnCondition::Unconditional,
+        action,
+    })
 }
 
 fn check(control: &dyn PureCompileControl) -> Result<(), QueryServiceError> {

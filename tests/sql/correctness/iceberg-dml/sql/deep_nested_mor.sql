@@ -84,7 +84,6 @@ SELECT count(*) AS total_rows, count(DISTINCT _row_id) AS distinct_row_ids
 FROM ${case_db}.deep_mor;
 
 -- query 10
--- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snapshots
 FROM ${case_db}."deep_mor$snapshots";
 

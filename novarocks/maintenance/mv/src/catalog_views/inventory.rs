@@ -347,6 +347,7 @@ fn validate_current_mv_storage_properties(
             .map_err(|cause| error(cause.to_string()))?;
         let data_type = novarocks_catalog::statement::connector_data_type(&sql).map_err(error)?;
         columns.push(ConnectorColumnDefinition {
+            comment: None,
             name: column.name.clone(),
             data_type,
             nullable: column.value_type.nullable(),

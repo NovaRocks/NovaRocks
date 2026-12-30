@@ -23,6 +23,17 @@ use crate::access_binding::IcebergReadBinding;
 use crate::catalog_control::maintenance_error::filesystem_failure;
 use crate::fs_io::resolve_request_access_for_location;
 
+/// Trino classifies the normalized transaction root, not the requested
+/// string or a credentials prefix. A child of a table bucket is a path.
+pub(crate) fn should_check_empty(replace: bool, provided: Option<&str>, actual: &str) -> bool {
+    if replace || provided.is_none() {
+        return false;
+    }
+    !actual
+        .strip_prefix("s3://")
+        .is_some_and(|bucket| !bucket.contains('/') && bucket.ends_with("--table-s3"))
+}
+
 pub(super) async fn check_empty(
     location: &str,
     binding: &IcebergReadBinding,
@@ -73,3 +84,6 @@ pub(super) async fn check_empty(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

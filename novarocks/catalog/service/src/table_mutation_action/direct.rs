@@ -150,8 +150,12 @@ fn table_operation(command: &Command, table: ConnectorTableIdentity) -> Result<O
             })
         }
         Command::AlterIcebergTable(node) => match &node.action {
+            Alter::Schema(_) if node.if_table_exists => Err(unsupported(
+                "Conditional ALTER TABLE is not supported in this catalog",
+            )),
             Alter::Schema(change) => Ok(Op::AlterSchema {
                 table,
+                column_condition: node.column_condition,
                 changes: vec![column_change(change)?],
             }),
             Alter::Comment(_) | Alter::RemoveComment => {
@@ -201,6 +205,7 @@ fn column_change(change: &Change) -> Result<ConnectorSchemaChange, CommandError>
             parent: ConnectorColumnPath { segments: vec![] },
             column: ConnectorColumnDefinition {
                 name: single(path)?,
+                comment: None,
                 data_type: crate::statement::connector_data_type(data_type)?,
                 nullable: nullable.unwrap_or(true),
                 default: None,

@@ -24,6 +24,7 @@ type ListFieldWrapper = Box<dyn FnOnce(Arc<Field>) -> DataType>;
 
 pub(crate) mod date_promotion;
 pub(crate) mod nominal_declaration;
+pub(crate) mod promotion;
 pub(crate) mod typed_value;
 
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};

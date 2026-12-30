@@ -99,24 +99,56 @@ pub(crate) struct FrozenPublicationFacts {
     published_snapshot_id: Option<i64>,
 }
 
+pub(crate) enum CreateOrigin<'a> {
+    Staged,
+    Created,
+    Replace(Option<i64>, &'a str),
+}
+
 impl FrozenPublicationFacts {
     pub(crate) fn validate_create_target(
         &self,
         operation: OperationToken,
         identifier: &crate::iceberg::TableIdent,
-        uuid: uuid::Uuid,
-        location: &str,
-        target_ref: &str,
+        target: &crate::iceberg::spec::TableMetadata,
+        original: CreateOrigin<'_>,
         published_snapshot_id: Option<i64>,
     ) -> Result<()> {
         self.validate(operation)?;
+        let matches_base = match (original, &self.base) {
+            (CreateOrigin::Staged, Base::Create { uuid, location }) => {
+                self.shape == Shape::Create
+                    && *uuid == target.uuid()
+                    && location == target.location()
+            }
+            (
+                CreateOrigin::Replace(parent, path),
+                Base::Existing {
+                    uuid,
+                    parent_snapshot_id,
+                    metadata_location,
+                },
+            ) => {
+                self.shape == Shape::SnapshotProducing
+                    && *uuid == target.uuid()
+                    && *parent_snapshot_id == parent
+                    && metadata_location == path
+                    && published_snapshot_id.is_some()
+            }
+            // The first CREATE fixes the UUID. A later append may have
+            // legitimately advanced main before this load's successful attempt.
+            (CreateOrigin::Created, Base::Existing { uuid, .. }) => {
+                self.shape == Shape::SnapshotProducing
+                    && *uuid == target.uuid()
+                    && published_snapshot_id.is_some()
+            }
+            _ => false,
+        };
         if &self.namespace != identifier.namespace.as_ref()
             || self.table != identifier.name
-            || self.target_ref != target_ref
-            || self.shape != Shape::Create
+            || self.target_ref != "main"
+            || !matches_base
             || self.published_snapshot_id != published_snapshot_id
-            || !matches!(&self.base, Base::Create { uuid: actual_uuid, location: actual_location }
-                if *actual_uuid == uuid && actual_location == location)
         {
             return Err(invalid(
                 "Recovery publication facts do not match the exact staged create target",

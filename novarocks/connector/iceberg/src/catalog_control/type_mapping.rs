@@ -141,6 +141,9 @@ pub(super) fn column_field_with_output(
         field_type.clone(),
         !column.nullable,
     );
+    if let Some(comment) = &column.comment {
+        field = field.with_doc(comment.as_ref());
+    }
     if let Some(default) = &column.default {
         let literal = if let ConnectorDefaultValue::Temporal { data_type, value } = default {
             let ConnectorDataType::Temporal(requested) = column.data_type else {
@@ -526,6 +529,7 @@ mod tests {
         use novarocks_functions::temporal_value::parse_timestamp_literal;
         let parsed = parse_timestamp_literal("1970-01-01 00:00:00.0000004995 UTC").unwrap();
         let column = ConnectorColumnDefinition {
+            comment: None,
             name: "written_at".into(),
             data_type: ConnectorDataType::Temporal(TemporalType::TimestampWithTimeZone(
                 TemporalPrecision::PICOSECONDS,
@@ -546,6 +550,7 @@ mod tests {
     #[test]
     fn temporal_projection_uses_one_recursive_storage_version() {
         let columns = [ConnectorColumnDefinition {
+            comment: None,
             name: "payload".into(),
             data_type: ConnectorDataType::Struct(vec![
                 ConnectorStructField {
@@ -604,6 +609,7 @@ mod tests {
                 nullable: true,
             };
             [ConnectorColumnDefinition {
+                comment: None,
                 name: "payload".into(),
                 data_type: ConnectorDataType::Array(Box::new(ConnectorDataType::Struct(vec![
                     field("Item"),
@@ -629,6 +635,7 @@ mod tests {
     #[test]
     fn connector_schema_mapping_preserves_nested_nullability_and_unique_ids() {
         let columns = vec![ConnectorColumnDefinition {
+            comment: None,
             name: "payload".into(),
             data_type: ConnectorDataType::Struct(vec![ConnectorStructField {
                 name: "items".into(),

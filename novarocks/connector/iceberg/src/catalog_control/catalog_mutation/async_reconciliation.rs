@@ -128,8 +128,46 @@ pub(super) fn reconcile_async<'a>(
             // publication. Keep the original journal verdict.
             return Ok(journal.catalog_entry_outcome(entry));
         }
+        if let IcebergMutationEvidenceTarget::Table {
+            namespace, table, ..
+        } = &target
+            && create_snapshot_probe(&target, &descriptor, evidence)
+        {
+            // A later append can move main. A matching table name or the
+            // property written by an immediate CREATE cannot prove this append.
+            let fresh = request.context.clone().after_external_effect();
+            let observed = connector
+                .runtime()
+                .observe_table_original_for_request_with_snapshots_async(
+                    namespace,
+                    table,
+                    &fresh,
+                    crate::catalog::SnapshotLoading::All,
+                )
+                .await
+                .map(|loaded| {
+                    descriptor
+                        .attribution
+                        .observe_table_metadata(loaded.table.metadata())
+                });
+            let outcome = finish_reconciliation_observation(
+                connector,
+                &journal,
+                entry,
+                &descriptor,
+                evidence,
+                observed,
+            );
+            if matches!(outcome, ExternalMutationOutcome::KnownCommitted { .. }) {
+                connector
+                    .runtime()
+                    .control_state()
+                    .invalidate_table_cache(namespace, table);
+            }
+            return Ok(outcome);
+        }
         Err(internal(
-            "Ordinary catalog creation or namespace removal requires observe-only attribution",
+            "Catalog mutation attribution does not match its original operation",
         ))
     })
 }

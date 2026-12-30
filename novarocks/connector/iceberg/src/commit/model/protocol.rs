@@ -146,8 +146,10 @@ impl WriteSessionCommitProtocol {
 pub(crate) enum CommitProtocol {
     Legacy,
     CreateTable,
+    ReplaceTable,
     Truncate,
     Append {
+        schema: crate::iceberg::spec::SchemaRef,
         output_spec_id: i32,
     },
     Delete,
@@ -177,7 +179,7 @@ impl CommitProtocol {
     pub(crate) const fn operation(&self) -> CommitOperation {
         match self {
             Self::Legacy => CommitOperation::Legacy,
-            Self::CreateTable => CommitOperation::CreateTable,
+            Self::CreateTable | Self::ReplaceTable => CommitOperation::CreateTable,
             Self::Append { .. } => CommitOperation::Insert,
             Self::Truncate => CommitOperation::Truncate,
             Self::Delete => CommitOperation::Delete,
@@ -194,6 +196,7 @@ impl CommitProtocol {
         match self {
             Self::Legacy
             | Self::CreateTable
+            | Self::ReplaceTable
             | Self::Append { .. }
             | Self::Truncate
             | Self::Delete
@@ -217,6 +220,7 @@ impl CommitProtocol {
         match self {
             Self::Legacy
             | Self::CreateTable
+            | Self::ReplaceTable
             | Self::Append { .. }
             | Self::Truncate
             | Self::Delete
@@ -229,13 +233,14 @@ impl CommitProtocol {
 
     pub(crate) const fn output_spec_requirement(&self) -> Option<TableRequirement> {
         match self {
-            Self::Append { output_spec_id } | Self::RewriteFiles { output_spec_id, .. } => {
+            Self::Append { output_spec_id, .. } | Self::RewriteFiles { output_spec_id, .. } => {
                 Some(TableRequirement::DefaultSpecIdMatch {
                     default_spec_id: *output_spec_id,
                 })
             }
             Self::Legacy
             | Self::CreateTable
+            | Self::ReplaceTable
             | Self::Truncate
             | Self::Delete
             | Self::RowDelta { .. }
@@ -248,7 +253,8 @@ impl CommitProtocol {
     pub(crate) const fn requires_target_branch(&self) -> bool {
         matches!(
             self,
-            Self::Append { .. }
+            Self::ReplaceTable
+                | Self::Append { .. }
                 | Self::RowDelta { .. }
                 | Self::Truncate
                 | Self::Delete

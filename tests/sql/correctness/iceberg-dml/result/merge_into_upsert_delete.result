@@ -1,12 +1,12 @@
 -- query 2
 -- types	bigint
 snaps_before_merge
-1
+2
 
 -- query 4
 -- types	bigint
 snaps_after_merge
-2
+3
 
 -- query 5
 -- types	integer	integer	varchar
@@ -18,7 +18,7 @@ city_id	population	city
 -- query 7
 -- types	bigint
 snaps_after_delete
-3
+4
 
 -- query 8
 -- types	integer	integer	varchar

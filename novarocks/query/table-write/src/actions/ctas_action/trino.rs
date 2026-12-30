@@ -34,7 +34,8 @@ use crate::execution::ctas::PreparedCtasTargetPreflight;
 use crate::execution::ctas::TrinoCtasInput;
 use crate::kernel::DmlExecutionKernel;
 use novarocks_catalog::connector::mutation::command_error_from_connector;
-use novarocks_catalog::table_exists_source::TableExistsSource;
+use novarocks_catalog::table_exists_source::{TableExistsSource, TableObservation};
+use novarocks_connector_api::connector::ConnectorReplacementTarget;
 use novarocks_connector_api::connector::{
     ConnectorRequestContext, ConnectorStagedCreateSession, ConnectorStagedCtasProperties,
     ConnectorTableRequest, ConnectorTableResolution,
@@ -52,10 +53,7 @@ use novarocks_query::{
     sql::{
         dml_admission::DmlAdmissionError,
         lower_object_name,
-        property_evaluation::{
-            DdlPropertyNamePolicy,
-            table::{prepare_trino_ctas, validate_trino_ctas},
-        },
+        property_evaluation::{DdlPropertyNamePolicy, table::prepare_trino_ctas},
     },
 };
 use novarocks_sql::compiler::{SqlCompileControl, SqlDescribedColumn};
@@ -71,6 +69,7 @@ use std::{
 };
 
 pub struct TrinoCtasPropertyInput {
+    replacement: Option<ConnectorReplacementTarget>,
     source: Arc<str>,
     statement: TrinoCreateTableAsSelect,
     staged: ConnectorStagedCreateSession,
@@ -89,6 +88,7 @@ impl TrinoCtasPropertyInput {
     pub fn run(self) -> Result<CtasCommand, QueryServiceError> {
         let Self {
             source,
+            replacement,
             statement,
             staged,
             command,
@@ -106,29 +106,32 @@ impl TrinoCtasPropertyInput {
             ));
         }
         let declarations = staged.ctas_property_declarations().map_err(connector)?;
-        let table = prepare_trino_ctas(
+        let prepared = prepare_trino_ctas(
             &source,
             &statement,
             &declarations,
             &mut StagedPropertyNames(&staged),
             &mut context.constant_port(),
             &context.control,
-        )?
-        .table;
+        )?;
+        let table = prepared.table;
         let storage = staged
-            .prepare_ctas_properties(
+            .prepare_ctas_target(
                 table
                     .properties
                     .into_iter()
                     .map(|(name, value)| (Arc::from(name), value))
                     .collect(),
                 table.comment.map(Arc::from),
+                replacement,
                 command.connector_context(),
             )
             .map_err(connector)?;
         Ok(CtasCommand {
             target_parts: table.name.parts,
-            if_not_exists: table.if_not_exists,
+            policy: table.policy,
+            aliases: prepared.aliases,
+            with_data: prepared.with_data,
             source: statement.query.into_inner(),
             storage,
         })
@@ -154,6 +157,7 @@ pub async fn describe(
                 .map(|command| PreparedCtasDescription {
                     query: command.source,
                     target: Some(CtasDescriptionTarget {
+                        aliases: command.aliases,
                         staged,
                         table,
                         storage: command.storage,
@@ -178,6 +182,7 @@ struct CtasDescriptionProperties {
 }
 
 pub struct CtasDescriptionTarget {
+    pub(crate) aliases: Option<Vec<String>>,
     staged: ConnectorStagedCreateSession,
     table: ConnectorTableIdentity,
     storage: Arc<ConnectorStagedCtasProperties>,
@@ -228,21 +233,32 @@ async fn prepare_description_properties(
     let connector_context =
         novarocks_query::preparation::request::context_for_planning_pin_typed(pin, input.connector)
             .map_err(connector)?;
-    let exists = pin
-        .binding()
-        .metadata()
-        .table_exists_async(ConnectorTableRequest {
-            table: target.table().clone(),
-            resolution: ConnectorTableResolution::StrictBaseTable,
-            context: connector_context.clone(),
-        })
-        .await
-        .map_err(connector)?;
+    let request = ConnectorTableRequest {
+        table: target.table().clone(),
+        resolution: ConnectorTableResolution::StrictBaseTable,
+        context: connector_context.clone(),
+    };
+    let metadata = pin.binding().metadata();
+    let original = if input.statement.save_mode == StatementSaveMode::Replace {
+        TableObservation::Replace(
+            metadata
+                .replacement_target(request)
+                .await
+                .map_err(connector)?,
+        )
+    } else {
+        TableObservation::Exists(
+            metadata
+                .table_exists_async(request)
+                .await
+                .map_err(connector)?,
+        )
+    };
     if let Some(reason) = input.request.execution().cancellation().reason() {
         return Err(cancellation_error(reason));
     }
     if !ctas_needs_source(
-        exists,
+        original.exists(),
         input.statement.save_mode,
         &input.source,
         input.statement.span,
@@ -250,7 +266,6 @@ async fn prepare_description_properties(
     )? {
         return Ok(None);
     }
-    validate_trino_ctas(&input.source, &input.statement, &input.control)?;
     if let Some(span) = input.statement.properties.iter().find_map(|property| {
         input
             .parameters
@@ -284,6 +299,7 @@ async fn prepare_description_properties(
     );
     Ok(Some(CtasDescriptionProperties {
         input: TrinoCtasPropertyInput {
+            replacement: original.into_replacement(),
             source: input.source,
             statement: input.statement,
             staged,
@@ -349,7 +365,8 @@ pub fn prepare(
             .map_err(product_command_service_error)?,
         input.command.clone(),
         input.cancellation.clone(),
-    )?;
+    )?
+    .for_replacement(input.statement.save_mode == StatementSaveMode::Replace);
     // The exact retained generation's write profile is a pure quote. An
     // unavailable quote still permits the read-only target disposition.
     let (read, io_profile_refusal) = match binding.governed_io_profile(&kernel) {
@@ -404,7 +421,7 @@ struct Action {
 impl Action {
     fn admit_target(
         &mut self,
-        exists: bool,
+        original: TableObservation,
     ) -> Result<Option<StatementActionValue>, QueryServiceError> {
         if let Some(reason) = self.cancellation.reason() {
             return Err(cancellation_error(reason));
@@ -415,7 +432,7 @@ impl Action {
             .as_ref()
             .expect("original CTAS execution context");
         if !ctas_needs_source(
-            exists,
+            original.exists(),
             statement.save_mode,
             &execution.sql,
             statement.span,
@@ -432,7 +449,6 @@ impl Action {
             self.deadline,
             sql_cancellation_observation(self.cancellation.clone()),
         );
-        validate_trino_ctas(&execution.sql, &statement, &control)?;
         let CtasTargetPreflightOutcome::Ready(preflight) = self
             .kernel
             .preflight_governed_ctas_binding(
@@ -455,6 +471,7 @@ impl Action {
             window,
         );
         let input = TrinoCtasPropertyInput {
+            replacement: original.into_replacement(),
             source: execution.sql.clone(),
             statement,
             staged,
@@ -517,9 +534,9 @@ impl GovernedStatementAction for Action {
             return Poll::Pending;
         }
         if let Some(read) = self.read.as_mut() {
-            let exists = ready!(read.poll_result(owner, cx))?;
+            let original = ready!(read.poll_result(owner, cx))?;
             let mut read = self.read.take().expect("original CTAS target probe");
-            if let Some(no_op) = self.admit_target(exists)? {
+            if let Some(no_op) = self.admit_target(original)? {
                 return Poll::Ready(Ok(no_op));
             }
             if self.io_profile_refusal.is_none() {

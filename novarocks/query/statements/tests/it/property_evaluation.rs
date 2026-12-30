@@ -1572,10 +1572,21 @@ fn trino_column_and_comment_commands_keep_parser_name_segments() {
     let TrinoStatement::DropColumn(statement) = parse_statement(source).unwrap() else {
         panic!("expected a DROP COLUMN statement");
     };
-    let error = lower_trino_drop_column(source, &statement).unwrap_err();
+    let CatalogSqlCommand::AlterIcebergTable(command) =
+        lower_trino_drop_column(source, &statement).unwrap()
+    else {
+        panic!("expected a conditional DROP COLUMN");
+    };
+    assert!(!command.if_table_exists);
     assert_eq!(
-        error.user_error().unwrap().code().as_str(),
-        "sql.admit.unsupported_statement"
+        command.column_condition,
+        novarocks_connector_types::ColumnCondition::IfExists
+    );
+    assert_eq!(
+        command.action,
+        IcebergTableSqlAction::Schema(IcebergSchemaSqlChange::DropColumn {
+            path: vec!["col".into()],
+        })
     );
 }
 

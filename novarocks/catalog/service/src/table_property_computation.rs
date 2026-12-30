@@ -21,8 +21,8 @@ use super::table_mutation_action::PreparedTableMutationInput;
 use novarocks_connector_api::connector::{
     ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest, ConnectorTableMetadata,
 };
-use novarocks_connector_types::CreatePolicy;
 use novarocks_connector_types::{ConnectorMutationOperationId, LocalConnectorBindingKey};
+use novarocks_connector_types::{CreatePolicy, DdlPropertyValue};
 use novarocks_query::preparation::property_cpu_context::PropertyCpuContext;
 use novarocks_query::{
     api::{CatalogTablePropertyBinding, CommandContext},
@@ -45,6 +45,7 @@ pub(crate) enum TrinoTablePropertySyntax {
 }
 
 pub(crate) struct TrinoTablePropertyCpuInput {
+    pub(crate) replacement: Option<novarocks_connector_api::connector::ConnectorReplacementTarget>,
     pub(crate) source: Arc<str>,
     pub(crate) syntax: TrinoTablePropertySyntax,
     pub(crate) binding: CatalogTablePropertyBinding,
@@ -62,17 +63,83 @@ pub(crate) enum TrinoTablePropertyOutput {
 }
 
 pub(crate) struct PreparedTrinoTableLike {
+    replacement: Option<novarocks_connector_api::connector::ConnectorReplacementTarget>,
     pub(crate) table: CreateTableSqlCommand,
+    expanded: Vec<Vec<TableColumnDef>>,
     binding: CatalogTablePropertyBinding,
     command: CommandContext,
 }
 
 impl PreparedTrinoTableLike {
-    pub(crate) fn finish(
-        self,
+    pub(crate) fn next(&self) -> &novarocks_sql::semantic::command::LikeSource {
+        &self.table.likes[self.expanded.len()]
+    }
+
+    pub(crate) fn append(
+        mut self: Box<Self>,
         columns: Vec<TableColumnDef>,
-    ) -> Result<PreparedTableMutationInput, QueryServiceError> {
-        freeze_create(self.binding, self.command, self.table, columns)
+        inherited: Vec<(String, DdlPropertyValue)>,
+    ) -> Result<TrinoTablePropertyOutput, QueryServiceError> {
+        if self.next().including_properties {
+            merge_like_properties(
+                &mut self.table.properties,
+                &self.table.specified_properties,
+                inherited,
+            );
+        }
+        self.expanded.push(columns);
+        if self.expanded.len() < self.table.likes.len() {
+            return Ok(TrinoTablePropertyOutput::Like(self));
+        }
+        let explicit = crate::statement::lower_semantic_create_table_columns(&self.table.columns)
+            .map_err(column_lowering_error)?;
+        let mut explicit = explicit.into_iter();
+        let mut previous = 0;
+        let mut columns = Vec::new();
+        for (source, group) in self.table.likes.iter().zip(self.expanded) {
+            columns.extend(explicit.by_ref().take(source.after_columns - previous));
+            columns.extend(group);
+            previous = source.after_columns;
+        }
+        columns.extend(explicit);
+        let mut names = std::collections::BTreeSet::new();
+        for column in &columns {
+            if !names.insert(column.name.to_lowercase()) {
+                let error = novarocks_sql::analyze_error::AnalyzeError::duplicate_column_name(
+                    format!("Column name '{}' specified more than once", column.name),
+                    None,
+                );
+                return Err(QueryServiceError::from_user_error(
+                    error.to_user_error(None),
+                ));
+            }
+        }
+        freeze_create(
+            self.binding,
+            self.command,
+            self.table,
+            columns,
+            self.replacement,
+        )
+        .map(TrinoTablePropertyOutput::Mutation)
+    }
+}
+
+// Trino evaluates target defaults first. Only an explicitly named, non-null
+// target value overrides a public source property, including for DEFAULT.
+fn merge_like_properties(
+    properties: &mut Vec<(String, DdlPropertyValue)>,
+    specified: &std::collections::BTreeSet<String>,
+    inherited: Vec<(String, DdlPropertyValue)>,
+) {
+    for (name, value) in inherited {
+        if let Some((_, target)) = properties.iter_mut().find(|(key, _)| key == &name) {
+            if !specified.contains(&name) || matches!(target, DdlPropertyValue::Null) {
+                *target = value;
+            }
+        } else {
+            properties.push((name, value));
+        }
     }
 }
 
@@ -80,6 +147,7 @@ impl TrinoTablePropertyCpuInput {
     pub(crate) fn run(self) -> Result<TrinoTablePropertyOutput, QueryServiceError> {
         let Self {
             source,
+            replacement,
             syntax,
             binding,
             command,
@@ -107,9 +175,11 @@ impl TrinoTablePropertyCpuInput {
                         "MySQL CREATE TABLE does not support column comments or defaults",
                     ));
                 }
-                if table.like.is_some() {
+                if !table.likes.is_empty() {
                     return Ok(TrinoTablePropertyOutput::Like(Box::new(
                         PreparedTrinoTableLike {
+                            replacement,
+                            expanded: Vec::new(),
                             table,
                             binding,
                             command,
@@ -118,7 +188,7 @@ impl TrinoTablePropertyCpuInput {
                 }
                 let columns = crate::statement::lower_semantic_create_table_columns(&table.columns)
                     .map_err(column_lowering_error)?;
-                freeze_create(binding, command, table, columns)
+                freeze_create(binding, command, table, columns, replacement)
                     .map(TrinoTablePropertyOutput::Mutation)
             }
             TrinoTablePropertySyntax::Set(properties) => {
@@ -158,6 +228,7 @@ fn freeze_create(
     command: CommandContext,
     prepared: CreateTableSqlCommand,
     columns: Vec<TableColumnDef>,
+    replacement: Option<novarocks_connector_api::connector::ConnectorReplacementTarget>,
 ) -> Result<PreparedTableMutationInput, QueryServiceError> {
     let columns = columns
         .iter()
@@ -173,11 +244,21 @@ fn freeze_create(
             .into_iter()
             .map(|(name, value)| (Arc::from(name), value))
             .collect(),
-        policy: if prepared.if_not_exists {
-            CreatePolicy::NoOpIfExists
-        } else {
-            CreatePolicy::FailIfExists
+        policy: match prepared.policy {
+            novarocks_connector_types::CreateOrReplacePolicy::NoOpIfExists => {
+                CreatePolicy::NoOpIfExists
+            }
+            novarocks_connector_types::CreateOrReplacePolicy::FailIfExists => {
+                CreatePolicy::FailIfExists
+            }
+            novarocks_connector_types::CreateOrReplacePolicy::ReplaceIfExists => {
+                if replacement.is_none() {
+                    return Err(internal("Replacement requires a bound target"));
+                }
+                CreatePolicy::FailIfExists
+            }
         },
+        replacement,
     };
     freeze_mutation(binding, command, operation)
 }
@@ -212,13 +293,31 @@ impl LikeColumnsCpuInput {
             .map_err(QueryServiceError::from_compile_control)?;
         let source = crate::connector::sql_columns_from_connector_metadata(&self.metadata)
             .map_err(column_lowering_error)?;
+        let comments = self
+            .metadata
+            .definition_facts
+            .columns()
+            .iter()
+            .filter_map(|column| {
+                let name = self
+                    .metadata
+                    .schema()
+                    .field(column.field_ordinal() as usize)
+                    .name();
+                column.comment().map(|comment| (name.as_str(), comment))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
         let mut columns = Vec::with_capacity(source.len());
         for column in &source {
             self.control
                 .checkpoint(CompilePhase::Validate, 1)
                 .map_err(QueryServiceError::from_compile_control)?;
-            columns
-                .push(crate::command::create_like_column(column).map_err(column_lowering_error)?);
+            let mut copied =
+                crate::command::create_like_column(column).map_err(column_lowering_error)?;
+            copied.comment = comments
+                .get(column.name.as_str())
+                .map(|value| (*value).to_owned());
+            columns.push(copied);
         }
         Ok(columns)
     }
@@ -237,6 +336,29 @@ mod tests {
     use novarocks_catalog_types::schema::SqlType;
     use novarocks_sql::semantic::command::TableColumnSqlCommand;
     use novarocks_sql::semantic::{DefaultLiteral, command::CommandLiteral};
+
+    #[test]
+    fn like_inherits_unspecified_and_null_defaults_but_respects_explicit_values() {
+        use DdlPropertyValue::{Integer, Null, Varchar};
+        let mut properties = vec![
+            ("format".into(), Varchar("PARQUET".into())),
+            ("location".into(), Null),
+            ("format_version".into(), Integer(2)),
+        ];
+        let specified = ["location".into(), "format_version".into()].into();
+        merge_like_properties(
+            &mut properties,
+            &specified,
+            vec![
+                ("format".into(), Varchar("ORC".into())),
+                ("location".into(), Varchar("s3://example/source".into())),
+                ("format_version".into(), Integer(3)),
+            ],
+        );
+        assert_eq!(properties[0].1, Varchar("ORC".into()));
+        assert_eq!(properties[1].1, Varchar("s3://example/source".into()));
+        assert_eq!(properties[2].1, Integer(2));
+    }
 
     #[test]
     fn ordinary_port_keeps_real_default_type_value_and_declared_nullability() {
@@ -264,12 +386,14 @@ mod tests {
             prepared,
             vec![
                 TableColumnDef {
+                    comment: None,
                     name: "id".into(),
                     data_type: SqlType::BigInt,
                     nullable: false,
                     default: Some(DefaultLiteral::Int(7))
                 },
                 TableColumnDef {
+                    comment: None,
                     name: "amount".into(),
                     data_type: SqlType::Decimal {
                         precision: 10,

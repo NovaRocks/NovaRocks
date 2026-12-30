@@ -37,6 +37,8 @@ pub(in crate::catalog_control) struct Original {
     pub(super) request: ConnectorCatalogMutationRequest,
     journal: PublicationJournal<ConnectorCatalogMutationReceipt>,
     table: OnceLock<OriginalTable>,
+    #[cfg(test)]
+    definition_journal: OnceLock<PublicationJournal<ConnectorCatalogMutationReceipt>>,
 }
 enum OriginalTable {
     Physical(crate::loaded_table::IcebergPhysicalTable),
@@ -56,6 +58,8 @@ pub(super) fn execute_async<'a>(
         ),
         request,
         table: OnceLock::new(),
+        #[cfg(test)]
+        definition_journal: OnceLock::new(),
     });
     // The exact operation and journal outlive the borrower and every physical
     // child. This receipt is installed before constructing the opaque future.
@@ -110,7 +114,8 @@ pub(super) fn execute_async<'a>(
 impl Original {
     #[cfg(test)]
     pub(super) fn current_evidence(&self) -> Option<ExternalMutationEvidence> {
-        self.journal.entry_evidence(self.journal.current_entry()?)
+        let active = self.definition_journal.get().unwrap_or(&self.journal);
+        active.entry_evidence(active.current_entry()?)
     }
 
     fn retain_table(&self, table: OriginalTable) -> &OriginalTable {
@@ -218,6 +223,29 @@ async fn create_table(
                 finalization: ExternalMutationFinalization::Complete,
                 cleanup: ExternalMutationFinalization::Complete,
             });
+        }
+        Ok(PreparedCreate::Transaction(prepared)) => {
+            let mut active = original.journal.clone();
+            let outcome = super::super::staged_create::publish_definition(
+                connector.runtime(),
+                request,
+                *prepared,
+                &mut active,
+                Some(receiving),
+            )
+            .await?;
+            #[cfg(test)]
+            let _ = original.definition_journal.set(active);
+            if let Outcome::KnownCommitted {
+                effect,
+                receipt,
+                finalization,
+                ..
+            } = &outcome
+            {
+                receiving.record_needed_committed(*effect, receipt, finalization)?;
+            }
+            return Ok(outcome);
         }
         Ok(PreparedCreate::Mutation(prepared)) => *prepared,
     };

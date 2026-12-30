@@ -526,6 +526,7 @@ impl RegisteredIcebergDataMutationBackend {
         let publisher = journal.observe_prepared(direct);
         let report = catalog_runtime.block_on(async {
             let checks = RegistrationChecks {
+                original_schema: source.current_schema(),
                 table_uuid: source.uuid(),
                 partition_spec_id: source.default_partition_spec_id(),
                 paths: &paths,

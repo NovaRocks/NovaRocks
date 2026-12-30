@@ -137,6 +137,45 @@ impl RestTestCatalog {
         ]
     }
 
+    /// Seed an external table without an append. SQL CREATE also publishes
+    /// an empty snapshot, so it cannot exercise the no-snapshot read path.
+    pub async fn create_snapshotless_table(
+        &self,
+        namespace: &str,
+        name: &str,
+        version: u8,
+        schema: serde_json::Value,
+    ) {
+        let mut url = url::Url::parse(&self.uri()).expect("fixture URL");
+        url.path_segments_mut().expect("fixture URL path").extend([
+            "v1",
+            "namespaces",
+            namespace,
+            "tables",
+        ]);
+        let body = json!({
+            "name": name,
+            "schema": schema,
+            "properties": {"format-version": version.to_string()},
+            "stage-create": false
+        });
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("fixture HTTP client")
+            .post(url)
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .expect("create fixture table")
+            .error_for_status()
+            .expect("fixture creation accepted");
+        let bytes = response.bytes().await.expect("fixture table response");
+        let created: LoadTableResult = serde_json::from_slice(&bytes).expect("fixture table JSON");
+        assert!(created.metadata.current_snapshot_id().is_none());
+    }
+
     /// Observe the published pointer and full catalog metadata over HTTP.
     pub async fn load_table(&self, namespace: &str, table: &str) -> (String, TableMetadata) {
         let mut url = url::Url::parse(&self.uri()).expect("fixture URL");

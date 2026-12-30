@@ -78,11 +78,9 @@ mod date_promotion;
 #[path = "catalog_mutation/keyed.rs"]
 mod keyed;
 #[path = "catalog_mutation/mapping.rs"]
-mod mapping;
+pub(super) mod mapping;
 #[path = "catalog_mutation/materialized_views.rs"]
 pub(super) mod materialized_views;
-#[path = "catalog_mutation/promotion.rs"]
-mod promotion;
 #[path = "catalog_mutation/view_authorization.rs"]
 mod view_authorization;
 
@@ -631,15 +629,18 @@ fn execute_existing_publication(
                     .map_err(|(kind, message)| ConnectorError::new(kind, message))?;
                     let metadata = loaded.table.metadata();
                     let change = match &request.operation {
-                        ConnectorCatalogMutationOperation::AlterSchema { changes, .. } => {
-                            prepare_schema_change(
-                                connector.runtime(),
-                                table,
-                                &loaded.table,
-                                changes,
-                                &request.context,
-                            )?
-                        }
+                        ConnectorCatalogMutationOperation::AlterSchema {
+                            changes,
+                            column_condition,
+                            ..
+                        } => prepare_schema_change(
+                            connector.runtime(),
+                            table,
+                            &loaded.table,
+                            changes,
+                            *column_condition,
+                            &request.context,
+                        )?,
                         ConnectorCatalogMutationOperation::SetTableProperties {
                             properties,
                             mv_scope,
@@ -1118,6 +1119,13 @@ impl From<crate::catalog::publication_send::PreparationFailure> for CreatePrepar
 
 // Frozen facts are independent of the entry point's read transport.
 pub(in crate::catalog_control) enum PreparedCreate {
+    Transaction(
+        Box<(
+            TableCreation,
+            ExternalMutationEvidence,
+            ConnectorCatalogMutationReceipt,
+        )>,
+    ),
     NoOp(Box<ConnectorCatalogMutationReceipt>),
     Mutation(
         Box<(
@@ -1199,15 +1207,6 @@ fn freeze_ordinary_create(
     let seed = facts.seed.clone();
     let (_, creation) =
         prepare_table_creation(table, columns, &facts.properties, &request.context)?;
-    let frozen = connector
-        .runtime()
-        .novarocks_catalog()
-        .freeze_create_publication(CatalogCreatePublicationRequest {
-            operation_id: request.operation_id.to_bytes(),
-            namespace: CatalogNamespaceName::new(namespace.clone()),
-            creation,
-            no_op_if_exists: policy == CreatePolicy::NoOpIfExists,
-        })?;
     let evidence = evidence(
         connector,
         request.operation_id,
@@ -1219,6 +1218,24 @@ fn freeze_ordinary_create(
             before_uuid: None,
         },
     )?;
+    if connector
+        .runtime()
+        .novarocks_catalog()
+        .creates_with_snapshot()
+    {
+        return Ok(PreparedCreate::Transaction(Box::new((
+            creation, evidence, seed,
+        ))));
+    }
+    let frozen = connector
+        .runtime()
+        .novarocks_catalog()
+        .freeze_create_publication(CatalogCreatePublicationRequest {
+            operation_id: request.operation_id.to_bytes(),
+            namespace: CatalogNamespaceName::new(facts.namespace.clone()),
+            creation,
+            no_op_if_exists: policy == CreatePolicy::NoOpIfExists,
+        })?;
     Ok(PreparedCreate::Mutation(Box::new((
         frozen,
         evidence,
@@ -1241,7 +1258,15 @@ async fn prepare_ordinary_create<R: CreateCatalogReads>(
             async {
                 let mut facts = reads.preflight().await?;
                 let target = CatalogTableName::new(facts.namespace.clone(), facts.name.clone());
-                let exists = reads.table_exists(target, request.context.clone()).await?;
+                let ConnectorCatalogMutationOperation::CreateTable { replacement, .. } = &request.operation else {
+                    unreachable!("CREATE preparation requires its original operation")
+                };
+                let transactional = connector.runtime().novarocks_catalog().creates_with_snapshot();
+                if !transactional && replacement.is_some() {
+                    return Err(unsupported("Catalog does not support atomic replacement").into());
+                }
+                let replacing = matches!(replacement, Some(novarocks_connector_api::connector::ConnectorReplacementTarget::Existing { .. }));
+                let exists = !replacing && reads.table_exists(target, request.context.clone()).await?;
                 request.context.check_active()?;
                 if exists {
                     return if policy == CreatePolicy::NoOpIfExists {
@@ -1256,6 +1281,9 @@ async fn prepare_ordinary_create<R: CreateCatalogReads>(
                 }
                 if let Some(refusal) = facts.json_refusal.take() {
                     return Err(refusal.into_error().into());
+                }
+                if transactional {
+                    return reads.freeze(facts).await;
                 }
                 let target = CatalogTableName::new(facts.namespace.clone(), facts.name.clone());
                 facts.properties.location = reads
@@ -1307,6 +1335,24 @@ fn execute_create_table(
             receipt: *receipt,
             finalization: ExternalMutationFinalization::Complete,
         }),
+        Ok(PreparedCreate::Transaction(prepared)) => {
+            let runtime = connector.runtime().resources().catalog_runtime();
+            let mut journal = crate::commit::attempt::observation::PublicationJournal::for_runtime(
+                crate::commit::model::OperationToken::from_mutation(request.operation_id),
+                runtime,
+            );
+            let result = runtime.block_on(super::staged_create::publish_definition(
+                connector.runtime(),
+                request,
+                *prepared,
+                &mut journal,
+                None,
+            ));
+            match result {
+                Ok(result) => result,
+                Err(message) => Ok(journal.catalog_bridge_failure(message.to_string())),
+            }
+        }
         Ok(PreparedCreate::Mutation(prepared)) => {
             let (frozen, evidence, receipts) = *prepared;
             let outcome = execute_catalog_publication_with_receipts(
@@ -2285,6 +2331,7 @@ fn prepare_schema_change(
     table: &ConnectorTableIdentity,
     loaded: &crate::iceberg::table::Table,
     changes: &[ConnectorSchemaChange],
+    condition: novarocks_connector_types::ColumnCondition,
     context: &ConnectorRequestContext,
 ) -> Result<crate::commit::staging::PreparedChange, ConnectorError> {
     let [change] = changes else {
@@ -2297,6 +2344,9 @@ fn prepare_schema_change(
     // Reserved lineage columns are an engine contract rather than observed
     // schema fields, so reject them before any lookup can report them absent.
     reject_reserved_schema_change(change)?;
+    if skip_conditional_change(metadata, change, condition)? {
+        return Ok(crate::commit::staging::PreparedChange::default());
+    }
     validate_json_schema_definition(metadata.current_schema(), table, change)?;
     if let ConnectorSchemaChange::DropColumn { path } = change {
         let dropped_id = find_field_id(metadata.current_schema().as_struct().fields(), path)?;
@@ -2796,10 +2846,7 @@ fn find_field_id(
     let mut fields = fields.to_vec();
     let mut found_id = None;
     for (index, segment) in path.segments.iter().enumerate() {
-        let field = fields
-            .iter()
-            .find(|field| field.name.eq_ignore_ascii_case(segment))
-            .ok_or_else(|| not_found(format!("Iceberg column `{segment}` does not exist")))?;
+        let field = &fields[field_index(&fields, segment)?];
         found_id = Some(field.id);
         if index + 1 < path.segments.len() {
             fields = composite_children(field.field_type.as_ref())?;
@@ -2808,11 +2855,61 @@ fn find_field_id(
     found_id.ok_or_else(|| invalid("Iceberg column path is empty"))
 }
 
-fn field_index(fields: &[Arc<NestedField>], name: &str) -> Result<usize, ConnectorError> {
-    fields
+fn optional_field_index(
+    fields: &[Arc<NestedField>],
+    name: &str,
+) -> Result<Option<usize>, ConnectorError> {
+    let mut matches = fields
         .iter()
-        .position(|field| field.name.eq_ignore_ascii_case(name))
+        .enumerate()
+        .filter(|(_, field)| field.name.eq_ignore_ascii_case(name));
+    let index = matches.next().map(|(i, _)| i);
+    if matches.next().is_some() {
+        return Err(invalid(format!("Ambiguous Iceberg column `{name}`")));
+    }
+    Ok(index)
+}
+
+fn field_index(fields: &[Arc<NestedField>], name: &str) -> Result<usize, ConnectorError> {
+    optional_field_index(fields, name)?
         .ok_or_else(|| not_found(format!("Iceberg column `{name}` does not exist")))
+}
+
+/// Resolve the parent before applying a condition to its leaf. A bad parent
+/// or an ambiguous name cannot turn into a successful no-op.
+fn skip_conditional_change(
+    metadata: &crate::iceberg::spec::TableMetadata,
+    change: &ConnectorSchemaChange,
+    condition: novarocks_connector_types::ColumnCondition,
+) -> Result<bool, ConnectorError> {
+    use novarocks_connector_types::ColumnCondition;
+    let (parent, name) = match (condition, change) {
+        (ColumnCondition::Unconditional, _) => return Ok(false),
+        (
+            ColumnCondition::IfExists,
+            ConnectorSchemaChange::DropColumn { path }
+            | ConnectorSchemaChange::RenameColumn { path, .. },
+        ) => split_path(path)?,
+        (ColumnCondition::IfNotExists, ConnectorSchemaChange::AddColumn { parent, column, .. }) => {
+            (parent.segments.as_slice(), column.name.as_ref())
+        }
+        _ => return Err(invalid("Invalid Iceberg column condition")),
+    };
+    let mut fields = metadata.current_schema().as_struct().fields().to_vec();
+    for segment in parent {
+        let selected = field_index(&fields, segment)?;
+        fields = composite_children(&fields[selected].field_type)?;
+    }
+    let exists = optional_field_index(&fields, name)?.is_some();
+    if let ConnectorSchemaChange::AddColumn { column, .. } = change {
+        if exists {
+            // Check the declaration without allocating IDs in the real table.
+            let mut next = 2;
+            super::type_mapping::column_field(1, column, metadata.format_version(), &mut next)?;
+        }
+        return Ok(exists);
+    }
+    Ok(!exists)
 }
 
 fn validate_new_column_name(fields: &[Arc<NestedField>], name: &str) -> Result<(), ConnectorError> {
@@ -3659,6 +3756,24 @@ async fn reconcile_glue_alter(
     Ok(journal.catalog_entry_outcome(entry))
 }
 
+fn create_snapshot_probe(
+    target: &IcebergMutationEvidenceTarget,
+    descriptor: &crate::commit::publication_descriptor::PublicationDescriptor,
+    evidence: &ExternalMutationEvidence,
+) -> bool {
+    use crate::commit::publication_descriptor::{AttributionPlan, CTAS_OPERATION_MARKER};
+    evidence.operation_kind() == "create-table"
+        && matches!(
+            target,
+            IcebergMutationEvidenceTarget::Table {
+                should_exist: true,
+                ..
+            }
+        )
+        && matches!(&descriptor.attribution,AttributionPlan::Snapshot{marker_key,marker_value,..}
+        if marker_key==CTAS_OPERATION_MARKER && marker_value==&uuid::Uuid::from_bytes(evidence.operation_id().to_bytes()).to_string())
+}
+
 fn reconcile_evidence(
     connector: &IcebergMetadata,
     target: IcebergMutationEvidenceTarget,
@@ -3717,6 +3832,24 @@ fn reconcile_evidence(
     }
     let fresh = context.clone().after_external_effect();
     let probe = || -> Result<Option<Observation>, ConnectorError> {
+        if let IcebergMutationEvidenceTarget::Table {
+            namespace, table, ..
+        } = &target
+            && create_snapshot_probe(&target, &descriptor, &evidence)
+        {
+            let observed = connector
+                .runtime()
+                .observe_table_for_request_with_snapshots(
+                    namespace,
+                    table,
+                    &fresh,
+                    crate::catalog::SnapshotLoading::All,
+                )
+                .map_err(unavailable)?;
+            return Ok(descriptor
+                .attribution
+                .observe_table_metadata(observed.table.metadata()));
+        }
         match (&target, &descriptor.attribution) {
             (
                 IcebergMutationEvidenceTarget::ViewOperation {
@@ -4222,6 +4355,7 @@ mod tests {
             ),
             (
                 ConnectorCatalogMutationOperation::AlterSchema {
+                    column_condition: novarocks_connector_types::ColumnCondition::Unconditional,
                     table: table.clone(),
                     changes: Vec::new(),
                 },
@@ -6288,6 +6422,7 @@ mod tests {
             connector,
             &table,
             &[ConnectorColumnDefinition {
+                comment: None,
                 name: "id".into(),
                 data_type: ConnectorDataType::BigInt,
                 nullable: false,
@@ -6378,6 +6513,7 @@ mod tests {
                 incarnation: connector.incarnation(),
             },
             operation: ConnectorCatalogMutationOperation::CreateTable {
+                replacement: None,
                 table: table.clone(),
                 columns: columns.to_vec(),
                 comment: None,
@@ -6410,12 +6546,14 @@ mod tests {
                 incarnation: connector.incarnation(),
             },
             operation: ConnectorCatalogMutationOperation::CreateTable {
+                replacement: None,
                 table: ConnectorTableIdentity {
                     catalog_name: connector.descriptor().catalog_name.clone(),
                     namespace: "atomic".into(),
                     table: "events".into(),
                 },
                 columns: vec![ConnectorColumnDefinition {
+                    comment: None,
                     name: "id".into(),
                     data_type: ConnectorDataType::BigInt,
                     nullable: false,
@@ -6429,11 +6567,26 @@ mod tests {
         }
     }
 
+    fn publication_counts(
+        fixture: &crate::testkit::rest_catalog::RestTestCatalog,
+        table: &crate::iceberg::table::Table,
+    ) -> (usize, usize) {
+        let namespace = table.identifier().namespace().join("%1F");
+        let path = format!(
+            "/v1/namespaces/{namespace}/tables/{}",
+            table.identifier().name()
+        );
+        (
+            metadata_file_count(table.metadata().location()),
+            fixture.requests_to("POST", &path).len(),
+        )
+    }
+
     fn assert_one_rest_metadata_publication(
         fixture: &crate::testkit::rest_catalog::RestTestCatalog,
         before: &crate::iceberg::table::Table,
         after: &crate::iceberg::table::Table,
-        before_count: usize,
+        before_count: (usize, usize),
     ) {
         let previous = before.metadata_location().unwrap();
         let published = after.metadata_location().unwrap();
@@ -6448,15 +6601,9 @@ mod tests {
             previous
         );
         assert_eq!(
-            metadata_file_count(after.metadata().location()),
-            before_count + 1
+            publication_counts(fixture, after),
+            (before_count.0 + 1, before_count.1 + 1)
         );
-        let namespace = after.identifier().namespace().join("%1F");
-        let path = format!(
-            "/v1/namespaces/{namespace}/tables/{}",
-            after.identifier().name()
-        );
-        assert_eq!(fixture.requests_to("POST", &path).len(), 1);
     }
 
     fn metadata_file_count(table_location: &str) -> usize {
@@ -6715,6 +6862,7 @@ mod tests {
             };
             let operation = match kind {
                 "schema" => ConnectorCatalogMutationOperation::AlterSchema {
+                    column_condition: novarocks_connector_types::ColumnCondition::Unconditional,
                     table,
                     changes: vec![schema_change()],
                 },
@@ -7543,7 +7691,7 @@ mod tests {
             .observe_table_for_request(&table.namespace, &table.table, &context())
             .unwrap();
         let property = "read.split.target-size";
-        let before_count = metadata_file_count(before.table.metadata().location());
+        let before_count = publication_counts(&warehouse, &before.table);
         assert_ne!(
             before
                 .table
@@ -7656,6 +7804,7 @@ mod tests {
             &connector,
             &table,
             &[ConnectorColumnDefinition {
+                comment: None,
                 name: "id".into(),
                 data_type: ConnectorDataType::BigInt,
                 nullable: true,
@@ -7671,7 +7820,7 @@ mod tests {
             .observe_table_for_request("typed", "events", &context())
             .unwrap();
         let original = initial.table.metadata();
-        let before_count = metadata_file_count(initial.table.metadata().location());
+        let before_count = publication_counts(&warehouse, &initial.table);
         assert_eq!(original.format_version(), FormatVersion::V1);
         assert_eq!(original.default_partition_spec().fields()[0].name, "id");
         let request = ConnectorCatalogMutationRequest {
@@ -7749,6 +7898,7 @@ mod tests {
             &connector,
             &table,
             &[ConnectorColumnDefinition {
+                comment: None,
                 name: "id".into(),
                 data_type: ConnectorDataType::BigInt,
                 nullable: true,
@@ -7766,6 +7916,7 @@ mod tests {
         let original_uuid = initial.table.metadata().uuid();
         let operations = [
             ConnectorCatalogMutationOperation::AlterSchema {
+                column_condition: novarocks_connector_types::ColumnCondition::Unconditional,
                 table: table.clone(),
                 changes: vec![ConnectorSchemaChange::RenameColumn {
                     path: ConnectorColumnPath {
@@ -8013,6 +8164,7 @@ mod tests {
             &connector,
             &table,
             &[ConnectorColumnDefinition {
+                comment: None,
                 name: "id".into(),
                 data_type: ConnectorDataType::BigInt,
                 nullable: false,
@@ -8094,6 +8246,7 @@ mod tests {
         let change = ConnectorSchemaChange::AddColumn {
             parent: ConnectorColumnPath { segments: vec![] },
             column: ConnectorColumnDefinition {
+                comment: None,
                 name: "name".into(),
                 data_type: ConnectorDataType::String,
                 nullable: true,
@@ -8140,6 +8293,7 @@ mod tests {
                     incarnation: connector.incarnation(),
                 },
                 operation: ConnectorCatalogMutationOperation::AlterSchema {
+                    column_condition: novarocks_connector_types::ColumnCondition::Unconditional,
                     table,
                     changes: vec![change],
                 },
@@ -8921,6 +9075,7 @@ mod tests {
             &ConnectorSchemaChange::AddColumn {
                 parent: ConnectorColumnPath { segments: vec![] },
                 column: ConnectorColumnDefinition {
+                    comment: None,
                     name: "renamed".into(),
                     data_type: ConnectorDataType::Int,
                     nullable: true,
@@ -9021,6 +9176,7 @@ mod tests {
             table: "fresh".into(),
         };
         let column = |name: &str, data_type| ConnectorColumnDefinition {
+            comment: None,
             name: name.into(),
             data_type,
             nullable: true,
@@ -9093,6 +9249,7 @@ mod tests {
             &connector,
             &table,
             &[ConnectorColumnDefinition {
+                comment: None,
                 name: "t".into(),
                 data_type: ConnectorDataType::TinyInt,
                 nullable: true,
@@ -9115,6 +9272,7 @@ mod tests {
                 incarnation: connector.incarnation(),
             },
             operation: ConnectorCatalogMutationOperation::AlterSchema {
+                column_condition: novarocks_connector_types::ColumnCondition::Unconditional,
                 table: table.clone(),
                 changes: vec![ConnectorSchemaChange::ModifyColumn {
                     path: ConnectorColumnPath {
@@ -9172,6 +9330,7 @@ mod tests {
                 &connector,
                 &table,
                 &[ConnectorColumnDefinition {
+                    comment: None,
                     name: "id".into(),
                     data_type: ConnectorDataType::BigInt,
                     nullable: false,
@@ -9231,10 +9390,12 @@ mod tests {
                 properties: partitioning_property(&["id", "bucket(id, 4)"]),
             },
             ConnectorCatalogMutationOperation::AlterSchema {
+                column_condition: novarocks_connector_types::ColumnCondition::Unconditional,
                 table: table.clone(),
                 changes: vec![ConnectorSchemaChange::AddColumn {
                     parent: ConnectorColumnPath { segments: vec![] },
                     column: ConnectorColumnDefinition {
+                        comment: None,
                         name: "extra".into(),
                         data_type: ConnectorDataType::Int,
                         nullable: true,
@@ -9407,6 +9568,7 @@ mod tests {
             name: "payload".into(),
             data_type,
             nullable: true,
+            comment: None,
             default: None,
         }
     }
@@ -9522,6 +9684,7 @@ mod tests {
                 unreachable!();
             };
             request.operation = ConnectorCatalogMutationOperation::AlterSchema {
+                column_condition: novarocks_connector_types::ColumnCondition::Unconditional,
                 table,
                 changes: vec![change],
             };
@@ -9531,6 +9694,7 @@ mod tests {
             alter(ConnectorSchemaChange::AddColumn {
                 parent: ConnectorColumnPath { segments: parent },
                 column: ConnectorColumnDefinition {
+                    comment: None,
                     name: name.into(),
                     data_type: json.clone(),
                     nullable: true,
@@ -9629,6 +9793,7 @@ mod tests {
                 };
             }
             ConnectorColumnDefinition {
+                comment: None,
                 name: "deep".into(),
                 data_type,
                 nullable: true,
@@ -9882,6 +10047,7 @@ mod tests {
                 CreatePolicy::FailIfExists,
             );
             request.operation = ConnectorCatalogMutationOperation::AlterSchema {
+                column_condition: novarocks_connector_types::ColumnCondition::Unconditional,
                 table: ConnectorTableIdentity {
                     catalog_name: connector.descriptor().catalog_name.clone(),
                     namespace: "atomic".into(),
@@ -10079,7 +10245,7 @@ mod tests {
             .load_table(&table.namespace, &table.table)
             .unwrap();
 
-        let before_count = metadata_file_count(before.table.metadata().location());
+        let before_count = publication_counts(&warehouse, &before.table);
         let rejected = ConnectorCatalogMutationReceiving::new();
         executor
             .block_on(lease.execute_async_in(
@@ -10138,8 +10304,15 @@ mod tests {
             metadata.properties().get(property).map(String::as_str),
             Some("16777216")
         );
-        assert_eq!(metadata.snapshots().len(), 1);
+        assert_eq!(
+            metadata.snapshots().len(),
+            before.table.metadata().snapshots().len() + 1
+        );
         let selected = metadata.current_snapshot().unwrap();
+        assert_eq!(
+            selected.parent_snapshot_id(),
+            before.table.metadata().current_snapshot_id()
+        );
         let observed =
             crate::document_storage::keyed::view::parse_properties(metadata.properties()).unwrap();
         assert_eq!(
@@ -10204,7 +10377,7 @@ mod tests {
                 .unwrap()
                 .summary()
                 .operation,
-            Operation::Append
+            Operation::Replace
         );
         let late = keyed_channel_request(&connector, &table, keyed_configuration_change());
         let next = keyed_channel_request(&connector, &table, keyed_configuration_change());
@@ -10250,7 +10423,7 @@ mod tests {
                 .metadata()
                 .snapshots()
                 .len(),
-            2
+            3
         );
     }
 
@@ -10384,7 +10557,9 @@ mod tests {
                 context: context(),
             })
             .unwrap();
-        assert!(full.snapshots.is_empty());
+        let creation = loaded.table.metadata().current_snapshot_id().unwrap();
+        assert_eq!(full.snapshots.len(), 1);
+        assert_eq!(full.snapshots[0].snapshot_id, creation);
         let request = keyed_channel_request(
             &connector,
             &table,
@@ -10402,7 +10577,11 @@ mod tests {
             .load_table(&table.namespace, &table.table)
             .unwrap();
         assert!(!loaded.table.metadata().properties().contains_key(&key));
-        assert_eq!(loaded.table.metadata().snapshots().len(), 0);
+        assert_eq!(loaded.table.metadata().snapshots().len(), 1);
+        assert_eq!(
+            loaded.table.metadata().current_snapshot_id(),
+            Some(creation)
+        );
     }
 
     #[test]
@@ -10651,7 +10830,7 @@ mod tests {
                 .unwrap()
                 .summary()
                 .operation,
-            Operation::Append
+            Operation::Replace
         );
         assert!(
             receiving
@@ -10683,7 +10862,7 @@ mod tests {
                 .metadata()
                 .snapshots()
                 .len(),
-            1
+            2
         );
 
         let late = keyed_channel_request(&connector, &table, keyed_configuration_change());
@@ -10751,7 +10930,7 @@ mod tests {
                 .metadata()
                 .snapshots()
                 .len(),
-            2
+            3
         );
     }
 
@@ -11955,6 +12134,7 @@ mod tests {
                 &connector,
                 &table,
                 &[ConnectorColumnDefinition {
+                    comment: None,
                     name: "id".into(),
                     data_type: ConnectorDataType::BigInt,
                     nullable: false,
@@ -13553,6 +13733,7 @@ mod tests {
             table: "t".into(),
         };
         let column = ConnectorColumnDefinition {
+            comment: None,
             name: "id".into(),
             data_type: ConnectorDataType::Int,
             nullable: false,

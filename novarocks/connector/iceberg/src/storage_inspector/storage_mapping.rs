@@ -336,6 +336,7 @@ mod tests {
         ]
         .into_iter()
         .map(|(name, data_type)| ConnectorColumnDefinition {
+            comment: None,
             name: name.into(),
             data_type,
             nullable: false,

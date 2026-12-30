@@ -51,20 +51,12 @@ SELECT count(*) AS changed_files FROM old_files b FULL JOIN (
 WHERE a.file_path IS NULL OR b.file_path IS NULL;
 
 -- query 7
--- @only_trino=true
+SET SESSION ice_rest.collect_extended_statistics_on_write = false;
+
+-- query 8
 DROP TABLE old_files;
 DROP TABLE events;
 CREATE TABLE events (id INT, occurred_on DATE) WITH (format_version = 3);
-INSERT INTO events VALUES (1, DATE '2000-02-29'), (2, DATE '1969-12-31'), (3, NULL);
-CREATE TABLE old_files AS
-SELECT r.snapshot_id, f.file_path FROM "events$refs" r CROSS JOIN "events$files" f
-WHERE r.name = 'main' AND f.content = 0;
-
--- query 8
--- @skip_trino=The statistics_collect_on_write table property disables write statistics on NovaRocks.
-DROP TABLE old_files;
-DROP TABLE events;
-CREATE TABLE events (id INT, occurred_on DATE) WITH (format_version = 3, statistics_collect_on_write = false);
 INSERT INTO events VALUES (1, DATE '2000-02-29'), (2, DATE '1969-12-31'), (3, NULL);
 CREATE TABLE old_files AS
 SELECT r.snapshot_id, f.file_path FROM "events$refs" r CROSS JOIN "events$files" f
@@ -108,20 +100,11 @@ SELECT count(*) AS lost_files FROM old_files b LEFT JOIN "events$files" f ON b.f
 WHERE f.file_path IS NULL;
 
 -- query 17
--- @only_trino=true
 DROP TABLE old_files;
 DROP TABLE events;
-CREATE TABLE events (id INT, occurred_on DATE) WITH (format_version = 3);
-INSERT INTO events VALUES (1, DATE '2000-02-29'), (2, DATE '1969-12-31'), (3, NULL);
-CREATE TABLE old_files AS
-SELECT r.snapshot_id, f.file_path FROM "events$refs" r CROSS JOIN "events$files" f
-WHERE r.name = 'main' AND f.content = 0;
 
 -- query 18
--- @skip_trino=The statistics_collect_on_write table property disables write statistics on NovaRocks.
-DROP TABLE old_files;
-DROP TABLE events;
-CREATE TABLE events (id INT, occurred_on DATE) WITH (format_version = 3, statistics_collect_on_write = false);
+CREATE TABLE events (id INT, occurred_on DATE) WITH (format_version = 3);
 INSERT INTO events VALUES (1, DATE '2000-02-29'), (2, DATE '1969-12-31'), (3, NULL);
 CREATE TABLE old_files AS
 SELECT r.snapshot_id, f.file_path FROM "events$refs" r CROSS JOIN "events$files" f
@@ -165,6 +148,7 @@ SELECT count(*) AS lost_files FROM old_files b LEFT JOIN "events$files" f ON b.f
 WHERE f.file_path IS NULL;
 
 -- query 27
+RESET SESSION ice_rest.collect_extended_statistics_on_write;
 DROP TABLE old_files;
 DROP TABLE events;
 CREATE TABLE events (id INT, occurred_on DATE) WITH (format_version = 3, partitioning = ARRAY['day(occurred_on)']);

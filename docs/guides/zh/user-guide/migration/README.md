@@ -71,7 +71,7 @@ SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x ASC NULLS LAST;
 | 直接展开 MAP | 参数须为数组 | 映射先转 `map_entries`，见[集合示例](../functions/collections.md) |
 | `json_extract_scalar`、`json_extract` | 分别返回 VARCHAR 与 JSON | 按[路径与结果类型](results.md#json_extract-和-json_extract_scalar)选择标量提取或子文档，需整数时再看 JSON_VALUE |
 | `EXPLAIN (TYPE IO)`、`TYPE VALIDATE`、`FORMAT JSON` | 对 SELECT 的这些选项返回 NOT_SUPPORTED | 先看文本计划和实际扫描指标，依赖 JSON 结构的工具需要单独适配 |
-| 用 CREATE OR REPLACE TABLE 替换表 | 返回 NOT_SUPPORTED，CTAS 也一样 | 建新表，校验内容与依赖后再安排切换。分步操作不提供原子替换。 |
+| 用 CREATE OR REPLACE TABLE 替换表 | 已有 Iceberg V2、V3 表支持原址替换和[自读 CTAS](../sql-statements/create-table-as.md#用查询替换已有表) | 新根没有父快照。核对旧历史和下游基线。 |
 | 在 HMS 连接中写数据 | HMS 仅提供只读兼容访问 | 使用可写的 REST Catalog，按节点部署凭据。 |
 | 在 V2 上 UPDATE、MERGE | 可写主分支 | 保持 V2，先核对下游对位置删除的支持。命名分支写入和行血缘另查 [Iceberg 表格式](../connectors/iceberg/README.md) |
 | UPDATE … FROM | 在 FROM 处报语法错误 | 使用已支持的 [MERGE 来源](../connectors/iceberg/dml.md#-merge-into)，保证同一目标行只有一个匹配。 |
