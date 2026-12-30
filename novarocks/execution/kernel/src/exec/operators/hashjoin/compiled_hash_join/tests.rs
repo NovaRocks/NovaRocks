@@ -480,11 +480,16 @@ fn a_paused_group_stays_with_the_probe_that_claimed_it() {
     );
     assert_eq!(open.marked(9).iter().filter(|marked| **marked).count(), 1);
     let error = open.runtime.error_state();
+    // The end of its input does not end the first probe before its group.
+    let mut first = TestDriver::with_pages(open.probes[0].as_mut(), error.clone(), pages(2));
+    first.signal_eos().unwrap();
+    let step = first.drive().unwrap();
+    assert!(matches!(step.next, NextStep::Runnable));
+    assert!(!open.marked(9).into_iter().all(|marked| marked));
     let mut first = TestDriver::with_pages(open.probes[0].as_mut(), error, pages(2));
-    first
-        .signal_eos()
-        .expect_err("the open group still owes marks");
-    open.close(ExitReason::Failed);
+    assert!(first.collect_until_finished().unwrap().is_empty());
+    assert!(open.marked(9).into_iter().all(|marked| marked));
+    open.close(ExitReason::Finished);
 
     let mut open = open_group();
     let error = open.runtime.error_state();
