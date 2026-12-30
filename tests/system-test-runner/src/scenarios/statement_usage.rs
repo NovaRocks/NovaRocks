@@ -186,12 +186,12 @@ fn sample(line: &str) -> Result<(Task<'_>, &str, u64, Sample)> {
     ))
 }
 
+/// Totals by marker key, for each execution and stage.
+pub(super) type StageWork = BTreeMap<(String, u32), BTreeMap<&'static str, u64>>;
+
 /// What the accepted samples say of each stage of one statement. The keys are
 /// those of the markers, and a stage holds only what its Tasks reported.
-pub(super) fn stage_work(
-    log: &str,
-    token: &str,
-) -> Result<BTreeMap<(String, u32), BTreeMap<&'static str, u64>>> {
+pub(super) fn stage_work(log: &str, token: &str) -> Result<StageWork> {
     let mut tasks = BTreeMap::<Task<'_>, Latest>::new();
     for line in accepted(log) {
         if field(line, "token")? == token {

@@ -310,13 +310,12 @@ impl Run {
                 let log = context.handle().be_stdout_contents(backend, usize::MAX)?;
                 last = last.or_else(|| {
                     log.lines()
-                        .filter(|line| {
+                        .rfind(|line| {
                             let words = line.split_ascii_whitespace().collect::<Vec<_>>();
                             line.contains(novarocks_observation_markers::TASK_USAGE_SAMPLED)
                                 && identity.iter().all(|key| words.contains(&key.as_str()))
                                 && !words.contains(&"source=running")
                         })
-                        .next_back()
                         .map(str::to_owned)
                 });
             }

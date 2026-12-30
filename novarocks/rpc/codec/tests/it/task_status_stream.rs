@@ -249,7 +249,7 @@ fn blocked_driver_facts_keep_their_presence_in_statuses_and_stop_receipts() {
 fn execution_measurements_keep_their_presence_in_statuses_and_stop_receipts() {
     let (_, task) = node_execution_and_task();
     let full = TaskExecutionCounters {
-        scheduled_nanos: Some(u64::MAX - 0),
+        scheduled_nanos: Some(u64::MAX),
         physical_input_read_nanos: Some(u64::MAX - 1),
         physical_input_rows: Some(u64::MAX - 2),
         internal_network_input_rows: Some(u64::MAX - 3),

@@ -24,6 +24,13 @@ use super::{
 };
 use crate::catalog::PlannerTableProvider;
 
+/// The columns, the reads to authorize and the references of a view definition.
+pub type SqlViewDefinitionAnalysis = (
+    Box<[crate::catalog::SqlViewColumn]>,
+    Vec<super::AccessRecord>,
+    super::StatementReferences,
+);
+
 /// The original SQL prepass declares every SchemaOnly observation. This source
 /// contains no application provider, loader, callback or execution authority.
 pub struct SqlCapturedCatalogPreparation {
@@ -404,14 +411,7 @@ impl SqlCapturedCatalogPreparation {
         sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
         policy: super::ConstantValidation,
         statement_session: Option<&crate::sql_mode::StatementSessionEnvironment>,
-    ) -> Result<
-        (
-            Box<[crate::catalog::SqlViewColumn]>,
-            Vec<super::AccessRecord>,
-            super::StatementReferences,
-        ),
-        SqlCompileError,
-    > {
+    ) -> Result<SqlViewDefinitionAnalysis, SqlCompileError> {
         let database = self.catalog.definition_database()?;
         self.control.check()?;
         let catalog = self.catalog.completed_catalog()?;

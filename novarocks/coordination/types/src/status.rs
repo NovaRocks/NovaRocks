@@ -156,6 +156,10 @@ pub fn classify_observed_task_transition(
 /// The original graph supplies the expected contributors. A terminal status alone
 /// does not discharge a contributor's actual-stop counters.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "final counters are passed once per stopped Task as a by-value snapshot"
+)]
 pub enum CounterObservation {
     Expected(std::sync::Arc<[TaskIdentity]>),
     Stopped(novarocks_execution_types::TaskFinalCounters),

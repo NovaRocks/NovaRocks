@@ -231,6 +231,10 @@ pub enum Input {
 /// The operation in an apply result is the local request token. Repeated
 /// RPCs with the same wire operation ID have distinct waiting slots.
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a published Task status moves by value into the host that applies the effect"
+)]
 pub enum Effect {
     Reply(NodeExecutionRequestSettlement),
     HeaderDecided {

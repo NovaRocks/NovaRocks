@@ -86,7 +86,9 @@ pub use crate::planner::distributed::build::{
 pub use crate::planner::distributed::build::{
     PackageSemanticsError, check_pure_call_definitions_observed,
 };
-pub use captured_catalog::{SqlCapturedCatalog, SqlCapturedCatalogPreparation};
+pub use captured_catalog::{
+    SqlCapturedCatalog, SqlCapturedCatalogPreparation, SqlViewDefinitionAnalysis,
+};
 #[cfg(test)]
 pub(crate) use completion_driver::{
     compile_authored_aggregate_for_test, complete_with_catalog_for_test,
