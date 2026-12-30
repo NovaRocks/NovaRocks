@@ -756,6 +756,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   从 `LocalProgram` 和本 Task 准确绑定的能力建立 pipeline；`builder.rs` 拥有共享图值。
   `build_node` 沿本地流式输入传递有限需求。算子私有的 `exec/operators/output_batch.rs` 保存已判定前缀和待交段，
   放大输出在复制前选段。见 [ADR-0370](docs/adr/ADR-0370-batch-operator-output-under-finite-demand.md)。
+  `finish_linear_aggregate` 按完整分组键在 Task 内分路，各 Driver 用私有表完成自己的组，本地选路先做 `DriverV1` 混合，
+  见 [ADR-0467](docs/adr/ADR-0467-complete-aggregate-groups-on-every-driver-of-a-task.md)。
   单父树沿受保护的 `build_node` 装配。最终图决定 driver 总数，按实际数量准备唤醒队列与 Runner 批。
   `GlobalDriverExecutor::submit` 接手整批，或把整批原样退回给执行作业。见 [ADR-0361](docs/adr/ADR-0361-assemble-local-pipelines-and-transfer-prepared-drivers.md)。
   `binding.rs` 定义 `ExchangeBindings`、`ScanBindings`，writer bindings 在 `runtime/task`。
