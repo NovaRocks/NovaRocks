@@ -101,6 +101,7 @@ impl SqlLogicalExplainCatalog {
             qualifications,
         )?
         .with_completion_limits(super::DEFAULT_COMPLETION_LIMITS)?;
+        catalog.hide_inaccessible_columns = semantics.hide_inaccessible_columns();
         if allow_fresh_mv_storage {
             catalog.allow_fresh_mv_storage();
         }

@@ -45,7 +45,7 @@ SELECT x,y,p FROM UNNEST((SELECT ARRAY[1] WHERE false), ARRAY[8,9])
 WITH ORDINALITY AS u(x,y,p) ORDER BY p;
 
 -- query 9
--- @expect_error=[query.execution.invalid_data] Data failure (reason 7:316)
+-- @expect_trino_error=SUBQUERY_MULTIPLE_ROWS,USER_ERROR
 SELECT * FROM UNNEST((SELECT a FROM (VALUES (ARRAY[1]),(ARRAY[2])) AS t(a))) AS u(x);
 
 -- query 10

@@ -119,10 +119,22 @@ impl AnalyzerContext<'_> {
             .borrow_mut()
             .access
             .mv_policy_site(occurrence, site);
-        if site.expressions.is_empty() {
-            return Ok((relation, scope));
+        let (relation, scope) = if site.expressions.is_empty() {
+            (relation, scope)
+        } else {
+            self.protect_input(relation, scope.policy_fields(), site, occurrence, qualifier)?
+        };
+        if let Some(visible) = &site.wildcard_columns {
+            // After mask substitution, before relation aliases. Keep explicit
+            // references resolvable so ordinary authorization still applies.
+            for (_, name, id, _, _) in scope.iter_columns() {
+                self.check_control()?;
+                if !visible.contains(name) {
+                    self.factory.borrow_mut().inaccessible_columns.insert(*id);
+                }
+            }
         }
-        self.protect_input(relation, scope.policy_fields(), site, occurrence, qualifier)
+        Ok((relation, scope))
     }
 
     fn protect_input(

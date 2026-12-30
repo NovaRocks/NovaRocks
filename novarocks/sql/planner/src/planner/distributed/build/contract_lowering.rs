@@ -12706,6 +12706,9 @@ fn lower_row_count_assertion(
         crate::planner::payload::PlanRowCountAssertion::Eq => RowCountAssertion::Eq,
         crate::planner::payload::PlanRowCountAssertion::Ne => RowCountAssertion::Ne,
         crate::planner::payload::PlanRowCountAssertion::Lt => RowCountAssertion::Lt,
+        crate::planner::payload::PlanRowCountAssertion::ScalarSubquery => {
+            RowCountAssertion::ScalarSubquery
+        }
         crate::planner::payload::PlanRowCountAssertion::Le => RowCountAssertion::Le,
         crate::planner::payload::PlanRowCountAssertion::Gt => RowCountAssertion::Gt,
         crate::planner::payload::PlanRowCountAssertion::Ge => RowCountAssertion::Ge,

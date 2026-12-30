@@ -43,6 +43,8 @@ use crate::{
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RowAssertion {
+    /// A scalar subquery permits at most one row and owns a distinct SQL error.
+    ScalarSubquery,
     Eq,
     Ne,
     Lt,

@@ -90,6 +90,27 @@ impl PolicyReader<'_> {
                 Some(frozen) => frozen,
                 None => self.read(request).await?,
             };
+            if request.hide_inaccessible_columns {
+                let subject = match &request.context.subject {
+                    CheckSubject::Statement => &self.access.subject,
+                    CheckSubject::Explicit(subject) => subject,
+                };
+                let table = TableName::new(&request.relation.namespace, &request.relation.table);
+                let columns = novarocks_access_control::Columns::from([(
+                    table.clone(),
+                    request.columns.clone(),
+                )]);
+                let mut visible = wait_for_access(
+                    self.stop,
+                    request.span,
+                    self.access
+                        .policy
+                        .filter_columns(subject, &request.relation.catalog, columns),
+                )
+                .await?;
+                // Access filtering omits a table when no column survives.
+                policies.wildcard_columns = Some(visible.remove(&table).unwrap_or_default());
+            }
             qualify(&mut policies, request)?;
             facts.push(CatalogRelationFact::policies(need, policies));
         }

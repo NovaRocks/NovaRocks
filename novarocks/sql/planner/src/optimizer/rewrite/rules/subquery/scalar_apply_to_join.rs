@@ -30,7 +30,7 @@
 //!   ran; inner is NOT an aggregate): build a `GROUP BY corr-key` aggregate with
 //!   `count(1)` and `any_value(scalar)`, `LEFT OUTER JOIN` on the correlation,
 //!   then a `Project` that maps the Apply output column to `anyval` and adds an
-//!   internal `assert_true(cnt IS NULL OR cnt <= 1, ...)` per-group row-check.
+//!   internal `assert_scalar_subquery(cnt IS NULL OR cnt <= 1)` per-group row-check.
 
 use crate::compiler::SqlCompileError;
 use std::collections::HashSet;
@@ -354,7 +354,7 @@ fn apply_opt(
 
     // Build the output project.
     // Items: all left columns (pass-through) + anyval item (scalar output) +
-    // internal assert_true item (row-check).
+    // internal assert_scalar_subquery item (row-check).
     // Map output_column to anyval (the scalar subquery result).
     items.push(ScalarProjectItem {
         expr: scalar_result(&a, arena, results, &ctx.control_view())?,
@@ -363,7 +363,7 @@ fn apply_opt(
         expr_display: None,
     });
 
-    // Build the assert_true condition: cnt IS NULL OR cnt <= 1
+    // Build the assert_scalar_subquery condition: cnt IS NULL OR cnt <= 1
     let mut joined_cnt_output = cnt_output.clone();
     joined_cnt_output.value_type = joined_cnt_output
         .value_type
@@ -393,11 +393,10 @@ fn apply_opt(
         &ctx.control_view(),
     )?
     .expect("row-count assertion has two disjuncts");
-    let assert_expr = scalar_utils::assert_true(
+    let assert_expr = scalar_utils::assert_scalar_subquery(
         ctx.function_catalog(),
         arena,
         assert_cond,
-        "correlate scalar subquery result must 1 row",
         ctx.decimal_overflow_policy(),
         &ctx.control_view(),
     )?;
@@ -411,9 +410,9 @@ fn apply_opt(
     let project = scalar_utils::simple_project(join, items);
 
     // The assertion project item is a regular Project item. PruneProjectColumns
-    // preserves it via the assert_true carve-out: items whose expr is an
-    // assert_true FunctionCall are never dropped, even when their output_column_id
-    // is not referenced upstream. tag_required_columns also unions the assert_true
+    // preserves it via the assert_scalar_subquery carve-out: items whose expr is an
+    // assert_scalar_subquery FunctionCall are never dropped, even when their output_column_id
+    // is not referenced upstream. tag_required_columns also unions the assert_scalar_subquery
     // item's column refs (cnt) into child_needed so the count column survives
     // through the aggregate below.
 

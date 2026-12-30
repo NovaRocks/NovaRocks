@@ -2605,3 +2605,25 @@ async fn checked_inputs_use_declared_system_names_and_actual_catalog_instances()
         ]
     );
 }
+
+#[test]
+fn hide_inaccessible_columns_preserves_deployment_restrictions() {
+    for hide in [false, true] {
+        let baseline = SessionPropertyBaseline::trino_defaults()
+            .unwrap()
+            .with_hide_inaccessible_columns(hide, SessionPropertyDefaultVisibility::Public);
+        let registry =
+            SessionPropertyRegistry::with_configured_baseline(Vec::new(), baseline).unwrap();
+        let key = "hide_inaccessible_columns";
+        assert_eq!(
+            registry
+                .new_session_sql_state()
+                .sql_semantics()
+                .hide_inaccessible_columns(),
+            hide
+        );
+        assert!(registry.prepare_system_header(key, "true").is_ok());
+        assert_eq!(registry.prepare_system_header(key, "false").is_err(), hide);
+        assert!(registry.prepare_system_header(key, "1").is_err());
+    }
+}

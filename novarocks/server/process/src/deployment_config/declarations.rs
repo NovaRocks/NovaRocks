@@ -737,6 +737,8 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Minimum age of a completed query eligible for expiration";
     Server, "query.reported-rule-stats-limit", Fe, Supported(Text), Trino("10"),
         "Optimizer rules listed in the details of a query, the slowest first";
+    Server, "hide-inaccessible-columns", Fe, Supported(Boolean), Trino("false"),
+        "Hide inaccessible columns in SELECT *";
     Server, "max-recursion-depth", Fe, Supported(Text), Trino("10"),
         "Maximum permitted recursive query depth";
     Server, "join-distribution-type", Fe, Supported(Enum(&["BROADCAST", "PARTITIONED", "AUTOMATIC"])), Trino("AUTOMATIC"),

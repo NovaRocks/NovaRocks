@@ -19,6 +19,8 @@ use novarocks_local_program::SlotId;
 
 #[derive(Clone, Debug)]
 pub enum Assertion {
+    /// A scalar subquery permits at most one row and owns a distinct SQL error.
+    ScalarSubquery,
     Eq,
     Ne,
     Lt,

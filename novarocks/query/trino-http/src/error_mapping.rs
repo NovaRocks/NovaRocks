@@ -187,6 +187,7 @@ enum Code {
     DuplicateColumnOrPathName,
     MissingPathName,
     InvalidPlan,
+    SubqueryMultipleRows,
     InvalidColumnReference,
     InvalidJsonPath,
     JsonInputConversion,
@@ -316,6 +317,7 @@ impl Code {
             DuplicateColumnOrPathName => (127, "DUPLICATE_COLUMN_OR_PATH_NAME", "USER_ERROR"),
             MissingPathName => (128, "MISSING_PATH_NAME", "USER_ERROR"),
             InvalidPlan => (129, "INVALID_PLAN", "USER_ERROR"),
+            SubqueryMultipleRows => (28, "SUBQUERY_MULTIPLE_ROWS", "USER_ERROR"),
             InvalidColumnReference => (63, "INVALID_COLUMN_REFERENCE", "USER_ERROR"),
             InvalidJsonPath => (113, "INVALID_PATH", "USER_ERROR"),
             JsonInputConversion => (114, "JSON_INPUT_CONVERSION_ERROR", "USER_ERROR"),
@@ -937,6 +939,9 @@ fn row_match_message_for_code(code: &str) -> Option<&'static str> {
         MERGE_TARGET_ROW_MULTIPLE_MATCHES_MESSAGE, UPDATE_TARGET_ROW_MULTIPLE_MATCHES_MESSAGE,
     };
     match code {
+        "query.execution.subquery_multiple_rows" => {
+            Some("Scalar sub-query has returned multiple rows")
+        }
         "query.execution.merge_target_row_multiple_matches" => {
             Some(MERGE_TARGET_ROW_MULTIPLE_MATCHES_MESSAGE)
         }
@@ -1254,6 +1259,7 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.analyze.duplicate_column_or_path_name" => DuplicateColumnOrPathName,
         "sql.analyze.missing_path_name" => MissingPathName,
         "sql.analyze.invalid_plan" => InvalidPlan,
+        "query.execution.subquery_multiple_rows" => SubqueryMultipleRows,
         "sql.analyze.invalid_column_reference" => InvalidColumnReference,
         "sql.analyze.unsupported_subquery" => UnsupportedSubquery,
         "sql.analyze.numeric_out_of_range" => NumericOutOfRange,

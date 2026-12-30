@@ -33,6 +33,7 @@ query.execution.representation	Execution
 query.execution.resource_exhausted	Execution
 query.execution.resource_group_parent_has_waiters	Execution
 query.execution.resource_group_policy_conflict	Execution
+query.execution.subquery_multiple_rows	Execution
 query.execution.unexpected	Execution
 query.execution.unknown_epoch_time_zone	Execution
 query.execution.unsupported	Execution

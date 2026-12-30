@@ -1326,6 +1326,19 @@ pub(crate) fn apply_query_settings(
         10
     };
 
+    let hide_key = "hide-inaccessible-columns";
+    let hide = input.take_public(public_declaration(hide_key))?;
+    let description = "Hide inaccessible columns in SELECT *";
+    let hide_columns = if let Some(value) = &hide {
+        let enabled = parse_boolean(value.as_str())
+            .map_err(|_| invalid(input, value, "Expected true or false"))?;
+        public_record(input, hide_key, value, enabled, description);
+        enabled
+    } else {
+        public_default(input, hide_key, false, description);
+        false
+    };
+
     let filter_key = "enable-dynamic-filtering";
     let dynamic_filtering = input.take_public(public_declaration(filter_key))?;
     let filter_description = "Allow placement of dynamic filters in eligible queries";
@@ -1341,6 +1354,7 @@ pub(crate) fn apply_query_settings(
 
     let mut baseline =
         SessionPropertyBaseline::new(max_run_time, max_depth, enable_dynamic_filtering)?
+            .with_hide_inaccessible_columns(hide_columns, take_visibility(hide.as_ref()))
             .with_default_visibility(
                 take_visibility(timeout.as_ref()),
                 take_visibility(recursion.as_ref()),

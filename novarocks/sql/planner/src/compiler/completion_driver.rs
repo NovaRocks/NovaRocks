@@ -246,7 +246,7 @@ impl SqlFinalPlanCompileRequest {
             workers: OptimizerWorkerCount::UNKNOWN,
         };
 
-        let initial_catalog =
+        let mut initial_catalog =
             CatalogCompletionState::try_new_with_qualifications_and_statement_relation(
                 query,
                 &[],
@@ -258,6 +258,8 @@ impl SqlFinalPlanCompileRequest {
                 common.catalog_qualifications.clone(),
                 common.statement_relation.is_some(),
             )?;
+        initial_catalog.hide_inaccessible_columns =
+            common.session.sql_semantics.hide_inaccessible_columns();
         let step = catalog_or_analyze_step(common, initial_catalog, &control)?;
         Ok(SqlCompileRequest::pending(step, limits))
     }
