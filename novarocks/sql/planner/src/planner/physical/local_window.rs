@@ -281,9 +281,46 @@ fn visit(
         above.push(request);
         let mut streams = visit(child, width, above, work)?;
         let current = above.pop().expect("pushed window request");
-        let plan = select(call, ranking, &current, above, &mut streams, child, width)?;
+        let plan = select(
+            &call.partition_by,
+            &call.order_by,
+            ranking,
+            &current,
+            above,
+            &mut streams,
+            child,
+            width,
+        )?;
         window.local = Some(Box::new(plan));
         streams.remap(&node.output_columns, None);
+        return Ok(streams);
+    }
+    if let Kind::RowPattern(pattern) = &mut node.kind {
+        let [child] = node.children.as_mut_slice() else {
+            return Err("A row pattern requires one input".into());
+        };
+        above.push(Request {
+            keys: pattern.effective_keys.clone(),
+            ordinary: None,
+            row_number: None,
+        });
+        let mut streams = visit(child, width, above, work)?;
+        let current = above.pop().expect("pushed pattern request");
+        let spec = &pattern.spec;
+        let plan = select(
+            &spec.partition_by,
+            &spec.order_by,
+            None,
+            &current,
+            above,
+            &mut streams,
+            child,
+            width,
+        )?;
+        pattern.local = Some(Box::new(plan));
+        streams.remap(&node.output_columns, None);
+        // The operator does not claim an output order.
+        streams.ordering.clear();
         return Ok(streams);
     }
     if let [child] = node.children.as_mut_slice() {
@@ -392,7 +429,8 @@ fn take_analytic_sort(node: &mut PhysicalPlanNode) -> Result<Option<LocalSort>, 
 }
 
 fn select(
-    call: &WindowExpr,
+    partition_by: &[TypedExpr],
+    order_by: &[SortItem],
     ranking: Option<LocalSort>,
     current: &Request,
     above: &[Request],
@@ -413,7 +451,7 @@ fn select(
     } else if row_number.is_some() {
         None
     } else {
-        let (mut items, prefix) = fit_order(&call.partition_by, &call.order_by, streams);
+        let (mut items, prefix) = fit_order(partition_by, order_by, streams);
         known_prefix = u32::try_from(prefix).map_err(|_| "Window sort prefix exceeds u32")?;
         if prefix == items.len() {
             None
@@ -431,7 +469,7 @@ fn select(
                 sort: PlanSortNode {
                     for_window: true,
                     items,
-                    analytic_partition_by: call.partition_by.clone(),
+                    analytic_partition_by: partition_by.to_vec(),
                     output_columns: child.output_columns.clone(),
                     offset: None,
                     partition_limit: None,

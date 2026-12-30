@@ -1522,6 +1522,13 @@ impl fmt::Display for ValueOriginDisplay<'_> {
         use novarocks_physical_plan::ValueOrigin;
         match self.0 {
             ValueOrigin::JoinMark { node } => write!(formatter, "join-mark(n{})", node.get()),
+            ValueOrigin::RowPatternRead { node, ordinal } => {
+                write!(
+                    formatter,
+                    "pattern-read(node=n{}, ordinal={ordinal})",
+                    node.get()
+                )
+            }
             ValueOrigin::Summary { field } => {
                 write!(formatter, "summary({}: {})", field.kind(), field.name())
             }
@@ -3140,6 +3147,41 @@ condition,
                 lines.push(format_args!("{pad}  WINDOW CALL {ordinal}: {}", WindowCallDisplay { node: node.id, call }));
             }
         }
+        NodeKind::RowPattern(spec) => {
+            if let Some(value) = context.annotations.value(AnnotationSubject::Node(fragment_id, node.id), WINDOW_INPUT_KEY) {
+                lines.push(format_args!("{pad}  {value}"));
+            }
+            lines.push(format_args!(
+                "{pad}  partition-by=[{}], order-by=[{}]",
+                joined(&spec.partition_by, ", ", |key: &ValueId, formatter: &mut fmt::Formatter<'_>| {
+                    context.value_name(fragment_id, *key).fmt(formatter)
+                }),
+                joined(&spec.order_by, ", ", |key: &novarocks_physical_plan::OrderingKey, formatter: &mut fmt::Formatter<'_>| write!(
+                    formatter,
+                    "{} {} NULLS {}",
+                    context.value_name(fragment_id, key.value),
+                    sort_direction(key.direction),
+                    null_ordering(key.null_ordering)
+                ))
+            ));
+            lines.push(format_args!("{pad}  pattern={}", super::row_pattern::pattern_text(&spec.pattern, &spec.labels)));
+            for (kind, reads) in [("READ", &spec.reads), ("MEASURE", &spec.measures)] {
+                for read in reads {
+                    lines.push(format_args!(
+                        "{pad}  {kind} v{}={}",
+                        read.output.get(),
+                        super::row_pattern::NavigationText(&read.navigation, &spec.labels, context.value_name(fragment_id, read.source))
+                    ));
+                }
+            }
+            for (label, condition) in &spec.definitions {
+                lines.push(format_args!(
+                    "{pad}  DEFINE {} AS {}",
+                    spec.labels[label.index()],
+                    format_root(plan, fragment_id, fragment, node.id, *condition)
+                ));
+            }
+        }
         NodeKind::SetOp {
             kind,
             input_mappings,
@@ -3850,6 +3892,7 @@ impl fmt::Display for NodeHeaderDisplay<'_> {
             NodeKind::LocalExchange(_) => formatter.write_str("LOCAL EXCHANGE")?,
             NodeKind::RowNumber(_) => formatter.write_str("ROW NUMBER")?,
             NodeKind::Window(_) => formatter.write_str("WINDOW")?,
+            NodeKind::RowPattern(_) => formatter.write_str("ROW PATTERN")?,
             NodeKind::SetOp { kind, .. } => formatter.write_str(match kind {
                 novarocks_physical_plan::SetOperationKind::UnionAll => "UNION ALL",
                 novarocks_physical_plan::SetOperationKind::Intersect => "INTERSECT",

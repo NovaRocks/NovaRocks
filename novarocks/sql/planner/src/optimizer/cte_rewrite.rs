@@ -310,6 +310,7 @@ fn opt_expr_output_columns(
             Ok(columns)
         }
         Operator::LogicalWindow(node) => clone_columns(&node.output_columns, work),
+        Operator::LogicalRowPattern(node) => clone_columns(&node.output_columns, work),
         Operator::LogicalCTEAnchor(_) => opt_expr_output_columns(expr.child(1), scalars, work),
         Operator::LogicalCTEProduce(node) => clone_columns(&node.output_columns, work),
         Operator::LogicalCTEConsume(node) => clone_columns(&node.output_columns, work),

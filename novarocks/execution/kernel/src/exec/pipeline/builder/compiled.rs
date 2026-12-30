@@ -50,6 +50,7 @@ use crate::exec::operators::compiled_expression::RuntimeKernelControl;
 use crate::exec::operators::compiled_expression::{FilterOperatorFactory, ProjectOperatorFactory};
 use crate::exec::operators::compiled_generate_series::GenerateSeriesOperatorFactory;
 use crate::exec::operators::compiled_grouped_topn::GroupedTopNOperatorFactory;
+use crate::exec::operators::compiled_pattern::RowPatternOperatorFactory;
 use crate::exec::operators::compiled_repeat::RepeatOperatorFactory;
 use crate::exec::operators::compiled_sort::SortOperatorFactory;
 use crate::exec::operators::compiled_table_function::TableFunctionOperatorFactory;
@@ -1098,6 +1099,17 @@ fn build_recursive_node(
             let mut build = build_node(program, *input, ctx, error, ordered, prompt)?;
             check_window_stream(&build, &program.graph().nodes()[input.index()], 0)?;
             owner.push(&mut build.pipeline, Box::new(factory));
+            Ok(build)
+        }
+        ProgramNodeKind::RowPattern { input, spec } => {
+            let factory =
+                RowPatternOperatorFactory::try_new(program, id, *input, spec, Arc::clone(error))?
+                    .with_prompt(prompt);
+            let mut build = build_node(program, *input, ctx, error, ordered, prompt)?;
+            check_window_stream(&build, &program.graph().nodes()[input.index()], 0)?;
+            owner.push(&mut build.pipeline, Box::new(factory));
+            // Matches leave in scan order. No key of that order is declared.
+            build.stream.ordering.clear();
             Ok(build)
         }
         ProgramNodeKind::AssertNumRows { input, mode } => {

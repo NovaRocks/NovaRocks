@@ -290,6 +290,17 @@ pub(crate) fn try_for_each_relation_expression<E>(
         Relation::Sampled(sampled) => {
             Ok(try_for_each_relation_expression(&sampled.input, each)? && each(&sampled.filter)?)
         }
+        Relation::RowPattern(pattern) => {
+            let spec = &pattern.spec;
+            let keys = spec.order_by.iter().map(|key| &key.expr);
+            let conditions = spec.definitions.iter().map(|(_, condition)| condition);
+            for expr in spec.partition_by.iter().chain(keys).chain(conditions) {
+                if !each(expr)? {
+                    return Ok(false);
+                }
+            }
+            try_for_each_relation_expression(&pattern.input, each)
+        }
         Relation::Join(join) => {
             if let Some(condition) = &join.condition
                 && !each(condition)?

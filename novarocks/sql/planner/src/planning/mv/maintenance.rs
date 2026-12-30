@@ -300,6 +300,7 @@ fn relation_demand(
     match relation {
         Relation::Subquery { query, .. } => query_demand(query, effects),
         Relation::Sampled(sampled) => relation_demand(&sampled.input, effects),
+        Relation::RowPattern(pattern) => relation_demand(&pattern.input, effects),
         Relation::Join(join) => {
             let left = relation_demand(&join.left, effects)?;
             let right = relation_demand(&join.right, effects)?;

@@ -2164,6 +2164,9 @@ impl<'a> ContractLoweringVisitor<'a> {
             PhysicalPlanKind::GenerateSeries(series) => self.lower_generate_series(plan, series),
             PhysicalPlanKind::Repeat(repeat) => self.lower_repeat(plan, repeat),
             PhysicalPlanKind::Window(window) => self.lower_window(plan, window, parent_projects),
+            PhysicalPlanKind::RowPattern(pattern) => {
+                self.lower_row_pattern(plan, pattern, parent_projects)
+            }
             PhysicalPlanKind::TableFunction(function) => self.lower_table_function(plan, function),
             PhysicalPlanKind::Redistribute(redistribute) => {
                 self.lower_redistribute(plan, redistribute, None)
@@ -3348,35 +3351,42 @@ impl<'a> ContractLoweringVisitor<'a> {
         source: LoweredNode,
         mut write: SqlWritePlanInput,
     ) -> Result<(LoweredNode, SqlWritePlanInput), ContractLoweringError> {
-        let ConnectorWriteLayoutPreference::PartitionAffinity { inputs, recipe } =
-            &write.write_layout
-        else {
-            return Ok((source, write));
+        let (affinity, max_instances) = match &write.write_layout {
+            ConnectorWriteLayoutPreference::PartitionAffinity { inputs, recipe } => {
+                (Some((inputs, recipe)), None)
+            }
+            ConnectorWriteLayoutPreference::Spread(cap) => (None, Some(*cap)),
+            _ => return Ok((source, write)),
         };
-        require_single_copy_input("WriteLayoutKey", &source.properties)?;
+        require_single_copy_input("Writer exchange", &source.properties)?;
         let projected = self.lower_writer_projection(source, &write)?;
-        let inputs = inputs
-            .iter()
-            .map(|token| {
-                for (field, value) in write
-                    .contract
-                    .target
-                    .fields
-                    .iter()
-                    .zip(projected.output.iter())
-                {
-                    self.work.step()?;
-                    if field.token == *token {
-                        return Ok(*value);
+        let (layout_node, source_key) = if let Some((inputs, recipe)) = affinity {
+            let inputs = inputs
+                .iter()
+                .map(|token| {
+                    for (field, value) in write
+                        .contract
+                        .target
+                        .fields
+                        .iter()
+                        .zip(projected.output.iter())
+                    {
+                        self.work.step()?;
+                        if field.token == *token {
+                            return Ok(*value);
+                        }
                     }
-                }
-                Err(invalid_write(
-                    "partition-affinity token is absent from writer projection".into(),
-                ))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let (layout_node, source_key) =
-            self.lower_write_layout_key(&projected, inputs.into_boxed_slice(), recipe.clone())?;
+                    Err(invalid_write(
+                        "partition-affinity token is absent from writer projection".into(),
+                    ))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let (layout_node, source_key) =
+                self.lower_write_layout_key(&projected, inputs.into_boxed_slice(), recipe.clone())?;
+            (layout_node, Some(source_key))
+        } else {
+            (projected.node, None)
+        };
         let source_types = projected
             .output
             .iter()
@@ -3386,9 +3396,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         let writer_fragment = self.allocate_fragment()?;
         self.write_stage_placements.insert(
             writer_fragment,
-            novarocks_physical_plan::StagePlacementPolicy::Spread {
-                max_instances: None,
-            },
+            novarocks_physical_plan::StagePlacementPolicy::Spread { max_instances },
         );
         self.current_fragment = writer_fragment;
         let receiver = self.fragment_mut().reserve_node_id()?;
@@ -3405,7 +3413,16 @@ impl<'a> ContractLoweringVisitor<'a> {
             })
             .collect::<Result<Box<[_]>, ContractLoweringError>>()?;
         let output: Box<[_]> = imports.iter().map(|(_, imported)| *imported).collect();
-        let partitioning = self.write_layout_partitioning(writer_fragment, edge, source_key)?;
+        let partitioning = match source_key {
+            Some(key) => self.write_layout_partitioning(writer_fragment, edge, key)?,
+            None => EdgePartitioning {
+                source: Distribution::RoundRobin,
+                destination: Distribution::RoundRobin,
+                source_multiplicity: RowMultiplicity::SingleCopy,
+                destination_multiplicity: RowMultiplicity::SingleCopy,
+                routing_only: Box::new([]),
+            },
+        };
         self.fragment_mut().add_exchange_source(
             receiver,
             edge,
@@ -4469,7 +4486,8 @@ impl<'a> ContractLoweringVisitor<'a> {
             };
             let mut source_layout_key = None;
             let layout = match &route.requirements.layout {
-                ConnectorWriteLayoutPreference::None => {
+                ConnectorWriteLayoutPreference::None
+                | ConnectorWriteLayoutPreference::Spread(_) => {
                     novarocks_physical_plan::WriteLayoutPreference::None
                 }
                 ConnectorWriteLayoutPreference::ClusterBy(tokens) => {
@@ -9574,12 +9592,182 @@ impl<'a> ContractLoweringVisitor<'a> {
                 })?;
         let child = self.lower_window_input(child, local, &plan.children[0].stats)?;
         let layout = self.describe_window_input(&child, local)?;
-        let mut current = self.lower_window_group(
+        let current = self.lower_window_group(
             child,
             &window.window_exprs,
             &window_columns,
             local.row_number,
         )?;
+        self.publish_analytic_output(plan, current, layout, parent_projects)
+    }
+
+    /// Finds pattern matches over the same ordered partitions as a window.
+    fn lower_row_pattern(
+        &mut self,
+        plan: &PhysicalPlanNode,
+        pattern: &crate::planner::payload::PlanRowPatternNode,
+        parent_projects: bool,
+    ) -> Result<LoweredNode, ContractLoweringError> {
+        expect_children(plan, 1)?;
+        require_output_shape("RowPattern", &plan.output_columns, &pattern.output_columns)?;
+        let invalid = |detail: &str| ContractLoweringError::InvalidWindow {
+            detail: format!("row pattern {detail}"),
+        };
+        let child = self.lower_node(&plan.children[0])?;
+        let local = pattern
+            .local
+            .as_deref()
+            .ok_or_else(|| invalid("has no local plan"))?;
+        let child = self.lower_window_input(child, local, &plan.children[0].stats)?;
+        let layout = self.describe_window_input(&child, local)?;
+
+        let spec = &pattern.spec;
+        let node = self.fragment_mut().reserve_node_id()?;
+        let column = |expr: &TypedExpr| {
+            let column =
+                identity_column_ref(expr).ok_or_else(|| invalid("key is not an input column"))?;
+            child
+                .columns
+                .get(&column)
+                .copied()
+                .ok_or(ContractLoweringError::UnknownColumnReference(column))
+        };
+        let partition_by = spec
+            .partition_by
+            .iter()
+            .map(column)
+            .collect::<Result<Box<[_]>, _>>()?;
+        let order_by = spec
+            .order_by
+            .iter()
+            .map(|key| {
+                Ok(OrderingKey {
+                    value: column(&key.expr)?,
+                    direction: if key.asc {
+                        SortDirection::Ascending
+                    } else {
+                        SortDirection::Descending
+                    },
+                    null_ordering: if key.nulls_first {
+                        NullOrdering::First
+                    } else {
+                        NullOrdering::Last
+                    },
+                })
+            })
+            .collect::<Result<Box<[_]>, ContractLoweringError>>()?;
+
+        let mut visible = BTreeMap::new();
+        let reads = self.lower_pattern_reads(&spec.reads, &child, &mut visible, |ordinal| {
+            Ok(ValueOrigin::RowPatternRead {
+                node,
+                ordinal: checked_ordinal("RowPattern read", ordinal)?,
+            })
+        })?;
+        let mut definitions = Vec::with_capacity(spec.definitions.len());
+        for (label, condition) in &spec.definitions {
+            let definition = self.lower_expression(node, condition, &visible)?;
+            // A missing answer rejects the row like FALSE does.
+            let root = self.root_definition(
+                node,
+                definition,
+                EvaluationDemand::TruthOnly,
+                RootScope::Port(0),
+            )?;
+            definitions.push((*label, root));
+        }
+
+        // The node carries its complete input, hidden sort keys included.
+        let input_width = self.fragments[&self.current_fragment]
+            .construction_node(child.node)
+            .ok_or(ContractLoweringError::IdentitySpaceExhausted("node"))?
+            .output
+            .columns
+            .len();
+        let mut columns = child.columns.clone();
+        let measures =
+            self.lower_pattern_reads(&spec.measures, &child, &mut columns, |ordinal| {
+                Ok(ValueOrigin::NodeOutput {
+                    node,
+                    output_ordinal: checked_ordinal("RowPattern output", input_width + ordinal)?,
+                })
+            })?;
+        self.fragment_mut().add_row_pattern(
+            node,
+            child.node,
+            novarocks_physical_plan::RowPatternSpec {
+                partition_by,
+                order_by,
+                labels: spec
+                    .labels
+                    .iter()
+                    .map(|name| name.as_str().into())
+                    .collect(),
+                pattern: spec.pattern.clone(),
+                reads,
+                definitions: definitions.into_boxed_slice(),
+                measures,
+            },
+        )?;
+        let definition = self.fragments[&self.current_fragment]
+            .construction_node(node)
+            .expect("the row pattern was just inserted");
+        let output = definition.output.columns.clone();
+        let properties = definition.output_properties.clone();
+        let current = LoweredNode {
+            fragment: self.current_fragment,
+            node,
+            output,
+            columns,
+            properties,
+            display_names: Box::default(),
+        };
+        self.publish_analytic_output(plan, current, layout, parent_projects)
+    }
+
+    /// A read keeps its source type and admits a missing row.
+    fn lower_pattern_reads(
+        &mut self,
+        reads: &[crate::common::PatternRead],
+        child: &LoweredNode,
+        columns: &mut BTreeMap<ColumnId, ValueId>,
+        origin: impl Fn(usize) -> Result<ValueOrigin, ContractLoweringError>,
+    ) -> Result<
+        Box<[novarocks_scalar_types::RowPatternRead<ValueId, ValueId>]>,
+        ContractLoweringError,
+    > {
+        let mut lowered = Vec::with_capacity(reads.len());
+        for (ordinal, read) in reads.iter().enumerate() {
+            self.work.step()?;
+            let source = child
+                .columns
+                .get(&read.source)
+                .copied()
+                .ok_or(ContractLoweringError::UnknownColumnReference(read.source))?;
+            let ty = self
+                .value_declared_type(source)?
+                .with_nullable(true)
+                .expect("validated root NULL contract");
+            let output = self.fragment_mut().add_value(ty, origin(ordinal)?)?;
+            columns.insert(read.output, output);
+            lowered.push(novarocks_scalar_types::RowPatternRead {
+                source,
+                navigation: read.navigation.clone(),
+                output,
+            });
+        }
+        Ok(lowered.into_boxed_slice())
+    }
+
+    /// Publishes the visible columns of an operator that carries its complete
+    /// input beside the values it adds.
+    fn publish_analytic_output(
+        &mut self,
+        plan: &PhysicalPlanNode,
+        mut current: LoweredNode,
+        layout: String,
+        parent_projects: bool,
+    ) -> Result<LoweredNode, ContractLoweringError> {
         self.plan_builder.add_annotation(PlanAnnotation {
             subject: novarocks_physical_plan::AnnotationSubject::Node(
                 current.fragment,
@@ -13135,6 +13323,7 @@ fn physical_kind_name(kind: &PhysicalPlanKind) -> &'static str {
         PhysicalPlanKind::SystemTable(_) => "SystemTable",
         PhysicalPlanKind::Repeat(_) => "Repeat",
         PhysicalPlanKind::Window(_) => "Window",
+        PhysicalPlanKind::RowPattern(_) => "RowPattern",
         PhysicalPlanKind::GenerateSeries(_) => "GenerateSeries",
         PhysicalPlanKind::TableFunction(_) => "TableFunction",
         PhysicalPlanKind::AssertOneRow(_) => "AssertOneRow",

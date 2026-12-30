@@ -125,6 +125,21 @@ pub(crate) fn validate_value(
             }
         }
 
+        ValueOrigin::RowPatternRead { node, ordinal } => {
+            let read = match fragment.nodes().get(node).map(|owner| &owner.kind) {
+                Some(NodeKind::RowPattern(spec)) => usize::try_from(*ordinal)
+                    .ok()
+                    .and_then(|ordinal| spec.reads.get(ordinal)),
+                _ => None,
+            };
+            if read.is_none_or(|read| read.output != value.id) {
+                errors.push(ValidationError::new(
+                    &path,
+                    "row pattern read origin differs from its declared read",
+                ));
+            }
+        }
+
         ValueOrigin::ConnectorField { scan_node, field } => {
             match fragment.nodes().get(scan_node) {
                 Some(node) if matches!(node.kind, NodeKind::Scan { .. }) => {}
@@ -452,6 +467,13 @@ pub(crate) fn validate_node_output_closure(
                     .collect(),
             )
         }
+        NodeKind::RowPattern(spec) => Some(
+            input_columns
+                .iter()
+                .copied()
+                .chain(spec.measures.iter().map(|read| read.output))
+                .collect(),
+        ),
         NodeKind::Repeat {
             grouping_values,
             grouping_outputs,
@@ -769,6 +791,7 @@ pub(crate) fn value_origin_allowed(
         (
             NodeKind::Window(_)
             | NodeKind::RowNumber(_)
+            | NodeKind::RowPattern(_)
             | NodeKind::Values { .. }
             | NodeKind::SystemRelation { .. }
             | NodeKind::Repeat { .. }
@@ -2046,6 +2069,9 @@ pub(crate) fn validate_node_semantics(
             for item in &spec.calls {
                 validate_window_call(fragment, node, spec, item, path, errors);
             }
+        }
+        NodeKind::RowPattern(spec) => {
+            super::row_pattern::validate(fragment, node, spec, indexes, path, errors);
         }
 
         NodeKind::Repeat {

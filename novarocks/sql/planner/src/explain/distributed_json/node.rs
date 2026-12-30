@@ -296,6 +296,10 @@ impl Context<'_> {
                 self.window(desc, spec)?;
                 "Window"
             }
+            NodeKind::RowPattern(spec) => {
+                self.row_pattern(desc, spec)?;
+                "PatternRecognition"
+            }
             NodeKind::RowNumber(spec) => {
                 self.window(desc, &spec.window)?;
                 if let Some(limit) = spec.limit {

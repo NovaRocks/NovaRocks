@@ -24,14 +24,14 @@ use novarocks_functions::EvaluationCheckpoints;
 use std::cmp::Ordering;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Boundary {
+pub(in crate::exec::operators) enum Boundary {
     Partition,
     Peer,
     Same,
 }
 
 #[derive(Default)]
-pub(super) struct Stream {
+pub(in crate::exec::operators) struct Stream {
     last: Option<LastKey>,
 }
 
@@ -105,14 +105,14 @@ fn classify(
 
 /// Borrow the typed keys once per input slice being advanced. No key from
 /// a later row is inspected until the driver pays for that position.
-pub(super) struct KeyBatch<'a> {
+pub(in crate::exec::operators) struct KeyBatch<'a> {
     fields: AggregateVec<BoundKey<'a>>,
     partition_keys: usize,
     rows: usize,
 }
 
 impl<'a> KeyBatch<'a> {
-    pub(super) fn bind(
+    pub(in crate::exec::operators) fn bind(
         keys: &'a [OrderKey],
         partition_keys: usize,
         columns: &'a [ArrayRef],
@@ -139,7 +139,7 @@ impl<'a> KeyBatch<'a> {
 }
 
 impl Stream {
-    pub(super) fn at(
+    pub(in crate::exec::operators) fn at(
         &mut self,
         batch: &KeyBatch<'_>,
         row: usize,

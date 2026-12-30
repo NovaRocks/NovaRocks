@@ -71,6 +71,7 @@ pub(crate) use resolve_expr::{
 mod pivot;
 mod policy;
 mod resolve_from;
+mod row_pattern;
 mod sampling;
 pub(crate) mod table_expansion;
 mod value_conversion;
@@ -2742,6 +2743,7 @@ impl<'a> AnalyzerContext<'a> {
                 Ok(())
             }
             Relation::Sampled(sampled) => self.collect_relation_scope(&sampled.input, scope),
+            Relation::RowPattern(pattern) => self.collect_relation_scope(&pattern.input, scope),
             Relation::Join(join_rel) => {
                 let mut left = self.new_scope();
                 self.collect_relation_scope(&join_rel.left, &mut left)?;

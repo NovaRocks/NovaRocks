@@ -269,7 +269,7 @@ fn each_pure_parsed_only_statement_witness_has_its_typed_gate() {
         exercised += 1;
     }
     assert_eq!(
-        exercised, 162,
+        exercised, 161,
         "reconcile the statement gate with the grammar ledger"
     );
 }

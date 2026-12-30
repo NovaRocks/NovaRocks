@@ -4,7 +4,9 @@
     11,
     12
   ],
+  "stripe_writer": {"order_id": [11, 12, 13, 14], "old": "x", "stripe_size": 1, "batch_size": 2},
   "sha256": {
+    "buyer_stripes.orc": "adb1f1df499633377b72692fbe22dd32cef60de0f589dcad5ad83cade3209f61",
     "buyer_city.orc": "aed858eaea43f49ddc2703056375adee74fa159e496e6bca7a3a3dc450eccedd",
     "buyer_city.parquet": "a346502188223961b89af198bd50c19036e0be5f39dd799ffb539f186e570da4",
     "buyer_empty.orc": "91b285a80b93eac2ca0c90b09b8e5819a7a845ec06347ec25d93961bc50d27be",
@@ -39,6 +41,10 @@
     null
   ],
   "tables": {
+    "stripes": {"input": "stripes", "schemas": [
+      {"type": "struct", "schema-id": 0, "fields": [{"id": 1, "name": "order_id", "required": false, "type": "long"}, {"id": 2, "name": "old", "required": false, "type": "string"}]},
+      {"type": "struct", "schema-id": 1, "fields": [{"id": 1, "name": "order_id", "required": false, "type": "long"}, {"id": 3, "name": "buyer", "required": false, "type": {"type": "struct", "fields": [{"id": 4, "name": "tier", "required": false, "type": "int", "initial-default": 1, "write-default": 2}]}, "initial-default": {}}]}
+    ]},
     "absent": {"input": "missing", "schemas": [
       {"type": "struct", "schema-id": 0, "fields": [{"id": 1, "name": "order_id", "required": false, "type": "long"}]},
       {"type": "struct", "schema-id": 1, "fields": [{"id": 1, "name": "order_id", "required": false, "type": "long"}, {"id": 2, "name": "buyer", "required": false, "type": {"type": "struct", "fields": [{"id": 4, "name": "tier", "required": false, "type": "int", "initial-default": 1, "write-default": 2}]}}]}

@@ -80,6 +80,7 @@ fn query_pipeline_uses_expected_stage_order_and_rules() {
             "PruneLimitColumns",
             "PruneProjectColumns",
             "PruneRepeatColumns",
+            "PruneRowPatternColumns",
             "PruneScanColumns",
             "PruneSortColumns",
             "PruneSystemTableColumns",

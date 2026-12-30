@@ -96,6 +96,13 @@ fn max_existing_column_id(node: &OptimizedOperatorNode) -> u32 {
             .map(|(_, column_id)| column_id.0)
             .max()
             .unwrap_or(0),
+        // Condition reads never leave the operator.
+        Operator::PhysicalRowPattern(pattern) => pattern
+            .spec
+            .created_columns()
+            .map(|column_id| column_id.0)
+            .max()
+            .unwrap_or(0),
         _ => 0,
     };
     node.children
@@ -529,6 +536,11 @@ fn available_output_ids(node: &OptimizedOperatorNode) -> HashSet<ColumnId> {
             .map(|column| column.column_id)
             .collect(),
         Operator::PhysicalWindow(window) => window
+            .output_columns
+            .iter()
+            .map(|column| column.column_id)
+            .collect(),
+        Operator::PhysicalRowPattern(pattern) => pattern
             .output_columns
             .iter()
             .map(|column| column.column_id)

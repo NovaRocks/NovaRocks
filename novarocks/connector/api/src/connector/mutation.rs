@@ -375,6 +375,8 @@ pub enum ConnectorCatalogMutationOperation {
     DropNamespace {
         namespace: ConnectorNamespaceIdentity,
         policy: DropPolicy,
+        /// Whether the connector should drop the remaining objects itself.
+        cascade: bool,
     },
     CreateTable {
         replacement: Option<super::ConnectorReplacementTarget>,
@@ -842,6 +844,11 @@ pub struct ConnectorCatalogMutationReconcileRequest {
 pub trait ConnectorCatalogMutation: Send + Sync {
     fn descriptor(&self) -> &CatalogConnectorBinding;
     fn incarnation(&self) -> LocalConnectorBindingEpoch;
+    /// This catalog executes table alterations and namespace drops itself,
+    /// without engine-owned child inventory, MV storage or metadata rewrites.
+    fn direct_ddl(&self) -> bool {
+        false
+    }
     /// Pure initial route facts from this original mutation generation.
     /// They grant no I/O, credentials, concurrency, or publication authority.
     fn initial_dependencies(
@@ -1030,6 +1037,10 @@ impl ConnectorCatalogMutationSession {
     }
     pub const fn control_runtime_id(&self) -> ConnectorControlRuntimeId {
         self.control_runtime_id
+    }
+
+    pub fn direct_ddl(&self) -> bool {
+        self.mutation.direct_ddl()
     }
 
     /// Pure route facts from the same original generation lease.
@@ -1943,6 +1954,7 @@ mod tests {
             .admit_operation(
                 novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 ConnectorCatalogMutationOperation::DropNamespace {
+                    cascade: false,
                     namespace: ConnectorNamespaceIdentity {
                         catalog_name: descriptor.catalog_name,
                         namespace: "db".into(),
@@ -2559,6 +2571,7 @@ mod tests {
                 incarnation: lease.connector_incarnation,
             },
             operation: ConnectorCatalogMutationOperation::DropNamespace {
+                cascade: false,
                 namespace: crate::connector::ConnectorNamespaceIdentity {
                     catalog_name: lease.descriptor.catalog_name.clone(),
                     namespace: "db".into(),

@@ -116,6 +116,11 @@ pub(super) fn validate_node_unit_in(
                     check(*id)?;
                 }
             }
+            NodeKind::RowPattern(spec) => {
+                for read in &spec.reads {
+                    check(read.output)?;
+                }
+            }
             _ => {
                 if let Some(input) = node
                     .inputs

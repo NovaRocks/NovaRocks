@@ -370,24 +370,24 @@ optional	listAggOverflowBehavior	2		1	VALUES LISTAGG ( ? ON OVERFLOW TRUNCATE 'x
 alternative	listAggOverflowBehavior	2		0	VALUES LISTAGG ( ? ON OVERFLOW TRUNCATE WITH COUNT ) WITHIN GROUP ( ORDER BY ? )	supported	accept	reviewed-grammar-path	none
 alternative	listaggCountIndication	1		0	VALUES LISTAGG ( ? ON OVERFLOW TRUNCATE WITH COUNT ) WITHIN GROUP ( ORDER BY ? )	supported	accept	reviewed-grammar-path	none
 alternative	listaggCountIndication	2		0	VALUES LISTAGG ( ? ON OVERFLOW TRUNCATE WITHOUT COUNT ) WITHIN GROUP ( ORDER BY ? )	supported	accept	reviewed-grammar-path	none
-optional	patternRecognition	1		1	SELECT * FROM x MATCH_RECOGNIZE ( PARTITION BY ? , ? PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	patternRecognition	1		2	SELECT * FROM x MATCH_RECOGNIZE ( PARTITION BY ? PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	patternRecognition	1		3	SELECT * FROM x MATCH_RECOGNIZE ( ORDER BY ? PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	patternRecognition	1		4	SELECT * FROM x MATCH_RECOGNIZE ( MEASURES ? AS x , ? AS x PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	patternRecognition	1		5	SELECT * FROM x MATCH_RECOGNIZE ( MEASURES ? AS x PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	patternRecognition	1		6	SELECT * FROM x MATCH_RECOGNIZE ( ONE ROW PER MATCH PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	patternRecognition	1		1	SELECT * FROM x MATCH_RECOGNIZE ( PARTITION BY ? , ? PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
+optional	patternRecognition	1		2	SELECT * FROM x MATCH_RECOGNIZE ( PARTITION BY ? PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
+optional	patternRecognition	1		3	SELECT * FROM x MATCH_RECOGNIZE ( ORDER BY ? PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
+optional	patternRecognition	1		4	SELECT * FROM x MATCH_RECOGNIZE ( MEASURES ? AS x , ? AS x PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
+optional	patternRecognition	1		5	SELECT * FROM x MATCH_RECOGNIZE ( MEASURES ? AS x PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
+optional	patternRecognition	1		6	SELECT * FROM x MATCH_RECOGNIZE ( ONE ROW PER MATCH PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
 optional	patternRecognition	1		7	SELECT * FROM x MATCH_RECOGNIZE ( AFTER MATCH SKIP TO x PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
 optional	patternRecognition	1		8	SELECT * FROM x MATCH_RECOGNIZE ( SEEK PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
 optional	patternRecognition	1		9	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) SUBSET x = ( x ) , x = ( x ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
 optional	patternRecognition	1		10	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) SUBSET x = ( x ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	patternRecognition	1		11	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? , x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	patternRecognition	1		12	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? ) AS x	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	patternRecognition	1		13	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? ) x ( x )	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	patternRecognition	1		14	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? ) x	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	patternRecognition	1		15	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	patternRecognition	1		11	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? , x AS ? )	supported	accept	reviewed-grammar-path	none
+optional	patternRecognition	1		12	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? ) AS x	supported	accept	reviewed-grammar-path	none
+optional	patternRecognition	1		13	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? ) x ( x )	supported	accept	reviewed-grammar-path	none
+optional	patternRecognition	1		14	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? ) x	supported	accept	reviewed-grammar-path	none
+optional	patternRecognition	1		15	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
 alternative	patternRecognition	1		0	SELECT * FROM x	supported	accept	reviewed-grammar-path	none
 alternative	measureDefinition	1		0	VALUES x OVER ( MEASURES ? AS x ROWS CURRENT ROW )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	rowsPerMatch	1		0	SELECT * FROM x MATCH_RECOGNIZE ( ONE ROW PER MATCH PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	rowsPerMatch	1		0	SELECT * FROM x MATCH_RECOGNIZE ( ONE ROW PER MATCH PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
 optional	rowsPerMatch	2		1	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH OMIT EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	rowsPerMatch	2		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	emptyMatchHandling	1		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH SHOW EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
@@ -1862,7 +1862,7 @@ alternative	statement	12		g1.b1	INSERT INTO lake.ns.t @dev VALUES (1)	supported	
 alternative	statement	13		g1.b1	DELETE FROM lake.ns.t @dev	supported	accept	reviewed-grammar-path	none
 alternative	statement	13		g2.b1	DELETE FROM lake.ns.t WHERE id = 1	supported	accept	reviewed-grammar-path	none
 alternative	statement	15		g1.b1	COMMENT ON TABLE lake.ns.t IS 'note'	supported	accept	reviewed-grammar-path	none
-alternative	statement	15		g1.b2	COMMENT ON TABLE lake.ns.t IS NULL	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	statement	15		g1.b2	COMMENT ON TABLE lake.ns.t IS NULL	supported	accept	reviewed-grammar-path	none
 alternative	statement	16		g1.b1	COMMENT ON VIEW lake.ns.v IS 'note'	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	16		g1.b2	COMMENT ON VIEW lake.ns.v IS NULL	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	17		g1.b1	COMMENT ON MATERIALIZED VIEW lake.ns.mv IS 'note'	supported	accept	reviewed-grammar-path	none
@@ -2069,18 +2069,18 @@ alternative	pivot	1		g1.b1	SELECT * FROM x PIVOT ( ? FOR x IN ( ? ) )	supported	
 alternative	pivotColumns	2		g1.b1	SELECT * FROM x PIVOT ( ? FOR ( x , x ) IN ( ? ) )	supported	accept	reviewed-grammar-path	none
 alternative	pivotValueGroup	1		g1.b1	SELECT * FROM x PIVOT ( ? FOR x IN ( ( ? , ? ) ) )	supported	accept	reviewed-grammar-path	none
 alternative	pivotValueGroup	1		g2.b1	SELECT * FROM x PIVOT ( ? FOR x IN ( ( ? , ? ) x ) )	supported	accept	reviewed-grammar-path	none
-alternative	patternRecognition	1		g1.b1.g1.b1.g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( PARTITION BY ? , ? PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	patternRecognition	1		g1.b1.g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( PARTITION BY ? PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	patternRecognition	1		g1.b1.g2.b1.g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( MEASURES ? AS x , ? AS x PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	patternRecognition	1		g1.b1.g2.b1	SELECT * FROM x MATCH_RECOGNIZE ( MEASURES ? AS x PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	patternRecognition	1		g1.b1.g1.b1.g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( PARTITION BY ? , ? PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
+alternative	patternRecognition	1		g1.b1.g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( PARTITION BY ? PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
+alternative	patternRecognition	1		g1.b1.g2.b1.g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( MEASURES ? AS x , ? AS x PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
+alternative	patternRecognition	1		g1.b1.g2.b1	SELECT * FROM x MATCH_RECOGNIZE ( MEASURES ? AS x PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
 alternative	patternRecognition	1		g1.b1.g3.b1	SELECT * FROM x MATCH_RECOGNIZE ( AFTER MATCH SKIP TO x PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	patternRecognition	1		g1.b1.g4.b1	SELECT * FROM x MATCH_RECOGNIZE ( INITIAL PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	patternRecognition	1		g1.b1.g4.b2	SELECT * FROM x MATCH_RECOGNIZE ( SEEK PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	patternRecognition	1		g1.b1.g5.b1.g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) SUBSET x = ( x ) , x = ( x ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	patternRecognition	1		g1.b1.g5.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) SUBSET x = ( x ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	patternRecognition	1		g1.b1.g6.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? , x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	patternRecognition	1		g1.b1.g7.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? ) x	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	patternRecognition	1		g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	patternRecognition	1		g1.b1.g6.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? , x AS ? )	supported	accept	reviewed-grammar-path	none
+alternative	patternRecognition	1		g1.b1.g7.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? ) x	supported	accept	reviewed-grammar-path	none
+alternative	patternRecognition	1		g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
 alternative	subsetDefinition	1		g1.b1	VALUES x OVER ( ROWS CURRENT ROW SUBSET x = ( x , x ) )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	aliasedRelation	1		g1.b1	SELECT * FROM x x	supported	accept	reviewed-grammar-path	none
 alternative	columnAliases	1		g1.b1	SELECT ? . * AS ( x , x )	supported	accept	reviewed-grammar-path	none

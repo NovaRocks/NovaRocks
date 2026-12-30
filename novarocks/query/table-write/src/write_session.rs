@@ -330,6 +330,10 @@ impl ConnectorWriteSession {
         receiving.completed_result()
     }
 
+    fn unresolved_writer_inventory(&self) -> Result<bool, ConnectorError> {
+        Ok(self.write_stack_pin.session().cleanup_requires_fragments()
+            && self.has_unreceived_productions()?)
+    }
     pub fn cleanup_responsibility(
         &self,
     ) -> Result<
@@ -340,7 +344,7 @@ impl ConnectorWriteSession {
             .write_stack_pin
             .session()
             .cleanup_responsibility(self.plan.commit_session())?;
-        if self.has_unreceived_productions()? {
+        if self.unresolved_writer_inventory()? {
             return Ok(novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility::Retained);
         }
         Ok(connector)
@@ -602,8 +606,16 @@ impl ConnectorWriteSession {
         }
     }
 
-    /// The session target set reused by explicit relation and packet fixtures.
-    #[cfg(any(test, feature = "test-support"))]
+    /// Prepare the remote destination only after the source is admitted.
+    pub(crate) async fn prepare_writers(
+        &self,
+        context: &ConnectorRequestContext,
+    ) -> Result<(), ConnectorError> {
+        self.write_stack_pin
+            .session()
+            .prepare_writers(self.plan.commit_session(), context)
+            .await
+    }
     pub fn expected_targets(&self) -> Vec<WriteTargetOrdinal> {
         self.plan.expected_targets()
     }

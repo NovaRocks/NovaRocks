@@ -998,6 +998,36 @@ impl Rule for WindowToPhysical {
     }
 }
 
+pub(crate) struct RowPatternToPhysical;
+
+impl Rule for RowPatternToPhysical {
+    fn name(&self) -> &str {
+        "RowPatternToPhysical"
+    }
+    fn rule_type(&self) -> RuleType {
+        RuleType::Implementation
+    }
+    fn matches(&self, op: &Operator) -> bool {
+        matches!(op, Operator::LogicalRowPattern(_))
+    }
+    fn apply(
+        &self,
+        expr: &MExpr,
+        _memo: &mut Memo,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
+    ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
+        let Operator::LogicalRowPattern(op) = &expr.op else {
+            return Ok(vec![]);
+        };
+        // Like a window group: search colocates each partition and the winner
+        // selects the local ordering.
+        Ok(vec![NewExpr {
+            op: Operator::PhysicalRowPattern(op.clone()),
+            children: expr.children.clone(),
+        }])
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 10. CTEAnchorToPhysical
 // ---------------------------------------------------------------------------

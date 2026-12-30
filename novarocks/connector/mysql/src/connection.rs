@@ -359,9 +359,18 @@ impl Write {
         self.observed_command(sql, params, None).await
     }
     pub(crate) async fn observed_command(
+        self,
+        sql: &str,
+        params: Vec<Value>,
+        progress: Option<&novarocks_connector_api::connector::ConnectorPublication>,
+    ) -> Result<u64, Failure> {
+        self.send_command(sql, params, None, progress).await
+    }
+    pub(crate) async fn send_command(
         mut self,
         sql: &str,
         params: Vec<Value>,
+        sent: Option<&std::sync::atomic::AtomicBool>,
         progress: Option<&novarocks_connector_api::connector::ConnectorPublication>,
     ) -> Result<u64, Failure> {
         let statement = self.0.prepare(sql, params.len()).await?;
@@ -371,19 +380,10 @@ impl Write {
         if progress.is_some_and(|p| p.authorize().is_err()) {
             return Err(Failure::NotExecuted(Stage::Execute));
         }
-        self.0.may_have_rows = true;
-        let count = {
-            let result = self
-                .0
-                .conn()
-                .exec_iter(&statement, params)
-                .await
-                .map_err(classify(Stage::Execute))?;
-            if !result.columns_ref().is_empty() || !result.is_empty() {
-                return Err(Failure::UnexpectedCommandResult);
-            }
-            result.affected_rows()
-        };
+        if let Some(sent) = sent {
+            sent.store(true, std::sync::atomic::Ordering::Release);
+        }
+        let count = self.execute(&statement, params).await?;
         if let Some(progress) = progress {
             progress.observe(
                 Some(novarocks_connector_types::LakePublicationDisposition::KnownCommitted),
@@ -391,8 +391,74 @@ impl Write {
                 true,
             )
         }
-        self.0.finish(statement).await;
+        // The server has already committed. Closing this one-use socket can
+        // never change an acknowledged command into an unknown outcome.
+        if sent.is_some() {
+            let _ = futures::FutureExt::now_or_never(self.0.finish(statement));
+        } else {
+            self.0.finish(statement).await;
+        }
         Ok(count)
+    }
+
+    async fn execute(&mut self, statement: &Statement, params: Vec<Value>) -> Result<u64, Failure> {
+        self.0.may_have_rows = true;
+        let result = self
+            .0
+            .conn()
+            .exec_iter(statement, params)
+            .await
+            .map_err(classify(Stage::Execute))?;
+        if !result.columns_ref().is_empty() || !result.is_empty() {
+            return Err(Failure::UnexpectedCommandResult);
+        }
+        Ok(result.affected_rows())
+    }
+
+    pub(crate) async fn prepare_batch(
+        mut self,
+        sql: &str,
+        width: usize,
+    ) -> Result<PreparedWrite, Failure> {
+        let statement = self.0.prepare(sql, width).await?;
+        if statement.num_columns() != 0 {
+            return Err(Failure::PreparedResultSet);
+        }
+        self.0
+            .conn()
+            .query_drop("SET SESSION autocommit = 0")
+            .await
+            .map_err(classify(Stage::Configure))?;
+        Ok(PreparedWrite {
+            write: self,
+            statement,
+        })
+    }
+}
+
+/// A single non-pooled session. Discarding it abandons an unfinished batch.
+pub(crate) struct PreparedWrite {
+    write: Write,
+    statement: Statement,
+}
+
+impl PreparedWrite {
+    pub(crate) async fn append(&mut self, params: Vec<Value>) -> Result<(), Failure> {
+        self.write.execute(&self.statement, params).await?;
+        Ok(())
+    }
+
+    pub(crate) async fn commit(&mut self) -> Result<(), Failure> {
+        self.write
+            .0
+            .conn()
+            .query_drop("COMMIT")
+            .await
+            .map_err(classify(Stage::Execute))
+    }
+
+    pub(crate) async fn close(self) {
+        self.write.0.finish(self.statement).await;
     }
 }
 

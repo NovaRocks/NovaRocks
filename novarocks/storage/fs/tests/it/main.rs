@@ -23,6 +23,7 @@ mod dictionary_representation;
 mod file_system_cache;
 mod lifecycle;
 mod native_oss;
+mod orc_pruning;
 mod parquet_policy;
 mod parquet_probe;
 mod parquet_pruning;

@@ -330,6 +330,10 @@ impl CatalogCommandExecutor {
                 current_database,
                 connector_context,
             ),
+            IcebergTableSqlAction::RemoveComment => Err(CommandError::new(
+                novarocks_query::api::CommandErrorKind::Unsupported,
+                "Removing a table comment is not supported in this catalog",
+            )),
             IcebergTableSqlAction::Reference(_) => Err(
                 ("Iceberg reference command belongs to the ref command executor".to_string())
                     .into(),

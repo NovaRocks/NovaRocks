@@ -226,6 +226,11 @@ pub(crate) fn validate<E>(
                     validation.root_in(*root, Input::Layout(join_scope_layout), Role::Combined)?;
                 }
             }
+            ProgramNodeKind::RowPattern { spec, .. } => {
+                for (_, condition) in &spec.definitions {
+                    validation.root(*condition, Input::Layout(&spec.reads_layout))?;
+                }
+            }
             kind => {
                 let input = match kind {
                     ProgramNodeKind::Scan { .. } | ProgramNodeKind::ExchangeSource { .. } => {

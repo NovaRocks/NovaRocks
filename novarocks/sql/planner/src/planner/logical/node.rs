@@ -25,7 +25,8 @@ use crate::common::{ApplyKind, ImvVersionRef};
 use crate::planner::payload::{
     AggregateCall, PlanAssertOneRowNode, PlanCTEAnchorNode, PlanCTEConsumeNode, PlanCTEProduceNode,
     PlanFilterNode, PlanGenerateSeriesNode, PlanLimitNode, PlanProjectNode, PlanRepeatNode,
-    PlanScanNode, PlanSortNode, PlanTableFunctionNode, PlanValuesNode, PlanWindowNode,
+    PlanRowPatternNode, PlanScanNode, PlanSortNode, PlanTableFunctionNode, PlanValuesNode,
+    PlanWindowNode,
 };
 
 #[allow(dead_code)]
@@ -51,6 +52,7 @@ pub(crate) enum LogicalPlanKind {
     SystemTable(crate::planner::system_relation::PlanSystemTableNode),
     Repeat(PlanRepeatNode),
     Window(PlanWindowNode),
+    RowPattern(PlanRowPatternNode),
     GenerateSeries(PlanGenerateSeriesNode),
     TableFunction(PlanTableFunctionNode),
     AssertOneRow(PlanAssertOneRowNode),
@@ -89,6 +91,7 @@ impl LogicalPlanKind {
             LogicalPlanKind::SystemTable(_) => "SystemTable",
             LogicalPlanKind::Repeat(_) => "Repeat",
             LogicalPlanKind::Window(_) => "Window",
+            LogicalPlanKind::RowPattern(_) => "RowPattern",
             LogicalPlanKind::GenerateSeries(_) => "GenerateSeries",
             LogicalPlanKind::TableFunction(_) => "TableFunction",
             LogicalPlanKind::AssertOneRow(_) => "AssertOneRow",
@@ -120,6 +123,7 @@ impl LogicalPlanKind {
             "SystemTable",
             "Repeat",
             "Window",
+            "RowPattern",
             "GenerateSeries",
             "TableFunction",
             "AssertOneRow",

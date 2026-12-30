@@ -245,7 +245,7 @@ impl WritePublicationCall {
                 if self.abort_input.is_some() && !self.reconciling {
                     // Observe outstanding production responsibility while the
                     // original Connector result is already in the fixed slot.
-                    let pending = !matches!(self.session.has_unreceived_productions(), Ok(false));
+                    let pending = !matches!(self.session.unresolved_writer_inventory(), Ok(false));
                     if let Some(Ok(ConnectorWriteAbortOutcome::KnownUncommitted { cleanup })) =
                         &mut self.abort_outcome
                         && pending

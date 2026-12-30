@@ -1539,11 +1539,34 @@ fn trino_column_and_comment_commands_keep_parser_name_segments() {
     let TrinoStatement::Comment(statement) = parse_statement(source).unwrap() else {
         panic!("expected a COMMENT ON TABLE statement");
     };
-    let error = lower_trino_table_comment(source, &statement).unwrap_err();
-    assert_eq!(
-        error.user_error().unwrap().code().as_str(),
-        "sql.admit.unsupported_statement"
-    );
+    let CatalogSqlCommand::AlterIcebergTable(command) =
+        lower_trino_table_comment(source, &statement).unwrap()
+    else {
+        panic!("expected a table alteration");
+    };
+    assert_eq!(command.action, IcebergTableSqlAction::RemoveComment);
+
+    use novarocks_query::sql::{
+        ProductSqlCommand,
+        trino_admission::{TrinoStatementAction, admit_trino_statement},
+    };
+    let sql = "ALTER TABLE mysql.ns.t RENAME TO other.renamed";
+    let TrinoStatementAction::Product(ProductSqlCommand::Catalog(command)) =
+        admit_trino_statement(sql, parse_statement(sql).unwrap()).unwrap()
+    else {
+        panic!("expected a catalog operation");
+    };
+    let CatalogSqlCommand::RenameTable {
+        name,
+        target,
+        if_exists,
+    } = *command
+    else {
+        panic!("expected a table rename command");
+    };
+    assert_eq!(name.parts, ["mysql", "ns", "t"]);
+    assert_eq!(target.parts, ["mysql", "other", "renamed"]);
+    assert!(!if_exists);
 
     let source = "ALTER TABLE lake.ns.t DROP COLUMN IF EXISTS col";
     let TrinoStatement::DropColumn(statement) = parse_statement(source).unwrap() else {

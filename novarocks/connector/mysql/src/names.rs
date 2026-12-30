@@ -84,6 +84,14 @@ impl MappingRules {
         }
         Ok(result)
     }
+    pub fn remote(&self, schema: Option<&str>, name: &str) -> String {
+        match schema {
+            None => Some(&self.schemas),
+            Some(s) => self.tables.get(s),
+        }
+        .and_then(|rules| rules.iter().find(|(_, mapped)| mapped.as_str() == name))
+        .map_or_else(|| name.to_owned(), |(remote, _)| remote.clone())
+    }
     pub fn public(&self, schema: Option<&str>, name: &str) -> String {
         let rules = match schema {
             None => Some(&self.schemas),

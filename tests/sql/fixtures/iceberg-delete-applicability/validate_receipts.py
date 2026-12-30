@@ -245,13 +245,15 @@ def validate_large_reads(records: list, mode: str, artifacts: list) -> dict:
     return cases
 
 
-def validate_orc_deletes(records: list, artifacts: list) -> dict:
+def validate_orc_deletes(records: list, artifacts: list, *, pruning: bool = False) -> dict:
     position = {f"v{v}_{layout}" for v in (2, 3) for layout in ("full", "partial", "absent")}
     position.add("v3_stored")
     same = {"same_position", "same_equality"}
     timestamp = {"bounded", "unbounded"}
     binary = {"key_b": (2, "binary"), "key_f": (3, "fixed[16]"), "key_u": (4, "uuid")}
     labels = position | same | timestamp | binary.keys() | {"composite", "bad_key"}
+    if pruning:
+        labels = {"v2_partial", "v2_absent", "v3_absent", "v3_stored", "bounded"}
     phases = {label: (["original", "position_only", "final"] if label in position else
                       ["final"] if label in same else ["original", "final"]) for label in labels}
     rows = [r for r in records if r["record"] == "orc-deletes"]
@@ -306,6 +308,15 @@ def validate_orc_deletes(records: list, artifacts: list) -> dict:
                 entry["physical_stripes"] = directory
                 offsets = [offset for offset, _ in directory]
                 expected = [] if label.endswith("_absent") else offsets[1:] if label.endswith("_partial") else offsets
+                if pruning:
+                    if inputs["split_target"] <= o["file_size"]:
+                        raise ValueError(f"{context}: byte split separates stripes")
+                    if digest == stored:
+                        expected = []
+                    # Both SHA-pinned directories have these signed LONG extrema.
+                    entry["order_id_bounds"] = [[11, 12], [13, 14]]
+                    if not expected:
+                        entry["byte_ranges"] = [[0, o["file_size"]]]
                 if (orc["offsets"] or []) != expected:
                     raise ValueError(f"{context}: incorrect split hints")
             if label in same:
@@ -552,7 +563,7 @@ def validate(log: pathlib.Path, output: pathlib.Path, mode: str,
     if len(names) != len(set(names)):
         raise ValueError("Duplicate case names")
     expected = {f"same_commit_{kind}" for kind in ("position", "equality", "dv")}
-    if mode in LARGE_READ_GROUPS or mode in ("lineage", "manifest-pruning", "orc-scan", "orc-deletes", "orc-nested", "orc-scalars"):
+    if mode in LARGE_READ_GROUPS or mode in ("lineage", "manifest-pruning", "orc-scan", "orc-deletes", "orc-pruning", "orc-nested", "orc-scalars"):
         expected = set()
     elif mode == "mutation-seed":
         expected = {"materialization_seed"}
@@ -672,6 +683,8 @@ def validate(log: pathlib.Path, output: pathlib.Path, mode: str,
                "artifacts": artifacts, "registrations": registrations, "endpoint_oracles": endpoints}
     if mode in LARGE_READ_GROUPS:
         receipt["large_reads"] = validate_large_reads(records, mode, artifacts)
+    if mode == "orc-pruning":
+        receipt["orc_pruning"] = validate_orc_deletes(records, artifacts, pruning=True)
     if mode == "orc-deletes":
         receipt["orc_deletes"] = validate_orc_deletes(records, artifacts)
     if mode == "orc-nested":
@@ -782,7 +795,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=pathlib.Path)
     parser.add_argument("--output", type=pathlib.Path, required=True)
-    parser.add_argument("--mode", choices=(*LARGE_READ_GROUPS, "orc-scan", "orc-deletes", "orc-nested", "orc-scalars", "positive", "anomalies", "corpus", "promotion", "projection", "manifest-pruning", "lineage",
+    parser.add_argument("--mode", choices=(*LARGE_READ_GROUPS, "orc-scan", "orc-deletes", "orc-pruning", "orc-nested", "orc-scalars", "positive", "anomalies", "corpus", "promotion", "projection", "manifest-pruning", "lineage",
                                            "mutation-seed", "mutation-check"), required=True)
     parser.add_argument("--lineage-phase", choices=LINEAGE_PHASES)
     parser.add_argument("--lineage-seed-receipt", type=pathlib.Path)

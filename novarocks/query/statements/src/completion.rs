@@ -434,6 +434,9 @@ const ICEBERG_RUNTIME_FILE_PRUNING_COUNTER_NAMES: &[&str] = &[
 const CONNECTOR_FILE_COUNTER_NAMES: &[&str] = &[
     "ConnectorFileRowGroupsRead",
     "ConnectorFileRowGroupsPruned",
+    "ConnectorFileOrcStripesConsidered",
+    "ConnectorFileOrcStripesPruned",
+    "ConnectorFileOrcStripesOpened",
     "ConnectorUnitReadersOpened",
     "ConnectorFilePageIndexAttempts",
     "ConnectorFilePageIndexFallbacks",
@@ -489,6 +492,7 @@ fn format_explain_analyze_duration(duration: std::time::Duration) -> String {
 
 #[cfg(test)]
 mod tests {
+    mod connector_file_metrics;
 
     #[test]
     fn completed_profile_reports_empty_truncated_task_and_keeps_other_peaks() {
@@ -556,22 +560,6 @@ mod tests {
         );
         assert!(!text.contains("Diagnostics missing"), "{text}");
         assert!(text.contains("peak-mem=32B"), "{text}");
-    }
-
-    #[test]
-    fn connector_file_summary_includes_cache_and_page_index_effect_counters() {
-        assert_eq!(
-            super::CONNECTOR_FILE_COUNTER_NAMES,
-            [
-                "ConnectorFileRowGroupsRead",
-                "ConnectorFileRowGroupsPruned",
-                "ConnectorUnitReadersOpened",
-                "ConnectorFilePageIndexAttempts",
-                "ConnectorFilePageIndexFallbacks",
-                "ConnectorFilePageIndexRowsConsidered",
-                "ConnectorFilePageIndexRowsPruned",
-            ]
-        );
     }
 
     #[test]

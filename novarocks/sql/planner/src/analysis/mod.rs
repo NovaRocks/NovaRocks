@@ -205,6 +205,9 @@ pub(crate) enum Relation {
     Join(AstBox<JoinRelation>),
     /// The rows of a relation that TABLESAMPLE keeps, under the same names.
     Sampled(AstBox<SampledRelation>),
+    /// The matches of a row pattern, below the projection that MATCH_RECOGNIZE
+    /// exposes.
+    RowPattern(AstBox<RowPatternRelation>),
     /// A normalized `TABLE(sequence(...))` range.
     GenerateSeries(GenerateSeriesRelation),
     /// `LATERAL UNNEST(collection[, ...])`.
@@ -350,6 +353,14 @@ pub(crate) struct SampledRelation {
     pub input: Relation,
     /// Decides each input row once.
     pub filter: TypedExpr,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct RowPatternRelation {
+    pub input: Relation,
+    pub spec: crate::common::RowPatternSpec<TypedExpr, SortItem>,
+    /// The columns that `spec.measures` creates.
+    pub measure_columns: Vec<crate::common::OutputColumn>,
 }
 
 #[derive(Clone, Debug)]

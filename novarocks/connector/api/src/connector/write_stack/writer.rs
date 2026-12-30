@@ -172,8 +172,9 @@ pub trait ConnectorPreparedWriterFinish: Send {
 /// Every lifecycle future is polled by the writer's single-owner I/O task, never
 /// by the driver. `finish` returns zero or more independent commit fragments — one per written
 /// artifact — instead of a single opaque report document. A writer that fails
-/// any step must leave no committed external effect; the coordinator is the only
-/// owner of external commit.
+/// any step must leave the destination unpublished. A shared staging table
+/// may contain committed batches. Its coordinator owns both cleanup and
+/// publication, and only imports rows from confirmed writer fragments.
 #[async_trait::async_trait]
 pub trait ConnectorBatchWriter: Send {
     async fn append(&mut self, batch: RecordBatch) -> Result<(), ConnectorError>;
@@ -252,8 +253,8 @@ pub trait ConnectorWriteExecution: Send + Sync {
     /// Construct one driver-local writer without publishing or staging any
     /// external effect before returning it. The future must be cancellation
     /// safe: dropping it may abandon construction and there is no writer value
-    /// available to receive `abort`. All staged effects begin in lifecycle
-    /// calls on the returned writer and are cleaned by that writer's `abort`.
+    /// available to receive `abort`. Local artifacts are cleaned by the writer. Shared
+    /// staging objects remain under the coordinator's cleanup authority.
     async fn open_writer(
         &self,
         request: ConnectorOpenWriterRequest,

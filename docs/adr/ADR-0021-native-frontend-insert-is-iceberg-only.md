@@ -2,9 +2,9 @@
 id: ADR-0021
 title: "Native frontend INSERT is Iceberg-only"
 domain: [frontend-dml]
-status: active
+status: superseded
 supersedes: [ADR-0019]
-superseded-by: null
+superseded-by: ADR-0464
 date: 2026-07-31
 provenance:
   - "PR: compat wire visibility boundary and standalone StarRocks table subsystem removal #780"

@@ -16,7 +16,7 @@
 // under the License.
 
 //! Local-only TLS input for explicit MySQL deployments and driver probes.
-use super::{MySqlBatch, NativeRows, Resources, client};
+use super::{GtidMode, MySqlBatch, NativeRows, Resources, client};
 use anyhow::{Result, ensure};
 use novarocks_test_support::ManagedCommand;
 use rcgen::{BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair};
@@ -81,6 +81,33 @@ impl MySqlBatch {
         tls: &MySqlTestTls,
         timeout: Duration,
     ) -> Result<Self> {
+        Self::start_fixture(repo, root, line, Some(tls), GtidMode::Off, timeout)
+    }
+
+    pub fn start_with_gtid(
+        repo: &Path,
+        root: &Path,
+        line: u8,
+        mode: GtidMode,
+        timeout: Duration,
+    ) -> Result<Self> {
+        let deadline = Instant::now() + timeout;
+        let mut batch = Self::start_fixture(repo, root, line, None, mode, timeout)?;
+        // Observation and concurrent fixture writes share the scenario
+        // deadline. Resource teardown has its own independent command budget.
+        batch.client.run =
+            Arc::new(move |cmd, end| client::capture(cmd, end.min(deadline), || false));
+        Ok(batch)
+    }
+
+    fn start_fixture(
+        repo: &Path,
+        root: &Path,
+        line: u8,
+        tls: Option<&MySqlTestTls>,
+        mode: GtidMode,
+        timeout: Duration,
+    ) -> Result<Self> {
         let image = crate::reference_inputs::mysql_image(repo, line)?;
         let resources = Resources::new(
             root,
@@ -92,7 +119,7 @@ impl MySqlBatch {
             Instant::now() + timeout,
         )?;
         let shop = fs::read_to_string(repo.join("tests/sql/correctness/mysql/shop.sql"))?;
-        let batch = Self::launch(repo, resources, &id, &shop, Some(tls))?;
+        let batch = Self::launch(repo, resources, &id, &shop, tls, mode)?;
         println!("{} {} server {}", image.alias, id, batch.server_version());
         Ok(batch)
     }

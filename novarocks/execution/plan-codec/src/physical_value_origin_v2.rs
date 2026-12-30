@@ -400,6 +400,13 @@ fn encode_core(
         physical::ValueOrigin::JoinMark { node } => {
             (wire::value_origin::Kind::JoinMarkNodeId(node.get()), 1)
         }
+        physical::ValueOrigin::RowPatternRead { node, ordinal } => (
+            wire::value_origin::Kind::RowPatternRead(wire::RowPatternReadOrigin {
+                node_id: Some(node.get()),
+                read_ordinal: *ordinal,
+            }),
+            1,
+        ),
         physical::ValueOrigin::Summary { field } => (
             wire::value_origin::Kind::Summary(crate::physical_summary_v2::encode_field(*field)),
             0,
@@ -584,6 +591,13 @@ fn decode_decision<'a>(
         wire::value_origin::Kind::JoinMarkNodeId(node) => (
             physical::ValueOrigin::JoinMark {
                 node: physical::NodeId::new(*node),
+            },
+            1,
+        ),
+        wire::value_origin::Kind::RowPatternRead(value) => (
+            physical::ValueOrigin::RowPatternRead {
+                node: physical::NodeId::new(required(value.node_id)?),
+                ordinal: value.read_ordinal,
             },
             1,
         ),

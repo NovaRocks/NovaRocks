@@ -1675,6 +1675,8 @@
 | `topn-pushdown.enabled` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Allow TopN pushdown |
 | `unsupported-type-handling` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Unsupported column policy |
 | `warehouse` | `novarocks/catalog/*.properties` | coordinator, worker | required |  | novarocks-paimon | Resume Paimon reads when paimon-rust and its readers support Arrow 60 and zstd 0.14 (ADR-0204) |
+| `write.batch-size` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Maximum number of rows in a write batch |
+| `write.parallelism` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Maximum number of parallel write tasks |
 | `access-control.name` | `plugin properties` | coordinator, worker | required |  | novarocks-server-process | System access control implementation |
 | `cache-manager.name` | `plugin properties` | coordinator, worker | required |  | novarocks-server-process | Cache manager selected by literal name |
 | `file.auth-token-cache.max-size` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Cached results per password file generation (0 disables) |

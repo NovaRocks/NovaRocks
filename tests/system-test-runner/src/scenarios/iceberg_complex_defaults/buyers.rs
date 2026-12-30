@@ -38,6 +38,7 @@ const FILES: &[(&str, &[u8])] = &[
     sample!("buyer_missing.orc"),
     sample!("buyer_missing.parquet"),
     sample!("buyer_empty.orc"),
+    sample!("buyer_stripes.orc"),
     sample!("buyer_city.orc"),
     sample!("buyer_city.parquet"),
     sample!("buyer_joined.orc"),
@@ -81,9 +82,9 @@ pub(super) async fn prepare(
         let fields = buyer["type"]["fields"].as_array().context("buyer fields")?;
         table["last-column-id"] = fields.last().context("latest member")?["id"].clone();
         match label.as_str() {
-            "absent" | "present" => ensure!(
+            "absent" | "present" | "stripes" => ensure!(
                 buyer["initial-default"]
-                    == if label == "present" {
+                    == if label != "absent" {
                         json!({})
                     } else {
                         Value::Null
@@ -120,11 +121,12 @@ pub(super) async fn prepare(
             } else {
                 DataFileFormat::Parquet
             };
+            let count = if input == "stripes" { 4 } else { 2 };
             let mut data = DataFileBuilder::default();
             data.file_path(format!("{location}/{file}"))
                 .file_format(format)
                 .file_size_in_bytes(bytes.len() as u64)
-                .record_count(2)
+                .record_count(count)
                 .partition(Struct::empty())
                 .content(DataContentType::Data);
             if matches!(input, "joined" | "far") {
@@ -133,7 +135,7 @@ pub(super) async fn prepare(
                 data.lower_bounds(bounds.clone()).upper_bounds(bounds);
             }
             writer.add_file(data.build()?, 1)?;
-            rows += 2;
+            rows += count as usize;
         }
         ensure!(
             rows == if input == "empty" { 2 } else { 4 },
@@ -192,6 +194,36 @@ pub(super) fn verify(sql: &mut SqlSession) -> Result<()> {
             },
         )?;
     }
+    // The new parent and its child come from initial defaults. The projected
+    // order_id is physically present, with stripe ranges 11..12 and 13..14.
+    let stripes = table("stripes");
+    let select = format!("SELECT order_id, buyer.tier FROM {stripes} WHERE order_id = 14");
+    check(sql, select.clone(), vec![vec![Integer(14), Integer(1)]])?;
+    let profile = sql.execute(format!("EXPLAIN ANALYZE {select}"))?;
+    for counter in [
+        "ConnectorFileOrcStripesConsidered=2",
+        "ConnectorFileOrcStripesPruned=1",
+        "ConnectorFileOrcStripesOpened=1",
+    ] {
+        ensure!(
+            profile.rows.iter().flatten().any(|value| {
+                matches!(value, Text(line) if line.split_whitespace().any(|word| word == counter))
+            }),
+            "missing {counter} in {profile:?}"
+        );
+    }
+    check(
+        sql,
+        format!(
+            "SELECT order_id FROM {stripes} WHERE order_id > 12 OR buyer.tier = 1 ORDER BY order_id"
+        ),
+        vec![
+            vec![Integer(11)],
+            vec![Integer(12)],
+            vec![Integer(13)],
+            vec![Integer(14)],
+        ],
+    )?;
     let empty = table("empty");
     check(
         sql,
@@ -251,6 +283,16 @@ pub(super) fn verify(sql: &mut SqlSession) -> Result<()> {
                     )?;
                 }
             }
+            check(
+                sql,
+                format!("SELECT buyer.joined FROM {name} WHERE order_id = 11"),
+                vec![vec![value.clone()]; 2],
+            )?;
+            check(
+                sql,
+                format!("SELECT buyer.joined FROM {name} WHERE order_id = 12"),
+                vec![vec![Null]; 2],
+            )?;
             let result = sql.execute(&single).with_context(|| single.clone())?;
             ensure!(
                 result.columns[0].type_name == format!("timestamp({precision})")

@@ -125,6 +125,21 @@ const NESTED_WINDOW: ErrorCodeDescriptor = ErrorCodeDescriptor {
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
+const INVALID_LABEL: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_label"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const NESTED_ROW_PATTERN_RECOGNITION: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.nested_row_pattern_recognition"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const TABLE_HAS_NO_COLUMNS: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.table_has_no_columns"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
 const NULL_TREATMENT_NOT_ALLOWED: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.null_treatment_not_allowed"),
     phase: ErrorPhase::Analyze,
@@ -378,6 +393,9 @@ pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     EXPRESSION_NOT_SCALAR,
     EXPRESSION_NOT_IN_DISTINCT,
     NESTED_WINDOW,
+    INVALID_LABEL,
+    NESTED_ROW_PATTERN_RECOGNITION,
+    TABLE_HAS_NO_COLUMNS,
     NULL_TREATMENT_NOT_ALLOWED,
     EXPRESSION_NOT_AGGREGATE,
     MISSING_OVER,
@@ -439,6 +457,9 @@ pub enum AnalyzeErrorKind {
     ExpressionNotScalar,
     ExpressionNotInDistinct,
     NestedWindow,
+    InvalidLabel,
+    NestedRowPatternRecognition,
+    TableHasNoColumns,
     NullTreatmentNotAllowed,
     ExpressionNotAggregate,
     MissingOver,
@@ -512,6 +533,9 @@ impl AnalyzeErrorKind {
             Self::ExpressionNotScalar => EXPRESSION_NOT_SCALAR,
             Self::ExpressionNotInDistinct => EXPRESSION_NOT_IN_DISTINCT,
             Self::NestedWindow => NESTED_WINDOW,
+            Self::InvalidLabel => INVALID_LABEL,
+            Self::NestedRowPatternRecognition => NESTED_ROW_PATTERN_RECOGNITION,
+            Self::TableHasNoColumns => TABLE_HAS_NO_COLUMNS,
             Self::NullTreatmentNotAllowed => NULL_TREATMENT_NOT_ALLOWED,
             Self::ExpressionNotAggregate => EXPRESSION_NOT_AGGREGATE,
             Self::MissingOver => MISSING_OVER,

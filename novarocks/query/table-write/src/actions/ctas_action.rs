@@ -546,6 +546,16 @@ impl CtasSource {
             return;
         }
         self.disposition = Some(LakePublicationDisposition::KnownCommitted);
+        if applied
+            && let Some(rows) = self
+                .controls
+                .publication_original
+                .observation()
+                .applied_receipt()
+                .and_then(|r| r.affected_rows())
+        {
+            self.affected_rows = Some(rows);
+        }
         if !applied {
             // The final CREATE author proved NoOp; staged/sealed rows did not
             // become table rows through this statement.
@@ -879,12 +889,27 @@ impl CtasSource {
                             receipt,
                             finalization,
                         }) => {
-                            self.stage_effect = Some((receipt.clone(), finalization.clone()));
+                            if receipt.compensation_completed() {
+                                self.stage_unresolved = false;
+                                self.target_disposal_observed = true;
+                            } else {
+                                self.stage_effect = Some((receipt.clone(), finalization.clone()));
+                            }
                             self.fail(service(DmlError::executor(format!("CTAS staging was applied but cannot continue: {finalization:?}; final table publication was not attempted")).with_unusable_stage(receipt,finalization)));
                         }
                         Ok(StandardCtasStageOutcome::KnownUncommitted { failure }) => {
                             self.stage_unresolved = false;
-                            self.failure(failure);
+                            if self.policy == CreatePolicy::NoOpIfExists
+                                && failure.kind
+                                    == crate::execution::ctas::CtasFailureKind::AlreadyExists
+                            {
+                                self.initial_terminal();
+                                self.selected = Some(Ok(()));
+                                self.affected_rows = Some(0);
+                                self.phase = Phase::Close;
+                            } else {
+                                self.failure(failure);
+                            }
                         }
                         Ok(StandardCtasStageOutcome::CommitUnknown { failure }) | Err(failure) => {
                             self.failure(failure)
@@ -1689,6 +1714,8 @@ impl GovernedStatementResidual for CtasResidual {
                 if !source.target_disposal_observed {
                     pending = true;
                 }
+            } else if source.target_disposal_observed {
+                // An unusable stage may have already settled its compensation.
             } else if source.stage_unresolved || source.stage_effect.is_some() {
                 pending = true;
             } else if let Some(session) = source.session() {

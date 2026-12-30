@@ -43,3 +43,26 @@ impl ParquetLeafPredicate {
         &self.domain
     }
 }
+
+/// A necessary condition on an ORC root whose stored values match the
+/// caller's domain exactly. All conditions are applied conjunctively.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OrcRootPredicate {
+    root: usize,
+    domain: Domain,
+}
+
+impl OrcRootPredicate {
+    pub const fn new(root: usize, domain: Domain) -> Self {
+        Self { root, domain }
+    }
+
+    /// Ordinal among the file's top-level fields, before projection.
+    pub const fn root(&self) -> usize {
+        self.root
+    }
+
+    pub const fn domain(&self) -> &Domain {
+        &self.domain
+    }
+}

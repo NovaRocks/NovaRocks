@@ -130,11 +130,15 @@ pub fn admit_session_connector_write_target(
             mv_target_read: None,
             write_target_admission: Some(QueryWriteTargetAdmission {
                 input: input.clone(),
-                layout: target
-                    .route()
-                    .map_or(ConnectorWriteLayoutPreference::None, |route| {
-                        route.requirements().layout.clone()
-                    }),
+                layout: target.route().map_or_else(
+                    || {
+                        target.max_parallelism().map_or(
+                            ConnectorWriteLayoutPreference::None,
+                            ConnectorWriteLayoutPreference::Spread,
+                        )
+                    },
+                    |route| route.requirements().layout.clone(),
+                ),
             }),
             frozen_cohort_read: None,
             frozen_snapshot_materializations: std::collections::BTreeMap::new(),

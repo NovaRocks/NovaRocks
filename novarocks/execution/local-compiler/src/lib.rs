@@ -36,6 +36,7 @@ mod lowering;
 mod original_requests;
 mod project_metadata;
 mod repeat;
+mod row_pattern;
 mod runtime_filter;
 mod scan;
 mod table_function;

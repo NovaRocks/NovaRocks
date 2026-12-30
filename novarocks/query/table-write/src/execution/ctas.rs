@@ -639,7 +639,13 @@ struct CoreStandardCtasTargetSession {
 impl CoreStandardCtasTargetSession {
     fn facts(&self) -> StandardCtasTargetFacts {
         StandardCtasTargetFacts {
-            connector_name: "iceberg".to_string(),
+            connector_name: self
+                .planning_pin
+                .binding()
+                .descriptor()
+                .connector_name
+                .as_str()
+                .to_owned(),
             catalog_name: self.staged_session.catalog_name().as_str().to_string(),
             control_runtime_id: self.staged_session.control_runtime_id().to_bytes(),
             publication_id: self.publication_id,
@@ -1329,7 +1335,7 @@ impl CoreStandardCtasTargetSession {
             intent: ConnectorWriteIntent::Append,
             purpose: ConnectorWriteAdmissionPurpose::OrdinaryDml,
             input: ConnectorWriteInputRequest::Data {
-                fields: if source_columns.iter().any(
+                fields: if !self.write.writes_explicit_columns() && source_columns.iter().any(
                     novarocks_sql::planning::dml::DmlSourceColumn::uses_connector_write_projection,
                 ) {
                     // The staged connector owns the complete writer and storage

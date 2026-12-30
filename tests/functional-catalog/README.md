@@ -661,6 +661,7 @@ Application of Iceberg delete records to reads across formats and snapshots
 **SQL secondary**
 
 - `sql-case:iceberg-compatibility/spark_rest_minio_orc_deletes`
+- `sql-case:iceberg-compatibility/spark_rest_minio_orc_pruning`
 
 **System primary**
 
@@ -771,6 +772,7 @@ Iceberg metadata and data compatibility across engines
 - `sql-case:iceberg-compatibility/spark_rest_manifest_lineage_mixed`
 - `sql-case:iceberg-compatibility/spark_rest_minio_orc_deletes`
 - `sql-case:iceberg-compatibility/spark_rest_minio_orc_nested`
+- `sql-case:iceberg-compatibility/spark_rest_minio_orc_pruning`
 - `sql-case:iceberg-compatibility/spark_rest_minio_orc_scalars`
 - `sql-case:iceberg-compatibility/spark_rest_minio_orc_scan`
 - `sql-case:iceberg-compatibility/spark_rest_minio_v3_complex_nested`
@@ -857,6 +859,7 @@ Iceberg file, manifest, and partition elimination during scans
 
 **SQL secondary**
 
+- `sql-case:iceberg-compatibility/spark_rest_minio_orc_pruning`
 - `sql-case:tpc-h/lineitem_calendar_pruning`
 
 **System primary**
@@ -1549,6 +1552,7 @@ MySQL connector compatibility, remote reads, and write effects
 
 - `sql-case:mysql/cross_catalog`
 - `sql-case:mysql/current_reads`
+- `sql-case:mysql/ddl`
 - `sql-case:mysql/decimal_filter`
 - `sql-case:mysql/decimal_mapping`
 - `sql-case:mysql/decimal_rounding`
@@ -1558,8 +1562,9 @@ MySQL connector compatibility, remote reads, and write effects
 - `sql-case:mysql/native_sql`
 - `sql-case:mysql/orders`
 - `sql-case:mysql/pushdown`
-- `sql-case:mysql/receipt` (paused: INSERT requires the MySQL write connector.)
+- `sql-case:mysql/receipt`
 - `sql-case:mysql/source_types`
+- `sql-case:mysql/staged_writes`
 - `sql-case:mysql/time_filter`
 - `sql-case:mysql/time_projection`
 - `sql-case:mysql/zero_date`
@@ -1571,6 +1576,10 @@ MySQL connector compatibility, remote reads, and write effects
 - `system-scenario:mysql/metadata-9` · [definition](../system-test-runner/src/scenarios/mysql_metadata.rs)
 - `system-scenario:mysql/reads-8` · [definition](../system-test-runner/src/scenarios/mysql_reads.rs)
 - `system-scenario:mysql/reads-9` · [definition](../system-test-runner/src/scenarios/mysql_reads.rs)
+- `system-scenario:mysql/writes-8-off` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
+- `system-scenario:mysql/writes-8-on` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
+- `system-scenario:mysql/writes-9-off` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
+- `system-scenario:mysql/writes-9-on` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
 
 ### `object-storage`
 
@@ -2290,6 +2299,7 @@ Ordering and ordered Top-N selection, including tie and null behavior
 - `sql-case:sort/filter_project_sort_limit_combo`
 - `sql-case:sort/order_by_output_columns`
 - `sql-case:sort/order_by_window_and_distinct`
+- `sql-case:sort/pattern_order`
 - `sql-case:sort/sort_case_non_finite_float_null_semantics`
 - `sql-case:sort/sort_case_non_finite_math_null_semantics`
 - `sql-case:sort/sort_expression_distance`
@@ -2751,6 +2761,7 @@ Window partitions, frames, offsets, and ranking results
 - `sql-case:analytic/b9_window_contract`
 - `sql-case:analytic/nth_value`
 - `sql-case:analytic/ordered_distinct_windows`
+- `sql-case:analytic/pattern_basics`
 - `sql-case:analytic/ranking_window_topn_correctness`
 - `sql-case:analytic/topn_dense_rank_filter_tie_expand`
 - `sql-case:analytic/topn_rank_filter_tie_expand`

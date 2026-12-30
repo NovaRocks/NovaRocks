@@ -180,6 +180,9 @@ pub(crate) fn derive_for_expr(
         | Operator::PhysicalTopN(_)
         | Operator::LogicalWindow(_)
         | Operator::PhysicalWindow(_)
+        // Every match exposes its own first row, so input keys stay unique.
+        | Operator::LogicalRowPattern(_)
+        | Operator::PhysicalRowPattern(_)
         | Operator::LogicalTableFunction(_)
         | Operator::PhysicalTableFunction(_)
         | Operator::LogicalCTEProduce(_)

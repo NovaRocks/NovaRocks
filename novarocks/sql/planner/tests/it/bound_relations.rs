@@ -335,3 +335,33 @@ fn standalone_unnest_preserves_scalar_input_access_and_cardinality() {
         let _ = plan(bind(sql, Default::default()).unwrap_or_else(|e| panic!("{sql}: {e:?}")));
     }
 }
+
+/// A condition or a key reveals the column it reads, whether or not the match
+/// returns it.
+#[test]
+fn a_row_pattern_reports_every_column_it_reads() {
+    for (body, reads) in [
+        ("MEASURES 1 AS n PATTERN (A) DEFINE A AS true", false),
+        ("MEASURES 1 AS n PATTERN (A) DEFINE A AS x > 0", true),
+        ("MEASURES 1 AS n PATTERN (A) DEFINE A AS A.x > 0", true),
+        ("MEASURES A.x AS n PATTERN (A) DEFINE A AS true", true),
+        ("PARTITION BY x PATTERN (A) DEFINE A AS true", true),
+        (
+            "ORDER BY x MEASURES 1 AS n PATTERN (A) DEFINE A AS true",
+            true,
+        ),
+    ] {
+        let sql = format!("SELECT 1 FROM orders MATCH_RECOGNIZE ({body})");
+        let settings = SessionOptimizerSettings {
+            enable_materialized_view_rewrite: Some(false),
+            ..Default::default()
+        };
+        let compilation = bind(&sql, settings).unwrap_or_else(|error| panic!("{sql}: {error:?}"));
+        let SqlNeedBatch::RelationAccess { relations, .. } = compilation.needs() else {
+            panic!("{sql}: access must precede planning");
+        };
+        let orders = relations.iter().find_map(|read| read.relation()).unwrap();
+        assert_eq!(orders.columns.contains("x"), reads, "{sql}");
+        let _ = plan(compilation);
+    }
+}

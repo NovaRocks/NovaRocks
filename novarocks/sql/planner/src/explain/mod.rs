@@ -24,6 +24,7 @@ pub(crate) mod estimate_facts;
 pub(crate) mod estimates;
 pub(crate) mod io;
 mod logical;
+pub(crate) mod row_pattern;
 pub(crate) mod sql_type;
 pub(crate) mod visibility;
 
@@ -101,6 +102,7 @@ fn format_shared_plan_node_header(
         | LogicalPlanKind::Project(_)
         | LogicalPlanKind::Sort(_)
         | LogicalPlanKind::Window(_)
+        | LogicalPlanKind::RowPattern(_)
         | LogicalPlanKind::Values(_)
         | LogicalPlanKind::Repeat(_)
         | LogicalPlanKind::GenerateSeries(_)

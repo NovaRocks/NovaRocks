@@ -157,6 +157,14 @@ impl CatalogCommandConsumer for CatalogCommands {
         Option<Box<dyn novarocks_query::session_control::GovernedStatementAction>>,
         CommandError,
     > {
+        if let Some(action) = crate::table_mutation_action::prepare_direct(
+            &self.catalog,
+            command,
+            request_context,
+            command_context,
+        )? {
+            return Ok(Some(action));
+        }
         crate::catalog_publication_action::prepare(
             &self.catalog,
             &self.connector_io,

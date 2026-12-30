@@ -25,14 +25,14 @@ use crate::compiler::SqlCompileError;
 use crate::optimizer::operator::{
     ChangeEventExpandOp, GenerateSeriesOp, Operator, PhysicalDistributionOp,
     PhysicalHashAggregateOp, PhysicalHashJoinOp, PhysicalNestLoopJoinOp, ProjectOp, RepeatOp,
-    TableFunctionOp, WindowOp,
+    RowPatternOp, TableFunctionOp, WindowOp,
 };
 use crate::optimizer::optimized_tree::OptimizedOperatorNode;
 use crate::optimizer::property::DistributionSpec;
 use crate::optimizer::scalar::ScalarArena;
 use crate::planner::optimizer_bridge::scalar::{
     materialize, materialize_aggregate_calls, materialize_exprs, materialize_project_items,
-    materialize_sort_keys, materialize_window_exprs,
+    materialize_row_pattern, materialize_sort_keys, materialize_window_exprs,
 };
 
 pub(crate) fn verify_optimized_tree_id_binding(
@@ -123,6 +123,9 @@ fn verify_node(
             verify_hash_aggregate(op, &child_outputs, scalars, control)
         }
         Operator::PhysicalWindow(op) => verify_window(op, &child_outputs, scalars, control),
+        Operator::PhysicalRowPattern(op) => {
+            verify_row_pattern(op, &child_outputs, scalars, control)
+        }
         Operator::PhysicalHashJoin(op) => verify_hash_join(op, &child_outputs, scalars, control),
         Operator::PhysicalNestLoopJoin(op) => {
             verify_nested_loop_join(op, &child_outputs, scalars, control)
@@ -357,6 +360,38 @@ fn verify_window(
         verify_output_id(window.output_column_id, "PhysicalWindow output")?;
     }
     Ok(output_ids(op.output_columns.iter().map(|c| c.column_id)))
+}
+
+fn verify_row_pattern(
+    op: &RowPatternOp,
+    child_outputs: &[HashSet<ColumnId>],
+    scalars: &ScalarArena,
+    control: &dyn PureCompileControl,
+) -> Result<HashSet<ColumnId>, SqlCompileError> {
+    let input = only_child(child_outputs, "PhysicalRowPattern")?;
+    let spec = materialize_row_pattern(scalars, &op.spec, control)?;
+    for expr in &spec.partition_by {
+        verify_expr(expr, input, "PhysicalRowPattern partition")?;
+    }
+    verify_sort_items(&spec.order_by, input, "PhysicalRowPattern order-by")?;
+    for source in spec.read_sources() {
+        verify_input_id(source, input, "PhysicalRowPattern read")?;
+    }
+    for created in spec.created_columns() {
+        verify_output_id(created, "PhysicalRowPattern output")?;
+    }
+    let reads = output_ids(spec.reads.iter().map(|read| read.output));
+    for (_, condition) in &spec.definitions {
+        verify_expr(condition, &reads, "PhysicalRowPattern condition")?;
+    }
+    let measures = output_ids(spec.measures.iter().map(|measure| measure.output));
+    let outputs = output_ids(op.output_columns.iter().map(|column| column.column_id));
+    for &output in &outputs {
+        if !measures.contains(&output) {
+            verify_input_id(output, input, "PhysicalRowPattern output")?;
+        }
+    }
+    Ok(outputs)
 }
 
 fn verify_hash_join(

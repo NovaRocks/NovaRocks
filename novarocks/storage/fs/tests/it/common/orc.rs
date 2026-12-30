@@ -44,7 +44,7 @@ pub fn inspect(name: &str) -> FileResult<OrcFooterRead> {
     let file = fixture(name);
     file.io
         .handle()
-        .block_on(read_orc_footer_async(request(&file)))
+        .block_on(read_orc_footer_async(request(&file), false))
 }
 
 /// A loopback OSS object. Observe actual incoming requests independently

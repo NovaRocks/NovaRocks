@@ -154,6 +154,26 @@ pub(super) fn plan_relation_scoped(
                 None,
             ))
         }
+        Relation::RowPattern(pattern) => {
+            let RowPatternRelation {
+                input,
+                spec,
+                measure_columns,
+            } = pattern.into_inner();
+            let input = plan_relation_scoped(input, cte_registry, factory, control)?;
+            let mut output_columns = plan_output_columns(&input)?;
+            output_columns.extend(measure_columns);
+            Ok(LogicalPlanNode::new(
+                LogicalPlanKind::RowPattern(PlanRowPatternNode {
+                    spec,
+                    effective_keys: Vec::new(),
+                    local: None,
+                    output_columns,
+                }),
+                vec![input],
+                None,
+            ))
+        }
         Relation::Join(join_rel) => {
             let JoinRelation {
                 naa_author,

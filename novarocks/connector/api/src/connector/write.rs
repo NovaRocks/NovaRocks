@@ -1236,6 +1236,7 @@ impl ConnectorPreReadyWritePlanningProof {
 
 #[derive(Clone, Debug)]
 pub struct ConnectorWriteReceipt {
+    affected_rows: Option<u64>,
     payload: Bytes,
     digest: [u8; 32],
     committed_version: Option<ConnectorCommittedVersion>,
@@ -1249,6 +1250,7 @@ impl PartialEq for ConnectorWriteReceipt {
         self.payload == other.payload
             && self.digest == other.digest
             && self.committed_version == other.committed_version
+            && self.affected_rows == other.affected_rows
             && self.resulting_row_count == other.resulting_row_count
             && self.committed_partitioning == other.committed_partitioning
     }
@@ -1256,9 +1258,20 @@ impl PartialEq for ConnectorWriteReceipt {
 impl Eq for ConnectorWriteReceipt {}
 
 impl ConnectorWriteReceipt {
+    /// FE-local affected-row count reported by this publication command.
+    /// The receipt wire format carries storage publication data only.
+    /// This is independent of the table cardinality and staged input count.
+    pub fn with_affected_rows(mut self, rows: u64) -> Self {
+        self.affected_rows = Some(rows);
+        self
+    }
+    pub fn affected_rows(&self) -> Option<u64> {
+        self.affected_rows
+    }
     pub fn try_new(payload: Bytes) -> Result<Self, ConnectorError> {
         validate_receipt_payload(&payload)?;
         Ok(Self {
+            affected_rows: None,
             digest: sha256(&payload),
             payload,
             committed_version: None,
@@ -1375,6 +1388,12 @@ impl ConnectorWriteReceipt {
     /// restored from this wire form.
     pub fn try_to_wire_v1(&self) -> Result<Bytes, ConnectorError> {
         self.validate()?;
+        if self.affected_rows.is_some() {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "Command row counts belong to the original FE publication",
+            ));
+        }
         const MAGIC: &[u8; 4] = b"CWR1";
         let payload_len = u32::try_from(self.payload.len()).map_err(|_| {
             ConnectorError::new(
@@ -1663,6 +1682,11 @@ pub enum ConnectorWriteAbortOutcome {
 /// (`write_stack::ConnectorWriteControl`) owns every one of those, and is the
 /// only path by which an external effect is committed.
 pub trait ConnectorWriteControl: Send + Sync {
+    /// Whether the destination applies its own defaults to omitted columns.
+    fn writes_explicit_columns(&self) -> bool {
+        false
+    }
+
     fn binding_key(&self) -> &LocalConnectorBindingKey;
 
     fn prepare_write(
@@ -1756,6 +1780,10 @@ struct ConnectorWriteReleaseGuard {
 }
 
 impl ConnectorWrite {
+    pub fn writes_explicit_columns(&self) -> bool {
+        self.control.writes_explicit_columns()
+    }
+
     /// Construct a lease with an already-frozen FE control-runtime owner.
     pub fn new_with_control_runtime_id(
         control_runtime_id: ConnectorControlRuntimeId,

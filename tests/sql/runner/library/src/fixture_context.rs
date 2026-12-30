@@ -1184,6 +1184,11 @@ fn namespace_mapping_from(
         return Ok(bound);
     }
     for name in declared {
+        // The fixture and its native clients already own this per-engine
+        // database. Recreating it must not allocate an Iceberg case slot.
+        if variables.get("mysql_db") == Some(&name) {
+            continue;
+        }
         if name.starts_with(&format!("{run}_")) {
             ensure!(name.len() <= 63, "owned SQL namespace exceeds 63 bytes");
             continue;

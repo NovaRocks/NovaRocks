@@ -43,6 +43,7 @@ use crate::optimizer::rewrite::context::RewriteContext;
 use crate::optimizer::rewrite::phase::RewritePhase;
 use crate::optimizer::rewrite::result::RewriteResult;
 use crate::optimizer::rewrite::rule::{LogicalRewriteRule, RewriteTraversal};
+use crate::optimizer::rewrite::rules::column_pruning::keep_at_least_one;
 use crate::optimizer::rewrite::rules::utils::{
     collect_output_ids_opt, collect_output_ids_ordered_opt,
 };
@@ -62,6 +63,7 @@ struct ColumnDemand<'a> {
     prune_projects: bool,
     prune_unions: bool,
     prune_windows: bool,
+    prune_row_patterns: bool,
 }
 
 fn tag_with_rules(
@@ -78,6 +80,7 @@ fn tag_with_rules(
             prune_projects: ctx.is_rule_enabled("PruneProjectColumns"),
             prune_unions: ctx.is_rule_enabled("PruneUnionColumns"),
             prune_windows: ctx.is_rule_enabled("PruneWindowColumns"),
+            prune_row_patterns: ctx.is_rule_enabled("PruneRowPatternColumns"),
         },
         parent_needed,
     )
@@ -97,6 +100,7 @@ pub(crate) fn tag_required_columns(
             prune_projects: true,
             prune_unions: true,
             prune_windows: true,
+            prune_row_patterns: true,
         },
         parent_needed,
     )
@@ -140,6 +144,11 @@ fn tag(
         Operator::LogicalCTEConsume(_) => tag_cte_consume(expr, parent_needed),
         Operator::LogicalCTEProduce(_) => tag_cte_produce(expr, demand, parent_needed),
         Operator::LogicalWindow(_) => tag_window(expr, demand, parent_needed),
+        Operator::LogicalRowPattern(_) => tag_row_pattern(
+            expr,
+            demand,
+            parent_needed.filter(|_| demand.prune_row_patterns),
+        ),
         Operator::LogicalRepeat(_) => tag_repeat(expr, demand, parent_needed),
         // Counts and routes use the complete content identity regardless of
         // the downstream writer projection.
@@ -476,6 +485,45 @@ fn tag_window(
     OptExpr {
         op: expr.op,
         children: vec![input],
+        required_output_columns: parent_needed,
+    }
+}
+
+/// The keys and the conditions decide which rows match, whatever is read above.
+fn tag_row_pattern(
+    mut expr: OptExpr,
+    demand: ColumnDemand<'_>,
+    parent_needed: Option<HashSet<ColumnId>>,
+) -> OptExpr {
+    let Operator::LogicalRowPattern(node) = &expr.op else {
+        unreachable!()
+    };
+    let spec = &node.spec;
+    // A match remains a row when nothing above reads its columns.
+    let parent_needed = parent_needed.map(|needed| match node.output_columns.first() {
+        Some(first) => keep_at_least_one(needed, first.column_id),
+        None => needed,
+    });
+    let child_needed = parent_needed.as_ref().map(|needed| {
+        let mut child = needed.clone();
+        for measure in &spec.measures {
+            if child.remove(&measure.output) {
+                child.insert(measure.source);
+            }
+        }
+        let used = spec.used_reads(demand.arena);
+        let reads = spec.reads.iter().filter(|read| used.contains(&read.output));
+        child.extend(reads.map(|read| read.source));
+        let keys = spec.order_by.iter().map(|key| key.expr);
+        for key in spec.partition_by.iter().copied().chain(keys) {
+            child.extend(collect_column_ids(demand.arena, key));
+        }
+        child
+    });
+    let input = expr.children.remove(0);
+    OptExpr {
+        op: expr.op,
+        children: vec![tag(input, demand, child_needed)],
         required_output_columns: parent_needed,
     }
 }

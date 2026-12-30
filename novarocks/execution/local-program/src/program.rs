@@ -31,7 +31,8 @@ use novarocks_connector_types::{
 };
 use novarocks_functions::ResolvedAggregateSignature;
 use novarocks_scalar_types::{
-    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
+    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, RowPattern,
+    RowPatternLabel, RowPatternRead,
 };
 
 use crate::{
@@ -455,6 +456,21 @@ pub struct StaticWindowFunction {
     pub ignore_nulls: bool,
 }
 
+/// Row pattern recognition over one ordered, colocated input. The output is
+/// the whole input row followed by the measure reads.
+#[derive(Clone, Debug)]
+pub struct LocalRowPattern {
+    pub partition_by: Box<[SlotId]>,
+    pub order_by: Box<[StreamOrderingKey]>,
+    pub labels: Box<[Box<str>]>,
+    pub pattern: RowPattern,
+    /// The complete input of the conditions, one slot per read.
+    pub reads_layout: StaticLayout,
+    pub reads: Box<[RowPatternRead<SlotId, SlotId>]>,
+    pub definitions: Box<[(RowPatternLabel, ProgramRootRef)]>,
+    pub measures: Box<[RowPatternRead<SlotId, SlotId>]>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AnalyticOutputColumn {
     InputSlotId(SlotId),
@@ -605,6 +621,56 @@ pub enum TableFunctionOutputSlot {
     Ordinality,
     Outer { slot: SlotId },
     Result { index: usize },
+}
+
+/// Slots of the keys, both read lists and the output around the input row.
+fn validate_row_pattern(
+    input: &StaticLayout,
+    spec: &LocalRowPattern,
+    node: &ProgramNode,
+    work: &mut ProgramWork<'_>,
+) -> Result<(), ProgramCompileError> {
+    let keys = spec
+        .partition_by
+        .iter()
+        .copied()
+        .chain(spec.order_by.iter().map(|key| key.slot));
+    let sources = spec
+        .reads
+        .iter()
+        .chain(&spec.measures)
+        .map(|read| read.source);
+    for slot in keys.chain(sources) {
+        work.step()?;
+        if input.value_binding(slot).is_none() {
+            return Err(LocalProgramError::LayoutMismatch.into());
+        }
+    }
+    let ports = [
+        (&spec.reads_layout, &spec.reads, 0),
+        (&node.output_layout, &spec.measures, input.slots().len()),
+    ];
+    for (layout, reads, start) in ports {
+        let slots = layout.slots();
+        if slots.len() != start + reads.len()
+            || slots[..start] != input.slots()[..start]
+            || !slots[start..]
+                .iter()
+                .eq(reads.iter().map(|read| &read.output))
+        {
+            return Err(LocalProgramError::LayoutMismatch.into());
+        }
+        work.step()?;
+    }
+    let known = |label: &RowPatternLabel| label.index() < spec.labels.len();
+    let mut navigations = spec.reads.iter().chain(&spec.measures);
+    if !spec.pattern.labels().all(|label| known(&label))
+        || !spec.definitions.iter().all(|(label, _)| known(label))
+        || !navigations.all(|read| read.navigation.labels.iter().all(known))
+    {
+        return Err(LocalProgramError::InvalidNodeShape.into());
+    }
+    Ok(())
 }
 
 /// Every execution node has a closed static representation. Task-owned inputs,
@@ -792,6 +858,10 @@ pub enum ProgramNodeKind {
         functions: Vec<StaticWindowFunction>,
         output_columns: Vec<AnalyticOutputColumn>,
     },
+    RowPattern {
+        input: ProgramNodeId,
+        spec: Box<LocalRowPattern>,
+    },
     RuntimeFilterConsumer {
         input: ProgramNodeId,
         bindings: Vec<FilterConsumerAtExpr>,
@@ -909,6 +979,7 @@ impl ProgramNodeKind {
             | Self::RowNumber { input, .. }
             | Self::LocalExchange { input, .. }
             | Self::Analytic { input, .. }
+            | Self::RowPattern { input, .. }
             | Self::RuntimeFilterConsumer { input, .. }
             | Self::TableWriter { input, .. } => visit(*input)?,
             Self::UnionAll { inputs }
@@ -1108,6 +1179,11 @@ impl ProgramNodeKind {
                     {
                         visit(Some(id), Value)?;
                     }
+                }
+            }
+            Self::RowPattern { spec, .. } => {
+                for (_, condition) in &spec.definitions {
+                    visit(Some(*condition), TruthOnly)?;
                 }
             }
             Self::RuntimeFilterConsumer { bindings, .. } => {
@@ -2404,6 +2480,9 @@ fn validate_relationships(
                     }
                 }
             }
+        }
+        ProgramNodeKind::RowPattern { input, spec } => {
+            validate_row_pattern(nodes[input.index()].output_layout(), spec, node, work)?;
         }
         ProgramNodeKind::AssertNumRows { input, mode } => {
             if !layout_matches(nodes, *input, &node.output_layout, work)? {

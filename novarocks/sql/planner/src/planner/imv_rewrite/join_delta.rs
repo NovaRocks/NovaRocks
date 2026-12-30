@@ -531,6 +531,7 @@ pub(crate) fn plan_output_columns(plan: &LogicalPlanNode) -> Result<Vec<OutputCo
             out
         }
         LogicalPlanKind::Window(window) => window.output_columns.clone(),
+        LogicalPlanKind::RowPattern(pattern) => pattern.output_columns.clone(),
         LogicalPlanKind::Repeat(_) => plan_output_columns(plan.unary_input())?,
         LogicalPlanKind::CTEAnchor(_) => plan_output_columns(plan.child(1))?,
         LogicalPlanKind::CTEProduce(produce) => produce.output_columns.clone(),

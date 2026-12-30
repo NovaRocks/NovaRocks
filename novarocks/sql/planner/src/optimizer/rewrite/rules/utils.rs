@@ -81,6 +81,7 @@ pub(crate) fn opt_output_columns(
             node,
         )),
         Operator::LogicalWindow(window) => Ok(window.output_columns.clone()),
+        Operator::LogicalRowPattern(pattern) => Ok(pattern.output_columns.clone()),
         Operator::LogicalUnion(union) => Ok(union.output_columns.clone()),
         Operator::LogicalIntersect(intersect) => Ok(intersect.output_columns.clone()),
         Operator::LogicalExcept(except) => Ok(except.output_columns.clone()),
@@ -154,6 +155,7 @@ pub(crate) fn collect_output_ids_ordered_opt(expr: &OptExpr) -> Vec<ColumnId> {
             .collect(),
         Operator::LogicalAggregate(a) => a.output_columns.iter().map(|c| c.column_id).collect(),
         Operator::LogicalWindow(w) => w.output_columns.iter().map(|c| c.column_id).collect(),
+        Operator::LogicalRowPattern(p) => p.output_columns.iter().map(|c| c.column_id).collect(),
         Operator::LogicalCTEProduce(p) => p.output_columns.iter().map(|c| c.column_id).collect(),
         Operator::LogicalCTEConsume(c) => c.output_columns.iter().map(|c| c.column_id).collect(),
         Operator::LogicalUnion(u) => u.output_columns.iter().map(|c| c.column_id).collect(),
@@ -431,6 +433,9 @@ mod typed_legacy {
                 .collect(),
             LogicalPlanKind::Aggregate(a) => a.output_columns.iter().map(|c| c.column_id).collect(),
             LogicalPlanKind::Window(w) => w.output_columns.iter().map(|c| c.column_id).collect(),
+            LogicalPlanKind::RowPattern(p) => {
+                p.output_columns.iter().map(|c| c.column_id).collect()
+            }
             LogicalPlanKind::CTEProduce(p) => {
                 p.output_columns.iter().map(|c| c.column_id).collect()
             }

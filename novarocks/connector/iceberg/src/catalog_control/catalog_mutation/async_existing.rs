@@ -625,7 +625,7 @@ async fn alter_table_metadata(
     }
     let catalog = Arc::clone(connector.runtime().novarocks_catalog());
     let policy = catalog.evidence_policy();
-    let operation = catalog_admission_request(request).operation;
+    let operation = catalog_admission_request(request)?.operation;
     let pending = original
         .journal
         .publish_once_to_finalization(

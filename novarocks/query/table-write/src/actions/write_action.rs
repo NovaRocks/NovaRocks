@@ -477,6 +477,11 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
         if let Some(Err(error)) = &self.selected {
             cancellation.fail(error);
         }
+        self.affected_rows = self
+            .publication
+            .as_ref()
+            .unwrap()
+            .command_rows(self.affected_rows);
         self.publication.as_mut().unwrap().freeze_terminal()?;
         #[cfg(novarocks_dev_controls)]
         if let (Some(observer), Some(session)) = (self.finish_observer.take(), session.as_ref()) {

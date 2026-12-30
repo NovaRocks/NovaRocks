@@ -37,7 +37,10 @@ use std::collections::VecDeque;
 /// The original batch can retire before the last result buffer. Attach
 /// provenance before passing the arrays to a kernel: ARRAY_AGG can return
 /// a one-span List whose child is a slice of the input.
-pub(super) fn retain_input(chunk: Chunk, control: &RuntimeKernelControl) -> ExecutionResult<Chunk> {
+pub(in crate::exec::operators) fn retain_input(
+    chunk: Chunk,
+    control: &RuntimeKernelControl,
+) -> ExecutionResult<Chunk> {
     if chunk.is_empty() || chunk.columns().is_empty() {
         return Ok(chunk);
     }

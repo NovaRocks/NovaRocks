@@ -198,7 +198,7 @@ impl ConnectorCatalogMutation for IcebergMetadata {
         }
         self.runtime()
             .novarocks_catalog()
-            .admit(&catalog_admission_request(request))
+            .admit(&catalog_admission_request(request)?)
             .map(|_| ())
             .map_err(connector_unsupported)
     }
@@ -334,7 +334,9 @@ impl ConnectorCatalogMutation for IcebergMetadata {
 
 /// Ask the generation's owner before any operation-specific discovery or I/O.
 /// This match is exhaustive so a new SPI mutation must select its admission.
-fn catalog_admission_request(request: &ConnectorCatalogMutationRequest) -> CatalogAdmissionRequest {
+fn catalog_admission_request(
+    request: &ConnectorCatalogMutationRequest,
+) -> Result<CatalogAdmissionRequest, ConnectorError> {
     use ConnectorCatalogMutationOperation as Mutation;
     let table_target = |table: &ConnectorTableIdentity| {
         CatalogAdmissionTarget::Table(CatalogTableName::new(
@@ -349,6 +351,11 @@ fn catalog_admission_request(request: &ConnectorCatalogMutationRequest) -> Catal
                 namespace.namespace.clone(),
             )),
         ),
+        Mutation::DropNamespace { cascade: true, .. } => {
+            return Err(unsupported(
+                "Iceberg has no connector-side namespace cascade",
+            ));
+        }
         Mutation::DropNamespace { namespace, .. } => (
             CatalogOperation::DropNamespace,
             CatalogAdmissionTarget::Namespace(CatalogNamespaceName::new(
@@ -440,7 +447,7 @@ fn catalog_admission_request(request: &ConnectorCatalogMutationRequest) -> Catal
             table_target(table),
         ),
     };
-    CatalogAdmissionRequest::new(operation, target)
+    Ok(CatalogAdmissionRequest::new(operation, target))
 }
 
 fn validate_request(
@@ -766,7 +773,7 @@ fn execute_existing_publication(
         frozen,
         external_evidence,
         seed,
-        catalog_admission_request(request).operation,
+        catalog_admission_request(request)?.operation,
     )?;
     if matches!(&outcome, ExternalMutationOutcome::KnownCommitted { .. }) {
         connector
@@ -3242,14 +3249,14 @@ fn prepare_namespace_publication(
                 no_op_if_exists: *policy == CreatePolicy::NoOpIfExists,
             }
         }
-        ConnectorCatalogMutationOperation::DropNamespace { namespace, policy } => {
-            CatalogPublicationRequest::DropNamespace {
-                namespace: CatalogNamespaceName::new(
-                    normalize_identifier(&namespace.namespace).map_err(invalid)?,
-                ),
-                no_op_if_missing: *policy == DropPolicy::NoOpIfMissing,
-            }
-        }
+        ConnectorCatalogMutationOperation::DropNamespace {
+            namespace, policy, ..
+        } => CatalogPublicationRequest::DropNamespace {
+            namespace: CatalogNamespaceName::new(
+                normalize_identifier(&namespace.namespace).map_err(invalid)?,
+            ),
+            no_op_if_missing: *policy == DropPolicy::NoOpIfMissing,
+        },
         _ => {
             return Err(internal(
                 "Namespace publication requires a namespace mutation",
@@ -4303,6 +4310,7 @@ mod tests {
             ),
             (
                 ConnectorCatalogMutationOperation::DropNamespace {
+                    cascade: false,
                     namespace,
                     policy: DropPolicy::FailIfMissing,
                 },
@@ -4449,7 +4457,7 @@ mod tests {
                     operation: operation.clone(),
                     context: context_with_identity(identity),
                 };
-                let admission = catalog_admission_request(&request);
+                let admission = catalog_admission_request(&request).unwrap();
                 assert_eq!(admission.operation, expected);
                 let error = ConnectorCatalogMutation::admit(&connector, &request)
                     .expect_err("preflight must use the same read-only owner");
@@ -4520,6 +4528,7 @@ mod tests {
                 }
             } else {
                 ConnectorCatalogMutationOperation::DropNamespace {
+                    cascade: false,
                     namespace,
                     policy: if conditional {
                         DropPolicy::NoOpIfMissing

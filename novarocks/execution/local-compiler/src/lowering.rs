@@ -483,6 +483,11 @@ fn lower_with_creation<
                 .checked_add(channels)
                 .ok_or(CompileControlError::ResourceExhausted)?;
         }
+        if let NodeKind::RowPattern(spec) = &node.kind {
+            channel_count = channel_count
+                .checked_add(spec.reads.len())
+                .ok_or(CompileControlError::ResourceExhausted)?;
+        }
         if let Some((pieces, channels)) = crate::generate_series::resource_bound(node) {
             expanded_nodes = expanded_nodes
                 .checked_add(pieces)
@@ -606,6 +611,7 @@ fn lower_with_creation<
             NodeKind::Project { .. }
             | NodeKind::LocalExchange(_)
             | NodeKind::Limit { .. }
+            | NodeKind::RowPattern(_)
             | NodeKind::AssertOneRow(_)
             | NodeKind::Repeat { .. }
             | NodeKind::ChangeEventExpand { .. }
@@ -741,6 +747,7 @@ fn lower_with_creation<
                 | NodeKind::Limit { .. }
                 | NodeKind::LocalExchange(_)
                 | NodeKind::RowNumber(_)
+                | NodeKind::RowPattern(_)
                 | NodeKind::Window(_)
                 | NodeKind::TableFunction { .. }
                 | NodeKind::WriteLayoutKey { .. }
@@ -956,6 +963,17 @@ fn lower_with_creation<
                 "missing planned node channels",
             ))?;
         let id = planned.local;
+        let pattern_reads = match &node.kind {
+            NodeKind::RowPattern(spec) => {
+                let slots = channels_plan.row_patterns.get(&source).ok_or(
+                    FragmentCompileError::Invalid("missing row pattern read channels"),
+                )?;
+                Some(crate::row_pattern::reads_layout(
+                    physical, node, spec, slots, work, creation,
+                )?)
+            }
+            _ => None,
+        };
         if !matches!(
             node.kind,
             NodeKind::Scan { .. } | NodeKind::HashJoin { .. } | NodeKind::NestLoopJoin { .. }
@@ -976,7 +994,7 @@ fn lower_with_creation<
                         "expression input runtime layout is absent",
                     ))?;
                 work.step()?;
-                inputs.push(layout);
+                inputs.push(pattern_reads.as_ref().unwrap_or(layout));
             }
             crate::expressions::compile_node_unit(
                 package,
@@ -1447,6 +1465,46 @@ fn lower_with_creation<
                     nodes[child.index()].output_layout(),
                     expressions.roots(source)?,
                     work.control(),
+                )?
+            }
+            NodeKind::RowPattern(spec) => {
+                let input = node.inputs[0];
+                let child = *local_ids.get(&input).ok_or(FragmentCompileError::Invalid(
+                    "missing lowered pattern child",
+                ))?;
+                let reads = pattern_reads.ok_or(FragmentCompileError::Invalid(
+                    "missing row pattern read layout",
+                ))?;
+                let mut types = Vec::new();
+                crate::assert_rows::reserve_vec(&mut types, spec.reads.len(), work)?;
+                for read in &spec.reads {
+                    let value = physical
+                        .values()
+                        .get(&read.output)
+                        .ok_or(FragmentCompileError::Invalid("missing row pattern value"))?;
+                    types.push(value.ty.clone_observed(|| work.step())?);
+                }
+                crate::join::layout_role_channels(
+                    id,
+                    ProgramChannelLayoutRole::RowPatternReads,
+                    types,
+                    &mut channels,
+                    work,
+                )?;
+                crate::row_pattern::lower(
+                    package,
+                    node,
+                    spec,
+                    crate::row_pattern::Input {
+                        node: child,
+                        values: physical.nodes()[&input].data_output_columns(),
+                        layout: nodes[child.index()].output_layout(),
+                    },
+                    reads,
+                    expressions.roots(source)?,
+                    &planned.slots,
+                    work,
+                    creation,
                 )?
             }
             NodeKind::Window(_) | NodeKind::RowNumber(_) => {

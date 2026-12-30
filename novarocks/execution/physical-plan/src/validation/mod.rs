@@ -28,6 +28,7 @@ mod node;
 mod node_units;
 mod package;
 mod properties;
+mod row_pattern;
 mod runtime_filter;
 mod summary;
 
