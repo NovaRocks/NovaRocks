@@ -19,8 +19,8 @@
 
 use super::{Error, Model, add, boxed, bytes, invalid, p, properties, required, reserve, wire};
 use novarocks_scalar_types::{
-    CompileCheckpoints, RowPattern, RowPatternLabel, RowPatternNavigation, RowPatternRead,
-    RowPatternTerm,
+    CompileCheckpoints, RowPattern, RowPatternLabel, RowPatternNavigation, RowPatternQuantifier,
+    RowPatternRead, RowPatternSkip, RowPatternTerm,
 };
 
 type Read = RowPatternRead<p::ValueId, p::ValueId>;
@@ -38,6 +38,7 @@ pub(super) fn physical_shape(spec: &p::RowPatternSpec) -> Result<(usize, usize),
         spec.order_by.len(),
         spec.labels.len(),
         spec.pattern.terms().len(),
+        spec.skip.labels().len(),
         reads().count(),
         spec.definitions.len(),
     ]
@@ -49,6 +50,7 @@ pub(super) fn physical_shape(spec: &p::RowPatternSpec) -> Result<(usize, usize),
         bytes::<p::OrderingKey>(spec.order_by.len()),
         bytes::<Box<str>>(spec.labels.len()),
         bytes::<RowPatternTerm>(spec.pattern.terms().len()),
+        bytes::<RowPatternLabel>(spec.skip.labels().len()),
         bytes::<Read>(reads().count()),
         bytes::<(RowPatternLabel, novarocks_expression_types::RootOrdinal)>(spec.definitions.len()),
     ]
@@ -60,11 +62,13 @@ pub(super) fn physical_shape(spec: &p::RowPatternSpec) -> Result<(usize, usize),
 
 pub(super) fn wire_shape(v: &wire::RowPatternNode) -> Result<(usize, usize), Error> {
     let reads = || v.reads.iter().chain(&v.measures);
+    let skip = v.skip.as_ref().map(|skip| &skip.labels);
     let items = sum([
         v.partition_by_value_ids.len(),
         v.order_by.len(),
         v.labels.len(),
         v.pattern.len(),
+        skip.map_or(0, Vec::len),
         reads().count(),
         v.definitions.len(),
     ]
@@ -76,6 +80,7 @@ pub(super) fn wire_shape(v: &wire::RowPatternNode) -> Result<(usize, usize), Err
         bytes::<wire::OrderingKey>(v.order_by.capacity()),
         bytes::<String>(v.labels.capacity()),
         bytes::<wire::RowPatternTerm>(v.pattern.capacity()),
+        bytes::<u32>(skip.map_or(0, Vec::capacity)),
         bytes::<wire::RowPatternRead>(v.reads.capacity()),
         bytes::<wire::RowPatternRead>(v.measures.capacity()),
         bytes::<wire::RowPatternDefinition>(v.definitions.capacity()),
@@ -102,6 +107,7 @@ pub(super) fn model_encode(spec: &p::RowPatternSpec, model: &mut Model) -> Resul
         model.request::<u8>(label.len(), 1)?;
     }
     model.request::<wire::RowPatternTerm>(spec.pattern.terms().len(), 1)?;
+    model.request::<u32>(spec.skip.labels().len(), 1)?;
     for reads in [&spec.reads, &spec.measures] {
         model.request::<wire::RowPatternRead>(reads.len(), 1)?;
         for read in reads {
@@ -127,6 +133,7 @@ pub(super) fn model_decode(v: &wire::RowPatternNode, model: &mut Model) -> Resul
         model.request::<u8>(label.len(), 1)?;
     }
     model.request::<RowPatternTerm>(v.pattern.len(), 2)?;
+    model.request::<RowPatternLabel>(v.skip.as_ref().map_or(0, |skip| skip.labels.len()), 2)?;
     for reads in [&v.reads, &v.measures] {
         model.request::<Read>(reads.len(), 2)?;
         for read in reads {
@@ -209,10 +216,36 @@ pub(super) fn emit_wire(
             Ok(wire::RowPatternTerm {
                 kind: Some(match term {
                     RowPatternTerm::Label(label) => Kind::Label(label.get()),
+                    RowPatternTerm::Empty => Kind::Mark(wire::RowPatternMark::Empty.into()),
+                    RowPatternTerm::PartitionStart => {
+                        Kind::Mark(wire::RowPatternMark::PartitionStart.into())
+                    }
+                    RowPatternTerm::PartitionEnd => {
+                        Kind::Mark(wire::RowPatternMark::PartitionEnd.into())
+                    }
                     RowPatternTerm::Concatenation(count) => Kind::Concatenation(*count),
+                    RowPatternTerm::Alternation(count) => Kind::Alternation(*count),
+                    RowPatternTerm::Permutation(count) => Kind::Permutation(*count),
+                    RowPatternTerm::Quantified(quantifier) => {
+                        Kind::Quantified(wire::RowPatternQuantifier {
+                            at_least: quantifier.at_least,
+                            at_most: quantifier.at_most,
+                            greedy: quantifier.greedy,
+                        })
+                    }
                 }),
             })
         })?,
+        skip: Some(wire::RowPatternSkip {
+            kind: match &spec.skip {
+                RowPatternSkip::PastLastRow => wire::RowPatternSkipKind::PastLastRow,
+                RowPatternSkip::ToNextRow => wire::RowPatternSkipKind::ToNextRow,
+                RowPatternSkip::ToFirst(_) => wire::RowPatternSkipKind::ToFirst,
+                RowPatternSkip::ToLast(_) => wire::RowPatternSkipKind::ToLast,
+            }
+            .into(),
+            labels: copy(spec.skip.labels(), work, |label, _| Ok(label.get()))?,
+        }),
         reads: reads(&spec.reads, work)?,
         definitions: copy(&spec.definitions, work, |(label, root), _| {
             Ok(wire::RowPatternDefinition {
@@ -258,7 +291,24 @@ pub(super) fn emit_physical(
         use wire::row_pattern_term::Kind;
         Ok(match term.kind {
             Some(Kind::Label(label)) => RowPatternTerm::Label(RowPatternLabel::new(label)),
+            Some(Kind::Mark(mark)) => match wire::RowPatternMark::try_from(mark) {
+                Ok(wire::RowPatternMark::Empty) => RowPatternTerm::Empty,
+                Ok(wire::RowPatternMark::PartitionStart) => RowPatternTerm::PartitionStart,
+                Ok(wire::RowPatternMark::PartitionEnd) => RowPatternTerm::PartitionEnd,
+                Ok(wire::RowPatternMark::Unspecified) | Err(_) => {
+                    return Err(invalid("row pattern mark is unknown"));
+                }
+            },
             Some(Kind::Concatenation(count)) => RowPatternTerm::Concatenation(count),
+            Some(Kind::Alternation(count)) => RowPatternTerm::Alternation(count),
+            Some(Kind::Permutation(count)) => RowPatternTerm::Permutation(count),
+            Some(Kind::Quantified(quantifier)) => {
+                RowPatternTerm::Quantified(RowPatternQuantifier {
+                    at_least: quantifier.at_least,
+                    at_most: quantifier.at_most,
+                    greedy: quantifier.greedy,
+                })
+            }
             None => return Err(invalid("row pattern term is absent")),
         })
     })?;
@@ -268,12 +318,29 @@ pub(super) fn emit_physical(
             novarocks_expression_types::RootOrdinal::new(required(definition.root_ordinal, work)?),
         ))
     })?;
+    let skip = v
+        .skip
+        .as_ref()
+        .ok_or_else(|| invalid("row pattern skip is absent"))?;
+    let targets = copy(&skip.labels, work, |label, _| {
+        Ok(RowPatternLabel::new(*label))
+    })?;
+    let skip = match wire::RowPatternSkipKind::try_from(skip.kind) {
+        Ok(wire::RowPatternSkipKind::PastLastRow) if targets.is_empty() => {
+            RowPatternSkip::PastLastRow
+        }
+        Ok(wire::RowPatternSkipKind::ToNextRow) if targets.is_empty() => RowPatternSkip::ToNextRow,
+        Ok(wire::RowPatternSkipKind::ToFirst) => RowPatternSkip::ToFirst(boxed(targets, work)?),
+        Ok(wire::RowPatternSkipKind::ToLast) => RowPatternSkip::ToLast(boxed(targets, work)?),
+        Ok(_) | Err(_) => return Err(invalid("row pattern skip is unknown")),
+    };
     Ok(p::RowPatternSpec {
         partition_by: boxed(partition_by, work)?,
         order_by: boxed(order_by, work)?,
         labels: boxed(labels, work)?,
         pattern: RowPattern::try_new(boxed(pattern, work)?)
             .ok_or_else(|| invalid("row pattern steps do not form one pattern"))?,
+        skip,
         reads: reads(&v.reads, work)?,
         definitions: boxed(definitions, work)?,
         measures: reads(&v.measures, work)?,

@@ -9704,6 +9704,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                     .map(|name| name.as_str().into())
                     .collect(),
                 pattern: spec.pattern.clone(),
+                skip: spec.skip.clone(),
                 reads,
                 definitions: definitions.into_boxed_slice(),
                 measures,

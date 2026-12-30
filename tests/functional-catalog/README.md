@@ -2787,6 +2787,7 @@ Window partitions, frames, offsets, and ranking results
 - `sql-case:analytic/nth_value`
 - `sql-case:analytic/ordered_distinct_windows`
 - `sql-case:analytic/pattern_basics`
+- `sql-case:analytic/pattern_paths`
 - `sql-case:analytic/ranking_window_topn_correctness`
 - `sql-case:analytic/topn_dense_rank_filter_tie_expand`
 - `sql-case:analytic/topn_rank_filter_tie_expand`

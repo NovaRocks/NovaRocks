@@ -1095,7 +1095,8 @@ fn content_apply_payload_preserves_roles_and_checks_value_references() {
 #[test]
 fn row_pattern_payload_keeps_steps_navigation_and_conditions() {
     use novarocks_scalar_types::{
-        RowPattern, RowPatternLabel, RowPatternNavigation, RowPatternRead, RowPatternTerm,
+        RowPattern, RowPatternLabel, RowPatternNavigation, RowPatternQuantifier, RowPatternRead,
+        RowPatternSkip, RowPatternTerm,
     };
 
     let fixture = Fixture::new();
@@ -1119,12 +1120,29 @@ fn row_pattern_payload_keeps_steps_navigation_and_conditions() {
         }]),
         labels: Box::from(["A".into(), "b".into()]),
         pattern: RowPattern::try_new(Box::from([
+            RowPatternTerm::PartitionStart,
             RowPatternTerm::Label(second),
             RowPatternTerm::Label(first),
+            RowPatternTerm::Empty,
+            RowPatternTerm::Alternation(3),
+            RowPatternTerm::Quantified(RowPatternQuantifier {
+                at_least: 2,
+                at_most: None,
+                greedy: false,
+            }),
             RowPatternTerm::Label(second),
-            RowPatternTerm::Concatenation(3),
+            RowPatternTerm::Label(first),
+            RowPatternTerm::Permutation(2),
+            RowPatternTerm::Quantified(RowPatternQuantifier {
+                at_least: 0,
+                at_most: Some(3),
+                greedy: true,
+            }),
+            RowPatternTerm::PartitionEnd,
+            RowPatternTerm::Concatenation(4),
         ]))
         .unwrap(),
+        skip: RowPatternSkip::ToFirst(Box::from([first, second])),
         reads: Box::from([read(a, &[], b), read(b, &[first, second], c)]),
         definitions: Box::from([(second, RootOrdinal::new(1)), (first, RootOrdinal::new(0))]),
         measures: Box::from([read(c, &[second], a)]),
@@ -1138,9 +1156,19 @@ fn row_pattern_payload_keeps_steps_navigation_and_conditions() {
                 .0,
             physical
         );
-        let changes: [fn(&mut wire::RowPatternNode); 4] = [
+        let changes: [fn(&mut wire::RowPatternNode); 7] = [
+            |pattern| pattern.skip = None,
+            // A skip without a target cannot carry one.
+            |pattern| {
+                let skip = pattern.skip.as_mut().unwrap();
+                skip.kind = wire::RowPatternSkipKind::PastLastRow.into();
+            },
+            |pattern| {
+                use wire::row_pattern_term::Kind;
+                pattern.pattern[0].kind = Some(Kind::Mark(i32::MAX));
+            },
             |pattern| pattern.pattern[1].kind = None,
-            // Three steps that no longer join into one pattern.
+            // A pattern without a step.
             |pattern| pattern.pattern.clear(),
             |pattern| pattern.definitions[0].root_ordinal = None,
             |pattern| pattern.measures[0].source_value_id = Some(99),

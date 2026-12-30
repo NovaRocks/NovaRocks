@@ -28,7 +28,7 @@ use novarocks_physical_plan::{
     ConstantPools, FragmentId, NodeId, NullOrdering, OrderingKey, RowPatternSpec, SortDirection,
     SortExpr, SortMode, ValueId, ValueOrigin,
 };
-use novarocks_scalar_types::{EvaluationDemand, RowPattern, RowPatternTerm};
+use novarocks_scalar_types::{EvaluationDemand, RowPattern, RowPatternQuantifier, RowPatternTerm};
 
 use super::*;
 use crate::exec::operators::family_fixture::{
@@ -57,8 +57,10 @@ type Read<'a> = (usize, &'a [u32]);
 
 struct Shape<'a> {
     partitioned: bool,
-    /// Labels in pattern order. The first use of a label fixes its ordinal.
-    pattern: &'a [u32],
+    /// The number of labels.
+    labels: u32,
+    pattern: &'a [RowPatternTerm],
+    skip: RowPatternSkip,
     definitions: &'a [(u32, Read<'a>)],
     measures: &'a [Read<'a>],
 }
@@ -66,19 +68,22 @@ struct Shape<'a> {
 /// `PATTERN (V B) DEFINE V AS view, B AS buy MEASURES V.seq, B.seq`.
 const VIEW_THEN_BUY: Shape<'_> = Shape {
     partitioned: true,
-    pattern: &[0, 1],
+    labels: 2,
+    pattern: &[label(0), label(1), RowPatternTerm::Concatenation(2)],
+    skip: RowPatternSkip::PastLastRow,
     definitions: &[(0, (VIEW, &[])), (1, (BUY, &[]))],
     measures: &[(SEQ, &[0]), (SEQ, &[1])],
 };
 
-fn pattern(labels: &[u32]) -> RowPattern {
-    let label = |label: &u32| RowPatternTerm::Label(RowPatternLabel::new(*label));
-    let mut terms = labels.iter().map(label).collect::<Vec<_>>();
-    if terms.len() > 1 {
-        terms.push(RowPatternTerm::Concatenation(terms.len() as u32));
-    }
-    RowPattern::try_new(terms.into()).unwrap()
+const fn label(ordinal: u32) -> RowPatternTerm {
+    RowPatternTerm::Label(RowPatternLabel::new(ordinal))
 }
+
+const PLUS: RowPatternTerm = RowPatternTerm::Quantified(RowPatternQuantifier {
+    at_least: 1,
+    at_most: None,
+    greedy: true,
+});
 
 /// `Values -> Sort(user, seq) -> RowPattern`.
 fn program(shape: &Shape<'_>) -> Arc<LocalProgram> {
@@ -157,7 +162,6 @@ fn program(shape: &Shape<'_>) -> Arc<LocalProgram> {
             bind(&mut builder, read, origin)
         })
         .collect();
-    let labels = shape.pattern.iter().max().unwrap() + 1;
     let spec = RowPatternSpec {
         partition_by: if shape.partitioned {
             Box::from([columns[USER]])
@@ -169,8 +173,11 @@ fn program(shape: &Shape<'_>) -> Arc<LocalProgram> {
             direction: SortDirection::Ascending,
             null_ordering: NullOrdering::Last,
         }]),
-        labels: (0..labels).map(|it| format!("L{it}").into()).collect(),
-        pattern: pattern(shape.pattern),
+        labels: (0..shape.labels)
+            .map(|it| format!("L{it}").into())
+            .collect(),
+        pattern: RowPattern::try_new(shape.pattern.into()).unwrap(),
+        skip: shape.skip.clone(),
         reads: reads.into(),
         definitions: definitions.into(),
         measures,
@@ -283,6 +290,16 @@ impl Harness {
     }
 }
 
+impl Harness {
+    /// The failure while `rows` arrive at once.
+    fn failure(mut self, rows: &[Row]) -> String {
+        let chunk = self.chunk(rows);
+        let mut driver =
+            TestDriver::with_pages(self.operator.as_mut(), self.state.error_state(), self.pages);
+        driver.input_and_collect(chunk).unwrap_err().to_string()
+    }
+}
+
 /// Every way of cutting the input finds the same matches.
 fn check(shape: &Shape<'_>, rows: &[Row], expected: &[&[Option<i64>]]) {
     for step in [1, 2, 3, rows.len().max(1)] {
@@ -350,7 +367,12 @@ fn an_unknown_condition_rejects_the_row() {
 fn a_repeated_label_reads_its_latest_row() {
     // PATTERN (V V X), where X accepts every row.
     let shape = Shape {
-        pattern: &[0, 0, 1],
+        pattern: &[
+            label(0),
+            label(0),
+            label(1),
+            RowPatternTerm::Concatenation(3),
+        ],
         definitions: &[(0, (VIEW, &[]))],
         measures: &[(SEQ, &[0]), (SEQ, &[1]), (SEQ, &[]), (SEQ, &[0, 1])],
         ..VIEW_THEN_BUY
@@ -406,4 +428,120 @@ fn rows_before_the_current_attempt_are_released() {
     drop(driver);
     drop(harness);
     assert!(!held.iter().any(is_live));
+}
+
+/// `PATTERN (V+ B)` with every skip clause.
+#[test]
+fn the_skip_clause_names_the_next_start() {
+    let labels = |ordinal| Box::from([RowPatternLabel::new(ordinal)]);
+    let rows = [view(1, 1), view(1, 2), view(1, 3), buy(1, 4), buy(1, 5)];
+    let found: &[Option<i64>] = &[Some(1), Some(3), Some(4)];
+    for (skip, count) in [
+        (RowPatternSkip::PastLastRow, 1),
+        (RowPatternSkip::ToNextRow, 3),
+        (RowPatternSkip::ToLast(labels(1)), 1),
+        (RowPatternSkip::ToFirst(labels(1)), 1),
+    ] {
+        let shape = Shape {
+            pattern: &[label(0), PLUS, label(1), RowPatternTerm::Concatenation(2)],
+            measures: &[(SEQ, &[0]), (SEQ, &[1])],
+            skip,
+            ..VIEW_THEN_BUY
+        };
+        check(&shape, &rows, &vec![found; count]);
+    }
+    // PATTERN (V+ B) after SKIP TO LAST V: the last view starts again.
+    let shape = Shape {
+        pattern: &[label(0), PLUS, label(1), RowPatternTerm::Concatenation(2)],
+        measures: &[(SEQ, &[0]), (SEQ, &[1])],
+        skip: RowPatternSkip::ToLast(labels(0)),
+        ..VIEW_THEN_BUY
+    };
+    let harness = Harness::new(&shape, 4096);
+    let rows = [view(1, 1), view(1, 2), buy(1, 3)];
+    assert!(harness.failure(&rows).contains("cannot skip to first row"));
+}
+
+#[test]
+fn a_skip_without_a_later_row_fails() {
+    let labels = |ordinal| Box::from([RowPatternLabel::new(ordinal)]);
+    for (skip, message) in [
+        (
+            RowPatternSkip::ToFirst(labels(0)),
+            "cannot skip to first row",
+        ),
+        (RowPatternSkip::ToLast(labels(2)), "not present in match"),
+    ] {
+        let shape = Shape {
+            labels: 3,
+            skip,
+            ..VIEW_THEN_BUY
+        };
+        let error = Harness::new(&shape, 4096).failure(&[view(1, 1), buy(1, 2)]);
+        assert!(error.contains(message), "{error}");
+    }
+}
+
+#[test]
+fn an_empty_match_takes_one_row_and_reads_none() {
+    // PATTERN (V?) matches one view, and no row where there is none.
+    let optional = RowPatternTerm::Quantified(RowPatternQuantifier {
+        at_least: 0,
+        at_most: Some(1),
+        greedy: true,
+    });
+    let shape = Shape {
+        labels: 1,
+        pattern: &[label(0), optional],
+        definitions: &[(0, (VIEW, &[]))],
+        measures: &[(SEQ, &[0]), (SEQ, &[])],
+        ..VIEW_THEN_BUY
+    };
+    let rows = [buy(1, 1), view(1, 2), buy(2, 1)];
+    check(
+        &shape,
+        &rows,
+        &[
+            &[Some(1), None, None],
+            &[Some(1), Some(2), Some(2)],
+            &[Some(2), None, None],
+        ],
+    );
+    let anchored = Shape {
+        pattern: &[
+            RowPatternTerm::PartitionStart,
+            label(0),
+            PLUS,
+            RowPatternTerm::PartitionEnd,
+            RowPatternTerm::Concatenation(3),
+        ],
+        ..shape
+    };
+    let rows = [view(1, 1), view(1, 2), view(2, 1), buy(2, 2), view(2, 3)];
+    check(&anchored, &rows, &[&[Some(1), Some(2), Some(2)]]);
+}
+
+/// Several threads can wait at one label with different rows behind them.
+#[test]
+fn threads_that_read_different_rows_are_tested_apart() {
+    // PATTERN ((V | X) (V | X) B), where B needs the latest V to be a buy.
+    let either = [label(0), label(2), RowPatternTerm::Alternation(2)];
+    let pattern = [
+        &either[..],
+        &either,
+        &[label(1), RowPatternTerm::Concatenation(3)],
+    ]
+    .concat();
+    let shape = Shape {
+        labels: 3,
+        pattern: &pattern,
+        definitions: &[(1, (BUY, &[0]))],
+        measures: &[(SEQ, &[0]), (SEQ, &[2]), (SEQ, &[1])],
+        ..VIEW_THEN_BUY
+    };
+    // V X and X X read another V than V V and X V.
+    let rows = [buy(1, 1), view(1, 2), view(1, 3)];
+    check(&shape, &rows, &[&[Some(1), Some(1), Some(2), Some(3)]]);
+    let rows = [view(1, 1), buy(1, 2), view(1, 3)];
+    check(&shape, &rows, &[&[Some(1), Some(2), None, Some(3)]]);
 }

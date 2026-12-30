@@ -1613,6 +1613,8 @@ impl TreeContext<'_> {
                         out.push(format_args!("{pad}  {label}: [{reads}]"))?;
                     }
                 }
+                let skip = super::row_pattern::skip_text(&spec.skip, &spec.labels);
+                out.push(format_args!("{pad}  {skip}"))?;
                 let conditions = joined(&spec.definitions, ", ", |(label, condition), f| {
                     let condition = self.expr(fragment, node.id, *condition);
                     write!(f, "{} AS {condition}", spec.labels[label.index()])

@@ -57,6 +57,7 @@ fn descriptors_are_the_frozen_analyze_contract() {
             "sql.analyze.expression_not_scalar",
             "sql.analyze.expression_not_in_distinct",
             "sql.analyze.nested_window",
+            "sql.analyze.invalid_range",
             "sql.analyze.invalid_label",
             "sql.analyze.nested_row_pattern_recognition",
             "sql.analyze.table_has_no_columns",

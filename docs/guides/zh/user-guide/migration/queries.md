@@ -97,4 +97,4 @@ ORDER BY region, item NULLS LAST;
 
 - `TABLESAMPLE BERNOULLI` 可以直接使用。在 WITH 里抽样并多次引用时，Trino 按引用各抽一次，这里各处共用同一批行，依赖独立样本的语句要把抽样写到每个引用后面，见[随机抽取一部分行](../sql-statements/select.md#随机抽取一部分行)。
 - `TABLESAMPLE SYSTEM` 按 Iceberg 数据段抽样，只用于单张基表。用在 JOIN、聚合、VALUES 或 WITH 引用上返回 `NOT_SUPPORTED`，Trino 对这些关系可能直接返回全部行。段的切法也与 Trino 不同，两端的样本不会相同。要在两端评估同一批样本，可先在源端物化样本并固定快照。需要每次重新抽样的统计任务应保留原抽样步骤。
-- `MATCH_RECOGNIZE` 支持依次排列的变量，每个匹配返回一行，见[按先后顺序找出几行](../sql-statements/query-forms.md#按先后顺序找出几行)。量词、多选、逐行输出、其他跳转和导航函数返回 `NOT_SUPPORTED`。单个 lag 能查看前一行，无法一般性地还原可变长度匹配，依赖它们时先在原系统产出带匹配标识的结果，再验证下游。
+- `MATCH_RECOGNIZE` 支持量词、多选、`SUBSET` 和各种跳转，每个匹配返回一行，见[按先后顺序找出几行](../sql-statements/query-forms.md#按先后顺序找出几行)。逐行输出、导航函数和聚合返回 `NOT_SUPPORTED`，依赖它们时先在原系统产出带匹配标识的结果，再验证下游。

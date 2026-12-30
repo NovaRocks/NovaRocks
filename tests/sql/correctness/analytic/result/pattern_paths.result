@@ -1,0 +1,146 @@
+-- query 1
+-- types	varchar(1)	integer	integer
+uid	failed	logged_in
+a	3	4
+a	20	30
+
+-- query 2
+-- types	varchar(1)	integer	integer
+uid	failed	logged_in
+a	3	4
+
+-- query 3
+-- types	varchar(1)	integer
+uid	logged_in
+a	4
+a	4
+a	4
+a	30
+
+-- query 4
+-- types	integer	integer
+lo	hi
+1	3
+2	3
+
+-- query 5
+-- types	integer	integer
+lo	hi
+1	2
+2	3
+
+-- query 6
+-- types	integer	integer	integer
+a	cur	n
+NULL	NULL	7
+2	2	7
+NULL	NULL	7
+
+-- query 7
+-- types	integer	integer	integer
+seq	cur	n
+3	NULL	7
+2	NULL	7
+1	NULL	7
+
+-- query 8
+-- types	integer	integer	integer
+a	b	c
+NULL	1	2
+
+-- query 9
+-- types	integer	integer	integer
+a	b	c
+1	2	3
+
+-- query 10
+-- types	integer	integer	integer
+a	b	c
+2	1	3
+
+-- query 11
+-- types	integer	integer	integer
+a	b	c
+1	NULL	2
+NULL	NULL	3
+
+-- query 12
+-- types	integer
+a
+1
+
+-- query 13
+-- types	integer
+a
+3
+
+-- query 14
+-- types	integer	integer
+a	b
+3	2
+
+-- query 15
+-- types	integer	integer
+a	b
+2	3
+
+-- query 16
+-- types	integer	integer
+a	b
+NULL	1
+NULL	2
+NULL	3
+
+-- query 17
+-- types	integer	integer
+a	b
+NULL	1
+NULL	2
+NULL	3
+
+-- query 18
+-- types	integer
+a
+3
+
+-- query 19
+-- types	integer
+a
+1
+2
+3
+
+-- query 20
+-- types	integer	integer
+a	b
+NULL	1
+NULL	2
+NULL	3
+
+-- query 21
+-- types	integer
+u
+2
+
+-- query 22
+-- types	integer
+u
+2
+
+-- query 23
+-- types	integer	integer
+a	c
+1	3
+2	4
+3	5
+
+-- query 24
+-- types	integer	integer
+a	c
+1	3
+3	5
+
+-- query 25
+-- types	integer	integer	integer
+a	b	c
+1	2	3

@@ -19,7 +19,7 @@
 
 use super::*;
 use crate::{Fragment, NodeKind, PhysicalNode, RowPatternSpec, ValueId, ValueOrigin};
-use novarocks_scalar_types::RowPatternRead;
+use novarocks_scalar_types::{RowPatternLabel, RowPatternRead, RowPatternSkip};
 use std::collections::BTreeSet;
 
 pub(super) fn validate(
@@ -50,13 +50,21 @@ pub(super) fn validate(
         }
     }
 
-    let known = |label: novarocks_scalar_types::RowPatternLabel| label.index() < spec.labels.len();
+    let known = |label: RowPatternLabel| label.index() < spec.labels.len();
     let names = spec.labels.iter().collect::<BTreeSet<_>>();
     if spec.labels.is_empty() || names.len() != spec.labels.len() {
         fail("row pattern labels must be present and distinct");
     }
     if !spec.pattern.labels().all(known) {
         fail("row pattern uses an undeclared label");
+    }
+    let ascending = |labels: &[RowPatternLabel]| {
+        labels.iter().all(|label| known(*label)) && labels.is_sorted_by(|left, right| left < right)
+    };
+    if let RowPatternSkip::ToFirst(labels) | RowPatternSkip::ToLast(labels) = &spec.skip
+        && (labels.is_empty() || !ascending(labels))
+    {
+        fail("row pattern skip must name ascending declared labels");
     }
     let defined = spec
         .definitions
@@ -94,12 +102,7 @@ pub(super) fn validate(
             if !visible(read.source) || !valid_read(fragment, read, expected.as_ref()) {
                 fail("row pattern read has an invalid source, type or origin");
             }
-            if !read.navigation.labels.iter().all(|label| known(*label))
-                || !read
-                    .navigation
-                    .labels
-                    .is_sorted_by(|left, right| left < right)
-            {
+            if !ascending(&read.navigation.labels) {
                 fail("row pattern read must name ascending declared labels");
             }
         }
