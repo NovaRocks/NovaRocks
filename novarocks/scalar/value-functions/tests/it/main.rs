@@ -43,6 +43,7 @@ fn installed_catalogue() -> &'static PureEngineFunctionCatalog {
 
 mod comparison;
 mod extrema;
+mod ip_address;
 mod typeof_value;
 mod uuid;
 

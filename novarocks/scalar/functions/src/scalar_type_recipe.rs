@@ -169,6 +169,7 @@ impl<'a> ScalarTypeRecipe<'a> {
                     TypeSpec::Json => ValueLogicalType::Json,
                     TypeSpec::Variant => ValueLogicalType::Variant,
                     TypeSpec::Uuid => ValueLogicalType::Uuid,
+                    TypeSpec::IpAddress => ValueLogicalType::IpAddress,
                     TypeSpec::Color => ValueLogicalType::Color,
                     _ => ValueLogicalType::Physical,
                 },

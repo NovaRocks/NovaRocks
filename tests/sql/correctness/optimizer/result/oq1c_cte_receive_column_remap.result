@@ -1,28 +1,28 @@
--- query 6
+-- query 5
 -- types	integer
 k
 2
 3
 
--- query 7
+-- query 6
 -- types	integer	integer
 k	payload
 2	200
 3	300
 
--- query 8
+-- query 7
 -- types	integer
 payload
 300
 
--- query 9
+-- query 8
 -- types	integer
 k
 1
 2
 3
 
--- query 12
+-- query 11
 -- types	varchar
 Explain String
 RUNTIME FILTER GRAPH
@@ -107,7 +107,7 @@ PLAN FRAGMENT 4
       14:RANDOM EXCHANGE
           Estimates: {rows: 3 (<SIZE>), cpu: ?, memory: ?, network: ?}
 
--- query 13
+-- query 12
 -- types	varchar
 Explain String
 PLAN FRAGMENT 0

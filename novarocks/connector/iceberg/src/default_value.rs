@@ -749,6 +749,19 @@ pub(crate) fn materialize_initial_default(
         .initial_default
         .as_ref()
         .ok_or_else(|| format!("iceberg field {} has no bound initial default", source.id))?;
+    if let (
+        Type::Primitive(PrimitiveType::Uuid),
+        IcebergLiteral::Primitive(PrimitiveLiteral::UInt128(value)),
+        DataType::FixedSizeBinary(16),
+    ) = (source.field_type.as_ref(), literal, layout)
+    {
+        let bytes = value.to_be_bytes();
+        return Ok(Arc::new(arrow::array::FixedSizeBinaryArray::new(
+            16,
+            bytes.repeat(row_count).into(),
+            None,
+        )));
+    }
     if matches!(layout, DataType::FixedSizeBinary(_)) {
         return Err(format!(
             "unsupported initial-default for column {}: arrow type {layout:?} cannot carry an iceberg default",

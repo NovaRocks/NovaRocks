@@ -100,9 +100,9 @@ fn key_leaf_in_relation(
         ValueKind::String | ValueKind::Binary => KeyLeaf::Bytes,
         ValueKind::BoundedCharacter(character) => KeyLeaf::Character(*character),
         ValueKind::Temporal(temporal) => KeyLeaf::Temporal(*temporal),
-        ValueKind::Nominal(ValueLogicalType::LargeInt | ValueLogicalType::Uuid) => {
-            KeyLeaf::FixedBytes
-        }
+        ValueKind::Nominal(
+            ValueLogicalType::LargeInt | ValueLogicalType::Uuid | ValueLogicalType::IpAddress,
+        ) => KeyLeaf::FixedBytes,
         ValueKind::Nominal(ValueLogicalType::Color) => KeyLeaf::Signed,
         ValueKind::Nominal(ValueLogicalType::Number) => KeyLeaf::Number,
         ValueKind::Nominal(ValueLogicalType::Json) if admits_json => KeyLeaf::Json,

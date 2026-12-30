@@ -46,15 +46,16 @@ base64.workspace = true
 iceberg = "0.11.0"
 iceberg-catalog-hms = "0.11.0"
 opendal = { workspace = true, features = ["services-fs", "services-s3", "services-memory"] }
+arrow-schema = { workspace = true, features = ["canonical_extension_types"] }
 arrow = { workspace = true, features = ["prettyprint", "ipc", "ipc_compression"] }
 async-trait.workspace = true
 bytes.workspace = true
 crc32fast = "1"
-flate2 = "1.1.5"
+flate2.workspace = true
 futures.workspace = true
 hashbrown.workspace = true
 ordered-float = "4"
-parquet = { workspace = true, features = ["arrow", "variant_experimental"] }
+parquet = { workspace = true, features = ["arrow", "arrow_canonical_extension_types", "variant_experimental"] }
 prost.workspace = true
 rand.workspace = true
 reqwest = { workspace = true, features = ["rustls-tls"] }

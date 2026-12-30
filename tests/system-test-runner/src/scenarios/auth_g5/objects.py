@@ -105,8 +105,9 @@ def analyze(p, c):
     table = f"lake.{p.schema}.facts"
     owner = p.nova.as_user("etl")
     owner.sql(f"CREATE TABLE {table} (id BIGINT,region varchar,amount BIGINT) "
-              "WITH (format_version=3,statistics_collect_on_write=false)")
-    owner.sql(f"INSERT INTO {table} VALUES (1,'east',10),(2,'west',20),(3,'west',30)")
+              "WITH (format_version=3)")
+    owner.sql(f"INSERT INTO {table} VALUES (1,'east',10),(2,'west',20),(3,'west',30)",
+              headers={"X-Trino-Session": "lake.collect_extended_statistics_on_write=false"})
     start = p.snapshot("facts", p.schema)
     check(not p.metadata("facts", p.schema)["metadata"].get("statistics"), "unexpected initial Theta")
     stmt = f"ANALYZE {table} WITH (columns=ARRAY['amount'])"

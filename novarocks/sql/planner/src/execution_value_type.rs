@@ -184,6 +184,7 @@ pub fn sql_type_from_execution_value_observed<E: From<ExecutionColumnTypeError>>
                 ValueLogicalType::Color => SqlType::Color,
                 ValueLogicalType::LargeInt => SqlType::LargeInt,
                 ValueLogicalType::Uuid => SqlType::Uuid,
+                ValueLogicalType::IpAddress => SqlType::IpAddress,
                 ValueLogicalType::Number => SqlType::Number,
                 ValueLogicalType::JsonPath => SqlType::JsonPath,
                 ValueLogicalType::Physical => {
@@ -275,6 +276,7 @@ fn nominal_domain(declaration: &SqlType) -> Option<ValueLogicalType> {
         SqlType::Color => Some(ValueLogicalType::Color),
         SqlType::LargeInt => Some(ValueLogicalType::LargeInt),
         SqlType::Uuid => Some(ValueLogicalType::Uuid),
+        SqlType::IpAddress => Some(ValueLogicalType::IpAddress),
         SqlType::Number => Some(ValueLogicalType::Number),
         SqlType::JsonPath => Some(ValueLogicalType::JsonPath),
         _ => None,

@@ -51,32 +51,20 @@ cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --suite iceberg-compatibility --include-explicit --mode verify
 ```
 
-## IRU-9 Variant and write-boundary coverage
+## Variant and UUID coverage
 
-The `java_variant_*` cases use the pinned Java API fixture in
-`tests/sql/fixtures/iceberg-variant/` to read unshredded/shredded Variant,
-exercise the manifest-statistics hint, isolate nested projection, and check DV
-deletion. The default case `variant_write_rejected` adds a Variant column through
-the REST catalog and checks Variant write refusal. It also checks
-default/v3 CTAS, LIKE, new top-level/nested Variant definitions and ordinary-to-
-Variant type evolution refusals. Its existing external table remains usable for
-ordinary ADD/rename/comment/drop/property changes and same-type Variant MODIFY;
-the final catalog check permits those metadata changes while refusing another
-snapshot or a leftover table. `java_variant_dv_delete` retains its exact
-post-DV row oracle and continues through ordinary-id equality deletion and
-TRUNCATE. Existing Variant tables are not made wholly read-only.
-`java_uuid_write_rejected` checks UUID write/equality-key refusal while retaining
-supported deletion; the Variant creation policy does not alter UUID operations.
+The `java_variant_*` cases read external unshredded and shredded values, check
+the manifest-statistics hint and exercise nested projection, updates and DV
+deletion. The default case `variant_write` starts from a REST schema, exercises
+V3 DML, OPTIMIZE and CTAS, and checks metadata after schema changes. The
+default V2 target rejects VARIANT, as do incompatible type changes.
+`java_uuid_write` checks typed values across files and after an update, plus
+the independent equality-delete key restriction.
 `timestamptz_write_adaptation` writes to a target created through REST under a
 non-UTC session timezone and exercises the same target in equality deletion.
-The exhaustive independent footer and Spark type matrices are waived for this
-IRU-9 execution; these cases do not claim that validation.
 
-The three `iceberg-dml/variant_*` cases and `iceberg/variant_get` create their
-empty tables through the REST catalog and bind them to `ice_rest`. The tables
-keep nullable fields and have no snapshot, including the row-lineage and
-region-partition targets. NovaRocks subscript and CAST cases exercise row
-selection, value conversion and write refusal.
+The `iceberg-dml/variant_*` cases and `iceberg/variant_get` exercise SQL
+conversion, typed writes and row changes on REST tables.
 The `trino-interop/encoding-conformance` scenario exercises the two populated
 Java layouts and checks their exact primitive types through VARIANT_BINARY.
 

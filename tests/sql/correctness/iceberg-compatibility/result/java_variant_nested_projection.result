@@ -2,3 +2,14 @@
 -- types	integer
 id
 1
+
+-- query 3
+-- types	integer	integer
+id	n
+1	42
+
+-- query 5
+-- types	integer	integer
+id	n
+2	NULL
+11	42

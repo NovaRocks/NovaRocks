@@ -131,7 +131,7 @@ impl IcebergStorageInspector {
                 "MV mapping differs from the originally observed Iceberg schema",
             ));
         }
-        crate::commit::validation::deny_unwritable_data_files(
+        crate::commit::validation::validate_mv_storage_schema(
             &schema,
             &format!(
                 "{}.{}.{}",

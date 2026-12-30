@@ -130,9 +130,11 @@ pub trait StatisticsSummaryReadOriginal: Send + Sync + std::any::Any {
         self: Arc<Self>,
         metadata: Arc<dyn crate::connector::ConnectorMetadataCpuPort>,
     ) -> StatisticsSessionFuture<'static, Option<arrow_schema::Fields>>;
-    /// Read statistics on the same prepared table after authorization.
+    /// Complete the authorized read on the prepared table. A disabled
+    /// statistics request returns only the binding without reading files.
     fn read(
         self: Arc<Self>,
+        statistics_enabled: bool,
         cpu: Arc<dyn StatisticsCpuPort>,
         metadata: Arc<dyn crate::connector::ConnectorMetadataCpuPort>,
     ) -> StatisticsSessionFuture<'static, ()>;

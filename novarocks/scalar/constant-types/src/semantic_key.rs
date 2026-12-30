@@ -91,6 +91,7 @@ fn logical_bucket(logical: ValueLogicalType) -> u8 {
         ValueLogicalType::TDigest => 15,
         ValueLogicalType::SetDigest => 16,
         ValueLogicalType::Color => 17,
+        ValueLogicalType::IpAddress => 18,
     }
 }
 

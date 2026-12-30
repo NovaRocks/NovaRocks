@@ -61,6 +61,7 @@ pub enum DefaultLiteral {
         data_type: novarocks_scalar_types::TemporalType,
         value: novarocks_scalar_types::TemporalValue,
     },
+    Uuid([u8; 16]),
     Binary(Vec<u8>),
 }
 

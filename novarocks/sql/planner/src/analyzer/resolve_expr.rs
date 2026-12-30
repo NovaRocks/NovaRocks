@@ -1986,13 +1986,16 @@ impl<'a> super::AnalyzerContext<'a> {
                     ValueKind::Temporal(
                         TemporalType::TimeWithTimeZone(_) | TemporalType::Interval(_),
                     )
-                    | ValueKind::Nominal(ValueLogicalType::Uuid | ValueLogicalType::Number) => self
-                        .cast_with_trino_mode(
-                            value,
-                            FunctionValueType::new(DataType::Utf8View, true),
-                            TrinoCastMode::Explicit,
-                            span,
-                        ),
+                    | ValueKind::Nominal(
+                        ValueLogicalType::Uuid
+                        | ValueLogicalType::IpAddress
+                        | ValueLogicalType::Number,
+                    ) => self.cast_with_trino_mode(
+                        value,
+                        FunctionValueType::new(DataType::Utf8View, true),
+                        TrinoCastMode::Explicit,
+                        span,
+                    ),
                     kind => Err(AnalyzeError::unsupported_expression(
                         format!("Type not supported for formatting: {kind:?}"),
                         span,

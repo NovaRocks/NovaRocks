@@ -1,4 +1,4 @@
--- query 10
+-- query 9
 -- types	varchar	double	double	double	double	varchar	varchar
 column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
 k	NULL	100.0	0.0	NULL	0	99
@@ -6,7 +6,7 @@ payload	NULL	1000.0	0.0	NULL	1	1000
 tag	NULL	1.0	0.0	NULL	0	0
 NULL	NULL	NULL	NULL	1000.0	NULL	NULL
 
--- query 20
+-- query 19
 -- types	varchar	double	double	double	double	varchar	varchar
 column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
 k	NULL	120.0	0.0	NULL	0	119

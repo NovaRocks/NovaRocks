@@ -22,14 +22,14 @@
 -- query 1
 -- @skip_result_check=true
 CREATE SCHEMA IF NOT EXISTS ice_rest_add_files.${case_db};
-CREATE TABLE ice_rest_add_files.${case_db}.append_ndv_${uuid0} (id BIGINT) WITH (statistics_collect_on_write = true);
+CREATE TABLE ice_rest_add_files.${case_db}.append_ndv_${uuid0} (id BIGINT);
 INSERT INTO ice_rest_add_files.${case_db}.append_ndv_${uuid0} VALUES 1, 2, 3;
 
 -- query 2
 -- @skip_result_check=true
-ALTER TABLE ice_rest_add_files.${case_db}.append_ndv_${uuid0} SET PROPERTIES statistics_collect_on_write = false;
+SET SESSION ice_rest_add_files.collect_extended_statistics_on_write = false;
 INSERT INTO ice_rest_add_files.${case_db}.append_ndv_${uuid0} VALUES 4, 5;
-ALTER TABLE ice_rest_add_files.${case_db}.append_ndv_${uuid0} SET PROPERTIES statistics_collect_on_write = true;
+SET SESSION ice_rest_add_files.collect_extended_statistics_on_write = true;
 
 -- query 3
 -- @result_contains=SKETCHES 1:id=3 2:-

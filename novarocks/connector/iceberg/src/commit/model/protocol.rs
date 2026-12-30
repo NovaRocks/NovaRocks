@@ -19,6 +19,7 @@
 
 use super::{FrozenEntry, IsolationLevel};
 use crate::commit::dependency::RowDeltaWindowCheck;
+use crate::commit::selected_rewrite::RewritePartitions;
 use crate::iceberg::{TableRequirement, spec::TableMetadata};
 use novarocks_connector_api::connector::{ConnectorSlotName, DocumentIdentity};
 use std::{collections::BTreeMap, sync::Arc};
@@ -157,6 +158,7 @@ pub(crate) enum CommitProtocol {
     RewriteFiles {
         replaced: Arc<[FrozenEntry]>,
         output_spec_id: i32,
+        repartitioned: Option<Arc<RewritePartitions>>,
     },
     MvRefresh {
         mode: MvRefreshMode,
@@ -199,7 +201,15 @@ impl CommitProtocol {
             | Self::MvAlterProperties { .. }
             | Self::MvStorageReset { .. } => WindowValidation::None,
             Self::RowDelta { window, .. } => WindowValidation::RowDelta(window),
-            Self::RewriteFiles { replaced, .. } => WindowValidation::RewriteFiles(replaced),
+            Self::RewriteFiles {
+                replaced,
+                output_spec_id,
+                repartitioned,
+            } => WindowValidation::RewriteFiles {
+                replaced,
+                output_spec_id: *output_spec_id,
+                repartitioned: repartitioned.as_deref(),
+            },
         }
     }
 
@@ -307,7 +317,11 @@ pub(crate) fn validate_target_branch(metadata: &TableMetadata, name: &str) -> Re
 pub(crate) enum WindowValidation<'a> {
     None,
     RowDelta(&'a RowDeltaWindowCheck),
-    RewriteFiles(&'a [FrozenEntry]),
+    RewriteFiles {
+        replaced: &'a [FrozenEntry],
+        output_spec_id: i32,
+        repartitioned: Option<&'a RewritePartitions>,
+    },
 }
 
 #[cfg(test)]

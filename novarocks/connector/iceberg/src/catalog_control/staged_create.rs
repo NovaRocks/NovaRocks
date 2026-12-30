@@ -228,10 +228,9 @@ fn validate_staged_columns(
     table: &ConnectorTableIdentity,
     columns: &[ConnectorColumnDefinition],
 ) -> Result<(), ConnectorError> {
-    use crate::commit::validation::{NewColumnDomain, deny_column_definitions};
+    use crate::commit::validation::deny_column_definitions;
     let name = format!("{}.{}", table.namespace, table.table);
-    deny_column_definitions(columns, &name, NewColumnDomain::Variant)?;
-    deny_column_definitions(columns, &name, NewColumnDomain::Json)?;
+    deny_column_definitions(columns, &name)?;
     super::catalog_mutation::validate_create_column_names(columns)
 }
 
@@ -342,6 +341,10 @@ fn prepare_mv_staged_table(
         final_metadata_path,
         storage.stateless_output_declarations(),
         aggregate_state,
+    )?;
+    crate::commit::validation::validate_mv_storage_schema(
+        &prepared.schema,
+        &format!("{}.{}", request.table.namespace, request.table.table),
     )?;
     if let Some(sort) = sort {
         prepared.sort_order = Some(bind_identity_sort(&prepared.schema, sort, control)?);

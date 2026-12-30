@@ -985,17 +985,10 @@ fn corrupt(message: impl Into<String>) -> ConnectorError {
 }
 
 fn parse_metadata_file(bytes: &[u8]) -> Result<TableMetadata, ConnectorError> {
-    let mut decompressed = Vec::new();
-    let document = if bytes.starts_with(&[0x1f, 0x8b]) {
-        let mut reader = flate2::read::GzDecoder::new(bytes);
-        std::io::Read::read_to_end(&mut reader, &mut decompressed)
-            .map_err(|cause| corrupt(format!("Invalid gzip Iceberg mutation metadata: {cause}")))?;
-        decompressed.as_slice()
-    } else {
-        bytes
-    };
+    let document = crate::metadata_json::metadata_bytes(bytes)
+        .map_err(|cause| corrupt(format!("Invalid gzip Iceberg mutation metadata: {cause}")))?;
     crate::metadata_json::from_slice_document(
-        document,
+        &document,
         crate::metadata_json::Document::TableMetadata,
     )
     .map_err(|cause| {

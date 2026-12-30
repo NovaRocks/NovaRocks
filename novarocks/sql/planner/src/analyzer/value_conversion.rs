@@ -152,10 +152,16 @@ pub(super) fn cast_with_trino_mode(
         );
     }
     if mode == novarocks_scalar_types::TrinoCastMode::Implicit
-        && target.logical_type() == novarocks_scalar_types::ValueLogicalType::Json
+        && matches!(
+            target.logical_type(),
+            novarocks_scalar_types::ValueLogicalType::Json
+                | novarocks_scalar_types::ValueLogicalType::Uuid
+                | novarocks_scalar_types::ValueLogicalType::IpAddress
+        )
         && matches!(&source.kind, ExprKind::Literal(LiteralValue::Null))
     {
-        // SQL NULL carries the selected JSON type without creating a JSON item.
+        // SQL NULL carries the selected type without a cast, as in a call
+        // argument. For JSON it does not create a JSON item.
         return typed_null_conversion(source, target, constant_policy, control);
     }
     if source.value_type.value_type().temporal().is_some()

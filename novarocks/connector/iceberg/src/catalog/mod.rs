@@ -723,7 +723,12 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         context.check_active()?;
         let loaded = self.load_table_for_read(table, binding).await?;
         context.check_active()?;
-        metadata_read::complete_metadata(loaded.metadata().clone(), loaded.metadata_location())
+        let mut base = metadata_read::complete_metadata(
+            loaded.metadata().clone(),
+            loaded.metadata_location(),
+        )?;
+        base.glue = loaded.glue;
+        Ok(base)
     }
 
     /// Reload commit metadata using the operation's authorized object-store

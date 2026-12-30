@@ -55,6 +55,7 @@ impl InputKind {
             ValueKind::Binary
             | ValueKind::Nominal(
                 ValueLogicalType::Uuid
+                | ValueLogicalType::IpAddress
                 | ValueLogicalType::HyperLogLog
                 | ValueLogicalType::SetDigest
                 | ValueLogicalType::QDigestBigint

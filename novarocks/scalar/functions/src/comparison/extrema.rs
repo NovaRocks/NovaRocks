@@ -333,9 +333,10 @@ fn rule<'a>(
         (ValueKind::Nominal(ValueLogicalType::LargeInt), DataType::FixedSizeBinary(16)) => {
             Rule::Flat(FlatLeaf::LargeInt)
         }
-        (ValueKind::Nominal(ValueLogicalType::Uuid), DataType::FixedSizeBinary(16)) => {
-            Rule::Flat(FlatLeaf::FixedSizeBinary)
-        }
+        (
+            ValueKind::Nominal(ValueLogicalType::Uuid | ValueLogicalType::IpAddress),
+            DataType::FixedSizeBinary(16),
+        ) => Rule::Flat(FlatLeaf::FixedSizeBinary),
         (
             ValueKind::Scalar(_)
             | ValueKind::String

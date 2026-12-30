@@ -23,7 +23,8 @@
 -- query 1
 -- @skip_result_check=true
 CREATE SCHEMA ice_rest.ndv_split_${uuid0};
-CREATE TABLE ice_rest.ndv_split_${uuid0}.split_rows (id BIGINT, k BIGINT) WITH (statistics_collect_on_write = false);
+SET SESSION ice_rest.collect_extended_statistics_on_write = false;
+CREATE TABLE ice_rest.ndv_split_${uuid0}.split_rows (id BIGINT, k BIGINT);
 INSERT INTO ice_rest.ndv_split_${uuid0}.split_rows
   SELECT n, n % 10 FROM TABLE(sequence(1, 100)) AS numbers(n);
 ANALYZE ice_rest.ndv_split_${uuid0}.split_rows WITH (columns = ARRAY['id']);
@@ -45,7 +46,7 @@ SHOW STATS FOR ice_rest.ndv_split_${uuid0}.split_rows;
 
 -- query 4
 -- @skip_result_check=true
-ALTER TABLE ice_rest.ndv_split_${uuid0}.split_rows SET PROPERTIES statistics_collect_on_write = true;
+SET SESSION ice_rest.collect_extended_statistics_on_write = true;
 INSERT INTO ice_rest.ndv_split_${uuid0}.split_rows
   SELECT 200 + n, 19 + n FROM TABLE(sequence(1, 10)) AS numbers(n);
 

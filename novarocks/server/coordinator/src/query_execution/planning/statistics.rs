@@ -146,6 +146,7 @@ mod unified_tests {
         requested_metrics: Mutex<Vec<Vec<StatisticsMetric>>>,
         async_reads: AtomicUsize,
         refusal: Mutex<Option<ConnectorError>>,
+        return_evidence: bool,
     }
 
     impl ContextObservingConnector {
@@ -296,6 +297,16 @@ mod unified_tests {
                         "statistics fixture observed caller deadline",
                     ));
                 }
+                if self.return_evidence {
+                    return StatisticsEvidence::try_new(
+                        request.data_version,
+                        novarocks_connector_types::StatisticsEvidenceRevision::new(
+                            Bytes::from_static(b"revision-1"),
+                        ),
+                        novarocks_connector_types::StatisticsRowCoverage::AllVisibleRows,
+                        Default::default(),
+                    );
+                }
                 Err(ConnectorError::new(
                     ConnectorErrorKind::Internal,
                     "asynchronous statistics fixture has no evidence",
@@ -324,7 +335,18 @@ mod unified_tests {
                 None,
                 Some(statistics),
             )
-            .expect("statistics fixture control binding"),
+            .expect("statistics fixture control binding")
+            .with_session_defaults(
+                [(
+                    "statistics_enabled",
+                    novarocks_connector_api::connector::ConnectorSessionDefault::Public(
+                        novarocks_connector_api::connector::ConnectorSessionDefaultValue::Boolean(
+                            true,
+                        ),
+                    ),
+                )]
+                .into(),
+            ),
         );
         let planning_pin = ConnectorControlPlanningPin::new(control, || {});
         let mut binding = local_binding("ice.main", "db", "orders", 73);
@@ -353,6 +375,7 @@ mod unified_tests {
             requested_metrics: Mutex::new(Vec::new()),
             async_reads: AtomicUsize::new(0),
             refusal: Mutex::new(None),
+            return_evidence: false,
         })
     }
 
@@ -367,6 +390,65 @@ mod unified_tests {
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request context")
+    }
+
+    #[tokio::test]
+    async fn disabled_statistics_skip_both_connector_and_cached_evidence() {
+        use novarocks_connector_api::connector::read_stack::{
+            ConnectorSession, SessionPropertyValue,
+        };
+
+        let mut connector = observing_connector();
+        Arc::get_mut(&mut connector).unwrap().return_evidence = true;
+        let bindings = QueryTableBindingStore::try_new().unwrap();
+        bindings.insert_strict_base_binding_for_test(
+            "ice.main",
+            "db",
+            "orders",
+            connector_binding_with_statistics(connector.clone()),
+        );
+        let resolver = UnifiedStatisticsResolver::default();
+        let session = ConnectorSession::try_new(
+            "query",
+            "user",
+            "UTC",
+            "en_US",
+            std::time::SystemTime::UNIX_EPOCH,
+        )
+        .unwrap();
+        for (enabled, reads) in [(true, 1), (false, 1), (true, 2)] {
+            let context = request_context(Instant::now() + Duration::from_secs(30), false)
+                .with_statement_session(
+                    session.clone(),
+                    Arc::new(move |key, _| {
+                        assert_eq!(key.catalog_name.as_str(), "ice.main");
+                        if enabled {
+                            Default::default()
+                        } else {
+                            [(
+                                Arc::from("statistics_enabled"),
+                                SessionPropertyValue::Boolean(false),
+                            )]
+                            .into()
+                        }
+                    }),
+                );
+            let observed = project_statistics_evidence_async(&resolver, &bindings, &context)
+                .await
+                .unwrap();
+            if enabled {
+                assert!(matches!(
+                    observed.as_slice(),
+                    [DmlStatisticsEvidence::Available { .. }]
+                ));
+            } else {
+                assert!(matches!(
+                    observed.as_slice(),
+                    [DmlStatisticsEvidence::Missing { .. }]
+                ));
+            }
+            assert_eq!(connector.reads.load(Ordering::SeqCst), reads);
+        }
     }
 
     #[tokio::test]

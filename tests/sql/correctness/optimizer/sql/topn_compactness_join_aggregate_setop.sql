@@ -24,17 +24,8 @@ DROP TABLE IF EXISTS ${case_db}.topn_compactness_left_src;
 DROP TABLE IF EXISTS ${case_db}.topn_compactness_right_src;
 -- Keep the historical no-column-statistics cost premise: this case tests TopN
 -- compactness guards, not whether write-time NDV selects a single aggregate.
--- @skip_trino=statistics_collect_on_write is a NovaRocks table property.
-CREATE TABLE ${case_db}.topn_compactness_left_src (id INT, score INT) WITH (statistics_collect_on_write = false);
-
--- @only_trino=true
 SET SESSION ice_rest.collect_extended_statistics_on_write = false;
--- @only_trino=true
 CREATE TABLE ${case_db}.topn_compactness_left_src (id INT, score INT);
--- @skip_trino=statistics_collect_on_write is a NovaRocks table property.
-CREATE TABLE ${case_db}.topn_compactness_right_src (id INT, score INT) WITH (statistics_collect_on_write = false);
-
--- @only_trino=true
 CREATE TABLE ${case_db}.topn_compactness_right_src (id INT, score INT);
 INSERT INTO ${case_db}.topn_compactness_left_src
     SELECT generate_series, generate_series

@@ -96,7 +96,7 @@ impl SqlDescribedColumn {
                     16
                 }
             }
-            ValueKind::Nominal(ValueLogicalType::Uuid) => 16,
+            ValueKind::Nominal(ValueLogicalType::Uuid | ValueLogicalType::IpAddress) => 16,
             ValueKind::Nominal(ValueLogicalType::Color) => 4,
             ValueKind::Temporal(TemporalType::Time(_)) => 8,
             ValueKind::Temporal(TemporalType::TimeWithTimeZone(precision)) => {

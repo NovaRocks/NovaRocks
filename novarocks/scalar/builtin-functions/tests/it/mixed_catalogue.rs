@@ -644,6 +644,54 @@ fn values_and_hidden_subscripts_use_the_same_combined_installation() {
 }
 
 #[test]
+fn contains_selects_the_array_or_network_family_by_argument_types() {
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let mut forms = catalogue
+        .public_function_overloads()
+        .filter(|row| row.name == "contains")
+        .map(|row| (row.argument_types, row.return_type))
+        .collect::<Vec<_>>();
+    forms.sort_unstable();
+    assert_eq!(
+        forms,
+        [
+            ("array(T), T", "boolean"),
+            ("varchar, ipaddress", "boolean")
+        ]
+    );
+    let text = FunctionValueType::new(DataType::Utf8, false);
+    let address = FunctionValueType::try_with_logical_type(
+        DataType::FixedSizeBinary(16),
+        false,
+        novarocks_scalar_types::ValueLogicalType::IpAddress,
+    )
+    .unwrap();
+    let texts = FunctionValueType::from_legacy_declared_projection(
+        DataType::List(Arc::new(Field::new("item", DataType::Utf8, false))),
+        false,
+    );
+    let control = CompileRecorder::new(None);
+    for (arguments, bound) in [
+        ([text.clone(), address.clone()], true),
+        ([texts.clone(), text.clone()], true),
+        ([text.clone(), text], false),
+        ([texts, address], false),
+    ] {
+        let arguments = arguments.map(|value_type| FunctionArgument::Value {
+            value_type,
+            constant: None,
+        });
+        let call = CallCase::scalar(
+            "contains",
+            &catalogue,
+            CallBinding::User("contains"),
+            &arguments,
+        );
+        assert_eq!(call.bind(&control).is_ok(), bound);
+    }
+}
+
+#[test]
 fn public_mod_preserves_compact_arguments_for_every_numeric_overload() {
     let catalogue = shared_installed_builtin_owner_catalogue();
     let mut forms = catalogue

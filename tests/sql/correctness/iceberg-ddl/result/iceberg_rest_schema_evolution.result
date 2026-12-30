@@ -25,3 +25,10 @@ id	val
 1	10
 2	20
 3	30
+
+-- query 22
+-- types	bigint	bigint	varchar
+id	rating	rating_type
+7	7	bigint
+8	NULL	bigint
+9	9	bigint

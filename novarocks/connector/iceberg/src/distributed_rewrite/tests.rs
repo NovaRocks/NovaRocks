@@ -604,7 +604,7 @@ fn rewrite_preparation_retains_complete_input_declarations() {
 }
 
 #[test]
-fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
+fn data_rewrite_checks_payload_before_writing_plan_artifacts() {
     use crate::iceberg::spec::{
         FormatVersion, NestedField, PrimitiveType, Schema, Type, VariantType,
     };
@@ -699,16 +699,12 @@ fn data_rewrite_denies_variant_and_uuid_without_writing_plan_artifacts() {
                 &mut layout,
                 &mut work,
             );
-        let error = adapter.plan_rewrite(request, &mut creation).unwrap_err();
-        let novarocks_connector_types::PureConnectorCompileError::Connector(error) = error else {
-            panic!("connector denial")
-        };
-        assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-        assert!(error.message().contains("column payload"), "{error}");
+        let result = adapter.plan_rewrite(request, &mut creation);
+        result.unwrap();
         assert_eq!(
             files(warehouse.path()),
             before,
-            "refused data rewrite writes nothing"
+            "empty rewrite planning writes nothing"
         );
         assert_eq!(
             warehouse
