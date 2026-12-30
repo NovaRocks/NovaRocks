@@ -32,8 +32,8 @@ use novarocks_functions::kernel_control::{
 use novarocks_functions::kernel_input::{EvaluationCheckpoints, logical_is_null};
 use novarocks_functions::*;
 use novarocks_scalar_types::{
-    CompileCheckpoints, KeyLeaf, KeyRelation, ValueKind, ValueLogicalType, ValueTypeRef,
-    key_leaf_with_json,
+    CharacterType, CompileCheckpoints, KeyLeaf, KeyRelation, ValueKind, ValueLogicalType,
+    ValueTypeRef, key_character_bytes_observed, key_leaf_with_json,
 };
 use novarocks_value_arrays::{ByteLayout, access::ByteSource, hash_eq::PreparedKeyOperations};
 use std::sync::Arc;
@@ -65,12 +65,13 @@ pub(super) struct CountKey {
     wire: CountWire,
 }
 
-/// Integers, decimals and plain bytes already are their own keys. Every other
-/// type, floating point included, needs the canonical writer.
+/// Integers, decimals and bytes already are their own keys. CHAR only drops
+/// its padding. Every other type, floating point included, needs the
+/// canonical writer.
 #[derive(Clone, Copy, Debug)]
 enum KeyRead {
     FixedWidth,
-    Bytes(ByteLayout),
+    Bytes(ByteLayout, Option<CharacterType>),
     Written,
 }
 
@@ -81,7 +82,7 @@ pub(super) struct Update<'a> {
 
 enum BoundKeys<'a> {
     FixedWidth { values: &'a [u8], width: usize },
-    Bytes(ByteSource<'a>),
+    Bytes(ByteSource<'a>, Option<CharacterType>),
     Written(Bound<'a>),
 }
 
@@ -97,13 +98,13 @@ impl CountKey {
                     .ok_or_else(|| internal("COUNT DISTINCT key carrier is not fixed width"))?;
                 BoundKeys::FixedWidth { values, width }
             }
-            KeyRead::Bytes(layout) => {
+            KeyRead::Bytes(layout, character) => {
                 let dictionary = match array.data_type() {
                     DataType::Dictionary(_, values) => ByteLayout::from_data_type(values),
                     _ => None,
                 };
                 let values = ByteSource::parse(array, layout, dictionary);
-                BoundKeys::Bytes(values.map_err(KernelFailure::from_domain)?)
+                BoundKeys::Bytes(values.map_err(KernelFailure::from_domain)?, character)
             }
             KeyRead::Written => BoundKeys::Written(Bound::bind(&self.operations, array, work)?),
         })
@@ -252,11 +253,19 @@ impl PreparedAggregateKernel for CountDistinctKernel {
                 BoundKeys::FixedWidth { values, width } => {
                     state.keys.insert(&values[row * width..][..*width], work)?;
                 }
-                BoundKeys::Bytes(values) => {
+                BoundKeys::Bytes(values, character) => {
                     let value = values
                         .value(row)
                         .map_err(KernelFailure::from_domain)?
                         .ok_or_else(|| internal("COUNT DISTINCT reached a NULL key"))?;
+                    let value = match *character {
+                        Some(character) => {
+                            key_character_bytes_observed(character, value, |units| {
+                                work.advance(units)
+                            })?
+                        }
+                        None => value,
+                    };
                     state.keys.insert(value, work)?;
                 }
                 BoundKeys::Written(bound) => {
@@ -475,13 +484,16 @@ pub(super) fn validate_contract(
             "COUNT DISTINCT result or intermediate domain differs from its owner",
         ));
     }
+    let bytes = |character| {
+        ByteLayout::from_data_type(source.data_type())
+            .map_or(KeyRead::Written, |layout| KeyRead::Bytes(layout, character))
+    };
     let read = match key_leaf_with_json(source.value_type()) {
         Ok(Some(KeyLeaf::Signed | KeyLeaf::Decimal128 | KeyLeaf::Decimal256)) => {
             KeyRead::FixedWidth
         }
-        Ok(Some(KeyLeaf::Bytes)) => {
-            ByteLayout::from_data_type(source.data_type()).map_or(KeyRead::Written, KeyRead::Bytes)
-        }
+        Ok(Some(KeyLeaf::Bytes)) => bytes(None),
+        Ok(Some(KeyLeaf::Character(character))) => bytes(Some(character)),
         _ => KeyRead::Written,
     };
     Ok(CountKey {

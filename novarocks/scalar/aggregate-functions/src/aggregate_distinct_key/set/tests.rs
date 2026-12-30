@@ -22,7 +22,7 @@ use super::*;
 use crate::aggregate_distinct_key::prepare;
 use crate::aggregate_fold_tests::Compile;
 use crate::aggregate_n_largeint_resources::tests::{Control, Host, clean, control};
-use arrow_array::{Array, ArrayRef, LargeBinaryArray, ListArray, StringArray};
+use arrow_array::{Array, ArrayRef, Float64Array, LargeBinaryArray, ListArray, StringArray};
 use arrow_buffer::OffsetBuffer;
 use arrow_schema::{DataType, Field};
 use novarocks_functions::{FunctionValueType, json_value::VERSION};
@@ -267,6 +267,38 @@ fn unmatchable_keys_contribute_every_time_without_an_entry() {
     })
     .unwrap();
     assert_eq!((set.len(), set.independent()), (1, 2));
+    drop(set);
+    clean(&host);
+}
+
+#[test]
+fn a_repeated_scalar_is_looked_up_without_allocating() {
+    let ty = FunctionValueType::from_legacy_declared_projection(DataType::Float64, true);
+    let array: ArrayRef = Arc::new(Float64Array::from(vec![
+        0.0,
+        1.5,
+        f64::NAN,
+        -0.0,
+        -f64::NAN,
+    ]));
+    let key = operations(&ty);
+    let host = Arc::new(Host::default());
+    let control = control(&host, None);
+    let mut set = keys(&host);
+    observed(&control, |work| {
+        let bound = Bound::bind(&key, &array, work)?;
+        for row in 0..3 {
+            assert!(set.admit(&bound, row, work)?);
+        }
+        let before = host.ledger.lock().unwrap().typed_attempts;
+        for row in [0, 1, 2, 3, 4] {
+            assert!(!set.admit(&bound, row, work)?);
+        }
+        assert_eq!(host.ledger.lock().unwrap().typed_attempts, before);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(set.len(), 3);
     drop(set);
     clean(&host);
 }

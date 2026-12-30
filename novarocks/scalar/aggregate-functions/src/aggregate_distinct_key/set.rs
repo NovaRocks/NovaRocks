@@ -18,7 +18,7 @@
 //! The keys one group has seen for one DISTINCT call. A caller lends a key and
 //! learns whether its row contributes. Exchange encodings stay with the callers.
 
-use super::{Bound, Bytes, equal};
+use super::{Bound, Bytes, equal, extend};
 use allocator_api2::vec::Vec as HostVec;
 use hashbrown::{hash_map::DefaultHashBuilder, raw::RawTable};
 use novarocks_functions::KernelFailure;
@@ -31,6 +31,7 @@ use std::hash::{BuildHasher, Hasher};
 mod tests;
 
 const BLOCK: usize = 4096;
+const SHORT_KEY: usize = 64;
 
 struct Entry {
     hash: u64,
@@ -107,10 +108,28 @@ impl DistinctKeys {
         row: usize,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<bool, KernelFailure> {
-        let mut key = Bytes::new_in(self.allocator().clone());
+        // Scalars and short rows are written on the stack, so a repeated value
+        // reaches its lookup without allocating.
+        let allocator = self.allocator().clone();
+        let mut short = [0_u8; SHORT_KEY];
+        let mut len = 0;
+        let mut long: Option<Bytes> = None;
         let control = work.control();
-        if bound.append(&mut key, row, work, control)? {
-            self.insert(&key, work)
+        let matchable = bound.write(&allocator, row, work, control, &mut |bytes| {
+            if let Some(key) = &mut long {
+                return extend(key, bytes);
+            }
+            if let Some(slot) = short.get_mut(len..len + bytes.len()) {
+                slot.copy_from_slice(bytes);
+                len += bytes.len();
+                return Ok(());
+            }
+            let key = long.insert(Bytes::new_in(allocator.clone()));
+            extend(key, &short[..len])?;
+            extend(key, bytes)
+        })?;
+        if matchable {
+            self.insert(long.as_deref().unwrap_or(&short[..len]), work)
         } else {
             self.add_independent(1);
             Ok(true)
