@@ -557,7 +557,7 @@ mod tests {
             (200, credential_response("short", Duration::from_secs(10))),
         ]);
         let material = acquire(&sequence).await.unwrap();
-        assert!(material.not_after() > Instant::now() + Duration::from_secs(5));
+        assert!(material.not_after().unwrap() > Instant::now() + Duration::from_secs(5));
     }
 
     #[tokio::test]

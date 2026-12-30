@@ -293,6 +293,56 @@ async fn extra_credentials_require_direct_or_trusted_forwarded_https_on_post() {
 }
 
 #[tokio::test]
+async fn extra_credential_errors_follow_authentication_and_precede_impersonation_denial() {
+    let opened = Arc::new(AtomicUsize::new(0));
+    let registry = registry(Arc::clone(&opened));
+    let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Accept);
+    let router = access
+        .finish(routes(registry.clone(), QueryTextLimit::default(), access))
+        .layer(Extension(auth()));
+    let malformed = "token=private-marker%ZZ";
+    let reserved = "internal$private-marker=x";
+    let valid = "token=private-marker%2B";
+    for (authenticated, scheme, extra, expected) in [
+        (false, "https", malformed, StatusCode::UNAUTHORIZED),
+        (true, "https", malformed, StatusCode::BAD_REQUEST),
+        (true, "https", reserved, StatusCode::BAD_REQUEST),
+        (true, "http", valid, StatusCode::BAD_REQUEST),
+        (true, "https", valid, StatusCode::OK),
+    ] {
+        let mut request = Request::post(STATEMENT)
+            .header(HOST, "internal:8080")
+            .header("x-forwarded-proto", scheme)
+            .header("x-trino-extra-credential", "unused=one")
+            .header("x-trino-extra-credential", extra);
+        if authenticated {
+            request = request
+                .header("x-trino-original-user", "alice")
+                .header("x-trino-user", "bob");
+        }
+        let response = router
+            .clone()
+            .oneshot(request.body(Body::from("SELECT 1")).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+        let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+        let body = std::str::from_utf8(&bytes).unwrap();
+        assert!(!body.contains("private-marker"));
+        if expected == StatusCode::OK {
+            let result: serde_json::Value = serde_json::from_str(body).unwrap();
+            assert_eq!(result["stats"]["state"], "FAILED");
+            assert_eq!(result["error"]["errorName"], "PERMISSION_DENIED");
+            assert!(result.get("nextUri").is_none());
+        }
+    }
+    let summary = registry.control().client_query_summary().unwrap();
+    assert_eq!(summary.queued, 0);
+    assert_eq!(opened.load(Ordering::SeqCst), 0);
+    registry.finalize().await;
+}
+
+#[tokio::test]
 async fn https_continuation_uses_the_original_capability_and_frozen_http_origin() {
     let opened = Arc::new(AtomicUsize::new(0));
     let registry = registry(Arc::clone(&opened));

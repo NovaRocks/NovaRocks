@@ -45,7 +45,9 @@ use std::{
 };
 
 #[derive(Default)]
-pub(super) struct RestUserSessions(Mutex<Option<Setup>>);
+pub(super) struct RestUserSessions<const STORAGE: bool = false, const EXPLICIT: bool = false>(
+    Mutex<Option<Setup>>,
+);
 
 struct Setup {
     catalogs: BTreeMap<String, RestFixture>,
@@ -109,7 +111,8 @@ impl Setup {
         user.deny_commit("orders", false);
         user.object_grant("orders", ObjectGrant::Inherit);
         run("read-back")?;
-        for name in ["peruser", "shared", "stockuser", "stockshared"] {
+        let names = &["peruser", "shared", "stockuser", "stockshared"];
+        for &name in names {
             let authority = &self.catalogs[name];
             authority.object_grant("chosen", ObjectGrant::Exchange);
             authority.deny_exchange("chosen", true);
@@ -215,42 +218,92 @@ impl Setup {
         Ok(())
     }
 }
-impl Scenario for RestUserSessions {
+impl<const STORAGE: bool, const EXPLICIT: bool> Scenario for RestUserSessions<STORAGE, EXPLICIT> {
     fn name(&self) -> &'static str {
-        "oauth/rest-user-sessions"
+        if EXPLICIT {
+            "oauth/explicit-catalog-credentials"
+        } else if STORAGE {
+            "oauth/table-storage-credentials"
+        } else {
+            "oauth/rest-user-sessions"
+        }
     }
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures {
             primary: "iceberg.rest",
-            secondary: &[
-                "catalog.listing",
-                "catalog.view",
-                "iceberg.publication",
-                "trino.interop",
-                "role.configuration",
-                "mv.refresh",
-            ],
+            secondary: if EXPLICIT {
+                &["trino.protocol", "trino.client", "trino.interop"]
+            } else if STORAGE {
+                &[
+                    "object-storage",
+                    "iceberg.read",
+                    "iceberg.dml",
+                    "iceberg.ddl",
+                    "catalog.view",
+                    "iceberg.publication",
+                    "trino.interop",
+                ]
+            } else {
+                &[
+                    "catalog.listing",
+                    "catalog.view",
+                    "iceberg.publication",
+                    "trino.interop",
+                    "role.configuration",
+                    "mv.refresh",
+                ]
+            },
         }
     }
     fn is_explicit_stage(&self) -> bool {
         true
     }
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration = ScenarioDeclaration::member(file!())
-            .with_workers(ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::PrivateRest)
-            .with_environment(DOCKER_ENVIRONMENT)
-            .with_programs(&["python3", "openssl"])
-            .with_heavy(EXPLICIT_DISTRIBUTED)
-            .with_references(&[ReferenceInput::TrinoImage])
-            .with_observation(ScenarioObservation::DuringExecution(
-                "Independent REST role, subject and object grant observations",
-            ));
+        let mut declaration = if EXPLICIT {
+            ScenarioDeclaration::member(super::explicit_catalog_credentials::SOURCE)
+        } else if STORAGE {
+            ScenarioDeclaration::member(super::table_storage::SOURCE)
+        } else {
+            ScenarioDeclaration::container(file!())
+        }
+        .with_workers(ACCEPTANCE_WORKERS)
+        .with_fixture(ScenarioFixture::PrivateRest)
+        .with_environment(DOCKER_ENVIRONMENT)
+        .with_programs(&["python3", "openssl"])
+        .with_heavy(EXPLICIT_DISTRIBUTED)
+        .with_references(if EXPLICIT {
+            &[ReferenceInput::TrinoImage, ReferenceInput::TrinoJdbcDriver]
+        } else {
+            &[ReferenceInput::TrinoImage]
+        })
+        .with_observation(ScenarioObservation::DuringExecution(
+            "Independent REST role, subject and object grant observations",
+        ));
         for path in ["mod.rs", "rest_fixture.rs", "rest_sessions.py"] {
             declaration.owned_inputs.push(OwnedInput {
                 path: format!("tests/system-test-runner/src/scenarios/oauth/{path}"),
                 kind: InputKind::Container,
             });
+        }
+        if STORAGE {
+            for path in ["rest_user_sessions.rs", "rest_fixture/storage.rs"] {
+                declaration.owned_inputs.push(OwnedInput {
+                    path: format!("tests/system-test-runner/src/scenarios/oauth/{path}"),
+                    kind: InputKind::Container,
+                });
+            }
+        }
+        if EXPLICIT {
+            for (path, kind) in [
+                ("rest_user_sessions.rs", InputKind::Container),
+                ("explicit_catalog_credentials.py", InputKind::Member),
+                ("CatalogCredentialsProbe.java", InputKind::Member),
+            ] {
+                declaration.owned_inputs.push(OwnedInput {
+                    path: format!("tests/system-test-runner/src/scenarios/oauth/{path}"),
+                    kind,
+                });
+            }
         }
         declaration
     }
@@ -264,7 +317,9 @@ impl Scenario for RestUserSessions {
         let registration = register(
             root,
             "oauth",
-            "rest-user-sessions",
+            self.name()
+                .strip_prefix("oauth/")
+                .expect("OAuth scenario name"),
             "Private role identities, disposable reference and catalog proxies",
         )?;
         let setup = slot.insert(Setup {
@@ -274,13 +329,24 @@ impl Scenario for RestUserSessions {
             lake: IsolatedIcebergRestFixture::start_until(root, deadline)?,
         });
         let lake = &mut setup.lake;
-        for (ns, table) in [
-            ("personal", "orders"),
-            ("publicdata", "vend"),
-            ("stocka", "orders"),
-            ("stockb", "orders"),
-        ] {
-            lake.provision_empty_table(ns, table)?;
+        if STORAGE {
+            for table in ["orders", "batch"] {
+                lake.provision_empty_table("personal", table)?;
+            }
+            lake.provision_table_with_amount("personal", "refunds")?;
+            lake.provision_empty_tables("batchset", "part", 65)?;
+        } else {
+            for (ns, table) in [
+                ("personal", "orders"),
+                ("publicdata", "vend"),
+                ("stocka", "orders"),
+                ("stockb", "orders"),
+            ] {
+                lake.provision_empty_table(ns, table)?;
+            }
+        }
+        if EXPLICIT {
+            lake.provision_empty_table("personal", "east_notes")?;
         }
         let endpoints = lake.endpoints().clone();
         let credentials = lake.provision_vended_s3_identities()?;
@@ -341,20 +407,72 @@ impl Scenario for RestUserSessions {
             env.insert("REST_STORE_KEY".into(), store.access_key_id.clone());
             env.insert("REST_STORE_SECRET".into(), store.secret_access_key.clone());
         }
+        if EXPLICIT {
+            super::explicit_catalog_credentials::configure(dir, &mut launch)?;
+        }
         let mut catalogs = vec![];
         let mut stock = BTreeMap::new();
-        for name in ["peruser", "shared", "stockuser", "stockshared"] {
+        let names: &[&str] = if EXPLICIT {
+            &[
+                "peruser",
+                "cacheduser",
+                "anonymoususer",
+                "stockanonymoususer",
+                "loaduser",
+                "endpoint",
+                "stockfileuser",
+                "shared",
+                "stockuser",
+                "stockcacheduser",
+                "stockshared",
+            ]
+        } else if STORAGE {
+            &["peruser", "shared", "bycredential", "stockshared"]
+        } else {
+            &["peruser", "shared", "stockuser", "stockshared"]
+        };
+        for &name in names {
             let user = name.ends_with("user");
-            let vended = name == "shared";
-            let options = RestOptions {
+            let anonymous = name.ends_with("anonymoususer");
+            let observe_files =
+                STORAGE || matches!(name, "loaduser" | "endpoint" | "stockfileuser");
+            let vended = observe_files || (!EXPLICIT && name == "shared");
+            let mut options = RestOptions {
                 user,
                 vended,
-                dual: true,
+                dual: !STORAGE && name != "stockfileuser",
                 defaults: json!({"audience":"scenario"}),
                 overrides: json!({"scope":"restricted","auth.session-timeout-ms":"0","token-refresh-enabled":"true","token-exchange-enabled":"true"}),
                 ..Default::default()
             };
-            let fixture = RestFixture::start(cfg.clone(), name, ACCEPTANCE_WORKERS + 1, options)?;
+            if EXPLICIT {
+                options.defaults["resource"] = json!("warehouse");
+                if name.ends_with("cacheduser") {
+                    options
+                        .overrides
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("auth.session-timeout-ms");
+                }
+            }
+            if anonymous {
+                options = RestOptions {
+                    anonymous: true,
+                    user: false,
+                    ..Default::default()
+                };
+            }
+            let fixture = if observe_files {
+                RestFixture::start_with_storage(
+                    cfg.clone(),
+                    name,
+                    ACCEPTANCE_WORKERS + 1,
+                    options,
+                    lake,
+                )?
+            } else {
+                RestFixture::start(cfg.clone(), name, ACCEPTANCE_WORKERS + 1, options)?
+            };
             let input = format!("REST_{}_INPUT", name.to_uppercase());
             let secret = format!("REST_{}_CLIENT", name.to_uppercase());
             let mut catalog = if vended {
@@ -385,7 +503,33 @@ impl Scenario for RestUserSessions {
                 "iceberg.rest-catalog.view-endpoints-enabled".into(),
                 "true".into(),
             );
-            if name.starts_with("stock") {
+            if observe_files {
+                props.insert(
+                    "s3.endpoint".into(),
+                    fixture.storage().endpoint().to_owned(),
+                );
+                props.insert(
+                    "iceberg.rest-catalog.oauth2.token-exchange-enabled".into(),
+                    "true".into(),
+                );
+                props.insert(
+                    "iceberg.rest-catalog.oauth2.token-refresh-enabled".into(),
+                    "true".into(),
+                );
+            }
+            if anonymous {
+                props.insert("iceberg.rest-catalog.security".into(), "NONE".into());
+                if name.starts_with("stock") {
+                    props.insert("s3.aws-access-key".into(), store.access_key_id.clone());
+                    props.insert("s3.aws-secret-key".into(), store.secret_access_key.clone());
+                    stock.insert(name, props.clone());
+                } else {
+                    catalogs.push(catalog);
+                }
+            } else if name.starts_with("stock") && observe_files {
+                props.insert("iceberg.rest-catalog.oauth2.token".into(), fixture.token(0));
+                stock.insert(name, props.clone());
+            } else if name.starts_with("stock") {
                 props.insert("s3.aws-access-key".into(), store.access_key_id.clone());
                 props.insert("s3.aws-secret-key".into(), store.secret_access_key.clone());
                 props.insert("iceberg.rest-catalog.oauth2.token".into(), fixture.token(0));
@@ -415,6 +559,11 @@ impl Scenario for RestUserSessions {
                     &fixture.credential(0),
                     (1..=ACCEPTANCE_WORKERS).map(|r| fixture.credential(r)),
                 );
+                if name == "bycredential" {
+                    props.remove("iceberg.rest-catalog.oauth2.token");
+                } else if STORAGE {
+                    props.remove("iceberg.rest-catalog.oauth2.credential");
+                }
                 catalogs.push(catalog);
             }
             setup.catalogs.insert(name.into(), fixture);
@@ -434,8 +583,35 @@ impl Scenario for RestUserSessions {
             .lock()
             .map_err(|_| anyhow::anyhow!("REST fixture poisoned"))?;
         let setup = slot.as_ref().context("REST session fixture missing")?;
-        let result = setup.verify(cx);
+        let result = if EXPLICIT {
+            super::explicit_catalog_credentials::verify(
+                cx,
+                setup.private.path(),
+                &setup.catalogs,
+                |phase| setup.probe(phase, cx.trino_port(), cx.deadline()),
+            )
+        } else if STORAGE {
+            let image = cx
+                .reference()
+                .trino_image
+                .as_ref()
+                .context("missing Trino 484 image")?;
+            ensure!(image.version == "484", "expected Trino 484");
+            fs::write(setup.private.path().join("image"), image.bound_id()?)?;
+            super::table_storage::verify(&setup.catalogs, |phase| {
+                setup.probe(phase, cx.trino_port(), cx.deadline())
+            })
+        } else {
+            setup.verify(cx)
+        };
         for (name, fixture) in &setup.catalogs {
+            if STORAGE || matches!(name.as_str(), "loaduser" | "endpoint" | "stockfileuser") {
+                let storage = fixture.storage();
+                fs::write(
+                    cx.scenario_root().join(format!("{name}-storage.json")),
+                    serde_json::to_vec_pretty(&(storage.issuances(), storage.files()))?,
+                )?;
+            }
             fs::write(
                 cx.scenario_root().join(format!("{name}-events.json")),
                 serde_json::to_vec_pretty(&fixture.events())?,
@@ -453,13 +629,16 @@ impl Scenario for RestUserSessions {
             return Ok(());
         };
         let stock = setup.probe("stop", 0, Instant::now() + Duration::from_secs(90));
-        drop(setup.catalogs);
+        let mut proxies = Ok(());
+        for fixture in setup.catalogs.into_values() {
+            proxies = proxies.and(fixture.shutdown());
+        }
         let lake = setup.lake.shutdown();
         let files = setup
             .private
             .close()
             .context("close private session inputs");
-        let result = stock.and(lake).and(files);
+        let result = stock.and(proxies).and(lake).and(files);
         setup.registration.settle(&result)?;
         result
     }

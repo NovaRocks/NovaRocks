@@ -290,6 +290,9 @@ pub(super) async fn stage(
                 super::failure_from_connector(error)
             }
         })?;
+    // Replacement writes belong to the observed target, including when
+    // a CTAS source grants the same location under a different identity.
+    let credential_set = loaded.credential_set_id();
     let table = loaded.into_table();
     let location = table.metadata_location().ok_or_else(|| {
         super::failure_from_connector(invalid("Missing replacement metadata location"))
@@ -316,6 +319,7 @@ pub(super) async fn stage(
         .build()
         .map_err(|error| super::failure_from_connector(invalid(error.to_string())))?;
     Ok(super::StagedTableCreate {
+        credential_set,
         table: target,
         initialization_updates: Vec::new(),
         publication_updates: change.updates,

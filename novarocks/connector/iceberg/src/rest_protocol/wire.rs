@@ -83,7 +83,7 @@ pub struct ListTablesResponse {
     pub next_page_token: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 /// Result returned when a table is successfully loaded or created.
 ///
@@ -101,7 +101,11 @@ pub struct LoadTableResult {
     /// The table's full metadata
     pub metadata: TableMetadata,
     /// Table-specific configuration overriding catalog configuration
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "unique_config",
+        skip_serializing_if = "HashMap::is_empty"
+    )]
     pub config: HashMap<String, String>,
     /// Storage credentials for accessing table data. Clients should check this field
     /// before falling back to credentials in the `config` field.
@@ -109,7 +113,7 @@ pub struct LoadTableResult {
     pub storage_credentials: Option<Vec<StorageCredential>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 /// Storage credential for a specific location prefix.
 ///
 /// Indicates a storage location prefix where the credential is relevant. Clients should
@@ -119,7 +123,60 @@ pub struct StorageCredential {
     /// Storage location prefix where this credential is relevant
     pub prefix: String,
     /// Configuration map containing credential information
+    #[serde(deserialize_with = "unique_config")]
     pub config: HashMap<String, String>,
+}
+
+impl std::fmt::Debug for LoadTableResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoadTableResult")
+            .field("config_entries", &self.config.len())
+            .field(
+                "storage_credentials",
+                &self.storage_credentials.as_ref().map(Vec::len),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for StorageCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StorageCredential")
+            .field("config_entries", &self.config.len())
+            .finish_non_exhaustive()
+    }
+}
+
+// HashMap normally silently overwrites duplicates. Reject them within each
+// object before applying the precedence of the distinct config layers.
+fn unique_config<'de, D>(deserializer: D) -> Result<HashMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct ConfigVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for ConfigVisitor {
+        type Value = HashMap<String, String>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("an Iceberg configuration object")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(
+            self,
+            mut map: M,
+        ) -> Result<Self::Value, M::Error> {
+            let mut config = HashMap::new();
+            while let Some((key, value)) = map.next_entry()? {
+                if config.insert(key, value).is_some() {
+                    return Err(serde::de::Error::custom("duplicate Iceberg config key"));
+                }
+            }
+            Ok(config)
+        }
+    }
+
+    deserializer.deserialize_map(ConfigVisitor)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

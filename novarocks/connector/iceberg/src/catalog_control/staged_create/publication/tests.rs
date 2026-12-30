@@ -196,6 +196,7 @@ impl Fixture {
             publication_id,
             handle_digest: [9; 32],
             staged: StagedTableCreate {
+                credential_set: None,
                 base: CreateBase::Staged(StageSource::Rest),
                 table,
                 initialization_updates,
@@ -225,6 +226,31 @@ impl Fixture {
             context,
             _stop: stop,
         }
+    }
+}
+
+#[tokio::test]
+async fn publication_and_abort_retain_the_staged_target_grant() {
+    let mut fixture = Fixture::managed(None);
+    let target = novarocks_connector_types::CredentialSetId::new();
+    fixture.prepared.staged.credential_set = Some(target);
+    let operation_id = fixture.prepared.operation_id();
+    let source = fixture
+        .context
+        .clone()
+        .with_credential_set_id(novarocks_connector_types::CredentialSetId::new());
+    for request in [&fixture.context, &source] {
+        let operation = ensure_operation(
+            &fixture.adapter,
+            &mut fixture.prepared,
+            operation_id,
+            request,
+        )
+        .unwrap();
+        assert_eq!(
+            operation.request_context().credential_set_id(),
+            Some(target)
+        );
     }
 }
 

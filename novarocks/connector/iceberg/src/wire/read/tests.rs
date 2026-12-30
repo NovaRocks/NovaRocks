@@ -114,6 +114,7 @@ fn table_column_and_independent_read_view_round_trip() {
     let header = header(ConnectorCodecCategory::ReadTable);
     for parquet_use_column_index in [None, Some(false), Some(true)] {
         let execution = IcebergReadExecution {
+            credential_set_id: Some(novarocks_connector_types::CredentialSetId::new()),
             parquet_use_column_index,
             ..IcebergReadExecution::default()
         };
