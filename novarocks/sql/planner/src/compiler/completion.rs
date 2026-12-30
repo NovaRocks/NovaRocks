@@ -785,6 +785,7 @@ pub struct ConnectorReadNeed {
     pub(super) estimate_origin: novarocks_connector_types::relation::EstimateOrigin,
     pub(super) selected_relation: Option<CompileNeedId>,
     allow_dynamic_filters: bool,
+    pub(super) constraint_columns: Box<[u32]>,
     id: CompileNeedId,
     occurrence: ConnectorReadOccurrenceId,
     binding: SqlTableBindingId,
@@ -849,6 +850,7 @@ impl ConnectorReadNeed {
             estimate_origin: Default::default(),
             selected_relation: None,
             allow_dynamic_filters: true,
+            constraint_columns: Box::default(),
             split_samples: Box::default(),
         })
     }
@@ -856,6 +858,11 @@ impl ConnectorReadNeed {
     pub fn selected_relation(&self) -> Option<CompileNeedId> {
         self.selected_relation
     }
+    /// Static predicates of this occurrence, including engine-only residuals.
+    pub fn constraint_columns(&self) -> &[u32] {
+        &self.constraint_columns
+    }
+
     pub fn allows_dynamic_filters(&self) -> bool {
         self.allow_dynamic_filters
     }

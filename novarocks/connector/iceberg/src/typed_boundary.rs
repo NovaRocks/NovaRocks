@@ -2487,6 +2487,17 @@ impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorRead
         )))
     }
 
+    fn validate_partition_filter(
+        &self,
+        table: &Self::Table,
+        columns: &[&Self::Column],
+    ) -> Result<(), ConnectorError> {
+        if let crate::typed_read::IcebergRuntimeRelation::Table(handle) = table {
+            handle.validate_partition_filter(columns)?;
+        }
+        Ok(())
+    }
+
     fn get_column_bindings(
         &self,
         _session: &ConnectorSession,

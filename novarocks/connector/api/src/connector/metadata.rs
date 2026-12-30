@@ -91,6 +91,25 @@ pub struct ConnectorTableMetadata {
     _source_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 impl ConnectorTableMetadata {
+    /// A command covering the entire table has no negotiated scan predicate.
+    pub fn validate_unfiltered_scan(&self) -> Result<(), ConnectorError> {
+        let Some(ordinals) = self.planning_facts.partition_source_column_ordinals() else {
+            return Ok(());
+        };
+        if ordinals.is_empty() {
+            return Ok(());
+        }
+        let names = ordinals
+            .iter()
+            .map(|index| self.schema().field(*index as usize).name().as_str())
+            .collect::<Vec<_>>();
+        Err(ConnectorError::partition_filter_required(
+            &self.identity.namespace,
+            &self.identity.table,
+            &names,
+        ))
+    }
+
     pub fn with_derived_view(mut self, view: Arc<ConnectorDerivedView>) -> Self {
         self.derived_view = Some(view);
         self

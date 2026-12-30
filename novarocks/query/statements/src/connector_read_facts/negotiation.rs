@@ -450,6 +450,20 @@ impl CoordinatorConnectorReadFacts {
                 self.read_purpose,
             )?);
             let prepared = source.prepared.as_mut().expect("stable opening");
+            if matches!(
+                need.relation(),
+                ConnectorReadRelationNeed::Data {
+                    version: ConnectorReadVersionNeed::Current,
+                    ..
+                }
+            ) && prepared.opening.original_reference.is_none()
+            {
+                prepared.opening.require_partition_filter = partition_filter_required(
+                    &self.session_properties,
+                    &prepared.opening.planning_pin,
+                    prepared.opening.table.schema_name(),
+                )?;
+            }
             let session = bound_read_session(
                 &self.session,
                 &self.session_properties,
@@ -527,6 +541,60 @@ impl CoordinatorConnectorReadFacts {
         }
         self.relations.lock().await.clear();
         Ok(facts)
+    }
+}
+
+/// Resolve policy at the pinned catalog generation. Schema arrays are FE-only
+/// and are never forwarded as scalar Worker session properties.
+pub fn partition_filter_required(
+    properties: &SessionPropertyInputs,
+    pin: &ConnectorControlPlanningPin,
+    schema: &str,
+) -> Result<bool, ConnectorError> {
+    use crate::sql::session::registry::SessionPropertyValue as S;
+    use novarocks_connector_api::connector::{
+        ConnectorSessionDefault as D, ConnectorSessionDefaultValue as V,
+    };
+    const REQUIRED: &str = "query_partition_filter_required";
+    const SCHEMAS: &str = "query_partition_filter_required_schemas";
+    let binding = pin.binding();
+    let defaults = binding.session_defaults();
+    let Some(default) = defaults.get(REQUIRED) else {
+        return Ok(false);
+    };
+    let key = LocalConnectorBindingKey {
+        catalog_name: binding.descriptor().catalog_name.clone(),
+        incarnation: binding.incarnation(),
+    };
+    let invalid = || {
+        ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
+            "Invalid admitted partition filter settings",
+        )
+    };
+    let enabled = match (
+        properties.read_catalog_override_for_binding(&key, REQUIRED),
+        default,
+    ) {
+        (Some(S::Boolean(enabled)), _)
+        | (None, D::Public(V::Boolean(enabled)) | D::Private(V::Boolean(enabled))) => *enabled,
+        _ => return Err(invalid()),
+    };
+    if !enabled {
+        return Ok(false);
+    }
+    let schema = schema.to_lowercase();
+    match (
+        properties.read_catalog_override_for_binding(&key, SCHEMAS),
+        defaults.get(SCHEMAS),
+    ) {
+        (Some(S::ArrayVarchar(names)), _) => {
+            Ok(names.is_empty() || names.iter().flatten().any(|name| name == &schema))
+        }
+        (None, Some(D::Public(V::SchemaNames(names)) | D::Private(V::SchemaNames(names)))) => {
+            Ok(names.is_empty() || names.contains(&schema))
+        }
+        _ => Err(invalid()),
     }
 }
 
@@ -636,6 +704,7 @@ impl AdmittedRead {
 /// control and Connector name retained together across physical observation.
 pub struct ReadOpening {
     pub table: SchemaTableName,
+    require_partition_filter: bool,
     pub request_control: ConnectorReadRequestControl,
     pub read: ConnectorControlReadBinding,
     pub planning_pin: ConnectorControlPlanningPin,
@@ -929,6 +998,7 @@ pub fn prepare_read_opening(
     };
 
     Ok(ReadOpening {
+        require_partition_filter: false,
         name,
         admitted,
         original_table,
@@ -1551,6 +1621,15 @@ fn finish_read_from_opened(
             error.context(format!("connector read of {name} could not be negotiated"))
         })?
     };
+
+    if opening.require_partition_filter {
+        let constrained = need
+            .constraint_columns()
+            .iter()
+            .map(|ordinal| assignments[*ordinal as usize].column())
+            .collect::<Vec<_>>();
+        metadata.validate_partition_filter(&negotiated.handle, &constrained)?;
+    }
 
     // 4. Commit it. Everything after this point describes a read that is no
     //    longer negotiable.

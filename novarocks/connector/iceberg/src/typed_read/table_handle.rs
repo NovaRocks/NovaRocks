@@ -738,6 +738,53 @@ impl IcebergTableHandle {
             )
     }
 
+    pub(crate) fn validate_partition_filter(
+        &self,
+        columns: &[&IcebergColumnHandle],
+    ) -> Result<(), ConnectorError> {
+        let Some(id) = self.spec_id else {
+            return Ok(());
+        };
+        if !self.enforced_predicate.is_all() {
+            return Ok(());
+        }
+        let spec = self.parse_partition_spec(id)?;
+        let mut required = Vec::new();
+        for field in spec
+            .fields()
+            .iter()
+            .filter(|field| field.transform != Transform::Void)
+        {
+            if columns
+                .iter()
+                .copied()
+                .chain(self.unenforced_predicate.columns())
+                .any(|column| column.base_field_id() == field.source_id)
+            {
+                return Ok(());
+            }
+            required.push(field.source_id);
+        }
+        if required.is_empty() {
+            return Ok(());
+        }
+        let schema = self.parse_table_schema()?;
+        let names = required
+            .iter()
+            .map(|id| {
+                schema
+                    .field_by_id(*id)
+                    .map(|field| field.name.as_str())
+                    .ok_or_else(|| invalid(format!("Unknown Iceberg partition source id {id}")))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Err(ConnectorError::partition_filter_required(
+            self.schema_table_name.schema_name(),
+            self.schema_table_name.table_name(),
+            &names,
+        ))
+    }
+
     pub(crate) fn filter_spec_ids(&self) -> Vec<i32> {
         if !matches!(self.delete_filter_proof, DeleteFilterProof::NotRequested) {
             return self.absorption_spec_ids().collect();
@@ -929,6 +976,19 @@ impl IcebergTableHandle {
                 remaining.insert(column.clone(), domain.clone());
                 continue;
             }
+            // The worker applies exact file path domains to the same projected
+            // split column on both formats. They are not metadata DELETE proofs.
+            use super::schema_binding::IcebergMetadataColumn as M;
+            if matches!(self.delete_filter_proof, DeleteFilterProof::NotRequested)
+                && matches!(
+                    M::from_field_id(column.base_field_id()),
+                    Some(M::FilePath | M::PartitionPath)
+                )
+            {
+                enforced.insert(column.clone(), domain.clone());
+                continue;
+            }
+
             let storage_domain = if matches!(domain.value_type(), ConnectorValueType::Temporal(_)) {
                 let Some(projected) = project_temporal_domain(&schema, column, domain) else {
                     remaining.insert(column.clone(), domain.clone());
