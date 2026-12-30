@@ -1952,7 +1952,7 @@ pub(crate) mod tests {
         ),
     ) {
         use crate::application::CoordinatorLogicalExecutionRuntimeConfig;
-        use crate::fixtures::functions::{Value, bundle_metadata, scalar_subset};
+        use crate::fixtures::functions::{Collection, Value, bundle_metadata, scalar_subset};
         use novarocks_query::preparation::package_freeze::CompiledPackageCarrier;
         use novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter;
         use novarocks_query::sql::session::registry::{
@@ -1961,9 +1961,10 @@ pub(crate) mod tests {
         use novarocks_scalar_types::OperatorFunction;
 
         // MERGE guards each assignment by comparing the selected WHEN ordinal.
+        // One named function lets a statement refer to it.
         let functions = scalar_subset(
-            &bundle_metadata(&[&Value]),
-            &[OperatorFunction::Equal.catalog_name()],
+            &bundle_metadata(&[&Value, &Collection]),
+            &[OperatorFunction::Equal.catalog_name(), "cardinality"],
         );
         let policy = crate::application::test_constant_policy();
         let properties = SessionPropertyRegistry::with_catalog_factories(vec![Arc::new(

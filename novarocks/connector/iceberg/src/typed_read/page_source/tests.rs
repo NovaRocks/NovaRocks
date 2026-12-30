@@ -1619,8 +1619,8 @@ fn the_partition_only_fast_path_may_emit_zero_column_pages() {
     // A stream reports its end when it is polled again.
     assert!(source.next_page().expect("end of stream").is_none());
     assert!(source.is_finished());
-    source.close().expect("close source");
     assert_eq!(source.metrics().completed_positions, 7);
+    source.close().expect("close source");
     assert_eq!((bytes.snapshot(), bytes.read_nanos()), (Some(0), Some(0)));
 }
 

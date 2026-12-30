@@ -54,12 +54,13 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
 }
 
 fn shared(declaration: &mut ScenarioDeclaration, path: &str) {
+    // Some of these are actors and the runner, outside the scenario directory.
     declaration
         .owned_inputs
-        .push(crate::scenario::definition_input(
-            path,
-            novarocks_test_functional_catalog::InputKind::Container,
-        ));
+        .push(novarocks_test_functional_catalog::OwnedInput {
+            path: format!("tests/system-test-runner/{path}"),
+            kind: novarocks_test_functional_catalog::InputKind::Container,
+        });
 }
 
 /// Files behind every scenario of this group.

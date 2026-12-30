@@ -366,35 +366,31 @@ mod tests {
     }
 
     #[test]
-    fn only_web_ui_scenarios_ask_for_the_package_and_an_installation() {
+    fn web_ui_scenarios_install_privately_and_one_needs_the_package() {
         let registry = crate::scenarios::all();
-        let mut selected = Vec::new();
-        for scenario in &registry {
-            let package = scenario
-                .declaration()
-                .env_inputs
+        let named = |wanted: &dyn Fn(&dyn crate::scenario::Scenario) -> bool| {
+            let mut names: Vec<_> = registry
                 .iter()
-                .any(|input| input.name == "NOVA_WEB_UI_JAR");
-            assert_eq!(
-                package,
-                scenario.private_installation(),
-                "{}",
-                scenario.name()
-            );
-            if package {
-                assert!(scenario.is_explicit_stage(), "{}", scenario.name());
-                selected.push(scenario.name());
-            }
-        }
-        selected.sort_unstable();
+                .filter(|scenario| wanted(scenario.as_ref()))
+                .inspect(|scenario| assert!(scenario.is_explicit_stage(), "{}", scenario.name()))
+                .map(|scenario| scenario.name())
+                .collect();
+            names.sort_unstable();
+            names
+        };
         assert_eq!(
-            selected,
+            named(&|scenario| scenario.private_installation()),
             [
                 "web-ui/authentication",
                 "web-ui/installation",
                 "web-ui/query-management",
             ]
         );
+        let package = named(&|scenario| {
+            let declared = scenario.declaration().env_inputs;
+            declared.iter().any(|input| input.name == "NOVA_WEB_UI_JAR")
+        });
+        assert_eq!(package, ["web-ui/installation"]);
     }
 
     #[test]

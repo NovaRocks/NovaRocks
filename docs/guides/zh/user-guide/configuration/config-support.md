@@ -1462,13 +1462,13 @@
 | `transaction.max-finishing-concurrency` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `use-preferred-write-partitioning` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Optimizer property requires a per-key impact decision |
 | `warning-collector.max-warnings` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `web-ui.authentication.type` | `config.properties` | coordinator | unsupported (delete explicit key) | security | novarocks-server-process | Authentication or TLS configuration |
-| `web-ui.enabled` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `web-ui.authentication.type` | `config.properties` | coordinator | supported |  | novarocks-server-process | Web UI authentication |
+| `web-ui.enabled` | `config.properties` | coordinator | supported |  | novarocks-server-process | Serve the installed web UI |
 | `web-ui.legacy.enabled` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `web-ui.preview.enabled` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `web-ui.session-timeout` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `web-ui.shared-secret` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `web-ui.user` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `web-ui.session-timeout` | `config.properties` | coordinator | supported |  | novarocks-server-process | Web UI session lifetime |
+| `web-ui.shared-secret` | `config.properties` | coordinator | supported |  | novarocks-server-process | Web UI session signing secret |
+| `web-ui.user` | `config.properties` | coordinator | supported |  | novarocks-server-process | Fixed web UI identity |
 | `worker-info.http-client.authentication.enabled` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `worker-info.http-client.authentication.krb5.name-type` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `worker-info.http-client.authentication.krb5.principal` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |

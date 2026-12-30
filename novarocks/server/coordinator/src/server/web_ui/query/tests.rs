@@ -73,6 +73,11 @@ fn service() -> QueryControlService {
 }
 
 fn submit(control: &QueryControlService, text: &str) -> ClientQueryRegistration {
+    submit_text(control, &ClientQueryText::new(text.into()))
+}
+
+/// The statement owns its text. The registration only refers to it.
+fn submit_text(control: &QueryControlService, text: &ClientQueryText) -> ClientQueryRegistration {
     control
         .register_client_query(
             control.mint_client_query_id(),
@@ -87,7 +92,7 @@ fn submit(control: &QueryControlService, text: &str) -> ClientQueryRegistration 
                 client_address: Some("192.0.2.7".into()),
                 ..Default::default()
             },
-            Some(&ClientQueryText::new(text.into())),
+            Some(text),
             ClientQueryTime::now(),
         )
         .unwrap()
@@ -122,7 +127,8 @@ async fn read(control: &QueryControlService, query: &ClientQueryRegistration) ->
 #[tokio::test]
 async fn an_unstarted_query_has_zeroes_and_no_invented_fields() {
     let control = service();
-    let query = submit(&control, "SELECT 1");
+    let text = ClientQueryText::new("SELECT 1".into());
+    let query = submit_text(&control, &text);
     let id = query.id().as_str();
     let (row, detail) = read(&control, &query).await;
     for value in [&row, &detail] {

@@ -363,10 +363,8 @@ fn preview_and_startup_agree_on_the_installed_web_ui() {
     };
     let enabled = |report: &serde_json::Value| {
         let properties = report["roles"][0]["properties"].as_array().unwrap();
-        let row = properties
-            .iter()
-            .find(|row| row["property"] == "web-ui.enabled");
-        row.expect("the UI decision")["runtime"].clone()
+        let row = properties.iter().find(|row| row["key"] == "web-ui.enabled");
+        row.expect("the UI decision")["value"].clone()
     };
 
     let (accepted, absent) = preview("");

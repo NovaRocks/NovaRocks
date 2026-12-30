@@ -101,7 +101,7 @@ async fn every_statement_describes_its_own_sources_and_never_its_target() {
                 vec![],
             ),
             (
-                "UPDATE ice.db.target SET id = NULL WHERE cardinality(id) > 1",
+                "UPDATE ice.db.target SET id = NULL WHERE cardinality(id) = 1",
                 vec![],
                 vec!["cardinality"],
             ),
@@ -166,13 +166,13 @@ async fn a_refused_statement_describes_nothing() {
             .hide_table("ice", TableName::new("db", "source"));
         for sql in [
             "EXPLAIN (TYPE IO) SELECT cardinality(id) FROM ice.db.source",
-            "EXPLAIN (TYPE DISTRIBUTED, FORMAT JSON) SELECT count(*) FROM ice.db.source",
+            "EXPLAIN (TYPE DISTRIBUTED, FORMAT JSON) SELECT id FROM ice.db.source",
         ] {
             let outcome = lake.run_with(&[NO_WAIT], sql).await;
             let error = outcome.result.as_ref().unwrap_err();
             assert_eq!(
-                error.kind(),
-                QueryServiceErrorKind::PermissionDenied,
+                error.user_error().unwrap().code().as_str(),
+                "sql.analyze.permission_denied",
                 "{sql}: {error:?}"
             );
             assert!(outcome.references.is_none(), "{sql}");

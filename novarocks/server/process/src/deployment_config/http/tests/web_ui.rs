@@ -368,7 +368,12 @@ fn a_worker_refuses_every_ui_key_and_no_role_knows_the_other_uis() {
         for setting in ["web-ui.preview.enabled=true", "web-ui.legacy.enabled=false"] {
             let failure = prepare(role, setting).err().unwrap();
             assert_eq!(failure.source.key.as_deref(), setting.split('=').next());
-            assert!(matches!(failure.kind, DiagnosticKind::Unsupported(_)));
+            match role {
+                ClusterRole::Coordinator => {
+                    assert!(matches!(failure.kind, DiagnosticKind::Unsupported(_)));
+                }
+                ClusterRole::Worker => assert_eq!(failure.kind, DiagnosticKind::WrongBinding),
+            }
         }
     }
 }

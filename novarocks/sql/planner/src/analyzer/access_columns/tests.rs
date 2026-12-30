@@ -356,7 +356,7 @@ impl ViewChain {
             &parse_query(sql).unwrap(),
             self,
             "db",
-            sql_catalog![Value, Aggregate],
+            sql_catalog![Value, Aggregate, Numeric],
             &settings,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
@@ -724,7 +724,10 @@ fn references_reached_through_a_view_keep_the_identity_that_was_checked() {
     let mut chain = ViewChain::default();
     chain.add("v", Some("etl"), "SELECT max(x) AS x FROM nested");
     chain.add("nested", None, "SELECT k1 AS x FROM t1");
-    let access = chain.bind("alice", "SELECT min(x) FROM v JOIN t1 ON v.x = t1.k1");
+    let access = chain.bind(
+        "alice",
+        "SELECT min(x) FROM v JOIN ice.db.t1 ON v.x = t1.k1",
+    );
     assert_eq!(
         described(&access.references),
         (
