@@ -68,7 +68,7 @@ use novarocks_access_control::{AccessResult, CatalogAction, StatementAccess, Tab
 use novarocks_connector_types::ConnectorTableIdentity;
 
 /// Resolve the target probe before opening any LIKE source or preparing a write.
-pub fn should_create(
+fn should_create(
     source: &str,
     node: &TrinoCreateTable,
     table: &ConnectorTableIdentity,
@@ -94,21 +94,17 @@ pub fn should_create(
     ))
 }
 
-pub async fn authorize_create(
+async fn authorize_create(
     access: &StatementAccess,
     target: &ConnectorTableIdentity,
-    like: Option<(&ConnectorTableIdentity, &arrow::datatypes::Schema)>,
 ) -> AccessResult {
-    let name = |table: &ConnectorTableIdentity| {
-        TableName::new(table.namespace.as_ref(), table.table.as_ref())
-    };
-    if let Some((source, schema)) = like {
-        authorize_like(access, source, schema, false).await?;
-    }
     access
         .check_catalog(
             target.catalog_name.as_str(),
-            CatalogAction::CreateTable(name(target)),
+            CatalogAction::CreateTable(TableName::new(
+                target.namespace.as_ref(),
+                target.table.as_ref(),
+            )),
         )
         .await
 }
@@ -318,7 +314,7 @@ impl Action {
                 let result = tokio::select! {
                     biased;
                     reason = cancellation.cancelled() => Err(cancellation_error(reason)),
-                    checked = authorize_create(&access, &target, None) => checked.map_err(QueryServiceError::from),
+                    checked = authorize_create(&access, &target) => checked.map_err(QueryServiceError::from),
                 };
                 if let Err(error) = result {
                     return Ok(Err(error));
@@ -527,7 +523,7 @@ impl Action {
                             let result = tokio::select! {
                                 biased;
                                 reason=cancellation.cancelled()=>Err(cancellation_error(reason)),
-                                checked=authorize_create(&access,&target,None)=>checked.map_err(QueryServiceError::from),
+                                checked=authorize_create(&access, &target)=>checked.map_err(QueryServiceError::from),
                             };
                             if let Err(error) = result {
                                 return Ok(Err(error));
@@ -726,3 +722,6 @@ pub(crate) fn prepare(
 use novarocks_query::preparation::planning::sql_cancellation_observation;
 
 use novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter;
+
+#[cfg(test)]
+mod tests;
