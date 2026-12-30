@@ -9332,6 +9332,7 @@ mod tests {
             name: "payload".into(),
             data_type,
             nullable: true,
+            comment: None,
             default: None,
         }
     }

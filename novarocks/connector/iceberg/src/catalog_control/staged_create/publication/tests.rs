@@ -1320,7 +1320,7 @@ fn create_publishes_a_thousand_files_from_the_original_bounded_seal() {
             vec![1],
             crate::iceberg::puffin::APACHE_DATASKETCHES_THETA_V1,
             Bytes::from_static(include_bytes!(
-                "../../../../../../tests/datasketches-tck/fixtures/theta/rust_quickselect_n1000_ordered_v3.sk"
+                "../../../../../../../tests/datasketches-tck/fixtures/theta/rust_quickselect_n1000_ordered_v3.sk"
             )),
             BTreeMap::new(),
         )
