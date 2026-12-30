@@ -454,6 +454,7 @@ impl super::AnalyzerContext<'_> {
                 predicate_apply_specs: (Vec::new()).into(),
             }),
             order_by: Vec::new(),
+            redundant_order_by: false,
             limit: None,
             with_ties: false,
             offset: None,

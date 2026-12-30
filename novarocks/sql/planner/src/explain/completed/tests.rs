@@ -572,7 +572,14 @@ fn io_estimate_is_available_on_the_real_values_root_before_fragment_building() {
         "default",
     )
     .unwrap();
-    let logical = crate::planner::plan_query(resolved, registry, &mut factory, control).unwrap();
+    let logical = crate::planner::plan_query(
+        resolved,
+        registry,
+        &Default::default(),
+        &mut factory,
+        control,
+    )
+    .unwrap();
     let mut arena = crate::optimizer::scalar::ScalarArena::new();
     let expr = crate::planner::optimizer_bridge::logical::try_to_optimizer_expr(
         &logical, &mut arena, control,

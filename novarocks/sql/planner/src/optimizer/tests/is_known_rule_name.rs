@@ -1173,6 +1173,7 @@ fn optimize_with_root_distribution_overrides_default_gather_root() {
     let logical = crate::planner::plan_query(
         resolved,
         cte_registry,
+        &Default::default(),
         &mut factory,
         crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
     )
@@ -1316,6 +1317,7 @@ fn optimize_preserves_ranking_window_partition_topn_sort() {
     let logical = crate::planner::plan_query(
         resolved,
         cte_registry,
+        &Default::default(),
         &mut factory,
         crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
     )
@@ -1441,6 +1443,7 @@ fn scalar_subquery_decorrelates_to_join() {
     let plan = crate::planner::plan_query(
         resolved,
         cte_registry,
+        &Default::default(),
         &mut factory,
         crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
     )

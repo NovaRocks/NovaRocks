@@ -21,7 +21,7 @@ use super::{
     CatalogRelationFact, CatalogRelationNeed, ConstantValidation, RootDistributionRequirement,
     SqlAnalyzeRequest, SqlAnalyzedQuery, SqlCompileControl, SqlCompileError, SqlCompileIntent,
     SqlCompiler, SqlFunctionCatalog, SqlPlannerTableSnapshot, SqlPlanningEnvironment,
-    SqlSessionContext, SqlStatementInput, SqlStatementInputKind,
+    SqlQueryRootUse, SqlSessionContext, SqlStatementInput, SqlStatementInputKind,
     completion_catalog::CatalogCompletionState,
     relation_arguments::{
         RelationArgumentFact, RelationArgumentNeed, RelationArgumentOccurrence,
@@ -38,6 +38,7 @@ pub struct SqlDmlCatalogPreparation {
     session: SqlSessionContext,
     control: SqlCompileControl,
     intent: SqlCompileIntent,
+    root_use: SqlQueryRootUse,
     write_assignments: Option<std::sync::Arc<super::SqlWriteAssignments>>,
 }
 
@@ -171,8 +172,16 @@ impl SqlDmlCatalogPreparation {
             session,
             control,
             intent,
+            root_use: SqlQueryRootUse::default(),
             write_assignments: None,
         })
+    }
+
+    /// State that the statement writes the rows of this query. Every analysis
+    /// round reads the same fact.
+    pub fn with_root_use(mut self, root_use: SqlQueryRootUse) -> Self {
+        self.root_use = root_use;
+        self
     }
 
     pub fn with_write_assignments(
@@ -302,7 +311,8 @@ impl SqlDmlCatalogPreparation {
             None,
             policy,
             self.control.clone(),
-        );
+        )
+        .with_root_use(self.root_use);
         request.relation_arguments = pass;
         let request = match &self.write_assignments {
             Some(assignments) => request.with_write_assignments(Arc::clone(assignments))?,
@@ -417,62 +427,98 @@ mod tests {
     fn dml_table_sequence_computed_arguments_resume_the_same_write_source() {
         let installation = installation![Numeric];
 
-        let input = SqlStatementInput::parsed_query(Box::new(query(
-            "SELECT n FROM TABLE(sequence(0, 1000 - 1)) AS src(n)",
-        )));
-        let source = prepare(input)
-            .with_write_assignments(write_sites(vec![(
-                FunctionValueType::new(arrow::datatypes::DataType::Int64, false),
-                None,
-            )]))
-            .unwrap();
-        let policy = crate::constant::test_constant_policy();
-        let progress = source
-            .begin_analysis(installation.metadata(), installation.clone(), policy)
-            .unwrap();
-        let SqlDmlAnalysisProgress::RelationArgument(pending) = progress else {
-            panic!("computed sequence bound must use the original statement fact source");
-        };
-        let needs = pending.needs();
-        assert_eq!(needs.len(), 2);
-        let facts = needs
-            .iter()
-            .zip([0, 999])
-            .map(|(need, value)| {
-                let prepared = need.prepared();
-                let ty = prepared.value_type().clone();
-                let field = Arc::new(ty.try_to_field("bound").unwrap());
-                let value = ConstantValue::from_i64(
-                    field,
-                    ty,
-                    value,
-                    policy,
-                    CompilePhase::Validate,
-                    prepared.control(),
-                )
+        for (root_use, orders) in [
+            (SqlQueryRootUse::Result, 1),
+            (SqlQueryRootUse::WriteSource, 0),
+        ] {
+            let input = SqlStatementInput::parsed_query(Box::new(query(
+                "SELECT n FROM TABLE(sequence(0, 1000 - 1)) AS src(n) ORDER BY n",
+            )));
+            let source = prepare(input)
+                .with_root_use(root_use)
+                .with_write_assignments(write_sites(vec![(
+                    FunctionValueType::new(arrow::datatypes::DataType::Int64, false),
+                    None,
+                )]))
                 .unwrap();
-                RelationArgumentFact::from_evaluated(need, value).unwrap()
-            })
-            .collect();
-        let analyzed = pending.resume(facts).unwrap().plan().unwrap();
-        assert!(matches!(
-            analyzed.intent,
-            SqlCompileIntent::IcebergWrite { .. }
-        ));
-        let fields = crate::planner::plan_output_columns(&analyzed.logical_plan).unwrap();
-        assert_eq!(fields[0].name, "n");
-        assert_eq!(
-            fields[0].value_type.data_type(),
-            &arrow::datatypes::DataType::Int64
-        );
+            let policy = crate::constant::test_constant_policy();
+            let progress = source
+                .begin_analysis(installation.metadata(), installation.clone(), policy)
+                .unwrap();
+            let SqlDmlAnalysisProgress::RelationArgument(pending) = progress else {
+                panic!("computed sequence bound must use the original statement fact source");
+            };
+            let needs = pending.needs();
+            assert_eq!(needs.len(), 2);
+            let facts = needs
+                .iter()
+                .zip([0, 999])
+                .map(|(need, value)| {
+                    let prepared = need.prepared();
+                    let ty = prepared.value_type().clone();
+                    let field = Arc::new(ty.try_to_field("bound").unwrap());
+                    let value = ConstantValue::from_i64(
+                        field,
+                        ty,
+                        value,
+                        policy,
+                        CompilePhase::Validate,
+                        prepared.control(),
+                    )
+                    .unwrap();
+                    RelationArgumentFact::from_evaluated(need, value).unwrap()
+                })
+                .collect();
+            let analyzed = pending.resume(facts).unwrap().plan().unwrap();
+            assert!(matches!(
+                analyzed.intent,
+                SqlCompileIntent::IcebergWrite { .. }
+            ));
+            let fields = crate::planner::plan_output_columns(&analyzed.logical_plan).unwrap();
+            assert_eq!(fields[0].name, "n");
+            assert_eq!(
+                fields[0].value_type.data_type(),
+                &arrow::datatypes::DataType::Int64
+            );
 
-        fn range(node: &LogicalPlanNode) -> Option<[i64; 3]> {
-            if let LogicalPlanKind::GenerateSeries(series) = &node.kind {
-                return Some([series.start, series.end, series.step]);
+            fn range(node: &LogicalPlanNode) -> Option<[i64; 3]> {
+                if let LogicalPlanKind::GenerateSeries(series) = &node.kind {
+                    return Some([series.start, series.end, series.step]);
+                }
+                node.children.iter().find_map(range)
             }
-            node.children.iter().find_map(range)
+            assert_eq!(range(&analyzed.logical_plan), Some([0, 999, 1]));
+            assert_eq!(sorts(&analyzed.logical_plan), orders, "{root_use:?}");
         }
-        assert_eq!(range(&analyzed.logical_plan), Some([0, 999, 1]));
+    }
+
+    fn sorts(node: &LogicalPlanNode) -> usize {
+        usize::from(matches!(node.kind, LogicalPlanKind::Sort(_)))
+            + node.children.iter().map(sorts).sum::<usize>()
+    }
+
+    #[test]
+    fn the_first_analysis_reads_the_root_use_without_consulting_the_assignments() {
+        for (root_use, orders) in [
+            (SqlQueryRootUse::Result, 1),
+            (SqlQueryRootUse::WriteSource, 0),
+        ] {
+            for assigned in [false, true] {
+                let input = SqlStatementInput::parsed_query(Box::new(query(
+                    "SELECT x FROM (VALUES BIGINT '2', BIGINT '1') v(x) ORDER BY x",
+                )));
+                let mut source = prepare(input).with_root_use(root_use);
+                if assigned {
+                    source = source.with_write_assignments(bigint_assignment()).unwrap();
+                }
+                let analyzed = analyze(source, &[]).unwrap();
+                assert_eq!(
+                    sorts(&analyzed.logical_plan),
+                    orders,
+                    "{root_use:?} {assigned}"
+                );
+            }
+        }
     }
 
     fn variant(control: &SqlCompileControl) -> ConstantValue {

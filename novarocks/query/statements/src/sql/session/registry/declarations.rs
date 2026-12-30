@@ -370,6 +370,16 @@ pub(super) fn system_declarations(
         }
     );
     declaration!(
+        "skip_redundant_sort",
+        Boolean,
+        Some(V::Boolean(baseline.skip_redundant_sort)),
+        "Skip redundant sort operations",
+        Any,
+        |state, value| {
+            state.optimizer_settings.skip_redundant_sort = Some(*value);
+        }
+    );
+    declaration!(
         "join_distribution_type",
         Varchar,
         Some(V::Varchar(baseline.join_distribution_type.as_str().into())),
@@ -565,6 +575,10 @@ pub(super) fn system_declarations(
             "max_reordered_joins" => {
                 property.default_visibility = baseline.max_reordered_joins_visibility;
                 property.default_source = Source::Deployment("optimizer.max-reordered-joins");
+            }
+            "skip_redundant_sort" => {
+                property.default_visibility = baseline.skip_redundant_sort_visibility;
+                property.default_source = Source::Deployment("optimizer.skip-redundant-sort");
             }
             "enable_dynamic_filtering" => {
                 property.default_visibility = baseline.enable_dynamic_filtering_visibility;

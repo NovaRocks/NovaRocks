@@ -108,6 +108,34 @@ fn file_is_a_separate_explicit_column_in_all_clauses() {
 }
 
 #[test]
+fn an_order_that_no_reader_observes_still_reads_its_columns() {
+    for (sql, columns) in [
+        (
+            "SELECT k1 FROM (SELECT k1 FROM t1 ORDER BY k2) a",
+            &["k1", "k2"][..],
+        ),
+        (
+            "WITH a AS (SELECT k1 FROM t1 ORDER BY v1 + 1) SELECT k1 FROM a",
+            &["k1", "v1"],
+        ),
+        (
+            "(SELECT k1 FROM t1 ORDER BY k2) UNION ALL SELECT 1",
+            &["k1", "k2"],
+        ),
+        (
+            "SELECT 1 WHERE EXISTS (SELECT k1 FROM t1 ORDER BY k2)",
+            &["k1", "k2"],
+        ),
+    ] {
+        assert_eq!(
+            reads(sql)[0].relation().unwrap().columns,
+            names(columns),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
 fn same_table_keeps_occurrences_and_generated_mutation_fields_are_private() {
     let result = reads("SELECT a.k2, b.v1 FROM t1 a JOIN t1 b ON a.k1 = b.k1");
     assert_eq!(
@@ -205,6 +233,7 @@ fn mutation_scan_keeps_only_source_references_and_explicit_target_uses() {
         None,
         None,
         QueryAnalysisPurpose::WriteSource,
+        crate::compiler::SqlQueryRootUse::Result,
     )
     .unwrap();
     let result = factory.access.take();
