@@ -606,8 +606,7 @@ impl ConnectorWriteSession {
         }
     }
 
-    /// The session target set reused by explicit relation and packet fixtures.
-    #[cfg(any(test, feature = "test-support"))]
+    /// Prepare the remote destination only after the source is admitted.
     pub(crate) async fn prepare_writers(
         &self,
         context: &ConnectorRequestContext,
