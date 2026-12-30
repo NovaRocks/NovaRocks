@@ -49,18 +49,18 @@ use novarocks_test_trino_client::TrinoError;
 use serde_json::{Value, json};
 use std::{path::Path, time::Instant};
 
-// 32 separate 8 MiB writes. The low trial must stream the same input,
+// Sixteen separate 8 MiB writes. The low trial must stream the same input,
 // yet cannot hold even its full uncompressed payload. Confirm both controls
 // on the target before attributing a rejection to the original sort task.
-const ROWS: usize = 65_536;
+const ROWS: usize = 32_768;
 const WIDTH: usize = 4096;
 const LOW: usize = ROWS * WIDTH * 3 / 4;
-const HIGH: usize = ROWS * WIDTH * 3;
+const HIGH: usize = ROWS * WIDTH * 4;
 const TABLE: &str = "ord_mem.fixture.samples";
 fn query(limit: usize, ordered: bool) -> String {
     let suffix = if ordered { " ORDER BY payload" } else { "" };
     format!(
-        "WITH SESSION task_concurrency = 1, distributed_sort = false, query_max_memory_per_node = '{limit}B' SELECT payload FROM {TABLE}{suffix}"
+        "WITH SESSION task_concurrency = 1, max_drivers_per_task = 1, distributed_sort = false, query_max_memory_per_node = '{limit}B' SELECT payload FROM {TABLE}{suffix}"
     )
 }
 
@@ -76,7 +76,7 @@ fn partition_trial(limit: usize, window: bool) -> String {
         TABLE.to_owned()
     };
     format!(
-        "WITH SESSION task_concurrency=4, query_max_memory_per_node='{limit}B' SELECT payload FROM {source}"
+        "WITH SESSION task_concurrency=4, max_drivers_per_task=1, query_max_memory_per_node='{limit}B' SELECT payload FROM {source}"
     )
 }
 

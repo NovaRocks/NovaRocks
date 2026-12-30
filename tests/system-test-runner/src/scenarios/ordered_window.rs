@@ -21,7 +21,7 @@ use super::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST};
 use super::distributed_writer::{local_file_path, writer_file_row_counts};
 use super::observation_records::{num, records};
 use super::query_output::{
-    observe_statement, read_typed_pages, require_three_backends, verify_ordered_input_routes,
+    observe_bound_statement, read_typed_pages, require_three_backends, verify_ordered_input_routes,
 };
 use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use crate::actors::sql::{self, SqlSession, TrinoValue};
@@ -777,7 +777,7 @@ impl OrderedWindow {
             &format!("task_concurrency={dop},novarocks_explain_detail=CONTRACT"),
         )]);
         let selected = self.intent.take(index * 2)?;
-        let pages = observe_statement(context, &client, &selected, &case.sql)?;
+        let (pages, observed) = observe_bound_statement(context, &client, &selected, &case.sql)?;
         let (columns, rows) = read_typed_pages(&pages, "ordered window")?;
         if !case.types.is_empty() {
             let metadata = columns.as_array().context("missing window metadata")?;
@@ -797,7 +797,14 @@ impl OrderedWindow {
             "window {index} changed its output: {rows:?}"
         );
         let analyze = self.intent.take(index * 2 + 1)?;
-        let raw = observe_statement(context, &client, &analyze, &case.analyze())?;
+        let (raw, analyzed) =
+            observe_bound_statement(context, &client, &analyze, &case.analyze())?;
+        // The coordinator keeps 64 observations, fewer than all trials need.
+        for observation in [observed, analyzed] {
+            context
+                .handle()
+                .drain_query_lifecycle_statement_observation(&observation)?;
+        }
         let (_, output) = read_typed_pages(&raw, "ordered analyze")?;
         let profile = output
             .iter()
