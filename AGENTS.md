@@ -230,7 +230,7 @@ SQL client
 
 - `novarocks/server/http-security/src/auth.rs` 的 `RoleAuthentication` 认证请求并从 `GroupSource` 取组。
   `ldap/directory.rs` 为登录和取组实现同一套目录连接规则，`ldap/groups.rs` 决定哪些目录失败算没有组，
-  `outbound.rs::directory_tls` 读取目录证书。见 [ADR-0467](docs/adr/ADR-0467-look-up-ldap-groups-under-shared-directory-rules.md)。
+  `outbound.rs::directory_tls` 读取目录证书。见 [ADR-0468](docs/adr/ADR-0468-look-up-ldap-groups-under-shared-directory-rules.md)。
 
 - `novarocks/server/process/src/roles/{coordinator,worker}.rs` 与 `supervisor/final_stop.rs`
   分别推进角色排空并独立监督最终截止点。FE 的 HTTP、产品服务与执行任务共用剩余清理时间。
