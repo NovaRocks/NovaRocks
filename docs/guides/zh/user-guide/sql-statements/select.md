@@ -145,6 +145,23 @@ FROM (VALUES 2,1) t(x) ORDER BY x;
 
 可以按可排序表达式、输出名或从 1 开始的输出位置排序。排序键里的名字先找输出列，再找输入列。聚合在排序前已经算完，参数不能引用输出列。例如输出 `sum(v) AS v` 时，`ORDER BY sum(v)` 会返回 `COLUMN_NOT_FOUND`，改写成 `ORDER BY v`、`ORDER BY 2` 或 `ORDER BY sum(t.v)`。输出 `k` 时，`ORDER BY grouping(k)` 也会被拒绝，返回 `INVALID_ARGUMENTS`。使用 SELECT DISTINCT 时，排序键必须是某个输出项，否则返回 `EXPRESSION_NOT_IN_DISTINCT`。多个排序键按书写顺序比较。在最后一个键并列时，哪行先出现没有保证。升序和降序都默认使用 `NULLS LAST`。需要空值排在最前时指定 `NULLS FIRST`。OFFSET 跳过指定数量的行，LIMIT 再限制输出。LIMIT ALL 不截断。`FETCH FIRST n ROWS ONLY` 与 LIMIT 作用相同，不写数量时取一行，数量小于 1 时返回 `NUMERIC_VALUE_OUT_OF_RANGE`。写成 `WITH TIES` 时，与最后一行全部排序键都相等的行也会返回，例子见[控制递归与分页](query-forms.md#控制递归与分页)。集合运算最后的排序和取行作用于整个结果，局部取行用括号明确范围。
 
+只有语句最外层的 `ORDER BY` 决定返回次序。下面几处的排序没有读者能观察到，默认不执行。
+
+| 位置 | 例子 |
+|---|---|
+| 子查询、CTE 和视图定义 | `SELECT id FROM (SELECT id FROM t ORDER BY id) s` |
+| 整条放在括号里的查询 | `(SELECT id FROM t ORDER BY id)` |
+| 写入的源查询 | `INSERT INTO target SELECT id FROM t ORDER BY id`，`CREATE TABLE … AS` 相同 |
+
+同一层写了 `LIMIT`、`OFFSET` 或 `FETCH` 时，排序决定取哪些行，照常执行。需要顺序时，把它写在使用顺序的地方。
+
+```sql
+SELECT array_agg(id ORDER BY id) AS ids FROM (VALUES 3,1,2) t(id);
+SELECT id, row_number() OVER (ORDER BY id) AS n FROM (VALUES 3,1,2) t(id) ORDER BY id;
+```
+
+第一条返回 `[1, 2, 3]`，第二条返回 (1,1)、(2,2)、(3,3)。旧 SQL 暂时改不了时，可以设置会话属性 [skip_redundant_sort](../configuration/session-usage.md#skip_redundant_sort)。
+
 ## 先看输入行
 
 ```sql

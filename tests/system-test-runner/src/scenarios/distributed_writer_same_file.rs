@@ -144,12 +144,12 @@ pub(super) fn run(
     control.execute(format!(
         "CREATE TABLE {table} (id BIGINT,v BIGINT) WITH (format_version = 3, extra_properties = MAP(ARRAY['write.row-lineage', 'novarocks.update.mode'], ARRAY['true', 'merge-on-read']))"
     ))?;
-    // Only seeding is singleton. The original ORDER BY shape also gathers
-    // the generated input, and the following observations verify the outcome.
+    // One writer seeds one file, and the following observations verify it.
+    // The tested DELETE restores its own concurrency.
     control.execute("SET SESSION task_concurrency = 1")?;
     let seed_result = control.execute(format!(
         "INSERT INTO {table} SELECT sequential_number,sequential_number \
-         FROM TABLE(sequence(1,{SEED_ROWS})) ORDER BY sequential_number"
+         FROM TABLE(sequence(1,{SEED_ROWS}))"
     ))?;
     assert_affected(
         &seed_result,
