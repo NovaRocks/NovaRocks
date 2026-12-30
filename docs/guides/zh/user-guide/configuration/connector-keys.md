@@ -207,6 +207,12 @@ FE 访问 Glue 的静态访问密钥 ID，与 `hive.metastore.glue.aws-secret-ke
 
 并发调用 Glue 的上限，取正整数，默认 `30`。
 
+### `hive.metastore.glue.skip-archive`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 更新 Glue 表时是否跳过归档上一版 Glue 表定义，默认 `true`。此设置独立于 Iceberg 的历史元数据保留和文件缓存。
+
 ### `hive.metastore.glue.max-error-retries`
 
 <!-- doc:config catalog/*.properties -->

@@ -148,6 +148,14 @@ impl TargetScan {
     }
 
     #[cfg(novarocks_dev_controls)]
+    pub(super) fn usage(&self) -> super::super::window::WindowUsage {
+        super::super::window::WindowUsage {
+            weight: self.weight,
+            bytes: self.bytes,
+        }
+    }
+
+    #[cfg(novarocks_dev_controls)]
     pub(super) fn occupancy(&self, suffix: usize) -> super::super::window::WindowOccupancy {
         let (pending_weight, pending_bytes) =
             self.pending.iter().fold((0, 0), |(weight, bytes), split| {

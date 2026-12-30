@@ -4159,6 +4159,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -5683,6 +5684,7 @@ dependencies = [
  "toml",
  "tonic",
  "uuid",
+ "xxhash-rust",
 ]
 
 [[package]]

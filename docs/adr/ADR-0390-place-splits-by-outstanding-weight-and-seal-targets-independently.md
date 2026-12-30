@@ -10,6 +10,7 @@ partially-supersedes:
     scope: "Decision 6 only: the 4,096-item window, the merged estimate from queue snapshots and the wait at send time, plus the per-section item limit named in decision 4. Keep the 64 MiB window, soft thresholds and receipts that settle only their own operation."
     link: "ADR-0347-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md"
 related:
+  - "ADR-0461-prefer-stable-workers-for-cacheable-splits.md"
   - "ADR-0379-own-remote-operations-and-node-closure-in-the-attempt.md"
   - "ADR-0399-let-the-execution-writer-own-split-assignment.md"
 date: 2026-12-25
@@ -46,7 +47,7 @@ code-anchors:
 
 ## 裁决
 
-1. **按未取走的权重选址。** 每个 Split 选定一次，之后不改派。候选是仍需要这个扫描且窗口有余量的目标，等回执或尚未安装的目标同样参选，因为它迟早要读完并封口。比较的是该 Task 全部扫描中已选定、BE 尚未报告取走的权重之和。平手时轮流，起点由查询标识和扫描算出，使小查询不会总落到同一个 Worker，同一查询又能重现。
+1. **按未取走的权重选址。** 带缓存亲和的分片先按 [ADR-0461](ADR-0461-prefer-stable-workers-for-cacheable-splits.md) 选取可接收的首选目标，首选均不可接收时使用以下全部候选。 每个 Split 选定一次，之后不改派。候选是仍需要这个扫描且窗口有余量的目标，等回执或尚未安装的目标同样参选，因为它迟早要读完并封口。比较的是该 Task 全部扫描中已选定、BE 尚未报告取走的权重之和。平手时轮流，起点由查询标识和扫描算出，使小查询不会总落到同一个 Worker，同一查询又能重现。
 2. **窗口是 256 个标准权重或 64 MiB。** 每个目标的每个扫描各算各的，占用只取自 FE 的分配账本，不与 BE 快照相加。两者都是软阈值，未达到时可以再放一个，因此超过 64 MiB 的单个 Split 也能放进空队列。不另设项数上限，也不提供配置。256 取自 Trino 生产默认的 `node-scheduler.max-splits-per-node`。
 3. **窗口只在选址时检查。** 放不下的 Split 留在扫描侧，等 BE 取走后再选。选定之后，发送只受真实报文上限约束。扫描侧分完就取下一批，不看窗口余量，所以每个扫描在 FE 最多多留一批。调度器存活期间每次唤醒都应用最新进展，投递是否完成只用来判断能否结束。
 4. **各目标独立投递与封口。** 一个目标的回执未到，不影响其他目标收到后续 Split 和封口。源自然结束、关闭成功且扫描侧分完后，封口随各目标最后一段发出，没有 Split 的目标单独收到一次。目标不再需要扫描时丢弃它名下未发的部分，不转给别人。结果未知仍由原操作重放。
