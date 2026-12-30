@@ -743,7 +743,7 @@ impl std::fmt::Debug for CredentialRoutingHeader {
 /// that equal contexts encode identically and key the same authority.
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub struct CredentialRoutingContext {
-    session_policy: Option<CredentialSessionPolicy>,
+    session_policy: Option<Arc<CredentialSessionPolicy>>,
     url: Arc<str>,
     headers: Arc<[CredentialRoutingHeader]>,
 }
@@ -764,10 +764,10 @@ pub struct CredentialSessionPolicy {
 }
 impl CredentialRoutingContext {
     pub fn session_policy(&self) -> Option<&CredentialSessionPolicy> {
-        self.session_policy.as_ref()
+        self.session_policy.as_deref()
     }
     pub fn with_session_policy(mut self, policy: CredentialSessionPolicy) -> Self {
-        self.session_policy = Some(policy);
+        self.session_policy = Some(Arc::new(policy));
         self
     }
     pub fn try_new(
