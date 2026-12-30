@@ -1913,7 +1913,7 @@ fn relational_empty_payloads_and_optional_predicates_remain_representation_only(
                     p::NodeKind::Sort { order_by, mode } => {
                         *order_by = Box::default();
                         match mode {
-                            p::SortMode::Global => (),
+                            p::SortMode::Global | p::SortMode::Lanes => (),
                             p::SortMode::Analytic { partition_by, .. }
                             | p::SortMode::PartitionTopN { partition_by, .. } => {
                                 *partition_by = Box::default()

@@ -19,11 +19,11 @@
 //! operators that the pipeline drives.
 
 use super::*;
+use crate::exec::operators::aggregate_fixture::runtime_construction_factory;
 use crate::exec::operators::family_fixture::{
     cell, compile, constant_sources, int64, int64_rows, package, paid_input, values,
 };
 use crate::exec::pipeline::{
-    builder::aggregate_fixture::runtime_construction_factory,
     driver_step::WorkPages,
     operator_exit::test_support::exit_now,
     test_driver::TestDriver,
