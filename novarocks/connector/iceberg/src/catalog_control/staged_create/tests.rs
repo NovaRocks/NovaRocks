@@ -1158,13 +1158,7 @@ fn ordinary_typed_ctas_retains_evaluated_values_and_real_output_partition_ids() 
             .1,
         DdlPropertyValue::Integer(2),
     );
-    assert_eq!(
-        lease
-            .check_ctas_property_name("sorted_by")
-            .unwrap_err()
-            .kind(),
-        ConnectorErrorKind::Unsupported
-    );
+    lease.check_ctas_property_name("sorted_by").unwrap();
     values
         .iter_mut()
         .find(|(name, _)| name.as_ref() == "partitioning")

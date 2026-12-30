@@ -47,6 +47,32 @@ pub(crate) fn table_definition_properties(
             "location" => (!metadata.location().is_empty())
                 .then(|| Value::Varchar(metadata.location().to_owned())),
             "partitioning" => partitioning(metadata, context)?,
+            "sorted_by" => super::layout::display_sort(metadata)?,
+            "object_store_layout_enabled" => raw
+                .get(super::layout::OBJECT_LAYOUT)
+                .filter(|v| v.eq_ignore_ascii_case("true"))
+                .map(|_| Value::Boolean(true)),
+            "compression_codec" => {
+                raw.get(super::layout::CODEC)
+                    .filter(|v| !v.is_empty())
+                    .map(|v| {
+                        Value::Varchar(if v.eq_ignore_ascii_case("uncompressed") {
+                            "NONE".into()
+                        } else {
+                            v.to_ascii_uppercase()
+                        })
+                    })
+            }
+            "parquet_bloom_filter_columns" => {
+                let mut names = raw
+                    .iter()
+                    .filter(|(_, v)| v.eq_ignore_ascii_case("true"))
+                    .filter_map(|(k, _)| k.strip_prefix(super::layout::BLOOM))
+                    .map(|n| Some(n.to_string()))
+                    .collect::<Vec<_>>();
+                names.sort();
+                (!names.is_empty()).then_some(Value::ArrayVarchar(names))
+            }
             _ => raw_key(name)
                 .and_then(|key| raw.get(key))
                 .map(|raw| raw_value(name, declaration.value_type(), raw))
@@ -147,6 +173,15 @@ pub(crate) fn mv_storage_definition_properties(
     context: &ConnectorRequestContext,
 ) -> Result<Vec<(String, DdlPropertyValue)>, ConnectorError> {
     let mut properties = table_definition_properties(metadata, context)?;
+    properties.retain(|(name, _)| {
+        !matches!(
+            name.as_str(),
+            "sorted_by"
+                | "compression_codec"
+                | "object_store_layout_enabled"
+                | "parquet_bloom_filter_columns"
+        )
+    });
     let order = metadata.default_sort_order();
     if order.fields.is_empty() {
         return Ok(properties);

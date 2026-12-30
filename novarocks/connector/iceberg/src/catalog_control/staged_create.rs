@@ -513,6 +513,7 @@ fn bind_typed_staged_table(
         Some(spec.into_unbound())
     };
     control.check_active()?;
+    let sort_order = storage_facts.bind_layout(&schema, columns, control)?;
     Ok(PreparedStagedTable {
         requested_location: storage_facts.location,
         final_metadata_path,
@@ -520,7 +521,7 @@ fn bind_typed_staged_table(
         properties: storage_facts.raw_properties,
         schema,
         partition_spec,
-        sort_order: None,
+        sort_order,
     })
 }
 

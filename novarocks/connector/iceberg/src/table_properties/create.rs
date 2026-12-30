@@ -37,10 +37,28 @@ pub(crate) struct PreparedCreateTableProperties {
     pub(crate) format_version: FormatVersion,
     pub(crate) location: Option<String>,
     pub(crate) partitioning: Vec<Option<String>>,
+    pub(crate) sorted_by: Vec<String>,
+    pub(crate) bloom: std::collections::BTreeSet<String>,
     pub(crate) raw_properties: BTreeMap<String, String>,
 }
 
 impl PreparedCreateTableProperties {
+    pub(crate) fn bind_layout(
+        &self,
+        schema: &crate::iceberg::spec::Schema,
+        columns: &[novarocks_connector_types::ConnectorColumnDefinition],
+        control: &dyn ConnectorOperationControl,
+    ) -> Result<Option<crate::iceberg::spec::SortOrder>, ConnectorError> {
+        let bind = || {
+            super::layout::validate_bloom(&self.bloom, schema, Some(columns), None)?;
+            if self.sorted_by.is_empty() {
+                return Ok(None);
+            }
+            super::layout::bind_sort(schema, &self.sorted_by, control).map(Some)
+        };
+        bind().map_err(novarocks_connector_types::InvalidTableProperty::from_property_error)
+    }
+
     pub(crate) fn copy_raw_properties(
         &self,
         control: &dyn ConnectorOperationControl,
@@ -96,8 +114,15 @@ pub(crate) fn prepare_create_table_properties(
     comment: Option<&str>,
     control: &dyn ConnectorOperationControl,
 ) -> Result<PreparedCreateTableProperties, ConnectorError> {
-    prepare_create_table_properties_inner(properties, comment, control)
-        .map_err(novarocks_connector_types::InvalidTableProperty::from_property_error)
+    let mut prepared = prepare_create_table_properties_inner(properties, comment, control)
+        .map_err(novarocks_connector_types::InvalidTableProperty::from_property_error)?;
+    // Empty explicitly delegates compression to the catalog. Omitting the
+    // key would let the Iceberg catalog choose its own table-level default.
+    prepared
+        .raw_properties
+        .entry(super::layout::CODEC.to_owned())
+        .or_default();
+    Ok(prepared)
 }
 
 /// Validate evaluated user properties for the existing document-managed staged
@@ -107,7 +132,8 @@ pub(crate) fn prepare_mv_staged_storage(
     properties: &[(Arc<str>, DdlPropertyValue)],
     control: &dyn ConnectorOperationControl,
 ) -> Result<(PreparedCreateTableProperties, Option<String>), ConnectorError> {
-    let mut storage = prepare_create_table_properties(properties, None, control)?;
+    let mut storage = prepare_create_table_properties_inner(properties, None, control)
+        .map_err(novarocks_connector_types::InvalidTableProperty::from_property_error)?;
     if storage.format_version != FormatVersion::V3 {
         return Err(ConnectorError::new(
             ConnectorErrorKind::Unsupported,
@@ -137,6 +163,8 @@ fn prepare_create_table_properties_inner(
     let mut has_format = false;
     let mut format_version = None;
     let mut partitioning = None;
+    let mut sorted_by = Vec::new();
+    let mut bloom = std::collections::BTreeSet::new();
     let mut location = None;
     let mut raw_properties = BTreeMap::new();
     for (name, value) in properties {
@@ -166,6 +194,10 @@ fn prepare_create_table_properties_inner(
                 }
                 partitioning = Some(retained);
             }
+            "sorted_by" => sorted_by = super::layout::string_list(value, name)?,
+            "parquet_bloom_filter_columns" => bloom = super::layout::bloom_names(value)?,
+            "object_store_layout_enabled" if matches!(value, DdlPropertyValue::Boolean(false)) => {}
+
             "location" => {
                 let DdlPropertyValue::Varchar(value) = value else {
                     return Err(invalid("Iceberg location requires a non-NULL varchar"));
@@ -217,7 +249,13 @@ fn prepare_create_table_properties_inner(
         raw_properties.insert("comment".to_owned(), copy_text(comment, control)?);
     }
     control.check_active()?;
+    for column in &bloom {
+        raw_properties.insert(format!("{}{column}", super::layout::BLOOM), "true".into());
+    }
+
     Ok(PreparedCreateTableProperties {
+        sorted_by,
+        bloom,
         format_version,
         location,
         partitioning,

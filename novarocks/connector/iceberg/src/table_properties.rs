@@ -27,6 +27,7 @@ pub(crate) use create::{
 };
 
 mod display;
+pub(crate) mod layout;
 mod projection;
 pub(crate) use display::{
     mv_storage_definition_properties, partitioning as current_partitioning_property,
@@ -91,14 +92,8 @@ use std::{collections::HashSet, sync::Arc};
 /// Recognized Trino names whose corresponding writer/storage policy is absent.
 /// Their raw keys remain ordinary storage keys unless an original guard rejects
 /// that key independently. A declaration is not synthesized for these names.
-pub const UNSUPPORTED_TABLE_PROPERTY_NAMES: &[&str] = &[
-    "sorted_by",
-    "compression_codec",
-    "orc_bloom_filter_columns",
-    "orc_bloom_filter_fpp",
-    "parquet_bloom_filter_columns",
-    "object_store_layout_enabled",
-];
+pub const UNSUPPORTED_TABLE_PROPERTY_NAMES: &[&str] =
+    &["orc_bloom_filter_columns", "orc_bloom_filter_fpp"];
 
 /// Optional SQL defaults belong to the catalog generation. An omitted
 /// property has no persistent key unless that generation supplies a value.
@@ -107,6 +102,7 @@ pub(crate) struct TableDefaults {
     retries: Option<i32>,
     previous: Option<i32>,
     delete: Option<bool>,
+    object_layout: bool,
 }
 
 impl TableDefaults {
@@ -124,8 +120,13 @@ impl TableDefaults {
                 .transpose()
         };
         let delete = "iceberg.delete-after-commit-enabled";
+        let layout = "iceberg.object-store-layout.enabled";
         Ok(Self {
             retries: integer("iceberg.max-commit-retry", 0)?,
+            object_layout: input(layout)
+                .map(|s| novarocks_config_value::parse_boolean(s).map_err(|_| layout))
+                .transpose()?
+                .unwrap_or(false),
             previous: integer("iceberg.max-previous-versions", 1)?,
             delete: input(delete)
                 .map(|text| novarocks_config_value::parse_boolean(text).map_err(|_| delete))
@@ -136,7 +137,27 @@ impl TableDefaults {
     pub(crate) fn declarations(
         self,
     ) -> Result<Vec<DdlPropertyDeclaration>, DdlPropertyDeclarationError> {
-        table_property_declarations_for_version(default_create_format_version(), self)
+        use DdlPropertyType as T;
+        use DdlPropertyValue as V;
+        let mut declarations =
+            table_property_declarations_for_version(default_create_format_version(), self)?;
+        for (name, ty, value) in [
+            ("sorted_by", T::ArrayVarchar, V::ArrayVarchar(Vec::new())),
+            ("compression_codec", T::Varchar, V::Null),
+            (
+                "parquet_bloom_filter_columns",
+                T::ArrayVarchar,
+                V::ArrayVarchar(Vec::new()),
+            ),
+            (
+                "object_store_layout_enabled",
+                T::Boolean,
+                V::Boolean(self.object_layout),
+            ),
+        ] {
+            declarations.push(DdlPropertyDeclaration::new(name, ty, value, false)?);
+        }
+        Ok(declarations)
     }
 }
 
@@ -346,20 +367,23 @@ fn reject_extra_property_key(
 }
 
 fn declared_raw_property(key: &str) -> bool {
-    matches!(
-        key,
-        "format-version"
-            | "format_version"
-            | "write.format.default"
-            | "commit.retry.num-retries"
-            | "write.metadata.previous-versions-max"
-            | "write.metadata.delete-after-commit.enabled"
-            | "write.parquet.row-group-size-bytes"
-            | "write.target-file-size-bytes"
-            | "gc.enabled"
-            | "write.data.path"
-            | "novarocks.maintenance.enabled"
-    )
+    key.starts_with(layout::BLOOM)
+        || matches!(
+            key,
+            "format-version"
+                | "format_version"
+                | "write.format.default"
+                | "commit.retry.num-retries"
+                | "write.metadata.previous-versions-max"
+                | "write.metadata.delete-after-commit.enabled"
+                | "write.parquet.row-group-size-bytes"
+                | "write.target-file-size-bytes"
+                | "gc.enabled"
+                | "write.data.path"
+                | layout::CODEC
+                | layout::OBJECT_LAYOUT
+                | "novarocks.maintenance.enabled"
+        )
 }
 
 fn invalid(message: impl Into<String>) -> ConnectorError {
