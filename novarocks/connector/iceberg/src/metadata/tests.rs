@@ -547,6 +547,11 @@ fn assert_snapshot_metadata_projects_to_schema_without_current_partition_members
             "_pos",
             "_row_id",
             "_last_updated_sequence_number",
+            "$path",
+            "$partition",
+            "$file_modified_time",
+            "$row_id",
+            "$last_updated_sequence_number",
             "_spec_id",
             "_partition"
         ]
@@ -561,6 +566,11 @@ fn assert_snapshot_metadata_projects_to_schema_without_current_partition_members
             "_pos",
             "_row_id",
             "_last_updated_sequence_number",
+            "$path",
+            "$partition",
+            "$file_modified_time",
+            "$row_id",
+            "$last_updated_sequence_number",
             "_spec_id",
             "_partition"
         ]
@@ -580,7 +590,12 @@ fn assert_snapshot_metadata_projects_to_schema_without_current_partition_members
                 novarocks_connector_types::ConnectorTableColumnVisibility::Sql
             );
         }
-        for name in ["_row_id", "_last_updated_sequence_number"] {
+        for name in [
+            "_row_id",
+            "_last_updated_sequence_number",
+            "$row_id",
+            "$last_updated_sequence_number",
+        ] {
             assert!(
                 metadata
                     .schema()
@@ -616,18 +631,23 @@ fn assert_snapshot_metadata_projects_to_schema_without_current_partition_members
             "_pos",
             "_row_id",
             "_last_updated_sequence_number",
+            "$path",
+            "$partition",
+            "$file_modified_time",
+            "$row_id",
+            "$last_updated_sequence_number",
             "_spec_id",
             "_partition"
         ]
     );
-    assert_eq!(to.planning_facts.column_facts().len(), 8);
+    assert_eq!(to.planning_facts.column_facts().len(), 13);
     assert_eq!(
         to.planning_facts
             .column_facts()
             .iter()
             .map(|f| f.field_ordinal())
             .collect::<Vec<_>>(),
-        [0, 1, 2, 3, 4, 5, 6, 7]
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     );
     assert_eq!(to.planning_facts.column_facts()[1].write_default(), None);
     assert_eq!(

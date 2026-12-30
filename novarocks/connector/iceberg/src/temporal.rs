@@ -42,8 +42,11 @@ pub(crate) fn matches_metadata_instant(
     binding: &novarocks_scalar_types::FunctionValueType,
 ) -> bool {
     let instant = metadata_instant();
-    matches!(source,DataType::Timestamp(TimeUnit::Microsecond|TimeUnit::Millisecond,Some(zone)) if zone.as_ref()=="UTC")
-        && binding.value_type().temporal() == Some(instant)
+    matches!(
+        source,
+        DataType::Timestamp(TimeUnit::Microsecond | TimeUnit::Millisecond, Some(zone))
+            if zone.as_ref() == "UTC"
+    ) && binding.value_type().temporal() == Some(instant)
         && binding.data_type() == &instant.carrier()
 }
 

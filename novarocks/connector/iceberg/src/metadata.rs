@@ -2203,14 +2203,7 @@ pub(crate) fn build_table_metadata_with_domains(
         &iceberg_schema_def(definition_schema.as_ref()),
     )
     .map_err(corrupt)?;
-    let mut metadata_columns = metadata_column_names(metadata);
-    metadata_columns.extend(
-        crate::typed_read::IcebergMetadataColumn::public_for_schema(
-            &definition_schema,
-            row_lineage_enabled(metadata),
-        )
-        .map(|column| column.column_name().to_owned()),
-    );
+    let metadata_columns = read_metadata_column_names(metadata, &definition_schema);
     let table_info = IcebergTableInfo {
         catalog: descriptor.catalog_name.as_str().to_string(),
         namespace: request.table.namespace.to_string(),
@@ -3322,6 +3315,21 @@ pub(crate) fn mutation_metadata_schema(
             crate::typed_read::schema_binding::MutationMetadataSchema::try_new(metadata, schema)
         })
         .transpose()
+}
+
+pub(crate) fn read_metadata_column_names(
+    metadata: &crate::iceberg::spec::TableMetadata,
+    schema: &crate::iceberg::spec::Schema,
+) -> Vec<String> {
+    let mut metadata_columns = metadata_column_names(metadata);
+    metadata_columns.extend(
+        crate::typed_read::IcebergMetadataColumn::public_for_schema(
+            schema,
+            row_lineage_enabled(metadata),
+        )
+        .map(|column| column.column_name().to_owned()),
+    );
+    metadata_columns
 }
 
 pub(crate) fn metadata_column_names(metadata: &crate::iceberg::spec::TableMetadata) -> Vec<String> {

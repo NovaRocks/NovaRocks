@@ -931,7 +931,9 @@ mod tests {
                     )
                     .unwrap()
                     {
-                        if declaration==Type::Primitive(crate::iceberg::spec::PrimitiveType::Timestamptz){return crate::typed_read::system_page_source::metadata_instant_binding(&mut creation).unwrap();}
+                        if declaration == Type::Primitive(crate::iceberg::spec::PrimitiveType::Timestamptz) {
+                            return crate::typed_read::system_page_source::metadata_instant_binding(&mut creation).unwrap();
+                        }
                         return crate::schema_mapping::typed_value::from_declaration(
                             &declaration,
                             field.is_nullable(),

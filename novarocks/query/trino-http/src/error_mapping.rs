@@ -1095,8 +1095,10 @@ fn execution_message(input: &ExecutionFailureInput, code: Code) -> PublicMessage
 
 fn is_partition_filter_rejection(input: &ExecutionFailureInput) -> bool {
     let fact = input.fact();
-    fact.class()==FailureClass::Data && fact.reason()==novarocks_execution_types::failure::connector_reason::ICEBERG_PARTITION_FILTER_REQUIRED &&
- fact.evidence()==FailureEvidence::Originating && matches!(input.site(),ExecutionFailureSite::Coordinator)
+    fact.class() == FailureClass::Data
+        && fact.reason() == novarocks_execution_types::failure::connector_reason::ICEBERG_PARTITION_FILTER_REQUIRED
+        && fact.evidence() == FailureEvidence::Originating
+        && matches!(input.site(), ExecutionFailureSite::Coordinator)
 }
 
 fn catalog_ddl_failure_code(input: &ExecutionFailureInput) -> Option<Code> {

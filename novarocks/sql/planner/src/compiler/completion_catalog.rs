@@ -1553,10 +1553,19 @@ fn is_system_relation(
     schema: &str,
     table: &str,
 ) -> bool {
-    crate::system_table::is_system_table_name(catalog,schema) ||
-      (schema=="system" && table=="iceberg_tables" &&
-       CatalogName::try_from_canonical(catalog).ok().is_some_and(|name|
-            matches!(qualifications.and_then(|facts|facts.observation(&name)), Some(super::CatalogQualification::Ready{connector,..}) if connector.as_str()=="iceberg")))
+    if crate::system_table::is_system_table_name(catalog, schema) {
+        return true;
+    }
+    if schema != "system" || table != "iceberg_tables" {
+        return false;
+    }
+    let Ok(name) = CatalogName::try_from_canonical(catalog) else {
+        return false;
+    };
+    matches!(
+        qualifications.and_then(|facts| facts.observation(&name)),
+        Some(super::CatalogQualification::Ready { connector, .. }) if connector.as_str() == "iceberg"
+    )
 }
 
 fn bucket_catalog(name: &ast::ObjectName, default: Option<&str>) -> Option<CatalogName> {
