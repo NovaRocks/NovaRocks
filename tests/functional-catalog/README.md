@@ -2503,6 +2503,7 @@ Snapshot expiration, file compaction, and maintenance procedures
 
 **System primary**
 
+- `system-scenario:connector/glue-native-maintenance` · [definition](../system-test-runner/src/scenarios/glue_native_maintenance.rs)
 - `system-scenario:table-maintenance/target-replacement` · [definition](../system-test-runner/src/scenarios/table_maintenance.rs)
 
 **System secondary**
