@@ -703,6 +703,34 @@ SELECT i, var_samp(DISTINCT x ORDER BY i) OVER () AS sample_v,
 FROM (VALUES (1,7),(2,7)) t(i,x) ORDER BY i;
 
 -- query 109
+WITH checks(i, ok, device, score) AS (
+    VALUES (1, TRUE, 'A', 9), (2, TRUE, 'B', 9), (3, NULL, 'A', 9), (4, FALSE, 'C', 3),
+           (5, NULL, NULL, 10), (6, NULL, 'D', NULL), (7, NULL, 'E', NULL), (8, NULL, 'F', NULL)
+)
+SELECT i, every(DISTINCT ok) OVER w AS all_ok, bool_and(DISTINCT ok) OVER w AS also_all,
+       bool_or(DISTINCT ok) OVER w AS any_ok, min(DISTINCT score) OVER w AS lo,
+       max(DISTINCT score) OVER w AS hi, min_by(DISTINCT device, score) OVER w AS low_device,
+       max_by(DISTINCT device, score ORDER BY i DESC) OVER w AS high_device
+FROM checks
+WINDOW w AS (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)
+ORDER BY i;
+
+-- query 110
+SELECT i, every(DISTINCT ok ORDER BY i) OVER w AS prior_ok,
+       max(DISTINCT x) OVER w AS prior_high,
+       min(DISTINCT x) OVER (ORDER BY k) AS through_peers
+FROM (VALUES (1,1,TRUE,9),(2,1,TRUE,9),(3,2,FALSE,3),(4,3,NULL,10)) t(i,k,ok,x)
+WINDOW w AS (ORDER BY k GROUPS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE GROUP)
+ORDER BY i;
+
+-- query 111
+SELECT i, bool_and(DISTINCT ok) OVER w AS all_ok, bool_or(DISTINCT ok) OVER w AS any_ok,
+       max_by(DISTINCT v, i) OVER w AS high_value
+FROM (VALUES (1,TRUE,7),(2,TRUE,7),(3,FALSE,8),(4,NULL,9)) t(i,ok,v)
+WINDOW w AS (ORDER BY i ROWS BETWEEN 1 PRECEDING AND 1 PRECEDING)
+ORDER BY i;
+
+-- query 112
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.b9_mixed;

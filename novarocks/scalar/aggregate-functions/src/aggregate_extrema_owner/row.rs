@@ -48,7 +48,6 @@ pub(super) fn selection(
 ) -> Result<Arc<PreparedExtrema>, KernelFailure> {
     if contract.phase() != AggregateKernelPhase::Single
         || contract.state_input_type().is_some()
-        || contract.distinct()
         || !contract.order_keys().is_empty()
     {
         return Err(invalid(

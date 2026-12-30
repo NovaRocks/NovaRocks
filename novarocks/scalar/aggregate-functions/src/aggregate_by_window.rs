@@ -67,7 +67,6 @@ pub(super) fn prepare(
         .is_some_and(|source| Arc::ptr_eq(source, aggregate.contract()))
         || source.phase() != AggregateKernelPhase::Single
         || source.state_input_type().is_some()
-        || source.distinct()
         || !source.order_keys().is_empty()
         || aggregate.memory_policy() != AggregateStateMemoryPolicy::AllocationTracked
     {

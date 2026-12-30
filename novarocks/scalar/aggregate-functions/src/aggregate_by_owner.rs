@@ -16,7 +16,7 @@
 // under the License.
 
 //! One real immutable owner for the installed max_by/min_by aggregate identity.
-//! DISTINCT and encoded-source aggregate OVER retain separate obligations.
+//! BY windows keep the first best key and its original nullable payload.
 
 use super::{
     aggregate_by::{ByKernel, ByPreparationDomain, validate_contract},
@@ -48,8 +48,12 @@ pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
     use super::registration::Aggregate;
-    for name in ["min_by", "max_by"] {
+    for (name, meaning) in [
+        ("min_by", AggregateSemantics::MinBy),
+        ("max_by", AggregateSemantics::MaxBy),
+    ] {
         Aggregate::exact(name, 2, "(any,any)->any")
+            .meaning(meaning)
             .display(&[("V, K", "V")])
             .install(
                 builder,
@@ -181,6 +185,44 @@ impl AggregateSignatureResolver for ByOwner {
     }
 }
 impl PureFunctionMetadataOwner for ByOwner {
+    fn admit_selected_lifecycle_profile_observed(
+        &self,
+        selected: &FunctionBindingSelection,
+        logical_argument_count: usize,
+        lifecycle: PureCallLifecycle,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        if let PureCallLifecycle::AggregateWindow { ordered: true, .. } = lifecycle {
+            return Err(FunctionBindingError::UnavailableImplementation(
+                selected.overload.clone(),
+            ));
+        }
+        if let PureCallLifecycle::AggregateWindow { distinct: true, .. } = lifecycle {
+            let [
+                FunctionArgumentType::Value(value),
+                FunctionArgumentType::Value(key),
+            ] = selected.argument_types.as_ref()
+            else {
+                return Err(FunctionBindingError::InvalidBinding(
+                    "BY requires a value and a key".into(),
+                ));
+            };
+            // A payload need not supply an ordering or a materialized hash key.
+            // Strict replacement never reads it to break ties.
+            if value.value_type().non_comparable_leaf().is_some()
+                || !novarocks_functions::position_order::is_orderable_type(
+                    key.value_type(),
+                    &mut || control.checkpoint(CompilePhase::FunctionSpecialization, 1),
+                )?
+            {
+                return Err(FunctionBindingError::UnavailableImplementation(
+                    selected.overload.clone(),
+                ));
+            }
+        }
+        self.admit_selected_profile_observed(selected, logical_argument_count, control)
+    }
+
     fn binding_resolver_owner(
         self: Arc<Self>,
     ) -> novarocks_functions::FunctionBindingResolverOwner {

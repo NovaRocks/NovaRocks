@@ -116,6 +116,9 @@ trait Strategy: std::fmt::Debug + Send + Sync + Sized + 'static {
     }
 
     fn contract(&self) -> &Arc<AggregateCallContract>;
+    fn ignores_repetitions(&self) -> bool {
+        false
+    }
     fn array(&self) -> bool {
         false
     }
@@ -157,7 +160,7 @@ trait Strategy: std::fmt::Debug + Send + Sync + Sized + 'static {
                     .logical_argument_types()
                     .next()
                     .is_some_and(is_scalar_json);
-            let keys = if aggregate.distinct() && !json_distinct {
+            let keys = if aggregate.distinct() && !json_distinct && !self.ignores_repetitions() {
                 aggregate
                     .logical_argument_types()
                     .chain(aggregate.order_argument_types())
@@ -394,6 +397,10 @@ impl<S: Strategy> PreparedWindowKernel for PreparedTrackedWindow<S> {
 }
 
 impl<S: Strategy> PreparedTrackedWindow<S> {
+    fn needs_deduplication(&self) -> bool {
+        !self.keys.is_empty() || self.json_distinct
+    }
+
     fn prepare_partition(
         self: Arc<Self>,
         input: WindowPartitionInput<'_>,
@@ -1340,6 +1347,9 @@ impl Strategy for TrackedWindowOwner {
     type Prefix = ();
     fn contract(&self) -> &Arc<AggregateCallContract> {
         self.aggregate()
+    }
+    fn ignores_repetitions(&self) -> bool {
+        matches!(self, Self::Utf8Extrema(_))
     }
     fn array(&self) -> bool {
         matches!(self, Self::Array(_))
