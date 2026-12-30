@@ -1470,6 +1470,23 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn scan_policy_checks_residual_sources_per_occurrence() {
+        let schema = partitioned_schema();
+        let table = partitioned_handle();
+        let id = IcebergColumnHandle::base_column_of(&schema, 1).unwrap();
+        let region = IcebergColumnHandle::base_column_of(&schema, 2).unwrap();
+        let failure = table.validate_partition_filter(&[&id]).unwrap_err();
+        assert_eq!(
+            failure.public_failure_detail(),
+            Some("Filter required for db.t on at least one of the partition columns: region")
+        );
+        table.validate_partition_filter(&[&region]).unwrap();
+        assert!(table.validate_partition_filter(&[]).is_err());
+        let no_spec = IcebergTableHandle::try_new(table_handle_params(&schema, None)).unwrap();
+        no_spec.validate_partition_filter(&[]).unwrap();
+    }
+
+    #[test]
     fn apply_filter_enforces_identity_partitions_and_keeps_the_rest() {
         let schema = partitioned_schema();
         let handle = partitioned_handle();

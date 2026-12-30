@@ -113,5 +113,97 @@ SELECT IF(count_if("$partition"=concat('id_bucket=',CAST(ice_rest.system.bucket(
  'BUCKET_OK','wrong transform') FROM ice_rest.iv38f_db_${uuid0}.buckets;
 
 -- query 20
+-- @result_contains=NULL_BUCKET_OK
+SELECT IF(TRY(ice_rest.system.bucket(5,0)) IS NULL AND ice_rest.system.bucket(TIMESTAMP '2020-01-01 00:00:00 UTC',16)=ice_rest.system.bucket(TIMESTAMP '2020-01-01 08:00:00 Asia/Shanghai',16),'NULL_BUCKET_OK','wrong instant');
+
+-- query 21
+-- @skip_result_check=true
+SET SESSION ice_rest.query_partition_filter_required=true;
+
+-- query 22
+-- @skip_result_check=true
+SET SESSION ice_rest.query_partition_filter_required_schemas=ARRAY['unrelated'];
+
+-- query 23
+-- @result_contains=OUTSIDE_OK
+SELECT IF(count(*)=2,'OUTSIDE_OK','wrong rows') FROM ice_rest.iv38f_db_${uuid0}.t_${uuid0};
+
+-- query 24
+-- @skip_result_check=true
+SET SESSION ice_rest.query_partition_filter_required_schemas=ARRAY[upper('iv38f_db_${uuid0}')];
+
+-- query 25
+-- @expect_trino_error=QUERY_REJECTED,USER_ERROR
+SELECT * FROM ice_rest.iv38f_db_${uuid0}.t_${uuid0} WHERE id=1;
+
+-- query 26
+-- @skip_result_check=true
+RESET SESSION ice_rest.query_partition_filter_required_schemas;
+
+-- query 27
+-- @result_contains=PROPAGATED_OK
+SELECT IF(count(*)=1,'PROPAGATED_OK','join failed') FROM ice_rest.iv38f_db_${uuid0}.t_${uuid0} a JOIN ice_rest.iv38f_db_${uuid0}.t_${uuid0} b ON a.region=b.region WHERE a.region='us';
+
+-- query 28
+-- @expect_trino_error=QUERY_REJECTED,USER_ERROR
+SELECT * FROM ice_rest.iv38f_db_${uuid0}.t_${uuid0} a JOIN ice_rest.iv38f_db_${uuid0}.t_${uuid0} b ON a.id=b.id WHERE a.region='us';
+
+-- query 29
+-- @result_contains=RESIDUAL_OK
+SELECT IF(count(*)=1,'RESIDUAL_OK','residual failed') FROM ice_rest.iv38f_db_${uuid0}.t_${uuid0} WHERE lower(region)='eu';
+
+-- query 30
+-- @result_contains=EXACT_OK
+SELECT IF(count(*)=1,'EXACT_OK','partition failed') FROM ice_rest.iv38f_db_${uuid0}.t_${uuid0} WHERE "$partition"='region=us';
+
+-- query 31
+-- @result_contains=UNPARTITIONED_OK
+SELECT IF(count(*)=1,'UNPARTITIONED_OK','wrong rows') FROM ice_rest.iv38f_db_${uuid0}.shadow;
+
+-- query 32
+-- @expect_trino_error=QUERY_REJECTED,USER_ERROR
+ALTER TABLE ice_rest.iv38f_db_${uuid0}.t_${uuid0} EXECUTE optimize;
+
+-- query 33
+-- @expect_trino_error=QUERY_REJECTED,USER_ERROR
+UPDATE ice_rest.iv38f_db_${uuid0}.t_${uuid0} SET v=30 WHERE id=1;
+
+-- query 34
+-- @expect_trino_error=QUERY_REJECTED,USER_ERROR
+DELETE FROM ice_rest.iv38f_db_${uuid0}.t_${uuid0};
+
+-- query 35
+-- @skip_result_check=true
+ANALYZE ice_rest.iv38f_db_${uuid0}.t_${uuid0};
+
+-- query 36
+-- @skip_result_check=true
+RESET SESSION ice_rest.query_partition_filter_required;
+
+-- query 37
+-- @result_contains=RESET_OK
+SELECT IF(sum(v)=30 AND count(*)=2,'RESET_OK','unexpected writes') FROM ice_rest.iv38f_db_${uuid0}.t_${uuid0};
+
+-- query 38
+-- @skip_result_check=true
+UPDATE ice_rest.iv38f_db_${uuid0}.t_${uuid0} SET v=40 WHERE id=1;
+
+-- query 39
+-- @result_contains=LINEAGE_AFTER_OK
+SELECT IF(count(DISTINCT "$row_id")=2 AND count_if(id=1 AND "$last_updated_sequence_number"=3)=1 AND count_if(id=2 AND "$last_updated_sequence_number"=2)=1,'LINEAGE_AFTER_OK','wrong lineage') FROM ice_rest.iv38f_db_${uuid0}.t_${uuid0};
+
+-- query 40
+-- @skip_result_check=true
+INSERT INTO ice_rest.iv38f_db_${uuid0}.t_${uuid0} VALUES (3,'uk',11),(4,'uk',12),(5,'uk',13);
+
+-- query 41
+-- @skip_result_check=true
+DELETE FROM ice_rest.iv38f_db_${uuid0}.t_${uuid0} WHERE id=4;
+
+-- query 42
+-- @result_contains=DELETES_OK
+SELECT IF((SELECT sum(file_count) FROM ice_rest.iv38f_db_${uuid0}."t_${uuid0}$partitions")=count(*) AND count_if(content=1)>0,'DELETES_OK','wrong delete counts') FROM ice_rest.iv38f_db_${uuid0}."t_${uuid0}$files";
+
+-- query 41
 -- @skip_result_check=true
 DROP SCHEMA ice_rest.iv38f_db_${uuid0} CASCADE;

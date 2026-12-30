@@ -441,18 +441,8 @@ fn manifests_columns(all: bool) -> Vec<MetadataColumn> {
     columns
 }
 
-/// SQL partition aggregation over data-file rows; per-column metrics are not exposed.
-///
-/// SQL COMPATIBILITY CHANGE: the previous NovaRocks shape carried
-/// `position_delete_file_count` and `equality_delete_file_count`. Both are
-/// removed. They were a NovaRocks invention with no Trino counterpart, and
-/// keeping them would have made `$partitions` the one relation where a ported
-/// Trino query silently sees a different row shape. The information is not
-/// lost: delete-file content is a per-file fact, so it belongs to `$files`,
-/// where `content` distinguishes data (0), position deletes (1), and equality
-/// deletes (2). The replacement for
-/// `SELECT position_delete_file_count FROM t$partitions` is
-/// `SELECT count(*) FROM t$files WHERE content = 1` grouped by `partition`.
+/// Base fields of the partition view over all live files. The Connector
+/// adds typed per-column metrics from the selected schema.
 fn partitions_columns(derived: &IcebergMetadataDerivedTypes) -> Vec<MetadataColumn> {
     let mut columns = Vec::with_capacity(5);
     if let Some(partition) = derived.partition() {

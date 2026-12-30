@@ -375,6 +375,43 @@ mod tests {
     }
 
     #[test]
+    fn partition_filter_defaults_follow_the_catalog_and_preserve_private_schema_lists() {
+        use novarocks_connector_api::connector::{
+            ConnectorSessionDefault as D, ConnectorSessionDefaultValue as V,
+        };
+        let mut config = catalog();
+        let defaults = config.session_defaults();
+        assert_eq!(
+            defaults["query_partition_filter_required"],
+            D::Public(V::Boolean(false))
+        );
+        assert_eq!(
+            defaults["query_partition_filter_required_schemas"],
+            D::Public(V::SchemaNames(vec![]))
+        );
+        config
+            .apply_deployment_settings(IcebergCatalogDeploymentSettings {
+                query_partition_filter_required: Some("true"),
+                query_partition_filter_required_schemas: Some(" Sales, sales ,Core"),
+                private_session_defaults: &[(
+                    QUERY_PARTITION_FILTER_REQUIRED_SCHEMAS,
+                    "query_partition_filter_required_schemas",
+                )],
+                ..Default::default()
+            })
+            .unwrap();
+        let defaults = config.session_defaults();
+        assert_eq!(
+            defaults["query_partition_filter_required"],
+            D::Public(V::Boolean(true))
+        );
+        assert_eq!(
+            defaults["query_partition_filter_required_schemas"],
+            D::Private(V::SchemaNames(vec!["core".into(), "sales".into()]))
+        );
+    }
+
+    #[test]
     fn statistics_defaults_are_independent_and_scoped_to_this_catalog() {
         use novarocks_connector_api::connector::{
             ConnectorSessionDefault as D, ConnectorSessionDefaultValue as V,
