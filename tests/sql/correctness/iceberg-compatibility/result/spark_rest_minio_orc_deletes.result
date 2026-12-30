@@ -1,0 +1,504 @@
+-- query 2
+-- types	bigint	varchar	integer	double	integer	bigint	row(code integer)
+order_id	region	customer_id	rating	p	amount	buyer
+10	CN	101	0.5	1	1000	NULL
+11	CN	101	1.5	1	1100	[1]
+12	US	102	2.5	1	1200	NULL
+13	CN	103	3.5	1	1300	[3]
+14	CN	101	4.5	1	1400	[4]
+
+-- query 3
+-- types	bigint
+amount
+1000
+1100
+1200
+1300
+1400
+
+-- query 4
+-- types	integer
+p
+1
+1
+1
+1
+1
+
+-- query 5
+-- types	bigint	bigint
+amount	amount
+1000	1000
+1100	1100
+1200	1200
+1300	1300
+1400	1400
+
+-- query 6
+-- types	bigint	bigint	bigint
+order_id	amount	_pos
+10	1000	0
+11	1100	0
+12	1200	1
+13	1300	2
+14	1400	3
+
+-- query 7
+-- types	bigint
+n
+5
+
+-- query 8
+-- types	bigint	varchar	integer	double	integer	bigint	row(code integer)
+order_id	region	customer_id	rating	p	amount	buyer
+10	CN	101	0.5	1	1000	NULL
+11	CN	101	1.5	1	1100	[1]
+12	US	102	2.5	1	1200	NULL
+14	CN	101	4.5	1	1400	[4]
+
+-- query 9
+-- types	bigint
+amount
+1000
+1100
+1200
+1400
+
+-- query 10
+-- types	integer
+p
+1
+1
+1
+1
+
+-- query 11
+-- types	bigint	bigint
+amount	amount
+1000	1000
+1100	1100
+1200	1200
+1400	1400
+
+-- query 12
+-- types	bigint
+order_id
+10
+11
+14
+
+-- query 13
+-- types	bigint	bigint	bigint
+order_id	amount	_pos
+10	1000	0
+11	1100	0
+12	1200	1
+14	1400	3
+
+-- query 14
+-- types	bigint
+n
+4
+
+-- query 15
+-- types	bigint	varchar	integer	double	integer	bigint	row(code integer)
+order_id	region	customer_id	rating	p	amount	buyer
+10	CN	101	0.5	1	1000	NULL
+11	CN	101	1.5	1	1100	[1]
+14	CN	101	4.5	1	1400	[4]
+
+-- query 16
+-- types	bigint
+amount
+1000
+1100
+1400
+
+-- query 17
+-- types	integer
+p
+1
+1
+1
+
+-- query 18
+-- types	bigint	bigint
+amount	amount
+1000	1000
+1100	1100
+1400	1400
+
+-- query 19
+-- types	bigint	bigint	bigint
+order_id	amount	_pos
+10	1000	0
+11	1100	0
+14	1400	3
+
+-- query 20
+-- types	bigint
+n
+3
+
+-- query 21
+-- types	bigint	bigint	bigint
+order_id	amount	_pos
+10	1000	0
+11	1100	0
+12	1200	1
+14	1400	3
+
+-- query 22
+-- types	bigint
+n
+4
+
+-- query 23
+-- types	bigint	bigint	bigint
+order_id	amount	_pos
+10	1000	0
+11	1100	0
+14	1400	3
+
+-- query 24
+-- types	bigint
+n
+3
+
+-- query 25
+-- types	bigint	bigint	bigint
+order_id	amount	_pos
+10	1000	0
+11	1100	0
+12	1200	1
+14	1400	3
+
+-- query 26
+-- types	bigint
+n
+4
+
+-- query 27
+-- types	bigint	bigint	bigint
+order_id	amount	_pos
+10	1000	0
+11	1100	0
+14	1400	3
+
+-- query 28
+-- types	bigint
+n
+3
+
+-- query 29
+-- types	bigint	bigint	bigint	bigint	bigint
+order_id	amount	_pos	_row_id	_last_updated_sequence_number
+10	1000	0	1004	3
+11	1100	0	1000	2
+12	1200	1	1001	2
+13	1300	2	1002	2
+14	1400	3	1003	2
+
+-- query 30
+-- types	bigint
+n
+5
+
+-- query 31
+-- types	bigint
+order_id
+10
+11
+14
+
+-- query 32
+-- types	bigint	bigint	bigint	bigint	bigint
+order_id	amount	_pos	_row_id	_last_updated_sequence_number
+10	1000	0	1004	3
+11	1100	0	1000	2
+12	1200	1	1001	2
+14	1400	3	1003	2
+
+-- query 33
+-- types	bigint
+n
+4
+
+-- query 34
+-- types	bigint	bigint	bigint	bigint	bigint
+order_id	amount	_pos	_row_id	_last_updated_sequence_number
+10	1000	0	1004	3
+11	1100	0	1000	2
+14	1400	3	1003	2
+
+-- query 35
+-- types	bigint
+n
+3
+
+-- query 36
+-- types	bigint	bigint	bigint	bigint	bigint
+order_id	amount	_pos	_row_id	_last_updated_sequence_number
+10	1000	0	1004	3
+11	1100	0	1000	2
+12	1200	1	1001	2
+14	1400	3	1003	2
+
+-- query 37
+-- types	bigint
+n
+4
+
+-- query 38
+-- types	bigint	bigint	bigint	bigint	bigint
+order_id	amount	_pos	_row_id	_last_updated_sequence_number
+10	1000	0	1004	3
+11	1100	0	1000	2
+14	1400	3	1003	2
+
+-- query 39
+-- types	bigint
+n
+3
+
+-- query 40
+-- types	bigint	bigint	bigint	bigint	bigint
+order_id	amount	_pos	_row_id	_last_updated_sequence_number
+10	1000	0	1004	3
+11	1100	0	1000	2
+12	1200	1	1001	2
+14	1400	3	1003	2
+
+-- query 41
+-- types	bigint
+n
+4
+
+-- query 42
+-- types	bigint	bigint	bigint	bigint	bigint
+order_id	amount	_pos	_row_id	_last_updated_sequence_number
+10	1000	0	1004	3
+11	1100	0	1000	2
+14	1400	3	1003	2
+
+-- query 43
+-- types	bigint
+n
+3
+
+-- query 44
+-- types	bigint	bigint	bigint	bigint	bigint
+order_id	amount	_pos	_row_id	_last_updated_sequence_number
+10	1000	0	1004	3
+11	1100	0	1000	2
+12	1200	1	1001	2
+14	1400	3	900	1
+
+-- query 45
+-- types	bigint
+n
+4
+
+-- query 46
+-- types	bigint	bigint	bigint	bigint	bigint
+order_id	amount	_pos	_row_id	_last_updated_sequence_number
+10	1000	0	1004	3
+11	1100	0	1000	2
+14	1400	3	900	1
+
+-- query 47
+-- types	bigint
+n
+3
+
+-- query 48
+-- types	bigint
+order_id
+9
+10
+11
+12
+14
+
+-- query 49
+-- types	bigint
+order_id
+9
+11
+12
+13
+14
+
+-- query 50
+-- types	bigint
+order_id
+10
+11
+12
+13
+14
+
+-- query 51
+-- types	bigint
+order_id
+12
+13
+14
+
+-- query 52
+-- types	bigint	bigint
+amount	amount
+1300	1300
+1400	1400
+
+-- query 53
+-- types	bigint	varchar
+id	raw_key
+11	808182838485868788898A8B8C8D8E8F
+12	NULL
+13	808182838485868788898A8B8C8D8E8F
+14	808182838485868788898A8B8C8D8E8F
+
+-- query 54
+-- types	bigint
+id
+11
+12
+13
+14
+
+-- query 55
+-- types	bigint
+n
+4
+
+-- query 56
+-- types	bigint	varchar
+id	raw_key
+12	NULL
+
+-- query 57
+-- types	bigint
+id
+12
+
+-- query 58
+-- types	bigint
+n
+1
+
+-- query 59
+-- types	bigint	varchar
+id	raw_key
+11	808182838485868788898A8B8C8D8E8F
+12	NULL
+13	808182838485868788898A8B8C8D8E8F
+14	808182838485868788898A8B8C8D8E8F
+
+-- query 60
+-- types	bigint
+id
+11
+12
+13
+14
+
+-- query 61
+-- types	bigint
+n
+4
+
+-- query 62
+-- types	bigint	varchar
+id	raw_key
+12	NULL
+
+-- query 63
+-- types	bigint
+id
+12
+
+-- query 64
+-- types	bigint
+n
+1
+
+-- query 65
+-- types	bigint	uuid
+id	u
+11	80818283-8485-8687-8889-8a8b8c8d8e8f
+12	NULL
+13	80818283-8485-8687-8889-8a8b8c8d8e8f
+14	80818283-8485-8687-8889-8a8b8c8d8e8f
+
+-- query 66
+-- types	bigint
+id
+11
+12
+13
+14
+
+-- query 67
+-- types	bigint
+n
+4
+
+-- query 68
+-- types	bigint	uuid
+id	u
+12	NULL
+
+-- query 69
+-- types	bigint
+id
+12
+
+-- query 70
+-- types	bigint
+n
+1
+
+-- query 71
+-- types	bigint	timestamp(6)
+amount	ts
+11	1970-01-01 00:00:00.000001
+
+-- query 72
+-- types	bigint	timestamp(6)
+amount	ts
+
+-- query 73
+-- types	bigint
+amount
+
+-- query 74
+-- types	bigint
+n
+0
+
+-- query 75
+-- types	bigint	timestamp(6)
+amount	ts
+11	1970-01-01 00:00:00.000001
+
+-- query 76
+-- types	bigint	timestamp(6)
+amount	ts
+
+-- query 77
+-- types	bigint
+amount
+
+-- query 78
+-- types	bigint
+n
+0
+
+-- query 79
+-- types	bigint	double
+order_id	rating
+11	1.5
+12	2.5
+13	3.5
+14	4.5

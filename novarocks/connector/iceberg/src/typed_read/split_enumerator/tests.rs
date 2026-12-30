@@ -356,14 +356,24 @@ fn any_delete_forces_ordinary_byte_range_splits() {
     let mut orc = planned(read.clone());
     orc.file_format = IcebergFileFormat::Orc;
     let count = handle_with(Some(100), BTreeSet::new()).with_static_manifest_pruning();
+    let mut partial = planned(read.clone());
+    partial.file_format = IcebergFileFormat::Orc;
+    partial.split_offsets = vec![150];
+    let mut partial = split_source_for(&count, vec![partial]);
+    let ranges = all_splits(&mut partial, 1);
+    assert_eq!(ranges.len(), 1);
+    assert_eq!((ranges[0].start(), ranges[0].length()), (0, 250));
+    assert_eq!(ranges[0].deletes().len(), 1);
     let mut source = split_source_for(&count, vec![orc]);
-    assert_eq!(
-        source
-            .next_batch(1, &DynamicFilterSnapshot::all_complete())
-            .unwrap_err()
-            .kind(),
-        ConnectorErrorKind::Unsupported
-    );
+    let ranges = all_splits(&mut source, 16);
+    assert_eq!(ranges.len(), 3);
+    for split in ranges {
+        assert_eq!(split.deletes().len(), 1);
+        assert_eq!(
+            split.deletes().iter().next().unwrap().unwrap().path(),
+            "p0.parquet"
+        );
+    }
     let file = planned(read);
 
     let mut source = split_source_for(&handle, vec![file]);

@@ -312,6 +312,13 @@ fn validate_materialized_equality_type(
         return Ok(());
     }
     match (resolved, materialized) {
+        (P::Timestamp | P::Timestamptz, DataType::Timestamp(TimeUnit::Microsecond, _))
+        | (P::TimestampNs | P::TimestamptzNs, DataType::Timestamp(TimeUnit::Nanosecond, _)) => {
+            Ok(())
+        }
+        (P::Timestamp | P::Timestamptz | P::TimestampNs | P::TimestamptzNs, _) => Err(format!(
+            "Invalid materialized timestamp key type {materialized:?} for {resolved}"
+        )),
         (P::String, DataType::Utf8View) | (P::Binary, DataType::BinaryView) => Ok(()),
         (P::String, DataType::Dictionary(keys, values))
             if **keys == DataType::Int32
@@ -423,12 +430,103 @@ fn canonical_equality_value<'a>(
     Ok(value)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct DeleteReadOptions {
+    pub sizing: novarocks_fs::ReaderSizing,
+    pub options: novarocks_fs::FileReaderOptions,
+    pub version: Option<crate::iceberg::spec::FormatVersion>,
+}
+
+#[cfg(test)]
+impl From<novarocks_fs::ReaderSizing> for DeleteReadOptions {
+    fn from(sizing: novarocks_fs::ReaderSizing) -> Self {
+        Self {
+            sizing,
+            options: Default::default(),
+            version: None,
+        }
+    }
+}
+
+/// Check the original declaration before Arrow loses the TIME adjustment flag
+/// or maps both UUID and FIXED(16) to the same array type.
+fn validate_delete_columns(
+    schema: &parquet::schema::types::SchemaDescriptor,
+    group: &crate::delete_semantics::EqualityFieldGroup,
+    version: Option<crate::iceberg::spec::FormatVersion>,
+) -> Result<(), novarocks_connector_types::ConnectorError> {
+    use crate::iceberg::spec::{FormatVersion, PrimitiveType as P};
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+    use parquet::basic::{ConvertedType, LogicalType as L, TimeUnit as U, Type as Physical};
+    for (id, ty) in group.fields() {
+        let mut columns = schema.columns().iter().filter(|c| {
+            let info = c.self_type().get_basic_info();
+            info.has_id() && info.id() == *id
+        });
+        let invalid = || {
+            super::corrupt_delete_content(format!(
+                "Parquet equality delete field ID {id} must match the Iceberg declaration {ty}"
+            ))
+        };
+        let column = columns.next().ok_or_else(invalid)?;
+        if columns.next().is_some()
+            || column.path().parts().len() != 1
+            || column.max_rep_level() != 0
+        {
+            return Err(invalid());
+        }
+        let logical = column.logical_type_ref();
+        let physical = column.physical_type();
+        let valid = match ty {
+            P::Time => physical == Physical::INT64 && logical == Some(&L::time(false, U::MICROS)),
+            P::Timestamp | P::Timestamptz | P::TimestampNs | P::TimestamptzNs => {
+                let instant = matches!(ty, P::Timestamptz | P::TimestamptzNs);
+                if !instant
+                    && physical == Physical::INT32
+                    && (logical == Some(&L::Date)
+                        || (logical.is_none() && column.converted_type() == ConvertedType::DATE))
+                    && version == Some(FormatVersion::V3)
+                {
+                    return Err(ConnectorError::new(
+                        ConnectorErrorKind::Unsupported,
+                        format!(
+                            "Historical date equality delete field ID {id} cannot be compared as {ty}"
+                        ),
+                    ));
+                }
+                let unit = if matches!(ty, P::TimestampNs | P::TimestamptzNs) {
+                    U::NANOS
+                } else {
+                    U::MICROS
+                };
+                physical == Physical::INT64 && logical == Some(&L::timestamp(instant, unit))
+            }
+            P::Uuid => {
+                physical == Physical::FIXED_LEN_BYTE_ARRAY
+                    && column.type_length() == 16
+                    && logical == Some(&L::Uuid)
+            }
+            P::Fixed(width) => {
+                physical == Physical::FIXED_LEN_BYTE_ARRAY
+                    && i32::try_from(*width) == Ok(column.type_length())
+                    && logical.is_none()
+                    && column.converted_type() == ConvertedType::NONE
+            }
+            _ => true,
+        };
+        if !valid {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn visit_bound_equality_batches<F>(
     spec: &IcebergDeleteFileSpec,
     group: &crate::delete_semantics::EqualityFieldGroup,
     access: &FsAccessHandle,
     context: &FileReadContext,
-    sizing: novarocks_fs::ReaderSizing,
+    read: DeleteReadOptions,
     mut visit: impl FnMut(RecordBatch) -> F,
 ) -> Result<(), novarocks_connector_types::ConnectorError>
 where
@@ -436,16 +534,25 @@ where
 {
     equality_specs(std::slice::from_ref(spec))
         .map_err(crate::file_reader::corrupt_delete_content)?;
-    crate::file_reader::visit_parquet_batches_cooperatively(
-        access,
-        &spec.path,
-        spec.length,
-        FileProjection::FieldIds(group.fields().iter().map(|(id, _)| *id).collect()),
-        context.clone(),
-        sizing,
-        |batch| visit(batch.batch),
-    )
-    .await
+    let file = super::bind_sized(access, &spec.path, spec.length, context).await?;
+    let projection = FileProjection::FieldIds(group.fields().iter().map(|(id, _)| *id).collect());
+    let mut request = super::whole_file_request(file, projection.clone(), context.clone());
+    request.sizing = read.sizing;
+    request.options = read.options;
+    let footer = novarocks_fs::read_parquet_footer_async(request)
+        .await
+        .map_err(super::map_file_error)?;
+    validate_delete_columns(
+        footer.metadata().file_metadata().schema_descr(),
+        group,
+        read.version,
+    )?;
+    let reader = novarocks_fs::open_footer_read(footer, projection, Default::default())
+        .await
+        .map_err(super::map_file_error)?;
+    super::drain_batches(reader, context, |batch| visit(batch.batch))
+        .await
+        .map(|_| ())
 }
 
 #[cfg(test)]
