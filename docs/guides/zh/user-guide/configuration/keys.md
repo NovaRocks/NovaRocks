@@ -16,15 +16,34 @@
 | [`fs.local.enabled`](../storage/properties.md#fslocalenabled) | coordinator, worker | supported |
 | [`fs.s3.enabled`](../storage/properties.md#fss3enabled) | coordinator, worker | supported |
 | [`hive.metastore.authentication.type`](connector-keys.md#hivemetastoreauthenticationtype) | coordinator | supported |
+| [`hive.metastore.glue.aws-access-key`](connector-keys.md#hivemetastoreglueaws-access-key) | coordinator | supported |
+| [`hive.metastore.glue.aws-secret-key`](connector-keys.md#hivemetastoreglueaws-secret-key) | coordinator | supported |
+| [`hive.metastore.glue.catalogid`](connector-keys.md#hivemetastoregluecatalogid) | coordinator | supported |
+| [`hive.metastore.glue.default-warehouse-dir`](connector-keys.md#hivemetastoregluedefault-warehouse-dir) | coordinator | supported |
+| [`hive.metastore.glue.endpoint-url`](connector-keys.md#hivemetastoreglueendpoint-url) | coordinator | supported |
+| [`hive.metastore.glue.external-id`](connector-keys.md#hivemetastoreglueexternal-id) | coordinator | supported |
+| [`hive.metastore.glue.iam-role`](connector-keys.md#hivemetastoreglueiam-role) | coordinator | supported |
+| [`hive.metastore.glue.max-connections`](connector-keys.md#hivemetastoregluemax-connections) | coordinator | supported |
+| [`hive.metastore.glue.max-error-retries`](connector-keys.md#hivemetastoregluemax-error-retries) | coordinator | supported |
+| [`hive.metastore.glue.pin-client-to-current-region`](connector-keys.md#hivemetastoregluepin-client-to-current-region) | coordinator | supported |
+| [`hive.metastore.glue.region`](connector-keys.md#hivemetastoreglueregion) | coordinator | supported |
+| [`hive.metastore.glue.sts.endpoint`](connector-keys.md#hivemetastoregluestsendpoint) | coordinator | supported |
+| [`hive.metastore.glue.sts.region`](connector-keys.md#hivemetastoregluestsregion) | coordinator | supported |
+| [`hive.metastore.glue.use-web-identity-token-credentials-provider`](connector-keys.md#hivemetastoreglueuse-web-identity-token-credentials-provider) | coordinator | supported |
 | [`hive.metastore.uri`](connector-keys.md#hivemetastoreuri) | coordinator | required |
 | [`iceberg.add-files-procedure.enabled`](connector-keys.md#icebergadd-files-procedureenabled) | coordinator | supported |
 | [`iceberg.catalog.type`](connector-keys.md#icebergcatalogtype) | coordinator, worker | required |
+| [`iceberg.delete-after-commit-enabled`](connector-keys.md#icebergdelete-after-commit-enabled) | coordinator | supported |
 | [`iceberg.expire-snapshots.min-retention`](connector-keys.md#icebergexpire-snapshotsmin-retention) | coordinator | supported |
+| [`iceberg.glue.cache-table-metadata`](connector-keys.md#iceberggluecache-table-metadata) | coordinator | supported |
 | [`iceberg.incremental-refresh-enabled`](connector-keys.md#icebergincremental-refresh-enabled) | coordinator | supported |
 | [`iceberg.materialized-views.refresh-max-snapshots-to-expire`](connector-keys.md#icebergmaterialized-viewsrefresh-max-snapshots-to-expire) | coordinator | supported |
 | [`iceberg.materialized-views.refresh-snapshot-retention-period`](connector-keys.md#icebergmaterialized-viewsrefresh-snapshot-retention-period) | coordinator | supported |
+| [`iceberg.max-commit-retry`](connector-keys.md#icebergmax-commit-retry) | coordinator | supported |
 | [`iceberg.max-partitions-per-writer`](connector-keys.md#icebergmax-partitions-per-writer) | coordinator | supported |
+| [`iceberg.max-previous-versions`](connector-keys.md#icebergmax-previous-versions) | coordinator | supported |
 | [`iceberg.metadata-cache.enabled`](../storage/properties.md#icebergmetadata-cacheenabled) | coordinator, worker | supported |
+| [`iceberg.metadata.parallelism`](connector-keys.md#icebergmetadataparallelism) | coordinator | supported |
 | [`iceberg.planning-threads`](connector-keys.md#icebergplanning-threads) | coordinator | supported |
 | [`iceberg.remove-orphan-files.min-retention`](connector-keys.md#icebergremove-orphan-filesmin-retention) | coordinator | supported |
 | [`iceberg.rest-catalog.http-headers`](connector-keys.md#icebergrest-cataloghttp-headers) | coordinator | supported |
@@ -44,6 +63,7 @@
 | [`iceberg.security`](connector-keys.md#icebergsecurity) | coordinator, worker | supported |
 | [`iceberg.split-manager-threads`](connector-keys.md#icebergsplit-manager-threads) | coordinator | supported |
 | [`iceberg.target-max-file-size`](connector-keys.md#icebergtarget-max-file-size) | coordinator | supported |
+| [`iceberg.unique-table-location`](connector-keys.md#icebergunique-table-location) | coordinator | supported |
 | [`parquet.max-read-block-row-count`](connector-keys.md#parquetmax-read-block-row-count) | coordinator | supported |
 | [`parquet.max-read-block-size`](connector-keys.md#parquetmax-read-block-size) | coordinator | supported |
 | [`parquet.use-column-index`](connector-keys.md#parquetuse-column-index) | worker | supported |
