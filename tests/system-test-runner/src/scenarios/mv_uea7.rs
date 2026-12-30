@@ -300,22 +300,6 @@ impl ManagedMvRestFixture {
         Ok(&self.rest_fixture()?.endpoints().minio_endpoint)
     }
 
-    pub(super) fn static_launch_with_s3(
-        &self,
-        declaration_root: &Path,
-        catalog: &str,
-        rest_uri: &str,
-        object_store_endpoint: &str,
-    ) -> Result<ScenarioLaunchConfig> {
-        self.static_launch_with_properties(
-            declaration_root,
-            catalog,
-            rest_uri,
-            object_store_endpoint,
-            BTreeMap::new(),
-        )
-    }
-
     pub(super) fn static_launch_with_properties(
         &self,
         declaration_root: &Path,

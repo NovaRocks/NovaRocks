@@ -43,6 +43,7 @@ use super::rule::Rule;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Reason {
     Statement,
+    ConnectorJoin,
     JoinOrder,
     Distribution,
     RuntimeFilter,

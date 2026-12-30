@@ -42,7 +42,6 @@ fn with_worker(
         None,
         None,
         None,
-        None,
         Some(Arc::clone(&runtime)),
     ));
     let drivers = runtime.shutdown_driver_execution();

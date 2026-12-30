@@ -309,6 +309,8 @@ pub struct IcebergDeleteFileParams {
     pub format: IcebergFileFormat,
     pub record_count: i64,
     pub file_size_in_bytes: i64,
+    /// Snapshot that added this delete file or Puffin container, when known.
+    pub added_snapshot_id: Option<i64>,
     /// Equality field IDs in canonical ascending field-ID order.
     pub equality_field_ids: Vec<i32>,
     pub row_position_lower_bound: Option<i64>,
@@ -333,6 +335,7 @@ pub struct IcebergDeleteFile {
     format: IcebergFileFormat,
     record_count: i64,
     file_size_in_bytes: i64,
+    added_snapshot_id: Option<i64>,
     equality_field_ids: Vec<i32>,
     row_position_lower_bound: Option<i64>,
     row_position_upper_bound: Option<i64>,
@@ -387,6 +390,7 @@ impl IcebergDeleteFile {
             },
             record_count: convert(fact.read().record_count)?,
             file_size_in_bytes: convert(fact.read().file_size)?,
+            added_snapshot_id: fact.added_snapshot_id(),
             equality_field_ids,
             row_position_lower_bound: None,
             row_position_upper_bound: None,
@@ -414,6 +418,7 @@ impl IcebergDeleteFile {
             format,
             record_count,
             file_size_in_bytes,
+            added_snapshot_id,
             equality_field_ids,
             row_position_lower_bound,
             row_position_upper_bound,
@@ -510,6 +515,7 @@ impl IcebergDeleteFile {
             format,
             record_count,
             file_size_in_bytes,
+            added_snapshot_id,
             equality_field_ids,
             row_position_lower_bound,
             row_position_upper_bound,
@@ -546,6 +552,10 @@ impl IcebergDeleteFile {
 
     pub const fn file_size_in_bytes(&self) -> i64 {
         self.file_size_in_bytes
+    }
+
+    pub const fn added_snapshot_id(&self) -> Option<i64> {
+        self.added_snapshot_id
     }
 
     pub fn equality_field_ids(&self) -> &[i32] {
@@ -604,6 +614,7 @@ impl IcebergDeleteFile {
             format: self.format.to_proto() as i32,
             record_count: self.record_count,
             file_size_in_bytes: self.file_size_in_bytes,
+            added_snapshot_id: self.added_snapshot_id,
             equality_field_ids: self.equality_field_ids.clone(),
             row_position_lower_bound: self.row_position_lower_bound,
             row_position_upper_bound: self.row_position_upper_bound,
@@ -629,6 +640,7 @@ impl IcebergDeleteFile {
             format: IcebergFileFormat::from_proto(raw.format)?,
             record_count: raw.record_count,
             file_size_in_bytes: raw.file_size_in_bytes,
+            added_snapshot_id: raw.added_snapshot_id,
             equality_field_ids: raw.equality_field_ids.clone(),
             row_position_lower_bound: raw.row_position_lower_bound,
             row_position_upper_bound: raw.row_position_upper_bound,
@@ -1172,6 +1184,7 @@ pub(crate) mod tests {
             format: IcebergFileFormat::Parquet,
             record_count: 3,
             file_size_in_bytes: 64,
+            added_snapshot_id: Some(43),
             equality_field_ids: Vec::new(),
             row_position_lower_bound: Some(0),
             row_position_upper_bound: Some(2),
@@ -1196,6 +1209,7 @@ pub(crate) mod tests {
             format: IcebergFileFormat::Parquet,
             record_count,
             file_size_in_bytes: 128,
+            added_snapshot_id: Some(44),
             equality_field_ids: vec![1],
             row_position_lower_bound: None,
             row_position_upper_bound: None,
@@ -1257,6 +1271,7 @@ pub(crate) mod tests {
             format: IcebergFileFormat::Parquet,
             record_count: 1,
             file_size_in_bytes: 1,
+            added_snapshot_id: None,
             equality_field_ids: Vec::new(),
             row_position_lower_bound: None,
             row_position_upper_bound: None,

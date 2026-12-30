@@ -280,7 +280,13 @@ pub(super) fn verify(
         let sources = sources.context("missing holder source counts")?;
         let charged = usage[0].before_return.bytes;
         ensure!(
-            sources.external < limit
+            sources.cached_by_worker.len() > 1
+                && sources
+                    .cached_by_worker
+                    .keys()
+                    .chain(sources.external_by_worker.keys())
+                    .all(|id| usage[0].workers.contains(id))
+                && sources.external < limit
                 && limit <= charged
                 && sources.cached <= usage[0].settled.bytes,
             "expected hot input to cross the quota before return: {sources:?}, charged={charged}, limit={limit}"

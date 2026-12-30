@@ -366,7 +366,6 @@ novarocks.internal-communication.port=9080
 novarocks.internal-communication.control-port=9081
 novarocks.runtime.mem-limit=30G
 novarocks.runtime.coordination-runtime-worker-threads=2
-novarocks.runtime.cache.page-cache-capacity=2147483648
 EOF
 fi
 ```

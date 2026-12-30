@@ -111,7 +111,10 @@ fn launch(root: &Path, lakes: &[Lake], peer: bool, interval: &str) -> Result<Sce
             BTreeMap::from([(
                 "iceberg.rest-catalog.view-endpoints-enabled".into(),
                 "true".into(),
-            )]),
+            )])
+            .into_iter()
+            .chain(source_read_properties())
+            .collect(),
         );
     }
     let path = root.join(if peer {
@@ -123,7 +126,6 @@ fn launch(root: &Path, lakes: &[Lake], peer: bool, interval: &str) -> Result<Sce
     launch
         .config_overlay
         .set(RoleTarget::Fe, RoleFile::Sidecar, INTERVAL, interval);
-    disable_observation_caches(&mut launch);
     if peer {
         launch.rpc_trust_fixture = launch
             .rpc_trust_fixture

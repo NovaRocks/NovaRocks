@@ -33,13 +33,13 @@ const MIB: u64 = SLOT_QUANTUM_BYTES;
 
 #[test]
 fn worker_pool_uses_the_validated_layout_across_query_exit() {
-    let layout = WorkerMemoryLayout::with_cache_budget(100, Some(25), Some(50), 25).unwrap();
+    let layout = WorkerMemoryLayout::new(100, Some(25), Some(50)).unwrap();
     let manager = LocalMemoryManager::from_worker_layout(layout).unwrap();
     assert_eq!(manager.process_bound_bytes(), 100);
     assert_eq!(manager.headroom_bytes(), Some(25));
     assert_eq!(manager.effective_query_limit(None), Some(50));
     let before = manager.pool_snapshot().unwrap();
-    assert_eq!(before.capacity_bytes, 50);
+    assert_eq!(before.capacity_bytes, 75);
     assert_eq!(before.accounted_bytes, 0);
     let query = manager.open_query(QUERY, Some(75)).unwrap();
     assert_eq!(query.limit_bytes(), 50);
@@ -47,8 +47,6 @@ fn worker_pool_uses_the_validated_layout_across_query_exit() {
     drop(query);
     assert_eq!(manager.pool_snapshot().unwrap(), before);
 
-    let uncached = LocalMemoryManager::for_worker(100, 25, 50).unwrap();
-    assert_eq!(uncached.pool_snapshot().unwrap().capacity_bytes, 75);
     assert!(matches!(
         LocalMemoryManager::for_worker(100, 25, 76),
         Err(QueryMemoryError::InvalidLayout)
@@ -1147,9 +1145,7 @@ fn growth_flushes_pending_bytes_of_its_own_query_only() {
 #[test]
 fn effective_capacity_drives_both_snapshots_and_conditional_growth_only() {
     const GIB: u64 = 1024 * MIB;
-    let layout =
-        WorkerMemoryLayout::with_cache_budget(16 * GIB, Some(4 * GIB), Some(10 * GIB), 2 * GIB)
-            .unwrap();
+    let layout = WorkerMemoryLayout::new(16 * GIB, Some(6 * GIB), Some(10 * GIB)).unwrap();
     let manager = LocalMemoryManager::from_worker_layout(layout).unwrap();
     let pool = manager.pool().unwrap();
     let query = manager.open_query(QUERY, None).unwrap();

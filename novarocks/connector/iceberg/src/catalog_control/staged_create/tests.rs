@@ -187,7 +187,8 @@ fn prepared_operation_at(runtime: &IcebergMetadataContext, location: &str) -> Pr
         final_publication: None,
         publication_id,
         handle_digest: [7u8; 32],
-        staged: RestStagedTableCreate {
+        staged: StagedTableCreate {
+            source: StageSource::Rest,
             table,
             initialization_updates: Vec::new(),
             publication_updates: Vec::new(),
@@ -687,8 +688,6 @@ fn json_columns_and_shredding_properties_refuse_ctas_before_any_request() {
 pub(super) fn stage_http_adapter(
     server: &crate::rest_protocol::test_server::TestServer,
 ) -> (tokio::runtime::Runtime, IcebergStagedCreateAdapter) {
-    let executor = tokio::runtime::Runtime::new().unwrap();
-    let handle = executor.handle().clone();
     let configuration = crate::catalog_config::parse_catalog_configuration(
         "ice",
         &[
@@ -697,6 +696,14 @@ pub(super) fn stage_http_adapter(
         ],
     )
     .unwrap();
+    stage_adapter_for_configuration(configuration)
+}
+
+fn stage_adapter_for_configuration(
+    configuration: crate::catalog_config::IcebergCatalogConfiguration,
+) -> (tokio::runtime::Runtime, IcebergStagedCreateAdapter) {
+    let executor = tokio::runtime::Runtime::new().unwrap();
+    let handle = executor.handle().clone();
     let binding = IcebergReadBinding::new(
         None,
         novarocks_fs::FsAccessResolver::new(),
@@ -2180,4 +2187,126 @@ fn binding_rejects_missing_changed_or_foreign_seal_before_catalog_and_preserves_
         assert_eq!(std::fs::read(sibling).unwrap(), b"outside the operation");
         assert!(server.requests().is_empty());
     }
+}
+
+#[test]
+fn native_glue_ctas_prepares_without_publishing_or_touching_a_foreign_table() {
+    use crate::catalog_config::{IcebergDeploymentText, prepare_glue_deployment_configuration};
+    use crate::testkit::http::{Reply, Script, TestServer};
+    use serde_json::json;
+
+    let root = tempfile::tempdir().unwrap();
+    let location = format!("file://{}", root.path().display());
+    let missing = || Reply::json(400, &json!({"__type":"EntityNotFoundException"}));
+    let database = || {
+        Reply::json(
+            200,
+            &json!({"Database":{"Name":"db","LocationUri":location}}),
+        )
+    };
+    let server = TestServer::start(Script::new().on_sequence(
+        "POST",
+        "/",
+        vec![
+            missing(),
+            database(),
+            Reply::json(
+                200,
+                &json!({"Table":{"Name":"t","TableType":"VIRTUAL_VIEW"}}),
+            ),
+            missing(),
+            database(),
+            Reply::json(400, &json!({"__type":"AccessDeniedException"})),
+        ],
+    ));
+    let url = server.url();
+    let configuration = prepare_glue_deployment_configuration(|key| {
+        let value = match key {
+            "hive.metastore.glue.endpoint-url" => &url,
+            "hive.metastore.glue.region" => "eu-west-1",
+            "hive.metastore.glue.aws-access-key" => "test-id",
+            "hive.metastore.glue.aws-secret-key" => "test-secret",
+            "iceberg.unique-table-location" => "false",
+            _ => return None,
+        };
+        Some(IcebergDeploymentText {
+            value,
+            sensitive: false,
+        })
+    })
+    .unwrap();
+    let (executor, adapter) = stage_adapter_for_configuration(configuration);
+    let original = stage_http_request(&adapter, context());
+    let id = original.operation_id;
+    let result = executor.block_on(adapter.prepare_async(original)).unwrap();
+    let ConnectorStagedCreatePrepareOutcome::Prepared { receipt, .. } = result else {
+        panic!("Glue should stage a local definition");
+    };
+    assert_eq!(receipt.effect(), ExternalMutationEffect::NoOp);
+    {
+        let operations = adapter.operations.lock().unwrap();
+        let OperationState::Prepared(prepared) = &operations[&id] else {
+            panic!("Missing local table")
+        };
+        assert!(prepared.stage_publication.journal.current_entry().is_none());
+        let table = &prepared.staged.table;
+        assert!(table.metadata_location().is_none());
+        assert_eq!(table.metadata().location(), format!("{location}/t"));
+        assert!(table.metadata().current_snapshot().is_none());
+        assert!(
+            !table
+                .metadata()
+                .properties()
+                .contains_key(CTAS_OPERATION_MARKER)
+        );
+        assert_eq!(
+            table.metadata().current_schema().as_struct().fields()[0].name,
+            "id"
+        );
+    }
+    assert!(!root.path().join("t").exists());
+    let conflict = adapter
+        .prepare(stage_http_request(&adapter, context()))
+        .unwrap();
+    let ConnectorStagedCreatePrepareOutcome::Conflict { failure } = conflict else {
+        panic!("Foreign Glue objects occupy the target name");
+    };
+    assert_eq!(failure.kind(), ConnectorMutationFailureKind::AlreadyExists);
+    let occupied = root.path().join("t");
+    std::fs::create_dir(&occupied).unwrap();
+    std::fs::write(occupied.join("owned"), b"existing").unwrap();
+    let refused = adapter
+        .prepare(stage_http_request(&adapter, context()))
+        .unwrap();
+    assert!(matches!(
+        refused,
+        ConnectorStagedCreatePrepareOutcome::KnownUncommitted { .. }
+    ));
+    assert_eq!(std::fs::read(occupied.join("owned")).unwrap(), b"existing");
+    let denied = adapter
+        .prepare(stage_http_request(&adapter, context()))
+        .unwrap();
+    let ConnectorStagedCreatePrepareOutcome::KnownUncommitted { failure } = denied else {
+        panic!("Access denial must stop before location resolution");
+    };
+    assert_eq!(
+        failure.kind(),
+        ConnectorMutationFailureKind::PermissionDenied
+    );
+    let requests = server.requests();
+    let actions: Vec<_> = requests
+        .iter()
+        .map(|r| r.header("x-amz-target").unwrap())
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            "AWSGlue.GetTable",
+            "AWSGlue.GetDatabase",
+            "AWSGlue.GetTable",
+            "AWSGlue.GetTable",
+            "AWSGlue.GetDatabase",
+            "AWSGlue.GetTable"
+        ]
+    );
 }

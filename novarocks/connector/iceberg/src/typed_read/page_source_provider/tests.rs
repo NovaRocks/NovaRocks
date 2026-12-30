@@ -83,7 +83,6 @@ fn the_connector_shares_one_footer_cache_and_one_delete_manager() {
         context,
         IcebergPageSourceProviderOptions {
             reader_options: FileReaderOptions::default(),
-            cache_options: disabled_external_cache_options(),
         },
     );
 
@@ -108,11 +107,12 @@ fn staged_small_file() -> (
     IcebergPreparedPageSource,
     u64,
 ) {
-    staged_parquet_file(3)
+    staged_parquet_file(3, false)
 }
 
 fn staged_parquet_file(
     rows: i64,
+    promote_after_io: bool,
 ) -> (
     tokio::runtime::Runtime,
     tempfile::TempDir,
@@ -252,7 +252,6 @@ fn staged_parquet_file(
                 enable_parquet_reader_page_index: true,
                 ..Default::default()
             },
-            ..IcebergPageSourceProviderOptions::default()
         },
     );
     let mut prepared = IcebergPreparedPageSource {
@@ -280,12 +279,24 @@ fn staged_parquet_file(
     };
     let deadline = Instant::now() + Duration::from_secs(10);
     while prepared.advance_stages(file_size) != ConnectorPreparationProgress::Ready {
+        if promote_after_io
+            && let FuturePreparationPhase::Tail { candidate, .. } = &mut prepared.phase
+        {
+            while candidate.advance(file_size).unwrap() != ConnectorPreparationProgress::Ready {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            assert_eq!(external.snapshot(), Some(file_size));
+            assert_eq!(accepted.snapshot(), Some(0));
+            return (runtime, directory, prepared, file_size);
+        }
         assert!(
             Instant::now() < deadline,
             "staged preparation did not finish"
         );
         std::thread::yield_now();
     }
+    assert!(!promote_after_io);
     assert!(prepared.failure.is_none());
     let footer = prepared.footer.as_ref().expect("prepared footer");
     assert_eq!(
@@ -419,7 +430,6 @@ fn table_changes_rejects_unversioned_date_but_promotes_integer_files() {
                 footers: fixture.footers.clone(),
                 access_binding: fixture.access_binding.clone(),
                 context: fixture.context.clone(),
-                cache: None,
                 budget: fixture.sizing,
                 reader_options: fixture.options.reader_options,
                 parquet_policy: fixture.parquet_policy,
@@ -558,7 +568,6 @@ fn table_changes_decodes_two_ranges_and_keeps_their_actual_row_counts() {
                 footers: fixture.footers.clone(),
                 access_binding: fixture.access_binding.clone(),
                 context: fixture.context.clone(),
-                cache: None,
                 budget: fixture.sizing,
                 reader_options: fixture.options.reader_options,
                 parquet_policy: fixture.parquet_policy,
@@ -647,7 +656,16 @@ fn table_changes_decodes_two_ranges_and_keeps_their_actual_row_counts() {
 
 #[test]
 fn staged_small_file_preparation_parses_on_advance_and_promotes() {
-    let (runtime, _directory, prepared, file_size) = staged_small_file();
+    check_small_file_promotion(false);
+}
+
+#[test]
+fn promotion_after_tail_io_before_the_next_advance_accepts_the_backing_once() {
+    check_small_file_promotion(true);
+}
+
+fn check_small_file_promotion(promote_after_io: bool) {
+    let (runtime, _directory, prepared, file_size) = staged_parquet_file(3, promote_after_io);
     let accepted = prepared
         .access_binding
         .request_context()
@@ -820,7 +838,7 @@ fn frozen_read_sizing_reaches_first_parquet_batch() {
         ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorName,
     };
 
-    let (runtime, _directory, fixture, file_size) = staged_parquet_file(1024);
+    let (runtime, _directory, fixture, file_size) = staged_parquet_file(1024, false);
     let access = fixture.access_binding.clone();
     let file_context = fixture.context.clone();
     let options = fixture.options.clone();

@@ -1928,6 +1928,7 @@ fn observed_raw_delete_entry_for_projection(
         ));
     }
     Ok(RawDeleteEntry {
+        added_snapshot_id: entry.added_snapshot_id(),
         sequence: observed_data_sequence(entry, format_version),
         file: RawDeleteFile {
             address: address.map_err(|e| e.to_string())?,
@@ -3241,6 +3242,8 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn avro_distinct_puffin_blobs_keep_their_entry_facts() {
+        use crate::typed_read::IcebergDeleteFile;
+
         let table = table(
             vec![
                 vec![(data("a"), 5), (data("b"), 5)],
@@ -3257,6 +3260,15 @@ pub(crate) mod tests {
         for (read, offset, count) in [(&snapshot.files[0], 4, 2), (&snapshot.files[1], 64, 7)] {
             let member = read.deletes.members().next().unwrap();
             assert_eq!(member.read().record_count, count);
+            let descriptor = IcebergDeleteFile::from_fact(member).unwrap();
+            let decoded = IcebergDeleteFile::from_proto(&descriptor.to_proto()).unwrap();
+            assert_eq!(decoded.path(), "shared.puffin");
+            assert_eq!(decoded.added_snapshot_id(), Some(77));
+            assert_eq!(
+                decoded.content_offset(),
+                Some(i64::try_from(offset).unwrap())
+            );
+            assert_eq!(decoded.content_size_in_bytes(), Some(32));
             assert!(
                 matches!(member.address(),DeleteContentAddress::PuffinBlob{offset: found,..} if *found==offset)
             );

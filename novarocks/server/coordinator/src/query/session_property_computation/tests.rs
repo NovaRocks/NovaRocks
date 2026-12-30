@@ -146,7 +146,7 @@ fn scoped_query_cpu_uses_real_parser_and_checked_root_retention() {
     let window = root.statement.results().preparation();
     let registry = Arc::new(SessionPropertyRegistry::new().unwrap());
     let live = SessionSqlState::default();
-    let source = "WITH SESSION query_priority = 3 + 4, query_max_run_time = concat(CAST(1 + 2 AS VARCHAR), 's'), novarocks_enable_scan_datacache = true AND false, novarocks_explain_detail = 'LOGICAL_VERBOSE' SELECT 1 AS answer";
+    let source = "WITH SESSION query_priority = 3 + 4, query_max_run_time = concat(CAST(1 + 2 AS VARCHAR), 's'), novarocks_explain_detail = 'LOGICAL_VERBOSE' SELECT 1 AS answer";
     let parsed = novarocks_sql_parser::parser::parse_query(source).unwrap();
     let catalogs = Arc::new(
         crate::query_execution::kernels::SessionCatalogResolver::new(
@@ -204,7 +204,6 @@ fn scoped_query_cpu_uses_real_parser_and_checked_root_retention() {
                 prepared.state.execution_settings().explain_detail(),
                 live.execution_settings().explain_detail()
             );
-            assert!(prepared.state.execution_settings().enable_scan_datacache());
             assert_eq!(
                 prepared.state.property_inputs().query_priority().unwrap(),
                 QueryPriority::DEFAULT
@@ -218,7 +217,6 @@ fn scoped_query_cpu_uses_real_parser_and_checked_root_retention() {
             prepared.state.execution_settings().query_max_run_time(),
             Some(std::time::Duration::from_secs(3))
         );
-        assert!(!prepared.state.execution_settings().enable_scan_datacache());
         assert_eq!(
             prepared.state.execution_settings().explain_detail(),
             novarocks_query::sql::session::ExplainDetail::LogicalVerbose
@@ -236,7 +234,6 @@ fn scoped_query_cpu_uses_real_parser_and_checked_root_retention() {
         QueryPriority::DEFAULT
     );
     assert_eq!(live.execution_settings().query_max_run_time(), None);
-    assert!(live.execution_settings().enable_scan_datacache());
     assert_eq!(window.retained_payload_bytes(), 0);
     drop(window);
     root.statement.settle();

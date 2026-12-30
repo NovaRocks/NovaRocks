@@ -443,6 +443,14 @@ impl SplitOptions {
 }
 
 fn build_split(name: &str, options: SplitOptions) -> IcebergSplit {
+    build_split_at(name, options, None)
+}
+
+fn build_split_at(
+    name: &str,
+    options: SplitOptions,
+    added_snapshot_id: Option<i64>,
+) -> IcebergSplit {
     IcebergSplit::try_new(IcebergSplitParams {
         path: name.to_owned(),
         start: options.start,
@@ -455,7 +463,7 @@ fn build_split(name: &str, options: SplitOptions) -> IcebergSplit {
         deletes: options.deletes.into(),
         file_statistics_domain: TupleDomain::all(),
         data_sequence_number: Some(3),
-        added_snapshot_id: None,
+        added_snapshot_id,
         file_first_row_id: options.first_row_id,
         decryption_data: options.decryption,
         split_weight: SplitWeight::STANDARD,
@@ -566,7 +574,6 @@ impl Harness {
             footers: Arc::clone(&self.footers),
             access_binding: self.binding.clone(),
             context: self.context.clone(),
-            cache: None,
             budget: ReaderSizing {
                 max_read_rows: NonZeroUsize::new(1024).expect("nonzero"),
                 max_read_bytes: 8 * 1024 * 1024,
@@ -1102,27 +1109,19 @@ fn a_closed_scan_reads_no_footer_and_asks_the_filter_nothing() {
 #[cfg(unix)]
 #[test]
 fn demand_drives_a_suspended_preparations_generation_without_another_head() {
-    struct Inline;
-    impl novarocks_fs::FileCacheScope for Inline {
-        fn run(&self, step: &mut dyn FnMut()) {
-            step();
-        }
-    }
-
     let runtime = tokio_runtime();
     let mut context = read_context(&runtime);
     let gate = GatedFileIoSpawner::closed(runtime.handle().clone());
     let service = crate::typed_read::test_spawners::route_reads_through(&mut context, gate.clone());
-    let cache =
-        novarocks_fs::FileCache::new(std::num::NonZeroU64::new(1024).unwrap(), Arc::new(Inline));
     let binding = IcebergReadBinding::new(
         None,
-        FsAccessResolver::new().with_file_cache(cache),
+        FsAccessResolver::new(),
         context.runtime.clone(),
         novarocks_fs::TokioRefreshExecutor::shared(runtime.handle().clone()),
         context.io_spawner.clone(),
     );
     let dir = tempfile::tempdir().unwrap();
+    let binding = binding.for_disk_test(&dir);
     let path = dir.path().join("data.parquet");
     let size = write_data_file(&path, 1);
     let footers = ParquetFooterCache::new();
@@ -1762,6 +1761,7 @@ fn equality_delete(
         format: IcebergFileFormat::Parquet,
         record_count,
         file_size_in_bytes: fs::metadata(delete_path).expect("stat").len() as i64,
+        added_snapshot_id: None,
         equality_field_ids,
         row_position_lower_bound: None,
         row_position_upper_bound: None,
@@ -2311,6 +2311,7 @@ fn deletion_vector_of(harness: &Harness, positions: &[u64]) -> IcebergDeleteFile
         format: IcebergFileFormat::Puffin,
         record_count: positions.len() as i64,
         file_size_in_bytes: payload.len() as i64,
+        added_snapshot_id: None,
         equality_field_ids: Vec::new(),
         row_position_lower_bound: None,
         row_position_upper_bound: None,

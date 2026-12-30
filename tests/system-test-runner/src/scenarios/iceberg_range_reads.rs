@@ -38,7 +38,6 @@ use novarocks_cluster_harness::delayed_s3::{
     DelayedS3ReadMatch,
 };
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
-use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs;
@@ -429,12 +428,6 @@ impl Scenario for RangeFunctional {
             child_environment: child,
             ..Default::default()
         };
-        launch.config_overlay.set(
-            RoleTarget::AllBe,
-            RoleFile::Sidecar,
-            "novarocks.runtime.cache.page-cache-capacity",
-            "0",
-        );
         install_role_local_catalogs(scenario_root, &mut launch, &catalogs)?;
         Ok(launch)
     }

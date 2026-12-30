@@ -24,13 +24,10 @@
 
 use std::sync::Arc;
 
+use novarocks_connector_api::connector::read_stack::ConnectorPageSourceProviderFactory;
 use novarocks_connector_api::connector::read_stack::adapter::{
     PageSourceProviderFactoryAdapter, ReadRuntimeAdapter, TypedConnectorPageSourceProvider,
     TypedConnectorPageSourceProviderFactory, TypedConnectorReadRuntime,
-};
-use novarocks_connector_api::connector::read_stack::{
-    ConnectorDataCacheOptions, ConnectorPageSourceProviderFactory,
-    ConnectorPageSourceProviderOptions,
 };
 use novarocks_connector_api::connector::{
     ConnectorExecutionResources, ConnectorReadWireDecoder, ConnectorRequestContext,
@@ -137,7 +134,6 @@ impl IcebergPageSourceProviderFactory {
     fn create_page_source_provider_unadmitted<P>(
         &self,
         request: &ConnectorRequestContext,
-        reader_policy: ConnectorPageSourceProviderOptions,
         resources: ConnectorExecutionResources,
     ) -> Result<Arc<dyn TypedConnectorPageSourceProvider<P>>, ConnectorError>
     where
@@ -158,7 +154,7 @@ impl IcebergPageSourceProviderFactory {
             novarocks_fs::FileCancellation::from_connector_request(request),
             request.deadline(),
         )?;
-        let options = apply_reader_policy(self.options.clone(), reader_policy);
+        let options = self.options.clone();
         Ok(Arc::new(
             IcebergPageSourceProvider::with_execution_resources(
                 binding,
@@ -188,32 +184,9 @@ where
         &self,
         request: &ConnectorRequestContext,
         resources: ConnectorExecutionResources,
-        options: ConnectorPageSourceProviderOptions,
     ) -> Result<Arc<dyn TypedConnectorPageSourceProvider<P>>, ConnectorError> {
         resources.checkpoint()?;
-        self.create_page_source_provider_unadmitted(request, options, resources)
-    }
-}
-
-fn apply_reader_policy(
-    mut options: IcebergPageSourceProviderOptions,
-    reader_policy: ConnectorPageSourceProviderOptions,
-) -> IcebergPageSourceProviderOptions {
-    options.cache_options = external_cache_options(reader_policy.data_cache);
-    options
-}
-
-fn external_cache_options(policy: ConnectorDataCacheOptions) -> novarocks_fs::CacheOptions {
-    novarocks_fs::CacheOptions {
-        enable_scan_datacache: policy.enable_scan_datacache,
-        enable_populate_datacache: policy.enable_populate_datacache,
-        enable_datacache_async_populate_mode: policy.enable_datacache_async_populate_mode,
-        enable_datacache_io_adaptor: policy.enable_datacache_io_adaptor,
-        enable_cache_select: policy.enable_cache_select,
-        datacache_evict_probability: policy.datacache_evict_probability,
-        datacache_priority: policy.datacache_priority,
-        datacache_ttl_seconds: policy.datacache_ttl_seconds,
-        datacache_sharing_work_period: policy.datacache_sharing_work_period,
+        self.create_page_source_provider_unadmitted(request, resources)
     }
 }
 
@@ -368,36 +341,6 @@ mod tests {
             .expect_err("request binding must select the lifecycle vended resolver");
         assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
         assert_eq!(resolver.calls.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn query_cache_policy_preserves_the_catalog_page_index_setting() {
-        let mut defaults = IcebergPageSourceProviderOptions::default();
-        defaults.reader_options.enable_parquet_reader_page_index = true;
-        let options = apply_reader_policy(
-            defaults,
-            ConnectorPageSourceProviderOptions {
-                data_cache: ConnectorDataCacheOptions {
-                    enable_scan_datacache: true,
-                    enable_populate_datacache: true,
-                    datacache_priority: 2,
-                    ..Default::default()
-                },
-            },
-        );
-        assert!(options.reader_options.enable_parquet_reader_page_index);
-        assert!(options.cache_options.enable_scan_datacache);
-        assert!(options.cache_options.enable_populate_datacache);
-        assert_eq!(options.cache_options.datacache_priority, 2);
-
-        let options = apply_reader_policy(
-            options,
-            ConnectorPageSourceProviderOptions {
-                data_cache: ConnectorDataCacheOptions::default(),
-            },
-        );
-        assert!(options.reader_options.enable_parquet_reader_page_index);
-        assert!(!options.cache_options.enable_scan_datacache);
     }
 
     #[test]

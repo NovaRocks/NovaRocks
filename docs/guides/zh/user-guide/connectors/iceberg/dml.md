@@ -30,12 +30,24 @@ under the License.
 | UPDATE（MOR） | ✅ | V2 主分支和 V3，关联更新用 MERGE |
 | MERGE INTO（matched UPDATE / matched DELETE / not matched INSERT） | ✅ | V2 主分支和 V3 |
 | `ALTER TABLE … EXECUTE optimize` | ✅ | 见 [maintenance](maintenance.md) |
-| CTAS（`CREATE TABLE AS SELECT`） | ✅ | 标准 REST staged create，格式版本 1–3，缺省 2 |
+| CTAS（`CREATE TABLE AS SELECT`） | ✅ | 标准 REST staged create 或 Native Glue 首次发布，格式版本 1–3，缺省 2 |
 | TRUNCATE TABLE | ✅ | 清空主分支，含不可见行，保留 schema 和历史 |
 | `add_files`（登记已有 Parquet） | ✅ | 按 catalog 启用，规划目标为 v1/v2 非分区表，见下文 |
 | CDC sink（Flink-style 持续写入） | ❌ | |
 
 ---
+
+## Native Glue 写入
+
+以 [Glue 示例目录](catalog.md#aws-glue) 为例，追加两条记录并把查询结果写入新表。
+
+```sql
+INSERT INTO orders_native.scratch.receipts VALUES (7, DECIMAL '8.00'), (8, DECIMAL '9.20');
+CREATE TABLE orders_native.scratch.copied AS SELECT * FROM orders_native.scratch.receipts;
+ALTER TABLE orders_native.scratch.copied ADD COLUMN detail varchar;
+```
+
+CTAS 在首次创建 Glue 条目时就指向完整快照，空结果也有一个追加快照。同名对象已存在时不会替换。已有表的追加、列修改和属性修改采用[条件更新](lake-publication.md#glue-条件更新)。下文的行级变更、文件登记等能力按目录分别开放，当前 Native Glue 不支持这些操作。
 
 ## 并发提交政策
 

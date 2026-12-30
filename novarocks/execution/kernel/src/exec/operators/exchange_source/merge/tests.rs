@@ -80,7 +80,6 @@ impl Input {
                 RuntimeState::new(
                     None,
                     None,
-                    None,
                     Some(dest),
                     Some(fixture.runtime.clone()),
                     state.error_state(),

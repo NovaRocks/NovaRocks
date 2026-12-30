@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+mod buyers;
 mod dates;
 
 use crate::scenario::ScenarioFixture;
@@ -35,7 +36,13 @@ impl Scenario for IcebergComplexDefaults {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures {
             primary: "iceberg.defaults",
-            secondary: &["iceberg.schema", "iceberg.publication", "statistics"],
+            secondary: &[
+                "iceberg.schema",
+                "iceberg.publication",
+                "statistics",
+                "iceberg.read",
+                "iceberg.interop",
+            ],
         }
     }
 
@@ -43,6 +50,7 @@ impl Scenario for IcebergComplexDefaults {
         let mut declaration = ScenarioDeclaration::member(file!())
             .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::InProcessRest);
+        buyers::declare(&mut declaration);
         dates::declare(&mut declaration);
         declaration
     }
@@ -176,6 +184,10 @@ impl Scenario for IcebergComplexDefaults {
         verify_mapped_defaults(catalog, &mut sql, changes)?;
         context.action(
             "verified Iceberg defaults and two schema conflicts with external ID-less appends",
+        );
+        buyers::verify(&mut sql)?;
+        context.action(
+            "verified nested field defaults and DATE evolution with external ORC and Parquet",
         );
         dates::verify(&mut sql)?;
         context.action("verified v3 DATE reads, overflow and manifest bounds for ORC and Parquet");

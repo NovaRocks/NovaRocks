@@ -744,10 +744,11 @@ impl<'a> FrozenMetadataReader<'a> {
         &mut self,
         path: &str,
         length: Option<u64>,
+        reference: novarocks_fs::FileReference,
     ) -> Result<Bytes, ConnectorError> {
         let access = self
             .binding
-            .resolve_access_for_locations_async([path], self.context)
+            .resolve_file_input(path, self.context, Some(reference))
             .await?;
         let bytes = crate::file_reader::read_bytes_async(
             &access,
@@ -772,7 +773,11 @@ impl<'a> FrozenMetadataReader<'a> {
         reference: &IcebergSystemTableReference,
     ) -> Result<TableMetadata, ConnectorError> {
         let bytes = self
-            .read_whole_file(reference.metadata_file_location(), None)
+            .read_whole_file(
+                reference.metadata_file_location(),
+                None,
+                novarocks_fs::FileReference::Metadata,
+            )
             .await?;
         parse_metadata(reference, &bytes)
     }
@@ -784,7 +789,9 @@ impl<'a> FrozenMetadataReader<'a> {
         snapshot_id: i64,
     ) -> Result<Vec<ManifestFile>, ConnectorError> {
         let location = manifest_list_location(metadata, snapshot_id)?;
-        let bytes = self.read_whole_file(location, None).await?;
+        let bytes = self
+            .read_whole_file(location, None, novarocks_fs::FileReference::Metadata)
+            .await?;
         parse_manifest_list(metadata, location, &bytes)
     }
 
@@ -796,9 +803,16 @@ impl<'a> FrozenMetadataReader<'a> {
     async fn load_manifest(
         &mut self,
         manifest: &TrinoManifestFile,
+        uuid: [u8; 16],
     ) -> Result<Manifest, ConnectorError> {
         let length = manifest_length(manifest)?;
-        let bytes = self.read_whole_file(manifest.path(), Some(length)).await?;
+        let bytes = self
+            .read_whole_file(
+                manifest.path(),
+                Some(length),
+                novarocks_fs::FileReference::Snapshot(uuid, manifest.added_snapshot_id()),
+            )
+            .await?;
         parse_manifest(manifest, &bytes)
     }
 }
@@ -1893,6 +1907,8 @@ impl IcebergSystemTableProvider {
         turn: &ConnectorTurn,
     ) -> Result<OwnedConnectorPageStream, ConnectorError> {
         let relation = FilesSplitRelation::of(scan, split, columns)?;
+        let uuid = uuid::Uuid::parse_str(split.reference().table_uuid())
+            .map_err(|_| invalid("invalid system manifest table UUID"))?;
         let StreamRead {
             binding,
             context,
@@ -1906,7 +1922,7 @@ impl IcebergSystemTableProvider {
             // TODO(B6c-2): replace whole-manifest decode with the released
             // SDK entry reader once it exposes the original binding facts.
             let manifest = reader
-                .load_manifest(&relation.manifest)
+                .load_manifest(&relation.manifest, *uuid.as_bytes())
                 .await
                 .map_err(|error| {
                     error.map_message(|message| {

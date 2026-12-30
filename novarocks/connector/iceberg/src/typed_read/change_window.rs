@@ -515,6 +515,14 @@ impl TableChangesSplit {
         self.snapshot_id
     }
 
+    /// A deletion event does not identify the snapshot that added the file.
+    pub const fn added_snapshot_id(&self) -> Option<i64> {
+        match self.change_type {
+            TableChangesChangeType::AddedFile => Some(self.snapshot_id),
+            TableChangesChangeType::DeletedFile => None,
+        }
+    }
+
     pub const fn snapshot_timestamp_millis(&self) -> i64 {
         self.snapshot_timestamp_millis
     }
@@ -1614,6 +1622,13 @@ mod tests {
                 .expect("decoded");
         assert_eq!(decoded.to_proto(), split.to_proto());
         assert_eq!(decoded.change_ordinal(), 1);
+        assert_eq!(decoded.added_snapshot_id(), Some(20));
+        let mut removed = split.to_proto();
+        removed.change_type = TableChangesChangeType::DeletedFile.to_proto() as i32;
+        let removed = TableChangesSplit::from_proto(&removed, ConnectorSplit::split_weight(&split))
+            .expect("deleted split");
+        assert_eq!(removed.snapshot_id(), 20);
+        assert_eq!(removed.added_snapshot_id(), None);
         assert!(ConnectorSplit::affinity_key(&decoded).is_none());
 
         assert!(

@@ -654,7 +654,7 @@ async fn diagnose_known_ref_conflict(
     if attempt.check_active().is_err() {
         return original;
     }
-    let Ok(StagingBase::Existing { metadata, .. }) = publisher
+    let Ok(StagingBase::Existing { metadata, .. } | StagingBase::Glue { metadata, .. }) = publisher
         .load_target_with_snapshots(attempt, crate::catalog::SnapshotLoading::Refs)
         .await
     else {
@@ -709,7 +709,7 @@ async fn prepare(
     captured_merge_policy: &mut Option<super::preparation::CapturedMergePolicy>,
 ) -> std::result::Result<(FrozenRequest, ArtifactReferences), ConnectorMutationFailure> {
     let metadata = match &base {
-        StagingBase::Existing { metadata, .. } => metadata,
+        StagingBase::Existing { metadata, .. } | StagingBase::Glue { metadata, .. } => metadata,
         StagingBase::Create { staged, .. } => staged.initial_metadata(),
     };
     let protocol = intent.protocol();
@@ -718,7 +718,7 @@ async fn prepare(
             .check_stage_snapshot_ids(metadata)
             .map_err(|error| before_send_failure(&error))?;
     }
-    if let StagingBase::Existing { metadata, .. } = &base {
+    if let StagingBase::Existing { metadata, .. } | StagingBase::Glue { metadata, .. } = &base {
         if intent.target().uuid != Some(metadata.uuid()) {
             let message = "Iceberg commit target table UUID was replaced";
             return Err(if protocol.requires_target_branch() {

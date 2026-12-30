@@ -141,7 +141,6 @@ pub fn open_view_scan_with_batch_size(
             footers: Arc::new(ParquetFooterCache::new()),
             access_binding: access,
             context,
-            cache: None,
             budget: ReaderSizing {
                 max_read_rows,
                 max_read_bytes: 1 << 20,

@@ -126,7 +126,7 @@ impl IndexedFooter {
                 .with_column_index_mask(column_index)
                 .with_offset_index_mask(offset_index);
         reader
-            .read_page_indexes(&chunk_reader.without_cache())
+            .read_page_indexes(chunk_reader)
             .map_err(|error| parquet_error("load Parquet page indexes", error))?;
         let metadata = reader
             .finish()
@@ -153,7 +153,7 @@ impl IndexedFooter {
         .with_offset_index_mask(offset_index);
         let metadata = decode_metadata(
             &mut decoder,
-            &chunk_reader.without_cache(),
+            chunk_reader,
             context,
             "load Parquet page indexes",
         )

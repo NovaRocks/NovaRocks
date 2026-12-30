@@ -47,8 +47,7 @@ use crate::{ConnectorReadDescriptor, ConnectorScanRuntime};
 use novarocks_connector_api::ConnectorReadProgramRecipe;
 use novarocks_connector_api::connector::read_stack::runtime::ConnectorReadAssignment;
 use novarocks_connector_api::connector::read_stack::{
-    Assignment, CompleteAllDynamicFilter, ConnectorDataCacheOptions,
-    ConnectorPageSourceProviderOptions, ConnectorReadColumnHandle, ConnectorReadDynamicFilter,
+    Assignment, CompleteAllDynamicFilter, ConnectorReadColumnHandle, ConnectorReadDynamicFilter,
 };
 use novarocks_connector_types::{
     ConnectorReadDistribution, ConnectorReadRelationKind, FrozenConnectorRead, FrozenConnectorScan,
@@ -444,9 +443,6 @@ pub(crate) fn bind_compiled_scan(
                 .with_physical_read_bytes(input)
         })
         .map_err(|source| CompiledScanBindingError::at_domain(scan_node, source))?;
-    let reader_policy = reader_policy(task.query_options)
-        .map_err(|source| CompiledScanBindingError::at_failure(scan_node, source))?;
-
     task.runtime
         .register_read_execution(scan_node, execution.clone())
         .map_err(|source| CompiledScanBindingError::at_domain(scan_node, source))?;
@@ -473,7 +469,7 @@ pub(crate) fn bind_compiled_scan(
         let resources =
             runtime.admitted_connector_resources_for_bound_task(runtime.execution_id())?;
         page_source_provider_factory
-            .create_page_source_provider(&connector_request, resources, reader_policy)
+            .create_page_source_provider(&connector_request, resources)
             .map_err(|error| {
                 ExecutionFailure::from(ConnectorCallFailure::new(
                     ConnectorOperation::OpenReader,
@@ -598,6 +594,9 @@ fn complete_all_dynamic_filter(
     scan: &FrozenConnectorScan,
     assignments: &[ConnectorReadAssignment],
 ) -> Arc<ConnectorReadDynamicFilter> {
+    if !scan.allows_dynamic_filters() {
+        return Arc::new(CompleteAllDynamicFilter::new(Default::default()));
+    }
     let filtered = scan
         .dynamic_filters()
         .iter()
@@ -628,28 +627,6 @@ impl ConnectorScanLiveDynamicFilterFactory for NoLiveDynamicFilter {
             "a compiled scan subscribes to no live runtime filter",
         ))
     }
-}
-
-/// The reader policy a Task's query options give its connector page sources.
-fn reader_policy(
-    options: &QueryOptions,
-) -> Result<ConnectorPageSourceProviderOptions, ExecutionFailure> {
-    let cache = novarocks_execution::runtime::cache::ExecutionCacheOptions::from_query_options(
-        Some(options),
-    )?;
-    Ok(ConnectorPageSourceProviderOptions {
-        data_cache: ConnectorDataCacheOptions {
-            enable_scan_datacache: cache.enable_scan_datacache,
-            enable_populate_datacache: cache.enable_populate_datacache,
-            enable_datacache_async_populate_mode: cache.enable_datacache_async_populate_mode,
-            enable_datacache_io_adaptor: cache.enable_datacache_io_adaptor,
-            enable_cache_select: cache.enable_cache_select,
-            datacache_evict_probability: cache.datacache_evict_probability,
-            datacache_priority: cache.datacache_priority,
-            datacache_ttl_seconds: cache.datacache_ttl_seconds,
-            datacache_sharing_work_period: cache.datacache_sharing_work_period,
-        },
-    })
 }
 
 #[cfg(test)]

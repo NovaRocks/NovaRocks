@@ -35,8 +35,9 @@ use novarocks_connector_types::{
     CatalogHandle, CatalogManagementMode, CatalogName, CatalogVersion, ConnectorName,
 };
 use novarocks_execution_types::membership::CatalogManifest;
+use novarocks_iceberg::catalog_config::declarations::{FS_CACHE_ENABLED, METADATA_CACHE_ENABLED};
 use novarocks_iceberg::catalog_config::{
-    IcebergCatalogConfiguration, IcebergCatalogKind, IcebergS3Deployment,
+    IcebergCachePolicy, IcebergCatalogConfiguration, IcebergCatalogKind, IcebergS3Deployment,
     PreparedIcebergRestDeployment,
 };
 use novarocks_paimon::role_binding::{PausedPaimonDeployment, prepare_paused_paimon_deployment};
@@ -167,6 +168,7 @@ pub enum RoleIcebergCatalog {
 /// Read the selected role's catalog deployment without starting a Connector.
 pub(crate) fn prepare_role_catalogs(
     directory: &mut RoleDirectory,
+    has_disk: bool,
 ) -> Result<PreparedCatalogDeployment> {
     let registry = directory.registry();
     const CONFIG_DIR: &str = "catalog.config-dir";
@@ -279,7 +281,7 @@ pub(crate) fn prepare_role_catalogs(
     let role = directory.role();
     let prepared = {
         let (namespaces, mut lookup) = directory.reference_context();
-        prepare_static_catalogs(registry, role, &files, namespaces, &mut lookup)
+        prepare_static_catalogs(registry, role, has_disk, &files, namespaces, &mut lookup)
     };
     let (mut prepared, reports) =
         prepared.map_err(|error| visible_catalog_error(directory, path.as_ref(), error))?;
@@ -333,6 +335,7 @@ enum FrozenCatalog {
 fn prepare_static_catalogs(
     registry: &DeclarationRegistry,
     role: ClusterRole,
+    has_disk: bool,
     files: &BTreeMap<CatalogName, CatalogFiles>,
     namespaces: &EnvNamespaces,
     lookup: &mut impl FnMut(&str) -> Option<OsString>,
@@ -361,6 +364,7 @@ fn prepare_static_catalogs(
                 &definition,
                 registry,
                 role,
+                has_disk,
                 namespaces,
                 lookup,
                 files.properties(),
@@ -434,12 +438,13 @@ fn prepare_role_iceberg(
     definition: &PreparedIcebergDeclaration,
     registry: &DeclarationRegistry,
     role: ClusterRole,
+    has_disk: bool,
     namespaces: &EnvNamespaces,
     lookup: &mut impl FnMut(&str) -> Option<OsString>,
     file: &Path,
 ) -> Result<(PreparedRoleCatalog, Vec<CatalogPropertyReport>)> {
     let inputs = definition.resolve_with_namespaces(registry, role, namespaces, lookup)?;
-    let cache = definition.cache_config(&inputs, role)?;
+    let (cache, policy) = definition.cache_config(&inputs, role, has_disk)?;
     let access_control = match role {
         ClusterRole::Coordinator => Some(
             novarocks_iceberg::catalog_config::declarations::access_control(|key| {
@@ -468,7 +473,24 @@ fn prepare_role_iceberg(
             inputs.prepare_storage()?,
         ),
     };
-    let reports = definition.configuration_report(registry, &inputs, file);
+    let mut reports = definition.configuration_report(registry, &inputs, file);
+    // A derived choice must not disclose a private switch.
+    if !reports.iter().any(|row| {
+        row.sensitive
+            && matches!(
+                row.property.property.as_str(),
+                FS_CACHE_ENABLED | METADATA_CACHE_ENABLED
+            )
+    }) && let Some(row) = reports
+        .iter_mut()
+        .find(|row| row.property.property == FS_CACHE_ENABLED)
+    {
+        row.property.description = match policy {
+            IcebergCachePolicy::Disk => "Selected file system cache manager: alluxio",
+            IcebergCachePolicy::MetadataMemory => "Selected metadata cache manager: memory",
+            IcebergCachePolicy::Direct => "No file system cache manager selected",
+        };
+    }
     Ok((
         PreparedRoleCatalog::Iceberg(Box::new(PreparedRoleIcebergCatalog {
             handle: inputs.handle().clone(),

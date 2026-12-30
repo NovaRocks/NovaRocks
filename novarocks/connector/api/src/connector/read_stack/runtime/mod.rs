@@ -639,6 +639,29 @@ pub type ConnectorReadRelationPreparationFuture<'a> = std::pin::Pin<
 /// Coordinator-facing read services. They are transport neutral and never
 /// expose the concrete payload of a returned handle.
 pub trait ConnectorReadMetadata: Send + Sync {
+    /// Pure planning on previously authorized inputs. A refusal leaves all
+    /// local operators in place and creates no execution binding.
+    fn apply_relation(
+        &self,
+        _session: &ConnectorSession,
+        _inputs: &[novarocks_connector_types::relation::RelationInput<
+            '_,
+            ConnectorReadTableHandle,
+            ConnectorReadColumnHandle,
+        >],
+        _proposal: &novarocks_connector_types::relation::RelationProposal,
+    ) -> Result<
+        Option<
+            novarocks_connector_types::relation::AppliedRelation<
+                ConnectorReadTableHandle,
+                ConnectorReadColumnHandle,
+            >,
+        >,
+        ConnectorError,
+    > {
+        Ok(None)
+    }
+
     fn prepare_source_read<'a>(
         &'a self,
         _session: &'a ConnectorSession,
@@ -1449,8 +1472,7 @@ pub trait ConnectorPageSourceProvider: Send + Sync {
 /// use crate::connector::ConnectorRequestContext;
 /// let factory: &dyn ConnectorPageSourceProviderFactory = todo!();
 /// let request: &ConnectorRequestContext = todo!();
-/// let options: crate::connector::read_stack::ConnectorPageSourceProviderOptions = todo!();
-/// let _ = factory.create_page_source_provider(request, request.clone(), options);
+/// let _ = factory.create_page_source_provider(request, request.clone());
 /// ```
 pub trait ConnectorPageSourceProviderFactory: Send + Sync {
     /// Independent splits of one unordered table scan may share the provider.
@@ -1465,7 +1487,6 @@ pub trait ConnectorPageSourceProviderFactory: Send + Sync {
         &self,
         request: &ConnectorRequestContext,
         resources: ConnectorExecutionResources,
-        options: super::ConnectorPageSourceProviderOptions,
     ) -> Result<Arc<dyn ConnectorPageSourceProvider>, ConnectorError>;
 }
 

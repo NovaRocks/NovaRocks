@@ -388,7 +388,7 @@ pub(crate) fn visit_physical_fields(
     Ok(())
 }
 
-// Design: ADR-0460 (docs/adr/ADR-0460-preserve-iceberg-logical-types-and-retained-field-identity.md)
+// Design: ADR-0461 (docs/adr/ADR-0461-preserve-iceberg-logical-types-and-retained-field-identity.md)
 /// Ignore only IDs reserved for metadata columns by the Iceberg format.
 /// A retired ID below the high-water mark is safe because it cannot be reused.
 pub(crate) fn check_registration_ids(

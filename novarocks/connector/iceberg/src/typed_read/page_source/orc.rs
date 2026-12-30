@@ -44,7 +44,6 @@ impl IcebergDataPageSource {
             predicates: Arc::from([]),
             row_groups: None,
             options: self.reader_options,
-            cache: self.cache.clone(),
             prepared_input: None,
             context: self.context.clone(),
         };

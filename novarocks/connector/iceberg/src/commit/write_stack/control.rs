@@ -1559,7 +1559,20 @@ impl IcebergWriteSessionControl {
             || handle
                 .document_publication()
                 .is_some_and(|facts| facts.declaration().slot_update().is_some());
-        let (snapshot_id, observation) = if managed_repartition {
+        let (snapshot_id, observation) = if let AttributionPlan::Glue(expected) =
+            &descriptor.attribution
+        {
+            let Some(snapshot) = expected.snapshot else {
+                return Ok(journal.catalog_entry_outcome(entry));
+            };
+            let Some(observation) = descriptor
+                .attribution
+                .observe_glue(metadata, table.metadata_location())
+            else {
+                return Ok(journal.catalog_entry_outcome(entry));
+            };
+            (snapshot, observation)
+        } else if managed_repartition {
             let AttributionPlan::ManagedRepartition {
                 snapshot_id,
                 session,
@@ -1637,6 +1650,15 @@ impl IcebergWriteSessionControl {
             .is_err()
         {
             return Ok(journal.catalog_entry_outcome(entry));
+        }
+        if let AttributionPlan::Glue(expected) = &descriptor.attribution {
+            let _activity = journal.finalization_activity(entry);
+            let binding = self
+                .runtime
+                .resources()
+                .planning_binding()
+                .for_request(read_context.clone());
+            crate::catalog::glue::update::retire(&expected.expired, &binding).await;
         }
         let projection = receive_existing_finalization_context(
             handle,

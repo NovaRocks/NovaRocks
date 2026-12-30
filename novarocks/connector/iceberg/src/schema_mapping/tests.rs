@@ -558,6 +558,56 @@ fn maps_list_roles_and_keeps_unused_and_idless_entries() {
 }
 
 #[test]
+fn maps_keep_dotted_aliases_and_reused_names_under_their_own_parent() {
+    let entries = Field::new(
+        "entries",
+        struct_of(vec![
+            Field::new("keys", DataType::Utf8, false),
+            Field::new(
+                "values",
+                struct_of(vec![
+                    Field::new("city", DataType::Utf8, true),
+                    Field::new("old.city", DataType::Utf8, true),
+                ]),
+                true,
+            ),
+        ]),
+        false,
+    );
+    let input = Arc::new(arrow::datatypes::Schema::new(vec![
+        Field::new("city", DataType::Int64, true),
+        Field::new("attributes", DataType::Map(Arc::new(entries), false), true),
+    ]));
+    let mapping = super::parse_name_mapping(
+        r#"[
+            {"field-id":1,"names":["city"]},
+            {"field-id":2,"names":["attributes"],"fields":[
+                {"field-id":3,"names":["key"]},
+                {"field-id":4,"names":["value"],"fields":[
+                    {"field-id":5,"names":["old.city","town"]},
+                    {"field-id":6,"names":["city"]}
+                ]}
+            ]}
+        ]"#,
+    )
+    .unwrap();
+    let mapped = super::apply_name_mapping_to_schema(&input, &mapping).unwrap();
+    let id = |field: &Field| super::field_id_for_arrow_field(field).unwrap().unwrap();
+    assert_eq!(id(mapped.field(0)), 1);
+    let DataType::Map(entries, _) = mapped.field(1).data_type() else {
+        panic!("expected a map")
+    };
+    let DataType::Struct(sides) = entries.data_type() else {
+        panic!("expected map entries")
+    };
+    assert_eq!([id(&sides[0]), id(&sides[1])], [3, 4]);
+    let DataType::Struct(fields) = sides[1].data_type() else {
+        panic!("expected a struct value")
+    };
+    assert_eq!([id(&fields[0]), id(&fields[1])], [6, 5]);
+}
+
+#[test]
 fn two_physical_aliases_cannot_claim_one_iceberg_field() {
     let input = Arc::new(arrow::datatypes::Schema::new(vec![
         Field::new("old", DataType::Int64, true),

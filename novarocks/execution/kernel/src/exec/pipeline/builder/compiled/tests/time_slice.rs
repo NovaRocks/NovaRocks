@@ -64,7 +64,7 @@ fn prepare_delivery_with_profile(
     profiler: Option<crate::runtime::profile::Profiler>,
 ) -> PreparedPipelineExecution {
     let state = Arc::new(
-        RuntimeState::for_local_execution(None, None, None, None, Some(runtime.clone()))
+        RuntimeState::for_local_execution(None, None, None, Some(runtime.clone()))
             .with_test_query_memory(),
     );
     prepare_compiled_program_with_sink_materializer(
@@ -106,7 +106,7 @@ pub(super) fn collect_profiled_batches(
     let runtime = test_execution_runtime_with_slice(slice);
     let result: ExecutionResult<DeliveredBatches> = (|| {
         let state = Arc::new(
-            RuntimeState::for_local_execution(None, None, None, None, Some(runtime.clone()))
+            RuntimeState::for_local_execution(None, None, None, Some(runtime.clone()))
                 .with_test_query_memory(),
         );
         let delivered = DeliveryBuffer::default();

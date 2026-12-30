@@ -53,6 +53,73 @@ pub(crate) fn extract_best(
     extract_group(memo, root_group, required, winners, true, control)
 }
 
+// Follow the selected partial child, including the exact property request.
+// Only the single-stage expression with the same input and calls is eligible.
+fn split_origin(
+    memo: &Memo,
+    group: GroupId,
+    expr: &super::memo::MExpr,
+    winner: &Winner,
+    winners: &HashMap<(GroupId, PhysicalPropertySet), Winner>,
+) -> Option<Box<Operator>> {
+    use super::operator::{AggMode, AggStage, TopNPhase};
+    if !matches!(&expr.op,Operator::PhysicalHashAggregate(a) if a.mode==AggMode::Global)
+        && !matches!(&expr.op,Operator::PhysicalTopN(t) if t.is_split)
+    {
+        return None;
+    }
+    let [partial_group] = expr.children.as_slice() else {
+        return None;
+    };
+    let [required] = winner.child_props.as_slice() else {
+        return None;
+    };
+    let selected = winners.get(&(*partial_group, required.clone()))?;
+    let part = memo.groups[*partial_group]
+        .physical_exprs
+        .get(selected.expr_index)?;
+    let mut matches = memo.groups[group].logical_exprs.iter().filter(|whole| {
+        if whole.children != part.children {
+            return false;
+        }
+        match (&expr.op, &part.op, &whole.op) {
+            (
+                Operator::PhysicalHashAggregate(final_op),
+                Operator::PhysicalHashAggregate(local),
+                Operator::LogicalAggregate(full),
+            ) => {
+                local.mode == AggMode::Local
+                    && full.stage == AggStage::Single
+                    && local.group_by == full.group_by
+                    && local.aggregates == full.aggregates
+                    && final_op.aggregates == full.aggregates
+                    && final_op.output_columns == full.output_columns
+                    && local.output_layout.empty_groups == full.output_layout.empty_groups
+            }
+            (
+                Operator::PhysicalTopN(final_op),
+                Operator::PhysicalTopN(local),
+                Operator::LogicalTopN(full),
+            ) => {
+                local.phase == TopNPhase::Partial
+                    && !full.is_split
+                    && full.phase == TopNPhase::Final
+                    && local.items == full.items
+                    && full.items == final_op.items
+                    && full.limit == final_op.limit
+                    && full.offset == final_op.offset
+                    && full.with_ties == final_op.with_ties
+            }
+            _ => false,
+        }
+    });
+    let matched = matches.next()?;
+    matches
+        .next()
+        .is_none()
+        .then(|| Box::new(matched.op.clone()))
+}
+
 fn extract_group(
     memo: &mut Memo,
     root_group: GroupId,
@@ -176,6 +243,7 @@ fn extract_group(
         && winner.operator_cumulative_cost.known == KnownCosts::ALL)
         .then(|| winner.operator_cumulative_cost.clone());
 
+    let split_origin = split_origin(memo, root_group, &expr, winner, winners);
     let mut inner_node = OptimizedOperatorNode {
         op,
         children,
@@ -191,6 +259,8 @@ fn extract_group(
             output_property: inner_output_property.clone(),
             child_output_properties: winner.child_outputs.clone(),
             join_distribution,
+            enforcer: false,
+            split_origin,
             scalar_arena: None,
         },
     };
@@ -245,6 +315,8 @@ fn extract_group(
                     .map_or_else(|| winner.output.clone(), |next| next.child_props.clone()),
                 child_output_properties: vec![enforcer_info.child_props.clone()],
                 join_distribution: None,
+                enforcer: true,
+                split_origin: None,
                 scalar_arena: None,
             },
         };
@@ -454,7 +526,7 @@ fn bind_partitioned_keys(
 }
 
 /// Convert an `OrderingSpec` to scalar sort keys for the enforcer PhysicalSort node.
-fn ordering_spec_to_sort_keys(
+pub(crate) fn ordering_spec_to_sort_keys(
     arena: &mut ScalarArena,
     ordering: &OrderingSpec,
     child_outputs: &[OutputColumn],

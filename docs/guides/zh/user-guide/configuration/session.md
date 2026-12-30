@@ -68,9 +68,7 @@
 | [`novarocks_enable_eliminate_agg`](session-usage.md#novarocks_enable_eliminate_agg) | boolean | 生效 | `false` | 内置 | Eliminate redundant aggregation |
 | [`novarocks_enable_global_runtime_filter_cross_exchange`](session-usage.md#novarocks_enable_global_runtime_filter_cross_exchange) | boolean | 生效 | `true` | 内置 | Place runtime filters across exchange boundaries |
 | [`novarocks_enable_materialized_view_rewrite`](session-usage.md#novarocks_enable_materialized_view_rewrite) | boolean | 生效 | `true` | 内置 | Enable transparent materialized view rewrite |
-| [`novarocks_enable_populate_datacache`](session-usage.md#novarocks_enable_populate_datacache) | boolean | 生效 | `true` | 内置 | Populate the scan data cache |
 | [`novarocks_enable_query_rewrite_table_prune`](session-usage.md#novarocks_enable_query_rewrite_table_prune) | boolean | 生效 | `false` | 内置 | Prune tables during query rewrite |
-| [`novarocks_enable_scan_datacache`](session-usage.md#novarocks_enable_scan_datacache) | boolean | 生效 | `true` | 内置 | Read from the scan data cache |
 | [`novarocks_enable_table_prune_on_update`](session-usage.md#novarocks_enable_table_prune_on_update) | boolean | 生效 | `false` | 内置 | Prune tables during UPDATE planning |
 | [`novarocks_enable_ukfk_opt`](session-usage.md#novarocks_enable_ukfk_opt) | boolean | 生效 | `false` | 内置 | Use unique and foreign key optimization |
 | [`novarocks_explain_detail`](session-usage.md#novarocks_explain_detail) | varchar | 生效 | `NORMAL` | 内置 | Plan detail used by EXPLAIN |

@@ -230,6 +230,7 @@ fn fixture_columns(
         ConnectorSourceSchemaFacts::try_new(shape, HashMap::new(), Box::default(), storage.clone())
             .unwrap();
     let encoding = FrozenReadEncoding {
+        allow_dynamic_filters: true,
         detail_relation: None,
         columns: columns
             .into_iter()
@@ -546,6 +547,12 @@ fn runtime_filter_binding_ids_agree_in_scan_deployment_and_each_fragment() {
         active[0].dynamic_filters,
         vec![(4, read.assignments[0].column().clone())]
     );
+    for input in inputs.values_mut() {
+        input.allow_dynamic_filters = false;
+    }
+    let disabled = completed_plan_scan_facts(&plan, index.bindings(), &inputs).unwrap();
+    assert!(disabled.iter().all(|scan| scan.dynamic_filters.is_empty()));
+    assert_eq!(deployment.deployment_bindings().len(), expected.len());
 }
 
 #[test]

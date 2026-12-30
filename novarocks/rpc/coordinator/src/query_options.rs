@@ -31,23 +31,12 @@ pub fn encode_query_options(src: &QueryOptions) -> wire::QueryOptions {
         runtime_filter_scan_wait_time_ms: src.runtime_filter_scan_wait_time_ms,
         runtime_filter_wait_timeout_ms: src.runtime_filter_wait_timeout_ms,
 
-        enable_scan_datacache: src.cache.enable_scan_datacache,
-        enable_populate_datacache: src.cache.enable_populate_datacache,
-        enable_datacache_async_populate_mode: src.cache.enable_datacache_async_populate_mode,
-        enable_datacache_io_adaptor: src.cache.enable_datacache_io_adaptor,
-        enable_cache_select: src.cache.enable_cache_select,
-        datacache_evict_probability: src.cache.datacache_evict_probability,
-        datacache_priority: src.cache.datacache_priority.unwrap_or_default(),
-        datacache_ttl_seconds: src.cache.datacache_ttl_seconds.unwrap_or_default(),
-        datacache_sharing_work_period: src.cache.datacache_sharing_work_period.unwrap_or_default(),
         runtime_profile_report_interval: src.runtime_profile_report_interval.unwrap_or_default(),
         enable_join_runtime_bitset_filter: src.enable_join_runtime_bitset_filter,
         global_runtime_filter_build_max_size: src
             .global_runtime_filter_build_max_size
             .unwrap_or_default(),
         orc_use_column_names: src.orc_use_column_names,
-        enable_file_metacache: src.enable_file_metacache,
-        enable_file_pagecache: src.enable_file_pagecache,
     }
 }
 
@@ -69,17 +58,6 @@ mod tests {
 
             enable_join_runtime_bitset_filter: Some(false),
             global_runtime_filter_build_max_size: Some(1 << 19),
-            cache: novarocks_execution_types::query_options::QueryCacheOptions {
-                enable_scan_datacache: true,
-                enable_populate_datacache: true,
-                enable_datacache_async_populate_mode: true,
-                enable_datacache_io_adaptor: true,
-                enable_cache_select: true,
-                datacache_evict_probability: Some(75),
-                datacache_priority: Some(2),
-                datacache_ttl_seconds: Some(3600),
-                datacache_sharing_work_period: Some(10),
-            },
             ..Default::default()
         };
         let opts = super::encode_query_options(&query_options);
@@ -88,9 +66,6 @@ mod tests {
         assert_eq!(opts.task_concurrency, Some(8));
         assert_eq!(opts.query_memory_limit_per_node_bytes, Some(1 << 20));
         assert_eq!(opts.runtime_filter_wait_timeout_ms, Some(5_000));
-        assert!(opts.enable_scan_datacache);
-        assert_eq!(opts.datacache_evict_probability, Some(75));
-        assert_eq!(opts.datacache_sharing_work_period, 10);
         assert_eq!(opts.enable_join_runtime_bitset_filter, Some(false));
         assert_eq!(opts.global_runtime_filter_build_max_size, 1 << 19);
     }

@@ -33,6 +33,7 @@
 //!    struct fields, array elements, and map values;
 //! 5. a typed null, and only for a nullable field.
 //!
+//! ORC timestamp identities take precedence over stored timestamps.
 //! A required field that reaches the end of that list is `ICEBERG_BAD_DATA`.
 //! There is no name fallback, no ordinal fallback, and no implicit widening
 //! outside the promotions Iceberg actually defines.
@@ -42,6 +43,7 @@ pub(crate) mod mutation_partition;
 mod orc;
 mod orc_scalar;
 pub(crate) mod registration;
+mod sources;
 pub(crate) use mutation_partition::MutationMetadataSchema;
 pub(super) use orc::{admit_orc_columns, orc_file_schema};
 
@@ -65,8 +67,7 @@ use crate::file_reader::field_identity::{
 };
 use crate::file_reader::variant::collapse_variant_struct_to_largebinary;
 use crate::iceberg::spec::{
-    Literal, NameMapping, NestedField, PartitionSpec, PrimitiveType, Schema, Struct, Transform,
-    Type,
+    Literal, NameMapping, NestedField, PartitionSpec, PrimitiveType, Schema, Struct, Type,
 };
 use crate::row_lineage_synth::{
     ICEBERG_FILE_PATH_COL, ICEBERG_LAST_UPDATED_SEQ_COL,
@@ -77,6 +78,7 @@ use crate::row_lineage_synth::{
 use crate::schema_mapping::{field_id_for_arrow_field, sql_read_schema_from_iceberg};
 
 use adaptation::{AdaptationError, FieldAdaptation};
+use sources::FieldSources;
 
 use super::column_handle::{IcebergColumnHandle, corrupt, invalid, parse_type, unsupported};
 
@@ -338,6 +340,7 @@ pub struct IcebergSchemaBinding {
     reader_schema: SchemaRef,
     input: BindingInput,
     physical: HashMap<i32, BoundPhysicalRoot>,
+    default_structs: HashMap<i32, FieldAdaptation>,
     projected_dereferences: Vec<Vec<usize>>,
 }
 
@@ -491,6 +494,12 @@ impl IcebergSchemaBinding {
                 .iter()
                 .map(|slots| slots.capacity() * size_of::<usize>())
                 .sum::<usize>()
+            + self.default_structs.capacity() * size_of::<(i32, FieldAdaptation)>()
+            + self
+                .default_structs
+                .values()
+                .map(FieldAdaptation::retained_heap_bytes)
+                .sum::<usize>()
             + self.physical.capacity() * size_of::<(i32, BoundPhysicalRoot)>()
             + self
                 .physical
@@ -568,6 +577,7 @@ impl IcebergSchemaBinding {
         } else {
             batch
         };
+        let mut defaults = HashMap::new();
         let mut materialized_roots = vec![None; self.root_projection.len()];
 
         let mut columns = Vec::with_capacity(self.columns.len());
@@ -577,7 +587,11 @@ impl IcebergSchemaBinding {
             .zip(&self.projected_dereferences)
             .enumerate()
         {
-            let constant = output_columns.is_some_and(|count| ordinal < count)
+            let constant = source_rows != 0
+                && !self
+                    .default_structs
+                    .contains_key(&bound.handle.base_field_id())
+                && output_columns.is_some_and(|count| ordinal < count)
                 && matches!(
                     &bound.source,
                     IcebergColumnSource::IdentityPartitionConstant(_)
@@ -621,6 +635,21 @@ impl IcebergSchemaBinding {
                         ));
                     };
                     mutation_partition::materialize(values, fields, row_count)?
+                }
+                IcebergColumnSource::InitialDefault(field)
+                    if self.default_structs.contains_key(&field.id) =>
+                {
+                    let value = match defaults.entry(field.id) {
+                        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            entry.insert(self.default_structs[&field.id].materialize_default(
+                                source_rows,
+                                facts.path,
+                                check_active,
+                            )?)
+                        }
+                    };
+                    dereference_struct_path(value, dereference)?
                 }
                 IcebergColumnSource::InitialDefault(field) => {
                     materialize_initial_default(field, bound.target.data_type(), row_count)
@@ -737,14 +766,12 @@ fn bind_columns(
         )?;
         (coverage, resolved)
     };
-    let physical = PhysicalIndex::build(request.file_schema)?;
-    let mapped_physical = (!Arc::ptr_eq(&resolved_schema, request.file_schema))
-        .then(|| PhysicalIndex::build(&resolved_schema))
-        .transpose()?;
-    let resolved_index = mapped_physical.as_ref().unwrap_or(&physical);
-
+    // IDs in the resolved tree are either all original or all mapped.
+    // Keep that distinction when comparing an occupied slot to an identity.
+    let resolved_index = PhysicalIndex::build(&resolved_schema)?;
     let read_schema = annotated_read_schema(request.table_schema)?;
-    let identity_partitions = identity_partition_values(
+    let sources = FieldSources::new(
+        coverage,
         request.partition_spec,
         request.partition_values,
         request.table_schema,
@@ -776,8 +803,9 @@ fn bind_columns(
                 handle,
                 &read_schema,
                 request.table_schema,
-                (input, &physical, mapped_physical.as_ref()),
-                &identity_partitions,
+                input,
+                &resolved_index,
+                &sources,
                 stored_row_lineage,
             )?
         };
@@ -822,11 +850,13 @@ fn bind_columns(
     if matches!(input, BindingInput::Orc) {
         orc::admit_projection(&reader_schema)?;
     }
-    let bind_field = match input {
-        BindingInput::Canonical => FieldAdaptation::bind,
-        BindingInput::ParquetDecoder => FieldAdaptation::bind_for_scan,
-        BindingInput::Orc => FieldAdaptation::bind_orc,
+    let context = adaptation::BindingContext {
+        table_schema: request.table_schema,
+        version: request.table_version,
+        sources: Some(&sources),
+        input,
     };
+    let mut default_structs = HashMap::new();
     let mut physical = HashMap::new();
     for bound in &columns {
         if let IcebergColumnSource::Physical { base_field_id, .. } = bound.source
@@ -838,14 +868,22 @@ fn bind_columns(
             let slot = root_projection
                 .binary_search(&original_slot)
                 .expect("the projected physical root is present");
-            let adaptation = bind_field(
+            let adaptation = FieldAdaptation::bind_root(
                 Some(resolved_schema.field(original_slot)),
                 &bound.base_target,
-                request.table_schema,
-                request.table_version,
+                context,
             )
             .map_err(AdaptationError::into_read_error)?;
             entry.insert(BoundPhysicalRoot { slot, adaptation });
+        } else if let IcebergColumnSource::InitialDefault(field) = &bound.source
+            && matches!(bound.base_target.data_type(), DataType::Struct(_))
+            && let std::collections::hash_map::Entry::Vacant(entry) =
+                default_structs.entry(field.id)
+        {
+            entry.insert(
+                FieldAdaptation::bind_root(None, &bound.base_target, context)
+                    .map_err(AdaptationError::into_read_error)?,
+            );
         }
     }
 
@@ -854,6 +892,9 @@ fn bind_columns(
         .map(|bound| match &bound.source {
             IcebergColumnSource::Physical { dereference, .. } => {
                 bind_struct_dereference(&bound.base_target, dereference)
+            }
+            IcebergColumnSource::InitialDefault(_) => {
+                bind_struct_dereference(&bound.base_target, bound.handle.field_id_path())
             }
             _ => Ok(Vec::new()),
         })
@@ -867,6 +908,7 @@ fn bind_columns(
         reader_schema,
         input,
         physical,
+        default_structs,
         projected_dereferences,
     })
 }
@@ -1077,8 +1119,9 @@ fn bind_one_column(
     handle: &IcebergColumnHandle,
     read_schema: &SchemaRef,
     table_schema: &Schema,
-    indexes: (BindingInput, &PhysicalIndex, Option<&PhysicalIndex>),
-    identity_partitions: &HashMap<i32, Option<Literal>>,
+    input: BindingInput,
+    resolved_index: &PhysicalIndex,
+    sources: &FieldSources<'_>,
     stored_row_lineage: StoredRowLineageIndices,
 ) -> Result<IcebergBoundColumn, ConnectorError> {
     let base_field_id = handle.base_field_id();
@@ -1105,28 +1148,15 @@ fn bind_one_column(
         None => target,
     };
 
-    // Trino reads an ORC timestamp identity slot even when a physical
-    // value exists. The original partition value can differ near epoch.
-    let (input, physical, mapped_physical) = indexes;
-    let use_identity = matches!(input, BindingInput::Orc)
-        && handle.is_base_column()
-        && matches!(target.data_type(), DataType::Timestamp(_, _))
-        && identity_partitions.contains_key(&base_field_id);
-    if !use_identity && physical.index_of(base_field_id).is_some() {
-        return Ok(IcebergBoundColumn {
-            handle: handle.clone(),
-            target,
-            base_target,
-            source: IcebergColumnSource::Physical {
-                base_field_id,
-                dereference: handle.field_id_path().to_vec(),
-            },
-        });
-    }
-
-    // 2. an identity partition constant.
+    let has_slot = resolved_index.index_of(base_field_id).is_some();
+    // A nested identity cannot bypass its ancestors' validity.
     if handle.is_base_column()
-        && let Some(value) = identity_partitions.get(&base_field_id)
+        && let Some(value) = sources.preferred_identity(
+            base_field_id,
+            has_slot,
+            matches!(input, BindingInput::Orc)
+                && matches!(target.data_type(), DataType::Timestamp(_, _)),
+        )
     {
         return Ok(IcebergBoundColumn {
             handle: handle.clone(),
@@ -1136,10 +1166,7 @@ fn bind_one_column(
         });
     }
 
-    // 3. a legacy name mapping, only for a file that identifies nothing.
-    if let Some(mapped) = mapped_physical
-        && mapped.index_of(base_field_id).is_some()
-    {
+    if has_slot {
         return Ok(IcebergBoundColumn {
             handle: handle.clone(),
             target,
@@ -1151,13 +1178,9 @@ fn bind_one_column(
         });
     }
 
-    // 4. the frozen table schema's initial default.
-    let target_id = handle
-        .field_id_path()
-        .last()
-        .copied()
-        .unwrap_or(base_field_id);
-    if let Some(field) = initial_default_field(table_schema, target_id) {
+    // A missing root controls the entire path, even when the leaf has
+    // its own initial default. A NULL parent never creates a child.
+    if let Some(field) = initial_default_field(table_schema, base_field_id) {
         return Ok(IcebergBoundColumn {
             handle: handle.clone(),
             target,
@@ -1167,7 +1190,7 @@ fn bind_one_column(
     }
 
     // 5. a typed null, for a nullable field only.
-    if handle.nullable() {
+    if base_target.is_nullable() {
         return Ok(IcebergBoundColumn {
             handle: handle.clone(),
             target,
@@ -1409,43 +1432,6 @@ pub(crate) fn dereference_target_field(
         current = Arc::clone(child);
     }
     Ok(current)
-}
-
-fn identity_partition_values(
-    partition_spec: Option<&PartitionSpec>,
-    partition_values: Option<&Struct>,
-    table_schema: &Schema,
-) -> Result<HashMap<i32, Option<Literal>>, ConnectorError> {
-    let (Some(spec), Some(values)) = (partition_spec, partition_values) else {
-        return Ok(HashMap::new());
-    };
-    // The partition struct is positional against the spec's fields; a
-    // mismatched arity would silently shift every constant by one column.
-    if values.iter().len() != spec.fields().len() {
-        return Err(corrupt(format!(
-            "iceberg split carries {} partition values for a spec with {} fields",
-            values.iter().len(),
-            spec.fields().len()
-        )));
-    }
-    let mut result = HashMap::new();
-    for (index, field) in spec.fields().iter().enumerate() {
-        if field.transform != Transform::Identity {
-            continue;
-        }
-        // A partition source that no longer exists cannot be bound to an
-        // output column, so it is dropped rather than guessed at.
-        if table_schema
-            .as_struct()
-            .field_by_id(field.source_id)
-            .is_none()
-        {
-            continue;
-        }
-        let value = values.iter().nth(index).flatten().cloned();
-        result.insert(field.source_id, value);
-    }
-    Ok(result)
 }
 
 fn adapt_array(

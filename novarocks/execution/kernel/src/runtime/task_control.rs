@@ -721,7 +721,6 @@ pub(crate) mod test_support {
             None,
             None,
             None,
-            None,
             Arc::new(RuntimeErrorState::for_task(Arc::new(
                 owner.view(TaskFailurePhase::Execution),
             ))),

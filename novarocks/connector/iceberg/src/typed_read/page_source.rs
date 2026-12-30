@@ -584,7 +584,7 @@ impl ParquetFooterCache {
         let file = access
             .bind_location(path, raw.clone())
             .map_err(map_file_error)?;
-        let Some((uuid, added)) = live.filter(|_| file.file_cache().is_some()) else {
+        let Some((uuid, added)) = live.filter(|_| binding.disk_enabled()) else {
             return Ok(file);
         };
         // A speculative reader may stop polling at any yield. Any other
@@ -653,7 +653,7 @@ impl ParquetFooterCache {
             return Ok(cached.clone());
         }
         let inspection =
-            novarocks_fs::inspect_parquet_metadata_async(file, None, context.clone(), policy)
+            novarocks_fs::inspect_parquet_metadata_async(file, context.clone(), policy)
                 .await
                 .map_err(map_file_error)?;
         Ok(self.lock()?.entry(key).or_insert(inspection).clone())
@@ -841,7 +841,6 @@ pub struct IcebergPageSourceRequest<'a> {
     pub footers: Arc<ParquetFooterCache>,
     pub access_binding: IcebergReadBinding,
     pub context: FileReadContext,
-    pub cache: Option<novarocks_fs::DataCachePolicy>,
     pub budget: ReaderSizing,
     pub reader_options: FileReaderOptions,
     pub parquet_policy: novarocks_fs::ParquetInterpretationPolicy,
@@ -862,7 +861,6 @@ pub(super) struct TableChangesPageSourceRequest<'a> {
     pub(super) footers: Arc<ParquetFooterCache>,
     pub(super) access_binding: IcebergReadBinding,
     pub(super) context: FileReadContext,
-    pub(super) cache: Option<novarocks_fs::DataCachePolicy>,
     pub(super) budget: ReaderSizing,
     pub(super) reader_options: FileReaderOptions,
     pub(super) parquet_policy: novarocks_fs::ParquetInterpretationPolicy,
@@ -920,7 +918,6 @@ pub(super) fn create_table_changes_page_stream(
             footers: request.footers,
             access_binding: request.access_binding,
             context: request.context,
-            cache: request.cache,
             budget: request.budget,
             reader_options: request.reader_options,
             parquet_policy: request.parquet_policy,
@@ -1080,6 +1077,7 @@ fn partition_only_source(
 /// stream can build it in its first poll.
 #[derive(Clone)]
 struct DataFileRange {
+    event_generation: Option<LiveFile>,
     path: Arc<str>,
     start: i64,
     length: i64,
@@ -1091,6 +1089,7 @@ struct DataFileRange {
 impl DataFileRange {
     fn of_split(split: &IcebergSplit) -> Self {
         Self {
+            event_generation: None,
             path: split.path_arc(),
             start: split.start(),
             length: split.length(),
@@ -1102,6 +1101,9 @@ impl DataFileRange {
 
     fn of_event(split: &TableChangesSplit) -> Self {
         Self {
+            event_generation: split
+                .added_snapshot_id()
+                .map(|id| (*split.read_identity().table_uuid().as_bytes(), id)),
             path: split.path_arc(),
             start: split.start(),
             length: split.length(),
@@ -1140,7 +1142,6 @@ struct DataSplitRequest {
     footers: Arc<ParquetFooterCache>,
     access_binding: IcebergReadBinding,
     context: FileReadContext,
-    cache: Option<novarocks_fs::DataCachePolicy>,
     budget: ReaderSizing,
     reader_options: FileReaderOptions,
     parquet_policy: novarocks_fs::ParquetInterpretationPolicy,
@@ -1167,7 +1168,6 @@ impl DataSplitRequest {
             footers: request.footers,
             access_binding: request.access_binding,
             context: request.context,
-            cache: request.cache,
             budget: request.budget,
             reader_options: request.reader_options,
             parquet_policy: request.parquet_policy,
@@ -1218,7 +1218,6 @@ impl DataSplitRequest {
             effective_predicate: admitted.effective_predicate,
             access_binding: self.access_binding,
             context: self.context,
-            cache: self.cache,
             footers: self.footers,
             budget: self.budget,
             reader_options: self.reader_options,
@@ -1259,9 +1258,8 @@ pub(super) struct PreparedInputRequest<'a> {
     pub(super) columns: &'a [IcebergColumnHandle],
     pub(super) delete_mode: &'a DeleteEvaluationMode,
     pub(super) footer: &'a ParquetMetadataInspection,
-    pub(super) access_binding: &'a IcebergReadBinding,
+    pub(super) file: BoundFile,
     pub(super) context: FileReadContext,
-    pub(super) cache: Option<novarocks_fs::DataCachePolicy>,
     pub(super) budget: ReaderSizing,
     pub(super) reader_options: FileReaderOptions,
     pub(super) parquet_policy: novarocks_fs::ParquetInterpretationPolicy,
@@ -1272,6 +1270,8 @@ pub(super) struct PreparedInputRequest<'a> {
 /// Every open of the split and its successor preparation share it, so none of
 /// them binds the columns or judges the static condition again.
 struct SplitReadPlan {
+    // Successor preparation must retain the same authorized, pinned source.
+    file: BoundFile,
     projection: FileProjection,
     predicates: Arc<[ParquetLeafPredicate]>,
     /// Row groups of the split's range that the static condition leaves.
@@ -1280,6 +1280,7 @@ struct SplitReadPlan {
 
 impl SplitReadPlan {
     fn new(
+        file: BoundFile,
         binding: &IcebergSchemaBinding,
         predicate: &TupleDomain<IcebergColumnHandle>,
         footer: &ParquetMetadataInspection,
@@ -1291,6 +1292,7 @@ impl SplitReadPlan {
             .candidate_row_groups(range, &predicates)
             .map_err(map_file_error)?;
         Ok(Self {
+            file,
             projection: FileProjection::RootIndices(binding.root_projection().to_vec()),
             predicates: predicates.into(),
             candidates,
@@ -1300,11 +1302,7 @@ impl SplitReadPlan {
 
 /// How a split's file is reached and read, as input planning needs it.
 struct SplitInputPlanner {
-    access_binding: IcebergReadBinding,
-    path: Arc<str>,
-    file_size: u64,
     range: FileReadRange,
-    cache: Option<novarocks_fs::DataCachePolicy>,
     budget: ReaderSizing,
     reader_options: FileReaderOptions,
     parquet_policy: novarocks_fs::ParquetInterpretationPolicy,
@@ -1315,32 +1313,29 @@ impl SplitInputPlanner {
     fn first_range(
         &self,
         footer: &ParquetMetadataInspection,
-        projection: &FileProjection,
+        read: &SplitReadPlan,
         row_groups: &[u32],
         context: FileReadContext,
     ) -> Result<Option<PlannedInput>, ConnectorError> {
         // A small file is retained whole when its footer is read. A second
         // speculative range would duplicate that work.
-        if row_groups.is_empty() || self.file_size <= novarocks_fs::SMALL_FILE_PROBE_MAX_BYTES {
+        if row_groups.is_empty()
+            || read.file.identity().file_size() <= novarocks_fs::SMALL_FILE_PROBE_MAX_BYTES
+        {
             return Ok(None);
         }
-        let file = self
-            .access_binding
-            .resolve_access(&self.path)?
-            .bind_location(&*self.path, footer.identity().clone())
-            .map_err(map_file_error)?;
+        let file = read.file.clone();
         // The live filter can still change what is read, so plan whole column
         // ranges and leave exact pages to the reader that opens.
         let request = FileReadRequest {
             file: file.clone(),
             format: novarocks_fs::FileFormat::Parquet(self.parquet_policy),
             range: self.range,
-            projection: projection.clone(),
+            projection: read.projection.clone(),
             sizing: self.budget,
             predicates: Arc::new([]),
             row_groups: Some(row_groups.iter().map(|&ordinal| ordinal as usize).collect()),
             options: self.reader_options,
-            cache: self.cache.clone(),
             prepared_input: None,
             context,
         };
@@ -1366,9 +1361,8 @@ pub(super) fn plan_iceberg_prepared_input(
         columns,
         delete_mode,
         footer,
-        access_binding,
+        file,
         context,
-        cache,
         budget,
         reader_options,
         parquet_policy,
@@ -1401,12 +1395,6 @@ pub(super) fn plan_iceberg_prepared_input(
     {
         return Ok(None);
     }
-    let file_size = u64::try_from(split.file_size()).map_err(|_| {
-        corrupt(format!(
-            "iceberg data file {} declares a negative size",
-            split.path()
-        ))
-    })?;
     let layout = ScanLayout::new(columns.to_vec(), &verified.hidden);
     let binding = bind_scan_columns(IcebergSchemaBindingRequest {
         table_version: relation.table_version,
@@ -1418,18 +1406,14 @@ pub(super) fn plan_iceberg_prepared_input(
         columns: layout.handles(),
     })?;
     let range = file_read_range(split.start(), split.length(), split.is_whole_file())?;
-    let read = SplitReadPlan::new(&binding, &relation.effective_predicate, footer, range)?;
+    let read = SplitReadPlan::new(file, &binding, &relation.effective_predicate, footer, range)?;
     let planner = SplitInputPlanner {
-        access_binding: access_binding.clone(),
-        path: split.path().into(),
-        file_size,
         range,
-        cache,
         budget,
         reader_options,
         parquet_policy,
     };
-    planner.first_range(footer, &read.projection, &read.candidates, context)
+    planner.first_range(footer, &read, &read.candidates, context)
 }
 
 fn file_read_range(
@@ -1802,7 +1786,6 @@ pub struct IcebergDataPageSource {
     effective_predicate: TupleDomain<IcebergColumnHandle>,
     access_binding: IcebergReadBinding,
     context: FileReadContext,
-    cache: Option<novarocks_fs::DataCachePolicy>,
     footers: Arc<ParquetFooterCache>,
     budget: ReaderSizing,
     reader_options: FileReaderOptions,
@@ -1847,12 +1830,8 @@ impl IcebergDataPageSource {
         let live = self
             .snapshot
             .as_ref()
-            .filter(|_| {
-                self.cache
-                    .as_ref()
-                    .is_some_and(novarocks_fs::DataCachePolicy::datacache_requested)
-            })
-            .and_then(|s| live_file(&s.domains, &s.split));
+            .and_then(|s| live_file(&s.domains, &s.split))
+            .or(self.file.event_generation);
         let file = self
             .footers
             .bind_data(
@@ -1872,9 +1851,9 @@ impl IcebergDataPageSource {
         }
         let footer = self
             .footers
-            .bound_footer(file, &self.context, self.parquet_policy)
+            .bound_footer(file.clone(), &self.context, self.parquet_policy)
             .await?;
-        self.open_with_footer(footer)
+        self.open_with_footer(file, footer)
     }
 
     fn file_size(&self) -> Result<u64, ConnectorError> {
@@ -1889,6 +1868,7 @@ impl IcebergDataPageSource {
     /// Judges and binds the split against its footer; no I/O.
     fn open_with_footer(
         &mut self,
+        file: BoundFile,
         footer: ParquetMetadataInspection,
     ) -> Result<(), ConnectorError> {
         let checks = self.layout.predicate_checks(&self.effective_predicate)?;
@@ -1923,6 +1903,7 @@ impl IcebergDataPageSource {
             .map_err(map_file_error)?;
 
         let read = Arc::new(SplitReadPlan::new(
+            file,
             &binding,
             &self.effective_predicate,
             &footer,
@@ -2277,7 +2258,6 @@ impl IcebergDataPageSource {
                     .collect()
             }),
             options: self.reader_options,
-            cache: self.cache.clone(),
             prepared_input: self.input_for_next_open(file_size),
             context: self.context.clone(),
         })
@@ -2346,17 +2326,13 @@ impl IcebergDataPageSource {
                 return Ok(ConnectorPreparationProgress::Deferred);
             };
             let input = SplitInputPlanner {
-                access_binding: self.access_binding.clone(),
-                path: self.file.path().into(),
-                file_size: self.file_size()?,
                 range: self.file.read_range()?,
-                cache: self.cache.clone(),
                 budget: self.budget,
                 reader_options: self.reader_options,
                 parquet_policy: self.parquet_policy,
             };
             let planner = Arc::new(move |context: FileReadContext| {
-                input.first_range(&footer, &read.projection, &[next_ordinal], context)
+                input.first_range(&footer, &read, &[next_ordinal], context)
             });
             let Some(candidate) = PreparedRangeCandidate::new(self.context.clone(), planner) else {
                 return Ok(ConnectorPreparationProgress::Deferred);
@@ -2776,8 +2752,6 @@ fn file_metrics_saturating_add(
         batches_delivered: left
             .batches_delivered
             .saturating_add(right.batches_delivered),
-        cache_hits: left.cache_hits.saturating_add(right.cache_hits),
-        cache_misses: left.cache_misses.saturating_add(right.cache_misses),
         io_time_ns: left.io_time_ns.saturating_add(right.io_time_ns),
         decode_time_ns: left.decode_time_ns.saturating_add(right.decode_time_ns),
         row_groups_read: left.row_groups_read.saturating_add(right.row_groups_read),
@@ -2811,8 +2785,6 @@ fn page_source_file_metrics(metrics: novarocks_fs::FileMetricsSnapshot) -> PageS
         read_requests: metrics.read_requests,
         rows_decoded: metrics.rows_decoded,
         batches_delivered: metrics.batches_delivered,
-        cache_hits: metrics.cache_hits,
-        cache_misses: metrics.cache_misses,
         io_time_ns: metrics.io_time_ns,
         decode_time_ns: metrics.decode_time_ns,
         row_groups_read: metrics.row_groups_read,

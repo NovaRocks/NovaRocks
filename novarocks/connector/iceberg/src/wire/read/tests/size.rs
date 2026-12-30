@@ -142,6 +142,7 @@ fn delete(index: i32, fields: i32, partition_data_json: String) -> IcebergDelete
         format: IcebergFileFormat::Parquet,
         record_count: 1,
         file_size_in_bytes: 32,
+        added_snapshot_id: Some(i64::MAX),
         equality_field_ids: (1..=fields).collect(),
         row_position_lower_bound: None,
         row_position_upper_bound: None,
@@ -168,6 +169,7 @@ fn packed_equality_fields_exceed_one_million_items_and_preserve_each_id() {
     assert_eq!(split.deletes().len(), 200);
     for (index, item) in split.deletes().iter().enumerate() {
         let item = item.unwrap();
+        assert_eq!(item.added_snapshot_id(), Some(i64::MAX));
         assert!(item.equality_field_ids().iter().copied().eq(1..=5001));
         assert!(item.path().ends_with(&format!("delete-{index}.parquet")));
     }
@@ -299,6 +301,7 @@ fn ordinary_split_and_manifest_preserve_large_schema_and_partition_json() {
     else {
         panic!("manifest split")
     };
+    assert_eq!(split.added_snapshot_id(), Some(11));
     assert_eq!(split.manifest_partition_spec_json(), spec_json);
     assert_eq!(
         split.manifest_schema_json(),
@@ -346,10 +349,28 @@ fn change_window_both_domains_and_column_comment_keep_the_large_schema() {
 }
 
 #[test]
+fn same_delete_uri_preserves_independent_generations_and_absent_evidence() {
+    let mut raw = delete(1, 1, partition_json()).to_proto();
+    for id in [None, Some(0), Some(7), Some(12)] {
+        raw.added_snapshot_id = id;
+        let descriptor = IcebergDeleteFile::from_proto(&raw).unwrap();
+        let (IcebergReadSplit::Data(split), _) =
+            read_split(data(vec![descriptor], partition_json()))
+        else {
+            panic!("data split")
+        };
+        let decoded = split.deletes().iter().next().unwrap().unwrap();
+        assert_eq!(decoded.path(), raw.path);
+        assert_eq!(decoded.added_snapshot_id(), id);
+        assert_eq!(decoded.to_proto().encoded_len(), raw.encode_to_vec().len());
+    }
+}
+
+#[test]
 fn complete_window_preserves_long_delete_fields_and_rejects_conflicting_to() {
     let partition = format!("{}{}", partition_json(), " ".repeat(16_384));
     let target = format!("s3://warehouse/{}", "x".repeat(8192));
-    let make_delete = |path: &str| {
+    let make_delete = |path: &str, added_snapshot_id| {
         IcebergDeleteFile::try_new(IcebergDeleteFileParams {
             partition_spec_id: 0,
             partition_data_json: partition.clone(),
@@ -358,6 +379,7 @@ fn complete_window_preserves_long_delete_fields_and_rejects_conflicting_to() {
             format: IcebergFileFormat::Parquet,
             record_count: 1,
             file_size_in_bytes: 32,
+            added_snapshot_id,
             equality_field_ids: vec![],
             row_position_lower_bound: None,
             row_position_upper_bound: None,
@@ -369,8 +391,8 @@ fn complete_window_preserves_long_delete_fields_and_rejects_conflicting_to() {
         })
         .unwrap()
     };
-    let from = make_delete("from.parquet");
-    let to = make_delete("next.parquet");
+    let from = make_delete("from.parquet", Some(7));
+    let to = make_delete("next.parquet", Some(12));
     let IcebergReadSplit::Data(data) = data(vec![to.clone()], partition_json()) else {
         unreachable!()
     };

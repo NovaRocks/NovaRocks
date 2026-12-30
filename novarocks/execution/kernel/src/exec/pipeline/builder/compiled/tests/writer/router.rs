@@ -622,7 +622,6 @@ fn run_source(fixture: Arc<Fixture>, rows: &[i64], from_exchange: bool, dop: usi
         }),
         None,
         None,
-        None,
         Some(fixture.runtime.clone()),
         baseline.error_state().clone(),
     ));

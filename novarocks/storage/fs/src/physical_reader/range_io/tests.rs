@@ -21,38 +21,15 @@ use super::super::chunk_reader::ReaderMetrics;
 use super::*;
 use crate::range_service::GateSpawner;
 use crate::{
-    CacheOptions, DataCachePolicy, FileCache, FileCacheScope, FileCancellation, FileIdentity,
-    FileIoRuntime, FileIoSpawner, FileRangeScope, FileRangeService, FileReadContext,
-    FsAccessResolver, PreparedFileInput, TokioFileIoRuntime, TokioFileIoSpawner,
+    FileCancellation, FileIdentity, FileIoRuntime, FileIoSpawner, FileRangeScope, FileRangeService,
+    FileReadContext, FsAccessResolver, PreparedFileInput, TokioFileIoRuntime, TokioFileIoSpawner,
 };
 use bytes::BytesMut;
 use novarocks_connector_api::connector::ConnectorIoBytes;
 use novarocks_connector_types::StorageAccessDomainId;
-use std::num::NonZeroU64;
+
 use std::sync::Arc;
 use tokio::runtime::Handle;
-
-fn range_cache() -> (Arc<FileCache>, DataCachePolicy) {
-    struct InlineScope;
-    impl FileCacheScope for InlineScope {
-        fn run(&self, step: &mut dyn FnMut()) {
-            step();
-        }
-    }
-    let cache = FileCache::new(NonZeroU64::new(4096).unwrap(), Arc::new(InlineScope));
-    let policy = DataCachePolicy::external(CacheOptions {
-        enable_scan_datacache: true,
-        enable_populate_datacache: true,
-        enable_datacache_async_populate_mode: false,
-        enable_datacache_io_adaptor: false,
-        enable_cache_select: false,
-        datacache_evict_probability: 100,
-        datacache_priority: 0,
-        datacache_ttl_seconds: 0,
-        datacache_sharing_work_period: None,
-    });
-    (cache, policy)
-}
 
 #[test]
 fn merges_nearby_ranges_within_limit_and_preserves_membership() {
@@ -126,10 +103,8 @@ fn merged_backing_returns_exact_bytes_in_original_request_order() {
     let directory = tempfile::tempdir().expect("temporary directory");
     let path = directory.path().join("ranges.bin");
     std::fs::write(&path, b"abcdefghijklmnopqrst").expect("write fixture");
-    let (cache, policy) = range_cache();
     let physical = ConnectorIoBytes::default();
     let access = FsAccessResolver::new()
-        .with_file_cache(cache.clone())
         .resolve_location(
             StorageAccessDomainId::from_bytes([17; 32]),
             path.to_string_lossy(),
@@ -159,7 +134,7 @@ fn merged_backing_returns_exact_bytes_in_original_request_order() {
         range: None,
     };
     let metrics = Arc::new(ReaderMetrics::default());
-    let reader = BoundChunkReader::new(file, context, Some(policy), Arc::clone(&metrics));
+    let reader = BoundChunkReader::new(file, context, Arc::clone(&metrics));
     assert_eq!(reader.range_concurrency().get(), 1);
     let ranges = vec![14..20, 0..10, 5..15, 0..10];
     let bytes = read_decoder_ranges(&reader, &ranges, FileReaderOptions::default())
@@ -182,14 +157,10 @@ fn merged_backing_returns_exact_bytes_in_original_request_order() {
         .unwrap();
     assert_eq!(awaited, bytes);
     let snapshot = metrics.snapshot();
-    assert_eq!(snapshot.read_requests, 2);
-    assert_eq!(snapshot.bytes_read, 40);
-    assert_eq!((snapshot.cache_hits, snapshot.cache_misses), (0, 2));
-    assert_eq!(cache.indexed_bytes(), 0);
+    assert_eq!(snapshot.read_requests, 1);
+    assert_eq!(snapshot.bytes_read, 20);
 
-    // An uncached footer probe installs the shared scan-local buffer.
-    let footer = reader.without_cache();
-    assert_eq!(footer.read_bytes(16, 4).unwrap(), b"qrst"[..]);
+    assert_eq!(reader.read_bytes(16, 4).unwrap(), b"qrst"[..]);
     std::fs::remove_file(path).unwrap();
     assert_eq!(reader.read_bytes(5, 4).unwrap(), b"fghi"[..]);
     assert_eq!(
@@ -197,11 +168,9 @@ fn merged_backing_returns_exact_bytes_in_original_request_order() {
         b"abc"[..]
     );
     let snapshot = metrics.snapshot();
-    assert_eq!(snapshot.read_requests, 3);
-    assert_eq!(snapshot.bytes_read, 60);
-    assert_eq!(physical.snapshot(), Some(60));
-    assert_eq!((snapshot.cache_hits, snapshot.cache_misses), (0, 2));
-    assert_eq!(cache.indexed_bytes(), 0);
+    assert_eq!(snapshot.read_requests, 1);
+    assert_eq!(snapshot.bytes_read, 20);
+    assert_eq!(physical.snapshot(), Some(20));
 }
 
 #[test]
@@ -225,9 +194,7 @@ fn prepared_full_hit_needs_no_file_read_and_preserves_backing_capacity() {
     std::fs::write(&path, b"abcdefghijkl").expect("fixture");
     let task_bytes = novarocks_connector_api::connector::ConnectorIoBytes::default();
     let scan_bytes = task_bytes.child();
-    let (cache, policy) = range_cache();
     let access = FsAccessResolver::new()
-        .with_file_cache(cache.clone())
         .resolve_location(
             StorageAccessDomainId::from_bytes([17; 32]),
             path.to_string_lossy(),
@@ -274,7 +241,6 @@ fn prepared_full_hit_needs_no_file_read_and_preserves_backing_capacity() {
                 Default::default(),
             )),
         },
-        Some(policy),
         Arc::clone(&metrics),
     )
     .with_prepared_input(Some(prepared))
@@ -284,13 +250,7 @@ fn prepared_full_hit_needs_no_file_read_and_preserves_backing_capacity() {
         reader.read_bytes(3, 5).expect("covered bytes"),
         b"defgh"[..]
     );
-    assert_eq!(
-        reader.without_cache().read_bytes(3, 5).unwrap(),
-        b"defgh"[..]
-    );
-    assert_eq!(metrics.snapshot().cache_hits, 0);
-    assert_eq!(metrics.snapshot().cache_misses, 0);
-    assert_eq!(cache.indexed_bytes(), 0);
+    assert_eq!(reader.read_bytes(3, 5).unwrap(), b"defgh"[..]);
     assert_eq!(metrics.snapshot().read_requests, 0);
     assert_eq!(metrics.snapshot().bytes_read, 0);
     assert_eq!(scan_bytes.snapshot(), Some(0));
@@ -306,9 +266,7 @@ fn prepared_partial_hit_fills_only_missing_spans() {
     let external = ConnectorIoBytes::default();
     let cached = ConnectorIoBytes::default();
     let scan_bytes = task_bytes.child_with_read_sources(cached.clone(), external.clone());
-    let (cache, policy) = range_cache();
     let access = FsAccessResolver::new()
-        .with_file_cache(cache.clone())
         .resolve_location(
             StorageAccessDomainId::from_bytes([17; 32]),
             path.to_string_lossy(),
@@ -364,7 +322,6 @@ fn prepared_partial_hit_fills_only_missing_spans() {
                 Default::default(),
             )),
         },
-        Some(policy),
         Arc::clone(&metrics),
     )
     .with_prepared_input(Some(
@@ -376,25 +333,14 @@ fn prepared_partial_hit_fills_only_missing_spans() {
         b"abcdefghijkl"[..]
     );
     let snapshot = metrics.snapshot();
-    assert_eq!((snapshot.cache_hits, snapshot.cache_misses), (0, 1));
     assert_eq!(snapshot.read_requests, 1);
-    assert!(cache.indexed_bytes() >= 12);
     assert_eq!(task_bytes.snapshot(), Some(12));
     assert_eq!(external.snapshot(), Some(12));
     assert_eq!(cached.snapshot(), Some(0));
-    let hot = runtime.block_on(reader.read_bytes_async(0, 12)).unwrap();
-    assert_eq!(hot, b"abcdefghijkl"[..]);
-    assert_eq!(cache.lookup(&file, 0, 12).unwrap().as_ptr(), hot.as_ptr());
     assert_eq!(reader.read_bytes(4, 4).unwrap(), b"efgh"[..]);
-    let snapshot = metrics.snapshot();
-    assert_eq!((snapshot.cache_hits, snapshot.cache_misses), (1, 1));
-    assert_eq!(snapshot.read_requests, 1);
     assert_eq!(snapshot.bytes_read, 8);
     assert_eq!(snapshot.partial_prefetch_copy_bytes, 4);
-    assert_eq!(scan_bytes.snapshot(), Some(20));
-    assert_eq!(task_bytes.snapshot(), Some(20));
-    assert_eq!(external.snapshot(), Some(12));
-    assert_eq!(cached.snapshot(), Some(8));
+    assert_eq!(scan_bytes.snapshot(), Some(12));
 }
 
 // Six decoder ranges coalesce into five cold groups. The prepared middle of
@@ -432,13 +378,14 @@ impl ColdReader {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("ranges.bin");
         std::fs::write(&path, INPUT).unwrap();
-        let identity = FileIdentity::new(path.to_string_lossy(), INPUT.len() as u64, None)
-            .with_generation(crate::FileGeneration::immutable([1; 16], 41));
+        let identity = FileIdentity::new(
+            path.to_string_lossy(),
+            crate::SMALL_FILE_PROBE_MAX_BYTES + 1,
+            None,
+        )
+        .with_generation(crate::FileGeneration::immutable([1; 16], 41));
         let physical_bytes = ConnectorIoBytes::default();
-        // An empty exact-range cache also bypasses whole-small-file probing.
-        let (cache, policy) = range_cache();
         let file = FsAccessResolver::new()
-            .with_file_cache(cache)
             .resolve_location(
                 StorageAccessDomainId::from_bytes([17; 32]),
                 path.to_string_lossy(),
@@ -464,7 +411,6 @@ impl ColdReader {
                     Default::default(),
                 )),
             },
-            Some(policy),
             metrics.clone(),
         )
         .with_prepared_input(Some(prepared))
@@ -483,7 +429,6 @@ impl ColdReader {
             assert_eq!(bytes, INPUT[range.start as usize..range.end as usize]);
         }
         let metrics = self.metrics.snapshot();
-        assert_eq!((metrics.cache_hits, metrics.cache_misses), (0, 5));
         assert_eq!(metrics.read_requests, 5);
         assert_eq!(metrics.partial_prefetch_copy_bytes, 4);
         assert_eq!(metrics.bytes_read, 12);
@@ -505,9 +450,6 @@ async fn decoder_group_limit_and_source_segment_limit_are_independent() {
         );
         tokio::pin!(read);
         assert!(futures::poll!(&mut read).is_pending());
-        // No segment has exited. Each cold group has exactly one cache miss,
-        // including groups already waiting for a physical slot.
-        assert_eq!(cold.metrics.snapshot().cache_misses, groups as u64);
         assert_eq!(gate.started(), segments);
         gate.release(6);
         cold.check_read(read.await.unwrap());
@@ -533,9 +475,6 @@ async fn two_readers_share_the_source_window_and_other_sources_share_the_process
         assert_eq!(gate.started(), 2);
         assert!(futures::poll!(&mut c).is_pending());
         assert_eq!(gate.started(), process);
-        for cold in [&first, &second, &other] {
-            assert_eq!(cold.metrics.snapshot().cache_misses, 4);
-        }
         gate.release(18);
         let (a, b, c) = futures::join!(a, b, c);
         first.check_read(a.unwrap());
@@ -553,7 +492,6 @@ async fn decoder_reports_first_failure_and_stops_siblings_before_physical_exit()
     let read = read_decoder_ranges_async(&cold.reader, &RANGES, options());
     tokio::pin!(read);
     assert!(futures::poll!(&mut read).is_pending());
-    assert_eq!(cold.metrics.snapshot().cache_misses, 4);
     assert_eq!(gate.started(), 1);
     std::fs::remove_file(cold.directory.path().join("ranges.bin")).unwrap();
     gate.release(1);

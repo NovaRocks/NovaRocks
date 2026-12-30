@@ -317,7 +317,6 @@ pub mod test_support {
             &self,
             request: &novarocks_connector_api::connector::ConnectorRequestContext,
             _: novarocks_connector_api::connector::ConnectorExecutionResources,
-            _: novarocks_connector_api::connector::read_stack::ConnectorPageSourceProviderOptions,
         ) -> Result<
             std::sync::Arc<
                 dyn novarocks_connector_api::connector::read_stack::ConnectorPageSourceProvider,

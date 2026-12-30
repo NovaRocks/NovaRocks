@@ -116,22 +116,10 @@ fn query_options() -> novarocks::QueryOptions {
         query_memory_limit_per_node_bytes: Some(512 << 20),
         runtime_filter_scan_wait_time_ms: Some(1500),
         runtime_filter_wait_timeout_ms: Some(3000),
-
-        enable_scan_datacache: true,
-        enable_populate_datacache: true,
-        enable_datacache_async_populate_mode: true,
-        enable_datacache_io_adaptor: true,
-        enable_cache_select: true,
-        datacache_evict_probability: Some(75),
-        datacache_priority: 2,
-        datacache_ttl_seconds: 3600,
-        datacache_sharing_work_period: 10,
         runtime_profile_report_interval: 7,
         enable_join_runtime_bitset_filter: Some(true),
         global_runtime_filter_build_max_size: 1 << 20,
         orc_use_column_names: true,
-        enable_file_metacache: true,
-        enable_file_pagecache: true,
     }
 }
 
@@ -153,15 +141,18 @@ fn query_options_runtime_consumed_fields_use_tags() {
 
     assert_eq!(
         fields,
-        (1..=34)
-            .filter(|tag| ![1, 2, 4, 5, 6, 9, 10, 11, 12, 22, 29, 32].contains(tag))
-            .collect::<Vec<_>>(),
+        [3, 7, 8, 23, 24, 25, 26, 30, 31, 33, 34],
         "QueryOptions must preserve the RPC tags and skip retired fields"
     );
     let pool = prost_reflect::DescriptorPool::decode(novarocks_proto::FILE_DESCRIPTOR_SET).unwrap();
     let options = pool.get_message_by_name("novarocks.QueryOptions").unwrap();
-    assert!(options.reserved_ranges().any(|range| range.contains(&9)));
-    assert!(options.reserved_ranges().any(|range| range.contains(&32)));
+    for tag in 1..=34 {
+        assert_eq!(
+            options.reserved_ranges().any(|range| range.contains(&tag)),
+            !fields.contains(&tag),
+            "unexpected reservation for QueryOptions tag {tag}"
+        );
+    }
     assert!(
         options
             .reserved_names()

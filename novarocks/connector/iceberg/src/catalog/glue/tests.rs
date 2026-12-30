@@ -269,3 +269,64 @@ async fn drop_requires_positive_classification_and_an_acknowledged_delete() {
         2
     );
 }
+
+#[test]
+fn iceberg_defaults_to_skipping_glue_archives() {
+    for (value, expected) in [(None, true), (Some("false"), false), (Some("true"), true)] {
+        let config = prepare_glue_deployment_configuration(|key| {
+            if key == "hive.metastore.glue.skip-archive" {
+                value.map(|value| IcebergDeploymentText {
+                    value,
+                    sensitive: false,
+                })
+            } else {
+                None
+            }
+        })
+        .unwrap();
+        assert_eq!(config.glue.unwrap().skip_archive, expected);
+    }
+}
+
+#[tokio::test]
+async fn conditional_replays_keep_the_original_version_and_earlier_uncertainty() {
+    let server = TestServer::start(Script::new().on_sequence(
+        "POST",
+        "/",
+        vec![
+            Reply::CloseAfterRequest,
+            Reply::json(400, &json!({"__type":"ConcurrentModificationException"})),
+            Reply::json(400, &json!({"__type":"AccessDeniedException"})),
+        ],
+    ));
+    let client = install(&server, "10").await.unwrap();
+    let input = aws_sdk_glue::types::TableInput::builder()
+        .name("orders")
+        .parameters("metadata_location", "s3://test/metadata/v2.metadata.json")
+        .build()
+        .unwrap();
+    let call = || {
+        client
+            .sdk
+            .update_table()
+            .set_catalog_id(client.catalog_id())
+            .database_name("db")
+            .table_input(input.clone())
+            .version_id("41")
+            .skip_archive(false)
+            .send()
+    };
+    let conflict = client.conditional(call).await.unwrap_err();
+    assert!(conflict.uncertain);
+    assert_eq!(conflict.code, "ConcurrentModificationException");
+    let calls = server.requests();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].body, calls[1].body);
+    let doc: serde_json::Value = serde_json::from_slice(&calls[1].body).unwrap();
+    assert_eq!(doc["VersionId"], "41");
+    assert_eq!(doc["SkipArchive"], false);
+    let denied = client.conditional(call).await.unwrap_err();
+    assert!(!denied.uncertain);
+    assert_eq!(denied.code, "AccessDeniedException");
+    assert_eq!(server.requests().len(), 3);
+}

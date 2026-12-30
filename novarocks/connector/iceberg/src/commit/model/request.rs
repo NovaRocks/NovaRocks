@@ -99,9 +99,20 @@ impl FrozenBaseFacts {
     }
 }
 
+/// Native state belongs to one attempt and never enters the REST request.
+#[derive(Debug)]
+pub(crate) struct GlueCommit {
+    pub baseline: Arc<crate::catalog::glue::GlueBaseline>,
+    pub metadata: Arc<TableMetadata>,
+    pub location: String,
+    pub expired: Vec<String>,
+}
+
 /// Deliberately not Clone: one owner accepts the complete request and sends it once.
 #[derive(Debug)]
 pub struct FrozenRequest {
+    pub(crate) glue: Option<GlueCommit>,
+    pub(crate) create_metadata: Option<(Arc<TableMetadata>, String)>,
     parts: FrozenRequestParts,
     base_facts: Option<FrozenBaseFacts>,
 }
@@ -286,7 +297,12 @@ impl FrozenRequest {
             }
             BaseIdentity::Existing { .. } => None,
         };
-        Ok(Self { parts, base_facts })
+        Ok(Self {
+            parts,
+            base_facts,
+            glue: None,
+            create_metadata: None,
+        })
     }
     pub fn with_base_facts(mut self, metadata: &TableMetadata) -> Result<Self> {
         let uuid = match &self.parts.base {

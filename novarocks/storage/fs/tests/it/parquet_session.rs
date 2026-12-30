@@ -128,7 +128,6 @@ fn inspection_reuses_footer_across_row_group_runs_and_preserves_positions() {
     );
     let inspection = inspect_parquet_metadata(
         fixture.file.clone(),
-        None,
         request.context.clone(),
         novarocks_fs::ParquetInterpretationPolicy::UseArrowHint,
     )
@@ -178,7 +177,6 @@ fn small_file_probe_serves_footer_and_later_runs_from_one_file_read() {
     let before = fixture.io.block_on_bytes_calls();
     let inspection = inspect_parquet_metadata(
         fixture.file.clone(),
-        None,
         request.context,
         novarocks_fs::ParquetInterpretationPolicy::UseArrowHint,
     )
@@ -203,8 +201,6 @@ fn small_file_probe_serves_footer_and_later_runs_from_one_file_read() {
                 .sum::<usize>(),
             4
         );
-        let metrics = reader.metrics_snapshot();
-        assert_eq!((metrics.cache_hits, metrics.cache_misses), (0, 0));
     }
     assert_eq!(
         fixture.io.block_on_bytes_calls() - before,
@@ -224,7 +220,6 @@ fn inspection_rejects_different_file_identity() {
     );
     let inspection = inspect_parquet_metadata(
         fixture.file.clone(),
-        None,
         request.context.clone(),
         novarocks_fs::ParquetInterpretationPolicy::UseArrowHint,
     )
@@ -314,7 +309,6 @@ fn metadata_only_plan_uses_projected_column_range_without_decoder() {
     request.options.coalesce_reads = false;
     let inspection = inspect_parquet_metadata(
         fixture.file.clone(),
-        None,
         request.context.clone(),
         novarocks_fs::ParquetInterpretationPolicy::UseArrowHint,
     )
@@ -352,7 +346,6 @@ fn push_decoder_preserves_values_and_absolute_positions_across_disjoint_groups()
     .into();
     let inspection = inspect_parquet_metadata(
         fixture.file.clone(),
-        None,
         request.context.clone(),
         novarocks_fs::ParquetInterpretationPolicy::UseArrowHint,
     )

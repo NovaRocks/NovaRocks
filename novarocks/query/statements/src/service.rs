@@ -143,11 +143,6 @@ pub fn query_options_from_session_settings(settings: &SessionExecutionSettings) 
         coordinator_task_concurrency: settings.coordinator_task_concurrency(),
         runtime_filter_scan_wait_time_ms: settings.runtime_filter_scan_wait_time_ms(),
         runtime_filter_wait_timeout_ms: settings.runtime_filter_wait_timeout_ms(),
-        cache: novarocks_execution_types::query_options::QueryCacheOptions {
-            enable_scan_datacache: settings.enable_scan_datacache(),
-            enable_populate_datacache: settings.enable_populate_datacache(),
-            ..Default::default()
-        },
         ..Default::default()
     }
 }

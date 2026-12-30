@@ -311,18 +311,6 @@ fn update_exchange_counter(counter: &IntCounter, event: &str, value: u64) -> Res
     Ok(())
 }
 
-/// Passive readings from one Worker file cache. Index weight and live service
-/// allocations may be sampled at adjacent instants and must not be added.
-#[derive(Clone, Copy, Debug)]
-pub enum FileCacheSnapshot {
-    Disabled,
-    Enabled {
-        budget_bytes: u64,
-        indexed_bytes: u64,
-        tagged_bytes: i128,
-    },
-}
-
 fn counter<P: Atomic + 'static>(
     registry: &Registry,
     name: &str,
@@ -357,15 +345,13 @@ pub struct WorkerPressureSnapshot {
 #[derive(Clone)]
 pub struct WorkerPressureObservation {
     pub layout: WorkerMemoryLayout,
-    pub cache: Option<novarocks_memory::LaneShards>,
     latest: Arc<Mutex<Option<Arc<WorkerPressureSnapshot>>>>,
 }
 
 impl WorkerPressureObservation {
-    pub fn new(layout: WorkerMemoryLayout, cache: Option<novarocks_memory::LaneShards>) -> Self {
+    pub fn new(layout: WorkerMemoryLayout) -> Self {
         Self {
             layout,
-            cache,
             latest: Arc::default(),
         }
     }
@@ -459,7 +445,7 @@ impl MemoryWaitMetrics {
 }
 
 /// The stage labels refer to recorded inputs. A later scrape of live query
-/// or file cache balances cannot reconstruct the pressure decision.
+/// balances cannot reconstruct the pressure decision.
 struct PressureMetrics {
     sample: IntGaugeVec,
     available: IntGaugeVec,
@@ -481,7 +467,6 @@ impl PressureMetrics {
         for (label, bytes) in [
             ("process", layout.process_bound_bytes()),
             ("headroom", layout.headroom_bytes()),
-            ("cache", layout.cache_budget_bytes()),
             ("pool", layout.pool_capacity_bytes()),
         ] {
             bounds.with_label_values(&[label]).set(gauge_value(bytes));
@@ -564,7 +549,6 @@ impl PressureMetrics {
         };
         self.purge.with_label_values(&[purge]).set(1);
         for (label, bytes) in [
-            ("cache_deduction", decision.cache_deduction_bytes),
             ("previous_target", Some(decision.previous_target_bytes)),
             ("target", decision.target_bytes),
             (
@@ -605,7 +589,6 @@ impl PressureMetrics {
                 "outstanding_growth",
                 sample.outstanding_growth_bytes.map(i128::from),
             ),
-            ("cache_tagged", sample.cache_tagged_bytes),
         ] {
             self.available
                 .with_label_values(&[stage, source])
@@ -630,7 +613,6 @@ pub struct ProcessMemoryObservation {
     /// Supervisor-published Worker decisions. Test fixtures without a supervisor may omit these.
     pub pressure: Option<WorkerPressureObservation>,
     pub memory_pool: Option<Arc<novarocks_memory::LocalMemoryManager>>,
-    pub file_cache: Arc<dyn Fn() -> FileCacheSnapshot + Send + Sync>,
     /// The allocator that serves this process, as a stable label.
     pub allocator: &'static str,
     pub file_system_cache: Option<novarocks_node_management::node_metrics::CacheObservation>,
@@ -675,11 +657,6 @@ struct AttributionGauges {
     pool_capacity: IntGaugeVec,
     pool_accounted: IntGaugeVec,
     pool_residual: IntGaugeVec,
-    file_cache_enabled: IntGaugeVec,
-    file_cache_budget: IntGaugeVec,
-    file_cache_indexed: IntGaugeVec,
-    file_cache_tagged: IntGaugeVec,
-    file_cache_over_budget: IntGaugeVec,
     query_contexts: IntGaugeVec,
     query_accounted: IntGaugeVec,
     metadata: IntGaugeVec,
@@ -798,36 +775,6 @@ impl AttributionGauges {
                 "Reported bytes still live after their memory scopes close.",
                 &[],
             )?,
-            file_cache_enabled: gauge(
-                registry,
-                "novarocks_file_cache_enabled",
-                "Whether this Worker has a file range cache.",
-                &[],
-            )?,
-            file_cache_budget: gauge(
-                registry,
-                "novarocks_file_cache_budget_bytes",
-                "Frozen Worker file cache budget reserved outside the query memory pool.",
-                &[],
-            )?,
-            file_cache_indexed: gauge(
-                registry,
-                "novarocks_file_cache_indexed_bytes",
-                "Total weight of currently indexed file range keys and payloads.",
-                &[],
-            )?,
-            file_cache_tagged: gauge(
-                registry,
-                "novarocks_file_cache_tagged_bytes",
-                "Signed tagged bytes in the file cache service, including construction and retained aliases. Reporting order can make this temporarily negative.",
-                &[],
-            )?,
-            file_cache_over_budget: gauge(
-                registry,
-                "novarocks_file_cache_over_budget_bytes",
-                "Positive excess of sampled file cache tagged bytes over the reserved budget.",
-                &[],
-            )?,
             query_contexts: gauge(
                 registry,
                 "novarocks_memory_query_contexts",
@@ -870,7 +817,6 @@ impl AttributionGauges {
         &self,
         sample: AttributionSnapshot,
         pool: Option<novarocks_memory::PoolMemorySnapshot>,
-        file_cache: FileCacheSnapshot,
     ) {
         fn scalar(gauge: &IntGaugeVec, value: i128) {
             gauge.with_label_values(&[]).set(signed_gauge_value(value));
@@ -985,32 +931,6 @@ impl AttributionGauges {
             scalar(&self.pool_residual, i128::from(pool.residual_bytes));
             scalar(&self.query_contexts, pool.query_contexts as i128);
             scalar(&self.query_accounted, pool.query_accounted_bytes);
-        }
-        match file_cache {
-            FileCacheSnapshot::Disabled => {
-                scalar(&self.file_cache_enabled, 0);
-                scalar(&self.file_cache_budget, 0);
-                scalar(&self.file_cache_indexed, 0);
-                let _ = self.file_cache_tagged.remove_label_values(&[]);
-                let _ = self.file_cache_over_budget.remove_label_values(&[]);
-            }
-            FileCacheSnapshot::Enabled {
-                budget_bytes,
-                indexed_bytes,
-                tagged_bytes,
-            } => {
-                let budget = i128::from(budget_bytes);
-                let excess = if tagged_bytes > budget {
-                    tagged_bytes - budget
-                } else {
-                    0
-                };
-                scalar(&self.file_cache_enabled, 1);
-                scalar(&self.file_cache_budget, budget);
-                scalar(&self.file_cache_indexed, i128::from(indexed_bytes));
-                scalar(&self.file_cache_tagged, tagged_bytes);
-                scalar(&self.file_cache_over_budget, excess);
-            }
         }
         optional(&self.metadata, sample.observation_metadata_bytes);
         scalar(&self.bound_threads, i128::from(sample.faults.pinned_slots));
@@ -1418,7 +1338,7 @@ impl WorkerMetricsRegistry {
                 .memory_pool
                 .as_deref()
                 .and_then(novarocks_memory::LocalMemoryManager::pool_snapshot);
-            publish_process_memory(gauges, counted, pool, (observation.file_cache)());
+            publish_process_memory(gauges, counted, pool);
             if let Some(owner) = &observation.pressure {
                 let snapshot = owner.snapshot();
                 gauges
@@ -1599,7 +1519,6 @@ fn publish_process_memory(
     gauges: &ProcessMemoryGauges,
     counted: AttributionSnapshot,
     pool: Option<novarocks_memory::PoolMemorySnapshot>,
-    file_cache: FileCacheSnapshot,
 ) {
     gauges
         .counted_live
@@ -1609,7 +1528,7 @@ fn publish_process_memory(
         .counted_live
         .with_label_values(&["tagged"])
         .set(gauge_value(counted.process.tagged.live_bytes));
-    gauges.attribution.publish(counted, pool, file_cache);
+    gauges.attribution.publish(counted, pool);
 }
 
 /// Byte counts fit an `i64` gauge on any real machine; saturate rather than

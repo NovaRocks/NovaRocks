@@ -1292,6 +1292,16 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         // Derive the minimal proof from verified probe facts. A caller cannot
         // pair a matching observation with a foreign location or a NoOp proof.
         let proof = match observation {
+            PositiveAttributionObservation::Glue {
+                table_uuid,
+                location,
+                snapshot,
+            } => {
+                let mut proof =
+                    CommitProof::applied(snapshot).with_table_uuid(table_uuid.to_string());
+                proof.metadata_location = Some(location.into());
+                proof
+            }
             PositiveAttributionObservation::KeyedSnapshot { table_uuid, .. } => {
                 let super::super::publication_descriptor::AttributionPlan::KeyedSnapshot(selection) =
                     &descriptor.attribution

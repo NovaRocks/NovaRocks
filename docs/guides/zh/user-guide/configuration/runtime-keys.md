@@ -378,14 +378,6 @@ FE 后续清理阶段的等待预算。检查停止日志里的 `NOVAROCKS_ROLE_
 
 使用同一快照和查询比较实际读取字节、请求数、扫描等待与节点内存。`-ms` 是整数毫秒，`-bytes` 和下列缓冲大小为整数字节。等值过滤条件、文件布局和缓存冷热都会影响结果。
 
-### `novarocks.runtime.cache.page-cache-capacity`
-
-<!-- doc:config novarocks.properties -->
-
-BE 精确文件范围缓存容量。0 关闭。正值从节点池可用量扣除，需具备分配观测，重启后为空。核对[缓存指标](../administration/metrics-migration.md#worker-文件缓存指标)。
-
-`novarocks.properties` · BE · 非负整数字节 · 运行时默认值为 `0`。示例为 `novarocks.runtime.cache.page-cache-capacity=0`。
-
 ### `novarocks.runtime.connector-split-initial-dynamic-filter-wait-cap-ms`
 
 <!-- doc:config novarocks.properties -->

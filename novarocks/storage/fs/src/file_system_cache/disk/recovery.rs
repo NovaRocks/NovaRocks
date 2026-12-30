@@ -36,15 +36,16 @@ impl Recovery {
         }
     }
 
-    pub(super) fn run<'a>(
+    pub(super) fn run_if<'a>(
         &self,
         directories: impl IntoIterator<Item = &'a Arc<Directory>>,
+        accepted: impl Fn() -> bool,
     ) -> io::Result<()> {
         let flag = self.current.lock().expect("disk recovery").clone();
         let Some(active) = flag else {
             return Ok(());
         };
-        let proceed = || active.load(Ordering::Acquire);
+        let proceed = || active.load(Ordering::Acquire) && accepted();
         let mut failure = None;
         for dir in directories {
             if !proceed() {

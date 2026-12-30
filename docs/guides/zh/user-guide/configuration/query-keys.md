@@ -155,7 +155,7 @@ FE 已完成查询的历史目标数量。和最小寿命一起生效，不能�
 
 <!-- doc:config config.properties -->
 
-为未纳入池统计的内存预留空间。Worker 的节点池还会扣除文件缓存，池容量必须足以容纳单查询上限。
+为未纳入池统计的内存预留空间。Worker 从进程上界扣除该预留后，余量必须足以容纳单查询上限。
 
 `config.properties` · BE，资源保护 · 百分比或固定数据量 · 省略时按 P 的 30% 计算。示例为 `memory.heap-headroom-per-node=30%`。
 

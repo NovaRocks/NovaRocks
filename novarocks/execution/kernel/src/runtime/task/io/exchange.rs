@@ -221,7 +221,6 @@ pub(crate) mod test_support {
             let state = Arc::new(RuntimeState::new(
                 None,
                 None,
-                None,
                 Some(instance),
                 Some(self.runtime.clone()),
                 control,

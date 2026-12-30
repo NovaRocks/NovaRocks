@@ -114,8 +114,7 @@ use novarocks_observation_markers::{
     TASK_SPLIT_NO_MORE,
 };
 const CONNECTOR_READER_CLOSE: &str = novarocks_observation_markers::CONNECTOR_UNIT_READER_CLOSE;
-pub(super) const FILE_CACHE_KEY: &str = "novarocks.runtime.cache.page-cache-capacity";
-pub(super) const FILE_CACHE_BYTES: u64 = 64 * 1024 * 1024;
+const MANAGER_FILES: &str = "cache-manager.config-files";
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
@@ -264,7 +263,6 @@ impl Scenario for MultiSplitDop {
             context.action("create three independent Iceberg data files for UEA-5D DOP reads");
             create_catalog_table_and_data(&mut control, CATALOG, DATABASE, TABLE, &warehouse)?;
 
-            set_cache_permissions(&mut control, Some(true))?;
             let mut observations = Vec::new();
             for (index, dop) in [1, 4].into_iter().enumerate() {
                 control
@@ -356,13 +354,23 @@ impl Scenario for MultiSplitDop {
             )
             .context("persist exact UEA-5D multi-split DOP observations")?;
             // Keep this extra scan outside both controlled Task log windows.
-            check_cache_read(
-                context,
-                &mut control,
-                &sum_sql(CATALOG, DATABASE, TABLE),
-                "unconfigured",
-                CacheRead::Bypass,
-            )?;
+            let profile = control
+                .execute(format!(
+                    "EXPLAIN ANALYZE VERBOSE {}",
+                    sum_sql(CATALOG, DATABASE, TABLE)
+                ))
+                .and_then(connector_text_rows)?
+                .join("\n");
+            assert_positive_profile_counter(&profile, "ConnectorFileRowGroupsRead")?;
+            ensure!(
+                profile.lines().map(str::trim).any(|line| {
+                    line.strip_prefix("bytesReadFromCache=0B, bytesReadExternally=")
+                        .and_then(|value| value.strip_suffix('B'))
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .is_some_and(|n| n > 0)
+                }),
+                "unconfigured scan did not read directly: {profile}"
+            );
             extend_scan_input(&mut control, CATALOG, DATABASE, TABLE)?;
             let query = summary_sql(CATALOG, DATABASE, TABLE);
             control.execute("SET SESSION task_concurrency = 1")?;
@@ -442,7 +450,7 @@ impl Scenario for MultiSplitDop {
             )?;
             await_resource_convergence(context, &baseline, "UEA-5D multi-split DOP reads")?;
             let logs = backend_log_snapshots(context)?;
-            check_worker_caches(context, 0, &logs)?;
+            check_worker_pools(context, &logs)?;
             Ok(())
         })()
     }
@@ -456,6 +464,7 @@ impl Scenario for MultiSplitDop {
 /// the two is which processes accepted split assignments.
 #[derive(Default)]
 struct IcebergScanData {
+    cache: Mutex<Option<tempfile::TempDir>>,
     controls: connector_control_plan::Owner,
 }
 
@@ -491,7 +500,11 @@ impl Scenario for IcebergScanData {
             ));
         use novarocks_test_functional_catalog::InputKind;
         for (file, kind) in [
-            ("src/scenarios/connector_scan_metrics.rs", InputKind::Member),
+            (
+                "src/scenarios/connector_scan_metrics.rs",
+                InputKind::Container,
+            ),
+            ("src/scenarios/trino_protocol.rs", InputKind::Container),
             (
                 "src/scenarios/trino_protocol/query_observation.rs",
                 InputKind::Container,
@@ -522,9 +535,26 @@ impl Scenario for IcebergScanData {
 
     fn launch_config(&self, scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = connector_control_plan::launch_config();
-        apply_reader_cache(&mut launch.config_overlay);
+        let directory = tempfile::tempdir_in(scenario_root)?;
+        apply_reader_cache(directory.path(), &mut launch.config_overlay)?;
+        *self
+            .cache
+            .lock()
+            .map_err(|_| anyhow::anyhow!("scan cache lock poisoned"))? = Some(directory);
         scan_metrics::policy(scenario_root, &mut launch)?;
         Ok(launch)
+    }
+
+    fn teardown(&self) -> Result<()> {
+        if let Some(cache) = self
+            .cache
+            .lock()
+            .map_err(|_| anyhow::anyhow!("scan cache lock poisoned"))?
+            .take()
+        {
+            cache.close()?;
+        }
+        Ok(())
     }
 
     fn test_session_plan(
@@ -550,25 +580,17 @@ impl Scenario for IcebergScanData {
             const TABLE: &str = "typed_read_data";
             let warehouse = create_warehouse(context, "iceberg-scan-data")?;
 
-            // Three files, three backends: fewer splits than backends could not
-            // show distribution even if it worked.
-            context.action("create three independent Iceberg data files");
-            create_catalog_table_and_data(&mut control, CATALOG, DATABASE, TABLE, &warehouse)?;
-
+            check_disk_managers(context)?;
+            let direct = "typed_read_uncached";
+            for (catalog, enabled) in [(CATALOG, true), (direct, false)] {
+                let create = local_rest_catalog_sql(catalog, &warehouse);
+                let options = create.strip_suffix(')').context("catalog options")?;
+                control.execute(format!(r#"{options}, "iceberg.metadata-cache.enabled" = '{enabled}', "fs.cache.enabled" = '{enabled}')"#))?;
+            }
+            // The same three files are visible through both development catalogs.
+            create_table_and_data(&mut control, CATALOG, DATABASE, TABLE)?;
             let query = sum_sql(CATALOG, DATABASE, TABLE);
-            warm_every_worker(context, &mut control, &query, "cold")?;
-            let before = scan_metrics::metadata(context, CATALOG)?;
-            check_cache_read(context, &mut control, &query, "warm", CacheRead::Hit)?;
-            let after = scan_metrics::metadata(context, CATALOG)?;
-            ensure!(
-                before.1 > 0 && after.0 > before.0 && after.1 == before.1 && after.2 > before.2,
-                "repeated planning did not reuse immutable metadata: {before:?} -> {after:?}"
-            );
-            set_cache_permissions(&mut control, Some(false))?;
-            check_cache_read(context, &mut control, &query, "disabled", CacheRead::Bypass)?;
-            set_cache_permissions(&mut control, None)?;
-            check_cache_read(context, &mut control, &query, "reset", CacheRead::Hit)?;
-
+            scan_metrics::warm(context, &self.controls, CATALOG)?;
             let counted_query = count_sql(CATALOG, DATABASE, TABLE);
             context.action("read every row through the connector stack");
             let counted: Vec<i64> = connector_control_plan::query(
@@ -598,23 +620,12 @@ impl Scenario for IcebergScanData {
 
             scan_metrics::verify(context, &self.controls)?;
 
-            let direct = "typed_read_uncached";
-            let create = local_rest_catalog_sql(direct, &warehouse);
-            let options = create.strip_suffix(')').context("catalog options")?;
-            control.execute(format!(r#"{options}, "iceberg.metadata-cache.enabled" = 'false', "fs.cache.enabled" = 'false')"#))?;
-            for _ in 0..2 {
-                let values = control
-                    .execute(sum_sql(direct, DATABASE, TABLE))
-                    .and_then(connector_bigint_rows)?;
+            for manager in ["memory", "alluxio"] {
                 ensure!(
-                    values == summed,
-                    "disabling metadata reuse changed the planned table"
+                    scan_metrics::metadata(context, direct, manager)? == (0, 0, 0),
+                    "disabled metadata reads entered {manager}"
                 );
             }
-            ensure!(
-                scan_metrics::metadata(context, direct)? == (0, 0, 0),
-                "disabled metadata reads entered the memory manager"
-            );
             context.action("assert splits reached more than one backend process");
             let logs =
                 wait_for_backend_logs(context, "observe connector split assignments", |logs| {
@@ -626,138 +637,9 @@ impl Scenario for IcebergScanData {
             assert_connector_split_evidence(&logs)?;
 
             await_resource_convergence(context, &baseline, "connector read")?;
-            check_worker_caches(context, FILE_CACHE_BYTES, &logs)?;
+            check_worker_pools(context, &logs)?;
             Ok(())
         })()
-    }
-}
-
-fn set_cache_permissions(control: &mut SqlSession, enabled: Option<bool>) -> Result<()> {
-    for property in [
-        "novarocks_enable_scan_datacache",
-        "novarocks_enable_populate_datacache",
-    ] {
-        let sql = match enabled {
-            Some(value) => format!("SET SESSION {property} = {value}"),
-            None => format!("RESET SESSION {property}"),
-        };
-        control
-            .execute(&sql)
-            .with_context(|| format!("execute {sql}"))?;
-    }
-    Ok(())
-}
-
-enum CacheRead {
-    Miss,
-    Hit,
-    Bypass,
-}
-
-/// Read until every Worker has cached every file.
-///
-/// A file can land on another Worker in each statement. The first read finds
-/// nothing cached, so its misses are the cost of loading each file once. Every
-/// later miss loads a file on one more Worker, and the total stops growing when
-/// all of them hold all files.
-pub(super) fn warm_every_worker(
-    context: &mut ScenarioContext,
-    control: &mut SqlSession,
-    query: &str,
-    phase: &str,
-) -> Result<()> {
-    let profile = static_catalog_profile(control, query)?;
-    check_cache_profile(context, &profile, phase, CacheRead::Miss)?;
-    ensure!(
-        cache_counter(&profile, "ConnectorFileCacheHits")? == 0,
-        "the first {phase} read already found cached data: {profile}"
-    );
-    let once = cache_counter(&profile, "ConnectorFileCacheMisses")?;
-    let all = once * ACCEPTANCE_WORKERS as u64;
-    let mut loaded = once;
-    let mut reads = 1;
-    while loaded < all {
-        ensure!(
-            std::time::Instant::now() < context.deadline(),
-            "{phase} reads loaded {loaded} of {all} after {reads} statements"
-        );
-        let profile = static_catalog_profile(control, query)?;
-        loaded += cache_counter(&profile, "ConnectorFileCacheMisses")?;
-        reads += 1;
-    }
-    ensure!(
-        loaded == all,
-        "{phase} reads loaded {loaded}, expected {all}"
-    );
-    context.action(format!(
-        "{phase} reads cached every file on every Worker after {reads} statements"
-    ));
-    Ok(())
-}
-
-/// The Worker emits only positive deltas, so an absent counter is zero.
-fn cache_counter(profile: &str, name: &str) -> Result<u64> {
-    profile
-        .lines()
-        .find(|line| line.starts_with("ConnectorFileMetrics:"))
-        .with_context(|| format!("missing file metrics: {profile}"))?
-        .split_whitespace()
-        .find_map(|field| field.strip_prefix(name)?.strip_prefix('='))
-        .map_or(Ok(0), |value| {
-            value
-                .parse()
-                .with_context(|| format!("invalid {name}: {value}"))
-        })
-}
-
-fn check_cache_read(
-    context: &mut ScenarioContext,
-    control: &mut SqlSession,
-    query: &str,
-    phase: &str,
-    expected: CacheRead,
-) -> Result<()> {
-    let rows = control
-        .execute(format!("EXPLAIN ANALYZE {query}"))
-        .and_then(connector_text_rows)
-        .with_context(|| format!("profile {phase} cache read"))?;
-    check_cache_profile(context, &rows.join("\n"), phase, expected)
-}
-
-fn check_cache_profile(
-    context: &mut ScenarioContext,
-    profile: &str,
-    phase: &str,
-    expected: CacheRead,
-) -> Result<()> {
-    // A missing scan or missing Task diagnostics cannot show that a read bypassed the cache.
-    ensure!(
-        !profile.lines().any(|line| line.starts_with("Diagnostics")),
-        "incomplete {phase} scan diagnostics: {profile}"
-    );
-    let metrics = profile
-        .lines()
-        .find(|line| line.starts_with("ConnectorFileMetrics:"))
-        .with_context(|| format!("missing {phase} file metrics: {profile}"))?;
-    context.action(format!("{phase} scan {metrics}"));
-    assert_positive_profile_counter(metrics, "ConnectorFileRowGroupsRead")?;
-    match expected {
-        CacheRead::Miss => assert_positive_profile_counter(metrics, "ConnectorFileCacheMisses"),
-        CacheRead::Hit => assert_positive_profile_counter(metrics, "ConnectorFileCacheHits"),
-        CacheRead::Bypass => {
-            // The Worker emits only positive deltas. The coordinator can render zero sums.
-            for field in metrics.split_whitespace() {
-                if let Some(("ConnectorFileCacheHits" | "ConnectorFileCacheMisses", value)) =
-                    field.split_once('=')
-                {
-                    ensure!(
-                        value.parse::<u64>()? == 0,
-                        "{phase} scan used the cache: {metrics}"
-                    );
-                }
-            }
-            Ok(())
-        }
     }
 }
 
@@ -775,7 +657,6 @@ fn check_worker_pool(
     worker: &serde_json::Value,
     index: usize,
     visible: u64,
-    budget: u64,
     pool: u64,
 ) -> Result<()> {
     use crate::scenario::{effective_property, effective_unsigned};
@@ -792,24 +673,14 @@ fn check_worker_pool(
     let reported_pool =
         effective_unsigned(worker, "novarocks.effective.memory.pool-capacity-bytes")?;
     ensure!(
-        pool == reported_pool
-            && process
-                .checked_sub(headroom)
-                .and_then(|n| n.checked_sub(budget))
-                == Some(pool),
-        "BE[{index}] pool={pool}, prepared={reported_pool}, process={process}, headroom={headroom}, budget={budget}"
+        pool == reported_pool && process.checked_sub(headroom) == Some(pool),
+        "BE[{index}] pool={pool}, prepared={reported_pool}, process={process}, headroom={headroom}"
     );
     Ok(())
 }
 
-/// One sample per Worker, including idle Workers. The signed service sample
-/// and its excess must come from the same scrape.
-fn check_worker_caches(
-    context: &mut ScenarioContext,
-    expected_budget: u64,
-    logs: &[String],
-) -> Result<()> {
-    use crate::scenario::{effective_property, effective_unsigned};
+/// Disk capacity is independent of the query pool, including on idle workers.
+fn check_worker_pools(context: &mut ScenarioContext, logs: &[String]) -> Result<()> {
     let evidence: serde_json::Value =
         serde_json::from_slice(context.effective_launch_config_evidence().artifact_bytes())?;
     let workers = evidence["semantics"]["roles"]
@@ -823,24 +694,11 @@ fn check_worker_caches(
         workers.len() == count && logs.len() == count,
         "worker inventory differs from the live cluster"
     );
-    let mut retained = false;
     for (index, log) in logs.iter().enumerate() {
         let worker = workers
             .iter()
             .find(|role| role["backend_index"] == index)
             .with_context(|| format!("missing configuration for BE[{index}]"))?;
-        let budget = effective_unsigned(worker, FILE_CACHE_KEY)?;
-        let origin = effective_property(worker, FILE_CACHE_KEY)?["origin"].as_str();
-        let expected_origin = if expected_budget == 0 {
-            "default"
-        } else {
-            "explicit"
-        };
-        ensure!(
-            budget == expected_budget && origin == Some(expected_origin),
-            "BE[{index}] expected {expected_origin} budget {expected_budget}, got {origin:?} {budget}"
-        );
-
         let text = context.handle().worker_metrics_text(index)?;
         let sample = |name: &str| {
             worker_memory_sample(&text, name).with_context(|| format!("read BE[{index}] {name}"))
@@ -850,11 +708,6 @@ fn check_worker_caches(
                 sample(name)?.with_context(|| format!("missing BE[{index}] sample {name}"))?;
             u64::try_from(value).with_context(|| format!("negative BE[{index}] sample {name}"))
         };
-        let enabled = unsigned("novarocks_file_cache_enabled")?;
-        let reserved = unsigned("novarocks_file_cache_budget_bytes")?;
-        let indexed = unsigned("novarocks_file_cache_indexed_bytes")?;
-        let tagged = sample("novarocks_file_cache_tagged_bytes")?;
-        let excess = sample("novarocks_file_cache_over_budget_bytes")?;
         let pool = unsigned("novarocks_memory_pool_capacity_bytes")?;
         let accounted =
             sample("novarocks_memory_pool_accounted_bytes")?.context("missing pool accounting")?;
@@ -862,38 +715,16 @@ fn check_worker_caches(
             sample("novarocks_memory_pool_residual_bytes")?.context("missing pool residual")?;
         let splits = log.matches(TASK_SPLIT_ASSIGNMENT_ACCEPTED).count();
         context.action(format!(
-            "BE[{index}] split_assignments={splits} cache_enabled={enabled} budget={reserved} indexed={indexed} tagged={tagged:?} excess={excess:?} pool={pool} accounted={accounted} residual={residual}"
+            "BE[{index}] split_assignments={splits} pool={pool} accounted={accounted} residual={residual}"
         ));
 
         check_worker_pool(
             worker,
             index,
             unsigned("novarocks_process_visible_memory_bytes")?,
-            budget,
             pool,
         )?;
-        ensure!(
-            enabled == u64::from(budget > 0) && reserved == budget && indexed <= budget,
-            "BE[{index}] cache enabled={enabled}, reserved={reserved}, indexed={indexed}, expected budget={budget}"
-        );
-        if budget == 0 {
-            ensure!(
-                tagged.is_none() && excess.is_none(),
-                "disabled BE[{index}] exported cache service readings"
-            );
-        } else {
-            let live = tagged.with_context(|| format!("missing BE[{index}] tagged bytes"))?;
-            ensure!(
-                excess == Some(live.saturating_sub(i64::try_from(budget)?).max(0)),
-                "BE[{index}] cache excess={excess:?}, tagged={live}, budget={budget}"
-            );
-            retained |= indexed > 0;
-        }
     }
-    ensure!(
-        expected_budget == 0 || retained,
-        "no Worker retained any of the scanned ranges"
-    );
     Ok(())
 }
 
@@ -4139,6 +3970,7 @@ struct AccessDomainCacheIsolation {
 }
 
 struct StaticCredentialFixtures {
+    cache: Option<tempfile::TempDir>,
     rest: [LocalWarehouseRestFixture; 2],
     blue: LoopbackS3Fixture,
     green: LoopbackS3Fixture,
@@ -4240,18 +4072,22 @@ impl Scenario for StaticCredentialGeneration {
 
 impl AccessDomainCacheIsolation {
     fn control_recipe() -> Recipe {
-        Recipe::statements(vec![
-            observe_reader(sum_sql(
-                "cca_cache_domain_blue",
-                "cache_domain_db",
-                "cache_domain_data",
-            )),
-            observe_reader(sum_sql(
-                "cca_cache_domain_green",
-                "cache_domain_db",
-                "cache_domain_data",
-            )),
-        ])
+        Recipe::statements(
+            [
+                COLLISION_BLUE_CATALOG,
+                COLLISION_BLUE_CATALOG,
+                COLLISION_GREEN_CATALOG,
+                COLLISION_BLUE_CATALOG,
+            ]
+            .into_iter()
+            .map(|catalog| {
+                Spec::observed(
+                    sum_sql(catalog, COLLISION_DATABASE, COLLISION_TABLE),
+                    &[READER, GRPC],
+                )
+            })
+            .collect(),
+        )
     }
 }
 
@@ -4261,13 +4097,28 @@ impl Scenario for AccessDomainCacheIsolation {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenario::ScenarioDeclaration::container(file!())
+        let mut declaration = crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_observation(ScenarioObservation::Prelaunch(
-                "reader for each cache access domain",
-            ))
+                "Authorize cold, warm and retained reads on the eligible worker",
+            ));
+        for path in [
+            "src/scenarios/connector_scan_metrics.rs",
+            "src/scenarios/connector_control_plan.rs",
+            "src/scenarios/trino_protocol.rs",
+            "src/scenarios/trino_protocol/query_observation.rs",
+            "src/scenarios/sql_execution_controls.rs",
+        ] {
+            declaration
+                .owned_inputs
+                .push(crate::scenario::definition_input(
+                    path,
+                    novarocks_test_functional_catalog::InputKind::Container,
+                ));
+        }
+        declaration
     }
 
     fn name(&self) -> &'static str {
@@ -4327,7 +4178,11 @@ fn shutdown_static_credentials(fixtures: &Mutex<Option<StaticCredentialFixtures>
         .take();
     if let Some(mut fixtures) = fixtures {
         let [blue, green] = &mut fixtures.rest;
-        with_cleanup(blue.shutdown(), green.shutdown())?;
+        let rest = with_cleanup(blue.shutdown(), green.shutdown());
+        let cache = fixtures
+            .cache
+            .map_or(Ok(()), |tree| tree.close().map_err(Into::into));
+        with_cleanup(rest, cache)?;
     }
     Ok(())
 }
@@ -4399,10 +4254,19 @@ fn static_credential_launch_config(
         ],
         colliding,
     )?;
-    if colliding {
-        apply_reader_cache(&mut launch.config_overlay);
-    }
-    *fixtures = Some(StaticCredentialFixtures { blue, green, rest });
+    let cache = if colliding {
+        let tree = tempfile::tempdir_in(root)?;
+        apply_reader_cache(tree.path(), &mut launch.config_overlay)?;
+        Some(tree)
+    } else {
+        None
+    };
+    *fixtures = Some(StaticCredentialFixtures {
+        blue,
+        green,
+        rest,
+        cache,
+    });
     Ok(launch)
 }
 
@@ -4513,17 +4377,18 @@ fn run_access_domain_cache_isolation(
     controls: &connector_control_plan::Owner,
     fixtures: &Mutex<Option<StaticCredentialFixtures>>,
 ) -> Result<()> {
+    check_disk_managers(context)?;
     context.action("write colliding blue and green Iceberg corpora at one S3 URI");
     create_static_catalog_table_and_data(
         control,
-        COLLISION_BLUE_CATALOG,
+        STATIC_BLUE_CATALOG,
         COLLISION_DATABASE,
         COLLISION_TABLE,
         ["100001, 200000", "200001, 300000", "300001, 400000"],
     )?;
     create_static_catalog_table_and_data(
         control,
-        COLLISION_GREEN_CATALOG,
+        STATIC_GREEN_CATALOG,
         COLLISION_DATABASE,
         COLLISION_TABLE,
         ["100002, 200001", "200002, 300001", "300002, 400001"],
@@ -4537,60 +4402,53 @@ fn run_access_domain_cache_isolation(
         .context("static credential fixtures were not retained through scenario execution")?;
     let canonical_data_paths = canonicalize_collision_corpus(&fixtures.blue, &fixtures.green)?;
 
-    context.action("warm the blue access domain for the colliding S3 files");
-    let blue_query = sum_sql(COLLISION_BLUE_CATALOG, COLLISION_DATABASE, COLLISION_TABLE);
-    warm_every_worker(context, control, &blue_query, "blue cold")?;
-    let rows: Vec<i64> =
-        connector_control_plan::query(context, &controls.take(0)?, control, &blue_query)
-            .and_then(|result| connector_bigint_rows(result).map_err(anyhow::Error::from))?;
     ensure!(
-        rows == [75_000_150_000],
-        "static credential catalog sum returned {rows:?}, expected [75_000_150_000]"
+        fixtures.blue.endpoint_id() != fixtures.green.endpoint_id(),
+        "shared S3 endpoint"
     );
-    let blue_logs = wait_for_open_reader_on_every_backend(
-        context,
-        COLLISION_BLUE_CATALOG,
-        "observe every BE read the blue collision access domain",
-    )?;
-    assert_static_reader_opened_on_every_backend(&blue_logs, COLLISION_BLUE_CATALOG)?;
-
-    context.action("repeat the blue collision read from its role-local cache");
-    let blue_cached_profile = static_catalog_profile(control, &blue_query)?;
-    check_cache_profile(context, &blue_cached_profile, "blue warm", CacheRead::Hit)?;
-
-    let green_data_reads_before =
-        successful_gets_for_paths(&fixtures.green.request_log(), &canonical_data_paths);
-    context.action("read the same S3 URI through the green endpoint and access domain");
-    let green_query = sum_sql(COLLISION_GREEN_CATALOG, COLLISION_DATABASE, COLLISION_TABLE);
-    let green_profile = static_catalog_profile(control, &green_query)?;
-    check_cache_profile(context, &green_profile, "green cold", CacheRead::Miss)?;
-    // Every Worker holds every blue file, so a shared entry would be hit
-    // wherever the green files land.
-    ensure!(
-        cache_counter(&green_profile, "ConnectorFileCacheHits")? == 0,
-        "the green read reused blue cache data: {green_profile}"
-    );
-    let green_data_reads_after =
-        successful_gets_for_paths(&fixtures.green.request_log(), &canonical_data_paths);
-    if green_data_reads_after <= green_data_reads_before {
-        bail!(
-            "green collision endpoint received no canonical Parquet GET after blue cache warm: before={green_data_reads_before}, after={green_data_reads_after}"
+    let blue = (&fixtures.blue, STATIC_BLUE_KEY_ID, 75_000_150_000);
+    let green = (&fixtures.green, STATIC_GREEN_KEY_ID, 75_000_450_000);
+    // Both tables are fully committed before the first cacheable manifest read.
+    // Keep this window free of writes and independent reads of canonical data.
+    for (index, (label, (store, key, expected), cold)) in [
+        ("blue cold", blue, true),
+        ("blue warm", blue, false),
+        ("green cold", green, true),
+        ("blue retained", blue, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let other = if store.endpoint_id() == fixtures.blue.endpoint_id() {
+            &fixtures.green
+        } else {
+            &fixtures.blue
+        };
+        let offset = store.request_count();
+        let inactive = other.request_count();
+        context.action(format!("{label} on worker A"));
+        let external = scan_metrics::pinned_sum(context, controls.take(index)?, expected, cold)?;
+        let delivered =
+            observe_collision(context, store, offset, key, &canonical_data_paths, cold)?;
+        ensure!(
+            delivered == external,
+            "{label} delivered={delivered}, Task external={external}"
+        );
+        ensure!(
+            !other
+                .request_log()
+                .iter()
+                .any(|r| r.ordinal > inactive && r.method == "GET" && r.path.ends_with(".parquet")),
+            "{label} used the wrong endpoint"
+        );
+        let metrics = context.handle().worker_metrics_text(0)?;
+        ensure!(
+            disk_stat(&metrics, "retained")? > 0
+                && disk_stat(&metrics, "evictions")? == 0
+                && disk_stat(&metrics, "fill_failures")? == 0,
+            "{label} did not retain all pages"
         );
     }
-    context.action(format!("green canonical Parquet GETs before={green_data_reads_before} after={green_data_reads_after}"));
-    let rows: Vec<i64> =
-        connector_control_plan::query(context, &controls.take(1)?, control, &green_query)
-            .and_then(|result| connector_bigint_rows(result).map_err(anyhow::Error::from))?;
-    ensure!(
-        rows == [75_000_450_000],
-        "static credential catalog sum returned {rows:?}, expected [75_000_450_000]"
-    );
-    let green_logs = wait_for_open_reader_on_every_backend(
-        context,
-        COLLISION_GREEN_CATALOG,
-        "observe every BE read the green collision access domain",
-    )?;
-    assert_static_reader_opened_on_every_backend(&green_logs, COLLISION_GREEN_CATALOG)?;
     assert_fixture_used_only_expected_key(
         "blue collision",
         &fixtures.blue.request_log(),
@@ -4610,7 +4468,7 @@ fn run_access_domain_cache_isolation(
 fn canonicalize_collision_corpus(
     blue: &LoopbackS3Fixture,
     green: &LoopbackS3Fixture,
-) -> Result<BTreeSet<String>> {
+) -> Result<BTreeMap<String, usize>> {
     let blue_objects = blue.object_snapshot_for_test();
     let green_objects = green.object_snapshot_for_test();
     let mappings = collision_data_path_mapping(&blue_objects, &green_objects)?;
@@ -4644,7 +4502,7 @@ fn canonicalize_collision_corpus(
 
 struct CollisionDataPathMapping {
     replacements: BTreeMap<String, String>,
-    canonical_paths: BTreeSet<String>,
+    canonical_paths: BTreeMap<String, usize>,
 }
 
 fn collision_data_path_mapping(
@@ -4671,7 +4529,7 @@ fn collision_data_path_mapping(
     }
 
     let mut replacements = BTreeMap::new();
-    let mut canonical_paths = BTreeSet::new();
+    let mut canonical_paths = BTreeMap::new();
     let mut distinct_payloads = 0;
     for ((bucket, byte_length), mut blue_group) in blue_data {
         let mut green_group = green_data
@@ -4703,10 +4561,17 @@ fn collision_data_path_mapping(
                 distinct_payloads += 1;
             }
             replacements.insert(blue_object.key.clone(), green_object.key.clone());
-            canonical_paths.insert(format!("/{}/{}", green_object.bucket, green_object.key));
+            ensure!(
+                (1..=1024 * 1024).contains(&byte_length),
+                "collision object must fit page zero"
+            );
+            canonical_paths.insert(
+                format!("/{}/{}", green_object.bucket, green_object.key),
+                byte_length,
+            );
         }
     }
-    if distinct_payloads == 0 {
+    if distinct_payloads != blue_count {
         bail!("collision Parquet corpora have no distinct blue and green payloads");
     }
     Ok(CollisionDataPathMapping {
@@ -4740,13 +4605,61 @@ fn parquet_length_multiset(
         .collect()
 }
 
-fn successful_gets_for_paths(requests: &[LoopbackS3Request], paths: &BTreeSet<String>) -> usize {
-    requests
+/// Each object has one page. Require a union covering the data as well as the
+/// footer, and never count a selected range whose response write failed.
+fn observe_collision(
+    context: &mut ScenarioContext,
+    store: &LoopbackS3Fixture,
+    offset: u64,
+    key: &str,
+    files: &BTreeMap<String, usize>,
+    cold: bool,
+) -> Result<u64> {
+    let requests = store.request_log();
+    let mut coverage = BTreeMap::<&str, Vec<std::ops::Range<usize>>>::new();
+    let mut bytes = 0;
+    for event in requests
         .iter()
-        .filter(|request| {
-            request.method == "GET" && request.status < 400 && paths.contains(&request.path)
-        })
-        .count()
+        .filter(|r| r.ordinal > offset && r.method == "GET" && r.path.ends_with(".parquet"))
+    {
+        ensure!(
+            cold && event.endpoint_id == store.endpoint_id()
+                && event.credential_key_id.as_deref() == Some(key),
+            "unexpected collision data GET"
+        );
+        let size = files
+            .get(&event.path)
+            .context("non-canonical collision data GET")?;
+        let range = event.delivered().context("incomplete collision data GET")?;
+        ensure!(
+            range.end <= *size && !range.is_empty(),
+            "out-of-bounds collision GET"
+        );
+        context.action(format!(
+            "endpoint={} request={} key={} object={} page=0 requested={:?} delivered={range:?} status={} bytes={}",
+            event.endpoint_id, event.ordinal, key, event.object_tag(), event.requested, event.status, event.bytes_written));
+        bytes += event.bytes_written as u64;
+        coverage.entry(&event.path).or_default().push(range);
+    }
+    if cold {
+        for (path, size) in files {
+            let ranges = coverage
+                .get_mut(path.as_str())
+                .context("missing cold page")?;
+            ranges.sort_by_key(|r| r.start);
+            let mut end = 0;
+            for range in ranges {
+                ensure!(
+                    range.start <= end,
+                    "gap before cold response at {}",
+                    range.start
+                );
+                end = end.max(range.end);
+            }
+            ensure!(end == *size, "partial cold page, observed {end}/{size}");
+        }
+    }
+    Ok(bytes)
 }
 
 fn rewrite_fixed_width_paths(
@@ -5664,13 +5577,112 @@ pub(super) fn connector_launch_config() -> ScenarioLaunchConfig {
     launch
 }
 
-pub(super) fn apply_reader_cache(overlay: &mut CrossProcessConfigOverlay) {
-    overlay.set(
-        RoleTarget::AllBe,
-        RoleFile::Sidecar,
-        FILE_CACHE_KEY,
-        FILE_CACHE_BYTES.to_string(),
-    );
+/// The caller owns this temporary tree for the lifetime of all four roles.
+/// No node shares a page store or a manager file, even on a single test host.
+pub(super) fn apply_reader_cache(
+    root: &Path,
+    overlay: &mut CrossProcessConfigOverlay,
+) -> Result<()> {
+    let root = root.canonicalize()?;
+    for (role, name) in std::iter::once((RoleTarget::Fe, "fe".to_owned()))
+        .chain((0..ACCEPTANCE_WORKERS).map(|i| (RoleTarget::Be(i), format!("be-{i}"))))
+    {
+        let directory = root.join(format!("cache-{name}"));
+        std::fs::create_dir(&directory)?;
+        let pages = directory.join("pages");
+        std::fs::create_dir(&pages)?;
+        let config = directory.join("cache-manager-alluxio.properties");
+        std::fs::write(
+            &config,
+            format!(
+                "cache-manager.name=alluxio\nfs.cache.directories={}\nfs.cache.max-sizes=128MB\n",
+                pages.display()
+            ),
+        )?;
+        overlay.set(
+            role,
+            RoleFile::Config,
+            MANAGER_FILES,
+            config.to_str().context("manager file path")?,
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn disk_stat(metrics: &str, statistic: &str) -> Result<u64> {
+    let mut rows = metrics.lines().filter(|line| {
+        line.starts_with("novarocks_file_system_cache_manager{")
+            && line.contains("manager=\"alluxio\"")
+            && line.contains(&format!("statistic=\"{statistic}\""))
+    });
+    let sample = rows
+        .next()
+        .with_context(|| format!("missing Alluxio {statistic}"))?;
+    ensure!(rows.next().is_none(), "duplicate Alluxio {statistic}");
+    Ok(sample
+        .split_whitespace()
+        .nth(1)
+        .context("manager value")?
+        .parse()?)
+}
+
+fn coordinator_metrics(context: &mut ScenarioContext) -> Result<String> {
+    let port = context.handle().runtime().fe_http_port;
+    let body = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()?
+        .get(format!("http://127.0.0.1:{port}/metrics"))
+        .header("X-Trino-User", "scan_observer")
+        .send()?
+        .error_for_status()?
+        .text()?;
+    Ok(body)
+}
+
+pub(super) fn check_disk_managers(context: &mut ScenarioContext) -> Result<()> {
+    use crate::scenario::effective_property;
+    let evidence: serde_json::Value =
+        serde_json::from_slice(context.effective_launch_config_evidence().artifact_bytes())?;
+    let roles = evidence["semantics"]["roles"]
+        .as_array()
+        .context("role inventory")?;
+    let mut stores = BTreeSet::new();
+    for role in roles {
+        let property = effective_property(role, MANAGER_FILES)?;
+        let config = Path::new(property["value"]["text"].as_str().context("manager file")?);
+        ensure!(
+            property["origin"] == "explicit" && config.is_absolute(),
+            "missing private cache manager file"
+        );
+        let pages = config.parent().context("manager directory")?.join("pages");
+        ensure!(
+            std::fs::read_to_string(config)?
+                == format!(
+                    "cache-manager.name=alluxio\nfs.cache.directories={}\nfs.cache.max-sizes=128MB\n",
+                    pages.display()
+                )
+                && stores.insert(pages.canonicalize()?),
+            "incorrect or shared cache store"
+        );
+    }
+    let count = context.handle().be_count();
+    ensure!(stores.len() == count + 1, "missing role-local cache stores");
+    loop {
+        let mut ready = disk_stat(&coordinator_metrics(context)?, "ready")? == 1;
+        for index in 0..count {
+            let metrics = context.handle().worker_metrics_text(index)?;
+            ready &= disk_stat(&metrics, "ready")? == 1;
+        }
+        if ready {
+            context.action(format!("{} private Alluxio managers ready", stores.len()));
+            return Ok(());
+        }
+        thread::sleep(
+            context
+                .remaining("role cache initialization")?
+                .min(Duration::from_millis(50)),
+        );
+    }
 }
 
 pub(super) fn role_local_vended_catalog(
@@ -5850,15 +5862,42 @@ fn static_credential_role_config(
         });
     }
     if colliding {
-        // This fixture rewrites Avro manifests in place after the inserts.
-        // Only the worker's data cache participates in the collision probe.
-        for catalog in &mut catalogs {
+        // The staging catalogs cannot populate the reader caches while the
+        // same-width canonical paths are still being prepared.
+        let mut staging = catalogs.clone();
+        for (catalog, name) in staging
+            .iter_mut()
+            .zip([STATIC_BLUE_CATALOG, STATIC_GREEN_CATALOG])
+        {
+            catalog.name = name.into();
+            catalog
+                .properties
+                .insert("fs.cache.enabled".into(), "false".into());
             catalog
                 .properties
                 .insert("iceberg.metadata-cache.enabled".into(), "false".into());
         }
+        for catalog in &mut catalogs {
+            catalog
+                .properties
+                .insert("fs.cache.enabled".into(), "true".into());
+        }
+        catalogs.extend(staging.iter().cloned());
+        for (name, target, definitions) in [
+            ("fe", RoleTarget::Fe, &catalogs),
+            ("be-0", RoleTarget::Be(0), &catalogs),
+            ("be-1", RoleTarget::Be(1), &staging),
+            ("be-2", RoleTarget::Be(2), &staging),
+        ] {
+            PreparedRoleCatalogDirectory::prepare(
+                &root.join(format!("role-catalog-{name}")),
+                definitions,
+            )?
+            .apply_to_overlay(&mut launch.config_overlay, target);
+        }
+    } else {
+        install_role_local_catalogs(root, &mut launch, &catalogs)?;
     }
-    install_role_local_catalogs(root, &mut launch, &catalogs)?;
     Ok(launch)
 }
 
@@ -5973,6 +6012,15 @@ pub(super) fn create_catalog_table_and_data(
     warehouse: &LocalWarehouseRestFixture,
 ) -> Result<()> {
     create_catalog(control, catalog, warehouse)?;
+    create_table_and_data(control, catalog, database, table)
+}
+
+fn create_table_and_data(
+    control: &mut SqlSession,
+    catalog: &str,
+    database: &str,
+    table: &str,
+) -> Result<()> {
     control
         .execute(format!("CREATE SCHEMA {catalog}.{database}"))
         .map(|_| ())
@@ -6062,9 +6110,7 @@ fn assert_fixture_used_only_expected_key(
 ) -> Result<()> {
     let reads = requests
         .iter()
-        .filter(|request| {
-            request.method == "GET" && request.status < 400 && request.path.ends_with(".parquet")
-        })
+        .filter(|request| request.delivered().is_some() && request.path.ends_with(".parquet"))
         .collect::<Vec<_>>();
     if reads.is_empty() {
         bail!("{fixture} loopback S3 fixture recorded no successful Parquet GET request");

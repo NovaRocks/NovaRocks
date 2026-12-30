@@ -857,7 +857,7 @@ fn a_pending_exit_parks_until_its_work_wakes_it() {
     let control = Arc::new(crate::runtime::runtime_state::RuntimeErrorState::for_task(
         Arc::new(owner.view(novarocks_execution_types::TaskFailurePhase::Execution)),
     ));
-    let runtime = Arc::new(RuntimeState::new(None, None, None, None, None, control));
+    let runtime = Arc::new(RuntimeState::new(None, None, None, None, control));
     let harness = PendingHarness::submit_with_runtime(&executor, (51_001, 51_002), runtime);
 
     let settled = harness.wait_parked();
@@ -1030,14 +1030,7 @@ fn task_driver_and_zero_column_input_measurements_are_independent_of_profile() {
         let control = Arc::new(RuntimeErrorState::for_task(Arc::new(
             owner.view(TaskFailurePhase::Execution),
         )));
-        let runtime = Arc::new(RuntimeState::new(
-            None,
-            None,
-            None,
-            None,
-            None,
-            control.clone(),
-        ));
+        let runtime = Arc::new(RuntimeState::new(None, None, None, None, control.clone()));
         assert!(!runtime.should_report_exec_state());
         assert!(runtime.should_report_task_counters());
         let profile = profile_enabled.then(|| RuntimeProfile::new("Task"));
@@ -1104,14 +1097,7 @@ fn stopped_preparation_on_closed_executor_keeps_peer_receipt_until_actual_exit()
     let control = Arc::new(RuntimeErrorState::for_task(Arc::new(
         owner.view(TaskFailurePhase::Execution),
     )));
-    let state = Arc::new(RuntimeState::new(
-        None,
-        None,
-        None,
-        None,
-        None,
-        control.clone(),
-    ));
+    let state = Arc::new(RuntimeState::new(None, None, None, None, control.clone()));
     let fragment = Arc::new(TaskContext::new(
         None,
         state.clone(),
@@ -1229,7 +1215,6 @@ fn deferred_verdict_driver_panic_retires_through_the_failure_path() {
     let _release = FinishWorkOnDrop(work.clone());
     let owner = DeferredOwner::new();
     let runtime_state = Arc::new(RuntimeState::new(
-        None,
         None,
         None,
         None,

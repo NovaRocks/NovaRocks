@@ -15,8 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-mod file_cache;
-
 use anyhow::{Context, anyhow};
 use std::num::NonZeroUsize;
 use std::time::Duration;
@@ -453,7 +451,6 @@ pub(crate) fn compose_worker_server_config(
         layout,
         memory: local_memory,
         filesystem,
-        file_cache,
     } = worker;
     let worker_trust = rpc_trust
         .worker()
@@ -565,12 +562,7 @@ pub(crate) fn compose_worker_server_config(
             &test_slots,
         )?,
         static_plan_interpreter: static_plan.backend_interpreter(),
-        process_memory: worker_process_memory_observation(
-            local_memory,
-            file_cache,
-            layout,
-            &filesystem,
-        ),
+        process_memory: worker_process_memory_observation(local_memory, layout, &filesystem),
     })
 }
 
@@ -587,7 +579,6 @@ pub(crate) fn compose_worker_local_memory(
 /// sampler for the physical readings.
 fn worker_process_memory_observation(
     local_memory: std::sync::Arc<novarocks_memory::LocalMemoryManager>,
-    file_cache: Option<file_cache::WorkerFileCache>,
     layout: novarocks_memory::protection::WorkerMemoryLayout,
     filesystem: &FsAccessResources,
 ) -> novarocks_worker_server::worker_metrics::ProcessMemoryObservation {
@@ -606,20 +597,9 @@ fn worker_process_memory_observation(
     };
     novarocks_worker_server::worker_metrics::ProcessMemoryObservation {
         pressure: Some(
-            novarocks_worker_server::worker_metrics::WorkerPressureObservation::new(
-                layout,
-                file_cache
-                    .as_ref()
-                    .map(file_cache::WorkerFileCache::pressure_lanes),
-            ),
+            novarocks_worker_server::worker_metrics::WorkerPressureObservation::new(layout),
         ),
         memory_pool: Some(local_memory.clone()),
-        file_cache: std::sync::Arc::new(move || {
-            file_cache.as_ref().map_or(
-                novarocks_worker_server::worker_metrics::FileCacheSnapshot::Disabled,
-                file_cache::WorkerFileCache::snapshot,
-            )
-        }),
         file_system_cache: cache_observation(filesystem),
         allocator: crate::memory_observation::process_allocator().label(),
         allocator_settings,
@@ -804,6 +784,7 @@ pub(crate) fn compose_coordinator_role_config(
         .authentication
         .with_access_control(connector_control.access_control());
     Ok(CoordinatorRoleConfig {
+        disk: filesystem.disk_store().cloned(),
         application: CoordinatorApplicationOpenConfig {
             coordination,
             execution,
@@ -990,13 +971,14 @@ pub fn compose_connector_file_planning_resources(
     config: &NovaRocksConfig,
     runtime: tokio::runtime::Handle,
 ) -> anyhow::Result<FsAccessResources> {
-    let resources = compose_connector_file_resources(runtime, Default::default(), None)?;
-    install_cache_managers(config, resources)
+    let resources = compose_connector_file_resources(runtime, Default::default())?;
+    install_cache_managers(config, resources, Default::default())
 }
 
 fn install_cache_managers(
     config: &NovaRocksConfig,
     resources: FsAccessResources,
+    observation: novarocks_connector_api::connector::read_stack::ConnectorWorkObservation,
 ) -> anyhow::Result<FsAccessResources> {
     let memory = config.prepared_cache_managers.memory;
     let size = memory.max_size(config.runtime.effective_process_mem_limit_bytes()?);
@@ -1005,13 +987,30 @@ fn install_cache_managers(
         memory.max_content_length,
         memory.ttl,
     );
-    Ok(resources.with_memory_store(std::sync::Arc::new(store)))
+    let resources = resources.with_memory_store(std::sync::Arc::new(store));
+    let Some(settings) = &config.prepared_cache_managers.disk else {
+        return Ok(resources);
+    };
+    let disk = novarocks_fs::file_system_cache::disk::DiskStore::open_on(
+        settings.clone(),
+        observation,
+        resources.file_io_spawner().clone(),
+        config.runtime.actual_data_runtime_threads(),
+    )
+    .map_err(|error| {
+        anyhow::anyhow!(
+            "Cannot initialize Alluxio cache directories ({:?})",
+            error.kind()
+        )
+    })?;
+    Ok(resources.with_disk_store(disk))
 }
 
 fn cache_observation(
     resources: &FsAccessResources,
 ) -> Option<novarocks_node_management::node_metrics::CacheObservation> {
     let memory = resources.memory_store()?.clone();
+    let disk = resources.disk_store().cloned();
     Some(std::sync::Arc::new(move |metrics| {
         let sample = memory.snapshot();
         metrics.manager(
@@ -1042,62 +1041,87 @@ fn cache_observation(
                 ],
             );
         }
+        if let Some(store) = &disk {
+            let sample = store.snapshot();
+            let sum =
+                |value: fn(&novarocks_fs::file_system_cache::disk::DirectorySnapshot) -> u64| {
+                    sample.iter().map(value).fold(0u64, u64::saturating_add)
+                };
+            metrics.manager(
+                "alluxio",
+                &[
+                    ("capacity", store.capacity()),
+                    ("retained", sum(|dir| dir.used)),
+                    ("expanding", sum(|dir| dir.reserved)),
+                    ("entries", sum(|dir| dir.entries as u64)),
+                    ("evictions", sum(|dir| dir.evictions)),
+                    ("fill_failures", sum(|dir| dir.fill_failures)),
+                    ("ready", sum(|dir| u64::from(dir.ready))),
+                    ("scanned", sum(|dir| dir.scanned)),
+                ],
+            );
+            for (catalog, stats) in store.catalog_stats() {
+                metrics.catalog(
+                    "alluxio",
+                    &catalog,
+                    &[
+                        ("hit", stats.hits),
+                        ("miss", stats.misses),
+                        ("bypass", stats.bypasses),
+                    ],
+                    &[
+                        ("cache", stats.bytes_read_from_cache),
+                        ("external", stats.bytes_read_externally),
+                        ("failed", stats.failed_read_bytes),
+                    ],
+                );
+            }
+        }
     }))
 }
 
 pub(crate) struct WorkerResources {
     layout: novarocks_memory::protection::WorkerMemoryLayout,
     pub(crate) memory: std::sync::Arc<novarocks_memory::LocalMemoryManager>,
-    filesystem: FsAccessResources,
-    file_cache: Option<file_cache::WorkerFileCache>,
+    pub(crate) filesystem: FsAccessResources,
 }
 
 pub(crate) fn compose_role_worker_resources(
     config: &NovaRocksConfig,
     runtime: tokio::runtime::Handle,
 ) -> anyhow::Result<WorkerResources> {
-    let mut worker = compose_worker_resources(
-        config.runtime.effective_worker_memory_layout()?,
-        config.runtime.cache.private_cache_budget,
-        runtime,
-    )?;
-    worker.filesystem = install_cache_managers(config, worker.filesystem)?;
+    let mut worker =
+        compose_worker_resources(config.runtime.effective_worker_memory_layout()?, runtime)?;
+    let lanes = worker.memory.create_service_observation();
+    let observation = novarocks_connector_api::connector::read_stack::ConnectorWorkObservation::new(
+        move |step| lanes.run_service(step),
+    );
+    worker.filesystem = install_cache_managers(config, worker.filesystem, observation)?;
     Ok(worker)
 }
 
 pub(crate) fn compose_worker_resources(
     layout: novarocks_memory::protection::WorkerMemoryLayout,
-    private_cache_budget: bool,
     runtime: tokio::runtime::Handle,
 ) -> anyhow::Result<WorkerResources> {
     let memory = compose_worker_local_memory(layout)?;
-    let file_cache = file_cache::compose(layout, private_cache_budget, || {
-        let lanes = memory.create_service_observation();
-        lanes.coverage()?;
-        Ok(lanes)
-    })?;
     let transport = memory.create_service_observation();
     let observation = novarocks_connector_api::connector::read_stack::ConnectorWorkObservation::new(
         move |step| transport.run_service(step),
     );
-    let filesystem = compose_connector_file_resources(runtime, observation, file_cache.as_ref())?;
+    let filesystem = compose_connector_file_resources(runtime, observation)?;
     Ok(WorkerResources {
         layout,
         memory,
         filesystem,
-        file_cache,
     })
 }
 
 fn compose_connector_file_resources(
     runtime: tokio::runtime::Handle,
     observation: novarocks_connector_api::connector::read_stack::ConnectorWorkObservation,
-    cache: Option<&file_cache::WorkerFileCache>,
 ) -> anyhow::Result<FsAccessResources> {
-    let mut resolver = FsAccessResolver::with_runtime(runtime.clone());
-    if let Some(service) = cache {
-        resolver = resolver.with_file_cache(service.cache.clone());
-    }
+    let resolver = FsAccessResolver::with_runtime(runtime.clone());
     let pool = std::sync::Arc::new(
         ObjectStoreProviderPool::new_observed(
             ObjectStoreProviderPoolOptions::default(),
@@ -1240,4 +1264,75 @@ impl crate::launch::RoleHttpConfig {
             max_idle: self.max_idle,
         }
     }
+}
+
+/// A scrape between active and resident must still see the previous
+/// completed epoch and never advance the allocator's statistics.
+#[cfg(all(test, feature = "jemalloc"))]
+#[test]
+fn worker_memory_scrapes_share_allocator_epoch() {
+    use novarocks_memory::pressure::{PressureSample, PurgeOutcome, decide};
+    use novarocks_memory::protection::WorkerMemoryLayout;
+    use novarocks_node_management::management_http::RoleMetricsRenderer;
+    use novarocks_worker_server::worker_metrics::WorkerMetricsRegistry;
+    use std::time::Instant;
+    use tokio::runtime::Builder;
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let layout = WorkerMemoryLayout::new(1 << 30, None, None).unwrap();
+    let worker = compose_worker_resources(layout, runtime.handle().clone()).unwrap();
+    let observation = worker_process_memory_observation(worker.memory, layout, &worker.filesystem);
+    let owner = observation.pressure.as_ref().unwrap().clone();
+    let registry = WorkerMetricsRegistry::new()
+        .unwrap()
+        .with_process_memory(observation)
+        .unwrap();
+    let process =
+        novarocks_cluster_types::WorkerProcessId::try_from_uuid(uuid::Uuid::now_v7()).unwrap();
+    let publish = |allocator| {
+        let sample = PressureSample {
+            allocator,
+            accounted_bytes: Some(0),
+            residual_bytes: Some(0),
+            outstanding_growth_bytes: Some(0),
+        };
+        let capacity = layout.pool_capacity_bytes();
+        owner.publish(
+            decide(
+                layout,
+                capacity,
+                capacity,
+                None,
+                Instant::now(),
+                sample,
+                PurgeOutcome::NotRequested,
+            ),
+            process,
+            None,
+        );
+    };
+    let scrape = || {
+        registry
+            .gather_metrics()
+            .unwrap()
+            .iter()
+            .find(|family| family.get_name() == "novarocks_memory_pressure_allocator_epoch")
+            .map(|family| family.get_metric()[0].get_gauge().get_value() as u64)
+    };
+    assert_eq!(scrape(), None);
+    let initial = crate::memory_observation::sample_allocator();
+    let epoch = initial.stats.as_ref().unwrap().epoch;
+    publish(initial);
+    let observed = crate::memory_observation::sample_with_interleaving(|| {
+        let previous = tikv_jemalloc_ctl::epoch::read().unwrap();
+        std::thread::scope(|s| {
+            let scrape_one = s.spawn(scrape);
+            assert_eq!(scrape(), Some(epoch));
+            assert_eq!(scrape_one.join().unwrap(), Some(epoch));
+        });
+        assert_eq!(tikv_jemalloc_ctl::epoch::read().unwrap(), previous);
+    });
+    let next = observed.stats.as_ref().unwrap().epoch;
+    assert!(next > epoch);
+    publish(observed);
+    assert_eq!(scrape(), Some(next));
 }

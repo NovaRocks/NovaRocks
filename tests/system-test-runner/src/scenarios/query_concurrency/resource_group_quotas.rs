@@ -21,9 +21,12 @@ use crate::scenarios::statement_usage;
 use anyhow::{Context, Result};
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
 use novarocks_test_functional_catalog::InputKind;
-use std::{path::Path, sync::Mutex, time::Instant};
+use std::{collections::BTreeMap, path::Path, sync::Mutex, time::Instant};
 
 const SCHEMA: &str = "quota_iceberg.inputs";
+// Each control query can rotate its first split independently. Reserve a
+// finite set of observations up front, with no token shared across queries.
+const CONTROL_READS: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Quota {
@@ -98,7 +101,7 @@ impl Scenario for ResourceGroupQuotas {
             .with_workers(REQUIRED_BACKENDS)
             .with_fixture(ScenarioFixture::InProcessRest)
             .with_observation(ScenarioObservation::Prelaunch(
-                "Authorize Task and NodeExecution observations for a control read, two holders and their successors",
+                "Authorize Task and NodeExecution observations for control reads, two holders and their successors",
             ))
             .with_observation(ScenarioObservation::DuringExecution(
                 "Reconcile original grants and quota charges with the distributed Task counters",
@@ -142,7 +145,7 @@ impl Scenario for ResourceGroupQuotas {
                 ]
             })
             .collect();
-        specs.push(node_execution::spec(&Quota::Scan.holder()));
+        specs.extend((0..CONTROL_READS).map(|_| node_execution::spec(&Quota::Scan.holder())));
         self.intent
             .freeze(specs, &[], cluster_size, deadline)
             .map(Some)
@@ -172,19 +175,35 @@ impl Scenario for ResourceGroupQuotas {
                     )).with_context(|| format!("write {range} to {table}"))?;
                 }
                 await_convergence(context)?;
+                let mut populated = BTreeMap::<String, u64>::new();
                 if quota == Quota::Scan {
-                    crate::scenarios::connector::warm_every_worker(
-                        context,
-                        &mut control,
-                        &quota.holder(),
-                        "scan quota",
-                    )?;
-                    client::warm(context, &actor, self.intent.take(CASES.len() * 2)?)?;
+                    let mut cold = None;
+                    for round in 0..CONTROL_READS {
+                        let pass = client::warm(
+                            context,
+                            &actor,
+                            self.intent.take(CASES.len() * 2 + round)?,
+                        )?;
+                        let file_bytes = *cold.get_or_insert(pass.external);
+                        anyhow::ensure!(file_bytes > 0, "no source read for a new scan table");
+                        for (worker, bytes) in pass.external_by_worker {
+                            *populated.entry(worker).or_default() += bytes;
+                        }
+                        // All three files fit one page each. Stop early once
+                        // every possible rotation has had a chance to fill.
+                        // Only the metered holder can prove an actual hit.
+                        if populated.len() == REQUIRED_BACKENDS
+                            && populated.values().all(|n| *n >= file_bytes)
+                        {
+                            break;
+                        }
+                    }
                 }
                 client::exercise(
                     context,
                     &actor,
                     quota,
+                    &populated,
                     [
                         self.intent.take(index * 2)?,
                         self.intent.take(index * 2 + 1)?,

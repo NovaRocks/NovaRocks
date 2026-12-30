@@ -56,6 +56,17 @@ LIMIT 10;
 
 扫描使用独立连接。自连接的两个输入可能看见不同的提交，不支持指定历史版本或重试读取。远端 TIME 必须落在一天内，负时长或超过 24 小时的值会报错。TIMESTAMP 以连接的偏移换算成时间点，DATETIME 保留本地日历字段。数值比较和空值判断在转换后进行。比如按 HALF_UP 读作整数时，原列中的 12.01 会命中 `amount = 12`。
 
+## 核对下推
+
+可以对单条查询关闭可选下推，核对相同数据和会话下的结果。
+
+```sql
+WITH SESSION allow_pushdown_into_connectors = false
+SELECT count(*) FROM shop.sales.orders WHERE status_id = 1;
+```
+
+这条语句仍只读所需列。Connector 不会收到可选过滤或动态过滤，NovaRocks 仍在本地执行过滤。语句结束后恢复原有设置，默认值为 `true`。当前 MySQL 只执行必需投影，两种设置都保留本地计算。比较时请确保远端数据未变。
+
 ## 连接与身份
 
 只接受单实例地址，默认端口 3306。URL 中禁止填写数据库或用户。默认 `credential-provider.type=INLINE`，设置 `FILE` 时改用 `connection-credential-file` 指向本机 Java 属性文件，内含 `connection-user` 和 `connection-password`。两种来源不能混用。KEYSTORE、查询级凭据、自动重连和关闭信息模式都不支持。

@@ -18,7 +18,7 @@
 //! RPC wire reconstruction of execution query options.
 
 use novarocks_execution::runtime::query_options::QueryOptions;
-use novarocks_execution_types::query_options::{QueryCacheOptions, QueryOptions as Settings};
+use novarocks_execution_types::query_options::QueryOptions as Settings;
 use novarocks_proto::novarocks;
 
 pub fn decode_query_options(src: &novarocks::QueryOptions) -> QueryOptions {
@@ -32,27 +32,12 @@ pub fn decode_query_options(src: &novarocks::QueryOptions) -> QueryOptions {
         max_drivers_per_task: src.max_drivers_per_task,
         query_memory_limit_per_node_bytes: src.query_memory_limit_per_node_bytes,
         orc_use_column_names: src.orc_use_column_names,
-        enable_file_metacache: src.enable_file_metacache,
-        enable_file_pagecache: src.enable_file_pagecache,
         runtime_filter_scan_wait_time_ms: src.runtime_filter_scan_wait_time_ms,
         runtime_filter_wait_timeout_ms: src.runtime_filter_wait_timeout_ms,
 
         enable_join_runtime_bitset_filter: src.enable_join_runtime_bitset_filter,
         global_runtime_filter_build_max_size: (src.global_runtime_filter_build_max_size > 0)
             .then_some(src.global_runtime_filter_build_max_size),
-        cache: QueryCacheOptions {
-            enable_scan_datacache: src.enable_scan_datacache,
-            enable_populate_datacache: src.enable_populate_datacache,
-            enable_datacache_async_populate_mode: src.enable_datacache_async_populate_mode,
-            enable_datacache_io_adaptor: src.enable_datacache_io_adaptor,
-            enable_cache_select: src.enable_cache_select,
-            datacache_evict_probability: src.datacache_evict_probability,
-            datacache_priority: (src.datacache_priority != 0).then_some(src.datacache_priority),
-            datacache_ttl_seconds: (src.datacache_ttl_seconds > 0)
-                .then_some(src.datacache_ttl_seconds),
-            datacache_sharing_work_period: (src.datacache_sharing_work_period > 0)
-                .then_some(src.datacache_sharing_work_period),
-        },
     })
 }
 
@@ -67,13 +52,11 @@ mod tests {
             runtime_filter_scan_wait_time_ms: Some(0),
             runtime_filter_wait_timeout_ms: Some(0),
 
-            datacache_evict_probability: Some(0),
             ..Default::default()
         });
         assert_eq!(decoded.runtime_filter_scan_wait_time_ms(), Some(0));
         assert_eq!(decoded.runtime_filter_wait_timeout_ms(), Some(0));
 
-        assert_eq!(decoded.cache().datacache_evict_probability, Some(0));
         assert_eq!(decoded.enable_join_runtime_bitset_filter(), None);
     }
 }

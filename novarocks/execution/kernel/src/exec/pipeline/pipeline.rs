@@ -421,7 +421,7 @@ mod lane_tests {
             let control = Arc::new(RuntimeErrorState::for_task(Arc::new(
                 owner.view(TaskFailurePhase::Execution),
             )));
-            let runtime = Arc::new(RuntimeState::new(None, None, None, None, None, control));
+            let runtime = Arc::new(RuntimeState::new(None, None, None, None, control));
             let profile = enabled.then(|| Profiler::new("Task"));
             let ctx = Arc::new(TaskContext::new(profile.clone(), runtime, None, None, None));
             let _prior = ctx.claim_driver_ids(37).unwrap();

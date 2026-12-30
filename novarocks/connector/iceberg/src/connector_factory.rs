@@ -23,8 +23,8 @@
 //! process-global credential/runtime lookup participates in this step.
 
 use crate::CONNECTOR_NAME;
+use crate::catalog_config::IcebergCacheConfig;
 use crate::catalog_config::parse_catalog_configuration_with_object_store_endpoint_binding;
-use crate::catalog_config::{IcebergCacheConfig, IcebergCachePolicy};
 use crate::catalog_control::IcebergCatalogControlState;
 use crate::catalog_control::cleanup_maintenance::IcebergCleanupMaintenanceAdapter;
 use crate::catalog_control::data_mutation::IcebergDataMutationAdapter;
@@ -153,14 +153,19 @@ impl IcebergConnectorFactory {
             None => IcebergCacheConfig::from_execution_properties(catalog_properties)
                 .map_err(invalid)?,
         };
-        let policy = cache.select(ClusterRole::Coordinator).map_err(invalid)?;
-        let metadata_cache = policy == IcebergCachePolicy::MetadataMemory;
+        let policy = cache
+            .select(
+                ClusterRole::Coordinator,
+                self.control_resources.planning_binding().disk_available(),
+            )
+            .map_err(invalid)?;
+
         if let Some(deployment) = &self.role_deployment {
             let planning_binding = self
                 .control_resources
                 .planning_binding()
                 .bind_role_deployment(catalog_properties, deployment.storage.as_ref())?
-                .with_metadata_cache_enabled(metadata_cache);
+                .with_cache_policy(policy, catalog_properties.handle());
             let resources = self
                 .control_resources
                 .clone()
@@ -209,7 +214,7 @@ impl IcebergConnectorFactory {
             .control_resources
             .planning_binding()
             .bind_catalog(catalog_properties)?
-            .with_metadata_cache_enabled(metadata_cache);
+            .with_cache_policy(policy, catalog_properties.handle());
         let control_resources = self
             .control_resources
             .clone()

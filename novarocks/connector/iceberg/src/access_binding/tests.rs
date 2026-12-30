@@ -995,3 +995,76 @@ fn warm_metadata_remains_subject_to_the_current_seed_authority() {
     assert_eq!(observations.bytes_read_externally, 0);
     assert_eq!(observations.bytes_read_from_cache, 8);
 }
+
+fn disk_manager(dir: &tempfile::TempDir) -> Arc<novarocks_fs::file_system_cache::disk::DiskStore> {
+    use novarocks_fs::file_system_cache::disk::{DiskConfig, DiskDirectory, DiskStore};
+    let store = DiskStore::open_observed(
+        DiskConfig {
+            directories: vec![DiskDirectory {
+                path: dir.path().join("pages"),
+                capacity: 1024 * 1024,
+            }],
+            page_size: 65536,
+            ttl: Duration::from_secs(3600),
+        },
+        Default::default(),
+        |work| work(),
+    )
+    .unwrap();
+    store.recover().unwrap();
+    store
+}
+
+#[tokio::test]
+async fn disk_inputs_pin_metadata_and_reuse_only_the_current_source() {
+    let runtime = tokio::runtime::Handle::current();
+    let mut binding = IcebergReadBinding::new(
+        None,
+        FsAccessResolver::new(),
+        Arc::new(TokioFileIoRuntime::new(runtime.clone())),
+        novarocks_fs::TokioRefreshExecutor::shared(runtime.clone()),
+        Arc::new(TokioFileIoSpawner::new(runtime)),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let store = disk_manager(&dir);
+    binding.resources = binding.resources.with_disk_store(store.clone());
+    let owner = CatalogHandle::new(
+        CatalogName::parse("lake").unwrap(),
+        CatalogVersion::from_bytes([7; 32]),
+    );
+    let binding =
+        binding.with_cache_policy(crate::catalog_config::IcebergCachePolicy::Disk, &owner);
+    let file = dir.path().join("manifest.avro");
+    let path = format!("file://{}", file.display());
+    std::fs::write(&file, b"original").unwrap();
+    let io = crate::fs_io::metadata_file_io(&path, binding);
+    for _ in 0..2 {
+        let input = io.new_input(&path).unwrap();
+        assert_eq!(input.metadata().await.unwrap().size, 8);
+        assert_eq!(&input.read().await.unwrap()[..], b"original");
+    }
+    let stats = &store.catalog_stats()["lake"];
+    assert_eq!(stats.bytes_read_externally, 8);
+    assert_eq!(stats.bytes_read_from_cache, 8);
+    let next = dir.path().join("next");
+    std::fs::write(&next, b"replaced").unwrap();
+    std::fs::rename(next, file).unwrap();
+    assert_eq!(
+        &io.new_input(&path).unwrap().read().await.unwrap()[..],
+        b"replaced"
+    );
+    assert_eq!(store.catalog_stats()["lake"].bytes_read_externally, 16);
+}
+
+impl IcebergReadBinding {
+    pub(crate) fn for_disk_test(mut self, dir: &tempfile::TempDir) -> Self {
+        self.resources = self.resources.with_disk_store(disk_manager(dir));
+        self.with_cache_policy(
+            crate::catalog_config::IcebergCachePolicy::Disk,
+            &CatalogHandle::new(
+                CatalogName::parse("lake").unwrap(),
+                CatalogVersion::from_bytes([3; 32]),
+            ),
+        )
+    }
+}

@@ -25,9 +25,9 @@ use super::CATALOG;
 use crate::actors::sql::{SqlSession, StatementFailure, TrinoValue};
 use crate::scenario::{ScenarioDeclaration, definition_input};
 
-const FIXTURES: &str = "tests/system-test-runner/fixtures/iceberg-complex-defaults";
+pub(super) const FIXTURES: &str = "tests/system-test-runner/fixtures/iceberg-complex-defaults";
 const WRITER: &str = include_str!("../../../fixtures/iceberg-complex-defaults/writer.json");
-const BASE: &str = include_str!("../../../fixtures/iceberg-complex-defaults/table.json");
+pub(super) const BASE: &str = include_str!("../../../fixtures/iceberg-complex-defaults/table.json");
 
 pub(super) fn declare(declaration: &mut ScenarioDeclaration) {
     declaration
@@ -117,6 +117,7 @@ pub(super) fn catalog(
             prepared.insert(name, response);
         }
     }
+    runtime.block_on(super::buyers::prepare(&catalog, &mut prepared, &evidence))?;
     responses
         .set(prepared)
         .expect("initialize date tables once");
@@ -241,6 +242,18 @@ async fn prepare(
         }
         writer.add_file(file.build()?, 1)?;
     }
+    finish(table, &dir, writer, rows, schema_id).await
+}
+
+pub(super) async fn finish(
+    mut table: Value,
+    dir: &Path,
+    writer: novarocks_iceberg::iceberg::spec::ManifestWriter,
+    rows: usize,
+    schema_id: usize,
+) -> Result<Value> {
+    let location = table["location"].as_str().context("location")?.to_owned();
+    let io = FileIO::new_with_fs();
     let manifest = writer.write_manifest_file().await?;
     let list_path = format!("{location}/list.avro");
     let mut list = ManifestListWriter::v3(
@@ -266,8 +279,10 @@ async fn prepare(
     Ok(json!({"metadata-location":format!("{location}/v2.metadata.json"), "metadata":table}))
 }
 
-fn fails(sql: &mut SqlSession, statement: &str, name: &str) -> Result<()> {
-    let failure = sql.execute(statement).expect_err("unreadable DATE input");
+pub(super) fn fails(sql: &mut SqlSession, statement: &str, name: &str) -> Result<()> {
+    let failure = sql
+        .execute(statement)
+        .expect_err("unreadable Iceberg input");
     let StatementFailure::Trino(error) = &failure else {
         bail!("{statement}: {failure}")
     };
