@@ -26,10 +26,14 @@ pub enum StatisticsSubmission {
 }
 
 use novarocks_execution_types::{
-    SplitProgressSnapshot, TaskExecutionCounters, TaskIdentity, TaskResourceFacts,
+    DriverStats, OperatorStats, SplitProgressSnapshot, TaskDiagnostics, TaskExecutionCounters,
+    TaskIdentity, TaskResourceFacts,
 };
 use novarocks_worker_decisions::node_execution::{Statistics, TerminalStatistics};
-use std::sync::{Arc, Mutex, Weak};
+use std::{
+    sync::{Arc, Mutex, Weak},
+    time::Duration,
+};
 
 type SplitSampler = Arc<dyn Fn() -> SplitProgressSnapshot + Send + Sync>;
 
@@ -54,6 +58,10 @@ struct State {
     initialized: bool,
     latest_operators: Option<Arc<TerminalStatistics>>,
     latest_execution: Option<ExecutionSample>,
+    info_source: Option<Arc<dyn TaskInfoSource>>,
+    // Kept after the seal for the terminal status.
+    latest_diagnostics: Option<TaskDiagnostics>,
+    pending_diagnostics: bool,
     pending_operators: bool,
     pending_execution: bool,
     sealed: bool,
@@ -64,7 +72,7 @@ struct State {
 
 impl State {
     fn pending(&self) -> bool {
-        self.pending_operators || self.pending_execution
+        self.pending_operators || self.pending_execution || self.pending_diagnostics
     }
 }
 
@@ -73,6 +81,13 @@ pub trait TaskMeasurements: Send + Sync {
     fn observes_memory(&self) -> bool;
     fn sample_memory(&self) -> Option<TaskResourceFacts>;
     fn snapshot(&self) -> TaskExecutionCounters;
+}
+
+/// Read on demand for one viewer. A finished driver counts only in the
+/// operators, so both parts must come from one moment. The source must not own
+/// the statistics producer it is bound to.
+pub trait TaskInfoSource: Send + Sync {
+    fn details(&self) -> (Vec<OperatorStats>, Vec<DriverStats>);
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -94,9 +109,15 @@ impl TaskMeasurements for IdleMeasurements {
 pub struct TaskStatisticsRegistration {
     pub(super) task: TaskIdentity,
     pub(super) sender: Arc<Sender>,
+    pub(super) info_update_interval: Duration,
 }
 
 impl TaskStatisticsRegistration {
+    /// How often the coordinator wants new diagnostics of a running Task.
+    pub fn info_update_interval(&self) -> Duration {
+        self.info_update_interval
+    }
+
     pub fn bind(
         self,
         measurements: Arc<dyn TaskMeasurements>,
@@ -150,6 +171,44 @@ impl TaskStatisticsProducer {
         let mut state = self.0.state.lock().expect("Task statistics");
         assert!(!state.initialized && state.split_sampler.is_none() && !state.sealed);
         state.split_sampler = Some(Arc::new(sampler));
+    }
+
+    pub fn bind_info_source(&self, source: Arc<dyn TaskInfoSource>) {
+        let mut state = self.0.state.lock().expect("Task statistics");
+        assert!(state.info_source.is_none());
+        state.info_source = Some(source);
+    }
+
+    pub(super) fn details(&self) -> (Vec<OperatorStats>, Vec<DriverStats>) {
+        let source = {
+            let state = self.0.state.lock().expect("Task statistics");
+            state.info_source.clone()
+        };
+        source.map(|source| source.details()).unwrap_or_default()
+    }
+
+    /// The writer fills in when the Task was accepted and when it ended.
+    /// The last sample before the seal reaches the terminal status.
+    pub fn submit_diagnostics(&self, sample: TaskDiagnostics) -> StatisticsSubmission {
+        let mut state = self.0.state.lock().expect("Task statistics");
+        if state.sealed {
+            return StatisticsSubmission::Sealed;
+        }
+        let was_empty = !state.pending();
+        if state.latest_diagnostics.replace(sample) != Some(sample) {
+            state.pending_diagnostics = true;
+        }
+        let notify = was_empty && state.pending();
+        drop(state);
+        self.notify(notify)
+    }
+
+    pub(super) fn latest_diagnostics(&self) -> Option<TaskDiagnostics> {
+        self.0
+            .state
+            .lock()
+            .expect("Task statistics")
+            .latest_diagnostics
     }
 
     pub(crate) fn initial_split_progress(&self) -> SplitProgressSnapshot {
@@ -253,7 +312,11 @@ impl TaskStatisticsProducer {
         let notify = was_empty && state.pending();
         drop(state);
         drop((previous, discarded, execution));
-        if notify
+        self.notify(notify)
+    }
+
+    fn notify(&self, needed: bool) -> StatisticsSubmission {
+        if needed
             && self
                 .0
                 .sender
@@ -271,7 +334,7 @@ impl TaskStatisticsProducer {
     /// A notification can race the terminal seal, which already took the
     /// latest sample for the execution outcome.
     pub(crate) fn take(&self) -> Option<Statistics> {
-        let (execution, operators) = {
+        let (execution, operators, diagnostics) = {
             let mut state = self.0.state.lock().expect("Task statistics");
             if !state.pending() {
                 return None;
@@ -286,12 +349,19 @@ impl TaskStatisticsProducer {
             } else {
                 None
             };
+            let diagnostics = if state.pending_diagnostics {
+                state.latest_diagnostics
+            } else {
+                None
+            };
             state.pending_execution = false;
             state.pending_operators = false;
-            (execution, operators)
+            state.pending_diagnostics = false;
+            (execution, operators, diagnostics)
         };
         let mut statistics = Statistics {
             operators: operators.as_deref().cloned(),
+            diagnostics,
             ..Default::default()
         };
         if let Some(sample) = execution {
@@ -316,6 +386,7 @@ impl TaskStatisticsProducer {
             state.sealed = true;
             state.pending_operators = false;
             state.pending_execution = false;
+            state.pending_diagnostics = false;
             (state.latest_operators.take(), state.split_sampler.take())
         };
         let operators = match final_snapshot {

@@ -44,6 +44,31 @@ fn replacing_a_stream_moves_only_the_current_bookmark() {
     assert!(source.unsubscribe(b));
 }
 #[test]
+fn a_skipped_version_and_a_full_reconnect_both_deliver_the_latest_diagnostics() {
+    use novarocks_execution_types::{TaskDiagnostics, UnixMillis};
+    use novarocks_worker_decisions::observation::CoveredObservationFrame;
+    let observed = |version, start| {
+        CoveredObservationFact::Status(status(version).with_diagnostics(TaskDiagnostics {
+            first_start_at: Some(UnixMillis(start)),
+            ..Default::default()
+        }))
+    };
+    let mut source = ObservationSource::new(node_execution(), 1024);
+    source.publish(observed(1, 10), 100).unwrap();
+    source.publish(observed(2, 20), 100).unwrap();
+    for generation in [1, 2] {
+        let id = SubscriptionId(generation);
+        source
+            .begin_covered_subscription(id, generation, 0)
+            .unwrap();
+        let first = source.select_next(id).unwrap().unwrap();
+        assert_eq!(
+            first.frame,
+            CoveredObservationFrame::CatchUp(observed(2, 20))
+        );
+    }
+}
+#[test]
 fn counters_are_immutable_across_redelivery_and_have_their_own_revision() {
     use novarocks_execution_types::{TaskExecutionCounters, TaskFinalCounters, TaskStopVersion};
     let mut source = ObservationSource::new(node_execution(), 1024);

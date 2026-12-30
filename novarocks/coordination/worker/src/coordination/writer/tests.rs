@@ -33,9 +33,9 @@ use novarocks_execution_types::{
     ConfidentialContent, ContentFingerprint, CreateTask, CredentialDomainId, CredentialEpoch,
     DataStreamPartitionType, ExchangeDestination, ExchangeEdge, ExchangeEdgeId, ExchangeTopology,
     FragmentNodeId, FrozenBytes, NodeExecutionCreationHeader, NodeExecutionRef, OperationIdentity,
-    PlanNodeId, QueryExecutionId, QueryId, RuntimeEndpoint, SplitOffer, SplitSequence, StageId,
-    TaskCreationInput, TaskDescriptor, TaskId, TaskState, TerminationDetail, UpdateTask,
-    operation::SplitAssignmentIntent, testkit::task_operation_id,
+    PlanNodeId, QueryExecutionId, QueryId, ReleaseNodeExecution, RuntimeEndpoint, SplitOffer,
+    SplitSequence, StageId, TaskCreationInput, TaskDescriptor, TaskId, TaskState,
+    TerminationDetail, UpdateTask, operation::SplitAssignmentIntent, testkit::task_operation_id,
 };
 use novarocks_worker_decisions::node_execution::RequestResult;
 use novarocks_worker_decisions::proposal_summary::{
@@ -66,6 +66,9 @@ pub(crate) fn task(id: u32) -> TaskIdentity {
 }
 fn edge() -> ExchangeEdgeId {
     ExchangeEdgeId::from_physical_ordinal(1).unwrap()
+}
+fn public_details(age: u64) -> Arc<TaskInfoIndex> {
+    Arc::new(TaskInfoIndex::new(Duration::from_secs(age), Arc::default()))
 }
 fn time(s: u64) -> MonotonicInstant {
     MonotonicInstant::from_origin(Duration::from_secs(s))
@@ -180,6 +183,7 @@ impl Fixture {
                 info_max_age: Duration::from_secs(60),
                 metric_publish_interval: Duration::from_millis(250),
             },
+            task_info: public_details(60),
             projection: ObservationProjection {
                 fact_bytes: |_| Ok(8),
                 max_frame_bytes: NonZeroUsize::new(8192).unwrap(),
@@ -318,6 +322,18 @@ impl Fixture {
                 op,
                 node(),
                 AbortCause::QueryFailed,
+                novarocks_execution_types::testkit::protocol_retention(),
+            )),
+            200,
+        )
+    }
+    pub(crate) fn release(&self) -> ReplyWait<RequestReply> {
+        let op = task_operation_id();
+        self.enqueue(
+            op,
+            RequestKind::Release(ReleaseNodeExecution::new(
+                op,
+                node(),
                 novarocks_execution_types::testkit::protocol_retention(),
             )),
             200,
@@ -1105,5 +1121,162 @@ async fn asynchronous_split_failure_cannot_overtake_an_enqueued_cancel() {
     ));
     assert_eq!(snapshot.diagnostics.entries().count(), 1);
     assert_eq!(*f.host.discarded.lock().unwrap(), [(task(1), SourceId(12))]);
+    f.shutdown().await;
+}
+
+struct LiveDetails;
+impl crate::TaskInfoSource for LiveDetails {
+    fn details(
+        &self,
+    ) -> (
+        Vec<novarocks_execution_types::OperatorStats>,
+        Vec<novarocks_execution_types::DriverStats>,
+    ) {
+        let driver = novarocks_execution_types::DriverStats {
+            pipeline_id: 4,
+            started_at: None,
+            cpu: Duration::ZERO,
+            scheduled: Duration::ZERO,
+            blocked: Duration::ZERO,
+            operators: vec![],
+        };
+        (totals(1).statistics, vec![driver])
+    }
+}
+fn totals(rows: u64) -> crate::TaskTerminalStatistics {
+    use novarocks_execution_types::{OperatorStats, SafeDetail};
+    crate::TaskTerminalStatistics {
+        statistics: vec![
+            OperatorStats::new(1, SafeDetail::truncating("scan")).with_output_rows(rows),
+        ],
+        truncated: false,
+    }
+}
+/// Cancel the running Task. Its job has not been joined on return.
+async fn end_without_stop(f: &mut Fixture) {
+    *f.host.totals.lock().unwrap() = Some(totals(9));
+    f.running().await;
+    f.writer.tasks[&task(1)]
+        .execution
+        .statistics
+        .bind_info_source(Arc::new(LiveDetails));
+    drop(f.cancel());
+    f.until(|w| w.core().status(task(1)).unwrap().is_terminal())
+        .await;
+}
+fn stopped(f: &Fixture) -> bool {
+    let binding = f.writer.route.published.binding(task(1)).unwrap();
+    binding.snapshot().unwrap().counters.is_some()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_fills_in_the_public_totals_without_restarting_their_age() {
+    use novarocks_execution_types::TaskInfoUnavailable;
+    let mut f = Fixture::active(false).await;
+    f.writer.services.task_info = public_details(10);
+    let details = f.writer.services.task_info.clone();
+    end_without_stop(&mut f).await;
+    assert!(!stopped(&f));
+    let live = details.read(task(1), f.clock.now()).unwrap();
+    assert_eq!(live.status.state(), TaskState::Canceled);
+    assert_eq!(live.operators, totals(1).statistics);
+    assert_eq!(live.drivers.len(), 1);
+
+    f.clock.advance(Duration::from_secs(6));
+    f.until(|w| w.business.is_empty()).await;
+    assert!(stopped(&f));
+    f.clock.advance(Duration::from_secs(3));
+    let last = details.read(task(1), f.clock.now()).unwrap();
+    assert_eq!(last.operators, totals(9).statistics);
+    assert!(last.drivers.is_empty());
+    assert_eq!(last.status.diagnostics(), live.status.diagnostics());
+    assert!(last.status.diagnostics().unwrap().ended_at.is_some());
+
+    f.clock.advance(Duration::from_secs(1));
+    assert_eq!(
+        details.read(task(1), f.clock.now()),
+        Err(TaskInfoUnavailable::NotFound)
+    );
+    assert_eq!(details.take_expired(f.clock.now()).len(), 1);
+    assert!(details.next_due().is_none());
+    assert!(f.writer.core().final_task_info(task(1)).is_some());
+    f.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_task_that_expires_before_its_stop_stays_gone_while_the_protocol_keeps_its_totals() {
+    use novarocks_execution_types::TaskInfoUnavailable;
+    let mut f = Fixture::active(false).await;
+    f.writer.services.task_info = public_details(0);
+    let details = f.writer.services.task_info.clone();
+    end_without_stop(&mut f).await;
+    assert!(!stopped(&f));
+    assert_eq!(
+        details.read(task(1), f.clock.now()),
+        Err(TaskInfoUnavailable::NotFound)
+    );
+    assert_eq!(details.take_expired(f.clock.now()).len(), 1);
+
+    f.until(|w| w.business.is_empty()).await;
+    let totals = f.writer.core().final_task_info(task(1)).unwrap();
+    assert_eq!(totals.operator_stats(), self::totals(9).statistics);
+    assert_eq!(
+        details.read(task(1), f.clock.now()),
+        Err(TaskInfoUnavailable::NotFound)
+    );
+    assert!(details.next_due().is_none());
+    f.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_public_totals_outlive_an_expired_protocol_record() {
+    let mut f = Fixture::active(false).await;
+    f.writer.services.task_info = public_details(3600);
+    let details = f.writer.services.task_info.clone();
+    end_without_stop(&mut f).await;
+    f.until(|w| w.business.is_empty()).await;
+    drop(f.release());
+    f.until(|w| w.release_published && w.cleanup.is_empty())
+        .await;
+    f.clock
+        .advance(novarocks_execution_types::testkit::protocol_retention().get());
+    f.until(|w| w.removing).await;
+    let info = details.read(task(1), f.clock.now()).unwrap();
+    assert_eq!(info.operators, totals(9).statistics);
+    f.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_of_diagnostics_alone_is_published_and_the_last_sample_ends_the_task() {
+    use novarocks_execution_types::TaskDiagnostics;
+    let buffered = |bytes| TaskDiagnostics {
+        buffered_bytes: Some(bytes),
+        ..Default::default()
+    };
+    let mut f = Fixture::active(false).await;
+    f.running().await;
+    let binding = f.writer.route.published.binding(task(1)).unwrap();
+    let statistics = f.writer.tasks[&task(1)].execution.statistics.clone();
+    let before = binding.snapshot().unwrap();
+    statistics.submit_diagnostics(buffered(5));
+    f.clock.advance(Duration::from_secs(1));
+    f.writer.turn().unwrap();
+    let running = binding.snapshot().unwrap();
+    assert!(running.status.version() > before.status.version());
+    let seen = running.status.diagnostics().unwrap();
+    assert_eq!(seen.buffered_bytes, Some(5));
+    assert_eq!(
+        seen.created_at,
+        before.status.diagnostics().unwrap().created_at
+    );
+
+    statistics.submit_diagnostics(buffered(0));
+    drop(f.cancel());
+    f.until(|w| w.core().status(task(1)).unwrap().is_terminal())
+        .await;
+    let last = binding.snapshot().unwrap().status.diagnostics().unwrap();
+    assert_eq!(last.buffered_bytes, Some(0));
+    assert_eq!(last.created_at, seen.created_at);
+    assert!(last.ended_at.is_some());
     f.shutdown().await;
 }

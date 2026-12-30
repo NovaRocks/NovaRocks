@@ -48,6 +48,9 @@ impl NodeExecutionCore {
             record.writer = statistics.writer;
             changed = true;
         }
+        if let Some(diagnostics) = statistics.diagnostics {
+            changed |= record.observe(diagnostics);
+        }
         let previous = record.resources;
         if let Some(memory) = statistics.memory {
             record.resources = record.resources.with_memory_report(memory);
@@ -87,27 +90,6 @@ impl NodeExecutionCore {
             }
         }
         Ok(())
-    }
-
-    pub(super) fn expire_details(&mut self) {
-        while let Some(&(due, task)) = self.detail_deadlines.first() {
-            if self.now < due {
-                break;
-            }
-            self.detail_deadlines.pop_first();
-            if let Some(info) = self
-                .decided
-                .get_mut(&task)
-                .and_then(|d| d.final_info.as_mut())
-                .or_else(|| {
-                    self.tasks
-                        .get_mut(&task)
-                        .and_then(|r| r.final_info.as_mut())
-                })
-            {
-                info.info = None;
-            }
-        }
     }
 }
 

@@ -314,3 +314,34 @@ fn blocked_drivers_are_reported_on_schedule_while_no_other_measurement_moves() {
     sampler.sample();
     assert_eq!(inbox.sender.snapshot().messages, 0, "sealed");
 }
+
+#[test]
+fn diagnostics_coalesce_with_other_samples_and_the_last_one_outlives_the_seal() {
+    let buffered = |bytes| TaskDiagnostics {
+        buffered_bytes: Some(bytes),
+        ..Default::default()
+    };
+    let (mut inbox, producer, finalizer) = fixture();
+    assert_eq!(producer.latest_diagnostics(), None);
+    producer.submit_diagnostics(buffered(1));
+    producer.submit(sample(1, false));
+    producer.submit_diagnostics(buffered(2));
+    assert_eq!(inbox.sender.snapshot().messages, 1);
+    let first = take(&mut inbox, &producer);
+    assert_eq!(first.diagnostics, Some(buffered(2)));
+    assert_eq!(first.operators, Some(sample(1, false)));
+
+    producer.submit_diagnostics(buffered(2));
+    assert_eq!(inbox.sender.snapshot().messages, 0, "nothing changed");
+    producer.submit(sample(2, false));
+    assert_eq!(take(&mut inbox, &producer).diagnostics, None);
+
+    producer.submit_diagnostics(buffered(3));
+    finalizer.seal_for_terminal(None);
+    assert!(producer.take().is_none());
+    assert_eq!(
+        producer.submit_diagnostics(buffered(4)),
+        StatisticsSubmission::Sealed
+    );
+    assert_eq!(producer.latest_diagnostics(), Some(buffered(3)));
+}
