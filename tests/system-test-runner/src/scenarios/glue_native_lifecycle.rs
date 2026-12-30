@@ -27,6 +27,12 @@ use std::{
 const ACCOUNT: &str = "123456789012";
 type InterleavedWrite = Box<dyn FnMut(&str, &mut BTreeMap<String, Value>) -> bool + Send>;
 type AfterUpdate = Box<dyn FnOnce(&mut Value) -> Result<()> + Send>;
+pub(super) enum DeleteFault {
+    Deny,
+    LoseReply,
+    Recreate,
+}
+
 #[derive(Default)]
 pub(super) struct Catalog {
     pub(super) interleave: Option<InterleavedWrite>,
@@ -37,7 +43,9 @@ pub(super) struct Catalog {
     pub(super) lose_create: bool,
     db: Option<Value>,
     pub(super) tables: BTreeMap<String, Value>,
-    deletes: usize,
+    pub(super) deletes: usize,
+    pub(super) delete_faults: std::collections::VecDeque<DeleteFault>,
+    pub(super) transfer_schema: Option<Value>,
     pub(super) creates: usize,
     pub(super) invalid: bool,
 }
@@ -63,13 +71,21 @@ impl Catalog {
                 self.db = Some(v["DatabaseInput"].clone());
                 ok
             }
+            "GetDatabase"
+                if self
+                    .transfer_schema
+                    .as_ref()
+                    .is_some_and(|db| db["Name"] == name) =>
+            {
+                (200, json!({"Database":self.transfer_schema}))
+            }
             "GetDatabase" => match &self.db {
                 Some(db) if db["Name"] == name => (200, json!({"Database":db})),
                 _ => missing,
             },
             "GetDatabases" => (
                 200,
-                json!({"DatabaseList":self.db.iter().collect::<Vec<_>>()}),
+                json!({"DatabaseList":self.db.iter().chain(self.transfer_schema.iter()).collect::<Vec<_>>()}),
             ),
             "DeleteDatabase" if self.tables.is_empty() => {
                 self.db = None;
@@ -77,12 +93,14 @@ impl Catalog {
             }
             "GetTables" => (
                 200,
-                json!({"TableList":self.tables.values().collect::<Vec<_>>()}),
+                json!({"TableList":self.tables.values().filter(|t| t["DatabaseName"] == v["DatabaseName"]).collect::<Vec<_>>()}),
             ),
             "GetTable" if name == "blocked" => (400, json!({"__type":"AccessDeniedException"})),
             "GetTable" => match self.tables.get(name) {
-                Some(table) => (200, json!({"Table":table})),
-                None => missing,
+                Some(table) if table["DatabaseName"] == v["DatabaseName"] => {
+                    (200, json!({"Table":table}))
+                }
+                _ => missing,
             },
             "CreateTable" => {
                 let mut table = v["TableInput"].clone();
@@ -140,9 +158,20 @@ impl Catalog {
             }
             "DeleteTable" => {
                 self.deletes += 1;
+                let fault = self.delete_faults.pop_front();
+                if matches!(fault, Some(DeleteFault::Deny)) {
+                    return Some((400, json!({"__type":"AccessDeniedException"})));
+                }
                 let Some(mut original) = self.tables.remove(name) else {
                     return Some(missing);
                 };
+                if matches!(fault, Some(DeleteFault::Recreate)) {
+                    self.tables.insert(name.to_owned(), original);
+                    return None;
+                }
+                if matches!(fault, Some(DeleteFault::LoseReply)) {
+                    return None;
+                }
                 if name == "lost" {
                     original["VersionId"] = json!("2");
                     original["Parameters"]["metadata_location"] =
@@ -174,7 +203,7 @@ impl GlueNativeLifecycle {
         &self,
         root: &Path,
         deadline: Instant,
-        include_statistics_catalog: bool,
+        include_second_catalog: bool,
     ) -> Result<ScenarioLaunchConfig> {
         if let Some(receipt) = std::env::var_os(RESULT_ENV) {
             AwsEmulator::start(
@@ -244,12 +273,16 @@ impl GlueNativeLifecycle {
             }
         }
         let mut catalogs = vec![catalog];
-        if include_statistics_catalog {
+        if include_second_catalog {
             let mut orders = catalogs[0].clone();
             orders.name = "orders_native".into();
             orders.properties.insert(
                 "iceberg.extended-statistics.collect-on-write".into(),
                 "false".into(),
+            );
+            orders.properties.insert(
+                "iceberg.register-table-procedure.enabled".into(),
+                "true".into(),
             );
             catalogs.push(orders);
         }

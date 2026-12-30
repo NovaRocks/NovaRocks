@@ -28,6 +28,7 @@ under the License.
 ## 语法
 
 ```text
+ALTER TABLE [ IF EXISTS ] table_name RENAME TO new_table_name
 ALTER TABLE table_name ADD COLUMN column_name type
 ALTER TABLE table_name RENAME COLUMN old_name TO new_name
 ALTER TABLE table_name DROP COLUMN column_name
@@ -41,7 +42,7 @@ ALTER TABLE table_name EXECUTE procedure_name [ (arguments) ]
 
 | 原脚本 | 当前行为和处理 |
 |---|---|
-| `ALTER TABLE … RENAME TO` | 不支持改表名。先评估对象身份、历史、权限和消费者切换，不能把复制到新表当成改名 |
+| `ALTER TABLE … RENAME TO` | 仅限同一原生 Glue Catalog 的 Iceberg 基表。短目标沿用原 Schema，目标必须空闲。`IF EXISTS` 只忽略源表缺失。先读[非原子改名与停写要求](../connectors/iceberg/lifecycle.md#交接-glue-基表) |
 | `ALTER TABLE IF EXISTS …` 后接增列、改列名、删列、改类型或解除 NOT NULL | 不支持表级条件。核实表 UUID 和列定义，停止并发 DDL 后再选择语句 |
 | `ADD COLUMN IF NOT EXISTS`、`RENAME COLUMN IF EXISTS`、`DROP COLUMN IF EXISTS` | 不支持这些列级条件。不能无条件删去保护后重放，先确定上次是否已经成功 |
 | `ADD COLUMN`、`RENAME COLUMN`、`DROP COLUMN` | 可用上面的无条件形式，仍受表版本、字段路径和依赖约束 |

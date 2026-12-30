@@ -23,6 +23,30 @@ under the License.
 
 使用 `ALTER TABLE lake.demo_shop.sales EXECUTE 过程名(参数名 => 值)`。本页列出可写 REST 表上的入口。Native Glue 基表也支持 `optimize`、`optimize_manifests`、`expire_snapshots` 和 `remove_orphan_files`。后两项各自的请求默认值为 7 天。调整会话中的保留下限只改变检查条件。先确认用户有相应读取、写入和删除权限，目标不属于受保护的物化视图存储。先记录 SHOW CREATE TABLE、当前快照和 `$refs`。没有通用的撤销命令。网络中断后要先[判定提交状态](lake-publication.md)，再决定是否重试。
 
+## 登记与注销 Glue 基表
+
+这两个原生 Glue 过程接受 VARCHAR 参数，可全按位置或全按名称传递。先核对[停写与清理交接](lifecycle.md#交接-glue-基表)，再按实际名称、表根和最后确认的指针填写。以下两条命令分步执行。注销结果不明时暂停，不能继续登记。
+
+```text
+CALL orders_native.system.unregister_table('sales', 'events')
+```
+
+在接收目录开启 `iceberg.register-table-procedure.enabled` 后，用接收方身份操作。
+
+```text
+CALL destination.system.register_table(
+    schema_name => 'sales',
+    table_name => 'events',
+    table_location => 's3://warehouse/events',
+    metadata_file_name => '00007-6db576dc-1111-4444-aaaa-1e04eb82c371.metadata.json',
+    metadata_location => 's3://warehouse/events/metadata')
+```
+
+- 注销要求执行过程和 DROP TABLE 权限，参数依次是 `schema_name`、`table_name`。只移除目录记录，保留元数据、快照和数据文件。关闭注册不影响注销。
+- 注册要求执行过程和建表权限。前三项必填，顺序如上。`table_location` 是元数据正文声明的表根。第 4 项只接受文件名，不能是空白或包含 `/`。第 5 项是目录，默认是表根下的 `metadata`。
+- 指定文件名时直接读该文件。省略时从以 `.metadata.json` 结尾的候选中按数字选唯一最高版本，包括 `v7.metadata.json` 或 `00007-<uuid>.gz.metadata.json`。无候选、版本无法解析或最高号并列时报错。若上次提交只发布到第 7 版，目录里还有一次失败尝试留下的第 8 版，自动发现仍可能选中第 8 版。交接时建议显式选择已确认的文件。
+- 登记后先核对表 UUID、元数据指针、字段 ID、快照历史和实际业务数据。注册不会写入新元数据或生成快照。
+
 ## 整理和登记
 
 ### `optimize`

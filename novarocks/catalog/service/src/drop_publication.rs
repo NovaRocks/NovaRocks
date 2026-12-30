@@ -43,6 +43,7 @@ use novarocks_query::{
 };
 use std::sync::{Arc, Mutex};
 pub enum Target {
+    TableHandoff(Box<ConnectorCatalogMutationOperation>),
     PrivateTable(ConnectorTableIdentity),
     CascadeNamespace(ConnectorNamespaceIdentity),
     RestrictNamespace(ConnectorNamespaceIdentity),
@@ -213,6 +214,11 @@ pub async fn run(
     effects: Arc<Mutex<Effects>>,
 ) -> Result<(), CommandError> {
     match &input.target {
+        Target::TableHandoff(operation) => {
+            invoke(&input, operation.as_ref().clone(), context, &effects)
+                .await
+                .map(|_| ())
+        }
         Target::PrivateTable(target) => {
             input
                 .executor
@@ -443,7 +449,7 @@ async fn invoke_identified(
             error: call.err().unwrap_or_else(|| {
                 ConnectorError::new(
                     ConnectorErrorKind::Internal,
-                    "Original Iceberg DROP did not return a validated outcome",
+                    "Original Iceberg catalog publication did not return a validated outcome",
                 )
             }),
             send_state: if observed.connector_call_started() {

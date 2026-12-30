@@ -39,6 +39,7 @@ pub enum StatementKind {
     DropDatabase,
     CreateTable,
     DropTable,
+    RenameTable,
     TruncateTable,
     ShowCreateTable,
     AddColumn,
@@ -132,6 +133,7 @@ impl StatementKind {
             | Self::DropDatabase
             | Self::CreateTable
             | Self::DropTable
+            | Self::RenameTable
             | Self::TruncateTable
             | Self::AddColumn
             | Self::DropColumn

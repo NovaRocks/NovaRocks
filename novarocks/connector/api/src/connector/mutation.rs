@@ -353,6 +353,20 @@ impl ConnectorMaterializedViewMutation {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ConnectorCatalogMutationOperation {
+    RenameTable {
+        table: ConnectorTableIdentity,
+        target: ConnectorTableIdentity,
+        if_exists: bool,
+    },
+    RegisterTable {
+        table: ConnectorTableIdentity,
+        table_location: String,
+        metadata_file_name: Option<String>,
+        metadata_location: Option<String>,
+    },
+    UnregisterTable {
+        table: ConnectorTableIdentity,
+    },
     CreateNamespace {
         namespace: ConnectorNamespaceIdentity,
         properties: Vec<(Arc<str>, super::DdlPropertyValue)>,
@@ -480,6 +494,9 @@ impl ConnectorCatalogMutationOperation {
             Self::DropNamespace { .. } => "drop-namespace",
             Self::CreateTable { .. } => "create-table",
             Self::KeyedDocuments { .. } => "keyed-documents",
+            Self::RenameTable { .. } => "rename-table",
+            Self::RegisterTable { .. } => "register-table",
+            Self::UnregisterTable { .. } => "unregister-table",
             Self::DropTable { .. } => "drop-table",
             Self::PurgeTable { .. } => "purge-table",
             Self::CreateView { .. } => "create-view",

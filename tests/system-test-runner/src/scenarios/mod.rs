@@ -25,6 +25,7 @@ mod execution_failure;
 mod execution_failure_prepared;
 mod execution_failure_representation;
 mod execution_failure_streaming;
+mod glue_native_handoff;
 mod glue_native_lifecycle;
 mod glue_native_maintenance;
 mod glue_native_publication;
@@ -170,6 +171,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<aws_hms::AwsHmsRead>::default());
     scenarios.push(Box::<aws_storage::AwsStorageIdentity>::default());
     scenarios.push(Box::<glue_native_lifecycle::GlueNativeLifecycle>::default());
+    scenarios.push(Box::<glue_native_handoff::GlueNativeHandoff>::default());
     scenarios.push(Box::<glue_native_publication::GlueNativePublication>::default());
     scenarios.push(Box::<glue_native_maintenance::GlueNativeMaintenance>::default());
     scenarios.push(Box::<iceberg_complex_defaults::IcebergComplexDefaults>::default());

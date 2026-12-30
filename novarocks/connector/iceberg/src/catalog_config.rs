@@ -163,6 +163,7 @@ pub const MAX_PARTITIONS_PER_WRITER_SESSION_PROPERTY: &str = "max_partitions_per
 const TARGET_MAX_FILE_SIZE: &str = "iceberg.target-max-file-size";
 pub const PLANNING_THREADS: &str = "iceberg.planning-threads";
 pub const SPLIT_MANAGER_THREADS: &str = "iceberg.split-manager-threads";
+const REGISTER_TABLE_ENABLED: &str = "iceberg.register-table-procedure.enabled";
 const ADD_FILES_ENABLED: &str = "iceberg.add-files-procedure.enabled";
 pub(crate) const DEFAULT_MAX_PARTITIONS_PER_WRITER: u32 = 100;
 pub(crate) const DEFAULT_TARGET_FILE_SIZE_BYTES: u64 = 1 << 30;
@@ -520,6 +521,7 @@ pub struct IcebergCatalogConfiguration {
     pub read: IcebergCatalogReadConfig,
     pub manifest_reads: IcebergCatalogManifestReadConfig,
     pub add_files_enabled: bool,
+    pub register_table_enabled: bool,
     pub maintenance: IcebergCatalogMaintenanceConfig,
     pub session: IcebergCatalogSessionConfig,
     pub(crate) deployment_sensitivity: DeploymentSensitivity,
@@ -1161,6 +1163,7 @@ fn normalize_rest_configuration(
         write,
         manifest_reads,
         add_files_enabled,
+        register_table_enabled: false,
         maintenance,
         session: IcebergCatalogSessionConfig::parse(&properties)?,
         kind: IcebergCatalogKind::Rest,
@@ -1240,6 +1243,7 @@ fn parse_hive_configuration(
         write,
         manifest_reads,
         add_files_enabled,
+        register_table_enabled: false,
         maintenance,
         session: IcebergCatalogSessionConfig::parse(&properties)?,
         kind: IcebergCatalogKind::Hive,

@@ -9268,8 +9268,8 @@
       "setter": "setRegisterTableProcedureEnabled",
       "source": "https://github.com/trinodb/trino/blob/e2d50bb733e193607c44be84ad80ce2430ba1d01/plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/IcebergConfig.java#L304",
       "spelling": "iceberg.register-table-procedure.enabled",
-      "trino_default": null,
-      "trino_default_source": null
+      "trino_default": "false",
+      "trino_default_source": "https://github.com/trinodb/trino/blob/e2d50bb733e193607c44be84ad80ce2430ba1d01/plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/IcebergConfig.java#L80"
     },
     {
       "binding_class": "io.trino.plugin.iceberg.IcebergConfig",
