@@ -768,6 +768,10 @@ fn query_function_reentry_preserves_delegation_to_the_same_owner() {
                 let delegated = needs[1].query_access().context;
                 assert_eq!(direct.subject, delegated.subject);
                 assert_ne!(direct.delegated, delegated.delegated);
+                // Both paths enter the same definer, but only one switches users.
+                for need in needs {
+                    assert_eq!(need.invocation().subject(), &direct.subject);
+                }
                 assert!(needs[0].invocation() != needs[1].invocation());
                 return;
             }

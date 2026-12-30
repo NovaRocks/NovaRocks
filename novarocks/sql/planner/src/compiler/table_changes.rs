@@ -472,8 +472,17 @@ fn bind_arguments<'a, const N: usize>(
 }
 
 pub(super) enum CallSource<'a> {
-    Query(&'a ast::Query, &'a super::CheckContext, &'a super::CheckSubject),
-    Policy(&'a ast::Expr, &'a TableIdentity, &'a super::CheckContext, &'a super::CheckSubject),
+    Query(
+        &'a ast::Query,
+        &'a super::CheckContext,
+        &'a super::CheckSubject,
+    ),
+    Policy(
+        &'a ast::Expr,
+        &'a TableIdentity,
+        &'a super::CheckContext,
+        &'a super::CheckSubject,
+    ),
 }
 
 pub(super) fn prepare_calls(
@@ -609,9 +618,15 @@ pub(super) fn prepare_calls(
             (*context).clone(),
             (*reader).clone(),
         ),
-        CallSource::Policy(_, relation, context, reader) => (Some(*relation), (*context).clone(), (*reader).clone()),
+        CallSource::Policy(_, relation, context, reader) => {
+            (Some(*relation), (*context).clone(), (*reader).clone())
+        }
     };
-    let settings = view.map(|definition| context.subject.argument_settings(definition, input.semantics));
+    let settings = view.map(|definition| {
+        context
+            .subject
+            .argument_settings(definition, input.semantics)
+    });
     let mut discovery = Discovery {
         current_catalog,
         current_database,

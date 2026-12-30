@@ -286,9 +286,7 @@ impl CatalogCompletionState {
         if !self.has_table_changes {
             return Ok(Box::default());
         }
-        use super::table_changes::{
-            CallSource, TableChangesPlanningInput, prepare_calls,
-        };
+        use super::table_changes::{CallSource, TableChangesPlanningInput, prepare_calls};
         let catalog = self.completed_catalog()?;
         let snapshot = super::SqlPlannerTableSnapshot::new(&catalog);
         let input = TableChangesPlanningInput {
