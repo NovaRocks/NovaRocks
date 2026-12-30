@@ -18,7 +18,7 @@
 //! The private graph's completion and Body-exit barriers govern publication.
 //! Assertions use literal source rows and the original worker-local trackers.
 use super::super::super::bulk_read::BulkKey;
-use super::hash_tests::{bytes_input, drive};
+use super::hash::{bytes_input, drive};
 use super::*;
 use arrow::array::StringArray;
 
@@ -36,7 +36,7 @@ fn sealed_hash_partitions_wait_for_the_last_build_completion() {
         &ports,
     );
     let partitions = NonZeroUsize::new(8).unwrap();
-    let graph = BulkBuildGraph::begin(input, partitions, NonZeroUsize::MIN, &ports).unwrap();
+    let graph = BulkBuildGraph::begin(input, partitions, &ports).unwrap();
     // All keys route to partition zero. Hold its completion while all
     // remaining empty partitions exit. No reader may observe a partial view.
     let (_, _, held) = drive(&graph, &ports, Some(Phase::HashBuild));
@@ -55,7 +55,8 @@ fn sealed_hash_partitions_wait_for_the_last_build_completion() {
     let ready = ready.unwrap();
     let occurrences = ready
         .assignments()
-        .map(|assignment| assignment.matches().len())
+        .iter()
+        .map(|pairs| pairs.len())
         .sum::<usize>();
     assert_eq!(
         occurrences,
@@ -87,44 +88,28 @@ fn hash_graph_parallel_tasks_close_all_physical_rows_and_compact_fragmented_repr
                 .input()
                 .arrays()[0],
         );
-        let graph = BulkBuildGraph::begin(
-            input,
-            NonZeroUsize::new(2).unwrap(),
-            NonZeroUsize::new(1).unwrap(),
-            &ports,
-        )
-        .unwrap();
+        let graph = BulkBuildGraph::begin(input, NonZeroUsize::new(2).unwrap(), &ports).unwrap();
         assert_eq!(graph.phase().unwrap(), Phase::HashRoute);
         let (ready, workers, _) = drive(&graph, &ports, None);
         let ready = ready.unwrap();
-        for phase in [
-            Phase::HashRoute,
-            Phase::HashInit,
-            Phase::HashBuild,
-            Phase::Assign,
-        ] {
+        for phase in [Phase::HashRoute, Phase::HashBuild] {
             assert_eq!(workers[&format!("{phase:?}")].len(), 2, "{phase:?}");
         }
         let mut seen = BTreeSet::new();
         let mut by_value = BTreeMap::<Option<String>, BulkKey>::new();
         let mut by_id = std::collections::HashMap::<BulkKey, Option<String>>::new();
-        for chunk in ready.assignments() {
-            let (_, rows) = expected.iter().find(|(id, _)| *id == chunk.page()).unwrap();
-            for (i, found) in chunk.matches().iter().enumerate() {
-                let occurrence = chunk.start() + i;
-                assert!(seen.insert((chunk.page().run.index(), chunk.page().page, occurrence)));
-                assert_eq!(chunk.row(i).unwrap(), rows[occurrence].0);
-                let value = rows[occurrence].1.clone();
-                let BulkMatch::Found(key) = found else {
-                    panic!("null-safe inputs all participate")
-                };
+        for pairs in ready.assignments().iter() {
+            let (_, rows) = expected.iter().find(|(id, _)| *id == pairs.page()).unwrap();
+            for (row, key) in pairs.pairs(0) {
+                assert!(seen.insert((pairs.page().run.index(), pairs.page().page, row)));
+                let value = rows[row].1.clone();
                 if zero_hash {
                     assert_eq!(key.partition, 0);
                 }
-                if let Some(old) = by_value.insert(value.clone(), *key) {
-                    assert_eq!(old, *key);
+                if let Some(old) = by_value.insert(value.clone(), key) {
+                    assert_eq!(old, key);
                 }
-                if let Some(old) = by_id.insert(*key, value.clone()) {
+                if let Some(old) = by_id.insert(key, value.clone()) {
                     assert_eq!(old, value);
                 }
             }
@@ -159,23 +144,24 @@ fn hash_graph_parallel_tasks_close_all_physical_rows_and_compact_fragmented_repr
         }
         drop(result);
         let (index, assignments) = ready.into_parts();
-        assert_eq!(
-            assignments
-                .iter()
-                .map(|chunk| chunk.matches().len())
-                .sum::<usize>(),
-            seen.len()
-        );
         drop(graph);
         assert!(
-            source_array.upgrade().is_some(),
-            "real assignment source custody remains"
-        );
-        drop(assignments);
-        assert!(
             source_array.upgrade().is_none(),
-            "consumed assignment no longer pins original input pages"
+            "row numbers and keys do not pin the original input pages"
         );
+        // The reader still holds complete assignments, and may read them again.
+        for _ in 0..2 {
+            let mut rows = 0;
+            for pairs in assignments.iter() {
+                let (_, source) = expected.iter().find(|(id, _)| *id == pairs.page()).unwrap();
+                for (row, key) in pairs.pairs(0) {
+                    assert_eq!(by_value[&source[row].1], key);
+                    rows += 1;
+                }
+            }
+            assert_eq!(rows, seen.len());
+        }
+        drop(assignments);
         // Independent query custody remains usable after actual input exit.
         let result = index
             .export_keys(
@@ -204,12 +190,7 @@ fn hash_graph_parallel_tasks_close_all_physical_rows_and_compact_fragmented_repr
 
 #[test]
 fn hash_phases_never_publish_after_original_control_failure_or_lost_completion() {
-    for phase in [
-        Phase::HashRoute,
-        Phase::HashInit,
-        Phase::HashBuild,
-        Phase::Assign,
-    ] {
+    for phase in [Phase::HashRoute, Phase::HashBuild] {
         for after_work in [false, true] {
             let (owner, tracker) = fixture();
             let ports = work(owner.as_ref(), &tracker, &Control);
@@ -222,13 +203,8 @@ fn hash_phases_never_publish_after_original_control_failure_or_lost_completion()
                 false,
                 &ports,
             );
-            let graph = BulkBuildGraph::begin(
-                input,
-                NonZeroUsize::new(2).unwrap(),
-                NonZeroUsize::new(2).unwrap(),
-                &ports,
-            )
-            .unwrap();
+            let graph =
+                BulkBuildGraph::begin(input, NonZeroUsize::new(2).unwrap(), &ports).unwrap();
             let (ready, _, held) = drive(&graph, &ports, Some(phase));
             assert!(ready.is_none(), "{phase:?}");
             let mut original = held.unwrap_or_else(|| task(&graph, &ports));
@@ -255,13 +231,7 @@ fn hash_phases_never_publish_after_original_control_failure_or_lost_completion()
             false,
             &ports,
         );
-        let graph = BulkBuildGraph::begin(
-            input,
-            NonZeroUsize::new(2).unwrap(),
-            NonZeroUsize::new(2).unwrap(),
-            &ports,
-        )
-        .unwrap();
+        let graph = BulkBuildGraph::begin(input, NonZeroUsize::new(2).unwrap(), &ports).unwrap();
         let (ready, _, held) = drive(&graph, &ports, Some(phase));
         assert!(ready.is_none(), "{phase:?}");
         drop(held.unwrap_or_else(|| task(&graph, &ports)));

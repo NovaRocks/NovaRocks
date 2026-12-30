@@ -474,13 +474,7 @@ fn content_identity_survives_bulk_capture_partition_build_read_and_export() {
             host: Arc::clone(&host),
             control: &CopyControl,
         };
-        let graph = BulkBuildGraph::begin(
-            complete,
-            NonZeroUsize::new(2).unwrap(),
-            NonZeroUsize::new(1).unwrap(),
-            &ports,
-        )
-        .unwrap();
+        let graph = BulkBuildGraph::begin(complete, NonZeroUsize::new(2).unwrap(), &ports).unwrap();
         let mut pending = Vec::new();
         loop {
             while let BulkClaim::Step(task) = graph.claim(&ports).unwrap() {
@@ -849,13 +843,11 @@ fn content_nested_dictionary_and_plain_bytes_share_classes_and_fingerprints() {
 }
 
 #[test]
-fn reversed_route_partial_merge_preserves_the_first_actually_accepted_nan_representative() {
+fn routed_pages_completed_in_reverse_keep_the_first_captured_nan_representative() {
     use super::super::{
+        BulkWork,
+        bulk_build::{BulkBuildGraph, Claim, Phase},
         capture::{BulkDomain, BulkInput, CaptureWork, EvaluatedPage},
-        hash_build::{BuildWork, PartitionBuildCursor},
-        hash_layout::HashLayout,
-        route::{MergeAccumulator, RouteAdvance, RoutePlan, RouteWork, RouteWorkspace},
-        sizing::{SizingDomain, SizingDomainKind},
     };
     use std::num::NonZeroUsize;
     let (owner, tracker) = owner_with_tracker();
@@ -877,23 +869,20 @@ fn reversed_route_partial_merge_preserves_the_first_actually_accepted_nan_repres
         control: &CopyControl,
     };
     let mut capture = domain.begin_capture(&capture_work).unwrap();
-    let mut ids = Vec::new();
     for bits in [FIRST_NAN, SECOND_NAN] {
         let array: ArrayRef = Arc::new(Float64Array::from(vec![f64::from_bits(bits)]));
-        ids.push(
-            capture
-                .push_evaluated(
-                    EvaluatedPage {
-                        arrays: &[array],
-                        bindings: std::slice::from_ref(&ty),
-                        readable: &readable(1),
-                        occurrences: &[0],
-                    },
-                    &mut ValueConversionContext::default(),
-                    &capture_work,
-                )
-                .unwrap(),
-        );
+        capture
+            .push_evaluated(
+                EvaluatedPage {
+                    arrays: &[array],
+                    bindings: std::slice::from_ref(&ty),
+                    readable: &readable(1),
+                    occurrences: &[0],
+                },
+                &mut ValueConversionContext::default(),
+                &capture_work,
+            )
+            .unwrap();
     }
     let complete = CompleteInput::from_captures(
         BulkInput::new(
@@ -906,87 +895,47 @@ fn reversed_route_partial_merge_preserves_the_first_actually_accepted_nan_repres
         &capture_work,
     )
     .unwrap();
-    let layout = HashLayout::for_bulk(2, 2);
-    let route_work = RouteWork {
-        owner: owner.as_ref(),
-        host,
-        control: &CopyControl,
-    };
-    let domains = (0..layout.partitions())
-        .map(|p| {
-            SizingDomain::new(
-                &spec,
-                domain.policy(),
-                SizingDomainKind::Partition(p),
-                owner.as_ref(),
-            )
-            .unwrap()
-        })
-        .collect();
-    let plan = RoutePlan::new(&complete, layout, domains, &route_work).unwrap();
-    let mut merged = (0..layout.partitions())
-        .map(|p| MergeAccumulator::new(Arc::clone(&plan), p, &route_work).unwrap())
-        .collect::<Vec<_>>();
-    let mut workspace = RouteWorkspace::new(
-        Arc::clone(&plan),
-        NonZeroUsize::new(1).unwrap(),
-        &route_work,
-    )
-    .unwrap();
-    // The later captured page is deliberately merged first. The contract is
-    // the first representative actually accepted by this partition index,
-    // independent of an unpromised global capture/parallel-completion order.
-    for page in ids.into_iter().rev() {
-        let mut cursor = workspace.start(page, 0..1, &route_work).unwrap();
-        loop {
-            match cursor.advance(1, &route_work).unwrap() {
-                RouteAdvance::Progress => {}
-                RouteAdvance::Yielded(partial) => {
-                    let p = partial.partition();
-                    merged[p].merge(partial, &route_work).unwrap();
-                }
-                RouteAdvance::Completed => break,
-            }
-        }
-        workspace = cursor.finish(&route_work).unwrap().0;
-    }
-    let build_work = BuildWork {
+    let work = BulkWork {
         owner: owner.as_ref(),
         allocator: AggregateAllocator::new(tracker.clone()),
+        host: Arc::clone(&host),
         control: &CopyControl,
     };
-    let mut nonempty = 0;
-    for merge in merged {
-        let input = merge.finish(&route_work).unwrap();
-        if input.eligible() == 0 {
-            continue;
+    let graph = BulkBuildGraph::begin(complete, NonZeroUsize::new(2).unwrap(), &work).unwrap();
+    assert_eq!(graph.phase().unwrap(), Phase::HashRoute);
+    loop {
+        let mut tasks = Vec::new();
+        while let Claim::Step(task) = graph.claim_rows(1, &work).unwrap() {
+            tasks.push(task);
         }
-        nonempty += 1;
-        let index = KeyIndex::new_for_bulk_hash(
-            spec.clone(),
-            IndexPurpose::KeyIds,
-            domain.policy().clone(),
-            layout,
-            tracker.clone(),
+        if tasks.is_empty() {
+            break;
+        }
+        assert_eq!(tasks.len(), 2);
+        for mut task in tasks.into_iter().rev() {
+            while !task.advance(1, &work).unwrap().is_done() {}
+            let mut completed = task.finish().unwrap();
+            graph.complete(&mut completed, &work).unwrap();
+        }
+    }
+    let ready = graph.take_ready(&work).unwrap().unwrap();
+    let keys: Vec<_> = ready
+        .assignments()
+        .iter()
+        .flat_map(|pairs| pairs.pairs(0))
+        .map(|(_, key)| key)
+        .collect();
+    assert_eq!(keys, [keys[0]; 2]);
+    let exported = ready
+        .export_keys(
+            &keys[..1],
+            std::slice::from_ref(&ty),
             owner.as_ref(),
+            host,
+            &CopyControl,
         )
         .unwrap();
-        let mut cursor =
-            PartitionBuildCursor::new(index, input, IndexPurpose::KeyIds, &build_work).unwrap();
-        while !cursor.advance(1, &build_work).unwrap() {}
-        let index = cursor.finish(&build_work).unwrap();
-        assert_eq!(index.len(), 1);
-        let exported = index
-            .export_key_range(
-                0..1,
-                std::slice::from_ref(&ty),
-                owner.as_ref(),
-                &CopyControl,
-            )
-            .unwrap();
-        assert_eq!(float_bits(&exported.arrays()[0], 0), Some(SECOND_NAN));
-    }
-    assert_eq!(nonempty, 1);
+    assert_eq!(float_bits(&exported.arrays()[0], 0), Some(FIRST_NAN));
 }
 
 #[test]

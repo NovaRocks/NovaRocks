@@ -1397,18 +1397,9 @@ fn nominal_raw_bytes_follow_the_real_bulk_hash_graph_without_reframing() {
             host: Arc::clone(&host),
             control: &CopyControl,
         };
-        let graph = BulkBuildGraph::begin(
-            complete,
-            NonZeroUsize::new(2).unwrap(),
-            NonZeroUsize::new(1).unwrap(),
-            &ports,
-        )
-        .unwrap();
+        let graph = BulkBuildGraph::begin(complete, NonZeroUsize::new(2).unwrap(), &ports).unwrap();
         let mut pending = Vec::new();
         loop {
-            // A retained route cursor can wait for frontier space. Continue
-            // claiming eager merge work before advancing each retained task
-            // once; do not try to finish one route before claiming its merge.
             while let BulkClaim::Step(task) = graph.claim(&ports).unwrap() {
                 pending.push(task);
             }

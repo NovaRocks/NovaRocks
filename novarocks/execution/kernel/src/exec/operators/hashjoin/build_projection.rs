@@ -68,7 +68,6 @@ enum Phase {
 }
 pub(super) struct ProjectionWorkers {
     pub(super) positions: NonZeroUsize,
-    pub(super) live_slots: NonZeroUsize,
     pub(super) changed: Arc<Observable>,
 }
 
@@ -101,13 +100,7 @@ impl ProjectionPreparation {
         work: &BulkWork<'_>,
     ) -> ExecutionResult<Option<Arc<ProjectionBuild>>> {
         if let Some((capture, domain, purpose)) = self.input.take() {
-            self.graph = Some(capture.prepare(
-                &domain,
-                purpose,
-                workers.positions,
-                workers.live_slots,
-                work,
-            )?);
+            self.graph = Some(capture.prepare(&domain, purpose, workers.positions, work)?);
         }
         let preparation = self
             .graph
@@ -379,9 +372,9 @@ impl ProjectionWorker {
         self.keys.key_work_facts()
     }
 
-    pub(crate) fn new(work: &BulkWork<'_>) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            keys: KeyBuildWorker::new(work, build_contract),
+            keys: KeyBuildWorker::default(),
             csr: None,
             growth: None,
         }
