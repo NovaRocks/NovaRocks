@@ -177,6 +177,7 @@ impl Scenario for QueryManagement {
         queued_and_running(cx, &ui)?;
         failed(cx, &ui)?;
         written_and_scanned(cx, &ui)?;
+        referenced(cx, &ui)?;
         labelled(cx, &ui)?;
         workers(cx, &ui)?;
         proxied(cx, private)?;
@@ -548,6 +549,88 @@ fn written_and_scanned(cx: &mut ScenarioContext, ui: &Ui) -> Result<()> {
         "SQL tells another story: {rows:?}"
     );
     cx.action("Written rows, the scan input of a join and its tables match the statement");
+    Ok(())
+}
+
+/// What each statement read, by the names and users of its own analysis, and
+/// still so after the objects are gone.
+fn referenced(cx: &mut ScenarioContext, ui: &Ui) -> Result<()> {
+    let owner = client(cx, "operator", "own the referenced objects")?;
+    let reader = client(cx, "visitor", "read through a view")?;
+    owner.execute("CREATE TABLE lake.ui.notes (k BIGINT, v BIGINT)")?;
+    owner.execute("INSERT INTO lake.ui.notes VALUES (-1, 10), (2, 20)")?;
+    let mut kept = Vec::new();
+    for (actor, sql, tables, routines) in [
+        (
+            &owner,
+            "CREATE VIEW lake.ui.noted AS SELECT abs(k) AS k FROM lake.ui.notes",
+            vec![("notes", "operator", true)],
+            vec![("abs", "operator")],
+        ),
+        (
+            &reader,
+            "SELECT max(k) FROM lake.ui.noted",
+            vec![("noted", "visitor", true), ("notes", "operator", false)],
+            vec![("abs", "operator"), ("max", "visitor")],
+        ),
+        (
+            &owner,
+            "CREATE MATERIALIZED VIEW lake.ui.totals AS SELECT k, sum(v) AS v FROM lake.ui.notes GROUP BY k",
+            vec![("notes", "operator", true)],
+            vec![("sum", "operator")],
+        ),
+        (
+            &owner,
+            "REFRESH MATERIALIZED VIEW lake.ui.totals",
+            vec![("notes", "operator", true)],
+            vec![("sum", "operator")],
+        ),
+        (
+            &owner,
+            "SELECT k FROM lake.ui.totals",
+            vec![("totals", "operator", true)],
+            vec![],
+        ),
+        (&owner, "ANALYZE lake.ui.notes", vec![], vec![]),
+    ] {
+        let (detail, _) = finished(cx, ui, actor, sql)?;
+        let expected = json!([
+            tables
+                .iter()
+                .map(|(table, user, direct)| json!({
+                    "catalog": CATALOG, "schema": "ui", "table": table,
+                    "authorization": user, "directlyReferenced": direct,
+                }))
+                .collect::<Vec<_>>(),
+            routines
+                .iter()
+                .map(|(routine, user)| json!({"routine": routine, "authorization": user}))
+                .collect::<Vec<_>>(),
+        ]);
+        let actual = json!([detail["referencedTables"], detail["routines"]]);
+        ensure!(
+            actual == expected,
+            "{sql} references {actual}, not {expected}"
+        );
+        kept.push((id_of(&detail)?.to_owned(), actual));
+    }
+    for sql in [
+        "DROP MATERIALIZED VIEW lake.ui.totals",
+        "DROP VIEW lake.ui.noted",
+        "DROP TABLE lake.ui.notes",
+    ] {
+        for page in owner.execute(sql)? {
+            page.assert_success()?;
+        }
+    }
+    for (id, before) in kept {
+        let detail = ui.detail(&id)?;
+        ensure!(
+            json!([detail["referencedTables"], detail["routines"]]) == before,
+            "dropping an object rewrote the references of {id}"
+        );
+    }
+    cx.action("Views, materialized views and ANALYZE listed their own sources, and dropping them changed nothing");
     Ok(())
 }
 
