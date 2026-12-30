@@ -113,6 +113,8 @@ pub use pure_compile::PureConnectorCompileError;
 mod catalog_properties;
 pub use catalog_properties::*;
 
+mod query_credentials;
+pub use query_credentials::{CredentialNames, ExtraCredentials, LoginOverride, QueryCredentials};
 mod credential;
 pub use credential::*;
 

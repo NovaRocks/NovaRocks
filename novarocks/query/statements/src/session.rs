@@ -178,6 +178,7 @@ pub struct StatementSelectionInputs {
 
 /// One client statement supplies its whole session, independent of a connection.
 pub struct StatementSessionRequest {
+    pub(crate) extra_credentials: novarocks_connector_types::ExtraCredentials,
     policy: Arc<dyn novarocks_access_control::SystemAccessControl>,
     client_query_id: ClientQueryId,
     identity: Arc<StatementIdentity>,
@@ -202,6 +203,7 @@ impl StatementSessionRequest {
             admission: StatementAdmissionPublisher::default(),
             client_query_claim: None,
             selection_inputs: StatementSelectionInputs::default(),
+            extra_credentials: Default::default(),
             session_authorization: false,
         }
     }
@@ -221,6 +223,14 @@ impl StatementSessionRequest {
             subject: self.identity.effective.clone(),
             policy: Arc::clone(&self.policy),
         }
+    }
+
+    pub fn with_extra_credentials(
+        mut self,
+        credentials: novarocks_connector_types::ExtraCredentials,
+    ) -> Self {
+        self.extra_credentials = credentials;
+        self
     }
 
     pub fn with_selection_inputs(mut self, inputs: StatementSelectionInputs) -> Self {

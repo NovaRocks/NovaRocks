@@ -169,7 +169,7 @@ pub(super) const SYSTEM: &[StandardProperty] = &[
     property!("retry_delay_scale_factor", Kind::Double, false, Domain::Double(1.0, f64::INFINITY), Effect::RetryMode, "Maximum delay before initiating a retry attempt. Delay increases exponentially for each subsequent attempt starting from 'retry_initial_delay'"),
     property!("retry_initial_delay", Kind::Duration, false, Domain::Any, Effect::RetryMode, "Initial delay before initiating a retry attempt. Delay increases exponentially for each subsequent attempt up to 'retry_max_delay'"),
     property!("retry_max_delay", Kind::Duration, false, Domain::Any, Effect::RetryMode, "Maximum delay before initiating a retry attempt. Delay increases exponentially for each subsequent attempt starting from 'retry_initial_delay'"),
-    property!("retry_policy", Kind::Enum(&["TASK", "QUERY", "NONE"]), true, Domain::Any, Effect::RetryMode, "Retry policy. Possible values: [TASK, QUERY, NONE]"),
+    property!("retry_policy", Kind::Enum(&["TASK", "QUERY", "NONE"]), true, Domain::Any, Effect::RetryPolicy, "Retry policy. Possible values: [TASK, QUERY, NONE]"),
     property!("rewrite_filtering_semi_join_to_inner_join", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Rewrite semi join in filtering context to inner join"),
     property!("scale_writers", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Scale out writers based on throughput (use minimum necessary)"),
     property!("skewed_partition_min_data_processed_rebalance_threshold", Kind::DataSize, true, Domain::Any, Effect::Tuning, "Minimum data processed to trigger skewed partition rebalancing in local and remote exchange"),

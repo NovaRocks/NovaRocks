@@ -19,6 +19,7 @@ impl CoordinatorQuerySession {
         admission: StatementAdmission,
     ) -> Self {
         Self {
+            credentials: Mutex::default(),
             access: self.access.clone(),
             execution_authorization: self.execution_authorization.clone(),
             session_authorization: self.session_authorization,

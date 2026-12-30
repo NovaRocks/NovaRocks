@@ -1247,6 +1247,7 @@ fn header_checks_scope_and_credentials() {
                     .into_proto(),
             ),
             initial_runtime_filter: Some(novarocks::RuntimeFilterContribution::default()),
+            query_credentials: vec![],
             initial_credential: Some(novarocks::NodeExecutionCredentialDomain {
                 credential_domain_id: 1,
                 epoch: 1,

@@ -17,6 +17,7 @@
 
 //! Real MySQL writes from three Workers. Independent native sessions own
 //! fixture preparation and observations, never the connector's cleanup.
+mod credentials;
 mod dml;
 mod relay;
 
@@ -46,12 +47,26 @@ use std::{
 };
 
 #[derive(Default)]
-pub(super) struct Writes<const LINE: u8, const GTID: bool, const DML: bool = false>(
-    Mutex<Option<Fixture>>,
-);
+pub(super) struct Writes<
+    const LINE: u8,
+    const GTID: bool,
+    const DML: bool = false,
+    const LOGINS: bool = false,
+>(Mutex<Option<Fixture>>);
 
-impl<const LINE: u8, const GTID: bool, const DML: bool> Scenario for Writes<LINE, GTID, DML> {
+impl<const LINE: u8, const GTID: bool, const DML: bool, const LOGINS: bool> Scenario
+    for Writes<LINE, GTID, DML, LOGINS>
+{
     fn name(&self) -> &'static str {
+        if LOGINS {
+            return match (LINE, GTID) {
+                (8, false) => "mysql/credentials-8-off",
+                (8, true) => "mysql/credentials-8-on",
+                (9, false) => "mysql/credentials-9-off",
+                (9, true) => "mysql/credentials-9-on",
+                _ => unreachable!(),
+            };
+        }
         match (LINE, GTID, DML) {
             (8, false, false) => "mysql/writes-8-off",
             (8, false, true) => "mysql/dml-8-off",
@@ -88,6 +103,12 @@ impl<const LINE: u8, const GTID: bool, const DML: bool> Scenario for Writes<LINE
         ] {
             declaration.owned_inputs.push(OwnedInput {
                 path: path.into(),
+                kind: InputKind::Container,
+            });
+        }
+        if LOGINS {
+            declaration.owned_inputs.push(OwnedInput {
+                path: "tests/system-test-runner/src/scenarios/mysql_writes/credentials.rs".into(),
                 kind: InputKind::Container,
             });
         }
@@ -151,8 +172,12 @@ impl<const LINE: u8, const GTID: bool, const DML: bool> Scenario for Writes<LINE
             }
             catalogs.push(direct);
         }
-        *self.0.lock().unwrap() = Some(Fixture { batch, relay, mode });
         let mut launch = ScenarioLaunchConfig::default();
+        if LOGINS {
+            batch.grant_order_id_only()?;
+            credentials::configure(&mut launch, &mut catalogs);
+        }
+        *self.0.lock().unwrap() = Some(Fixture { batch, relay, mode });
         PreparedRoleCatalogDirectory::prepare(&root.join("write-fe"), &catalogs)?
             .apply_to_overlay(&mut launch.config_overlay, RoleTarget::Fe);
         for be in 0..3 {
@@ -168,15 +193,19 @@ impl<const LINE: u8, const GTID: bool, const DML: bool> Scenario for Writes<LINE
             );
         }
         let policy = root.join("writer.json");
-        fs::write(
-            &policy,
-            serde_json::to_vec(&json!({"tables":[
-                {"user":"filtered","catalog":"writer","table":"shops","privileges":["SELECT","INSERT","UPDATE","DELETE"],"filter":"shop_id = 1"},
-                {"user":"masked","catalog":"writer","table":"shops","privileges":["SELECT","INSERT","UPDATE","DELETE"],"columns":[{"name":"note","mask":"CAST(9 AS INTEGER)"}]},
-                {"user":"reader","catalog":"writer","privileges":["SELECT"]},
-                {"user":"writer","privileges":["SELECT","INSERT","UPDATE","DELETE","OWNERSHIP"]}
-            ]}))?,
-        )?;
+        let mut rules = json!({"tables":[
+            {"user":"filtered","catalog":"writer","table":"shops","privileges":["SELECT","INSERT","UPDATE","DELETE"],"filter":"shop_id = 1"},
+            {"user":"masked","catalog":"writer","table":"shops","privileges":["SELECT","INSERT","UPDATE","DELETE"],"columns":[{"name":"note","mask":"CAST(9 AS INTEGER)"}]},
+            {"user":"reader","catalog":"writer","privileges":["SELECT"]},
+            {"user":"writer","privileges":["SELECT","INSERT","UPDATE","DELETE","OWNERSHIP"]}
+        ]});
+        if LOGINS {
+            rules["functions"] = json!([
+                {"catalog":"system","schema":"builtin","privileges":["EXECUTE"]},
+                {"user":"writer","catalog":"writer","schema":"system","function":"query","privileges":["EXECUTE"]}
+            ]);
+        }
+        fs::write(&policy, serde_json::to_vec(&rules)?)?;
         let properties = root.join("writer.properties");
         fs::write(
             &properties,
@@ -201,6 +230,9 @@ impl<const LINE: u8, const GTID: bool, const DML: bool> Scenario for Writes<LINE
             cx.handle().be_count() == 3
                 && f.batch.server_version().starts_with(&format!("{LINE}."))
         );
+        if LOGINS {
+            return f.query_logins(cx);
+        }
         let actor = |user: &str| {
             TrinoClient::new(
                 cx.trino_port(),
@@ -224,7 +256,13 @@ impl<const LINE: u8, const GTID: bool, const DML: bool> Scenario for Writes<LINE
         f.parallel(&writer, deadline)?;
         cx.action("Observed multiple staging sessions and one ID-filtered import");
         for (catalog, lose_drop) in [("writer", false), ("keep_tables", false), ("writer", true)] {
-            f.compensate(&writer, catalog, lose_drop, deadline)?;
+            f.compensate(
+                &writer,
+                catalog,
+                catalog == "keep_tables",
+                lose_drop,
+                deadline,
+            )?;
             cx.action(format!("Observed independent committed row before CTAS cancellation on {catalog}, lost DROP acknowledgement={lose_drop}"));
         }
         f.cleanup_denied(&writer)?;
@@ -706,6 +744,7 @@ impl Fixture {
         &self,
         actor: &TrinoClient,
         catalog: &str,
+        denied: bool,
         lose_drop: bool,
         deadline: Instant,
     ) -> Result<()> {
@@ -731,7 +770,6 @@ impl Fixture {
                 && count(&events, Step::DropStage) == 1,
             "{events:?}"
         );
-        let denied = catalog == "keep_tables";
         for event in events
             .iter()
             .filter(|e| matches!(e.step, Step::Drop | Step::DropStage))

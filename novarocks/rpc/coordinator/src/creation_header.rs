@@ -17,12 +17,13 @@
 
 //! Freeze one creation header per selected worker with its exact catalog,
 //! credential, filter and query settings.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
 use novarocks_connector_api::connector::{CredentialLeaseDescriptor, DevMemoryCatalogDefinition};
-use novarocks_connector_types::CatalogHandle;
+use novarocks_connector_types::{OperationIdentity, QueryCredentials};
+use novarocks_coordination::header::HeaderInputs;
 use novarocks_execution_types::CatalogManagementMode;
 use novarocks_execution_types::domain::{CodecOwnedContent, CredentialDomainId, CredentialEpoch};
 use novarocks_execution_types::identity::NodeExecutionRef;
@@ -118,7 +119,7 @@ impl AttemptCreationHeaderFacts {
             MANAGED_CATALOG_DOMAIN_TAG,
             NodeExecutionCatalogAssignment::Static(handles).into_proto(),
         ));
-        let credential = freeze_credential(std::iter::empty())?;
+        let credential = freeze_credential(std::iter::empty(), QueryCredentials::default())?;
         Ok(Self::new(
             CatalogCreationHeaderFacts::Fixture(CatalogCreationHeaderBinding {
                 catalog,
@@ -130,16 +131,20 @@ impl AttemptCreationHeaderFacts {
         ))
     }
 
-    pub fn freeze_managed<'a>(
-        mode: CatalogManagementMode,
-        required_by_node_execution: BTreeMap<NodeExecutionRef, BTreeSet<CatalogHandle>>,
-        development_catalogs: &[novarocks_connector_types::CatalogProperties],
-        filters: impl IntoIterator<Item = (WorkerProcessId, RuntimeFilterContribution)>,
-        query_options: &novarocks_execution_types::query_options::QueryOptions,
-        leases: impl IntoIterator<Item = &'a CredentialLeaseDescriptor>,
-        identity: novarocks_connector_types::OperationIdentity,
+    pub fn freeze_managed(
+        input: HeaderInputs<'_, RuntimeFilterContribution>,
     ) -> Result<Self, TaskExecutionError> {
-        let leases = leases.into_iter().collect::<Vec<_>>();
+        let HeaderInputs {
+            mode,
+            required: required_by_node_execution,
+            catalogs: development_catalogs,
+            filters,
+            options: query_options,
+            descriptors: leases,
+            query_credentials,
+            identity,
+            deadline,
+        } = input;
         let definitions = if mode == CatalogManagementMode::DevMemory {
             development_catalogs
                 .iter()
@@ -153,14 +158,31 @@ impl AttemptCreationHeaderFacts {
         for (node_execution, required) in required_by_node_execution {
             let local_leases = leases
                 .iter()
-                .copied()
                 .filter(|descriptor| required.contains(descriptor.owner()));
             if mode == CatalogManagementMode::DevMemory && local_leases.clone().next().is_some() {
                 return Err(TaskExecutionError::Schedule(
                     "Development catalogs cannot authorize credential leases".into(),
                 ));
             }
-            let credential = freeze_credential(local_leases)?;
+            let overrides = QueryCredentials::new(
+                required
+                    .iter()
+                    .filter_map(|handle| {
+                        query_credentials
+                            .get(handle)
+                            .map(|fields| (handle.clone(), fields.clone()))
+                    })
+                    .collect(),
+            );
+            if !overrides.is_empty()
+                && (mode != CatalogManagementMode::Static
+                    || !matches!(identity, OperationIdentity::Statement(_)))
+            {
+                return Err(TaskExecutionError::Schedule(
+                    "Query credentials require a statement and static catalogs".into(),
+                ));
+            }
+            let credential = freeze_credential(local_leases, overrides)?;
             let required = required.into_iter().collect::<Vec<_>>();
             let catalog = match mode {
                 CatalogManagementMode::Static => NodeExecutionCatalogAssignment::Static(required),
@@ -201,7 +223,8 @@ impl AttemptCreationHeaderFacts {
             filters,
             crate::query_options::encode_query_options(query_options),
             identity,
-        ))
+        )
+        .with_query_deadline(deadline))
     }
 
     fn new(
@@ -239,6 +262,7 @@ impl AttemptCreationHeaderFacts {
 
 fn freeze_credential<'a>(
     leases: impl Iterator<Item = &'a CredentialLeaseDescriptor>,
+    query_credentials: QueryCredentials,
 ) -> Result<CredentialUpdate, TaskExecutionError> {
     let descriptors = leases
         .map(encode_credential_lease_descriptor)
@@ -254,7 +278,7 @@ fn freeze_credential<'a>(
     Ok(CredentialUpdate::new(
         ATTEMPT_CREDENTIAL_DOMAIN,
         CredentialEpoch::FIRST,
-        Arc::new(material),
+        Arc::new(material.with_query_credentials(query_credentials)),
     ))
 }
 
@@ -319,16 +343,7 @@ impl novarocks_coordination::header::ActivationEncoding for RpcActivationEncodin
     fn header(
         input: novarocks_coordination::header::HeaderInputs<'_, Self::Contribution>,
     ) -> Result<Self::Header, TaskExecutionError> {
-        Ok(AttemptCreationHeaderFacts::freeze_managed(
-            input.mode,
-            input.required,
-            input.catalogs,
-            input.filters,
-            input.options,
-            input.descriptors,
-            input.identity,
-        )?
-        .with_query_deadline(input.deadline))
+        AttemptCreationHeaderFacts::freeze_managed(input)
     }
 }
 
@@ -416,7 +431,8 @@ mod tests {
     fn managed_creation_header_announces_only_its_catalogs_and_descriptor_owners() {
         use novarocks_connector_api::connector::{CredentialLeaseId, CredentialLeaseProvider};
         use novarocks_connector_types::{
-            CatalogName, CatalogVersion, StorageAccessDomainId, StorageCredentialScopePrefix,
+            CatalogHandle, CatalogName, CatalogVersion, LoginOverride, StorageAccessDomainId,
+            StorageCredentialScopePrefix,
         };
         use novarocks_proto::catalog::{self, node_execution_catalog_assignment::Mode};
         use novarocks_rpc_codec::domain::{stored_credential, stored_message};
@@ -455,6 +471,22 @@ mod tests {
                 novarocks_cluster_types::testkit::worker_process_id(),
             )
         };
+        let overrides = QueryCredentials::new(BTreeMap::from([
+            (
+                alpha.clone(),
+                LoginOverride {
+                    user: Some("restricted".into()),
+                    password: None,
+                },
+            ),
+            (
+                handle("unused"),
+                LoginOverride {
+                    user: None,
+                    password: Some("discard".into()),
+                },
+            ),
+        ]));
         let tasks = [
             (node_execution(), Some(alpha)),
             (node_execution(), Some(beta)),
@@ -464,20 +496,25 @@ mod tests {
             .iter()
             .map(|(node_execution, catalog)| (*node_execution, catalog.iter().cloned().collect()))
             .collect();
-        let facts = AttemptCreationHeaderFacts::freeze_managed(
-            CatalogManagementMode::Static,
+        let facts = AttemptCreationHeaderFacts::freeze_managed(HeaderInputs {
+            mode: CatalogManagementMode::Static,
             required,
-            &[],
-            tasks.iter().map(|(node_execution, _)| {
-                (
-                    node_execution.worker_process_id(),
-                    RuntimeFilterContribution::default(),
-                )
-            }),
-            &novarocks_execution_types::query_options::QueryOptions::default(),
-            &leases,
-            novarocks_connector_types::testkit::statement_operation_identity(),
-        )
+            catalogs: &[],
+            filters: tasks
+                .iter()
+                .map(|(node_execution, _)| {
+                    (
+                        node_execution.worker_process_id(),
+                        RuntimeFilterContribution::default(),
+                    )
+                })
+                .collect(),
+            options: &novarocks_execution_types::query_options::QueryOptions::default(),
+            descriptors: &leases,
+            query_credentials: &overrides,
+            identity: novarocks_connector_types::testkit::statement_operation_identity(),
+            deadline: None,
+        })
         .unwrap();
         for (node_execution, handle) in tasks {
             let facts = facts.facts_for(node_execution).unwrap();
@@ -496,6 +533,17 @@ mod tests {
             assert_eq!(projected, handle.iter().cloned().collect::<Vec<_>>());
             let credential =
                 stored_credential(facts.initial_credential.material().as_ref()).unwrap();
+            assert_eq!(
+                credential
+                    .query_credentials()
+                    .iter()
+                    .map(|(owner, _)| owner)
+                    .collect::<Vec<_>>(),
+                handle
+                    .iter()
+                    .filter(|owner| overrides.get(owner).is_some())
+                    .collect::<Vec<_>>()
+            );
             assert_eq!(
                 credential
                     .leases()

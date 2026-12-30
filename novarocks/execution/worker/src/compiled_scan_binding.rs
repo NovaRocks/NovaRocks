@@ -438,6 +438,10 @@ pub(crate) fn bind_compiled_scan(
                 None => task.physical_input_bytes.child(),
             };
             request
+                .with_query_credentials(
+                    task.runtime
+                        .credentials_for(draft.binding().catalog_handle()),
+                )
                 .with_storage_resolver(task.runtime.storage_resolver())
                 .with_execution_source(binding)
                 .with_physical_read_bytes(input)

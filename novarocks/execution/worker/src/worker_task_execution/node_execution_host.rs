@@ -117,6 +117,7 @@ type RuntimeFilterParticipantInstaller = dyn Fn(
 /// only serialise rotations against catalog installs for no reason.
 #[derive(Default)]
 struct NodeExecutionFacts {
+    query_credentials: novarocks_connector_types::QueryCredentials,
     /// Set by whichever side retires the node execution first. An in-flight
     /// `materialize` reads it as its only cancellation signal — it has no
     /// deadline of its own, because the owner's `SharedFactsRequest` carries
@@ -560,6 +561,7 @@ impl WorkerNodeExecutionHost {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             facts.released = true;
+            facts.query_credentials = Default::default();
             facts.query_options = None;
             // Dropped with the participant: it is the only strong reference to
             // the feedback sink, so releasing the node execution is what makes a late
@@ -726,6 +728,7 @@ impl WorkerNodeExecutionHost {
                 return Err(cancelled_establish());
             }
             facts.catalog_authority = catalog_authority;
+            facts.query_credentials = material.query_credentials().clone();
             facts.query_options = Some(options);
         }
 
@@ -1235,6 +1238,25 @@ impl RpcNodeExecutionInstance {
                 .query_deadline()
                 .map(novarocks_execution::runtime::query_options::InstalledQueryDeadline::new);
             let material = credential_material(request.initial_credential())?;
+            if !material.query_credentials().is_empty() {
+                let CatalogInstallation::Static(handles) = &catalogs else {
+                    return Err(catalog_authority::rejection(
+                        CatalogAuthorityFailure::CredentialOwner,
+                    ));
+                };
+                if !matches!(
+                    request.identity(),
+                    novarocks_connector_types::OperationIdentity::Statement(_)
+                ) || material
+                    .query_credentials()
+                    .iter()
+                    .any(|(handle, _)| handles.binary_search(handle).is_err())
+                {
+                    return Err(catalog_authority::rejection(
+                        CatalogAuthorityFailure::CredentialOwner,
+                    ));
+                }
+            }
             self.host.still_establishing(&self.installed)?;
             self.host.install_shared_facts(
                 self,
@@ -2031,6 +2053,23 @@ impl<T: TaskDeployment> TaskNodeExecutionFacts for T {
                 catalog: handle.clone(),
             }
         })
+    }
+
+    fn query_credentials(
+        &self,
+        execution: QueryExecutionId,
+    ) -> Result<novarocks_connector_types::QueryCredentials, HostRejection> {
+        let installed = self.for_task(execution)?;
+        let facts = installed
+            .facts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if facts.released {
+            return Err(node_execution_facts_rejection(
+                NodeExecutionFactsFailure::Released,
+            ));
+        }
+        Ok(facts.query_credentials.clone())
     }
 
     fn storage_resolver(

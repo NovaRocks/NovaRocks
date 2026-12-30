@@ -57,6 +57,7 @@ pub trait AttemptRuntime: Send + Sync + 'static {
 }
 
 pub struct AttemptLaunch<B> {
+    pub query_credentials: novarocks_connector_types::QueryCredentials,
     pub template: PreparedDistributedAttemptTemplate,
     pub identity: novarocks_connector_types::OperationIdentity,
     pub logical_binding: B,
@@ -165,6 +166,13 @@ impl<R: AttemptRuntime> LogicalExecutionLauncher for StatementLauncher<R> {
                 .ok_or_else(|| refused("Missing Read statement identity"))?;
             let (description, template, options) = read.take().unwrap().into_parts();
             let attempts = self.runtime.prepare(AttemptLaunch {
+                query_credentials: original
+                    .decision
+                    .as_ref()
+                    .map(|d| d.query_credentials())
+                    .transpose()
+                    .map_err(refused)?
+                    .unwrap_or_default(),
                 template,
                 identity,
                 logical_binding,
@@ -303,6 +311,13 @@ impl<R: AttemptRuntime> LogicalExecutionLauncher for StatementLauncher<R> {
                 initial_credentials,
             } = computation.take().unwrap();
             let attempts = self.runtime.prepare(AttemptLaunch {
+                query_credentials: original
+                    .decision
+                    .as_ref()
+                    .map(|d| d.query_credentials())
+                    .transpose()
+                    .map_err(refused)?
+                    .unwrap_or_default(),
                 template,
                 identity,
                 logical_binding,

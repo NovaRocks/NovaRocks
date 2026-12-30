@@ -47,6 +47,67 @@ fn deployment_defaults_and_explicit_driver_settings() {
     assert_eq!(config.cache.tables, Duration::from_secs(5));
     assert_eq!(config.cache.schemas, Duration::from_secs(120));
 }
+#[test]
+fn login_overrides_preserve_missing_fields_and_explicit_empty_values() {
+    use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion, ExtraCredentials};
+
+    let config = parse(&[
+        ("user-credential-name", "shop_user"),
+        ("password-credential-name", "shop_password"),
+    ])
+    .unwrap();
+    let catalog = CatalogHandle::new(
+        CatalogName::parse("shop").unwrap(),
+        CatalogVersion::from_bytes([1; 32]),
+    );
+    let names = BTreeMap::from([(catalog.clone(), config.credential_names.clone())]);
+    for user in [None, Some("shop-reader"), Some("")] {
+        for password in [None, Some("query-password-canary"), Some("")] {
+            let mut input = ExtraCredentials::default();
+            input.insert("unmapped".into(), "unused".into());
+            if let Some(value) = user {
+                input.insert("shop_user".into(), value.into());
+            }
+            if let Some(value) = password {
+                input.insert("shop_password".into(), value.into());
+            }
+            let selected = input.select(&names);
+            let fields = selected.get(&catalog);
+            let endpoint = config.endpoint_for(fields).unwrap();
+            assert_eq!(fields.is_none(), user.is_none() && password.is_none());
+            assert!(endpoint.user == user.unwrap_or("reader"));
+            assert!(endpoint.password.expose_secret() == password.unwrap_or("credential-canary"));
+            assert!(matches!(endpoint.tls, Tls::Required));
+        }
+    }
+    let local = config.endpoint().unwrap();
+    assert!(local.user == "reader" && local.password.expose_secret() == "credential-canary");
+}
+
+#[test]
+fn role_rejects_a_field_not_declared_by_its_catalog_without_echoing_it() {
+    for (key, fields) in [
+        (
+            "user-credential-name",
+            LoginOverride {
+                user: None,
+                password: Some("override-canary".into()),
+            },
+        ),
+        (
+            "password-credential-name",
+            LoginOverride {
+                user: Some("override-canary".into()),
+                password: None,
+            },
+        ),
+    ] {
+        let config = parse(&[(key, "remote")]).unwrap();
+        let error = config.endpoint_for(Some(&fields)).err().unwrap();
+        assert!(!format!("{error:#}").contains("override-canary"));
+    }
+}
+
 #[tokio::test]
 async fn read_connection_timeout_covers_a_stalled_handshake() {
     // A listening socket accepts TCP but never supplies the server greeting.
@@ -57,7 +118,7 @@ async fn read_connection_timeout_covers_a_stalled_handshake() {
         ("mysql.connection-timeout", "50ms"),
     ])
     .unwrap();
-    let error = config.open_read().await.err().unwrap();
+    let error = config.open_read(None).await.err().unwrap();
     assert_eq!(
         error.kind(),
         novarocks_connector_types::ConnectorErrorKind::DeadlineExceeded

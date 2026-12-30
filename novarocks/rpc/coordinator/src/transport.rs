@@ -310,7 +310,30 @@ pub fn apply_operations_max_bytes(
     )
 }
 
+// This must be the transport which dials the selected channel. A trust
+// configuration alone cannot establish that the connection uses TLS.
+pub(crate) fn protects_query_credentials(
+    transport: &novarocks_rpc_trust::RpcClientTransport,
+    trust: &novarocks_rpc_trust::RpcTrust,
+) -> bool {
+    use novarocks_rpc_trust::{RpcProcessIdentity, RpcTransportMode};
+    matches!(
+        transport.mode(),
+        RpcTransportMode::Automatic | RpcTransportMode::Pem
+    ) && matches!(
+        trust.local_process_identity(),
+        Some(RpcProcessIdentity::Coordinator(_))
+    )
+}
+
 impl Client {
+    pub(crate) fn protects_query_credentials(&self) -> bool {
+        protects_query_credentials(
+            self.data_runtime.rpc_transport(),
+            self.data_runtime.rpc_trust(),
+        )
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn observe_apply(&self, event: ApplyEvent) {
         if let Some(observe) = &self.observe {

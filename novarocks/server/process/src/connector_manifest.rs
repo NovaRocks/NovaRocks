@@ -580,7 +580,7 @@ fn mysql_pure_program(
     )
 }
 
-fn mysql_factory(config: &NovaRocksConfig) -> novarocks_mysql::role::Factory {
+pub(crate) fn mysql_factory(config: &NovaRocksConfig) -> novarocks_mysql::role::Factory {
     let Some(PreparedCatalogDeployment::Static(catalogs)) = &config.prepared_catalogs else {
         return Default::default();
     };

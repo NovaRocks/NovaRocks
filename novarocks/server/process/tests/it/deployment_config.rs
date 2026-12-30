@@ -705,6 +705,20 @@ fn split_preferences_validate_the_role_and_value_even_when_disabled() {
 }
 
 #[test]
+fn retry_policy_only_allows_none_on_the_coordinator() {
+    let fe = Directory::role("fe");
+    fe.config("fe", "retry-policy=NONE\n");
+    assert!(matches!(
+        fe.prepare_launch(true).unwrap(),
+        ResolvedServerLaunch::Fe(_)
+    ));
+    for value in ["QUERY", "TASK"] {
+        fe.config("fe", &format!("retry-policy={value}\n"));
+        fe.refuses("fe", DiagnosticKind::InvalidValue, Some("retry-policy"));
+    }
+}
+
+#[test]
 fn join_defaults_are_coordinator_settings_and_validate_at_the_source() {
     let fe = Directory::role("fe");
     let be = Directory::role("be");

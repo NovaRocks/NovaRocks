@@ -244,7 +244,7 @@ impl ConnectorMetadata for Catalog {
             match procedure {
                 ConnectorProcedure::FlushMetadataCache => {
                     progress.authorize()?;
-                    self.invalidate();
+                    self.invalidate(context);
                     progress.observe(
                         Some(novarocks_connector_types::LakePublicationDisposition::KnownCommitted),
                         false,
@@ -253,7 +253,10 @@ impl ConnectorMetadata for Catalog {
                 }
                 ConnectorProcedure::Execute(sql) => {
                     use crate::metadata::remote;
-                    let endpoint = self.config.endpoint().map_err(|_| invalid())?;
+                    let endpoint = self
+                        .config
+                        .endpoint_for(context.login_override(&self.handle))
+                        .map_err(|_| invalid())?;
                     let write = if self.config.timeout.is_zero() {
                         endpoint.write().await
                     } else {
@@ -282,7 +285,7 @@ impl ConnectorMetadata for Catalog {
             let lookup = self.operation(&r.context).await?;
             let header = lookup
                 .observe(async {
-                    let (read, _) = self.config.open_read().await?;
+                    let read = lookup.open_read().await?;
                     read.describe(&sql).await.map_err(crate::metadata::remote)
                 })
                 .await?;

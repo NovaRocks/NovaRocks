@@ -1638,6 +1638,7 @@ fn a_credential_domain_announces_scopes_and_carries_no_material() {
             .expect("descriptors")
             .is_list()
     );
+    assert!(domain.get_field_by_name("query_credentials").is_none());
     assert!(
         domain.get_field_by_name("envelopes").is_none(),
         "material must not travel with a credential announcement"
@@ -1656,7 +1657,7 @@ fn a_credential_domain_announces_scopes_and_carries_no_material() {
             && pool
                 .get_message_by_name("novarocks.CredentialLeaseS3SecretMaterial")
                 .is_none(),
-        "no message on this transport may carry credential material"
+        "storage credential material must remain local to each role"
     );
     assert!(domain.get_field_by_name("epoch").is_some());
 
@@ -1817,6 +1818,7 @@ fn creation_header_installs_shared_facts_without_a_task_manifest_or_digest() {
         "catalog_assignment",
         "initial_runtime_filter",
         "initial_credential",
+        "query_credentials",
         "envelope",
         "query_options",
     ] {

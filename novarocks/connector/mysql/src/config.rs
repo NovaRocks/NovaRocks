@@ -31,7 +31,9 @@ use novarocks_config_declaration::{
     ValueSyntax,
 };
 use novarocks_connector_api::connector::read_stack::ConnectorSession;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorValue};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorValue, CredentialNames, LoginOverride,
+};
 use rustls::pki_types::{CertificateDer, pem::PemObject};
 
 use crate::{Endpoint, SecretValue, SessionOffset, Tls};
@@ -164,6 +166,18 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
             Unavailable,
             true,
             "Static MySQL password",
+        ),
+        property(
+            "user-credential-name",
+            Unavailable,
+            false,
+            "Extra credential key for the MySQL login",
+        ),
+        property(
+            "password-credential-name",
+            Unavailable,
+            false,
+            "Extra credential key for the MySQL password",
         ),
         property(
             "credential-provider.type",
@@ -325,6 +339,7 @@ pub struct CachePolicy {
 }
 #[derive(Clone)]
 pub struct Config {
+    pub credential_names: CredentialNames,
     endpoint: Endpoint,
     local_offset: bool,
     pub timeout: Duration,
@@ -503,6 +518,10 @@ impl Config {
         );
         let timeout = p.duration("mysql.connection-timeout", Duration::from_secs(10))?;
         Ok(Self {
+            credential_names: CredentialNames {
+                user: values.get("user-credential-name").cloned(),
+                password: values.get("password-credential-name").cloned(),
+            },
             endpoint,
             local_offset,
             timeout,
@@ -568,7 +587,29 @@ impl Config {
     }
 
     pub fn endpoint(&self) -> Result<Endpoint> {
+        self.endpoint_for(None)
+    }
+
+    /// Missing fields keep this role's credentials. Even an empty supplied
+    /// field must reach the server unchanged, with no retry as the local user.
+    pub(crate) fn endpoint_for(&self, login: Option<&LoginOverride>) -> Result<Endpoint> {
         let mut endpoint = self.endpoint.clone();
+        if let Some(login) = login {
+            if let Some(user) = &login.user {
+                ensure!(
+                    self.credential_names.user.is_some(),
+                    "Unexpected MySQL login override"
+                );
+                endpoint.user = user.to_string();
+            }
+            if let Some(password) = &login.password {
+                ensure!(
+                    self.credential_names.password.is_some(),
+                    "Unexpected MySQL password override"
+                );
+                endpoint.password = SecretValue::new(password.as_ref());
+            }
+        }
         if self.local_offset {
             let seconds = chrono::Local::now().offset().local_minus_utc();
             ensure!(
@@ -581,10 +622,11 @@ impl Config {
     }
     pub(crate) async fn open_read(
         &self,
+        login: Option<&LoginOverride>,
     ) -> Result<(crate::Read, SessionOffset), novarocks_connector_types::ConnectorError> {
         use novarocks_connector_types::{ConnectorError as Error, ConnectorErrorKind as Kind};
         let endpoint = self
-            .endpoint()
+            .endpoint_for(login)
             .map_err(|e| Error::new(Kind::InvalidRequest, e.to_string()))?;
         let read = if self.timeout.is_zero() {
             endpoint.read().await

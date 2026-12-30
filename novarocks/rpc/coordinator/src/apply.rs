@@ -193,6 +193,18 @@ impl ReadyApply {
             client,
             deadline,
         } = self;
+        // The submission interceptor authenticates each RPC. Require a bound
+        // coordinator and TLS before handing any login fields to that service.
+        if let EncodedMethodRequest::Ordinary(batch) = &request
+            && batch
+                .creation_header
+                .as_ref()
+                .is_some_and(|header| !header.query_credentials.is_empty())
+            && !client.protects_query_credentials()
+        {
+            tracing::warn!("Query credentials require authenticated coordinator RPC over TLS");
+            return Err(OperationDispatchResult::NonWorkerRejected);
+        }
         let expires_at = deadline.min(expires_at);
         let (actual_method, count) = match &request {
             EncodedMethodRequest::Ordinary(batch) => (

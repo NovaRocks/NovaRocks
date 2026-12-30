@@ -32,6 +32,7 @@
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
+use novarocks_connector_types::QueryCredentials;
 use novarocks_execution_types::task_execution::domain::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
     CredentialEpoch, DomainVersion, ExchangeEdgeId, PlanNodeId, SplitSequence, SplitWatermark,
@@ -187,20 +188,12 @@ pub(crate) fn decode_catalog_assignment(
 
 const SHARED_FILTER_DOMAIN_TAG: &[u8] = b"novarocks.task_execution.shared_dynamic_filter.v1";
 
-/// The storage scopes one rotation announces, and how each is acquired.
-///
-/// This used to carry confidential material paired with the descriptors that
-/// scoped it. Material no longer travels at all: the node that consumes it
-/// acquires it under its own catalog identity (CAD-1 D1), so what remains is
-/// an announcement — which scopes an attempt touches and where each one's
-/// credentials come from.
-///
-/// Same-epoch equality is still a byte comparison against the live installed
-/// value. That is not a property of secrecy but of the domain: a rotation that
-/// re-announced a different scope set under the same epoch is a conflict, and
-/// comparing a digest would let two different announcements of equal size pass
-/// as the same one.
+/// The initial header carries confidential per-catalog overrides alongside
+/// storage announcements. Only storage descriptors can rotate. The complete
+/// original binding participates in replay comparison without a public digest.
 pub struct WireCredential {
+    query_credentials: QueryCredentials,
+    query_wire_len: usize,
     leases: Vec<CredentialLeaseDescriptor>,
     /// The received bytes, retained so a rotation re-encodes to exactly what
     /// arrived rather than to whatever a re-encode of the decoded value would
@@ -239,6 +232,8 @@ impl WireCredential {
         }
         Ok(Self {
             leases,
+            query_credentials: QueryCredentials::default(),
+            query_wire_len: 0,
             descriptors: descriptors.to_vec(),
             encoded_len: descriptors.iter().map(Message::encoded_len).sum(),
         })
@@ -249,13 +244,37 @@ impl WireCredential {
         &self.leases
     }
 
-    /// Whether this rotation announces any scope at all.
-    ///
-    /// A query with no vended catalog establishes with an empty rotation, so
-    /// "has a credential domain" and "announces a scope" are different
-    /// questions.
+    pub fn with_query_credentials(mut self, credentials: QueryCredentials) -> Self {
+        self.query_credentials = credentials;
+        self.query_wire_len = self
+            .encode_query_credentials()
+            .map(|item| prost::encoding::message::encoded_len(14, &item))
+            .sum();
+        self
+    }
+
+    pub fn query_credentials(&self) -> &QueryCredentials {
+        &self.query_credentials
+    }
+
+    pub(crate) fn query_wire_len(&self) -> usize {
+        self.query_wire_len
+    }
+
+    pub(crate) fn encode_query_credentials(
+        &self,
+    ) -> impl Iterator<Item = novarocks::QueryLoginOverride> {
+        self.query_credentials
+            .iter()
+            .map(|(handle, fields)| novarocks::QueryLoginOverride {
+                owner: Some(crate::catalog::encode_catalog_handle(handle)),
+                user: fields.user.as_deref().map(str::to_owned),
+                password: fields.password.as_deref().map(str::to_owned),
+            })
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.leases.is_empty()
+        self.leases.is_empty() && self.query_credentials.is_empty()
     }
 
     pub fn descriptors(&self) -> &[novarocks::CredentialLeaseDescriptor] {
@@ -265,7 +284,7 @@ impl WireCredential {
 
 impl ConfidentialContent for WireCredential {
     fn encoded_len(&self) -> usize {
-        self.encoded_len
+        self.encoded_len + self.query_wire_len
     }
 
     fn matches(&self, other: &dyn ConfidentialContent) -> bool {
@@ -288,12 +307,15 @@ impl ConfidentialContent for WireCredential {
 impl WireCredential {
     /// Byte-exact comparison against another decoded announcement.
     pub fn matches_exact(&self, other: &Self) -> bool {
-        self.descriptors.len() == other.descriptors.len()
+        self.descriptors == other.descriptors
             && self
-                .descriptors
+                .query_credentials
                 .iter()
-                .zip(other.descriptors.iter())
-                .all(|(left, right)| left == right)
+                .map(|(handle, login)| (handle, &login.user, &login.password))
+                .eq(other
+                    .query_credentials
+                    .iter()
+                    .map(|(handle, login)| (handle, &login.user, &login.password)))
     }
 }
 
@@ -445,10 +467,16 @@ pub fn encode_neutral_node_execution_domain(
         NodeExecutionDomainUpdate::Credential(update) => {
             let material = stored_credential(update.material().as_ref()).ok_or_else(|| {
                 invalid(
-                    path.field("credential"),
+                    path.clone().field("credential"),
                     "credential payload is not codec-produced material",
                 )
             })?;
+            if !material.query_credentials().is_empty() {
+                return Err(invalid(
+                    path.field("credential"),
+                    "query credentials can only be installed at node execution creation",
+                ));
+            }
             novarocks::node_execution_domain_update::Domain::Credential(
                 novarocks::NodeExecutionCredentialDomain {
                     credential_domain_id: update.credential_domain_id().get(),
@@ -589,6 +617,14 @@ pub fn decode_credential_domain(
     src: &novarocks::NodeExecutionCredentialDomain,
     path: FieldPath,
 ) -> Result<DecodedNodeExecutionDomain, ProtocolError> {
+    decode_initial_credential_domain(src, QueryCredentials::default(), path)
+}
+
+pub(crate) fn decode_initial_credential_domain(
+    src: &novarocks::NodeExecutionCredentialDomain,
+    query_credentials: QueryCredentials,
+    path: FieldPath,
+) -> Result<DecodedNodeExecutionDomain, ProtocolError> {
     let epoch = CredentialEpoch::new(src.epoch)
         .map_err(|error| invalid(path.clone().field("epoch"), error.to_string()))?;
     if src.descriptors.len() > MAX_CREDENTIAL_DESCRIPTORS {
@@ -597,11 +633,9 @@ pub fn decode_credential_domain(
             "credential descriptor count exceeds the hard limit",
         ));
     }
-    // Cardinality, ordering, bounds, and exact envelope-to-descriptor pairing
-    // are the lifecycle validator's contract; a rotation whose secret does not
-    // match the scope it claims is refused here rather than installed and
-    // discovered at first use.
-    let material = Arc::new(WireCredential::decode(&src.descriptors, path.clone())?);
+    let material = Arc::new(
+        WireCredential::decode(&src.descriptors, path)?.with_query_credentials(query_credentials),
+    );
     let update = CredentialUpdate::new(
         CredentialDomainId::new(src.credential_domain_id),
         epoch,

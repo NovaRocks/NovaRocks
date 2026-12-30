@@ -1575,6 +1575,10 @@ MySQL connector compatibility, remote reads, and write effects
 
 **System primary**
 
+- `system-scenario:mysql/credentials-8-off` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
+- `system-scenario:mysql/credentials-8-on` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
+- `system-scenario:mysql/credentials-9-off` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
+- `system-scenario:mysql/credentials-9-on` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
 - `system-scenario:mysql/dml-8-off` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
 - `system-scenario:mysql/dml-8-on` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
 - `system-scenario:mysql/dml-9-off` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)

@@ -541,6 +541,30 @@ Parquet 读取块大小设置。与分区、文件和网络请求大小分别观
 
 默认 `INLINE`，从目录配置取用户名和密码。选用 `FILE` 时改从本角色的凭据文件读取，两组设置互斥。
 
+### `user-credential-name`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+可选。指定客户端额外凭据中的用户名键名，例如 `shop_user`。未命中时沿用本角色的用户名。见 [MySQL 查询级凭据](../connectors/mysql.md#查询级凭据)。
+
+### `password-credential-name`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+可选。指定客户端额外凭据中的密码键名，例如 `shop_password`。未命中时沿用本角色的密码。显式空值会覆盖静态值。
+
+### `insert.non-transactional-insert.enabled`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `false`。开启后，INSERT 向目标表分批提交，语句失败时之前的批次可能已生效。CTAS 先写独立表，成功后改名。见 [MySQL 写入](../connectors/mysql.md#建表和写入)。
+
+### `merge.non-transactional-merge.enabled`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `false`。开启后允许按原主键修改和执行 MERGE。更新、删除分批生效，插入仍由 `insert.non-transactional-insert.enabled` 控制。见 [修改已有行](../connectors/mysql.md#修改已有行)。
+
 ### `connection-user`
 
 <!-- doc:config novarocks/catalog/*.properties -->

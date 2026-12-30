@@ -50,6 +50,7 @@ enum Effect {
     Tuning,
     QueryLimit,
     RetryMode,
+    RetryPolicy,
     Security,
     QuerySemantics,
     Persistence,
@@ -134,7 +135,7 @@ impl Effect {
         match self {
             Self::Applied => SessionPropertySupport::Applied,
             Self::Tuning => SessionPropertySupport::AcceptedWithoutExecutionEffect,
-            Self::UnsupportedTrue(_) | Self::UnsupportedNonemptySchemas => {
+            Self::RetryPolicy | Self::UnsupportedTrue(_) | Self::UnsupportedNonemptySchemas => {
                 SessionPropertySupport::Restricted
             }
             _ => SessionPropertySupport::Unsupported,
@@ -146,6 +147,7 @@ impl Effect {
             Self::Applied => "",
             Self::Tuning => "Accepted without execution effect",
             Self::QueryLimit => "this Trino resource limit or admission policy is unavailable",
+            Self::RetryPolicy => "only retry_policy=NONE is supported",
             Self::RetryMode => "this Trino execution or retry mode is unavailable",
             Self::Security => "the requested Trino security policy is unavailable",
             Self::QuerySemantics => "the requested SQL behavior is unavailable",
@@ -160,6 +162,7 @@ impl Effect {
 
     fn default(self) -> Option<SessionPropertyValue> {
         match self {
+            Self::RetryPolicy => Some(SessionPropertyValue::Varchar("NONE".into())),
             Self::UnsupportedTrue(_) => Some(SessionPropertyValue::Boolean(false)),
             Self::UnsupportedNonemptySchemas => {
                 Some(SessionPropertyValue::ArrayVarchar(Vec::new()))
@@ -171,6 +174,9 @@ impl Effect {
     fn check(self, value: &SessionPropertyValue) -> Result<(), &'static str> {
         match self {
             Self::Applied | Self::Tuning => Ok(()),
+            Self::RetryPolicy if matches!(value, SessionPropertyValue::Varchar(policy) if policy.eq_ignore_ascii_case("NONE")) => {
+                Ok(())
+            }
             Self::UnsupportedTrue(_) if matches!(value, SessionPropertyValue::Boolean(false)) => {
                 Ok(())
             }

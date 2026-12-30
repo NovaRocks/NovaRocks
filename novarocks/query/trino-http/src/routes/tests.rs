@@ -237,6 +237,62 @@ fn endpoint(page: &serde_json::Value) -> (String, String, String) {
 }
 
 #[tokio::test]
+async fn extra_credentials_require_direct_or_trusted_forwarded_https_on_post() {
+    let opened = Arc::new(AtomicUsize::new(0));
+    let registry = registry(Arc::clone(&opened));
+    for (policy, tls, forwarded, expected) in [
+        (
+            ForwardedPolicy::Reject,
+            false,
+            false,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            ForwardedPolicy::Reject,
+            false,
+            true,
+            StatusCode::NOT_ACCEPTABLE,
+        ),
+        (ForwardedPolicy::Reject, true, false, StatusCode::OK),
+        (ForwardedPolicy::Accept, false, true, StatusCode::OK),
+    ] {
+        let access = HttpAccess::primary(HttpRole::Coordinator, policy);
+        let router = access
+            .finish(routes(
+                Arc::clone(&registry),
+                QueryTextLimit::default(),
+                access,
+            ))
+            .layer(Extension(auth()))
+            .layer(Extension(novarocks_http_access::ConnectionFacts {
+                peer: "127.0.0.1:4141".parse().unwrap(),
+                tls,
+            }));
+        let mut request = Request::post(STATEMENT)
+            .header(HOST, "localhost:18080")
+            .header("x-trino-user", "root")
+            .header("x-trino-extra-credential", "shop=private-marker");
+        if forwarded {
+            request = request.header("x-forwarded-proto", "https");
+        }
+        let response = router
+            .oneshot(request.body(Body::from("SELECT 1")).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+        let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+        let body = std::str::from_utf8(&bytes).unwrap();
+        assert!(!body.contains("private-marker"));
+        if expected == StatusCode::OK {
+            let page: serde_json::Value = serde_json::from_str(body).unwrap();
+            assert!(page["nextUri"].as_str().unwrap().starts_with("https://"));
+        }
+    }
+    assert_eq!(opened.load(Ordering::SeqCst), 0);
+    registry.finalize().await;
+}
+
+#[tokio::test]
 async fn https_continuation_uses_the_original_capability_and_frozen_http_origin() {
     let opened = Arc::new(AtomicUsize::new(0));
     let registry = registry(Arc::clone(&opened));

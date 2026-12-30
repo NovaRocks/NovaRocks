@@ -110,11 +110,7 @@ pub fn encode_header(
         header,
         assignment,
         filter.clone(),
-        proto::NodeExecutionCredentialDomain {
-            credential_domain_id: header.initial_credential().credential_domain_id().get(),
-            epoch: header.initial_credential().epoch().get(),
-            descriptors: credential.descriptors().to_vec(),
-        },
+        credential,
         *query_options,
         std::time::Instant::now(),
     ))

@@ -527,6 +527,7 @@ type SessionProjection = dyn Fn(
 
 #[derive(Clone)]
 pub struct ConnectorRequestContext {
+    query_credentials: novarocks_connector_types::QueryCredentials,
     statement_session: Option<Arc<super::read_stack::ConnectorSession>>,
     catalog_overrides: Option<Arc<SessionProjection>>,
     publication: PublicationScope,
@@ -645,6 +646,21 @@ impl ConnectorAttemptContext {
 }
 
 impl ConnectorRequestContext {
+    pub fn with_query_credentials(
+        mut self,
+        credentials: novarocks_connector_types::QueryCredentials,
+    ) -> Self {
+        self.query_credentials = credentials;
+        self
+    }
+
+    pub fn login_override(
+        &self,
+        handle: &CatalogHandle,
+    ) -> Option<&novarocks_connector_types::LoginOverride> {
+        self.query_credentials.get(handle)
+    }
+
     pub fn with_statement_session(
         mut self,
         session: super::read_stack::ConnectorSession,
@@ -678,6 +694,7 @@ impl ConnectorRequestContext {
         identity: novarocks_connector_types::OperationIdentity,
     ) -> Result<Self, ConnectorError> {
         Ok(Self {
+            query_credentials: Default::default(),
             statement_session: None,
             catalog_overrides: None,
             publication: PublicationScope::Independent,
@@ -815,6 +832,7 @@ impl ConnectorRequestContext {
         }
         self.publication = original.publication.clone();
         self.statement_session = original.statement_session.clone();
+        self.query_credentials = original.query_credentials.clone();
         self.catalog_overrides = original.catalog_overrides.clone();
         self.definer = original.definer.clone();
         Ok(self)
