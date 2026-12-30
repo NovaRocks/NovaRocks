@@ -188,6 +188,10 @@ impl SqlDmlCatalogPreparation {
             qualifications,
         )?
         .with_completion_limits(super::DEFAULT_COMPLETION_LIMITS)?;
+        catalog.bind_period_context(
+            &session.sql_semantics,
+            statement.prepared_parameters.as_ref(),
+        );
         catalog.hide_inaccessible_columns = session.sql_semantics.hide_inaccessible_columns();
         // Validate the producer's structural sites against the actual query
         // retained by the original prepass before requesting external facts.

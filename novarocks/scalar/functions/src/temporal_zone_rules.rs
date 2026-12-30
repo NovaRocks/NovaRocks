@@ -38,6 +38,8 @@ pub enum TemporalZoneSource {
 pub enum JdkGapPolicy {
     Reject,
     Advance,
+    /// LocalDate.atStartOfDay returns the first valid instant after a gap.
+    StartOfDay,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -123,6 +125,10 @@ fn resolve_local(
             return match gap_policy {
                 JdkGapPolicy::Reject => Err(ZoneRuleError::NonexistentLocalTime),
                 JdkGapPolicy::Advance => local_minus_offset(local, before),
+                JdkGapPolicy::StartOfDay => next
+                    .checked_mul(1000)
+                    .map(TemporalMicros::whole_micros)
+                    .ok_or(ZoneRuleError::OutOfRange),
             };
         }
         start = next;

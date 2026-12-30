@@ -3136,13 +3136,13 @@ fn snapshot_at_or_before(
     metadata: &crate::iceberg::spec::TableMetadata,
     millis: i64,
 ) -> Option<i64> {
-    // The last entry wins ties, as in ordinary SQL time travel.
-    metadata
-        .history()
-        .iter()
-        .filter(|entry| entry.timestamp_ms() <= millis)
-        .max_by_key(|entry| entry.timestamp_ms())
-        .map(|entry| entry.snapshot_id)
+    novarocks_connector_types::snapshot_at_time(
+        metadata
+            .history()
+            .iter()
+            .map(|entry| (entry.timestamp_ms(), entry.snapshot_id)),
+        millis,
+    )
 }
 
 fn select_snapshot(

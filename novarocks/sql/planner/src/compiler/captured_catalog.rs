@@ -114,6 +114,9 @@ impl SqlCapturedCatalogPreparation {
             qualifications,
             super::CheckSubject::Statement,
         )?;
+        preparation
+            .catalog
+            .bind_period_context(&session.sql_semantics, None);
         preparation.catalog.hide_inaccessible_columns =
             session.sql_semantics.hide_inaccessible_columns();
         preparation.description = Some(Box::new(DescriptionCapture {
@@ -248,6 +251,10 @@ impl SqlCapturedCatalogPreparation {
         self.allow_fresh_mv_storage = true;
         self.catalog.allow_fresh_mv_storage();
         self
+    }
+
+    pub fn bind_period_context(&mut self, semantics: &crate::sql_mode::SqlSemanticSettings) {
+        self.catalog.bind_period_context(semantics, None);
     }
 
     pub fn prepare_mv_table_changes(

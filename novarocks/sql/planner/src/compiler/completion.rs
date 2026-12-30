@@ -145,25 +145,8 @@ pub struct CatalogRelationNeed {
     quoted_metadata_binding: Option<Box<novarocks_connector_types::LocalConnectorBindingKey>>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct CatalogTableSelection {
-    version: novarocks_sql_parser::ast::QueryPeriod,
-    key: crate::planning::catalog::SqlTimeTravelSelection,
-}
-
-impl CatalogTableSelection {
-    pub(super) fn try_new(
-        version: novarocks_sql_parser::ast::QueryPeriod,
-        relation: &TableIdentity,
-    ) -> Result<Self, crate::analyze_error::AnalyzeError> {
-        let key = crate::planning::catalog::parse_time_travel_selection(&version, &relation.fqn())?;
-        Ok(Self { version, key })
-    }
-
-    pub(super) const fn key(&self) -> &crate::planning::catalog::SqlTimeTravelSelection {
-        &self.key
-    }
-}
+mod period;
+pub(super) use period::{CatalogTableSelection, PeriodKey};
 
 impl CatalogRelationNeed {
     pub fn policy_request(&self) -> Option<&super::RelationPolicyRequest> {
@@ -271,8 +254,15 @@ impl CatalogRelationNeed {
                 reason: "Current relation has no time travel request",
             });
         };
+        let selection = self
+            .selection_key()
+            .ok_or(CompletionProtocolError::InvalidNeed {
+                id: self.id,
+                reason: "Timestamp request has not been evaluated",
+            })?;
         match crate::planning::catalog::resolve_time_travel_snapshot_binding(
             version,
+            selection,
             metadata,
             &self.relation.fqn(),
         ) {
@@ -297,10 +287,16 @@ impl CatalogRelationNeed {
         }
     }
 
-    pub(super) fn selection_key(
-        &self,
-    ) -> Option<&crate::planning::catalog::SqlTimeTravelSelection> {
-        self.selection.as_ref().map(|selection| selection.key())
+    pub fn selection_key(&self) -> Option<&crate::planning::catalog::SqlTimeTravelSelection> {
+        self.selection
+            .as_ref()
+            .and_then(|selection| selection.key.as_ref())
+    }
+
+    pub(super) fn period_key(&self) -> Option<PeriodKey> {
+        self.selection
+            .as_ref()
+            .map(|selection| selection.request.clone())
     }
 
     /// Only an implicit root catalog lookup can select the local view snapshot.
@@ -1650,7 +1646,7 @@ impl CatalogRelationFact {
             return Err(CompletionProtocolError::CatalogLookupTargetMismatch { id: need.id });
         }
         let selected_snapshot = match (need.selection_key(), binding) {
-            (None, None) => None,
+            (None, None) if need.version().is_none() => None,
             (Some(request), Some((selection, relation, selected_snapshot, read_selection)))
                 if request == selection && need.relation.fqn() == relation =>
             {
@@ -1823,7 +1819,15 @@ impl CatalogRelationFact {
     pub(super) fn selection_key(
         &self,
     ) -> Option<&crate::planning::catalog::SqlTimeTravelSelection> {
-        self.selection.as_ref().map(|selection| selection.key())
+        self.selection
+            .as_ref()
+            .and_then(|selection| selection.key.as_ref())
+    }
+
+    pub(super) fn period_key(&self) -> Option<PeriodKey> {
+        self.selection
+            .as_ref()
+            .map(|selection| selection.request.clone())
     }
 
     pub(super) const fn selected_snapshot(&self) -> Option<i64> {
@@ -4196,6 +4200,14 @@ pub mod fixtures {
         ConnectorReadRelationNeed, MaterializedViewNeed, SqlTableBindingId, StatisticsMetric,
         StatisticsNeed, TableIdentity,
     };
+
+    /// Supply a timestamp result to catalog-only fixtures without evaluating SQL.
+    pub fn evaluated_timestamp(mut need: CatalogRelationNeed, millis: i64) -> CatalogRelationNeed {
+        assert!(need.needs_timestamp());
+        need.selection.as_mut().unwrap().key =
+            Some(crate::planning::catalog::SqlTimeTravelSelection::TimestampMillis(millis));
+        need
+    }
 
     pub fn catalog_relation_need(
         id: u32,

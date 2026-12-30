@@ -79,7 +79,22 @@ fn capture(
     .with_policy_subject(subject.clone());
     while !step.needs().is_empty() {
         let mut answers = Vec::new();
-        for need in step.needs() {
+        for (ordinal, need) in step.needs().iter().enumerate() {
+            let evaluated;
+            let need = if need.needs_timestamp() {
+                let first = if sql.contains("01.900 UTC") {
+                    1900
+                } else {
+                    1500
+                };
+                evaluated = novarocks_sql::compiler::fixtures::evaluated_timestamp(
+                    need.clone(),
+                    [first, 2500][ordinal],
+                );
+                &evaluated
+            } else {
+                need
+            };
             if let Some(request) = need.policy_request() {
                 answers.push(CatalogRelationFact::policies(need, policies(request)));
                 continue;
@@ -212,8 +227,8 @@ fn shared_binding_preserves_current_main_named_and_numeric_requests() {
 
 #[test]
 fn timestamps_that_initially_share_a_snapshot_can_diverge_on_the_next_analysis() {
-    let sql = "SELECT a.amount FROM orders FOR TIMESTAMP AS OF 1500 a
-               JOIN orders FOR TIMESTAMP AS OF 2500 b ON a.amount = b.amount";
+    let sql = "SELECT a.amount FROM orders FOR TIMESTAMP AS OF TIMESTAMP '1970-01-01 00:00:01.500 UTC' a
+               JOIN orders FOR TIMESTAMP AS OF TIMESTAMP '1970-01-01 00:00:02.500 UTC' b ON a.amount = b.amount";
     let first = capture(sql, 101, Kind::Branch, |_| Default::default());
     let later = capture(sql, 102, Kind::Branch, |_| Default::default());
     assert_eq!(first.selected, BTreeMap::from([(1500, 101), (2500, 101)]));
@@ -229,7 +244,7 @@ fn timestamps_that_initially_share_a_snapshot_can_diverge_on_the_next_analysis()
             after[index].canonical_bytes()
         );
     }
-    let changed = capture(&sql.replace("1500", "1900"), 101, Kind::Branch, |_| {
+    let changed = capture(&sql.replace("01.500", "01.900"), 101, Kind::Branch, |_| {
         Default::default()
     });
     assert_ne!(

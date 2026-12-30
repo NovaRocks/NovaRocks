@@ -259,6 +259,10 @@ impl SqlFinalPlanCompileRequest {
                 common.statement_relation.is_some(),
                 super::CheckSubject::Statement,
             )?;
+        initial_catalog.bind_period_context(
+            &common.session.sql_semantics,
+            common.prepared_parameters.as_ref(),
+        );
         initial_catalog.hide_inaccessible_columns =
             common.session.sql_semantics.hide_inaccessible_columns();
         let step = catalog_or_analyze_step(common, initial_catalog, &control)?;
