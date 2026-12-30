@@ -82,14 +82,14 @@ pub trait ProcedureCatalog: Send + Sync {
     async fn check_procedure_policies(
         &self,
         access: &novarocks_access_control::StatementAccess,
-        statement: &TrinoTableExecute,
+        name: &novarocks_sql::semantic::ObjectName,
         current_catalog: Option<&str>,
         database: &str,
         connector: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<(), crate::session_error::QueryServiceError>;
     fn resolve(
         &self,
-        statement: &TrinoTableExecute,
+        name: &novarocks_sql::semantic::ObjectName,
         request: &RequestContext,
     ) -> Result<ProcedureTarget, CommandError>;
     fn schema(&self, call: BoundCall<'_>) -> ProcedureResult;
@@ -97,6 +97,13 @@ pub trait ProcedureCatalog: Send + Sync {
     fn tag(&self, call: BoundCall<'_>) -> ProcedureResult;
 }
 pub trait MaintenanceProcedures: Send + Sync {
+    fn rollback(
+        &self,
+        target: ProcedureTarget,
+        snapshot_id: i64,
+        request: &RequestContext,
+        command: &CommandContext,
+    ) -> Result<Box<dyn crate::session_control::GovernedStatementAction>, CommandError>;
     fn prepare(&self, call: BoundCall<'_>) -> ProcedureResult;
 }
 pub trait WriteProcedures: Send + Sync {
@@ -131,7 +138,10 @@ pub fn prepare_trino_table_execute(
         )
     })?;
 
-    let selection = executor.catalog.resolve(statement, context)?;
+    let selection = executor.catalog.resolve(
+        &crate::sql::lower_object_name(&statement.table.name),
+        context,
+    )?;
     let control = sql_compile_control_from_execution(context.execution());
     let bound = bind_trino_table_execute(
         source,

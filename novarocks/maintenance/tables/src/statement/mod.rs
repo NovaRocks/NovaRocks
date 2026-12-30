@@ -95,13 +95,17 @@ impl TableMaintenanceService for CoordinatorTableMaintenanceService {
         let target = engine
             .resolve_target(&name_parts, context)
             .map_err(target_failure)?;
+        let command = matches!(
+            action,
+            ParsedMaintenanceAction::RollbackToSnapshot { command: true, .. }
+        );
         let request = action.into_request(target);
         let outcome = self
             .product
             .execute_user_action(&LegacyMaintenanceEffects::new(engine, state), request)
             .await?;
         match outcome {
-            MaintenanceActionOutcome::Procedure { metrics } => {
+            MaintenanceActionOutcome::Procedure { metrics } if !command => {
                 Ok(MaintenanceStatementResult::Procedure(metrics))
             }
             _ => Ok(MaintenanceStatementResult::Ok),
@@ -112,6 +116,13 @@ impl TableMaintenanceService for CoordinatorTableMaintenanceService {
 impl ParsedMaintenanceAction {
     fn into_request(self, target: MaintenanceTarget) -> MaintenanceActionRequest {
         match self {
+            Self::RollbackToSnapshot { snapshot_id, .. } => {
+                MaintenanceActionRequest::RollbackToSnapshot {
+                    target,
+                    snapshot_id,
+                }
+            }
+            Self::DropExtendedStats => MaintenanceActionRequest::DropExtendedStats { target },
             Self::RewriteManifests {
                 use_caching,
                 spec_id,

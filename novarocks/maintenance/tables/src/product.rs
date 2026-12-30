@@ -453,6 +453,8 @@ impl ActionTarget for MaintenanceActionRequest {
     fn target(&self) -> &MaintenanceTarget {
         match self {
             Self::RewriteManifests { target, .. }
+            | Self::RollbackToSnapshot { target, .. }
+            | Self::DropExtendedStats { target }
             | Self::ExpireSnapshots { target, .. }
             | Self::RemoveOrphanFiles { target, .. } => target,
         }

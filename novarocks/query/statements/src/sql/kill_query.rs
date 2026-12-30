@@ -15,7 +15,7 @@ use novarocks_user_error::{
     ErrorCodeDescriptor, ErrorCodeId, ErrorCodeStatus, ErrorPhase, RetryClass, UserError,
 };
 
-use super::maintenance_call::{bind_varchar_arguments, evaluate_varchar, utf8};
+use super::maintenance_call::{bind_call_arguments, evaluate_varchar, utf8};
 use super::property_evaluation::DdlPropertyConstantPort;
 
 #[derive(Clone, Copy)]
@@ -94,10 +94,9 @@ pub struct KillQueryCall {
 
 impl KillQueryCall {
     pub(super) fn bind(source: &str, call: TrinoCall) -> Result<Self, QueryServiceError> {
-        let arguments =
-            bind_varchar_arguments(call, &["QUERY_ID", "MESSAGE"], 1, |span, message| {
-                KillQuerySqlError::Arguments.service_error(Some((source, span)), message)
-            })?;
+        let arguments = bind_call_arguments(call, &["QUERY_ID", "MESSAGE"], 1, |span, message| {
+            KillQuerySqlError::Arguments.service_error(Some((source, span)), message)
+        })?;
         Ok(Self { arguments })
     }
 

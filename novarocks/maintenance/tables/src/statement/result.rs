@@ -110,6 +110,8 @@ pub fn optimize_result(outcome: MaintenanceActionOutcome) -> Result<QueryResult,
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MaintenanceReportShape {
+    RollbackToSnapshot,
+    DropExtendedStats,
     OrphanCleanup,
     Optimize,
     OptimizeManifests,
@@ -122,7 +124,8 @@ impl MaintenanceReportShape {
             Self::OrphanCleanup => &ORPHAN_METRIC_NAMES,
             Self::Optimize => &OPTIMIZE_METRIC_NAMES,
             Self::OptimizeManifests => &MANIFEST_METRIC_NAMES,
-            Self::ExpireSnapshots => &[],
+            Self::ExpireSnapshots | Self::RollbackToSnapshot => &[],
+            Self::DropExtendedStats => &["removed_statistics_count"],
         }
     }
 }
@@ -142,7 +145,9 @@ impl PreparedMaintenanceReport {
             MaintenanceReportShape::OrphanCleanup | MaintenanceReportShape::OptimizeManifests => {
                 MetricLayout::OptionalRows
             }
-            MaintenanceReportShape::ExpireSnapshots => MetricLayout::Required,
+            MaintenanceReportShape::ExpireSnapshots
+            | MaintenanceReportShape::RollbackToSnapshot
+            | MaintenanceReportShape::DropExtendedStats => MetricLayout::Required,
         };
         Ok(Self {
             shape,
@@ -178,11 +183,14 @@ impl PreparedMaintenanceReport {
             (
                 MaintenanceReportShape::OrphanCleanup
                 | MaintenanceReportShape::OptimizeManifests
-                | MaintenanceReportShape::ExpireSnapshots,
+                | MaintenanceReportShape::ExpireSnapshots
+                | MaintenanceReportShape::RollbackToSnapshot,
                 MaintenanceActionOutcome::Procedure { metrics: None },
             ) => {}
             (
-                MaintenanceReportShape::OrphanCleanup | MaintenanceReportShape::OptimizeManifests,
+                MaintenanceReportShape::OrphanCleanup
+                | MaintenanceReportShape::OptimizeManifests
+                | MaintenanceReportShape::DropExtendedStats,
                 MaintenanceActionOutcome::Procedure {
                     metrics: Some(metrics),
                 },

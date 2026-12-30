@@ -84,9 +84,8 @@ fn update_type(kind: StatementKind) -> Option<&'static str> {
         DropPartitionField => "DROP PARTITION FIELD",
         CreateTag => "CREATE TAG",
         DropTag => "DROP TAG",
-        AddFiles | Optimize | RewriteManifests | ExpireSnapshots | RemoveOrphanFiles => {
-            "ALTER TABLE EXECUTE"
-        }
+        AddFiles | Optimize | RewriteManifests | RollbackToSnapshot | DropExtendedStats
+        | ExpireSnapshots | RemoveOrphanFiles => "ALTER TABLE EXECUTE",
         MaterializedViewExecute => "ALTER MATERIALIZED VIEW EXECUTE",
         AlterMaterializedViewRefresh => "ALTER MATERIALIZED VIEW REFRESH",
         PauseMaterializedViewRefresh => "PAUSE MATERIALIZED VIEW REFRESH",
@@ -111,6 +110,8 @@ impl StatementAdmission {
                     StatementKind::AddFiles
                         | StatementKind::Optimize
                         | StatementKind::RewriteManifests
+                        | StatementKind::RollbackToSnapshot
+                        | StatementKind::DropExtendedStats
                         | StatementKind::ExpireSnapshots
                         | StatementKind::MaterializedViewExecute
                         | StatementKind::RemoveOrphanFiles

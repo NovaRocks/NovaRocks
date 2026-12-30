@@ -31,6 +31,48 @@ use novarocks_query::{
     },
 };
 impl MaintenanceProcedures for MaintenanceCommandExecutor {
+    fn rollback(
+        &self,
+        selection: novarocks_query::service::table_operation::ProcedureTarget,
+        snapshot_id: i64,
+        request: &novarocks_query::admitted_query_context::RequestContext,
+        command: &novarocks_query::api::CommandContext,
+    ) -> Result<
+        Box<dyn novarocks_query::session_control::GovernedStatementAction>,
+        novarocks_query::api::CommandError,
+    > {
+        let session = request.session();
+        let family = session
+            .presentation()
+            .copied()
+            .ok_or("CALL requires an explicit presentation".to_owned())?;
+        let target = selection.target;
+        prepare_metadata_action(request, command, family, None, || {
+            self.prepare_bound_metadata(
+                MaintenanceRequestContext {
+                    current_catalog: session.current_catalog(),
+                    current_database: session.current_database(),
+                },
+                request.execution(),
+                command.connector_context(),
+                MaintenanceTarget {
+                    catalog: target.catalog,
+                    namespace: target.namespace,
+                    table: target.table,
+                },
+                selection.planning,
+                crate::statement::ParsedMaintenanceAction::RollbackToSnapshot {
+                    snapshot_id,
+                    command: true,
+                },
+                crate::metadata_maintenance::MetadataMaintenanceIntent::RollbackToSnapshot {
+                    snapshot_id,
+                },
+                None,
+            )
+        })
+    }
+
     fn prepare(&self, call: BoundCall<'_>) -> ProcedureResult {
         let request = call.request;
         let command = call.command;

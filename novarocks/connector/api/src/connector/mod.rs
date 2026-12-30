@@ -176,7 +176,8 @@ pub use metadata_maintenance::{
     ConnectorMetadataMaintenanceResolver, ConnectorMetadataMaintenanceSession,
     ConnectorMvMaintenanceTarget, ConnectorMvStorageRole, ConnectorRefreshSnapshotExpiryPolicy,
     EXPIRE_TABLE_VERSIONS_KIND, MAX_CONNECTOR_METADATA_MAINTENANCE_CONNECTOR_PAYLOAD_BYTES,
-    MAX_CONNECTOR_METADATA_MAINTENANCE_MARKER_BYTES, REWRITE_METADATA_LAYOUT_KIND,
+    MAX_CONNECTOR_METADATA_MAINTENANCE_MARKER_BYTES, REMOVE_TABLE_STATISTICS_KIND,
+    REWRITE_METADATA_LAYOUT_KIND, SET_CURRENT_SNAPSHOT_KIND,
 };
 pub use mutation::{
     ConnectorCatalogMutation, ConnectorCatalogMutationNeededCommitted,

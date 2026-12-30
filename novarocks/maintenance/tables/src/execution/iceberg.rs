@@ -35,6 +35,14 @@ pub(crate) async fn execute_action_with_ports(
     {
         let matches = match (&request, intent) {
             (
+                MaintenanceActionRequest::RollbackToSnapshot { target, .. },
+                MetadataMaintenanceIntent::RollbackToSnapshot { .. },
+            )
+            | (
+                MaintenanceActionRequest::DropExtendedStats { target },
+                MetadataMaintenanceIntent::DropExtendedStats,
+            )
+            | (
                 MaintenanceActionRequest::RewriteManifests {
                     use_caching: None,
                     spec_id: None,
@@ -55,6 +63,12 @@ pub(crate) async fn execute_action_with_ports(
                     table: target.table.clone().into(),
                 };
                 match (&request, intent) {
+                    (
+                        MaintenanceActionRequest::RollbackToSnapshot { snapshot_id, .. },
+                        MetadataMaintenanceIntent::RollbackToSnapshot {
+                            snapshot_id: frozen,
+                        },
+                    ) if snapshot_id != frozen => false,
                     (
                         MaintenanceActionRequest::ExpireSnapshots {
                             older_than_ms,
@@ -166,23 +180,28 @@ async fn run_trino_metadata_procedure(
             TerminalError::known_committed_finalization_failed,
         ));
     }
-    let metrics = completed
-        .receipt
-        .summary()
-        .manifest_rewrite_metrics
-        .map(|metrics| {
-            ProcedureMetrics::from_counts([
-                ("rewritten_manifests_count", metrics.rewritten),
-                ("added_manifests_count", metrics.added),
-                ("kept_manifests_count", metrics.kept),
-                (
-                    "processed_manifest_entries_count",
-                    metrics.processed_entries,
-                ),
-            ])
-        })
-        .transpose()
-        .map_err(TerminalError::known_committed_finalization_failed)?;
+    let metrics = if let Some(count) = summary.removed_statistics_count {
+        Some(
+            ProcedureMetrics::from_counts([("removed_statistics_count", count)])
+                .map_err(TerminalError::known_committed_finalization_failed)?,
+        )
+    } else {
+        summary
+            .manifest_rewrite_metrics
+            .map(|metrics| {
+                ProcedureMetrics::from_counts([
+                    ("rewritten_manifests_count", metrics.rewritten),
+                    ("added_manifests_count", metrics.added),
+                    ("kept_manifests_count", metrics.kept),
+                    (
+                        "processed_manifest_entries_count",
+                        metrics.processed_entries,
+                    ),
+                ])
+            })
+            .transpose()
+            .map_err(TerminalError::known_committed_finalization_failed)?
+    };
     Ok(MaintenanceActionOutcome::Procedure { metrics })
 }
 

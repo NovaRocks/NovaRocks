@@ -109,6 +109,10 @@ pub(crate) fn commit_failure(
         CommitOperation::Delete => "Failed to commit during delete: ",
         CommitOperation::OptimizeManifests => "Failed to commit during optimize_manifests: ",
         CommitOperation::ExpireSnapshots => "Failed to commit during expire_snapshots: ",
+        CommitOperation::RollbackToSnapshot => "Failed to commit during rollback_to_snapshot: ",
+        CommitOperation::DropExtendedStats => {
+            "Failed to commit the transaction during drop extended stats: "
+        }
         CommitOperation::RefreshMaterializedView => {
             "Failed to commit the transaction during refresh materialized view: "
         }
@@ -118,7 +122,10 @@ pub(crate) fn commit_failure(
     };
     let metadata_maintenance = matches!(
         operation,
-        CommitOperation::OptimizeManifests | CommitOperation::ExpireSnapshots
+        CommitOperation::OptimizeManifests
+            | CommitOperation::ExpireSnapshots
+            | CommitOperation::RollbackToSnapshot
+            | CommitOperation::DropExtendedStats
     );
     let (reason, disposition, body) = match kind {
         CommitFailureKind::Validation => (

@@ -41,6 +41,13 @@ pub struct MaintenanceTarget {
 /// One typed maintenance operation after SQL lowering.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MaintenanceActionRequest {
+    RollbackToSnapshot {
+        target: MaintenanceTarget,
+        snapshot_id: i64,
+    },
+    DropExtendedStats {
+        target: MaintenanceTarget,
+    },
     RewriteManifests {
         target: MaintenanceTarget,
         use_caching: Option<bool>,

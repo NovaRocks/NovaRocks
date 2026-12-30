@@ -2567,7 +2567,11 @@ fn only_manual_result_maintenance_protects_the_publication_behind_a_replace() {
     let request = ConnectorMetadataMaintenancePlanningRequest::try_new(
         manual.operation_id(),
         key.clone(),
-        manual.operation().clone().with_mv_target(target),
+        manual
+            .operation()
+            .clone()
+            .try_with_mv_target(target)
+            .unwrap(),
         context(),
     )
     .unwrap();

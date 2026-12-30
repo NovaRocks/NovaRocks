@@ -14,7 +14,7 @@ use novarocks_sql::sql_mode::{self, SqlSemanticSettings};
 
 use super::{
     ProductSqlCommand,
-    catalog_call::{CatalogCall, CatalogProcedure},
+    catalog_call::{CatalogCall, CatalogProcedure, RollbackCall, system_procedure},
     kill_query::{KillQueryCall, KillQuerySqlError, resolves_kill_query},
     lower_object_name,
     property_evaluation::validate_create_authorization,
@@ -339,6 +339,7 @@ pub enum TrinoStatementPreparation {
     Merge(ast::TrinoMerge),
     Call(ast::TrinoCall),
     CatalogCall(Box<CatalogCall>),
+    RollbackCall(Box<RollbackCall>),
     KillQuery(Box<KillQueryCall>),
     CreateView(ast::TrinoCreateView),
     SetViewAuthorization(ast::TrinoSetAuthorization),
@@ -644,11 +645,19 @@ fn select_trino_statement_owner(
             )?)))
         }
         Statement::Call(node) => {
-            match CatalogProcedure::resolve(&node.name, current_catalog, current_schema) {
-                Some((catalog, procedure)) => Prepare(Preparation::CatalogCall(Box::new(
-                    CatalogCall::bind(source, catalog, procedure, node)?,
-                ))),
-                None => Prepare(Preparation::Call(node)),
+            match system_procedure(&node.name, current_catalog, current_schema) {
+                Some((catalog, name)) if name.eq_ignore_ascii_case("rollback_to_snapshot") => {
+                    Prepare(Preparation::RollbackCall(Box::new(RollbackCall::bind(
+                        source, catalog, node,
+                    )?)))
+                }
+                Some((catalog, name)) => match CatalogProcedure::resolve(name) {
+                    Some(procedure) => Prepare(Preparation::CatalogCall(Box::new(
+                        CatalogCall::bind(source, catalog, procedure, node)?,
+                    ))),
+                    None => Prepare(Preparation::Call(node)),
+                },
+                _ => Prepare(Preparation::Call(node)),
             }
         }
         Statement::CreateView(node) => Prepare(Preparation::CreateView(node)),
