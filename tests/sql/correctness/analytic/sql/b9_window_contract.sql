@@ -32,18 +32,16 @@ FROM (VALUES (1, 'b', 2), (2, 'b', 1), (3, 'a', 3)) t(seq, v, k)
 ORDER BY seq;
 
 -- query 2
--- @non_trino=Trino does not remove duplicates when a window aggregate orders by another key.
--- @expect_trino_error=EXPRESSION_NOT_IN_DISTINCT,USER_ERROR
-SELECT array_agg(DISTINCT v ORDER BY k, seq) OVER (
-    ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
-FROM (VALUES (1, 'b', 2), (2, 'b', 1), (3, 'a', 1)) t(seq, v, k);
+SELECT array_join(array_agg(DISTINCT v ORDER BY k, seq) OVER (
+    ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), ',') AS items
+FROM (VALUES (1, 'b', 2), (2, 'b', 1), (3, 'a', 1)) t(seq, v, k)
+ORDER BY seq;
 
 -- query 3
--- @non_trino=Trino does not remove duplicates when a window aggregate orders by another key.
--- @expect_trino_error=EXPRESSION_NOT_IN_DISTINCT,USER_ERROR
 SELECT listagg(DISTINCT v, ',') WITHIN GROUP (ORDER BY k, seq) OVER (
-    ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
-FROM (VALUES (1, 'b', 2), (2, 'b', 1), (3, 'a', 1)) t(seq, v, k);
+    ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS labels
+FROM (VALUES (1, 'b', 2), (2, 'b', 1), (3, 'a', 1)) t(seq, v, k)
+ORDER BY seq;
 
 -- query 4
 SELECT seq,
@@ -703,6 +701,89 @@ SELECT i, var_samp(DISTINCT x ORDER BY i) OVER () AS sample_v,
 FROM (VALUES (1,7),(2,7)) t(i,x) ORDER BY i;
 
 -- query 109
+SELECT i, array_join(array_agg(DISTINCT v ORDER BY k) OVER w, ',', '_') AS items,
+       listagg(DISTINCT v, '|') WITHIN GROUP (ORDER BY k) OVER w AS labels,
+       array_join(array_agg(DISTINCT v ORDER BY v) OVER w, ',', '_') AS by_value,
+       count(DISTINCT v ORDER BY k) OVER w AS n
+FROM (VALUES (1,'b',2),(2,'b',1),(3,'a',3),(4,'b',1),(5,NULL,0)) t(i,v,k)
+WINDOW w AS (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)
+ORDER BY i;
+
+-- query 110
+WITH collected AS (
+    SELECT i, array_agg(DISTINCT j ORDER BY k) OVER w AS scalar_items,
+           array_agg(DISTINCT ARRAY[j] ORDER BY k) OVER w AS arrays,
+           array_agg(DISTINCT ROW(j) ORDER BY k) OVER w AS records,
+           array_agg(DISTINCT MAP(ARRAY[1], ARRAY[j]) ORDER BY k) OVER w AS maps
+    FROM (VALUES (1,JSON '1',1),(2,JSON '1.0',1),(3,JSON '1',2),(4,JSON '1.0',1)) t(i,j,k)
+    WINDOW w AS (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)
+)
+SELECT i, cardinality(scalar_items) AS n, json_format(scalar_items[1]) AS first_item,
+       cardinality(arrays) AS na, json_format(arrays[1][1]) AS first_array,
+       cardinality(records) AS nr, json_format(records[1][1]) AS first_record,
+       cardinality(maps) AS nm, json_format(element_at(maps[1],1)) AS first_map
+FROM collected ORDER BY i;
+
+-- query 111
+SELECT i, array_join(array_agg(DISTINCT v ORDER BY abs(k) DESC NULLS FIRST, v) OVER w, ',') AS items,
+       listagg(DISTINCT v, '|') WITHIN GROUP (ORDER BY abs(k) DESC NULLS FIRST, v) OVER w AS labels
+FROM (VALUES (1,'a',1),(2,'b',NULL),(3,'a',-1),(4,'a',2),(5,'b',NULL)) t(i,v,k)
+WINDOW w AS (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW)
+ORDER BY i;
+
+-- query 112
+WITH SESSION distinct_aggregations_strategy = 'SINGLE_STEP'
+SELECT count(DISTINCT v ORDER BY k) OVER () AS n,
+       array_agg(DISTINCT v ORDER BY k) OVER () AS items
+FROM (VALUES (1,1),(1,2)) t(v,k) ORDER BY k;
+
+-- query 113
+-- @expect_trino_error=EXPRESSION_NOT_IN_DISTINCT,USER_ERROR
+SELECT array_agg(DISTINCT v ORDER BY k) FROM (VALUES (1,1),(1,2)) t(v,k);
+
+-- query 114
+-- @expect_trino_error=EXPRESSION_NOT_IN_DISTINCT,USER_ERROR
+SELECT listagg(DISTINCT v, ',') WITHIN GROUP (ORDER BY k) FROM (VALUES ('a',1),('a',2)) t(v,k);
+
+-- query 115
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT array_agg(DISTINCT v ORDER BY j) OVER () FROM (VALUES (1,JSON '1')) t(v,j);
+
+-- query 116
+SELECT subpart, seq, part_id, items, labels
+FROM (
+    SELECT subpart, seq, part_id,
+           array_join(array_agg(DISTINCT v ORDER BY part_id % 2, sort_key) OVER w, ',') AS items,
+           listagg(DISTINCT v, '|') WITHIN GROUP (ORDER BY part_id % 2, sort_key) OVER w AS labels
+    FROM ${case_db}.b9_mixed
+    WINDOW w AS (PARTITION BY subpart ORDER BY seq, part_id ROWS BETWEEN 4 PRECEDING AND CURRENT ROW)
+) q
+WHERE subpart IN (1,1366) AND part_id IN (1,6)
+ORDER BY subpart, seq, part_id;
+
+-- query 117
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
+WITH observed AS (
+    SELECT part_id, seq,
+           array_join(array_agg(DISTINCT v ORDER BY part_id % 2, sort_key) OVER w, ',') AS items,
+           listagg(DISTINCT v, '|') WITHIN GROUP (ORDER BY part_id % 2, sort_key) OVER w AS labels
+    FROM ${case_db}.b9_mixed
+    WINDOW w AS (PARTITION BY subpart ORDER BY seq, part_id ROWS BETWEEN 4 PRECEDING AND CURRENT ROW)
+)
+SELECT count(*) AS num_rows,
+       count_if(items IS DISTINCT FROM expected OR labels IS DISTINCT FROM replace(expected, ',', '|')) AS violations
+FROM (
+    SELECT items, labels, CASE seq
+        WHEN 1 THEN IF(part_id = 1, 'b', 'b,b')
+        WHEN 2 THEN CASE part_id WHEN 1 THEN 'b,a,b' WHEN 2 THEN 'a,b,a,b'
+            WHEN 3 THEN 'a,b,a,b' WHEN 4 THEN 'a,b,a' ELSE 'a,a' END
+        ELSE CASE part_id WHEN 1 THEN 'a,a,c' WHEN 2 THEN 'a,c,a,c'
+            WHEN 3 THEN 'a,c,a,c' WHEN 4 THEN 'a,c,c' ELSE 'c,c' END
+    END AS expected
+    FROM observed
+) checked;
+
+-- query 118
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.b9_mixed;

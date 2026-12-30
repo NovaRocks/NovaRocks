@@ -189,6 +189,22 @@ ORDER BY id;
 
 EXCLUDE GROUP 删除当前同伴组，计数为 1、1、2。EXCLUDE TIES 在组内保留当前行，计数为 2、2、3。当前行原本就在帧外时不会加回。EXCLUDE CURRENT ROW 只删除当前行，本例计数均为 2。默认的 EXCLUDE NO OTHERS 保留整个帧。首尾值和第 N 项在排除后的行中取值。
 
+### 按另一列排序并去重
+
+`OVER` 中的排序决定窗口包含哪些行。对 `array_agg` 和 `listagg`，函数内的排序键还参与去重，随后决定输出顺序。
+
+```sql
+SELECT i, array_agg(DISTINCT v ORDER BY k) OVER w AS items,
+       listagg(DISTINCT v, '|') WITHIN GROUP (ORDER BY k) OVER w AS labels
+FROM (VALUES (1,'b',2),(2,'b',1),(3,'a',3),(4,'b',1),(5,NULL,0)) t(i,v,k)
+WINDOW w AS (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)
+ORDER BY i;
+```
+
+第 3 行中，两个 b 的 k 分别是 2 和 1，拼接结果是 `b|b|a`。第 4 行中，两个 b 的 k 都是 1，只保留一个，得到 `b|a`。第 5 行的数组为 `[NULL,'b','a']`，拼接时跳过 NULL，仍得到 `b|a`。
+
+JSON 可以作为数组元素参与去重，不能作为排序键。若要只按值去重，可在函数中按值本身排序。去掉 OVER 后，普通分组要求 DISTINCT 聚合的排序表达式出现在实参中。
+
 ### 累计与滚动去重计数
 
 `count(DISTINCT x)` 统计当前帧内不同的非空值。`count_if(DISTINCT p)` 在帧内有 TRUE 时返回 1，否则返回 0。两者在空帧上都返回 0。需要对多个字段一起去重时，用 `ROW(a,b)` 作为一个实参。ROW 的某个字段为 NULL 时，ROW 自身仍可参与计数。
