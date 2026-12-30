@@ -1869,12 +1869,10 @@ fn metadata_column(
             ])
             .with_timezone("UTC"),
         ),
-        IcebergMetadataColumn::FilePath => {
-            Arc::new(arrow::array::StringViewArray::from(vec![
+        IcebergMetadataColumn::FilePath => Arc::new(arrow::array::StringViewArray::from(vec![
                 facts.path;
                 row_count
-            ]))
-        }
+            ])),
         IcebergMetadataColumn::Path => {
             Arc::new(arrow::array::StringArray::from(vec![facts.path; row_count]))
         }
