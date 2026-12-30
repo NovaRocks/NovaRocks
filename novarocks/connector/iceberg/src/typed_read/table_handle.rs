@@ -738,6 +738,16 @@ impl IcebergTableHandle {
             )
     }
 
+    pub(crate) fn filter_spec_ids(&self) -> Vec<i32> {
+        if !matches!(self.delete_filter_proof, DeleteFilterProof::NotRequested) {
+            return self.absorption_spec_ids().collect();
+        }
+        match self.prepared_manifest_list() {
+            Some(list) => list.data_spec_ids().to_vec(),
+            None => self.partition_spec_jsons.keys().copied().collect(),
+        }
+    }
+
     fn record_delete_filter(&mut self, complete: bool) {
         self.delete_filter_proof = match std::mem::take(&mut self.delete_filter_proof) {
             DeleteFilterProof::Pending(origin) | DeleteFilterProof::Complete(origin)
@@ -882,7 +892,8 @@ impl IcebergTableHandle {
         };
 
         let specs = self
-            .absorption_spec_ids()
+            .filter_spec_ids()
+            .into_iter()
             .map(|id| self.parse_partition_spec(id))
             .collect::<Result<Vec<_>, _>>()?;
         let schema = self.parse_table_schema()?;
