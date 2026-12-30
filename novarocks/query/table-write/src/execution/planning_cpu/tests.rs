@@ -33,6 +33,9 @@ use std::{
 };
 use tokio::sync::oneshot;
 
+#[cfg(test)]
+mod query_source;
+
 static PAUSES: Mutex<BTreeMap<String, Pause>> = Mutex::new(BTreeMap::new());
 
 struct Pause {

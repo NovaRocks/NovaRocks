@@ -1137,6 +1137,24 @@ pub(crate) fn apply_query_settings(
     let configured_reordering = input.take_public(reordering)?;
     let configured_reordered_joins = input.take_public(reordered_joins)?;
     let concurrency = task::read_concurrency(input)?;
+    // Both roles validate this key. Only the coordinator plans with it.
+    let redundant_sort = public_declaration("optimizer.skip-redundant-sort");
+    let configured_redundant_sort = input.take_public(redundant_sort)?;
+    let skip_redundant_sort = if let Some(value) = &configured_redundant_sort {
+        let enabled = parse_boolean(value.as_str())
+            .map_err(|_| invalid(input, value, "Expected true or false"))?;
+        public_record(
+            input,
+            redundant_sort.key,
+            value,
+            enabled,
+            redundant_sort.description,
+        );
+        enabled
+    } else {
+        public_default(input, redundant_sort.key, true, redundant_sort.description);
+        true
+    };
     if input.role() == ClusterRole::Worker {
         config.runtime.task_concurrency = concurrency.map(|(value, _)| value);
         return Ok(None);
@@ -1383,7 +1401,11 @@ pub(crate) fn apply_query_settings(
                 max_worker_wait,
                 take_visibility(configured_worker_wait.as_ref()),
             )
-            .expect("a prepared worker wait is representable in milliseconds");
+            .expect("a prepared worker wait is representable in milliseconds")
+            .with_skip_redundant_sort(
+                skip_redundant_sort,
+                take_visibility(configured_redundant_sort.as_ref()),
+            );
 
     if let Some((value, visibility)) = concurrency {
         baseline = baseline.with_task_concurrency(value, visibility);

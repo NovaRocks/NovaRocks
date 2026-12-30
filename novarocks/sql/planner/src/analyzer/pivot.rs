@@ -597,6 +597,7 @@ pub(super) fn resolved_query(
     ResolvedQuery {
         body: QueryBody::Select(select),
         order_by: Vec::new(),
+        redundant_order_by: false,
         limit: None,
         with_ties: false,
         offset: None,

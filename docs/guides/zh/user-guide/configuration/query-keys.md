@@ -141,6 +141,14 @@ FE 已完成查询的历史目标数量。和最小寿命一起生效，不能�
 
 `config.properties` · FE · 正整数，层 · 默认值为 `10`。示例为 `max-recursion-depth=8`。
 
+### `optimizer.skip-redundant-sort`
+
+<!-- doc:config config.properties -->
+
+是否跳过没有读者能观察到的查询排序。判断范围见 [ORDER BY、OFFSET 和 LIMIT](../sql-statements/select.md#order-byoffset-和-limit)。旧 SQL 依赖子查询的输出次序时，可以先设为 false，改好 SQL 后再恢复。单条语句可用会话属性 [skip_redundant_sort](session-usage.md#skip_redundant_sort) 覆盖。写在 BE 上也会校验取值，但只有 FE 使用。
+
+`config.properties` · FE、BE · 布尔 · 默认值为 `true`。示例为 `optimizer.skip-redundant-sort=false`。
+
 ### `enable-dynamic-filtering`
 
 <!-- doc:config config.properties -->

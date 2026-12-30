@@ -15,7 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::analysis::cte::CTERegistry;
 use crate::analysis::*;
 use crate::column_id::ColumnRefFactory;
 use crate::column_value_type::ColumnValueType;
@@ -28,7 +27,7 @@ use super::lateral::LateralPlanner;
 use super::output::{
     adapt_plan_output, adapt_plan_output_with_qualifier, pass_through, plan_output_columns,
 };
-use super::query::plan_scoped_query;
+use super::query::{LogicalQueryContext, plan_scoped_query};
 
 // ---------------------------------------------------------------------------
 // FROM clause planning
@@ -36,7 +35,7 @@ use super::query::plan_scoped_query;
 
 pub(super) fn plan_relation_scoped(
     relation: Relation,
-    cte_registry: &CTERegistry,
+    context: LogicalQueryContext<'_>,
     factory: &mut ColumnRefFactory,
     control: &dyn PureCompileControl,
 ) -> Result<LogicalPlanNode, SqlCompileError> {
@@ -138,7 +137,7 @@ pub(super) fn plan_relation_scoped(
             alias,
             output_columns,
         } => {
-            let inner_plan = plan_scoped_query(query.into_inner(), cte_registry, factory, control)?;
+            let inner_plan = plan_scoped_query(query.into_inner(), context, factory, control)?;
             adapt_plan_output_with_qualifier(
                 inner_plan,
                 &crate::analysis::schema::planner_columns(&output_columns),
@@ -150,7 +149,7 @@ pub(super) fn plan_relation_scoped(
             let SampledRelation { input, filter } = sampled.into_inner();
             Ok(LogicalPlanNode::new(
                 LogicalPlanKind::Filter(PlanFilterNode { predicate: filter }),
-                vec![plan_relation_scoped(input, cte_registry, factory, control)?],
+                vec![plan_relation_scoped(input, context, factory, control)?],
                 None,
             ))
         }
@@ -160,7 +159,7 @@ pub(super) fn plan_relation_scoped(
                 spec,
                 measure_columns,
             } = pattern.into_inner();
-            let input = plan_relation_scoped(input, cte_registry, factory, control)?;
+            let input = plan_relation_scoped(input, context, factory, control)?;
             let mut output_columns = plan_output_columns(&input)?;
             output_columns.extend(measure_columns);
             Ok(LogicalPlanNode::new(
@@ -201,12 +200,12 @@ pub(super) fn plan_relation_scoped(
                             "LATERAL UNNEST currently requires no condition or ON TRUE".into()
                         );
                     }
-                    let left = plan_relation_scoped(left, cte_registry, factory, control)?;
-                    plan_unnest(unnest, left, is_left_join, cte_registry, factory, control)
+                    let left = plan_relation_scoped(left, context, factory, control)?;
+                    plan_unnest(unnest, left, is_left_join, context, factory, control)
                 }
                 right => {
-                    let left = plan_relation_scoped(left, cte_registry, factory, control)?;
-                    let right = plan_relation_scoped(right, cte_registry, factory, control)?;
+                    let left = plan_relation_scoped(left, context, factory, control)?;
+                    let right = plan_relation_scoped(right, context, factory, control)?;
                     let join = LogicalJoinNode {
                         naa_author: naa_author.map(Box::new),
                         join_type,
@@ -257,14 +256,9 @@ pub(super) fn plan_relation_scoped(
             vec![],
             None,
         )),
-        Relation::Unnest(unnest) => plan_unnest(
-            unnest,
-            unit_relation(),
-            false,
-            cte_registry,
-            factory,
-            control,
-        ),
+        Relation::Unnest(unnest) => {
+            plan_unnest(unnest, unit_relation(), false, context, factory, control)
+        }
         Relation::CTEConsume {
             cte_id,
             alias,
@@ -272,19 +266,16 @@ pub(super) fn plan_relation_scoped(
             producer_column_ids,
         } => {
             let output_columns = crate::analysis::schema::planner_columns(&output_columns);
-            if let Some(input) = cte_registry
+            if let Some(input) = context
+                .ctes
                 .get(cte_id)
                 .filter(|entry| entry.kind.is_inlined())
             {
                 // Emit the original recipe exactly at its use. An ordinary CTE
                 // producer would own a separately demanded stream.
                 control.checkpoint(novarocks_scalar_types::CompilePhase::LowerProgram, 1)?;
-                let input = plan_scoped_query(
-                    input.resolved_query.clone(),
-                    cte_registry,
-                    factory,
-                    control,
-                )?;
+                let input =
+                    plan_scoped_query(input.resolved_query.clone(), context, factory, control)?;
                 return adapt_plan_output_with_qualifier(input, &output_columns, Some(&alias))
                     .map_err(SqlCompileError::Compilation);
             }
@@ -324,7 +315,7 @@ fn plan_unnest(
     unnest: UnnestRelation,
     input: LogicalPlanNode,
     is_left_join: bool,
-    cte_registry: &CTERegistry,
+    context: LogicalQueryContext<'_>,
     factory: &mut ColumnRefFactory,
     control: &dyn PureCompileControl,
 ) -> Result<LogicalPlanNode, SqlCompileError> {
@@ -342,7 +333,7 @@ fn plan_unnest(
         &mut unnest.input_applies.into_inner(),
         &mut Vec::new(),
         ApplyClause::UnnestInput,
-        cte_registry,
+        context,
         factory,
         control,
     )?;
@@ -636,7 +627,7 @@ fn plan_iceberg_delta_scan(
 pub(super) fn plan_set_operation_scoped(
     set_op: ResolvedSetOp,
     output_columns: &[OutputColumn],
-    cte_registry: &CTERegistry,
+    context: LogicalQueryContext<'_>,
     factory: &mut ColumnRefFactory,
     control: &dyn PureCompileControl,
 ) -> Result<LogicalPlanNode, SqlCompileError> {
@@ -668,6 +659,7 @@ pub(super) fn plan_set_operation_scoped(
         let ResolvedQuery {
             body,
             order_by,
+            redundant_order_by,
             limit,
             with_ties,
             offset,
@@ -690,6 +682,7 @@ pub(super) fn plan_set_operation_scoped(
         break ResolvedQuery {
             body,
             order_by,
+            redundant_order_by,
             limit,
             with_ties,
             offset,
@@ -697,9 +690,9 @@ pub(super) fn plan_set_operation_scoped(
             local_cte_ids,
         };
     };
-    let mut left = plan_scoped_query(base_left, cte_registry, factory, control)?;
+    let mut left = plan_scoped_query(base_left, context, factory, control)?;
     while let Some((kind, all, probe_depth, right, output_columns)) = operations.pop() {
-        let mut right = plan_scoped_query(right.into_inner(), cte_registry, factory, control)?;
+        let mut right = plan_scoped_query(right.into_inner(), context, factory, control)?;
         if let Some(depth) = probe_depth {
             right = project_recursion_probe(right, depth, factory, control)?;
         }

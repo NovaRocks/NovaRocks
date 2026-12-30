@@ -52,6 +52,7 @@ mod prepared_binding;
 mod prepared_description;
 mod public_contract;
 mod public_qdigest;
+mod query_order;
 mod root_render_type;
 mod row_counts;
 mod row_pattern;

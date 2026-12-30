@@ -286,16 +286,16 @@ impl IcebergTable {
             .execute(format!("CREATE TABLE {qualified} (v BIGINT)"))
             .map(|_| ())
             .with_context(|| format!("create {qualified}"))?;
-        // The writer starts a file for every chunk it is given. A sort is
-        // gathered onto one driver and emits its input as one chunk, so the
-        // ORDER BY is what makes this one data file of one row group.
+        // Each writer owns its data file, so one writer makes this one file.
+        control.execute("SET SESSION task_concurrency = 1")?;
         control
             .execute(format!(
                 "INSERT INTO {qualified} SELECT sequential_number FROM \
-                 TABLE(sequence(1, {rows})) ORDER BY sequential_number"
+                 TABLE(sequence(1, {rows}))"
             ))
             .map(|_| ())
             .with_context(|| format!("write {qualified}"))?;
+        control.execute("RESET SESSION task_concurrency")?;
         let files: Vec<String> = control
             .execute(format!(
                 "SELECT file_path FROM {DIRECT_ICEBERG}.{DATABASE}.\"{name}$files\" WHERE content = 0"

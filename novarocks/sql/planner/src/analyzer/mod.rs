@@ -94,6 +94,7 @@ use novarocks_sql_parser::ast;
 use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
 use crate::catalog::PlannerTableProvider;
 use crate::column_id::ColumnId;
+use crate::compiler::SqlQueryRootUse;
 
 use crate::analysis::{
     AnalyzedOutputField as OutputColumn, AnalyzedProjectItem as ProjectItem, ExprKind, QueryBody,
@@ -252,6 +253,7 @@ pub(crate) fn analyze_mv_policies(
             None,
             None,
             QueryAnalysisPurpose::Ordinary,
+            SqlQueryRootUse::Result,
             sequence.as_ref(),
             Default::default(),
         )?;
@@ -317,6 +319,7 @@ pub(crate) fn analyze_mv_definition_with_factory(
             None,
             None,
             QueryAnalysisPurpose::MaterializedViewDefinition,
+            SqlQueryRootUse::Result,
             sequence.as_ref(),
             views.clone(),
         )?;
@@ -425,6 +428,7 @@ pub(crate) fn analyze_with_write_assignments_and_sql_semantics(
     prepared_parameters: Option<&crate::compiler::SqlPreparedParameters>,
     relation_arguments: Option<&crate::compiler::relation_arguments::RelationArgumentPass>,
     purpose: QueryAnalysisPurpose,
+    root_use: SqlQueryRootUse,
 ) -> Result<
     (
         ResolvedQuery,
@@ -448,6 +452,7 @@ pub(crate) fn analyze_with_write_assignments_and_sql_semantics(
         statement_relation,
         prepared_parameters,
         purpose,
+        root_use,
         relation_arguments,
         view::ViewAnalysisStack::default(),
     )
@@ -507,6 +512,7 @@ pub(crate) fn describe_prepared_query(
             None,
             Some(parameters),
             QueryAnalysisPurpose::Ordinary,
+            SqlQueryRootUse::Result,
             None,
             view::ViewAnalysisStack::default(),
         )?;
@@ -622,6 +628,7 @@ fn analyze_with_factory_and_function_catalog_inner(
         None,
         None,
         QueryAnalysisPurpose::Ordinary,
+        SqlQueryRootUse::Result,
         None,
         view::ViewAnalysisStack::default(),
     )
@@ -646,6 +653,7 @@ fn analyze_with_factory_and_function_catalog_and_assignments_inner(
     statement_relation: Option<&crate::compiler::StatementSystemRelationSource>,
     prepared_parameters: Option<&crate::compiler::SqlPreparedParameters>,
     purpose: QueryAnalysisPurpose,
+    root_use: SqlQueryRootUse,
     relation_arguments: Option<&crate::compiler::relation_arguments::RelationArgumentPass>,
     view_stack: view::ViewAnalysisStack,
 ) -> Result<
@@ -726,20 +734,22 @@ fn analyze_with_factory_and_function_catalog_and_assignments_inner(
         cte_registry: std::cell::RefCell::new(crate::analysis::cte::CTERegistry::new()),
         enclosing: None,
     };
-    let resolved = ctx.analyze_query(&query).map_err(|error| {
-        // A generated column list on the INSERT projection names the source
-        // by position. Keep a user's own relation aliases and their locations.
-        if assignments.is_some_and(|sites| sites.insert_source)
-            && error.kind() == crate::analyze_error::AnalyzeErrorKind::MismatchedColumnAliases
-            && error.span() == Some(query.span)
-        {
-            return crate::analyze_error::AnalyzeError::type_mismatch(
-                "INSERT source width does not match the target column list",
-                query.span,
-            );
-        }
-        error
-    })?;
+    let resolved = ctx
+        .analyze_query_layer(&query, root_use.into())
+        .map_err(|error| {
+            // A generated column list on the INSERT projection names the source
+            // by position. Keep a user's own relation aliases and their locations.
+            if assignments.is_some_and(|sites| sites.insert_source)
+                && error.kind() == crate::analyze_error::AnalyzeErrorKind::MismatchedColumnAliases
+                && error.span() == Some(query.span)
+            {
+                return crate::analyze_error::AnalyzeError::type_mismatch(
+                    "INSERT source width does not match the target column list",
+                    query.span,
+                );
+            }
+            error
+        })?;
     let resolved = match assignments {
         Some(assignments) => {
             if assignments.insert_source
@@ -868,6 +878,24 @@ impl GroupingSyntax {
             ast::Expr::FunctionCall(call) => self.matches(GroupingSyntaxRef::Call(call)),
             ast::Expr::GroupingOperation(node) => self.matches(GroupingSyntaxRef::Operation(node)),
             _ => false,
+        }
+    }
+}
+
+/// Whether the rows of one query layer reach the reader of the statement in
+/// their own order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum QueryLayer {
+    ResultRoot,
+    Nested,
+}
+
+impl From<SqlQueryRootUse> for QueryLayer {
+    fn from(root_use: SqlQueryRootUse) -> Self {
+        match root_use {
+            SqlQueryRootUse::Result => Self::ResultRoot,
+            // A table does not keep the order in which its rows arrive.
+            SqlQueryRootUse::WriteSource => Self::Nested,
         }
     }
 }
@@ -1454,15 +1482,24 @@ impl<'a> AnalyzerContext<'a> {
         Ok((child_ctx, local_cte_ids))
     }
 
-    /// Top-level query analysis.
+    /// Analyze a query that another query layer reads.
     fn analyze_query(&self, query: &ast::Query) -> Result<ResolvedQuery, AnalyzeError> {
+        self.analyze_query_layer(query, QueryLayer::Nested)
+    }
+
+    fn analyze_query_layer(
+        &self,
+        query: &ast::Query,
+        layer: QueryLayer,
+    ) -> Result<ResolvedQuery, AnalyzeError> {
         self.check_control()?;
-        self.analyze_query_in_semantic_scope(query)
+        self.analyze_query_in_semantic_scope(query, layer)
     }
 
     fn analyze_query_in_semantic_scope(
         &self,
         query: &ast::Query,
+        layer: QueryLayer,
     ) -> Result<ResolvedQuery, AnalyzeError> {
         let modifiers = helpers::query_modifiers(query)?;
         let (maybe_child_ctx, local_cte_ids) = if let Some(ref with_clause) = query.with {
@@ -1472,7 +1509,7 @@ impl<'a> AnalyzerContext<'a> {
             (None, Vec::new())
         };
         let ctx = maybe_child_ctx.as_ref().unwrap_or(self);
-        let result = ctx.analyze_query_body(&query.body, modifiers, local_cte_ids);
+        let result = ctx.analyze_query_body(&query.body, modifiers, local_cte_ids, layer);
         if let Some(child_ctx) = maybe_child_ctx {
             self.absorb_semantic_scope(&child_ctx);
         }
@@ -1484,6 +1521,7 @@ impl<'a> AnalyzerContext<'a> {
         set_expr: &ast::SetExpr,
         modifiers: &ast::QueryModifiers,
         local_cte_ids: Vec<crate::analysis::cte::CteId>,
+        layer: QueryLayer,
     ) -> Result<ResolvedQuery, AnalyzeError> {
         let select = match set_expr {
             ast::SetExpr::Select(select) => Some(select.as_ref()),
@@ -1513,6 +1551,7 @@ impl<'a> AnalyzerContext<'a> {
             Ok(ResolvedQuery {
                 body,
                 order_by,
+                redundant_order_by: helpers::order_by_is_redundant(modifiers, layer),
                 limit,
                 with_ties,
                 offset,
@@ -1769,6 +1808,7 @@ impl<'a> AnalyzerContext<'a> {
                 right: novarocks_sql_parser::ast::AstBox::new(right_query),
             }),
             order_by: vec![],
+            redundant_order_by: false,
             limit: None,
             with_ties: false,
             offset: None,
@@ -1786,7 +1826,7 @@ impl<'a> AnalyzerContext<'a> {
                     ast::SetExpr::Select(select) => &select.modifiers,
                     _ => &empty,
                 };
-                self.analyze_query_body(set_expr, modifiers, vec![])
+                self.analyze_query_body(set_expr, modifiers, vec![], QueryLayer::Nested)
             }
         }
     }
@@ -2804,6 +2844,7 @@ fn project_query(from: Relation, output_columns: Vec<OutputColumn>) -> ResolvedQ
             predicate_apply_specs: Vec::new().into(),
         }),
         order_by: vec![],
+        redundant_order_by: false,
         limit: None,
         with_ties: false,
         offset: None,

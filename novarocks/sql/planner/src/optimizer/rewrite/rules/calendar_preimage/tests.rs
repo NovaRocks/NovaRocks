@@ -85,7 +85,9 @@ fn plan(sql: &str, disabled: bool) -> (RewriteContext<'static>, OptExpr) {
         &control,
     )
     .unwrap();
-    let logical = crate::planner::plan_query(query, ctes, &mut factory, &control).unwrap();
+    let logical =
+        crate::planner::plan_query(query, ctes, &Default::default(), &mut factory, &control)
+            .unwrap();
     let mut arena = ScalarArena::with_constant_policy(policy);
     arena
         .bind_effect_environment(Arc::clone(&catalog), &control)

@@ -372,6 +372,7 @@ fn parenthesized_query_retains_each_suffix_and_original_output_identity() {
     crate::planner::plan_query(
         resolved,
         ctes,
+        &Default::default(),
         &mut factory,
         &crate::compiler::SqlCompileControl::unbounded(),
     )
@@ -2920,9 +2921,14 @@ fn recursive_cte_empty_two_branch_step_retains_only_proved_repeatable_rounds() {
             .iter()
             .all(|entry| entry.kind != CteDefinitionKind::IndependentRecursiveInput)
     );
-    let logical =
-        crate::planner::logical::build::plan_query(resolved, registry, &mut factory, &control)
-            .unwrap();
+    let logical = crate::planner::logical::build::plan_query(
+        resolved,
+        registry,
+        &Default::default(),
+        &mut factory,
+        &control,
+    )
+    .unwrap();
     let mut pending = vec![&logical];
     let mut probes = Vec::new();
     while let Some(node) = pending.pop() {
@@ -5064,6 +5070,7 @@ fn metadata_order_by_hidden_column_survives_optimizer_id_binding() {
         let logical_plan = crate::planner::logical::build::plan_query(
             resolved,
             registry,
+            &Default::default(),
             &mut factory,
             &crate::compiler::SqlCompileControl::unbounded(),
         )

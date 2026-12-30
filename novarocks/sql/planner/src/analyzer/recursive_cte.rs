@@ -483,6 +483,7 @@ fn project_recursive_relation(
             predicate_apply_specs: Default::default(),
         }),
         order_by: Vec::new(),
+        redundant_order_by: false,
         limit: None,
         with_ties: false,
         offset: None,
