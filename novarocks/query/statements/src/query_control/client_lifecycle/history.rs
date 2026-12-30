@@ -145,6 +145,20 @@ impl HistoricalQuery {
         }
     }
 
+    /// The usage, the failure text and the output graph belong to one reading.
+    pub(super) fn describe_output(
+        &self,
+        now: ClientQueryTime,
+    ) -> (ClientQueryDescription, Option<StatementDetailAttempt>) {
+        let mut description = self.describe(now);
+        let execution = self.execution.as_ref();
+        let (output, pending) = execution.map_or((None, false), |execution| {
+            execution.output_observation(now.monotonic)
+        });
+        description.finalized &= !pending;
+        (description, output)
+    }
+
     pub(super) fn describe(&self, now: ClientQueryTime) -> ClientQueryDescription {
         let mut observation = self.observe(ClientQueryColumns::ALL, now);
         let mut fixed = true;

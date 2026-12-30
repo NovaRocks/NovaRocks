@@ -63,7 +63,13 @@ use novarocks_execution_types::{
     AttemptId, QueryId, StageId, TaskExecutionCounters, TaskFinalCounters, TaskId, TaskStopVersion,
     root_result::RootResultEnd,
 };
-use std::{num::NonZeroU64, sync::Mutex};
+use std::{
+    num::NonZeroU64,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 #[derive(Debug)]
 struct PausedClock(Instant);
@@ -170,6 +176,26 @@ impl Workers {
     }
 }
 
+/// The statement's own details, which a test can release early.
+struct Watched {
+    writer: novarocks_query::query_control::StatementExecutionWriter,
+    released: Arc<AtomicBool>,
+}
+
+impl TaskDetails for Watched {
+    fn wanted(&self) -> bool {
+        self.writer.wanted() && !self.released.load(Ordering::SeqCst)
+    }
+
+    fn observe(
+        &self,
+        task: TaskIdentity,
+        result: &Result<Arc<FinalTaskInfo>, ProfileDiagnosticMissing>,
+    ) {
+        self.writer.observe(task, result);
+    }
+}
+
 struct Demand {
     details: bool,
     snapshot: bool,
@@ -195,6 +221,7 @@ struct Running {
     nodes: Vec<NodeExecutionRef>,
     workers: Arc<Workers>,
     details: Option<Details>,
+    released: Arc<AtomicBool>,
     input: Option<mpsc::UnboundedSender<CollectorInput>>,
     split: Option<oneshot::Sender<ProfileSplitDiagnostic>>,
     rollup: Option<oneshot::Receiver<RuntimeFilterTerminalRollupSnapshot>>,
@@ -231,6 +258,7 @@ impl Running {
         let (split, split_source) = demand.split.then(oneshot::channel).unzip();
         let workers = Arc::new(Workers::default());
         let origin = Instant::now();
+        let released = Arc::new(AtomicBool::new(false));
         let (input, collector) = Collector::new(CollectorParts {
             execution,
             // Reverse the identity order: the graph alone decides the rows.
@@ -238,9 +266,12 @@ impl Running {
             nodes: nodes.clone().into(),
             transport: workers.clone(),
             clock: Arc::new(PausedClock(origin)),
-            details: details
-                .as_ref()
-                .map(|details| Arc::new(details.writer().clone()) as Arc<dyn TaskDetails>),
+            details: details.as_ref().map(|details| {
+                Arc::new(Watched {
+                    writer: details.writer().clone(),
+                    released: released.clone(),
+                }) as Arc<dyn TaskDetails>
+            }),
             snapshot,
             rollup,
             split: split_source,
@@ -251,6 +282,7 @@ impl Running {
             nodes,
             workers,
             details,
+            released,
             input: Some(input),
             split,
             rollup: rollup_result,
@@ -276,6 +308,11 @@ impl Running {
 
     fn node(&self, node: NodeExecutionRef, info: NodeInfo) {
         self.send(CollectorInput::Node(NodeFact { node, info }));
+    }
+
+    /// The writer tells when cleanup ends, `end` after the start.
+    fn until(&self, end: Duration) {
+        self.send(CollectorInput::Until(MonotonicInstant::from_origin(end)));
     }
 
     /// Readiness recorded at this instant, with cleanup ending `end` after the start.

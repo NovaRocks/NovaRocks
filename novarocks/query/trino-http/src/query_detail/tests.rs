@@ -71,6 +71,7 @@ fn original_task_scan_counters_retain_zero_and_explain_truncated_values() {
     );
     let task = StatementDetailTask {
         identity,
+        partition: 0,
         acceptance: None,
         status: None,
         final_counters: None,

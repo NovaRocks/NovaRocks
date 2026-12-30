@@ -74,7 +74,9 @@ impl<A: Bindings> Writer<A> {
 
     fn tighten(&mut self, end: MonotonicInstant) {
         let end = self.cutoff.map_or(end, |old| old.min(end));
-        self.cutoff = Some(end);
+        if self.cutoff.replace(end) != Some(end) {
+            self.collect(CollectorInput::Until(end));
+        }
         if let Some(active) = &mut self.active {
             active.roster.tighten(end);
         }

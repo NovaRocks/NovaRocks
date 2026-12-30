@@ -74,6 +74,7 @@ fn counters(input_mib: u64, rows: u64) -> TaskExecutionCounters {
 fn one_stage(tasks: &[TaskIdentity], table_scan: bool) -> Vec<StatementStagePlan> {
     vec![StatementStagePlan {
         stage: tasks[0].stage_id(),
+        fragment: 0,
         tasks: tasks.into(),
         upstream: Box::new([]),
         table_scan,
@@ -122,12 +123,14 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
             vec![
                 StatementStagePlan {
                     stage: upstream.stage_id(),
+                    fragment: 0,
                     tasks: Box::new([upstream]),
                     upstream: Box::default(),
                     table_scan: false,
                 },
                 StatementStagePlan {
                     stage: root.stage_id(),
+                    fragment: 1,
                     tasks: Box::new([root]),
                     upstream: Box::new([upstream.stage_id()]),
                     table_scan: true,
@@ -884,7 +887,7 @@ async fn success_waits_for_receipt_and_combines_actual_replacement_work_once() {
     );
     assert_eq!(page.scheduled, Some(true));
     let stage = page.output_stage.unwrap();
-    assert_eq!(stage.stages[stage.root].stage_id, "2.1");
+    assert_eq!(stage.stages[stage.root].stage_id, "1");
     assert_eq!(stage.stages[stage.root].counters.processed_rows, Some(220));
     assert_eq!(
         writer.register_attempt(
@@ -1115,7 +1118,7 @@ async fn installed_attempt_without_retention_keeps_success_and_omits_unavailable
     assert!(registration.execution_snapshot().output_stage.is_some());
 
     // The final output graph installed despite declining the observed backing.
-    writer.note_unobserved_attempt(true);
+    writer.note_unobserved_attempt(Some(0));
     assert_eq!(
         fixture.service.settle_client_query(
             &registration,
@@ -1677,4 +1680,234 @@ async fn quota_return_keeps_the_actual_read_separate_from_the_pre_return_sample(
     assert_eq!(sample.delta, sample.read);
     assert!(!decision.settle_admission());
     assert!(received.try_recv().is_err() && before.try_recv().is_err());
+}
+
+/// A root on fragment 0 that reads one stage on fragment `leaf`. The native
+/// stage ids run opposite to the fragments.
+fn two_stages(
+    attempt: u64,
+    leaf: u32,
+) -> (TaskIdentity, [TaskIdentity; 2], Vec<StatementStagePlan>) {
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
+    let root = task(attempt, 9, 1, backend);
+    // Instance order, which is not the order of the Task ids.
+    let upstream = [task(attempt, 4, 8, backend), task(attempt, 4, 3, backend)];
+    let plan = vec![
+        StatementStagePlan {
+            stage: root.stage_id(),
+            fragment: 0,
+            tasks: Box::new([root]),
+            upstream: Box::new([upstream[0].stage_id()]),
+            table_scan: false,
+        },
+        StatementStagePlan {
+            stage: upstream[0].stage_id(),
+            fragment: leaf,
+            tasks: upstream.into(),
+            upstream: Box::default(),
+            table_scan: true,
+        },
+    ];
+    (root, upstream, plan)
+}
+
+fn attempts(
+    fixture: &Fixture,
+    registration: &ClientQueryRegistration,
+) -> Vec<StatementDetailAttempt> {
+    let ClientQueryDetailLookup::Found(detail) = fixture.service.observe_client_query_detail(
+        "root",
+        registration.id().as_str(),
+        false,
+        fixture.at(5),
+    ) else {
+        panic!("the statement is visible")
+    };
+    detail.attempts.to_vec()
+}
+
+fn output_numbers(attempt: &StatementDetailAttempt) -> Vec<(u32, u32)> {
+    attempt
+        .stages
+        .iter()
+        .map(|stage| (stage.fragment, stage.output_number))
+        .collect()
+}
+
+#[test]
+fn successive_outputs_continue_the_public_stage_numbers() {
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let session = fixture.session(&registration);
+    let statement = fixture.begin(session.token()).unwrap();
+    let writer = fixture
+        .service
+        .statement_execution_writer(statement.token())
+        .unwrap();
+    let page = || {
+        let graph = registration.execution_snapshot().output_stage.unwrap();
+        let ids = graph.stages.iter().map(|stage| stage.stage_id.clone());
+        (graph.root, ids.collect::<Vec<_>>())
+    };
+
+    // An execution beside the output takes no number.
+    let (auxiliary, _, plan) = two_stages(1, 6);
+    writer
+        .register_attempt(auxiliary, plan, false, None)
+        .unwrap();
+    let (first, _, plan) = two_stages(2, 2);
+    writer.register_attempt(first, plan, true, None).unwrap();
+    assert_eq!(page(), (0, vec!["0".to_owned(), "2".to_owned()]));
+
+    // An output that never started returns its numbers, once.
+    let (refused, _, plan) = two_stages(3, 7);
+    writer.register_attempt(refused, plan, true, None).unwrap();
+    for _ in 0..2 {
+        writer
+            .close_unstarted_attempt(refused.query_execution_id())
+            .unwrap();
+    }
+
+    let (second, upstream, plan) = two_stages(4, 2);
+    writer.register_attempt(second, plan, true, None).unwrap();
+    assert_eq!(page(), (0, vec!["3".to_owned(), "5".to_owned()]));
+
+    // The replaced output reports last and does not move anything.
+    for root in [second, first] {
+        writer
+            .observe_status(terminal(root, counters(1, 1)))
+            .unwrap();
+    }
+    assert_eq!(page(), (0, vec!["3".to_owned(), "5".to_owned()]));
+
+    let detail = attempts(&fixture, &registration);
+    let find = |root: TaskIdentity| {
+        detail
+            .iter()
+            .find(|row| row.execution == root.query_execution_id())
+            .unwrap()
+    };
+    let bases = [auxiliary, first, second].map(|root| {
+        let row = find(root);
+        (row.output, row.output_base)
+    });
+    assert_eq!(bases, [(false, None), (false, Some(0)), (true, Some(3))]);
+    assert_eq!(output_numbers(find(first)), [(2, 2), (0, 0)]);
+    assert_eq!(output_numbers(find(second)), [(2, 5), (0, 3)]);
+    // The partition is the instance index, bound to its exact Task.
+    let mut partitions: Vec<_> = find(second).stages[0]
+        .tasks
+        .iter()
+        .map(|task| (task.partition, task.identity))
+        .collect();
+    partitions.sort_unstable_by_key(|(partition, _)| *partition);
+    assert_eq!(partitions, [(0, upstream[0]), (1, upstream[1])]);
+}
+
+#[test]
+fn an_output_without_retained_detail_still_takes_its_numbers() {
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let session = fixture.session(&registration);
+    let statement = fixture.begin(session.token()).unwrap();
+    let writer = fixture
+        .service
+        .statement_execution_writer(statement.token())
+        .unwrap();
+    let (first, _, plan) = two_stages(1, 2);
+    writer.register_attempt(first, plan, true, None).unwrap();
+    // Work beside the output leaves the current output alone.
+    writer.note_unobserved_attempt(None);
+    assert!(registration.execution_snapshot().output_stage.is_some());
+
+    writer.note_unobserved_attempt(Some(2));
+    assert!(registration.execution_snapshot().output_stage.is_none());
+    assert!(
+        attempts(&fixture, &registration)
+            .iter()
+            .all(|attempt| !attempt.output),
+        "the graph of the replaced output is not the current one"
+    );
+
+    let (third, _, plan) = two_stages(3, 2);
+    writer.register_attempt(third, plan, true, None).unwrap();
+    let detail = attempts(&fixture, &registration);
+    let current = detail.iter().find(|attempt| attempt.output).unwrap();
+    assert_eq!(current.output_base, Some(6));
+    assert_eq!(output_numbers(current), [(2, 8), (0, 6)]);
+}
+
+#[tokio::test]
+async fn plan_descriptions_are_charged_to_the_original_detail_budget() {
+    use novarocks_query_results::ResultWindowClass;
+
+    let completed = crate::completed_plan_fixture::completed_values_plan([31; 16]).await;
+    let draft = completed.candidate().display().unwrap();
+    draft.allow();
+    let display = draft.publish();
+    assert_ne!(display, display.restricted());
+
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let session = fixture.session(&registration);
+    let statement = fixture
+        .service
+        .begin_governed_statement_with_result(
+            session.token(),
+            &fixture.workload,
+            None,
+            None,
+            None,
+            ResultWindowClass::Internal,
+        )
+        .unwrap();
+    let window = statement.result_window_alias().unwrap();
+    let writer = fixture
+        .service
+        .statement_execution_writer(statement.token())
+        .unwrap();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
+    let charged = task(1, 1, 1, backend);
+    let bytes = StatementExecutionWriter::attempt_retention_bytes(1, [(1, 0)]).unwrap();
+    writer
+        .register_retained_attempt(
+            charged,
+            one_stage(&[charged], false),
+            true,
+            None,
+            window.track_payload_bytes(bytes).unwrap(),
+        )
+        .unwrap();
+    let shown = |execution: QueryExecutionId| {
+        attempts(&fixture, &registration)
+            .into_iter()
+            .find(|attempt| attempt.execution == execution)
+            .unwrap()
+            .display
+    };
+    let execution = charged.query_execution_id();
+    assert_eq!(
+        shown(execution),
+        Err(StatementDetailMissingReason::Unavailable)
+    );
+    writer
+        .register_plan_display(execution, display.clone())
+        .unwrap();
+    assert_eq!(shown(execution).as_ref(), Ok(&display));
+    assert_eq!(
+        window.retained_payload_bytes(),
+        bytes + display.retained_bytes() as u64
+    );
+
+    // Without detail storage the graph stays, and the plan says why it is gone.
+    let unretained = task(2, 1, 1, backend);
+    writer
+        .register_attempt(unretained, one_stage(&[unretained], false), true, None)
+        .unwrap();
+    let execution = unretained.query_execution_id();
+    writer.register_plan_display(execution, display).unwrap();
+    assert_eq!(
+        shown(execution),
+        Err(StatementDetailMissingReason::StorageUnavailable)
+    );
 }

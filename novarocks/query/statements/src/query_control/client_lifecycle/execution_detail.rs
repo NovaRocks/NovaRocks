@@ -24,6 +24,7 @@ use novarocks_execution_types::{
     TaskIdentity, TaskStatus,
 };
 use novarocks_execution_types::{QueryExecutionId, StageId};
+use novarocks_sql::compiler::PlanDisplay;
 use std::sync::Arc;
 
 /// Immutable graph projection created from the original installed plan.
@@ -113,6 +114,8 @@ pub enum StatementDetailOperators {
 #[derive(Clone, Debug)]
 pub struct StatementDetailTask {
     pub identity: TaskIdentity,
+    /// The instance index in its stage, as in `<query>.<stage>.<partition>.0`.
+    pub partition: u32,
     pub acceptance: Option<StatementTaskAcceptance>,
     pub status: Option<Arc<TaskStatus>>,
     pub final_counters: Option<TaskFinalCounters>,
@@ -122,7 +125,10 @@ pub struct StatementDetailTask {
 #[derive(Clone, Debug)]
 pub struct StatementDetailStage {
     pub id: StageId,
-    /// Stable Trino stage number authored from the complete installed attempt.
+    /// The plan fragment, before the statement's stage offset.
+    pub fragment: u32,
+    /// The public stage number. It continues over successive executions that
+    /// produce the output; a stage of any other execution has its native id.
     pub output_number: u32,
     pub state: Option<StatementStageState>,
     pub counters: TaskExecutionCounters,
@@ -134,9 +140,16 @@ pub struct StatementDetailStage {
 pub struct StatementDetailAttempt {
     pub execution: QueryExecutionId,
     pub root: StageId,
+    /// This is the statement's current output.
     pub output: bool,
+    /// The public number of fragment 0. Set for every execution registered as
+    /// output, including the ones already replaced.
+    pub output_base: Option<u32>,
     pub analyzed: bool,
     pub stages: Box<[StatementDetailStage]>,
     pub plan: Result<Arc<StatementDetailPlan>, StatementDetailMissingReason>,
+    /// Read fragments by `StatementDetailStage::fragment` and render them with
+    /// `output_base`.
+    pub display: Result<PlanDisplay, StatementDetailMissingReason>,
     pub(super) _retention: Option<StatementObservationBacking>,
 }

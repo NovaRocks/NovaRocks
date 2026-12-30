@@ -66,9 +66,13 @@ async fn each_read_is_limited_from_its_own_start() {
     turn().await;
     assert_eq!(run.workers.task_deadlines(early), [run.origin + secs(5)]);
     assert_eq!(run.workers.task_deadlines(late), [run.origin + secs(8)]);
-    after(secs(2)).await;
-    assert_eq!(run.details().missing(early), Missing::Lost);
-    after(millis(2_900)).await;
+    after(millis(4_900)).await;
+    // The first one ran out of time and was asked again after a pause.
+    assert_eq!(
+        run.workers.task_starts(early),
+        [run.origin, run.origin + millis(5_100)]
+    );
+    assert_eq!(run.workers.task_starts(late), [run.origin + secs(3)]);
     run.workers.answer_task(late, read(late));
     turn().await;
     run.details().available(late);

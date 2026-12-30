@@ -282,9 +282,11 @@ impl<E: ActivationEncoding> ActivationWork<E> {
         let mut inputs =
             ManifestAttemptInputs::freeze(manifest, &mut plans, self.limits, self.creation)
                 .map_err(|error| projection_message(error.to_string()))?;
-        inputs.statement_detail = self.statement_detail_nodes.and_then(|plan_nodes| {
-            crate::preparation::statement_plan::statement_detail_plan(&inputs.graph, &plan_nodes)
-        });
+        if let Some(nodes) = self.statement_detail_nodes {
+            inputs.statement_detail =
+                crate::preparation::statement_plan::statement_detail_plan(&inputs.graph, &nodes);
+            inputs.statement_display = nodes.display.as_ref().map(|display| display.publish());
+        }
         let mut creation_header_preparation =
             CreationHeaderMaterialPreparation::new(self.price_header);
         creation_header_preparation

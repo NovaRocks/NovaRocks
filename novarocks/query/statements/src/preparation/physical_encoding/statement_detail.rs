@@ -18,7 +18,6 @@
 //! Project only redacted graph identities from the original physical plan.
 
 use super::{FrozenReadEncoding, wire_node_id};
-use crate::preparation::attempt_plan_facts::StatementDetailNodes;
 use crate::query_control::{
     StatementDetailPlanInput, StatementDetailPlanNode, StatementDetailPlanNodeKind as Kind,
 };
@@ -32,7 +31,7 @@ use std::collections::BTreeMap;
 pub(super) fn project(
     plan: &PhysicalPlan,
     reads: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
-) -> Option<StatementDetailNodes> {
+) -> Option<BTreeMap<u32, Box<[StatementDetailPlanNode]>>> {
     plan.fragments()
         .values()
         .map(|fragment| {

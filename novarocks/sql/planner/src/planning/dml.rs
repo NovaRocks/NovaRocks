@@ -793,6 +793,7 @@ pub struct DmlWriteCompletion {
     sink: DmlWritePlanInput,
     write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
     auxiliary: crate::planner::distributed::write::auxiliary::WriterAuxiliaryPlan,
+    policy_applied: bool,
 }
 
 /// Optimize one admitted write and state the connector reads it performs.
@@ -855,6 +856,7 @@ pub fn begin_final_connector_write_plan(
             sink,
             write_target_ordinal,
             auxiliary,
+            policy_applied: compiled.policy_applied,
         },
         needs,
     ))
@@ -905,6 +907,7 @@ impl DmlWriteCompletion {
         )
         .map_err(final_lowering_error)?;
         draft
+            .with_policy_applied(self.policy_applied)
             .finish_with_dependency_observer_observed(control)
             .map_err(final_plan_publication_error)
     }
@@ -1023,6 +1026,7 @@ pub struct DmlCtasSourcePlan {
     optimized: crate::optimizer::OptimizedOperatorNode,
     function_catalog: std::sync::Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    policy_applied: bool,
 }
 
 /// One source output field exposed to CTAS target admission.
@@ -1103,6 +1107,7 @@ pub fn compile_ctas_source(
         optimized: compiled.optimized_tree,
         function_catalog: compiled.function_catalog,
         sealed_functions: compiled.sealed_functions,
+        policy_applied: compiled.policy_applied,
     })
 }
 
@@ -1174,6 +1179,7 @@ pub fn begin_final_ctas_connector_write_plan(
             sink,
             write_target_ordinal,
             auxiliary,
+            policy_applied: source.policy_applied,
         },
         needs,
     ))
@@ -1410,9 +1416,17 @@ pub struct DmlChangeStreamCompletion {
     physical: crate::planner::physical::PhysicalPlanNode,
     dag: crate::planner::distributed::write::change_stream::ChangeStreamWriteDagSpec,
     auxiliary: crate::planner::distributed::write::auxiliary::WriterAuxiliaryPlan,
+    policy_applied: bool,
 }
 
 impl DmlChangeStreamCompletion {
+    /// Whether a row filter or column mask took part in the statement. It
+    /// counts as applied until the owner of the analysis says so.
+    pub(crate) fn with_policy_applied(mut self, applied: bool) -> Self {
+        self.policy_applied = applied;
+        self
+    }
+
     pub fn finish(
         self,
         version: novarocks_physical_plan::PlanVersionId,
@@ -1442,6 +1456,7 @@ impl DmlChangeStreamCompletion {
             )
             .map_err(final_lowering_error)?;
         let physical_plan = draft
+            .with_policy_applied(self.policy_applied)
             .finish_with_dependency_observer_observed(control)
             .map_err(final_plan_publication_error)?;
         let writer_routes = completed_change_stream_writer_routes(physical_plan.plan())?;
@@ -1605,6 +1620,7 @@ pub(crate) fn begin_final_change_stream_producer_with_scope(
             physical,
             dag,
             auxiliary,
+            policy_applied: true,
         },
         needs,
     ))
@@ -1730,7 +1746,7 @@ pub fn begin_final_dml_change_stream(
         .len()
         .checked_sub(1)
         .ok_or_else(|| "change-stream producer has no effect output occurrence".to_string())?;
-    begin_final_change_stream_producer_with_effect_ordinal(
+    let (completion, needs) = begin_final_change_stream_producer_with_effect_ordinal(
         producer,
         request.routes,
         request.statistics_targets,
@@ -1744,7 +1760,11 @@ pub fn begin_final_dml_change_stream(
         constant_policy,
         &control,
         pipeline_dop,
-    )
+    )?;
+    Ok((
+        completion.with_policy_applied(compiled.policy_applied),
+        needs,
+    ))
 }
 
 /// Compile a generated change stream into the staged final physical contract.

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Only a waiting snapshot justifies asking a silent Worker again and again.
+//! A silent Worker is asked again while somebody waits and cleanup lasts.
 
 use super::*;
 use StatementDetailMissingReason as Missing;
@@ -80,13 +80,13 @@ async fn retries_before_readiness_then_follow_its_cleanup_deadline() {
     );
     let frozen = run.workers.task_starts(task).len();
     run.finish().await;
-    assert!(run.elapsed() <= secs(95));
+    assert_eq!(run.elapsed(), secs(90));
     assert_eq!(run.workers.task_starts(task).len(), frozen);
     assert_eq!(run.details().missing(task), Missing::Lost);
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_abandoned_wait_stops_retries_and_finishes_started_reads() {
+async fn retries_end_with_the_last_consumer_and_started_reads_finish() {
     let mut run = Running::new(3, 0, EXPLAIN);
     let [pausing, answered, silent] = run.tasks[..] else {
         unreachable!()
@@ -98,12 +98,14 @@ async fn an_abandoned_wait_stops_retries_and_finishes_started_reads() {
     turn().await;
     run.workers.answer_task(pausing, unanswered());
     turn().await;
-    assert_eq!(run.details().missing(pausing), Missing::Pending);
+    // The query details still want the answer that EXPLAIN gave up.
     run.observer = None;
     turn().await;
-    assert_eq!(run.elapsed(), Duration::ZERO);
-    assert_eq!(run.details().missing(pausing), Missing::Lost);
+    assert_eq!(run.details().missing(pausing), Missing::Pending);
+    run.released.store(true, Ordering::SeqCst);
     run.workers.answer_task(answered, read(answered));
+    turn().await;
+    assert_eq!(run.details().missing(pausing), Missing::Lost);
     run.workers.answer_task(silent, unanswered());
     run.finish().await;
     assert_eq!(run.elapsed(), Duration::ZERO);
@@ -148,32 +150,58 @@ async fn a_lost_writer_without_readiness_ends_retries() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn details_alone_ask_once_more_within_the_first_limit() {
-    let run = Running::new(2, 0, DETAILS);
+async fn details_alone_retry_until_cleanup_ends() {
+    let mut run = Running::new(2, 0, DETAILS);
     let [recovered, lost] = run.tasks[..] else {
         unreachable!()
     };
     run.stop(recovered);
     run.stop(lost);
-    after(secs(1)).await;
-    for task in [recovered, lost] {
-        run.workers.answer_task(task, unanswered());
-    }
     turn().await;
+    for pause in [100, 200, 400] {
+        for task in [recovered, lost] {
+            run.workers.answer_task(task, unanswered());
+        }
+        after(millis(pause)).await;
+    }
     for task in [recovered, lost] {
-        assert_eq!(run.workers.task_starts(task), starts(&run, &[0, 1_000]));
         assert_eq!(
-            run.workers.task_deadlines(task),
-            [run.origin + secs(5), run.origin + secs(5)]
+            run.workers.task_starts(task),
+            starts(&run, &[0, 100, 300, 700])
         );
+        assert_eq!(run.details().missing(task), Missing::Pending);
     }
     run.workers.answer_task(recovered, read(recovered));
-    run.workers.answer_task(lost, unanswered());
     turn().await;
     run.details().available(recovered);
+    run.until(secs(20));
+    // The writer may leave: the reads it handed over keep their deadline.
+    run.finish().await;
+    assert_eq!(run.elapsed(), secs(20));
+    assert!(run.workers.task_starts(lost).len() > 5);
+    assert_eq!(run.workers.task_starts(recovered).len(), 4);
     assert_eq!(run.details().missing(lost), Missing::Lost);
-    after(secs(10)).await;
-    assert_eq!(run.workers.task_starts(lost).len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_earliest_deadline_holds_and_nothing_is_read_after_it() {
+    let mut run = Running::new(2, 1, EXPLAIN);
+    let [early, late] = run.tasks[..] else {
+        unreachable!()
+    };
+    run.until(secs(3));
+    run.until(secs(30));
+    run.stop(early);
+    after(secs(3)).await;
+    assert_eq!(run.details().missing(early), Missing::Lost);
+    run.stop(late);
+    run.node(run.nodes[0], NodeInfo::Readable);
+    turn().await;
+    assert_eq!(run.details().missing(late), Missing::Lost);
+    assert!(run.workers.task_starts(late).is_empty());
+    assert!(run.workers.node_starts(run.nodes[0]).is_empty());
+    run.finish().await;
+    assert_eq!(run.elapsed(), secs(3));
 }
 
 #[tokio::test(start_paused = true)]

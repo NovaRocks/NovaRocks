@@ -55,6 +55,7 @@ impl Details {
                 tasks[0],
                 vec![StatementStagePlan {
                     stage: tasks[0].stage_id(),
+                    fragment: 0,
                     tasks: tasks.into(),
                     upstream: Box::new([]),
                     table_scan: true,

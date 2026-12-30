@@ -212,7 +212,6 @@ pub struct TaskNode {
     identity: TaskIdentity,
     node_execution: NodeExecutionRef,
     fragment_id: FragmentId,
-    #[cfg(any(test, feature = "test-support"))]
     instance_index: usize,
     task_key: UniqueId,
     split_plan_nodes: Vec<PlanNodeId>,
@@ -244,7 +243,7 @@ impl TaskNode {
         self.fragment_id
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    /// The position of this Task among the instances of its fragment.
     pub const fn instance_index(&self) -> usize {
         self.instance_index
     }
@@ -647,7 +646,6 @@ pub fn build_task_graph_from_manifest(
             identity,
             node_execution: task.node_execution(),
             fragment_id: task.fragment_id(),
-            #[cfg(any(test, feature = "test-support"))]
             instance_index: task.instance_index(),
             task_key: task.task_key(),
             split_plan_nodes,

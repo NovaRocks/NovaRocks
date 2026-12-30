@@ -697,6 +697,7 @@ async fn the_monitor_reports_the_original_statements_and_members() {
                 root,
                 vec![StatementStagePlan {
                     stage: root.stage_id(),
+                    fragment: 0,
                     tasks: [root].into(),
                     upstream: Box::new([]),
                     table_scan: true,

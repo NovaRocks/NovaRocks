@@ -43,6 +43,9 @@ pub use client_lifecycle::{
     ClientQueryDescription, ClientQueryDetail, ClientQueryDetailLookup, VisibleQuery,
 };
 pub use novarocks_coordination_types::CounterObservation;
+pub use novarocks_sql::compiler::{
+    DisplayChild, DisplayChildRole, DisplayFragment, DisplayNode, DisplayNodeKind, PlanDisplay,
+};
 
 use crate::cancellation::deadlines::CancellationReceipt;
 use crate::cancellation::{QueryCancellationReason, QueryCancellationSource};

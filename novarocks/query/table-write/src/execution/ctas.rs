@@ -1170,6 +1170,7 @@ async fn prepare_planned_ctas_connector_write_async(
     query_options: Option<QueryOptions>,
     session: Arc<crate::write_session::ConnectorWriteSession>,
     connector_source: &crate::planning::WriteSource,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<crate::compiler::PreparedDmlWriteAssembly, crate::dml::error::DmlExecutionError> {
     let planning = async {
         use novarocks_query::preparation::write_sink::admit_session_connector_write_target;
@@ -1219,7 +1220,7 @@ async fn prepare_planned_ctas_connector_write_async(
                 )
             })
             .await?;
-        crate::compiler::complete_write(
+        let assembly = crate::compiler::complete_write(
             state,
             &cpu,
             connector_source,
@@ -1237,7 +1238,9 @@ async fn prepare_planned_ctas_connector_write_async(
             session,
             novarocks_query::preparation::physical_encoding::encoding_capacity(execution)?.clone(),
         )
-        .await
+        .await?;
+        assembly.show_plan(state, context).await;
+        Ok(assembly)
     };
     execution
         .cancellation()
@@ -1761,6 +1764,7 @@ pub async fn compile_governed_ctas_write(
         source.query_options.clone(),
         Arc::clone(&prepared.session),
         connector.as_ref(),
+        &source.connector_context,
     )
     .await
 }
