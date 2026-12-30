@@ -43,6 +43,17 @@ SHOW SESSION LIKE 'enable_dynamic_filtering';
 
 默认环境中两列都为 true。若应用总在每次请求重发 false，先清理客户端保存的属性。
 
+## 恢复连接身份
+
+```sql
+RESET SESSION AUTHORIZATION;
+SELECT current_user, current_groups();
+```
+
+这条命令清除客户端保存的[授权用户](set-session.md#切换后续语句的用户)。即使未曾切换也可执行。仍须有合法请求身份和 `SESSION_AUTHORIZATION` 能力。收到成功终页的 `X-Trino-Reset-Authorization-User: true` 后，客户端恢复配置的会话用户、连接用户或当前登录映射。JDBC 清除原始角色，CLI 可以继续发送 `NONE`。失败时保留原状态。
+
+归还池化连接前先等 RESET 成功，再核对身份。若连接中断而无法确认，丢弃这条连接。RESET 不撤销已提交的查询，也不清除连接中的其他属性或外部目录凭据。
+
 ## 相关操作
 
 [SET SESSION](set-session.md) · [会话属性清单](../configuration/session.md) · [HTTP 客户端](../clients/http.md)
