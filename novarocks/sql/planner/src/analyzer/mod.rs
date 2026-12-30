@@ -1332,7 +1332,11 @@ impl<'a> AnalyzerContext<'a> {
         name: &str,
         value_type: &novarocks_scalar_types::FunctionValueType,
     ) -> Result<crate::column_id::ColumnId, AnalyzeError> {
-        if !self.is_enclosing_column(column_id) {
+        // A later SELECT references the completed field. It does not own
+        // the inner block's ROW producer or its field extraction.
+        if !self.is_enclosing_column(column_id)
+            && !self.factory.borrow().row_producers.contains_key(&column_id)
+        {
             return Ok(column_id);
         }
         let id = self.alloc_column_id(None, name.to_string(), value_type.clone());

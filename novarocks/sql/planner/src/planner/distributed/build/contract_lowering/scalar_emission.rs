@@ -677,6 +677,19 @@ impl ScalarEmission<'_, '_> {
         .map_err(ContractLoweringError::from);
         let operational = self.completed_specialization_result(projection)?;
         let logical_count = captured.request().logical_argument_count;
+        // Apply may prove one row and use a cross join, or null-extend
+        // missing rows. Bind the original field names to the actual inputs
+        // at first emission, just as we do after later nullability changes.
+        let result_constraint = match captured.binding().result_constraint_origin() {
+            crate::binding::SqlResultConstraintOrigin::RowConstructor => {
+                super::scalar_nullability::current_constraint(
+                    captured.binding(),
+                    &operational,
+                    self.work,
+                )?
+            }
+            _ => captured.binding().result_constraint().cloned(),
+        };
         let selected = select_canonical_for_lifecycle(
             self.functions,
             self.control,
@@ -685,7 +698,7 @@ impl ScalarEmission<'_, '_> {
             novarocks_functions::FunctionBindingRequest {
                 arguments: &operational,
                 logical_argument_count: logical_count,
-                expected_result_type: captured.binding().result_constraint(),
+                expected_result_type: result_constraint.as_ref(),
             },
             lifecycle,
         )?;
@@ -698,7 +711,7 @@ impl ScalarEmission<'_, '_> {
             arguments: operational,
             logical_count,
             selected,
-            result_constraint: captured.binding().result_constraint().cloned(),
+            result_constraint,
         });
         self.work.step()?;
         self.work.flush()?;
