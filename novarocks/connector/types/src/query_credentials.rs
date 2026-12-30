@@ -17,7 +17,12 @@
 
 //! Credentials for one original statement. Never part of an operation identity,
 //! catalog manifest, session property, or plan.
-use std::{collections::BTreeMap, fmt, sync::Arc};
+use std::{
+    any::{Any, TypeId},
+    collections::BTreeMap,
+    fmt,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use crate::CatalogHandle;
 
@@ -32,6 +37,30 @@ impl ExtraCredentials {
 
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// Project the REST USER input independently of named login mappings.
+    /// A generated JWT would collide even when a direct token is present.
+    /// Keep only the collision fact, never the supplied JWT.
+    pub fn catalog_credentials(&self) -> Option<CatalogCredentials> {
+        const JWT: &str = "urn:ietf:params:oauth:token-type:jwt";
+        let (key, value) = if self.0.contains_key(JWT) {
+            (JWT, Arc::<str>::from(""))
+        } else {
+            [
+                "token",
+                "credential",
+                "urn:ietf:params:oauth:token-type:id_token",
+                "urn:ietf:params:oauth:token-type:access_token",
+            ]
+            .into_iter()
+            .find_map(|key| self.0.get(key).map(|value| (key, Arc::clone(value))))?
+        };
+        Some(CatalogCredentials(Arc::new(CatalogInput {
+            key,
+            value,
+            sessions: Mutex::default(),
+        })))
     }
 
     pub fn select(self, mappings: &BTreeMap<CatalogHandle, CredentialNames>) -> QueryCredentials {
@@ -49,6 +78,39 @@ impl ExtraCredentials {
             }
         }
         QueryCredentials::new(selected)
+    }
+}
+
+/// FE-only authorization for the caller and operations using its original grant.
+/// Clones share the statement lifetime. No identity, wire, or display projection.
+#[derive(Clone)]
+pub struct CatalogCredentials(Arc<CatalogInput>);
+
+struct CatalogInput {
+    key: &'static str,
+    value: Arc<str>,
+    sessions: Mutex<BTreeMap<TypeId, Arc<dyn Any + Send + Sync>>>,
+}
+
+impl CatalogCredentials {
+    pub fn get(&self, key: &str) -> Option<&str> {
+        (self.0.key == key).then_some(self.0.value.as_ref())
+    }
+
+    /// A connector keeps its sessions here instead of the catalog idle cache.
+    /// The stored state must not retain the statement or this input.
+    pub fn get_or_insert_with<T: Send + Sync + 'static>(&self, make: impl FnOnce() -> T) -> Arc<T> {
+        let mut sessions = self
+            .0
+            .sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let value = sessions
+            .entry(TypeId::of::<T>())
+            .or_insert_with(|| Arc::new(make()));
+        Arc::clone(value)
+            .downcast::<T>()
+            .expect("catalog session type")
     }
 }
 
@@ -114,6 +176,39 @@ impl fmt::Debug for QueryCredentials {
 mod tests {
     use super::*;
     use crate::{CATALOG_VERSION_BYTES, CatalogName, CatalogVersion};
+
+    #[test]
+    fn catalog_input_is_selected_once_per_original_request() {
+        const ID: &str = "urn:ietf:params:oauth:token-type:id_token";
+        const ACCESS: &str = "urn:ietf:params:oauth:token-type:access_token";
+        const JWT: &str = "urn:ietf:params:oauth:token-type:jwt";
+        let mut extra = ExtraCredentials::default();
+        extra.insert(
+            "urn:ietf:params:oauth:token-type:saml2".into(),
+            "unused".into(),
+        );
+        assert!(extra.catalog_credentials().is_none());
+        for key in [ACCESS, ID, "credential", "token", JWT] {
+            extra.insert(key.into(), "selected".into());
+            let current = extra.catalog_credentials().unwrap();
+            assert_eq!(
+                current.get(key),
+                Some(if key == JWT { "" } else { "selected" })
+            );
+            assert_eq!(current.get("unrelated"), None);
+            let state = current.get_or_insert_with(|| 5u8);
+            let weak = Arc::downgrade(&state);
+            assert!(Arc::ptr_eq(
+                &state,
+                &current.clone().get_or_insert_with(|| 9u8)
+            ));
+            let next = extra.catalog_credentials().unwrap();
+            assert_eq!(*next.get_or_insert_with(|| 7u8), 7);
+            drop(state);
+            drop(current);
+            assert!(weak.upgrade().is_none());
+        }
+    }
 
     #[test]
     fn query_credentials_select_only_matching_catalog_versions_without_displaying_values() {

@@ -45,7 +45,9 @@ use std::{
 };
 
 #[derive(Default)]
-pub(super) struct RestUserSessions<const STORAGE: bool = false>(Mutex<Option<Setup>>);
+pub(super) struct RestUserSessions<const STORAGE: bool = false, const EXPLICIT: bool = false>(
+    Mutex<Option<Setup>>,
+);
 
 struct Setup {
     catalogs: BTreeMap<String, RestFixture>,
@@ -216,9 +218,11 @@ impl Setup {
         Ok(())
     }
 }
-impl<const STORAGE: bool> Scenario for RestUserSessions<STORAGE> {
+impl<const STORAGE: bool, const EXPLICIT: bool> Scenario for RestUserSessions<STORAGE, EXPLICIT> {
     fn name(&self) -> &'static str {
-        if STORAGE {
+        if EXPLICIT {
+            "oauth/explicit-catalog-credentials"
+        } else if STORAGE {
             "oauth/table-storage-credentials"
         } else {
             "oauth/rest-user-sessions"
@@ -227,7 +231,9 @@ impl<const STORAGE: bool> Scenario for RestUserSessions<STORAGE> {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures {
             primary: "iceberg.rest",
-            secondary: if STORAGE {
+            secondary: if EXPLICIT {
+                &["trino.protocol", "trino.client", "trino.interop"]
+            } else if STORAGE {
                 &[
                     "object-storage",
                     "iceberg.read",
@@ -253,7 +259,9 @@ impl<const STORAGE: bool> Scenario for RestUserSessions<STORAGE> {
         true
     }
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration = if STORAGE {
+        let mut declaration = if EXPLICIT {
+            ScenarioDeclaration::member(super::explicit_catalog_credentials::SOURCE)
+        } else if STORAGE {
             ScenarioDeclaration::member(super::table_storage::SOURCE)
         } else {
             ScenarioDeclaration::container(file!())
@@ -263,7 +271,11 @@ impl<const STORAGE: bool> Scenario for RestUserSessions<STORAGE> {
         .with_environment(DOCKER_ENVIRONMENT)
         .with_programs(&["python3", "openssl"])
         .with_heavy(EXPLICIT_DISTRIBUTED)
-        .with_references(&[ReferenceInput::TrinoImage])
+        .with_references(if EXPLICIT {
+            &[ReferenceInput::TrinoImage, ReferenceInput::TrinoJdbcDriver]
+        } else {
+            &[ReferenceInput::TrinoImage]
+        })
         .with_observation(ScenarioObservation::DuringExecution(
             "Independent REST role, subject and object grant observations",
         ));
@@ -281,6 +293,18 @@ impl<const STORAGE: bool> Scenario for RestUserSessions<STORAGE> {
                 });
             }
         }
+        if EXPLICIT {
+            for (path, kind) in [
+                ("rest_user_sessions.rs", InputKind::Container),
+                ("explicit_catalog_credentials.py", InputKind::Member),
+                ("CatalogCredentialsProbe.java", InputKind::Member),
+            ] {
+                declaration.owned_inputs.push(OwnedInput {
+                    path: format!("tests/system-test-runner/src/scenarios/oauth/{path}"),
+                    kind,
+                });
+            }
+        }
         declaration
     }
     fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
@@ -293,11 +317,9 @@ impl<const STORAGE: bool> Scenario for RestUserSessions<STORAGE> {
         let registration = register(
             root,
             "oauth",
-            if STORAGE {
-                "table-storage-credentials"
-            } else {
-                "rest-user-sessions"
-            },
+            self.name()
+                .strip_prefix("oauth/")
+                .expect("OAuth scenario name"),
             "Private role identities, disposable reference and catalog proxies",
         )?;
         let setup = slot.insert(Setup {
@@ -322,6 +344,9 @@ impl<const STORAGE: bool> Scenario for RestUserSessions<STORAGE> {
             ] {
                 lake.provision_empty_table(ns, table)?;
             }
+        }
+        if EXPLICIT {
+            lake.provision_empty_table("personal", "east_notes")?;
         }
         let endpoints = lake.endpoints().clone();
         let credentials = lake.provision_vended_s3_identities()?;
@@ -382,25 +407,62 @@ impl<const STORAGE: bool> Scenario for RestUserSessions<STORAGE> {
             env.insert("REST_STORE_KEY".into(), store.access_key_id.clone());
             env.insert("REST_STORE_SECRET".into(), store.secret_access_key.clone());
         }
+        if EXPLICIT {
+            super::explicit_catalog_credentials::configure(dir, &mut launch)?;
+        }
         let mut catalogs = vec![];
         let mut stock = BTreeMap::new();
-        let names: &[&str] = if STORAGE {
+        let names: &[&str] = if EXPLICIT {
+            &[
+                "peruser",
+                "cacheduser",
+                "anonymoususer",
+                "stockanonymoususer",
+                "loaduser",
+                "endpoint",
+                "stockfileuser",
+                "shared",
+                "stockuser",
+                "stockcacheduser",
+                "stockshared",
+            ]
+        } else if STORAGE {
             &["peruser", "shared", "bycredential", "stockshared"]
         } else {
             &["peruser", "shared", "stockuser", "stockshared"]
         };
         for &name in names {
             let user = name.ends_with("user");
-            let vended = STORAGE || name == "shared";
-            let options = RestOptions {
+            let anonymous = name.ends_with("anonymoususer");
+            let observe_files =
+                STORAGE || matches!(name, "loaduser" | "endpoint" | "stockfileuser");
+            let vended = observe_files || (!EXPLICIT && name == "shared");
+            let mut options = RestOptions {
                 user,
                 vended,
-                dual: !STORAGE,
+                dual: !STORAGE && name != "stockfileuser",
                 defaults: json!({"audience":"scenario"}),
                 overrides: json!({"scope":"restricted","auth.session-timeout-ms":"0","token-refresh-enabled":"true","token-exchange-enabled":"true"}),
                 ..Default::default()
             };
-            let fixture = if STORAGE {
+            if EXPLICIT {
+                options.defaults["resource"] = json!("warehouse");
+                if name.ends_with("cacheduser") {
+                    options
+                        .overrides
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("auth.session-timeout-ms");
+                }
+            }
+            if anonymous {
+                options = RestOptions {
+                    anonymous: true,
+                    user: false,
+                    ..Default::default()
+                };
+            }
+            let fixture = if observe_files {
                 RestFixture::start_with_storage(
                     cfg.clone(),
                     name,
@@ -441,7 +503,7 @@ impl<const STORAGE: bool> Scenario for RestUserSessions<STORAGE> {
                 "iceberg.rest-catalog.view-endpoints-enabled".into(),
                 "true".into(),
             );
-            if STORAGE {
+            if observe_files {
                 props.insert(
                     "s3.endpoint".into(),
                     fixture.storage().endpoint().to_owned(),
@@ -455,7 +517,16 @@ impl<const STORAGE: bool> Scenario for RestUserSessions<STORAGE> {
                     "true".into(),
                 );
             }
-            if name.starts_with("stock") && STORAGE {
+            if anonymous {
+                props.insert("iceberg.rest-catalog.security".into(), "NONE".into());
+                if name.starts_with("stock") {
+                    props.insert("s3.aws-access-key".into(), store.access_key_id.clone());
+                    props.insert("s3.aws-secret-key".into(), store.secret_access_key.clone());
+                    stock.insert(name, props.clone());
+                } else {
+                    catalogs.push(catalog);
+                }
+            } else if name.starts_with("stock") && observe_files {
                 props.insert("iceberg.rest-catalog.oauth2.token".into(), fixture.token(0));
                 stock.insert(name, props.clone());
             } else if name.starts_with("stock") {
@@ -512,7 +583,14 @@ impl<const STORAGE: bool> Scenario for RestUserSessions<STORAGE> {
             .lock()
             .map_err(|_| anyhow::anyhow!("REST fixture poisoned"))?;
         let setup = slot.as_ref().context("REST session fixture missing")?;
-        let result = if STORAGE {
+        let result = if EXPLICIT {
+            super::explicit_catalog_credentials::verify(
+                cx,
+                setup.private.path(),
+                &setup.catalogs,
+                |phase| setup.probe(phase, cx.trino_port(), cx.deadline()),
+            )
+        } else if STORAGE {
             let image = cx
                 .reference()
                 .trino_image
@@ -527,7 +605,7 @@ impl<const STORAGE: bool> Scenario for RestUserSessions<STORAGE> {
             setup.verify(cx)
         };
         for (name, fixture) in &setup.catalogs {
-            if STORAGE {
+            if STORAGE || matches!(name.as_str(), "loaduser" | "endpoint" | "stockfileuser") {
                 let storage = fixture.storage();
                 fs::write(
                     cx.scenario_root().join(format!("{name}-storage.json")),

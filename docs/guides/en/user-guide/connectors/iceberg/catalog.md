@@ -70,6 +70,47 @@ listing, existence checks, mutations and independent credential requests.
 Workers use their local credentials with the selected public route and policy.
 Only the coordinator reads `/v1/config`.
 
+### Supplying extra credentials to REST catalogs
+
+See [client settings](../../extra-credentials.md) for CLI, JDBC and HTTP examples.
+Send `X-Trino-Extra-Credential` on the initial statement POST over HTTPS.
+For example, use `token=<encoded-catalog-token>`. Separate entries with
+commas and form-encode only the values using UTF-8. Encode literal plus
+and equals signs as `%2B` and `%3D`. Keys are case-sensitive. The last
+value for a key wins. The prefix `internal$` is reserved. Plain HTTP
+returns 400 for nonempty entries. Keep headers out of logs and actual
+credentials out of command history.
+
+Use `credential=<client-id>:<secret>` with the CLI option
+`--extra-credential`, or `credential:<client-id>:<secret>` with the JDBC
+property `extraCredentials`. A secret alone also works. The first colon in
+the value separates the client ID and secret. Both parts are trimmed.
+Client properties use semicolons between entries and require nonempty
+printable ASCII keys and values without spaces. Use native HTTP for type
+keys containing colons.
+
+With `USER` and `OAUTH2`, the first available entry wins.
+
+| Key | Recipient |
+|---|---|
+| `token` | The catalog receives the bearer token directly. |
+| `credential` | The token endpoint receives the client credentials. Initial acquisition inherits the parent authorization header, scope and configured audience and resource. |
+| `urn:ietf:params:oauth:token-type:id_token`, then `urn:ietf:params:oauth:token-type:access_token` | The token endpoint exchanges the first available subject. |
+| None of the above | The catalog uses the generated user assertion. |
+
+If authorization fails or cannot be renewed, update the selected credentials.
+The catalog never retries with a lower priority entry. Supplying
+`urn:ietf:params:oauth:token-type:jwt` conflicts with the generated USER
+assertion even with a direct token or `security=NONE`. A NONE session ignores
+the input. Definer views read underlying tables without the caller's extra
+catalog credentials, even when the names match.
+
+**Multiple catalogs used by one statement can consume the same key.**
+The default catalog does not restrict recipients. A MySQL login mapping can
+also use that key. Use separate connections and statements for different
+recipients. A worker cannot reload a table using private client credentials.
+Use storage authorization that each role can obtain independently.
+
 ### File credentials for each table access
 
 `iceberg.rest-catalog.vended-credentials-enabled` defaults to `false`.

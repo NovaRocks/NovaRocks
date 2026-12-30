@@ -80,3 +80,9 @@ Trino 484 CLI 默认用 `ALL`，先尝试打开浏览器，失败时打印链接
 FE [启用刷新](../security/README.md#交互会话续期)后，保持同一个 CLI 进程，在访问令牌到期后再运行 `SELECT current_user`。仅需轮询时 CLI 直接取得新会话。收到完整挑战时，外部认证会再次引导登录。预置 `--access-token` 可处理仅轮询挑战，遇到要求浏览器跳转的 Bearer 会终止并返回 401。作业凭据仍由客户端按作业范围重新申请。
 
 **Renewal** · Keep the same CLI open and repeat `SELECT current_user` after expiry. External authentication can prompt again. A preset token can follow a poll-only challenge for up to two minutes. If a redirect is required, update the preset credential before retrying.
+
+## 向 Iceberg 目录提供额外凭据
+
+在受保护的 CLI 配置文件中使用 `extra-credential=token=<目录令牌>` 或 `extra-credential=credential=<客户端ID>:<密钥>`。对应命令行选项是 `--extra-credential`。请勿把真实值写入命令行、历史或日志。更新凭据后重新启动 CLI。
+
+SQL 登录与目录取权分别处理。目录拒绝时请核对目录凭据及其权限。默认目录不限制接收方，同一句涉及的多个目录可能使用同名键。接收范围不同请分开连接和查询。详见[选择顺序与角色限制](../connectors/iceberg/catalog.md#向-rest-目录提供额外凭据)。
