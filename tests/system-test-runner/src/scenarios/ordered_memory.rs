@@ -49,13 +49,13 @@ use novarocks_test_trino_client::TrinoError;
 use serde_json::{Value, json};
 use std::{path::Path, time::Instant};
 
-// Sixteen separate 8 MiB writes. The low trial must stream the same input,
+// 32 separate 8 MiB writes. The low trial must stream the same input,
 // yet cannot hold even its full uncompressed payload. Confirm both controls
 // on the target before attributing a rejection to the original sort task.
-const ROWS: usize = 32_768;
+const ROWS: usize = 65_536;
 const WIDTH: usize = 4096;
 const LOW: usize = ROWS * WIDTH * 3 / 4;
-const HIGH: usize = ROWS * WIDTH * 4;
+const HIGH: usize = ROWS * WIDTH * 3;
 const TABLE: &str = "ord_mem.fixture.samples";
 fn query(limit: usize, ordered: bool) -> String {
     let suffix = if ordered { " ORDER BY payload" } else { "" };
