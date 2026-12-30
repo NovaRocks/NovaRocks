@@ -166,6 +166,8 @@ pub enum SqlType {
     QDigestDouble,
     TDigest,
     SetDigest,
+    /// A query value. Table columns of this type are not supported.
+    IpAddress,
     Color,
     Binary,
     /// Internal opaque value facts. These do not admit public SQL type names.

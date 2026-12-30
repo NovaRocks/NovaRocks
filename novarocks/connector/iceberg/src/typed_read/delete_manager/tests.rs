@@ -394,6 +394,7 @@ impl DeleteBuilder {
             format: self.format,
             record_count: 1,
             file_size_in_bytes: self.file_size_in_bytes,
+            added_snapshot_id: None,
             equality_field_ids: self.equality_field_ids,
             row_position_lower_bound: self.row_position_lower_bound,
             row_position_upper_bound: self.row_position_upper_bound,

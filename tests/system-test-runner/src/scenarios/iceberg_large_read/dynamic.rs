@@ -112,7 +112,6 @@ pub(super) fn run(
     let mut events = File::create(root.join(format!("{name}-ranges.jsonl")))?;
     let mut session = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
     require_preconfigured_catalog(&mut session, CATALOG, deadline)?;
-    session.execute("SET SESSION novarocks_enable_scan_datacache = false")?;
     session.execute("SET SESSION task_concurrency = 4")?;
     let before = backend_log_snapshots(context)?;
     write(

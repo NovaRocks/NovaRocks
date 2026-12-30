@@ -203,6 +203,22 @@ fn approx_distinct_hash_matches_trino_484_uuid_and_temporal_vectors() {
     assert_eq!(hash_at(&uuid_type, &uuid, 0), Some(0xe4ea_697b_ba36_df9a));
     assert!(HashProfile::prepare(&physical(&uuid)).is_none());
 
+    // SELECT checksum(x) FROM (VALUES IPADDRESS '::1') t(x) on Trino 484
+    // returns this hash times 0x9e37_79b1_85eb_ca87.
+    let mut address = [0; 16];
+    address[15] = 1;
+    let address = fixed_array(&address);
+    let address_type = FunctionValueType::try_with_logical_type(
+        DataType::FixedSizeBinary(16),
+        false,
+        ValueLogicalType::IpAddress,
+    )
+    .unwrap();
+    assert_eq!(
+        hash_at(&address_type, &address, 0),
+        Some(0xabd6_96b4_f151_5c61)
+    );
+
     let time = TemporalType::Time(TemporalPrecision::NANOSECONDS);
     let time_array = Int64Array::from(vec![
         (12 * 3600 + 34 * 60 + 56) * PICOS_PER_SECOND + 123_456_789_000,

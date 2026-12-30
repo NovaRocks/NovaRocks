@@ -404,7 +404,7 @@ fn append_fixed(
             let out = builder_as::<FixedSizeBinaryBuilder>(builder)?;
             match value {
                 R::Null => out.append_null(),
-                R::UuidBytes(bytes) => out.append_value(bytes).map_err(array_error)?,
+                R::Bytes16(bytes) => out.append_value(bytes).map_err(array_error)?,
                 R::VariantFixed(bytes, width) => out
                     .append_value(&bytes[..usize::from(width)])
                     .map_err(array_error)?,

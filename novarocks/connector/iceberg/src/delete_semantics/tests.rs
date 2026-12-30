@@ -151,6 +151,7 @@ fn with_metrics(fact: &DeleteFact, metrics: FileMetrics) -> Arc<DeleteFact> {
 
 fn raw(fact: &DeleteFact, status: ManifestStatus, sequence: Option<i64>) -> RawDeleteEntry {
     RawDeleteEntry {
+        added_snapshot_id: fact.added_snapshot_id(),
         sequence: EntrySequence {
             format_version: FormatVersion::V2,
             status,

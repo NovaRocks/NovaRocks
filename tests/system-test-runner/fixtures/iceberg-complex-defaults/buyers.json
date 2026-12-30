@@ -1,0 +1,81 @@
+{
+  "writer": "PyArrow 23.0.1 with PARQUET:field_id and iceberg_files.py annotate. ORC empty_struct and missing_buyer reuse FS corpus streams with IDs on the footer.",
+  "order_id": [
+    11,
+    12
+  ],
+  "sha256": {
+    "buyer_city.orc": "aed858eaea43f49ddc2703056375adee74fa159e496e6bca7a3a3dc450eccedd",
+    "buyer_city.parquet": "a346502188223961b89af198bd50c19036e0be5f39dd799ffb539f186e570da4",
+    "buyer_empty.orc": "91b285a80b93eac2ca0c90b09b8e5819a7a845ec06347ec25d93961bc50d27be",
+    "buyer_far.orc": "00629cbb6403871e86447182b15708931a8ba10b8d14752cb765451de148f168",
+    "buyer_far.parquet": "b93ff5745151bad82024accea097efb1f322d4446bcb8243eeb750e8c1cb0f9d",
+    "buyer_joined.orc": "5bec89de23fd4a8db59ea78213409c7860a1017e8f9d9d64c359aa959188c927",
+    "buyer_joined.parquet": "b67b32559ac380c695b6e6ee14c2f4f523f7ebc7083f156df465f99c65d67330",
+    "buyer_missing.orc": "297e731d5fd27b91dde37889faae40da58d3967c82961fe9e637c18097e18729",
+    "buyer_missing.parquet": "15590888053989ec6a68efe03522347ba67f76961c4c9f826170a8e7d299756b"
+  },
+  "buyer_missing": null,
+  "buyer_empty": [
+    {},
+    null
+  ],
+  "buyer_city": [
+    {
+      "city": "CN"
+    },
+    null
+  ],
+  "buyer_joined": [
+    {
+      "joined": "2024-02-29"
+    },
+    null
+  ],
+  "buyer_far": [
+    {
+      "joined": "2300-01-01"
+    },
+    null
+  ],
+  "tables": {
+    "absent": {"input": "missing", "schemas": [
+      {"type": "struct", "schema-id": 0, "fields": [{"id": 1, "name": "order_id", "required": false, "type": "long"}]},
+      {"type": "struct", "schema-id": 1, "fields": [{"id": 1, "name": "order_id", "required": false, "type": "long"}, {"id": 2, "name": "buyer", "required": false, "type": {"type": "struct", "fields": [{"id": 4, "name": "tier", "required": false, "type": "int", "initial-default": 1, "write-default": 2}]}}]}
+    ]},
+    "present": {"input": "missing", "schemas": [
+      {"type": "struct", "schema-id": 0, "fields": [{"id": 1, "name": "order_id", "required": false, "type": "long"}]},
+      {"type": "struct", "schema-id": 1, "fields": [{"id": 1, "name": "order_id", "required": false, "type": "long"}, {"id": 2, "name": "buyer", "required": false, "type": {"type": "struct", "fields": [{"id": 4, "name": "tier", "required": false, "type": "int", "initial-default": 1, "write-default": 2}]}, "initial-default": {}}]}
+    ]},
+    "empty": {"input": "empty", "schemas": [
+      {"type": "struct", "schema-id": 0, "fields": [{"id": 1, "name": "order_id", "required": false, "type": "long"}, {"id": 2, "name": "buyer", "required": false, "type": {"type": "struct", "fields": []}}]},
+      {"type": "struct", "schema-id": 1, "fields": [{"id": 1, "name": "order_id", "required": false, "type": "long"}, {"id": 2, "name": "buyer", "required": false, "type": {"type": "struct", "fields": [{"id": 4, "name": "tier", "required": false, "type": "int", "initial-default": 1, "write-default": 2}]}}]}
+    ]},
+    "city_6": {"input": "city", "schemas": [
+      {"type": "struct", "schema-id": 0, "fields": [{"id": 1, "name": "order_id", "required": false, "type": "long"}, {"id": 2, "name": "buyer", "required": false, "type": {"type": "struct", "fields": [{"id": 3, "name": "city", "required": false, "type": "string"}]}}]},
+      {"type": "struct", "schema-id": 1, "fields": [{"id": 1, "name": "order_id", "required": false, "type": "long"}, {"id": 2, "name": "buyer", "required": false, "type": {"type": "struct", "fields": [{"id": 3, "name": "city", "required": false, "type": "string"}, {"id": 5, "name": "joined", "required": false, "type": "date", "initial-default": "2024-02-29", "write-default": "2024-03-01"}]}}]},
+      {"type": "struct", "schema-id": 2, "fields": [{"id": 1, "name": "order_id", "required": false, "type": "long"}, {"id": 2, "name": "buyer", "required": false, "type": {"type": "struct", "fields": [{"id": 3, "name": "city", "required": false, "type": "string"}, {"id": 5, "name": "joined", "required": false, "type": "timestamp", "initial-default": "2024-02-29T00:00:00", "write-default": "2024-03-01T00:00:00"}]}}]}
+    ]},
+    "joined_6": {"input": "joined", "schemas": [
+      {"type": "struct", "schema-id": 0, "fields": [{"id": 1, "name": "order_id", "required": false, "type": "long"}, {"id": 2, "name": "buyer", "required": false, "type": {"type": "struct", "fields": [{"id": 5, "name": "joined", "required": false, "type": "date"}]}}]},
+      {"type": "struct", "schema-id": 1, "fields": [{"id": 1, "name": "order_id", "required": false, "type": "long"}, {"id": 2, "name": "buyer", "required": false, "type": {"type": "struct", "fields": [{"id": 5, "name": "joined", "required": false, "type": "timestamp"}]}}]}
+    ]},
+    "far_6": {"input": "far", "schemas": [
+      {"type": "struct", "schema-id": 0, "fields": [{"id": 1, "name": "order_id", "required": false, "type": "long"}, {"id": 2, "name": "buyer", "required": false, "type": {"type": "struct", "fields": [{"id": 5, "name": "joined", "required": false, "type": "date"}]}}]},
+      {"type": "struct", "schema-id": 1, "fields": [{"id": 1, "name": "order_id", "required": false, "type": "long"}, {"id": 2, "name": "buyer", "required": false, "type": {"type": "struct", "fields": [{"id": 5, "name": "joined", "required": false, "type": "timestamp"}]}}]}
+    ]},
+    "city_9": {"input": "city", "schemas": [
+      {"type": "struct", "schema-id": 0, "fields": [{"id": 1, "name": "order_id", "required": false, "type": "long"}, {"id": 2, "name": "buyer", "required": false, "type": {"type": "struct", "fields": [{"id": 3, "name": "city", "required": false, "type": "string"}]}}]},
+      {"type": "struct", "schema-id": 1, "fields": [{"id": 1, "name": "order_id", "required": false, "type": "long"}, {"id": 2, "name": "buyer", "required": false, "type": {"type": "struct", "fields": [{"id": 3, "name": "city", "required": false, "type": "string"}, {"id": 5, "name": "joined", "required": false, "type": "date", "initial-default": "2024-02-29", "write-default": "2024-03-01"}]}}]},
+      {"type": "struct", "schema-id": 2, "fields": [{"id": 1, "name": "order_id", "required": false, "type": "long"}, {"id": 2, "name": "buyer", "required": false, "type": {"type": "struct", "fields": [{"id": 3, "name": "city", "required": false, "type": "string"}, {"id": 5, "name": "joined", "required": false, "type": "timestamp_ns", "initial-default": "2024-02-29T00:00:00", "write-default": "2024-03-01T00:00:00"}]}}]}
+    ]},
+    "joined_9": {"input": "joined", "schemas": [
+      {"type": "struct", "schema-id": 0, "fields": [{"id": 1, "name": "order_id", "required": false, "type": "long"}, {"id": 2, "name": "buyer", "required": false, "type": {"type": "struct", "fields": [{"id": 5, "name": "joined", "required": false, "type": "date"}]}}]},
+      {"type": "struct", "schema-id": 1, "fields": [{"id": 1, "name": "order_id", "required": false, "type": "long"}, {"id": 2, "name": "buyer", "required": false, "type": {"type": "struct", "fields": [{"id": 5, "name": "joined", "required": false, "type": "timestamp_ns"}]}}]}
+    ]},
+    "far_9": {"input": "far", "schemas": [
+      {"type": "struct", "schema-id": 0, "fields": [{"id": 1, "name": "order_id", "required": false, "type": "long"}, {"id": 2, "name": "buyer", "required": false, "type": {"type": "struct", "fields": [{"id": 5, "name": "joined", "required": false, "type": "date"}]}}]},
+      {"type": "struct", "schema-id": 1, "fields": [{"id": 1, "name": "order_id", "required": false, "type": "long"}, {"id": 2, "name": "buyer", "required": false, "type": {"type": "struct", "fields": [{"id": 5, "name": "joined", "required": false, "type": "timestamp_ns"}]}}]}
+    ]}
+  }
+}

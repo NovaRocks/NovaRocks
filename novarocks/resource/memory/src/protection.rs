@@ -129,7 +129,6 @@ pub fn enforced_protections(layout: WorkerMemoryLayout) -> [EnforcedProtection; 
 pub struct WorkerMemoryLayout {
     process_bound_bytes: u64,
     headroom_bytes: u64,
-    cache_budget_bytes: u64,
     pool_capacity_bytes: u64,
     query_memory_limit_per_node_bytes: NonZeroU64,
 }
@@ -140,22 +139,6 @@ impl WorkerMemoryLayout {
         headroom_bytes: Option<u64>,
         query_memory_limit_per_node_bytes: Option<u64>,
     ) -> Result<Self, WorkerMemoryLayoutError> {
-        Self::with_cache_budget(
-            process_bound_bytes,
-            headroom_bytes,
-            query_memory_limit_per_node_bytes,
-            0,
-        )
-    }
-
-    /// Reserve the worker's file cache outside the shared query pool. The
-    /// per-query limit constrains use of that pool, without reserving bytes.
-    pub fn with_cache_budget(
-        process_bound_bytes: u64,
-        headroom_bytes: Option<u64>,
-        query_memory_limit_per_node_bytes: Option<u64>,
-        cache_budget_bytes: u64,
-    ) -> Result<Self, WorkerMemoryLayoutError> {
         // Trino defaults both values to 30% of its corresponding process bound.
         let default_bytes = || ((u128::from(process_bound_bytes) * 30) / 100) as u64;
         let headroom_bytes = headroom_bytes.unwrap_or_else(default_bytes);
@@ -164,18 +147,15 @@ impl WorkerMemoryLayout {
             NonZeroU64::new(query_limit).ok_or(WorkerMemoryLayoutError::ZeroQueryLimit)?;
         let pool_capacity_bytes = process_bound_bytes
             .checked_sub(headroom_bytes)
-            .and_then(|bytes| bytes.checked_sub(cache_budget_bytes))
             .filter(|bytes| query_limit <= *bytes)
             .ok_or(WorkerMemoryLayoutError::ExceedsProcessBound {
                 process_bound_bytes,
                 headroom_bytes,
-                cache_budget_bytes,
                 query_memory_limit_per_node_bytes: query_limit,
             })?;
         Ok(Self {
             process_bound_bytes,
             headroom_bytes,
-            cache_budget_bytes,
             pool_capacity_bytes,
             query_memory_limit_per_node_bytes,
         })
@@ -193,10 +173,6 @@ impl WorkerMemoryLayout {
         self.pool_capacity_bytes
     }
 
-    pub const fn cache_budget_bytes(self) -> u64 {
-        self.cache_budget_bytes
-    }
-
     pub const fn query_memory_limit_per_node_bytes(self) -> NonZeroU64 {
         self.query_memory_limit_per_node_bytes
     }
@@ -208,7 +184,6 @@ pub enum WorkerMemoryLayoutError {
     ExceedsProcessBound {
         process_bound_bytes: u64,
         headroom_bytes: u64,
-        cache_budget_bytes: u64,
         query_memory_limit_per_node_bytes: u64,
     },
 }
@@ -222,11 +197,10 @@ impl fmt::Display for WorkerMemoryLayoutError {
             Self::ExceedsProcessBound {
                 process_bound_bytes,
                 headroom_bytes,
-                cache_budget_bytes,
                 query_memory_limit_per_node_bytes,
             } => write!(
                 formatter,
-                "Invalid memory configuration. The sum of max query memory per node ({query_memory_limit_per_node_bytes} bytes), heap headroom ({headroom_bytes} bytes) and file cache budget ({cache_budget_bytes} bytes) cannot be larger than the available memory ({process_bound_bytes} bytes)",
+                "Invalid memory configuration. The sum of max query memory per node ({query_memory_limit_per_node_bytes} bytes) and heap headroom ({headroom_bytes} bytes) cannot be larger than the available memory ({process_bound_bytes} bytes)",
             ),
         }
     }

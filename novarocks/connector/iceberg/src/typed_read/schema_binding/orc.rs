@@ -68,30 +68,9 @@ pub(in crate::typed_read) fn admit_orc_columns(
             continue;
         }
         let base = parse_type(column.base_type_json(), "base_type_json")?;
-        if !column.is_base_column()
-            || base != parse_type(column.type_json(), "type_json")?
-            || !matches!(
-                base,
-                Type::Primitive(
-                    PrimitiveType::Boolean
-                        | PrimitiveType::Int
-                        | PrimitiveType::Long
-                        | PrimitiveType::Float
-                        | PrimitiveType::Double
-                        | PrimitiveType::String
-                        | PrimitiveType::Date
-                        | PrimitiveType::Time
-                        | PrimitiveType::Timestamp
-                        | PrimitiveType::Timestamptz
-                        | PrimitiveType::TimestampNs
-                        | PrimitiveType::TimestamptzNs
-                        | PrimitiveType::Binary
-                        | PrimitiveType::Fixed(_)
-                        | PrimitiveType::Uuid
-                        | PrimitiveType::Decimal { .. }
-                )
-            )
-        {
+        // The handle constructor already resolved the field-ID path against
+        // the base and matched the projected type. The decoder reads the root.
+        if !supported_type(&base) {
             return Err(unsupported(format!(
                 "unsupported Iceberg ORC column {id} of type {} at path {:?}",
                 column.base_type_json(),
@@ -100,6 +79,38 @@ pub(in crate::typed_read) fn admit_orc_columns(
         }
     }
     Ok(())
+}
+
+fn supported_type(ty: &Type) -> bool {
+    match ty {
+        Type::Struct(fields) => fields
+            .fields()
+            .iter()
+            .all(|f| supported_type(&f.field_type)),
+        Type::List(list) => supported_type(&list.element_field.field_type),
+        Type::Map(map) => {
+            supported_type(&map.key_field.field_type) && supported_type(&map.value_field.field_type)
+        }
+        Type::Primitive(
+            PrimitiveType::Boolean
+            | PrimitiveType::Int
+            | PrimitiveType::Long
+            | PrimitiveType::Float
+            | PrimitiveType::Double
+            | PrimitiveType::String
+            | PrimitiveType::Date
+            | PrimitiveType::Time
+            | PrimitiveType::Timestamp
+            | PrimitiveType::Timestamptz
+            | PrimitiveType::TimestampNs
+            | PrimitiveType::TimestamptzNs
+            | PrimitiveType::Binary
+            | PrimitiveType::Fixed(_)
+            | PrimitiveType::Uuid
+            | PrimitiveType::Decimal { .. },
+        ) => true,
+        _ => false,
+    }
 }
 
 pub(in crate::typed_read) fn orc_file_schema(
@@ -316,27 +327,30 @@ pub(super) fn resolve(
     Ok((FileFieldIdCoverage::None, mapped))
 }
 
+fn admit_field(field: &Field) -> Result<(), ConnectorError> {
+    match field.data_type() {
+        DataType::Struct(children)
+            if !children.is_empty()
+                && !is_variant(
+                    field.metadata().get("iceberg.struct-type"),
+                    field.metadata().get("iceberg.variant-type"),
+                ) =>
+        {
+            children.iter().try_for_each(|child| admit_field(child))
+        }
+        DataType::List(child) | DataType::Map(child, _) => admit_field(child),
+        // DECIMAL, UNION and unknown kinds have no physical carrier.
+        DataType::Null | DataType::Struct(_) => Err(unsupported(format!(
+            "unsupported physical Iceberg ORC column {}",
+            field.name()
+        ))),
+        _ => Ok(()),
+    }
+}
+
 pub(super) fn admit_projection(schema: &SchemaRef) -> Result<(), ConnectorError> {
     for field in schema.fields() {
-        if !matches!(
-            field.data_type(),
-            DataType::Boolean
-                | DataType::Int8
-                | DataType::Int16
-                | DataType::Int32
-                | DataType::Int64
-                | DataType::Float32
-                | DataType::Float64
-                | DataType::Utf8
-                | DataType::Binary
-                | DataType::Date32
-                | DataType::Decimal128(38, 9)
-        ) {
-            return Err(unsupported(format!(
-                "unsupported physical Iceberg ORC column {}",
-                field.name()
-            )));
-        }
+        admit_field(field)?;
         if field_id_for_arrow_field(field)
             .map_err(corrupt)?
             .and_then(IcebergMetadataColumn::from_field_id)
@@ -363,8 +377,27 @@ pub(super) fn annotate_batch(
     batch: &RecordBatch,
     schema: &SchemaRef,
 ) -> Result<RecordBatch, ConnectorError> {
+    // Only root IDs are needed for lineage. Child slots were bound against
+    // the footer, while the decoder uses its own names and nullability.
+    let fields = schema
+        .fields()
+        .iter()
+        .zip(batch.columns())
+        .map(|(field, values)| {
+            if field.data_type().is_nested() {
+                Arc::new(
+                    field
+                        .as_ref()
+                        .clone()
+                        .with_data_type(values.data_type().clone()),
+                )
+            } else {
+                Arc::clone(field)
+            }
+        })
+        .collect::<Fields>();
     RecordBatch::try_new_with_options(
-        Arc::clone(schema),
+        Arc::new(ArrowSchema::new(fields)),
         batch.columns().to_vec(),
         &RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
     )

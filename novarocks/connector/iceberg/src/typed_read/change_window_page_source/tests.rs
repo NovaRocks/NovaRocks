@@ -185,6 +185,7 @@ fn delete_descriptor(
         .file_metadata()
         .num_rows(),
         file_size_in_bytes: file_size_of(path),
+        added_snapshot_id: None,
         equality_field_ids,
         row_position_lower_bound: None,
         row_position_upper_bound: None,
@@ -366,7 +367,6 @@ impl Fixture {
             footers: Arc::clone(&self.footers),
             access_binding: self.binding.clone(),
             context: self.context.clone(),
-            cache: None,
             budget: ReaderSizing {
                 max_read_rows: NonZeroUsize::new(1024).expect("nonzero"),
                 max_read_bytes: 8 * 1024 * 1024,

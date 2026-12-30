@@ -182,6 +182,7 @@ pub fn type_info(ty: &RenderType, facts: TrinoJsonFacts) -> Result<TypeInfo<'_>,
         N::SetDigest => plain("SetDigest"),
         N::Color => plain("color"),
         N::Uuid => plain("uuid"),
+        N::IpAddress => plain("ipaddress"),
         N::Date => plain("date"),
         N::Time { unit } | N::Timestamp { unit, .. } => {
             let (raw_type, keyword, suffix) = match ty {

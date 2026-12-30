@@ -5958,6 +5958,7 @@ dependencies = [
  "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-scalar-types",
+ "novarocks-value-arrays",
  "rand 0.8.8",
 ]
 

@@ -20,8 +20,6 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::runtime::cache::ExecutionCacheOptions;
-
 use crate::runtime::profile::clamp_u128_to_i64;
 use crate::runtime::query_options::QueryOptions;
 #[cfg(test)]
@@ -53,7 +51,6 @@ pub struct RuntimeState {
     pub(crate) construction_probe:
         Option<std::sync::Arc<crate::runtime::layout_probe::LayoutProbe>>,
     query_options: Option<QueryOptions>,
-    cache_options: Option<ExecutionCacheOptions>,
     error_state: std::sync::Arc<RuntimeErrorState>,
     last_report_exec_state_ns: AtomicI64,
     query_id: Option<QueryId>,
@@ -302,7 +299,6 @@ impl Default for RuntimeState {
     fn default() -> Self {
         Self {
             query_options: None,
-            cache_options: None,
             error_state: std::sync::Arc::new(RuntimeErrorState::default()),
             // A newly admitted fragment starts its report interval now. Using
             // the process-relative zero would make the first poll fire
@@ -334,7 +330,6 @@ impl Clone for RuntimeState {
     fn clone(&self) -> Self {
         Self {
             query_options: self.query_options.clone(),
-            cache_options: self.cache_options.clone(),
             error_state: std::sync::Arc::clone(&self.error_state),
             last_report_exec_state_ns: AtomicI64::new(
                 self.last_report_exec_state_ns.load(Ordering::Acquire),
@@ -409,7 +404,6 @@ impl RuntimeState {
 
     pub fn for_local_execution(
         query_options: Option<QueryOptions>,
-        cache_options: Option<ExecutionCacheOptions>,
         query_id: Option<QueryId>,
         task_key: Option<UniqueId>,
 
@@ -417,7 +411,6 @@ impl RuntimeState {
     ) -> Self {
         Self::new(
             query_options,
-            cache_options,
             query_id,
             task_key,
             execution_runtime,
@@ -427,7 +420,6 @@ impl RuntimeState {
 
     pub fn new(
         query_options: Option<QueryOptions>,
-        cache_options: Option<ExecutionCacheOptions>,
         query_id: Option<QueryId>,
         task_key: Option<UniqueId>,
 
@@ -436,7 +428,6 @@ impl RuntimeState {
     ) -> Self {
         Self {
             query_options,
-            cache_options,
             error_state,
             last_report_exec_state_ns: AtomicI64::new(monotonic_now_ns()),
             query_id,
@@ -510,10 +501,6 @@ impl RuntimeState {
     #[allow(dead_code)]
     pub fn query_options(&self) -> Option<&QueryOptions> {
         self.query_options.as_ref()
-    }
-
-    pub fn cache_options(&self) -> Option<&ExecutionCacheOptions> {
-        self.cache_options.as_ref()
     }
 
     pub(crate) fn runtime_filter_scan_wait_timeout(&self) -> Option<Duration> {
@@ -675,7 +662,7 @@ mod tests {
             )
             .expect("test runtime"),
         );
-        let state = RuntimeState::for_local_execution(None, None, None, None, Some(runtime));
+        let state = RuntimeState::for_local_execution(None, None, None, Some(runtime));
         let exec = state.sink_io_executor().expect("sink_io executor");
         let (tx, rx) = std::sync::mpsc::channel();
         let handle = exec

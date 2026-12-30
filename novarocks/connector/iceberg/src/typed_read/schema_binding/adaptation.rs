@@ -35,6 +35,7 @@ use crate::schema_mapping::{date_promotion::DatePromotion, field_id_for_arrow_fi
 
 use super::super::column_handle::corrupt;
 use super::orc_scalar::OrcScalar;
+use super::{BindingInput, FieldSources, Literal, partition_constant};
 use super::{
     IcebergPhysicalAdaptation, apply_adaptation, initial_default_field, physical_adaptation,
 };
@@ -72,6 +73,7 @@ pub(super) struct FieldAdaptation {
     target: FieldRef,
     kind: Adaptation,
     needs_reachability: bool,
+    can_reuse: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -82,6 +84,8 @@ enum Adaptation {
     Struct(Vec<StructMember>),
     List(Box<FieldAdaptation>),
     Map(Box<FieldAdaptation>),
+    Identity(Option<Literal>),
+    DefaultStruct(Vec<StructMember>),
     InitialDefault(Arc<NestedField>),
     TypedNull,
     RequiredMissing,
@@ -151,6 +155,14 @@ fn visit_field_leaf_ids(field: &Field, visit: &mut impl FnMut(i32)) -> Result<()
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct BindingContext<'a> {
+    pub(super) table_schema: &'a Schema,
+    pub(super) version: Option<FormatVersion>,
+    pub(super) sources: Option<&'a FieldSources<'a>>,
+    pub(super) input: BindingInput,
+}
+
 impl FieldAdaptation {
     pub(super) fn bind(
         source: Option<&Field>,
@@ -158,78 +170,35 @@ impl FieldAdaptation {
         table_schema: &Schema,
         version: Option<FormatVersion>,
     ) -> Result<Self, AdaptationError> {
-        Self::bind_with_layout(
+        Self::bind_root(
             source,
             target,
-            BindingLayout::Canonical,
-            table_schema,
-            version,
+            BindingContext {
+                table_schema,
+                version,
+                sources: None,
+                input: BindingInput::Canonical,
+            },
         )
     }
 
-    pub(super) fn bind_for_scan(
+    pub(super) fn bind_root(
         source: Option<&Field>,
         target: &FieldRef,
-        table_schema: &Schema,
-        version: Option<FormatVersion>,
+        context: BindingContext<'_>,
     ) -> Result<Self, AdaptationError> {
-        Self::bind_with_layout(
-            source,
-            target,
-            BindingLayout::ScanRoot,
-            table_schema,
-            version,
-        )
-    }
-
-    pub(super) fn bind_orc(
-        source: Option<&Field>,
-        target: &FieldRef,
-        table_schema: &Schema,
-        version: Option<FormatVersion>,
-    ) -> Result<Self, AdaptationError> {
-        if let Some(source) = source {
-            let id = target_id(target)?;
-            let ty = table_schema
-                .field_by_id(id)
-                .and_then(|field| field.field_type.as_primitive_type())
-                .ok_or_else(|| {
-                    super::super::column_handle::unsupported(format!(
-                        "unsupported ORC target field {id}"
-                    ))
-                })?;
-            if let Some(scalar) = OrcScalar::bind(source, ty)? {
-                return Ok(Self {
-                    target: Arc::clone(target),
-                    kind: Adaptation::Orc(scalar),
-                    needs_reachability: false,
-                });
-            }
-        }
-        // ORC BYTE and SHORT are signed Iceberg ints. Widen directly to
-        // the requested width, including when int has evolved to long.
-        if matches!(
-            (source.map(Field::data_type), target.data_type()),
-            (
-                Some(DataType::Int8 | DataType::Int16),
-                DataType::Int32 | DataType::Int64
-            )
-        ) {
-            return Ok(Self {
-                target: Arc::clone(target),
-                kind: Adaptation::Leaf(IcebergPhysicalAdaptation::RepresentationCast),
-                needs_reachability: false,
-            });
-        }
-        Self::bind(source, target, table_schema, version)
+        let layout = match context.input {
+            BindingInput::ParquetDecoder => BindingLayout::ScanRoot,
+            BindingInput::Canonical | BindingInput::Orc => BindingLayout::Canonical,
+        };
+        Self::bind_with_layout(source, target, layout, context)
     }
 
     fn bind_with_layout(
         source: Option<&Field>,
         target: &FieldRef,
         layout: BindingLayout,
-        table_schema: &Schema,
-        version: Option<FormatVersion>,
+        context: BindingContext<'_>,
     ) -> Result<Self, AdaptationError> {
         // Resolve the physical field by ID before choosing its byte layout.
         // This preserves decoder storage even when struct members were reordered.
@@ -243,73 +212,137 @@ impl FieldAdaptation {
             _ => Arc::clone(target),
         };
         let kind = match source {
-            None => match initial_default_field(table_schema, target_id(&target)?) {
+            None => match initial_default_field(context.table_schema, target_id(&target)?) {
+                // The SDK expands {} to one empty slot per member. A present
+                // parent default makes each child's own initial default visible.
+                Some(field) if matches!(&field.initial_default, Some(Literal::Struct(value)) if value.fields().iter().all(Option::is_none)) =>
+                {
+                    let DataType::Struct(fields) = target.data_type() else {
+                        return Err(corrupt(
+                            "expected a struct carrier for an Iceberg struct default",
+                        )
+                        .into());
+                    };
+                    Adaptation::DefaultStruct(bind_struct_members(
+                        &Fields::empty(),
+                        fields,
+                        layout.child(),
+                        context,
+                    )?)
+                }
                 Some(field) => Adaptation::InitialDefault(field),
                 None if target.is_nullable() => Adaptation::TypedNull,
                 None => Adaptation::RequiredMissing,
             },
-            Some(source) => {
-                Self::bind_present(source, &target, layout.child(), table_schema, version)?
-            }
+            Some(source) => Self::bind_present(source, &target, layout.child(), context)?,
+        };
+        Ok(Self::new(target, kind))
+    }
+
+    fn new(target: FieldRef, kind: Adaptation) -> Self {
+        // Equal types alone do not establish that all values come from
+        // their original slots. Decide reuse only after binding every child.
+        let can_reuse = match &kind {
+            Adaptation::Leaf(IcebergPhysicalAdaptation::Identity) => true,
+            Adaptation::Struct(children) => children.iter().enumerate().all(|(slot, member)| {
+                member.source_slot == Some(slot) && member.adaptation.can_reuse
+            }),
+            Adaptation::List(child) | Adaptation::Map(child) => child.can_reuse,
+            _ => false,
         };
         let needs_reachability = match &kind {
-            Adaptation::Struct(children) => children
+            Adaptation::Struct(children) | Adaptation::DefaultStruct(children) => children
                 .iter()
                 .any(|child| child.adaptation.needs_reachability),
             Adaptation::List(child) | Adaptation::Map(child) => child.needs_reachability,
-            Adaptation::RequiredMissing | Adaptation::Date(_) => true,
+            Adaptation::RequiredMissing | Adaptation::Orc(_) | Adaptation::Date(_) => true,
             _ => false,
         };
-        Ok(Self {
+        Self {
             target,
             kind,
             needs_reachability,
-        })
+            can_reuse,
+        }
     }
 
     fn bind_present(
         source: &Field,
         target: &Field,
         child_layout: BindingLayout,
-        table_schema: &Schema,
-        version: Option<FormatVersion>,
+        context: BindingContext<'_>,
     ) -> Result<Adaptation, AdaptationError> {
         let physical = source.data_type();
         let desired = target.data_type();
-        if physical == desired {
-            return Ok(Adaptation::Leaf(IcebergPhysicalAdaptation::Identity));
+        let BindingContext {
+            table_schema,
+            version,
+            ..
+        } = context;
+        if matches!(context.input, BindingInput::Orc) && !desired.is_nested() {
+            let id = target_id(target)?;
+            let ty = table_schema
+                .field_by_id(id)
+                .and_then(|field| field.field_type.as_primitive_type())
+                .ok_or_else(|| {
+                    super::super::column_handle::unsupported(format!(
+                        "unsupported ORC target field {id}"
+                    ))
+                })?;
+            if let Some(scalar) = OrcScalar::bind(source, ty)? {
+                return Ok(Adaptation::Orc(scalar));
+            }
+            // ORC BYTE and SHORT are signed Iceberg ints, including after promotion.
+            if matches!(
+                (physical, desired),
+                (
+                    DataType::Int8 | DataType::Int16,
+                    DataType::Int32 | DataType::Int64
+                )
+            ) {
+                return Ok(Adaptation::Leaf(
+                    IcebergPhysicalAdaptation::RepresentationCast,
+                ));
+            }
         }
+        let logical_variant = target
+            .metadata()
+            .get(NR_LOGICAL_TYPE_KEY)
+            .and_then(|value| ValueLogicalType::from_metadata_value(value).ok())
+            == Some(ValueLogicalType::Variant);
         Ok(match (physical, desired) {
-            (DataType::Struct(source), DataType::Struct(target)) => Adaptation::Struct(
-                bind_struct_members(source, target, child_layout, table_schema, version)?,
-            ),
+            (DataType::Struct(source), DataType::Struct(target)) if !logical_variant => {
+                Adaptation::Struct(bind_struct_members(source, target, child_layout, context)?)
+            }
             (DataType::List(source), DataType::List(target))
             | (DataType::LargeList(source), DataType::LargeList(target)) => {
                 Adaptation::List(Box::new(Self::bind_with_layout(
-                    same_id(source, target)?,
+                    Some(bind_role(source, target, "list element")?),
                     target,
                     child_layout,
-                    table_schema,
-                    version,
+                    context,
                 )?))
             }
             (DataType::FixedSizeList(source, n), DataType::FixedSizeList(target, m)) if n == m => {
                 Adaptation::List(Box::new(Self::bind_with_layout(
-                    same_id(source, target)?,
+                    Some(bind_role(source, target, "list element")?),
                     target,
                     child_layout,
-                    table_schema,
-                    version,
+                    context,
                 )?))
             }
             (DataType::Map(source, s), DataType::Map(target, t)) if s == t => {
-                // Entries carry two Iceberg fields, the key and the value.
+                // Unlike ordinary struct fields, map keys and values cannot
+                // change slots even when both carry the same physical type.
+                let (keys, values) = map_fields(source)?;
+                let (target_keys, target_values) = map_fields(target)?;
+                bind_role(keys, target_keys, "map key")?;
+                bind_role(values, target_values, "map value")?;
                 Adaptation::Map(Box::new(Self::bind_with_layout(
                     Some(source),
                     target,
                     child_layout,
-                    table_schema,
-                    version,
+                    context,
                 )?))
             }
             (source, DataType::Timestamp(_, _))
@@ -343,11 +376,6 @@ impl FieldAdaptation {
                 Adaptation::Date(promotion)
             }
             _ => {
-                let logical_variant = target
-                    .metadata()
-                    .get(NR_LOGICAL_TYPE_KEY)
-                    .and_then(|value| ValueLogicalType::from_metadata_value(value).ok())
-                    == Some(ValueLogicalType::Variant);
                 let adaptation = physical_adaptation(physical, desired, logical_variant).map_err(
                     |read_error| AdaptationError::TypeMismatch {
                         field: target.name().clone(),
@@ -379,15 +407,17 @@ impl FieldAdaptation {
                 Ok(())
             }
             Adaptation::List(child) | Adaptation::Map(child) => child.visit_bound_leaf_ids(visit),
-            Adaptation::InitialDefault(_) | Adaptation::TypedNull | Adaptation::RequiredMissing => {
-                Ok(())
-            }
+            Adaptation::Identity(_)
+            | Adaptation::DefaultStruct(_)
+            | Adaptation::InitialDefault(_)
+            | Adaptation::TypedNull
+            | Adaptation::RequiredMissing => Ok(()),
         }
     }
 
     pub(super) fn retained_heap_bytes(&self) -> usize {
         match &self.kind {
-            Adaptation::Struct(children) => {
+            Adaptation::Struct(children) | Adaptation::DefaultStruct(children) => {
                 children.capacity() * size_of::<StructMember>()
                     + children
                         .iter()
@@ -404,7 +434,7 @@ impl FieldAdaptation {
     pub(super) fn missing_required(&self) -> Option<&str> {
         match &self.kind {
             Adaptation::RequiredMissing => Some(self.target.name()),
-            Adaptation::Struct(children) => children
+            Adaptation::Struct(children) | Adaptation::DefaultStruct(children) => children
                 .iter()
                 .find_map(|child| child.adaptation.missing_required()),
             Adaptation::List(child) | Adaptation::Map(child) => child.missing_required(),
@@ -421,6 +451,15 @@ impl FieldAdaptation {
         self.apply(Some(source), source.len(), None, path, check_active)
     }
 
+    pub(super) fn materialize_default(
+        &self,
+        len: usize,
+        path: &str,
+        check_active: &mut dyn FnMut() -> Result<(), ConnectorError>,
+    ) -> Result<ArrayRef, ConnectorError> {
+        self.apply(None, len, None, path, check_active)
+    }
+
     fn apply(
         &self,
         source: Option<&ArrayRef>,
@@ -430,6 +469,26 @@ impl FieldAdaptation {
         check_active: &mut dyn FnMut() -> Result<(), ConnectorError>,
     ) -> Result<ArrayRef, ConnectorError> {
         let source = match &self.kind {
+            Adaptation::Identity(value) => {
+                return partition_constant(value.as_ref(), &self.target, len);
+            }
+            Adaptation::DefaultStruct(children) => {
+                let mut fields = Vec::with_capacity(children.len());
+                let mut values = Vec::with_capacity(children.len());
+                for member in children {
+                    let value =
+                        member
+                            .adaptation
+                            .apply(None, len, reachable, path, check_active)?;
+                    fields.push(runtime_field(&member.adaptation.target, &value));
+                    values.push(value);
+                }
+                return StructArray::try_new_with_length(fields.into(), values, None, len)
+                    .map(|array| Arc::new(array) as ArrayRef)
+                    .map_err(|error| {
+                        corrupt(format!("iceberg default struct in {path}: {error}"))
+                    });
+            }
             Adaptation::InitialDefault(field) => {
                 return materialize_initial_default(field, self.target.data_type(), len)
                     .map_err(|error| corrupt(format!("iceberg initial default: {error}")));
@@ -446,12 +505,19 @@ impl FieldAdaptation {
             Adaptation::TypedNull => return Ok(new_null_array(self.target.data_type(), len)),
             _ => source.ok_or_else(|| corrupt("iceberg reader lost a bound field"))?,
         };
+        // Name mapping and ORC field annotations belong to the binding
+        // schema. The actual decoder array can have different child fields.
+        if self.can_reuse && source.data_type() == self.target.data_type() {
+            return Ok(Arc::clone(source));
+        }
         let reachable = self
             .needs_reachability
             .then(|| NullBuffer::union(reachable, source.nulls()))
             .flatten();
         match &self.kind {
-            Adaptation::Orc(scalar) => scalar.apply(source, self.target.name(), path),
+            Adaptation::Orc(scalar) => {
+                scalar.apply(source, self.target.name(), path, reachable.as_ref())
+            }
             Adaptation::Date(promotion) => promote_dates(
                 source,
                 *promotion,
@@ -524,7 +590,11 @@ impl FieldAdaptation {
                     path,
                 )
             }
-            Adaptation::InitialDefault(_) | Adaptation::TypedNull | Adaptation::RequiredMissing => {
+            Adaptation::Identity(_)
+            | Adaptation::DefaultStruct(_)
+            | Adaptation::InitialDefault(_)
+            | Adaptation::TypedNull
+            | Adaptation::RequiredMissing => {
                 unreachable!("absent fields have no physical carrier")
             }
         }
@@ -603,7 +673,11 @@ impl FieldAdaptation {
     fn has_source(&self) -> bool {
         !matches!(
             self.kind,
-            Adaptation::InitialDefault(_) | Adaptation::TypedNull | Adaptation::RequiredMissing
+            Adaptation::Identity(_)
+                | Adaptation::DefaultStruct(_)
+                | Adaptation::InitialDefault(_)
+                | Adaptation::TypedNull
+                | Adaptation::RequiredMissing
         )
     }
 
@@ -679,8 +753,7 @@ fn bind_struct_members(
     source: &Fields,
     target: &Fields,
     child_layout: BindingLayout,
-    table_schema: &Schema,
-    version: Option<FormatVersion>,
+    context: BindingContext<'_>,
 ) -> Result<Vec<StructMember>, AdaptationError> {
     let mut slots = HashMap::with_capacity(source.len());
     for (slot, field) in source.iter().enumerate() {
@@ -695,12 +768,24 @@ fn bind_struct_members(
         .map(|field| {
             let id = target_id(field)?;
             let source_slot = slots.get(&id).copied();
+            let timestamp = matches!(context.input, BindingInput::Orc)
+                && matches!(field.data_type(), DataType::Timestamp(_, _));
+            if let Some(value) = context.sources.and_then(|sources| {
+                sources.preferred_identity(id, source_slot.is_some(), timestamp)
+            }) {
+                return Ok(StructMember {
+                    source_slot: None,
+                    adaptation: FieldAdaptation::new(
+                        Arc::clone(field),
+                        Adaptation::Identity(value.clone()),
+                    ),
+                });
+            }
             let adaptation = FieldAdaptation::bind_with_layout(
                 source_slot.map(|slot| source[slot].as_ref()),
                 field,
                 child_layout,
-                table_schema,
-                version,
+                context,
             )?;
             Ok(StructMember {
                 source_slot,
@@ -716,11 +801,29 @@ fn target_id(target: &Field) -> Result<i32, ConnectorError> {
         .ok_or_else(|| corrupt(format!("iceberg target field {} has no id", target.name())))
 }
 
-fn same_id<'a>(source: &'a Field, target: &Field) -> Result<Option<&'a Field>, ConnectorError> {
-    Ok(
-        (field_id_for_arrow_field(source).map_err(corrupt)? == Some(target_id(target)?))
-            .then_some(source),
-    )
+fn bind_role<'a>(
+    source: &'a Field,
+    target: &Field,
+    role: &str,
+) -> Result<&'a Field, ConnectorError> {
+    let id = target_id(target)?;
+    if field_id_for_arrow_field(source).map_err(corrupt)? != Some(id) {
+        return Err(corrupt(format!(
+            "iceberg {role} does not match field id {id}"
+        )));
+    }
+    Ok(source)
+}
+
+fn map_fields(entries: &Field) -> Result<(&Field, &Field), ConnectorError> {
+    if let DataType::Struct(fields) = entries.data_type()
+        && let [key, value] = fields.as_ref()
+    {
+        return Ok((key, value));
+    }
+    Err(corrupt(
+        "iceberg map entries must contain a key and a value",
+    ))
 }
 
 fn runtime_field(target: &FieldRef, array: &ArrayRef) -> FieldRef {

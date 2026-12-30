@@ -728,7 +728,6 @@ fn verify_metadata_reuse(context: &mut ScenarioContext, input: &Prepared) -> Res
 fn pruning_session(context: &ScenarioContext) -> Result<SqlSession> {
     let mut session =
         SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-    session.execute("SET SESSION novarocks_enable_scan_datacache = false")?;
     session.execute("SET SESSION enable_dynamic_filtering = false")?;
     session.execute("SET SESSION novarocks_explain_detail = 'CONTRACT'")?;
     Ok(session)

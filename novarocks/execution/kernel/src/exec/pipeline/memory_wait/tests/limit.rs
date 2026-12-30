@@ -92,7 +92,7 @@ fn control_page_limit_failure_stops_before_the_next_data_action() {
     let binding =
         QueryMemoryBinding::for_worker_context(execution, &manager, scope.clone()).unwrap();
     let state =
-        RuntimeState::for_local_execution(None, None, Some(query_id), None, Some(runtime.clone()))
+        RuntimeState::for_local_execution(None, Some(query_id), None, Some(runtime.clone()))
             .with_query_memory(Some(binding));
     let control_calls = Arc::new(AtomicUsize::new(0));
     let data_calls = Arc::new(AtomicUsize::new(0));

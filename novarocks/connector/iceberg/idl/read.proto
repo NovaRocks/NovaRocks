@@ -365,6 +365,7 @@ message IcebergDeleteFile {
   optional string referenced_data_file = 13;
   optional int32 partition_spec_id = 14;
   string partition_data_json = 15;
+  optional int64 added_snapshot_id = 16;
 }
 
 message IcebergSplit {

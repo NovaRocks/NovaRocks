@@ -162,13 +162,13 @@ impl Scenario for AggregateConformance {
         let rest = ManagedMvRestFixture::start_with_selected_storage(root, deadline)?;
         let catalog = PublicationCatalogFixture::start(rest.rest_uri().to_owned())?;
         let objects = rest.object_proxy()?;
-        let mut launch = rest.static_launch_with_s3(
+        let launch = rest.static_launch_with_properties(
             &root.join("catalog-snapshot"),
             MvExternallyTriggeredRefresh::CATALOG,
             catalog.uri(),
             objects.endpoint(),
+            source_read_properties(),
         )?;
-        disable_observation_caches(&mut launch);
         let mut owned = self
             .fixture
             .lock()

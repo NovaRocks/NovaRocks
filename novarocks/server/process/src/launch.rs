@@ -534,7 +534,10 @@ fn prepare_role_config(
     let plugins = crate::deployment_config::prepare_role_plugins(&mut input)?;
     config.prepared_resource_groups = plugins.resource_groups;
     config.prepared_cache_managers = plugins.cache_managers;
-    config.prepared_catalogs = Some(crate::deployment_config::prepare_role_catalogs(&mut input)?);
+    config.prepared_catalogs = Some(crate::deployment_config::prepare_role_catalogs(
+        &mut input,
+        config.prepared_cache_managers.disk.is_some(),
+    )?);
     let report = input.finish()?;
     let process = ProcessCompatibilityProjection::from_config(&config)?;
     Ok(RoleConfig {

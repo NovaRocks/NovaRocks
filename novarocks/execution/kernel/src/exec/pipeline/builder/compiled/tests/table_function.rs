@@ -784,7 +784,6 @@ fn try_run_policy(
             None,
             None,
             None,
-            None,
             Some(crate::runtime::execution_runtime::test_execution_runtime()),
         )
         .with_test_query_memory(),
@@ -1034,7 +1033,7 @@ fn ordinality_budget_scales_with_page_width_independently_of_parent_length() {
         // Keep long arrays out of the compiled constant pool. Feed both
         // inputs through the same prepared operator and output policy.
         let program = single_program(&rows(), &spec, false).unwrap();
-        let state = RuntimeState::for_local_execution(None, None, None, None, None);
+        let state = RuntimeState::for_local_execution(None, None, None, None);
         let factory = TableFunctionOperatorFactory::try_new(
             program.clone(),
             program.graph().root(),
@@ -1459,7 +1458,7 @@ fn unnest_keeps_ranges_across_work_pages_and_releases_the_tail_on_withdrawal() {
             spec.outputs.push(Out::Ordinality);
         }
         let program = single_program(&rows(), &spec, false).unwrap();
-        let state = RuntimeState::for_local_execution(None, None, None, None, None);
+        let state = RuntimeState::for_local_execution(None, None, None, None);
         let factory = TableFunctionOperatorFactory::try_new(
             program.clone(),
             program.graph().root(),
@@ -1563,7 +1562,7 @@ fn compiled_table_schema_prepare_and_output_last_reference_use_real_owner() {
         step::{InputResult, NextStep},
         test_driver::TestDriver,
     };
-    let state = RuntimeState::for_local_execution(None, None, None, None, None);
+    let state = RuntimeState::for_local_execution(None, None, None, None);
     let control = state.error_state();
     operator.bind_runtime_state(&state).unwrap();
     let duplicate = input.clone();

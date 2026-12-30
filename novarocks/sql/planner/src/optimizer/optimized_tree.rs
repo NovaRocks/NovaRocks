@@ -40,6 +40,9 @@ pub(crate) enum JoinExecutionDistribution {
 #[derive(Clone, Debug)]
 pub(crate) struct PlanExecutionProps {
     pub topn_policy: super::options::TopNPolicy,
+    /// Logical operation of the actual two-stage winner, before state columns.
+    pub split_origin: Option<Box<Operator>>,
+    pub enforcer: bool,
     pub output_property: PhysicalPropertySet,
     #[allow(
         dead_code,
@@ -60,6 +63,8 @@ impl Default for PlanExecutionProps {
             output_property: PhysicalPropertySet::any(),
             child_output_properties: Vec::new(),
             join_distribution: None,
+            split_origin: None,
+            enforcer: false,
             scalar_arena: None,
         }
     }

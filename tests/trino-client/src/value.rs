@@ -262,7 +262,9 @@ impl TypeSignature {
             let supported = match signature.raw_type.as_str() {
                 "unknown" | "boolean" | "tinyint" | "smallint" | "integer" | "bigint" | "real"
                 | "double" | "varbinary" | "HyperLogLog" | "tdigest" | "SetDigest" | "uuid"
-                | "color" | "date" | "json" | "variant" => signature.arguments.is_empty(),
+                | "color" | "ipaddress" | "date" | "json" | "variant" => {
+                    signature.arguments.is_empty()
+                }
                 "varchar" => matches!(signature.arguments.as_slice(), [] | [A::Long(_)]),
                 "char" => matches!(signature.arguments.as_slice(), [A::Long(_)]),
                 "decimal" => {

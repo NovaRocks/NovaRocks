@@ -22,16 +22,14 @@ use std::time::{Duration, Instant};
 
 use crate::{observe::AllocatorSample, protection::WorkerMemoryLayout};
 
-/// One epoch attempt and the adjacent pool and cache observations. A missing
-/// value means that particular counter was unavailable. The host supplies
-/// Some(0) for a disabled cache. Accounted bytes already include residuals.
+/// One epoch attempt and the adjacent pool observations. A missing
+/// value means that particular counter was unavailable. Accounted bytes include residuals.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PressureSample {
     pub allocator: AllocatorSample,
     pub accounted_bytes: Option<i64>,
     pub residual_bytes: Option<i64>,
     pub outstanding_growth_bytes: Option<u64>,
-    pub cache_tagged_bytes: Option<i128>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,7 +80,6 @@ pub struct PressureDecision {
     pub before: PressureSample,
     pub purge: PurgeOutcome,
     pub selected_stage: Option<PressureStage>,
-    pub cache_deduction_bytes: Option<u64>,
     pub previous_target_bytes: u64,
     pub target_bytes: Option<u64>,
     pub effective_capacity_bytes: u64,
@@ -105,18 +102,12 @@ impl PressureDecision {
     }
 }
 
-fn target(
-    layout: WorkerMemoryLayout,
-    sample: &PressureSample,
-    cache_deduction: u64,
-) -> Option<u64> {
+fn target(layout: WorkerMemoryLayout, sample: &PressureSample) -> Option<u64> {
     // Subtract unmaterialized growth once from the signed total. Independent
     // publication can temporarily leave Q negative or smaller than F.
     let actual =
         (i128::from(sample.accounted_bytes?) - i128::from(sample.outstanding_growth_bytes?)).max(0);
-    let outside =
-        (i128::from(sample.allocator.active_bytes()?) - actual - i128::from(cache_deduction))
-            .max(0);
+    let outside = (i128::from(sample.allocator.active_bytes()?) - actual).max(0);
     let excess = (outside - i128::from(layout.headroom_bytes())).max(0);
     Some(layout.pool_capacity_bytes().saturating_sub(excess as u64))
 }
@@ -143,13 +134,7 @@ pub fn decide(
         }
         _ => (None, None),
     };
-    let cache_deduction_bytes = sample.and_then(|s| {
-        Some(
-            s.cache_tagged_bytes?
-                .clamp(0, i128::from(layout.cache_budget_bytes())) as u64,
-        )
-    });
-    let target_bytes = sample.and_then(|s| target(layout, s, cache_deduction_bytes?));
+    let target_bytes = sample.and_then(|s| target(layout, s));
     let effective_capacity_bytes =
         target_bytes.map_or(capacity_bytes, |t| t.min(previous_target_bytes));
     let since_last_submission = last_submission.map(|last| now.saturating_duration_since(last));
@@ -169,7 +154,6 @@ pub fn decide(
         before,
         purge,
         selected_stage,
-        cache_deduction_bytes,
         previous_target_bytes,
         target_bytes,
         effective_capacity_bytes,

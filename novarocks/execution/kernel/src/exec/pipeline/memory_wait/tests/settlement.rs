@@ -152,7 +152,7 @@ fn a_deferred_push_preserves_its_input_while_another_edge_advances() {
     let execution = QueryExecutionId::new(query_id, AttemptId::new(1).unwrap()).unwrap();
     let binding = QueryMemoryBinding::for_worker_context(execution, manager, scope).unwrap();
     let state =
-        RuntimeState::for_local_execution(None, None, Some(query_id), None, Some(runtime.clone()))
+        RuntimeState::for_local_execution(None, Some(query_id), None, Some(runtime.clone()))
             .with_query_memory(Some(binding));
     let exchange = LocalExchange::with_watermark(1, 1, LocalExchangePartitionSpec::Single, 1 << 20);
     exchange.accept(chunk(1)).unwrap();

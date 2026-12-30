@@ -245,28 +245,6 @@ pub(super) fn system_declarations(
         }
     );
     declaration!(
-        "novarocks_enable_scan_datacache",
-        Boolean,
-        Some(V::Boolean(execution.enable_scan_datacache())),
-        "Read from the scan data cache",
-        Any,
-        |state, value| {
-            state.execution_settings.set_enable_scan_datacache(*value);
-        }
-    );
-    declaration!(
-        "novarocks_enable_populate_datacache",
-        Boolean,
-        Some(V::Boolean(execution.enable_populate_datacache())),
-        "Populate the scan data cache",
-        Any,
-        |state, value| {
-            state
-                .execution_settings
-                .set_enable_populate_datacache(*value);
-        }
-    );
-    declaration!(
         "novarocks_disable_optimizer_rules",
         Varchar,
         Some(V::Varchar(optimizer.disabled_rules.join(","))),
@@ -447,6 +425,16 @@ pub(super) fn system_declarations(
         }
     );
     declaration!(
+        "allow_pushdown_into_connectors",
+        Boolean,
+        Some(V::Boolean(true)),
+        "Allow pushdown into connectors",
+        Any,
+        |state, value| {
+            state.optimizer_settings.allow_pushdown_into_connectors = Some(*value);
+        }
+    );
+    declaration!(
         "enable_dynamic_filtering",
         Boolean,
         Some(V::Boolean(baseline.enable_dynamic_filtering)),
@@ -535,7 +523,9 @@ pub(super) fn system_declarations(
                 property.default_visibility = baseline.max_recursion_depth_visibility;
                 property.default_source = Source::Deployment("max-recursion-depth");
             }
-            "cost_estimation_worker_count" | "use_partial_topn" => property.hidden = true,
+            "cost_estimation_worker_count"
+            | "use_partial_topn"
+            | "allow_pushdown_into_connectors" => property.hidden = true,
             "join_distribution_type" => {
                 property.default_visibility = baseline.join_distribution_type_visibility;
                 property.default_source = Source::Deployment("join-distribution-type");

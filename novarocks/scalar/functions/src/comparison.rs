@@ -290,7 +290,9 @@ impl PreparedComparisonRecipe {
                     left.data_type() == &DataType::LargeBinary
                         && right.data_type() == &DataType::LargeBinary
                 }
-                ValueLogicalType::LargeInt | ValueLogicalType::Uuid => {
+                ValueLogicalType::LargeInt
+                | ValueLogicalType::Uuid
+                | ValueLogicalType::IpAddress => {
                     left.data_type() == &DataType::FixedSizeBinary(16)
                         && right.data_type() == &DataType::FixedSizeBinary(16)
                 }

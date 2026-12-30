@@ -349,6 +349,51 @@ fn physical_decimal_is_rejected_only_when_selected() {
 }
 
 #[test]
+fn selecting_a_sibling_cannot_bypass_an_unsupported_physical_child() {
+    let buyer = NestedField::optional(
+        2,
+        "buyer",
+        Type::Struct(StructType::new(vec![
+            NestedField::optional(3, "code", PrimitiveType::Int.into()).into(),
+        ])),
+    );
+    let table = IcebergSchema::builder()
+        .with_fields([
+            NestedField::required(1, "id", PrimitiveType::Long.into()).into(),
+            buyer.into(),
+        ])
+        .build()
+        .unwrap();
+    for child in [
+        OrcType {
+            precision: Some(18),
+            scale: Some(3),
+            ..node(14, Some(4))
+        },
+        structure(Some(4), &[]),
+    ] {
+        let schema = file(vec![
+            structure(None, &[("id", 1), ("buyer", 2)]),
+            node(4, Some(1)),
+            structure(Some(2), &[("code", 3), ("removed", 4)]),
+            node(3, Some(3)),
+            child,
+        ])
+        .unwrap();
+        let buyer = handle(&table, 2);
+        for column in [buyer.dereference(&[3]).unwrap(), buyer] {
+            let error =
+                bind_orc_columns(empty_binding_request(&table, &schema, &[column])).unwrap_err();
+            assert_eq!(error.kind(), Unsupported);
+            assert!(error.message().contains("removed"), "{error}");
+        }
+        let id =
+            bind_orc_columns(empty_binding_request(&table, &schema, &[handle(&table, 1)])).unwrap();
+        assert_eq!(id.root_projection(), &[0]);
+    }
+}
+
+#[test]
 fn duplicate_ids_and_malformed_attributes_are_data_errors() {
     let root = || structure(None, &[("id", 1)]);
     for (key, value) in [
@@ -383,22 +428,53 @@ fn duplicate_ids_and_malformed_attributes_are_data_errors() {
 }
 
 #[test]
-fn declaration_rejects_nested_paths_even_if_the_leaf_has_a_default() {
-    for parent_default in [None, Some(IcebergLiteral::Struct(IcebergStruct::empty()))] {
+fn missing_parent_controls_the_default_of_a_dereferenced_leaf() {
+    for present in [false, true] {
         let tier = NestedField::optional(2, "tier", Type::Primitive(PrimitiveType::Int))
             .with_initial_default(IcebergLiteral::int(1));
         let mut parent =
             NestedField::optional(1, "buyer", Type::Struct(StructType::new(vec![tier.into()])));
-        if let Some(value) = parent_default {
-            parent = parent.with_initial_default(value);
+        if present {
+            parent = parent
+                .with_initial_default(IcebergLiteral::Struct(IcebergStruct::from_iter([None])));
         }
-        let buyer = IcebergColumnHandle::base_column(&parent).unwrap();
+        let table = IcebergSchema::builder()
+            .with_fields([Arc::new(parent)])
+            .build()
+            .unwrap();
+        let buyer = handle(&table, 1);
         let tier = buyer.dereference(&[2]).unwrap();
-        for column in [buyer, tier] {
-            assert_eq!(
-                admit_orc_columns(&[column]).unwrap_err().kind(),
-                Unsupported
-            );
+        let columns = [tier, buyer];
+        admit_orc_columns(&columns).unwrap();
+        let schema = Arc::new(ArrowSchema::empty());
+        for bind in [bind_orc_columns, bind_scan_columns] {
+            let binding = bind(empty_binding_request(&table, &schema, &columns)).unwrap();
+            for count in [0, 2] {
+                let batch = RecordBatch::try_new_with_options(
+                    Arc::clone(&schema),
+                    vec![],
+                    &arrow::record_batch::RecordBatchOptions::new().with_row_count(Some(count)),
+                )
+                .unwrap();
+                let result = binding.materialize(&batch, None, &split()).unwrap();
+                assert_eq!(result[0].len(), count);
+                assert_eq!(result[1].len(), count);
+                for i in 0..count {
+                    assert_eq!(result[0].is_valid(i), present);
+                    assert_eq!(result[1].is_valid(i), present);
+                    if present {
+                        assert_eq!(result[0].as_primitive::<Int32Type>().value(i), 1);
+                        assert_eq!(
+                            result[1]
+                                .as_struct()
+                                .column(0)
+                                .as_primitive::<Int32Type>()
+                                .value(i),
+                            1
+                        );
+                    }
+                }
+            }
         }
     }
     let date = IcebergColumnHandle::base_column(&NestedField::optional(
@@ -549,7 +625,11 @@ fn orc_logical_markers_and_checked_leaf_values_precede_output() {
     }
     let time = |v| Arc::new(Int64Array::from(vec![v])) as ArrayRef;
     for v in [-1, 86_400_000_000] {
-        assert!(OrcScalar::Time.apply(&time(v), "clock", "v.orc").is_err());
+        assert!(
+            OrcScalar::Time
+                .apply(&time(v), "clock", "v.orc", None)
+                .is_err()
+        );
     }
     let schema = physical(9, &[]);
     let us = OrcScalar::bind(schema.field(0), &PrimitiveType::Timestamp)
@@ -562,15 +642,113 @@ fn orc_logical_markers_and_checked_leaf_values_precede_output() {
                 .unwrap(),
         ) as ArrayRef
     };
-    assert!(us.apply(&wide(vec![1]), "t", "v.orc").is_err());
+    assert!(us.apply(&wide(vec![1]), "t", "v.orc", None).is_err());
     let ns = wide(vec![10_413_792_000_123_456_000]);
-    assert!(OrcScalar::Nanos.apply(&ns, "t", "v.orc").is_err());
-    let us = us.apply(&ns, "t", "v.orc").unwrap();
+    assert!(OrcScalar::Nanos.apply(&ns, "t", "v.orc", None).is_err());
+    let us = us.apply(&ns, "t", "v.orc", None).unwrap();
     assert_eq!(
         us.as_primitive::<arrow::datatypes::TimestampMicrosecondType>()
             .value(0),
         10_413_792_000_123_456
     );
     let bytes = Arc::new(BinaryArray::from(vec![None, Some(&b"short"[..])])) as ArrayRef;
-    assert!(OrcScalar::Fixed(16).apply(&bytes, "u", "v.orc").is_err());
+    assert!(
+        OrcScalar::Fixed(16)
+            .apply(&bytes, "u", "v.orc", None)
+            .is_err()
+    );
+}
+
+#[test]
+fn nested_identity_slots_override_only_their_eligible_sources() {
+    use arrow::array::{StructArray, TimestampMicrosecondArray};
+    use arrow::buffer::NullBuffer;
+    use arrow::datatypes::TimestampMicrosecondType;
+    let city = NestedField::optional(2, "city", PrimitiveType::String.into())
+        .with_initial_default(IcebergLiteral::string("US"));
+    let time = NestedField::optional(3, "at", PrimitiveType::Timestamp.into());
+    let buyer = NestedField::optional(
+        1,
+        "buyer",
+        Type::Struct(StructType::new(vec![city.into(), time.into()])),
+    );
+    let table = IcebergSchema::builder()
+        .with_fields([Arc::new(buyer)])
+        .build()
+        .unwrap();
+    let spec = PartitionSpec::builder(table.clone())
+        .with_spec_id(7)
+        .add_partition_field("buyer.city", "country", Transform::Identity)
+        .unwrap()
+        .add_partition_field("buyer.at", "event_time", Transform::Identity)
+        .unwrap()
+        .build()
+        .unwrap();
+    let buyer = handle(&table, 1);
+    let cols = [
+        buyer.clone(),
+        buyer.dereference(&[2]).unwrap(),
+        buyer.dereference(&[3]).unwrap(),
+    ];
+    let target = annotated_read_schema(&table).unwrap();
+    let DataType::Struct(children) = target.field(0).data_type() else {
+        panic!()
+    };
+    let values = IcebergStruct::from_iter([
+        Some(IcebergLiteral::string("CN")),
+        Some(IcebergLiteral::timestamp(-999_999)),
+    ]);
+    let nulls = IcebergStruct::from_iter([None, None]);
+    for has_city in [true, false] {
+        let mut fields = vec![children[1].clone()];
+        let mut arrays = vec![Arc::new(TimestampMicrosecondArray::from(vec![1, 1])) as ArrayRef];
+        if has_city {
+            fields.insert(0, children[0].clone());
+            arrays.insert(0, arrow::array::new_null_array(children[0].data_type(), 2));
+        }
+        let array = StructArray::new(
+            fields.into(),
+            arrays,
+            Some(NullBuffer::from(vec![true, false])),
+        );
+        let field = target
+            .field(0)
+            .clone()
+            .with_data_type(array.data_type().clone());
+        let file = Arc::new(ArrowSchema::new(vec![field]));
+        let batch = RecordBatch::try_new(file.clone(), vec![Arc::new(array)]).unwrap();
+        for (slots, city, time) in [
+            (Some(&values), Some("CN"), Some(-999_999)),
+            (Some(&nulls), None, None),
+            (None, Some("US"), Some(1)),
+        ] {
+            let binding = bind_orc_columns(IcebergSchemaBindingRequest {
+                partition_spec: slots.map(|_| &spec),
+                partition_values: slots,
+                ..empty_binding_request(&table, &file, &cols)
+            })
+            .unwrap();
+            assert_eq!(binding.root_projection(), &[0]);
+            let output = binding.materialize(&batch, None, &split()).unwrap();
+            assert!(output.iter().all(|array| array.is_null(1)));
+            let root = output[0].as_struct();
+            for array in [&output[2], root.column(1)] {
+                assert_eq!(
+                    array
+                        .as_primitive::<TimestampMicrosecondType>()
+                        .iter()
+                        .next()
+                        .unwrap(),
+                    time
+                );
+            }
+            for array in [&output[1], root.column(0)] {
+                let strings = arrow::compute::cast(array, &DataType::Utf8).unwrap();
+                assert_eq!(
+                    strings.as_string::<i32>().iter().next().unwrap(),
+                    if has_city { None } else { city }
+                );
+            }
+        }
+    }
 }

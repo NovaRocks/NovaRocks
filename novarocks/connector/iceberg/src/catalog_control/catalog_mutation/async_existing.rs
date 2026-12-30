@@ -493,8 +493,12 @@ async fn alter_table_metadata(
                         ..
                     } => {
                         validate_mv_property_target(&loaded.table, expected_mv.as_ref())?;
-                        let change =
-                            prepare_set_table_properties(metadata, properties, &request.context)?;
+                        let change = prepare_set_table_properties(
+                            metadata,
+                            properties,
+                            expected_mv.is_none() && mv_scope.is_none(),
+                            &request.context,
+                        )?;
                         if let Some(scope) = mv_scope {
                             let other = if let Some(peer) = &scope.peer {
                                 let peer_table = connector
@@ -535,7 +539,7 @@ async fn alter_table_metadata(
                     }
                     _ => unreachable!("table metadata preparation requires an alteration"),
                 };
-                let frozen = crate::commit::staging::freeze_existing_change(
+                let frozen = crate::commit::staging::freeze_observed_change(
                     loaded.table.identifier().clone(),
                     "main",
                     metadata,
@@ -549,8 +553,8 @@ async fn alter_table_metadata(
                     ),
                     change,
                     &request.context,
-                )
-                .map_err(|error| invalid(error.to_string()))?;
+                    loaded.glue.clone(),
+                )?;
                 let external = evidence(
                     connector,
                     request.operation_id,

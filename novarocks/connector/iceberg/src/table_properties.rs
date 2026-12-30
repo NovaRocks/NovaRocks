@@ -33,6 +33,28 @@ pub(crate) use display::{
     table_definition_properties,
 };
 pub use projection::project_partial_raw_table_property;
+
+/// ALTER TABLE resolves these three optional catalog defaults as required
+/// values. Managed storage projections can still express an actual removal.
+pub(crate) fn validate_commit_property_reset(
+    name: &str,
+    change: &novarocks_connector_types::DdlPropertyChange,
+) -> Result<(), ConnectorError> {
+    if matches!(
+        change,
+        novarocks_connector_types::DdlPropertyChange::Reset(DdlPropertyValue::Null)
+    ) && matches!(
+        name,
+        "max_commit_retry" | "max_previous_versions" | "delete_after_commit_enabled"
+    ) {
+        return Err(
+            novarocks_connector_types::InvalidTableProperty::from_property_error(invalid(format!(
+                "Iceberg {name} requires a catalog default"
+            ))),
+        );
+    }
+    Ok(())
+}
 pub(crate) use projection::project_raw_table_property_set;
 
 mod partitioning_evolution;

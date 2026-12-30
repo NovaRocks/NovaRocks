@@ -113,10 +113,17 @@ impl GlueClient {
             .map_err(|error| {
                 TableLoadError::Target(crate::catalog::error::map_read_error(&error))
             })?;
-        Ok(IcebergLoadedTable::new(
-            physical,
-            IcebergAccessDelegation::static_binding(),
-        ))
+        let mut loaded =
+            IcebergLoadedTable::new(physical, IcebergAccessDelegation::static_binding());
+        loaded.glue = Some(Arc::new(super::GlueBaseline {
+            version: record.version_id().map(str::to_owned),
+            owner: record.owner().map(str::to_owned),
+            location: record
+                .storage_descriptor()
+                .and_then(|sd| sd.location())
+                .map(str::to_owned),
+        }));
+        Ok(loaded)
     }
 }
 

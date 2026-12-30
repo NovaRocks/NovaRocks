@@ -150,6 +150,7 @@
 | [`concat_ws`](strings.md#concat_ws) | scalar | `varchar, array(varchar)` | `varchar` |
 | [`concat_ws`](strings.md#concat_ws) | scalar | `varchar, varchar, varchar...` | `varchar` |
 | [`contains`](collections.md#contains) | scalar | `array(T), T` | `boolean` |
+| [`contains`](collections.md#contains) | scalar | `varchar, ipaddress` | `boolean` |
 | [`contains_sequence`](collections.md#contains_sequence) | scalar | `array(T), array(T)` | `boolean` |
 | [`corr`](statistics.md#corr) | aggregate | `double, double` | `double` |
 | [`corr`](statistics.md#corr) | aggregate | `real, real` | `real` |

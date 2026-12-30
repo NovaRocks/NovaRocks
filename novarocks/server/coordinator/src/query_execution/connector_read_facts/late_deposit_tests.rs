@@ -150,6 +150,37 @@ impl TypedConnectorReadRuntime for LateConnector {
     }
 }
 impl TypedConnectorReadMetadata for LateConnector {
+    fn apply_relation(
+        &self,
+        _: &ConnectorSession,
+        inputs: &[novarocks_connector_types::relation::RelationInput<
+            '_,
+            Self::Table,
+            Self::Column,
+        >],
+        proposal: &novarocks_connector_types::relation::RelationProposal,
+    ) -> Result<
+        Option<novarocks_connector_types::relation::AppliedRelation<Self::Table, Self::Column>>,
+        ConnectorError,
+    > {
+        use novarocks_connector_types::relation::*;
+        let [input] = inputs else {
+            panic!("expected one input")
+        };
+        let RelationOperation::Limit(limit) = proposal.operation else {
+            return Ok(None);
+        };
+        assert_eq!(input.columns.len(), 1);
+        Ok(Some(AppliedRelation {
+            table: input.table.clone(),
+            // A second offer deliberately omits the column handle.
+            columns: if limit == 1 { vec![LateColumn] } else { vec![] },
+            types: input.types.to_vec(),
+            guarantee: RelationGuarantee::Limit { guaranteed: true },
+            estimate: RelationEstimate::default(),
+        }))
+    }
+
     type PreparedSourceRead = (ConnectorReadSourceSelection, ConnectorTableObjectId);
 
     fn prepare_source_read<'a>(
@@ -696,27 +727,33 @@ impl ConnectorReadWireEncoder for LateEncoder {
 
 #[test]
 fn actual_connector_freeze_keeps_local_backing_and_rejects_a_closed_plan_deposit() {
-    original_connector_completion_fixture(false, None);
+    original_connector_completion_fixture(false, None, false);
 }
 
 #[test]
 fn actual_connector_panic_reaches_completion_health_and_only_fixture_disposition_releases_it() {
-    original_connector_completion_fixture(true, None);
+    original_connector_completion_fixture(true, None, false);
 }
 
 #[test]
 fn statistics_plan_failure_returns_real_access_before_cpu_input_retirement() {
-    original_connector_completion_fixture(false, Some(false));
+    original_connector_completion_fixture(false, Some(false), false);
 }
 
 #[test]
 fn statistics_plan_cancel_returns_real_access_before_connector_close() {
-    original_connector_completion_fixture(false, Some(true));
+    original_connector_completion_fixture(false, Some(true), false);
+}
+
+#[test]
+fn selected_relation_is_opened_and_frozen_once_through_original_creator() {
+    original_connector_completion_fixture(false, None, true);
 }
 
 fn original_connector_completion_fixture(
     panic_after_release: bool,
     statistics_cancel: Option<bool>,
+    use_relation: bool,
 ) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -916,6 +953,74 @@ fn original_connector_completion_fixture(
         None,
     )
     .unwrap();
+    let need = if use_relation {
+        use novarocks_connector_types::relation::*;
+        use novarocks_sql::compiler::{
+            ConnectorRelationNeed, RelationRequest, fixtures::select_relation_for_read,
+        };
+        let selected = select_relation_for_read(need.clone(), 2);
+        let id = selected.selected_relation().unwrap();
+        let requests = [
+            ConnectorRelationNeed {
+                id: need.id(),
+                request: RelationRequest::Base {
+                    read: Box::new(need.clone()),
+                    estimate: RelationEstimate::default(),
+                },
+            },
+            ConnectorRelationNeed {
+                id,
+                request: RelationRequest::Apply {
+                    inputs: vec![need.id()],
+                    proposal: RelationProposal {
+                        outputs: vec![need.columns()[0].engine_type().clone()],
+                        operation: RelationOperation::Limit(1),
+                        output_estimate: RelationEstimate::default(),
+                    },
+                },
+            },
+        ];
+        let facts = runtime
+            .block_on(port.resolve_connector_relations(&requests))
+            .unwrap();
+        assert!(matches!(
+            facts[1].guarantee,
+            Some(RelationGuarantee::Limit { guaranteed: true })
+        ));
+        for missing in [true, false] {
+            let bad = ConnectorRelationNeed {
+                id: select_relation_for_read(need.clone(), 3)
+                    .selected_relation()
+                    .unwrap(),
+                request: RelationRequest::Apply {
+                    inputs: vec![need.id()],
+                    proposal: RelationProposal {
+                        outputs: if missing {
+                            vec![need.columns()[0].engine_type().clone()]
+                        } else {
+                            vec![novarocks_physical_plan::ValueType::new(
+                                arrow::datatypes::DataType::Int64,
+                                true,
+                            )]
+                        },
+                        operation: RelationOperation::Limit(if missing { 2 } else { 1 }),
+                        output_estimate: RelationEstimate::default(),
+                    },
+                },
+            };
+            let error = runtime
+                .block_on(port.resolve_connector_relations(&[bad]))
+                .unwrap_err();
+            assert!(
+                error.contains("invalid connector relation result"),
+                "{error}"
+            );
+        }
+        assert_eq!(connector.freezes.load(Ordering::Acquire), 0);
+        selected
+    } else {
+        need
+    };
     let delivered = Arc::new(AtomicBool::new(false));
     let published = delivered.clone();
     // Only this future owns the real plan sink; its destruction closes deposits.

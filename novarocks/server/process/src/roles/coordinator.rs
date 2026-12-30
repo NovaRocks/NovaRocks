@@ -30,6 +30,7 @@ use tokio::runtime::Handle;
 
 #[derive(Clone)]
 pub struct CoordinatorRoleConfig {
+    pub(crate) disk: Option<std::sync::Arc<novarocks_fs::file_system_cache::disk::DiskStore>>,
     pub application: CoordinatorApplicationOpenConfig,
     pub management: CoordinatorManagementConfig,
     pub serving: CoordinatorServingConfig,
@@ -68,8 +69,15 @@ pub(crate) async fn run_until_shutdown(
     let mut role = shutdown.clone();
     events.observe_coordinator(&mut role, owner.host.termination().clone());
     let shutdown = &role;
+    let disk = owner.config.disk.clone();
+    let stop_cache = || {
+        if let Some(store) = &disk {
+            store.stop();
+        }
+    };
     let cleanup_timeout = owner.config.serving.coordinator_cleanup_timeout;
     let cleanup = |host: &mut CoordinatorApplicationHost, failed: bool| {
+        stop_cache();
         host.begin_final_stop(
             shutdown,
             std::time::Instant::now() + cleanup_timeout,
@@ -181,6 +189,7 @@ pub(crate) async fn run_until_shutdown(
         owner.management.as_mut().unwrap(),
     )
     .await;
+    stop_cache();
     owner
         .management
         .as_ref()

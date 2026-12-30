@@ -62,13 +62,13 @@ impl Scenario for AggregateResetColdRecovery {
         let rest = ManagedMvRestFixture::start_with_selected_storage(root, deadline)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), root, "l3-cold-a")?;
         let objects = rest.object_proxy()?;
-        let mut launch = rest.static_launch_with_s3(
+        let launch = rest.static_launch_with_properties(
             &root.join("l3-catalog-snapshot"),
             MvExternallyTriggeredRefresh::CATALOG,
             proxy.entry.uri(),
             objects.endpoint(),
+            source_read_properties(),
         )?;
-        disable_observation_caches(&mut launch);
         *self.fixture.lock().unwrap() = Some((rest, proxy, objects));
         Ok(launch)
     }

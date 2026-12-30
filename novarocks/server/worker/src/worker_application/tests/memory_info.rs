@@ -461,7 +461,7 @@ async fn real_control_reads_allow_abort_receipts_and_installed_root_progress() {
             .unwrap();
     let manager =
         Arc::new(novarocks_memory::LocalMemoryManager::from_worker_layout(layout).unwrap());
-    let pressure = crate::worker_metrics::WorkerPressureObservation::new(layout, None);
+    let pressure = crate::worker_metrics::WorkerPressureObservation::new(layout);
     let (host, metrics_port) = prepare_memory_worker(|config| {
         config.catalog_deployment = Some(super::super::BackendCatalogDeployment::Static(vec![]));
         config.local_memory = manager.clone();
@@ -620,7 +620,6 @@ async fn real_control_reads_allow_abort_receipts_and_installed_root_progress() {
             accounted_bytes: Some(0),
             residual_bytes: Some(0),
             outstanding_growth_bytes: Some(0),
-            cache_tagged_bytes: Some(0),
         };
         let now = std::time::Instant::now();
         let decision = novarocks_memory::pressure::decide(

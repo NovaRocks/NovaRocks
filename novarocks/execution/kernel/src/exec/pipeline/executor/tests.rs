@@ -80,14 +80,12 @@ fn test_runtime_state() -> Arc<RuntimeState> {
         None,
         None,
         None,
-        None,
         Some(test_execution_runtime()),
     ))
 }
 
 fn test_runtime_state_with_construction_owner(_label: &'static str) -> Arc<RuntimeState> {
     Arc::new(RuntimeState::for_local_execution(
-        None,
         None,
         None,
         None,
@@ -304,7 +302,6 @@ fn check_deferred_initial_failure(refuse: bool) {
     let owner = crate::runtime::task_control::test_support::DeferredOwner::new();
     let control = Arc::new(owner.view(TaskFailurePhase::Execution));
     let runtime_state = Arc::new(RuntimeState::new(
-        None,
         None,
         None,
         None,
@@ -954,7 +951,6 @@ fn cancelled_sleep_physically_joins_before_the_next_single_thread_pipeline() {
             None,
             None,
             None,
-            None,
             Some(Arc::clone(&runtime)),
             Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
         ));
@@ -1214,7 +1210,6 @@ fn assert_query_deadline_wakes_driver(replay: bool, carries_session_run_time: bo
         None,
         None,
         None,
-        None,
     ));
     let observable = Arc::new(Observable::new());
     let ready = Arc::new(AtomicBool::new(false));
@@ -1295,7 +1290,6 @@ fn assert_query_deadline_wakes_driver(replay: bool, carries_session_run_time: bo
 fn driver_panic_is_a_local_error_and_does_not_cancel_the_query() {
     let query_id = QueryId::new(92_001, 92_002);
     let runtime_state = Arc::new(RuntimeState::for_local_execution(
-        None,
         None,
         Some(query_id),
         None,

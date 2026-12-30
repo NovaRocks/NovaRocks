@@ -196,6 +196,7 @@ impl PublicationPreparer for CreatePublisher {
     ) -> crate::iceberg::Result<StagingBase> {
         attempt.check_active()?;
         Ok(StagingBase::Create {
+            native: self.prepared.staged.source == StageSource::Native,
             staged: StagedCreateIdentity::new(
                 OperationToken::from_mutation(self.operation_id),
                 Arc::new(self.prepared.staged.table.metadata().clone()),
@@ -283,8 +284,8 @@ impl PublicationPreparer for CreatePublisher {
         preparation: ConnectorRequestContext,
     ) -> PreparationResult<PreparedPublication> {
         preparation.check_active()?;
-        let expectation =
-            publication_expectation(&self.prepared, request.ref_snapshot_after("main"));
+        let expectation = (self.prepared.staged.source == StageSource::Rest)
+            .then(|| publication_expectation(&self.prepared, request.ref_snapshot_after("main")));
         self.adapter
             .runtime
             .novarocks_catalog()
@@ -293,7 +294,7 @@ impl PublicationPreparer for CreatePublisher {
                 crate::catalog::admission::CatalogOperation::CreateTable(
                     crate::catalog::CatalogCreateIntent::CreateTableAsSelect,
                 ),
-                Some(expectation),
+                expectation,
                 descriptor,
                 generation,
                 preparation,
@@ -426,6 +427,10 @@ pub(super) fn record_observed_publication(
         .entry_descriptor(entry)
         .ok_or_else(|| invalid("Staged publication final request is unavailable"))?;
     let observation = match &descriptor.attribution {
+        AttributionPlan::Glue(_) => descriptor
+            .attribution
+            .observe_glue(table.metadata(), table.metadata_location())
+            .ok_or_else(|| invalid("Observed Glue table has a different create identity"))?,
         AttributionPlan::Property { key, .. } => {
             let value =
                 table.metadata().properties().get(key).ok_or_else(|| {
@@ -662,7 +667,8 @@ mod tests {
                 final_publication: None,
                 publication_id,
                 handle_digest: [9; 32],
-                staged: RestStagedTableCreate {
+                staged: StagedTableCreate {
+                    source: StageSource::Rest,
                     table,
                     initialization_updates,
                     publication_updates: vec![TableUpdate::SetProperties {
@@ -1386,8 +1392,17 @@ mod tests {
     fn canonical_create_preserves_authority_documents_and_actual_empty_snapshot_shape() {
         let executor = tokio::runtime::Runtime::new().unwrap();
         executor.block_on(async {
-            for with_data in [false, true] {
+            for (source, with_data) in [
+                (StageSource::Rest, false),
+                (StageSource::Rest, true),
+                (StageSource::Native, false),
+                (StageSource::Native, true),
+            ] {
                 let mut fixture = Fixture::new(with_data);
+                if source == StageSource::Native {
+                    fixture.prepared.staged.source = source;
+                    fixture.prepared.staged.publication_updates.clear();
+                }
                 let operation_id = fixture.prepared.operation_id();
                 let original = fixture.prepared.staged.table.metadata().clone();
                 let seal = Arc::clone(&fixture.prepared.write.as_ref().unwrap().seal);
@@ -1455,6 +1470,50 @@ mod tests {
                 );
                 let snapshot_id = snapshot.snapshot_id();
                 let request = engine.freeze().unwrap();
+                if source == StageSource::Native {
+                    let (metadata, location) = request.create_metadata.as_ref().unwrap();
+                    assert!(
+                        location.starts_with(&format!("{}/metadata/00000-", original.location()))
+                    );
+                    assert_eq!(metadata.uuid(), original.uuid());
+                    assert!(!metadata.properties().contains_key(CTAS_OPERATION_MARKER));
+                    assert!(metadata.metadata_log().is_empty());
+                    assert_eq!(metadata.snapshots().len(), 1);
+                    assert_eq!(metadata.history().len(), 1);
+                    assert_eq!(metadata.history()[0].snapshot_id, snapshot_id);
+                    let current = metadata.snapshot_for_ref("main").unwrap();
+                    assert_eq!(current.snapshot_id(), snapshot_id);
+                    assert_eq!(current.parent_snapshot_id(), None);
+                    let list =
+                        crate::manifest::load_manifest_list(current, attempt.file_io(), metadata)
+                            .await
+                            .unwrap();
+                    assert_eq!(list.entries().len(), usize::from(with_data));
+                    if with_data {
+                        let manifest = crate::manifest::source::ManifestSource::pending(
+                            snapshot_id,
+                            &list.entries()[0],
+                        )
+                        .load_sized(attempt.file_io())
+                        .await
+                        .unwrap();
+                        assert_eq!(manifest.entries().len(), 1);
+                        let file = manifest.entries()[0].data_file();
+                        assert_eq!(file.record_count(), 3);
+                        assert_eq!(
+                            file.file_path(),
+                            format!("file://{}", fixture.data_path().display())
+                        );
+                    }
+                    assert!(publication_matches(
+                        &fixture.prepared.staged.table,
+                        operation_id,
+                        &fixture.prepared,
+                        Some(snapshot_id),
+                    ));
+                } else {
+                    assert!(request.create_metadata.is_none());
+                }
                 assert_eq!(
                     request.requirements(),
                     &[crate::iceberg::TableRequirement::NotExist]

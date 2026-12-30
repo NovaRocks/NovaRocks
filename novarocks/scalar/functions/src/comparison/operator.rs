@@ -309,6 +309,7 @@ pub(crate) fn comparison_recipe(
     } else if operator.is_null_safe_comparison() {
         use DataType::*;
         if left.value_type().temporal().is_none()
+            && left.logical_type() != ValueLogicalType::IpAddress
             && !matches!(
                 left.data_type(),
                 Null | Boolean

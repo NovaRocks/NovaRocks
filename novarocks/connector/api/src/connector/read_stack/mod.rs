@@ -56,9 +56,9 @@ pub use mv_target_selection::{
     MAX_MV_TARGET_PARTITION_VALUE_BYTES,
 };
 pub use page_source::{
-    ConnectorDataCacheOptions, ConnectorPageSourceProviderOptions, ConnectorPreparationControl,
-    ConnectorPreparationProgress, ConnectorPreparationStart, ConnectorPreparedPageSource,
-    PageOutputCustody, PageSourceFileMetrics, PageSourceMetrics, SourcePage,
+    ConnectorPreparationControl, ConnectorPreparationProgress, ConnectorPreparationStart,
+    ConnectorPreparedPageSource, PageOutputCustody, PageSourceFileMetrics, PageSourceMetrics,
+    SourcePage,
 };
 pub use page_stream::{
     ConnectorPageStream, ConnectorTurn, ConnectorTurnPort, Cooperate, FileReaderFirstBatch,

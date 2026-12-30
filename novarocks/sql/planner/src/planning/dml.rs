@@ -1160,13 +1160,8 @@ pub fn begin_final_ctas_connector_write_plan(
         &effects,
         control,
     )?;
-    let (physical, needs, system_needs) = crate::compiler::collect_connector_inputs(
-        physical,
-        0,
-        settings.connector_static_predicate_pushdown_enabled(),
-        true,
-        &effects,
-    )?;
+    let (physical, needs, system_needs) =
+        crate::compiler::collect_connector_inputs(physical, 0, settings, true, &effects)?;
     Ok((
         DmlWriteCompletion {
             pipeline_dop,
@@ -1583,12 +1578,8 @@ pub(crate) fn begin_final_change_stream_producer_with_scope(
         &effects,
         control,
     )?;
-    let (physical, needs) = crate::compiler::collect_connector_needs(
-        physical,
-        0,
-        settings.connector_static_predicate_pushdown_enabled(),
-        &effects,
-    )?;
+    let (physical, needs) =
+        crate::compiler::collect_connector_needs(physical, 0, &settings, &effects)?;
     let required_repair_scope = required_repair_scope
         .as_ref()
         .map(|claim| claim.validate(&physical, control))

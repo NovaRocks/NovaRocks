@@ -76,11 +76,7 @@ pub(crate) fn read_decoder_ranges(
     let mut output = vec![None; ranges.len()];
     for group in groups {
         let length = group_length(&group)?;
-        let bytes = if is_exact(&group, ranges) {
-            reader.read_bytes(group.range.start, length)?
-        } else {
-            reader.read_backing_bytes(group.range.start, length)?
-        };
+        let bytes = reader.read_bytes(group.range.start, length)?;
         fill_group(&mut output, ranges, &group, &bytes)?;
     }
     filled(output)
@@ -108,13 +104,7 @@ async fn read_buffered_ranges(
     let fetched: Vec<(CoalescedRange, Bytes)> =
         stream::iter(groups.into_iter().map(|group| async move {
             let length = group_length(&group)?;
-            let bytes = if is_exact(&group, ranges) {
-                reader.read_bytes_async(group.range.start, length).await?
-            } else {
-                reader
-                    .read_backing_bytes_async(group.range.start, length)
-                    .await?
-            };
+            let bytes = reader.read_bytes_async(group.range.start, length).await?;
             Ok::<_, FileError>((group, bytes))
         }))
         .buffered(concurrency.get())
@@ -134,12 +124,6 @@ fn group_length(group: &CoalescedRange) -> FileResult<usize> {
             "decoder input range is too large",
         )
     })
-}
-
-/// A group serving exactly one decoder range may fill the exact-range cache;
-/// a merged backing must not.
-fn is_exact(group: &CoalescedRange, ranges: &[Range<u64>]) -> bool {
-    group.requests.len() == 1 && ranges[group.requests[0]] == group.range
 }
 
 fn fill_group(

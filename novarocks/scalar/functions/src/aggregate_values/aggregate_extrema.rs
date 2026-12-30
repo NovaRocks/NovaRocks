@@ -43,7 +43,7 @@ pub enum ExtremaValue {
     F64(f64),
     I128(i128),
     I256(i256),
-    Uuid([u8; 16]),
+    Bytes16([u8; 16]),
     Temporal(TemporalValue),
 }
 pub fn class(array: &dyn Array, binding: &FunctionValueType) -> bool {
@@ -151,7 +151,9 @@ pub fn read(
                 .map_err(|_| internal("MIN/MAX fixed byte value width differs"))?;
             match binding.logical_type() {
                 ValueLogicalType::LargeInt => ExtremaValue::I128(i128::from_be_bytes(bytes)),
-                ValueLogicalType::Uuid => ExtremaValue::Uuid(bytes),
+                ValueLogicalType::Uuid | ValueLogicalType::IpAddress => {
+                    ExtremaValue::Bytes16(bytes)
+                }
                 _ => {
                     return Err(internal(
                         "MIN/MAX fixed byte carrier has no supported domain",
@@ -184,7 +186,7 @@ pub fn compare_extrema(
         }
         (ExtremaValue::I128(a), ExtremaValue::I128(b)) => b.cmp(&a),
         (ExtremaValue::I256(a), ExtremaValue::I256(b)) => b.cmp(&a),
-        (ExtremaValue::Uuid(a), ExtremaValue::Uuid(b)) => b.cmp(&a),
+        (ExtremaValue::Bytes16(a), ExtremaValue::Bytes16(b)) => b.cmp(&a),
         (ExtremaValue::Temporal(a), ExtremaValue::Temporal(b)) => {
             let declaration =
                 temporal.ok_or_else(|| internal("MIN/MAX temporal state has no declaration"))?;
@@ -456,7 +458,10 @@ fn build_fixed_bytes<'a, I: ExactSizeIterator<Item = &'a Option<ExtremaValue>>>(
         let bytes = if let Some(value) = state {
             let bytes = match (domain, value) {
                 (ValueLogicalType::LargeInt, ExtremaValue::I128(value)) => value.to_be_bytes(),
-                (ValueLogicalType::Uuid, ExtremaValue::Uuid(value)) => *value,
+                (
+                    ValueLogicalType::Uuid | ValueLogicalType::IpAddress,
+                    ExtremaValue::Bytes16(value),
+                ) => *value,
                 _ => {
                     return Err(internal(
                         "MIN/MAX fixed byte state differs from exact output",

@@ -31,7 +31,6 @@ use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::CrossProcessConfigOverlay;
 use novarocks_cluster_harness::delayed_s3::{DelayedS3Config, DelayedS3Proxy};
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
-use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -193,7 +192,9 @@ pub(super) fn delete_catalogs(
     catalogs: impl IntoIterator<Item = (&'static str, BTreeMap<String, String>)>,
 ) -> Result<ScenarioLaunchConfig> {
     let mut config_overlay = CrossProcessConfigOverlay::default();
-    set_page_cache(&mut config_overlay, cache);
+    if cache {
+        super::connector::apply_reader_cache(root, &mut config_overlay)?;
+    }
     let identity = rest.static_s3_identity();
     let mut child = connector_reader_environment();
     for role in [&mut child.fe, &mut child.be] {
@@ -208,7 +209,10 @@ pub(super) fn delete_catalogs(
     let endpoints = rest.endpoints();
     let definitions = catalogs
         .into_iter()
-        .map(|(name, properties)| {
+        .map(|(name, mut properties)| {
+            if cache {
+                properties.insert("fs.cache.enabled".into(), "true".into());
+            }
             role_local_rest_catalog(
                 name,
                 &endpoints.rest_uri,
@@ -227,14 +231,6 @@ pub(super) fn table_name(raw: &str) -> Result<String> {
     let parts: Vec<_> = raw.split('.').collect();
     ensure!(parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')), "fixture table must contain three exact identifiers");
     Ok(format!("{CATALOG}.{}.{}", parts[1], parts[2]))
-}
-pub(super) fn set_page_cache(overlay: &mut CrossProcessConfigOverlay, enabled: bool) {
-    overlay.set(
-        RoleTarget::AllBe,
-        RoleFile::Sidecar,
-        "novarocks.runtime.cache.page-cache-capacity",
-        if enabled { "67108864" } else { "0" },
-    );
 }
 type ExpectedRow = (Option<i64>, Option<i64>, Option<String>);
 
@@ -461,7 +457,6 @@ impl Scenario for IcebergDeleteApplicability {
         let mut connection =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
         require_preconfigured_catalog(&mut connection, CATALOG, context.deadline())?;
-        connection.execute("SET SESSION novarocks_enable_scan_datacache = false")?;
         let mut observations = Vec::new();
         for case in input.corpus.value["cases"]
             .as_array()

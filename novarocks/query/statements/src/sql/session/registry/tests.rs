@@ -164,6 +164,66 @@ fn strict_header_values_reject_incomplete_numbers_and_overflow() {
 }
 
 #[test]
+fn connector_pushdown_does_not_disable_local_filtering() {
+    use crate::session_effects::SessionEffects;
+    let registry = registry();
+    let mut state = registry.new_session_sql_state();
+    let baseline = state.optimizer_settings.clone();
+    for (entry, updated) in assign_through_every_entry(
+        &registry,
+        &state,
+        "allow_pushdown_into_connectors",
+        &SessionPropertyValue::Boolean(false),
+    ) {
+        let updated = updated.unwrap();
+        assert!(
+            !updated.optimizer_settings.connector_pushdown_enabled(),
+            "{entry}"
+        );
+        assert_eq!(state.optimizer_settings, baseline);
+    }
+    assert_eq!(baseline.allow_pushdown_into_connectors, Some(true));
+    for enabled in [false, true] {
+        state
+            .apply_session_property_text(
+                &registry,
+                "allow_pushdown_into_connectors",
+                &enabled.to_string(),
+            )
+            .unwrap();
+        let settings = &state.optimizer_settings;
+        assert_eq!(settings.connector_pushdown_enabled(), enabled);
+        assert_eq!(
+            settings.connector_static_predicate_pushdown_enabled(),
+            enabled
+        );
+        assert_eq!(
+            settings.enable_global_runtime_filter,
+            baseline.enable_global_runtime_filter
+        );
+    }
+    assert_eq!(state.optimizer_settings, baseline);
+    state
+        .apply_session_property_text(&registry, "allow_pushdown_into_connectors", "false")
+        .unwrap();
+    let parsed = novarocks_sql_parser::parser::parse_query(
+        "WITH SESSION allow_pushdown_into_connectors = false SELECT 1",
+    )
+    .unwrap();
+    let catalogs = NoCatalog {
+        calls: AtomicUsize::new(0),
+    };
+    let property = registry
+        .resolve_sql_property(&parsed.session_properties[0].name, &catalogs)
+        .unwrap();
+    state
+        .apply_effects(&SessionEffects::reset_property(property))
+        .unwrap();
+    assert_eq!(state.optimizer_settings, baseline);
+    assert!(state.property_inputs().raw_values().is_empty());
+}
+
+#[test]
 fn join_settings_use_applied_trino_defaults_and_hide_the_worker_estimate() {
     use novarocks_sql::compiler::{JoinDistributionType, JoinReorderingStrategy};
     let registry = registry();
@@ -2488,53 +2548,6 @@ fn explain_detail_keeps_the_session_default_and_rejects_other_values() {
                 "Expected NORMAL, VERBOSE, CONTRACT, LOGICAL, or LOGICAL_VERBOSE"
             )
     ));
-}
-
-#[test]
-fn file_cache_permissions_can_be_disabled_and_reset_independently() {
-    use crate::session_effects::SessionEffects;
-    let registry = registry();
-    let catalogs = NoCatalog {
-        calls: AtomicUsize::new(0),
-    };
-    let mut state = registry.new_session_sql_state();
-    for key in [
-        "novarocks_enable_scan_datacache",
-        "novarocks_enable_populate_datacache",
-    ] {
-        let row = registry
-            .visible_metadata(state.property_inputs(), &[])
-            .unwrap()
-            .into_iter()
-            .find(|row| row.name == key)
-            .unwrap();
-        assert_eq!(row.default.as_deref(), Some("true"));
-        assert_eq!(row.value.as_deref(), Some("true"));
-        state
-            .apply_session_property_text(&registry, key, "false")
-            .unwrap();
-        let settings = state.execution_settings();
-        assert_eq!(
-            settings.enable_scan_datacache(),
-            key != "novarocks_enable_scan_datacache"
-        );
-        assert_eq!(
-            settings.enable_populate_datacache(),
-            key != "novarocks_enable_populate_datacache"
-        );
-        let parsed = novarocks_sql_parser::parser::parse_query(&format!(
-            "WITH SESSION {key} = false SELECT 1"
-        ))
-        .unwrap();
-        let property = registry
-            .resolve_sql_property(&parsed.session_properties[0].name, &catalogs)
-            .unwrap();
-        state
-            .apply_effects(&SessionEffects::reset_property(property))
-            .unwrap();
-        assert!(state.execution_settings().enable_scan_datacache());
-        assert!(state.execution_settings().enable_populate_datacache());
-    }
 }
 
 #[tokio::test]

@@ -24,8 +24,8 @@ use super::*;
 fn prepare_plugins_and_catalogs(
     directory: &mut RoleDirectory,
 ) -> Result<PreparedCatalogDeployment> {
-    crate::deployment_config::prepare_role_plugins(directory)?;
-    prepare_role_catalogs(directory)
+    let plugins = crate::deployment_config::prepare_role_plugins(directory)?;
+    prepare_role_catalogs(directory, plugins.cache_managers.disk.is_some())
 }
 
 fn write(root: &Path, relative: &str, properties: &str) {
@@ -836,4 +836,68 @@ fn mysql_static_roles_resolve_credentials_locally_and_keep_catalog_versions_sepa
         panic!("expected static catalogs")
     };
     assert_eq!(next[&name].handle(), catalogs[&name].handle());
+}
+
+#[test]
+fn cache_manager_preview_reports_local_choices_capacity_and_automatic_memory() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(
+        root,
+        "role/disk.properties",
+        &format!(
+            "cache-manager.name=alluxio\nfs.cache.directories={}/pages\nfs.cache.max-disk-usage-percentages=1\n",
+            root.display()
+        ),
+    );
+    let rest = "connector.name=iceberg\niceberg.catalog.type=rest\niceberg.rest-catalog.uri=https://rest.example\n";
+    write(root, "role/catalog/archive.properties", rest);
+    write(
+        root,
+        "role/catalog/sales.properties",
+        &format!("{rest}fs.cache.enabled=true\n"),
+    );
+    for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
+        let mut directory = role_directory(
+            root,
+            role,
+            "cache-manager.config-files=etc/disk.properties\n",
+            true,
+            missing,
+        )
+        .unwrap();
+        prepare_plugins_and_catalogs(&mut directory).unwrap();
+        let report = directory.report_mut();
+        let choice = |catalog: &str| {
+            report
+                .catalog_properties
+                .iter()
+                .find(|row| row.catalog == catalog && row.property.property == FS_CACHE_ENABLED)
+                .unwrap()
+                .property
+                .description
+        };
+        assert!(choice("sales").contains("alluxio"));
+        assert!(choice("archive").contains(match role {
+            ClusterRole::Coordinator => "memory",
+            ClusterRole::Worker => "No file system cache manager",
+        }));
+        assert!(report.properties.iter().any(|row| {
+            row.property == "fs.cache.max-disk-usage-percentages"
+                && row.source.line == Some(3)
+                && matches!(&row.runtime, RuntimeState::Effective(value) if value.starts_with("1 (") && value.ends_with("B)"))
+        }));
+        for (key, value) in [
+            ("fs.cache.ttl", "7d"),
+            ("fs.cache.page-size", "1MB"),
+            ("cache-manager.name", "memory"),
+        ] {
+            assert!(report.properties.iter().any(|row| {
+                row.property == key
+                    && row.source.line.is_none()
+                    && row.runtime == RuntimeState::Effective(value.to_owned())
+            }));
+        }
+        assert!(!root.join("pages").exists());
+    }
 }

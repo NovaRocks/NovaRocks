@@ -171,7 +171,6 @@ fn exchange_park_and_wake_observe_the_same_actual_nonzero_generation_epoch() {
     let runtime = Arc::new(
         RuntimeState::new(
             None,
-            None,
             Some(identity.query_execution_id().query_id()),
             Some(key),
             None,
@@ -383,7 +382,6 @@ fn assert_owner_stop_only_wakes_parked_driver(
     use crate::runtime::task_control::TaskConclusionProposal;
     use novarocks_execution_types::{AbortCause, TaskFailurePhase};
     let state = Arc::new(RuntimeState::new(
-        None,
         None,
         None,
         None,
@@ -1856,7 +1854,6 @@ fn a_parked_driver_is_counted_once_by_what_it_waits_for() {
     let view = Arc::new(owner.view(novarocks_execution_types::TaskFailurePhase::Execution));
     let task_key = Some((61, 62));
     let runtime = Arc::new(RuntimeState::new(
-        None,
         None,
         None,
         None,

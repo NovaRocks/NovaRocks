@@ -121,3 +121,14 @@ System 场景中核对。输入规模只用于构造候选数据，不能证明�
 UTC 负时间样本由 FS 语料的 `stripes.py` 写一行，LONG 的 RLEv1 字面值为 11，
 TIMESTAMP 的秒为 −1420070400，纳秒编码为 10。写入分区日 −1，原始界限为 −999999 微秒。
 与 Trino 484 一样，原点秒加 1000 纳秒会读作正 1 微秒。
+
+### 嵌套字段演进
+
+显式案例 `spark_rest_minio_orc_nested` 使用 `--mode orc-nested`。在 Spark 会话中用
+Iceberg Java 写者保留三次追加的文件、清单和快照。最早的 ORC 含一个有效买家和一个
+NULL 买家。下一代改名、提升 code、增加 tier，按 buyer.city 分区。新 ORC 省去 city
+实列，值 CN 取自对应的 identity 槽。最后追加包含 city 的 Parquet。回执核对各代的
+物理 schema、分区源 ID 和原始父有效位。历史查询使用 original 标签并只取当时已有的字段。
+
+默认 System 场景 `connector/iceberg-complex-defaults` 还覆盖 Java 无法创建的结构初值
+和 DATE 演进。原始声明和文件摘要在 `tests/system-test-runner/fixtures/iceberg-complex-defaults/buyers.json`。

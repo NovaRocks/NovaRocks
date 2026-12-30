@@ -241,13 +241,9 @@ fn split_layout_covers_the_unpruned_range_and_keeps_sizing_per_open() {
 
     let fixture = Fixture::from_path(directory, path);
     let request = fixture.request(FileFormat::Parquet(DICTIONARY), FileProjection::All, 8, 256);
-    let footer = inspect_parquet_metadata(
-        request.file.clone(),
-        None,
-        request.context.clone(),
-        DICTIONARY,
-    )
-    .unwrap();
+    let footer =
+        inspect_parquet_metadata(request.file.clone(), request.context.clone(), DICTIONARY)
+            .unwrap();
     let has_plain_data = |group: usize, column: usize| {
         footer
             .raw_metadata()
@@ -518,7 +514,7 @@ fn derived_policy_is_checked_and_reuses_the_exact_prepared_footer() {
         u64::MAX,
     );
     let inspect = |policy| {
-        inspect_parquet_metadata(fixture.file.clone(), None, request.context.clone(), policy)
+        inspect_parquet_metadata(fixture.file.clone(), request.context.clone(), policy)
             .expect("inspect standard schema")
     };
     let views = inspect(VIEWS);

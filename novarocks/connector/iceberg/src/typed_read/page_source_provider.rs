@@ -38,8 +38,8 @@ use novarocks_connector_api::connector::read_stack::{
 };
 use novarocks_connector_types::ConnectorError;
 use novarocks_fs::{
-    BoundFile, CacheOptions, DataCachePolicy, FileReadContext, FileReadRange, FileReaderOptions,
-    ParquetInterpretationPolicy, ParquetMetadataInspection, PreparedFileInput, ReaderSizing,
+    BoundFile, FileReadContext, FileReadRange, FileReaderOptions, ParquetInterpretationPolicy,
+    ParquetMetadataInspection, PreparedFileInput, ReaderSizing,
     inspect_parquet_metadata_from_prepared, parquet_footer_range,
 };
 
@@ -62,36 +62,10 @@ use super::preparation::{PlannedInput, SuccessorPreparationGroup};
 use super::runtime::IcebergReadExecution;
 use super::{IcebergReadSplit, IcebergRuntimeRelation};
 
-/// File and cache capabilities of the exact fragment scan binding.
-#[derive(Clone, Debug)]
+/// File reader settings of the exact fragment scan binding.
+#[derive(Clone, Debug, Default)]
 pub struct IcebergPageSourceProviderOptions {
     pub reader_options: FileReaderOptions,
-    /// Query-scoped external cache policy, converted from the neutral SPI
-    /// policy at the connector boundary.
-    pub cache_options: CacheOptions,
-}
-
-impl Default for IcebergPageSourceProviderOptions {
-    fn default() -> Self {
-        Self {
-            reader_options: FileReaderOptions::default(),
-            cache_options: disabled_external_cache_options(),
-        }
-    }
-}
-
-pub(crate) fn disabled_external_cache_options() -> CacheOptions {
-    CacheOptions {
-        enable_scan_datacache: false,
-        enable_populate_datacache: false,
-        enable_datacache_async_populate_mode: false,
-        enable_datacache_io_adaptor: false,
-        enable_cache_select: false,
-        datacache_evict_probability: 100,
-        datacache_priority: 0,
-        datacache_ttl_seconds: 0,
-        datacache_sharing_work_period: None,
-    }
 }
 
 /// One BE fragment instance and scan node's Iceberg reader factory.
@@ -211,11 +185,12 @@ impl IcebergPreparedPageSource {
             columns: &self.columns,
             delete_mode: &super::delete_manager::DeleteEvaluationMode::ExcludeDeleted,
             footer,
-            access_binding: &self.access_binding,
+            file: self
+                .bound_file
+                .as_ref()
+                .expect("verified file binding")
+                .clone(),
             context: self.context.clone(),
-            cache: Some(DataCachePolicy::external(
-                self.options.cache_options.clone(),
-            )),
             budget: self.sizing,
             reader_options: self.options.reader_options,
             parquet_policy: self.parquet_policy,
@@ -244,7 +219,7 @@ impl IcebergPreparedPageSource {
                 let table = self.table.clone();
                 let binding = self.access_binding.clone();
                 let footers = self.footers.clone();
-                let cache = DataCachePolicy::external(self.options.cache_options.clone());
+
                 let mut context = self.context.clone();
                 // Preparation is advanced by a synchronous host step. Yield
                 // back to it between chunks even for fully cached metadata.
@@ -255,10 +230,8 @@ impl IcebergPreparedPageSource {
                     let verified = relation.prepare_deletes(&split, &context).await?;
                     let size = u64::try_from(split.file_size())
                         .map_err(|_| invalid("negative iceberg file size"))?;
-                    let live = relation
-                        .live_file(&split)
-                        .filter(|_| cache.datacache_requested());
-                    let file = if live.is_some() && binding.has_file_cache() {
+                    let live = relation.live_file(&split);
+                    let file = if live.is_some() && binding.disk_enabled() {
                         // The host can poll preparation on a CPU thread without
                         // a Tokio reactor. Keep authorization and the managed
                         // metadata wait on the original file runtime. Dropping
@@ -522,17 +495,36 @@ impl IcebergPreparedPageSource {
         if let Some(error) = self.failure.take() {
             return Err(error);
         }
-        let mut input = self.control.take_input();
-        match &mut self.phase {
-            FuturePreparationPhase::Tail { candidate, .. }
-            | FuturePreparationPhase::Footer { candidate, .. }
-            | FuturePreparationPhase::Data { candidate } => {
-                if let Some(ready) = candidate.take_ready()? {
-                    input = Some(ready);
+        // The last I/O can finish between the final advance and promotion.
+        // Parse a complete footer here. A short tail cannot serve as a data
+        // range and has not been consumed by the reader.
+        let phase = std::mem::replace(&mut self.phase, FuturePreparationPhase::Ready);
+        match phase {
+            FuturePreparationPhase::Tail {
+                file,
+                mut candidate,
+            }
+            | FuturePreparationPhase::Footer {
+                file,
+                mut candidate,
+            } => {
+                if let Some(input) = candidate.take_ready()? {
+                    let required = parquet_footer_range(&file, &input).map_err(map_file_error)?;
+                    if let FileReadRange::Bounded { offset, .. } = required
+                        && input.range().start <= offset
+                    {
+                        self.parse_prepared_footer(file, input)?;
+                    }
+                }
+            }
+            FuturePreparationPhase::Data { mut candidate } => {
+                if let Some(input) = candidate.take_ready()? {
+                    self.control.hold_input(input);
                 }
             }
             FuturePreparationPhase::Unstarted | FuturePreparationPhase::Ready => {}
         }
+        let input = self.control.take_input();
         let control = Arc::clone(&self.control) as Arc<dyn ConnectorPreparationControl>;
         let relation = IcebergReadRelation::of_table(&self.table, self.split.partition_spec_id())?;
         Ok(Promotion {
@@ -558,9 +550,6 @@ impl IcebergPreparedPageSource {
             footers: Arc::clone(&self.footers),
             access_binding: self.access_binding.clone(),
             context: self.context.clone(),
-            cache: Some(DataCachePolicy::external(
-                self.options.cache_options.clone(),
-            )),
             budget: self.sizing,
             reader_options: self.options.reader_options,
             parquet_policy: self.parquet_policy,
@@ -681,7 +670,6 @@ where
                 context: self.context.clone(),
                 options: IcebergPageSourceProviderOptions {
                     reader_options: settings.reader_options,
-                    ..self.options.clone()
                 },
                 parquet_policy: settings.parquet_policy,
                 sizing: settings.sizing,
@@ -731,9 +719,6 @@ where
                     footers: Arc::clone(&self.footers),
                     access_binding: self.access_binding.clone(),
                     context: self.context.clone(),
-                    cache: Some(DataCachePolicy::external(
-                        self.options.cache_options.clone(),
-                    )),
                     budget: settings.sizing,
                     reader_options: self.options.reader_options,
                     parquet_policy: settings.parquet_policy,
@@ -845,9 +830,6 @@ impl IcebergPageSourceProvider {
             footers: Arc::clone(&self.footers),
             access_binding: self.access_binding.clone(),
             context: self.context.clone(),
-            cache: Some(DataCachePolicy::external(
-                self.options.cache_options.clone(),
-            )),
             budget: settings.sizing,
             reader_options: settings.reader_options,
             parquet_policy: settings.parquet_policy,
@@ -874,9 +856,6 @@ impl IcebergPageSourceProvider {
             footers: Arc::clone(&self.footers),
             access_binding: self.access_binding.clone(),
             context: self.context.clone(),
-            cache: Some(DataCachePolicy::external(
-                self.options.cache_options.clone(),
-            )),
             budget: data_sizing(split.file_format(), settings.sizing),
             reader_options: settings.reader_options,
             parquet_policy: settings.parquet_policy,

@@ -25,6 +25,7 @@ mod intent;
 mod outcome;
 mod protocol;
 mod request;
+pub(crate) use request::GlueCommit;
 mod reuse;
 pub(crate) use request::{canonical_json, validate_document_expiry_update};
 pub use reuse::{

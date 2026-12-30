@@ -62,6 +62,7 @@ use novarocks_sql::compiler::ConnectorReadColumnNeed;
 /// plan, so they are kept from the moment the read stops being negotiable.
 #[derive(Clone)]
 pub struct FrozenReadEncoding {
+    pub allow_dynamic_filters: bool,
     /// Qualified display identity of the original admitted relation or table function.
     pub detail_relation: Option<Box<str>>,
     /// Each connector column this read projects, paired with how the request
@@ -278,7 +279,8 @@ fn author_read(
         encoding.remaining_expression.clone(),
         dynamic_filters,
     )
-    .map_err(|error| refused(error.to_string()))?;
+    .map_err(|error| refused(error.to_string()))?
+    .with_dynamic_filter_pushdown(encoding.allow_dynamic_filters);
 
     // The public facts are the connector's own: its static facts as it froze
     // them and the fields it published, re-addressed by assignment ordinal.

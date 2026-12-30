@@ -156,7 +156,7 @@ fn supports_source(source: &FunctionValueType) -> bool {
     let carrier = source.data_type();
     source.value_type().temporal().is_some()
         || match source.logical_type() {
-            ValueLogicalType::LargeInt | ValueLogicalType::Uuid => {
+            ValueLogicalType::LargeInt | ValueLogicalType::Uuid | ValueLogicalType::IpAddress => {
                 carrier == &DataType::FixedSizeBinary(16)
             }
             ValueLogicalType::Physical => {

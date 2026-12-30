@@ -23,7 +23,7 @@ fn measured_runtime() -> Arc<RuntimeState> {
     let owner = crate::runtime::task_control::test_support::Owner::new_measured();
     let view = owner.view(novarocks_execution_types::TaskFailurePhase::Execution);
     let control = Arc::new(RuntimeErrorState::for_task(Arc::new(view)));
-    Arc::new(RuntimeState::new(None, None, None, None, None, control))
+    Arc::new(RuntimeState::new(None, None, None, None, control))
 }
 
 fn runner(
