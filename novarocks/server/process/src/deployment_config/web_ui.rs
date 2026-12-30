@@ -136,12 +136,20 @@ fn mode(input: &mut RoleDirectory, sql_methods: &[Method]) -> Result<Mode, Diagn
             Some(Method::Insecure) => "insecure".into(),
             Some(Method::Jwt) => "jwt".into(),
             Some(Method::OAuth2) => "oauth2".into(),
-            _ => return Err(input.error(&input.source(FilePurpose::Server, TYPE),
-                DiagnosticKind::MissingValue, Some("No web UI authentication method"))),
-        }
+            _ => {
+                return Err(input.error(
+                    &input.source(FilePurpose::Server, TYPE),
+                    DiagnosticKind::MissingValue,
+                    Some("No web UI authentication method"),
+                ));
+            }
+        },
     };
     if let Some(value) = &explicit {
-        if !matches!(name.as_str(), "fixed" | "form" | "insecure" | "jwt" | "oauth2") {
+        if !matches!(
+            name.as_str(),
+            "fixed" | "form" | "insecure" | "jwt" | "oauth2"
+        ) {
             return Err(input.error(&value.source, DiagnosticKind::Unsupported(Impact::Security),
                 Some("Supported web UI authentication types are FORM, INSECURE, JWT, OAUTH2 and FIXED")));
         }

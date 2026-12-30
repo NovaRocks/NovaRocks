@@ -461,3 +461,35 @@ async fn missing_userinfo_principal_fails_at_issuance_only_when_refresh_is_enabl
     );
     assert!(poll(&app, &path).await.get("error").is_some());
 }
+
+#[tokio::test]
+async fn client_publication_survives_failed_browser_issuance_before_or_after_poll() {
+    for early in [true, false] {
+        let idp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("http://{}", idp.local_addr().unwrap());
+        let mut settings = settings(&issuer);
+        settings.refresh = Some(super::session::refresh_settings());
+        settings.userinfo_url = Some(Url::parse(&format!("{issuer}/info")).unwrap());
+        settings.scopes = vec!["email".into()];
+        let (login, _) = login(settings).await;
+        let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Accept);
+        let app = access.finish(login.routes(access, true, Some(|_,_,_,_| panic!("missing UI principal"))));
+        let (start, path) = endpoints(&login);
+        let params = redirect(&send(&app, request(&start), StatusCode::SEE_OTHER).await);
+        let callback = format!("/oauth2/callback?code=synthetic&state={}", params["state"]);
+        let serve = async {
+            grant(&idp,json!({"access_token":"opaque","token_type":"Bearer","expires_in":120})).await;
+            for _ in 0..2 {
+                reply(&idp,"/info",200,json!({"sub":"person","email":"alice"})).await;
+            }
+            let first = if early { Some(poll(&app,&path).await) } else { None };
+            reply(&idp,"/info",200,json!({"sub":"person"})).await;
+            first
+        };
+        let (page, first) = tokio::join!(send(&app, request(&callback), StatusCode::BAD_REQUEST), serve);
+        assert!(!page.headers().contains_key(header::SET_COOKIE));
+        let result = poll(&app,&path).await;
+        assert!(result["token"].is_string());
+        assert!(first.is_none_or(|value| value == result));
+    }
+}

@@ -66,7 +66,8 @@ fn public_base(origin: &PublicOrigin) -> Option<&str> {
 }
 
 /// The UI owns cookie layout. The callback owns exchange, publication and errors.
-pub type OAuth2CookieIssuer = fn(&HeaderMap, &str, Option<&str>, SystemTime) -> Option<Vec<HeaderValue>>;
+pub type OAuth2CookieIssuer =
+    fn(&HeaderMap, &str, Option<&str>, SystemTime) -> Option<Vec<HeaderValue>>;
 
 #[derive(Clone, Copy)]
 struct Destinations {
@@ -141,14 +142,29 @@ impl BrowserLogin {
         Ok(Some(header))
     }
 
-    pub(crate) fn routes(self: &Arc<Self>, access: HttpAccess, client: bool, ui: Option<OAuth2CookieIssuer>) -> Router {
+    pub(crate) fn routes(
+        self: &Arc<Self>,
+        access: HttpAccess,
+        client: bool,
+        ui: Option<OAuth2CookieIssuer>,
+    ) -> Router {
         let mut router = access.route(Router::new(), CALLBACK, AccessLevel::Public, get(callback));
         if client {
-            router = access.route(router, "/oauth2/token/initiate/:key", AccessLevel::Public, get(initiate));
-            router = access.route(router, "/oauth2/token/:id", AccessLevel::Public, get(token).delete(token));
+            router = access.route(
+                router,
+                "/oauth2/token/initiate/:key",
+                AccessLevel::Public,
+                get(initiate),
+            );
+            router = access.route(
+                router,
+                "/oauth2/token/:id",
+                AccessLevel::Public,
+                get(token).delete(token),
+            );
         }
         router
-            .layer(Extension(Destinations {client, ui}))
+            .layer(Extension(Destinations { client, ui }))
             .layer(axum::middleware::from_fn(protect))
             .with_state(self.clone())
     }
@@ -170,7 +186,9 @@ impl BrowserLogin {
         let Some(mut target) = self.provider.active.get()?.end_session.clone() else {
             return sensitive(landing.as_bytes());
         };
-        target.query_pairs_mut().append_pair("post_logout_redirect_uri", &landing);
+        target
+            .query_pairs_mut()
+            .append_pair("post_logout_redirect_uri", &landing);
         if let Some(id) = id {
             target.query_pairs_mut().append_pair("id_token_hint", id);
         }
@@ -223,11 +241,19 @@ impl BrowserLogin {
     }
 
     async fn complete(
-        &self, query: Callback, headers: &HeaderMap, base: &str, destinations: Destinations,
+        &self,
+        query: Callback,
+        headers: &HeaderMap,
+        base: &str,
+        destinations: Destinations,
     ) -> Option<Response> {
-        let claims = self.state.verified_claims(&query.state, SystemTime::now(), AUDIENCE)?;
+        let claims = self
+            .state
+            .verified_claims(&query.state, SystemTime::now(), AUDIENCE)?;
         let key = match (claims.get("handler_state"), claims.get("ui")) {
-            (Some(value), None) if destinations.client => Some(value.as_str().filter(|k| valid_hash(k))?),
+            (Some(value), None) if destinations.client => {
+                Some(value.as_str().filter(|k| valid_hash(k))?)
+            }
             (None, Some(serde_json::Value::Bool(true))) if destinations.ui.is_some() => None,
             _ => return None,
         };
@@ -238,9 +264,15 @@ impl BrowserLogin {
             return Some(Html(FAILURE_PAGE).into_response());
         }
         let exchange = async {
-            let nonce = if self.provider.oidc() { Some(read_nonce(headers)?) } else { None };
+            let nonce = if self.provider.oidc() {
+                Some(read_nonce(headers)?)
+            } else {
+                None
+            };
             let code = query.code.filter(|v| !v.is_empty())?;
-            self.provider.redeem(&code, &format!("{base}{CALLBACK}"), nonce.as_deref()).await
+            self.provider
+                .redeem(&code, &format!("{base}{CALLBACK}"), nonce.as_deref())
+                .await
         };
         let deliver = async {
             let authorization = exchange.await;
@@ -251,7 +283,9 @@ impl BrowserLogin {
                 };
                 let success = result.is_some();
                 self.results.publish(key, result.ok_or(FAILED));
-                if !success { return None; }
+                if !success {
+                    return None;
+                }
             }
             let auth = authorization?;
             let mut response = if key.is_some() {
@@ -262,7 +296,12 @@ impl BrowserLogin {
             // Never amend an already published poll, even when the UI issuance fails.
             if let Some(issue) = destinations.ui {
                 let (session, expires) = self.provider.issue(&auth.grant).await?;
-                let cookies = issue(headers, session.expose_secret(), auth.id.as_deref(), expires)?;
+                let cookies = issue(
+                    headers,
+                    session.expose_secret(),
+                    auth.id.as_deref(),
+                    expires,
+                )?;
                 for cookie in cookies {
                     response.headers_mut().append(header::SET_COOKIE, cookie);
                 }
@@ -349,9 +388,14 @@ async fn callback(
     query: Result<Query<Callback>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
     let mut response = match query {
-        Ok(Query(query)) => login.complete(query, &headers, &origin.base, destinations).await,
+        Ok(Query(query)) => {
+            login
+                .complete(query, &headers, &origin.base, destinations)
+                .await
+        }
         Err(_) => None,
-    }.unwrap_or_else(|| (StatusCode::BAD_REQUEST, Html(FAILURE_PAGE)).into_response());
+    }
+    .unwrap_or_else(|| (StatusCode::BAD_REQUEST, Html(FAILURE_PAGE)).into_response());
     if login.provider.oidc()
         && let Some(clear) = cookie(&origin.base, "", 0)
     {

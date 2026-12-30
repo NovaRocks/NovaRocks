@@ -132,7 +132,11 @@ impl Provider {
         Ok(grant)
     }
 
-    async fn exchange(&self, form: String, nonce: Option<&str>) -> Result<Authorization, ExchangeFailure> {
+    async fn exchange(
+        &self,
+        form: String,
+        nonce: Option<&str>,
+    ) -> Result<Authorization, ExchangeFailure> {
         use ExchangeFailure::{Rejected, Unavailable};
         let endpoints = self.active.get().ok_or(Unavailable)?;
         let settings = &self.settings;
@@ -198,9 +202,10 @@ impl Provider {
         Some(Authorization {
             id: if self.oidc() { response.id_token } else { None },
             grant: Grant {
-            access,
-            expires,
-            refresh: response.refresh_token.filter(|t| !t.is_empty()), },
+                access,
+                expires,
+                refresh: response.refresh_token.filter(|t| !t.is_empty()),
+            },
         })
     }
 }

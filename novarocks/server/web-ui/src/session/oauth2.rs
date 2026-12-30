@@ -51,7 +51,10 @@ pub(crate) fn issue(
     if token.is_empty() || id == Some("") {
         return None;
     }
-    let seconds = expires.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs();
+    let seconds = expires
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
     let expiry = OffsetDateTime::from_unix_timestamp(seconds.try_into().ok()?).ok()?;
     let mut nonce = [0; 16];
     SystemRandom::new().fill(&mut nonce).ok()?;
@@ -106,7 +109,9 @@ fn collect(
     }
     let mut encoded = String::new();
     for index in 0..count {
-        let part = present.get(&shard_name(base, index))?.strip_prefix(prefix)?;
+        let part = present
+            .get(&shard_name(base, index))?
+            .strip_prefix(prefix)?;
         if part.is_empty() {
             return None;
         }

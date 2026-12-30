@@ -80,7 +80,10 @@ impl PreparedWebUi {
     }
 
     pub fn oauth2(assets: Arc<AssetTable>) -> Self {
-        Self { assets, mode: LoginMode::OAuth2 }
+        Self {
+            assets,
+            mode: LoginMode::OAuth2,
+        }
     }
 
     pub fn uses_oauth2(&self) -> bool {

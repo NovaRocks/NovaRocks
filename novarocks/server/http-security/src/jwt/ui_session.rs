@@ -97,7 +97,10 @@ impl SignedClaimsKey {
     }
 
     pub(crate) fn verified_claims(
-        &self, token: &str, now: SystemTime, audience: &str,
+        &self,
+        token: &str,
+        now: SystemTime,
+        audience: &str,
     ) -> Option<serde_json::Map<String, serde_json::Value>> {
         let jws = Jws::parse(token)?;
         if !matches!(jws.header.alg, Algorithm::Hs256) {

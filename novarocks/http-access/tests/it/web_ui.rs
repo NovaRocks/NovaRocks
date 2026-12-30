@@ -51,7 +51,10 @@ impl WebUiViewers for Sessions {
             )
                 .into_response());
         };
-        Ok((WebUiViewer::local(name.to_str().unwrap().to_owned()), vec![]))
+        Ok((
+            WebUiViewer::local(name.to_str().unwrap().to_owned()),
+            vec![],
+        ))
     }
 }
 

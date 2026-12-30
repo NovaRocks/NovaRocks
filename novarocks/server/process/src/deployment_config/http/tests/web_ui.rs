@@ -233,10 +233,26 @@ fn ui_settings_belong_to_their_login_and_keep_their_source() {
     let secret = "web-ui.shared-secret";
     let unsupported = DiagnosticKind::Unsupported(Impact::Security);
     for (settings, kind, key) in [
-        (format!("{TYPE}=OAUTH2\n"), DiagnosticKind::MissingValue, "http-server.authentication.oauth2.issuer"),
-        (format!("{TYPE}=OAUTH2\n{timeout}=1h\n"), DiagnosticKind::WrongBinding, timeout),
-        (format!("{TYPE}=OAUTH2\n{secret}=test\n"), DiagnosticKind::WrongBinding, secret),
-        (format!("{TYPE}=OAUTH2\n{user}=alice\n"), DiagnosticKind::WrongBinding, user),
+        (
+            format!("{TYPE}=OAUTH2\n"),
+            DiagnosticKind::MissingValue,
+            "http-server.authentication.oauth2.issuer",
+        ),
+        (
+            format!("{TYPE}=OAUTH2\n{timeout}=1h\n"),
+            DiagnosticKind::WrongBinding,
+            timeout,
+        ),
+        (
+            format!("{TYPE}=OAUTH2\n{secret}=test\n"),
+            DiagnosticKind::WrongBinding,
+            secret,
+        ),
+        (
+            format!("{TYPE}=OAUTH2\n{user}=alice\n"),
+            DiagnosticKind::WrongBinding,
+            user,
+        ),
         (
             format!("{TYPE}=JWT\n"),
             DiagnosticKind::MissingValue,

@@ -491,7 +491,8 @@ fn authentication(
         methods.contains(&Method::Jwt) || web_ui.as_ref().is_some_and(|ui| ui.requires_jwt());
     let (jwt_mapping, jwt_mapping_source) = mapping(input, "jwt", selected)?;
     let (jwt, jwt_source) = jwt_config(input, selected, jwt_mapping)?;
-    let selected = methods.contains(&Method::OAuth2) || web_ui.as_ref().is_some_and(|ui| ui.uses_oauth2());
+    let selected =
+        methods.contains(&Method::OAuth2) || web_ui.as_ref().is_some_and(|ui| ui.uses_oauth2());
     let (oauth_mapping, oauth_source) = mapping(input, "oauth2", selected)?;
     let oauth2 = selected
         .then(|| oauth2::prepare(input, oauth_mapping))

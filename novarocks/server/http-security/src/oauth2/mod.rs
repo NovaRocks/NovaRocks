@@ -29,8 +29,8 @@ use crate::{
 };
 pub(crate) use callback::BrowserLogin;
 pub use callback::OAuth2CookieIssuer;
-pub use refresh::OAuth2UiAccess;
 use http::HeaderValue;
+pub use refresh::OAuth2UiAccess;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

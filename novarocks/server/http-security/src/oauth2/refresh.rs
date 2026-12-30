@@ -63,7 +63,9 @@ impl Provider {
     /// bearer path, a refresh-enabled browser cannot supply a raw access token.
     pub(super) async fn ui_access(&self, token: &str, now: SystemTime) -> OAuth2UiAccess {
         use OAuth2UiAccess::{Denied, Login, Renewed, Viewer};
-        let Some(active) = self.active.get() else { return Login };
+        let Some(active) = self.active.get() else {
+            return Login;
+        };
         let grant = match &active.session {
             Some(codec) => match codec.open(token, now) {
                 Some(grant) => Some(grant),
@@ -72,16 +74,27 @@ impl Provider {
             None => None,
         };
         if grant.as_ref().is_none_or(|g| now < g.expires)
-            && let Some(claims) = self.access_claims(grant.as_ref().map_or(token, |g| &g.access)).await
+            && let Some(claims) = self
+                .access_claims(grant.as_ref().map_or(token, |g| &g.access))
+                .await
         {
-            let Some(principal) = claims.get(&self.settings.principal_field)
-                .and_then(|p| p.as_str()).filter(|p| !p.is_empty()) else {
+            let Some(principal) = claims
+                .get(&self.settings.principal_field)
+                .and_then(|p| p.as_str())
+                .filter(|p| !p.is_empty())
+            else {
                 return Denied;
             };
-            return self.mapping.apply(principal).map_or(Denied, |user|
-                Viewer(WebUiViewer { principal: principal.into(), user }));
+            return self.mapping.apply(principal).map_or(Denied, |user| {
+                Viewer(WebUiViewer {
+                    principal: principal.into(),
+                    user,
+                })
+            });
         }
-        let Some(refresh) = grant.and_then(|g| g.refresh) else { return Login };
+        let Some(refresh) = grant.and_then(|g| g.refresh) else {
+            return Login;
+        };
         match self.refresh_grant(&refresh).await {
             Ok(grant) => match self.issue(&grant).await {
                 Some((token, expires)) => Renewed(token, expires),

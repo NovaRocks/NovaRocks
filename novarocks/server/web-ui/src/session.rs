@@ -67,7 +67,11 @@ impl Sessions {
             let part = std::str::from_utf8(part).expect("a compact JWS is ASCII");
             cookies.push(set_cookie(Cookie::new(name, part), secure, COOKIE_PATH));
         }
-        cookies.extend(stale.into_keys().map(|name| removal(name, secure, COOKIE_PATH)));
+        cookies.extend(
+            stale
+                .into_keys()
+                .map(|name| removal(name, secure, COOKIE_PATH)),
+        );
         cookies
     }
 }
@@ -141,7 +145,8 @@ fn set_cookie(mut cookie: Cookie<'_>, secure: bool, path: &'static str) -> Heade
     cookie.set_path(path);
     cookie.set_http_only(true);
     cookie.set_secure(secure);
-    let mut value = HeaderValue::from_str(&cookie.to_string()).expect("shard names and tokens are ASCII");
+    let mut value =
+        HeaderValue::from_str(&cookie.to_string()).expect("shard names and tokens are ASCII");
     value.set_sensitive(true);
     value
 }

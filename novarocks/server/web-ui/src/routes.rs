@@ -126,7 +126,13 @@ async fn entry(
     headers: HeaderMap,
 ) -> Response {
     if ui.prepared.uses_oauth2() {
-        return no_store(ui.oauth_page(&origin, &uri, &headers, || serve(&ui, AssetTable::ENTRY_PATH)).await).await;
+        return no_store(
+            ui.oauth_page(&origin, &uri, &headers, || {
+                serve(&ui, AssetTable::ENTRY_PATH)
+            })
+            .await,
+        )
+        .await;
     }
     if ui.uses_jwt(&origin) {
         if let Err(response) = ui.jwt_viewer(&headers).await {
@@ -192,14 +198,20 @@ impl WebUiViewers for WebUi {
             return Ok((session.viewer, session.stale));
         }
         if self.uses_jwt(origin) {
-            return self.jwt_viewer(headers).await.map(|viewer| (viewer, vec![]));
+            return self
+                .jwt_viewer(headers)
+                .await
+                .map(|viewer| (viewer, vec![]));
         }
-        self.prepared.local_viewer(headers).map(|viewer| (viewer, vec![])).ok_or_else(|| {
-            (
-                StatusCode::UNAUTHORIZED,
-                [(header::WWW_AUTHENTICATE, "Trino-Form-Login")],
-            )
-                .into_response()
-        })
+        self.prepared
+            .local_viewer(headers)
+            .map(|viewer| (viewer, vec![]))
+            .ok_or_else(|| {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    [(header::WWW_AUTHENTICATE, "Trino-Form-Login")],
+                )
+                    .into_response()
+            })
     }
 }

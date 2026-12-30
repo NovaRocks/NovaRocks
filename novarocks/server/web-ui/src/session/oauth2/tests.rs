@@ -75,7 +75,10 @@ fn both_sets_follow_the_browser_deadline_and_own_name_budget() {
         assert_eq!(cookie.path(), Some("/ui/"));
         assert_eq!(cookie.secure(), Some(true));
         assert_eq!(cookie.http_only(), Some(true));
-        assert_eq!(cookie.expires_datetime().unwrap().unix_timestamp(), 1_800_000_000);
+        assert_eq!(
+            cookie.expires_datetime().unwrap().unix_timestamp(),
+            1_800_000_000
+        );
         counts[group] += 1;
     }
     assert!(counts.iter().all(|&count| count > 1));
@@ -104,7 +107,11 @@ fn absent_or_mixed_session_fragments_require_login_but_id_loss_only_drops_the_hi
                 let session = session.unwrap();
                 assert_eq!(session.token, token);
                 assert_eq!(session.id, None);
-                assert!(removed(&session.stale).iter().all(|name| name.starts_with(ID)));
+                assert!(
+                    removed(&session.stale)
+                        .iter()
+                        .all(|name| name.starts_with(ID))
+                );
             }
         }
     }
@@ -144,7 +151,10 @@ fn refresh_replaces_both_expirations_and_clears_only_unused_names() {
     .unwrap();
     assert_eq!(removed(&renewed), [format!("{TOKEN}_1")]);
     for value in &renewed[..2] {
-        assert_eq!(parsed(value).expires_datetime().unwrap().unix_timestamp(), 1_800_000_600);
+        assert_eq!(
+            parsed(value).expires_datetime().unwrap().unix_timestamp(),
+            1_800_000_600
+        );
     }
     let extended = issue(&request(&renewed[..2]), &"b".repeat(6_000), None, expires()).unwrap();
     assert_eq!(removed(&extended), [ID]);
@@ -159,7 +169,12 @@ fn logout_clears_the_bases_and_actual_suffixes_only() {
     let headers = HeaderMap::from_iter([(header::COOKIE, fields.parse().unwrap())]);
     assert_eq!(
         removed(&clear(&headers)),
-        [ID.to_owned(), format!("{ID}_1"), TOKEN.to_owned(), format!("{TOKEN}_7")]
+        [
+            ID.to_owned(),
+            format!("{ID}_1"),
+            TOKEN.to_owned(),
+            format!("{TOKEN}_7")
+        ]
     );
     assert_eq!(removed(&clear(&HeaderMap::new())), [ID, TOKEN]);
 }

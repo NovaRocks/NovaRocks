@@ -256,7 +256,8 @@ async fn a_later_issuance_failure_does_not_replace_the_already_published_session
                 None,
             )
             .await
-            .unwrap().grant;
+            .unwrap()
+            .grant;
         let results = super::super::results::LoginResults::new(Duration::from_secs(60));
         let first = p.deliver(&grant).await.unwrap();
         results.publish("client", Ok(first.clone()));
