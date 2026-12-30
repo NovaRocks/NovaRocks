@@ -592,10 +592,11 @@ pub trait TaskExecutionIngress: Send + Sync {
         max_bytes: usize,
     ) -> Result<proto::GetFinalTaskInfoResponse, tonic::Status>;
 
-    async fn get_task_info(
+    /// Answers from what the Worker holds now. It may wait for a lock of the
+    /// running execution, so the service calls it on a blocking thread.
+    fn get_task_info(
         &self,
         request: proto::GetTaskInfoRequest,
-        deadline: Instant,
         max_bytes: usize,
     ) -> Result<proto::GetTaskInfoResponse, tonic::Status>;
 }

@@ -104,9 +104,9 @@ fn three_thousand_compact_node_executions_expire_and_cold_shutdown_does_not_wait
     });
     assert_eq!(fixture.control.metrics_snapshot().active_tasks, 0);
     assert_eq!(fixture.control.metrics_snapshot().preparing_tasks, 0);
-    fixture
-        .clock
-        .advance(INFO_MAX_AGE + Duration::from_millis(1));
+    fixture.clock.advance(
+        novarocks_execution_types::testkit::protocol_retention().get() + Duration::from_millis(1),
+    );
     fixture
         .node
         .lock()
@@ -147,7 +147,7 @@ fn retained_owner_panic_forgets_the_original_node_execution_at_its_original_hori
     let fixture = Fixture::uninstalled(false, None);
     let node_execution = fixture.node_execution;
     let t0 = fixture.control.now();
-    let horizon = INFO_MAX_AGE;
+    let horizon = novarocks_execution_types::testkit::protocol_retention().get();
 
     let quiescent_census = |records| {
         let mut census = None;

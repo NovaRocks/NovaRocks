@@ -614,14 +614,23 @@ impl WorkerService for WorkerRpcService {
                 "get_task_info request is missing original RPC ingress ownership",
             )
         })?;
-        let deadline = ownership.deadline();
         let max_bytes = ownership.response_max_bytes();
         let raw = request.into_inner();
-        let _ownership = ownership;
-        let response = self
-            .task_execution_ingress
-            .get_task_info(raw, deadline, max_bytes)
-            .await?;
+        let ingress = self.task_execution_ingress.clone();
+        let queued_at = Instant::now();
+        let response = serve_blocking(self.observation.clone(), move || {
+            crate::metrics::rpc_blocking_queue_wait("get_task_info", queued_at.elapsed());
+            if Instant::now() >= ownership.deadline() {
+                return Err(tonic::Status::deadline_exceeded(
+                    "Task info read reached its ingress deadline before dispatch",
+                ));
+            }
+            ingress.get_task_info(raw, max_bytes)
+        })
+        .await
+        .map_err(|error| {
+            tonic::Status::internal(format!("get_task_info handler panicked: {error}"))
+        })??;
         Ok(tonic::Response::new(response))
     }
 

@@ -701,7 +701,13 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     Server, "task.client.timeout", Be, Supported(Duration), Trino("2m"),
         "Time without a live subscription or valid access before local abandonment";
     Server, "task.info.max-age", Be, Supported(Duration), Trino("5m"),
-        "Time to retain terminal Task and node execution information";
+        "Time to keep the details of a finished Task for the web interface";
+    Server, "task.info-update-interval", Fe, Supported(Duration), Trino("3s"),
+        "Interval between diagnostic updates of a running Task";
+    Server, "task.cpu-timer-enabled", Be, Supported(Boolean), Trino("true"),
+        "Measure the CPU time of Tasks on this worker";
+    Server, "task.per-operator-cpu-timer-enabled", Be, Supported(Boolean), Trino("true"),
+        "Split measured CPU time by operator call";
     Server, "task.termination-timeout", Both, Supported(Duration), Trino("1m"),
         "Time to wait for local work to terminate before detaching it";
     Server, "task.concurrency", Both, Supported(Text), DerivedByOwner("Available processors, at least two"),

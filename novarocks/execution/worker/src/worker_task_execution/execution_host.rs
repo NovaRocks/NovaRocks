@@ -975,6 +975,12 @@ impl WorkerTaskExecutionHost {
         let (root_channel, root_writer) = self
             .open_root_output(identity, program.graph().sink(), memory.binding())?
             .unzip();
+        if let (Some(channel), Some(measurements)) =
+            (&root_channel, kernel_control.execution_measurements())
+        {
+            let buffer = Arc::downgrade(channel);
+            measurements.bind_output_buffer(buffer);
+        }
         let PreparationInputs {
             statistics,
             dynamic_filters,
@@ -2765,6 +2771,7 @@ pub(crate) mod tests {
                     driver_time_slice:
                         novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                     exchange_send_buffer_bytes: 1,
+                    cpu_timers: Default::default(),
                     partitioning_buffer_bytes: novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
                     local_exchange_buffer_bytes: 1,
                     runtime_filter_scan_wait_time_ms_override: None,

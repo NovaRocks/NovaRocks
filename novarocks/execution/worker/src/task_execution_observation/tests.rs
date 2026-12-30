@@ -56,6 +56,10 @@ fn lane_details_require_the_original_statement_and_backend() {
     let identity = task(&fixture, 2);
     let lane = OperatorLane {
         pipeline: 1,
+        position: novarocks_execution_types::OperatorPosition {
+            pipeline_id: 4,
+            operator_id: 0,
+        },
         ordinal: 0,
         dop: 4,
         driver: 37,

@@ -26,13 +26,14 @@
 //! parallel vocabulary.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use crate::runtime::profile::{
     OPERATOR_PEAK_MEMORY_USAGE, OperatorLane, ProfileCounter, ProfileNode, ProfileUnit,
     RuntimeProfileTree,
 };
-use crate::task_execution::status::{LaneInputStats, OperatorCounter, OperatorStats, SafeDetail};
+use crate::task_execution::status::{
+    LaneInputStats, OperatorCounter, OperatorPosition, OperatorStats, SafeDetail,
+};
 
 /// The child profile that carries every operator's shared counters.
 ///
@@ -48,12 +49,6 @@ const INPUT_ROWS_COUNTER: &str = "PushRowNum";
 /// Rows pulled out of an operator.
 const OUTPUT_ROWS_COUNTER: &str = "PullRowNum";
 
-/// Time an operator spent working, excluding IO, network and receiver waits.
-///
-/// This is the only per-operator time the pipeline records, and it is the one
-/// the coordinator's profile reader already treats as the operator's time.
-const WALL_TIME_COUNTER: &str = "OperatorTotalTime";
-
 /// The counters that already have their own projected field.
 ///
 /// Named once so the open counter set cannot report them a second time under
@@ -61,7 +56,6 @@ const WALL_TIME_COUNTER: &str = "OperatorTotalTime";
 const PROJECTED_COUNTERS: &[&str] = &[
     INPUT_ROWS_COUNTER,
     OUTPUT_ROWS_COUNTER,
-    WALL_TIME_COUNTER,
     OPERATOR_PEAK_MEMORY_USAGE,
 ];
 
@@ -148,6 +142,8 @@ pub fn project_operator_stats_with_lanes(
 struct OperatorKey {
     plan_node_id: i32,
     operator: String,
+    /// Known for the operators of a real driver.
+    position: Option<OperatorPosition>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -158,7 +154,6 @@ struct MergedOperator {
     pipeline_counts: BTreeMap<i32, (i32, i32)>,
     input_rows: Option<u64>,
     output_rows: Option<u64>,
-    wall_time_nanos: Option<u64>,
     peak_memory_bytes: Option<u64>,
     /// Every other counter this operator's own subtree carried, summed by
     /// name across parallel drivers.
@@ -178,10 +173,9 @@ impl MergedOperator {
     /// drivers each run their own copy of the operator over a disjoint slice
     /// of the input, so their counts add up -- but their *times* and *sizes*
     /// do not: those drivers run concurrently, and the honest merge is a
-    /// maximum, an average, or a distribution depending on the counter. Every
-    /// such counter that matters gets its own projected field with its own
-    /// stated merge, the way `OperatorTotalTime` does; folding them in here
-    /// under one rule would invent a number no driver observed.
+    /// maximum, an average, or a distribution depending on the counter.
+    /// Folding them in here under one rule would invent a number no driver
+    /// observed. The Task measures operator times itself.
     ///
     /// Bounded by the traversal itself: it stops at the next operator node, so
     /// a parent operator never absorbs a child operator's counters.
@@ -234,12 +228,6 @@ impl MergedOperator {
             &mut self.output_rows,
             counter_sum(common, OUTPUT_ROWS_COUNTER),
         );
-        // Those same drivers run concurrently, so the elapsed time the
-        // operator cost is the longest one, not their total or their average.
-        merge_max(
-            &mut self.wall_time_nanos,
-            counter_max(common, WALL_TIME_COUNTER),
-        );
         // This projection is diagnostic. The final Task row independently
         // reads the instances registered with its measurement owner.
         merge_max(
@@ -279,6 +267,9 @@ impl MergedOperator {
             // better than losing the whole entry.
             SafeDetail::truncating(&key.operator),
         );
+        if let Some(position) = key.position {
+            statistics = statistics.with_position(position);
+        }
         if let Some(mut inputs) = self.lane_inputs {
             if self
                 .pipeline_counts
@@ -294,9 +285,6 @@ impl MergedOperator {
         }
         if let Some(output_rows) = self.output_rows {
             statistics = statistics.with_output_rows(output_rows);
-        }
-        if let Some(nanos) = self.wall_time_nanos {
-            statistics = statistics.with_wall_time(Duration::from_nanos(nanos));
         }
         if let Some(bytes) = self.peak_memory_bytes {
             statistics = statistics.with_peak_memory_bytes(bytes);
@@ -341,6 +329,7 @@ fn visit(
                 let key = OperatorKey {
                     plan_node_id,
                     operator: label,
+                    position: node.lane.as_ref().map(|lane| lane.position),
                 };
                 let entry = merged.entry(key).or_default();
                 if let Some(lane) = &node.lane {
@@ -476,18 +465,14 @@ fn merge_max(into: &mut Option<u64>, value: Option<u64>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        INPUT_ROWS_COUNTER, OUTPUT_ROWS_COUNTER, WALL_TIME_COUNTER, project_operator_stats,
-    };
+    use super::{INPUT_ROWS_COUNTER, OUTPUT_ROWS_COUNTER, project_operator_stats};
     use crate::runtime::profile::{ProfileUnit, RuntimeProfile};
-    use std::time::Duration;
 
     /// Builds the operator profile shape the driver produces.
-    fn add_operator(parent: &RuntimeProfile, name: &str, pushed: i64, pulled: i64, active_ns: i64) {
+    fn add_operator(parent: &RuntimeProfile, name: &str, pushed: i64, pulled: i64) {
         let common = parent.child(name.to_string()).child("CommonMetrics");
         common.counter_set(INPUT_ROWS_COUNTER, ProfileUnit::Unit, pushed);
         common.counter_set(OUTPUT_ROWS_COUNTER, ProfileUnit::Unit, pulled);
-        common.counter_set(WALL_TIME_COUNTER, ProfileUnit::TimeNs, active_ns);
     }
 
     /// Catches a producer that reads the wrong counter names, reports the id
@@ -496,7 +481,7 @@ mod tests {
     fn projects_driver_counters_onto_the_plan_node_they_name() {
         let fragment = RuntimeProfile::new("execute_fragment (plan_node_id=3)");
         let driver = fragment.child("Pipeline (id=0)").child("Driver (id=0)");
-        add_operator(&driver, "SCAN (plan_node_id=2)", 0, 500, 7_000);
+        add_operator(&driver, "SCAN (plan_node_id=2)", 0, 500);
 
         let projection = project_operator_stats(&fragment.to_tree());
 
@@ -507,18 +492,21 @@ mod tests {
         assert_eq!(entries[0].operator().as_str(), "SCAN");
         assert_eq!(entries[0].input_rows(), Some(0));
         assert_eq!(entries[0].output_rows(), Some(500));
-        assert_eq!(entries[0].wall_time(), Some(Duration::from_nanos(7_000)));
     }
 
     #[test]
     fn lane_inputs_remain_incomplete_after_losing_a_counter_or_a_driver() {
-        use super::{LaneInputStats, OperatorLane};
+        use super::{LaneInputStats, OperatorLane, OperatorPosition};
         let root = RuntimeProfile::new("task");
         for ordinal in 0..2 {
             let driver = root.child(format!("driver {}", ordinal + 37));
             let operator = "sort (plan_node_id=4)";
             driver.child(operator).set_lane(OperatorLane {
                 pipeline: 9,
+                position: OperatorPosition {
+                    pipeline_id: 38,
+                    operator_id: 1,
+                },
                 ordinal,
                 driver: 37 + ordinal,
                 dop: 2,
@@ -526,7 +514,7 @@ mod tests {
                 has_input: true,
                 has_output: true,
             });
-            add_operator(&driver, operator, 1, 1, 1);
+            add_operator(&driver, operator, 1, 1);
         }
         let mut tree = root.to_tree();
         let mut missing = tree.clone();
@@ -548,7 +536,7 @@ mod tests {
         use novarocks_local_program::DiagnosticSourceNodeId;
         use std::sync::Arc;
         let profile = RuntimeProfile::new("fragment");
-        add_operator(&profile, "misleading (plan_node_id=999)", 3, 5, 7);
+        add_operator(&profile, "misleading (plan_node_id=999)", 3, 5);
         let operator = profile.get_child("misleading (plan_node_id=999)").unwrap();
         operator.set_compiled_operator(Arc::new(CompiledOperatorProfile {
             sources: Box::from([DiagnosticSourceNodeId::new(42)]),
@@ -574,8 +562,8 @@ mod tests {
     /// An operator's own counters reach the projection, from both halves of
     /// the shape `OperatorProfiles` builds.
     ///
-    /// The defect this catches: a projection that keeps only the three row and
-    /// time counters. Every producer of a diagnostic counter stays correct and
+    /// The defect this catches: a projection that keeps only the row and peak
+    /// memory counters. Every producer of a diagnostic counter stays correct and
     /// its own tests keep passing; the counter simply stops existing after the
     /// projection, and every coordinator reader of its name then reports zero --
     /// which reads as "it did not happen" rather than "it was not carried".
@@ -640,8 +628,7 @@ mod tests {
     ///
     /// Parallel drivers run concurrently; adding their elapsed times or peak
     /// reservations would report a number no driver observed. Each such
-    /// counter needs its own projected field with its own stated merge, the way
-    /// `OperatorTotalTime` has.
+    /// counter needs its own projected field with its own stated merge.
     #[test]
     fn time_and_size_counters_are_not_folded_into_the_open_counter_set() {
         let fragment = RuntimeProfile::new("execute_fragment (plan_node_id=3)");
@@ -685,14 +672,12 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].input_rows(), None);
         assert_eq!(entries[0].output_rows(), Some(0));
-        assert_eq!(entries[0].wall_time(), None);
     }
 
-    /// Catches a producer that sums parallel drivers' elapsed time, or that
-    /// keeps one driver's rows and drops the rest. Drivers run concurrently
-    /// over disjoint input: rows add, elapsed time does not.
+    /// Catches a producer that keeps one driver's rows and drops the rest.
+    /// Drivers run concurrently over disjoint input.
     #[test]
-    fn parallel_driver_copies_merge_rows_by_sum_and_time_by_max() {
+    fn parallel_driver_copies_merge_rows_by_sum() {
         let fragment = RuntimeProfile::new("execute_fragment (plan_node_id=3)");
         let pipeline = fragment.child("Pipeline (id=0)");
         add_operator(
@@ -700,14 +685,12 @@ mod tests {
             "SCAN (plan_node_id=2)",
             0,
             300,
-            9_000,
         );
         add_operator(
             &pipeline.child("Driver (id=1)"),
             "SCAN (plan_node_id=2)",
             0,
             200,
-            4_000,
         );
 
         let raw = fragment.to_tree();
@@ -747,7 +730,6 @@ mod tests {
         let entries = projection.statistics();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].output_rows(), Some(500));
-        assert_eq!(entries[0].wall_time(), Some(Duration::from_nanos(9_000)));
     }
 
     /// Catches a producer that keys only by plan-node id. One plan node owns
@@ -757,8 +739,8 @@ mod tests {
     fn operators_sharing_one_plan_node_stay_separate() {
         let fragment = RuntimeProfile::new("execute_fragment (plan_node_id=3)");
         let driver = fragment.child("Pipeline (id=0)").child("Driver (id=0)");
-        add_operator(&driver, "HASH_JOIN_BUILD (plan_node_id=9)", 100, 0, 5_000);
-        add_operator(&driver, "HASH_JOIN_PROBE (plan_node_id=9)", 40, 30, 2_000);
+        add_operator(&driver, "HASH_JOIN_BUILD (plan_node_id=9)", 100, 0);
+        add_operator(&driver, "HASH_JOIN_PROBE (plan_node_id=9)", 40, 30);
 
         let projection = project_operator_stats(&fragment.to_tree());
 
@@ -781,7 +763,7 @@ mod tests {
         let pipeline = fragment.child("Pipeline (id=7)");
         let driver = pipeline.child("Driver (id=11)");
         let _ = driver.add_timer("DriverTotalTime");
-        add_operator(&driver, "SCAN (plan_node_id=2)", 0, 5, 1_000);
+        add_operator(&driver, "SCAN (plan_node_id=2)", 0, 5);
 
         let projection = project_operator_stats(&fragment.to_tree());
 
@@ -801,7 +783,7 @@ mod tests {
     fn operators_without_a_plan_node_are_refused_and_counted() {
         let fragment = RuntimeProfile::new("execute_fragment (plan_node_id=3)");
         let driver = fragment.child("Pipeline (id=0)").child("Driver (id=0)");
-        add_operator(&driver, "SCAN (plan_node_id=2)", 0, 5, 1_000);
+        add_operator(&driver, "SCAN (plan_node_id=2)", 0, 5);
         add_operator(&driver, "RESULT_BUFFER_SINK (plan_node_id=-1)", 5, 0, 500);
 
         let projection = project_operator_stats(&fragment.to_tree());

@@ -1213,22 +1213,21 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
         )
     }
 
-    async fn get_task_info(
+    fn get_task_info(
         &self,
         request: proto::GetTaskInfoRequest,
-        _deadline: Instant,
         max_bytes: usize,
     ) -> Result<proto::GetTaskInfoResponse, Status> {
         use novarocks_execution_types::TaskInfoUnavailable;
         use novarocks_rpc_codec::status::encode_task_info_response;
-        let (_, limit) = novarocks_rpc_codec::operation::decode_get_task_info(
+        let (task, limit) = novarocks_rpc_codec::operation::decode_get_task_info(
             &request,
             novarocks_rpc_codec::FieldPath::root("get_task_info"),
         )
         .map_err(|error| Status::invalid_argument(error.to_string()))?;
-        // P05 connects the details this worker keeps.
+        let info = self.control.task_info(task);
         fit_reply(
-            encode_task_info_response(Err(TaskInfoUnavailable::NotReadable)),
+            encode_task_info_response(info.as_ref().map_err(|reason| *reason)),
             max_bytes.min(limit.get() as usize),
             || encode_task_info_response(Err(TaskInfoUnavailable::ReplyCapacityExceeded)),
         )

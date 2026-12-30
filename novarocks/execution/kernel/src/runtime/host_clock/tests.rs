@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::runtime::task_measurements::{TaskExecutionMeasurements, measure_cpu};
+use crate::runtime::task_measurements::{TaskExecutionMeasurements, measure_call};
 
 #[test]
 fn clock_errors_stay_operational_and_keep_their_reason() {
@@ -34,10 +34,10 @@ fn equal_readings_are_valid_but_a_reversal_cannot_replace_the_total() {
     let task = TaskExecutionMeasurements::default();
     task.set_cpu_readings([Some(2), Some(7), Some(7), Some(7), Some(7), Some(6)]);
     for _ in 0..2 {
-        measure_cpu(Some(&task), || ()).1.unwrap();
+        measure_call(Some(&task), || ()).1.unwrap();
         assert_eq!(task.snapshot().cpu_time_nanos, Some(5));
     }
-    assert!(measure_cpu(Some(&task), || ()).1.is_err());
+    assert!(measure_call(Some(&task), || ()).1.is_err());
     assert_eq!(task.snapshot().cpu_time_nanos, Some(5));
 }
 
@@ -50,7 +50,7 @@ fn concurrent_segments_on_different_threads_share_one_checked_task_total() {
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
-                measure_cpu(Some(&task), || gate.wait()).1.unwrap();
+                measure_call(Some(&task), || gate.wait()).1.unwrap();
             });
         }
     });
@@ -72,7 +72,7 @@ fn only_the_measured_thread_pays_for_computation() {
 
     let task = TaskExecutionMeasurements::default();
     let before = thread_cpu_nanos().unwrap();
-    let (inner, timing) = measure_cpu(Some(&task), compute);
+    let (inner, timing, _) = measure_call(Some(&task), compute);
     let outer = thread_cpu_nanos().unwrap() - before;
     timing.unwrap();
     let charged = task.snapshot().cpu_time_nanos.unwrap();
@@ -86,7 +86,7 @@ fn only_the_measured_thread_pays_for_computation() {
             gate.wait();
             compute()
         });
-        let (other, timing) = measure_cpu(Some(&task), || {
+        let (other, timing, _) = measure_call(Some(&task), || {
             gate.wait();
             worker.join().unwrap()
         });
