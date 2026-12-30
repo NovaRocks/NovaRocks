@@ -19,12 +19,12 @@
 //! session ID is not an authority key: absence and literal "default" differ.
 
 use super::*;
-use hashlink::LinkedHashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
 const JWT_TYPE: &str = "urn:ietf:params:oauth:token-type:jwt";
 
-#[derive(Clone, Eq, PartialEq, Hash)]
+#[derive(Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub(super) struct UserSession {
     pub(super) user: Arc<str>,
     pub(super) groups: Vec<String>,
@@ -58,7 +58,14 @@ impl UserSession {
 }
 
 #[derive(Default)]
-pub(super) struct UserSessions(Mutex<LinkedHashMap<UserSession, (Instant, Arc<ChildSession>)>>);
+pub(super) struct UserSessions(Mutex<IdleSessions>);
+
+#[derive(Default)]
+struct IdleSessions {
+    by_user: HashMap<Arc<UserSession>, (Instant, Arc<ChildSession>)>,
+    // Include the key because multiple requests can observe the same instant.
+    by_access: BTreeSet<(Instant, Arc<UserSession>)>,
+}
 
 impl UserSessions {
     pub(super) fn get(&self, key: &UserSession, timeout: Duration) -> Arc<ChildSession> {
@@ -66,21 +73,29 @@ impl UserSessions {
             return Arc::new(ChildSession::new(key.id()));
         }
         let mut sessions = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let now = Instant::now();
-        // One generation has a fixed idle timeout. Only the oldest entries
-        // can expire, so a hit does not scan every query from the last hour.
-        while sessions
-            .front()
-            .is_some_and(|(_, (used, _))| now.duration_since(*used) >= timeout)
-        {
-            sessions.pop_front();
+        sessions.access(key, timeout, Instant::now())
+    }
+}
+
+impl IdleSessions {
+    fn access(&mut self, key: &UserSession, timeout: Duration, now: Instant) -> Arc<ChildSession> {
+        // All entries in one catalog generation have the same idle timeout.
+        while let Some((used, oldest)) = self.by_access.first() {
+            if now.duration_since(*used) < timeout {
+                break;
+            }
+            self.by_user.remove(oldest);
+            self.by_access.pop_first();
         }
-        if let Some((used, session)) = sessions.to_back(key) {
-            *used = now;
-            return session.clone();
-        }
-        let session = Arc::new(ChildSession::new(key.id()));
-        sessions.insert(key.clone(), (now, session.clone()));
+        let (key, session) = match self.by_user.remove_entry(key) {
+            Some((key, (used, session))) => {
+                self.by_access.remove(&(used, key.clone()));
+                (key, session)
+            }
+            None => (Arc::new(key.clone()), Arc::new(ChildSession::new(key.id()))),
+        };
+        self.by_access.insert((now, key.clone()));
+        self.by_user.insert(key, (now, session.clone()));
         session
     }
 }
@@ -358,16 +373,19 @@ mod tests {
 
     #[test]
     fn idle_expiry_releases_only_unused_cached_sessions() {
-        let users = UserSessions::default();
+        let mut users = IdleSessions::default();
         let ttl = Duration::from_secs(60);
         let a = key(Some("a"));
         let b = key(Some("b"));
-        let active = users.get(&a, ttl);
-        let held = users.get(&b, ttl);
-        assert!(Arc::ptr_eq(&active, &users.get(&a, ttl)));
-        users.0.lock().unwrap().get_mut(&b).unwrap().0 -= ttl;
-        assert!(Arc::ptr_eq(&active, &users.get(&a, ttl)));
-        assert!(!Arc::ptr_eq(&held, &users.get(&b, ttl)));
+        let now = Instant::now();
+        let active = users.access(&a, ttl, now);
+        let held = users.access(&b, ttl, now);
+        assert_eq!(users.by_access.len(), 2);
+        assert!(Arc::ptr_eq(&active, &users.access(&a, ttl, now + ttl / 2)));
+        assert!(Arc::ptr_eq(&active, &users.access(&a, ttl, now + ttl)));
+        assert_eq!(users.by_user.len(), 1);
+        assert_eq!(users.by_access.len(), 1);
+        assert!(!Arc::ptr_eq(&held, &users.access(&b, ttl, now + ttl)));
         assert_eq!(held.session_id, b.id());
     }
 
