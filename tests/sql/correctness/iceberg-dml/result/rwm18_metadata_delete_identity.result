@@ -1,7 +1,7 @@
 -- query 3
 -- types	bigint
 snapshots
-1
+2
 
 -- query 6
 -- types	varchar	bigint	boolean	boolean
@@ -23,7 +23,7 @@ id
 -- query 11
 -- types	bigint
 snapshots
-3
+4
 
 -- query 14
 -- types	bigint
@@ -33,12 +33,12 @@ empty_delete_snapshots
 -- query 15
 -- types	bigint
 snapshots
-5
+6
 
 -- query 18
 -- types	bigint
 snapshots
-5
+6
 
 -- query 19
 -- types	bigint
@@ -50,12 +50,12 @@ id
 -- query 21
 -- types	bigint
 snapshots
-0
+1
 
 -- query 24
 -- types	bigint
 snapshots
-0
+2
 
 -- query 25
 -- types	bigint

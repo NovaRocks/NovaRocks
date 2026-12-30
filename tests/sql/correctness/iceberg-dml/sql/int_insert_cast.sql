@@ -53,7 +53,6 @@ SELECT BIGINT '9007199254740995' UNION ALL SELECT DOUBLE '2.0';
 SELECT v FROM ${case_db}.t_bigint_source_cast ORDER BY v;
 
 -- query 12
--- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snapshots FROM ${case_db}."t_bigint_source_cast$snapshots";
 
 -- query 13
@@ -68,7 +67,6 @@ INSERT INTO ${case_db}.t_bigint_source_cast VALUES (DECIMAL '9223372036854775808
 SELECT v FROM ${case_db}.t_bigint_source_cast ORDER BY v;
 
 -- query 16
--- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snapshots FROM ${case_db}."t_bigint_source_cast$snapshots";
 
 -- query 17

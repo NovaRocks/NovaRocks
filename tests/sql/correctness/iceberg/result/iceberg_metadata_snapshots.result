@@ -1,12 +1,12 @@
 -- query 6
 -- types	bigint
 n_snapshots
-3
+4
 
 -- query 7
 -- types	varchar	bigint
 operation	n
-append	3
+append	4
 
 -- query 8
 -- types	bigint
@@ -16,7 +16,7 @@ n_root
 -- query 9
 -- types	bigint
 n_with_id
-3
+4
 
 -- query 10
 -- types	bigint

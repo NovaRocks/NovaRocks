@@ -27,12 +27,12 @@ id
 -- query 15
 -- types	bigint
 snapshots
-0
+1
 
 -- query 17
 -- types	bigint
 snapshots
-1
+2
 
 -- query 18
 -- types	varchar	boolean

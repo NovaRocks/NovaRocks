@@ -55,7 +55,7 @@ ALTER TABLE ice_rest.${case_db}.orphan_gc_disabled EXECUTE remove_orphan_files(r
 -- query 7
 -- @iceberg_orphan_fixture=ice_rest.${case_db}.orphan_gc_disabled
 -- @iceberg_orphan_fixture_absent=true
--- Protect two data files, two manifests, two manifest lists, four metadata
+-- Protect two data files, two manifests, three manifest lists, four metadata
 -- JSON files, and two Puffin statistics files. Scan those plus one orphan.
 -- The fixture is installed before the step. The session statement completes
 -- before EXECUTE freezes its cutoff. The strict equal-time boundary is
