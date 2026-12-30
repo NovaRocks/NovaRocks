@@ -35,6 +35,7 @@ pub(crate) struct SourceMappingProof {
 pub(crate) async fn source_observation(
     bindings: &QueryTableBindingStore,
     metadata: &ConnectorTableMetadata,
+    context: &ConnectorRequestContext,
 ) -> Result<std::sync::Arc<HeldTableObservation>, SqlCompileError> {
     let name = &metadata.identity;
     let key = novarocks_query::preparation::bindings::QueryTableBindingKey::strict_base(
@@ -42,7 +43,7 @@ pub(crate) async fn source_observation(
         &name.namespace,
         &name.table,
     );
-    held_table_observation(bindings, &key)
+    held_table_observation(bindings, &key, context)
         .await
         .map_err(|error| error.into_compile())
 }
@@ -130,7 +131,9 @@ pub(crate) async fn compare_source_mappings(
             .map_err(SqlCompileError::Compilation)?;
         let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
             &pin,
-            context.clone(),
+            bindings
+                .context_for_binding(relation.binding(), context)
+                .map_err(SqlCompileError::Compilation)?,
         )
         .map_err(connector_error)?;
         let compare = |metadata: &ConnectorTableMetadata| {
@@ -138,7 +141,7 @@ pub(crate) async fn compare_source_mappings(
                 .compare_source_mapping(&pin, metadata, previous, next, snapshot, &context)
                 .map_err(connector_error)
         };
-        let held = source_observation(bindings, metadata).await?;
+        let held = source_observation(bindings, metadata, &context).await?;
         let mut result = compare(held.current())?;
         if result == MvSourceMappingComparison::NeedHistory {
             result = compare(complete_source(&held, bindings, io).await?)?;

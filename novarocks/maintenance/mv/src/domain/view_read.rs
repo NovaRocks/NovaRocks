@@ -450,7 +450,9 @@ impl MvStorageReadCandidate {
                 .map_err(SqlCompileError::Compilation)?;
             let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
                 &pin,
-                context.clone(),
+                bindings
+                    .context_for_binding(relation.binding(), context)
+                    .map_err(SqlCompileError::Compilation)?,
             )
             .map_err(connector_error)?;
             let same_content = if unknown.iter().any(|u| u.occurrence_id == id) {
@@ -754,7 +756,7 @@ async fn source_window_relation(
     context: &ConnectorRequestContext,
 ) -> Result<novarocks_connector_api::connector::ConnectorMvSourceEvidence, SqlCompileError> {
     use super::persistence::mapping::{complete_source, source_observation};
-    let held = source_observation(bindings, metadata).await?;
+    let held = source_observation(bindings, metadata, context).await?;
     let connector = pin.binding().metadata();
     let evaluate = |original: &ConnectorTableMetadata| {
         connector

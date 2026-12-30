@@ -174,12 +174,13 @@ pub async fn held_table_observation(
         impl Default,
     >,
     key: &novarocks_query::preparation::bindings::QueryTableBindingKey,
+    context: &ConnectorRequestContext,
 ) -> CatalogResolutionResult<Arc<HeldTableObservation>> {
     bindings
         .observed_relations
         .lock()
         .await
-        .table(&(key.clone(), Subject::Statement))
+        .table(&(key.clone(), access_subject(context)))
 }
 
 /// Resolve an already published base-table dependency without authorizing a

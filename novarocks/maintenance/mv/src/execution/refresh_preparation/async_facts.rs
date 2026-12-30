@@ -367,8 +367,6 @@ impl MvRefreshPreparationIo {
     ) -> Result<(), PreparationError> {
         let inventory = self.captured_sources();
         use super::captured_sources::{CapturedRefreshSource, RefreshSourceSchema};
-        use novarocks_catalog::query_catalog::relation::held_table_observation;
-        use novarocks_query::preparation::bindings::QueryTableBindingKey;
         for relation in sql.relation_occurrences() {
             let binding = bindings.binding(relation.binding())?;
             let metadata = binding
@@ -385,11 +383,12 @@ impl MvRefreshPreparationIo {
                 .get(&relation.occurrence_id().get())
                 .ok_or("MV analyzed occurrence has no exact data revision")?;
             let lease = binding.admission.exact_planning_pin()?;
-            let key =
-                QueryTableBindingKey::strict_base(&table.catalog, &table.namespace, &table.table);
-            let held = held_table_observation(bindings, &key)
-                .await
-                .map_err(|e| MvApplicationError::from_compile(e.into_compile()))?;
+            let context = &bindings.context_for_binding(relation.binding(), context)?;
+            let held = crate::domain::persistence::mapping::source_observation(
+                bindings, metadata, context,
+            )
+            .await
+            .map_err(MvApplicationError::from_compile)?;
             let schema = if relation.choice().selection_key().is_none() {
                 RefreshSourceSchema::Current
             } else {
