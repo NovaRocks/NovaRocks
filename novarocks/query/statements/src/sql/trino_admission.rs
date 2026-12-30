@@ -215,12 +215,20 @@ pub(super) fn unsupported_statement_detail(
     span: Span,
     message: String,
 ) -> QueryServiceError {
-    QueryServiceError::from_user_error(UserError::from_descriptor(
+    QueryServiceError::from_user_error(unsupported_statement_error(message, Some((source, span))))
+}
+
+/// Catalog-specific admission may reject a command after lowering has consumed its AST.
+pub fn unsupported_statement_error(
+    message: impl Into<String>,
+    statement: Option<(&str, Span)>,
+) -> UserError {
+    UserError::from_descriptor(
         UNSUPPORTED_STATEMENT,
         message,
-        Some(span.to_user_error_location(source)),
+        statement.map(|(source, span)| span.to_user_error_location(source)),
         RetryClass::Never,
-    ))
+    )
 }
 
 pub fn no_transaction_in_progress() -> QueryServiceError {

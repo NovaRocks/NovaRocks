@@ -106,6 +106,7 @@ SELECT * FROM p14_bad_table;
 -- query 22
 -- @non_trino=Trino supports removing the table comment. NovaRocks Iceberg rejects it after catalog binding.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @expect_error=[sql.admit.unsupported_statement] Removing a table comment is not supported in this catalog
 COMMENT ON TABLE p14_source IS NULL;
 
 -- query 23
