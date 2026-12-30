@@ -182,6 +182,7 @@ impl CompleteInput {
     pub(super) fn stats(&self) -> &CompleteStats {
         &self.stats
     }
+    #[cfg(test)]
     pub(super) fn runs(&self) -> &CapturedRuns {
         &self.runs
     }

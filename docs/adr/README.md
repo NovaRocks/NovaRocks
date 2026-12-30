@@ -161,12 +161,13 @@ code-anchors:
 - [ADR-0287](ADR-0287-native-variant-value-and-relation-contract.md) — VARIANT 的受检值、SQL 表达式、分布式关系键与 Trino 结果怎样共用原事实（active，部分替代 ADR-0273）
 - [ADR-0273](ADR-0273-native-json-values-and-binary-membership-keys.md) — JSON v1 值、原生载体、Binary membership 键与 Iceberg 目标准入（active，值格式由 ADR-0287 部分替代，InternalScalar 接收端由 ADR-0325 退役，Functions 与 Exchange 保留）
 - [ADR-0220](ADR-0220-canonical-json-membership-and-utc-variant-timestamps.md) — JSON membership为何共用规范键与哈希null-aware LeftMark、JSON与VARIANT为何分析期隔离、Variant时间戳为何纯UTC渲染（active；补充ADR-0212的mark输出，原join生命周期保留）；483 JSON 等值由 ADR-0273 部分替代)
-- [ADR-0212](ADR-0212-shared-join-stages-and-exact-demand-retirement.md) — SharedBuild 为何分开 E/F/Q/T、原 K 工作、准确需求与 data-only 发布，并以增量候选和独立 tail 维持正常退休（active；部分替代 ADR-0004 的单 Chunk/整批选择向量/拒绝增量 cursor，补充 ADR-0205 的推进与 assignment 交接）（共享阶段件的归属与参数化由 ADR-0243 修订，原 join 需求和退休规则保留）
-- [ADR-0205](ADR-0205-shared-local-key-index-and-consumer-row-topology.md) — 实例内键相等类为何共用唯一索引、bulk 工作与完成协议为何分开，而 join 行关系与聚合状态仍归原消费者（active；部分替代 ADR-0004 的索引分家裁决；推进结果、调用方唤醒和范围 assignment 由 ADR-0212 补充，内容政策与指纹由 ADR-0223 补充）
+- [ADR-0212](ADR-0212-shared-join-stages-and-exact-demand-retirement.md) — SharedBuild 为何分开 E/F/Q/T、原 K 工作、准确需求与 data-only 发布，并以增量候选和独立 tail 维持正常退休（active；部分替代 ADR-0004 的单 Chunk/整批选择向量/拒绝增量 cursor，补充 ADR-0205 的推进与 assignment 交接）（共享阶段件的归属与参数化由 ADR-0243 修订，原 join 需求和退休规则保留）（键索引的归类、领取与等待见 ADR-0469）
+- [ADR-0205](ADR-0205-shared-local-key-index-and-consumer-row-topology.md) — 实例内键相等类为何共用唯一索引、bulk 工作与完成协议为何分开，而 join 行关系与聚合状态仍归原消费者（active；部分替代 ADR-0004 的索引分家裁决；推进结果、调用方唤醒和范围 assignment 由 ADR-0212 补充，内容政策与指纹由 ADR-0223 补充；片段合并与 frontier 由 ADR-0469 部分替代）
 - ADR-0004 — hash join 执行核心为何保留专有行拓扑与 selection/gather，且不写显式 SIMD（active；索引分家与旧 method 前提由 ADR-0205 部分替代；单 Chunk、整批选择向量和拒绝增量 cursor 由 ADR-0212 部分替代，行拓扑与正确性要求保留）
 
 ### pipeline-execution
 
+- [ADR-0469](ADR-0469-build-key-indexes-from-routed-pages.md) — 多个 Driver 怎样按整页归类、按分区各自建表，每行的键编号为何要带显式行号交付（active，部分替代 ADR-0205 的片段合并和 ADR-0212 的路由游标规则）
 - [ADR-0467](ADR-0467-complete-aggregate-groups-on-every-driver-of-a-task.md) — 完整分组在 Task 内由哪个 Driver 完成，本地选路为何独立于远端选路，直接供数的写者怎样随之变多（active）
 - [ADR-0461](ADR-0461-reuse-strict-winners-for-distinct-extrema-windows.md) — 布尔与极值窗口何时可复用普通折叠及如何保留首个胜者（active）
 - [ADR-0454](ADR-0454-keep-numeric-aggregate-order-and-result-types.md) — 数值窗口如何按帧判重并保持分组、窗口和物化视图的返回类型与溢出语义（active）
@@ -234,7 +235,7 @@ code-anchors:
 - [ADR-0222](ADR-0222-typed-task-summaries-and-per-kind-completion.md) — summary 为何按封闭种类声明准确作者、先冻结贡献单位、逐种类公平归并并独立核对 Root 与 Task 完成（active；补充 ADR-0206/0208，原发布、严格消费与真实退出保留；生产节点作者一项由 ADR-0278 部分替代）
 - [ADR-0414](ADR-0414-own-statement-admission-delivery-and-execution-separately.md) — 语句准入、终页交付和实际作业各由谁收尾，如何在同一期限内排空（active）
 - [ADR-0221](ADR-0221-schema-free-online-units-and-prepared-layout-recipes.md) — 在线数据为何在准备期冻结完整布局、只传独立标准批次，并分开物理NULL、逻辑requiredness、原预算与真实线程退出（active；补充ADR-0209，普通root IPC保持）（COW 结果用途与编码由 ADR-0233 部分替代，共享 NRU1/BatchRecipe 与原 root IPC 保留）
-- [ADR-0212](ADR-0212-shared-join-stages-and-exact-demand-retirement.md) — 本地 join 为何以实际 E/F/Q/T 与原 K 分区分别推进、仅 T>0 安装 Handoff，并分开正常退休与 Task 原因（active）（共享阶段件的归属与参数化由 ADR-0243 修订，原 join 需求和退休规则保留）
+- [ADR-0212](ADR-0212-shared-join-stages-and-exact-demand-retirement.md) — 本地 join 为何以实际 E/F/Q/T 与原 K 分区分别推进、仅 T>0 安装 Handoff，并分开正常退休与 Task 原因（active）（共享阶段件的归属与参数化由 ADR-0243 修订，原 join 需求和退休规则保留）（键索引的归类、领取与等待见 ADR-0469）
 - [ADR-0206](ADR-0206-frozen-write-placement-and-task-completion-assembly.md) — change-stream 写入为何从同一冻结图独立绑定放置、实际 driver、准确 summary 来源和 strict 成功尾部，再交原 FE publication（active；补充 ADR-0208 与 ADR-0198，不替代 Provider 或发布 owner）
 - [ADR-0209](ADR-0209-receiver-authorized-exchange-units-and-shared-wait-graph.md) — push exchange 为何先授予再接管、有序重放，消费与实际退出为何分开，等待图为何只有一个算法（active；部分替代 ADR-0027/0208，保留耦合 multicast 与原治理）（集合运算的探测门由 ADR-0243 细化，共享等待图与耦合背压保留）（停止不再欠对端确认，由 ADR-0387 更新）（路由关闭归接收端点，由 ADR-0397 替代）
 - [ADR-0458](ADR-0458-route-ordered-merge-actions-by-target-position.md) — MERGE 如何按目标位置汇合，按子句判重并分别计算动作数和旧位置发送次数（active，部分替代 ADR-0219）
@@ -535,6 +536,7 @@ code-anchors:
 
 ### sql-compiler
 
+- [ADR-0470](ADR-0470-skip-query-ordering-that-no-reader-observes.md) — 查询里的 ORDER BY 什么时候不用执行，写入源和物化视图刷新的最外层怎样判断（active）
 - [ADR-0463](ADR-0463-execute-row-patterns-over-ordered-partitions.md) — MATCH_RECOGNIZE 为何是独立的关系节点，条件和度量怎样读取已归类的行（active）
 - [ADR-0461](ADR-0461-reuse-strict-winners-for-distinct-extrema-windows.md) — 布尔与极值窗口何时可复用普通折叠及如何保留首个胜者（active）
 - [ADR-0459](ADR-0459-limit-lateral-rows-by-window-position.md) — 读左列的 LATERAL 怎样按左行排序取行，LEFT 展开左数组时怎样区分元素和补行（active）

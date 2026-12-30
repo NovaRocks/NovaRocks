@@ -33,10 +33,11 @@ use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileContro
 use novarocks_value_arrays::hash_eq::PreparedKeyOperations;
 use std::sync::Arc;
 
-mod distinct;
 #[cfg(test)]
 mod tests;
+use super::aggregate_distinct_key::{Bound, DistinctKeys, prepare as prepare_key};
 use super::aggregate_fold_window::{FoldWindow, observed};
+use allocator_api2::boxed::Box as HostBox;
 
 const PRIME: u64 = 0x9E37_79B1_85EB_CA87;
 
@@ -106,14 +107,14 @@ pub(crate) struct BitwiseKernel {
 
 pub(crate) struct Update<'a> {
     input: SelectedAggregateUpdateInput<'a, 'a>,
-    distinct: Option<distinct::Bound<'a>>,
+    distinct: Option<Bound<'a>>,
 }
 
 #[derive(Default)]
 pub(crate) struct BitwiseState {
     value: Option<u64>,
     scratch: Option<HostAggregateAllocator>,
-    keys: Option<distinct::Keys>,
+    keys: Option<HostBox<DistinctKeys, HostAggregateAllocator>>,
 }
 
 impl BitwiseKernel {
@@ -165,7 +166,7 @@ impl BitwiseKernel {
             work.step().map_err(compile_failure)?;
             let distinct = contract
                 .distinct()
-                .then(|| distinct::prepare(input, &mut work))
+                .then(|| prepare_key(input, &mut work))
                 .transpose()?;
             Ok(Arc::new(Self {
                 contract,
@@ -182,7 +183,6 @@ impl BitwiseKernel {
         update: &Update<'_>,
         row: usize,
         work: &mut EvaluationCheckpoints<'_>,
-        control: &dyn KernelEvaluationControl,
     ) -> Result<(), KernelFailure> {
         work.step()?;
         let array = update.input.logical_arguments()[0].array();
@@ -197,7 +197,7 @@ impl BitwiseKernel {
                 .keys
                 .as_mut()
                 .ok_or_else(|| internal("missing aggregate DISTINCT state"))?;
-            if !bound.insert(keys, row, work, control)? {
+            if !keys.admit(bound, row, work)? {
                 return Ok(());
             }
         }
@@ -275,7 +275,7 @@ impl PreparedAggregateKernel for BitwiseKernel {
             + state
                 .keys
                 .as_deref()
-                .map_or(0, distinct::KeySet::retained_bytes)
+                .map_or(0, |keys| size_of::<DistinctKeys>() + keys.retained_bytes())
     }
 
     fn create_state(
@@ -303,7 +303,10 @@ impl PreparedAggregateKernel for BitwiseKernel {
         let keys = self
             .distinct
             .as_ref()
-            .map(|_| distinct::new(&scratch))
+            .map(|_| {
+                HostBox::try_new_in(DistinctKeys::new(scratch.clone()), scratch.clone())
+                    .map_err(|_| scratch.take_failure())
+            })
             .transpose()?;
         Ok(BitwiseState {
             value: None,
@@ -332,7 +335,7 @@ impl PreparedAggregateKernel for BitwiseKernel {
             .as_ref()
             .map(|operations| {
                 observed(control, |work, _| {
-                    distinct::Bound::bind(operations, input.logical_arguments()[0].array(), work)
+                    Bound::bind(operations, input.logical_arguments()[0].array(), work)
                 })
             })
             .transpose()?;
@@ -346,14 +349,14 @@ impl PreparedAggregateKernel for BitwiseKernel {
         ordinal: usize,
         control: &dyn KernelEvaluationControl,
     ) -> Result<(), KernelFailure> {
-        observed(control, |work, control| {
+        observed(control, |work, _| {
             let row = input
                 .input
                 .selection()
                 .row(ordinal)
                 .ok_or_else(|| invalid("bitwise update ordinal outside selection"))?;
             let arg = &input.input.logical_arguments()[0];
-            self.contribute(state, input, arg.value_row(ordinal, row), work, control)
+            self.contribute(state, input, arg.value_row(ordinal, row), work)
         })
     }
 
@@ -448,10 +451,10 @@ impl FoldWindow for BitwiseKernel {
         update: &Update<'_>,
         row: usize,
         work: &mut EvaluationCheckpoints<'_>,
-        control: &dyn KernelEvaluationControl,
+        _: &dyn KernelEvaluationControl,
     ) -> Result<(), KernelFailure> {
         let arg = &update.input.logical_arguments()[0];
-        self.contribute(state, update, arg.value_row(row, row), work, control)
+        self.contribute(state, update, arg.value_row(row, row), work)
     }
 
     fn output(&self, state: &Self::State) -> Self::Output {

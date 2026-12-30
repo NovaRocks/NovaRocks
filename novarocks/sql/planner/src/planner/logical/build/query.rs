@@ -19,6 +19,7 @@ use crate::analysis::cte::CTERegistry;
 use crate::analysis::*;
 use crate::column_id::ColumnRefFactory;
 use crate::compiler::SqlCompileError;
+use crate::optimizer::options::SessionOptimizerSettings;
 use crate::planner::logical::*;
 use crate::planner::payload::*;
 use novarocks_scalar_types::PureCompileControl;
@@ -31,6 +32,14 @@ use super::relation::{plan_set_operation_scoped, plan_values};
 use super::select::{OutputPositions, plan_select_scoped};
 use super::window::build_window_and_project;
 
+/// The facts of one statement that every query layer reads while its logical
+/// tree is built.
+#[derive(Clone, Copy)]
+pub(super) struct LogicalQueryContext<'a> {
+    pub ctes: &'a CTERegistry,
+    skip_redundant_sort: bool,
+}
+
 // ---------------------------------------------------------------------------
 // Public entry
 // ---------------------------------------------------------------------------
@@ -40,6 +49,7 @@ use super::window::build_window_and_project;
 pub(crate) fn plan_query(
     resolved: ResolvedQuery,
     cte_registry: CTERegistry,
+    settings: &SessionOptimizerSettings,
     factory: &mut ColumnRefFactory,
     control: &dyn PureCompileControl,
 ) -> Result<LogicalPlanNode, SqlCompileError> {
@@ -47,7 +57,11 @@ pub(crate) fn plan_query(
         control,
         novarocks_scalar_types::CompilePhase::LowerProgram,
     )?;
-    let result = plan_scoped_query(resolved, &cte_registry, factory, control);
+    let context = LogicalQueryContext {
+        ctes: &cte_registry,
+        skip_redundant_sort: settings.redundant_sort_skipped(),
+    };
+    let result = plan_scoped_query(resolved, context, factory, control);
     if matches!(
         &result,
         Err(SqlCompileError::Cancelled
@@ -63,7 +77,7 @@ pub(crate) fn plan_query(
 #[recursive::recursive]
 pub(super) fn plan_scoped_query(
     resolved: ResolvedQuery,
-    cte_registry: &CTERegistry,
+    context: LogicalQueryContext<'_>,
     factory: &mut ColumnRefFactory,
     control: &dyn PureCompileControl,
 ) -> Result<LogicalPlanNode, SqlCompileError> {
@@ -71,11 +85,12 @@ pub(super) fn plan_scoped_query(
         && matches!(&resolved.body, QueryBody::Select(select)
             if matches!(select.from, Some(Relation::Subquery { .. })))
     {
-        return plan_nested_subquery_chain(resolved, cte_registry, factory, control);
+        return plan_nested_subquery_chain(resolved, context, factory, control);
     }
     let ResolvedQuery {
         body,
         mut order_by,
+        redundant_order_by,
         limit,
         with_ties,
         offset,
@@ -89,14 +104,8 @@ pub(super) fn plan_scoped_query(
     // Plan the query body first so we can stamp fresh set-op ColumnIds before
     // the query modifiers read its outputs.
     let is_select = matches!(body, QueryBody::Select(_));
-    let (mut body_plan, mut sort_keys) = plan_body_scoped(
-        body,
-        sort_keys,
-        &output_columns,
-        cte_registry,
-        factory,
-        control,
-    )?;
+    let (mut body_plan, mut sort_keys) =
+        plan_body_scoped(body, sort_keys, &output_columns, context, factory, control)?;
 
     // Strategy A: if the body produced a set-op node (Union/Intersect/Except),
     // overwrite its output_columns with the fresh ColumnIds that the analyzer
@@ -125,6 +134,7 @@ pub(super) fn plan_scoped_query(
         body_plan,
         output_columns.len(),
         order_by,
+        redundant_order_by && context.skip_redundant_sort,
         sort_keys,
         limit,
         with_ties,
@@ -134,11 +144,12 @@ pub(super) fn plan_scoped_query(
     )?;
 
     for cte_id in local_cte_ids.into_iter().rev() {
-        let entry = cte_registry
+        let entry = context
+            .ctes
             .get(cte_id)
             .ok_or_else(|| format!("missing CTE entry for id {cte_id}"))?;
         let produce_input =
-            plan_scoped_query(entry.resolved_query.clone(), cte_registry, factory, control)?;
+            plan_scoped_query(entry.resolved_query.clone(), context, factory, control)?;
         let produce_input = adapt_plan_output(
             produce_input,
             &crate::analysis::schema::planner_columns(&entry.output_columns),
@@ -166,6 +177,7 @@ struct NestedSubqueryLayer {
     alias: String,
     source_output_columns: Vec<AnalyzedOutputField>,
     order_by: Vec<QuerySortItem>,
+    redundant_order_by: bool,
     output_columns: Vec<AnalyzedOutputField>,
     limit: Option<i64>,
     with_ties: bool,
@@ -177,7 +189,7 @@ struct NestedSubqueryLayer {
 /// traversal ownership changes.
 fn plan_nested_subquery_chain(
     mut current: ResolvedQuery,
-    cte_registry: &CTERegistry,
+    context: LogicalQueryContext<'_>,
     factory: &mut ColumnRefFactory,
     control: &dyn PureCompileControl,
 ) -> Result<LogicalPlanNode, SqlCompileError> {
@@ -186,6 +198,7 @@ fn plan_nested_subquery_chain(
         let ResolvedQuery {
             body,
             order_by,
+            redundant_order_by,
             limit,
             with_ties,
             offset,
@@ -196,6 +209,7 @@ fn plan_nested_subquery_chain(
             break ResolvedQuery {
                 body,
                 order_by,
+                redundant_order_by,
                 limit,
                 with_ties,
                 offset,
@@ -214,6 +228,7 @@ fn plan_nested_subquery_chain(
                     alias,
                     source_output_columns,
                     order_by,
+                    redundant_order_by,
                     output_columns,
                     limit,
                     with_ties,
@@ -226,6 +241,7 @@ fn plan_nested_subquery_chain(
                 break ResolvedQuery {
                     body: QueryBody::Select(select),
                     order_by,
+                    redundant_order_by,
                     limit,
                     with_ties,
                     offset,
@@ -235,7 +251,7 @@ fn plan_nested_subquery_chain(
             }
         }
     };
-    let mut plan = plan_scoped_query(base, cte_registry, factory, control)?;
+    let mut plan = plan_scoped_query(base, context, factory, control)?;
     while let Some(mut layer) = layers.pop() {
         let sort_keys = take_computed_sort_keys(&mut layer.order_by);
         let source = adapt_plan_output_with_qualifier(
@@ -247,7 +263,7 @@ fn plan_nested_subquery_chain(
             layer.select,
             sort_keys,
             Some(source),
-            cte_registry,
+            context,
             factory,
             control,
         )?;
@@ -255,6 +271,7 @@ fn plan_nested_subquery_chain(
             body,
             layer.output_columns.len(),
             layer.order_by,
+            layer.redundant_order_by && context.skip_redundant_sort,
             sort_keys,
             layer.limit,
             layer.with_ties,
@@ -286,11 +303,14 @@ fn take_computed_sort_keys(order_by: &mut [QuerySortItem]) -> Vec<TypedExpr> {
 }
 
 /// Sort and limit a body whose first `width` columns are the query outputs.
-/// `sort_keys` holds the computed keys in their order.
+/// `sort_keys` holds the computed keys in their order. A skipped order has
+/// already shaped the body, so an aggregate that only it calls still groups the
+/// layer.
 fn apply_query_modifiers(
     mut plan: LogicalPlanNode,
     width: usize,
     order_by: Vec<QuerySortItem>,
+    skip_order: bool,
     sort_keys: Vec<TypedExpr>,
     limit: Option<i64>,
     with_ties: bool,
@@ -312,7 +332,7 @@ fn apply_query_modifiers(
         ));
     }
     let mut extended = columns.len() > width;
-    let requires_order = !order_by.is_empty();
+    let requires_order = !skip_order && !order_by.is_empty();
     if requires_order {
         let mut sort_keys = sort_keys.into_iter();
         let mut computed = Vec::new();
@@ -374,7 +394,8 @@ fn apply_query_modifiers(
         );
     }
 
-    if limit.is_some() || offset.is_some() {
+    // OFFSET 0 alone skips no row.
+    if limit.is_some() || offset.is_some_and(|rows| rows != 0) {
         plan = LogicalPlanNode::new(
             LogicalPlanKind::Limit(PlanLimitNode {
                 limit,
@@ -410,16 +431,16 @@ fn plan_body_scoped(
     body: QueryBody,
     sort_keys: Vec<TypedExpr>,
     output_columns: &[OutputColumn],
-    cte_registry: &CTERegistry,
+    context: LogicalQueryContext<'_>,
     factory: &mut ColumnRefFactory,
     control: &dyn PureCompileControl,
 ) -> Result<(LogicalPlanNode, Vec<TypedExpr>), SqlCompileError> {
     let plan = match body {
         QueryBody::Select(select) => {
-            return plan_select_scoped(select, sort_keys, None, cte_registry, factory, control);
+            return plan_select_scoped(select, sort_keys, None, context, factory, control);
         }
         QueryBody::SetOperation(set_op) => {
-            plan_set_operation_scoped(set_op, output_columns, cte_registry, factory, control)?
+            plan_set_operation_scoped(set_op, output_columns, context, factory, control)?
         }
         QueryBody::Values(values) => {
             plan_values(values, factory).map_err(SqlCompileError::Compilation)?

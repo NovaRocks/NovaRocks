@@ -526,8 +526,9 @@ impl Storage {
     }
     /// Caller must have crossed the graph's global Mark barrier. No hash is
     /// needed, and no phase completion is inferred from one loaded word.
+    /// Reads completed storage without its failure lock. A batch reader checks
+    /// `check_failure` once before it visits rows.
     pub(super) fn contains_value_after_mark(&self, value: Option<i64>) -> ExecutionResult<bool> {
-        self.check_failure()?;
         Ok(match value {
             None => {
                 self.spec.nulls()[0] == NullPolicy::Equal
@@ -540,8 +541,8 @@ impl Storage {
         })
     }
     /// Caller must have crossed the global Fill barrier before ID queries.
+    /// Failure is checked once per batch, as for `contains_value_after_mark`.
     pub(super) fn lookup_value_after_fill(&self, value: Option<i64>) -> ExecutionResult<KeyMatch> {
-        self.check_failure()?;
         if self.geometry.purpose != IndexPurpose::KeyIds {
             return Err(invariant(ValueViolation::Layout));
         }
@@ -1393,150 +1394,6 @@ fn publish_values<T: ArrowPrimitiveType>(
     Ok(())
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Preserves the tested independent K preparation/task interface in production; current consumers use the shared captured graph path."
-    )
-)]
-pub(super) struct AssignmentPage {
-    pub(super) start: usize,
-    matches: Vec<KeyMatch>,
-    _storage: ValueTypeStorageLifetime,
-}
-impl AssignmentPage {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Preserves the tested independent K preparation/task interface in production; current consumers use the shared captured graph path."
-        )
-    )]
-    pub(super) fn matches(&self) -> &[KeyMatch] {
-        &self.matches
-    }
-}
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Preserves the tested independent K preparation/task interface in production; current consumers use the shared captured graph path."
-    )
-)]
-pub(super) struct AssignCursor {
-    store: Arc<Storage>,
-    input: KeyInput,
-    start: usize,
-    position: usize,
-    end: usize,
-    matches: Vec<KeyMatch>,
-    storage: ValueTypeStorageLifetime,
-}
-impl AssignCursor {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Preserves the tested independent K preparation/task interface in production; current consumers use the shared captured graph path."
-        )
-    )]
-    pub(super) fn new(
-        store: Arc<Storage>,
-        input: &KeyInput,
-        range: Range<usize>,
-        work: &DirectWork<'_>,
-    ) -> ExecutionResult<Self> {
-        let origin = Arc::clone(&store);
-        let result: ExecutionResult<_> = (|| {
-            store.check_failure()?;
-            checkpoint(work)?;
-            if store.geometry.purpose != IndexPurpose::KeyIds {
-                return Err(invariant(ValueViolation::Layout));
-            }
-            if range.start > range.end || range.end > input.len() {
-                return Err(invariant(ValueViolation::Bounds));
-            }
-            Ok(Self {
-                store,
-                input: input.clone(),
-                start: range.start,
-                position: range.start,
-                end: range.end,
-                matches: vector(work.owner, range.len())?,
-                storage: work.owner.storage_lifetime(),
-            })
-        })();
-        if let Err(cause) = &result {
-            origin.latch(cause.clone());
-        }
-        result
-    }
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Preserves the tested independent K preparation/task interface in production; current consumers use the shared captured graph path."
-        )
-    )]
-    pub(super) fn advance(&mut self, quota: usize, work: &DirectWork<'_>) -> ExecutionResult<bool> {
-        let result: ExecutionResult<_> = (|| {
-            self.store.check_failure()?;
-            let prepared = PreparedKeyBatch::from_captured(
-                &self.store.spec,
-                &self.input,
-                work.allocator.clone(),
-                &|| checkpoint(work),
-            )?;
-            let end = self.position.saturating_add(quota).min(self.end);
-            visit_integer_occurrences(
-                &prepared,
-                self.position..end,
-                &|| checkpoint(work),
-                &mut |_, value| {
-                    let found = self.store.lookup_value_after_fill(value)?;
-                    if found == KeyMatch::Miss {
-                        return Err(invariant(ValueViolation::RowTransaction));
-                    }
-                    self.matches.push(found);
-                    Ok(())
-                },
-            )?;
-            self.position = end;
-            checkpoint(work)?;
-            Ok(self.position == self.end)
-        })();
-        if let Err(cause) = &result {
-            self.store.latch(cause.clone());
-        }
-        result
-    }
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Preserves the tested independent K preparation/task interface in production; current consumers use the shared captured graph path."
-        )
-    )]
-    pub(super) fn finish(self) -> ExecutionResult<AssignmentPage> {
-        let origin = Arc::clone(&self.store);
-        let result: ExecutionResult<_> = (|| {
-            self.store.check_failure()?;
-            if self.position != self.end || self.matches.len() != self.end - self.start {
-                return Err(invariant(ValueViolation::RowTransaction));
-            }
-            Ok(AssignmentPage {
-                start: self.start,
-                matches: self.matches,
-                _storage: self.storage,
-            })
-        })();
-        if let Err(cause) = &result {
-            origin.latch(cause.clone());
-        }
-        result
-    }
-}
 fn checkpoint(work: &DirectWork<'_>) -> ExecutionResult<()> {
     work.control.checkpoint(0).map_err(ExecutionFailure::from)
 }
@@ -1564,7 +1421,6 @@ fn copy_error(cause: CopyConstructionError<ExecutionFailure>) -> ExecutionFailur
 }
 
 #[cfg(test)]
-#[path = "direct_int_tests.rs"]
 mod tests;
 
 #[cfg(test)]

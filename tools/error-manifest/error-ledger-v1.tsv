@@ -114,12 +114,16 @@ sql.analyze.invalid_grace_period	Analyze	Active
 sql.analyze.invalid_json_path	Analyze	Active
 sql.analyze.invalid_label	Analyze	Active
 sql.analyze.invalid_literal	Analyze	Active
+sql.analyze.invalid_navigation_nesting	Analyze	Active
 sql.analyze.invalid_order_by	Analyze	Active
 sql.analyze.invalid_partition_by	Analyze	Active
+sql.analyze.invalid_pattern_recognition_function	Analyze	Active
 sql.analyze.invalid_plan	Analyze	Active
+sql.analyze.invalid_processing_mode	Analyze	Active
 sql.analyze.invalid_query_shape	Analyze	Active
 sql.analyze.invalid_range	Analyze	Active
 sql.analyze.invalid_row_filter	Analyze	Active
+sql.analyze.invalid_row_pattern	Analyze	Active
 sql.analyze.invalid_table_function_invocation	Analyze	Active
 sql.analyze.invalid_type_argument	Analyze	Active
 sql.analyze.invalid_view	Analyze	Active
@@ -134,6 +138,7 @@ sql.analyze.missing_order_by	Analyze	Active
 sql.analyze.missing_over	Analyze	Active
 sql.analyze.missing_path_name	Analyze	Active
 sql.analyze.missing_schema_name	Analyze	Active
+sql.analyze.nested_aggregation	Analyze	Active
 sql.analyze.nested_row_pattern_recognition	Analyze	Active
 sql.analyze.nested_window	Analyze	Active
 sql.analyze.null_treatment_not_allowed	Analyze	Active

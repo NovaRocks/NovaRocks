@@ -108,6 +108,9 @@ impl PreparedAggregateKernel for CountKernel {
     fn retained_bytes(&self, _: &i64) -> usize {
         0
     }
+    fn fork_state(&self, state: &i64) -> Option<i64> {
+        Some(*state)
+    }
     fn create_state(&self, control: &dyn KernelEvaluationControl) -> Result<i64, KernelFailure> {
         observed(control, |work| {
             work.step()?;

@@ -22,7 +22,7 @@ use crate::aggregate_state_column::{StateBackingBlock, initialize_owned_slot};
 use crate::{
     AggregateEvaluationBatchInvocation, AggregateStateAllocator, AggregateStateSlot,
     EvaluationFailure, KernelEvaluationControl, KernelFailure, PreparedAggregateHandle,
-    SelectedAggregateMergeInput,
+    SelectedAggregateMergeInput, SelectedAggregateUpdateInput,
 };
 use arrow_array::ArrayRef;
 use std::{fmt, sync::Arc};
@@ -79,6 +79,29 @@ impl OwnedAggregateState {
         })
     }
 
+    /// A second state with the same rows. `None` if its kernel cannot copy one.
+    pub fn try_fork(
+        &self,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Option<Self>, KernelFailure> {
+        control.checkpoint(0)?;
+        let layout = self.handle.state_layout().pad_to_align();
+        let backing = StateBackingBlock::try_new(Arc::clone(&self.allocator), layout)?;
+        let source = self
+            .slot
+            .as_ref()
+            .expect("owned aggregate state remains initialized");
+        // SAFETY: this separate block has the state's layout and stays stable
+        // while the facade moves. The slot is dropped before the block.
+        let slot = unsafe { source.fork_into(backing.pointer()) };
+        Ok(slot.map(|slot| Self {
+            slot: Some(slot),
+            backing,
+            handle: self.handle.clone(),
+            allocator: Arc::clone(&self.allocator),
+        }))
+    }
+
     pub fn handle(&self) -> &PreparedAggregateHandle {
         &self.handle
     }
@@ -94,6 +117,27 @@ impl OwnedAggregateState {
             .as_ref()
             .expect("owned aggregate state remains initialized")
             .retained_heap_bytes()
+    }
+
+    /// Fold selected rows into this one state. Every mapping entry must be
+    /// zero, as for a merge.
+    pub fn prepare_update_batch_evaluation<'frame>(
+        &'frame mut self,
+        mapping: &'frame [usize],
+        input: SelectedAggregateUpdateInput<'frame, 'frame>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<AggregateEvaluationBatchInvocation<'frame>, EvaluationFailure> {
+        let slot = self
+            .slot
+            .as_mut()
+            .expect("owned aggregate state remains initialized");
+        self.handle.prepare_update_batch_evaluation(
+            std::slice::from_mut(slot),
+            mapping,
+            input,
+            Some(Arc::clone(&self.allocator)),
+            control,
+        )
     }
 
     /// Merge selected rows into this one state. Every mapping entry must be

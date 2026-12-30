@@ -113,7 +113,7 @@ impl FragmentBuilder {
     }
 
     /// Exact input declarations, in the node's input order. A Scan sees only
-    /// its connector outputs, and a row pattern only its declared reads.
+    /// its connector outputs, and a row pattern only what it declares.
     pub fn node_ports(&self, node: NodeId) -> Result<Vec<ExprPort>, BuildError> {
         let definition = self
             .nodes
@@ -124,7 +124,7 @@ impl FragmentBuilder {
                 connector_outputs, ..
             } => vec![connector_outputs.iter().map(|(_, v)| *v).collect()],
             NodeKind::RowPattern(spec) => {
-                vec![spec.reads.iter().map(|read| read.output).collect()]
+                vec![spec.port_values(0), spec.port_values(1)]
             }
             _ => definition
                 .inputs
@@ -1014,7 +1014,7 @@ impl FragmentBuilder {
             .data_output_columns()
             .iter()
             .copied()
-            .chain(spec.measures.iter().map(|measure| measure.output))
+            .chain(spec.measure_values())
             .collect();
         self.insert_node_unchecked(PhysicalNode {
             expressions: None,
@@ -1554,7 +1554,10 @@ impl PlanBuilder {
                     .flat_map(|u| u.definitions())
                     .any(|node| matches!(node.kind, crate::ExprKind::Constant(_)))
                 || fragment.nodes().values().any(|node| match &node.kind {
-                    crate::NodeKind::Aggregate { calls, .. } => !calls.is_empty(),
+                    crate::NodeKind::Aggregate { calls, .. }
+                    | crate::NodeKind::RowPattern(crate::RowPatternSpec { calls, .. }) => {
+                        !calls.is_empty()
+                    }
                     crate::NodeKind::TopN {
                         reduction: crate::TopNReduction::GroupedStates { calls, .. },
                         ..

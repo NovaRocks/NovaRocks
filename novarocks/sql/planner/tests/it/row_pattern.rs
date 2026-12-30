@@ -20,7 +20,8 @@ use arrow::datatypes::{DataType, Field};
 use novarocks_functions::testkit::bundle_metadata;
 use novarocks_physical_plan::{NodeKind, PhysicalNode, PhysicalPlan, RowPatternSpec};
 use novarocks_scalar_types::{
-    RowPatternLabel, RowPatternQuantifier, RowPatternSkip, RowPatternTerm,
+    RowPatternExtent, RowPatternLabel, RowPatternNavigation, RowPatternOutput,
+    RowPatternQuantifier, RowPatternRead, RowPatternSkip, RowPatternSource, RowPatternTerm,
 };
 use novarocks_sql::analyze_error::{AnalyzeError, AnalyzeErrorKind as Kind};
 use novarocks_sql::compiler::{SqlCompileControl, SqlCompileError, SqlPlannerTableSnapshot};
@@ -89,6 +90,90 @@ fn the_result_is_the_keys_and_then_the_measures() {
          PATTERN (A) DEFINE A AS true) AS m(p, q)",
     );
     assert_eq!(names(&plan), ["m.p"]);
+}
+
+/// Keys come first, each as often as it is written. The rest of the input
+/// follows the measures.
+#[test]
+fn every_returned_row_brings_the_whole_input() {
+    for (body, expected) in [
+        (
+            "PARTITION BY a ORDER BY b MEASURES A.b AS x ALL ROWS PER MATCH",
+            vec!["a", "b", "x"],
+        ),
+        (
+            "PARTITION BY b MEASURES 1 AS x ALL ROWS PER MATCH",
+            vec!["b", "x", "a"],
+        ),
+        (
+            "ORDER BY b, a, b DESC ALL ROWS PER MATCH",
+            vec!["b", "a", "b"],
+        ),
+        ("ALL ROWS PER MATCH", vec!["a", "b"]),
+        ("PARTITION BY b ORDER BY a ONE ROW PER MATCH", vec!["b"]),
+    ] {
+        let plan = plan(&format!(
+            "SELECT * FROM t MATCH_RECOGNIZE ({body} PATTERN (A) DEFINE A AS true)"
+        ));
+        let names = names(&plan);
+        let names = names.iter().map(|name| name.to_lowercase());
+        assert_eq!(names.collect::<Vec<_>>(), expected, "{body}");
+    }
+}
+
+#[test]
+fn the_output_clause_and_the_match_values_reach_the_plan() {
+    for (clause, output) in [
+        ("", RowPatternOutput::OneRow),
+        ("ONE ROW PER MATCH", RowPatternOutput::OneRow),
+        ("ALL ROWS PER MATCH", RowPatternOutput::AllRowsShowEmpty),
+        (
+            "ALL ROWS PER MATCH SHOW EMPTY MATCHES",
+            RowPatternOutput::AllRowsShowEmpty,
+        ),
+        (
+            "ALL ROWS PER MATCH OMIT EMPTY MATCHES",
+            RowPatternOutput::AllRows,
+        ),
+        (
+            "ALL ROWS PER MATCH WITH UNMATCHED ROWS",
+            RowPatternOutput::AllRowsWithUnmatched,
+        ),
+    ] {
+        let plan = plan(&format!(
+            "SELECT * FROM t MATCH_RECOGNIZE (PARTITION BY a ORDER BY b
+             MEASURES classifier() AS c, CLASSIFIER(U) AS u, match_number() AS n, 1 AS one
+             {clause} PATTERN (A B) SUBSET U = (A, B)
+             DEFINE B AS CLASSIFIER(A) = 'A' AND MATCH_NUMBER() < 9)"
+        ));
+        let [spec] = patterns(&plan)[..] else {
+            panic!("one row pattern");
+        };
+        assert_eq!(spec.output, output, "{clause}");
+        let sources = |reads: &[RowPatternRead<_, _>]| {
+            let sources = reads
+                .iter()
+                .map(|it| (it.source, it.navigation.labels.len()));
+            sources.collect::<Vec<_>>()
+        };
+        // A constant measure of an unmatched row shares the number.
+        assert_eq!(
+            sources(&spec.measures),
+            [
+                (RowPatternSource::Classifier, 0),
+                (RowPatternSource::Classifier, 2),
+                (RowPatternSource::MatchNumber, 0),
+            ],
+            "{clause}"
+        );
+        assert_eq!(
+            sources(&spec.reads),
+            [
+                (RowPatternSource::Classifier, 1),
+                (RowPatternSource::MatchNumber, 0)
+            ]
+        );
+    }
 }
 
 #[test]
@@ -380,6 +465,66 @@ fn the_first_mistake_is_reported_at_its_own_text() {
             "Z",
         ),
         (
+            "ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN (A {- B -}) DEFINE A AS true",
+            Kind::InvalidRowPattern,
+            "Pattern exclusion syntax is not allowed when ALL ROWS PER MATCH WITH UNMATCHED ROWS is specified",
+            "{- B -}",
+        ),
+        (
+            "MEASURES CLASSIFIER(\"a\") AS c PATTERN (A) DEFINE A AS true",
+            Kind::InvalidFunctionArgument,
+            "a is not a primary pattern variable or subset name",
+            "\"a\"",
+        ),
+        (
+            "MEASURES CLASSIFIER(A.x) AS c PATTERN (A) DEFINE A AS true",
+            Kind::TypeMismatch,
+            "CLASSIFIER function argument should be primary pattern variable or subset name",
+            "A.x",
+        ),
+        (
+            "MEASURES CLASSIFIER(A, A) AS c PATTERN (A) DEFINE A AS true",
+            Kind::InvalidFunctionArgument,
+            "CLASSIFIER pattern recognition function takes no arguments or 1 argument",
+            "CLASSIFIER(A, A)",
+        ),
+        (
+            "MEASURES MATCH_NUMBER(1) AS n PATTERN (A) DEFINE A AS true",
+            Kind::InvalidFunctionArgument,
+            "MATCH_NUMBER pattern recognition function takes no arguments",
+            "MATCH_NUMBER(1)",
+        ),
+        (
+            "MEASURES CLASSIFIER(DISTINCT A) AS c PATTERN (A) DEFINE A AS true",
+            Kind::InvalidPatternRecognitionFunction,
+            "Cannot use DISTINCT with classifier pattern recognition function",
+            "CLASSIFIER(DISTINCT A)",
+        ),
+        (
+            "MEASURES CLASSIFIER() FILTER (WHERE true) AS c PATTERN (A) DEFINE A AS true",
+            Kind::InvalidPatternRecognitionFunction,
+            "Cannot use FILTER with classifier pattern recognition function",
+            "CLASSIFIER() FILTER (WHERE true)",
+        ),
+        (
+            "MEASURES FINAL MATCH_NUMBER() AS n PATTERN (A) DEFINE A AS true",
+            Kind::InvalidProcessingMode,
+            "FINAL semantics is not supported with match_number pattern recognition function",
+            "FINAL",
+        ),
+        (
+            "MEASURES CLASSIFIER() OVER () AS c PATTERN (A) DEFINE A AS true",
+            Kind::NestedWindow,
+            "Cannot nest window functions or row pattern measures",
+            "CLASSIFIER() OVER ()",
+        ),
+        (
+            "MEASURES \"CLASSIFIER\"() AS c PATTERN (A) DEFINE A AS true",
+            Kind::UnknownFunction,
+            "",
+            "\"CLASSIFIER\"()",
+        ),
+        (
             "PARTITION BY g SEEK PATTERN (A) DEFINE A AS true",
             Kind::UnsupportedExpression,
             "Pattern search modifier: SEEK is not allowed in MATCH_RECOGNIZE clause",
@@ -418,4 +563,174 @@ fn the_input_and_the_result_are_checked_as_relations() {
         "Reference to column 'k' from outer scope not allowed in this context",
         "k",
     );
+}
+
+/// Kinds and messages observed in Trino 484.
+#[test]
+fn a_navigation_or_an_aggregate_names_one_place_in_the_match() {
+    for (measure, kind, message, text) in [
+        (
+            "LAST(1)",
+            Kind::InvalidArgument,
+            "Pattern navigation function 'LAST' must contain at least one column reference or CLASSIFIER()",
+            "LAST(1)",
+        ),
+        (
+            "FIRST(A.x + B.x)",
+            Kind::InvalidArgument,
+            "All labels and classifiers inside the call to 'first' must match",
+            "FIRST(A.x + B.x)",
+        ),
+        (
+            "PREV(x, y)",
+            Kind::InvalidFunctionArgument,
+            "prev pattern recognition navigation function requires a number as the second argument",
+            "PREV(x, y)",
+        ),
+        (
+            "NEXT(x, 2147483648)",
+            Kind::NumericOutOfRange,
+            "The second argument of next pattern recognition navigation function must not exceed 2147483647 (actual: 2147483648)",
+            "NEXT(x, 2147483648)",
+        ),
+        (
+            "LAST(PREV(x))",
+            Kind::InvalidNavigationNesting,
+            "Cannot nest prev pattern navigation function inside last pattern navigation function",
+            "PREV(x)",
+        ),
+        (
+            "PREV(LAST(x) + 1)",
+            Kind::InvalidNavigationNesting,
+            "Immediate nesting is required for pattern navigation functions",
+            "LAST(x)",
+        ),
+        (
+            "LAST(sum(x))",
+            Kind::NestedAggregation,
+            "Cannot nest sum aggregate function inside last function",
+            "sum(x)",
+        ),
+        (
+            "sum(count(x))",
+            Kind::NestedAggregation,
+            "Cannot nest count aggregate function inside sum function",
+            "count(x)",
+        ),
+        (
+            "sum(LAST(x))",
+            Kind::InvalidNavigationNesting,
+            "Cannot nest last pattern navigation function inside sum function",
+            "LAST(x)",
+        ),
+        (
+            "sum(A.x + x)",
+            Kind::InvalidArgument,
+            "All labels and classifiers inside the call to 'sum' must match",
+            "sum(A.x + x)",
+        ),
+        (
+            "sum(DISTINCT x)",
+            Kind::UnsupportedExpression,
+            "Cannot use DISTINCT with sum aggregate function in pattern recognition context",
+            "sum(DISTINCT x)",
+        ),
+        (
+            "sum(x) FILTER (WHERE x > 1)",
+            Kind::UnsupportedExpression,
+            "Cannot use FILTER with sum aggregate function in pattern recognition context",
+            "sum(x) FILTER (WHERE x > 1)",
+        ),
+        (
+            "array_agg(x ORDER BY x)",
+            Kind::UnsupportedExpression,
+            "Cannot use ORDER BY with array_agg aggregate function in pattern recognition context",
+            "array_agg(x ORDER BY x)",
+        ),
+        (
+            "sum(A.*)",
+            Kind::InvalidFunctionArgument,
+            "label.* syntax is only supported as the only argument of row pattern count function",
+            "A.*",
+        ),
+        (
+            "count(x.*)",
+            Kind::InvalidFunctionArgument,
+            "X is not a primary pattern variable or subset name",
+            "x.*",
+        ),
+        (
+            "RUNNING abs(x)",
+            Kind::InvalidProcessingMode,
+            "RUNNING semantics is supported only for FIRST(), LAST() and aggregation functions. Actual: abs",
+            "RUNNING",
+        ),
+    ] {
+        let sql = format!(
+            "SELECT * FROM (VALUES (1, 1)) t(x, y)
+             MATCH_RECOGNIZE (MEASURES {measure} AS m PATTERN (A B) DEFINE A AS true)"
+        );
+        check_rejection(&sql, kind, message, text);
+    }
+    check_rejection(
+        "SELECT * FROM (VALUES 1) t(x) MATCH_RECOGNIZE (MEASURES 1 AS m
+         PATTERN (A) DEFINE A AS FINAL sum(x) > 1)",
+        Kind::InvalidProcessingMode,
+        "FINAL semantics is not supported in DEFINE clause",
+        "FINAL",
+    );
+}
+
+#[test]
+fn an_aggregate_reads_each_row_that_its_variables_select() {
+    let plan = plan(
+        "SELECT * FROM t MATCH_RECOGNIZE (PARTITION BY a ORDER BY b
+         MEASURES sum(U.b) AS s, FINAL sum(U.b + 1) AS f, RUNNING sum(U.b) AS r,
+                  count(*) AS n, count(A.*) AS c
+         ALL ROWS PER MATCH
+         PATTERN (A B+) SUBSET U = (B, A) DEFINE B AS sum(b) < 9 AND count(A.*) = 1)",
+    );
+    let [spec] = patterns(&plan)[..] else {
+        panic!("one row pattern");
+    };
+    let [a, b] = [0, 1].map(RowPatternLabel::new);
+    let folds = spec.folds.iter();
+    let folds = folds.map(|fold| (&*fold.labels, fold.extent));
+    // RUNNING is the default, and so those two share a result.
+    let expected: [(&[_], _); 6] = [
+        (&[], RowPatternExtent::Attempt),
+        (&[a], RowPatternExtent::Attempt),
+        (&[a, b], RowPatternExtent::Running),
+        (&[a, b], RowPatternExtent::Whole),
+        (&[], RowPatternExtent::Running),
+        (&[a], RowPatternExtent::Running),
+    ];
+    assert_eq!(folds.collect::<Vec<_>>(), expected);
+    // Every call that needs a value needs b of the row it takes in.
+    let [row] = &*spec.rows else {
+        panic!("one value of a row: {:?}", spec.rows);
+    };
+    assert_eq!(row.navigation, RowPatternNavigation::current());
+    assert!(spec.reads.is_empty() && spec.measures.is_empty());
+}
+
+/// The value of a subquery belongs to the input, so a match can navigate to it.
+#[test]
+fn a_subquery_becomes_a_column_of_the_input() {
+    let plan = plan(
+        "SELECT * FROM t MATCH_RECOGNIZE (PARTITION BY a ORDER BY b
+         MEASURES (SELECT max(b) FROM t) AS s
+         PATTERN (A B) DEFINE B AS b IN (SELECT a FROM t))",
+    );
+    let [spec] = patterns(&plan)[..] else {
+        panic!("one row pattern");
+    };
+    assert_eq!((spec.reads.len(), spec.measures.len()), (1, 1));
+    let source = |read: &RowPatternRead<_, _>| read.source.input().unwrap();
+    assert_ne!(source(&spec.reads[0]), source(&spec.measures[0]));
+
+    let correlated = "SELECT * FROM (VALUES 1) t(x) MATCH_RECOGNIZE (MEASURES (SELECT x) AS s
+         PATTERN (A) DEFINE A AS true)";
+    let error = rejection(correlated);
+    assert_eq!(error.kind(), Kind::UnsupportedExpression, "{error}");
 }

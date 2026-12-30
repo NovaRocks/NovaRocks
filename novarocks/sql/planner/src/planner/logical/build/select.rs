@@ -17,7 +17,6 @@
 
 use std::collections::HashMap;
 
-use crate::analysis::cte::CTERegistry;
 use crate::analysis::walk::{Visit, rewrite_expression, walk_expression};
 use crate::analysis::*;
 use crate::column_id::{ColumnId, ColumnRefFactory};
@@ -32,6 +31,7 @@ use super::aggregate::{
     separate_volatile_group_keys, split_projection_for_aggregate,
 };
 use super::output::{column_ref, plan_output_columns};
+use super::query::LogicalQueryContext;
 use super::relation::plan_relation_scoped;
 use super::subquery::{wrap_predicate_applies, wrap_scalar_applies};
 use super::window::build_window_and_project;
@@ -85,7 +85,7 @@ pub(super) fn plan_select_scoped(
     select: ResolvedSelect,
     sort_keys: Vec<TypedExpr>,
     source: Option<LogicalPlanNode>,
-    cte_registry: &CTERegistry,
+    context: LogicalQueryContext<'_>,
     factory: &mut ColumnRefFactory,
     control: &dyn PureCompileControl,
 ) -> Result<(LogicalPlanNode, Vec<TypedExpr>), SqlCompileError> {
@@ -112,7 +112,7 @@ pub(super) fn plan_select_scoped(
     let mut current = match source {
         Some(source) => source,
         None => match select.from.take() {
-            Some(relation) => plan_relation_scoped(relation, cte_registry, factory, control)?,
+            Some(relation) => plan_relation_scoped(relation, context, factory, control)?,
             None => super::relation::unit_relation(),
         },
     };
@@ -125,7 +125,7 @@ pub(super) fn plan_select_scoped(
         &mut apply_specs,
         &mut predicate_apply_specs,
         ApplyClause::Where,
-        cte_registry,
+        context,
         factory,
         control,
     )?;
@@ -133,7 +133,7 @@ pub(super) fn plan_select_scoped(
         current,
         &mut predicate_apply_specs,
         ApplyClause::Where,
-        cte_registry,
+        context,
         factory,
         control,
     )?;
@@ -154,7 +154,7 @@ pub(super) fn plan_select_scoped(
         &mut apply_specs,
         &mut predicate_apply_specs,
         ApplyClause::AggregateInput,
-        cte_registry,
+        context,
         factory,
         control,
     )?;
@@ -298,7 +298,7 @@ pub(super) fn plan_select_scoped(
             &mut apply_specs,
             &mut predicate_apply_specs,
             ApplyClause::Having,
-            cte_registry,
+            context,
             factory,
             control,
         )?;
@@ -306,7 +306,7 @@ pub(super) fn plan_select_scoped(
             current,
             &mut predicate_apply_specs,
             ApplyClause::Having,
-            cte_registry,
+            context,
             factory,
             control,
         )?;
@@ -327,7 +327,7 @@ pub(super) fn plan_select_scoped(
             &mut apply_specs,
             &mut predicate_apply_specs,
             ApplyClause::Projection,
-            cte_registry,
+            context,
             factory,
             control,
         )?;
@@ -342,7 +342,7 @@ pub(super) fn plan_select_scoped(
             &mut apply_specs,
             &mut predicate_apply_specs,
             ApplyClause::Projection,
-            cte_registry,
+            context,
             factory,
             control,
         )?;

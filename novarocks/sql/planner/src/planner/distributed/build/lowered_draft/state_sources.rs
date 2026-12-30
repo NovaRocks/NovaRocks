@@ -751,7 +751,10 @@ impl<'a> StateGraph<'a> for ImmutableStateGraph<'a> {
                 let call = match (&site, &node.kind) {
                     (
                         PhysicalCallSite::Aggregate { node: id, call },
-                        NodeKind::Aggregate { calls, .. },
+                        NodeKind::Aggregate { calls, .. }
+                        | NodeKind::RowPattern(novarocks_physical_plan::RowPatternSpec {
+                            calls, ..
+                        }),
                     ) if *id == node.id => calls.get(*call as usize),
                     (
                         PhysicalCallSite::TopNState { node: id, call },

@@ -21,7 +21,8 @@ use arrow_schema::{DataType, Field};
 use novarocks_functions::{
     AggregateOverloadIdentity, FunctionArgument, FunctionBindingError, FunctionBindingRequest,
     FunctionBindingResolver, FunctionKind, FunctionResolutionError, FunctionResultType,
-    FunctionValueType, binding_test_control, resolve_bound_aggregate, signature::declared_list,
+    FunctionValueType, binding_test_control, resolve_bound_aggregate,
+    signature::{declared_list, declared_struct},
     testkit::aggregate_resolver,
 };
 use novarocks_scalar_types::{
@@ -224,8 +225,12 @@ fn ordered_update_resolution_does_not_widen_logical_overloads() {
 #[test]
 fn distinct_count_binds_only_through_its_internal_identity() {
     let catalog = build_builtin_engine_function_catalog().expect("builtin catalog");
-    let types = [DataType::Int64, DataType::Utf8, DataType::Boolean];
-    let arguments = types.map(|data_type| value(FunctionValueType::new(data_type, true)));
+    let row = [DataType::Int64, DataType::Utf8, DataType::Boolean]
+        .into_iter()
+        .enumerate()
+        .map(|(index, ty)| (format!("f{index}"), FunctionValueType::new(ty, true)))
+        .collect();
+    let arguments = [value(declared_struct(row, true).unwrap())];
     let request = FunctionBindingRequest {
         expected_result_type: None,
         logical_argument_count: arguments.len(),
@@ -234,8 +239,8 @@ fn distinct_count_binds_only_through_its_internal_identity() {
     let control = binding_test_control();
     let distinct = catalog
         .resolve_distinct_aggregate("count", request, control)
-        .expect("multi-column DISTINCT count resolves");
-    assert_eq!(distinct.logical_argument_count, 3);
+        .expect("DISTINCT count over one row resolves");
+    assert_eq!(distinct.logical_argument_count, 1);
     let wrong_result = FunctionValueType::new(DataType::Boolean, false);
     assert!(matches!(
         catalog.resolve_distinct_aggregate(
@@ -276,6 +281,160 @@ fn distinct_count_binds_only_through_its_internal_identity() {
         catalog.resolve_distinct_aggregate("count", empty, control),
         Err(FunctionBindingError::NoMatchingOverload)
     ));
+}
+
+fn map_of(value: &FunctionValueType) -> FunctionValueType {
+    map_with(&FunctionValueType::new(DataType::Int32, false), value)
+}
+
+fn map_with(key: &FunctionValueType, value: &FunctionValueType) -> FunctionValueType {
+    let entries = Field::new(
+        "entries",
+        DataType::Struct(
+            vec![
+                Field::new("key", key.data_type().clone(), false),
+                Field::new("value", value.data_type().clone(), true),
+            ]
+            .into(),
+        ),
+        false,
+    );
+    let storage = ValueTypeStorageLifetime::pure();
+    FunctionValueType::try_from_value(
+        ValueTypeRef::try_new(
+            ValueKind::Map {
+                key: key.with_nullable(false).unwrap().value_type().clone(),
+                value: value.with_nullable(true).unwrap().value_type().clone(),
+            },
+            true,
+            storage.clone(),
+        )
+        .unwrap(),
+        ValueLayout::try_new(&DataType::Map(Arc::new(entries), false), storage).unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn distinct_count_selects_its_state_from_the_complete_comparable_type() {
+    let nominal =
+        |carrier, domain| FunctionValueType::try_with_logical_type(carrier, true, domain).unwrap();
+    let int = FunctionValueType::new(DataType::Int32, true);
+    let uuid = nominal(DataType::FixedSizeBinary(16), ValueLogicalType::Uuid);
+    let json = nominal(DataType::LargeBinary, ValueLogicalType::Json);
+    let variant = nominal(DataType::LargeBinary, ValueLogicalType::Variant);
+    let digest = nominal(DataType::Binary, ValueLogicalType::HyperLogLog);
+    let row = |field: &FunctionValueType| {
+        declared_struct(vec![("a".into(), field.clone())], true).unwrap()
+    };
+    let catalog = builtin_engine_function_catalog();
+    let bind = |source: &FunctionValueType| {
+        let arguments = [value(source.clone())];
+        catalog.resolve_distinct_aggregate(
+            "count",
+            FunctionBindingRequest {
+                expected_result_type: None,
+                logical_argument_count: 1,
+                arguments: &arguments,
+            },
+            binding_test_control(),
+        )
+    };
+    let identity = |source: &FunctionValueType| {
+        let bound = bind(source).unwrap();
+        (
+            bound.selected.overload.as_str().to_owned(),
+            bound
+                .selected
+                .aggregate
+                .unwrap()
+                .state_format
+                .as_str()
+                .to_owned(),
+        )
+    };
+    for source in [
+        int.clone(),
+        uuid.clone(),
+        json.clone(),
+        map_of(&int),
+        map_of(&map_of(&uuid)),
+        row(&map_of(&int)),
+    ] {
+        assert_eq!(
+            identity(&source),
+            (
+                "builtin.aggregate/multi_distinct_count/(any...)->i64".into(),
+                "novarocks/multi_distinct_count/state-v1".into()
+            )
+        );
+    }
+    for source in [variant.clone(), map_of(&variant), row(&variant)] {
+        assert_eq!(
+            identity(&source),
+            (
+                "builtin.aggregate/multi_distinct_count/(variant-key...)->i64".into(),
+                "novarocks/multi_distinct_count/variant-key-state-v1".into()
+            )
+        );
+    }
+    for source in [
+        digest.clone(),
+        row(&digest),
+        row(&json),
+        map_of(&json),
+        declared_list(&json, true).unwrap(),
+        map_with(&variant, &int),
+    ] {
+        assert!(matches!(
+            bind(&source),
+            Err(FunctionBindingError::UnavailableImplementation(_))
+        ));
+    }
+    let two = [value(int.clone()), value(int)];
+    assert!(matches!(
+        catalog.resolve_distinct_aggregate(
+            "count",
+            FunctionBindingRequest {
+                expected_result_type: None,
+                logical_argument_count: 2,
+                arguments: &two,
+            },
+            binding_test_control(),
+        ),
+        Err(FunctionBindingError::NoMatchingOverload)
+    ));
+}
+
+#[test]
+fn a_refused_distinct_source_leaves_a_bounded_diagnostic_and_no_type_owner() {
+    let digest = FunctionValueType::try_with_logical_type(
+        DataType::Binary,
+        true,
+        ValueLogicalType::HyperLogLog,
+    )
+    .unwrap();
+    let source =
+        declared_struct(vec![("value resource numeric".repeat(500), digest)], true).unwrap();
+    let DataType::Struct(fields) = source.data_type() else {
+        panic!("declared row");
+    };
+    let field = Arc::downgrade(&fields[0]);
+    let arguments = [value(source)];
+    let error = builtin_engine_function_catalog()
+        .resolve_distinct_aggregate(
+            "count",
+            FunctionBindingRequest {
+                expected_result_type: None,
+                logical_argument_count: 1,
+                arguments: &arguments,
+            },
+            binding_test_control(),
+        )
+        .unwrap_err();
+    assert!(error.to_string().len() <= 1024);
+    drop(arguments);
+    assert!(field.upgrade().is_none());
 }
 
 #[test]

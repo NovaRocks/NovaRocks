@@ -786,13 +786,7 @@ pub(crate) fn compile_node_unit<H, F: novarocks_scalar_types::ValueSchemaCreatio
                 &own_values
             }
             novarocks_physical_plan::NodeKind::RowPattern(spec) => {
-                crate::creation::reserve_vec(
-                    &mut own_values,
-                    spec.reads.len(),
-                    crate::creation::borrow_scope(&mut temporary),
-                    work,
-                )?;
-                own_values.extend(spec.reads.iter().map(|read| read.output));
+                own_values = spec.port_values(ordinal);
                 &own_values
             }
             _ => package

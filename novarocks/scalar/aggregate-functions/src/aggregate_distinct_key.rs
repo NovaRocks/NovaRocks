@@ -32,6 +32,9 @@ use novarocks_value_arrays::{
 };
 use std::hash::{DefaultHasher, Hasher};
 
+mod set;
+pub(super) use set::DistinctKeys;
+
 pub(super) type Bytes = HostVec<u8, HostAggregateAllocator>;
 const BLOCK: usize = 4096;
 
@@ -81,6 +84,15 @@ pub(super) fn prepare(
     })
 }
 
+fn extend(key: &mut Bytes, bytes: &[u8]) -> Result<(), KernelFailure> {
+    let allocator = key.allocator().clone();
+    allocator.try_reserve_operation("reserve aggregate DISTINCT key", || {
+        key.try_reserve(bytes.len())
+    })?;
+    key.extend_from_slice(bytes);
+    Ok(())
+}
+
 pub(super) struct Bound<'a> {
     operations: &'a PreparedKeyOperations,
     values: BoundKeyArray<'a>,
@@ -111,7 +123,20 @@ impl<'a> Bound<'a> {
         control: &dyn KernelEvaluationControl,
     ) -> Result<bool, KernelFailure> {
         let allocator = key.allocator().clone();
-        let allocator = &allocator;
+        self.write(&allocator, row, work, control, &mut |bytes| {
+            extend(key, bytes)
+        })
+    }
+
+    /// Emit one key in pieces. False means the value never matches another.
+    fn write(
+        &self,
+        allocator: &HostAggregateAllocator,
+        row: usize,
+        work: &mut EvaluationCheckpoints<'_>,
+        control: &dyn KernelEvaluationControl,
+        emit: &mut dyn FnMut(&[u8]) -> Result<(), KernelFailure>,
+    ) -> Result<bool, KernelFailure> {
         let key_error = |failure| match failure {
             ValueFailure::Caller(cause) => cause,
             ValueFailure::Value(value @ ValueError::Allocator { .. }) => allocator
@@ -137,15 +162,7 @@ impl<'a> Bound<'a> {
                         value, allocator, work, emit,
                     )
                 },
-                &mut |bytes| {
-                    allocator
-                        .try_reserve_operation("reserve aggregate DISTINCT key", || {
-                            key.try_reserve(bytes.len())
-                        })
-                        .map_err(ValueFailure::Caller)?;
-                    key.extend_from_slice(bytes);
-                    Ok(())
-                },
+                &mut |bytes| emit(bytes).map_err(ValueFailure::Caller),
             )
             .map_err(key_error)?;
         Ok(matchable)

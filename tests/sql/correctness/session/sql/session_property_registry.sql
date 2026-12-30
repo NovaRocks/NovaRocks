@@ -433,3 +433,38 @@ RESET SESSION use_partial_topn;
 -- @skip_result_check=true
 -- @result_not_contains=use_partial_topn
 SHOW SESSION LIKE 'use!_partial!_topn' ESCAPE '!';
+
+-- query 99
+-- @skip_result_check=true
+-- @result_contains=skip_redundant_sort	true	true	boolean
+SHOW SESSION LIKE 'skip!_redundant!_sort' ESCAPE '!';
+
+-- query 100
+SET SESSION skip_redundant_sort = false;
+
+-- query 101
+-- @skip_result_check=true
+-- @result_contains=skip_redundant_sort	false	true	boolean
+SHOW SESSION LIKE 'skip!_redundant!_sort' ESCAPE '!';
+
+-- query 102
+-- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
+SET SESSION skip_redundant_sort = 1;
+
+-- query 103
+-- The statement value ends with its statement.
+WITH SESSION skip_redundant_sort = true SELECT 103;
+
+-- query 104
+-- @skip_result_check=true
+-- @result_contains=skip_redundant_sort	false	true	boolean
+SHOW SESSION LIKE 'skip!_redundant!_sort' ESCAPE '!';
+
+-- query 105
+-- @expect_update_count=NULL
+RESET SESSION skip_redundant_sort;
+
+-- query 106
+-- @skip_result_check=true
+-- @result_contains=skip_redundant_sort	true	true	boolean
+SHOW SESSION LIKE 'skip!_redundant!_sort' ESCAPE '!';

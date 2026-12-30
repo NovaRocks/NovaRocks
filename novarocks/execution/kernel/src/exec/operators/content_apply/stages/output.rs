@@ -22,6 +22,7 @@ use super::super::*;
 use super::{Host, columns, readable, wait};
 use crate::exec::{
     chunk::{ArrayNormalizationStep, Chunk, ChunkSlotSchema},
+    hash_table::key_index::BulkMatch,
     operators::logical_change_summary::SummaryUnitObligation,
     pipeline::{
         driver_step::DriverStep,

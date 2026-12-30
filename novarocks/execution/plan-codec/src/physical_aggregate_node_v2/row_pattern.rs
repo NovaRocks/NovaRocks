@@ -15,12 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! RowPattern payload within the original node projection and admission.
+//! What a RowPattern node declares beside its aggregate calls.
 
-use super::{Error, Model, add, boxed, bytes, invalid, p, properties, required, reserve, wire};
+use super::*;
+use novarocks_expression_types::RootOrdinal;
 use novarocks_scalar_types::{
-    CompileCheckpoints, RowPattern, RowPatternLabel, RowPatternNavigation, RowPatternQuantifier,
-    RowPatternRead, RowPatternSkip, RowPatternTerm,
+    RowPattern, RowPatternExtent, RowPatternFold, RowPatternLabel, RowPatternNavigation,
+    RowPatternOutput, RowPatternQuantifier, RowPatternRead, RowPatternSkip, RowPatternSource,
+    RowPatternTerm,
 };
 
 type Read = RowPatternRead<p::ValueId, p::ValueId>;
@@ -31,75 +33,116 @@ fn sum(counts: impl IntoIterator<Item = Result<usize, Error>>) -> Result<usize, 
         .try_fold(0, |total, count| add(total, count?))
 }
 
-pub(super) fn physical_shape(spec: &p::RowPatternSpec) -> Result<(usize, usize), Error> {
-    let reads = || spec.reads.iter().chain(&spec.measures);
-    let items = sum([
-        spec.partition_by.len(),
-        spec.order_by.len(),
-        spec.labels.len(),
-        spec.pattern.terms().len(),
-        spec.skip.labels().len(),
-        reads().count(),
-        spec.definitions.len(),
-    ]
-    .into_iter()
-    .map(Ok)
-    .chain(reads().map(|read| Ok(read.navigation.labels.len()))))?;
-    let backing = sum([
+fn physical_reads(spec: &p::RowPatternSpec) -> [&[Read]; 3] {
+    [&spec.rows, &spec.reads, &spec.measures]
+}
+
+fn wire_reads(v: &wire::RowPatternNode) -> [&Vec<wire::RowPatternRead>; 3] {
+    [&v.rows, &v.reads, &v.measures]
+}
+
+/// The bytes that the node's own collections retain, without its calls.
+pub(crate) fn backing(spec: &p::RowPatternSpec) -> Result<usize, Error> {
+    let reads = || physical_reads(spec).into_iter().flatten();
+    sum([
         bytes::<p::ValueId>(spec.partition_by.len()),
         bytes::<p::OrderingKey>(spec.order_by.len()),
         bytes::<Box<str>>(spec.labels.len()),
         bytes::<RowPatternTerm>(spec.pattern.terms().len()),
         bytes::<RowPatternLabel>(spec.skip.labels().len()),
         bytes::<Read>(reads().count()),
-        bytes::<(RowPatternLabel, novarocks_expression_types::RootOrdinal)>(spec.definitions.len()),
+        bytes::<(RowPatternLabel, RootOrdinal)>(spec.definitions.len()),
+        bytes::<RowPatternFold>(spec.folds.len()),
     ]
     .into_iter()
     .chain(spec.labels.iter().map(|label| Ok(label.len())))
-    .chain(reads().map(|read| bytes::<RowPatternLabel>(read.navigation.labels.len()))))?;
-    Ok((items, backing))
+    .chain(reads().map(|read| bytes::<RowPatternLabel>(read.navigation.labels.len())))
+    .chain(
+        spec.folds
+            .iter()
+            .map(|fold| bytes::<RowPatternLabel>(fold.labels.len())),
+    ))
 }
 
-pub(super) fn wire_shape(v: &wire::RowPatternNode) -> Result<(usize, usize), Error> {
-    let reads = || v.reads.iter().chain(&v.measures);
+/// Add the items and value references. Returns the source backing.
+pub(super) fn count_encode(spec: &p::RowPatternSpec, model: &mut Model) -> Result<usize, Error> {
+    let reads = || physical_reads(spec).into_iter().flatten();
+    count(
+        model,
+        [
+            spec.partition_by.len(),
+            spec.order_by.len(),
+            reads().count(),
+        ],
+        [
+            spec.labels.len(),
+            spec.pattern.terms().len(),
+            spec.skip.labels().len(),
+            spec.definitions.len(),
+            spec.folds.len(),
+        ]
+        .into_iter()
+        .chain(reads().map(|read| read.navigation.labels.len()))
+        .chain(spec.folds.iter().map(|fold| fold.labels.len())),
+    )?;
+    backing(spec)
+}
+
+pub(super) fn count_decode(v: &wire::RowPatternNode, model: &mut Model) -> Result<usize, Error> {
+    let reads = || wire_reads(v).into_iter().flatten();
     let skip = v.skip.as_ref().map(|skip| &skip.labels);
-    let items = sum([
-        v.partition_by_value_ids.len(),
-        v.order_by.len(),
-        v.labels.len(),
-        v.pattern.len(),
-        skip.map_or(0, Vec::len),
-        reads().count(),
-        v.definitions.len(),
-    ]
-    .into_iter()
-    .map(Ok)
-    .chain(reads().map(|read| Ok(read.labels.len()))))?;
-    let backing = sum([
+    count(
+        model,
+        [
+            v.partition_by_value_ids.len(),
+            v.order_by.len(),
+            reads().count(),
+        ],
+        [
+            v.labels.len(),
+            v.pattern.len(),
+            skip.map_or(0, Vec::len),
+            v.definitions.len(),
+            v.folds.len(),
+        ]
+        .into_iter()
+        .chain(reads().map(|read| read.labels.len()))
+        .chain(v.folds.iter().map(|fold| fold.labels.len())),
+    )?;
+    sum([
         bytes::<u32>(v.partition_by_value_ids.capacity()),
         bytes::<wire::OrderingKey>(v.order_by.capacity()),
         bytes::<String>(v.labels.capacity()),
         bytes::<wire::RowPatternTerm>(v.pattern.capacity()),
         bytes::<u32>(skip.map_or(0, Vec::capacity)),
-        bytes::<wire::RowPatternRead>(v.reads.capacity()),
-        bytes::<wire::RowPatternRead>(v.measures.capacity()),
         bytes::<wire::RowPatternDefinition>(v.definitions.capacity()),
+        bytes::<wire::RowPatternFold>(v.folds.capacity()),
     ]
     .into_iter()
+    .chain(wire_reads(v).map(|reads| bytes::<wire::RowPatternRead>(reads.capacity())))
     .chain(v.labels.iter().map(|label| Ok(label.capacity())))
-    .chain(reads().map(|read| bytes::<u32>(read.labels.capacity()))))?;
-    Ok((items, backing))
+    .chain(reads().map(|read| bytes::<u32>(read.labels.capacity())))
+    .chain(
+        v.folds
+            .iter()
+            .map(|fold| bytes::<u32>(fold.labels.capacity())),
+    ))
 }
 
-/// Returns the expression references of the conditions.
-pub(super) fn model_encode(spec: &p::RowPatternSpec, model: &mut Model) -> Result<usize, Error> {
-    let reads = add(spec.reads.len(), spec.measures.len())?;
-    model.refs = sum([
-        Ok(model.refs),
-        Ok(spec.partition_by.len()),
-        Ok(spec.order_by.len()),
-        add(reads, reads),
-    ])?;
+/// Keys name one value, and a read names its source and its output.
+fn count(
+    model: &mut Model,
+    [partitions, orders, reads]: [usize; 3],
+    others: impl IntoIterator<Item = usize>,
+) -> Result<(), Error> {
+    let keys = add(partitions, orders)?;
+    model.refs = add(model.refs, add(keys, mul(reads, 2)?)?)?;
+    let items = [model.items, keys, reads];
+    model.items = sum(items.into_iter().chain(others).map(Ok))?;
+    Ok(())
+}
+
+pub(super) fn request_encode(spec: &p::RowPatternSpec, model: &mut Model) -> Result<(), Error> {
     model.request::<u32>(spec.partition_by.len(), 1)?;
     model.request::<wire::OrderingKey>(spec.order_by.len(), 1)?;
     model.request::<String>(spec.labels.len(), 1)?;
@@ -108,24 +151,21 @@ pub(super) fn model_encode(spec: &p::RowPatternSpec, model: &mut Model) -> Resul
     }
     model.request::<wire::RowPatternTerm>(spec.pattern.terms().len(), 1)?;
     model.request::<u32>(spec.skip.labels().len(), 1)?;
-    for reads in [&spec.reads, &spec.measures] {
+    for reads in physical_reads(spec) {
         model.request::<wire::RowPatternRead>(reads.len(), 1)?;
         for read in reads {
             model.request::<u32>(read.navigation.labels.len(), 1)?;
         }
     }
     model.request::<wire::RowPatternDefinition>(spec.definitions.len(), 1)?;
-    Ok(spec.definitions.len())
+    model.request::<wire::RowPatternFold>(spec.folds.len(), 1)?;
+    for fold in &spec.folds {
+        model.request::<u32>(fold.labels.len(), 1)?;
+    }
+    Ok(())
 }
 
-pub(super) fn model_decode(v: &wire::RowPatternNode, model: &mut Model) -> Result<usize, Error> {
-    let reads = add(v.reads.len(), v.measures.len())?;
-    model.refs = sum([
-        Ok(model.refs),
-        Ok(v.partition_by_value_ids.len()),
-        Ok(v.order_by.len()),
-        add(reads, reads),
-    ])?;
+pub(super) fn request_decode(v: &wire::RowPatternNode, model: &mut Model) -> Result<(), Error> {
     model.request::<p::ValueId>(v.partition_by_value_ids.len(), 2)?;
     model.request::<p::OrderingKey>(v.order_by.len(), 2)?;
     model.request::<Box<str>>(v.labels.len(), 2)?;
@@ -134,45 +174,65 @@ pub(super) fn model_decode(v: &wire::RowPatternNode, model: &mut Model) -> Resul
     }
     model.request::<RowPatternTerm>(v.pattern.len(), 2)?;
     model.request::<RowPatternLabel>(v.skip.as_ref().map_or(0, |skip| skip.labels.len()), 2)?;
-    for reads in [&v.reads, &v.measures] {
+    for reads in wire_reads(v) {
         model.request::<Read>(reads.len(), 2)?;
         for read in reads {
             model.request::<RowPatternLabel>(read.labels.len(), 2)?;
         }
     }
-    model.request::<(RowPatternLabel, novarocks_expression_types::RootOrdinal)>(
-        v.definitions.len(),
-        2,
-    )?;
-    Ok(v.definitions.len())
+    model.request::<(RowPatternLabel, RootOrdinal)>(v.definitions.len(), 2)?;
+    model.request::<RowPatternFold>(v.folds.len(), 2)?;
+    for fold in &v.folds {
+        model.request::<RowPatternLabel>(fold.labels.len(), 2)?;
+    }
+    Ok(())
 }
 
-pub(super) fn physical_references(
+pub(super) fn encode_references(
     spec: &p::RowPatternSpec,
-) -> impl Iterator<Item = p::ValueId> + '_ {
-    spec.partition_by
-        .iter()
-        .copied()
-        .chain(spec.order_by.iter().map(|key| key.value))
-        .chain(
-            spec.reads
-                .iter()
-                .chain(&spec.measures)
-                .flat_map(|read| [read.source, read.output]),
-        )
+    values: &EncodedValues<'_, '_, '_>,
+    e: &EncodedExpressions<'_, '_, '_>,
+    w: &mut CompileCheckpoints<'_>,
+) -> Result<(), Error> {
+    for id in &spec.partition_by {
+        reference(id.get(), values, w)?;
+    }
+    for key in &spec.order_by {
+        reference(key.value.get(), values, w)?;
+    }
+    for read in physical_reads(spec).into_iter().flatten() {
+        for id in read.source.input().into_iter().chain([read.output]) {
+            reference(id.get(), values, w)?;
+        }
+    }
+    for (_, root) in &spec.definitions {
+        encoded_expr(root.get(), e, w)?;
+    }
+    Ok(())
 }
 
-pub(super) fn wire_references(v: &wire::RowPatternNode) -> impl Iterator<Item = Option<u32>> + '_ {
-    v.partition_by_value_ids
-        .iter()
-        .map(|id| Some(*id))
-        .chain(v.order_by.iter().map(|key| key.value_id))
-        .chain(
-            v.reads
-                .iter()
-                .chain(&v.measures)
-                .flat_map(|read| [read.source_value_id, read.output_value_id]),
-        )
+pub(super) fn decode_references(
+    v: &wire::RowPatternNode,
+    e: &DecodedExpressions<'_, '_, '_>,
+    w: &mut CompileCheckpoints<'_>,
+) -> Result<(), Error> {
+    use wire::row_pattern_read::Source;
+    for id in &v.partition_by_value_ids {
+        reference(*id, e.values(), w)?;
+    }
+    for key in &v.order_by {
+        reference(required(key.value_id, w)?, e.values(), w)?;
+    }
+    for read in wire_reads(v).into_iter().flatten() {
+        if let Some(Source::SourceValueId(id)) = read.source {
+            reference(id, e.values(), w)?;
+        }
+        reference(required(read.output_value_id, w)?, e.values(), w)?;
+    }
+    for definition in &v.definitions {
+        decoded_expr(required(definition.root_ordinal, w)?, e, w)?;
+    }
+    Ok(())
 }
 
 fn copy<S, T>(
@@ -190,14 +250,28 @@ fn copy<S, T>(
 
 pub(super) fn emit_wire(
     spec: &p::RowPatternSpec,
+    calls: Vec<wire::AggregateCall>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<wire::RowPatternNode, Error> {
     let reads = |reads: &[Read], work: &mut CompileCheckpoints<'_>| {
         copy(reads, work, |read, work| {
+            use wire::row_pattern_read::Source;
             Ok(wire::RowPatternRead {
-                source_value_id: Some(read.source.get()),
+                source: Some(match read.source {
+                    RowPatternSource::Input(id) => Source::SourceValueId(id.get()),
+                    RowPatternSource::Classifier => {
+                        Source::MatchValue(wire::RowPatternMatchValue::Classifier.into())
+                    }
+                    RowPatternSource::MatchNumber => {
+                        Source::MatchValue(wire::RowPatternMatchValue::MatchNumber.into())
+                    }
+                }),
                 labels: copy(&read.navigation.labels, work, |label, _| Ok(label.get()))?,
                 output_value_id: Some(read.output.get()),
+                from_first: read.navigation.from_first,
+                skipped: read.navigation.skipped,
+                whole_match: read.navigation.whole_match,
+                shift: read.navigation.shift,
             })
         })
     };
@@ -233,6 +307,7 @@ pub(super) fn emit_wire(
                             greedy: quantifier.greedy,
                         })
                     }
+                    RowPatternTerm::Excluded => Kind::Excluded(wire::RowPatternExclusion {}),
                 }),
             })
         })?,
@@ -246,6 +321,13 @@ pub(super) fn emit_wire(
             .into(),
             labels: copy(spec.skip.labels(), work, |label, _| Ok(label.get()))?,
         }),
+        output: match spec.output {
+            RowPatternOutput::OneRow => wire::RowPatternOutput::OneRow,
+            RowPatternOutput::AllRows => wire::RowPatternOutput::AllRows,
+            RowPatternOutput::AllRowsShowEmpty => wire::RowPatternOutput::AllRowsShowEmpty,
+            RowPatternOutput::AllRowsWithUnmatched => wire::RowPatternOutput::AllRowsWithUnmatched,
+        }
+        .into(),
         reads: reads(&spec.reads, work)?,
         definitions: copy(&spec.definitions, work, |(label, root), _| {
             Ok(wire::RowPatternDefinition {
@@ -254,11 +336,25 @@ pub(super) fn emit_wire(
             })
         })?,
         measures: reads(&spec.measures, work)?,
+        rows: reads(&spec.rows, work)?,
+        calls,
+        folds: copy(&spec.folds, work, |fold, work| {
+            Ok(wire::RowPatternFold {
+                labels: copy(&fold.labels, work, |label, _| Ok(label.get()))?,
+                extent: match fold.extent {
+                    RowPatternExtent::Attempt => wire::RowPatternExtent::Attempt,
+                    RowPatternExtent::Running => wire::RowPatternExtent::Running,
+                    RowPatternExtent::Whole => wire::RowPatternExtent::Whole,
+                }
+                .into(),
+            })
+        })?,
     })
 }
 
 pub(super) fn emit_physical(
     v: &wire::RowPatternNode,
+    calls: Box<[p::AggregateCall]>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<p::RowPatternSpec, Error> {
     let reads = |reads: &[wire::RowPatternRead], work: &mut CompileCheckpoints<'_>| {
@@ -266,10 +362,30 @@ pub(super) fn emit_physical(
             let labels = copy(&read.labels, work, |label, _| {
                 Ok(RowPatternLabel::new(*label))
             })?;
+            use wire::row_pattern_read::Source;
+            let source = match read.source {
+                Some(Source::SourceValueId(id)) => RowPatternSource::Input(p::ValueId::new(id)),
+                Some(Source::MatchValue(value)) => {
+                    match wire::RowPatternMatchValue::try_from(value) {
+                        Ok(wire::RowPatternMatchValue::Classifier) => RowPatternSource::Classifier,
+                        Ok(wire::RowPatternMatchValue::MatchNumber) => {
+                            RowPatternSource::MatchNumber
+                        }
+                        Ok(wire::RowPatternMatchValue::Unspecified) | Err(_) => {
+                            return Err(invalid("row pattern match value is unknown"));
+                        }
+                    }
+                }
+                None => return Err(invalid("row pattern read has no source")),
+            };
             Ok(RowPatternRead {
-                source: p::ValueId::new(required(read.source_value_id, work)?),
+                source,
                 navigation: RowPatternNavigation {
                     labels: boxed(labels, work)?,
+                    from_first: read.from_first,
+                    skipped: read.skipped,
+                    whole_match: read.whole_match,
+                    shift: read.shift,
                 },
                 output: p::ValueId::new(required(read.output_value_id, work)?),
             })
@@ -309,13 +425,14 @@ pub(super) fn emit_physical(
                     greedy: quantifier.greedy,
                 })
             }
+            Some(Kind::Excluded(wire::RowPatternExclusion {})) => RowPatternTerm::Excluded,
             None => return Err(invalid("row pattern term is absent")),
         })
     })?;
     let definitions = copy(&v.definitions, work, |definition, work| {
         Ok((
             RowPatternLabel::new(definition.label),
-            novarocks_expression_types::RootOrdinal::new(required(definition.root_ordinal, work)?),
+            RootOrdinal::new(required(definition.root_ordinal, work)?),
         ))
     })?;
     let skip = v
@@ -334,6 +451,31 @@ pub(super) fn emit_physical(
         Ok(wire::RowPatternSkipKind::ToLast) => RowPatternSkip::ToLast(boxed(targets, work)?),
         Ok(_) | Err(_) => return Err(invalid("row pattern skip is unknown")),
     };
+    let output = match wire::RowPatternOutput::try_from(v.output) {
+        Ok(wire::RowPatternOutput::OneRow) => RowPatternOutput::OneRow,
+        Ok(wire::RowPatternOutput::AllRows) => RowPatternOutput::AllRows,
+        Ok(wire::RowPatternOutput::AllRowsShowEmpty) => RowPatternOutput::AllRowsShowEmpty,
+        Ok(wire::RowPatternOutput::AllRowsWithUnmatched) => RowPatternOutput::AllRowsWithUnmatched,
+        Ok(wire::RowPatternOutput::Unspecified) | Err(_) => {
+            return Err(invalid("row pattern output is unknown"));
+        }
+    };
+    let folds = copy(&v.folds, work, |fold, work| {
+        let labels = copy(&fold.labels, work, |label, _| {
+            Ok(RowPatternLabel::new(*label))
+        })?;
+        Ok(RowPatternFold {
+            labels: boxed(labels, work)?,
+            extent: match wire::RowPatternExtent::try_from(fold.extent) {
+                Ok(wire::RowPatternExtent::Attempt) => RowPatternExtent::Attempt,
+                Ok(wire::RowPatternExtent::Running) => RowPatternExtent::Running,
+                Ok(wire::RowPatternExtent::Whole) => RowPatternExtent::Whole,
+                Ok(wire::RowPatternExtent::Unspecified) | Err(_) => {
+                    return Err(invalid("row pattern aggregate rows are unknown"));
+                }
+            },
+        })
+    })?;
     Ok(p::RowPatternSpec {
         partition_by: boxed(partition_by, work)?,
         order_by: boxed(order_by, work)?,
@@ -341,8 +483,12 @@ pub(super) fn emit_physical(
         pattern: RowPattern::try_new(boxed(pattern, work)?)
             .ok_or_else(|| invalid("row pattern steps do not form one pattern"))?,
         skip,
+        output,
         reads: reads(&v.reads, work)?,
         definitions: boxed(definitions, work)?,
         measures: reads(&v.measures, work)?,
+        rows: reads(&v.rows, work)?,
+        calls,
+        folds: boxed(folds, work)?,
     })
 }

@@ -48,6 +48,10 @@ use crate::planner::table::TableDef;
 pub(crate) struct ResolvedQuery {
     pub body: QueryBody,
     pub order_by: Vec<QuerySortItem>,
+    /// No reader can observe `order_by`: this layer does not return the
+    /// statement result, and its own syntax has no LIMIT, FETCH or OFFSET.
+    /// The keys stay bound, so analysis does not depend on this fact.
+    pub redundant_order_by: bool,
     pub limit: Option<i64>,
     /// The limit also keeps every row equal to its last row under `order_by`.
     pub with_ties: bool,
@@ -358,8 +362,8 @@ pub(crate) struct SampledRelation {
 #[derive(Clone, Debug)]
 pub(crate) struct RowPatternRelation {
     pub input: Relation,
-    pub spec: crate::common::RowPatternSpec<TypedExpr, SortItem>,
-    /// The columns that `spec.measures` creates.
+    pub spec: crate::common::TypedRowPattern,
+    /// The columns that `spec` adds to the input.
     pub measure_columns: Vec<crate::common::OutputColumn>,
 }
 

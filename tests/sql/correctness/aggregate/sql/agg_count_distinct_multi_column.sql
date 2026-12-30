@@ -17,12 +17,12 @@
 
 -- @order_sensitive=true
 -- Test Objective:
--- 1. Validate COUNT(DISTINCT a,b) for composite keys with duplicates and NULLs.
--- 2. Prevent regressions in multi-column distinct cardinality.
+-- 1. Count distinct composite keys built as one ROW, with duplicates and NULLs.
+-- 2. A per-call FILTER keeps complete keys only. Without it, NULL fields still count.
 -- Test Flow:
 -- 1. Create/reset source table.
 -- 2. Insert deterministic duplicated and distinct value pairs.
--- 3. Compute COUNT(DISTINCT a,b) and assert scalar output.
+-- 3. Compare complete keys with all keys, then check empty input.
 CREATE TABLE ${case_db}.t_agg_count_distinct_multi_column (
     a INT,
     b VARCHAR(20)
@@ -38,10 +38,11 @@ INSERT INTO ${case_db}.t_agg_count_distinct_multi_column VALUES
     ROW(NULL, 'x'),
     ROW(NULL, NULL);
 
-SELECT COUNT(DISTINCT a, b) AS cd_ab
+SELECT COUNT(DISTINCT ROW(a, b)) FILTER (WHERE a IS NOT NULL AND b IS NOT NULL) AS cd_ab,
+       COUNT(DISTINCT ROW(a, b)) AS cd_all
 FROM ${case_db}.t_agg_count_distinct_multi_column;
 
-SELECT COUNT(DISTINCT a, b) AS cd_ab
+SELECT COUNT(DISTINCT ROW(a, b)) FILTER (WHERE a IS NOT NULL AND b IS NOT NULL) AS cd_ab
 FROM ${case_db}.t_agg_count_distinct_multi_column
 WHERE FALSE;
 

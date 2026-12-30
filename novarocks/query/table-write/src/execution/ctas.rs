@@ -1151,14 +1151,17 @@ async fn plan_query_for_ctas_source_async(
             execution,
             &table_bindings,
             connector_source,
-            novarocks_sql::compiler::SqlSessionContext {
-                sql_semantics: execution.sql_semantics().clone(),
-                current_catalog: current_catalog.map(str::to_string),
-                current_database: current_database.to_string(),
-                optimizer_settings: execution.optimizer_settings().clone(),
-            },
-            novarocks_sql::compiler::SqlCompileIntent::IcebergWrite {
-                root_distribution: novarocks_sql::compiler::RootDistributionRequirement::Any,
+            crate::execution::planning_cpu::WriteSourceCompilation {
+                session: novarocks_sql::compiler::SqlSessionContext {
+                    sql_semantics: execution.sql_semantics().clone(),
+                    current_catalog: current_catalog.map(str::to_string),
+                    current_database: current_database.to_string(),
+                    optimizer_settings: execution.optimizer_settings().clone(),
+                },
+                intent: novarocks_sql::compiler::SqlCompileIntent::IcebergWrite {
+                    root_distribution: novarocks_sql::compiler::RootDistributionRequirement::Any,
+                },
+                root_use: novarocks_sql::compiler::SqlQueryRootUse::WriteSource,
             },
             false,
             move |_| Ok((request.command.source.clone(), ())),

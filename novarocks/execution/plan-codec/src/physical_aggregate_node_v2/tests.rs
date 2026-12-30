@@ -677,7 +677,7 @@ fn aggregate_complete_payload_has_independent_wire_and_owned_oracles() {
             .unwrap()
             .0;
         assert_eq!(owned, n);
-        let (_, calls, _, _) = physical(&owned).unwrap();
+        let (_, calls, _) = physical(&owned).unwrap();
         assert!(
             calls
                 .iter()
@@ -751,8 +751,7 @@ fn aggregate_empty_groups_keep_null_and_zero_apart() {
                 encode_aggregate_node(&original, values, expressions, SOURCE, limits()).unwrap();
             let wire_node =
                 wire::PhysicalNode::decode(wire_node.encode_to_vec().as_slice()).unwrap();
-            let groups = raw(&wire_node)
-                .unwrap()
+            let groups = body(&mut wire_node.clone())
                 .empty_groups
                 .iter()
                 .map(|group| group.keys.iter().map(|key| key.constant).collect())
@@ -771,6 +770,141 @@ fn aggregate_empty_groups_keep_null_and_zero_apart() {
             assert!(encode_aggregate_node(&original, values, expressions, SOURCE, tight).is_err());
             tight.node.max_list_items = receiver.list_item_count - 1;
             assert!(decode_aggregate_node(&wire_node, decoded, bindings, SOURCE, tight).is_err());
+        },
+    );
+}
+
+#[test]
+fn row_pattern_payload_keeps_steps_navigation_conditions_and_calls() {
+    use novarocks_scalar_types::{
+        RowPattern, RowPatternExtent, RowPatternFold, RowPatternLabel, RowPatternNavigation,
+        RowPatternOutput, RowPatternQuantifier, RowPatternRead, RowPatternSkip, RowPatternSource,
+        RowPatternTerm,
+    };
+
+    let mut original = node();
+    let folded = std::mem::take(calls(&mut original));
+    let [a, b, c] = [0, u32::MAX, 0].map(p::ValueId::new);
+    let [first, second] = [0, 1].map(RowPatternLabel::new);
+    let read = |source, labels: &[RowPatternLabel], output| RowPatternRead {
+        source,
+        navigation: RowPatternNavigation::latest(labels.into()),
+        output,
+    };
+    let navigated = RowPatternRead {
+        navigation: RowPatternNavigation {
+            labels: Box::from([second]),
+            from_first: true,
+            skipped: 3,
+            whole_match: true,
+            shift: -2,
+        },
+        ..read(RowPatternSource::Input(c), &[], c)
+    };
+    original.kind = p::NodeKind::RowPattern(p::RowPatternSpec {
+        partition_by: Box::from([b, a]),
+        order_by: Box::from([p::OrderingKey {
+            value: c,
+            direction: p::SortDirection::Descending,
+            null_ordering: p::NullOrdering::First,
+        }]),
+        labels: Box::from(["A".into(), "b".into()]),
+        pattern: RowPattern::try_new(Box::from([
+            RowPatternTerm::PartitionStart,
+            RowPatternTerm::Label(second),
+            RowPatternTerm::Label(first),
+            RowPatternTerm::Empty,
+            RowPatternTerm::Alternation(3),
+            RowPatternTerm::Quantified(RowPatternQuantifier {
+                at_least: 2,
+                at_most: None,
+                greedy: false,
+            }),
+            RowPatternTerm::Label(second),
+            RowPatternTerm::Label(first),
+            RowPatternTerm::Permutation(2),
+            RowPatternTerm::Excluded,
+            RowPatternTerm::Quantified(RowPatternQuantifier {
+                at_least: 0,
+                at_most: Some(3),
+                greedy: true,
+            }),
+            RowPatternTerm::PartitionEnd,
+            RowPatternTerm::Concatenation(4),
+        ]))
+        .unwrap(),
+        skip: RowPatternSkip::ToFirst(Box::from([first, second])),
+        output: RowPatternOutput::AllRowsShowEmpty,
+        reads: Box::from([
+            read(RowPatternSource::Input(a), &[], b),
+            read(RowPatternSource::Classifier, &[first, second], c),
+        ]),
+        definitions: Box::from([(second, RootOrdinal::new(1)), (first, RootOrdinal::new(0))]),
+        measures: Box::from([
+            read(RowPatternSource::Input(c), &[second], a),
+            read(RowPatternSource::MatchNumber, &[], b),
+            navigated,
+        ]),
+        rows: Box::from([
+            read(RowPatternSource::Classifier, &[], c),
+            read(RowPatternSource::Input(b), &[], a),
+        ]),
+        calls: folded,
+        folds: Box::from([
+            RowPatternFold {
+                labels: Box::from([first, second]),
+                extent: RowPatternExtent::Attempt,
+            },
+            RowPatternFold {
+                labels: Box::from([]),
+                extent: RowPatternExtent::Whole,
+            },
+        ]),
+    });
+    let control = Control::default();
+    Fixture::new().with(
+        &original,
+        &control,
+        |values, expressions, decoded, bindings| {
+            let (encoded, _) =
+                encode_aggregate_node(&original, values, expressions, SOURCE, limits()).unwrap();
+            let (actual, _) =
+                decode_aggregate_node(&encoded, decoded, bindings, SOURCE, limits()).unwrap();
+            assert_eq!(actual, original);
+            use wire::row_pattern_read::Source;
+            let changes: [fn(&mut wire::RowPatternNode); 13] = [
+                |pattern| pattern.skip = None,
+                // A skip without a target cannot carry one.
+                |pattern| {
+                    let skip = pattern.skip.as_mut().unwrap();
+                    skip.kind = wire::RowPatternSkipKind::PastLastRow.into();
+                },
+                |pattern| {
+                    use wire::row_pattern_term::Kind;
+                    pattern.pattern[0].kind = Some(Kind::Mark(i32::MAX));
+                },
+                |pattern| pattern.pattern[1].kind = None,
+                // A pattern without a step.
+                |pattern| pattern.pattern.clear(),
+                |pattern| pattern.definitions[0].root_ordinal = None,
+                |pattern| pattern.measures[0].source = Some(Source::SourceValueId(99)),
+                |pattern| pattern.measures[0].source = None,
+                |pattern| pattern.measures[1].source = Some(Source::MatchValue(0)),
+                |pattern| pattern.output = wire::RowPatternOutput::Unspecified.into(),
+                |pattern| pattern.output = i32::MAX,
+                |pattern| pattern.folds[0].extent = wire::RowPatternExtent::Unspecified.into(),
+                |pattern| pattern.calls[0].aggregate_binding_id = None,
+            ];
+            for change in changes {
+                let mut invalid = encoded.clone();
+                let Some(wire::physical_node::Kind::RowPattern(payload)) = &mut invalid.kind else {
+                    panic!("expected row pattern payload");
+                };
+                change(payload);
+                assert!(
+                    decode_aggregate_node(&invalid, decoded, bindings, SOURCE, limits()).is_err()
+                );
+            }
         },
     );
 }
@@ -806,9 +940,9 @@ fn aggregate_all_phases_grouping_and_intentional_source_aliases_preserve_identit
         }
         Fixture::new().with(&n, &Control::default(), |v, e, d, a| {
             let wire = encode_aggregate_node(&n, v, e, SOURCE, limits()).unwrap().0;
-            let raw = raw(&wire).unwrap();
-            assert_eq!(raw.grouping, wire::AggregateGrouping::Complete as i32);
-            assert_eq!(raw.calls[0].aggregate_binding_id, Some(0));
+            let encoded = body(&mut wire.clone()).clone();
+            assert_eq!(encoded.grouping, wire::AggregateGrouping::Complete as i32);
+            assert_eq!(encoded.calls[0].aggregate_binding_id, Some(0));
             let own = decode_aggregate_node(&wire, d, a, SOURCE, limits())
                 .unwrap()
                 .0;
@@ -977,9 +1111,12 @@ fn aggregate_shape_presence_enum_refs_and_received_capacities_are_not_defaults()
         let owned = decode_aggregate_node(&empty, d, a, SOURCE, limits())
             .unwrap()
             .0;
-        let (groups, calls, grouping, _) = physical(&owned).unwrap();
+        let (groups, calls, rest) = physical(&owned).unwrap();
         assert!(groups.is_empty() && calls.is_empty());
-        assert_eq!(grouping, p::AggregateGrouping::Partial);
+        assert!(matches!(
+            rest,
+            PhysicalRest::Groups(p::AggregateGrouping::Partial, [])
+        ));
         let mut over = expected();
         body(&mut over).calls[0].argument_roots.reserve(SOURCE);
         assert!(matches!(

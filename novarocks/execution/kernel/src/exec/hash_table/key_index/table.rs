@@ -137,7 +137,9 @@ pub fn estimate_content_key_index<'a>(
         std::mem::size_of::<KeyIndex>() as u128
     };
     let class_bytes = Layout::array::<Class>(rows).ok()?.size() as u128;
-    let assignment_bytes = Layout::array::<super::BulkMatch>(rows).ok()?.size() as u128;
+    // Every participating row keeps its number in the page and its key.
+    let assignment_bytes = (Layout::array::<u32>(rows).ok()?.size()
+        + Layout::array::<KeyId>(rows).ok()?.size()) as u128;
     let coordinate_row_bytes = types.into_iter().try_fold(0u128, |total, ty| {
         total.checked_add(super::owned_batch::coordinate_bytes(ty) as u128)
     })?;
@@ -430,24 +432,6 @@ impl KeyIndex {
             || self.purpose != purpose
             || layout.closed_input_bound().is_none()
             || !self.layout.same_layout(layout)
-        {
-            return Err(invariant(ValueViolation::Layout));
-        }
-        Ok(())
-    }
-    /// HashInit's actual empty construction state, never an estimate of D.
-    pub(super) fn validate_bulk_build_input(
-        &self,
-        spec: &KeySpec,
-        policy: &LocalHashPolicy,
-        purpose: IndexPurpose,
-    ) -> ExecutionResult<()> {
-        self.check()?;
-        if !self.spec.same_instance(spec)
-            || !self.policy.same_instance(policy)
-            || self.purpose != purpose
-            || !self.classes.is_empty()
-            || self.layout.closed_input_bound().is_none()
         {
             return Err(invariant(ValueViolation::Layout));
         }
@@ -1828,7 +1812,7 @@ mod content_size_tests {
             assert_eq!(estimate.class_bytes, (rows * size_of::<Class>()) as u128);
             assert_eq!(
                 estimate.assignment_bytes,
-                (rows * size_of::<super::super::BulkMatch>()) as u128
+                (rows * (size_of::<u32>() + size_of::<KeyId>())) as u128
             );
             assert_eq!(estimate.representative_coordinate_bytes, 0);
             drop(directory);

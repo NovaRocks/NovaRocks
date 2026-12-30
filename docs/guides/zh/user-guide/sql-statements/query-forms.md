@@ -149,7 +149,7 @@ ORDER BY shop;
 
 ## 按先后顺序找出几行
 
-`MATCH_RECOGNIZE` 在按顺序排好的行里找出符合模式的连续几行，每找到一处返回一行。下面找出每个用户看过商品后紧接着购买的记录。
+`MATCH_RECOGNIZE` 在按顺序排好的行里找出符合模式的连续几行，每找到一处默认返回一行。下面找出每个用户看过商品后紧接着购买的记录。
 
 ```sql
 SELECT *
@@ -173,7 +173,7 @@ MATCH_RECOGNIZE (
 - `PATTERN` 依次写出变量，同一个变量可以出现多次，写法见下表。没有在 `DEFINE` 中定义的变量匹配任意一行。
 - 条件里的 `V.seq` 是最近归给 V 的那一行，还没有时为 NULL。不带变量的 `seq` 是正在判断的行。条件为 NULL 按不成立处理，条件报错则整条查询报错。
 - `MEASURES` 可以写算式，每项都要用 AS 命名。不带变量的列取匹配的最后一行。
-- 结果先是分区列，再是度量，至少要有一列。输入中的其他列不会输出。
+- 每个匹配返回一行时，结果先是分区列，再是度量，至少要有一列。输入中的其他列不会输出。
 - 匹配到的行默认不再参与下一次匹配，下一次从匹配的后一行开始。`AFTER MATCH SKIP` 可以改变起点。
 - 输入的列名不能重复。整个结果可以在右括号后写 `AS m(列名, ...)` 命名，外层的 WHERE 只筛选匹配的结果，不影响哪些行相邻。
 
@@ -186,6 +186,7 @@ MATCH_RECOGNIZE (
 | `A{3}`、`A{2,}`、`A{,4}`、`A{2,4}` | 重复指定的次数 |
 | `^`、`$` | 分区的开头、结尾 |
 | `()` | 不占任何行 |
+| `{- A -}` | 照常匹配，逐行输出时不返回这些行 |
 
 量词默认尽量多取，在后面加 `?` 则尽量少取，例如 `A+?`。同一个起点有多种匹配时，返回按这些优先次序最先成立的一种，不一定最长。模式可以不占任何行就成立，例如 `A?` 遇到不符合 A 的行，这时返回一行，度量中的列都是 NULL，下一次从后一行开始。
 
@@ -200,7 +201,69 @@ MATCH_RECOGNIZE (
 
 后两种的目标如果是匹配的第一行，或者匹配中没有这个变量，查询报错。
 
-`ALL ROWS PER MATCH`、`{- -}`、`PREV` 等导航函数、聚合和子查询返回 `NOT_SUPPORTED`。条件和度量里的列不能带表名。物化视图的定义不能使用 `MATCH_RECOGNIZE`。
+`ALL ROWS PER MATCH` 返回匹配中的每一行。下面沿用前面的数据，写出每行属于哪次匹配、归给哪个变量。
+
+```sql
+SELECT uid, seq, n, name, act
+FROM (VALUES (1,1,'view'), (1,2,'view'), (1,3,'buy'), (2,1,'buy')) AS t(uid, seq, act)
+MATCH_RECOGNIZE (
+    PARTITION BY uid
+    ORDER BY seq
+    MEASURES MATCH_NUMBER() AS n, CLASSIFIER() AS name
+    ALL ROWS PER MATCH WITH UNMATCHED ROWS
+    PATTERN (V B)
+    DEFINE V AS act = 'view', B AS act = 'buy'
+);
+```
+
+| uid | seq | n | name | act |
+|---:|---:|---:|---|---|
+| 1 | 1 | NULL | NULL | view |
+| 1 | 2 | 1 | V | view |
+| 1 | 3 | 1 | B | buy |
+| 2 | 1 | NULL | NULL | buy |
+
+- `MATCH_NUMBER()` 是匹配在分区内的序号，从 1 开始。`CLASSIFIER()` 是当前行归给的变量名，`CLASSIFIER(A)` 取最近归给 A 的那一行，参数也可以是 `SUBSET` 的名字。没有加引号的变量名显示为大写。两个函数在条件里也能用。
+- 逐行输出时，度量只看得到匹配开头到当前行。结果依次是分区列、排序列、度量和输入中的其他列。
+- `ALL ROWS PER MATCH` 与 `SHOW EMPTY MATCHES` 相同，不占行的匹配返回它所在的那一行。`OMIT EMPTY MATCHES` 省去这些行，匹配序号仍然占用。
+- `WITH UNMATCHED ROWS` 还返回没有被任何匹配占用的行，它们的度量全部是 NULL。这时模式里不能写 `{- -}`。
+- 匹配重叠时，同一行会随每次匹配各返回一次。
+
+条件和度量还可以读匹配中指定的行，或对它们聚合。下面在每一行显示前一行的值、到当前行为止的合计，以及整个匹配的合计。
+
+```sql
+SELECT seq, prev_v, subtotal, total
+FROM (VALUES (1,10), (2,20), (3,30)) AS t(seq, v)
+MATCH_RECOGNIZE (
+    ORDER BY seq
+    MEASURES PREV(v) AS prev_v, RUNNING sum(v) AS subtotal, FINAL sum(v) AS total
+    ALL ROWS PER MATCH
+    PATTERN (A B+)
+    DEFINE B AS v > PREV(v)
+);
+```
+
+| seq | prev_v | subtotal | total |
+|---:|---:|---:|---:|
+| 1 | NULL | 10 | 60 |
+| 2 | 10 | 30 | 60 |
+| 3 | 20 | 60 | 60 |
+
+| 写法 | 读哪一行 |
+|---|---|
+| `FIRST(A.v)`、`FIRST(A.v, n)` | 最早归给 A 的行，或再往后数 n 个 A |
+| `LAST(A.v)`、`LAST(A.v, n)` | 最近归给 A 的行，或再往前数 n 个 A |
+| `PREV(v)`、`PREV(v, n)` | 当前行之前第 1 或第 n 行，可以在匹配之外，但不出分区 |
+| `NEXT(v)`、`NEXT(v, n)` | 当前行之后第 1 或第 n 行，范围同上 |
+| `PREV(FIRST(A.v))` | 先选出 A 的行，再从那里移动 |
+
+- 偏移只能是非负整数字面量。选不到行时结果是 NULL。
+- `RUNNING` 看匹配开头到当前行，是默认写法。`FINAL` 看整个匹配，只能写在度量里。两者只能修饰 `FIRST`、`LAST` 和聚合。
+- `sum(A.v)` 只取归给 A 的行，不带变量则取全部行，`count(A.*)` 数归给 A 的行。条件里的聚合包含正在判断的这一行。
+- 一个导航或聚合的参数只能用同一个变量。聚合和导航不能互相嵌套，聚合也不能带 `DISTINCT`、`ORDER BY` 或 `FILTER`。
+- 可以使用不引用外层列的子查询，它按输入行计算。`IN (SELECT ...)` 的左侧不能出现导航、带变量的列、`CLASSIFIER` 或 `MATCH_NUMBER`。
+
+条件和度量里不能使用 `TRY` 和 lambda，列不能带表名。物化视图的定义不能使用 `MATCH_RECOGNIZE`。窗口的 `OVER (... PATTERN ...)` 写法返回 `NOT_SUPPORTED`。
 
 ## 让分组键跟随输出列
 

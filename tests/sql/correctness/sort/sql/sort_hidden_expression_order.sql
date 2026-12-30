@@ -23,6 +23,8 @@
 -- 1. Create/reset source table.
 -- 2. Insert deterministic rows covering NULL and non-NULL operands.
 -- 3. Sort by computed distance expression and assert ordered projected ids.
+-- 4. Compare an ORDER BY that no reader observes with one that the result or a
+--    row count in the same query layer needs.
 -- query 1
 DROP TABLE IF EXISTS ${case_db}.t_sort_hidden_expression_order;
 -- query 2
@@ -51,3 +53,53 @@ ORDER BY k + 1;
 
 -- query 6
 SELECT x, dense_rank() OVER (ORDER BY x) AS r FROM (VALUES NULL,1) t(x) ORDER BY x;
+
+-- query 7
+-- The derived table has no row count, so its order is not computed.
+-- @order_sensitive=false
+-- @explain_not_contains=SORT BY
+SELECT id
+FROM (SELECT id FROM ${case_db}.t_sort_hidden_expression_order
+      ORDER BY ABS(COALESCE(base, 0) - COALESCE(delta, 0)), id DESC) s;
+
+-- query 8
+-- @order_sensitive=false
+-- @explain_contains=SORT BY
+WITH SESSION skip_redundant_sort = false
+SELECT id
+FROM (SELECT id FROM ${case_db}.t_sort_hidden_expression_order
+      ORDER BY ABS(COALESCE(base, 0) - COALESCE(delta, 0)), id DESC) s;
+
+-- query 9
+-- A parenthesized query is a layer below the statement result.
+-- @order_sensitive=false
+-- @explain_not_contains=SORT BY
+(SELECT id, base FROM ${case_db}.t_sort_hidden_expression_order ORDER BY base, id);
+
+-- query 10
+-- The row count of the same layer needs the order.
+-- @order_sensitive=false
+-- @explain_contains=TOP-N
+SELECT id
+FROM (SELECT id FROM ${case_db}.t_sort_hidden_expression_order
+      ORDER BY ABS(COALESCE(base, 0) - COALESCE(delta, 0)), id DESC LIMIT 2) s;
+
+-- query 11
+-- The outer order still decides the result.
+SELECT id, base
+FROM (SELECT id, base FROM ${case_db}.t_sort_hidden_expression_order ORDER BY delta) s
+ORDER BY base DESC NULLS LAST, id;
+
+-- query 12
+-- The skipped order still makes its query a global aggregation.
+SELECT count(*) AS n
+FROM (SELECT 1 FROM (VALUES 1, 2) t(x) ORDER BY count(*)) q;
+
+-- query 13
+WITH SESSION skip_redundant_sort = false
+SELECT count(*) AS n
+FROM (SELECT 1 FROM (VALUES 1, 2) t(x) ORDER BY count(*)) q;
+
+-- query 14
+-- OFFSET 0 skips no row, and its layer keeps the order.
+SELECT x FROM (VALUES 3, 1, 2) t(x) ORDER BY x OFFSET 0;

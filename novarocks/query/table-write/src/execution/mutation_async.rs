@@ -453,6 +453,18 @@ pub struct RoutedMutationWrite<'a> {
     pub statistics_targets: Vec<novarocks_sql::planning::dml::DmlChangeStreamStatisticsTarget>,
 }
 
+/// Mutation change streams fix every optimizer setting except the ones that the
+/// statement owns.
+pub(super) fn change_stream_settings(
+    statement: &novarocks_sql::compiler::SessionOptimizerSettings,
+) -> novarocks_sql::compiler::SessionOptimizerSettings {
+    novarocks_sql::compiler::SessionOptimizerSettings {
+        cost_estimation_worker_count: statement.cost_estimation_worker_count,
+        skip_redundant_sort: statement.skip_redundant_sort,
+        ..dml_change_stream_optimizer_settings()
+    }
+}
+
 pub async fn compile_routed_mutation_write(
     write: RoutedMutationWrite<'_>,
     connector: &WriteSource,
@@ -481,24 +493,22 @@ pub async fn compile_routed_mutation_write(
         connector,
     )?;
     let cpu = crate::execution::planning_cpu::WritePlanningCpu::new(state, execution)?;
-    // Mutation change streams fix every other optimizer setting.
-    let optimizer_settings = novarocks_sql::compiler::SessionOptimizerSettings {
-        cost_estimation_worker_count: execution.optimizer_settings().cost_estimation_worker_count,
-        ..dml_change_stream_optimizer_settings()
-    };
     let (bound, (kind, routes, _)) = cpu
         .bind(
             state,
             execution,
             bindings,
             connector,
-            novarocks_sql::compiler::SqlSessionContext {
-                sql_semantics: execution.sql_semantics().clone(),
-                current_catalog: namespace.current_catalog().map(str::to_owned),
-                current_database: namespace.current_database().to_owned(),
-                optimizer_settings,
+            crate::execution::planning_cpu::WriteSourceCompilation {
+                session: novarocks_sql::compiler::SqlSessionContext {
+                    sql_semantics: execution.sql_semantics().clone(),
+                    current_catalog: namespace.current_catalog().map(str::to_owned),
+                    current_database: namespace.current_database().to_owned(),
+                    optimizer_settings: change_stream_settings(execution.optimizer_settings()),
+                },
+                intent: novarocks_sql::compiler::SqlCompileIntent::ChangeStreamWrite,
+                root_use: novarocks_sql::compiler::SqlQueryRootUse::Result,
             },
-            novarocks_sql::compiler::SqlCompileIntent::ChangeStreamWrite,
             true,
             move |control| {
                 let assignments = mutation_write_assignments(&query, &kind, &routes, control)?;

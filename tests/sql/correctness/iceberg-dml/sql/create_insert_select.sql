@@ -144,6 +144,26 @@ SELECT id FROM ice_rest.${case_db_2}.report ORDER BY id;
 
 -- query 30
 -- @skip_result_check=true
+CREATE TABLE ice_rest.${case_db_2}.ordered_source (id BIGINT);
+
+-- query 31
+-- A table keeps no order. The source order only decides which rows a count keeps.
+-- @expect_update_count=4
+INSERT INTO ice_rest.${case_db_2}.ordered_source SELECT x FROM (VALUES 3, 1, 2, 1) t(x) ORDER BY x;
+
+-- query 32
+SELECT id, count(*) AS n FROM ice_rest.${case_db_2}.ordered_source GROUP BY id ORDER BY id;
+
+-- query 33
+-- @expect_update_count=2
+INSERT INTO ice_rest.${case_db_2}.ordered_source SELECT x + 10 FROM (VALUES 3, 1, 2) t(x) ORDER BY x LIMIT 2;
+
+-- query 34
+SELECT id FROM ice_rest.${case_db_2}.ordered_source WHERE id > 10 ORDER BY id;
+
+-- query 35
+-- @skip_result_check=true
+DROP TABLE ice_rest.${case_db_2}.ordered_source;
 DROP TABLE ice_rest.${case_db_2}.report;
 DROP TABLE ice_rest.${case_db_2}.orders;
 DROP TABLE ice_rest.${case_db}.orders;

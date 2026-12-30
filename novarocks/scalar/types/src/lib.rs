@@ -110,8 +110,9 @@ mod row_pattern;
 mod value_arithmetic;
 mod value_projection;
 pub use row_pattern::{
-    RowPattern, RowPatternLabel, RowPatternNavigation, RowPatternQuantifier, RowPatternRead,
-    RowPatternSkip, RowPatternTerm,
+    RowPattern, RowPatternExtent, RowPatternFold, RowPatternLabel, RowPatternNavigation,
+    RowPatternOutput, RowPatternQuantifier, RowPatternRead, RowPatternSkip, RowPatternSource,
+    RowPatternTerm,
 };
 mod window;
 

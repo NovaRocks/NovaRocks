@@ -415,6 +415,9 @@ fn collect_plan_column_ids(plan: &LogicalPlanNode, max_id: &mut u32) {
                 collect_expr_column_ids(expr, max_id);
             }
             collect_sort_items(&spec.order_by, max_id);
+            for (call, _) in &spec.aggregates {
+                collect_aggregate_call_column_ids(call, max_id);
+            }
             for column_id in spec.created_columns() {
                 collect_column_id(column_id, max_id);
             }

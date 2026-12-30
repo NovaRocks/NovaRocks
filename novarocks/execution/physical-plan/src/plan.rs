@@ -1241,6 +1241,8 @@ impl NodeKind {
                     },
                 ..
             } => Some((group_by, calls)),
+            // The rows of one call are one group without a key.
+            Self::RowPattern(spec) => Some((&[], &spec.calls)),
             _ => None,
         }
     }
@@ -1311,6 +1313,9 @@ impl NodeKind {
                 }
             }
             Self::RowPattern(spec) => {
+                for call in &spec.calls {
+                    output.extend(call.arguments.iter().copied());
+                }
                 output.extend(spec.definitions.iter().map(|(_, root)| *root));
             }
             Self::Values { rows } => {

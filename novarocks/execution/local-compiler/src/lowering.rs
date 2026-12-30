@@ -485,7 +485,8 @@ fn lower_with_creation<
         }
         if let NodeKind::RowPattern(spec) = &node.kind {
             channel_count = channel_count
-                .checked_add(spec.reads.len())
+                .checked_add(spec.rows.len())
+                .and_then(|count| count.checked_add(spec.condition_values().count()))
                 .ok_or(CompileControlError::ResourceExhausted)?;
         }
         if let Some((pieces, channels)) = crate::generate_series::resource_bound(node) {
@@ -963,12 +964,12 @@ fn lower_with_creation<
                 "missing planned node channels",
             ))?;
         let id = planned.local;
-        let pattern_reads = match &node.kind {
+        let pattern_ports = match &node.kind {
             NodeKind::RowPattern(spec) => {
                 let slots = channels_plan.row_patterns.get(&source).ok_or(
                     FragmentCompileError::Invalid("missing row pattern read channels"),
                 )?;
-                Some(crate::row_pattern::reads_layout(
+                Some(crate::row_pattern::port_layouts(
                     physical, node, spec, slots, work, creation,
                 )?)
             }
@@ -994,7 +995,11 @@ fn lower_with_creation<
                         "expression input runtime layout is absent",
                     ))?;
                 work.step()?;
-                inputs.push(pattern_reads.as_ref().unwrap_or(layout));
+                inputs.push(layout);
+            }
+            // These expressions see the values that the node reads itself.
+            if let Some(ports) = &pattern_ports {
+                inputs = ports.iter().collect();
             }
             crate::expressions::compile_node_unit(
                 package,
@@ -1472,25 +1477,26 @@ fn lower_with_creation<
                 let child = *local_ids.get(&input).ok_or(FragmentCompileError::Invalid(
                     "missing lowered pattern child",
                 ))?;
-                let reads = pattern_reads.ok_or(FragmentCompileError::Invalid(
+                let ports = pattern_ports.ok_or(FragmentCompileError::Invalid(
                     "missing row pattern read layout",
                 ))?;
-                let mut types = Vec::new();
-                crate::assert_rows::reserve_vec(&mut types, spec.reads.len(), work)?;
-                for read in &spec.reads {
-                    let value = physical
-                        .values()
-                        .get(&read.output)
-                        .ok_or(FragmentCompileError::Invalid("missing row pattern value"))?;
-                    types.push(value.ty.clone_observed(|| work.step())?);
-                }
-                crate::join::layout_role_channels(
-                    id,
+                let roles = [
+                    ProgramChannelLayoutRole::RowPatternRows,
                     ProgramChannelLayoutRole::RowPatternReads,
-                    types,
-                    &mut channels,
-                    work,
-                )?;
+                ];
+                for (port, role) in roles.into_iter().enumerate() {
+                    let values = spec.port_values(port);
+                    let mut types = Vec::new();
+                    crate::assert_rows::reserve_vec(&mut types, values.len(), work)?;
+                    for value in &values {
+                        let value = physical
+                            .values()
+                            .get(value)
+                            .ok_or(FragmentCompileError::Invalid("missing row pattern value"))?;
+                        types.push(value.ty.clone_observed(|| work.step())?);
+                    }
+                    crate::join::layout_role_channels(id, role, types, &mut channels, work)?;
+                }
                 crate::row_pattern::lower(
                     package,
                     node,
@@ -1500,7 +1506,7 @@ fn lower_with_creation<
                         values: physical.nodes()[&input].data_output_columns(),
                         layout: nodes[child.index()].output_layout(),
                     },
-                    reads,
+                    ports,
                     expressions.roots(source)?,
                     &planned.slots,
                     work,

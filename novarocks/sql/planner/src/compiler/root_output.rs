@@ -461,6 +461,7 @@ mod tests {
             let plan = crate::planner::plan_query(
                 resolved,
                 ctes,
+                &Default::default(),
                 &mut factory,
                 &crate::compiler::SqlCompileControl::unbounded(),
             )
@@ -494,6 +495,7 @@ mod tests {
             let plan = crate::planner::plan_query(
                 resolved,
                 ctes,
+                &Default::default(),
                 &mut factory,
                 &crate::compiler::SqlCompileControl::unbounded(),
             )
@@ -541,6 +543,7 @@ mod tests {
             let plan = crate::planner::plan_query(
                 resolved,
                 ctes,
+                &Default::default(),
                 &mut factory,
                 &crate::compiler::SqlCompileControl::unbounded(),
             )

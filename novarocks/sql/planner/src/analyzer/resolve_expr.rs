@@ -256,7 +256,7 @@ impl<'a> super::AnalyzerContext<'a> {
     ) -> Result<TypedExpr, AnalyzeError> {
         self.check_control()?;
         if let Some(pattern) = scope.pattern()
-            && let Some(read) = self.analyze_pattern_name(expr, pattern, scope)?
+            && let Some(read) = self.analyze_pattern_value(expr, pattern, scope)?
         {
             return Ok(read);
         }
@@ -796,6 +796,18 @@ impl<'a> super::AnalyzerContext<'a> {
         subquery: &ast::Query,
         outer_scope: &AnalyzerScope,
     ) -> Result<novarocks_scalar_types::FunctionValueType, AnalyzeError> {
+        let (query, _) = self.inspect_subquery(subquery, outer_scope)?;
+        let value = self.scalar_subquery_result(&query, subquery.span)?;
+        Ok(value.value_type)
+    }
+
+    /// Analyzes a subquery only to look at the result. Its binding for the plan
+    /// follows later.
+    pub(super) fn inspect_subquery(
+        &self,
+        subquery: &ast::Query,
+        outer_scope: &AnalyzerScope,
+    ) -> Result<(crate::analysis::ResolvedQuery, AnalyzerScope), AnalyzeError> {
         // `analyze_query` re-enters `analyze_select` which calls
         // `rewrite_subqueries` whenever `collected_subqueries` is non-empty.
         // That rewrite *drains* the shared `collected_subqueries` vec, so any
@@ -807,18 +819,13 @@ impl<'a> super::AnalyzerContext<'a> {
             std::mem::take(&mut *self.collected_subqueries.borrow_mut());
         let saved_next_subquery_id = self.next_subquery_id.get();
         let saved_cte_registry = self.cte_registry.borrow().clone();
-        let inferred = self
-            .analyze_query_with_outer_scope_inner(subquery, outer_scope)
-            .and_then(|(query, _inner_scope)| {
-                self.scalar_subquery_result(&query, subquery.span)
-                    .map(|expr| expr.value_type)
-            });
+        let inspected = self.analyze_query_with_outer_scope_inner(subquery, outer_scope);
         *self.collected_subqueries.borrow_mut() = saved_collected;
         self.next_subquery_id.set(saved_next_subquery_id);
         self.cte_registry
             .borrow_mut()
             .clone_from(&saved_cte_registry);
-        inferred
+        inspected
     }
 
     fn analyze_compound_identifier(
@@ -2467,14 +2474,10 @@ impl<'a> super::AnalyzerContext<'a> {
             arg_types.fill(target.data_type().clone());
         }
 
-        if name == "array_agg" && is_distinct && func.window.is_none() {
-            if args_typed
-                .first()
-                .is_some_and(is_non_groupable_map_constructor)
-            {
-                return Err(AnalyzeError::invalid_argument("Unknown error", func.span));
-            }
-            if let Some(semantic_type) = args_typed.first().and_then(|arg| {
+        if name == "array_agg"
+            && is_distinct
+            && func.window.is_none()
+            && let Some(semantic_type) = args_typed.first().and_then(|arg| {
                 if arg.value_type.logical_type() == novarocks_scalar_types::ValueLogicalType::Json {
                     return None;
                 }
@@ -2485,15 +2488,15 @@ impl<'a> super::AnalyzerContext<'a> {
                 } else {
                     json_semantic_group_by_type_name(arg)
                 }
-            }) {
-                let arg_display = expr_display_name(arg_exprs[0], self.control)?;
-                return Err(AnalyzeError::invalid_argument(
-                    format!(
-                        "array_agg(DISTINCT {arg_display}) can't rewrite distinct to group by on ({semantic_type})."
-                    ),
-                    func.span,
-                ));
-            }
+            })
+        {
+            let arg_display = expr_display_name(arg_exprs[0], self.control)?;
+            return Err(AnalyzeError::invalid_argument(
+                format!(
+                    "array_agg(DISTINCT {arg_display}) can't rewrite distinct to group by on ({semantic_type})."
+                ),
+                func.span,
+            ));
         }
 
         if name == "map_union" && arg_types == [DataType::Null] {
@@ -3706,7 +3709,11 @@ impl<'a> super::AnalyzerContext<'a> {
     /// Whether the name is an aggregate function. A call with OVER is a window
     /// function all the same.
     pub(super) fn is_aggregate_call(&self, call: &ast::FunctionCall) -> bool {
-        let name = print_object_name(&call.name).to_ascii_lowercase();
+        self.is_aggregate_name(&call.name)
+    }
+
+    pub(super) fn is_aggregate_name(&self, name: &ast::ObjectName) -> bool {
+        let name = print_object_name(name).to_ascii_lowercase();
         is_aggregate_function(self.function_catalog, &name)
             || analyzer_aggregate_alias(&name).is_some()
     }
@@ -3938,17 +3945,6 @@ fn data_type_is_complex(data_type: &DataType) -> bool {
         data_type,
         DataType::List(_) | DataType::LargeList(_) | DataType::Map(_, _) | DataType::Struct(_)
     )
-}
-
-#[recursive::recursive]
-fn is_non_groupable_map_constructor(expr: &TypedExpr) -> bool {
-    match &expr.kind {
-        ExprKind::FunctionCall { name, .. } => name == "map",
-        ExprKind::Cast { expr, .. } | ExprKind::Nested(expr) => {
-            is_non_groupable_map_constructor(expr)
-        }
-        _ => false,
-    }
 }
 
 /// Strict unary operators retain NULL's own domain and still evaluate its child.

@@ -825,7 +825,7 @@ fn node_reads(kind: &LogicalPlanKind, columns: &HashSet<ColumnId>) -> bool {
             )
             .any(read)
         }),
-        // The conditions reference only the columns that `reads` creates.
+        // The conditions and the calls reference only columns that it creates.
         LogicalPlanKind::RowPattern(pattern) => {
             let spec = &pattern.spec;
             spec.partition_by.iter().any(read)

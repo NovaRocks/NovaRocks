@@ -19,15 +19,20 @@
 //! a caller spends its original turn allowance on `advance`, and owns wakeups
 //! and actual driver exit. A completed data cursor is not a phase barrier.
 
-#[cfg(test)]
-use super::KeyInput;
 use super::{
     IndexPurpose, PreparedKeyBatch,
+    assignments::{BulkAssignments, DirectPairs},
     bulk::{CapturedRuns, CompleteInput, CompleteInputMerge},
-    bulk_read::{BulkKey, BulkMatch, IndexView},
-    capture::{BulkDomain, BulkInputAssembly, CaptureWork, CapturedPageId, SealedCapture},
+    bulk_read::{BulkKey, IndexView},
+    capture::{BulkDomain, BulkInputAssembly, CaptureWork, CapturedPage, SealedCapture},
+    checkpoint_at,
     direct_int::{self, DirectWork},
-    invariant, shared,
+    hash_build::{BuiltPartition, PartitionBuildCursor},
+    hash_layout::HashLayout,
+    invariant,
+    page_slots::PageSlots,
+    route::{PageRoute, RouteDirectory},
+    shared,
     strategy::{StrategyKind, choose_layout},
     vector,
 };
@@ -35,7 +40,7 @@ use crate::{
     exec::{
         phased_work::{PhasedRangeWork, RangeObligation},
         pipeline::{
-            driver_step::{PublicationMemory, StepWork, WorkPages},
+            driver_step::{GrowthGate, PublicationMemory, StepWork, WorkPages},
             operator::{ConstructionFailure, InputConstructionOwner},
         },
     },
@@ -50,13 +55,9 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-// A claim/work segmentation, never an input or distinct-count limit.
-const INPUT_RANGE_ROWS: usize = 256;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Phase {
     HashRoute,
-    HashInit,
     HashBuild,
     Init,
     Mark,
@@ -69,69 +70,91 @@ pub(super) enum Phase {
     Published,
 }
 
-#[derive(Clone)]
-struct InputRanges {
+/// Position in the captured pages, in run, page and row order.
+#[derive(Clone, Copy, Default)]
+struct PagePosition {
     run: usize,
     page: usize,
-    occurrence: usize,
-}
-struct InputRange {
-    page: CapturedPageId,
-    occurrences: Range<usize>,
+    row: usize,
 }
 
-enum ClaimAttempt<T> {
-    Selected(T),
-    NoCandidate,
-    PagePending,
+enum NextRange<'a> {
+    Range(&'a CapturedPage, Range<usize>),
+    /// The visitor has no allowance left for the next range.
+    Refused,
+    End,
 }
 
-impl InputRanges {
-    fn new() -> Self {
-        Self {
-            run: 0,
-            page: 0,
-            occurrence: 0,
-        }
-    }
-    /// Skip only E empty run headers. Even an empty captured page is a task;
-    /// one claim never walks all B page descriptors before doing useful work.
-    fn next(
+impl PagePosition {
+    /// Returns the next page whole, or its next `limit` rows when it is larger.
+    /// `visit` pays for each range before the position passes it; an empty run
+    /// or page costs one visit.
+    fn next<'a>(
         &mut self,
-        runs: &CapturedRuns,
-        step: &mut StepWork,
+        runs: &'a CapturedRuns,
         limit: usize,
-        checkpoint: &dyn Fn() -> ExecutionResult<()>,
-    ) -> ExecutionResult<ClaimAttempt<InputRange>> {
+        mut visit: impl FnMut(usize) -> ExecutionResult<bool>,
+    ) -> ExecutionResult<NextRange<'a>> {
         while self.run < runs.len() {
-            if step.take(limit, 1) == 0 {
-                return Ok(ClaimAttempt::PagePending);
-            }
-            super::checkpoint_at(self.run, checkpoint)?;
             let run = runs.run(self.run)?;
             if self.page == run.len() {
+                if run.len() == 0 && !visit(1)? {
+                    return Ok(NextRange::Refused);
+                }
                 self.run += 1;
                 self.page = 0;
-                self.occurrence = 0;
                 continue;
             }
             let page = run.page(self.page)?;
-            let start = self.occurrence;
-            let end = start.saturating_add(INPUT_RANGE_ROWS).min(page.len());
-            let result = InputRange {
-                page: page.id(),
-                occurrences: start..end,
-            };
+            let start = self.row;
+            let end = start + (page.len() - start).min(limit);
+            if !visit((end - start).max(1))? {
+                return Ok(NextRange::Refused);
+            }
             if end == page.len() {
                 self.page += 1;
-                self.occurrence = 0;
+                self.row = 0;
             } else {
-                self.occurrence = end;
+                self.row = end;
             }
-            return Ok(ClaimAttempt::Selected(result));
+            return Ok(NextRange::Range(page, start..end));
         }
-        Ok(ClaimAttempt::NoCandidate)
+        Ok(NextRange::End)
     }
+}
+
+/// Consecutive ranges claimed together. Their rows are already charged to the
+/// claiming step, so the task reads all of them in one advance.
+struct ClaimedPages {
+    next: PagePosition,
+    limit: usize,
+    count: usize,
+    /// Slot of the first range, for a phase that keeps a result per range.
+    first: usize,
+}
+
+impl ClaimedPages {
+    fn for_each(
+        mut self,
+        runs: &CapturedRuns,
+        mut read: impl FnMut(&CapturedPage, Range<usize>) -> ExecutionResult<()>,
+    ) -> ExecutionResult<()> {
+        for _ in 0..self.count {
+            let NextRange::Range(page, range) = self.next.next(runs, self.limit, |_| Ok(true))?
+            else {
+                return Err(invariant(ValueViolation::RowTransaction));
+            };
+            read(page, range)?;
+        }
+        Ok(())
+    }
+}
+
+enum PageClaim {
+    Claimed(ClaimedPages),
+    /// The next range waits for a step with more allowance.
+    Depleted,
+    Exhausted,
 }
 
 struct ShardFacts {
@@ -139,15 +162,87 @@ struct ShardFacts {
     prefixed: Option<direct_int::PrefixedShard>,
     base: usize,
 }
+/// Results of the hash phases.
+struct HashState {
+    layout: HashLayout,
+    /// Moves into `directory` once every page is routed.
+    routes: PageSlots<PageRoute>,
+    routed: usize,
+    expected: usize,
+    /// Distinct keys estimated for the whole input.
+    input_keys: u64,
+    directory: Option<Arc<RouteDirectory>>,
+    partitions: Vec<Option<BuiltPartition>>,
+    _storage: ValueTypeStorageLifetime,
+}
 struct State {
     phase: Phase,
-    ranges: InputRanges,
+    pages: PagePosition,
     exhausted: bool,
     shards: Vec<ShardFacts>,
     nonnull_classes: usize,
-    assignments: Option<AssignmentDirectory>,
-    hash: Option<hash::HashState>,
+    pairs: PageSlots<DirectPairs>,
+    hash: Option<HashState>,
+    assignments: BulkAssignments,
     view: Option<Arc<IndexView>>,
+}
+impl State {
+    fn hash(&mut self) -> ExecutionResult<&mut HashState> {
+        self.hash
+            .as_mut()
+            .ok_or_else(|| invariant(ValueViolation::Layout))
+    }
+
+    /// Claims whole pages while this step can still pay for them.
+    fn claim_pages(
+        &mut self,
+        runs: &CapturedRuns,
+        step: &mut StepWork,
+        limit: usize,
+        work: &DirectWork<'_>,
+        publication: PublicationMemory<'_>,
+    ) -> ExecutionResult<PageClaim> {
+        let mut claimed = ClaimedPages {
+            next: self.pages,
+            limit,
+            count: 0,
+            first: 0,
+        };
+        let mut visits = 0;
+        let end = loop {
+            match self.pages.next(runs, limit, |rows| {
+                checkpoint_at(visits, &|| {
+                    work.control.checkpoint(0).map_err(ExecutionFailure::from)
+                })?;
+                visits += 1;
+                let paid = step.remaining(limit) >= rows;
+                if paid {
+                    step.take(limit, rows);
+                }
+                Ok(paid)
+            })? {
+                NextRange::Range(..) => claimed.count += 1,
+                NextRange::Refused => break PageClaim::Depleted,
+                NextRange::End => break PageClaim::Exhausted,
+            }
+        };
+        if claimed.count == 0 {
+            return Ok(end);
+        }
+        match self.phase {
+            Phase::HashRoute => {
+                claimed.first = self
+                    .hash()?
+                    .routes
+                    .claim(claimed.count, work, publication)?;
+            }
+            Phase::Assign => {
+                claimed.first = self.pairs.claim(claimed.count, work, publication)?;
+            }
+            _ => {}
+        }
+        Ok(PageClaim::Claimed(claimed))
+    }
 }
 struct Shared {
     domain: BulkDomain,
@@ -188,6 +283,7 @@ impl Shared {
     }
 }
 
+// Design: ADR-0469 (docs/adr/ADR-0469-build-key-indexes-from-routed-pages.md)
 /// One graph owns the identities and barriers for the selected local layout.
 /// Direct, Hash and Empty share this author and exact private leases. Caller
 /// scheduling and wakeups remain outside this local data-dependency graph.
@@ -209,7 +305,6 @@ pub(crate) struct BulkBuildPreparation {
     domain: BulkDomain,
     purpose: IndexPurpose,
     workers: NonZeroUsize,
-    live_slots: NonZeroUsize,
     phase: CapturePreparation,
 }
 
@@ -230,7 +325,6 @@ impl BulkBuildPreparation {
         captures: (Vec<SealedCapture>, ValueTypeStorageLifetime),
         purpose: IndexPurpose,
         workers: NonZeroUsize,
-        live_slots: NonZeroUsize,
         work: &DirectWork<'_>,
     ) -> ExecutionResult<Self> {
         let capture_work = CaptureWork {
@@ -247,7 +341,6 @@ impl BulkBuildPreparation {
             domain: domain.clone(),
             purpose,
             workers,
-            live_slots,
             phase: CapturePreparation::Assemble(result?),
         })
     }
@@ -299,7 +392,6 @@ impl BulkBuildPreparation {
                     self.phase = CapturePreparation::Graph(GraphPreparation::new(
                         input,
                         self.workers,
-                        self.live_slots,
                         work,
                     )?);
                 }
@@ -319,7 +411,6 @@ impl BulkBuildPreparation {
 struct GraphPreparation {
     input: Option<CompleteInput>,
     layout: LayoutPreparation,
-    assignments: Option<AssignmentDirectory>,
     shards_storage: ValueTypeStorageLifetime,
     workers: NonZeroUsize,
 }
@@ -333,14 +424,13 @@ enum LayoutPreparation {
         storage: Option<direct_int::Storage>,
         shards: Vec<ShardFacts>,
     },
-    Hash(hash::HashPreparation),
     Ready(PreparedLayout),
     Done,
 }
 
 struct PreparedLayout {
     store: Option<Arc<direct_int::Storage>>,
-    hash: Option<hash::HashState>,
+    hash: Option<HashState>,
     phase: Phase,
     view: Option<Arc<IndexView>>,
     shards: Vec<ShardFacts>,
@@ -350,7 +440,6 @@ impl GraphPreparation {
     fn new(
         input: CompleteInput,
         workers: NonZeroUsize,
-        live_slots: NonZeroUsize,
         work: &DirectWork<'_>,
     ) -> ExecutionResult<Self> {
         let stats = input.stats();
@@ -368,17 +457,31 @@ impl GraphPreparation {
                 )?),
                 shards: vector(work.owner, geometry.shard_count())?,
             },
-            StrategyKind::Hash(layout) => LayoutPreparation::Hash(hash::HashPreparation::new(
-                layout, workers, live_slots, work,
-            )?),
+            StrategyKind::Hash(layout) => LayoutPreparation::Ready(PreparedLayout {
+                store: None,
+                hash: Some(HashState {
+                    layout,
+                    routes: PageSlots::new(work.owner),
+                    routed: 0,
+                    expected: stats.exact().indexable_rows(),
+                    input_keys: stats.hint().estimate(),
+                    directory: None,
+                    partitions: {
+                        let mut partitions = vector(work.owner, layout.partitions())?;
+                        partitions.resize_with(layout.partitions(), || None);
+                        partitions
+                    },
+                    _storage: work.owner.storage_lifetime(),
+                }),
+                phase: Phase::HashRoute,
+                view: None,
+                shards: Vec::new(),
+            }),
             StrategyKind::Empty => LayoutPreparation::Ready(PreparedLayout {
                 store: None,
                 hash: None,
-                phase: if stats.purpose() == IndexPurpose::PresenceOnly {
-                    Phase::Ready
-                } else {
-                    Phase::Assign
-                },
+                // No row participates, so there is no page to read.
+                phase: Phase::Ready,
                 view: Some(shared(
                     work.owner,
                     IndexView::empty(
@@ -392,11 +495,9 @@ impl GraphPreparation {
                 shards: Vec::new(),
             }),
         };
-        let assignments = AssignmentDirectory::new(input.runs().len(), work)?;
         Ok(Self {
             input: Some(input),
             layout,
-            assignments: Some(assignments),
             shards_storage: work.owner.storage_lifetime(),
             workers,
         })
@@ -408,62 +509,31 @@ impl GraphPreparation {
         limit: usize,
         work: &DirectWork<'_>,
     ) -> ExecutionResult<Option<BulkBuildGraph>> {
-        let input = self
-            .input
-            .as_ref()
-            .ok_or_else(|| invariant(ValueViolation::RowTransaction))?;
-        let prepared = match &mut self.layout {
-            LayoutPreparation::Direct { storage, shards } => {
-                let direct = storage.as_mut().expect("the original direct storage");
-                if !direct.advance_prepare(step, limit, work)? {
+        if let LayoutPreparation::Direct { storage, shards } = &mut self.layout {
+            let direct = storage.as_mut().expect("the original direct storage");
+            if !direct.advance_prepare(step, limit, work)? {
+                return Ok(None);
+            }
+            while shards.len() != direct.geometry().shard_count() {
+                if step.take(limit, 1) == 0 {
                     return Ok(None);
                 }
-                while shards.len() != direct.geometry().shard_count() {
-                    if step.take(limit, 1) == 0 {
-                        return Ok(None);
-                    }
-                    work.control.checkpoint(0)?;
-                    shards.push(ShardFacts {
-                        counted: None,
-                        prefixed: None,
-                        base: 0,
-                    });
-                }
-                let store = storage.take().expect("the original direct storage");
-                Some(PreparedLayout {
-                    store: Some(store.publish(work)?),
-                    hash: None,
-                    phase: Phase::Init,
-                    view: None,
-                    shards: std::mem::take(shards),
-                })
+                work.control.checkpoint(0)?;
+                shards.push(ShardFacts {
+                    counted: None,
+                    prefixed: None,
+                    base: 0,
+                });
             }
-            LayoutPreparation::Hash(preparation) => {
-                let Some(hash) = preparation.advance(input, step, limit, work)? else {
-                    return Ok(None);
-                };
-                Some(PreparedLayout {
-                    store: None,
-                    hash: Some(hash),
-                    phase: Phase::HashRoute,
-                    view: None,
-                    shards: Vec::new(),
-                })
-            }
-            LayoutPreparation::Ready(_) => None,
-            LayoutPreparation::Done => return Err(invariant(ValueViolation::RowTransaction)),
-        };
-        if let Some(prepared) = prepared {
-            self.layout = LayoutPreparation::Ready(prepared);
+            let store = storage.take().expect("the original direct storage");
+            self.layout = LayoutPreparation::Ready(PreparedLayout {
+                store: Some(store.publish(work)?),
+                hash: None,
+                phase: Phase::Init,
+                view: None,
+                shards: std::mem::take(shards),
+            });
         }
-        let assignments = self
-            .assignments
-            .as_mut()
-            .expect("the original assignment directory");
-        if !assignments.advance_prepare(input.runs().len(), step, limit, work)? {
-            return Ok(None);
-        }
-
         let LayoutPreparation::Ready(layout) =
             std::mem::replace(&mut self.layout, LayoutPreparation::Done)
         else {
@@ -483,6 +553,7 @@ impl GraphPreparation {
             ),
         )?;
         begin_phase(&phases, layout.phase, layout.shards.len())?;
+
         let shared = shared(
             work.owner,
             Shared {
@@ -494,12 +565,13 @@ impl GraphPreparation {
                 phases,
                 state: Mutex::new(State {
                     phase: layout.phase,
-                    ranges: InputRanges::new(),
+                    pages: PagePosition::default(),
                     exhausted: false,
                     shards: layout.shards,
                     nonnull_classes: 0,
-                    assignments: self.assignments.take(),
+                    pairs: PageSlots::new(work.owner),
                     hash: layout.hash,
+                    assignments: BulkAssignments::none(),
                     view: layout.view,
                 }),
                 _shards_storage: self.shards_storage.clone(),
@@ -525,12 +597,11 @@ impl BulkBuildGraph {
     pub(crate) fn begin(
         input: CompleteInput,
         workers: NonZeroUsize,
-        live_slots: NonZeroUsize,
         work: &DirectWork<'_>,
     ) -> ExecutionResult<Self> {
         let domain = input.stats().domain().clone();
         let result = (|| {
-            GraphPreparation::new(input, workers, live_slots, work)?
+            GraphPreparation::new(input, workers, work)?
                 .advance(&mut StepWork::default(), usize::MAX, work)
                 .map(|graph| graph.expect("the synchronous constructor has a full page"))
         })();
@@ -546,20 +617,25 @@ impl BulkBuildGraph {
         Ok(self.0.state()?.phase)
     }
 
+    /// Claims under fresh steps of 256 rows, so a larger page is read in parts.
     #[cfg(test)]
     pub(crate) fn claim(&self, work: &DirectWork<'_>) -> ExecutionResult<Claim> {
-        self.0
-            .latch(self.claim_inner(
-                work,
-                Default::default(),
-                &mut StepWork::default(),
-                usize::MAX,
-            ))
-            .map(|claim| claim.expect("the test claim has an unrestricted page"))
+        self.claim_rows(256, work)
     }
 
-    /// A depleted page retains the original claim cursor for the next call.
-    /// Pending is reserved for a genuine dependency on already claimed work.
+    #[cfg(test)]
+    pub(crate) fn claim_rows(&self, rows: usize, work: &DirectWork<'_>) -> ExecutionResult<Claim> {
+        loop {
+            // Empty pages can use up a small step without yielding any work.
+            let claim = self.claim_inner(work, Default::default(), &mut StepWork::default(), rows);
+            if let Some(claim) = self.0.latch(claim)? {
+                return Ok(claim);
+            }
+        }
+    }
+
+    /// `None` leaves the next work to a step with more allowance. `Pending` is
+    /// reserved for a real dependency on work that is already claimed.
     pub(crate) fn claim_with_delivery(
         &self,
         work: &DirectWork<'_>,
@@ -589,50 +665,47 @@ impl BulkBuildGraph {
                 if matches!(state.phase, Phase::Ready | Phase::Published) {
                     return Ok(Some(Claim::Finished));
                 }
-                // A retained route cursor is data custody, not another CPU
-                // position. Let eager merges use the same caller allowance.
-                if state.phase != Phase::HashRoute
-                    && (self.0.phases.inflight()? == self.0.workers || state.exhausted)
-                {
+                if self.0.phases.inflight()? == self.0.workers || state.exhausted {
                     return Ok(Some(Claim::Pending));
                 }
                 let mut claimed = None;
                 let seed = match state.phase {
-                    Phase::HashRoute => {
-                        let State {
-                            hash,
-                            ranges,
-                            exhausted,
-                            ..
-                        } = &mut *state;
-                        match hash
-                            .as_mut()
-                            .ok_or_else(|| invariant(ValueViolation::Layout))?
-                            .claim_route(ranges, exhausted, self.0.workers, step, limit, work)?
-                        {
-                            ClaimAttempt::Selected(seed) => Seed::Hash(seed),
-                            ClaimAttempt::NoCandidate => {
-                                if state.exhausted && self.0.phases.inflight()? == 0 {
-                                    continue;
-                                }
-                                return Ok(Some(Claim::Pending));
+                    Phase::HashRoute | Phase::Mark | Phase::Assign => {
+                        let pages = match state.claim_pages(
+                            &self.0.runs,
+                            step,
+                            limit,
+                            work,
+                            publication,
+                        )? {
+                            PageClaim::Claimed(pages) => pages,
+                            PageClaim::Depleted => return Ok(None),
+                            PageClaim::Exhausted => {
+                                state.exhausted = true;
+                                continue;
                             }
-                            ClaimAttempt::PagePending => return Ok(None),
+                        };
+                        match state.phase {
+                            Phase::HashRoute => Seed::Route(pages, state.hash()?.layout),
+                            Phase::Mark => Seed::Mark(pages),
+                            _ => Seed::Assign(pages),
                         }
                     }
-                    Phase::HashInit | Phase::HashBuild => {
-                        let phase = state.phase;
-                        let State {
-                            hash, exhausted, ..
-                        } = &mut *state;
-                        match hash
-                            .as_mut()
-                            .ok_or_else(|| invariant(ValueViolation::Layout))?
-                            .claim_partition(phase, exhausted, work)?
-                        {
-                            ClaimAttempt::Selected(seed) => Seed::Hash(seed),
-                            ClaimAttempt::NoCandidate => continue,
-                            ClaimAttempt::PagePending => return Ok(None),
+                    Phase::HashBuild => {
+                        let Some(token) = self.0.phases.claim()? else {
+                            state.exhausted = true;
+                            continue;
+                        };
+                        let partition = token.range().start;
+                        claimed = Some(token);
+                        let hash = state.hash()?;
+                        Seed::Build {
+                            partition,
+                            routes: hash
+                                .directory
+                                .clone()
+                                .ok_or_else(|| invariant(ValueViolation::RowTransaction))?,
+                            input_keys: hash.input_keys,
                         }
                     }
                     Phase::Init | Phase::Count | Phase::Prefix | Phase::Fill => {
@@ -664,24 +737,6 @@ impl BulkBuildGraph {
                             _ => unreachable!(),
                         }
                     }
-                    Phase::Mark | Phase::Assign => {
-                        let range = match state
-                            .ranges
-                            .next(&self.0.runs, step, limit, &|| self.0.check(work))?
-                        {
-                            ClaimAttempt::Selected(range) => range,
-                            ClaimAttempt::NoCandidate => {
-                                state.exhausted = true;
-                                continue;
-                            }
-                            ClaimAttempt::PagePending => return Ok(None),
-                        };
-                        if state.phase == Phase::Mark {
-                            Seed::Mark(range)
-                        } else {
-                            Seed::Assign(range)
-                        }
-                    }
                     Phase::Null => {
                         let Some(token) = self.0.phases.claim()? else {
                             state.exhausted = true;
@@ -698,18 +753,6 @@ impl BulkBuildGraph {
                     None => self.0.phases.claim_one()?,
                 };
                 let ordinal = token.ordinal();
-                if let Seed::Assign(range) = &seed {
-                    let result = state
-                        .assignments
-                        .as_mut()
-                        .ok_or_else(|| invariant(ValueViolation::RowTransaction))
-                        .and_then(|directory| directory.claim(ordinal, range, work, publication));
-                    if let Err(cause) = result {
-                        self.0.phases.latch(cause.clone());
-                        self.0.domain.latch(cause.clone());
-                        return Err(cause);
-                    }
-                }
                 break (
                     BulkStepObligation {
                         shared: Arc::clone(&self.0),
@@ -725,17 +768,27 @@ impl BulkBuildGraph {
         // metadata mutex. A failed constructor drops its still-open lease.
         let body: ExecutionResult<_> = (|| {
             Ok(match seed {
-                Seed::Hash(seed) => Body::Hash(Some(seed.start(work)?)),
+                Seed::Route(pages, layout) => Body::Route(pages, layout),
+                Seed::Build {
+                    partition,
+                    routes,
+                    input_keys,
+                } => Body::Build(PartitionBuildCursor::new(
+                    partition,
+                    routes,
+                    self.0.runs.clone(),
+                    self.0.domain.spec(),
+                    self.0.domain.policy(),
+                    self.0.purpose,
+                    input_keys,
+                    work,
+                )?),
                 Seed::Init(shard) => Body::Init(direct_int::InitCursor::new(
                     Arc::clone(self.0.direct()?),
                     shard,
                     work,
                 )?),
-                Seed::Mark(range) => Body::Mark(direct_int::MarkCursor::new(
-                    Arc::clone(self.0.direct()?),
-                    self.0.runs.page(range.page)?.input(),
-                    range.occurrences,
-                )?),
+                Seed::Mark(pages) => Body::Mark(pages),
                 Seed::Count(shard) => Body::Count(direct_int::CountCursor::new(
                     Arc::clone(self.0.direct()?),
                     shard,
@@ -746,7 +799,7 @@ impl BulkBuildGraph {
                 }
                 Seed::Fill(prefixed) => Body::Fill(direct_int::FillCursor::new(prefixed, work)?),
                 Seed::Null(count) => Body::Null(count),
-                Seed::Assign(range) => Body::Assign(AssignCursor::new(&self.0, range, work)?),
+                Seed::Assign(pages) => Body::Assign(pages),
             })
         })();
         let body = match body {
@@ -806,13 +859,23 @@ impl BulkBuildGraph {
             }
             self.0.phases.validate(&lease.token)?;
             match (state.phase, output) {
-                (Phase::HashRoute | Phase::HashInit | Phase::HashBuild, Output::Hash(output)) => {
-                    let phase = state.phase;
-                    state
-                        .hash
-                        .as_mut()
-                        .ok_or_else(|| invariant(ValueViolation::Layout))?
-                        .complete(phase, output, publication)?;
+                (Phase::HashRoute, Output::Routed { first, pages }) => {
+                    let hash = state.hash()?;
+                    publication.check()?;
+                    for page in &pages {
+                        hash.routed += page.rows().len();
+                    }
+                    hash.routes.install(first, pages)?;
+                }
+                (Phase::HashBuild, Output::Built(built)) => {
+                    let slot = state
+                        .hash()?
+                        .partitions
+                        .get_mut(built.partition)
+                        .filter(|slot| slot.is_none())
+                        .ok_or_else(|| invariant(ValueViolation::RowTransaction))?;
+                    publication.check()?;
+                    *slot = Some(built);
                 }
                 (Phase::Init | Phase::Mark | Phase::Fill | Phase::Null, Output::Unit) => {
                     publication.check()?;
@@ -840,12 +903,9 @@ impl BulkBuildGraph {
                     publication.check()?;
                     facts.prefixed = Some(prefix);
                 }
-                (Phase::Assign, Output::Assigned(node)) => {
-                    state
-                        .assignments
-                        .as_mut()
-                        .ok_or_else(|| invariant(ValueViolation::RowTransaction))?
-                        .install(lease.ordinal, node, publication)?;
+                (Phase::Assign, Output::Assigned { first, pages }) => {
+                    publication.check()?;
+                    state.pairs.install(first, pages)?;
                 }
                 _ => return Err(invariant(ValueViolation::RowTransaction)),
             }
@@ -865,21 +925,7 @@ impl BulkBuildGraph {
         if !state.exhausted || self.0.phases.inflight()? != 0 {
             return Ok(());
         }
-        // Enumeration EOF does not consume queued, as-yet unclaimed merges.
-        // Leave Route open so the same claim author can drain that dependency.
-        if state.phase == Phase::HashRoute
-            && !state
-                .hash
-                .as_ref()
-                .ok_or_else(|| invariant(ValueViolation::Layout))?
-                .route_drained()
-        {
-            return Ok(());
-        }
-        if matches!(
-            state.phase,
-            Phase::HashRoute | Phase::HashInit | Phase::HashBuild | Phase::Mark | Phase::Assign
-        ) {
+        if matches!(state.phase, Phase::HashRoute | Phase::Mark | Phase::Assign) {
             self.0.phases.seal()?;
         }
         if !self.0.phases.barrier()? {
@@ -887,23 +933,23 @@ impl BulkBuildGraph {
         }
         self.0.check(work)?;
         let next = match state.phase {
-            Phase::HashRoute | Phase::HashInit | Phase::HashBuild => {
-                let phase = state.phase;
-                let hash = state
-                    .hash
-                    .as_mut()
-                    .ok_or_else(|| invariant(ValueViolation::Layout))?;
-                let next = hash.cross_barrier(phase, work)?;
-                if phase == Phase::HashBuild {
-                    state.view = Some(shared(work.owner, hash.take_view(&self.0.domain, work)?)?);
-                    if self.0.purpose == IndexPurpose::PresenceOnly {
-                        Phase::Ready
-                    } else {
-                        next
-                    }
-                } else {
-                    next
+            Phase::HashRoute => {
+                let hash = state.hash()?;
+                if hash.routed != hash.expected {
+                    return Err(invariant(ValueViolation::Bounds));
                 }
+                let routes = std::mem::replace(&mut hash.routes, PageSlots::new(work.owner));
+                hash.directory = Some(shared(
+                    work.owner,
+                    RouteDirectory::new(hash.layout, routes),
+                )?);
+                Phase::HashBuild
+            }
+            Phase::HashBuild => {
+                let (view, assignments) = self.join_partitions(state.hash()?, work)?;
+                state.view = Some(shared(work.owner, view)?);
+                state.assignments = assignments;
+                Phase::Ready
             }
             Phase::Init => Phase::Mark,
             Phase::Mark if self.0.purpose == IndexPurpose::PresenceOnly => Phase::Ready,
@@ -930,20 +976,67 @@ impl BulkBuildGraph {
             Phase::Prefix => Phase::Fill,
             Phase::Fill => Phase::Null,
             Phase::Null => Phase::Assign,
-            Phase::Assign => Phase::Ready,
+            Phase::Assign => {
+                state.assignments = BulkAssignments::direct(std::mem::replace(
+                    &mut state.pairs,
+                    PageSlots::new(work.owner),
+                ));
+                Phase::Ready
+            }
             Phase::Ready | Phase::Published => return Ok(()),
         };
-        if (next == Phase::Assign || next == Phase::Ready) && state.view.is_none() {
+        if next == Phase::Ready && state.view.is_none() {
             state.view = Some(shared(
                 work.owner,
                 IndexView::direct(Arc::clone(self.0.direct()?), work.owner, work.control)?,
             )?);
         }
         state.phase = next;
-        state.ranges = InputRanges::new();
+        state.pages = PagePosition::default();
         state.exhausted = false;
-        begin_phase(&self.0.phases, next, state.shards.len())?;
+        let tasks = match &state.hash {
+            Some(hash) => hash.partitions.len(),
+            None => state.shards.len(),
+        };
+        begin_phase(&self.0.phases, next, tasks)?;
         Ok(())
+    }
+
+    /// Every partition is built. Keys keep the partition that routed them.
+    fn join_partitions(
+        &self,
+        hash: &mut HashState,
+        work: &DirectWork<'_>,
+    ) -> ExecutionResult<(IndexView, BulkAssignments)> {
+        let keyed = self.0.purpose == IndexPurpose::KeyIds;
+        let mut indexes = vector(work.owner, hash.partitions.len())?;
+        let mut ids = vector(work.owner, if keyed { hash.partitions.len() } else { 0 })?;
+        for partition in &mut hash.partitions {
+            let built = partition
+                .take()
+                .ok_or_else(|| invariant(ValueViolation::RowTransaction))?;
+            indexes.push(built.index);
+            ids.extend(built.ids);
+        }
+        let view = IndexView::hash(
+            indexes,
+            self.0.domain.spec().clone(),
+            self.0.domain.policy().clone(),
+            hash.layout,
+            self.0.purpose,
+            work.owner,
+            work.control,
+        )?;
+        let routes = hash
+            .directory
+            .take()
+            .ok_or_else(|| invariant(ValueViolation::RowTransaction))?;
+        let assignments = if keyed {
+            BulkAssignments::hash(routes, ids, work.owner.storage_lifetime())
+        } else {
+            BulkAssignments::none()
+        };
+        Ok((view, assignments))
     }
 
     pub(crate) fn take_ready(&self, work: &DirectWork<'_>) -> ExecutionResult<Option<BulkReady>> {
@@ -957,10 +1050,7 @@ impl BulkBuildGraph {
             self.0.check(work)?;
             state.phase = Phase::Published;
             Ok(Some(BulkReady {
-                assignments: state
-                    .assignments
-                    .take()
-                    .ok_or_else(|| invariant(ValueViolation::RowTransaction))?,
+                assignments: std::mem::replace(&mut state.assignments, BulkAssignments::none()),
                 view: state
                     .view
                     .take()
@@ -972,19 +1062,20 @@ impl BulkBuildGraph {
     }
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "The claimed seed transfers existing cursor ownership inline without a new allocation."
-)]
 enum Seed {
-    Hash(hash::HashSeed),
+    Route(ClaimedPages, HashLayout),
+    Build {
+        partition: usize,
+        routes: Arc<RouteDirectory>,
+        input_keys: u64,
+    },
     Init(usize),
-    Mark(InputRange),
+    Mark(ClaimedPages),
     Count(usize),
     Prefix(direct_int::CountedShard, usize),
     Fill(direct_int::PrefixedShard),
     Null(usize),
-    Assign(InputRange),
+    Assign(ClaimedPages),
 }
 struct BulkStepObligation {
     shared: Arc<Shared>,
@@ -1006,36 +1097,43 @@ impl Drop for BulkStepObligation {
     reason = "The task keeps its original cursor and resource holders inline across bounded advances."
 )]
 enum Body {
-    Hash(Option<hash::HashBody>),
+    Route(ClaimedPages, HashLayout),
+    Build(PartitionBuildCursor),
     Init(direct_int::InitCursor),
-    Mark(direct_int::MarkCursor),
+    Mark(ClaimedPages),
     Count(direct_int::CountCursor),
     Prefix(direct_int::PrefixCursor),
     Fill(direct_int::FillCursor),
     Null(usize),
-    Assign(AssignCursor),
+    Assign(ClaimedPages),
 }
 #[expect(
     clippy::large_enum_variant,
     reason = "Completion moves its existing owned payload once without allocating another carrier."
 )]
 enum Output {
-    Hash(hash::HashOutput),
+    Routed {
+        first: usize,
+        pages: Vec<PageRoute>,
+    },
+    Built(BuiltPartition),
     Unit,
     Counted(direct_int::CountedShard),
     Prefixed {
         shard: usize,
         prefix: direct_int::PrefixedShard,
     },
-    Assigned(Arc<AssignmentNode>),
+    Assigned {
+        first: usize,
+        pages: Vec<DirectPairs>,
+    },
 }
-/// A finite turn either completes, makes actual data progress, or spends no
-/// quota because its dependency is unavailable. Scheduling belongs to caller.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum StepAdvance {
     Done,
     Progressed,
-    Blocked,
+    /// The growth gate holds the memory wait of the retained operation.
+    Waiting,
 }
 impl StepAdvance {
     #[cfg(test)]
@@ -1062,25 +1160,30 @@ impl BulkBuildStep {
     pub(super) fn phase(&self) -> Phase {
         self.obligation.as_ref().expect("unconsumed task").phase
     }
-    /// Quota is the caller's existing synchronous turn allowance, not a new
-    /// resource authorization. Zero cannot run even the small NULL task.
+    /// Advances under a fresh step of `rows` rows.
     #[cfg(test)]
     pub(crate) fn advance(
         &mut self,
-        quota: usize,
+        rows: usize,
         work: &DirectWork<'_>,
     ) -> ExecutionResult<StepAdvance> {
-        self.advance_with_growth(quota, work, &mut Default::default())
+        self.advance_with_growth(
+            &mut StepWork::default(),
+            rows,
+            work,
+            &mut Default::default(),
+        )
     }
 
     pub(crate) fn advance_with_growth(
         &mut self,
-        quota: usize,
+        step: &mut StepWork,
+        limit: usize,
         work: &DirectWork<'_>,
-        gate: &mut crate::exec::pipeline::driver_step::GrowthGate<'_>,
+        gate: &mut GrowthGate<'_>,
     ) -> ExecutionResult<StepAdvance> {
         let origin = Arc::clone(&self.obligation.as_ref().expect("unconsumed task").shared);
-        let result = self.advance_inner(quota, work, gate);
+        let result = self.advance_inner(step, limit, work, gate);
         if let Err(cause) = &result {
             self.body.take();
             self.output.take();
@@ -1092,67 +1195,97 @@ impl BulkBuildStep {
 
     fn advance_inner(
         &mut self,
-        quota: usize,
+        step: &mut StepWork,
+        limit: usize,
         work: &DirectWork<'_>,
-        gate: &mut crate::exec::pipeline::driver_step::GrowthGate<'_>,
+        gate: &mut GrowthGate<'_>,
     ) -> ExecutionResult<StepAdvance> {
         let lease = self.obligation.as_ref().expect("unconsumed task");
-        lease.shared.check(work)?;
+        let shared = &lease.shared;
+        shared.check(work)?;
         let body = self
             .body
             .as_mut()
             .ok_or_else(|| invariant(ValueViolation::RowTransaction))?;
-        if quota == 0 {
-            return Ok(StepAdvance::Blocked);
-        }
-        if let Body::Hash(body) = body {
-            let output = match hash::HashBody::advance(body, &lease.shared, quota, work, gate)? {
-                hash::HashAdvance::Done(output) => output,
-                hash::HashAdvance::Progressed => return Ok(StepAdvance::Progressed),
-                hash::HashAdvance::Blocked => return Ok(StepAdvance::Blocked),
-            };
-            self.body.take();
-            lease.shared.check(work)?;
-            self.output = Some(Output::Hash(output));
-            return Ok(StepAdvance::Done);
-        }
-        let done = match body {
-            Body::Hash(_) => unreachable!(),
-            Body::Init(c) => c.advance(quota, work)?,
-            Body::Mark(c) => c.advance(quota, work)?,
-            Body::Count(c) => c.advance(quota, work)?,
-            Body::Prefix(c) => c.advance(quota, work)?,
-            Body::Fill(c) => c.advance(quota, work)?,
-            Body::Null(classes) => {
-                lease.shared.direct()?.finish_null(*classes, work)?;
-                true
-            }
-            Body::Assign(cursor) => cursor.advance(quota, work)?,
-        };
-        if done {
-            let output = match self.body.take().expect("advanced body") {
-                Body::Count(c) => Output::Counted(c.finish()?),
-                Body::Prefix(c) => {
-                    // Claim order is the exact shard ordinal in these phases.
-                    Output::Prefixed {
-                        shard: lease.ordinal,
-                        prefix: c.finish()?,
+        // Claimed pages are already paid for. The other cursors take what is
+        // left of this step.
+        let quota = step.remaining(limit);
+        let advanced = match body {
+            Body::Route(..) | Body::Mark(_) | Body::Assign(_) => StepAdvance::Done,
+            Body::Build(cursor) => cursor.advance(step, limit, work, gate)?,
+            _ if quota == 0 => StepAdvance::Progressed,
+            body => {
+                let done = match body {
+                    Body::Init(c) => c.advance(quota, work)?,
+                    Body::Count(c) => c.advance(quota, work)?,
+                    Body::Prefix(c) => c.advance(quota, work)?,
+                    Body::Fill(c) => c.advance(quota, work)?,
+                    Body::Null(classes) => {
+                        shared.direct()?.finish_null(*classes, work)?;
+                        true
                     }
+                    _ => unreachable!("matched above"),
+                };
+                step.take(limit, quota);
+                if done {
+                    StepAdvance::Done
+                } else {
+                    StepAdvance::Progressed
                 }
-                Body::Assign(cursor) => {
-                    Output::Assigned(shared(work.owner, cursor.finish(work.owner)?)?)
-                }
-                Body::Hash(_) => unreachable!(),
-                Body::Init(_) | Body::Mark(_) | Body::Fill(_) | Body::Null(_) => Output::Unit,
-            };
-            lease.shared.check(work)?;
-            self.output = Some(output);
+            }
+        };
+        if advanced != StepAdvance::Done {
+            return Ok(advanced);
         }
-        Ok(if done {
-            StepAdvance::Done
-        } else {
-            StepAdvance::Progressed
-        })
+        let output = match self.body.take().expect("advanced body") {
+            Body::Route(claimed, layout) => {
+                let first = claimed.first;
+                let mut pages = vector(work.owner, claimed.count)?;
+                claimed.for_each(&shared.runs, |page, range| {
+                    pages.push(PageRoute::new(
+                        page.id(),
+                        page.hashes(),
+                        range,
+                        layout,
+                        work.owner,
+                        work.control,
+                    )?);
+                    Ok(())
+                })?;
+                Output::Routed { first, pages }
+            }
+            Body::Mark(claimed) => {
+                let store = shared.direct()?;
+                claimed.for_each(&shared.runs, |page, range| {
+                    let rows = range.len();
+                    direct_int::MarkCursor::new(Arc::clone(store), page.input(), range)?
+                        .advance(rows, work)
+                        .map(drop)
+                })?;
+                Output::Unit
+            }
+            Body::Assign(claimed) => {
+                let store = shared.direct()?;
+                let first = claimed.first;
+                let mut pages = vector(work.owner, claimed.count)?;
+                claimed.for_each(&shared.runs, |page, range| {
+                    pages.push(DirectPairs::read(store, page, range, work)?);
+                    Ok(())
+                })?;
+                Output::Assigned { first, pages }
+            }
+            Body::Build(cursor) => Output::Built(cursor.finish()?),
+            Body::Count(c) => Output::Counted(c.finish()?),
+            // Claim order is the exact shard ordinal in these phases.
+            Body::Prefix(c) => Output::Prefixed {
+                shard: lease.ordinal,
+                prefix: c.finish()?,
+            },
+            Body::Init(_) | Body::Fill(_) | Body::Null(_) => Output::Unit,
+        };
+        shared.check(work)?;
+        self.output = Some(output);
+        Ok(StepAdvance::Done)
     }
     pub(crate) fn finish(mut self) -> ExecutionResult<Completion> {
         let lease = self.obligation.as_ref().expect("unconsumed task");
@@ -1169,312 +1302,17 @@ impl BulkBuildStep {
     }
 }
 
-struct AssignmentPage {
-    start: usize,
-    matches: Vec<BulkMatch>,
-    _storage: ValueTypeStorageLifetime,
-}
-struct AssignCursor {
-    view: Arc<IndexView>,
-    runs: CapturedRuns,
-    #[cfg(test)]
-    input: KeyInput,
-    page: CapturedPageId,
-    position: usize,
-    end: usize,
-    output: AssignmentPage,
-}
-impl AssignCursor {
-    fn new(shared: &Shared, range: InputRange, work: &DirectWork<'_>) -> ExecutionResult<Self> {
-        let view = shared
-            .state()?
-            .view
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| invariant(ValueViolation::RowTransaction))?;
-        #[cfg(test)]
-        let input = shared.runs.page(range.page)?.input().clone();
-        let output = AssignmentPage {
-            start: range.occurrences.start,
-            matches: vector(work.owner, range.occurrences.len())?,
-            _storage: work.owner.storage_lifetime(),
-        };
-        Ok(Self {
-            view,
-            runs: shared.runs.clone(),
-            #[cfg(test)]
-            input,
-            page: range.page,
-            position: range.occurrences.start,
-            end: range.occurrences.end,
-            output,
-        })
-    }
-    fn advance(&mut self, quota: usize, work: &DirectWork<'_>) -> ExecutionResult<bool> {
-        work.control.checkpoint(0)?;
-        if self.position == self.end {
-            return Ok(true);
-        }
-        let end = self.position.saturating_add(quota).min(self.end);
-        let page = self.runs.page(self.page)?;
-        let prepared = PreparedKeyBatch::from_captured(
-            self.view.spec(),
-            page.input(),
-            work.allocator.clone(),
-            &|| work.control.checkpoint(0).map_err(ExecutionFailure::from),
-        )?;
-        let found = self.view.probe_range(
-            &prepared,
-            Some(page.hashes()),
-            self.position..end,
-            work.owner,
-            work.control,
-        )?;
-        if found.matches().len() != end - self.position {
-            return Err(invariant(ValueViolation::Bounds));
-        }
-        for &found in found.matches() {
-            work.control.checkpoint(0)?;
-            // All participating captured rows were routed and built. Empty
-            // input also reaches here: its every original row is Unmatchable.
-            if matches!(found, BulkMatch::Miss) {
-                return Err(invariant(ValueViolation::RowTransaction));
-            }
-            self.output.matches.push(found);
-        }
-        self.position = end;
-        Ok(self.position == self.end)
-    }
-    fn finish(self, owner: &dyn InputConstructionOwner) -> ExecutionResult<AssignmentNode> {
-        if self.position != self.end || self.output.matches.len() != self.end - self.output.start {
-            return Err(invariant(ValueViolation::RowTransaction));
-        }
-        Ok(AssignmentNode {
-            page: self.page,
-            #[cfg(test)]
-            input: self.input,
-            assignment: self.output,
-            _storage: owner.storage_lifetime(),
-        })
-    }
-}
-
-struct AssignmentNode {
-    page: CapturedPageId,
-    #[cfg(test)]
-    input: KeyInput,
-    assignment: AssignmentPage,
-    _storage: ValueTypeStorageLifetime,
-}
-struct AssignmentPageIndex {
-    id: CapturedPageId,
-    first: usize,
-    ranges: usize,
-}
-struct AssignmentRun {
-    pages: Vec<AssignmentPageIndex>,
-    _storage: ValueTypeStorageLifetime,
-}
-struct AssignmentDirectory {
-    slots: Vec<Option<Arc<AssignmentNode>>>,
-    runs: Vec<AssignmentRun>,
-    _slots_storage: ValueTypeStorageLifetime,
-    _runs_storage: ValueTypeStorageLifetime,
-}
-// The graph mutex protects the directory from another claim until the new
-// backing is committed. Keep the old elements and their creator on refusal.
-fn grow_directory<T>(
-    values: &mut Vec<T>,
-    storage: &mut ValueTypeStorageLifetime,
-    work: &DirectWork<'_>,
-    publication: PublicationMemory<'_>,
-) -> ExecutionResult<()> {
-    work.control.checkpoint(0)?;
-    let growth = super::push_growth(values)?;
-    if growth.requested_backing.is_none() {
-        work.control.checkpoint(0)?;
-        return publication.check();
-    }
-    let mut replacement = publication.run(|| vector(work.owner, growth.requested_capacity))?;
-    work.control.checkpoint(0)?;
-    publication.check()?;
-    replacement.append(values);
-    *values = replacement;
-    *storage = work.owner.storage_lifetime();
-    Ok(())
-}
-impl AssignmentDirectory {
-    fn new(runs: usize, work: &DirectWork<'_>) -> ExecutionResult<Self> {
-        Ok(Self {
-            slots: Vec::new(),
-            runs: vector(work.owner, runs)?,
-            _slots_storage: work.owner.storage_lifetime(),
-            _runs_storage: work.owner.storage_lifetime(),
-        })
-    }
-
-    fn advance_prepare(
-        &mut self,
-        runs: usize,
-        step: &mut StepWork,
-        limit: usize,
-        work: &DirectWork<'_>,
-    ) -> ExecutionResult<bool> {
-        while self.runs.len() != runs {
-            if step.take(limit, 1) == 0 {
-                return Ok(false);
-            }
-            work.control.checkpoint(0)?;
-            self.runs.push(AssignmentRun {
-                pages: Vec::new(),
-                _storage: work.owner.storage_lifetime(),
-            });
-        }
-        Ok(true)
-    }
-
-    /// Enumeration, not completion order, fixes every public range coordinate.
-    /// One claim inspects one page header and admits one output slot. It never
-    /// traverses the input rows or creates a coordinator-wide B-page scan.
-    fn claim(
-        &mut self,
-        ordinal: usize,
-        range: &InputRange,
-        work: &DirectWork<'_>,
-        publication: PublicationMemory<'_>,
-    ) -> ExecutionResult<()> {
-        if ordinal != self.slots.len() || !range.occurrences.start.is_multiple_of(INPUT_RANGE_ROWS)
-        {
-            return Err(invariant(ValueViolation::RowTransaction));
-        }
-        let run = self
-            .runs
-            .get_mut(range.page.run.index())
-            .ok_or_else(|| invariant(ValueViolation::Bounds))?;
-        if range.page.page == run.pages.len() {
-            if range.occurrences.start != 0 {
-                return Err(invariant(ValueViolation::Bounds));
-            }
-            grow_directory(&mut run.pages, &mut run._storage, work, publication)?;
-            run.pages.push(AssignmentPageIndex {
-                id: range.page,
-                first: ordinal,
-                ranges: 0,
-            });
-        }
-        let page = run
-            .pages
-            .get_mut(range.page.page)
-            .ok_or_else(|| invariant(ValueViolation::Bounds))?;
-        if page.id != range.page || range.occurrences.start / INPUT_RANGE_ROWS != page.ranges {
-            return Err(invariant(ValueViolation::RowTransaction));
-        }
-        grow_directory(&mut self.slots, &mut self._slots_storage, work, publication)?;
-        self.slots.push(None);
-        page.ranges = page.ranges.checked_add(1).ok_or_else(arithmetic)?;
-        Ok(())
-    }
-    fn install(
-        &mut self,
-        ordinal: usize,
-        node: Arc<AssignmentNode>,
-        publication: PublicationMemory<'_>,
-    ) -> ExecutionResult<()> {
-        let page = self
-            .runs
-            .get(node.page.run.index())
-            .and_then(|r| r.pages.get(node.page.page))
-            .ok_or_else(|| invariant(ValueViolation::Bounds))?;
-        if page.id != node.page || page.first + node.assignment.start / INPUT_RANGE_ROWS != ordinal
-        {
-            return Err(invariant(ValueViolation::RowTransaction));
-        }
-        let slot = self
-            .slots
-            .get_mut(ordinal)
-            .ok_or_else(|| invariant(ValueViolation::Bounds))?;
-        if slot.is_some() {
-            return Err(invariant(ValueViolation::RowTransaction));
-        }
-        publication.check()?;
-        *slot = Some(node);
-        Ok(())
-    }
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Checked input-coordinate assignment lookup is the B3 finalize handoff."
-        )
-    )]
-    fn get(&self, page: CapturedPageId, start: usize) -> ExecutionResult<AssignmentChunk<'_>> {
-        if !start.is_multiple_of(INPUT_RANGE_ROWS) {
-            return Err(invariant(ValueViolation::Bounds));
-        }
-        let index = self
-            .runs
-            .get(page.run.index())
-            .and_then(|r| r.pages.get(page.page))
-            .ok_or_else(|| invariant(ValueViolation::Bounds))?;
-        let range = start / INPUT_RANGE_ROWS;
-        if index.id != page || range >= index.ranges {
-            return Err(invariant(ValueViolation::Bounds));
-        }
-        self.range(index.first + range)
-    }
-    fn range(&self, ordinal: usize) -> ExecutionResult<AssignmentChunk<'_>> {
-        self.slots
-            .get(ordinal)
-            .and_then(Option::as_deref)
-            .map(AssignmentChunk)
-            .ok_or_else(|| invariant(ValueViolation::Bounds))
-    }
-    fn iter(&self) -> Assignments<'_> {
-        Assignments(self.slots.iter())
-    }
-}
-
 /// Only the all-task barrier constructs this readonly holder. It cannot expose
 /// mark/intern or be manufactured from one successful low-level cursor.
 pub(crate) struct BulkReady {
-    assignments: AssignmentDirectory,
+    assignments: BulkAssignments,
     view: Arc<IndexView>,
     #[cfg(test)]
     direct: Option<Arc<direct_int::Storage>>,
 }
-/// The caller may finish its row-chain/CSR work and drop this original source
-/// custody independently of the immutable index. No new task or proof is made.
-pub(crate) struct BulkAssignments(AssignmentDirectory);
-impl BulkAssignments {
-    /// Stable input-range ordinal, independent of worker completion order.
-    pub(crate) fn range_count(&self) -> usize {
-        self.0.slots.len()
-    }
-    pub(crate) fn range(&self, ordinal: usize) -> ExecutionResult<AssignmentChunk<'_>> {
-        self.0.range(ordinal)
-    }
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Checked input-coordinate assignment lookup is the B3 finalize handoff."
-        )
-    )]
-    pub(crate) fn get(
-        &self,
-        page: CapturedPageId,
-        start: usize,
-    ) -> ExecutionResult<AssignmentChunk<'_>> {
-        self.0.get(page, start)
-    }
-    #[cfg(test)]
-    pub(crate) fn iter(&self) -> Assignments<'_> {
-        self.0.iter()
-    }
-}
 impl BulkReady {
     pub(crate) fn into_parts(self) -> (Arc<IndexView>, BulkAssignments) {
-        (self.view, BulkAssignments(self.assignments))
+        (self.view, self.assignments)
     }
     #[cfg_attr(
         not(test),
@@ -1579,47 +1417,9 @@ impl BulkReady {
             .ok_or_else(|| invariant(ValueViolation::Layout))?
             .lookup_value_after_fill(value)
     }
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Frozen Ready query/typed-output/assignment handoff; current join consumes into_parts."
-        )
-    )]
-    pub(crate) fn assignments(&self) -> Assignments<'_> {
-        self.assignments.iter()
-    }
-}
-pub(crate) struct Assignments<'a>(std::slice::Iter<'a, Option<Arc<AssignmentNode>>>);
-pub(crate) struct AssignmentChunk<'a>(&'a AssignmentNode);
-impl<'a> Iterator for Assignments<'a> {
-    type Item = AssignmentChunk<'a>;
-    fn next(&mut self) -> Option<Self::Item> {
-        self.0
-            .next()
-            .map(|node| AssignmentChunk(node.as_deref().expect("complete assignment barrier")))
-    }
-}
-impl<'a> AssignmentChunk<'a> {
-    /// The keys, for as long as the original assignments are held.
-    pub(crate) fn into_matches(self) -> &'a [BulkMatch] {
-        &self.0.assignment.matches
-    }
-    pub(crate) fn page(&self) -> CapturedPageId {
-        self.0.page
-    }
-    pub(crate) fn start(&self) -> usize {
-        self.0.assignment.start
-    }
-    pub(crate) fn matches(&self) -> &[BulkMatch] {
-        &self.0.assignment.matches
-    }
     #[cfg(test)]
-    pub(crate) fn row(&self, ordinal: usize) -> ExecutionResult<usize> {
-        if ordinal >= self.matches().len() {
-            return Err(invariant(ValueViolation::Bounds));
-        }
-        self.0.input.row(self.start() + ordinal)
+    pub(crate) fn assignments(&self) -> &BulkAssignments {
+        &self.assignments
     }
 }
 fn arithmetic() -> ExecutionFailure {
@@ -1629,23 +1429,19 @@ fn arithmetic() -> ExecutionFailure {
     .into()
 }
 
-#[path = "bulk_build_hash.rs"]
-mod hash;
-
 #[cfg(test)]
-#[path = "bulk_build_tests.rs"]
 mod tests;
 
 // The neutral author owns every linear barrier and all specialized leases.
-// Only K enumerates source pages and hash dependency seeds.
+// Only K enumerates source pages.
 fn begin_phase(
     phases: &PhasedRangeWork<ExecutionFailure, ValueTypeStorageLifetime>,
     phase: Phase,
-    shards: usize,
+    tasks: usize,
 ) -> ExecutionResult<()> {
     match phase {
-        Phase::Init | Phase::Count | Phase::Prefix | Phase::Fill => {
-            phases.begin(shards, NonZeroUsize::new(1).unwrap())
+        Phase::HashBuild | Phase::Init | Phase::Count | Phase::Prefix | Phase::Fill => {
+            phases.begin(tasks, NonZeroUsize::new(1).unwrap())
         }
         Phase::Null => phases.begin(1, NonZeroUsize::new(1).unwrap()),
         Phase::Ready | Phase::Published => Ok(()),

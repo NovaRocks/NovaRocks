@@ -1600,21 +1600,43 @@ impl TreeContext<'_> {
                     });
                     out.push(format_args!("{pad}  order by: [{keys}]"))?;
                 }
-                for (label, reads) in [("reads", &spec.reads), ("measures", &spec.measures)] {
+                let sections = [
+                    ("rows", &spec.rows),
+                    ("reads", &spec.reads),
+                    ("measures", &spec.measures),
+                ];
+                for (label, reads) in sections {
                     if !reads.is_empty() {
                         let reads = joined(reads, ", ", |read, f| {
-                            let source = super::row_pattern::NavigationText(
-                                &read.navigation,
+                            let input = read.source.input();
+                            let source = super::row_pattern::ReadText(
+                                read,
                                 &spec.labels,
-                                name(&read.source),
+                                input.as_ref().map(name),
                             );
                             write!(f, "{source} AS {}", name(&read.output))
                         });
                         out.push(format_args!("{pad}  {label}: [{reads}]"))?;
                     }
                 }
+                if !spec.calls.is_empty() {
+                    let calls = spec.calls.iter().zip(&spec.folds).collect::<Vec<_>>();
+                    let calls = joined(&calls, ", ", |(call, fold), f| {
+                        let arguments = self.expressions(fragment, node.id, &call.arguments, ", ");
+                        let name = function_text(&call.binding.function.function_id);
+                        let text = format!("{name}({arguments})");
+                        let text = super::row_pattern::FoldText(fold, &spec.labels, text);
+                        write!(
+                            f,
+                            "{text} AS {}",
+                            self.value_name(fragment.id(), call.output)
+                        )
+                    });
+                    out.push(format_args!("{pad}  aggregates: [{calls}]"))?;
+                }
                 let skip = super::row_pattern::skip_text(&spec.skip, &spec.labels);
-                out.push(format_args!("{pad}  {skip}"))?;
+                let output = super::row_pattern::output_text(spec.output);
+                out.push(format_args!("{pad}  {output} {skip}"))?;
                 let conditions = joined(&spec.definitions, ", ", |(label, condition), f| {
                     let condition = self.expr(fragment, node.id, *condition);
                     write!(f, "{} AS {condition}", spec.labels[label.index()])
