@@ -28,8 +28,7 @@ use crate::typed_read::FileFieldIdCoverage;
 use crate::typed_read::column_handle::corrupt;
 
 use crate::schema_mapping::{
-    apply_name_mapping, field_id_for_arrow_field, is_variant_struct_data_type,
-    schema_field_id_coverage, unidentified_fields_are_only_opaque_variants,
+    apply_name_mapping, field_id_for_arrow_field, parquet_variant, schema_field_id_coverage,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -82,9 +81,6 @@ pub(crate) fn original_field_id_coverage(
     }
     if identified == 0 {
         return Ok(FileFieldIdCoverage::None);
-    }
-    if unidentified_fields_are_only_opaque_variants(schema).map_err(schema_error)? {
-        return Ok(FileFieldIdCoverage::Complete);
     }
     Err(FieldIdentityError::MixedFieldIds)
 }
@@ -158,7 +154,7 @@ fn collect_leaves(
         )));
     }
     let data_type = field.data_type();
-    let opaque = opaque || is_variant_struct_data_type(data_type);
+    let opaque = opaque || parquet_variant(field);
     match data_type {
         DataType::Struct(fields) => {
             for child in fields {

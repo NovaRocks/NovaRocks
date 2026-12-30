@@ -28,7 +28,7 @@ under the License.
 
 [普通表属性索引](table-property-index.md)列出可声明属性，改变分区和版本时先查对应条目。
 
-列操作不接受表级 `IF EXISTS` 或列级存在性条件。改列名可保留字段 ID，改表名的 `ALTER TABLE … RENAME TO` 则不支持。参见[允许的 ALTER TABLE 写法](../../sql-statements/alter-table.md#选择动作)。
+列操作不接受表级 `IF EXISTS` 或列级存在性条件。改列名可保留字段 ID，改表名的 `ALTER TABLE … RENAME TO` 仅支持原生 Glue 的 Iceberg 基表，需先[暂停并发操作](lifecycle.md#交接-glue-基表)。参见[允许的 ALTER TABLE 写法](../../sql-statements/alter-table.md#选择动作)。
 
 ## ✅ ADD COLUMN
 
@@ -221,4 +221,12 @@ SELECT count(*),sum(amount),sum(rating) FROM sales;
 
 rating 仍为 BIGINT，快照号不变，合计为 (4,20.00,3000000000)。核对后可执行 `DROP TABLE sales`。后续练习若同样使用 sales，请另开独占 Schema。
 
-**带默认值时的限制。** 在 V3 上把前面的 score 改为 `INTEGER DEFAULT 7`，再同样改名并拓宽，实测 FE 工作线程在序列化初始默认值时报错，客户端收到 `GENERIC_INTERNAL_ERROR`。回读仍为 INTEGER。不要在业务表试探或自动重试。已知将需要宽整数和默认值时，在新增列时直接用 BIGINT。已有表先核查定义、字段 ID 和原值，再考虑用新表显式投影并对账。
+**带默认值的列也可拓宽。** 例如 V3 的 `score INTEGER DEFAULT 7` 改名为 rating 并拓宽成 BIGINT，两个默认值都会按原值转成 BIGINT。若外部表的初始值为 7、写入值为 9，旧文件缺列时仍读出 7，新写入省略该列时使用 9。文件中的显式 NULL 保持为空。
+
+## 维护已有的名称映射
+
+Parquet 文件没有字段 ID 时，Iceberg 可以用表属性 `schema.name-mapping.default` 把物理路径关联到字段 ID。已有映射的表改名时，NovaRocks 在同一次提交中保留旧别名并加入新名字。例如把 `a` 改为 `b` 后，旧文件的 a 和新文件的 b 都对应同一个字段。没有映射的表不会因改名自动创建映射。
+
+加列或改名可能改变旧文件的含义。假设文件中的 `future` 存着 42，但原映射忽略了它。直接新增同名字段会使旧行意外读到 42。若保留快照中的文件存在这类冲突，操作会失败。可先换用未占用的名字，或在原映射下重写数据并核实历史读者的需求。检查需要读取保留快照的清单和相关 Parquet 页脚，文件不可访问时先恢复访问。
+
+有其他写者时，请分时执行字段变更、安装映射和引用管理。提交时会核对依赖的快照。遇到并发提交冲突，先重新读取表定义和引用再操作。只修改映射属性、增加新分支或把引用移回同一快照，可能绕过 REST 的快照比较。若提交结果未知，请先核对表定义与映射，不要直接重发。

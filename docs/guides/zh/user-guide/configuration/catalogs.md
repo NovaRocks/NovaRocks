@@ -30,7 +30,23 @@ under the License.
 | 角色目录的 `catalog/<名称>.properties` | [`rest`](../connectors/iceberg/catalog.md#iceberg-rest-和独立凭据服务) | [`hive_metastore`](../connectors/iceberg/catalog.md#hive-metastore)，只读 | [`glue`](../connectors/iceberg/catalog.md#aws-glue) |
 | [开发构建的 `CREATE CATALOG`](#开发动态目录) | `rest` | `hive`，只读 | 不支持 |
 
+原生 Glue 通过 `iceberg.register-table-procedure.enabled=true` 允许[登记已有 Iceberg 表](../connectors/iceberg/procedures.md#登记与注销-glue-基表)。此布尔项由 FE 使用，默认 `false`。请只对获准接管现有文件的 Catalog 开启。注销由 DROP 权限控制。
+
 两种方式都必须显式指定类型。使用静态文件时，把 `connector.name=iceberg` 和 `iceberg.catalog.type` 写在同一份公共定义中。`novarocks/catalog/` 仅用于 [Paimon](../connectors/paimon.md) 定义，不能放置 Iceberg 文件。
+
+## Iceberg 表统计
+
+在协调节点的目录定义中，`iceberg.table-statistics-enabled` 决定是否向查询提供统计，`iceberg.extended-statistics.collect-on-write` 决定写入时是否收集扩展统计。两者均为布尔值，默认 `true`。会话覆盖只对指定目录生效，RESET 恢复该目录的设置。下面的操作会暂停随写收集，显式测量后再读回。
+
+```sql
+SET SESSION lake.collect_extended_statistics_on_write = false;
+INSERT INTO lake.demo_shop.sales (id) VALUES BIGINT '42';
+ANALYZE lake.demo_shop.sales;
+SET SESSION lake.statistics_enabled = true;
+SHOW STATS FOR lake.demo_shop.sales;
+RESET SESSION lake.statistics_enabled;
+RESET SESSION lake.collect_extended_statistics_on_write;
+```
 
 ## 在各角色安装定义
 

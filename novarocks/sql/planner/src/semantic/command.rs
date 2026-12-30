@@ -52,6 +52,20 @@ pub enum CatalogSqlCommand {
         name: ObjectName,
         if_exists: bool,
     },
+    RenameTable {
+        name: ObjectName,
+        target: ObjectName,
+        if_exists: bool,
+    },
+    RegisterTable {
+        name: ObjectName,
+        table_location: String,
+        metadata_file_name: Option<String>,
+        metadata_location: Option<String>,
+    },
+    UnregisterTable {
+        name: ObjectName,
+    },
     ShowCreateTable {
         name: ObjectName,
     },
@@ -80,6 +94,7 @@ pub enum CommandLiteral {
     Bool(bool),
     Number(String),
     String(String),
+    Uuid([u8; 16]),
     Binary(Vec<u8>),
 }
 

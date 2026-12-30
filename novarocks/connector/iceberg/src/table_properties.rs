@@ -217,7 +217,6 @@ fn table_property_declarations_for_version(
         ("target_max_file_size", T::Varchar, V::Null, false),
         ("gc_enabled", T::Boolean, V::Null, false),
         ("data_location", T::Varchar, V::Null, false),
-        ("statistics_collect_on_write", T::Boolean, V::Null, false),
         ("maintenance_enabled", T::Boolean, V::Null, false),
         ("extra_properties", T::MapVarcharVarchar, V::Null, true),
     ]
@@ -360,7 +359,7 @@ fn declared_raw_property(key: &str) -> bool {
             | "gc.enabled"
             | "write.data.path"
             | "novarocks.maintenance.enabled"
-    ) || key == crate::stats_assembler::COLLECT_ON_WRITE_PROPERTY
+    )
 }
 
 fn invalid(message: impl Into<String>) -> ConnectorError {

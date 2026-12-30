@@ -939,10 +939,11 @@ mod tests {
         )
         .expect("UUID column");
         assert_eq!(
-            novarocks_sql::sql_type_syntax(&uuid.declared_value_type().unwrap())
-                .expect_err("UUID is not a numeric DDL type")
-                .to_string(),
-            "UUID has no SQL DDL type spelling"
+            printer::print_type(
+                &novarocks_sql::sql_type_syntax(&uuid.declared_value_type().unwrap()).unwrap()
+            )
+            .unwrap(),
+            "UUID"
         );
     }
 
@@ -1398,12 +1399,7 @@ mod connector_admission_before_shaping_tests {
             Ok(ConnectorWritePreparationOutcome::Denied(
                 ConnectorError::new(
                     ConnectorErrorKind::Unsupported,
-                    match self.domain {
-                        novarocks_scalar_types::ValueLogicalType::Variant => {
-                            "Iceberg Variant writes are not supported yet: table ice.db.t, column key"
-                        }
-                        _ => "Iceberg uuid writes are not supported",
-                    },
+                    "Iceberg catalog is read-only",
                 ),
             ))
         }
@@ -1488,8 +1484,7 @@ mod connector_admission_before_shaping_tests {
     #[test]
     fn connector_uuid_denial_precedes_source_shape_validation_without_starting_a_session() {
         let (error, control) = run(None);
-        assert!(error.contains("Iceberg uuid writes are not supported"));
-        assert!(!error.contains("UUID has no SQL DDL type spelling"));
+        assert!(error.contains("Iceberg catalog is read-only"));
         assert_eq!(control.calls.load(Ordering::SeqCst), 1);
     }
     #[test]
@@ -1499,11 +1494,7 @@ mod connector_admission_before_shaping_tests {
             novarocks_scalar_types::ValueLogicalType::Variant,
             None,
         );
-        assert!(
-            error.contains(
-                "Iceberg Variant writes are not supported yet: table ice.db.t, column key"
-            )
-        );
+        assert!(error.contains("Iceberg catalog is read-only"));
         assert_eq!(control.calls.load(Ordering::SeqCst), 1);
     }
     #[test]
@@ -1660,8 +1651,7 @@ mod connector_admission_before_shaping_tests {
             novarocks_scalar_types::ValueLogicalType::Uuid,
             None,
         );
-        assert!(error.contains("Iceberg uuid writes are not supported"));
-        assert!(!error.contains("UUID has no SQL DDL type spelling"));
+        assert!(error.contains("Iceberg catalog is read-only"));
         assert_eq!(control.calls.load(Ordering::SeqCst), 1);
     }
 }

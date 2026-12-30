@@ -89,7 +89,12 @@ pub(super) enum FrameChange {
 pub(super) trait InlineAggregateWindowKernel: PreparedAggregateKernel {
     fn copy_state(&self, state: &Self::State) -> Result<Self::State, KernelFailure>;
 
-    fn supports_window_distinct(&self) -> bool {
+    /// Strict first-winner and Boolean folds can consume repeated inputs.
+    fn ignores_repetitions(&self) -> bool {
+        false
+    }
+
+    fn uses_numeric_frames(&self) -> bool {
         false
     }
     fn can_remove(&self, _: &Self::State) -> bool {
@@ -178,8 +183,8 @@ pub(super) fn prepare<K: InlineAggregateWindowKernel>(
         }
         let distinct = source.distinct();
         work.step().map_err(compile_failure)?;
-        let key = if distinct {
-            if !aggregate.supports_window_distinct() || source.logical_argument_types().len() != 1 {
+        let key = if distinct && !aggregate.ignores_repetitions() {
+            if !aggregate.uses_numeric_frames() || source.logical_argument_types().len() != 1 {
                 return Err(invalid("aggregate OVER DISTINCT has no window adapter"));
             }
             Some(crate::aggregate_distinct_key::prepare(
@@ -461,7 +466,7 @@ impl<K: InlineAggregateWindowKernel> PreparedAggregateWindow<K> {
                 None
             };
             let mut states = reserve(rows, work)?;
-            if rows > 0 && self.aggregate.supports_window_distinct() {
+            if rows > 0 && self.aggregate.uses_numeric_frames() {
                 let mut frames =
                     stream::NumericFrames::new(&self, self.aggregate.create_state(control)?, host)?;
                 let mut grant = |n| n;

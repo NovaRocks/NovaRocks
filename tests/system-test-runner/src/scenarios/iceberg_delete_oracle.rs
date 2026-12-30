@@ -23,6 +23,7 @@
 //! empty/one-integer-p or partition_key fixture shapes; it is not a general partition codec.
 
 use anyhow::{Context, Result, bail, ensure};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_iceberg::delete_semantics::{
     DeleteContentAddress, DeleteFact, DeleteFormat, DeleteKind, TypedPartition,
 };
@@ -50,6 +51,7 @@ const EXACT_PARTITION_REFERENCE: &str = "212aa894e919ff9fdf89160da4aadcbe6858ac0
 pub struct ClosureOracleSummary {
     pub cases_verified: usize,
     pub planning_errors_matched: usize,
+    pub invalid_float_keys: BTreeSet<String>,
     pub versioned_partition_rejections: usize,
     pub data_files_verified: usize,
     pub logical_members_verified: usize,
@@ -79,6 +81,7 @@ struct Descriptor {
 
 #[derive(Clone)]
 struct Observed {
+    writer_schema: std::sync::Arc<Schema>,
     descriptor: Descriptor,
     file: DataFile,
 }
@@ -121,6 +124,7 @@ async fn verify_inputs(
     let mut summary = ClosureOracleSummary {
         cases_verified: 0,
         planning_errors_matched: 0,
+        invalid_float_keys: BTreeSet::new(),
         versioned_partition_rejections: 0,
         data_files_verified: 0,
         logical_members_verified: 0,
@@ -195,6 +199,30 @@ async fn verify_inputs(
     Ok(summary)
 }
 
+pub(super) const FLOAT_KEY_DIAGNOSTIC: &str =
+    "Iceberg equality delete field ID 4 has invalid key type double";
+
+fn require_float_rejection<'a>(
+    keys: impl Iterator<Item = (&'a [i32], &'a [String])>,
+    error: &ConnectorError,
+) -> Result<()> {
+    let mut witnessed = false;
+    for (ids, types) in keys {
+        ensure!(
+            ids == [4] && types == ["double"],
+            "expected DOUBLE field 4, saw {ids:?} {types:?}"
+        );
+        witnessed = true;
+    }
+    ensure!(witnessed, "missing applicable equality delete");
+    ensure!(
+        error.kind() == ConnectorErrorKind::CorruptData
+            && error.message().contains(FLOAT_KEY_DIAGNOSTIC),
+        "unrelated failure for floating key: {error}"
+    );
+    Ok(())
+}
+
 async fn verify_case(
     case: &Value,
     io: &FileIO,
@@ -238,7 +266,7 @@ async fn verify_case(
         };
         summary.planning_errors_matched += 1;
         return Ok(
-            json!({"case":name,"status":"matched_planning_error","java":java,"rust_error":error,
+            json!({"case":name,"status":"matched_planning_error","java":java,"rust_error":error.message(),
             "classification":"both reject after artifact identity verification; error-text equivalence is not claimed"}),
         );
     }
@@ -257,17 +285,64 @@ async fn verify_case(
                     .and_then(Value::as_array)
                     .is_some_and(|entries| !entries.is_empty())
             });
-    if let Err(error) = &rust
-        && !versioned_case
-    {
-        bail!("{error}");
-    }
     let observed = observe_manifests(&table, snapshot_id, &schema)
         .await
         .map_err(|failure| match &rust {
             Err(error) => failure.context(format!("Nova planner rejected the input: {error}")),
             Ok(_) => failure,
         })?;
+    if matches!(name, "equality_nan_signed_zero" | "equality_promoted_float") {
+        ensure!(
+            case["independent_oracle_matched"] == true
+                && case["java_row_read"]["status"] == "success",
+            "missing independent Java row proof"
+        );
+        // Java can write and read a floating equality key even though Iceberg
+        // prohibits one. Confirm the actual descriptor before accepting a failure.
+        let mut keys = Vec::new();
+        for task in array(java, "tasks")? {
+            let data = find_java_observation(&task["data"], &observed, &metadata, &schema)?;
+            ensure!(
+                data.file.content_type() == DataContentType::Data,
+                "expected a data file"
+            );
+            for member in array(task, "deletes")? {
+                let delete = find_java_observation(member, &observed, &metadata, &schema)?;
+                ensure!(
+                    delete.file.content_type() == DataContentType::EqualityDeletes
+                        && delete.file.file_format() == DataFileFormat::Parquet
+                        && inventory.contains_key(&delete.descriptor.path),
+                    "expected an exported Parquet equality file"
+                );
+                keys.push(&delete.descriptor);
+            }
+        }
+        if name == "equality_promoted_float" {
+            ensure!(
+                observed
+                    .iter()
+                    .any(|item| item.file.content_type() == DataContentType::Data
+                        && item.writer_schema.field_by_id(4).is_some_and(|f| matches!(
+                            f.field_type.as_ref(),
+                            Type::Primitive(PrimitiveType::Float)
+                        ))),
+                "promoted case has no original FLOAT manifest"
+            );
+        }
+        let error = rust.err().context("floating equality key was accepted")?;
+        require_float_rejection(
+            keys.iter()
+                .map(|d| (d.fields.as_slice(), d.field_types.as_slice())),
+            &error,
+        )?;
+        summary.invalid_float_keys.insert(name.to_owned());
+        return Ok(
+            json!({"case":name, "snapshot":snapshot_id, "status":"invalid_float_key",
+            "java_planFiles":java, "java_row_read":case["java_row_read"],
+            "verified_raw_manifest_witnesses":keys,
+            "rust_kind":format!("{:?}",error.kind()),"rust_error":error.message()}),
+        );
+    }
     if versioned_case {
         let conflicts =
             exact_partition_conflicts(java, &observed, &metadata, &schema).map_err(|failure| {
@@ -285,7 +360,7 @@ async fn verify_case(
                 );
             };
             ensure!(
-                conflicts.iter().any(|(data, delete)| error.contains(&format!(
+                conflicts.iter().any(|(data, delete)| error.message().contains(&format!(
                     "Iceberg exact-path delete {} partition differs from target {} (delete spec {}, data spec {})",
                     delete.path, data.path, delete.spec, data.spec,
                 ))),
@@ -309,12 +384,12 @@ async fn verify_case(
                 "java_planFiles": java,
                 "java_row_read": case["java_row_read"],
                 "reference_source_commit": EXACT_PARTITION_REFERENCE,
-                "rust_error": error,
+                "rust_error": error.message(),
                 "verified_raw_manifest_witnesses": witnesses,
             }));
         }
     }
-    let rust = rust.map_err(anyhow::Error::msg)?;
+    let rust = rust?;
     let mut expected_files = BTreeMap::new();
     for task in array(java, "tasks")? {
         let path = string(&task["data"], "path")?;
@@ -536,6 +611,7 @@ async fn observe_manifests(
             }
             .to_string();
             observed.push(Observed {
+                writer_schema: manifest.metadata().schema().clone(),
                 descriptor: Descriptor {
                     path: file.file_path().to_string(),
                     format,
@@ -1077,9 +1153,7 @@ pub(super) async fn large_read_closures(cases: &Value, io: FileIO) -> Result<Val
             .identifier(TableIdent::from_strs(["oracle", name.as_str()])?)
             .disable_cache()
             .build()?;
-        let planned = build_read_snapshot_at(&table, snapshot)
-            .await
-            .map_err(anyhow::Error::msg)?;
+        let planned = build_read_snapshot_at(&table, snapshot).await?;
         let tasks = array(case, "java_tasks")?;
         let deletes = array(case, "deletes")?;
         ensure!(
@@ -1132,6 +1206,31 @@ mod tests {
     use super::*;
     use novarocks_iceberg::iceberg::spec::DataFileBuilder;
     use std::collections::HashMap;
+
+    #[test]
+    fn floating_rejection_requires_an_observed_double_key_and_its_specific_data_error() {
+        let data = ConnectorErrorKind::CorruptData;
+        let cause = ConnectorError::new(data, FLOAT_KEY_DIAGNOSTIC);
+        assert!(require_float_rejection(std::iter::empty(), &cause).is_err());
+        let check = |id, name: &str, error: &ConnectorError| {
+            require_float_rejection(
+                std::iter::once(([id].as_slice(), [name.to_string()].as_slice())),
+                error,
+            )
+        };
+        check(4, "double", &cause).unwrap();
+        assert!(check(4, "long", &cause).is_err());
+        assert!(check(5, "double", &cause).is_err());
+        assert!(check(4, "double", &ConnectorError::new(data, "invalid manifest")).is_err());
+        assert!(
+            check(
+                4,
+                "double",
+                &ConnectorError::new(ConnectorErrorKind::Unsupported, FLOAT_KEY_DIAGNOSTIC)
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn position_metric_projection_is_exact_and_keeps_raw_position_evidence() {

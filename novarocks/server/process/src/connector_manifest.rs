@@ -737,6 +737,20 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(actual, expected);
+        for name in ["statistics_enabled", "collect_extended_statistics_on_write"] {
+            let property = iceberg.lookup(name).unwrap();
+            assert_eq!(
+                property.default_value(),
+                Some(&SessionPropertyValue::Boolean(true))
+            );
+            assert_eq!(
+                iceberg
+                    .prepare_header("lake", name, "false")
+                    .unwrap()
+                    .value(),
+                &SessionPropertyValue::Boolean(false)
+            );
+        }
         let property = iceberg.lookup(INCREMENTAL_REFRESH_ENABLED).unwrap();
         assert_eq!(property.value_type(), SessionPropertyType::Boolean);
         assert_eq!(
@@ -1493,15 +1507,17 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
         };
         use novarocks_connector_types::ConnectorMaintenanceDuration;
         use novarocks_iceberg::catalog_config::{
-            EXPIRE_SNAPSHOTS_MIN_RETENTION, EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY,
+            COLLECT_EXTENDED_STATISTICS_ON_WRITE_SESSION_PROPERTY, EXPIRE_SNAPSHOTS_MIN_RETENTION,
+            EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY, EXTENDED_STATISTICS_COLLECT_ON_WRITE,
             INCREMENTAL_REFRESH_ENABLED, INCREMENTAL_REFRESH_SESSION_PROPERTY,
             MAX_PARTITIONS_PER_WRITER, MAX_PARTITIONS_PER_WRITER_SESSION_PROPERTY,
             PARQUET_MAX_READ_BLOCK_ROW_COUNT, PARQUET_MAX_READ_BLOCK_SIZE,
             PARQUET_READ_BLOCK_ROW_COUNT_SESSION_PROPERTY,
             PARQUET_READ_BLOCK_SIZE_SESSION_PROPERTY, PARQUET_USE_COLUMN_INDEX,
             PARQUET_USE_COLUMN_INDEX_SESSION_PROPERTY, REMOVE_ORPHAN_FILES_MIN_RETENTION,
-            REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY, parse_parquet_read_block_size,
-            validate_parquet_read_block_rows,
+            REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY,
+            STATISTICS_ENABLED_SESSION_PROPERTY, TABLE_STATISTICS_ENABLED,
+            parse_parquet_read_block_size, validate_parquet_read_block_rows,
         };
         use novarocks_query::sql::session::registry::{
             PropertyDeclaration, SessionPropertyDefaultSource as Source,
@@ -1534,10 +1550,20 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
         else {
             return Err(invalid());
         };
-        let (Value::Boolean(refresh), refresh_visibility) =
-            read_value(INCREMENTAL_REFRESH_SESSION_PROPERTY)?
-        else {
-            return Err(invalid());
+        let boolean_property = |name, key, description| {
+            let (Value::Boolean(value), visibility) = read_value(name)? else {
+                return Err(invalid());
+            };
+            Ok(PropertyDeclaration::catalog(
+                name,
+                T::Boolean,
+                public_value(V::Boolean(value), visibility),
+                description,
+                false,
+                |_| Ok(()),
+            )?
+            .with_default_source(Source::Deployment(key))
+            .with_default_visibility(visibility))
         };
         if !matches!(
             defaults.get(PARQUET_USE_COLUMN_INDEX_SESSION_PROPERTY),
@@ -1618,16 +1644,21 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
             )?
             .with_default_source(Source::ExecutionNode(PARQUET_USE_COLUMN_INDEX))
             .with_default_visibility(Visibility::ExecutionNode),
-            PropertyDeclaration::catalog(
+            boolean_property(
                 INCREMENTAL_REFRESH_SESSION_PROPERTY,
-                T::Boolean,
-                public_value(V::Boolean(refresh), refresh_visibility),
+                INCREMENTAL_REFRESH_ENABLED,
                 "Enable incremental refresh for materialized views when possible",
-                false,
-                |_| Ok(()),
-            )?
-            .with_default_source(Source::Deployment(INCREMENTAL_REFRESH_ENABLED))
-            .with_default_visibility(refresh_visibility),
+            )?,
+            boolean_property(
+                STATISTICS_ENABLED_SESSION_PROPERTY,
+                TABLE_STATISTICS_ENABLED,
+                "Expose table statistics",
+            )?,
+            boolean_property(
+                COLLECT_EXTENDED_STATISTICS_ON_WRITE_SESSION_PROPERTY,
+                EXTENDED_STATISTICS_COLLECT_ON_WRITE,
+                "Collect extended statistics during writes",
+            )?,
             duration_property(
                 EXPIRE_SNAPSHOTS_MIN_RETENTION_SESSION_PROPERTY,
                 EXPIRE_SNAPSHOTS_MIN_RETENTION,
@@ -1681,6 +1712,11 @@ mod iceberg_session_properties_tests {
             ),
             ("parquet_max_read_block_size", D::Public(V::DataSize(0))),
             ("parquet_use_column_index", D::ExecutionNode),
+            ("statistics_enabled", D::Public(V::Boolean(true))),
+            (
+                "collect_extended_statistics_on_write",
+                D::Public(V::Boolean(true)),
+            ),
             (
                 "incremental_refresh_enabled",
                 D::Public(V::Boolean(incremental_refresh)),

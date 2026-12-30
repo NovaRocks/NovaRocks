@@ -116,6 +116,9 @@ trait Strategy: std::fmt::Debug + Send + Sync + Sized + 'static {
     }
 
     fn contract(&self) -> &Arc<AggregateCallContract>;
+    fn ignores_repetitions(&self) -> bool {
+        false
+    }
     fn array(&self) -> bool {
         false
     }
@@ -157,7 +160,7 @@ trait Strategy: std::fmt::Debug + Send + Sync + Sized + 'static {
                     .logical_argument_types()
                     .next()
                     .is_some_and(is_scalar_json);
-            let keys = if aggregate.distinct() && !json_distinct {
+            let keys = if aggregate.distinct() && !json_distinct && !self.ignores_repetitions() {
                 aggregate
                     .logical_argument_types()
                     .chain(aggregate.order_argument_types())
@@ -223,7 +226,7 @@ pub(crate) fn admit_known_frame_modifiers(
     logical_count: usize,
     distinct: bool,
     ordered: bool,
-    allow_scalar_json: bool,
+    allow_json_payload: bool,
     is_unresolved: &dyn Fn(usize) -> bool,
     control: &dyn PureCompileControl,
 ) -> Result<(), FunctionBindingError> {
@@ -252,18 +255,26 @@ pub(crate) fn admit_known_frame_modifiers(
                     "aggregate function ORDER BY expression must be orderable".into(),
                 ));
             }
-        } else if distinct
-            && !(allow_scalar_json && logical_count == 1 && !ordered && is_scalar_json(argument))
-            && KeyRelation::Identical
-                .validate_type_observed(argument.value_type(), &mut |units| {
-                    for _ in 0..units {
-                        work.step()?;
-                    }
-                    Ok::<(), novarocks_scalar_types::CompileControlError>(())
-                })?
-                .is_err()
-        {
-            return Err(unavailable());
+        } else if distinct {
+            let observe = |units: usize| {
+                for _ in 0..units {
+                    work.step()?;
+                }
+                Ok::<(), novarocks_scalar_types::CompileControlError>(())
+            };
+            let relation = KeyRelation::Identical;
+            let supported = if allow_json_payload {
+                relation
+                    .validate_type_with_json_observed(argument.value_type(), observe)?
+                    .is_ok()
+            } else {
+                relation
+                    .validate_type_observed(argument.value_type(), observe)?
+                    .is_ok()
+            };
+            if !supported {
+                return Err(unavailable());
+            }
         }
     }
     work.finish()?;
@@ -394,6 +405,10 @@ impl<S: Strategy> PreparedWindowKernel for PreparedTrackedWindow<S> {
 }
 
 impl<S: Strategy> PreparedTrackedWindow<S> {
+    fn needs_deduplication(&self) -> bool {
+        !self.keys.is_empty() || self.json_distinct
+    }
+
     fn prepare_partition(
         self: Arc<Self>,
         input: WindowPartitionInput<'_>,
@@ -1340,6 +1355,9 @@ impl Strategy for TrackedWindowOwner {
     type Prefix = ();
     fn contract(&self) -> &Arc<AggregateCallContract> {
         self.aggregate()
+    }
+    fn ignores_repetitions(&self) -> bool {
+        matches!(self, Self::Utf8Extrema(_))
     }
     fn array(&self) -> bool {
         matches!(self, Self::Array(_))

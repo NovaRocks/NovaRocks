@@ -48,6 +48,7 @@ pub enum DeleteSemanticsErrorKind {
     InvalidSequence,
     InvalidPartition,
     InvalidFieldBinding,
+    UnsupportedEqualityKey,
     UnsupportedPromotion,
     InvalidAddress,
     InvalidReadFacts,

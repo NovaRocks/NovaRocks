@@ -54,7 +54,7 @@ authoritative current list.
 | `filter` | `filter` | admission<br>catalogs: ice_rest |
 | `function` | `scalar-function` | admission<br>catalogs: ice_rest |
 | `iceberg` | `iceberg.metadata` | admission<br>catalogs: ice_rest<br>catalogs: ice_rest_add_files, ice_rest_parquet_session, ice_rest_parquet_output |
-| `iceberg-compatibility` | `iceberg.interop` | admission / full<br>runner-owned cross-process<br>catalogs: ice_rest_add_files<br>catalogs: ice_rest_add_files, ice_rest_mv<br>fixture: Spark or the Java SDK reads back what NovaRocks wrote<br>fixture: Spark registers physical ORC stripes and Parquet files<br>fixture: Spark writes the history that NovaRocks then changes<br>fixture: Spark writes the table that NovaRocks reads<br>fixture: The Java SDK writes the Variant or UUID files under test |
+| `iceberg-compatibility` | `iceberg.interop` | admission / full<br>runner-owned cross-process<br>catalogs: ice_rest_add_files<br>catalogs: ice_rest_add_files, ice_rest_mv<br>fixture: Spark or the Java SDK reads back what NovaRocks wrote<br>fixture: Spark publishes ORC snapshots with Parquet deletes and Puffin deletion vectors<br>fixture: Spark registers physical ORC stripes and Parquet files<br>fixture: Spark writes the history that NovaRocks then changes<br>fixture: Spark writes the table that NovaRocks reads<br>fixture: The Java SDK writes the Variant or UUID files under test |
 | `iceberg-ddl` | `iceberg.ddl` | admission<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_mv |
 | `iceberg-dml` | `iceberg.dml` | admission / full<br>runner-owned cross-process<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_large_writer<br>catalogs: ice_rest_add_files<br>catalogs: ice_rest_add_files, ice_rest<br>fixture: NovaRocks cannot create a year partition on a nanosecond timestamp, so the Iceberg Java writer publishes the table.<br>fixture: Only the Iceberg Java writer stores partition values that differ from the exact transform.<br>fixture: Spark and the Iceberg Java API register Parquet files that NovaRocks refuses to add. |
 | `iceberg-hms` | `iceberg.interop` | full<br>3 real BEs<br>catalogs: ice_hms<br>fixture: Requires docker/iceberg-hive and Spark-authored HMS inputs; Spark owns writes and cleanup. |
@@ -258,10 +258,10 @@ matches another case's row, fails instead of passing.
 
 涉及冻结 wire、跨 BE exchange 或真实退出时使用现有 `--cluster-mode cross-process --cluster-size 3` 路径；需要 REST/MinIO 的用例消费原 fixture publication，依赖 Spark 的用例只能是显式成员。纯语义或 creator/refusal 的问题优先在所属 crate 验证。实际 case 发现数以 runner 当前发现为准，零命中不算通过；上述示例不代替所属变更冻结的完整必跑集合。
 
-### IRU-9 Iceberg write boundaries
+### Iceberg write boundaries
 
-`iceberg-dml` covers Variant expression semantics without writing Variant,
-explicit unsupported write errors, ordinary `STRUCT<metadata,value>` identity,
+`iceberg-dml` covers typed Variant writes, row-level rewrites,
+unsupported equality keys, ordinary `STRUCT<metadata,value>` identity,
 and nested binary/string plus decimal write adaptation. `iceberg-ddl` covers
 nested Variant, format-version 3 admission, CREATE LIKE, and rejected shredding
 properties including CTAS without Variant columns. `iceberg-compatibility` uses

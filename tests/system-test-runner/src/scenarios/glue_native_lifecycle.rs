@@ -25,15 +25,27 @@ use std::{
 };
 
 const ACCOUNT: &str = "123456789012";
+type InterleavedWrite = Box<dyn FnMut(&str, &mut BTreeMap<String, Value>) -> bool + Send>;
+type AfterUpdate = Box<dyn FnOnce(&mut Value) -> Result<()> + Send>;
+pub(super) enum DeleteFault {
+    Deny,
+    LoseReply,
+    Recreate,
+}
+
 #[derive(Default)]
 pub(super) struct Catalog {
+    pub(super) interleave: Option<InterleavedWrite>,
+    pub(super) after_update: Option<AfterUpdate>,
     pub(super) updates: Vec<Value>,
     pub(super) lose_update: bool,
     pub(super) reject_update: bool,
     pub(super) lose_create: bool,
     db: Option<Value>,
     pub(super) tables: BTreeMap<String, Value>,
-    deletes: usize,
+    pub(super) deletes: usize,
+    pub(super) delete_faults: std::collections::VecDeque<DeleteFault>,
+    pub(super) transfer_schema: Option<Value>,
     pub(super) creates: usize,
     pub(super) invalid: bool,
 }
@@ -49,10 +61,23 @@ impl Catalog {
             self.invalid = true;
             return Some(missing);
         }
+        if let Some(interleave) = &mut self.interleave
+            && interleave(op, &mut self.tables)
+        {
+            self.interleave = None;
+        }
         Some(match op {
             "CreateDatabase" => {
                 self.db = Some(v["DatabaseInput"].clone());
                 ok
+            }
+            "GetDatabase"
+                if self
+                    .transfer_schema
+                    .as_ref()
+                    .is_some_and(|db| db["Name"] == name) =>
+            {
+                (200, json!({"Database":self.transfer_schema}))
             }
             "GetDatabase" => match &self.db {
                 Some(db) if db["Name"] == name => (200, json!({"Database":db})),
@@ -60,7 +85,7 @@ impl Catalog {
             },
             "GetDatabases" => (
                 200,
-                json!({"DatabaseList":self.db.iter().collect::<Vec<_>>()}),
+                json!({"DatabaseList":self.db.iter().chain(self.transfer_schema.iter()).collect::<Vec<_>>()}),
             ),
             "DeleteDatabase" if self.tables.is_empty() => {
                 self.db = None;
@@ -68,12 +93,14 @@ impl Catalog {
             }
             "GetTables" => (
                 200,
-                json!({"TableList":self.tables.values().collect::<Vec<_>>()}),
+                json!({"TableList":self.tables.values().filter(|t| t["DatabaseName"] == v["DatabaseName"]).collect::<Vec<_>>()}),
             ),
             "GetTable" if name == "blocked" => (400, json!({"__type":"AccessDeniedException"})),
             "GetTable" => match self.tables.get(name) {
-                Some(table) => (200, json!({"Table":table})),
-                None => missing,
+                Some(table) if table["DatabaseName"] == v["DatabaseName"] => {
+                    (200, json!({"Table":table}))
+                }
+                _ => missing,
             },
             "CreateTable" => {
                 let mut table = v["TableInput"].clone();
@@ -115,6 +142,15 @@ impl Catalog {
                 table["VersionId"] = json!((version + 1).to_string());
                 table["DatabaseName"] = v["DatabaseName"].clone();
                 *old = table;
+                if let Some(advance) = self.after_update.take()
+                    && let Err(error) = advance(old)
+                {
+                    self.invalid = true;
+                    return Some((
+                        500,
+                        json!({"__type":"InternalServiceException","Message":error.to_string()}),
+                    ));
+                }
                 if std::mem::take(&mut self.lose_update) {
                     return None;
                 }
@@ -122,9 +158,20 @@ impl Catalog {
             }
             "DeleteTable" => {
                 self.deletes += 1;
+                let fault = self.delete_faults.pop_front();
+                if matches!(fault, Some(DeleteFault::Deny)) {
+                    return Some((400, json!({"__type":"AccessDeniedException"})));
+                }
                 let Some(mut original) = self.tables.remove(name) else {
                     return Some(missing);
                 };
+                if matches!(fault, Some(DeleteFault::Recreate)) {
+                    self.tables.insert(name.to_owned(), original);
+                    return None;
+                }
+                if matches!(fault, Some(DeleteFault::LoseReply)) {
+                    return None;
+                }
                 if name == "lost" {
                     original["VersionId"] = json!("2");
                     original["Parameters"]["metadata_location"] =
@@ -144,31 +191,20 @@ impl Catalog {
 
 pub(super) struct Fixtures {
     pub(super) glue: AwsProtocol,
-    pub(super) storage: LoopbackS3Fixture,
+    pub(super) storage: Arc<LoopbackS3Fixture>,
     pub(super) state: Arc<Mutex<Catalog>>,
 }
 #[derive(Default)]
 pub(super) struct GlueNativeLifecycle {
     pub(super) fixtures: Mutex<Option<Fixtures>>,
 }
-impl Scenario for GlueNativeLifecycle {
-    fn name(&self) -> &'static str {
-        "connector/glue-native-lifecycle"
-    }
-    fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("iceberg.ddl")
-    }
-    fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::member(file!())
-            .with_workers(ACCEPTANCE_WORKERS)
-            .with_environment(&[ScenarioEnv::new(
-                RESULT_ENV,
-                "file-content",
-                ScenarioEnvRequirement::Optional,
-                "AWS Emulator receipt for independent protocol probes",
-            )])
-    }
-    fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
+impl GlueNativeLifecycle {
+    pub(super) fn launch(
+        &self,
+        root: &Path,
+        deadline: Instant,
+        include_second_catalog: bool,
+    ) -> Result<ScenarioLaunchConfig> {
         if let Some(receipt) = std::env::var_os(RESULT_ENV) {
             AwsEmulator::start(
                 root,
@@ -177,7 +213,10 @@ impl Scenario for GlueNativeLifecycle {
             )?
             .finish()?;
         }
-        let storage = LoopbackS3Fixture::start(LoopbackS3Config::for_access_key("data-id"))?;
+        let mut config = LoopbackS3Config::for_access_key("data-id");
+        // The maintenance case keeps multiple tables and their snapshot histories.
+        config.max_objects *= 4;
+        let storage = Arc::new(LoopbackS3Fixture::start(config)?);
         let state = Arc::new(Mutex::new(Catalog::default()));
         let observer = state.clone();
         let glue = AwsProtocol::glue(
@@ -233,13 +272,49 @@ impl Scenario for GlueNativeLifecycle {
                 role.insert(k.into(), v.into());
             }
         }
-        install_role_local_catalogs(root, &mut launch, &[catalog])?;
+        let mut catalogs = vec![catalog];
+        if include_second_catalog {
+            let mut orders = catalogs[0].clone();
+            orders.name = "orders_native".into();
+            orders.properties.insert(
+                "iceberg.extended-statistics.collect-on-write".into(),
+                "false".into(),
+            );
+            orders.properties.insert(
+                "iceberg.register-table-procedure.enabled".into(),
+                "true".into(),
+            );
+            catalogs.push(orders);
+        }
+        install_role_local_catalogs(root, &mut launch, &catalogs)?;
         *self.fixtures.lock().unwrap() = Some(Fixtures {
             glue,
             storage,
             state,
         });
         Ok(launch)
+    }
+}
+
+impl Scenario for GlueNativeLifecycle {
+    fn name(&self) -> &'static str {
+        "connector/glue-native-lifecycle"
+    }
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("iceberg.ddl")
+    }
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::member(file!())
+            .with_workers(ACCEPTANCE_WORKERS)
+            .with_environment(&[ScenarioEnv::new(
+                RESULT_ENV,
+                "file-content",
+                ScenarioEnvRequirement::Optional,
+                "AWS Emulator receipt for independent protocol probes",
+            )])
+    }
+    fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
+        self.launch(root, deadline, false)
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;

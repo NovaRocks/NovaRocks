@@ -28,7 +28,7 @@ pub(super) fn start<S: Strategy, A: WindowAccumulator + Send + 'static>(
     host: Arc<dyn AggregateStateAllocator>,
     state: A,
 ) -> Result<Box<dyn WindowRowCursor>, WindowEvaluationFailure> {
-    if !prepared.owner.contract().distinct() && prepared.ordering.is_empty() {
+    if !prepared.needs_deduplication() && prepared.ordering.is_empty() {
         return Ok(Fold::boxed(state, prepared.as_ref(), class, host)?);
     }
     let allocator = HostAggregateAllocator::try_new(host.clone())?;
@@ -177,7 +177,7 @@ impl<S: Strategy> Selector<'_, S> {
                 }
                 let position = scan.next;
                 work.step()?;
-                if !self.prepared.owner.contract().distinct()
+                if !self.prepared.needs_deduplication()
                     || visits.with_contribution(position, || {
                         self.insert(&mut scratch.index, json.as_deref_mut(), position, work)
                     })?

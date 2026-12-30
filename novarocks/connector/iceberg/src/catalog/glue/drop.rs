@@ -84,17 +84,7 @@ impl PreparedTableDrop for GlueCatalog {
             }
             Err(e) => return Err(e),
         };
-        if !read::is_iceberg(&record)
-            || record.parameters().is_some_and(|params| {
-                params.keys().any(|key| {
-                    key.starts_with("novarocks.mv") || key.starts_with("novarocks.aggregate")
-                })
-            })
-        {
-            return Err(rejected(
-                "Glue object is not an ordinary Iceberg base table",
-            ));
-        }
+        super::handoff::ordinary(&record)?;
         let pointer = read::metadata_location(&record).map(str::to_owned);
         let metadata = match pointer.as_deref() {
             None => None,

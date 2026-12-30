@@ -34,6 +34,23 @@ fn check_schema_document(bytes: &[u8]) -> Result<(), crate::rest_protocol::json:
     crate::rest_protocol::json::validate_document_with_depth(bytes, SDK_SCHEMA_CONTAINER_DEPTH)
 }
 
+/// Preserve malformed descriptors separately from unsupported read shapes.
+pub(crate) fn bind_external_equality_group(
+    ids: &[i32],
+    schema: &Schema,
+    history: Option<&crate::iceberg::spec::TableMetadata>,
+) -> Result<crate::delete_semantics::EqualityFieldGroup, ConnectorError> {
+    use crate::delete_semantics::{DeleteSemanticsErrorKind, EqualityFieldGroup};
+    EqualityFieldGroup::external(ids, schema, history).map_err(|error| {
+        let kind = if error.kind == DeleteSemanticsErrorKind::UnsupportedEqualityKey {
+            ConnectorErrorKind::Unsupported
+        } else {
+            ConnectorErrorKind::CorruptData
+        };
+        ConnectorError::new(kind, error.message).with_public_failure_detail()
+    })
+}
+
 /// The SDK re-encodes every retained schema when it serializes table metadata.
 pub(crate) fn check_metadata_defaults(
     metadata: &crate::iceberg::spec::TableMetadata,

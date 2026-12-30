@@ -38,6 +38,97 @@ fn schema() -> Schema {
         .unwrap()
 }
 
+#[test]
+fn external_equality_groups_use_one_retained_schema_and_never_reuse_a_name() {
+    use crate::iceberg::spec::{SortOrder, TableMetadataBuilder};
+    use DeleteSemanticsErrorKind::{InvalidFieldBinding, UnsupportedEqualityKey};
+    let old = TableMetadataBuilder::new(
+        schema(),
+        PartitionSpec::unpartition_spec(),
+        SortOrder::unsorted_order(),
+        "memory:///history".into(),
+        FormatVersion::V3,
+        Default::default(),
+    )
+    .unwrap()
+    .build()
+    .unwrap()
+    .metadata;
+    let current = Schema::builder()
+        .with_fields([
+            NestedField::required(1, "id", PrimitiveType::Long.into()).into(),
+            NestedField::optional(5, "p", PrimitiveType::Int.into()).into(),
+        ])
+        .build()
+        .unwrap();
+    let history = old
+        .into_builder(None)
+        .add_current_schema(current)
+        .unwrap()
+        .build()
+        .unwrap()
+        .metadata;
+    let bind =
+        |ids: &[i32]| EqualityFieldGroup::external(ids, history.current_schema(), Some(&history));
+    assert!(bind(&[1, 5]).is_ok());
+    for ids in [&[][..], &[1, 1], &[0], &[2, 6], &[3], &[2, 3]] {
+        assert_eq!(bind(ids).unwrap_err().kind, InvalidFieldBinding);
+    }
+    for (ids, reason) in [([1, 2], "dropped"), ([2, 5], "no retained schema")] {
+        let error = bind(&ids).unwrap_err();
+        assert_eq!(error.kind, UnsupportedEqualityKey);
+        assert!(error.message.contains(reason), "{error}");
+    }
+    let cleaned = history
+        .into_builder(None)
+        .remove_schemas(&[0])
+        .unwrap()
+        .build()
+        .unwrap()
+        .metadata;
+    let error =
+        EqualityFieldGroup::external(&[2], cleaned.current_schema(), Some(&cleaned)).unwrap_err();
+    assert_eq!(error.kind, UnsupportedEqualityKey);
+    assert!(error.message.contains("no retained schema"));
+}
+
+#[test]
+fn struct_keys_are_distinct_from_invalid_collection_keys() {
+    use crate::iceberg::spec::{ListType, StructType};
+    let schema = Schema::builder()
+        .with_fields([
+            NestedField::optional(
+                1,
+                "a",
+                Type::Struct(StructType::new(vec![
+                    NestedField::optional(2, "child", PrimitiveType::Int.into()).into(),
+                ])),
+            )
+            .into(),
+            NestedField::optional(
+                3,
+                "b",
+                Type::List(ListType::new(
+                    NestedField::list_element(4, PrimitiveType::Long.into(), false).into(),
+                )),
+            )
+            .into(),
+        ])
+        .build()
+        .unwrap();
+    for (ids, kind) in [
+        (&[2][..], DeleteSemanticsErrorKind::UnsupportedEqualityKey),
+        (&[2, 4][..], DeleteSemanticsErrorKind::InvalidFieldBinding),
+    ] {
+        assert_eq!(
+            EqualityFieldGroup::external(ids, &schema, None)
+                .unwrap_err()
+                .kind,
+            kind
+        );
+    }
+}
+
 fn spec(id: i32) -> PartitionSpec {
     match id {
         0 => PartitionSpec::unpartition_spec(),

@@ -643,7 +643,7 @@ pub trait CatalogCommandConsumer: Send + Sync + 'static {
         ))
     }
 
-    fn prepare_catalog_drop_action(
+    fn prepare_catalog_publication_action(
         &self,
         _command: &CatalogSqlCommand,
         _request_context: &RequestContext,

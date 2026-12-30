@@ -127,6 +127,7 @@ pub struct Projection<D: ProjectionTransport> {
     dispatcher: DispatchExecutor,
     task_update_retry_policy: TaskUpdateRetryPolicy,
     split_initial_wait_cap: Option<Duration>,
+    split_affinity: novarocks_coordination::split::SplitAffinityPolicy,
     lifecycle_diagnostics: Arc<crate::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics>,
     #[cfg(novarocks_dev_controls)]
     split_open_control: Option<Arc<crate::split_open::SplitOpenControl>>,
@@ -173,6 +174,7 @@ impl<D: ProjectionTransport> Projection<D> {
         dispatcher: DispatchExecutor,
         task_update_retry_policy: TaskUpdateRetryPolicy,
         split_initial_wait_cap: Option<Duration>,
+        split_affinity: novarocks_coordination::split::SplitAffinityPolicy,
         lifecycle_diagnostics: Arc<crate::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics>,
         #[cfg(novarocks_dev_controls)] split_open_control: Option<
             Arc<crate::split_open::SplitOpenControl>,
@@ -185,6 +187,7 @@ impl<D: ProjectionTransport> Projection<D> {
             dispatcher,
             task_update_retry_policy,
             split_initial_wait_cap,
+            split_affinity,
             lifecycle_diagnostics,
             #[cfg(novarocks_dev_controls)]
             split_open_control,
@@ -407,6 +410,7 @@ impl<D: ProjectionTransport> ProjectedManifestAttempt<D> {
         let observe_dev_root = false;
         use novarocks_coordination_types::{AttemptCompletionPolicy, AttemptLifecyclePolicy};
         let result = Activation {
+            split_affinity: host.runtime.split_affinity,
             inputs: AttemptActivationInputs {
                 identity: activation,
                 ids: attempt_id_seed(),

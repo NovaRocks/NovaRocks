@@ -150,6 +150,7 @@
 | [`concat_ws`](strings.md#concat_ws) | scalar | `varchar, array(varchar)` | `varchar` |
 | [`concat_ws`](strings.md#concat_ws) | scalar | `varchar, varchar, varchar...` | `varchar` |
 | [`contains`](collections.md#contains) | scalar | `array(T), T` | `boolean` |
+| [`contains`](collections.md#contains) | scalar | `varchar, ipaddress` | `boolean` |
 | [`contains_sequence`](collections.md#contains_sequence) | scalar | `array(T), array(T)` | `boolean` |
 | [`corr`](statistics.md#corr) | aggregate | `double, double` | `double` |
 | [`corr`](statistics.md#corr) | aggregate | `real, real` | `real` |
@@ -230,6 +231,7 @@
 | [`empty_approx_set`](statistics.md#empty_approx_set) | scalar | — | `HyperLogLog` |
 | [`ends_with`](strings.md#ends_with) | scalar | `varchar(x), varchar(y)` | `boolean` |
 | [`euclidean_distance`](collections.md#euclidean_distance) | scalar | `array(double), array(double)` | `double` |
+| [`every`](aggregate.md#every) | aggregate | `boolean` | `boolean` |
 | [`exp`](math.md#exp) | scalar | `double` | `double` |
 
 ## F

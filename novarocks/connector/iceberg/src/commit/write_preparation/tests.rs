@@ -254,10 +254,14 @@ fn expect_prepared(outcome: ConnectorWritePreparationOutcome) -> ConnectorWriteP
 }
 
 #[test]
-fn variant_and_uuid_data_admission_denies_before_input_binding() {
-    for data_type in [
-        Type::Variant(crate::iceberg::spec::VariantType),
-        Type::Primitive(PrimitiveType::Uuid),
+fn data_admission_precedes_input_binding() {
+    for (version, data_type) in [
+        (
+            FormatVersion::V3,
+            Type::Variant(crate::iceberg::spec::VariantType),
+        ),
+        (FormatVersion::V3, Type::Primitive(PrimitiveType::Uuid)),
+        (FormatVersion::V2, Type::Primitive(PrimitiveType::Uuid)),
     ] {
         let metadata = TableMetadataBuilder::new(
             Schema::builder()
@@ -267,35 +271,30 @@ fn variant_and_uuid_data_admission_denies_before_input_binding() {
             PartitionSpec::unpartition_spec().into_unbound(),
             SortOrder::unsorted_order(),
             "file:///warehouse/db/t".to_owned(),
-            FormatVersion::V3,
+            version,
             HashMap::new(),
         )
         .unwrap()
         .build()
         .unwrap()
         .metadata;
-        let denied = insert_intent_support_denial(
+        let denial = insert_intent_support_denial(
             &metadata,
             ConnectorWriteIntent::Append,
             "main",
             "ice.db.t",
-        )
-        .expect("data-file writes are denied");
-        assert_eq!(denied.kind(), ConnectorErrorKind::Unsupported);
-        assert!(denied.message().contains("column payload"), "{denied}");
+        );
+        assert!(denial.is_none());
         let owner = owner();
         let payload = table_payload(Some(table_info(&metadata)));
-        // This request asks for absent id/name columns: the type denial
-        // must win before any input declaration or execution allocation.
-        for purpose in [
-            ConnectorWriteAdmissionPurpose::OrdinaryDml,
+        let request = data_request(
+            &owner,
+            &payload,
             ConnectorWriteAdmissionPurpose::MaterializedViewRefresh,
-        ] {
-            let request = data_request(&owner, &payload, purpose);
-            let denied = expect_denied(prepare_write(request, &owner).unwrap());
-            assert_eq!(denied.kind(), ConnectorErrorKind::Unsupported);
-            assert!(denied.message().contains("ice.db.t"), "{denied}");
-        }
+        );
+        let denied = expect_denied(prepare_write(request, &owner).unwrap());
+        assert_eq!(denied.kind(), ConnectorErrorKind::Unsupported);
+        assert!(denied.message().contains("column payload"), "{denied}");
     }
 }
 
@@ -471,6 +470,60 @@ fn spi5m_add_equality_delete_on_an_unpartitioned_v2_table_is_admitted() {
             .collect::<Vec<_>>(),
         vec![connector_field("id", DataType::Int64, false, 1)]
     );
+}
+
+#[test]
+fn equality_preparation_refuses_floating_keys_including_composite_groups() {
+    let owner = owner();
+    for (ty, carrier) in [
+        (PrimitiveType::Float, DataType::Float32),
+        (PrimitiveType::Double, DataType::Float64),
+    ] {
+        let schema = Schema::builder()
+            .with_fields([
+                NestedField::required(1, "id", PrimitiveType::Long.into()).into(),
+                NestedField::required(2, "amount", ty.clone().into()).into(),
+            ])
+            .build()
+            .unwrap();
+        let metadata = TableMetadataBuilder::new(
+            schema,
+            PartitionSpec::unpartition_spec(),
+            SortOrder::unsorted_order(),
+            "memory:///equality".into(),
+            FormatVersion::V2,
+            HashMap::new(),
+        )
+        .unwrap()
+        .build()
+        .unwrap()
+        .metadata;
+        let payload = table_payload(Some(table_info(&metadata)));
+        expect_prepared(prepare_write(equality_delete_request(&owner, &payload), &owner).unwrap());
+        for single in [false, true] {
+            let mut request = equality_delete_request(&owner, &payload);
+            let ConnectorWriteInputRequest::EqualityDelete { equality_fields } = &mut request.input
+            else {
+                unreachable!()
+            };
+            if single {
+                equality_fields.clear();
+            }
+            equality_fields.push(ConnectorWriteFieldRequest::new(Field::new(
+                "amount",
+                carrier.clone(),
+                false,
+            )));
+            let error = expect_denied(prepare_write(request, &owner).unwrap());
+            assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
+            assert!(
+                error
+                    .message()
+                    .contains(&format!("key `amount` has unsupported type {ty}")),
+                "{error}"
+            );
+        }
+    }
 }
 
 #[test]

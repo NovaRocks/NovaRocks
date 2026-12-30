@@ -170,14 +170,19 @@ pub(super) fn read(
                         (ValueLogicalType::LargeInt, _) => {
                             Point::integer(non_null!(v.try_largeint()?))
                         }
-                        (ValueLogicalType::Uuid, DataType::FixedSizeBinary(_)) => {
+                        (
+                            ValueLogicalType::Uuid | ValueLogicalType::IpAddress,
+                            DataType::FixedSizeBinary(_),
+                        ) => {
                             let array = v
                                 .pool()
                                 .array()
                                 .as_any()
                                 .downcast_ref::<arrow::array::FixedSizeBinaryArray>()
                                 .ok_or_else(|| {
-                                    SqlCompileError::InvalidRequest("Invalid UUID carrier".into())
+                                    SqlCompileError::InvalidRequest(
+                                        "Invalid fixed 16-byte carrier".into(),
+                                    )
                                 })?;
                             Point::bytes(array.value(v.ordinal() as usize))
                         }

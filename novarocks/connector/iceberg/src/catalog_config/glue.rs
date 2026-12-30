@@ -113,6 +113,7 @@ pub fn prepare_glue_deployment_configuration<'a>(
             .0,
         manifest_reads: IcebergCatalogManifestReadConfig::parse(&properties).map_err(invalid)?,
         add_files_enabled: false,
+        register_table_enabled: false,
         maintenance: IcebergCatalogMaintenanceConfig::parse(&properties).map_err(invalid)?,
         session: IcebergCatalogSessionConfig::parse(&properties).map_err(invalid)?,
         deployment_sensitivity: DeploymentSensitivity {

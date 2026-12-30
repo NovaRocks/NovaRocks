@@ -31,6 +31,7 @@ fn logical_metadata_requires_the_exact_declared_spelling() {
         (Percentile, "percentile"),
         (LargeInt, "largeint"),
         (Uuid, "uuid"),
+        (IpAddress, "ipaddress"),
         (Number, "number"),
     ] {
         assert_eq!(domain.metadata_value(), Some(name));

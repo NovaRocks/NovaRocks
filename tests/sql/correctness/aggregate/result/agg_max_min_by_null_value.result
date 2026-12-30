@@ -20,3 +20,23 @@ NULL	NULL
 -- types	integer	integer
 max_empty	min_empty
 NULL	NULL
+
+-- query 7
+-- types	integer	integer	integer	integer	integer
+seq	max_v	min_v	max_neg	min_neg
+1	4	4	4	4
+2	9	4	4	9
+3	9	NULL	NULL	9
+4	9	NULL	NULL	9
+
+-- query 8
+-- types	varchar	varchar	varchar
+flag_type	value_type	min_type
+boolean	decimal(10,2)	decimal(10,2)
+
+-- query 16
+-- types	integer	boolean
+i	all_positive
+1	true
+2	true
+3	true

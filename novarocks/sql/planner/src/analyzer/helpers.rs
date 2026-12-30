@@ -49,6 +49,7 @@ pub(crate) fn sql_logical_projection(
         V::Variant => Some(S::Variant),
         V::LargeInt => Some(S::LargeInt),
         V::Uuid => Some(S::Uuid),
+        V::IpAddress => Some(S::IpAddress),
         V::Object => Some(S::Object),
         V::Percentile => Some(S::Percentile),
         V::HyperLogLog => Some(S::HyperLogLog),

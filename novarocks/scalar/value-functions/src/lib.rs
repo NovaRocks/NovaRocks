@@ -32,6 +32,7 @@ use novarocks_functions::{
 
 mod comparison;
 mod extrema;
+mod ip_address;
 mod typeof_value;
 mod uuid;
 mod variant;
@@ -56,6 +57,7 @@ fn contribute_values(
 ) -> Result<(), FunctionCatalogError> {
     typeof_value::contribute(builder)?;
     uuid::contribute(builder)?;
+    ip_address::contribute(builder)?;
     variant::contribute(builder)
 }
 

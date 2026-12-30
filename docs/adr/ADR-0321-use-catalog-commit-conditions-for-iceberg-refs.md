@@ -42,6 +42,8 @@ Iceberg Java 的 `UpdateSnapshotReferencesOperation` 冻结事务基准，对过
 
 ## 裁决
 
+Native Glue 在同一次 GetTable 上计算过期集合并冻结 VersionId。只有本轮条件更新确认生效后才能消费该集合。后继提交可能先删除原元数据文件，回收时重读当前完整引用并核对 UUID、GC 和可达性即可。REST 保留前驱审计，包括压缩元数据和丢失引用保护。
+
 1. **提交条件裁决 ref。** 普通分支、标签增删用请求内的权威快照，按观察到的表 UUID 和目标 ref 冻结条件，沿原 journal 派发一次。同名冲突类型化返回。FE 保留原 Provider 失败、证据和外部效果处置。准备阶段读到请求快照缺失时已知未提交，失败种类为 NotFound。派发后收到 HTTP 400 或 404 继续按 ADR-0175 保留可能已经发布的证据和 CommitUnknown。
 2. **过期冲突按原 operation 重备。** 每一轮从权威元数据读取并核对计划内表 UUID，按固定时间和保留意图对本轮所见 ref 生成断言。明确的提交冲突可以在原预算内重读重算。确认 Applied 后按实际前驱审计丢失的 ref，在本轮回收保护其引用文件。
 3. **清理诊断与提交结论各自保留。** 意外丢失的 ref 作为 cleanup 失败记录名称、快照 ID 和 manifest list。必要收尾成功时，expire SQL 成功，FE 写入清理警告。后续 orphan 清理按届时可达性与年龄独立判断。

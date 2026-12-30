@@ -9,10 +9,13 @@ use std::sync::Arc;
 
 pub(crate) mod candidate;
 mod client;
+pub(crate) mod handoff;
 mod listing;
 pub(crate) mod projection;
 mod publication;
 pub(crate) mod read;
+mod registration;
+pub(crate) mod rename;
 #[cfg(test)]
 mod tests;
 pub(crate) mod update;
@@ -56,6 +59,9 @@ impl GlueCatalog {
 }
 #[async_trait]
 impl NovaRocksCatalog for GlueCatalog {
+    fn native_glue(&self) -> Option<&GlueCatalog> {
+        Some(self)
+    }
     async fn resolve_create_table_location(
         &self,
         table: &CatalogTableName,
@@ -193,12 +199,25 @@ impl NovaRocksCatalog for GlueCatalog {
             operation,
             CatalogOperation::CreateNamespace
                 | CatalogOperation::DropNamespace
+                | CatalogOperation::RegisterTable
+                | CatalogOperation::UnregisterTable
+                | CatalogOperation::RenameTable
                 | CatalogOperation::DropTable
                 | CatalogOperation::CreateTable(
                     super::CatalogCreateIntent::EmptyTable
                         | super::CatalogCreateIntent::CreateTableAsSelect
                 )
                 | CatalogOperation::Append
+                | CatalogOperation::AnchorWrittenMetadata
+                | CatalogOperation::Delete
+                | CatalogOperation::RowDelta
+                | CatalogOperation::RowMutation
+                | CatalogOperation::Truncate
+                | CatalogOperation::RewriteDataFiles
+                | CatalogOperation::RewriteManifests
+                | CatalogOperation::ExpireSnapshots
+                | CatalogOperation::RemoveOrphanFiles
+                | CatalogOperation::Statistics
                 | CatalogOperation::AlterSchema
                 | CatalogOperation::AlterProperties
         ) {
@@ -425,11 +444,19 @@ impl NovaRocksCatalog for GlueCatalog {
 
     async fn anchor_written_metadata(
         &self,
-        _table: CatalogTableName,
+        table: CatalogTableName,
         _metadata_location: Arc<str>,
     ) -> CatalogOutcome<CatalogTableName> {
-        CatalogOutcome::Unsupported(CatalogUnsupported::new(
-            "Glue data publication is unavailable",
-        ))
+        if let Err(reason) = self.admit_operation(
+            &CatalogOperation::AnchorWrittenMetadata,
+            &table.clone().into(),
+        ) {
+            return CatalogOutcome::Unsupported(reason);
+        }
+        // The conditional UpdateTable already made the pointer visible.
+        CatalogOutcome::committed(
+            table,
+            novarocks_connector_api::connector::ExternalMutationEffect::NoOp,
+        )
     }
 }

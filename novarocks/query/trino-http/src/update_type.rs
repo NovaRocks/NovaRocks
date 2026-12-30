@@ -41,6 +41,7 @@ pub(crate) fn update_type(kind: StatementKind) -> Option<&'static str> {
         DropDatabase => "DROP SCHEMA",
         CreateTable => "CREATE TABLE",
         DropTable => "DROP TABLE",
+        RenameTable => "RENAME TABLE",
         TruncateTable => "TRUNCATE TABLE",
         AddColumn => "ADD COLUMN",
         DropColumn => "DROP COLUMN",

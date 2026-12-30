@@ -51,7 +51,7 @@ use std::sync::Arc;
 use novarocks_sql::compiler::{SqlColumnEstimates, SqlEstimateInput, SqlOutputEstimates};
 pub(super) struct Observation {
     pub metadata: ConnectorTableMetadata,
-    pub input: SqlEstimateInput,
+    pub input: Option<SqlEstimateInput>,
 }
 
 pub(super) fn display(input: SqlEstimateInput) -> DisplayStatistics {
@@ -187,6 +187,7 @@ impl<V: CatalogViews> PolicyPlanner for PlanningServices<V> {
         pin: ConnectorControlPlanningPin,
         context: ConnectorRequestContext,
     ) -> Result<DisplayStatistics, QueryServiceError> {
+        let fields = result.metadata.schema().fields().clone();
         let execution = &read.execution;
         let capacity = execution
             .result_capacity()
@@ -305,22 +306,24 @@ impl<V: CatalogViews> PolicyPlanner for PlanningServices<V> {
                 })
                 .await,
         )?;
-        if !bound.policy_applied() {
-            return Ok(display(result.input));
+        if bound.policy_applied() {
+            catalog
+                .check_relation_access(&bound.take_relation_access())
+                .await
+                .map_err(compile_error)?;
         }
-        catalog
-            .check_relation_access(&bound.take_relation_access())
-            .await
-            .map_err(compile_error)?;
+        let Some(input) = result.input else {
+            return Ok(DisplayStatistics::from_read(None, &fields));
+        };
+        if !bound.policy_applied() {
+            return Ok(display(input));
+        }
         execution
             .cancellation()
             .within_planning_limit(
                 async {
-                    let estimates = receive(
-                        read.cpu
-                            .logical_estimates(bound, binding, result.input)
-                            .await,
-                    )?;
+                    let estimates =
+                        receive(read.cpu.logical_estimates(bound, binding, input).await)?;
                     Ok(DisplayStatistics::Projected(estimates))
                 },
                 compile_error,

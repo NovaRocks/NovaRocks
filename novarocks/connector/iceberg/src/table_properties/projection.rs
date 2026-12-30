@@ -146,7 +146,6 @@ pub(super) fn raw_key(name: &str) -> Option<&'static str> {
         "delete_after_commit_enabled" => "write.metadata.delete-after-commit.enabled",
         "gc_enabled" => TableProperties::PROPERTY_GC_ENABLED,
         "data_location" => TableProperties::PROPERTY_WRITE_DATA_LOCATION,
-        "statistics_collect_on_write" => crate::stats_assembler::COLLECT_ON_WRITE_PROPERTY,
         "maintenance_enabled" => "novarocks.maintenance.enabled",
         "parquet_writer_row_group_size" => DataSizeProperty::ParquetWriterRowGroupSize.raw_key(),
         "target_max_file_size" => DataSizeProperty::TargetMaxFileSize.raw_key(),
@@ -184,10 +183,7 @@ fn raw_value(
             Err(invalid("Iceberg max_previous_versions must be positive"))
         }
         (
-            "gc_enabled"
-            | "statistics_collect_on_write"
-            | "maintenance_enabled"
-            | "delete_after_commit_enabled",
+            "gc_enabled" | "maintenance_enabled" | "delete_after_commit_enabled",
             DdlPropertyValue::Boolean(value),
         ) => Ok(value.to_string()),
         ("data_location", DdlPropertyValue::Varchar(value)) => Ok(value.clone()),

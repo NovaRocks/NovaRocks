@@ -402,8 +402,11 @@ impl CoordinatorQuerySession {
                     return self.run_trino_action(statement, action).await;
                 }
                 command @ (CatalogSqlCommand::DropDatabase { .. }
-                | CatalogSqlCommand::DropTable { .. }) => {
-                    match router.prepare_catalog_drop_action(
+                | CatalogSqlCommand::DropTable { .. }
+                | CatalogSqlCommand::RenameTable { .. }
+                | CatalogSqlCommand::RegisterTable { .. }
+                | CatalogSqlCommand::UnregisterTable { .. }) => {
+                    match router.prepare_catalog_publication_action(
                         &command,
                         &input.request,
                         &input.command,
@@ -613,7 +616,10 @@ impl CoordinatorQuerySession {
         use TrinoStatementPreparation as Prep;
         use novarocks_sql::semantic::CatalogSqlCommand;
 
-        let CommandEntry { statement, input } = entry;
+        let CommandEntry {
+            mut statement,
+            input,
+        } = entry;
         if let Err(error) = crate::sql::trino_admission::admit_persisted_definition_semantics(
             &source,
             &preparation,
@@ -702,7 +708,6 @@ impl CoordinatorQuerySession {
                     )
                     .await;
             }
-            Prep::RenameTable(node) => table::lower_trino_rename_table(&source, &node).map(catalog),
             Prep::AddColumn(node) => table::lower_trino_add_column(
                 &source,
                 &node,
@@ -830,6 +835,34 @@ impl CoordinatorQuerySession {
                         CommandEntry { statement, input },
                     )
                     .await;
+            }
+            Prep::CatalogCall(call) => {
+                let Some(window) = input.command.result_window_alias() else {
+                    return Ok(self.governed_typed_error(
+                        internal_error("Catalog procedure has no original result window"),
+                        statement,
+                    ));
+                };
+                let execution = input.request.execution();
+                let parameters = execution.prepared_parameters().cloned();
+                let context = self.service.query_compiler.property_cpu_context(
+                    input.request.session().current_database().to_owned(),
+                    execution.sql_semantics().clone(),
+                    self.service.required_constant_interpreter.clone(),
+                    crate::preparation::planning::sql_compile_control_from_execution(execution),
+                    input.command.scope().clone(),
+                    window.clone(),
+                );
+                let (result, _window) = self
+                    .prepare_command_stage(&mut statement, window, move || {
+                        call.evaluate(
+                            &source,
+                            &mut context.constant_port_with_parameters(parameters.as_deref()),
+                        )
+                        .map_err(RoutedExecutionError::Application)
+                    })
+                    .await?;
+                result.map(catalog).map_err(routed_execution_service_error)
             }
             Prep::KillQuery(call) => {
                 return self

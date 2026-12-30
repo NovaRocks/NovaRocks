@@ -123,7 +123,8 @@ impl Scenario for DistributedLimitStages {
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
         crate::scenarios::connector::create_catalog(&mut setup, "dpx_catalog", &warehouse)?;
         setup.execute("CREATE SCHEMA dpx_catalog.dpx_db")?;
-        setup.execute("CREATE TABLE dpx_catalog.dpx_db.dpx_data (v BIGINT) WITH (statistics_collect_on_write = false)")?;
+        setup.execute("SET SESSION dpx_catalog.collect_extended_statistics_on_write = false")?;
+        setup.execute("CREATE TABLE dpx_catalog.dpx_db.dpx_data (v BIGINT)")?;
         let result = (|| {
             let rows = ["ROW(7)"; 32].join(", ");
             let insert = format!("INSERT INTO dpx_catalog.dpx_db.dpx_data VALUES {rows}");

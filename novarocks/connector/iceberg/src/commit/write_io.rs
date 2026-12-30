@@ -172,7 +172,7 @@ fn build_parquet_write_result(
     })
 }
 
-fn collect_split_offsets(metadata: &ParquetMetaData) -> Option<Vec<i64>> {
+pub(super) fn collect_split_offsets(metadata: &ParquetMetaData) -> Option<Vec<i64>> {
     let mut offsets = Vec::with_capacity(metadata.row_groups().len());
     for row_group in metadata.row_groups() {
         if row_group.num_columns() == 0 {

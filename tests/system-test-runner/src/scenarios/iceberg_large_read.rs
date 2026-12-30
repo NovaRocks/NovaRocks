@@ -65,18 +65,20 @@ enum Group {
     Default,
     Expanded,
     Replay,
+    Affinity,
 }
 impl Group {
     fn steps(self) -> &'static [&'static str] {
         match self {
             Self::Default => &["static", "single", "pressure"],
             Self::Expanded => &["static"],
+            Self::Affinity => &["affinity"],
             Self::Replay => &["replay"],
         }
     }
     fn producer(self) -> &'static str {
         match self {
-            Self::Default => "large-default",
+            Self::Default | Self::Affinity => "large-default",
             Self::Expanded => "large-expanded",
             Self::Replay => "large-replay",
         }
@@ -89,6 +91,7 @@ struct Input {
 }
 impl Input {
     fn case(&self, name: &str) -> Result<&Value> {
+        let name = if name == "affinity" { "pressure" } else { name };
         let case = &self.receipt.value["large_reads"][name];
         ensure!(
             case["case"] == name && case["java_row_read"]["status"] == "success",
@@ -119,6 +122,14 @@ struct LargeRead {
     controls: SqlIntentOwner,
 }
 
+pub(super) fn affinity() -> Box<dyn Scenario> {
+    Box::new(LargeRead {
+        group: Group::Affinity,
+        fixture: Mutex::new(None),
+        controls: SqlIntentOwner::for_large_reads(),
+    })
+}
+
 pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
     [Group::Default, Group::Expanded, Group::Replay]
         .into_iter()
@@ -142,10 +153,15 @@ impl Scenario for LargeRead {
             Group::Default => "connector/iceberg-large-read-default",
             Group::Expanded => "connector/iceberg-static-read-expanded",
             Group::Replay => "connector/iceberg-split-replay",
+            Group::Affinity => "scan/iceberg-cache-affinity",
         }
     }
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("iceberg.delete-read")
+        ScenarioFeatures::primary(if self.group == Group::Affinity {
+            "scan.parallelism"
+        } else {
+            "iceberg.delete-read"
+        })
     }
     fn is_explicit_stage(&self) -> bool {
         true
@@ -172,6 +188,21 @@ impl Scenario for LargeRead {
             } else {
                 ScenarioObservation::Prelaunch("Freeze exact SQL observations and the split consumption holds and one terminal replay action")
             });
+        if self.group == Group::Affinity {
+            for path in [
+                "src/scenarios/iceberg_cache_affinity.rs",
+                "src/scenarios/connector/cache_affinity.rs",
+                "src/scenarios/connector.rs",
+                "src/scenarios/sql_execution_controls.rs",
+            ] {
+                declaration
+                    .owned_inputs
+                    .push(crate::scenario::definition_input(
+                        path,
+                        InputKind::Container,
+                    ));
+            }
+        }
         declaration.owned_inputs.extend(delete_producer_inputs());
         for path in [
             "tests/sql/fixtures/iceberg-delete-applicability/large-read.scala",
@@ -222,8 +253,22 @@ impl Scenario for LargeRead {
             proxy.label_object(&format!("/{key}"), &format!("large_{index}"))?;
         }
         let input = fixture.input.insert(Input { receipt, proxy });
-        let mut launch = delete_launch_config(root, rest, false, input.proxy.endpoint())?;
-        if self.group == Group::Replay {
+        let mut launch = delete_launch_config(
+            root,
+            rest,
+            self.group == Group::Affinity,
+            input.proxy.endpoint(),
+        )?;
+        if self.group == Group::Affinity {
+            let choices = super::iceberg_cache_affinity::expected(input.case("pressure")?)?;
+            write(root.join("preferred-ranges.json"), json!(choices))?;
+            launch.config_overlay.set(
+                RoleTarget::Fe,
+                RoleFile::Config,
+                "node-scheduler.cache-preferred-hosts-count",
+                "1",
+            );
+        } else if self.group == Group::Replay {
             for role in [RoleTarget::Fe, RoleTarget::AllBe] {
                 launch.config_overlay.set(
                     role,
@@ -255,6 +300,15 @@ impl Scenario for LargeRead {
             .context("missing large read input")?;
         Ok(match self.group {
             Group::Expanded => None,
+            Group::Affinity => {
+                let (i, _) = super::iceberg_cache_affinity::expected(input.case("pressure")?)?;
+                Some(self.controls.freeze(
+                    vec![input.statement("pressure", vec![(i, HOLD)])?],
+                    &[],
+                    size,
+                    deadline,
+                )?)
+            }
             Group::Default => Some(self.controls.freeze(
                 vec![
                     input.statement("single", vec![])?,

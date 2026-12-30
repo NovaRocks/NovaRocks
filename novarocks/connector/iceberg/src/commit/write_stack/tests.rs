@@ -736,7 +736,7 @@ fn neutral_plan(
     sealed: (IcebergWriteCommitSession, Vec<IcebergWriteTargetPlan>),
 ) -> Result<ConnectorWriteSessionPlan, ConnectorError> {
     let (handle, targets) = sealed;
-    session_plan_from_targets(adapter, handle, targets, None, None)
+    session_plan_from_targets(adapter, handle, targets, None, false, None)
 }
 
 fn effects(target: &ConnectorWriteTargetPlan) -> Vec<ConnectorRowMutationEffect> {
@@ -2023,10 +2023,7 @@ fn staged_target_handle_at(
         crate::iceberg::spec::SortOrder::unsorted_order(),
         location.to_string(),
         crate::iceberg::spec::FormatVersion::V2,
-        std::collections::HashMap::from([(
-            crate::stats_assembler::COLLECT_ON_WRITE_PROPERTY.to_string(),
-            "false".to_string(),
-        )]),
+        std::collections::HashMap::new(),
     )
     .expect("metadata builder")
     .build()
@@ -2059,11 +2056,21 @@ fn staged_target_handle_at(
         .expect("staged write table handle")
 }
 
+fn write_statistics_session(
+    enabled: bool,
+) -> novarocks_connector_api::connector::read_stack::ConnectorCatalogSession {
+    [(
+        Arc::from(crate::catalog_config::COLLECT_EXTENDED_STATISTICS_ON_WRITE_SESSION_PROPERTY),
+        novarocks_connector_api::connector::read_stack::SessionPropertyValue::Boolean(enabled),
+    )]
+    .into()
+}
+
 fn staged_begin_request(
     target: novarocks_connector_types::ConnectorTableHandle,
 ) -> novarocks_connector_api::connector::write_stack::session::ConnectorWriteBeginRequest {
     novarocks_connector_api::connector::write_stack::session::ConnectorWriteBeginRequest {
-        catalog_session: Default::default(),
+        catalog_session: write_statistics_session(false),
         table: Arc::from("db.staged"),
         target_ref: novarocks_connector_api::connector::ConnectorWriteTargetRef::main(),
         intent: novarocks_connector_api::connector::ConnectorWriteIntent::Append,
@@ -2524,7 +2531,6 @@ fn an_equality_delete_session_seals_one_equality_branch_and_no_data_branch() {
 fn scalar_integer_staged_target_handle(
     runtime: &Arc<crate::metadata_context::IcebergMetadataContext>,
     incarnation: LocalConnectorBindingEpoch,
-    collect_statistics: bool,
 ) -> novarocks_connector_types::ConnectorTableHandle {
     let location = "file:///tmp/novarocks-staged-session/table";
     let schema = crate::iceberg::spec::Schema::builder()
@@ -2553,16 +2559,11 @@ fn scalar_integer_staged_target_handle(
         crate::iceberg::spec::SortOrder::unsorted_order(),
         location.to_string(),
         crate::iceberg::spec::FormatVersion::V2,
-        std::collections::HashMap::from([
-            (
-                crate::schema_mapping::nominal_declaration::PROPERTY.to_string(),
-                r#"{"version":1,"fields":[{"id":1,"domain":"tinyint"},{"id":2,"domain":"smallint"}]}"#.to_string(),
-            ),
-            (
-                crate::stats_assembler::COLLECT_ON_WRITE_PROPERTY.to_string(),
-                collect_statistics.to_string(),
-            ),
-        ]),
+        std::collections::HashMap::from([(
+            crate::schema_mapping::nominal_declaration::PROPERTY.to_string(),
+            r#"{"version":1,"fields":[{"id":1,"domain":"tinyint"},{"id":2,"domain":"smallint"}]}"#
+                .to_string(),
+        )]),
     )
     .expect("metadata builder")
     .build()
@@ -2634,8 +2635,9 @@ fn real_prepare_and_begin_preserve_the_same_scalar_integer_fields() {
     for collect_statistics in [true, false] {
         let incarnation = novarocks_connector_types::testkit::local_connector_binding_epoch();
         let (_executor, runtime) = unreachable_rest_runtime();
-        let target = scalar_integer_staged_target_handle(&runtime, incarnation, collect_statistics);
+        let target = scalar_integer_staged_target_handle(&runtime, incarnation);
         let mut request = staged_begin_request(target.clone());
+        request.catalog_session = write_statistics_session(collect_statistics);
         request.input = ConnectorWriteInputRequest::Data {
             fields: scalar_integer_fields(),
         };
@@ -2711,8 +2713,7 @@ fn real_begin_rejects_storage_i32_forgery_even_when_statistics_are_disabled() {
         for forged_ordinal in [0, 1] {
             let incarnation = novarocks_connector_types::testkit::local_connector_binding_epoch();
             let (_executor, runtime) = unreachable_rest_runtime();
-            let target =
-                scalar_integer_staged_target_handle(&runtime, incarnation, collect_statistics);
+            let target = scalar_integer_staged_target_handle(&runtime, incarnation);
             let mut fields = scalar_integer_fields();
             fields[forged_ordinal] = ConnectorWriteFieldRequest::try_new_typed(
                 fields[forged_ordinal]
@@ -2726,6 +2727,7 @@ fn real_begin_rejects_storage_i32_forgery_even_when_statistics_are_disabled() {
             )
             .expect("explicit forged scalar declaration");
             let mut request = staged_begin_request(target.clone());
+            request.catalog_session = write_statistics_session(collect_statistics);
             request.input = ConnectorWriteInputRequest::Data { fields };
             let outcome = crate::commit::write_preparation::prepare_write(
                 ConnectorWritePreparationRequest {
@@ -3058,11 +3060,12 @@ impl FrozenRewriteLake {
         warehouse: crate::testkit::rest_catalog::RestTestCatalog,
     ) -> Self {
         let executor = tokio::runtime::Runtime::new().unwrap();
-        let configuration = crate::catalog_config::parse_catalog_configuration(
+        let mut configuration = crate::catalog_config::parse_catalog_configuration(
             "rewrite-local",
             &warehouse.catalog_properties(),
         )
         .unwrap();
+        configuration.session.collect_extended_statistics_on_write = false;
         let binding = IcebergReadBinding::new(
             None,
             FsAccessResolver::new(),
@@ -3124,16 +3127,10 @@ impl FrozenRewriteLake {
                     .name("t".to_string())
                     .schema(schema)
                     .format_version(version)
-                    .properties(std::collections::HashMap::from([
-                        (
-                            "write.metadata.metrics.default".to_string(),
-                            "none".to_string(),
-                        ),
-                        (
-                            crate::stats_assembler::COLLECT_ON_WRITE_PROPERTY.to_string(),
-                            "false".to_string(),
-                        ),
-                    ]))
+                    .properties(std::collections::HashMap::from([(
+                        "write.metadata.metrics.default".to_string(),
+                        "none".to_string(),
+                    )]))
                     .build(),
             )
             .await;

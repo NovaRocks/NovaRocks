@@ -1,0 +1,74 @@
+-- query 1
+-- types	boolean	boolean	boolean	varchar	boolean
+mapped	inside	outside	canonical	in_array
+true	true	false	2001:db8::1	true
+
+-- query 2
+-- types	varchar(17)	ipaddress	varchar
+text	address	bytes
+1.2.3.4	1.2.3.4	00000000000000000000FFFF01020304
+1:0:0:2:0:0:0:3	1:0:0:2::3	00010000000000020000000000000003
+2001:DB8::1:0:0:1	2001:db8::1:0:0:1	20010DB8000000000001000000000001
+::	::	00000000000000000000000000000000
+::1	::1	00000000000000000000000000000001
+::1.2.3.4	::102:304	00000000000000000000000001020304
+::ffff:1.2.3.4	1.2.3.4	00000000000000000000FFFF01020304
+[::1]	::1	00000000000000000000000000000001
+NULL	NULL	NULL
+
+-- query 3
+-- types	ipaddress	ipaddress	ipaddress	ipaddress	ipaddress	varchar
+four	sixteen	three	host	overflow	type_name
+192.0.2.1	2001:db8::1	NULL	NULL	NULL	ipaddress
+
+-- query 4
+-- types	array(ipaddress)	map(ipaddress, integer)	row(address ipaddress, port integer)	array(ipaddress)
+addresses	by_address	endpoint	converted
+["10.0.0.1",null]	{"::1":1}	["10.0.0.1",1]	["10.0.0.1","::1"]
+
+-- query 5
+-- types	ipaddress
+address
+::1
+9.0.0.0
+10.0.0.0
+7fff::
+8000::
+NULL
+
+-- query 6
+-- types	varchar(19)	boolean	boolean
+network	v4	v6
+0.0.0.0/0	true	false
+192.0.2.0/24	true	false
+192.0.2.6/32	false	false
+192.0.2.7/32	true	false
+2001:db8::/32	false	true
+2001:db8::6/127	false	true
+2001:db8::7/128	false	true
+::/0	true	true
+::ffff:c000:200/120	true	false
+NULL	NULL	NULL
+
+-- query 7
+-- types	boolean	boolean	boolean	boolean	boolean	boolean
+no_address	host_bits	untaken	address_array	untyped	untyped_item
+NULL	NULL	true	true	NULL	NULL
+
+-- query 8
+-- types	boolean	boolean	boolean	ipaddress	varchar
+ranged	listed	distinct_null	greater	formatted
+true	true	true	10.0.0.0	::1
+
+-- query 19
+-- types	ipaddress	boolean	varchar(5)
+x	listed	matched
+10.0.0.1	true	first
+10.0.0.2	NULL	other
+NULL	NULL	other
+
+-- query 20
+-- types	boolean
+listed
+true
+NULL

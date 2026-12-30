@@ -59,3 +59,14 @@ ORDER BY x NULLS LAST;
 -- query 7
 SELECT r.a AS x, r.b AS y
 FROM (SELECT ROW(BIGINT '7' AS a, 'abc' AS b) AS r) t;
+
+-- query 8
+SELECT i, winner IS NULL AS parent_null, winner.a AS x, winner.b AS y, lowest.a AS first_field
+FROM (
+    SELECT i, max_by(DISTINCT r,k) OVER w AS winner, min(DISTINCT r) OVER w AS lowest
+    FROM (VALUES (1,9,CAST(ROW(1,NULL) AS ROW(a INTEGER,b INTEGER))),
+                 (2,9,CAST(ROW(2,4) AS ROW(a INTEGER,b INTEGER))),
+                 (3,9,CAST(ROW(1,NULL) AS ROW(a INTEGER,b INTEGER))),
+                 (4,10,CAST(NULL AS ROW(a INTEGER,b INTEGER)))) t(i,k,r)
+    WINDOW w AS (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
+) winners ORDER BY i;

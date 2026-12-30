@@ -24,51 +24,45 @@
 CREATE SCHEMA ice_rest.ndv_older_${uuid0};
 
 -- query 2
--- @skip_trino=statistics_collect_on_write is a NovaRocks table property.
--- @skip_result_check=true
-CREATE TABLE ice_rest.ndv_older_${uuid0}.older_rows (id BIGINT, k BIGINT) WITH (statistics_collect_on_write = false);
-
--- query 3
--- @only_trino=true
 -- @skip_result_check=true
 SET SESSION ice_rest.collect_extended_statistics_on_write = false;
 CREATE TABLE ice_rest.ndv_older_${uuid0}.older_rows (id BIGINT, k BIGINT);
 
--- query 4
+-- query 3
 -- @skip_result_check=true
 INSERT INTO ice_rest.ndv_older_${uuid0}.older_rows VALUES (1, NULL);
 ANALYZE ice_rest.ndv_older_${uuid0}.older_rows WITH (columns = ARRAY['k']);
 
--- query 5
+-- query 4
 SHOW STATS FOR ice_rest.ndv_older_${uuid0}.older_rows;
 
--- query 6
+-- query 5
 -- @skip_result_check=true
 INSERT INTO ice_rest.ndv_older_${uuid0}.older_rows VALUES (2, 7);
 
--- query 7
+-- query 6
 -- The NDV of k is still 0, and an NDV of 0 is shown as a column of NULLs.
 SHOW STATS FOR ice_rest.ndv_older_${uuid0}.older_rows;
 
--- query 8
+-- query 7
 -- That is display only. The value is found.
 SELECT id, k FROM ice_rest.ndv_older_${uuid0}.older_rows WHERE k = 7;
 
--- query 9
+-- query 8
 -- @skip_result_check=true
 ANALYZE ice_rest.ndv_older_${uuid0}.older_rows WITH (columns = ARRAY['id']);
 
--- query 10
+-- query 9
 SHOW STATS FOR ice_rest.ndv_older_${uuid0}.older_rows;
 
--- query 11
+-- query 10
 -- @skip_result_check=true
 ANALYZE ice_rest.ndv_older_${uuid0}.older_rows;
 
--- query 12
+-- query 11
 SHOW STATS FOR ice_rest.ndv_older_${uuid0}.older_rows;
 
--- query 13
+-- query 12
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ice_rest.ndv_older_${uuid0}.older_rows;

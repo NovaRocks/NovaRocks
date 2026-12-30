@@ -229,7 +229,7 @@ pub(super) fn start<K: InlineAggregateWindowKernel>(
 ) -> Result<Box<dyn WindowRowCursor>, WindowEvaluationFailure> {
     let kernel = Arc::clone(&prepared.aggregate);
     let state = kernel.create_state(control)?;
-    if !kernel.supports_window_distinct() {
+    if !kernel.uses_numeric_frames() {
         return Ok(Fold::boxed(
             Inline { kernel, state },
             prepared,

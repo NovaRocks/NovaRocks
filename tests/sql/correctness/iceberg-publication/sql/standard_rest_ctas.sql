@@ -96,7 +96,7 @@ SELECT COUNT(*) AS n, COUNT(_row_id) AS assigned_ids,
 CREATE TABLE ice_rest.ns_${uuid0}.concurrent_append_mutation (
   id BIGINT,
   k BIGINT
-) WITH (format_version = 3, statistics_collect_on_write = true);
+) WITH (format_version = 3);
 INSERT INTO ice_rest.ns_${uuid0}.concurrent_append_mutation VALUES
   ROW(1, 10), ROW(2, 20);
 

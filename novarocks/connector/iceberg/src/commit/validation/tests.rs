@@ -246,12 +246,31 @@ fn data_file_admission_checks_every_nested_logical_type() {
             .with_fields(vec![NestedField::optional(1, "payload", data_type).into()])
             .build()
             .unwrap();
-        let error = deny_unwritable_data_files(&schema, "ice.db.t").expect_err("unsupported write");
+        validate_data_file_schema(&schema, 3, "ice.db.t").unwrap();
+        let refusal = validate_mv_storage_schema(&schema, "ice.db.t").unwrap_err();
+        assert_eq!(refusal.kind(), ConnectorErrorKind::Unsupported);
+        assert!(
+            refusal
+                .to_string()
+                .contains(&format!("column payload{suffix}"))
+        );
+        assert!(
+            crate::commit::frozen_write::validate_equality_key_type(
+                &schema.field_by_id(1).unwrap().field_type
+            )
+            .is_err()
+        );
+        let result = validate_data_file_schema(&schema, 2, "ice.db.t");
+        if kind == "uuid" {
+            result.unwrap();
+            continue;
+        }
+        let error = result.expect_err("VARIANT requires v3");
         assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
         assert_eq!(
             error.message(),
             format!(
-                "Iceberg {kind} writes are not supported yet: table ice.db.t, column payload{suffix}"
+                "Iceberg VARIANT requires format-version 3: table ice.db.t, column payload{suffix}"
             )
         );
         assert_eq!(error.public_failure_detail(), Some(error.message()));
@@ -259,7 +278,7 @@ fn data_file_admission_checks_every_nested_logical_type() {
 }
 
 #[test]
-fn variant_and_uuid_reject_update_and_insert_only_merge_but_allow_delete() {
+fn data_file_types_are_independent_of_deletion_vectors() {
     use crate::iceberg::spec::{NestedField, PrimitiveType, Type, VariantType};
     use novarocks_connector_api::connector::{
         ConnectorRowMutationIntent, ConnectorRowMutationStrategy,
@@ -280,10 +299,8 @@ fn variant_and_uuid_reject_update_and_insert_only_merge_but_allow_delete() {
                 effects: vec![ConnectorRowMutationEffect::Insert],
             },
         ] {
-            let error = row_mutation_strategy_from_metadata(table.metadata(), &intent, "ice.db.t")
-                .unwrap_err();
-            assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-            assert!(error.message().contains("column payload"), "{error}");
+            let result = row_mutation_strategy_from_metadata(table.metadata(), &intent, "ice.db.t");
+            assert_eq!(result.unwrap(), ConnectorRowMutationStrategy::MergeOnRead);
         }
         assert_eq!(
             row_mutation_strategy_from_metadata(

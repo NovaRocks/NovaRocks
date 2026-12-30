@@ -235,7 +235,6 @@ mod weighted_comparison_tests;
 mod depth_profile_tests;
 
 pub mod arrow_logical_type;
-pub mod variant;
 
 #[cfg(test)]
 mod carrier_coercion_tests;

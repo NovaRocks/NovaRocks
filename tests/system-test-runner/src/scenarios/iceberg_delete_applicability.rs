@@ -24,7 +24,7 @@ use super::connector::{
 use super::mv_uea7::{
     install_role_local_catalogs, require_preconfigured_catalog, role_local_rest_catalog,
 };
-use crate::actors::sql::{SqlSession, StatementResult, TrinoValue};
+use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
 use anyhow::{Context, Result, ensure};
@@ -344,6 +344,10 @@ impl Scenario for IcebergDeleteApplicability {
         declaration.owned_inputs.extend(delete_producer_inputs());
         declaration.owned_inputs.extend([
             OwnedInput {
+                path: "tests/system-test-runner/src/scenarios/iceberg_delete_oracle.rs".into(),
+                kind: InputKind::Container,
+            },
+            OwnedInput {
                 path: "tests/sql/fixtures/iceberg-delete-applicability/avro.scala".into(),
                 kind: InputKind::Container,
             },
@@ -457,6 +461,11 @@ impl Scenario for IcebergDeleteApplicability {
         let mut connection =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
         require_preconfigured_catalog(&mut connection, CATALOG, context.deadline())?;
+        ensure!(
+            closure_summary.invalid_float_keys.len() == 2,
+            "expected two verified invalid equality descriptors"
+        );
+        let mut rejected = Vec::new();
         let mut observations = Vec::new();
         for case in input.corpus.value["cases"]
             .as_array()
@@ -465,6 +474,28 @@ impl Scenario for IcebergDeleteApplicability {
             let table = table_name(case["table"].as_str().context("case table missing")?)?;
             let snapshot = case["snapshot"].as_i64().context("snapshot missing")?;
             let query = format!("SELECT id,p,value FROM {table} FOR VERSION AS OF {snapshot}");
+            let label = case["case"].as_str().context("missing case name")?;
+            if closure_summary.invalid_float_keys.contains(label) {
+                let failure = connection
+                    .execute(&query)
+                    .expect_err("invalid floating equality key");
+                let StatementFailure::Trino(error) = &failure else {
+                    anyhow::bail!("{label}: {failure}")
+                };
+                ensure!(
+                    error.error_name == "GENERIC_USER_ERROR"
+                        && error.error_type == "USER_ERROR"
+                        && error
+                            .message
+                            .contains(super::iceberg_delete_oracle::FLOAT_KEY_DIAGNOSTIC),
+                    "{label}: {error:?}"
+                );
+                rejected.push(
+                    json!({"case":label,"snapshot":snapshot,"metadata":case["metadata"],
+                    "java_row_read":case["java_row_read"],"sql_error":error}),
+                );
+                continue;
+            }
             let mut actual = read_row_bag(&connection.execute(&query)?)?;
             let mut expected = row_bag(case)?;
             actual.sort();
@@ -476,6 +507,10 @@ impl Scenario for IcebergDeleteApplicability {
             );
             observations.push(json!({"case":case["case"],"snapshot":snapshot,"metadata":case["metadata"],"row_bag":actual}));
         }
+        ensure!(
+            rejected.len() == 2 && observations.len() == 21,
+            "incomplete delete corpus observations"
+        );
         await_resource_convergence(context, &baseline, "delete applicability reads")?;
         let events = input.proxy.take_event_log()?.into_iter().map(|e| json!({"kind":format!("{:?}",e.kind),"request_id":e.request_id,"connection_id":e.connection_id,"elapsed_ms":e.elapsed_millis,"method":e.method.as_str(),"object_id":e.object_id,"range":e.range,"bytes":e.bytes})).collect::<Vec<_>>();
         ensure!(
@@ -488,10 +523,10 @@ impl Scenario for IcebergDeleteApplicability {
                 "corpus_receipt": input.corpus.path, "corpus_sha256": input.corpus.sha256,
                 "anomaly_receipt": input.anomaly.path, "anomaly_sha256": input.anomaly.sha256,
                 "closure_oracle": closure_summary, "anomaly_closure_oracle": anomaly_closure_summary,
-                "observations": observations, "resource_converged": true, "object_reads": events,
+                "observations": observations, "invalid_float_key_rejections": rejected, "resource_converged": true, "object_reads": events,
             }))?,
         )?;
-        context.action("verified 23 independently generated delete row bags with object-range and resource-exit evidence");
+        context.action("verified 21 delete row bags and two invalid floating equality keys with object-range and resource-exit evidence");
         Ok(())
     }
 

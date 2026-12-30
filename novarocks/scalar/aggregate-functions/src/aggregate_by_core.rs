@@ -71,6 +71,8 @@ impl<A: ScalarStateAllocator> ByState<A> {
         value: Option<TrackedAggScalarValue<A>>,
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<bool, KernelFailure> {
+        // A repeated (value, key) ties the earlier key. It can never improve
+        // on the best key so far, even if the first winner has a NULL value.
         let should_update = match self.key.as_ref() {
             None => true,
             Some(current) => {

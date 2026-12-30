@@ -21,13 +21,15 @@ use crate::catalog::publication::{EVIDENCE_TIMEOUT, parse_publication_budget};
 
 use super::{
     ADD_FILES_ENABLED, ConnectorMaintenanceDuration, EXPIRE_SNAPSHOTS_MIN_RETENTION,
-    INCREMENTAL_REFRESH_ENABLED, INCREMENTAL_REFRESH_SESSION_PROPERTY, IcebergCatalogConfiguration,
+    EXTENDED_STATISTICS_COLLECT_ON_WRITE, INCREMENTAL_REFRESH_ENABLED,
+    INCREMENTAL_REFRESH_SESSION_PROPERTY, IcebergCatalogConfiguration,
     IcebergCatalogMaintenanceConfig, IcebergCatalogManifestReadConfig, IcebergCatalogReadConfig,
     IcebergCatalogWriteConfig, IcebergDeploymentText, MAX_PARTITIONS_PER_WRITER,
     PARQUET_MAX_READ_BLOCK_ROW_COUNT, PARQUET_MAX_READ_BLOCK_SIZE, PLANNING_THREADS,
-    REFRESH_MAX_SNAPSHOTS, REFRESH_SNAPSHOT_RETENTION, REMOVE_ORPHAN_FILES_MIN_RETENTION,
-    REST_VIEW_ENDPOINTS_ENABLED_PROPERTY, REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY,
-    SPLIT_MANAGER_THREADS, TARGET_MAX_FILE_SIZE, parse_catalog_parquet_read_rows, parse_file_size,
+    REFRESH_MAX_SNAPSHOTS, REFRESH_SNAPSHOT_RETENTION, REGISTER_TABLE_ENABLED,
+    REMOVE_ORPHAN_FILES_MIN_RETENTION, REST_VIEW_ENDPOINTS_ENABLED_PROPERTY,
+    REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY, SPLIT_MANAGER_THREADS, TABLE_STATISTICS_ENABLED,
+    TARGET_MAX_FILE_SIZE, parse_catalog_parquet_read_rows, parse_file_size,
     parse_max_partitions_per_writer, parse_parquet_read_block_size, parse_refresh_max,
     parse_refresh_retention, parse_thread_count,
 };
@@ -41,6 +43,7 @@ pub struct IcebergCatalogDeploymentSettings<'a> {
     pub metadata_parallelism: Option<&'a str>,
     pub planning_threads: Option<&'a str>,
     pub split_manager_threads: Option<&'a str>,
+    pub register_table_enabled: Option<&'a str>,
     pub add_files_enabled: Option<&'a str>,
     pub refresh_snapshot_retention: Option<&'a str>,
     pub refresh_max_snapshots_to_expire: Option<&'a str>,
@@ -48,6 +51,8 @@ pub struct IcebergCatalogDeploymentSettings<'a> {
     pub remove_orphan_files_min_retention: Option<&'a str>,
     pub parquet_max_read_block_row_count: Option<&'a str>,
     pub parquet_max_read_block_size: Option<&'a str>,
+    pub statistics_enabled: Option<&'a str>,
+    pub collect_extended_statistics_on_write: Option<&'a str>,
     pub incremental_refresh_enabled: Option<IcebergDeploymentText<'a>>,
     pub private_session_defaults: &'a [(&'static str, &'static str)],
     pub publication_evidence_timeout: Option<&'a str>,
@@ -157,6 +162,12 @@ impl IcebergCatalogConfiguration {
                 ConnectorMaintenanceDuration::parse,
             )?,
         };
+        let register_table_enabled = apply(
+            REGISTER_TABLE_ENABLED,
+            settings.register_table_enabled,
+            self.register_table_enabled,
+            |value| novarocks_config_value::parse_boolean(value).ok(),
+        )?;
         let add_files_enabled = apply(
             ADD_FILES_ENABLED,
             settings.add_files_enabled,
@@ -164,6 +175,18 @@ impl IcebergCatalogConfiguration {
             |value| value.parse::<bool>().ok(),
         )?;
         let mut session = self.session.clone();
+        session.statistics_enabled = apply(
+            TABLE_STATISTICS_ENABLED,
+            settings.statistics_enabled,
+            session.statistics_enabled,
+            |value| novarocks_config_value::parse_boolean(value).ok(),
+        )?;
+        session.collect_extended_statistics_on_write = apply(
+            EXTENDED_STATISTICS_COLLECT_ON_WRITE,
+            settings.collect_extended_statistics_on_write,
+            session.collect_extended_statistics_on_write,
+            |value| novarocks_config_value::parse_boolean(value).ok(),
+        )?;
         session.incremental_refresh_enabled = apply(
             INCREMENTAL_REFRESH_ENABLED,
             settings
@@ -246,7 +269,13 @@ impl IcebergCatalogConfiguration {
             (TARGET_MAX_FILE_SIZE, settings.target_max_file_size),
             (PLANNING_THREADS, settings.planning_threads),
             (SPLIT_MANAGER_THREADS, settings.split_manager_threads),
+            (REGISTER_TABLE_ENABLED, settings.register_table_enabled),
             (ADD_FILES_ENABLED, settings.add_files_enabled),
+            (TABLE_STATISTICS_ENABLED, settings.statistics_enabled),
+            (
+                EXTENDED_STATISTICS_COLLECT_ON_WRITE,
+                settings.collect_extended_statistics_on_write,
+            ),
             (
                 REFRESH_SNAPSHOT_RETENTION,
                 settings.refresh_snapshot_retention,
@@ -289,6 +318,7 @@ impl IcebergCatalogConfiguration {
         self.read = read;
         self.manifest_reads = manifest_reads;
         self.maintenance = maintenance;
+        self.register_table_enabled = register_table_enabled;
         self.add_files_enabled = add_files_enabled;
         self.session = session;
         Ok(())
@@ -321,6 +351,42 @@ mod tests {
             None,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn statistics_defaults_are_independent_and_scoped_to_this_catalog() {
+        use novarocks_connector_api::connector::{
+            ConnectorSessionDefault as D, ConnectorSessionDefaultValue as V,
+        };
+        let mut config = catalog();
+        assert!(
+            config.session.statistics_enabled
+                && config.session.collect_extended_statistics_on_write
+        );
+        config
+            .apply_deployment_settings(IcebergCatalogDeploymentSettings {
+                statistics_enabled: Some("false"),
+                collect_extended_statistics_on_write: Some("true"),
+                private_session_defaults: &[(TABLE_STATISTICS_ENABLED, "statistics_enabled")],
+                ..Default::default()
+            })
+            .unwrap();
+        let defaults = config.session_defaults();
+        assert_eq!(
+            defaults["statistics_enabled"],
+            D::Private(V::Boolean(false))
+        );
+        assert_eq!(
+            defaults["collect_extended_statistics_on_write"],
+            D::Public(V::Boolean(true))
+        );
+        assert!(
+            !config
+                .properties
+                .iter()
+                .any(|(name, _)| name == TABLE_STATISTICS_ENABLED)
+        );
+        assert!(catalog().session.statistics_enabled);
     }
 
     #[test]

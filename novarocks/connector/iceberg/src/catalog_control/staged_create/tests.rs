@@ -573,7 +573,7 @@ fn schema_nesting_refuses_sync_and_async_ctas_before_any_request() {
 }
 
 #[test]
-fn variant_and_json_columns_and_shredding_properties_refuse_ctas_before_any_request() {
+fn json_columns_and_shredding_properties_refuse_ctas_before_any_request() {
     use crate::rest_protocol::test_server::{Script, TestServer};
     use novarocks_connector_types::{ConnectorDataType, ConnectorStructField};
 
@@ -603,12 +603,11 @@ fn variant_and_json_columns_and_shredding_properties_refuse_ctas_before_any_requ
     .unwrap();
     let nested = ConnectorDataType::Struct(vec![ConnectorStructField {
         name: Arc::from("leaf"),
-        data_type: ConnectorDataType::Array(Box::new(ConnectorDataType::Variant)),
+        data_type: ConnectorDataType::Array(Box::new(ConnectorDataType::Json)),
         nullable: true,
     }]);
     let adapter = adapter_for(Arc::new(runtime));
     for (data_type, properties, diagnostic) in [
-        (ConnectorDataType::Variant, Vec::new(), "column payload"),
         (nested, Vec::new(), "column payload.leaf.element"),
         (
             ConnectorDataType::Json,
@@ -626,7 +625,7 @@ fn variant_and_json_columns_and_shredding_properties_refuse_ctas_before_any_requ
                 Box::new(ConnectorDataType::Variant),
             ),
             Vec::new(),
-            "Iceberg Variant writes are not supported yet: table db.t, column payload.value",
+            "Iceberg JSON writes are not supported yet: table db.t, column payload.key",
         ),
         (
             ConnectorDataType::Int,

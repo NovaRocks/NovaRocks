@@ -79,7 +79,7 @@ fn equality_delete_reader_ignores_bad_arrow_hint_and_binds_real_ids() {
             &fields,
             &access,
             &context,
-            crate::file_reader::default_reader_sizing(),
+            crate::file_reader::default_reader_sizing().into(),
             |batch| {
                 rows += batch.num_rows();
                 keys.extend(bound_equality_keys(&batch, &fields).unwrap());
@@ -250,7 +250,7 @@ fn uuid_decimal_and_time_keys_respect_bound_physical_semantics() {
     let b = batch(vec![
         (1, Arc::new(uuid)),
         (2, Arc::new(decimal)),
-        (3, Arc::new(TimestampMillisecondArray::from(vec![123]))),
+        (3, Arc::new(TimestampMicrosecondArray::from(vec![123_000]))),
     ]);
     let g = group(
         &[1, 2, 3],
@@ -292,6 +292,15 @@ fn uuid_decimal_and_time_keys_respect_bound_physical_semantics() {
         )
         .is_err()
     );
+    assert!(matches!(
+        canonical_equality_value(
+            &TimestampMillisecondArray::from(vec![123]),
+            0,
+            &PrimitiveType::Timestamp
+        )
+        .unwrap(),
+        EqualityPart::Long(123_000)
+    ));
     let precision_loss = batch(vec![(
         3,
         Arc::new(TimestampNanosecondArray::from(vec![1001])),

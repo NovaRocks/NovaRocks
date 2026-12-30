@@ -3993,6 +3993,7 @@ dependencies = [
  "novarocks-test-support",
  "percent-encoding",
  "prost 0.13.5",
+ "quick-xml 0.42.0",
  "rcgen",
  "reqwest",
  "rustls",
@@ -4158,6 +4159,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -4661,6 +4663,7 @@ dependencies = [
  "anyhow",
  "apache-avro",
  "arrow",
+ "arrow-schema",
  "async-trait",
  "aws-credential-types",
  "aws-sdk-glue",
@@ -5635,6 +5638,7 @@ dependencies = [
  "arrow-schema",
  "base64 0.22.1",
  "bytes",
+ "flate2",
  "h2",
  "http",
  "ldap3",
@@ -5681,6 +5685,7 @@ dependencies = [
  "toml",
  "tonic",
  "uuid",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -5959,6 +5964,7 @@ dependencies = [
  "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-scalar-types",
+ "novarocks-value-arrays",
  "rand 0.8.8",
 ]
 

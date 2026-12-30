@@ -55,28 +55,6 @@ pub(crate) fn validate_name_mapping_carrier(mapping: &str) -> Result<(), Connect
     Ok(())
 }
 
-fn nested_variant_path(data_type: &crate::iceberg::spec::Type, path: &str) -> Option<String> {
-    use crate::iceberg::spec::Type;
-    fn visit(data_type: &Type, path: String) -> Option<String> {
-        match data_type {
-            Type::Variant(_) => Some(path),
-            Type::Struct(fields) => fields
-                .fields()
-                .iter()
-                .find_map(|field| visit(&field.field_type, format!("{path}.{}", field.name))),
-            Type::List(list) => visit(&list.element_field.field_type, format!("{path}.element")),
-            Type::Map(map) => visit(&map.key_field.field_type, format!("{path}.key"))
-                .or_else(|| visit(&map.value_field.field_type, format!("{path}.value"))),
-            Type::Primitive(_) => None,
-        }
-    }
-    if matches!(data_type, Type::Variant(_)) {
-        None
-    } else {
-        visit(data_type, path.to_owned())
-    }
-}
-
 /// Maximum number of storage properties carried on a table handle.
 pub const MAX_STORAGE_PROPERTIES: usize = 4096;
 
@@ -1023,18 +1001,6 @@ impl IcebergTableHandle {
         let mut handle = self.clone();
         handle.projected_columns = assignments.projected_column_set();
         for column in &handle.projected_columns {
-            let base_type =
-                super::column_handle::parse_type(column.base_type_json(), "base_type_json")?;
-            if let Some(path) =
-                nested_variant_path(&base_type, column.base_column_identity().name())
-            {
-                return Err(ConnectorError::new(
-                    ConnectorErrorKind::Unsupported,
-                    format!(
-                        "reading Iceberg Variant nested inside STRUCT, LIST or MAP is not supported: column {path}"
-                    ),
-                ));
-            }
             if column.scalar_integer_domain()
                 != handle
                     .scalar_integer_domains
@@ -1557,7 +1523,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn projection_rejects_only_selected_bases_with_nested_variant() {
+    fn projection_keeps_nested_variant_in_the_selected_base() {
         use crate::iceberg::spec::{
             ListType, MapType, NestedField, PrimitiveType, StructType, Type, VariantType,
         };
@@ -1611,20 +1577,9 @@ pub(super) mod tests {
                 ])
                 .unwrap(),
             );
-            let error = match result {
-                Err(error) => error,
-                Ok(_) => panic!("nested Variant must refuse projection"),
-            };
-            assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-            assert!(
-                error.message().contains(&format!("column payload{suffix}")),
-                "{error}"
-            );
+            let projection = result.unwrap_or_else(|error| panic!("payload{suffix}: {error}"));
+            assert_eq!(projection.projections().len(), 1);
         }
-        assert_eq!(
-            nested_variant_path(&Type::Variant(VariantType), "top"),
-            None
-        );
     }
 
     #[test]

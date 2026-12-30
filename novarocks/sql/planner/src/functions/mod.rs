@@ -684,7 +684,28 @@ pub(crate) fn select_sql_aggregate(
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
     if window {
-        catalog.select_window_aggregate(name, request, control)
+        let binding = catalog.select_window_aggregate(name, request, control)?;
+        if distinct {
+            use novarocks_functions::AggregateSemantics::{Max, MaxBy, Min, MinBy};
+            use novarocks_scalar_types::{CompilePhase, is_orderable_observed};
+            // An orderable key belongs to the public signature. Resolve it
+            // before function ORDER BY, unlike payload comparability.
+            let key = match binding.aggregate_semantics() {
+                Some(Min | Max) => Some(0),
+                Some(MinBy | MaxBy) => Some(1),
+                _ => None,
+            };
+            if let Some(index) = key
+                && let Some(FunctionArgumentType::Value(value)) =
+                    binding.selected.argument_types.get(index)
+                && !is_orderable_observed(value.value_type(), |_| {
+                    control.checkpoint(CompilePhase::FunctionSpecialization, 1)
+                })?
+            {
+                return Err(FunctionBindingError::NoMatchingOverload);
+            }
+        }
+        Ok(binding)
     } else if distinct {
         catalog.resolve_distinct_aggregate(name, request, control)
     } else {

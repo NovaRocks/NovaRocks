@@ -156,6 +156,7 @@ fn retained_order_uses_the_declared_signedness_of_fixed_bytes() {
     for (domain, ranks) in [
         (ValueLogicalType::LargeInt, [0, 1, 2, 3]),
         (ValueLogicalType::Uuid, [2, 3, 0, 1]),
+        (ValueLogicalType::IpAddress, [2, 3, 0, 1]),
         (ValueLogicalType::Physical, [2, 3, 0, 1]),
     ] {
         let declaration =
@@ -600,7 +601,11 @@ fn byte_profiles_and_nonzero_constant_compact_slice_addresses_are_independent() 
         )
         .unwrap(),
     );
-    for logical in [ValueLogicalType::LargeInt, ValueLogicalType::Uuid] {
+    for logical in [
+        ValueLogicalType::LargeInt,
+        ValueLogicalType::Uuid,
+        ValueLogicalType::IpAddress,
+    ] {
         let source =
             FunctionValueType::try_with_logical_type(DataType::FixedSizeBinary(16), true, logical)
                 .unwrap();

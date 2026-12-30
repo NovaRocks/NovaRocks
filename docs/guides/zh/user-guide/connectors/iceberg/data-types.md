@@ -87,17 +87,16 @@ FROM lake.demo_shop.events;
 | decimal(p,s) → DECIMAL(p,s) | 精度最多 38，指定相同小数位 | 先 CAST 到目标类型并比较原值，留意进位溢出。跨精度演练见[字段演进](schema-evolution.md#新旧文件同读) |
 | time、timestamp → 微秒时间，timestamptz → 带时区的时刻 | TIME(6)、TIMESTAMP(6)，按需带时区的时间戳 | 分别对照钟面和 UTC 时刻。纳秒时间戳另按上节核对版本与尾数 |
 | binary、fixed[N] → 二进制值 | VARBINARY 建变长列 | 外部定长列须保留原宽度。用 `length` 查字节数，`to_hex` 查内容。长度不符会拒绝，不做截断或补零 |
-| uuid → UUID | 不支持创建 | 不能拿 UUID 表达式的成功转换推断普通数据写入可用 |
-| variant → 顶层 VARIANT | 不支持新建或新增列 | 不写出 Variant 数据文件。外部读取另查[统计限制](variant.md#manifest-统计限制) |
+| uuid → UUID | UUID | 用 UUID 字面量写入。Parquet 保留 UUID 逻辑注解 |
+| variant → VARIANT | V3 的 VARIANT | 支持顶层列、ROW 字段、数组元素和 MAP 值。外部读取另查[统计限制](variant.md#manifest-统计限制) |
 | struct、list、map → ROW、ARRAY、MAP | 按字段、元素、键值指定类型 | 区分父结构为空、子字段为空和空集合。不可空的可达字段仍需非空，参见[写入约束](dml.md#赋值类型与必填约束)和[改键值类型](schema-evolution.md#改变映射的键和值) |
 
-外部列的依据是仓库中的 [定长写入样本](../../../../../../tests/sql/correctness/iceberg-compatibility/sql/spark_fixed_width_writes.sql)和 [UUID 拒绝样本](../../../../../../tests/sql/correctness/iceberg-compatibility/sql/java_uuid_write_rejected.sql)。[样本配方](../../../../../../tests/sql/fixtures/iceberg-variant/README.md)使用 Spark 3.5 系列和 Iceberg Java 1.11.0。核实实际写入方版本和原表声明后再比较，这些文件无法通过把示例列改名为 VARBINARY 来重建。
+外部列的依据是仓库中的 [定长写入样本](../../../../../../tests/sql/correctness/iceberg-compatibility/sql/spark_fixed_width_writes.sql)和 [UUID 读写样本](../../../../../../tests/sql/correctness/iceberg-compatibility/sql/java_uuid_write.sql)。[样本配方](../../../../../../tests/sql/fixtures/iceberg-variant/README.md)使用 Spark 3.5 系列和 Iceberg Java 1.11.0。核实实际写入方版本和原表声明后再比较，这些文件无法通过把示例列改名为 VARBINARY 来重建。
 
 ## 外部列和建表限制
 
-- 外部 `uuid` 列可以读取。SQL 表达式支持 `CAST(... AS UUID)` 和 `uuid()`，但 Iceberg 建 UUID 列会被拒绝。不要自行改成 16 字节写回。外部定长 `fixed[N]` 与 uuid 有不同的类型标记，`FIXED(N)` 也不能用作 SQL 建表语法。
-- 目标表任意层级含 uuid 时，INSERT、UPDATE、MERGE 和需要重写数据的 OPTIMIZE 会受限。位置删除、删除向量、TRUNCATE 和已有文件登记分别按各自的条件判断。
-- [VARIANT](variant.md) 支持外部表的顶层投影。嵌套、写入与 manifest 统计有额外限制。没有通用的 UNKNOWN、GEOMETRY 或 GEOGRAPHY 建表及查询函数支持，迁移前要在源端选择可读表示并保留原始语义。
+- UUID 可以直接声明、写入和读回，也可以用在 ROW、ARRAY 和 MAP 的值中。V3 支持 UUID 字面量作为列默认值。外部定长 `fixed[16]` 没有 UUID 逻辑注解，仍按二进制读取。`FIXED(N)` 不能用作 SQL 建表语法。
+- [VARIANT](variant.md) 需要显式指定 V3。写出时保留每个值的类型。没有通用的 UNKNOWN、GEOMETRY 或 GEOGRAPHY 建表及查询函数支持，迁移前要在源端选择可读表示并保留原始语义。
 - [默认值](default-values.md)是列定义的一部分。新增带默认值的列时，用旧文件和新写入各验证一次。
 
 确认对象归本次实验所有后清理。

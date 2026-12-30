@@ -17,7 +17,6 @@
 | [`max_previous_versions`](table-properties.md#max_previous_versions) | 公开 | `INTEGER` | `NULL` |
 | [`parquet_writer_row_group_size`](table-properties.md#parquet_writer_row_group_size) | 公开 | `VARCHAR` | `NULL` |
 | [`partitioning`](table-properties.md#partitioning) | 公开 | `ARRAY(VARCHAR)` | `ARRAY[]` |
-| [`statistics_collect_on_write`](table-properties.md#statistics_collect_on_write) | 公开 | `BOOLEAN` | `NULL` |
 | [`target_max_file_size`](table-properties.md#target_max_file_size) | 公开 | `VARCHAR` | `NULL` |
 | [`sorted_by`](table-properties.md#sorted_by) | 受限 | — | — |
 | [`compression_codec`](table-properties.md#compression_codec) | 受限 | — | — |

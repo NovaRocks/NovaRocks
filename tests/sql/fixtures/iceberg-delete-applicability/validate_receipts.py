@@ -245,6 +245,148 @@ def validate_large_reads(records: list, mode: str, artifacts: list) -> dict:
     return cases
 
 
+def validate_orc_deletes(records: list, artifacts: list) -> dict:
+    position = {f"v{v}_{layout}" for v in (2, 3) for layout in ("full", "partial", "absent")}
+    position.add("v3_stored")
+    same = {"same_position", "same_equality"}
+    timestamp = {"bounded", "unbounded"}
+    binary = {"key_b": (2, "binary"), "key_f": (3, "fixed[16]"), "key_u": (4, "uuid")}
+    labels = position | same | timestamp | binary.keys() | {"composite", "bad_key"}
+    phases = {label: (["original", "position_only", "final"] if label in position else
+                      ["final"] if label in same else ["original", "final"]) for label in labels}
+    rows = [r for r in records if r["record"] == "orc-deletes"]
+    observed = {(r["case"], r["phase"]): r for r in rows}
+    if len(rows) != len(observed) or observed.keys() != {(k, p) for k in labels for p in phases[k]}:
+        raise ValueError("Incomplete ORC delete snapshot matrix")
+    sources = {a["path"]: a for a in artifacts}
+    # These hashes bind the physical stripe directories, not the manifest hints.
+    orders = "d7a8b46e2cade2024c9cb9cd6ce19f07874f01fe96f711f9f17322805b6247c0"
+    stored = "1c2dc35bbaad8921762417ad6798fc0c04c04560bf5c0a10fe5e02f4955cf651"
+    day = "118d2ca48cc123bc42b3a2a366066a171aedad56f12e7dae44d73ea45a0a87b1"
+    keys = "ebcb733d0ddcb5ded1283ec4c69a577adcc415e053b3345b60f4c3987656466f"
+    result = {}
+    for label in sorted(labels):
+        result[label] = {}
+        previous = None
+        for phase in phases[label]:
+            entry = observed[label, phase]
+            result[label][phase] = entry
+            context = f"{label}/{phase}"
+            if (not entry["snapshot"] or entry["manifest_list"] not in sources
+                    or entry["metadata"] not in sources):
+                raise ValueError(f"{context}: missing exported snapshot")
+            data, pos, eq = [], [], []
+            for row in entry["files"]:
+                f = row["file"]
+                if (row["manifest"] not in sources or sources[f["path"]]["size"] != f["file_size"]
+                        or not 0 < f["data_sequence"] <= entry["sequence"]):
+                    raise ValueError(f"{context}: invalid live file")
+                {"DATA": data, "POSITION_DELETES": pos, "EQUALITY_DELETES": eq}[f["content"]].append(row)
+            if previous:
+                old = {r["file"]["path"] for r in previous["files"]}
+                if entry["parent"] != previous["snapshot"] or not old <= {r["file"]["path"] for r in entry["files"]}:
+                    raise ValueError(f"{context}: the previous snapshot's files must still be live")
+            previous = entry
+            want_pos = label in position and phase != "original" or label == "same_position"
+            want_eq = phase == "final" and label != "same_position"
+            count = 3 if label in same else 2 if label in position or label == "composite" else 1
+            if (len(data), len(pos), len(eq)) != (count, int(want_pos), int(want_eq)):
+                raise ValueError(f"{context}: wrong data/position/equality file counts")
+            orc, = (r for r in data if r["file"]["format"] == "ORC")
+            o = orc["file"]
+            digest = (stored if label == "v3_stored" else day if label in timestamp else
+                      keys if label in binary else orders)
+            if (sources[o["path"]]["sha256"] != digest or o["record_count"] != (1 if digest == day else 4)
+                    or any(r["file"]["format"] != "PARQUET" or r["file"]["record_count"] != 1
+                           for r in data if r != orc)):
+                raise ValueError(f"{context}: unexpected physical inputs")
+            inputs = entry["inputs"]
+            if digest in (orders, stored):
+                directory = [(3, 2), (513 if digest == stored else 411, 2)]
+                entry["physical_stripes"] = directory
+                offsets = [offset for offset, _ in directory]
+                expected = [] if label.endswith("_absent") else offsets[1:] if label.endswith("_partial") else offsets
+                if (orc["offsets"] or []) != expected:
+                    raise ValueError(f"{context}: incorrect split hints")
+            if label in same:
+                if (sorted(r["p"] for r in data if r != orc) != [1, 2]
+                        or any(r["file"]["data_sequence"] != 1 for r in data if r != orc)
+                        or o["data_sequence"] != 2):
+                    raise ValueError(f"{context}: missing old rows in both partitions")
+            if label in position:
+                v3 = label.startswith("v3")
+                if o["data_sequence"] != (2 if v3 else 1) or orc["p"] != 1 or inputs["target"] != o["path"]:
+                    raise ValueError(f"{context}: wrong target")
+                if v3 and (orc["first_row_id"] != 1000 or orc["manifest_first_row_id"] != 1000):
+                    raise ValueError(f"{context}: missing original row identity")
+                visible = {"original": [0, 1, 2, 3], "position_only": [0, 1, 3], "final": [0, 3]}[phase]
+                entry["expected_orc_rows"] = [
+                    {"order_id": i + 11, "pos": i,
+                     "row_id": (900 if digest == stored and i == 3 else 1000 + i) if v3 else None,
+                     "updated": (1 if digest == stored and i == 3 else 2) if v3 else None}
+                    for i in visible]
+            if pos:
+                d = pos[0]["file"]
+                if (d["partition"] != o["partition"] or d["record_count"] != 1
+                        or d["data_sequence"] != (2 if label in same else 4 if label.startswith("v3") else 3)
+                        or inputs["target"] != o["path"] or inputs["position"] != 2):
+                    raise ValueError(f"{context}: wrong position scope")
+                if label.startswith("v3"):
+                    if (d["format"] != "PUFFIN" or d["referenced_data_file"] != o["path"]
+                            or d["content_offset"] < 4 or d["content_size"] <= 0
+                            or d["content_offset"] + d["content_size"] > d["file_size"]
+                            or pos[0]["dv_positions"] != [2]):
+                        raise ValueError(f"{context}: wrong deletion vector")
+                else:
+                    for bound in ("lower_bounds_base64", "upper_bounds_base64"):
+                        if (d["format"] != "PARQUET" or base64.b64decode(d[bound]["2147483546"]).decode() != o["path"]
+                                or base64.b64decode(d[bound]["2147483545"]) != (2).to_bytes(8, "little")):
+                            raise ValueError(f"{context}: wrong Parquet path or position")
+            if not eq:
+                continue
+            d = eq[0]["file"]
+            expected = {3: "int"}
+            if label in timestamp:
+                expected = {2: "timestamp"}
+                if inputs != {"seconds_from_2015": -1420070400, "nanos": 1000, "key_us": 1}:
+                    raise ValueError(f"{context}: wrong physical timestamp")
+                for file, micros in ((o, -999999 if label == "bounded" else None), (d, 1)):
+                    if file["null_value_counts"]["2"] != 0:
+                        raise ValueError(f"{context}: missing zero-null proof")
+                    for bound in ("lower_bounds_base64", "upper_bounds_base64"):
+                        raw = (file[bound] or {}).get("2")
+                        if ((raw is None) != (micros is None)
+                                or raw is not None and base64.b64decode(raw) != micros.to_bytes(8, "little", signed=True)):
+                            raise ValueError(f"{context}: wrong timestamp bound")
+            elif label in binary:
+                field_id, key_type = binary[label]
+                expected = {field_id: key_type}
+                if (inputs["encoding"] != "DIRECT" or inputs["hits"] != [11, 13, 14]
+                        or base64.b64decode(inputs["bytes"]) != bytes(range(128, 144))):
+                    raise ValueError(f"{context}: wrong binary input")
+            elif label == "composite":
+                expected = {3: "int", 17: "long"}
+                rows_in = inputs["rows"]
+                if (entry["spec"]["fields"] or len(inputs["keys"]) != 4
+                        or any(([c, a] in inputs["keys"]) != hit for _, _, c, a, hit in rows_in)
+                        or [a for _, region, _, a, hit in rows_in if not hit and region == "CN"] != [1300, 1400]):
+                    raise ValueError("Invalid global composite key witnesses")
+            elif label == "bad_key":
+                expected = {4: "double"}
+            else:
+                for bound in ("lower_bounds_base64", "upper_bounds_base64"):
+                    key = 101 if label == "same_equality" else 102
+                    if base64.b64decode(d[bound]["3"]) != key.to_bytes(4, "little"):
+                        raise ValueError(f"{context}: wrong customer key")
+            types = {f["id"]: f["type"] for f in entry["schema"]["fields"]}
+            if (d["format"] != "PARQUET" or d["record_count"] != (4 if label == "composite" else 1)
+                    or d["equality_ids"] != list(expected) or any(types[k] != v for k, v in expected.items())
+                    or d["data_sequence"] != entry["sequence"] or d["partition"] != o["partition"]
+                    or (d["data_sequence"] == o["data_sequence"]) != (label == "same_equality")):
+                raise ValueError(f"{context}: wrong key, sequence or partition")
+    return result
+
+
 def validate_orc_nested(records: list, artifacts: list) -> dict:
     rows = [r for r in records if r["record"] == "orc-nested"]
     cases = {r["case"]: r for r in rows}
@@ -410,7 +552,7 @@ def validate(log: pathlib.Path, output: pathlib.Path, mode: str,
     if len(names) != len(set(names)):
         raise ValueError("Duplicate case names")
     expected = {f"same_commit_{kind}" for kind in ("position", "equality", "dv")}
-    if mode in LARGE_READ_GROUPS or mode in ("lineage", "manifest-pruning", "orc-scan", "orc-nested", "orc-scalars"):
+    if mode in LARGE_READ_GROUPS or mode in ("lineage", "manifest-pruning", "orc-scan", "orc-deletes", "orc-nested", "orc-scalars"):
         expected = set()
     elif mode == "mutation-seed":
         expected = {"materialization_seed"}
@@ -453,6 +595,8 @@ def validate(log: pathlib.Path, output: pathlib.Path, mode: str,
             if case[phase]["status"] == "error" and not case[phase].get("error", {}).get("class"):
                 raise ValueError(f"{case['case']}: missing exception identity")
         independent = case["independent_expected_rows"]
+        if mode == "corpus" and independent is None:
+            raise ValueError(f"{case['case']}: missing independent Java row proof")
         if independent is not None:
             if case["java_planFiles"]["status"] != "success" or case["java_row_read"]["status"] != "success":
                 raise ValueError(f"{case['case']}: compliant control failed")
@@ -463,6 +607,14 @@ def validate(log: pathlib.Path, output: pathlib.Path, mode: str,
             # A positive fixture must prove same-commit sequence semantics from
             # actual planned file facts, not merely use addRows/addDeletes calls.
             tasks = case["java_planFiles"]["tasks"]
+            if case["case"] in {"equality_nan_signed_zero", "equality_promoted_float", "equality_promoted_int"}:
+                key_type = "long" if case["case"] == "equality_promoted_int" else "double"
+                schema = {f["id"]: f["type"] for f in case["scan"]["scan_schema"]["fields"]}
+                keys = [d for task in tasks for d in task["deletes"]]
+                if (schema.get(4) != key_type or not keys
+                        or any(d["content"] != "EQUALITY_DELETES" or d["format"] != "PARQUET"
+                               or d["equality_ids"] != [4] for d in keys)):
+                    raise ValueError(f"{case['case']}: missing planned equality field 4 of type {key_type}")
             if case["case"] == "v1_sequence_zero":
                 if any(t["data"]["data_sequence"] != 0 or t["data"]["file_sequence"] != 0 for t in tasks):
                     raise ValueError("v1 files must inherit sequence zero")
@@ -520,6 +672,8 @@ def validate(log: pathlib.Path, output: pathlib.Path, mode: str,
                "artifacts": artifacts, "registrations": registrations, "endpoint_oracles": endpoints}
     if mode in LARGE_READ_GROUPS:
         receipt["large_reads"] = validate_large_reads(records, mode, artifacts)
+    if mode == "orc-deletes":
+        receipt["orc_deletes"] = validate_orc_deletes(records, artifacts)
     if mode == "orc-nested":
         receipt["orc_nested"] = validate_orc_nested(records, artifacts)
     if mode == "orc-scalars":
@@ -628,7 +782,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=pathlib.Path)
     parser.add_argument("--output", type=pathlib.Path, required=True)
-    parser.add_argument("--mode", choices=(*LARGE_READ_GROUPS, "orc-scan", "orc-nested", "orc-scalars", "positive", "anomalies", "corpus", "promotion", "projection", "manifest-pruning", "lineage",
+    parser.add_argument("--mode", choices=(*LARGE_READ_GROUPS, "orc-scan", "orc-deletes", "orc-nested", "orc-scalars", "positive", "anomalies", "corpus", "promotion", "projection", "manifest-pruning", "lineage",
                                            "mutation-seed", "mutation-check"), required=True)
     parser.add_argument("--lineage-phase", choices=LINEAGE_PHASES)
     parser.add_argument("--lineage-seed-receipt", type=pathlib.Path)

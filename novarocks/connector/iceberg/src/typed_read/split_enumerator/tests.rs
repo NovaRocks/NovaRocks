@@ -17,7 +17,7 @@
 
 // The shared planner views are private to the Iceberg split source.
 
-use novarocks_connector_api::connector::read_stack::SchemaTableName;
+use novarocks_connector_api::connector::read_stack::{ConnectorSplit, SchemaTableName};
 use novarocks_connector_types::ConnectorErrorKind;
 use novarocks_connector_types::{ConnectorValue, ConnectorValueType, Domain, ValueSet};
 
@@ -173,8 +173,13 @@ fn split_source_for(
     handle: &IcebergTableHandle,
     files: Vec<IcebergPlannedDataFile>,
 ) -> IcebergSplitEnumerator {
-    IcebergSplitEnumerator::try_new(handle, files, IcebergSplitEnumeratorOptions::default())
-        .expect("split source")
+    IcebergSplitEnumerator::try_new(
+        handle,
+        files,
+        IcebergSplitEnumeratorOptions::default(),
+        false,
+    )
+    .expect("split source")
 }
 
 fn all_splits(source: &mut IcebergSplitEnumerator, batch_size: usize) -> Vec<IcebergSplit> {
@@ -289,6 +294,7 @@ fn adjacent_offset_ranges_merge_only_under_an_explicit_session_override() {
             merge_adjacent_split_offsets: true,
             ..IcebergSplitEnumeratorOptions::default()
         },
+        false,
     )
     .expect("split source");
     assert_eq!(
@@ -350,14 +356,24 @@ fn any_delete_forces_ordinary_byte_range_splits() {
     let mut orc = planned(read.clone());
     orc.file_format = IcebergFileFormat::Orc;
     let count = handle_with(Some(100), BTreeSet::new()).with_static_manifest_pruning();
+    let mut partial = planned(read.clone());
+    partial.file_format = IcebergFileFormat::Orc;
+    partial.split_offsets = vec![150];
+    let mut partial = split_source_for(&count, vec![partial]);
+    let ranges = all_splits(&mut partial, 1);
+    assert_eq!(ranges.len(), 1);
+    assert_eq!((ranges[0].start(), ranges[0].length()), (0, 250));
+    assert_eq!(ranges[0].deletes().len(), 1);
     let mut source = split_source_for(&count, vec![orc]);
-    assert_eq!(
-        source
-            .next_batch(1, &DynamicFilterSnapshot::all_complete())
-            .unwrap_err()
-            .kind(),
-        ConnectorErrorKind::Unsupported
-    );
+    let ranges = all_splits(&mut source, 16);
+    assert_eq!(ranges.len(), 3);
+    for split in ranges {
+        assert_eq!(split.deletes().len(), 1);
+        assert_eq!(
+            split.deletes().iter().next().unwrap().unwrap().path(),
+            "p0.parquet"
+        );
+    }
     let file = planned(read);
 
     let mut source = split_source_for(&handle, vec![file]);
@@ -610,6 +626,7 @@ fn content_target_finishes_the_expanded_file_and_skips_unopened_files_on_empty_d
                 planned(read_file("b.parquet", 100, 10)),
             ],
             IcebergSplitEnumeratorOptions::default(),
+            false,
         )
         .unwrap();
         let first = source
@@ -712,6 +729,7 @@ fn ordinary_orc_offsets_cover_the_prefix_once_per_file_after_merging() {
                 merge_adjacent_split_offsets: merge,
                 ..Default::default()
             },
+            true,
         )
         .unwrap();
         let splits = all_splits(&mut enumerator, 1);
@@ -724,11 +742,11 @@ fn ordinary_orc_offsets_cover_the_prefix_once_per_file_after_merging() {
                     .collect::<Vec<_>>(),
                 expected
             );
-            assert!(
-                split
-                    .iter()
-                    .all(|s| s.file_format() == IcebergFileFormat::Orc)
-            );
+            for range in split {
+                assert_eq!(range.file_format(), IcebergFileFormat::Orc);
+                let key = expected_affinity(range.path(), range.start(), range.length());
+                assert_eq!(range.affinity_key(), Some(key.as_str()));
+            }
         }
     }
 }
@@ -938,6 +956,7 @@ fn the_target_split_size_falls_back_from_session_to_table_property_to_default() 
             session_max_split_size: Some(128),
             ..IcebergSplitEnumeratorOptions::default()
         },
+        false,
     )
     .expect("split source");
     assert_eq!(all_splits(&mut from_session, 8).len(), 1);
@@ -959,7 +978,8 @@ fn the_target_split_size_falls_back_from_session_to_table_property_to_default() 
         IcebergSplitEnumerator::try_new(
             &bad_handle,
             Vec::new(),
-            IcebergSplitEnumeratorOptions::default()
+            IcebergSplitEnumeratorOptions::default(),
+            false,
         )
         .is_err()
     );
@@ -1008,7 +1028,8 @@ fn a_split_source_rejects_another_read_observation() {
         IcebergSplitEnumerator::try_new(
             &handle,
             vec![planned(read)],
-            IcebergSplitEnumeratorOptions::default()
+            IcebergSplitEnumeratorOptions::default(),
+            false,
         )
         .is_err()
     );
@@ -1106,8 +1127,24 @@ fn endpoint_file(path: &str, deletes: Vec<IcebergReadDeleteFile>) -> IcebergPlan
 }
 
 fn window_source(
+    from_visible: Vec<IcebergPlannedDataFile>,
+    to_visible: Vec<IcebergPlannedDataFile>,
+    context: Option<&ConnectorRequestContext>,
+) -> Result<IcebergChangeWindowSplitEnumerator, ConnectorError> {
+    window_source_with_options(
+        from_visible,
+        to_visible,
+        IcebergSplitEnumeratorOptions::default(),
+        false,
+        context,
+    )
+}
+
+fn window_source_with_options(
     mut from_visible: Vec<IcebergPlannedDataFile>,
     mut to_visible: Vec<IcebergPlannedDataFile>,
+    options: IcebergSplitEnumeratorOptions,
+    disk_enabled: bool,
     context: Option<&ConnectorRequestContext>,
 ) -> Result<IcebergChangeWindowSplitEnumerator, ConnectorError> {
     use crate::delete_semantics::*;
@@ -1136,7 +1173,8 @@ fn window_source(
             to_visible: &to_visible,
         },
         &change_partition_types(),
-        IcebergSplitEnumeratorOptions::default(),
+        options,
+        disk_enabled,
         context,
     )
 }
@@ -1165,9 +1203,94 @@ fn emitted(plan: &[IcebergChangeSplit]) -> BTreeSet<(String, i8)> {
         .collect()
 }
 
+fn expected_affinity(path: &str, start: i64, length: i64) -> String {
+    let mut bytes = (path.len() as u64).to_be_bytes().to_vec();
+    bytes.extend_from_slice(path.as_bytes());
+    bytes.extend_from_slice(&u64::try_from(start).unwrap().to_be_bytes());
+    bytes.extend_from_slice(&u64::try_from(length).unwrap().to_be_bytes());
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+#[test]
+fn only_the_disk_catalog_prefers_the_same_final_ranges_across_snapshots() {
+    // The ordinary handle pins snapshot 11. The window endpoints pin 10 and 20.
+    let path = "s3://warehouse/café/events.parquet";
+    let file = endpoint_file(path, vec![]);
+    let handle = handle_with(None, BTreeSet::from([amount_column()]));
+    let options = IcebergSplitEnumeratorOptions {
+        session_max_split_size: Some(40),
+        ..Default::default()
+    };
+    let open =
+        |disk| IcebergSplitEnumerator::try_new(&handle, vec![file.clone()], options, disk).unwrap();
+    let mut disk = open(true);
+    let mut direct = open(false);
+    let regular = all_splits(&mut disk, 1);
+    let uncached = all_splits(&mut direct, 2);
+    let changes = |from, to, disk| {
+        read_window(window_source_with_options(from, to, options, disk, None).unwrap()).unwrap()
+    };
+    let added = changes(vec![], vec![file.clone()], true);
+    let removed = changes(vec![file.clone()], vec![], true);
+    let unkeyed = changes(vec![], vec![file.clone()], false);
+    let with_delete = endpoint_file(path, vec![equality_delete_of("delete.parquet", 13)]);
+    let difference = changes(vec![file], vec![with_delete], true);
+    let expected = [(0, 40), (40, 40), (80, 20)];
+    for count in [
+        regular.len(),
+        uncached.len(),
+        added.len(),
+        removed.len(),
+        unkeyed.len(),
+        difference.len(),
+    ] {
+        assert_eq!(count, expected.len());
+    }
+    for (i, (start, length)) in expected.into_iter().enumerate() {
+        let key = expected_affinity(path, start, length);
+        for split in [
+            &regular[i],
+            added[i].data(),
+            removed[i].data(),
+            difference[i].data(),
+        ] {
+            assert_eq!((split.start(), split.length()), (start, length));
+            assert_eq!(split.affinity_key(), Some(key.as_str()));
+            assert!(split.is_remotely_accessible());
+        }
+        assert_eq!(uncached[i].affinity_key(), None);
+        assert_eq!(unkeyed[i].affinity_key(), None);
+        assert_eq!(regular[i].split_weight(), uncached[i].split_weight());
+    }
+
+    let shorter = IcebergSplitEnumeratorOptions {
+        session_max_split_size: Some(20),
+        ..options
+    };
+    let mut recut = IcebergSplitEnumerator::for_prepared_source(
+        &handle,
+        vec![endpoint_file(path, vec![])],
+        shorter,
+        true,
+    )
+    .unwrap();
+    let recut = all_splits(&mut recut, 1);
+    assert_ne!(recut[0].affinity_key(), regular[0].affinity_key());
+    assert_eq!(recut[4].affinity_key(), regular[2].affinity_key());
+}
+
+#[test]
+fn a_request_url_or_user_info_is_never_an_affinity_input() {
+    for path in [
+        "https://warehouse/a?signature=example",
+        "s3://user:pass@bucket/a",
+    ] {
+        assert_eq!(range_affinity_key(true, path, 0, 10), None);
+    }
+}
+
 #[test]
 fn long_file_paths_keep_the_same_affinity_in_both_scan_families() {
-    use novarocks_connector_api::connector::read_stack::ConnectorSplit;
     use novarocks_rpc_codec::connector_read::{MAX_AFFINITY_KEY_BYTES, MAX_PATH_BYTES};
 
     let path = format!(
@@ -1177,14 +1300,20 @@ fn long_file_paths_keep_the_same_affinity_in_both_scan_families() {
     assert!(path.len() <= MAX_PATH_BYTES);
     let planned = endpoint_file(&path, vec![]);
     let handle = handle_with(None, BTreeSet::new());
-    let mut ordinary = split_source_for(&handle, vec![planned.clone()]);
+    let options = IcebergSplitEnumeratorOptions::default();
+    let mut ordinary =
+        IcebergSplitEnumerator::try_new(&handle, vec![planned.clone()], options, true).unwrap();
     let regular = all_splits(&mut ordinary, 8);
-    let changes = window_plan(vec![], vec![planned]).unwrap();
+    let changes = read_window(
+        window_source_with_options(vec![], vec![planned], options, true, None).unwrap(),
+    )
+    .unwrap();
     let changed = changes[0].data();
     assert_eq!(regular[0].path(), path);
     assert_eq!(changed.path(), path);
     assert_eq!(regular[0].affinity_key(), changed.affinity_key());
     assert_eq!(changed.affinity_key().unwrap().len(), 64);
+    assert!(changed.affinity_key().unwrap().len() <= MAX_AFFINITY_KEY_BYTES);
 
     assert!(
         crate::typed_read::split::validate_data_file_path(&"x".repeat(MAX_PATH_BYTES + 1)).is_err()
@@ -1460,6 +1589,7 @@ fn a_no_output_window_still_validates_each_endpoint_domain() {
         },
         &change_partition_types(),
         IcebergSplitEnumeratorOptions::default(),
+        false,
         None,
     )
     .unwrap_err();
@@ -1662,6 +1792,7 @@ fn surviving_files_keep_shared_views_on_both_sides_until_encoding() {
         },
         &change_partition_types(),
         IcebergSplitEnumeratorOptions::default(),
+        false,
         None,
     )
     .unwrap();
@@ -1770,7 +1901,13 @@ fn only_prepared_source_finishes_the_last_range_after_an_empty_filter() {
         } else {
             IcebergSplitEnumerator::try_new
         };
-        let mut source = build(&handle, vec![h], IcebergSplitEnumeratorOptions::default()).unwrap();
+        let mut source = build(
+            &handle,
+            vec![h],
+            IcebergSplitEnumeratorOptions::default(),
+            false,
+        )
+        .unwrap();
         let first = source
             .next_batch(1, &DynamicFilterSnapshot::all_complete())
             .unwrap();

@@ -222,6 +222,7 @@ fn node<E>(value: &ValueTypeRef, write: &mut impl FnMut(&[u8]) -> Result<(), E>)
                 ValueLogicalType::TDigest => 14,
                 ValueLogicalType::SetDigest => 15,
                 ValueLogicalType::Color => 16,
+                ValueLogicalType::IpAddress => 17,
                 ValueLogicalType::Physical => unreachable!("checked nominal excludes Physical"),
             },
         ])?,

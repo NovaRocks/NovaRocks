@@ -206,13 +206,18 @@ async fn reclaim_round(
     }
     require_gc(&base.metadata).map_err(iceberg_error)?;
     let io = crate::fs_io::build_file_io_for_location(base.metadata.location(), binding.clone());
-    report.phase = "predecessor audit";
-    let (lost, diagnostics) =
-        audit_predecessor(&base, marker, proof, &retention.removed_refs, &io).await?;
-    report.lost_refs = diagnostics;
     let mut live = FileRoots::from_metadata(&base.metadata);
-    live.snapshots.extend(lost.snapshots);
-    live.statistics.extend(lost.statistics);
+    if base.glue.is_none() {
+        report.phase = "predecessor audit";
+        let (lost, diagnostics) =
+            audit_predecessor(&base, marker, proof, &retention.removed_refs, &io).await?;
+        report.lost_refs = diagnostics;
+        live.snapshots.extend(lost.snapshots);
+        live.statistics.extend(lost.statistics);
+    }
+    // Glue requires the version of the exact table used to compute retention.
+    // Applied proves the conditional replacement. Its predecessor can already
+    // have left the metadata log, but every current root still protects files.
     report.phase = "reachability";
     let jobs = ReadJobs::new(
         owner.resources().catalog_runtime(),
@@ -430,8 +435,11 @@ async fn audit_predecessor(
             .read()
             .await
             .map_err(predecessor_read_error)?;
-        let before: AuditDocument =
-            serde_json::from_slice(&bytes).map_err(|e| predecessor(e.to_string()))?;
+        let before: AuditDocument = {
+            let document = crate::metadata_json::metadata_bytes(&bytes)
+                .map_err(|e| predecessor(e.to_string()))?;
+            serde_json::from_slice(&document).map_err(|e| predecessor(e.to_string()))?
+        };
         let before = before.checked()?;
         drop(bytes);
         if before.cursor.uuid != uuid

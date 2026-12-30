@@ -63,9 +63,18 @@ pub(crate) async fn validate_with_removed_data(
                 WindowValidation::RowDelta(check) => {
                     validate_row_delta(check, &inputs, start, io, removed_data).await
                 }
-                WindowValidation::RewriteFiles(replaced) => {
+                WindowValidation::RewriteFiles {
+                    replaced,
+                    output_spec_id,
+                    repartitioned,
+                } => {
                     validate_rewrite_files(
-                        RewriteFilesWindowCheck::new(replaced, intent.start()),
+                        RewriteFilesWindowCheck::new(
+                            replaced,
+                            intent.start(),
+                            output_spec_id,
+                            repartitioned,
+                        ),
                         &inputs,
                         io,
                     )

@@ -82,10 +82,15 @@ fn rewrite_files_uses_its_own_window_and_transaction_style() {
     let protocol = CommitProtocol::RewriteFiles {
         output_spec_id: 0,
         replaced: Arc::from([]),
+        repartitioned: None,
     };
     assert!(matches!(
         protocol.window(),
-        WindowValidation::RewriteFiles([])
+        WindowValidation::RewriteFiles {
+            replaced: [],
+            output_spec_id: 0,
+            repartitioned: None
+        }
     ));
     assert_eq!(protocol.operation(), CommitOperation::Optimize);
     assert_eq!(protocol.operation().style(), CommitStyle::Transaction);
