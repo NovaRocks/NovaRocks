@@ -329,3 +329,84 @@ fn recovery_does_not_follow_a_name_to_another_uuid_during_planning() {
         posts
     );
 }
+
+#[test]
+fn a_policy_only_edit_does_not_conflict_with_a_pending_rollback() {
+    use crate::iceberg::spec::{SnapshotReference, SnapshotRetention};
+    let target = Arc::new(Mutex::new(None));
+    let desired = target.clone();
+    let (intercept, held) = hold_request(move |r| {
+        if r.method != "POST" || r.path() != EXPIRY_RACE_TABLE_PATH {
+            return false;
+        }
+        matches!(expiry_race_request(r).updates.as_slice(),[TableUpdate::SetSnapshotRef{ref_name,reference}] if ref_name=="main" && *desired.lock().unwrap()==Some(reference.snapshot_id))
+    });
+    let (executor, warehouse, base, _) =
+        adapter_with_catalog(RestTestCatalog::with_interceptor(intercept));
+    let (before, a) = expiry_race_table(&executor, &base);
+    let b = before.metadata().current_snapshot_id().unwrap();
+    let policy = |n| SnapshotRetention::Branch {
+        min_snapshots_to_keep: Some(n),
+        max_snapshot_age_ms: Some(86400000),
+        max_ref_age_ms: None,
+    };
+    let set_policy = |n| {
+        executor.block_on(publish_fixture_updates(
+            &base,
+            before.identifier(),
+            vec![TableUpdate::SetSnapshotRef {
+                ref_name: "main".into(),
+                reference: SnapshotReference::new(b, policy(n)),
+            }],
+            RequestShape::RefRetention,
+            CatalogOperation::RollbackToSnapshot,
+        ));
+    };
+    // The initial change must not enter the barrier. Use the recorded head to
+    // distinguish a policy change from the pending move to the older root.
+    *target.lock().unwrap() = Some(a);
+    set_policy(1);
+    let lease = expiry_race_maintenance_session(&base);
+    let plan = executor
+        .block_on(lease.plan_maintenance(recovery_request(&executor, &base, Some(a))))
+        .unwrap();
+    let posts = warehouse.requests_to("POST", EXPIRY_RACE_TABLE_PATH).len();
+    let (during, result) = std::thread::scope(|scope| {
+        let mut held = held;
+        let change = scope.spawn(|| {
+            executor
+                .block_on(lease.execute(
+                    ConnectorMetadataMaintenanceExecuteRequest::try_new(plan, context()).unwrap(),
+                ))
+                .unwrap()
+        });
+        executor.block_on(held.reached());
+        set_policy(10);
+        let during = read_expiry_race_table(&executor, &base, before.identifier());
+        held.release();
+        (during, change.join().unwrap())
+    });
+    assert_eq!(
+        during.metadata().refs()["main"],
+        SnapshotReference::new(b, policy(10))
+    );
+    assert!(
+        matches!(
+            result,
+            ExternalMutationOutcome::KnownCommitted {
+                effect: ExternalMutationEffect::Applied,
+                ..
+            }
+        ),
+        "{result:?}"
+    );
+    let after = read_expiry_race_table(&executor, &base, before.identifier());
+    assert_eq!(
+        after.metadata().refs()["main"],
+        SnapshotReference::new(a, policy(1))
+    );
+    assert_eq!(
+        warehouse.requests_to("POST", EXPIRY_RACE_TABLE_PATH).len(),
+        posts + 2
+    );
+}

@@ -175,6 +175,20 @@ def mutations(p, c):
     c.sql(f"DELETE FROM {t} WHERE id=4")
     p.policy(access(table(name), procedures=[]))
     c.denied("CALL system.runtime.kill_query(query_id => '" + c.last["id"] + "')")
+    # Catalog procedure privileges do not govern ALTER TABLE EXECUTE.
+    current = p.snapshot(name)[1]
+    unchanged(p, c, name, [
+        f"CALL lake.system.rollback_to_snapshot('sales', '{name}', {before[1]})"
+    ])
+    c.sql(f"ALTER TABLE {t} EXECUTE rollback_to_snapshot({current})")
+    c.sql(f"ALTER TABLE {t} EXECUTE drop_extended_stats")
+    check(p.snapshot(name)[1] == current, "metadata maintenance changed the data snapshot")
+    p.policy(access(table(name, rights=[])))
+    unchanged(p, c, name, [
+        f"ALTER TABLE {t} EXECUTE rollback_to_snapshot({before[1]})",
+        f"ALTER TABLE {t} EXECUTE drop_extended_stats",
+    ])
+    p.policy(access(table(name), procedures=[]))
     c.sql(f"ALTER TABLE {t} EXECUTE optimize")
     p.policy(access(source))
     c.sql(f"TRUNCATE TABLE {t}")
