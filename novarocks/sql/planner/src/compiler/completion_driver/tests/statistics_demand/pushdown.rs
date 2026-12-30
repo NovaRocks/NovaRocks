@@ -268,14 +268,12 @@ fn protected_orders(sql: &str, mask: Option<&str>, filter: bool) -> SqlCompilati
             subject: None,
         });
     }
-    let answer = CatalogRelationFact::policies(&needs[0], facts);
+    let answers = needs
+        .iter()
+        .map(|need| CatalogRelationFact::policies(need, facts.clone()))
+        .collect();
     let access = incomplete(
-        SqlCompiler::finish(
-            policies,
-            SqlFactBatch::CatalogRelations(Box::new([answer])),
-            &control,
-        )
-        .unwrap(),
+        SqlCompiler::finish(policies, SqlFactBatch::CatalogRelations(answers), &control).unwrap(),
     );
     let SqlNeedBatch::RelationAccess { id, .. } = access.needs() else {
         panic!("expected authorization")
