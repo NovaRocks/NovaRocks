@@ -32,9 +32,9 @@ use crate::iceberg::{Runtime, TableIdent};
 use crate::rest_protocol::minimal_view::{RawStorageCredential, StorageCredentials};
 use crate::rest_protocol::wire::LoadTableResult;
 
-/// Response-local storage delegation (`storage-credentials`).
+/// Response-local table defaults and ordered storage credentials.
 ///
-/// Values leave only through [`RestDelegation::into_credentials`], which the
+/// Values leave only through [`RestDelegation::into_parts`], which the
 /// one credential adapter consumes.
 pub(crate) struct RestDelegation {
     file_properties: std::collections::HashMap<String, String>,
@@ -49,7 +49,7 @@ impl RestDelegation {
         }
     }
 
-    fn with_file_properties(
+    pub(crate) fn with_file_properties(
         mut self,
         mut properties: std::collections::HashMap<String, String>,
     ) -> Self {
@@ -62,23 +62,29 @@ impl RestDelegation {
                     | "s3.session-token-expires-at-ms"
                     | "client.refresh-credentials-enabled"
                     | "client.refresh-credentials-endpoint"
+                    | "token"
+                    | "credential"
             )
         });
         self.file_properties = properties;
         self
     }
 
-    /// Whether the response carried a `storage-credentials` member at all.
-    pub(crate) fn is_present(&self) -> bool {
-        matches!(self.credentials, StorageCredentials::Present(_))
+    pub(crate) fn is_empty(&self) -> bool {
+        self.credentials.len() == 0 && self.file_properties.is_empty()
     }
 
     pub(crate) fn len(&self) -> usize {
         self.credentials.len()
     }
 
-    pub(crate) fn into_credentials(self) -> StorageCredentials {
-        self.credentials
+    pub(crate) fn into_parts(
+        self,
+    ) -> (
+        std::collections::HashMap<String, String>,
+        StorageCredentials,
+    ) {
+        (self.file_properties, self.credentials)
     }
 }
 
@@ -101,8 +107,8 @@ pub(crate) struct FrozenLoadTable {
 }
 
 impl FrozenLoadTable {
-    /// Freeze a fully decoded response. The response's FileIO configuration
-    /// is dropped: NovaRocks storage access never comes from it.
+    /// Freeze the table metadata separately from its response-local FileIO
+    /// defaults. Only the delegation path may consume those defaults.
     pub(crate) fn from_response(
         ident: TableIdent,
         response: LoadTableResult,

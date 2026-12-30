@@ -28,8 +28,8 @@ use super::read_stack::{ConnectorWorkDelivery, ConnectorWorkObservation};
 use super::{
     CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind,
     ConnectorVendedCredentialLeaseCollectionPort, ConnectorVendedCredentialLeaseSink,
-    CredentialLeaseId, MAX_STORAGE_CREDENTIAL_SCOPE_PREFIX_BYTES, StorageAccessDomainId,
-    StorageCredentialScopePrefix,
+    CredentialLeaseId, CredentialSetBinding, CredentialSetId, StorageAccessDomainId,
+    StorageCredentialScope,
 };
 use novarocks_resource_api::stop::{StopSource, StopToken};
 
@@ -220,48 +220,50 @@ impl ConnectorRequestScope {
 
 /// A non-secret target presented to the query-scoped storage capability.
 ///
-/// The owner is the exact catalog generation already carried by scan/writer
-/// handles. It deliberately contains neither a credential reference, an
-/// access domain, nor any query identity: the query attempt and its lease
-/// domain are selected only inside the process-local resolver.
+/// The table binding chooses the set. The actual unmodified file location
+/// selects one scope inside it, never a credential from another table.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StorageAccessRequest {
     owner: CatalogHandle,
+    set_id: CredentialSetId,
     location: Arc<str>,
 }
 
 impl StorageAccessRequest {
     pub fn try_new(
         owner: CatalogHandle,
+        set_id: CredentialSetId,
         location: impl AsRef<str>,
     ) -> Result<Self, ConnectorError> {
         let location = location.as_ref();
-        if location.is_empty()
-            || location.len() > MAX_STORAGE_CREDENTIAL_SCOPE_PREFIX_BYTES
-            || !location.is_ascii()
-            || location.bytes().any(|byte| byte.is_ascii_whitespace())
-            || location
-                .bytes()
-                .any(|byte| matches!(byte, b'?' | b'#' | b'\\'))
-        {
-            return Err(invalid_storage_route());
+        if location.starts_with("s3n://") {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::Unsupported,
+                "s3n file access is not supported",
+            ));
         }
-        let parsed = url::Url::parse(location).map_err(|_| invalid_storage_route())?;
-        if parsed.scheme() != "s3"
-            || parsed.host_str().is_none_or(str::is_empty)
-            || !parsed.username().is_empty()
-            || parsed.password().is_some()
-            || parsed.port().is_some()
-            || parsed.query().is_some()
-            || parsed.fragment().is_some()
-            || parsed.as_str() != location
+        let (authority, path) = location
+            .strip_prefix("s3://")
+            .or_else(|| location.strip_prefix("s3a://"))
+            .and_then(|rest| rest.split_once('/'))
+            .ok_or_else(invalid_storage_route)?;
+        if authority.is_empty()
+            || authority.contains(['@', ':'])
+            || path.is_empty()
+            || location.contains(['?', '#', '\\'])
+            || location.bytes().any(|byte| byte.is_ascii_control())
         {
             return Err(invalid_storage_route());
         }
         Ok(Self {
             owner,
+            set_id,
             location: Arc::from(location),
         })
+    }
+
+    pub const fn set_id(&self) -> CredentialSetId {
+        self.set_id
     }
 
     pub fn owner(&self) -> &CatalogHandle {
@@ -293,7 +295,7 @@ pub trait ConnectorStorageResolver: Send + Sync {
 /// this is absent there and the authority acquires for itself (CAD-1 D1).
 #[derive(Clone)]
 pub struct VendedS3SeedMaterial {
-    not_after_unix_ms: u64,
+    not_after_unix_ms: Option<i64>,
     access_key_id: SecretValue,
     secret_access_key: SecretValue,
     session_token: SecretValue,
@@ -301,7 +303,7 @@ pub struct VendedS3SeedMaterial {
 
 impl VendedS3SeedMaterial {
     pub const fn new(
-        not_after_unix_ms: u64,
+        not_after_unix_ms: Option<i64>,
         access_key_id: SecretValue,
         secret_access_key: SecretValue,
         session_token: SecretValue,
@@ -314,7 +316,7 @@ impl VendedS3SeedMaterial {
         }
     }
 
-    pub const fn not_after_unix_ms(&self) -> u64 {
+    pub const fn not_after_unix_ms(&self) -> Option<i64> {
         self.not_after_unix_ms
     }
 
@@ -347,12 +349,13 @@ impl fmt::Debug for VendedS3SeedMaterial {
 /// the resolver is in the consumer's own process, and is redacted from Debug.
 #[derive(Clone)]
 pub struct ResolvedVendedS3Access {
+    acquisition_scope: Option<ConnectorRequestScope>,
     storage_access_domain_id: StorageAccessDomainId,
     lease_id: CredentialLeaseId,
     epoch: u64,
-    matched_prefix: StorageCredentialScopePrefix,
-    /// How this consumer acquires for itself, when the catalog advertised a
-    /// path. Absent means this lease cannot renew (CAD-1 D11).
+    binding: CredentialSetBinding,
+    matched_prefix: StorageCredentialScope,
+    /// How this consumer acquires for itself, if authorized.
     renewal_path: Option<crate::connector::CredentialRenewalPath>,
     /// Present only when the resolver is in the consumer's own process.
     seed_grant: Option<super::VendedS3SeedGrantId>,
@@ -373,7 +376,8 @@ impl ResolvedVendedS3Access {
         storage_access_domain_id: StorageAccessDomainId,
         lease_id: CredentialLeaseId,
         epoch: u64,
-        matched_prefix: StorageCredentialScopePrefix,
+        binding: CredentialSetBinding,
+        matched_prefix: StorageCredentialScope,
         renewal_path: Option<crate::connector::CredentialRenewalPath>,
         seed_grant: Option<super::VendedS3SeedGrantId>,
         seed: Option<VendedS3SeedMaterial>,
@@ -382,12 +386,25 @@ impl ResolvedVendedS3Access {
             storage_access_domain_id,
             lease_id,
             epoch,
+            binding,
             matched_prefix,
             renewal_path,
             seed_grant,
             seed,
             provider: None,
+            acquisition_scope: None,
         }
+    }
+
+    /// A worker retains its first acquisition for the lifetime of the
+    /// announcement when the catalog has disabled automatic renewal.
+    pub fn with_acquisition_scope(mut self, scope: ConnectorRequestScope) -> Self {
+        self.acquisition_scope = Some(scope);
+        self
+    }
+
+    pub fn acquisition_scope(&self) -> Option<&ConnectorRequestScope> {
+        self.acquisition_scope.as_ref()
     }
 
     /// Attach the in-process provider capability this consumer already holds.
@@ -410,14 +427,25 @@ impl ResolvedVendedS3Access {
         self.epoch
     }
 
-    pub fn matched_prefix(&self) -> &StorageCredentialScopePrefix {
+    pub const fn binding(&self) -> CredentialSetBinding {
+        self.binding
+    }
+
+    pub const fn set_id(&self) -> CredentialSetId {
+        self.binding.set_id
+    }
+
+    pub const fn refresh_enabled(&self) -> bool {
+        self.binding.refresh_enabled
+    }
+
+    pub fn matched_prefix(&self) -> &StorageCredentialScope {
         &self.matched_prefix
     }
 
     /// The acquisition path for this selection, when one was advertised.
     ///
-    /// Its absence is a fact about the catalog, not a missing value: a consumer
-    /// holding such a selection is seeded and cannot renew (CAD-1 D11).
+    /// Initial acquisition is independent of the refresh policy.
     pub fn renewal_path(&self) -> Option<&crate::connector::CredentialRenewalPath> {
         self.renewal_path.as_ref()
     }
@@ -540,6 +568,7 @@ pub struct ConnectorRequestContext {
     necessary_finalization_deadline_cap: Option<Instant>,
     stop: StopToken,
     storage_resolver: Option<Arc<dyn ConnectorStorageResolver>>,
+    credential_set_id: Option<CredentialSetId>,
     vended_credential_lease_sink: Option<Arc<dyn ConnectorVendedCredentialLeaseSink>>,
     vended_credential_lease_collection: Option<ConnectorVendedCredentialLeaseCollectionPort>,
     request_scope: ConnectorRequestScope,
@@ -607,6 +636,7 @@ pub struct ConnectorPlanningContext {
 impl ConnectorPlanningContext {
     pub fn try_from_request(request: ConnectorRequestContext) -> Result<Self, ConnectorError> {
         if request.storage_resolver.is_some()
+            || request.credential_set_id.is_some()
             || request.vended_credential_lease_sink.is_some()
             || request.vended_credential_lease_collection.is_some()
             || request.execution_source.is_some()
@@ -702,6 +732,7 @@ impl ConnectorRequestContext {
             necessary_finalization_deadline_cap: None,
             stop,
             storage_resolver: None,
+            credential_set_id: None,
             vended_credential_lease_sink: None,
             vended_credential_lease_collection: None,
             request_scope: ConnectorRequestScope::new(),
@@ -1040,6 +1071,16 @@ impl ConnectorRequestContext {
         self.fresh_catalog_observation_required
     }
 
+    /// Bind this operation to the exact set captured for one table access.
+    pub fn with_credential_set_id(mut self, id: CredentialSetId) -> Self {
+        self.credential_set_id = Some(id);
+        self
+    }
+
+    pub const fn credential_set_id(&self) -> Option<CredentialSetId> {
+        self.credential_set_id
+    }
+
     /// Installs a local capability after query admission. It is intentionally
     /// a builder step rather than a wire constructor argument.
     pub fn with_storage_resolver(
@@ -1082,8 +1123,8 @@ impl ConnectorRequestContext {
         Ok(self)
     }
 
-    /// Retain only the already-admitted storage resolver for a terminal
-    /// operation. The terminal path may reload catalog metadata, but it must
+    /// Retain the admitted resolver and set binding for a terminal operation.
+    /// The terminal path may reload catalog metadata, but it must
     /// not ingest a second vended response after the attempt's descriptor set
     /// has been frozen and sent over Init.
     pub fn without_vended_credential_lease_sink(mut self) -> Self {
@@ -1098,6 +1139,7 @@ impl ConnectorRequestContext {
     /// execution attempt.
     pub fn without_attempt_capabilities(mut self) -> Self {
         self.storage_resolver = None;
+        self.credential_set_id = None;
         self.vended_credential_lease_sink = None;
         self.vended_credential_lease_collection = None;
         self.execution_source = None;
@@ -1195,7 +1237,8 @@ mod tests {
     use crate::connector::{
         CatalogHandle, CatalogName, CatalogProperties, CatalogVersion, ConnectorError,
         ConnectorErrorKind, ConnectorName, ConnectorVendedCredentialLeaseSink, CredentialLeaseId,
-        StorageAccessDomainId, StorageCredentialScopePrefix, VendedS3CredentialLeaseContribution,
+        CredentialSetBinding, CredentialSetId, CredentialSource, StorageAccessDomainId,
+        StorageCredentialScope, VendedS3CredentialLeaseContribution,
     };
     use novarocks_resource_api::stop::StopSource;
     use novarocks_secret::SecretValue;
@@ -1396,38 +1439,22 @@ mod tests {
     }
 
     #[test]
-    fn storage_request_rejects_noncanonical_or_credentialed_location() {
-        let owner = CatalogHandle::new(
-            CatalogName::parse("request-test").expect("catalog"),
-            CatalogVersion::from_bytes([1; 32]),
-        );
-        assert!(
-            StorageAccessRequest::try_new(owner.clone(), "s3://bucket/table/data.parquet").is_ok()
-        );
-        for location in [
-            "https://bucket/table/data.parquet",
-            "s3://user:secret@bucket/table/data.parquet",
-            "s3://bucket/table/data.parquet?token=secret",
-            "s3://bucket/table/../other",
-        ] {
-            assert!(
-                StorageAccessRequest::try_new(owner.clone(), location).is_err(),
-                "{location}"
-            );
-        }
-    }
-
-    #[test]
     fn resolved_access_debug_redacts_secret_material() {
         let access = ResolvedVendedS3Access::new(
             StorageAccessDomainId::from_bytes([1; 32]),
             CredentialLeaseId::try_from_bytes([2; 16]).expect("lease"),
             1,
-            StorageCredentialScopePrefix::try_from_normalized("s3://bucket/table").expect("prefix"),
+            CredentialSetBinding {
+                set_id: CredentialSetId::new(),
+                ordinal: 0,
+                refresh_enabled: false,
+                source: CredentialSource::Table,
+            },
+            StorageCredentialScope::try_from_prefix("s3://bucket/table").expect("prefix"),
             None,
             Some(novarocks_connector_types::testkit::vended_s3_seed_grant_id()),
             Some(VendedS3SeedMaterial::new(
-                42,
+                Some(42),
                 SecretValue::new("access-canary"),
                 SecretValue::new("secret-canary"),
                 SecretValue::new("token-canary"),

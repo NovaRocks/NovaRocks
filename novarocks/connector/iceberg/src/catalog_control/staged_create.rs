@@ -36,8 +36,7 @@ use novarocks_connector_api::connector::{
     ConnectorStagedCreateReceipt, ConnectorStagedCreateReceiptPhase, ConnectorStagedCtasProperties,
     ConnectorStagedTableHandle, ConnectorStagedWritePlanningBinding,
     ConnectorStagedWritePlanningRequest, ConnectorStagedWriteProof,
-    ConnectorVendedS3CredentialLeaseRefresher, ExternalMutationEffect, ExternalMutationEvidence,
-    ExternalMutationFinalization,
+    ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization,
 };
 use novarocks_connector_types::ConnectorColumnDefinition;
 use novarocks_connector_types::{
@@ -64,7 +63,6 @@ pub(crate) use existing_layout::{
 };
 #[path = "staged_create/scoped_publication.rs"]
 mod scoped_publication;
-use crate::loaded_table::IcebergRestVendedS3LeaseRefresher;
 use crate::metadata::IcebergMetadata;
 use crate::metadata_context::IcebergMetadataContext;
 
@@ -108,6 +106,7 @@ impl CreateBase {
 
 #[derive(Clone)]
 pub(crate) struct StagedTableCreate {
+    credential_set: Option<novarocks_connector_types::CredentialSetId>,
     base: CreateBase,
     pub(crate) table: crate::iceberg::table::Table,
     pub(crate) initialization_updates: Vec<TableUpdate>,
@@ -115,6 +114,15 @@ pub(crate) struct StagedTableCreate {
     publication_updates: Vec<TableUpdate>,
     location_refusal: Option<ConnectorError>,
     final_metadata_path: Option<StagedMetadataPath>,
+}
+
+impl StagedTableCreate {
+    fn target_context(&self, original: &ConnectorRequestContext) -> ConnectorRequestContext {
+        match self.credential_set {
+            Some(id) => original.clone().with_credential_set_id(id),
+            None => original.clone(),
+        }
+    }
 }
 
 /// One request journal survives both initial staging and final publication.
@@ -978,6 +986,96 @@ struct NewTableRequest<'a> {
     managed: bool,
 }
 
+struct AuthorizedStage {
+    table: crate::iceberg::table::Table,
+    initialization_updates: Vec<TableUpdate>,
+    credential_set: Option<novarocks_connector_types::CredentialSetId>,
+}
+
+fn authorize_stage(
+    runtime: &IcebergMetadataContext,
+    request_context: &ConnectorRequestContext,
+    finalization: &ConnectorRequestContext,
+    staged: crate::catalog::StagedCreateMaterial,
+    immediate: bool,
+) -> Result<AuthorizedStage, RestStagedPrepareFailure> {
+    let crate::catalog::StagedCreateMaterial {
+        table,
+        initialization_updates,
+        access_delegation,
+    } = staged;
+    let (table, initialization_updates, credential_set) = if let Some(seed) =
+        access_delegation.into_vended_lease_seed()
+    {
+        let collection = request_context
+                .vended_credential_lease_collection()
+                .ok_or_else(|| RestStagedPrepareFailure::AppliedButUnusable(
+                    "REST staged create returned vended credentials but the request has no query-attempt lease consumer".to_string(),
+                ))?;
+        // A staged target is not yet addressable through load_table,
+        // so load-table-only delegation cannot renew its authority.
+        // The staging side effect may already exist at this point;
+        // report an unusable applied stage instead of returning a handle
+        // whose credentials can expire without a legal renewal path.
+        if !immediate && seed
+            .credentials
+            .iter()
+            .any(|item| item.refresh_endpoint.is_none())
+        {
+            return Err(RestStagedPrepareFailure::AppliedButUnusable(
+                "REST staged create vended credentials have no independent renewal endpoint"
+                    .to_string(),
+            ));
+        }
+        let id = novarocks_connector_types::CredentialSetId::new();
+        let target = crate::commit::write_stack::control::iceberg_data_location(table.metadata());
+        let writer = seed
+            .select_for_location(&target)
+            .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
+        if !writer.binding(id, 0).source.is_role_local()
+            && runtime
+                .novarocks_catalog()
+                .vended_credential_refresh_catalog()
+                .is_some_and(|catalog| !catalog.owner().is_anonymous())
+        {
+            return Err(RestStagedPrepareFailure::AppliedButUnusable(
+                "The staged data endpoint requires an authorization available only to the coordinator".into(),
+            ));
+        }
+        let set = seed.freeze(id);
+        runtime
+            .offer_vended_set(
+                seed,
+                &set,
+                table.identifier(),
+                table.metadata().uuid(),
+                collection,
+                Some(request_context),
+            )
+            .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
+        let table = table
+            .materialize_for_request(
+                runtime
+                    .resources()
+                    .planning_binding()
+                    .for_request(finalization.clone())
+                    .with_credential_set(id),
+            )
+            .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
+        (table, initialization_updates, Some(id))
+    } else {
+        let table = table
+            .into_static_table()
+            .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
+        (table, initialization_updates, None)
+    };
+    Ok(AuthorizedStage {
+        table,
+        initialization_updates,
+        credential_set,
+    })
+}
+
 async fn prepare_rest_staged_table_async<R: Clone + Send + Sync + 'static>(
     runtime: &IcebergMetadataContext,
     request: NewTableRequest<'_>,
@@ -1173,97 +1271,11 @@ async fn prepare_rest_staged_table_async<R: Clone + Send + Sync + 'static>(
         .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
     novarocks_connector_api::connector::ConnectorOperationControl::check_active(&finalization)
         .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-    let crate::catalog::StagedCreateMaterial {
+    let AuthorizedStage {
         table,
         initialization_updates,
-        access_delegation,
-    } = staged;
-    let (table, initialization_updates) = if let Some(seed) =
-        access_delegation.into_vended_lease_seed()
-    {
-        let request_context = original;
-        let collection = request_context
-                .vended_credential_lease_collection()
-                .ok_or_else(|| RestStagedPrepareFailure::AppliedButUnusable(
-                    "REST staged create returned vended credentials but the request has no query-attempt lease consumer".to_string(),
-                ))?;
-        // A staged target is not yet addressable through load_table,
-        // so load-table-only delegation cannot renew its authority.
-        // The staging side effect may already exist at this point;
-        // report an unusable applied stage instead of returning a handle
-        // whose credentials can expire without a legal renewal path.
-        let refresh_scope = seed
-            .staged_refresh_scope()
-            .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-        let endpoints = runtime
-            .novarocks_catalog()
-            .vended_credential_refresh_catalog()
-            .ok_or_else(|| {
-                RestStagedPrepareFailure::AppliedButUnusable(
-                    "REST staged create vended refresh has no catalog owner".to_string(),
-                )
-            })?;
-        let binding = endpoints.established_binding().ok_or_else(|| {
-            RestStagedPrepareFailure::AppliedButUnusable(
-                "REST staged create has no established session".to_string(),
-            )
-        })?;
-        let announcement = crate::rest_protocol::routing::route_for_lease(
-            &binding,
-            &endpoints.route_admission(),
-            crate::rest_protocol::routing::RouteTarget::CredentialsEndpoint(
-                refresh_scope.endpoint(),
-            ),
-        )
-        .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-        let identity = table
-            .credential_table_identity()
-            .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-        let contribution = seed
-            .into_vended_s3_credential_lease_contribution()
-            .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?
-            .with_renewal_path(
-                novarocks_connector_api::connector::CredentialRenewalPath::CredentialsEndpoint {
-                    routing: announcement,
-                    table: identity,
-                },
-            );
-        let contribution = contribution
-            .with_refresher(
-                endpoints.acquisition_owner(),
-                Arc::new(IcebergRestVendedS3LeaseRefresher::new(
-                    runtime
-                        .novarocks_catalog()
-                        .vended_credential_refresh_catalog()
-                        .ok_or_else(|| {
-                            RestStagedPrepareFailure::AppliedButUnusable(
-                                "REST staged create vended refresh has no catalog owner"
-                                    .to_string(),
-                            )
-                        })?,
-                    runtime.resources().catalog_runtime().clone(),
-                    refresh_scope,
-                )) as Arc<dyn ConnectorVendedS3CredentialLeaseRefresher>,
-            )
-            .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-        runtime
-            .collect_vended_s3_credentials(collection, contribution)
-            .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-        let table = table
-            .materialize_for_request(
-                runtime
-                    .resources()
-                    .planning_binding()
-                    .for_request(finalization.clone()),
-            )
-            .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-        (table, initialization_updates)
-    } else {
-        let table = table
-            .into_static_table()
-            .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-        (table, initialization_updates)
-    };
+        credential_set,
+    } = authorize_stage(runtime, original, &finalization, staged, immediate)?;
     if location
         .as_deref()
         .is_some_and(|expected| table.metadata().location() != expected.trim_end_matches('/'))
@@ -1282,6 +1294,10 @@ async fn prepare_rest_staged_table_async<R: Clone + Send + Sync + 'static>(
             .resources()
             .planning_binding()
             .for_request(finalization.clone());
+        let binding = match credential_set {
+            Some(id) => binding.with_credential_set(id),
+            None => binding,
+        };
         owner
             .check_create_table_location(actual, &binding)
             .await
@@ -1310,6 +1326,7 @@ async fn prepare_rest_staged_table_async<R: Clone + Send + Sync + 'static>(
     novarocks_connector_api::connector::ConnectorOperationControl::check_active(&finalization)
         .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
     Ok(StagedTableCreate {
+        credential_set,
         base: if immediate {
             CreateBase::Created
         } else {
@@ -2284,19 +2301,16 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
             self.record_terminal(target_operation_id, OperationState::Prepared(prepared));
             return Ok(existing);
         }
+        let context = prepared.staged.target_context(&request.context);
         let result = self
             .connector
-            .staged_write_table_handle(
-                &prepared.staged.table,
-                target_operation_id,
-                &request.context,
-            )
+            .staged_write_table_handle(&prepared.staged.table, target_operation_id, &context)
             .and_then(|table| {
                 ConnectorStagedWritePlanningBinding::try_new(
                     &request.handle,
                     table,
                     Bytes::new(),
-                    request.context.clone(),
+                    context,
                 )
             });
         match result {

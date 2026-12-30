@@ -57,10 +57,11 @@ enum Credential {
 /// agree on exactly the same fields before it can share the first operator.
 #[derive(Eq, Hash, PartialEq)]
 pub(super) struct VendedSelection {
+    binding: novarocks_connector_api::connector::CredentialSetBinding,
     domain: StorageAccessDomainId,
     lease: CredentialLeaseId,
     epoch: u64,
-    prefix: StorageCredentialScopePrefix,
+    prefix: novarocks_connector_types::StorageCredentialScope,
     renewal: Option<CredentialRenewalPath>,
     grant: Option<VendedS3SeedGrantId>,
     provider: Option<VendedS3InProcessAcquisitionIdentity>,
@@ -68,6 +69,7 @@ pub(super) struct VendedSelection {
 
 pub(super) fn vended_selection(access: &ResolvedVendedS3Access) -> VendedSelection {
     VendedSelection {
+        binding: access.binding(),
         domain: access.storage_access_domain_id(),
         lease: access.lease_id(),
         epoch: access.epoch(),

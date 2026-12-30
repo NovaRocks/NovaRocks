@@ -432,7 +432,7 @@ mod tests {
         use novarocks_connector_api::connector::{CredentialLeaseId, CredentialLeaseProvider};
         use novarocks_connector_types::{
             CatalogHandle, CatalogName, CatalogVersion, LoginOverride, StorageAccessDomainId,
-            StorageCredentialScopePrefix,
+            StorageCredentialScope,
         };
         use novarocks_proto::catalog::{self, node_execution_catalog_assignment::Mode};
         use novarocks_rpc_codec::domain::{stored_credential, stored_message};
@@ -451,9 +451,16 @@ mod tests {
                 1,
                 owner,
                 CredentialLeaseProvider::S3,
-                vec![StorageCredentialScopePrefix::try_from_normalized(prefix).unwrap()],
-                1,
-                true,
+                novarocks_connector_api::connector::CredentialSetBinding {
+                    set_id: novarocks_connector_api::connector::CredentialSetId::from_bytes(
+                        [6; 16],
+                    ),
+                    ordinal: 0,
+                    refresh_enabled: true,
+                    source: novarocks_connector_api::connector::CredentialSource::RoleLocal,
+                },
+                vec![StorageCredentialScope::try_from_prefix(prefix).unwrap()],
+                Some(1),
                 None,
                 StorageAccessDomainId::from_bytes([id; 32]),
             )

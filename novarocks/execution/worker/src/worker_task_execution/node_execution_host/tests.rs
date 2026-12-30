@@ -33,7 +33,7 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::{
     CatalogHandle, CatalogName, CatalogProperties, CatalogVersion, ConnectorName,
-    StorageAccessDomainId, StorageCredentialScopePrefix,
+    StorageAccessDomainId, StorageCredentialScope,
 };
 use novarocks_execution_types::ConfidentialContent;
 use novarocks_execution_types::task_execution::domain::{
@@ -361,8 +361,8 @@ fn lease_id(seed: u8) -> novarocks_connector_api::connector::CredentialLeaseId {
         .expect("legal lease id")
 }
 
-fn prefix(value: &str) -> StorageCredentialScopePrefix {
-    StorageCredentialScopePrefix::try_from_normalized(value).expect("legal prefix")
+fn prefix(value: &str) -> StorageCredentialScope {
+    StorageCredentialScope::try_from_prefix(value).expect("legal prefix")
 }
 
 fn live_until() -> u64 {
@@ -383,9 +383,14 @@ fn credential(epoch: u64, scope: &str, not_after: u64) -> CredentialUpdate {
             epoch,
             catalog_owner(),
             CredentialLeaseProvider::S3,
+            novarocks_connector_api::connector::CredentialSetBinding {
+                set_id: novarocks_connector_api::connector::CredentialSetId::from_bytes([6; 16]),
+                ordinal: 0,
+                refresh_enabled: true,
+                source: novarocks_connector_api::connector::CredentialSource::RoleLocal,
+            },
             vec![prefix(scope)],
-            not_after,
-            true,
+            Some(i64::try_from(not_after).unwrap()),
             None,
             StorageAccessDomainId::from_bytes([8; 32]),
         )
@@ -415,7 +420,12 @@ fn empty_credential() -> CredentialUpdate {
 }
 
 fn storage_request(location: &str) -> StorageAccessRequest {
-    StorageAccessRequest::try_new(catalog_owner(), location).expect("legal storage request")
+    StorageAccessRequest::try_new(
+        catalog_owner(),
+        novarocks_connector_api::connector::CredentialSetId::from_bytes([6; 16]),
+        location,
+    )
+    .expect("legal storage request")
 }
 
 // ------------------------------------------------------------------- fixture

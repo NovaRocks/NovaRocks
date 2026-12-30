@@ -946,7 +946,7 @@ fn vended_prepared_source_fresh_refusal(expire_selected_endpoint: bool) {
         assert_eq!(facts.snapshots, SnapshotLoading::All);
         assert_eq!(facts.access.metadata().uuid(), original_uuid);
         assert!(matches!(
-            facts.access.renewal(),
+            facts.access.renewal().as_ref().and_then(|set|set.routes.first()),
             Some(IcebergVendedS3RenewalCapability::LoadTableDelegation(_))
         ));
         let object =
@@ -989,7 +989,7 @@ fn vended_prepared_source_fresh_refusal(expire_selected_endpoint: bool) {
             .value::<IcebergObservedSourceReadFacts>(connector.descriptor.catalog_name.as_str())
             .unwrap();
         assert!(matches!(
-            selected.access.renewal(),
+            selected.access.renewal().as_ref().and_then(|set|set.routes.first()),
             Some(IcebergVendedS3RenewalCapability::LoadTableDelegation(_))
         ));
         assert_eq!(

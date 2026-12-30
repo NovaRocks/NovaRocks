@@ -1166,6 +1166,45 @@ impl IsolatedIcebergRestFixture {
             .with_context(|| format!("provision empty isolated Iceberg table {namespace}.{table}"))
     }
 
+    /// Prepare the two-column refund relation in an existing namespace.
+    pub fn provision_table_with_amount(&self, namespace: &str, table: &str) -> Result<()> {
+        self.fixture_id()?;
+        ensure!(self.active, "isolated fixture has stopped");
+        validate_catalog_identifier("namespace", namespace)?;
+        validate_catalog_identifier("table", table)?;
+        create_rest_table_until(
+            &self.rest_catalog_base()?,
+            namespace,
+            rest_create_table_body(table, true),
+            self.http_timeout()?,
+        )
+    }
+
+    /// Prepare an independent collection of real, single-column tables in
+    /// one private namespace. The fixture owns partial setup on failure.
+    pub fn provision_empty_tables(
+        &self,
+        namespace: &str,
+        stem: &str,
+        count: usize,
+    ) -> Result<Vec<String>> {
+        self.fixture_id()?;
+        ensure!(self.active, "isolated fixture has stopped");
+        validate_catalog_identifier("namespace", namespace)?;
+        validate_catalog_identifier("table", stem)?;
+        let catalog = self.rest_catalog_base()?;
+        create_rest_namespace_until(&catalog, namespace, self.http_timeout()?)?;
+        (0..count)
+            .map(|index| {
+                let table = format!("{stem}_{index}");
+                validate_catalog_identifier("table", &table)?;
+                create_rest_empty_table_until(&catalog, namespace, &table, self.http_timeout()?)
+                    .with_context(|| format!("provision isolated table {namespace}.{table}"))?;
+                Ok(table)
+            })
+            .collect()
+    }
+
     /// The fixture's own REST Catalog root, without a trailing separator.
     ///
     /// This is the privileged endpoint `up.sh` generated and proved ready. It
@@ -1252,19 +1291,34 @@ impl IsolatedIcebergRestFixture {
         Ok(())
     }
 
-    fn new_sts_identity(&self, prefix: &str) -> Result<IsolatedStsS3Identity> {
-        let user = self.new_builtin_user_identity(prefix)?;
-        mint_minio_sts_identity_until(&self.endpoints.minio_endpoint, &user, self.http_timeout()?)
-            .context("mint isolated MinIO STS credential")
+    /// The ordinary user lives in the same disposable MinIO instance as the
+    /// catalog. Its lifecycle, including partial startup, is owned by shutdown.
+    pub(crate) fn table_issuer(&self) -> Result<TableIssuer> {
+        Ok(TableIssuer {
+            endpoint: self.endpoints.minio_endpoint.clone(),
+            user: self.new_builtin_user_identity("tabl", &uuid::Uuid::now_v7().to_string())?,
+            work_limit: self.work_limit,
+        })
     }
 
-    fn new_builtin_user_identity(&self, prefix: &str) -> Result<IsolatedS3Identity> {
+    fn new_sts_identity(&self, prefix: &str) -> Result<IsolatedStsS3Identity> {
+        let user = self.new_builtin_user_identity(prefix, &self.endpoints.compose_project)?;
+        mint_minio_sts_identity_until(
+            &self.endpoints.minio_endpoint,
+            &user,
+            self.http_timeout()?,
+            None,
+        )
+        .context("mint isolated MinIO STS credential")
+    }
+
+    fn new_builtin_user_identity(&self, prefix: &str, seed: &str) -> Result<IsolatedS3Identity> {
         let identity = IsolatedS3Identity {
-            access_key_id: access_key(prefix, &self.endpoints.compose_project),
+            access_key_id: access_key(prefix, seed),
             // MinIO built-in-user secrets are bounded to 8..=40 bytes.
             // Derive a compact test-only value rather than embedding the
             // unbounded unique compose-project name.
-            secret_access_key: secret_key(prefix, &self.endpoints.compose_project),
+            secret_access_key: secret_key(prefix, seed),
         };
         if PRIVATE_IMAGES.with_borrow(Option::is_some) {
             let reference = read_compose_image(&self.compose_env, "MC_IMAGE")?;
@@ -2307,11 +2361,24 @@ fn create_rest_empty_table_until(
     table: &str,
     timeout: Duration,
 ) -> Result<()> {
+    create_rest_table_until(
+        catalog_base,
+        namespace,
+        rest_create_table_body(table, false),
+        timeout,
+    )
+}
+fn create_rest_table_until(
+    catalog_base: &str,
+    namespace: &str,
+    body: String,
+    timeout: Duration,
+) -> Result<()> {
     let response = fixture_http_client()?
         .post(format!("{catalog_base}/v1/namespaces/{namespace}/tables"))
         .timeout(timeout)
         .header("content-type", "application/json")
-        .body(rest_create_table_body(table))
+        .body(body)
         .send()
         .context("send isolated Iceberg REST create-table request")?;
     let status = response.status();
@@ -2327,15 +2394,17 @@ fn rest_create_namespace_body(namespace: &str) -> String {
     serde_json::json!({ "namespace": [namespace], "properties": {} }).to_string()
 }
 
-fn rest_create_table_body(table: &str) -> String {
+fn rest_create_table_body(table: &str, amount: bool) -> String {
+    let mut fields = vec![serde_json::json!({"id":1,"name":"v","required":false,"type":"long"})];
+    if amount {
+        fields.push(serde_json::json!({"id":2,"name":"amount","required":false,"type":"long"}));
+    }
     serde_json::json!({
         "name": table,
         "schema": {
             "type": "struct",
             "schema-id": 0,
-            "fields": [
-                { "id": 1, "name": "v", "required": false, "type": "long" }
-            ]
+            "fields":fields
         }
     })
     .to_string()
@@ -2352,14 +2421,55 @@ fn rest_failure_body(response: reqwest::blocking::Response) -> String {
     }
 }
 
-/// Mints a real temporary MinIO credential through its AWS-compatible STS
-/// endpoint. This fixture uses a deliberately small SigV4 implementation so
-/// the test harness does not need to introduce an AWS SDK only to issue two
-/// local credentials.
+/// Mints per-table sessions from one ordinary user in this private instance.
+pub(crate) struct TableIssuer {
+    endpoint: String,
+    user: IsolatedS3Identity,
+    work_limit: Option<Instant>,
+}
+
+impl TableIssuer {
+    pub(crate) fn timeout(&self) -> Result<Duration> {
+        remaining_command_timeout(FIXTURE_HTTP_TIMEOUT, self.work_limit)
+    }
+
+    pub(crate) fn issue(&self, root: &str) -> Result<IsolatedStsS3Identity> {
+        let (bucket, path) = root.split_once('/').context("missing table key")?;
+        ensure!(
+            !path.is_empty() && !root.contains(['*', '?', '$']),
+            "invalid table root"
+        );
+        let policy = serde_json::json!({
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject",
+                               "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"],
+                    "Resource": [format!("arn:aws:s3:::{root}/*")]
+                },
+                {
+                    "Effect": "Allow",
+                    "Action": ["s3:ListBucket"],
+                    "Resource": [format!("arn:aws:s3:::{bucket}")],
+                    "Condition": {"StringLike": {"s3:prefix": [path, format!("{path}/*")]}}
+                }
+            ]
+        });
+        mint_minio_sts_identity_until(
+            &self.endpoint,
+            &self.user,
+            self.timeout()?,
+            Some(&policy.to_string()),
+        )
+    }
+}
+
 fn mint_minio_sts_identity_until(
     endpoint: &str,
     user: &IsolatedS3Identity,
     timeout: Duration,
+    policy: Option<&str>,
 ) -> Result<IsolatedStsS3Identity> {
     let endpoint = endpoint
         .parse::<reqwest::Url>()
@@ -2381,9 +2491,16 @@ fn mint_minio_sts_identity_until(
         .unwrap_or_else(|| host.to_owned());
     let timestamp = aws_amz_timestamp()?;
     let date = &timestamp[..8];
-    let body = format!(
+    let mut body = format!(
         "Action=AssumeRole&Version=2011-06-15&DurationSeconds={MINIO_STS_DURATION_SECONDS}&RoleArn=arn%3Aaws%3Aiam%3A%3A123456789012%3Arole%2Fcca1-vended&RoleSessionName=cca1-vended"
     );
+    if let Some(policy) = policy {
+        body.push_str("&Policy=");
+        body.push_str(
+            &percent_encoding::utf8_percent_encode(policy, percent_encoding::NON_ALPHANUMERIC)
+                .to_string(),
+        );
+    }
     let payload_hash = sha256_hex(body.as_bytes());
     let canonical_headers = format!(
         "content-type:application/x-www-form-urlencoded\nhost:{canonical_host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{timestamp}\n"
@@ -3016,7 +3133,7 @@ mod tests {
         );
 
         let table: serde_json::Value =
-            serde_json::from_str(&rest_create_table_body("vended_refresh_data"))
+            serde_json::from_str(&rest_create_table_body("vended_refresh_data", false))
                 .expect("table body is JSON");
         // One optional BIGINT column and no partition spec: exactly the table
         // the Spark `CREATE TABLE ... (v BIGINT) USING iceberg` used to make.

@@ -5,6 +5,10 @@ domain: [sql-compiler, provider-spi, distributed-query-lifecycle]
 status: active
 supersedes: [ADR-0129]
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0469
+    scope: "新尝试可采用原表重新签发的范围。表 UUID 和冻结的元数据保持不变，按实际文件选取授权。"
+    link: "ADR-0469-bind-iceberg-storage-credentials-to-the-table-access.md"
 date: 2026-09-11
 updated: 2026-09-20
 provenance:
@@ -83,3 +87,7 @@ delegation-only `load_table` 会返回一份当前 metadata，但消费侧取得
 3. 按需 credential 取得或每 attempt 的 split-source 建立在生产 profile 中成为可测瓶颈时，评估绑定 token、批量签发或受控 authority 复用；优化不能重新耦合 compiler 或把 secret 移入静态计划。
 4. Connector negotiation 需要依赖运行期 Worker 能力且无法提前冻结时，重新裁决 semantic negotiation 与 placement negotiation 的边界，不能把隐式 callback 塞进 attempt factory。
 5. 外部效果查询需要在 attempt 间复用 access 时，必须先有产物隔离、提交证明和业务恢复策略；本 ADR 不授予写入透明重试。
+
+## Iceberg REST 文件委派
+
+[ADR-0469](ADR-0469-bind-iceberg-storage-credentials-to-the-table-access.md) 调整本决策中的表授权范围。新尝试可采用原表重新签发的范围。表 UUID 和冻结的元数据保持不变，按实际文件选取授权。

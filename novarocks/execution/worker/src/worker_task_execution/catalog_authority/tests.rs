@@ -74,8 +74,14 @@ fn a_task_rejects_neighbour_catalog_and_wrong_generation_before_storage_resolve(
         handles: Arc::from([alpha.clone()]),
         node_execution: Arc::new(CountingResolver(Arc::clone(&calls))),
     };
-    let request =
-        |owner| StorageAccessRequest::try_new(owner, "s3://bucket/table/file.parquet").unwrap();
+    let request = |owner| {
+        StorageAccessRequest::try_new(
+            owner,
+            novarocks_connector_api::connector::CredentialSetId::from_bytes([6; 16]),
+            "s3://bucket/table/file.parquet",
+        )
+        .unwrap()
+    };
     assert!(
         resolver
             .resolve_vended_s3(&request(handle("beta", 1)))

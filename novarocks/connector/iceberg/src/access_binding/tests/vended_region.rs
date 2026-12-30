@@ -133,12 +133,18 @@ async fn check_region(runtime: &tokio::runtime::Runtime, case: &str) {
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
+        .with_credential_set_id(novarocks_connector_types::CredentialSetId::from_bytes(
+            [6; 16],
+        ))
         .with_storage_resolver(Arc::new(TwoLocationVendedResolver {
             difference: None,
             calls: AtomicUsize::new(0),
         })),
     );
     let access = binding.resolve_access(MULTI_VENDED_LOCATIONS[0]).unwrap();
+    let selected = binding
+        .resolve_vended_location(properties.handle(), MULTI_VENDED_LOCATIONS[0])
+        .unwrap();
     let id = StorageAuthorityId::new(
         properties.handle().clone(),
         novarocks_connector_types::StorageCredentialScopePrefix::try_from_normalized(
@@ -146,7 +152,8 @@ async fn check_region(runtime: &tokio::runtime::Runtime, case: &str) {
         )
         .unwrap(),
         AuthorityCapabilityPath::SeededWithoutRenewal { grant: None },
-    );
+    )
+    .with_selection(&selected);
     let authority =
         binding
             .resources

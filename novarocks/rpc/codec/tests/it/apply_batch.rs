@@ -87,8 +87,7 @@ fn credential_descriptor(epoch: u64) -> novarocks::CredentialLeaseDescriptor {
         CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider,
     };
     use novarocks_connector_types::{
-        CatalogHandle, CatalogName, CatalogVersion, StorageAccessDomainId,
-        StorageCredentialScopePrefix,
+        CatalogHandle, CatalogName, CatalogVersion, StorageAccessDomainId, StorageCredentialScope,
     };
 
     novarocks_rpc_codec::lifecycle::encode_credential_lease_descriptor(
@@ -100,12 +99,14 @@ fn credential_descriptor(epoch: u64) -> novarocks::CredentialLeaseDescriptor {
                 CatalogVersion::from_bytes([7; 32]),
             ),
             CredentialLeaseProvider::S3,
-            vec![
-                StorageCredentialScopePrefix::try_from_normalized("s3://bucket/data")
-                    .expect("prefix"),
-            ],
-            99,
-            true,
+            novarocks_connector_api::connector::CredentialSetBinding {
+                set_id: novarocks_connector_api::connector::CredentialSetId::from_bytes([6; 16]),
+                ordinal: 0,
+                refresh_enabled: true,
+                source: novarocks_connector_api::connector::CredentialSource::RoleLocal,
+            },
+            vec![StorageCredentialScope::try_from_prefix("s3://bucket/data").expect("prefix")],
+            Some(99),
             None,
             StorageAccessDomainId::from_bytes([8; 32]),
         )
