@@ -33,7 +33,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -44,7 +44,9 @@ use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_local_compiler::{
     LocalCompileOptions, compile_fragment, validate_fragment_connectors,
 };
-use novarocks_local_program::{KernelAbiVersion, LimitScope, LocalProgram, ProgramNodeKind};
+use novarocks_local_program::{
+    KernelAbiVersion, LimitScope, LocalExchangeAction, LocalProgram, ProgramNodeKind,
+};
 use novarocks_physical_plan::{
     Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource,
     FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink, HashDefinition,
@@ -479,6 +481,21 @@ fn plan(
             )
             .unwrap(),
     }
+    // An ordered sender hands over one stream, so its lanes merge first.
+    let partial_root = match keys.filter(|_| !strict) {
+        Some(order) => {
+            let merged = partial.reserve_node_id().unwrap();
+            let merge = novarocks_physical_plan::LocalExchange::MergeLanes {
+                keys: merge_keys(order, partial_columns),
+                limit: NonZeroU64::new(limit + offset),
+            };
+            partial
+                .add_local_exchange(merged, partial_root, merge)
+                .unwrap();
+            merged
+        }
+        None => partial_root,
+    };
     super::family_fixture::seal_no_call_units(&mut partial);
     let partial = partial
         .finish_definition(
@@ -887,7 +904,15 @@ fn run_plan(
         (&last, limit, offset, LimitScope::WholeInput),
     ] {
         let graph = program.graph();
-        let actual = graph.nodes()[graph.root().index()].kind();
+        let mut actual = graph.nodes()[graph.root().index()].kind();
+        if let ProgramNodeKind::LocalExchange {
+            input,
+            action: LocalExchangeAction::MergeLanes { limit, .. },
+        } = actual
+        {
+            assert_eq!(limit.map(NonZeroUsize::get), Some(bound));
+            actual = graph.nodes()[input.index()].kind();
+        }
         if keys.is_some() && scope == LimitScope::WholeInput && !strict {
             let ProgramNodeKind::Limit {
                 limit: Some(k),

@@ -120,16 +120,17 @@ fn direct_cte_topn_keeps_its_multicast_gather_and_single_window() {
         assert!(edge.merge_keys.is_none());
         let fragment = &plan.fragments()[&edge.destination.fragment];
         let root = &fragment.nodes()[&fragment.root()];
-        assert_eq!(root.inputs.as_ref(), &[edge.destination.node]);
-        assert!(matches!(
+        assert_eq!(
             root.kind,
-            NodeKind::TopN {
-                limit: 2,
+            NodeKind::Limit {
+                limit: Some(2),
                 offset: 1,
-                phase: ContractTopNPhase::Single,
-                ..
+                phase: LimitPhase::Single,
             }
-        ));
+        );
+        let candidates = super::ordering::merged_candidates(fragment, root.inputs[0], 3);
+        let spread = &fragment.nodes()[&candidates.inputs[0]];
+        assert_eq!(spread.inputs.as_ref(), &[edge.destination.node]);
     }
 }
 

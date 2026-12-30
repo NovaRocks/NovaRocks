@@ -20,7 +20,41 @@ use super::super::*;
 use super::fixtures::{column_ref, finish_for_test, redistribute, sort_item};
 use crate::planner::payload::{PlanLimitNode, PlanSortNode};
 use crate::planner::physical::PhysicalTopNNode;
-use novarocks_physical_plan::NodeKind;
+use novarocks_physical_plan::{Fragment, LocalExchange, NodeId, NodeKind, PhysicalNode};
+
+/// The candidates below a merge that keeps the `rows` leading rows of every
+/// lane together.
+pub(super) fn merged_candidates(fragment: &Fragment, merge: NodeId, rows: u64) -> &PhysicalNode {
+    let merge = &fragment.nodes()[&merge];
+    let NodeKind::LocalExchange(LocalExchange::MergeLanes { keys, limit }) = &merge.kind else {
+        panic!("one merge of the lanes: {:?}", merge.kind)
+    };
+    assert_eq!(limit.map(std::num::NonZeroU64::get), Some(rows));
+    assert_eq!(keys, &merge.output_properties.ordering);
+    let candidates = &fragment.nodes()[&merge.inputs[0]];
+    assert!(matches!(
+        candidates.kind,
+        NodeKind::TopN {
+            limit,
+            offset: 0,
+            reduction: novarocks_physical_plan::TopNReduction::Rows,
+            phase: ContractTopNPhase::Partial,
+            ..
+        } if limit == rows
+    ));
+    candidates
+}
+
+fn assert_limit(node: &PhysicalNode, limit: u64, offset: u64, phase: LimitPhase) {
+    assert_eq!(
+        node.kind,
+        NodeKind::Limit {
+            limit: Some(limit),
+            offset,
+            phase,
+        }
+    );
+}
 
 fn limit_plan(child: PhysicalPlanNode, limit: Option<i64>, offset: i64) -> PhysicalPlanNode {
     PhysicalPlanNode {
@@ -401,36 +435,38 @@ fn lowers_global_sort_and_limit_with_exact_order_and_row_counts() {
 }
 
 #[test]
-fn lowers_unsplit_final_topn_as_a_single_exact_phase() {
+fn one_instance_selects_leading_rows_on_its_lanes_only_when_a_split_is_allowed() {
     let input = column(1, "number", DataType::Int64, false);
-    let topn = PhysicalPlanNode {
-        kind: PhysicalPlanKind::TopN(PhysicalTopNNode {
-            allow_split: true,
-            items: vec![sort_item(&input, true, false)],
-            limit: Some(10),
-            offset: Some(3),
-            phase: SqlTopNPhase::Final,
-            is_split: false,
-            with_ties: false,
-        }),
-        children: vec![values(vec![input.clone()], vec![vec![literal_int(7)]])],
-        output_columns: vec![input],
-        stats: stats(),
-        probe_runtime_filters: Vec::new(),
-    };
-
-    let final_plan = finish_for_test(&topn).unwrap();
-    let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-    let root = fragment.nodes().get(&fragment.root()).unwrap();
-    assert!(matches!(
-        root.kind,
-        NodeKind::TopN {
-            limit: 10,
-            offset: 3,
-            phase: ContractTopNPhase::Single,
-            ..
+    for allow_split in [true, false] {
+        let child = values(vec![input.clone()], vec![vec![literal_int(7)]]);
+        let mut request = topn_request(child, 10, 3, false);
+        let PhysicalPlanKind::TopN(topn) = &mut request.kind else {
+            unreachable!()
+        };
+        topn.allow_split = allow_split;
+        let plan = finish_for_test(&request).unwrap();
+        assert!(plan.edges().is_empty());
+        let fragment = &plan.fragments()[&ROOT_FRAGMENT_ID];
+        let root = &fragment.nodes()[&fragment.root()];
+        if allow_split {
+            assert_limit(root, 10, 3, LimitPhase::Single);
+            let candidates = merged_candidates(fragment, root.inputs[0], 13);
+            assert_eq!(
+                fragment.nodes()[&candidates.inputs[0]].kind,
+                NodeKind::LocalExchange(LocalExchange::BatchesToLanes)
+            );
+        } else {
+            assert!(matches!(
+                root.kind,
+                NodeKind::TopN {
+                    limit: 10,
+                    offset: 3,
+                    phase: ContractTopNPhase::Single,
+                    ..
+                }
+            ));
         }
-    ));
+    }
 }
 
 pub(super) fn topn_request(
@@ -520,16 +556,7 @@ fn split_topn_uses_partial_and_final_stages_across_a_gather_edge() {
             let source = &plan.fragments()[&edge.source.fragment];
             let destination = &plan.fragments()[&edge.destination.fragment];
             let sender = &source.nodes()[&source.root()];
-            assert!(matches!(
-                sender.kind,
-                NodeKind::TopN {
-                    limit: 10,
-                    offset: 0,
-                    reduction: novarocks_physical_plan::TopNReduction::Rows,
-                    phase: ContractTopNPhase::Partial,
-                    ..
-                }
-            ));
+            merged_candidates(source, source.root(), 10);
             let keys = edge.merge_keys.as_ref().unwrap();
             assert_eq!(keys.source, sender.output_properties.ordering);
             assert_eq!(keys.source.len(), 1);
@@ -602,16 +629,14 @@ fn singleton_discards_a_redundant_partial_and_dedicated_gather() {
         let plan = finish_for_test(&topn_request(child, 7, 3, true)).unwrap();
         assert!(plan.edges().is_empty());
         let fragment = &plan.fragments()[&ROOT_FRAGMENT_ID];
-        assert_eq!(fragment.nodes().len(), 2);
-        assert!(matches!(
-            fragment.nodes()[&fragment.root()].kind,
-            NodeKind::TopN {
-                phase: ContractTopNPhase::Single,
-                limit: 7,
-                offset: 3,
-                ..
-            }
-        ));
+        let root = &fragment.nodes()[&fragment.root()];
+        assert_limit(root, 7, 3, LimitPhase::Single);
+        merged_candidates(fragment, root.inputs[0], 10);
+        let reductions = fragment
+            .nodes()
+            .values()
+            .filter(|node| matches!(node.kind, NodeKind::TopN { .. }));
+        assert_eq!(reductions.count(), 1);
     }
 }
 
@@ -642,47 +667,6 @@ fn distributed_topn_observes_zero_and_split_permission() {
             );
         }
     }
-}
-
-#[test]
-fn computed_ordering_survives_the_merge_and_is_removed_after_the_limit() {
-    let mut input = topn_request(distributed_limit_input(), 2, 1, true);
-    for node in [&mut input.kind, &mut input.children[0].kind] {
-        let PhysicalPlanKind::TopN(topn) = node else {
-            unreachable!()
-        };
-        let mut key = topn.items[0].clone();
-        key.expr = super::fixtures::scalar_call("abs", vec![key.expr]);
-        topn.items.insert(0, key);
-    }
-    let plan = finish_for_test(&input).unwrap();
-    let edge = plan
-        .edges()
-        .values()
-        .find(|e| e.merge_keys.is_some())
-        .unwrap();
-    let keys = edge.merge_keys.as_ref().unwrap();
-    assert_eq!(keys.source.len(), 2);
-    assert_eq!(keys.source[0].value, edge.source.projection[1]);
-    assert_eq!(keys.source[1].value, edge.source.projection[0]);
-    let sender = &plan.fragments()[&edge.source.fragment];
-    let partial = &sender.nodes()[&sender.root()];
-    let project = &sender.nodes()[&partial.inputs[0]];
-    assert!(matches!(project.kind, NodeKind::Project { .. }));
-    assert_eq!(project.output.columns.len(), 2);
-    let receiver = &plan.fragments()[&edge.destination.fragment];
-    let visible = &receiver.nodes()[&receiver.root()];
-    assert!(matches!(visible.kind, NodeKind::Project { .. }));
-    assert_eq!(visible.output.columns.len(), 1);
-    assert_eq!(visible.output.columns[0], keys.destination[1].value);
-    assert!(matches!(
-        receiver.nodes()[&visible.inputs[0]].kind,
-        NodeKind::Limit {
-            phase: LimitPhase::OrderedFinal,
-            limit: Some(2),
-            offset: 1
-        }
-    ));
 }
 
 #[test]
@@ -741,7 +725,7 @@ fn partition_sort_fails_without_exact_ordering_facts() {
 }
 
 #[test]
-fn local_rows_do_not_consume_an_enclosing_final_request() {
+fn a_final_request_only_cuts_the_order_its_local_rows_already_have() {
     let input = column(1, "number", DataType::Int64, false);
     let topn = |phase, child, limit, offset| PhysicalPlanNode {
         kind: PhysicalPlanKind::TopN(PhysicalTopNNode {
@@ -765,15 +749,7 @@ fn local_rows_do_not_consume_an_enclosing_final_request() {
     assert!(plan.edges().is_empty());
     let fragment = &plan.fragments()[&ROOT_FRAGMENT_ID];
     let root = &fragment.nodes()[&fragment.root()];
-    assert!(matches!(
-        root.kind,
-        NodeKind::TopN {
-            phase: ContractTopNPhase::Single,
-            limit: 2,
-            offset: 1,
-            ..
-        }
-    ));
+    assert_limit(root, 2, 1, LimitPhase::Single);
     assert!(matches!(
         fragment.nodes()[&root.inputs[0]].kind,
         NodeKind::TopN {
@@ -784,32 +760,6 @@ fn local_rows_do_not_consume_an_enclosing_final_request() {
             ..
         }
     ));
-}
-
-#[test]
-fn independent_volatile_order_keys_use_independent_sender_values() {
-    let mut input = topn_request(distributed_limit_input(), 4, 0, false);
-    let PhysicalPlanKind::TopN(topn) = &mut input.kind else {
-        unreachable!()
-    };
-    topn.items[0].expr = super::fixtures::scalar_call("rand", vec![]);
-    topn.items.push(topn.items[0].clone());
-    let plan = finish_for_test(&input).unwrap();
-    let edge = plan
-        .edges()
-        .values()
-        .find(|edge| edge.merge_keys.is_some())
-        .unwrap();
-    let keys = edge.merge_keys.as_ref().unwrap();
-    assert_eq!(keys.source.len(), 2);
-    assert_ne!(keys.source[0].value, keys.source[1].value);
-    assert_ne!(keys.destination[0].value, keys.destination[1].value);
-    assert_eq!(plan.result_port().unwrap().fields.len(), 1);
-    let sender = &plan.fragments()[&edge.source.fragment];
-    let partial = &sender.nodes()[&sender.root()];
-    let project = &sender.nodes()[&partial.inputs[0]];
-    assert!(matches!(project.kind, NodeKind::Project { .. }));
-    assert_eq!(project.output.columns.len(), 3);
 }
 
 #[test]
@@ -829,17 +779,7 @@ fn grouped_sql_issues_two_independent_budgets_and_one_ordered_limit() {
         .expect("one ordered edge from complete groups");
     assert!(merges.next().is_none());
     let sender = &plan.fragments()[&edge.source.fragment];
-    let rows = &sender.nodes()[&sender.root()];
-    assert!(matches!(
-        rows.kind,
-        NodeKind::TopN {
-            reduction: TopNReduction::Rows,
-            limit: 2,
-            offset: 0,
-            phase: ContractTopNPhase::Partial,
-            ..
-        }
-    ));
+    let rows = merged_candidates(sender, sender.root(), 2);
     let complete = &sender.nodes()[&rows.inputs[0]];
     assert!(matches!(
         complete.kind,
@@ -908,16 +848,7 @@ fn a_local_prefix_and_an_independent_window_cannot_take_the_senders_place() {
         .find(|edge| edge.merge_keys.is_some())
         .unwrap();
     let sender = &plan.fragments()[&edge.source.fragment];
-    let partial = &sender.nodes()[&sender.root()];
-    assert!(matches!(
-        partial.kind,
-        NodeKind::TopN {
-            phase: ContractTopNPhase::Partial,
-            limit: 8,
-            offset: 0,
-            ..
-        }
-    ));
+    let partial = merged_candidates(sender, sender.root(), 8);
     assert!(matches!(
         sender.nodes()[&partial.inputs[0]].kind,
         NodeKind::TopN {
@@ -929,15 +860,7 @@ fn a_local_prefix_and_an_independent_window_cannot_take_the_senders_place() {
     ));
     let receiver = &plan.fragments()[&edge.destination.fragment];
     let outer = &receiver.nodes()[&receiver.root()];
-    assert!(matches!(
-        outer.kind,
-        NodeKind::TopN {
-            phase: ContractTopNPhase::Single,
-            limit: 2,
-            offset: 2,
-            ..
-        }
-    ));
+    assert_limit(outer, 2, 2, LimitPhase::Single);
     assert!(matches!(
         receiver.nodes()[&outer.inputs[0]].kind,
         NodeKind::Limit {

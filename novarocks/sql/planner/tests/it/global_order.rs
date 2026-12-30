@@ -188,6 +188,31 @@ fn leading_rows_follow_their_own_switch() {
 }
 
 #[test]
+fn hidden_order_keys_cross_the_exchange_and_leave_after_the_cut() {
+    // Two calls of a volatile function are two keys, even if they read alike.
+    for (keys, rows, functions) in [
+        ("abs(a), a", "OFFSET 1 LIMIT 2", 1),
+        ("random(), random()", "LIMIT 4", 2),
+    ] {
+        let sql = format!("SELECT a FROM fixture.source ORDER BY {keys} {rows}");
+        let source = compile(&sql, DEFAULTS);
+        let plan = source.plan();
+        let edge = plan
+            .edges()
+            .values()
+            .find(|edge| edge.merge_keys.is_some())
+            .expect("an ordered exchange");
+        let merged = edge.merge_keys.as_ref().unwrap();
+        for keys in [&merged.source, &merged.destination] {
+            assert_eq!(keys.len(), 2, "{sql}");
+            assert_ne!(keys[0].value, keys[1].value, "{sql}");
+        }
+        assert_eq!(edge.source.projection.len(), 1 + functions, "{sql}");
+        assert_eq!(plan.result_port().unwrap().fields.len(), 1, "{sql}");
+    }
+}
+
+#[test]
 fn a_global_window_reads_the_shared_order_and_never_sorts_after_the_exchange() {
     let sql = "SELECT a, row_number() OVER (ORDER BY a) FROM fixture.source";
     assert_path(

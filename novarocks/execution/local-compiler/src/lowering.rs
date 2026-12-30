@@ -728,8 +728,8 @@ fn lower_with_creation<
     // the exact input placement at every admitted driver width; descendants of this
     // actual expansion can consume that uncertainty. A scan with runtime
     // splits, a single-copy routed receiver and a singleton stage each prove
-    // placement without needing an output partition key. A partial TopN or
-    // partial aggregation works only with the rows the instance already has.
+    // placement without needing an output partition key. A lane sort, a partial
+    // TopN or a partial aggregation works only with rows the instance has.
     let mut properties = BTreeMap::<NodeId, (bool, bool)>::new();
     for &id in order.iter().rev() {
         let node = &physical.nodes()[&id];
@@ -754,9 +754,14 @@ fn lower_with_creation<
                 | NodeKind::WriteLayoutKey { .. }
                 | NodeKind::PersistentGroupingHash { .. }
         );
-        let partial_rows = matches!(
+        // A sort without a global order and a partial TopN both work only with
+        // the rows the instance already has.
+        let instance_rows = matches!(
             node.kind,
-            NodeKind::TopN {
+            NodeKind::Sort {
+                mode: novarocks_physical_plan::SortMode::Lanes,
+                ..
+            } | NodeKind::TopN {
                 phase: novarocks_physical_plan::TopNPhase::Partial,
                 ..
             }
@@ -885,7 +890,7 @@ fn lower_with_creation<
             || partial_groups
             || variant_groups_placed
             || union_placed
-            || ((preserves_placement || partial_rows)
+            || ((preserves_placement || instance_rows)
                 && node.inputs.len() == 1
                 && properties.get(&node.inputs[0]).is_some_and(|p| p.1));
         let unknown = node.output_properties.distribution == Distribution::Unconstrained;

@@ -100,18 +100,16 @@ fn every_width_and_spread_returns_the_whole_sorted_input() {
         if descending {
             expected.reverse();
         }
-        for dop in [1, 2, 4] {
-            for by_key in [false, true] {
-                let actual = int64_rows(&run(&program(&rows, by_key, key, None, dop)));
-                assert_eq!(
-                    actual.iter().map(|row| row[0]).collect::<Vec<_>>(),
-                    expected,
-                    "width {dop}, hash {by_key}"
-                );
-                let mut ids = actual.iter().map(|row| row[1].unwrap()).collect::<Vec<_>>();
-                ids.sort_unstable();
-                assert_eq!(ids, (0..16).collect::<Vec<_>>());
-            }
+        for (dop, by_key) in [(1, false), (2, false), (2, true), (4, false), (4, true)] {
+            let actual = int64_rows(&run(&program(&rows, by_key, key, None, dop)));
+            assert_eq!(
+                actual.iter().map(|row| row[0]).collect::<Vec<_>>(),
+                expected,
+                "width {dop}, hash {by_key}"
+            );
+            let mut ids = actual.iter().map(|row| row[1].unwrap()).collect::<Vec<_>>();
+            ids.sort_unstable();
+            assert_eq!(ids, (0..16).collect::<Vec<_>>());
         }
     }
 }
@@ -125,7 +123,7 @@ fn a_bounded_merge_keeps_the_leading_rows_at_every_width() {
     for dop in [1, 4] {
         let actual = run(&program(
             &rows,
-            true,
+            dop > 1,
             A_ASC_NULLS_LAST,
             NonZeroU64::new(5),
             dop,

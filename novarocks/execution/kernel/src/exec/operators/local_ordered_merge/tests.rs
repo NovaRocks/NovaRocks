@@ -109,9 +109,10 @@ impl Fixture {
     }
 
     fn end(&mut self, lane: usize) {
-        TestDriver::new(self.sinks[lane].as_mut(), &self.state)
-            .signal_eos()
-            .unwrap();
+        let mut driver = TestDriver::new(self.sinks[lane].as_mut(), &self.state);
+        driver.signal_eos().unwrap();
+        let step = driver.advance_to_boundary().unwrap();
+        assert!(matches!(step.next, NextStep::Finished));
     }
 
     /// Drive the reader until it publishes a page, waits or finishes.

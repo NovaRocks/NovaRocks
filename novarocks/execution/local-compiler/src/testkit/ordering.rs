@@ -280,9 +280,6 @@ pub fn phased(
             *old_limit = limit;
             *old_offset = offset;
             *old_phase = phase;
-            if phase == TopNPhase::Partial {
-                node.output_properties.local = novarocks_physical_plan::LocalLayout::Unknown;
-            }
         }
         builder.insert_node_unchecked(node).unwrap();
     }

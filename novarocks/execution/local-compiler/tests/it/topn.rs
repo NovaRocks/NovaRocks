@@ -326,7 +326,6 @@ fn actual_closed_partial_final_topn_package_lowers_both_phases_and_keeps_origina
             ..
         } = &mut node.kind
         {
-            node.output_properties.local = novarocks_physical_plan::LocalLayout::Unknown;
             *phase = TopNPhase::Partial;
             *limit = 3;
             *offset = 0;
