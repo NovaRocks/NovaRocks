@@ -137,5 +137,26 @@ DELETE FROM ice_rest.iv38f_db_${uuid0}.t_${uuid0} WHERE id=4;
 SELECT IF((SELECT sum(file_count) FROM ice_rest.iv38f_db_${uuid0}."t_${uuid0}$partitions")=count(*) AND count_if(content=1)>0,'DELETES_OK','wrong delete counts') FROM ice_rest.iv38f_db_${uuid0}."t_${uuid0}$files";
 
 -- query 26
+-- @result_contains=VECTORS_OK
+-- Iceberg TestBucketing.testSpecValues, with the low four bits of each hash.
+SELECT IF(ice_rest.system.bucket(TINYINT '34',16)=3
+ AND ice_rest.system.bucket(SMALLINT '34',16)=3
+ AND ice_rest.system.bucket(DECIMAL '14.20',16)=3
+ AND ice_rest.system.bucket(DATE '2017-11-16',16)=10
+ AND ice_rest.system.bucket(TIMESTAMP '2017-11-16 22:31:08',16)=7
+ AND ice_rest.system.bucket(TIMESTAMP '2017-11-16 22:31:08 UTC',16)=7
+ AND ice_rest.system.bucket('iceberg',16)=9
+ AND ice_rest.system.bucket(X'00010203',16)=9,
+ 'VECTORS_OK','wrong bucket');
+
+-- query 27
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+SELECT ice_rest.system.bucket(true, 16);
+
+-- query 28
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+SELECT ice_rest.system.bucket(34, BIGINT '16');
+
+-- query 29
 -- @skip_result_check=true
 DROP SCHEMA ice_rest.iv38f_db_${uuid0} CASCADE;
