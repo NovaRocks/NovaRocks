@@ -28,7 +28,6 @@ use std::{
 #[derive(Debug)]
 enum ArrayAggregateFailure {
     Contract(BoundedDetail),
-    ShapeMismatch(BoundedDetail),
     Constructor(ArrowError),
     Narrow {
         destination: &'static str,
@@ -38,7 +37,7 @@ enum ArrayAggregateFailure {
 impl fmt::Display for ArrayAggregateFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Contract(detail) | Self::ShapeMismatch(detail) => detail.fmt(f),
+            Self::Contract(detail) => detail.fmt(f),
             Self::Constructor(source) => source.fmt(f),
             Self::Narrow { destination, .. } => write!(f, "{destination} overflow"),
         }
@@ -47,7 +46,7 @@ impl fmt::Display for ArrayAggregateFailure {
 impl std::error::Error for ArrayAggregateFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Contract(_) | Self::ShapeMismatch(_) => None,
+            Self::Contract(_) => None,
             Self::Constructor(source) => Some(source),
             Self::Narrow { source, .. } => Some(source),
         }
@@ -56,7 +55,7 @@ impl std::error::Error for ArrayAggregateFailure {
 impl FailureProjection for ArrayAggregateFailure {
     fn failure_fact(&self) -> FailureFact {
         let (class, code) = match self {
-            Self::Contract(_) | Self::ShapeMismatch(_) => (FailureClass::Invariant, 340),
+            Self::Contract(_) => (FailureClass::Invariant, 340),
             Self::Constructor(ArrowError::MemoryError(_)) => (FailureClass::Resource, 342),
             Self::Constructor(_) => (FailureClass::Invariant, 341),
             Self::Narrow { .. } => {
@@ -83,16 +82,4 @@ pub(super) fn narrow(destination: &'static str, source: TryFromIntError) -> Kern
         destination,
         source,
     })
-}
-
-pub(super) fn shape_mismatch(detail: impl fmt::Display) -> KernelFailure {
-    KernelFailure::from_domain(ArrayAggregateFailure::ShapeMismatch(
-        BoundedDetail::truncating_display(detail),
-    ))
-}
-pub(super) fn is_shape_mismatch(error: &KernelFailure) -> bool {
-    use std::error::Error;
-    matches!(error, KernelFailure::Source(cause)
-        if cause.source().and_then(|source| source.downcast_ref::<ArrayAggregateFailure>())
-            .is_some_and(|source| matches!(source, ArrayAggregateFailure::ShapeMismatch(_))))
 }

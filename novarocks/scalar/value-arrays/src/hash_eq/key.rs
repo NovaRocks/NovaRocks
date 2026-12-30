@@ -656,6 +656,32 @@ impl PreparedKeyOperations {
         )
     }
 
+    /// Compare one input position with a value its aggregate already retained.
+    /// The input is not copied. This declaration describes both sides.
+    pub fn compare_input_with_retained<A: Allocator + Clone, E>(
+        &self,
+        values: &BoundKeyArray<'_>,
+        row: usize,
+        retained: &dyn RetainedKeyValue,
+        allocator: &A,
+        work: &mut Work<'_, E>,
+    ) -> Result<KeyComparison, ValueFailure<E>> {
+        self.check_input(values, work)?;
+        ComparisonWork {
+            relation: self.relation,
+            growth: &mut |_| Ok(()),
+            work,
+            allocator,
+            json: None,
+            compare_variant: &mut unsupported_variant_comparison,
+            hash: MapHash::Collection(&mut unsupported_variant_hash),
+        }
+        .compare(
+            values.position(row)?,
+            Position::retained(self.declaration.value_type(), Some(retained)),
+        )
+    }
+
     fn check_input<E>(
         &self,
         values: &BoundKeyArray<'_>,
@@ -1287,6 +1313,11 @@ impl<E, A: Allocator + Clone> ComparisonWork<'_, '_, '_, '_, '_, '_, E, A> {
             },
             (Value::Inline(a, a_len), Value::Inline(b, b_len)) => (a[..a_len] == b[..b_len]).into(),
             (Value::Bytes(a), Value::Bytes(b)) => equal_bytes(a, b, self.work)?.into(),
+            // One fixed-width leaf is borrowed from a column but held inline
+            // once an aggregate retains it.
+            (Value::Inline(a, len), Value::Bytes(b)) | (Value::Bytes(b), Value::Inline(a, len)) => {
+                (a[..len] == *b).into()
+            }
             (Value::Number(a), Value::Number(b)) => match self.relation {
                 KeyRelation::Equal => a.sql_equal(b).into(),
                 KeyRelation::Identical => (a == b).into(),

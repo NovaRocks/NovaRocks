@@ -2467,14 +2467,10 @@ impl<'a> super::AnalyzerContext<'a> {
             arg_types.fill(target.data_type().clone());
         }
 
-        if name == "array_agg" && is_distinct && func.window.is_none() {
-            if args_typed
-                .first()
-                .is_some_and(is_non_groupable_map_constructor)
-            {
-                return Err(AnalyzeError::invalid_argument("Unknown error", func.span));
-            }
-            if let Some(semantic_type) = args_typed.first().and_then(|arg| {
+        if name == "array_agg"
+            && is_distinct
+            && func.window.is_none()
+            && let Some(semantic_type) = args_typed.first().and_then(|arg| {
                 if arg.value_type.logical_type() == novarocks_scalar_types::ValueLogicalType::Json {
                     return None;
                 }
@@ -2485,15 +2481,15 @@ impl<'a> super::AnalyzerContext<'a> {
                 } else {
                     json_semantic_group_by_type_name(arg)
                 }
-            }) {
-                let arg_display = expr_display_name(arg_exprs[0], self.control)?;
-                return Err(AnalyzeError::invalid_argument(
-                    format!(
-                        "array_agg(DISTINCT {arg_display}) can't rewrite distinct to group by on ({semantic_type})."
-                    ),
-                    func.span,
-                ));
-            }
+            })
+        {
+            let arg_display = expr_display_name(arg_exprs[0], self.control)?;
+            return Err(AnalyzeError::invalid_argument(
+                format!(
+                    "array_agg(DISTINCT {arg_display}) can't rewrite distinct to group by on ({semantic_type})."
+                ),
+                func.span,
+            ));
         }
 
         if name == "map_union" && arg_types == [DataType::Null] {
@@ -3938,17 +3934,6 @@ fn data_type_is_complex(data_type: &DataType) -> bool {
         data_type,
         DataType::List(_) | DataType::LargeList(_) | DataType::Map(_, _) | DataType::Struct(_)
     )
-}
-
-#[recursive::recursive]
-fn is_non_groupable_map_constructor(expr: &TypedExpr) -> bool {
-    match &expr.kind {
-        ExprKind::FunctionCall { name, .. } => name == "map",
-        ExprKind::Cast { expr, .. } | ExprKind::Nested(expr) => {
-            is_non_groupable_map_constructor(expr)
-        }
-        _ => false,
-    }
 }
 
 /// Strict unary operators retain NULL's own domain and still evaluate its child.

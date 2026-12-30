@@ -18,7 +18,7 @@
 //! Actual COUNT DISTINCT host/control failures at observed ledger positions.
 use super::*;
 use crate::aggregate_fold_tests::{assert_final, assert_state};
-use arrow_array::{StringArray, StructArray};
+use arrow_array::{LargeBinaryArray, StringArray, StructArray};
 use arrow_schema::{Field, Fields};
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
@@ -227,12 +227,9 @@ fn kernel(types: &[FunctionValueType], phase: AggregateKernelPhase) -> CountDist
         CompilePhase::FunctionSpecialization,
     )
     .unwrap();
-    let variant_keys = validate_contract(&contract, meaning, &mut work).unwrap();
+    let key = validate_contract(&contract, meaning, &mut work).unwrap();
     work.finish().unwrap();
-    CountDistinctKernel {
-        contract,
-        variant_keys,
-    }
+    CountDistinctKernel::new(contract, key)
 }
 fn ty(data_type: DataType) -> FunctionValueType {
     FunctionValueType::from_legacy_declared_projection(data_type, false)
@@ -349,8 +346,8 @@ fn count_distinct_json_uses_selected_keys_and_merges_exact_state() {
     };
     let left = prepare(&left);
     let right = prepare(&right);
-    assert_eq!(left.values.len(), 1);
-    assert_eq!(right.values.len(), 2);
+    assert_eq!(left.keys.len(), 1);
+    assert_eq!(right.keys.len(), 2);
     let wire = partial
         .build_intermediate([&left, &right].into_iter(), &control)
         .inspect(|out| assert_state(partial.contract(), out))
@@ -358,7 +355,7 @@ fn count_distinct_json_uses_selected_keys_and_merges_exact_state() {
     let mut merged = new_state(&final_kernel, host.clone());
     merge(&final_kernel, &mut merged, &wire.slice(0, 1), &control).unwrap();
     merge(&final_kernel, &mut merged, &wire.slice(1, 1), &control).unwrap();
-    assert_eq!(merged.values.len(), 2);
+    assert_eq!(merged.keys.len(), 2);
     drop((left, right, merged));
     released(&host);
 }
@@ -369,11 +366,11 @@ fn metadata_only(host: &Host, initial: &Snapshot) {
 }
 fn failed(kernel: &CountDistinctKernel, state: &CountState, host: &Host, initial: &Snapshot) {
     assert!(state.failed);
-    assert_eq!(state.values.len(), 0);
+    assert_eq!(state.keys.len(), 0);
     metadata_only(host, initial);
     assert_eq!(
         kernel.retained_bytes(state),
-        state.values.allocator().metadata_bytes()
+        state.keys.allocator().metadata_bytes()
     );
     assert!(matches!(
         kernel.build_final(std::iter::once(state), &Control::default()),
@@ -393,7 +390,7 @@ fn wire(keys: &[&[u8]], trailing: &[u8]) -> ArrayRef {
     bytes.extend_from_slice(trailing);
     Arc::new(BinaryArray::from(vec![bytes.as_slice()]))
 }
-fn nested_tuple() -> Vec<ArrayRef> {
+fn nested_row() -> ArrayRef {
     let inner = Arc::new(StructArray::new(
         Fields::from(vec![
             Field::new("first", DataType::Utf8, false),
@@ -402,7 +399,14 @@ fn nested_tuple() -> Vec<ArrayRef> {
         vec![text("a"), text(&"z".repeat(513))],
         None,
     )) as ArrayRef;
-    vec![inner, text(&"y".repeat(513))]
+    Arc::new(StructArray::new(
+        Fields::from(vec![
+            Field::new("inner", inner.data_type().clone(), false),
+            Field::new("text", DataType::Utf8, false),
+        ]),
+        vec![inner, text(&"y".repeat(513))],
+        None,
+    ))
 }
 #[test]
 fn count_actual_metadata_constructor_refusal_and_every_control_point_preserve_seven_causes() {
@@ -418,7 +422,7 @@ fn count_actual_metadata_constructor_refusal_and_every_control_point_preserve_se
         .unwrap();
     let initial = probe.snapshot();
     assert_eq!(initial.live.len(), 1);
-    assert_eq!(initial.bytes, state.values.allocator().metadata_bytes());
+    assert_eq!(initial.bytes, state.keys.allocator().metadata_bytes());
     let checkpoints = control.trace.lock().unwrap().len();
     assert!(checkpoints > 0);
     drop(state);
@@ -513,16 +517,6 @@ fn count_actual_hash_reserve_precedes_key_reserve_and_duplicate_insert_never_cha
     assert_eq!(operation.len(), 2);
     assert!(operation[0].size() > 3);
     assert_eq!(operation[1].size(), 3);
-    let CountValues::Binary(set) = &mut state.values else {
-        panic!("expected the ordinary byte-set profile");
-    };
-    set.insert_with_work(b"abc", &mut ScalarWork::new(None))
-        .unwrap();
-    assert_eq!(
-        host.snapshot(),
-        stable,
-        "shared state duplicate never reserves or charges"
-    );
     update(&kernel, &mut state, &values, &Control::default()).unwrap();
     assert_eq!(
         host.snapshot(),
@@ -559,13 +553,12 @@ fn count_actual_hash_reserve_precedes_key_reserve_and_duplicate_insert_never_cha
     }
 }
 #[test]
-fn count_actual_tuple_graph_temporary_peak_releases_and_every_allocation_refusal_latches() {
-    let values = nested_tuple();
-    let types = values
-        .iter()
-        .map(|value| ty(value.data_type().clone()))
-        .collect::<Vec<_>>();
-    let kernel = kernel(&types, AggregateKernelPhase::Single);
+fn count_actual_nested_row_temporary_peak_releases_and_every_allocation_refusal_latches() {
+    let values = [nested_row()];
+    let kernel = kernel(
+        &[ty(values[0].data_type().clone())],
+        AggregateKernelPhase::Single,
+    );
     let probe = Arc::new(Host::default());
     let mut state = new_state(&kernel, probe.clone());
     let initial = probe.snapshot();
@@ -575,9 +568,9 @@ fn count_actual_tuple_graph_temporary_peak_releases_and_every_allocation_refusal
     assert!(allocations > 2);
     assert!(
         stable.peak > stable.bytes,
-        "recursive scalar graph and encoded key were actually temporary"
+        "the written key was actually temporary"
     );
-    assert_eq!(state.values.len(), 1);
+    assert_eq!(state.keys.len(), 1);
     // Re-encoding a nested duplicate has real scratch allocations, but retains
     // no extra set/table/key bytes. The test reports both facts separately.
     update(&kernel, &mut state, &values, &Control::default()).unwrap();
@@ -617,9 +610,9 @@ fn count_actual_decoder_trailing_is_accepted_and_every_temporary_refusal_rolls_b
     merge(&kernel, &mut state, &values, &Control::default()).unwrap();
     let stable = probe.snapshot();
     let allocations = stable.attempts - initial.attempts;
+    // Table growth and each new key. The incoming payload is only borrowed.
     assert!(allocations > 2);
-    assert_eq!(state.values.len(), 3);
-    assert!(stable.peak > stable.bytes);
+    assert_eq!(state.keys.len(), 3);
     drop(state);
     released(&probe);
     for stop in 0..allocations {
@@ -662,7 +655,7 @@ fn count_actual_malformed_decoder_drops_earlier_state_and_never_replays_a_valid_
         &Control::default(),
     )
     .unwrap();
-    assert_eq!(state.values.len(), 1);
+    assert_eq!(state.keys.len(), 1);
     let mut malformed = 2_u32.to_le_bytes().to_vec();
     malformed.extend_from_slice(&6_u32.to_le_bytes());
     malformed.extend_from_slice(b"prefix");
@@ -744,17 +737,14 @@ fn count_actual_serializer_temporary_allocations_and_typed_refusal_preserve_only
 }
 #[test]
 fn count_every_actual_update_merge_serialize_and_final_checkpoint_preserves_seven_typed_causes() {
-    let tuple = nested_tuple();
-    let types = tuple
-        .iter()
-        .map(|value| ty(value.data_type().clone()))
-        .collect::<Vec<_>>();
+    let row = [nested_row()];
+    let types = [ty(row[0].data_type().clone())];
     let partial = kernel(&types, AggregateKernelPhase::Partial);
     let final_kernel = kernel(&types, AggregateKernelPhase::Final);
     let host = Arc::new(Host::default());
     let mut state = new_state(&partial, host.clone());
     let update_trace = Control::default();
-    update(&partial, &mut state, &tuple, &update_trace).unwrap();
+    update(&partial, &mut state, &row, &update_trace).unwrap();
     let serialize_trace = Control::default();
     let encoded = partial
         .build_intermediate(std::iter::once(&state), &serialize_trace)
@@ -792,7 +782,7 @@ fn count_every_actual_update_merge_serialize_and_final_checkpoint_preserves_seve
                 let mut state = new_state(kernel, host.clone());
                 let initial = host.snapshot();
                 if operation >= 2 {
-                    update(kernel, &mut state, &tuple, &Control::default()).unwrap();
+                    update(kernel, &mut state, &row, &Control::default()).unwrap();
                 }
                 let stable = host.snapshot();
                 let control = Control {
@@ -800,7 +790,7 @@ fn count_every_actual_update_merge_serialize_and_final_checkpoint_preserves_seve
                     ..Control::default()
                 };
                 match operation {
-                    0 => assert_eq!(update(kernel, &mut state, &tuple, &control), Err(cause)),
+                    0 => assert_eq!(update(kernel, &mut state, &row, &control), Err(cause)),
                     1 => assert_eq!(merge(kernel, &mut state, &encoded, &control), Err(cause)),
                     2 => assert!(
                         matches!(kernel.build_intermediate(std::iter::once(&state),&control),Err(error) if error==cause)
@@ -964,7 +954,7 @@ fn count_distinct_preserves_named_and_rgb_colors_alone_and_in_arrays() {
                 ));
             }
             update(&kernel, &mut state, &[value], &control).unwrap();
-            assert_eq!(state.values.len(), expected);
+            assert_eq!(state.keys.len(), expected);
         }
         drop(state);
         released(&host);
@@ -1001,7 +991,7 @@ fn count_distinct_keys_addresses_by_value_alone_and_in_arrays() {
                 ));
             }
             update(&kernel, &mut state, &[value], &control).unwrap();
-            assert_eq!(state.values.len(), expected);
+            assert_eq!(state.keys.len(), expected);
         }
         drop(state);
         released(&host);
@@ -1100,7 +1090,7 @@ fn count_variant_distinct_signature_refuses_cross_profile_binding() {
     let ordinary = ordinary.selected.aggregate.unwrap();
     assert_eq!(variant.intermediate_type, ordinary.intermediate_type);
     assert_eq!(variant.state_format.as_str(), VARIANT_STATE_FORMAT);
-    assert_eq!(ordinary.state_format.as_str(), LEGACY_STATE_FORMAT);
+    assert_eq!(ordinary.state_format.as_str(), PLAIN_STATE_FORMAT);
     assert!(try_bind(&source, ordinary_key).is_err());
     assert!(try_bind(&legacy_source, variant_key).is_err());
 }

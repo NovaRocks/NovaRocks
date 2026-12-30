@@ -24,15 +24,14 @@ mod tests;
 mod window;
 
 use crate::aggregate_basic_owner::Fold;
-use crate::aggregate_count_distinct_core::CountDistinctState;
 use crate::aggregate_digest_emit::emit;
+use crate::aggregate_distinct_key::DistinctKeys;
 use crate::aggregate_fold_window::observed;
 use arrow_array::{Array, ArrayRef, BinaryArray};
 use arrow_schema::DataType;
 pub(crate) use input::supports_make_input;
 use input::{InputKind, RowValue};
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator as Allocator;
-use novarocks_functions::aggregate_scalar::ScalarWork;
 use novarocks_functions::kernel_control::{compile_failure, internal, invalid};
 use novarocks_functions::kernel_input::EvaluationCheckpoints;
 use novarocks_functions::position_order::scratch;
@@ -61,7 +60,7 @@ pub(super) struct Kernel {
 pub(super) struct State {
     owner: Arc<dyn AggregateStateAllocator>,
     value: Option<PublicSetDigest>,
-    keys: Option<CountDistinctState<Allocator>>,
+    keys: Option<DistinctKeys>,
 }
 
 impl Fold for Operation {
@@ -179,15 +178,13 @@ impl State {
     ) -> Result<bool, KernelFailure> {
         let keys = match &mut self.keys {
             Some(keys) => keys,
-            slot => slot.insert(CountDistinctState::new(Allocator::for_state(Arc::clone(
+            slot => slot.insert(DistinctKeys::new(Allocator::for_state(Arc::clone(
                 &self.owner,
             ))?)),
         };
-        let before = keys.len();
         let mut work = EvaluationCheckpoints::new(control);
-        let result = keys.insert_with_work(key, &mut ScalarWork::new(Some(&mut work)));
-        work.finish_result(result)?;
-        Ok(keys.len() != before)
+        let result = keys.insert(key, &mut work);
+        work.finish_result(result)
     }
 }
 
@@ -469,7 +466,7 @@ impl PreparedAggregateKernel for Kernel {
             .as_ref()
             .map_or(0, PublicSetDigest::retained_bytes)
             + state.keys.as_ref().map_or(0, |keys| {
-                keys.allocator.metadata_bytes() + keys.retained_bytes()
+                keys.allocator().metadata_bytes() + keys.retained_bytes()
             })
     }
 }

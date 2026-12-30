@@ -125,6 +125,7 @@ Group formation, aggregate evaluation, and partial-state merging
 - `sql-case:aggregate/b7a_map_grouping_identity`
 - `sql-case:aggregate/compressed_key`
 - `sql-case:aggregate/compressed_key2`
+- `sql-case:aggregate/distinct_aggregate_identity`
 - `sql-case:aggregate/distinct_group_by_multi_phase`
 - `sql-case:aggregate/f7_json_exact_distinct`
 - `sql-case:aggregate/f7_json_grouping_identity`

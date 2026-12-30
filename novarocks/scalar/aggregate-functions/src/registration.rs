@@ -789,31 +789,22 @@ impl AggregateResolver {
             _ => {}
         }
         if name == "multi_distinct_count" {
-            use super::aggregate_count_distinct_kernel::{
-                contains_variant, supports_variant_count,
-            };
-            let mut has_variant = false;
-            for index in 0..request.logical_argument_count {
-                let source = arguments
-                    .value_type(index)
-                    .ok_or(FunctionBindingError::NoMatchingOverload)?;
-                has_variant |= contains_variant(source.value_type(), work)?;
-            }
-            if has_variant {
-                let tuple = request.logical_argument_count > 1;
-                for index in 0..request.logical_argument_count {
-                    let source = arguments
-                        .value_type(index)
-                        .ok_or(FunctionBindingError::NoMatchingOverload)?;
-                    if !supports_variant_count(source, tuple, |_| work.step())? {
-                        return Err(FunctionBindingError::NoMatchingOverload);
-                    }
-                }
+            use super::aggregate_count_distinct_kernel::{contains_variant, supports_source};
+            let source = arguments
+                .value_type(0)
+                .ok_or(FunctionBindingError::NoMatchingOverload)?
+                .value_type();
+            if contains_variant(source, work)? {
                 declaration = self
                     .variants
                     .iter()
                     .find(|v| v.variant == AggregateVariant::VariantKeys)
                     .ok_or(FunctionBindingError::NoMatchingOverload)?;
+            }
+            if !supports_source(source, |_| work.step())? {
+                return Err(FunctionBindingError::UnavailableImplementation(
+                    declaration.key.clone(),
+                ));
             }
         }
         if name == "listagg" {

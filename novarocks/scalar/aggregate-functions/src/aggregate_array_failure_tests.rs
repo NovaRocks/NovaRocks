@@ -131,6 +131,19 @@ fn causes() -> [KernelFailure; 7] {
 use arrow_array::{Array, ListArray};
 use arrow_buffer::OffsetBuffer;
 use arrow_schema::Field;
+// The handle hides its concrete kernel, so prepare one from its contract.
+fn rebuild(name: &str, contract: Arc<AggregateCallContract>) -> ArrayKernel {
+    let operation = match name {
+        "array_agg" => Operation::Array,
+        "array_agg_distinct" => Operation::Distinct,
+        _ => unreachable!(),
+    };
+    let mut work =
+        CompileCheckpoints::try_new(&Compile, CompilePhase::FunctionSpecialization).unwrap();
+    let kernel = ArrayKernel::prepare(operation, contract, false, &mut work).unwrap();
+    work.finish().unwrap();
+    kernel
+}
 fn kernel_source(
     name: &str,
     source: FunctionValueType,
@@ -224,15 +237,7 @@ fn kernel_source_with_distinct(
     let PreparedPureKernel::Aggregate(handle) = prepared.prepared() else {
         panic!("ARRAY handle")
     };
-    Ok(ArrayKernel {
-        contract: handle.contract().clone(),
-        operation: match name {
-            "array_agg" => Operation::Array,
-            "array_agg_distinct" => Operation::Distinct,
-            _ => unreachable!(),
-        },
-        ordering: Arc::from([]),
-    })
+    Ok(rebuild(name, handle.contract().clone()))
 }
 fn nested() -> ArrayRef {
     Arc::new(ListArray::new(
@@ -369,7 +374,7 @@ fn array_agg_distinct_json_preserves_actual_candidates_through_merge() {
         .inspect(|out| assert_state(partial.contract(), out))
         .unwrap();
     let input = wire.as_any().downcast_ref::<ListArray>().unwrap();
-    assert_eq!(input.value_length(0), 3);
+    assert_eq!(input.value_length(0), 2);
     assert_eq!(input.value_length(1), 3);
     let mut merged = new_state(&final_kernel, host.clone());
     merge(&final_kernel, &mut merged, &wire.slice(0, 1), &control).unwrap();
@@ -691,6 +696,72 @@ fn array_every_merge_and_output_checkpoint_preserves_original_typed_cause() {
     }
 }
 
+// A repeated wide value is matched where it lies, before and after a merge.
+#[test]
+fn array_repeated_wide_values_keep_their_representatives_without_new_allocations() {
+    let wide = |tag: &str| Some(format!("{tag}{}", "x".repeat(4096)));
+    let values: ArrayRef = Arc::new(StringArray::from(vec![
+        wide("a"),
+        wide("b"),
+        None,
+        wide("c"),
+    ]));
+    let ty = FunctionValueType::new(DataType::Utf8, true);
+    for (name, distinct) in [("array_agg", true), ("array_agg_distinct", false)] {
+        let kernel =
+            |phase| kernel_source_with_distinct(name, ty.clone(), phase, true, distinct).unwrap();
+        let partial = kernel(AggregateKernelPhase::Partial);
+        let last = kernel(AggregateKernelPhase::Final);
+        let control = Control::default();
+        let host = Arc::new(Host::default());
+        let push = |state: &mut ArrayState| {
+            let args = [EvaluatedArgument::Column(&values)];
+            let input = SelectedAggregateUpdateInput::try_new(
+                &partial.contract,
+                Selection::all(4),
+                &args,
+                &[],
+                &control,
+            )
+            .unwrap();
+            let input = partial.prepare_update(input, &control).unwrap();
+            for row in 0..4 {
+                partial.update_row(state, &input, row, &control).unwrap();
+            }
+        };
+        let mut state = new_state(&partial, host.clone());
+        push(&mut state);
+        assert_eq!(
+            partial.retained_bytes(&state),
+            host.ledger.lock().unwrap().bytes
+        );
+        let used = |host: &Host| {
+            let ledger = host.ledger.lock().unwrap();
+            (ledger.attempts, ledger.bytes)
+        };
+        let before = used(&host);
+        for _ in 0..8 {
+            push(&mut state);
+        }
+        assert_eq!(used(&host), before);
+        let wire = partial
+            .build_intermediate(std::iter::once(&state), &control)
+            .unwrap();
+        let mut merged = new_state(&last, host.clone());
+        merge(&last, &mut merged, &wire, &control).unwrap();
+        let before = used(&host);
+        merge(&last, &mut merged, &wire, &control).unwrap();
+        assert_eq!(used(&host), before);
+        let output = last
+            .build_final(std::iter::once(&merged), &control)
+            .unwrap();
+        let output = output.as_any().downcast_ref::<ListArray>().unwrap();
+        assert_eq!(&output.value(0).to_data(), &values.to_data());
+        drop((state, merged));
+        assert_released(&host);
+    }
+}
+
 #[test]
 fn array_original_fingerprint_keeps_nan_and_distinct_decimal256_encodings() {
     use arrow_buffer::i256;
@@ -830,19 +901,7 @@ fn ordered_kernel_source(
     let PreparedPureKernel::Aggregate(handle) = prepared.prepared() else {
         panic!("ARRAY handle")
     };
-    Ok(ArrayKernel {
-        contract: handle.contract().clone(),
-        operation: match name {
-            "array_agg" => Operation::Array,
-            "array_agg_distinct" => Operation::Distinct,
-            _ => unreachable!(),
-        },
-        ordering: Arc::from([RetainedOrder::new(
-            &FunctionValueType::new(DataType::Int64, false),
-            true,
-            false,
-        )]),
-    })
+    Ok(rebuild(name, handle.contract().clone()))
 }
 #[test]
 fn array_ordered_single_rejects_merge_phases_and_legacy_receipts() {
