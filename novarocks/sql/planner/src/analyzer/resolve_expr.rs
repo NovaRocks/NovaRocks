@@ -2467,8 +2467,10 @@ impl<'a> super::AnalyzerContext<'a> {
             arg_types.fill(target.data_type().clone());
         }
 
-        if name == "array_agg" && is_distinct && func.window.is_none() {
-            if let Some(semantic_type) = args_typed.first().and_then(|arg| {
+        if name == "array_agg"
+            && is_distinct
+            && func.window.is_none()
+            && let Some(semantic_type) = args_typed.first().and_then(|arg| {
                 if arg.value_type.logical_type() == novarocks_scalar_types::ValueLogicalType::Json {
                     return None;
                 }
@@ -2479,15 +2481,15 @@ impl<'a> super::AnalyzerContext<'a> {
                 } else {
                     json_semantic_group_by_type_name(arg)
                 }
-            }) {
-                let arg_display = expr_display_name(arg_exprs[0], self.control)?;
-                return Err(AnalyzeError::invalid_argument(
-                    format!(
-                        "array_agg(DISTINCT {arg_display}) can't rewrite distinct to group by on ({semantic_type})."
-                    ),
-                    func.span,
-                ));
-            }
+            })
+        {
+            let arg_display = expr_display_name(arg_exprs[0], self.control)?;
+            return Err(AnalyzeError::invalid_argument(
+                format!(
+                    "array_agg(DISTINCT {arg_display}) can't rewrite distinct to group by on ({semantic_type})."
+                ),
+                func.span,
+            ));
         }
 
         if name == "map_union" && arg_types == [DataType::Null] {
