@@ -114,7 +114,8 @@ impl Scenario for MigrationEdgeUi {
         let deadline = cx.deadline();
         fixture.probe("ui-oauth-edge", cx.handle(), deadline)?;
         cx.action("Verified both callbacks, publication, refresh and PUT replay on a fixed FE");
-        cx.shutdown().context("stop the first migration deployment")?;
+        cx.shutdown()
+            .context("stop the first migration deployment")?;
         // Each fresh deployment has a single eligible backend throughout.
         for phase in ["ui-oauth-edge-off", "ui-oauth-edge-jwt"] {
             let cfg = fixture.launch(phase, deadline)?;
@@ -127,7 +128,9 @@ impl Scenario for MigrationEdgeUi {
                 }
                 (attempt, Ok(())) | (Ok(()), attempt) => attempt?,
             }
-            cx.action(format!("Verified browser access through Gateway for {phase}"));
+            cx.action(format!(
+                "Verified browser access through Gateway for {phase}"
+            ));
         }
         Ok(())
     }

@@ -434,7 +434,10 @@ mod tests {
         );
         let edge = scenario("oauth/migration-edge-ui");
         assert!(edge.is_explicit_stage());
-        assert_eq!(edge.declaration().reference_inputs, cutover.declaration().reference_inputs);
+        assert_eq!(
+            edge.declaration().reference_inputs,
+            cutover.declaration().reference_inputs
+        );
         let catalog = scenario("oauth/migration-sql-catalog");
         assert!(catalog.is_explicit_stage());
         assert_eq!(

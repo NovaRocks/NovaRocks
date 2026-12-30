@@ -228,6 +228,20 @@ def driver(probe, schema, mode):
               "effective driver user")
         check(all(r["original"] == "alice" and r["extra"] == (mode in ("east", "west")) for r in requests),
               "driver changed the original identity or grant")
+        # One read after the batch sees the registrations of the actual
+        # statements, including the rejected SET, before history eviction.
+        ids = ", ".join("'" + r["query"].replace("'", "''") + "'" for r in requests)
+        history = submit(probe, "monitor",
+                         'SELECT query_id, "user", resource_group_id, state FROM system.runtime.queries '
+                         f'WHERE query_id IN ({ids})')
+        observed = {row[0]: row[1:] for row in history}
+        for index, item in enumerate(requests):
+            user = item["user"]
+            group = "reports" if user == "reporter" else "east"
+            actual = observed.get(item["query"])
+            check(actual == [user, [group], "FAILED" if index == 7 else "FINISHED"],
+                  "statement registration, owner, resource group or denial")
+            item.update(owner=actual[0], group=actual[1], state=actual[2])
 
 
 def exercise(probe, phase):
