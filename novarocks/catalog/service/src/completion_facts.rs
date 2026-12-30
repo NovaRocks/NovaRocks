@@ -333,14 +333,28 @@ impl<V: CatalogViews> CatalogFactPort for CoordinatorCatalogFacts<V> {
                 novarocks_query::preparation::required_constant_eval::work_error_to_compile,
             )?;
             let requests = needs.to_vec();
-            evaluated=cpu.evaluate_with(move ||{
-                let window=capacity.try_window_alias().map_err(novarocks_query::preparation::required_constant_eval::work_error_to_compile)?;
-                requests.into_iter().map(|need|{
-                    if need.needs_timestamp(){
-                        interpreter.evaluate_timestamp(need,capacity.scope(),&window,&control)
-                    }else{Ok(need)}
-                }).collect::<Result<Vec<_>,_>>()
-            },SqlCompileError::CompilationSource).await.map_err(|health|SqlCompileError::Compilation(format!("Temporal pointer planning failed: {health:?}")))??;
+            evaluated = cpu
+                .evaluate_with(
+                    move || {
+                        use novarocks_query::preparation::required_constant_eval::work_error_to_compile;
+                        let window = capacity.try_window_alias().map_err(work_error_to_compile)?;
+                        requests
+                            .into_iter()
+                            .map(|need| {
+                                if need.needs_timestamp() {
+                                    interpreter.evaluate_timestamp(need, capacity.scope(), &window, &control)
+                                } else {
+                                    Ok(need)
+                                }
+                            })
+                            .collect::<Result<Vec<_>, _>>()
+                    },
+                    SqlCompileError::CompilationSource,
+                )
+                .await
+                .map_err(|health| {
+                    SqlCompileError::Compilation(format!("Temporal pointer planning failed: {health:?}"))
+                })??;
             evaluated.as_slice()
         } else {
             needs
