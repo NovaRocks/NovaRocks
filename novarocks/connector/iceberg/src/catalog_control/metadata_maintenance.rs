@@ -1436,6 +1436,7 @@ fn metadata_execution_future_bytes<I, F>(_: fn(I) -> F) -> usize {
 
 #[path = "metadata_maintenance/execution.rs"]
 mod execution;
+#[path = "metadata_maintenance/recovery.rs"]
 mod recovery;
 use execution::MaintenanceExecution;
 use novarocks_connector_api::connector::{REMOVE_TABLE_STATISTICS_KIND, SET_CURRENT_SNAPSHOT_KIND};
