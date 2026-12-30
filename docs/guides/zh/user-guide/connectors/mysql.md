@@ -38,7 +38,23 @@ WHERE table_schema = 'sales' AND table_name = 'orders'
 ORDER BY ordinal_position;
 ```
 
-远端视图按表列举。远端账号只能看到已授权的库、表和列，FE 再按当前调用者权限筛选。业务行查询、写入和动态建目录尚未开放。安装成功只能证明本地配置有效，首次元数据请求才会验证远端连接。MySQL 8 和 9 的连接探针已覆盖认证与 TLS，目录级 SQL 和 System 验收待运行。
+远端视图按表列举。远端账号只能看到已授权的库、表和列，FE 再按当前调用者权限筛选。写入和动态建目录尚未开放。安装成功只能证明本地配置有效，首次元数据请求才会验证远端连接。MySQL 8 和 9 的连接探针已覆盖认证与 TLS，目录级 SQL 和 System 验收待运行。
+
+## 扫描与转换
+
+```sql
+SELECT customer_id, count(*) AS paid_count
+FROM shop.sales.orders
+WHERE status_id = 1
+GROUP BY customer_id
+HAVING count(*) >= 2
+ORDER BY paid_count DESC, customer_id
+LIMIT 10;
+```
+
+每次表扫描由一个匹配目录版本的 BE 发起。上例从 MySQL 取出 `customer_id` 和 `status_id`，NovaRocks 执行过滤、聚合、排序和截取。单独查询 `count(*)` 时每行只取一个常量，`count(status)` 则需要读取并转换该列。读取较大的表时要考虑跨网络返回的行数。
+
+扫描使用独立连接。自连接的两个输入可能看见不同的提交，不支持指定历史版本或重试读取。远端 TIME 必须落在一天内，负时长或超过 24 小时的值会报错。TIMESTAMP 以连接的偏移换算成时间点，DATETIME 保留本地日历字段。数值比较和空值判断在转换后进行。比如按 HALF_UP 读作整数时，原列中的 12.01 会命中 `amount = 12`。
 
 ## 连接与身份
 

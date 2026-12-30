@@ -236,20 +236,10 @@ impl Lookup<'_> {
         let sql = config
             .annotate(sql, self.session.as_ref())
             .map_err(|e| Error::new(Kind::InvalidRequest, e.to_string()))?;
-        let endpoint = config
-            .endpoint()
-            .map_err(|e| Error::new(Kind::InvalidRequest, e.to_string()))?;
         let control = self.context.original_operation_control();
         control.check_active()?;
         let run = async {
-            let connection = if config.timeout.is_zero() {
-                endpoint.read().await
-            } else {
-                tokio::time::timeout(config.timeout, endpoint.read())
-                    .await
-                    .map_err(|_| Error::new(Kind::DeadlineExceeded, "MySQL connection timed out"))?
-            }
-            .map_err(remote)?;
+            let (connection, _) = config.open_read().await?;
             let mut failure = Ok(());
             connection
                 .stream(&sql, params, |row| {

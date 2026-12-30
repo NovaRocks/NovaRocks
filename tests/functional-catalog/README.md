@@ -1496,25 +1496,28 @@ MySQL connector compatibility, remote reads, and write effects
 
 **SQL primary**
 
-- `sql-case:mysql/cross_catalog` (paused: NovaRocks MySQL connector support is pending.)
-- `sql-case:mysql/decimal_filter` (paused: NovaRocks MySQL connector support is pending.)
-- `sql-case:mysql/decimal_mapping` (paused: NovaRocks MySQL connector support is pending.)
-- `sql-case:mysql/decimal_rounding` (paused: NovaRocks MySQL connector support is pending.)
+- `sql-case:mysql/cross_catalog`
+- `sql-case:mysql/current_reads`
+- `sql-case:mysql/decimal_filter`
+- `sql-case:mysql/decimal_mapping`
+- `sql-case:mysql/decimal_rounding`
 - `sql-case:mysql/metadata_mapping`
 - `sql-case:mysql/metadata_names`
 - `sql-case:mysql/metadata_zero`
-- `sql-case:mysql/orders` (paused: NovaRocks MySQL connector support is pending.)
-- `sql-case:mysql/receipt` (paused: NovaRocks MySQL connector support is pending.)
-- `sql-case:mysql/source_types` (paused: NovaRocks MySQL connector support is pending.)
-- `sql-case:mysql/time_filter` (paused: NovaRocks MySQL connector support is pending.)
-- `sql-case:mysql/time_projection` (paused: NovaRocks MySQL connector support is pending.)
-- `sql-case:mysql/zero_date` (paused: NovaRocks MySQL connector support is pending.)
-- `sql-case:mysql/zero_filter` (paused: NovaRocks MySQL connector support is pending.)
+- `sql-case:mysql/orders`
+- `sql-case:mysql/receipt` (paused: INSERT requires the MySQL write connector.)
+- `sql-case:mysql/source_types`
+- `sql-case:mysql/time_filter`
+- `sql-case:mysql/time_projection`
+- `sql-case:mysql/zero_date`
+- `sql-case:mysql/zero_filter`
 
 **System primary**
 
 - `system-scenario:mysql/metadata-8` · [definition](../system-test-runner/src/scenarios/mysql_metadata.rs)
 - `system-scenario:mysql/metadata-9` · [definition](../system-test-runner/src/scenarios/mysql_metadata.rs)
+- `system-scenario:mysql/reads-8` · [definition](../system-test-runner/src/scenarios/mysql_reads.rs)
+- `system-scenario:mysql/reads-9` · [definition](../system-test-runner/src/scenarios/mysql_reads.rs)
 
 ### `object-storage`
 

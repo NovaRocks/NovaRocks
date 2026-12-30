@@ -452,7 +452,7 @@ pub fn materialize_connector_read_table(
         &facts.schema,
         &facts.planning_facts,
     );
-    let source = SqlScanSource::new(
+    let mut source = SqlScanSource::new(
         facts.binding,
         SqlTableIdentity {
             catalog: facts.catalog.clone(),
@@ -462,6 +462,7 @@ pub fn materialize_connector_read_table(
         scan_kind,
     )
     .with_ukfk_facts(ukfk_facts);
+    source.row_count_column = facts.planning_facts.row_count_column().cloned();
     let planner = TableDef {
         name: facts.table.clone(),
         columns: facts.columns,

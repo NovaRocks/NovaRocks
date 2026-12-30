@@ -4,3 +4,8 @@ id	dt
 1	NULL
 2	NULL
 3	2024-02-29 23:59:59
+
+-- query 8
+-- types	bigint	bigint	bigint	bigint
+days_present	times_present	days_missing	times_missing
+1	1	1	1

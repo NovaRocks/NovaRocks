@@ -26,15 +26,12 @@ SELECT customer_code, amount, amount = 12 AS matches_twelve
 FROM amounts ORDER BY customer_code;
 
 -- query 3
--- @only_trino=true
 SET SESSION mysql.decimal_mapping = 'ALLOW_OVERFLOW';
 
 -- query 4
--- @only_trino=true
 SET SESSION mysql.decimal_default_scale = 0;
 
 -- query 5
--- @only_trino=true
 SET SESSION mysql.decimal_rounding_mode = 'HALF_UP';
 
 -- query 6
@@ -61,4 +58,8 @@ SELECT customer_code FROM mysql.${mysql_db}.amounts WHERE amount = 12 ORDER BY c
 -- @skip_result_check=true
 -- @exact_explain_estimates=true
 EXPLAIN WITH SESSION allow_pushdown_into_connectors = false
+SELECT customer_code FROM mysql.${mysql_db}.amounts WHERE amount = 12 ORDER BY customer_code;
+
+-- query 11
+-- @skip_trino=Trino pushes the original decimal comparison. Local comparison uses both rounded values.
 SELECT customer_code FROM mysql.${mysql_db}.amounts WHERE amount = 12 ORDER BY customer_code;

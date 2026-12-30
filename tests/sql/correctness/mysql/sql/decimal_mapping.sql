@@ -26,21 +26,24 @@ SELECT customer_code, amount, amount = 12 AS matches_twelve
 FROM amounts ORDER BY customer_code;
 
 -- query 3
+-- @only_trino=true
 SELECT customer_code, typeof(amount) AS logical_type, amount
 FROM mysql.${mysql_db}.amounts ORDER BY customer_code;
 
 -- query 4
--- @only_trino=true
-SET SESSION mysql.decimal_mapping = 'ALLOW_OVERFLOW';
+-- @skip_trino=Check the exact decimal text independently of the NUMBER protocol downgrade.
+SELECT customer_code, typeof(amount) AS logical_type, CAST(amount AS VARCHAR) AS amount
+FROM mysql.${mysql_db}.amounts ORDER BY customer_code;
 
 -- query 5
--- @only_trino=true
-SET SESSION mysql.decimal_default_scale = 0;
+SET SESSION mysql.decimal_mapping = 'ALLOW_OVERFLOW';
 
 -- query 6
--- @only_trino=true
-SET SESSION mysql.decimal_rounding_mode = 'HALF_UP';
+SET SESSION mysql.decimal_default_scale = 0;
 
 -- query 7
+SET SESSION mysql.decimal_rounding_mode = 'HALF_UP';
+
+-- query 8
 SELECT customer_code, typeof(amount) AS logical_type, amount
 FROM mysql.${mysql_db}.amounts ORDER BY customer_code;

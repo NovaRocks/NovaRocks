@@ -25,6 +25,7 @@ INSERT INTO durations VALUES ('26:00:00', 7);
 SELECT elapsed, id FROM durations ORDER BY id;
 
 -- query 3
+-- @only_trino=true
 -- @expect_trino_error=JDBC_ERROR,EXTERNAL
 SELECT elapsed FROM mysql.${mysql_db}.durations;
 
@@ -90,3 +91,9 @@ SELECT count(*) AS total FROM mysql.${mysql_db}.durations;
 -- @exact_explain_estimates=true
 EXPLAIN WITH SESSION allow_pushdown_into_connectors = false
 SELECT count(*) AS total FROM mysql.${mysql_db}.durations;
+
+-- query 16
+-- @skip_trino=The driver reports conversion failures as JDBC_ERROR.
+-- @expect_error_tier=drift
+-- @expect_error=MySQL TIME outside time of day
+SELECT elapsed FROM mysql.${mysql_db}.durations;
