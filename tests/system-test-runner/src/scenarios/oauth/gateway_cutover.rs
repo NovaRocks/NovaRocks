@@ -18,8 +18,6 @@
 //! Observe independent handshake and query routing through Gateway 23.
 use super::fixture::Fixture;
 use crate::scenarios::mv_uea7::ManagedMvRestFixture;
-use novarocks_cluster_harness::{CrossProcessCluster, TestClusterOwner};
-use std::fs;
 use crate::{
     scenario::{
         Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioFixture,
@@ -29,7 +27,9 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::reference_inputs::ReferenceInput;
+use novarocks_cluster_harness::CrossProcessCluster;
 use novarocks_test_functional_catalog::{InputKind, OwnedInput};
+use std::fs;
 use std::{path::Path, sync::Mutex, time::Instant};
 
 #[derive(Default)]
@@ -58,7 +58,11 @@ impl Scenario for GatewayCutover {
             .with_environment(DOCKER_ENVIRONMENT)
             .with_programs(&["python3", "openssl", "chromium", "chromedriver", "certutil"])
             .with_heavy(EXPLICIT_DISTRIBUTED)
-            .with_references(&[ReferenceInput::GatewayImages, ReferenceInput::TrinoImage, ReferenceInput::TrinoJdbcDriver]);
+            .with_references(&[
+                ReferenceInput::GatewayImages,
+                ReferenceInput::TrinoImage,
+                ReferenceInput::TrinoJdbcDriver,
+            ]);
         for path in [
             "oauth/mod.rs",
             "oauth/fixture.rs",
@@ -110,23 +114,28 @@ impl Scenario for GatewayCutover {
                 cx.shutdown().context("drain original coordinator")?;
                 record(fixture, &mut green, "green")?;
                 fixture.invoke("probe", "gateway-after", 0, deadline)?;
-                let cfg = fixture.launch("gateway-refresh", deadline)?;
-                let mut renewed = cx.launch_peer_cluster("renewed", cfg)?;
-                let refresh = (|| {
-                    record(fixture, &mut renewed, "primary")?;
-                    fixture.invoke("probe", "gateway-renew", 0, deadline)
-                })();
-                let exit = renewed.shutdown();
-                refresh.and(exit)
+                for (name, phase) in [("renewed", "gateway-renew"), ("plain", "gateway-plain")] {
+                    let cfg = fixture.launch(phase, deadline)?;
+                    let mut peer = cx.launch_peer_cluster(name, cfg)?;
+                    let attempt = (|| {
+                        record(fixture, &mut peer, "primary")?;
+                        fixture.invoke("probe", phase, 0, deadline)
+                    })();
+                    settle(attempt, peer.shutdown())?;
+                }
+                Ok(())
             })();
             let exit = green.shutdown();
-            fs::write(fixture.gateway_root().join("switch-exit.json"), serde_json::to_vec(
-                &serde_json::json!({"switch":switch.is_ok(), "green_exit":exit.is_ok()})
-            )?)?;
-            switch.and(exit)
+            fs::write(
+                fixture.gateway_root().join("switch-exit.json"),
+                serde_json::to_vec(
+                    &serde_json::json!({"switch":switch.is_ok(), "green_exit":exit.is_ok()}),
+                )?,
+            )?;
+            settle(switch, exit)
         })();
         let cleanup = lake.shutdown();
-        result.and(cleanup)?;
+        settle(result, cleanup)?;
         cx.action("Checked OAuth handshakes, original queries, monitor samples and blue exit");
         Ok(())
     }
@@ -141,7 +150,20 @@ impl Scenario for GatewayCutover {
 
 fn record(fixture: &Fixture, cluster: &mut CrossProcessCluster, stage: &str) -> Result<()> {
     let roles = cluster.recheck_live_process_launch_identities()?;
-    ensure!(roles.len() == 4, "expected one coordinator and three workers");
-    fs::write(fixture.gateway_root().join(format!("{stage}-roles.json")), serde_json::to_vec(&roles)?)?;
+    ensure!(
+        roles.len() == 4,
+        "expected one coordinator and three workers"
+    );
+    fs::write(
+        fixture.gateway_root().join(format!("{stage}-roles.json")),
+        serde_json::to_vec(&roles)?,
+    )?;
     Ok(())
+}
+
+fn settle(result: Result<()>, cleanup: Result<()>) -> Result<()> {
+    match (result, cleanup) {
+        (Err(error), Err(close)) => Err(error.context(format!("additional cleanup failure: {close:#}"))),
+        (outcome, Ok(())) | (Ok(()), outcome) => outcome,
+    }
 }

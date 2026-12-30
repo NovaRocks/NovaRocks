@@ -113,8 +113,18 @@ impl Fixture {
         Ok(())
     }
 
-    pub(super) fn invoke(&self, action: &str, phase: &str, port: u16, deadline: Instant) -> Result<()> {
-        let script = if phase.starts_with("gateway-") { "gateway_cutover.py" } else { "clients.py" };
+    pub(super) fn invoke(
+        &self,
+        action: &str,
+        phase: &str,
+        port: u16,
+        deadline: Instant,
+    ) -> Result<()> {
+        let script = if phase.starts_with("gateway-") {
+            "gateway_cutover.py"
+        } else {
+            "clients.py"
+        };
         let mut command = self.command(script)?;
         command.arg(action).arg(phase).arg(port.to_string());
         command.observe_group_exit_until(deadline);
@@ -134,10 +144,19 @@ impl Fixture {
     }
 
     pub(super) fn launch(&self, phase: &str, deadline: Instant) -> Result<ScenarioLaunchConfig> {
-        self.launch_for(phase, deadline, self.lake.as_ref().context("missing OAuth lake")?)
+        self.launch_for(
+            phase,
+            deadline,
+            self.lake.as_ref().context("missing OAuth lake")?,
+        )
     }
 
-    pub(super) fn launch_for(&self, phase: &str, deadline: Instant, lake: &ManagedMvRestFixture) -> Result<ScenarioLaunchConfig> {
+    pub(super) fn launch_for(
+        &self,
+        phase: &str,
+        deadline: Instant,
+        lake: &ManagedMvRestFixture,
+    ) -> Result<ScenarioLaunchConfig> {
         let dir = self.dir()?;
         self.invoke("configure", phase, 0, deadline)?;
         let properties: BTreeMap<String, String> =
@@ -221,7 +240,10 @@ impl Fixture {
             "SQL_OAUTH_CLIENT_SECRET".into(),
             fs::read_to_string(dir.join("server.secret"))?,
         );
-        if phase.starts_with("browser-") || phase.starts_with("refresh-") || phase.starts_with("gateway-") {
+        if phase.starts_with("browser-")
+            || phase.starts_with("refresh-")
+            || phase.starts_with("gateway-")
+        {
             cfg.child_environment
                 .fe
                 .insert("SSL_CERT_FILE".into(), path("ca.pem"));
@@ -291,8 +313,15 @@ impl Fixture {
             {
                 errors.push("OAuth cluster exit not confirmed".into());
             }
-            if self.dir().is_ok_and(|dir| dir.join("gateway-owner").exists())
-                && let Err(error) = self.invoke("cleanup", "gateway-cleanup", 0, Instant::now() + Duration::from_secs(60))
+            if self
+                .dir()
+                .is_ok_and(|dir| dir.join("gateway-owner").exists())
+                && let Err(error) = self.invoke(
+                    "cleanup",
+                    "gateway-cleanup",
+                    0,
+                    Instant::now() + Duration::from_secs(60),
+                )
             {
                 errors.push(error.to_string());
             }
