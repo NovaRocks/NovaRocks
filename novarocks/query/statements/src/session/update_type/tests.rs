@@ -119,3 +119,39 @@ fn task_names_match_trino_and_novarocks_extensions() {
 fn call_remains_a_candidate_until_the_actual_output_carrier_is_known() {
     assert_eq!(update_type(StatementKind::Call), Some("CALL"));
 }
+
+#[test]
+fn table_execute_metrics_keep_update_type_with_result_set() {
+    assert_eq!(
+        StatementAdmission {
+            kind: StatementKind::MaterializedViewExecute,
+            shape: StatementOutputShape::ResultSet
+        }
+        .update_type(),
+        Some("ALTER MATERIALIZED VIEW EXECUTE")
+    );
+    for kind in [
+        StatementKind::AddFiles,
+        StatementKind::Optimize,
+        StatementKind::RewriteManifests,
+        StatementKind::ExpireSnapshots,
+        StatementKind::RemoveOrphanFiles,
+    ] {
+        assert_eq!(
+            StatementAdmission {
+                kind,
+                shape: StatementOutputShape::ResultSet
+            }
+            .update_type(),
+            Some("ALTER TABLE EXECUTE")
+        );
+    }
+    assert_eq!(
+        StatementAdmission {
+            kind: StatementKind::CreateTable,
+            shape: StatementOutputShape::ResultSet
+        }
+        .update_type(),
+        None
+    );
+}

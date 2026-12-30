@@ -244,6 +244,7 @@ impl CoordinatorQueryService {
         let session_authorization = request.supports_session_authorization();
         let selection_inputs = Arc::new(request.take_selection_inputs());
         let (query_id, statement, value, claim) = request.into_parts_with_client_query_claim();
+        let registration = claim.as_ref().map(|claim| claim.registration().clone());
         let prepared_statements = value.prepared_statements().clone();
         let mut state = SessionSqlState::from_session_value(
             value,
@@ -285,6 +286,7 @@ impl CoordinatorQueryService {
             execution_authorization,
             session_authorization,
             service: self.clone(),
+            registration,
             origin: crate::session_control::SessionOrigin::ClientStatement(query_id),
             lease: Mutex::new(Some(lease)),
             state: Arc::new(Mutex::new(state)),
@@ -334,6 +336,7 @@ pub struct CoordinatorQuerySession {
     access: novarocks_access_control::StatementAccess,
     execution_authorization: crate::session::StatementExecutionAuthorization,
     session_authorization: bool,
+    registration: Option<crate::query_control::ClientQueryRegistration>,
     origin: crate::session_control::SessionOrigin,
     service: CoordinatorQueryService,
     lease: Mutex<Option<QuerySessionLease>>,
@@ -390,7 +393,14 @@ impl CoordinatorQuerySession {
             })
     }
 
+    fn query_facts(&self) -> Option<Arc<crate::query_control::ClientQueryFacts>> {
+        self.registration.as_ref()?.facts()
+    }
+
     fn publish_admission(&self, admission: StatementAdmission) -> Result<(), QueryServiceError> {
+        if let Some(facts) = self.query_facts() {
+            facts.record_update_type(admission.update_type());
+        }
         let mut publisher = self.admission.lock().map_err(poisoned_state)?;
         if publisher.current().is_some() {
             *publisher = Default::default();

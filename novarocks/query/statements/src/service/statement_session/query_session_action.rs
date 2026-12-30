@@ -161,6 +161,7 @@ impl CoordinatorQuerySession {
             }))
         };
         let action = ScopedQueryAction {
+            facts: self.query_facts(),
             preparation,
             environment: self.service.query_environment(),
             source: statement_source,
@@ -175,6 +176,12 @@ impl CoordinatorQuerySession {
         let result = self
             .execute_observed_statement_action(statement, Box::new(action))
             .await?;
+        if let StatementResult::GovernedQuery(immediate) = &result
+            && immediate.result().logical_deprecation().is_some()
+            && let Some(facts) = self.query_facts()
+        {
+            facts.record_warnings(crate::api::LogicalDeprecation::WARNINGS);
+        }
         #[cfg(novarocks_dev_controls)]
         if is_read {
             self.finish_observed_read_handoff(handoff_statement, handoff_target, &result)

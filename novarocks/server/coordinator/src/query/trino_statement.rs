@@ -511,7 +511,7 @@ async fn claimed_execution_authorization_is_interruptible_and_precedes_parsing_a
                     .register_client_query(
                         id.clone(),
                         identity.clone(),
-                        None,
+                        Default::default(),
                         None,
                         ClientQueryTime::now(),
                     )
@@ -643,7 +643,7 @@ async fn sql_kill_authorizes_the_evaluated_owner_and_never_overrides_the_first_c
                     .register_client_query(
                         control.mint_client_query_id(),
                         StatementIdentity::declared("alice").unwrap(),
-                        None,
+                        Default::default(),
                         None,
                         ClientQueryTime::now(),
                     )

@@ -620,12 +620,12 @@ impl QueryControlService {
         &self,
         id: ClientQueryId,
         statement: Arc<StatementIdentity>,
-        source: Option<Arc<str>>,
+        submission: crate::query_control::ClientQuerySubmission,
         text: Option<&ClientQueryText>,
         time: ClientQueryTime,
     ) -> Result<ClientQueryRegistration, QueryControlError> {
         self.client_query_lifecycle()?
-            .register_client_query(id, statement, source, text, time)
+            .register_client_query(id, statement, submission, text, time)
     }
 
     pub fn withdraw_client_query(&self, registration: &ClientQueryRegistration) -> bool {

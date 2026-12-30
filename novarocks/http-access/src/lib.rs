@@ -20,7 +20,7 @@
 mod security;
 pub use security::*;
 mod origin;
-pub use origin::PublicOrigin;
+pub use origin::{ClientAddress, PublicOrigin};
 use std::sync::Arc;
 
 use axum::{
@@ -240,10 +240,8 @@ impl HttpAccess {
                     return StatusCode::NOT_ACCEPTABLE.into_response();
                 }
                 if self.purpose != ListenerPurpose::Diagnostics {
-                    let tls = request
-                        .extensions()
-                        .get::<ConnectionFacts>()
-                        .is_some_and(|facts| facts.tls);
+                    let connection = request.extensions().get::<ConnectionFacts>().copied();
+                    let tls = connection.is_some_and(|facts| facts.tls);
                     if let Some(origin) =
                         PublicOrigin::resolve(request.headers(), tls, self.forwarded)
                     {
@@ -252,6 +250,13 @@ impl HttpAccess {
                         || self.forwarded == ForwardedPolicy::Accept
                     {
                         return StatusCode::BAD_REQUEST.into_response();
+                    }
+                    if let Some(address) = ClientAddress::resolve(
+                        request.headers(),
+                        connection.map(|facts| facts.peer),
+                        self.forwarded,
+                    ) {
+                        request.extensions_mut().insert(address);
                     }
                 }
                 next.run(request).await

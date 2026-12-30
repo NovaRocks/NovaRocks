@@ -83,6 +83,11 @@ impl CoordinatorQuerySession {
             schema.as_deref(),
         )?;
         drop(snapshots);
+        if let Some(facts) = self.query_facts() {
+            facts.record_parsed(query_type, statement_source.prepared_sql());
+            let state = self.state.lock().map_err(poisoned_state)?;
+            facts.record_session(state.client_query_session(statement_time));
+        }
         // Design: ADR-0410 (docs/adr/ADR-0410-select-statement-groups-before-applying-session-overrides.md)
         let inputs = &self.selection_inputs;
         let criteria = novarocks_resource_group_types::SelectionCriteria {

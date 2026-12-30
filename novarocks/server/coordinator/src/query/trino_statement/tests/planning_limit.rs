@@ -590,7 +590,7 @@ impl Lake<'_> {
             .register_client_query(
                 id.clone(),
                 identity.clone(),
-                None,
+                Default::default(),
                 None,
                 ClientQueryTime::now(),
             )

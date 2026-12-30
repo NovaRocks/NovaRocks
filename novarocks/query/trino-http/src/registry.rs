@@ -31,7 +31,6 @@ use crate::{
     paging::DataPage,
     request::{ParsedStatementRequest, session_effect_headers},
     settlement::Disposition,
-    update_type::update_type,
 };
 use axum::http::{HeaderMap, StatusCode};
 use bytes::Bytes;
@@ -43,7 +42,7 @@ use novarocks_query::{
         ClientQueryCancellation, ClientQueryConclusion, ClientQueryStart, ClientQueryTime,
         StatementExecutionSnapshot,
     },
-    session::QuerySessionFactory,
+    session::{QuerySessionFactory, StatementAdmission},
     session_control::QueryControlService,
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
@@ -169,7 +168,7 @@ impl TrinoQueryRegistry {
             match self.control.register_client_query(
                 id.clone(),
                 request.identity(),
-                request.observation().source.as_deref().map(Arc::from),
+                request.submission(),
                 request.original_text(),
                 ClientQueryTime::now(),
             ) {
@@ -919,7 +918,9 @@ fn settle_outcome(
     entry.observation.settle(true, disposition);
     let production = entry.production.lock().expect("query pipeline");
     let update = if error.is_none() {
-        production.admission.and_then(command_update_type)
+        production
+            .admission
+            .and_then(StatementAdmission::update_type)
     } else {
         None
     };
@@ -1295,7 +1296,7 @@ fn ordinary_page(
     let columns = production.and_then(|p| p.columns.as_ref());
     let update = production
         .and_then(|p| p.admission)
-        .and_then(command_update_type);
+        .and_then(StatementAdmission::update_type);
     let window = production
         .and_then(|p| p.pipeline.as_ref())
         .map(|p| p.window.clone());
@@ -1472,72 +1473,6 @@ fn install_terminal(
     }
     entry.progress.notify_waiters();
     entry.requests.notify_one();
-}
-
-fn command_update_type(
-    admission: novarocks_query::session::StatementAdmission,
-) -> Option<&'static str> {
-    use novarocks_query::session::StatementOutputShape;
-    use novarocks_query::statement_kind::StatementKind;
-    match admission.shape {
-        StatementOutputShape::Rows | StatementOutputShape::Empty => update_type(admission.kind),
-        StatementOutputShape::ResultSet
-            if matches!(
-                admission.kind,
-                StatementKind::AddFiles
-                    | StatementKind::Optimize
-                    | StatementKind::RewriteManifests
-                    | StatementKind::ExpireSnapshots
-                    | StatementKind::MaterializedViewExecute
-                    | StatementKind::RemoveOrphanFiles
-            ) =>
-        {
-            update_type(admission.kind)
-        }
-        StatementOutputShape::ResultSet | StatementOutputShape::UndeterminedCall => None,
-    }
-}
-
-#[cfg(test)]
-mod command_update_type_tests {
-    use super::*;
-    use novarocks_query::{
-        session::{StatementAdmission, StatementOutputShape},
-        statement_kind::StatementKind,
-    };
-
-    #[test]
-    fn table_execute_metrics_keep_update_type_with_result_set() {
-        assert_eq!(
-            command_update_type(StatementAdmission {
-                kind: StatementKind::MaterializedViewExecute,
-                shape: StatementOutputShape::ResultSet
-            }),
-            Some("ALTER MATERIALIZED VIEW EXECUTE")
-        );
-        for kind in [
-            StatementKind::AddFiles,
-            StatementKind::Optimize,
-            StatementKind::RewriteManifests,
-            StatementKind::ExpireSnapshots,
-            StatementKind::RemoveOrphanFiles,
-        ] {
-            assert_eq!(
-                command_update_type(StatementAdmission {
-                    kind,
-                    shape: StatementOutputShape::ResultSet
-                }),
-                Some("ALTER TABLE EXECUTE")
-            );
-        }
-        assert_eq!(
-            command_update_type(StatementAdmission {
-                kind: StatementKind::CreateTable,
-                shape: StatementOutputShape::ResultSet
-            }),
-            None
-        );
-    }
 }
 
 #[cfg(test)]

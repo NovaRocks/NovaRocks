@@ -105,7 +105,7 @@ async fn optimizer_rules_have_the_fields_and_numbers_of_trino() {
         .register_client_query(
             control.mint_client_query_id(),
             novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
-            None,
+            Default::default(),
             None,
             ClientQueryTime::now(),
         )
@@ -170,7 +170,7 @@ async fn local_limit_details_never_infer_the_message_from_the_shared_code() {
             .register_client_query(
                 control.mint_client_query_id(),
                 novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
-                None,
+                Default::default(),
                 None,
                 ClientQueryTime::now(),
             )
@@ -229,7 +229,7 @@ async fn history_backing_lives_through_socket_flush_and_frame_aliases() {
         .register_client_query(
             id,
             novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
-            None,
+            Default::default(),
             Some(&text),
             ClientQueryTime::now(),
         )
@@ -299,7 +299,7 @@ async fn only_a_fresh_authorized_detail_sees_the_new_group_and_events() {
         .register_client_query(
             control.mint_client_query_id(),
             identity.clone(),
-            None,
+            Default::default(),
             None,
             ClientQueryTime::new(tokio::time::Instant::now().into_std(), SystemTime::now()),
         )

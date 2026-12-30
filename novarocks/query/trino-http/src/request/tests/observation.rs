@@ -127,3 +127,40 @@ fn language_and_zone_are_independent_between_statements() {
         assert_eq!(session.time_zone().unwrap().name(), zone);
     }
 }
+
+#[test]
+fn a_submission_keeps_public_values_and_never_credentials_or_other_statements() {
+    let mut input = headers();
+    for (name, value) in [
+        ("x-trino-source", "cli"),
+        ("x-trino-client-tags", "b,a"),
+        ("x-trino-trace-token", "trace-1"),
+        ("x-trino-catalog", "ice"),
+        ("x-trino-schema", "db"),
+        ("x-trino-session", "query_priority=2"),
+        ("x-trino-extra-credential", "token=secret-credential"),
+        (
+            "x-trino-prepared-statement",
+            "other=SELECT+secret_statement",
+        ),
+    ] {
+        input.insert(name, HeaderValue::from_static(value));
+    }
+    let request = parse(&input)
+        .unwrap()
+        .with_client_address(Some("192.0.2.9".into()));
+    let submission = request.submission();
+    assert_eq!(submission.source.as_deref(), Some("cli"));
+    assert_eq!(
+        submission.client_tags.iter().collect::<Vec<_>>(),
+        ["b", "a"]
+    );
+    assert_eq!(submission.trace_token.as_deref(), Some("trace-1"));
+    assert_eq!(submission.catalog.as_deref(), Some("ice"));
+    assert_eq!(submission.schema.as_deref(), Some("db"));
+    assert_eq!(submission.client_address.as_deref(), Some("192.0.2.9"));
+    assert_eq!(
+        submission.properties,
+        [("query_priority".to_owned(), "2".to_owned())].into()
+    );
+}

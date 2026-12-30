@@ -77,7 +77,13 @@ impl Details {
         let time = ClientQueryTime::now();
         let identity = || novarocks_query::identity::StatementIdentity::declared("root").unwrap();
         let registration = control
-            .register_client_query(control.mint_client_query_id(), identity(), None, None, time)
+            .register_client_query(
+                control.mint_client_query_id(),
+                identity(),
+                Default::default(),
+                None,
+                time,
+            )
             .unwrap();
         let ClientQueryStart::Claimed(claim) = control.claim_client_query(&registration, time)
         else {

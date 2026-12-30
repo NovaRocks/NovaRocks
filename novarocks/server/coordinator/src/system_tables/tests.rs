@@ -1794,7 +1794,7 @@ async fn runtime_queries_checks_distinct_foreign_owners_for_id_filters_and_itera
             .register_client_query(
                 control.mint_client_query_id(),
                 StatementIdentity::declared(owner).unwrap(),
-                None,
+                Default::default(),
                 None,
                 ClientQueryTime::now(),
             )

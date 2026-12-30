@@ -583,7 +583,7 @@ async fn original_info_uri_uses_current_authenticated_viewer() {
         .register_client_query(
             other,
             novarocks_query::identity::StatementIdentity::declared("another").unwrap(),
-            None,
+            Default::default(),
             None,
             ClientQueryTime::now(),
         )
@@ -646,7 +646,7 @@ async fn detail_encoding_does_not_require_funding_or_withdraw_the_statement() {
         .register_client_query(
             id,
             novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
-            None,
+            Default::default(),
             None,
             ClientQueryTime::now(),
         )
@@ -993,7 +993,7 @@ async fn independent_query_requests_recheck_the_owner_after_authorization_waits(
             .register_client_query(
                 control.mint_client_query_id(),
                 StatementIdentity::declared("alice").unwrap(),
-                None,
+                Default::default(),
                 None,
                 ClientQueryTime::now(),
             )

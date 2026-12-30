@@ -65,7 +65,10 @@ impl Fixture {
             .register_client_query(
                 self.service.mint_client_query_id(),
                 crate::identity::StatementIdentity::declared("root").unwrap(),
-                Some("JDBC".into()),
+                ClientQuerySubmission {
+                    source: Some("JDBC".into()),
+                    ..Default::default()
+                },
                 text,
                 self.created,
             )
@@ -153,7 +156,13 @@ fn a_claim_requires_the_registered_method_and_group_snapshot() {
         let id = fixture.service.mint_client_query_id();
         let original = fixture
             .service
-            .register_client_query(id.clone(), password.clone(), None, None, fixture.created)
+            .register_client_query(
+                id.clone(),
+                password.clone(),
+                Default::default(),
+                None,
+                fixture.created,
+            )
             .unwrap();
         let claim = fixture.claim(&original);
         for pruned in [false, true] {
@@ -189,7 +198,13 @@ fn operation_identity_belongs_to_the_original_active_statement() {
         novarocks_connector_types::ConnectorIdentity::new("alice", vec!["sales".into()]).unwrap();
     let registration = fixture
         .service
-        .register_client_query(id.clone(), identity.clone(), None, None, fixture.created)
+        .register_client_query(
+            id.clone(),
+            identity.clone(),
+            Default::default(),
+            None,
+            fixture.created,
+        )
         .unwrap();
     let lease = fixture
         .service
@@ -1013,7 +1028,7 @@ fn client_query_lifecycle_scan_keeps_the_original_creation_cut_after_history_tra
         .register_client_query(
             fixture.service.mint_client_query_id(),
             crate::identity::StatementIdentity::declared("root").unwrap(),
-            None,
+            Default::default(),
             None,
             fixture.at(10),
         )
@@ -1751,7 +1766,7 @@ async fn filtered_query_page_keeps_the_scanned_cursor_and_skips_the_policy_for_o
             .register_client_query(
                 ids[index].clone(),
                 crate::identity::StatementIdentity::declared(user).unwrap(),
-                None,
+                Default::default(),
                 None,
                 fixture.created,
             )
@@ -1821,7 +1836,7 @@ async fn an_authorized_kill_cannot_move_to_a_new_registration_for_the_same_id() 
         .register_client_query(
             original.id().clone(),
             crate::identity::StatementIdentity::declared("root").unwrap(),
-            None,
+            Default::default(),
             None,
             fixture.at(2),
         )

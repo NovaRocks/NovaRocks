@@ -226,7 +226,7 @@ async fn drain_waits_for_first_claim_before_session_and_still_observes_listener_
                     .register_client_query(
                         control.mint_client_query_id(),
                         novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
-                        None,
+                        Default::default(),
                         None,
                         ClientQueryTime::now(),
                     )

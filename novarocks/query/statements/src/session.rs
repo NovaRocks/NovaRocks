@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod update_type;
+
 use std::sync::Arc;
 
 use async_trait::async_trait;

@@ -469,7 +469,13 @@ async fn the_monitor_reports_the_original_statements_and_members() {
     let mut statements = Vec::new();
     for _ in 0..2 {
         let query = control
-            .register_client_query(control.mint_client_query_id(), user(), None, None, time)
+            .register_client_query(
+                control.mint_client_query_id(),
+                user(),
+                Default::default(),
+                None,
+                time,
+            )
             .unwrap();
         let ClientQueryStart::Claimed(claim) = control.claim_client_query(&query, time) else {
             panic!("a new query has one claim");
@@ -484,7 +490,13 @@ async fn the_monitor_reports_the_original_statements_and_members() {
         statements.push((query, session, statement));
     }
     let queued = control
-        .register_client_query(control.mint_client_query_id(), user(), None, None, time)
+        .register_client_query(
+            control.mint_client_query_id(),
+            user(),
+            Default::default(),
+            None,
+            time,
+        )
         .unwrap();
     let running = UsageSums {
         processed_rows: 1_100_000,
