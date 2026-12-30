@@ -103,6 +103,10 @@ pub(crate) struct ColumnMeta {
 /// Design reference: StarRocks `ColumnRefFactory.java`.
 #[derive(Clone, Debug)]
 pub(crate) struct ColumnRefFactory {
+    /// Output field -> private producer for this occurrence of SELECT row_expression.*.
+    pub(crate) row_producers: std::collections::HashMap<ColumnId, ColumnId>,
+    /// Wildcard visibility is independent of explicit read authorization.
+    pub(crate) inaccessible_columns: std::collections::HashSet<ColumnId>,
     next_id: u32,
     next_local_binding: u32,
 
@@ -118,6 +122,8 @@ impl ColumnRefFactory {
             next_local_binding: 0,
             columns: Vec::new(),
             access: Box::default(),
+            row_producers: Default::default(),
+            inaccessible_columns: Default::default(),
             prepared_description: None,
         }
     }

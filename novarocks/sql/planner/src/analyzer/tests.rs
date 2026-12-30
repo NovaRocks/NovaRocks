@@ -98,13 +98,18 @@ fn projection_values_real_envelopes_and_direct_capability_boundaries() {
         let ast::SelectItem::AllColumns(columns) = &mut select.projection[0] else {
             panic!("wildcard")
         };
+        let computed = target.is_some();
         columns.target = target;
         columns.aliases = aliases;
         assert_eq!(
             super::analyze(sql_catalog![Collection], &query, &catalog, "default")
                 .unwrap_err()
                 .kind(),
-            AnalyzeErrorKind::UnsupportedExpression
+            if computed {
+                AnalyzeErrorKind::TypeMismatch
+            } else {
+                AnalyzeErrorKind::UnsupportedExpression
+            }
         );
     }
 }
@@ -6131,3 +6136,45 @@ mod predicate;
 mod scalar_rebind_contract;
 mod trino_capability;
 mod window_canonical;
+
+#[test]
+fn row_projection_tracks_visible_names_and_one_scalar_apply() {
+    for (sql, names) in [
+        ("SELECT ROW(1,2).*", [None, None]),
+        (
+            "SELECT ROW(1,2).* AS (id,\"Name\")",
+            [Some("ID"), Some("Name")],
+        ),
+        (
+            "SELECT t.* AS (id,\"Name\") FROM (VALUES (1,2)) t(a,b)",
+            [Some("ID"), Some("Name")],
+        ),
+        ("SELECT (SELECT 1 AS a,2 AS b).*", [Some("a"), Some("b")]),
+        (
+            "SELECT p.t.* FROM (VALUES ROW(ROW(1,2))) p(t) CROSS JOIN (VALUES 7) t(x)",
+            [None, None],
+        ),
+    ] {
+        let query = parse_query(sql).unwrap();
+        let (resolved, _, _) = analyze(
+            sql_catalog![Collection, Value],
+            &query,
+            &TestCatalog,
+            "default",
+        )
+        .unwrap_or_else(|err| panic!("{sql}: {err:?}"));
+        assert_eq!(
+            resolved
+                .output_columns
+                .iter()
+                .map(|field| field.field_name.as_deref())
+                .collect::<Vec<_>>(),
+            names,
+            "{sql}"
+        );
+        assert!(resolved.output_columns.iter().all(|field| !field.aliased));
+        if sql.starts_with("SELECT (SELECT") {
+            assert_eq!(select_body(&resolved).apply_specs.len(), 1);
+        }
+    }
+}

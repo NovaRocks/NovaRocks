@@ -876,6 +876,8 @@ pub(crate) struct JsonMarkKeyBindings {
 // from the non-test dead-code analysis).
 #[derive(Clone, Debug)]
 pub(crate) struct ApplyScalarSpec {
+    /// The one value or the ROW of null-extended visible fields, in SELECT order.
+    pub scalar_result: Option<TypedExpr>,
     /// JSON value-form IN uses the same clause insertion points, with a mark join.
     pub mark_probe: Option<TypedExpr>,
     /// Exact hidden-call selection for the materialized probe and RHS values.

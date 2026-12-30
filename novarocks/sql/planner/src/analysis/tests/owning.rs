@@ -601,6 +601,7 @@ fn wrap_query(slot: usize, inner: ResolvedQuery) -> ResolvedQuery {
         }
         3 => {
             select.apply_specs = vec![ApplyScalarSpec {
+                scalar_result: None,
                 mark_probe: None,
                 mark_key_bindings: None,
                 relation_mark: None,

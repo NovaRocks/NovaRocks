@@ -262,30 +262,31 @@ pub(super) fn wrap_scalar_applies(
             );
             continue;
         }
-        // Capture the inner's single scalar output column id before right is
-        // moved into the LogicalApplyNode. This id is stable across M1b pushdown rules
-        // (which may add group-by keys), so it is the reliable way to find the
-        // scalar result in ScalarApplyToJoin (Task 3).
-        let inner_output_column_id = plan_output_columns(&right)?
-            .first()
-            .map(|c| c.column_id)
-            .ok_or_else(|| "scalar subquery inner has no output column".to_string())?;
-        // Copy output-column fields before spec.output_column is moved into the LogicalApplyNode.
-        let col_id = spec.output_column.column_id;
-        let col_name = spec.output_column.name.clone();
-        let col_type = spec.output_column.value_type.data_type().clone();
+        // Planning can mint distinct symbols for repeated outputs. Rebind
+        // the result by position before decorrelation adds hidden keys.
+        let outputs = plan_output_columns(&right)?;
+        let mut fields = outputs.iter().filter(|column| !column.is_internal);
+        let mut result = spec.scalar_result.ok_or("scalar Apply lost its result")?;
+        let args = match &mut result.kind {
+            ExprKind::FunctionCall { args, .. } => &mut args[..],
+            _ => std::slice::from_mut(&mut result),
+        };
+        let mut first = None;
+        for arg in args {
+            let field = fields.next().ok_or("scalar Apply is missing an output")?;
+            first.get_or_insert(field.column_id);
+            arg.kind = ExprKind::ColumnRef {
+                column_id: field.column_id,
+                qualifier: None,
+                column: field.name.clone(),
+            };
+        }
         current = LogicalPlanNode::new(
             LogicalPlanKind::apply(LogicalApplyNode {
                 kind: ApplyKind::Scalar,
-                inner_output_column_id,
-                subquery_expr: TypedExpr {
-                    kind: ExprKind::ColumnRef {
-                        column_id: col_id,
-                        qualifier: None,
-                        column: col_name,
-                    },
-                    value_type: novarocks_scalar_types::FunctionValueType::new(col_type, true),
-                },
+                inner_output_column_id: first
+                    .ok_or("scalar subquery inner has no output column")?,
+                subquery_expr: result,
                 output_column: spec.output_column.planner_column(),
                 correlation_column_ids: spec.correlation_column_ids,
                 correlation_conjuncts: Vec::new(),

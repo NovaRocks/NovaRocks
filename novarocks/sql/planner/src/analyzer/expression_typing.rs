@@ -786,7 +786,7 @@ pub(super) fn type_scalar_call_with_finalizer(
                 NodeShape::CatalogCall { name, .. } => name,
                 _ => "scalar expression",
             };
-            let binding = if matches!(shape, NodeShape::Row { .. }) {
+            let binding = if matches!(shape, NodeShape::Row { .. } | NodeShape::SubqueryRow(_)) {
                 let target = selected.expected_result().ok_or(TypingError::InvalidShape(
                     "ROW constructor lost its original result declaration",
                 ))?;

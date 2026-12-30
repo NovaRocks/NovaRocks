@@ -635,7 +635,7 @@ impl<'a> super::AnalyzerContext<'a> {
                         kind,
                         data_type: data_type.clone(),
                     },
-                    value_type: super::helpers::with_nullability(value_type, true),
+                    value_type,
                 })
             }
 
@@ -758,6 +758,39 @@ impl<'a> super::AnalyzerContext<'a> {
         })
     }
 
+    pub(super) fn scalar_subquery_result(
+        &self,
+        query: &crate::analysis::ResolvedQuery,
+        span: Span,
+    ) -> Result<TypedExpr, AnalyzeError> {
+        let mut names = Vec::new();
+        let mut values = Vec::new();
+        for field in query
+            .output_columns
+            .iter()
+            .filter(|field| !field.is_internal)
+        {
+            self.check_control()?;
+            names.push(field.field_name.as_deref());
+            values.push(TypedExpr {
+                kind: ExprKind::ColumnRef {
+                    column_id: field.column_id,
+                    qualifier: None,
+                    column: field.name.clone(),
+                },
+                value_type: super::helpers::with_nullability(field.value_type.clone(), true),
+            });
+        }
+        match values.len() {
+            0 => Err(AnalyzeError::invalid_query_shape(
+                "scalar subquery has no output column",
+                span,
+            )),
+            1 => Ok(values.remove(0)),
+            _ => self.bind_syntax_scalar("row", NodeShape::SubqueryRow(&names), values, span),
+        }
+    }
+
     fn infer_scalar_subquery_value_type(
         &self,
         subquery: &ast::Query,
@@ -777,16 +810,8 @@ impl<'a> super::AnalyzerContext<'a> {
         let inferred = self
             .analyze_query_with_outer_scope_inner(subquery, outer_scope)
             .and_then(|(query, _inner_scope)| {
-                query
-                    .output_columns
-                    .first()
-                    .map(|col| col.value_type.clone())
-                    .ok_or_else(|| {
-                        AnalyzeError::invalid_query_shape(
-                            "scalar subquery has no output column",
-                            subquery.span,
-                        )
-                    })
+                self.scalar_subquery_result(&query, subquery.span)
+                    .map(|expr| expr.value_type)
             });
         *self.collected_subqueries.borrow_mut() = saved_collected;
         self.next_subquery_id.set(saved_next_subquery_id);
@@ -932,7 +957,7 @@ impl<'a> super::AnalyzerContext<'a> {
         self.bind_row_field(base, ordinal, span)
     }
 
-    fn bind_row_field(
+    pub(super) fn bind_row_field(
         &self,
         base: TypedExpr,
         ordinal: usize,
@@ -3643,7 +3668,10 @@ impl<'a> super::AnalyzerContext<'a> {
         for item in projection {
             let expr = match item {
                 ast::SelectItem::SingleColumn(column) => &column.expression,
-                _ => continue,
+                ast::SelectItem::AllColumns(columns) => match &columns.target {
+                    Some(target) => target,
+                    None => continue,
+                },
             };
             if self.expr_contains_aggregate(expr) {
                 return true;

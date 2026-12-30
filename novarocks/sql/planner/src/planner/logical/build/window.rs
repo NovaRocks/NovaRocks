@@ -38,7 +38,67 @@ pub(super) fn build_window_and_project(
     factory: &mut ColumnRefFactory,
     control: &dyn PureCompileControl,
 ) -> Result<LogicalPlanNode, SqlCompileError> {
-    let project_items = dedup_project_item_output_ids(project_items, factory)?;
+    let mut project_items = dedup_project_item_output_ids(project_items, factory)?;
+    if !project_items
+        .iter()
+        .any(|item| factory.row_producers.contains_key(&item.output_column_id))
+    {
+        return project_with_windows(input, project_items, factory, control);
+    }
+    // Select each ROW once after aggregation and window extraction. Two
+    // occurrences have distinct symbols even when their syntax is identical.
+    let mut producers = std::collections::HashSet::new();
+    let mut inner = Vec::new();
+    for item in &mut project_items {
+        if let Some(&id) = factory.row_producers.get(&item.output_column_id) {
+            let ExprKind::FunctionCall { args, .. } = &mut item.expr.kind else {
+                return Err("ROW projection lost its field expression".to_owned().into());
+            };
+            let source = std::mem::replace(&mut args[0], projection_reference(id, "row", factory));
+            if producers.insert(id) {
+                inner.push(ProjectItem {
+                    expr: source,
+                    output_name: "row".into(),
+                    output_column_id: id,
+                });
+            }
+        } else {
+            let reference = projection_reference(item.output_column_id, &item.output_name, factory);
+            inner.push(ProjectItem {
+                expr: std::mem::replace(&mut item.expr, reference),
+                output_name: item.output_name.clone(),
+                output_column_id: item.output_column_id,
+            });
+        }
+    }
+    let input = project_with_windows(input, inner, factory, control)?;
+    Ok(LogicalPlanNode::new(
+        LogicalPlanKind::Project(PlanProjectNode {
+            items: project_items,
+            output_qualifier: None,
+        }),
+        vec![input],
+        None,
+    ))
+}
+
+fn projection_reference(id: ColumnId, name: &str, factory: &ColumnRefFactory) -> TypedExpr {
+    TypedExpr {
+        kind: ExprKind::ColumnRef {
+            column_id: id,
+            qualifier: None,
+            column: name.to_owned(),
+        },
+        value_type: factory.get(id).value_type.clone(),
+    }
+}
+
+fn project_with_windows(
+    input: LogicalPlanNode,
+    project_items: Vec<ProjectItem>,
+    factory: &mut ColumnRefFactory,
+    control: &dyn PureCompileControl,
+) -> Result<LogicalPlanNode, SqlCompileError> {
     let has_window = project_items.iter().any(|item| has_window_call(&item.expr));
     if has_window {
         let mut output_columns = plan_output_columns(&input)?;
