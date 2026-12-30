@@ -54,7 +54,8 @@ FROM ${case_db}.explain_logical_l l JOIN ${case_db}.explain_logical_r r ON l.k =
 GROUP BY l.k;
 
 -- @skip_result_check=true
--- @result_contains="name":"Sort"
+-- @result_contains="name":"LocalMerge"
+-- @result_contains="name":"PartialSort"
 -- @result_contains="orderBy"
 -- @result_not_contains="name":"RemoteMerge"
 EXPLAIN (TYPE DISTRIBUTED, FORMAT JSON)

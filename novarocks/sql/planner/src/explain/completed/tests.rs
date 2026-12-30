@@ -1403,7 +1403,7 @@ fn an_ordered_limit_keeps_two_coverage_keys_and_one_merging_receiver() {
         SqlExplainNodeKey::new(edge.source.fragment, merge),
         SqlExplainOperatorMetrics::new(8, 0, Some(0))
             .with_lane_inputs(BTreeMap::from([(
-                "LOCAL_MERGE_SINK".to_owned(),
+                format!("LOCAL_MERGE_SINK (id={})", merge.get()),
                 SqlExplainLaneInput::Complete {
                     instances: 8,
                     nonempty: 5,

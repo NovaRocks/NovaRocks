@@ -2831,7 +2831,7 @@ fn render_operator_profile(
                     "{pad}  lane-input [{operator}]: {}",
                     LaneInputDisplay(input)
                 ))?;
-                if operator == "LOCAL_MERGE_SINK"
+                if operator.starts_with("LOCAL_MERGE_SINK")
                     && let SqlExplainLaneInput::Complete { instances, sum, .. } = input
                 {
                     lines.push(format_args!(
