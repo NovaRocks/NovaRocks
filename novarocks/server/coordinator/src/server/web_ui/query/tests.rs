@@ -396,3 +396,31 @@ async fn a_list_of_several_batches_has_every_visible_query_once() {
     });
     assert_eq!(viewer.list().await, Err(StatusCode::SERVICE_UNAVAILABLE));
 }
+
+#[tokio::test]
+async fn a_listing_gives_way_to_other_work_after_each_row() {
+    let control = service();
+    let first = submit(&control, "SELECT 1");
+    let _second = submit(&control, "SELECT 2");
+    let viewer = Viewer::new(Some(control.clone()), "bob");
+    let mut listing = std::pin::pin!(viewer.list());
+    // One thread serves both. It is free again while the list has one row.
+    assert!(futures::poll!(&mut listing).is_pending());
+    let late = submit(&control, "SELECT 3");
+    assert_eq!(
+        viewer.detail(first.id().as_str(), None).await,
+        StatusCode::OK
+    );
+    assert!(futures::poll!(&mut listing).is_pending());
+    // A query that arrived during the scan is visible to the next one.
+    let ids = |rows: Vec<Value>| {
+        rows.iter()
+            .map(|row| row["queryId"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let late = late.id().as_str().to_owned();
+    let listed = ids(listing.await.unwrap());
+    assert!(listed.len() == 2 && !listed.contains(&late));
+    let next = ids(viewer.list().await.unwrap());
+    assert!(next.len() == 3 && next.contains(&late));
+}
