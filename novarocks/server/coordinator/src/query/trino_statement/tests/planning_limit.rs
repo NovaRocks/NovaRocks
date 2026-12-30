@@ -729,11 +729,25 @@ async fn with_lake(run: impl AsyncFnOnce(Lake<'_>)) {
             .join(", ");
         lake.setup(&[
             &format!("CREATE CATALOG ice USING iceberg WITH ({properties})"),
-            "CREATE SCHEMA ice.db",
-            "CREATE TABLE ice.db.source (id ARRAY(BIGINT))",
-            "CREATE TABLE ice.db.target (id ARRAY(BIGINT)) WITH (format_version = 3)",
+            // A namespace location selects a staged transaction for the
+            // CTAS cancellation tests, even when SQL supplies no location.
+            &format!(
+                "CREATE SCHEMA ice.db WITH (location = '{}/db')",
+                lake.catalog.warehouse()
+            ),
         ])
         .await;
+        // The no-worker and planning checks require no current snapshot,
+        // including no metadata POST before the statement being measured.
+        for (name, version) in [("source", 2), ("target", 3)] {
+            lake.catalog.create_snapshotless_table("db", name, version, serde_json::json!({
+                "type": "struct", "schema-id": 0,
+                "fields": [{
+                    "id": 1, "name": "id", "required": false,
+                    "type": {"type": "list", "element-id": 2, "element": "long", "element-required": false}
+                }]
+            })).await;
+        }
         run(lake).await;
     })
     .await;
