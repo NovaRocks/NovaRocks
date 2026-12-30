@@ -270,6 +270,9 @@ fn delegated_masks_follow_referenced_columns_in_each_repeated_view_path() {
         let owner = ConnectorIdentity::new("etl", vec!["reports".into()]).unwrap();
         for (offset, path) in [(0, a.view_path()), (3, b.view_path())] {
             let entries = &report.occurrences[offset..offset + 3];
+            assert_eq!(entries[0].catalog_subject, CheckSubject::Statement);
+            assert_eq!(entries[1].catalog_subject, entries[0].definition_subject);
+            assert_eq!(entries[2].catalog_subject, CheckSubject::Explicit(owner.clone()));
             assert_eq!(entries[0].definition_view, Some(path[0]));
             assert_eq!(entries[1].definition_view, Some(path[1]));
             assert_eq!(entries[1].parent_view, Some(offset));

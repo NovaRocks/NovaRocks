@@ -17,7 +17,7 @@ use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_connector_api::connector::ConnectorOperationControl;
 use novarocks_sql::compiler::{
     CatalogQualifications, CatalogRelationFact, CatalogRelationMissingKind, CatalogRelationNeed,
-    CatalogRelationOutcome, SqlCapturedCatalogPreparation, SqlCompileControl, SqlCompileError,
+    CatalogRelationOutcome, CheckSubject, SqlCapturedCatalogPreparation, SqlCompileControl, SqlCompileError,
     quoted_metadata_catalogs,
 };
 
@@ -53,8 +53,17 @@ use crate::rewrite_index::RewriteHit;
 pub use novarocks_catalog::completion_facts::ViewReadFunctions;
 
 enum ViewStorageUse<'a> {
-    NamedRead,
+    NamedRead(&'a CheckSubject),
     Rewrite(&'a RewriteHit, &'a HashSet<TableIdentity>),
+}
+
+impl ViewStorageUse<'_> {
+    fn subject(&self) -> &CheckSubject {
+        match self {
+            Self::NamedRead(subject) => subject,
+            Self::Rewrite(..) => &CheckSubject::Statement,
+        }
+    }
 }
 
 fn definition_failure(definition: &SqlViewDefinition, error: SqlCompileError) -> SqlCompileError {
@@ -75,6 +84,7 @@ fn definition_failure(definition: &SqlViewDefinition, error: SqlCompileError) ->
 /// Both named reads and indexed candidates must qualify the original stored query.
 pub fn prepare_storage_definition(
     definition: &SqlViewDefinition,
+    subject: &CheckSubject,
     control: &SqlCompileControl,
     observe: impl FnOnce(
         &[novarocks_connector_types::CatalogName],
@@ -91,12 +101,13 @@ pub fn prepare_storage_definition(
     let database = definition.default_database.as_ref();
     let names = quoted_metadata_catalogs(&query, catalog, database, control)
         .map_err(|error| definition_failure(definition, error))?;
-    let preparation = SqlCapturedCatalogPreparation::try_new_with_qualifications(
+    let preparation = SqlCapturedCatalogPreparation::try_new_for_storage(
         query.clone(),
         catalog,
         database,
         control.clone(),
         observe(&names)?,
+        subject.clone(),
     )
     .map_err(|error| definition_failure(definition, error))?;
     Ok((query, preparation))
@@ -149,7 +160,12 @@ impl<'r> StorageReader<'r> {
                 && let Some(view) = materializer.retained_view(need)?
                 && Arc::ptr_eq(definition, &view.definition)
                 && let Some(storage) = self
-                    .qualify_view_storage(materializer, view, ViewStorageUse::NamedRead, active)
+                    .qualify_view_storage(
+                        materializer,
+                        view,
+                        ViewStorageUse::NamedRead(need.subject()),
+                        active,
+                    )
                     .await?
             {
                 return CatalogRelationFact::resolved(need, storage.public_table.clone())
@@ -192,14 +208,13 @@ impl<'r> StorageReader<'r> {
                 )
             } else if let Some(functions) = self.functions {
                 let materializer = self.relations.materializer()?;
-                let mut active = HashSet::from([key.clone()]);
                 let assessment = self
                     .assess_sources(
                         &materializer,
                         current,
                         definition,
                         functions,
-                        &mut active,
+                        &CheckSubject::Statement,
                         false,
                     )
                     .await?;
@@ -294,8 +309,9 @@ impl<'r> StorageReader<'r> {
         let control = context.original_operation_control();
         control.check_active().map_err(connector_error)?;
         let bindings = self.relations.access.bindings();
+        let lookup = (key.clone(), usage.subject().clone());
         let cached = match &usage {
-            ViewStorageUse::NamedRead => bindings.mv.mv_view_reads.lock().await.get(&key).cloned(),
+            ViewStorageUse::NamedRead(_) => bindings.mv.mv_view_reads.lock().await.get(&lookup).cloned(),
             ViewStorageUse::Rewrite(..) => None,
         };
         if let Some(result) = cached {
@@ -313,19 +329,19 @@ impl<'r> StorageReader<'r> {
             ));
         }
         let result = self
-            .prove_view_storage(materializer, &view, &usage, active)
+            .prove_view_storage(materializer, &view, &usage)
             .await;
         active.remove(&key);
         control.check_active().map_err(connector_error)?;
         let qualified = result?.map(Arc::new);
         match usage {
-            ViewStorageUse::NamedRead => {
+            ViewStorageUse::NamedRead(_) => {
                 bindings
                     .mv
                     .mv_view_reads
                     .lock()
                     .await
-                    .insert(key, qualified.clone());
+                    .insert(lookup, qualified.clone());
             }
             ViewStorageUse::Rewrite(..) => {}
         }
@@ -337,16 +353,19 @@ impl<'r> StorageReader<'r> {
         materializer: &CatalogServiceMaterializer<'_>,
         view: &ConnectorQueryViewMaterialization,
         usage: &ViewStorageUse<'_>,
-        active: &mut HashSet<TableIdentity>,
     ) -> Result<Option<QualifiedMvStorageRead>, SqlCompileError> {
         let Some(functions) = self.functions else {
             return Ok(None);
         };
-        let context = self.relations.access.connector_context();
+        let context = novarocks_query::preparation::bindings::for_subject(
+            self.relations.access.connector_context(),
+            usage.subject(),
+        );
         let Some(candidate) = observe_mv_storage_candidate_in_query(
             view,
             self.relations.access.bindings(),
             context.clone(),
+            None,
             |object| {
                 if let ViewStorageUse::Rewrite(hit, _) = usage
                     && object != &hit.candidate.storage_object_id
@@ -368,7 +387,7 @@ impl<'r> StorageReader<'r> {
             return Ok(None);
         }
         let policy = match usage {
-            ViewStorageUse::NamedRead | ViewStorageUse::Rewrite(..) => {
+            ViewStorageUse::NamedRead(_) | ViewStorageUse::Rewrite(..) => {
                 Some(candidate.read_policy()?)
             }
         };
@@ -376,7 +395,7 @@ impl<'r> StorageReader<'r> {
         if candidate.current.servable_publication().is_none()
             || candidate.current.scan_snapshot.is_none()
         {
-            if matches!(usage, ViewStorageUse::NamedRead) {
+            if matches!(usage, ViewStorageUse::NamedRead(_)) {
                 self.apply_named_policy(
                     &definition.identity,
                     MvReadFreshness::Ineligible(
@@ -389,7 +408,7 @@ impl<'r> StorageReader<'r> {
         };
         let storage = self.observation;
         let bindings = self.relations.access.bindings();
-        if matches!(usage, ViewStorageUse::NamedRead)
+        if matches!(usage, ViewStorageUse::NamedRead(_))
             && let Some(policy) = policy
             && policy.grace != Some(Duration::ZERO)
             && candidate.usable_refresh_dependency()
@@ -403,7 +422,7 @@ impl<'r> StorageReader<'r> {
             )
         {
             return candidate
-                .bind(storage, bindings, None, None, context.clone())
+                .bind(storage, bindings, None, None, context)
                 .map(Some);
         }
         if let ViewStorageUse::Rewrite(_, physical) = usage
@@ -420,13 +439,13 @@ impl<'r> StorageReader<'r> {
                 &candidate.current,
                 definition,
                 functions,
-                active,
+                usage.subject(),
                 matches!(usage, ViewStorageUse::Rewrite(..)),
             )
             .await?;
         let freshness = assessment.freshness;
         let serving = match usage {
-            ViewStorageUse::NamedRead => {
+            ViewStorageUse::NamedRead(_) => {
                 self.apply_named_policy(&definition.identity, freshness, policy)?
             }
             ViewStorageUse::Rewrite(..) => {
@@ -442,7 +461,7 @@ impl<'r> StorageReader<'r> {
             return Ok(None);
         }
         candidate
-            .bind(storage, bindings, None, Some(assessment), context.clone())
+            .bind(storage, bindings, None, Some(assessment), context)
             .map(Some)
     }
 
@@ -454,11 +473,11 @@ impl<'r> StorageReader<'r> {
         current: &MvKeyedObservedCurrentDocuments,
         definition: &SqlViewDefinition,
         functions: &ViewReadFunctions,
-        _active: &mut HashSet<TableIdentity>,
+        subject: &CheckSubject,
         rewrite: bool,
     ) -> Result<MvSourceAssessment, SqlCompileError> {
         let mut assessment = match self
-            .prove_view_sources(materializer, current, definition, functions)
+            .prove_view_sources(materializer, current, definition, functions, subject)
             .await
         {
             Err(SqlCompileError::Analyze(cause)) if is_definition_failure(&cause) => {
@@ -482,7 +501,10 @@ impl<'r> StorageReader<'r> {
             let policy = crate::domain::policy_sources::compare_policy_sources(
                 Some(publication),
                 self.relations.control,
-                self.relations.access.connector_context(),
+                &novarocks_query::preparation::bindings::for_subject(
+                    self.relations.access.connector_context(),
+                    subject,
+                ),
                 None,
                 self.relations.access.bindings(),
             )
@@ -509,6 +531,7 @@ impl<'r> StorageReader<'r> {
         current: &MvKeyedObservedCurrentDocuments,
         definition: &SqlViewDefinition,
         functions: &ViewReadFunctions,
+        subject: &CheckSubject,
     ) -> Result<MvSourceAssessment, SqlCompileError> {
         let context = self.relations.access.connector_context();
         let catalog = Some(definition.default_catalog.as_ref());
@@ -517,7 +540,7 @@ impl<'r> StorageReader<'r> {
             .planning
             .cloned()
             .unwrap_or_else(|| sql_compile_control_from_connector_request(context));
-        let (query, mut preparation) = prepare_storage_definition(definition, &control, |names| {
+        let (query, mut preparation) = prepare_storage_definition(definition, subject, &control, |names| {
             self.relations
                 .access
                 .bindings()
@@ -576,7 +599,7 @@ impl<'r> StorageReader<'r> {
             &captured,
             database,
             &query,
-            novarocks_sql::compiler::CheckSubject::Statement,
+            subject.clone(),
             functions.catalog.as_ref(),
             self.required_constants.sealed_functions(),
             functions.policy,

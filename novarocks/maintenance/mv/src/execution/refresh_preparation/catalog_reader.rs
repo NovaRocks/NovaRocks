@@ -89,7 +89,7 @@ pub async fn resolve_original_relation_fact(
             .definition_views
             .lock()
             .await
-            .insert(need.relation().clone(), view);
+            .insert((view.definition.identity.clone(), need.subject().clone()), view);
     }
     materializer
         .complete_view_fact(fact)

@@ -97,7 +97,7 @@ pub async fn freeze_materialized_view_fact_with_ports_async(
     {
         let observed = bindings.mv.mv_view_reads.lock().await;
         for relation in need.referenced_relations() {
-            if let Some(Some(read)) = observed.get(relation) {
+            if let Some(Some(read)) = observed.get(&(relation.clone(), super::view_read::storage_subject(context))) {
                 let physical = &read.current.view.table;
                 requested_physical.insert(TableIdentity::new(
                     physical.catalog_name.as_str(),
@@ -439,7 +439,7 @@ pub fn bind_publication_snapshot(
             .map_err(SqlCompileError::Compilation)?;
     materialization.read_selector = selector;
     let id = bindings
-        .resolve_or_insert_with_id(key, |id| {
+        .insert_for(key, &super::view_read::storage_subject(context), |id| {
             let mut binding = connector_query_binding_from_materialization(
                 materialization,
                 catalog.as_str(),
@@ -582,7 +582,10 @@ mod tests {
         view.raw_sql = "SELECT mystery '1' AS id FROM orders".into();
         let control = SqlCompileControl::unbounded();
         let prepare = |definition: &_| {
-            prepare_storage_definition(definition, &control, |_| Ok(Default::default()))
+            prepare_storage_definition(
+                definition, &novarocks_sql::compiler::CheckSubject::Statement, &control,
+                |_| Ok(Default::default()),
+            )
         };
         let error = prepare(&view)
             .err()

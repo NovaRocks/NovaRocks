@@ -58,6 +58,7 @@ pub(super) struct CatalogCompletionState {
     view_references: HashMap<(TableIdentity, super::CheckSubject), Vec<Reference>>,
     discovered_views: HashMap<TableIdentity, std::sync::Arc<crate::catalog::SqlViewDefinition>>,
     root_local_view_shadow: bool,
+    root_subject: super::CheckSubject,
     definition_target: Option<TableIdentity>,
     discovery_round: bool,
     tracking: Option<super::completion::CompletionTracking>,
@@ -128,6 +129,7 @@ impl CatalogCompletionState {
             first_need_ordinal,
             qualifications,
             false,
+            super::CheckSubject::Statement,
         )
     }
 
@@ -141,6 +143,7 @@ impl CatalogCompletionState {
         first_need_ordinal: u32,
         qualifications: CatalogQualifications,
         statement_relation: bool,
+        root_subject: super::CheckSubject,
     ) -> Result<Self, SqlCompileError> {
         let query =
             crate::analyzer::query_prepass::preanalyze(query).map_err(SqlCompileError::Analyze)?;
@@ -158,6 +161,7 @@ impl CatalogCompletionState {
             lookup_mode,
             first_need_ordinal,
         );
+        collector.subject = root_subject.clone();
         collector.qualifications = Some(&qualifications);
         if statement_relation {
             collector.statement_relation = Some(super::statement_system_relation_site(&query)?);
@@ -192,6 +196,7 @@ impl CatalogCompletionState {
             view_references: HashMap::new(),
             discovered_views: HashMap::new(),
             root_local_view_shadow: true,
+            root_subject,
             definition_target: None,
             discovery_round: false,
             tracking: None,
@@ -633,6 +638,7 @@ impl CatalogCompletionState {
         )?;
         catalog.qualifications = self.qualifications.clone();
         catalog.root_local_view_shadow = self.root_local_view_shadow;
+        catalog.root_subject = self.root_subject.clone();
         catalog.definition_target = self.definition_target.clone();
         catalog.table_changes = self.table_changes.clone();
         catalog.policies = self.discovery.bindings.clone();
@@ -662,6 +668,7 @@ impl CatalogCompletionState {
         )?;
         catalog.qualifications = self.qualifications.clone();
         catalog.root_local_view_shadow = self.root_local_view_shadow;
+        catalog.root_subject = self.root_subject.clone();
         catalog.definition_target = self.definition_target.clone();
         if facts
             .iter()
@@ -1668,10 +1675,12 @@ impl FactBackedCatalog {
     pub(super) fn use_mv_storage(
         &mut self,
         identity: &TableIdentity,
+        subject: &super::CheckSubject,
         table: &ResolvedAnalyzerTable,
     ) {
-        for entry in self.entries.values_mut() {
-            if let CatalogEntry::View(view) = entry
+        for (key, entry) in &mut self.entries {
+            if &key.subject == subject
+                && let CatalogEntry::View(view) = entry
                 && view.materialized
                 && &view.identity == identity
             {

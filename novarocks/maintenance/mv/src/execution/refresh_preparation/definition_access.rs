@@ -116,23 +116,24 @@ pub(crate) async fn definition_data_checks(
     report: &novarocks_sql::compiler::SqlMvPolicyAnalysis,
     context: &ConnectorRequestContext,
 ) -> Result<DefinitionAccess, MvApplicationError> {
-    use crate::domain::view_read::{MvStorageReadCandidate, observe_mv_storage_candidate};
+    use crate::domain::view_read::{MvStorageReadCandidate, observe_mv_storage_candidate_in_query};
     use crate::freshness::MvReadFreshness;
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashSet;
     let bindings = &captured.bindings;
     let views = bindings.mv.definition_views.lock().await.clone();
     let protected = policy_protected_views(&report.occurrences);
-    // The execution catalog shares entries for identical public views.
-    // A protected occurrence of the same view must keep its definition.
+    // Only references sharing the exact catalog entry must keep the same
+    // definition when a policy prevents storage substitution.
     let expanded = protected
         .iter()
-        .filter_map(|&index| report.access[index].relation().map(|read| &read.relation))
+        .filter_map(|&index| report.access[index].relation().map(|read| (
+            read.relation.clone(), report.occurrences[index].catalog_subject.clone(),
+        )))
         .collect::<HashSet<_>>();
     let mut storage = Vec::new();
     let mut policy_storage = Vec::new();
     let mut stopped = HashSet::new();
     let mut checks = Vec::new();
-    let mut observations = HashMap::new();
     for (index, (record, site)) in report.access.iter().zip(&report.occurrences).enumerate() {
         if site
             .parent_view
@@ -145,23 +146,26 @@ pub(crate) async fn definition_data_checks(
         let Some(relation) = record.relation() else {
             continue;
         };
-        let Some(view) = views.get(&relation.relation) else {
+        let key = (relation.relation.clone(), site.catalog_subject.clone());
+        let Some(view) = views.get(&key) else {
             continue;
         };
         let definition = &view.definition;
-        if !definition.materialized || protected.contains(&index) {
+        if !definition.materialized || expanded.contains(&key) {
             continue;
         }
-        let pending = observations.entry(&definition.identity);
-        let candidate = match pending {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
-                observe_mv_storage_candidate(view, context.clone(), Some(io))
-                    .await
-                    .map_err(MvApplicationError::from_compile)?,
-            ),
+        let reader = novarocks_query::preparation::bindings::for_subject(
+            context,
+            &site.catalog_subject,
+        );
+        let Some(candidate) = observe_mv_storage_candidate_in_query(
+            view, bindings, reader.clone(), Some(io), |_| true,
+        )
+        .await
+        .map_err(MvApplicationError::from_compile)?
+        else {
+            continue;
         };
-        let Some(candidate) = candidate else { continue };
         if !candidate.usable_refresh_dependency() || candidate.current.publication_policy_applied()
         {
             continue;
@@ -218,7 +222,7 @@ pub(crate) async fn definition_data_checks(
             ports.storage_observation(),
             &sql,
             bindings,
-            context.clone(),
+            reader.clone(),
             Some(io),
         )
         .await
@@ -227,26 +231,23 @@ pub(crate) async fn definition_data_checks(
             continue;
         }
         let read = candidate
-            .clone()
             .bind(
                 ports.storage_observation(),
                 bindings,
                 None,
                 Some(proof),
-                context.clone(),
+                reader,
             )
             .map_err(MvApplicationError::from_compile)?;
-        if !expanded.contains(&definition.identity) {
-            if !matches!(
-                site.purpose,
-                novarocks_sql::compiler::SqlMvReadPurpose::Definition
-            ) {
-                policy_storage.push(novarocks_sql::planning::catalog::table_binding_id(
-                    &read.storage_table,
-                ));
-            }
-            storage.push(read);
+        if !matches!(
+            site.purpose,
+            novarocks_sql::compiler::SqlMvReadPurpose::Definition
+        ) {
+            policy_storage.push(novarocks_sql::planning::catalog::table_binding_id(
+                &read.storage_table,
+            ));
         }
+        storage.push(read);
         stopped.insert(index);
     }
     Ok(DefinitionAccess {

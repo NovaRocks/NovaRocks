@@ -117,6 +117,8 @@ pub struct SourceFixture {
     target_names: BTreeMap<FieldIdentity, String>,
     pub initial_observations: AtomicUsize,
     pub target_observations: AtomicUsize,
+    target_readers: Mutex<Vec<novarocks_sql::compiler::CheckSubject>>,
+    denied_reader: Option<novarocks_sql::compiler::CheckSubject>,
     publication_history: BTreeMap<i64, KeyedSnapshotObservation>,
     preparations: AtomicUsize,
     requests: Mutex<Vec<ConnectorReadSourcePreparationRequest>>,
@@ -362,6 +364,8 @@ impl SourceFixture {
             target_names,
             initial_observations: AtomicUsize::new(0),
             target_observations: AtomicUsize::new(0),
+            target_readers: Mutex::new(Vec::new()),
+            denied_reader: None,
             publication_history: BTreeMap::new(),
             preparations: AtomicUsize::new(0),
             requests: Mutex::new(Vec::new()),
@@ -1151,6 +1155,16 @@ impl ConnectorMetadata for SourceFixture {
                 "source must never late-reload Current through generic metadata"
             );
             self.target_observations.fetch_add(1, Ordering::SeqCst);
+            use novarocks_sql::compiler::CheckSubject;
+            let reader = request.context.definer().cloned()
+                .map_or(CheckSubject::Statement, CheckSubject::Explicit);
+            self.target_readers.lock().unwrap().push(reader.clone());
+            if self.denied_reader.as_ref() == Some(&reader) {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::PermissionDenied,
+                    "Storage access denied",
+                ));
+            }
             Ok(ConnectorTablePreparation::new(
                 self.descriptor.catalog_name.clone(),
                 (false, true, None::<usize>),
@@ -2222,6 +2236,89 @@ async fn named_grace_skips_definition_and_quoted_catalog_on_initial_and_cached_r
     assert_eq!(source.schema_projections.load(Ordering::SeqCst), 0);
 }
 
+// Observe both the physical loads and the private binding tokens. A repeated
+// name must not return a different reader's stored publication capability.
+#[tokio::test]
+async fn named_storage_freezes_the_input_and_authorizes_each_reader_separately() {
+    use novarocks_connector_types::ConnectorIdentity;
+    use novarocks_sql::compiler::{
+        CatalogRelationOutcome, CheckSubject, SqlCapturedCatalogPreparation, SqlCompileControl,
+    };
+    use novarocks_sql::planning::catalog::table_binding_id;
+
+    let bob = CheckSubject::Explicit(ConnectorIdentity::new("bob", vec![]).unwrap());
+    let carol = CheckSubject::Explicit(ConnectorIdentity::new("carol", vec![]).unwrap());
+    for denied in [bob.clone(), carol.clone()] {
+        let mut source = SourceFixture::for_read(true);
+        let fixture = Arc::get_mut(&mut source).unwrap();
+        fixture.read.as_mut().unwrap().grace = true;
+        fixture.denied_reader = Some(denied.clone());
+        let sql = format!("SELECT * FROM {}", source.read_identity().fqn());
+        let readers = [CheckSubject::Statement, bob.clone(), carol.clone()];
+        let expected = readers.clone();
+        source.with_read_catalog(
+            Default::default(),
+            std::time::Duration::from_secs(1),
+            |catalog, bindings| async move {
+                let storage = catalog.storage();
+                let materializer = storage.relations.materializer().unwrap();
+                let context = storage.relations.access.connector_context();
+                let mut ids = Vec::new();
+                for subject in readers {
+                    let preparation = SqlCapturedCatalogPreparation::try_new_for_storage(
+                        novarocks_sql_parser::parser::parse_query(&sql).unwrap(),
+                        Some("ice"),
+                        "sales",
+                        SqlCompileControl::unbounded(),
+                        Default::default(),
+                        subject.clone(),
+                    )
+                    .unwrap();
+                    let [need] = preparation.needs() else { panic!("one named MV") };
+                    assert_eq!(need.subject(), &subject);
+                    for _ in 0..2 {
+                        let result = storage.resolve_view_storage(
+                            &materializer,
+                            need,
+                            false,
+                            true,
+                            &mut std::collections::HashSet::new(),
+                        ).await;
+                        if subject == denied {
+                            let Err(error) = result else { panic!("denied reader inherited a grant") };
+                            assert_eq!(
+                                error.source_failure().unwrap().downcast_ref::<ConnectorError>().unwrap().kind(),
+                                ConnectorErrorKind::PermissionDenied,
+                            );
+                            continue;
+                        }
+                        let fact = result.unwrap();
+                        let CatalogRelationOutcome::Resolved(table) = fact.outcome() else {
+                            panic!("eligible MV must use storage");
+                        };
+                        let id = table_binding_id(table);
+                        let reader = bindings.context_for_binding(id, context).unwrap();
+                        match &subject {
+                            CheckSubject::Statement => assert!(reader.definer().is_none()),
+                            CheckSubject::Explicit(owner) => assert_eq!(reader.definer(), Some(owner)),
+                        }
+                        ids.push(id);
+                    }
+                }
+                assert_eq!(ids.len(), 4);
+                assert_eq!(ids[0], ids[1]);
+                assert_eq!(ids[2], ids[3]);
+                assert_ne!(ids[0], ids[2]);
+                let observations = bindings.mv.mv_nested_view_reads();
+                assert_eq!(observations[&ids[0]].snapshot, Some(11));
+                assert_eq!(observations[&ids[2]].snapshot, Some(11));
+            },
+        ).await;
+        assert_eq!(*source.target_readers.lock().unwrap(), expected);
+        assert_eq!(source.initial_observations.load(Ordering::SeqCst), 0);
+    }
+}
+
 #[tokio::test]
 async fn named_grace_requires_matching_version_time_and_intact_publication() {
     use std::time::Duration;
@@ -2447,7 +2544,7 @@ async fn current_publication_does_not_visit_older_damaged_publications() {
     };
     assert_eq!(column.name.as_ref(), "amount");
     assert_eq!(column.value_type.data_type(), &DataType::Float64);
-    let head = observe_mv_storage_candidate_in_query(&view, &bindings, context.clone(), |_| true)
+    let head = observe_mv_storage_candidate_in_query(&view, &bindings, context.clone(), None, |_| true)
         .await
         .unwrap()
         .unwrap();
@@ -2458,7 +2555,7 @@ async fn current_publication_does_not_visit_older_damaged_publications() {
     );
     assert_ne!(head_publication, prior_publication.publication_id);
 
-    let second = observe_mv_storage_candidate_in_query(&view, &bindings, context, |_| true)
+    let second = observe_mv_storage_candidate_in_query(&view, &bindings, context, None, |_| true)
         .await
         .unwrap()
         .unwrap();
