@@ -2476,6 +2476,10 @@ mod tests {
         assert_eq!(names, ["anchor", "step"]);
     }
 
+    #[expect(
+        clippy::mutable_key_type,
+        reason = "ConnectorIdentity hashes only immutable user and groups, excluding its allocation tracker"
+    )]
     fn keys(state: &CatalogCompletionState) -> HashSet<CatalogFactKey> {
         state
             .needs()
@@ -2617,6 +2621,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::mutable_key_type,
+        reason = "ConnectorIdentity hashes only immutable user and groups, excluding its allocation tracker"
+    )]
     fn collects_all_relations_in_one_batch_with_exact_name_resolution() {
         let state = state(
             "SELECT * FROM local_table l \
