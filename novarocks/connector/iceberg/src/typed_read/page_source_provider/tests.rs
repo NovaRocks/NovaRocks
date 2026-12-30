@@ -430,7 +430,6 @@ fn table_changes_rejects_unversioned_date_but_promotes_integer_files() {
                 footers: fixture.footers.clone(),
                 access_binding: fixture.access_binding.clone(),
                 context: fixture.context.clone(),
-                cache: None,
                 budget: fixture.sizing,
                 reader_options: fixture.options.reader_options,
                 parquet_policy: fixture.parquet_policy,
