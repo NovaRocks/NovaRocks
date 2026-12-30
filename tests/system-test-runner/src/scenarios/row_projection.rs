@@ -66,8 +66,13 @@ impl Scenario for RowProjection {
         }
     }
     fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::member(file!()).with_workers(3).with_fixture(ScenarioFixture::PrivateStockRest)
-        .with_environment(super::declarations::DOCKER_ENVIRONMENT).with_observation(ScenarioObservation::Prelaunch("Exchange receivers and cancelled projection lifecycle on the fault-scenario profile"))
+        ScenarioDeclaration::member(file!())
+            .with_workers(3)
+            .with_fixture(ScenarioFixture::PrivateStockRest)
+            .with_environment(super::declarations::DOCKER_ENVIRONMENT)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Exchange receivers and cancelled projection lifecycle on the fault-scenario profile",
+            ))
     }
     fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
         let (rest, launch) = ManagedMvRestFixture::start_stock(root, CATALOG, deadline)?;
@@ -119,10 +124,16 @@ impl Scenario for RowProjection {
         require_preconfigured_catalog(&mut session, CATALOG, deadline)?;
         session.execute("CREATE SCHEMA row_projection.fixture")?;
         let result = (|| -> Result<()> {
-            session.execute(format!("CREATE TABLE {TABLE} (batch bigint,seq integer,profile row(id integer,name varchar))"))?;
+            session.execute(format!(
+                "CREATE TABLE {TABLE} (batch bigint,seq integer,profile row(id integer,name varchar))"
+            ))?;
             // Each batch is split across three independently committed sets of files.
             for (seq, profile) in [(1, "ROW(1,'Alice')"), (2, "NULL"), (3, "ROW(3,NULL)")] {
-                sql::expect_update_count(&session.execute(format!("INSERT INTO {TABLE} SELECT sequential_number,{seq},CAST({profile} AS ROW(id integer,name varchar)) FROM TABLE(sequence(1,{BATCHES}))"))?,BATCHES as u64)?;
+                let insert = format!(
+                    "INSERT INTO {TABLE} SELECT sequential_number,{seq},\
+                     CAST({profile} AS ROW(id integer,name varchar)) FROM TABLE(sequence(1,{BATCHES}))"
+                );
+                sql::expect_update_count(&session.execute(insert)?, BATCHES as u64)?;
             }
             let client = TrinoClient::new(
                 context.trino_port(),

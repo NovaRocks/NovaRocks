@@ -459,7 +459,7 @@ fn scalar_result(
         return Err("missing scalar subquery ROW binding".to_owned().into());
     };
     *args = values;
-    Ok(arena.intern_observed(row, apply.output_column.value_type.clone(), control)?)
+    arena.intern_observed(row, apply.output_column.value_type.clone(), control)
 }
 
 fn build_output_project_items(

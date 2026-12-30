@@ -537,10 +537,13 @@ pub(super) fn system_declarations(
                 property.default_source = Source::Deployment("hide-inaccessible-columns");
                 if baseline.hide_inaccessible_columns {
                     property.validate = Arc::new(|value, _| {
-                        match value{
-                        V::Boolean(false)=>Err("Cannot disable hide_inaccessible_columns when it is enabled on the server".into()),
-                        _=>Ok(()),
-                    }
+                        if matches!(value, V::Boolean(false)) {
+                            return Err(
+                                "Cannot disable hide_inaccessible_columns when it is enabled on the server"
+                                    .into(),
+                            );
+                        }
+                        Ok(())
                     });
                 }
             }
