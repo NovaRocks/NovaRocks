@@ -27,7 +27,8 @@ use bytes::Bytes;
 use hmac::{Hmac, Mac};
 use novarocks_execution_types::status::TaskExecutionCounters;
 use novarocks_query::query_control::{
-    StatementExecutionSnapshot, StatementOutputStageGraph, StatementStageSnapshot,
+    ClientQueryWarning, StatementExecutionSnapshot, StatementOutputStageGraph,
+    StatementStageSnapshot,
 };
 use novarocks_query_results::ResultReplayUsage;
 use rand::RngCore;
@@ -46,14 +47,14 @@ pub(crate) struct PageUris {
 }
 
 impl PageUris {
-    pub(crate) fn info(base: &str, id: &str) -> Bytes {
-        encoded_uri(format!("{base}/v1/query/{id}"))
+    pub(crate) fn info(page: crate::QueryInfoPage, base: &str, id: &str) -> Bytes {
+        encoded_uri(page.uri(base, id))
     }
 
-    pub(crate) fn new(base: &str, id: &str) -> Self {
+    pub(crate) fn new(page: crate::QueryInfoPage, base: &str, id: &str) -> Self {
         let mut slug_key = [0; 16];
         rand::rngs::OsRng.fill_bytes(&mut slug_key);
-        let info = Self::info(base, id);
+        let info = Self::info(page, base, id);
         let mut next_prefix = encoded_uri(format!("{base}/v1/statement/executing/{id}/"));
         // Append the fixed-width hexadecimal slug, separator and decimal token
         // just before the closing quote. The logical wire budget includes it.
@@ -123,14 +124,18 @@ struct WarningCode {
     name: &'static str,
 }
 
-// Design: ADR-0456 (docs/adr/ADR-0456-map-display-ids-once-per-distributed-plan.md)
-const LOGICAL_DEPRECATION: &[TrinoWarning] = &[TrinoWarning {
-    warning_code: WarningCode {
-        code: 5,
-        name: "DEPRECATED_SYNTAX",
-    },
-    message: "EXPLAIN TYPE LOGICAL is deprecated. Please use EXPLAIN TYPE DISTRIBUTED instead.",
-}];
+fn serialize_warnings<S: serde::Serializer>(
+    warnings: &&'static [ClientQueryWarning],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(warnings.iter().map(|warning| TrinoWarning {
+        warning_code: WarningCode {
+            code: warning.code,
+            name: warning.name,
+        },
+        message: warning.message,
+    }))
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -140,7 +145,8 @@ pub(crate) struct QueryResultsMetadata<'a> {
     info_uri: &'a Bytes,
     #[serde(skip)]
     next_uri: Option<(&'a PageUris, u64)>,
-    warnings: &'static [TrinoWarning],
+    #[serde(serialize_with = "serialize_warnings")]
+    warnings: &'static [ClientQueryWarning],
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<&'a TrinoQueryError>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -157,7 +163,7 @@ impl QueryResultsMetadata<'_> {
         fact: Option<novarocks_query::api::LogicalDeprecation>,
     ) {
         self.warnings = if fact.is_some() {
-            LOGICAL_DEPRECATION
+            novarocks_query::api::LogicalDeprecation::WARNINGS
         } else {
             &[]
         };

@@ -19,8 +19,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-/// Counts bytes accepted by one physical I/O owner. A child also contributes
-/// those same events to its parent, for example from a scan into its Task.
+/// Counts bytes accepted by one physical I/O owner, the time their reads took
+/// and the rows a page source delivered. A child also contributes those same
+/// events to its parent, for example from a scan into its Task.
 #[derive(Clone, Debug, Default)]
 pub struct ConnectorIoBytes(Arc<IoBytes>);
 
@@ -32,10 +33,35 @@ pub struct ConnectorIoBytesRecorder {
 
 #[derive(Debug, Default)]
 struct IoBytes {
-    total: AtomicU64,
-    overflowed: AtomicBool,
+    total: Total,
+    read_nanos: Total,
+    rows: Total,
     parent: Option<ConnectorIoBytes>,
     sources: Option<ReadSources>,
+}
+
+#[derive(Debug, Default)]
+struct Total {
+    value: AtomicU64,
+    overflowed: AtomicBool,
+}
+
+impl Total {
+    fn add(&self, amount: u64) {
+        if self
+            .value
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |total| {
+                total.checked_add(amount)
+            })
+            .is_err()
+        {
+            self.overflowed.store(true, Ordering::Release);
+        }
+    }
+
+    fn get(&self) -> Option<u64> {
+        (!self.overflowed.load(Ordering::Acquire)).then(|| self.value.load(Ordering::Relaxed))
+    }
 }
 
 #[derive(Debug)]
@@ -69,27 +95,39 @@ impl ConnectorIoBytes {
     }
 
     fn record(&self, bytes: u64) {
+        self.each(|counter| counter.total.add(bytes));
+    }
+
+    fn each(&self, add: impl Fn(&IoBytes)) {
         let mut current = Some(self);
         while let Some(counter) = current {
-            if counter
-                .0
-                .total
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |total| {
-                    total.checked_add(bytes)
-                })
-                .is_err()
-            {
-                counter.0.overflowed.store(true, Ordering::Release);
-            }
+            add(&counter.0);
             current = counter.0.parent.as_ref();
         }
     }
 
-    pub fn snapshot(&self) -> Option<u64> {
-        if self.0.overflowed.load(Ordering::Acquire) {
-            return None;
+    /// Account for what a page source reported since its last observation. Its
+    /// time excludes the file reads that already contributed with their bytes.
+    pub fn record_page_source(&self, rows: u64, read_nanos: u64) {
+        if rows != 0 || read_nanos != 0 {
+            self.each(|counter| {
+                counter.rows.add(rows);
+                counter.read_nanos.add(read_nanos);
+            });
         }
-        Some(self.0.total.load(Ordering::Relaxed))
+    }
+
+    pub fn snapshot(&self) -> Option<u64> {
+        self.0.total.get()
+    }
+
+    /// The summed duration of accepted reads. Concurrent reads add up.
+    pub fn read_nanos(&self) -> Option<u64> {
+        self.0.read_nanos.get()
+    }
+
+    pub fn rows(&self) -> Option<u64> {
+        self.0.rows.get()
     }
 }
 
@@ -97,6 +135,14 @@ impl ConnectorIoBytesRecorder {
     /// Account for bytes accepted by the original reader or writer.
     pub fn record(&self, bytes: u64) {
         self.physical.record(bytes);
+    }
+
+    /// Account for bytes together with the time their original read took.
+    pub fn record_read(&self, bytes: u64, nanos: u64) {
+        self.physical.each(|counter| {
+            counter.total.add(bytes);
+            counter.read_nanos.add(nanos);
+        });
     }
 
     /// Account for the shared-cache portion at reader acceptance.
@@ -129,10 +175,16 @@ mod tests {
         assert_eq!(right.snapshot(), Some(20));
         assert_eq!(task.snapshot(), Some(32));
 
+        left.recorder().record_read(0, 5);
+        right.record_page_source(3, 7);
+        assert_eq!((left.rows(), left.read_nanos()), (Some(0), Some(5)));
+        assert_eq!((task.rows(), task.read_nanos()), (Some(3), Some(12)));
+
         right.recorder().record(u64::MAX - 20);
         assert_eq!(right.snapshot(), Some(u64::MAX));
         assert_eq!(task.snapshot(), None);
         right.recorder().record(1);
         assert_eq!(right.snapshot(), None);
+        assert_eq!((task.rows(), task.read_nanos()), (Some(3), Some(12)));
     }
 }

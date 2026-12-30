@@ -29,6 +29,7 @@
 
 use crate::exec::pipeline::operator::{ExitReason, OperatorLifecycle};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
+use crate::runtime::task_measurements::DataVolume;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct StreamStepContract(novarocks_failure_types::BoundedDetail);
@@ -3174,6 +3175,12 @@ impl DataStreamSinkOperator {
     ) -> ExecutionResult<()> {
         if chunk.is_empty() || self.groups().streams.is_empty() {
             return Ok(());
+        }
+        if let Some(state) = &self.error_state
+            && let Some(measurements) = state.execution_measurements()
+        {
+            // The original batch once, before routing copies it to anyone.
+            measurements.record_output(DataVolume::of(&chunk));
         }
         let projected_rows = if self.groups().broadcast {
             None

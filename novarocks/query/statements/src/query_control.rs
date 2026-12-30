@@ -25,20 +25,23 @@ use client_lifecycle::ClientQueries;
 pub use client_lifecycle::{
     ABANDONED_QUERY, ADMINISTRATIVELY_KILLED, ClientBusiness, ClientQueryCancellation,
     ClientQueryClaim, ClientQueryColumns, ClientQueryConclusion, ClientQueryEvent,
-    ClientQueryFailure, ClientQueryHistoryConfig, ClientQueryHistoryStatus,
-    ClientQueryLifecyclePort, ClientQueryObservation, ClientQueryRegistration, ClientQueryStart,
-    ClientQueryState, ClientQuerySummary, ClientQueryText, ClientQueryTextBackingStatus,
-    ClientQueryTextTracker, ClientQueryTime, ClientQueryWork, KillClientQueryError,
-    ManagementCancellationCut, ManagementCancellationReceipt, ManagementCancellationRequest,
-    StatementDetailAttempt, StatementDetailEdge, StatementDetailMissingReason,
-    StatementDetailOperators, StatementDetailPlan, StatementDetailPlanInput,
-    StatementDetailPlanNode, StatementDetailPlanNodeKind, StatementDetailStage,
-    StatementDetailStagePlan, StatementDetailTask, StatementExecutionError,
-    StatementExecutionSnapshot, StatementExecutionWriter, StatementMemoryStatistics,
-    StatementOutputStageGraph, StatementStagePlan, StatementStageSnapshot, StatementStageState,
-    StatementTaskAcceptance, StatementTaskObservation, USER_CANCELED,
+    ClientQueryFacts, ClientQueryFailure, ClientQueryHistoryConfig, ClientQueryHistoryStatus,
+    ClientQueryLifecyclePort, ClientQueryObservation, ClientQueryRegistration, ClientQuerySession,
+    ClientQueryStart, ClientQueryState, ClientQuerySubmission, ClientQuerySummary, ClientQueryText,
+    ClientQueryTextBackingStatus, ClientQueryTextTracker, ClientQueryTime, ClientQueryWarning,
+    ClientQueryWork, KillClientQueryError, ManagementCancellationCut,
+    ManagementCancellationReceipt, ManagementCancellationRequest, StatementDetailAttempt,
+    StatementDetailEdge, StatementDetailMissingReason, StatementDetailOperators,
+    StatementDetailPlan, StatementDetailPlanInput, StatementDetailPlanNode,
+    StatementDetailPlanNodeKind, StatementDetailStage, StatementDetailStagePlan,
+    StatementDetailTask, StatementExecutionError, StatementExecutionSnapshot,
+    StatementExecutionWriter, StatementMemoryStatistics, StatementOutputStageGraph,
+    StatementStagePlan, StatementStageSnapshot, StatementStageState, StatementTaskAcceptance,
+    StatementTaskObservation, USER_CANCELED,
 };
-pub use client_lifecycle::{ClientQueryDetail, ClientQueryDetailLookup};
+pub use client_lifecycle::{
+    ClientQueryDescription, ClientQueryDetail, ClientQueryDetailLookup, VisibleQuery,
+};
 pub use novarocks_coordination_types::CounterObservation;
 
 use crate::cancellation::deadlines::CancellationReceipt;

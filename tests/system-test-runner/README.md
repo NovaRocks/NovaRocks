@@ -68,6 +68,14 @@ CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test
 | `auth-2/jwt-keys` | Trino JDBC | 两类本地密钥、HTTP 与 HTTPS 签发方、连续失败及成功撤钥 |
 | `auth-2/mixed-identity` | OpenLDAP | 挑战顺序、协议与用户映射、双监听共用刷新、登录期间的公告和分页进展 |
 
+网页界面的三个显式场景也用 `--cluster-size 3 --timeout-secs 900`，只经 HTTP 核对，不启动浏览器。它们把所选 Server 复制到本次私有安装根，在那里增删网页文件，原程序和共用目录不变。
+
+| 显式成员 | 需要的外部输入 | 验证对象 |
+|---|---|---|
+| `web-ui/installation` | `NOVA_WEB_UI_JAR` 指向未修改的 `trino-web-ui-484.jar` | 逐个文件的字节、类型和缓存头，安装、换包、关闭与撤回，预检和启动一致 |
+| `web-ui/authentication` | OpenLDAP | 四种登录方式、映射名、会话到期与重启、目录故障和撤权 |
+| `web-ui/query-management` | Docker、Trino 484 镜像和 Trino JDBC | 列表、详情、引用、终止、停止回执延迟、节点接口和带前缀的代理 |
+
 Iceberg 大读载荷使用独立的 1FE+3BE 和私有 REST、Spark。变更读取、投递、队列或生产夹具时，以及每周的领域验证中，显式选择下列三组和 `scan/multi-split-dop`。先按下面的 `--check-run-inputs` 核对本轮程序和权限，执行时使用 `--cluster-size 3 --timeout-secs 900`。每次使用独占材料目录。
 
 - `connector/iceberg-large-schema-statements` 用 Spark 建立带大字段说明的表，核对默认配置下的 SQL 写入、独立读回与窄投影。宽投影触及默认请求上限后，在调大上限的另一组角色中读取同一表。结果见 `large-schema-statements.json`。

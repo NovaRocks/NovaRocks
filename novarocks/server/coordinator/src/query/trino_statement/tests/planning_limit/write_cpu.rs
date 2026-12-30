@@ -117,6 +117,9 @@ async fn exercise_pause(lake: &Lake<'_>, sql: &str, stage: &'static str, expecte
         },
         result = &mut work => panic!("write ended before {stage}: {sql}: {result:?}"),
     };
+    let usage = cancellation.decision().unwrap().usage_reader();
+    let charged = || usage.sample().query.planning_cpu_nanos;
+    let before_exit = charged();
     drop(cancellation);
     let reads = lake.workers.reads() - before;
     let checks = lake.policy.calls();
@@ -139,6 +142,17 @@ async fn exercise_pause(lake: &Lake<'_>, sql: &str, stage: &'static str, expecte
         (other, held)
     });
     writer.close();
+    // The computation charges its CPU when it leaves its own thread, which the
+    // cancelled statement does not wait for.
+    if matches!(stage, "optimize" | "delete_probe" | "encode") {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while charged() == before_exit {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{sql} at {stage} charged no planning CPU"));
+    }
     assert!(thread.starts_with("dispatcher-query-"), "{stage}: {thread}");
     assert_eq!(reads, expected_reads, "{sql} at {stage}");
     if sql == INSERT || sql == CTAS {

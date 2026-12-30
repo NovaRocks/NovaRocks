@@ -343,36 +343,65 @@ fn file_resource_groups_are_prepared_for_the_coordinator_only() {
 }
 
 #[test]
-fn web_ui_properties_remain_unavailable_in_preview_and_startup() {
+fn preview_and_startup_agree_on_the_installed_web_ui() {
     let _lock = lock_server_binary_smoke();
-    let pair = ConfigPair::new();
-    let root = pair.fe_config.path();
+    let mut pair = ConfigPair::new();
+    let install = pair.runtime.path().canonicalize().unwrap().join("install");
+    let binary = install_binary(&install);
+    let root = pair.fe_config.path().to_owned();
     let config = root.join("config.properties");
     let original = std::fs::read_to_string(&config).unwrap();
     let base = ["run", "--etc-dir", root.to_str().unwrap()];
-    for (key, value) in [
-        ("web-ui.enabled", "true"),
-        ("web-ui.enabled", "false"),
-        ("web-ui.authentication.type", "fixed"),
-        ("web-ui.user", "viewer"),
-        ("web-ui.session-timeout", "1h"),
-        ("web-ui.shared-secret", "ui-session-material"),
-    ] {
-        std::fs::write(&config, format!("{original}{key}={value}\n")).unwrap();
+    let preview = |settings: &str| {
+        std::fs::write(&config, format!("{original}{settings}\n")).unwrap();
         let mut args = base.to_vec();
         args.extend(["--print-config", "--format", "json"]);
-        let preview = run_binary(&args);
-        let startup = run_binary(&base);
-        assert!(!preview.status.success() && !startup.status.success());
-        let report: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+        let output = run_installed(&binary, &args);
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(!report.to_string().contains("ui-session-material"));
+        (output.status.success(), report)
+    };
+    let enabled = |report: &serde_json::Value| {
+        let properties = report["roles"][0]["properties"].as_array().unwrap();
+        let row = properties.iter().find(|row| row["key"] == "web-ui.enabled");
+        row.expect("the UI decision")["value"].clone()
+    };
+
+    let (accepted, absent) = preview("");
+    assert!(accepted);
+    let off = enabled(&absent);
+    let (accepted, disabled) = preview("web-ui.enabled=false\nweb-ui.session-timeout=1h");
+    assert!(accepted);
+    assert_eq!(enabled(&disabled), off);
+
+    let refused = |settings: &str, key: &str| {
+        let (accepted, report) = preview(settings);
+        assert!(!accepted, "{settings}");
         let diagnostic = &report["diagnostics"][0];
         assert_eq!(diagnostic["key"], key);
-        let message = diagnostic["message"].as_str().unwrap();
+        let startup = run_installed(&binary, &base);
+        assert!(!startup.status.success());
         let stderr = String::from_utf8_lossy(&startup.stderr);
-        assert!(stderr.contains(message), "{stderr}");
-        if key == "web-ui.shared-secret" {
-            assert!(!report.to_string().contains(value) && !stderr.contains(value));
-        }
-    }
+        assert!(
+            stderr.contains(diagnostic["message"].as_str().unwrap()),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("ui-session-material"));
+    };
+    refused("web-ui.enabled=true", "web-ui.enabled");
+    // A directory that is one level too deep is a fault, not an absent UI.
+    std::fs::create_dir_all(install.join("web-ui/dist")).unwrap();
+    refused("", "web-ui.enabled");
+    std::fs::remove_dir_all(install.join("web-ui")).unwrap();
+    install_web_ui(&install);
+    refused("web-ui.user=viewer", "web-ui.user");
+    refused("web-ui.preview.enabled=true", "web-ui.preview.enabled");
     assert!(!pair.runtime.path().join("data").exists());
+
+    let settings = "web-ui.session-timeout=1h\nweb-ui.shared-secret=ui-session-material";
+    let (accepted, installed) = preview(settings);
+    assert!(accepted);
+    assert_ne!(enabled(&installed), off);
+    pair.release_fe();
+    spawn_installed(&binary, "fe", &root).stop().unwrap();
 }

@@ -190,8 +190,29 @@ pub(crate) fn spawn_installed(binary: &Path, role: &str, config_path: &Path) -> 
     .unwrap_or_else(|error| panic!("spawn novarocks role={role}: {error:#}"))
 }
 
+/// Copy the binary into an installation of its own. The UI files belong next
+/// to its `bin`, under `web-ui`.
+pub(crate) fn install_binary(root: &Path) -> PathBuf {
+    let binary = root.join("bin/novarocks");
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_novarocks"), &binary).unwrap();
+    binary
+}
+
+pub(crate) fn install_web_ui(root: &Path) {
+    let package = root.join("web-ui");
+    for tree in ["assets", "static"] {
+        std::fs::create_dir_all(package.join(tree)).unwrap();
+    }
+    std::fs::write(package.join("index.html"), "<html>entry</html>").unwrap();
+}
+
 pub(crate) fn run_binary(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_novarocks"))
+    run_installed(Path::new(env!("CARGO_BIN_EXE_novarocks")), args)
+}
+
+pub(crate) fn run_installed(binary: &Path, args: &[&str]) -> Output {
+    Command::new(binary)
         .args(args)
         .output()
         .expect("run novarocks")

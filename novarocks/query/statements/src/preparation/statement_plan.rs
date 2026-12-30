@@ -52,6 +52,22 @@ pub fn statement_stages(graph: &TaskGraph) -> Vec<crate::query_control::Statemen
         .collect()
 }
 
+/// The stages behind the query's own input and output. `client_rows` is the
+/// actual delivery of this execution's root.
+pub fn counted_stages(
+    graph: &TaskGraph,
+    client_rows: bool,
+) -> novarocks_coordination::protocol_facts::CountedStages {
+    novarocks_coordination::protocol_facts::CountedStages {
+        scanning: graph
+            .tasks()
+            .filter(|task| !task.split_plan_nodes().is_empty())
+            .map(|task| task.stage_id())
+            .collect(),
+        client_output: client_rows.then(|| graph.root_identity().stage_id()),
+    }
+}
+
 pub fn statement_detail_plan(
     graph: &TaskGraph,
     nodes: &crate::preparation::attempt_plan_facts::StatementDetailNodes,

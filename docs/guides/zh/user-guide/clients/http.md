@@ -27,9 +27,9 @@ under the License.
 
 ## 一次提交有多少次请求
 
-1. 向 FE 的 `/v1/statement` 发送一次 POST。保存 `id`、`infoUri` 和当前 `nextUri`。HTTP 200 只表示本页请求得到响应。
+1. 向 FE 的 `/v1/statement` 发送一次 POST。保存 `id` 和当前 `nextUri`。HTTP 200 只表示本页请求得到响应。
 2. 每页先检查 `error`，再处理 `columns`、`data` 和更新信息。数据可能为空，也可能包含多行。`data` 中的值按列序解释，保留 NULL。
-3. 只要还有 `nextUri`，就按返回的地址继续 GET。已经拿到数据也要读到终页。需要主动停止时向当前 `nextUri` 发送 DELETE。`infoUri` 用来查详情，不用于翻页。
+3. 只要还有 `nextUri`，就按返回的地址继续 GET。已经拿到数据也要读到终页。需要主动停止时向当前 `nextUri` 发送 DELETE。`infoUri` 供人查看这条查询，不用于翻页。程序读取详情时，用同一 FE 地址加 `/v1/query/<id>`。启用[网页界面](../administration/web-ui.md#启用后客户端链接的变化)后，`infoUri` 指向网页。
 
 ```python
 import json
@@ -164,9 +164,9 @@ headers.pop(cap, None)
 
 ## 同一个 204 两种终态
 
-在前面的 `pages.py` 中，保留最初响应的 `id` 和 `infoUri`。只对自己本次创建的查询发送请求。以下两个样本分别观察取消与正常完成。
+在前面的 `pages.py` 中，保留最初响应的 `id`。只对自己本次创建的查询发送请求。以下两个样本分别观察取消与正常完成。
 
-| 发送 DELETE 的时点 | 可能的回执 | 再用原身份 GET 原 `infoUri` |
+| 发送 DELETE 的时点 | 可能的回执 | 再用原身份 GET `/v1/query/<id>` |
 |---|---|---|
 | [Python 长查询](python.md#只取消自己仍在运行的查询)仍在执行，向当前 `nextUri` 请求取消 | 204 | 若取消先发生，状态为 `FAILED`，错误名为 `USER_CANCELED`。继续确认后端活动已退出 |
 | 只读查询已经完成，保留的续页地址仍有效 | 204 | 详情仍为 `FINISHED`。收到回执不能改变已经发生的结果 |
@@ -175,7 +175,8 @@ headers.pop(cap, None)
 
 ```python
 page = request("POST", fe + "/v1/statement", "SELECT 1")
-info, original, last = page["infoUri"], page["id"], None
+original, last = page["id"], None
+info = fe + "/v1/query/" + original
 while page.get("nextUri"):
     last = page["nextUri"]
     page = request("GET", last)

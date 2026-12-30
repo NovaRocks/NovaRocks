@@ -37,6 +37,7 @@ use novarocks_functions::{KernelDiagnostic, KernelFailure};
 pub struct TaskExecutionMeasurements {
     counters: Mutex<LiveCounters>,
     cpu_time_nanos: AtomicU64,
+    scheduled_nanos: AtomicU64,
     #[cfg(test)]
     cpu_readings: OnceLock<Mutex<std::collections::VecDeque<Option<u64>>>>,
     physical_input: ConnectorIoBytes,
@@ -56,6 +57,7 @@ impl Default for TaskExecutionMeasurements {
                 memory_waits: 0,
             }),
             cpu_time_nanos: AtomicU64::new(0),
+            scheduled_nanos: AtomicU64::new(0),
             #[cfg(test)]
             cpu_readings: OnceLock::new(),
             physical_input: ConnectorIoBytes::default(),
@@ -67,6 +69,26 @@ impl Default for TaskExecutionMeasurements {
             memory_samples: Mutex::new(MemorySamples::default()),
         }
     }
+}
+
+/// Rows together with the logical bytes of exactly those rows.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct DataVolume {
+    pub(crate) rows: u64,
+    pub(crate) bytes: u64,
+}
+
+impl DataVolume {
+    pub(crate) fn of(chunk: &crate::exec::chunk::Chunk) -> Self {
+        Self {
+            rows: chunk.len() as u64,
+            bytes: crate::exec::chunk::value_bytes(chunk.columns(), 0..chunk.len()),
+        }
+    }
+}
+
+fn grow(total: &mut Option<u64>, amount: u64) {
+    *total = total.and_then(|total| total.checked_add(amount));
 }
 
 /// Driver positions change together, so one lock covers them all.
@@ -108,6 +130,7 @@ impl MemorySamples {
 
 // Design: ADR-0416 (docs/adr/ADR-0416-accumulate-task-cpu-and-physical-input-on-the-original-statement.md)
 /// Time one synchronous invocation, including its existing unwind boundary.
+/// The same invocation contributes its CPU time and its elapsed time.
 /// Never hold a start reading across suspension. Returning the two outcomes
 /// separately lets the owner finish cleanup and retain its original failure.
 pub(crate) fn measure_cpu<T>(
@@ -117,8 +140,10 @@ pub(crate) fn measure_cpu<T>(
     let Some(measurements) = measurements else {
         return (body(), Ok(()));
     };
+    let began = Instant::now();
     let start = measurements.thread_cpu_nanos();
     let outcome = body();
+    measurements.add_scheduled_time(began.elapsed());
     let timing = start.and_then(|start| {
         let elapsed = measurements
             .thread_cpu_nanos()?
@@ -156,6 +181,15 @@ impl TaskExecutionMeasurements {
         self.cpu_readings
             .set(Mutex::new(readings.into_iter().collect()))
             .unwrap();
+    }
+
+    fn add_scheduled_time(&self, elapsed: std::time::Duration) {
+        let nanos = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
+        let _ = self
+            .scheduled_nanos
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |sum| {
+                Some(sum.saturating_add(nanos))
+            });
     }
 
     fn add_cpu_time(&self, nanos: u64) -> Result<(), KernelFailure> {
@@ -222,7 +256,10 @@ impl TaskExecutionMeasurements {
             }
         };
         counters.cpu_time_nanos = Some(self.cpu_time_nanos.load(Ordering::Relaxed));
+        counters.scheduled_nanos = Some(self.scheduled_nanos.load(Ordering::Relaxed));
         counters.physical_input_bytes = self.physical_input.snapshot();
+        counters.physical_input_read_nanos = self.physical_input.read_nanos();
+        counters.physical_input_rows = self.physical_input.rows();
         counters.physical_written_bytes = self.physical_written.snapshot();
         counters
     }
@@ -291,11 +328,36 @@ impl TaskExecutionMeasurements {
         live.memory_waits -= u64::from(for_memory);
     }
 
-    pub(crate) fn record_input_rows(&self, rows: u64) {
-        let counters = &mut self.counters.lock().expect("Task input counters").reported;
-        counters.processed_rows = counters
-            .processed_rows
-            .and_then(|total| total.checked_add(rows));
+    fn add(&self, amounts: impl FnOnce(&mut TaskExecutionCounters)) {
+        amounts(&mut self.counters.lock().expect("Task data counters").reported);
+    }
+
+    /// Rows the Task's own source edge handed over, with their logical bytes.
+    pub(crate) fn record_input(&self, input: DataVolume) {
+        self.add(|counters| {
+            grow(&mut counters.processed_rows, input.rows);
+            grow(&mut counters.processed_bytes, input.bytes);
+        });
+    }
+
+    /// Rows accepted once by the Task's output, whatever its fan-out.
+    pub(crate) fn record_output(&self, output: DataVolume) {
+        self.add(|counters| {
+            grow(&mut counters.output_rows, output.rows);
+            grow(&mut counters.output_bytes, output.bytes);
+        });
+    }
+
+    /// Rows a table writer accepted. Its files report physical bytes.
+    pub(crate) fn record_written(&self, written: DataVolume) {
+        self.add(|counters| {
+            grow(&mut counters.written_rows, written.rows);
+            grow(&mut counters.logical_written_bytes, written.bytes);
+        });
+    }
+
+    pub(crate) fn record_exchange_rows(&self, rows: u64) {
+        self.add(|counters| grow(&mut counters.internal_network_input_rows, rows));
     }
 
     pub fn record_exchange_bytes(&self, bytes: u64) {

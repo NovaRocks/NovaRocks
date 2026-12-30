@@ -19,10 +19,9 @@
 mod error_mapping;
 mod server;
 mod settings;
-mod update_type;
 pub use request::QueryTextLimit;
 pub use server::TrinoService;
-pub use settings::TrinoServiceSettings;
+pub use settings::{QueryInfoPage, TrinoServiceSettings};
 
 mod body;
 mod columns;

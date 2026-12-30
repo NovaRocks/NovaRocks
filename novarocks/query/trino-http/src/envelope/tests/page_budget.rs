@@ -34,7 +34,7 @@ fn maximal_frozen_envelope_fits_reserve_without_geometric_growth_or_message_tree
     };
     let id = "99991231_235959_99999_zzzzz";
     let base = "http://localhost:65535";
-    let uris = PageUris::new(base, id);
+    let uris = PageUris::new(crate::QueryInfoPage::Details, base, id);
     let slug = uris.slug(u64::MAX);
     let mut value = envelope(
         id,
@@ -60,6 +60,7 @@ fn maximal_frozen_envelope_fits_reserve_without_geometric_growth_or_message_tree
             cpu_time_nanos: Some(u64::MAX),
             blocked_drivers: Some(u64::MAX),
             waiting_for_memory: Some(true),
+            ..Default::default()
         },
         memory: novarocks_query::query_control::StatementMemoryStatistics {
             peak_user_reservation_bytes: Some(u64::MAX),
@@ -111,7 +112,11 @@ fn unknown_envelope_growth_is_refused_before_payload_allocation() {
 fn admitted_tree_uses_its_original_chunk_and_omission_preserves_the_minimum_page() {
     let tree =
         Bytes::from_static(br#"{"stageId":"1.7","state":"RUNNING","done":false,"subStages":[]}"#);
-    let uris = PageUris::new("http://localhost:80", "query");
+    let uris = PageUris::new(
+        crate::QueryInfoPage::Details,
+        "http://localhost:80",
+        "query",
+    );
     let build = |tree| {
         let mut page = envelope(
             "query",
@@ -162,7 +167,7 @@ fn admitted_tree_uses_its_original_chunk_and_omission_preserves_the_minimum_page
 #[test]
 fn uri_budget_counts_json_escaping_and_the_widest_successor() {
     let base = "https://public.example/quote\"\\\t";
-    let uris = PageUris::new(base, "query");
+    let uris = PageUris::new(crate::QueryInfoPage::Details, base, "query");
     let info = format!("{base}/v1/query/query");
     let next = format!(
         "{base}/v1/statement/executing/query/{}/{}",
@@ -222,7 +227,7 @@ fn logical_warning_fits_the_data_and_terminal_reserves_with_long_public_uris() {
     let terminal = BoundedJsonBytes::new(PAGE_ENVELOPE_RESERVE_BYTES).unwrap();
     let base = format!("https://public.example/{}", "p".repeat(128 * 1024));
     let id = "99991231_235959_99999_zzzzz";
-    let uris = PageUris::new(&base, id);
+    let uris = PageUris::new(crate::QueryInfoPage::Details, &base, id);
     for (state, token, rows, storage, budget) in [
         (
             "RUNNING",
@@ -277,4 +282,25 @@ fn logical_warning_fits_the_data_and_terminal_reserves_with_long_public_uris() {
     }
     assert_eq!(alias.retained_payload_bytes(), 0);
     root.statement.settle();
+}
+
+#[test]
+fn a_ui_link_keeps_the_prefix_and_leaves_the_continuation_alone() {
+    let base = "https://gateway.example:8443/lake";
+    let id = "20261230_010203_00004_abcde";
+    let [details, ui] = [crate::QueryInfoPage::Details, crate::QueryInfoPage::WebUi]
+        .map(|page| PageUris::new(page, base, id));
+    let link = |uris: &PageUris| serde_json::from_slice::<String>(&uris.info).unwrap();
+    assert_eq!(link(&details), format!("{base}/v1/query/{id}"));
+    assert_eq!(link(&ui), format!("{base}/ui#/queries/{id}"));
+    for uris in [&details, &ui] {
+        let page = envelope(id, &uris.info, Some((uris, 1)), "RUNNING", None, None);
+        let wire = page_chunks(page, None, None, None, PageEnvelopeStorage::Control).concat();
+        let wire: serde_json::Value = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(wire["infoUri"], link(uris));
+        assert_eq!(
+            wire["nextUri"],
+            format!("{base}/v1/statement/executing/{id}/{}/1", uris.slug(1))
+        );
+    }
 }

@@ -192,7 +192,13 @@ fn prepared_registry(
             novarocks_cluster_types::testkit::coordinator_process_id(),
         ),
     ));
-    TrinoQueryRegistry::new(tokio::runtime::Handle::current(), factory, control, timeout)
+    TrinoQueryRegistry::new(
+        tokio::runtime::Handle::current(),
+        factory,
+        control,
+        timeout,
+        crate::QueryInfoPage::Details,
+    )
 }
 async fn json(response: Response) -> serde_json::Value {
     assert_eq!(response.status(), StatusCode::OK);
@@ -541,6 +547,7 @@ async fn original_info_uri_uses_current_authenticated_viewer() {
         Arc::new(RefuseWorkFactory(Arc::clone(&opened))),
         control.clone(),
         Duration::from_secs(60),
+        crate::QueryInfoPage::Details,
     );
     let local_access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject);
     let local = local_access
@@ -583,7 +590,7 @@ async fn original_info_uri_uses_current_authenticated_viewer() {
         .register_client_query(
             other,
             novarocks_query::identity::StatementIdentity::declared("another").unwrap(),
-            None,
+            Default::default(),
             None,
             ClientQueryTime::now(),
         )
@@ -646,7 +653,7 @@ async fn detail_encoding_does_not_require_funding_or_withdraw_the_statement() {
         .register_client_query(
             id,
             novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
-            None,
+            Default::default(),
             None,
             ClientQueryTime::now(),
         )
@@ -680,6 +687,7 @@ async fn management_routes_use_the_original_query_without_opening_a_session() {
         Arc::new(RefuseWorkFactory(Arc::clone(&opened))),
         control,
         Duration::from_secs(60),
+        crate::QueryInfoPage::Details,
     );
     let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject);
     let local = access
@@ -981,6 +989,7 @@ async fn independent_query_requests_recheck_the_owner_after_authorization_waits(
         Arc::new(RefuseWorkFactory(opened.clone())),
         control,
         Duration::from_secs(60),
+        crate::QueryInfoPage::Details,
     );
     let control = registry.control();
     let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject);
@@ -993,7 +1002,7 @@ async fn independent_query_requests_recheck_the_owner_after_authorization_waits(
             .register_client_query(
                 control.mint_client_query_id(),
                 StatementIdentity::declared("alice").unwrap(),
-                None,
+                Default::default(),
                 None,
                 ClientQueryTime::now(),
             )
@@ -1387,6 +1396,7 @@ pub(crate) fn submission_registry(
         factory,
         control,
         Duration::from_secs(60),
+        crate::QueryInfoPage::Details,
     )
 }
 

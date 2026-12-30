@@ -87,7 +87,7 @@ pub(in crate::task_execution) fn with_statement_owner(
         .register_client_query(
             control.mint_client_query_id(),
             novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
-            None,
+            Default::default(),
             None,
             time,
         )

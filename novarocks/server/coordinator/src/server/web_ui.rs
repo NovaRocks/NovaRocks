@@ -17,13 +17,11 @@
 
 //! What the UI shows about this cluster, from readings of this process alone.
 
-use axum::{
-    Json, Router,
-    extract::{Path, State},
-    http::StatusCode,
-    routing::get,
-};
-use novarocks_cluster_types::{NodeVersion, ReferenceHost};
+pub(super) mod node;
+mod query;
+
+use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
+use novarocks_cluster_types::{NodeReader, NodeVersion, ReferenceHost};
 use novarocks_config_value::DurationValue;
 use novarocks_http_access::{AccessLevel, HttpAccess};
 use novarocks_query::{
@@ -56,6 +54,8 @@ pub(super) struct MonitorReaders {
     pub(super) serving: Arc<LateBoundCoordinatorServingSnapshotReader>,
     pub(super) workers: Arc<LateBoundWorkerClusterSnapshotReader>,
     pub(super) queries: Arc<OnceLock<QueryControlService>>,
+    pub(super) own: NodeReader,
+    pub(super) cluster: Arc<OnceLock<Arc<dyn node::ClusterReadings>>>,
 }
 
 impl MonitorReaders {
@@ -77,6 +77,13 @@ impl MonitorReaders {
     }
 }
 
+/// Everything the product serves relative to `/ui/api`.
+pub(super) fn routes(access: HttpAccess, readers: MonitorReaders) -> Router {
+    query::routes(access, readers.clone())
+        .merge(node::routes(access, readers.clone()))
+        .merge(monitor_routes(access, readers))
+}
+
 /// Relative to `/ui/api`. None of these shows a query, so a viewer is enough.
 // Design: ADR-0452 (docs/adr/ADR-0452-report-statement-progress-and-usage-from-the-original-statement.md)
 pub(super) fn monitor_routes(access: HttpAccess, readers: MonitorReaders) -> Router {
@@ -85,8 +92,6 @@ pub(super) fn monitor_routes(access: HttpAccess, readers: MonitorReaders) -> Rou
         ("/cluster", get(cluster)),
         ("/stats", get(stats)),
         ("/worker", get(nodes)),
-        ("/worker/:node_id/status", get(node_diagnostics)),
-        ("/worker/:node_id/thread", get(node_diagnostics)),
     ] {
         routes = access.route(routes, path, AccessLevel::WebUi, methods);
     }
@@ -190,21 +195,4 @@ async fn nodes(State(readers): State<MonitorReaders>) -> Result<Json<Vec<Node>>,
         state: if worker.active { "active" } else { "inactive" },
     });
     Ok(Json(own.into_iter().chain(workers).collect()))
-}
-
-/// Trino shows JVM heap and threads here, which no node of this engine has.
-async fn node_diagnostics(
-    State(readers): State<MonitorReaders>,
-    Path(node_id): Path<String>,
-) -> Result<StatusCode, StatusCode> {
-    let workers = readers.workers()?.listed;
-    let active = (readers.coordinator_serves() && readers.identity.node_id() == node_id)
-        || workers
-            .iter()
-            .any(|worker| worker.active && worker.node_id == node_id);
-    Ok(if active {
-        StatusCode::NOT_IMPLEMENTED
-    } else {
-        StatusCode::NOT_FOUND
-    })
 }

@@ -273,6 +273,7 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
         pages: VecDeque<SourcePage>,
         close_release: Option<futures::channel::oneshot::Receiver<()>>,
         first_page_requested: bool,
+        delivered: u64,
     }
     impl Stream for Pages {
         type Item = Result<SourcePage, ConnectorError>;
@@ -288,12 +289,20 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
                     "the actual reader failed on its first page",
                 ))));
             }
-            Poll::Ready(self.pages.pop_front().map(Ok))
+            let page = self.pages.pop_front();
+            self.delivered += page.as_ref().map_or(0, |page| page.position_count() as u64);
+            Poll::Ready(page.map(Ok))
         }
     }
     impl ConnectorPageStream for Pages {
         fn metrics(&self) -> PageSourceMetrics {
-            PageSourceMetrics::default()
+            // Rows a source dropped itself are known before any page, also
+            // when the first page fails.
+            PageSourceMetrics {
+                completed_positions: 10 + self.delivered,
+                read_time_nanos: 100 + self.delivered,
+                ..Default::default()
+            }
         }
         fn memory_usage_bytes(&self) -> u64 {
             0
@@ -374,6 +383,7 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
                 pages: [empty_page, first_nonempty, later_nonempty].into(),
                 close_release: self.close_release.lock().unwrap().take(),
                 first_page_requested: false,
+                delivered: 0,
             }))
         }
     }
@@ -468,6 +478,7 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
             )
             .unwrap();
         let split_queue = queues.queue(NODE).unwrap();
+        let input = novarocks_connector_api::connector::ConnectorIoBytes::default();
         let request = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             StopSource::new().view(),
@@ -480,6 +491,7 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
             ),
         )
         .unwrap()
+        .with_physical_read_bytes(input.child())
         .with_execution_source(
             novarocks_connector_api::connector::ConnectorScanBinding::for_test(
                 ConnectorRangeScope::for_test(1, 2, 1, 3, 4, NODE).unwrap(),
@@ -575,6 +587,7 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
                 assert_eq!(cause.cause().kind(), ConnectorErrorKind::Internal);
                 assert_readers(1, 1);
             });
+            assert_eq!((input.rows(), input.read_nanos()), (Some(10), Some(100)));
             continue;
         }
         runtime.block_on(async {
@@ -678,5 +691,8 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
             assert_readers(2, 2);
         });
         assert!(reports.error().is_none());
+        // Each split starts from its own zero and none is counted twice.
+        assert_eq!((input.rows(), input.read_nanos()), (Some(26), Some(206)));
+        assert_eq!(input.snapshot(), Some(0));
     }
 }

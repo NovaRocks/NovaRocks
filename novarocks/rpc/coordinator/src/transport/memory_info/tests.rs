@@ -15,13 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::super::cold_dial::original_runtime;
+use super::super::{Client, cold_dial::original_runtime};
 use super::*;
 use novarocks_cluster_types::testkit::worker_process_id;
+use novarocks_rpc_codec::rpc::RpcEndpointDomain;
 use prost::Message;
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tonic::codegen::http;
+use tokio::time::Instant as Clock;
+use tonic::{Request, codegen::http};
 
 fn client(runtime: &WorkerCalls, endpoint: &RuntimeEndpoint, process: WorkerProcessId) -> Client {
     Client::for_endpoint(

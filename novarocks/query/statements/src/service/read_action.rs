@@ -752,8 +752,11 @@ pub(super) fn build_read_action(
         stage
     };
     let connector = CoordinatorCompletionCustody::new();
-    let planning_cpu =
-        planning_cpu.unwrap_or_else(|| environment.compiler.new_planning_cpu_source());
+    let planning_cpu = planning_cpu.unwrap_or_else(|| {
+        environment
+            .compiler
+            .statement_planning_cpu_source(&cancellation)
+    });
     let input = ReadPreparationInput {
         compiler: environment.compiler.clone(),
         topology: environment.topology.clone(),

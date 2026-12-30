@@ -557,7 +557,7 @@ fn claimed_session(
         .register_client_query(
             id.clone(),
             identity.clone(),
-            None,
+            Default::default(),
             None,
             ClientQueryTime::now(),
         )
@@ -767,6 +767,77 @@ async fn claimed_query_property_authorization_cancels_before_queue() {
                 assert_eq!(manager.configured(), [1, 2]);
                 assert_eq!(workload.admission.snapshot().admitted_queries, 0);
             }
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claimed_statement_publishes_what_it_actually_runs_with() {
+    use novarocks_resource_group_types::QueryType;
+
+    crate::server::with_statement_service(
+        Default::default(),
+        novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+        async |mut service, _, request| {
+            service.set_test_topology(crate::query::tests::ready_statement_topology());
+            let control = service.query_control();
+            let policy = Arc::new(TestPolicy::default());
+
+            let (registration, session) =
+                claimed_session(&service, request(control, "alice"), policy.clone());
+            execute(&session, "EXPLAIN (TYPE LOGICAL, FORMAT JSON) SELECT 1")
+                .await
+                .unwrap();
+            let facts = registration.facts().unwrap();
+            assert_eq!(facts.query_type(), Some(QueryType::Explain));
+            assert_eq!(facts.update_type(), None);
+            assert_eq!(facts.prepared_text(), None);
+            assert!(facts.time_zone().is_some());
+            assert!(facts.properties().is_empty());
+            assert_eq!(facts.warnings()[0].name, "DEPRECATED_SYNTAX");
+            session.close();
+
+            let (registration, session) =
+                claimed_session(&service, request(control, "alice"), policy.clone());
+            assert!(session.execute_statement("SELEC 1").await.is_err());
+            let facts = registration.facts().unwrap();
+            assert!(facts.query_type().is_none() && facts.time_zone().is_none());
+            session.close();
+
+            let (registration, session) =
+                claimed_session(&service, request(control, "alice"), policy);
+            let facts = registration.facts().unwrap();
+            let body = "WITH SESSION time_zone_id = 'Asia/Tokyo', query_priority = 7 SELECT 1";
+            let sql = format!("EXECUTE IMMEDIATE '{}'", body.replace('\'', "''"));
+            let run = session.execute_statement(&sql);
+            let published = async {
+                while facts.properties().is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            };
+            tokio::pin!(run);
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                tokio::select! {
+                    biased;
+                    () = published => {}
+                    _ = &mut run => {}
+                }
+            })
+            .await
+            .unwrap();
+            session.cancel_current(QueryCancellationReason::ClientCancelRequested);
+            assert_eq!(facts.query_type(), Some(QueryType::Select));
+            assert_eq!(facts.prepared_text(), Some(body));
+            assert_eq!(facts.time_zone(), Some("Asia/Tokyo"));
+            assert_eq!(
+                facts.properties(),
+                &[
+                    ("query_priority".to_owned(), "7".to_owned()),
+                    ("time_zone_id".to_owned(), "Asia/Tokyo".to_owned()),
+                ]
+                .into()
+            );
         },
     )
     .await;

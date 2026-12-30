@@ -194,7 +194,8 @@ fn later_primary_change_is_rejected_without_destroying_or_replacing_the_old_cut(
 #[test]
 fn accepted_first_writer_survives_later_status_without_writer_in_the_same_batch() {
     let (mut execution, mut cursor) = fixture();
-    let first = status(&execution, 2, 2).with_writer(TaskWriterFacts::empty().with_written(7, 19));
+    let first = status(&execution, 2, 2)
+        .with_writer(TaskWriterFacts::empty().with_prepared_write_entries(7));
     accept(&mut execution, &first);
     let current = status(&execution, 2, 3);
     accept(&mut execution, &current);

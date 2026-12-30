@@ -65,6 +65,7 @@ pub enum QueryFamilyPreparation {
 
 /// The original registered Action owns both the prefix and the normal body.
 pub struct ScopedQueryAction {
+    pub facts: Option<Arc<crate::query_control::ClientQueryFacts>>,
     pub preparation: QueryFamilyPreparation,
     pub environment: QueryActionEnvironment,
     pub source: TrinoStatementSource,
@@ -130,6 +131,14 @@ impl GovernedStatementAction for ScopedQueryAction {
                     }
                 }
             };
+            if !matches!(prepared.statement, QueryFamily::Show(_))
+                && !prepared.statement.query().session_properties.is_empty()
+                && let Some(facts) = &self.facts
+            {
+                facts.record_statement_session(
+                    prepared.state.client_query_session(self.statement_time),
+                );
+            }
             let settings = prepared.state.execution_settings();
             owner.freeze_memory_limits(settings.cluster_memory_limits());
             if let Some(limit) = settings.query_max_planning_time()

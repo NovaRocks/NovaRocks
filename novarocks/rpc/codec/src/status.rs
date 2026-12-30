@@ -566,7 +566,7 @@ pub fn decode_task_status(
         None => status,
     };
     let status = match src.writer.as_ref() {
-        Some(writer) => status.with_writer(decode_writer(writer, path.field("writer"))?),
+        Some(writer) => status.with_writer(decode_writer(writer)),
         None => status,
     };
     Ok(match &src.execution_counters {
@@ -590,6 +590,15 @@ pub(crate) fn decode_execution_counters(
         cpu_time_nanos: src.cpu_time_nanos,
         blocked_drivers: src.blocked_drivers,
         waiting_for_memory: src.waiting_for_memory,
+        scheduled_nanos: src.scheduled_nanos,
+        physical_input_read_nanos: src.physical_input_read_nanos,
+        physical_input_rows: src.physical_input_rows,
+        internal_network_input_rows: src.internal_network_input_rows,
+        processed_bytes: src.processed_bytes,
+        output_rows: src.output_rows,
+        output_bytes: src.output_bytes,
+        written_rows: src.written_rows,
+        logical_written_bytes: src.logical_written_bytes,
     }
 }
 
@@ -608,6 +617,15 @@ pub(crate) fn encode_execution_counters(
         cpu_time_nanos: value.cpu_time_nanos,
         blocked_drivers: value.blocked_drivers,
         waiting_for_memory: value.waiting_for_memory,
+        scheduled_nanos: value.scheduled_nanos,
+        physical_input_read_nanos: value.physical_input_read_nanos,
+        physical_input_rows: value.physical_input_rows,
+        internal_network_input_rows: value.internal_network_input_rows,
+        processed_bytes: value.processed_bytes,
+        output_rows: value.output_rows,
+        output_bytes: value.output_bytes,
+        written_rows: value.written_rows,
+        logical_written_bytes: value.logical_written_bytes,
     }
 }
 
@@ -635,27 +653,11 @@ fn decode_resources(
     Ok(facts)
 }
 
-fn decode_writer(
-    src: &novarocks::TaskWriterFacts,
-    path: FieldPath,
-) -> Result<TaskWriterFacts, ProtocolError> {
-    let mut facts = TaskWriterFacts::empty();
-    match (src.written_rows, src.written_bytes) {
-        (Some(rows), Some(bytes)) => facts = facts.with_written(rows, bytes),
-        (None, None) => {}
-        // Dropping the half that was reported would lose a metric silently,
-        // which is worse than refusing the snapshot.
-        _ => {
-            return Err(inconsistent(
-                path,
-                "written rows and written bytes must be reported together",
-            ));
-        }
+fn decode_writer(src: &novarocks::TaskWriterFacts) -> TaskWriterFacts {
+    match src.prepared_write_entries {
+        Some(value) => TaskWriterFacts::empty().with_prepared_write_entries(value),
+        None => TaskWriterFacts::empty(),
     }
-    if let Some(value) = src.prepared_write_entries {
-        facts = facts.with_prepared_write_entries(value);
-    }
-    Ok(facts)
 }
 
 pub fn encode_task_status(value: &TaskStatus) -> novarocks::TaskStatus {
@@ -679,8 +681,6 @@ pub fn encode_task_status(value: &TaskStatus) -> novarocks::TaskStatus {
             cumulative_user_memory_byte_millis: resources.cumulative_user_memory_byte_millis(),
         }),
         writer: value.writer().map(|writer| novarocks::TaskWriterFacts {
-            written_rows: writer.written_rows(),
-            written_bytes: writer.written_bytes(),
             prepared_write_entries: writer.prepared_write_entries(),
         }),
         installed: Some(value.installed()),

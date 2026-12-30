@@ -197,6 +197,7 @@ pub fn prepare_delete_explain(
     let prefix = kernel.source();
     let admission = ExplainActionAdmission {
         scope: input.command.scope().clone(),
+        cancellation: input.context.execution().cancellation().clone(),
         family: input.family,
         planning_cpu: None,
         prefix: Some(prefix.clone()),

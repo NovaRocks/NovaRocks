@@ -1835,6 +1835,7 @@ Query concurrency, capacity, and Work admission
 
 - `system-scenario:auth-g2/query-visibility` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:membership/required-workers` · [definition](../system-test-runner/src/scenarios/worker_membership/required_workers.rs)
+- `system-scenario:web-ui/query-management` · [definition](../system-test-runner/src/scenarios/web_ui/query_management.rs)
 
 ### `query.cancel`
 
@@ -1868,6 +1869,7 @@ Query cancellation and cleanup of canceled execution
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/terminal-releases-slot` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:task-execution/cte-retained-cancel` · [definition](../system-test-runner/src/scenarios/exchange_flow_cte_retained.rs)
+- `system-scenario:web-ui/query-management` · [definition](../system-test-runner/src/scenarios/web_ui/query_management.rs)
 
 ### `query.memory`
 
@@ -1996,6 +1998,7 @@ Native role settings, directories, and startup readiness
 - `system-scenario:deployment/example-role-directories` · [definition](../system-test-runner/src/scenarios/example_role_directories.rs)
 - `system-scenario:deployment/role-directories-trino-484` · [definition](../system-test-runner/src/scenarios/role_directories.rs)
 - `system-scenario:deployment/role-startup-sigterm` · [definition](../system-test-runner/src/scenarios/role_startup.rs)
+- `system-scenario:web-ui/installation` · [definition](../system-test-runner/src/scenarios/web_ui/installation.rs)
 
 **System secondary**
 
@@ -2016,6 +2019,7 @@ Native role settings, directories, and startup readiness
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/resource-group-quotas` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_quotas.rs)
+- `system-scenario:web-ui/authentication` · [definition](../system-test-runner/src/scenarios/web_ui/authentication.rs)
 
 ### `role.health`
 
@@ -2630,6 +2634,8 @@ SQL client session, statement completion, and query control
 - `system-scenario:tools/trino-query` · [definition](../system-test-runner/src/scenarios/query_tool.rs)
 - `system-scenario:trino-protocol/shared-client-ctas-count` · [definition](../system-test-runner/src/scenarios/sql_client_ctas.rs)
 - `system-scenario:trino-protocol/shared-client-session-and-control` · [definition](../system-test-runner/src/scenarios/sql_client.rs)
+- `system-scenario:web-ui/authentication` · [definition](../system-test-runner/src/scenarios/web_ui/authentication.rs)
+- `system-scenario:web-ui/query-management` · [definition](../system-test-runner/src/scenarios/web_ui/query_management.rs)
 
 **System secondary**
 
@@ -2711,6 +2717,9 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/drain` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/query-observation-and-kill` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
+- `system-scenario:web-ui/authentication` · [definition](../system-test-runner/src/scenarios/web_ui/authentication.rs)
+- `system-scenario:web-ui/installation` · [definition](../system-test-runner/src/scenarios/web_ui/installation.rs)
+- `system-scenario:web-ui/query-management` · [definition](../system-test-runner/src/scenarios/web_ui/query_management.rs)
 
 ### `variant`
 

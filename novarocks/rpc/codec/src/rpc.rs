@@ -62,6 +62,7 @@ pub enum RpcMethod {
     GetFinalNodeExecutionInfo,
     Heartbeat,
     GetMemoryInfo,
+    GetNodeStatus,
     FetchCatalogManifestPage,
     PruneCatalogs,
     DeliverExchangeUnit,
@@ -160,6 +161,14 @@ pub const RPC_METHODS: &[RpcMethodContract] = &[
     contract!(
         GetMemoryInfo,
         "GetMemoryInfo",
+        Coordinator(LifecycleControl),
+        WorkerControl,
+        CoordinatorToWorker,
+        Unary
+    ),
+    contract!(
+        GetNodeStatus,
+        "GetNodeStatus",
         Coordinator(LifecycleControl),
         WorkerControl,
         CoordinatorToWorker,

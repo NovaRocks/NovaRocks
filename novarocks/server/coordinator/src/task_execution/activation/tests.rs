@@ -198,7 +198,7 @@ fn declining_detail_retention_preserves_the_original_usage_binding() {
         reader = Some(owner.decision().usage_reader());
         let mut original = OriginalComputationStart::default();
         original.bind_statement_execution(&owner.action_context(None));
-        prepared.bind_statement_usage(original.statement_usage().unwrap());
+        prepared.bind_statement_usage(original.statement_usage().unwrap(), true);
         let details = StatementExecutionProjection {
             writer: writer.clone(),
             output: true,

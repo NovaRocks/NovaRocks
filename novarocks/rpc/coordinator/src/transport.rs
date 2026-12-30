@@ -30,12 +30,16 @@ use novarocks_rpc_transport::rpc_lane::{RpcLane, RpcLaneChannel, configure_rpc_e
 mod catalog_manifest;
 #[cfg(test)]
 mod cold_dial;
+mod control_read;
 mod dial;
 mod dispatch;
 mod memory_info;
+mod node_status;
 
 pub use catalog_manifest::fetch_catalog_manifest_page;
+pub use control_read::ControlReadError;
 pub use memory_info::{MemoryInfoError, get_memory_info};
+pub use node_status::get_node_status;
 
 /// One best-effort response from a Backend catalog reachability prune.
 #[derive(Clone, Debug, Eq, PartialEq)]

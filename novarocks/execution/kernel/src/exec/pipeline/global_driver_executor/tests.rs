@@ -1069,6 +1069,7 @@ fn task_driver_and_zero_column_input_measurements_are_independent_of_profile() {
         assert_eq!(counters.running_drivers, Some(0));
         assert_eq!(counters.completed_drivers, Some(1));
         assert_eq!(counters.processed_rows, Some(3));
+        assert_eq!(counters.processed_bytes, Some(0), "rows without columns");
 
         if let Some(profile) = profile {
             let pipeline = profile.get_child("Pipeline (id=0)").unwrap();

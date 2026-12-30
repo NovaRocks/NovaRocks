@@ -26,8 +26,7 @@ use novarocks_web_ui::{AssetTable, FormKind, Installation, InstallationError, Pr
 
 use super::{
     ContentOrigin, DefaultSource, Diagnostic, DiagnosticKind, FilePurpose, Impact, RoleDirectory,
-    RoleValue, RuntimeState, Source,
-    declarations::{WEB_UI, component_declaration},
+    RoleValue, RuntimeState, Source, declarations::public_declaration,
 };
 use crate::app_config::role_settings::{invalid, public_default, public_record};
 
@@ -233,7 +232,7 @@ fn shared_secret(input: &mut RoleDirectory) -> Result<Option<SecretValue>, Diagn
 }
 
 fn take(input: &mut RoleDirectory, key: &str) -> Result<Option<RoleValue>, Diagnostic> {
-    input.take_public(component_declaration(&WEB_UI, key))
+    input.take_public(public_declaration(key))
 }
 
 fn unused(

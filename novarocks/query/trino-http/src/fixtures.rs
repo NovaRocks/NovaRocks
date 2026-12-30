@@ -288,6 +288,7 @@ impl Fixture {
             sessions,
             control,
             timeout,
+            crate::QueryInfoPage::Details,
         );
         Self {
             state,

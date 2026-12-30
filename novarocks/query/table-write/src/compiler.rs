@@ -113,6 +113,7 @@ pub async fn prepare_query_as_iceberg_write_with_write_session_async(
             },
         )
         .await?;
+    cpu.publish_references(&bound);
     let workers = novarocks_query::preparation::planning::wait_for_workers(execution).await?;
     let planning = async {
         use novarocks_query::preparation::statistics::QueryStatisticsContext;

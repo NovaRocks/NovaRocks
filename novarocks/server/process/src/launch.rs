@@ -475,7 +475,7 @@ fn prepare_role(
     crate::app_config::reject_fault_injection_environment()?;
     let input = RoleDirectory::read(slot, location, data_dir, node_id)?;
     let defaulted = input.defaulted_coordinator();
-    prepare_role_config(input, slot, background_log).map_err(|error| {
+    prepare_role_config(input, &location.install_root, slot, background_log).map_err(|error| {
         if defaulted
             && error
                 .downcast_ref::<crate::deployment_config::Diagnostic>()
@@ -490,6 +490,7 @@ fn prepare_role(
 
 fn prepare_role_config(
     mut input: RoleDirectory,
+    install_root: &Path,
     slot: &mut RoleObservation,
     background_log: Option<Option<PathBuf>>,
 ) -> Result<RoleConfig> {
@@ -498,7 +499,7 @@ fn prepare_role_config(
     let data_dir = input.data_dir().to_owned();
     let mut config = NovaRocksConfig::default();
     config.cluster.role = expected;
-    let role_addresses = role_inputs::apply_endpoints(&mut input, &mut config);
+    let role_addresses = role_inputs::apply_endpoints(&mut input, install_root, &mut config);
     slot.warnings = input.take_warnings();
     let role_addresses = role_addresses?;
     let (worker_rpc_listeners, published_worker_rpc) = match role_addresses.worker_rpc {

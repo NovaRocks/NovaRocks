@@ -130,6 +130,15 @@ impl WorkerService for ProbeService {
         ))
     }
 
+    async fn get_node_status(
+        &self,
+        _request: tonic::Request<proto::GetNodeStatusRequest>,
+    ) -> Result<tonic::Response<proto::GetNodeStatusResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented(
+            "memory sampling is not installed in this probe",
+        ))
+    }
+
     async fn fetch_catalog_manifest_page(
         &self,
         _request: tonic::Request<proto::FetchCatalogManifestPageRequest>,

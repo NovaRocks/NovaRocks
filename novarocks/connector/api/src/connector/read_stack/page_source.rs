@@ -197,7 +197,12 @@ impl SourcePage {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PageSourceMetrics {
     pub completed_bytes: u64,
+    /// Rows the data source delivered so far, before deletes and predicates.
+    /// Constant rows count although no file was read. Never decreases.
     pub completed_positions: u64,
+    /// Time spent waiting for this source to answer so far, never decreasing.
+    /// File reads are excluded: they are timed where their bytes are accepted.
+    /// Time between two page requests belongs to the consumer.
     pub read_time_nanos: u64,
     /// Connector-neutral physical file-reader counters, when this page source
     /// is backed by files. Non-file sources leave this snapshot empty.

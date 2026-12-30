@@ -24,6 +24,13 @@ use super::{
 };
 use crate::catalog::PlannerTableProvider;
 
+/// The columns, the reads to authorize and the references of a view definition.
+pub type SqlViewDefinitionAnalysis = (
+    Box<[crate::catalog::SqlViewColumn]>,
+    Vec<super::AccessRecord>,
+    super::StatementReferences,
+);
+
 /// The original SQL prepass declares every SchemaOnly observation. This source
 /// contains no application provider, loader, callback or execution authority.
 pub struct SqlCapturedCatalogPreparation {
@@ -393,7 +400,7 @@ impl SqlCapturedCatalogPreparation {
             policy,
             statement_session,
         )
-        .map(|(columns, _)| columns)
+        .map(|(columns, _, _)| columns)
     }
 
     /// Preserve all invoker reads until the statement owner has checked the
@@ -404,13 +411,7 @@ impl SqlCapturedCatalogPreparation {
         sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
         policy: super::ConstantValidation,
         statement_session: Option<&crate::sql_mode::StatementSessionEnvironment>,
-    ) -> Result<
-        (
-            Box<[crate::catalog::SqlViewColumn]>,
-            Vec<super::AccessRecord>,
-        ),
-        SqlCompileError,
-    > {
+    ) -> Result<SqlViewDefinitionAnalysis, SqlCompileError> {
         let database = self.catalog.definition_database()?;
         self.control.check()?;
         let catalog = self.catalog.completed_catalog()?;
@@ -464,7 +465,9 @@ impl SqlCapturedCatalogPreparation {
             });
         }
         work.finish()?;
-        Ok((columns.into_boxed_slice(), factory.access.take()))
+        let access = factory.access.take();
+        let references = std::mem::take(&mut factory.access.references);
+        Ok((columns.into_boxed_slice(), access, references))
     }
 
     pub fn needs(&self) -> &[CatalogRelationNeed] {

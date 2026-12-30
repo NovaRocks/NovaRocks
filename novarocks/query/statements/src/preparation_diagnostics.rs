@@ -2141,7 +2141,7 @@ mod session_owner_tests {
             .unwrap();
         let registration = fixture
             .service
-            .register_client_query(query.clone(), user(), None, None, time)
+            .register_client_query(query.clone(), user(), Default::default(), None, time)
             .unwrap();
         assert!(fixture.owner.peek("summary").unwrap().summary.is_none());
         let ClientQueryStart::Claimed(claim) =

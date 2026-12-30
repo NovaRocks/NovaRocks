@@ -19,3 +19,4 @@
 
 mod membership_output;
 mod source_authority;
+mod value_bytes;

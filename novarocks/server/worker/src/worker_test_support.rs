@@ -37,6 +37,18 @@ pub fn test_process_memory() -> crate::worker_metrics::ProcessMemoryObservation 
     }
 }
 
+pub fn test_node_reader() -> novarocks_cluster_types::NodeReader {
+    Arc::new(|| novarocks_cluster_types::NodeReading {
+        processors: 6,
+        uptime: std::time::Duration::from_secs(90),
+        process_cpu_load: Some(0.25),
+        system_cpu_load: None,
+        memory_limit_bytes: 64 << 20,
+        allocator_bytes: Some(8 << 20),
+        other_resident_bytes: Some(2 << 20),
+    })
+}
+
 use novarocks_execution_types::NodeExecutionRef;
 use novarocks_worker::{
     ManualClock, NodeExecutionConfig, StopToken, TaskPreparationLimits, WorkerNodeConfig,

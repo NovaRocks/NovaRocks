@@ -41,40 +41,13 @@ pub(crate) fn monotonic_seconds() -> Result<i64, KernelFailure> {
     )))
 }
 
-/// CPU consumed by the current thread, including kernel time. The clock
-/// origin is thread-local, so only subtract readings within a single poll.
+/// The shared thread clock, reported in this crate's failure domain.
 pub(crate) fn thread_cpu_nanos() -> Result<u64, KernelFailure> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        let mut time = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: clock_gettime writes a single timespec to this local variable.
-        if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) } == 0 {
-            return cpu_nanos(time.tv_sec, time.tv_nsec);
-        }
-    }
-    Err(KernelFailure::Operational(KernelDiagnostic::new(
-        "the host thread CPU clock is unavailable",
-    )))
+    novarocks_resource_api::thread_cpu_nanos().map_err(clock_failure)
 }
 
-#[cfg(any(test, target_os = "linux", target_os = "macos"))]
-fn cpu_nanos(seconds: i64, nanos: i64) -> Result<u64, KernelFailure> {
-    const PER_SECOND: u64 = 1_000_000_000;
-    let value = u64::try_from(seconds)
-        .ok()
-        .and_then(|s| s.checked_mul(PER_SECOND))
-        .and_then(|s| {
-            let ns = u64::try_from(nanos).ok()?;
-            (ns < PER_SECOND)
-                .then_some(ns)
-                .and_then(|ns| s.checked_add(ns))
-        });
-    value.ok_or_else(|| {
-        KernelFailure::Operational(KernelDiagnostic::new("invalid thread CPU clock reading"))
-    })
+fn clock_failure(error: novarocks_resource_api::ThreadCpuClockError) -> KernelFailure {
+    KernelFailure::Operational(KernelDiagnostic::new(&error.to_string()))
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 // Design: ADR-0314 (docs/adr/ADR-0314-dispatch-system-scenarios-from-native-declarations.md)
 mod inputs;
+pub(crate) mod installation;
 pub(crate) mod memory_trials;
 
 use crate::cli::Cli;
@@ -700,6 +701,25 @@ fn run_one_inner(
         );
     }
     scenario.configure_launch_profile(config.launch_profile);
+    // Dropped last, after the cluster and the scenario's own fixtures.
+    let installation = if scenario.private_installation() {
+        match installation::PrivateInstallation::create(&config.binary, &scenario_root) {
+            Ok(installation) => Some(installation),
+            Err(error) => {
+                return finish_prelaunch_scenario(
+                    bounded_binding,
+                    Some(Source::Preparation.at("installation").attach(error)),
+                    Ok(()),
+                    settlement.teardown(scenario),
+                );
+            }
+        }
+    } else {
+        None
+    };
+    let binary = installation
+        .as_ref()
+        .map_or_else(|| config.binary.clone(), |private| private.program());
     let launch_config = match scenario.launch_config_until(&scenario_root, scenario_deadline) {
         Ok(config) => config,
         Err(error) => {
@@ -787,7 +807,7 @@ fn run_one_inner(
 
     let public_readiness = launch_config.config_overlay.read_only_topology.is_some();
     let cluster_options = CrossProcessClusterOptions {
-        binary: config.binary.clone(),
+        binary: binary.clone(),
         role_template_dir: launch_config
             .role_template_dir
             .unwrap_or_else(|| config.role_template_dir.clone()),
@@ -878,7 +898,7 @@ fn run_one_inner(
         scenario_root,
         timeout: config.timeout,
         original_deadline,
-        binary: config.binary.clone(),
+        binary,
         role_template_dir: config.role_template_dir.clone(),
         role_template_sha256: config.role_template_sha256.clone(),
         cluster_size: config.cluster_size,

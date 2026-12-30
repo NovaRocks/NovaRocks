@@ -755,11 +755,14 @@ fn run(source: Source, case: Case, limit: u64) -> u64 {
         ]
     };
     assert_eq!(calls.as_slice(), expected);
-    let (rows, truncated) = state
-        .error_state()
-        .execution_measurements()
-        .unwrap()
-        .operator_snapshot();
+    let error = state.error_state();
+    let measurements = error.execution_measurements().unwrap();
+    let written = measurements.snapshot();
+    if !refused {
+        assert_eq!(written.written_rows, Some(ROWS as u64));
+        assert_eq!(written.logical_written_bytes, Some(BYTES as u64));
+    }
+    let (rows, truncated) = measurements.operator_snapshot();
     assert!(!truncated);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].operator().as_str(), "TableWriterOperator");

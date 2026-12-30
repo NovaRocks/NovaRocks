@@ -401,3 +401,40 @@ fn distributed_display_requires_independent_bound_reader_predicates() {
         );
     }
 }
+
+#[test]
+fn references_include_other_tables_of_a_policy_but_none_of_its_functions() {
+    let sql = "SELECT max(k1) FROM t1";
+    let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
+    let catalog = captured(
+        &query,
+        &["abs(k2) > 0 AND EXISTS (SELECT count(*) FROM t2 WHERE t2.k2 = t1.k1)"],
+        &[],
+        false,
+        None,
+    )
+    .unwrap();
+    let (_, _, factory) = analyze(
+        sql_catalog![Identity, Value, Aggregate, Numeric, Collection],
+        &query,
+        catalog.provider(),
+        "db",
+    )
+    .unwrap();
+    let references = &factory.access.references;
+    let tables: Vec<_> = references
+        .relations
+        .iter()
+        .map(|r| (r.table.as_str(), r.user.as_deref(), r.direct))
+        .collect();
+    assert_eq!(
+        tables,
+        [("t1", None, true), ("t2", Some("policy_reader"), false),]
+    );
+    let functions: Vec<_> = references
+        .functions
+        .iter()
+        .map(|f| (f.name.as_str(), f.user.as_deref()))
+        .collect();
+    assert_eq!(functions, [("max", None)]);
+}

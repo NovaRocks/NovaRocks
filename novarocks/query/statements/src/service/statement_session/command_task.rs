@@ -23,6 +23,7 @@ impl CoordinatorQuerySession {
             execution_authorization: self.execution_authorization.clone(),
             session_authorization: self.session_authorization,
             origin: self.origin.clone(),
+            registration: self.registration.clone(),
             service: self.service.clone(),
             lease: Mutex::new(None),
             state: Arc::new(Mutex::new(state.clone())),

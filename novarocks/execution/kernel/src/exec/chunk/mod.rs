@@ -37,6 +37,8 @@ mod source_authority;
 mod tests;
 pub mod type_compatibility;
 mod typed_array_normalization;
+mod value_bytes;
+pub(crate) use value_bytes::value_bytes;
 #[cfg(test)]
 pub(crate) mod typed_fixture;
 

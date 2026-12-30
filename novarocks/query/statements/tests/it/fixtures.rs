@@ -198,7 +198,7 @@ pub(super) async fn active_client_statement(
         .register_client_query(
             service.mint_client_query_id(),
             user.clone(),
-            None,
+            Default::default(),
             None,
             ClientQueryTime::now(),
         )

@@ -2084,6 +2084,11 @@ impl<'a> super::AnalyzerContext<'a> {
                 }
             }
         }
+        // GROUPING is an operation over the grouping sets, not a routine.
+        if !matches!(func.name.parts.as_slice(), [name] if name.value.eq_ignore_ascii_case("grouping"))
+        {
+            self.factory.borrow_mut().access.function_reference(func);
+        }
         Ok(call)
     }
 

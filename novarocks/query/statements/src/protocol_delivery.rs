@@ -299,6 +299,10 @@ impl GovernedImmediateStatementResult {
         }
     }
 
+    pub(crate) fn result(&self) -> &OwnedLocalResult {
+        &self.result
+    }
+
     pub fn into_parts(self) -> (OwnedLocalResult, GovernedProtocolOwner) {
         (self.result, self.protocol)
     }

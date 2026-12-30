@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy)]
 enum Mode {
     LaunchFailure,
+    MissingProgram,
     ClockFailure,
     Neutral,
 }
@@ -66,6 +67,9 @@ impl Scenario for Fixture {
 
     fn name(&self) -> &'static str {
         "component/neutral-prelaunch-refusal"
+    }
+    fn private_installation(&self) -> bool {
+        matches!(self.mode, Mode::MissingProgram)
     }
     fn launch_config(&self, _: &std::path::Path) -> Result<ScenarioLaunchConfig> {
         if matches!(self.mode, Mode::LaunchFailure) {
@@ -126,6 +130,16 @@ fn zero_scenario_timeout_refuses_before_launch_config_side_effect() {
     config.timeout = Duration::ZERO;
     let error = run_one(&fixture, &config, None).unwrap_err();
     assert!(format!("{error:#}").contains("system scenario deadline expired"));
+    assert!(fixture.clock.lock().unwrap().is_none());
+    assert_eq!(fixture.teardowns.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_failed_private_installation_stops_before_launch_config() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new(Mode::MissingProgram);
+    let error = run_one(&fixture, &configuration(root.path()), None).unwrap_err();
+    assert!(format!("{error:#}").contains("copy the server program"));
     assert!(fixture.clock.lock().unwrap().is_none());
     assert_eq!(fixture.teardowns.load(Ordering::SeqCst), 1);
 }

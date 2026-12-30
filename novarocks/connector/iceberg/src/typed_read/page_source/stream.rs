@@ -31,6 +31,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
 use futures::Stream;
@@ -121,6 +122,7 @@ pub(super) fn data_page_stream(
         reader_turn.cooperate().into_optional_wait()
     }));
     let successor_control = Arc::new(SuccessorPreparationGroup::new());
+    let delivered_rows = Arc::<AtomicU64>::default();
     // A promoted split holds its prepared input from here on.
     let retained_base_bytes = request.retained_base_bytes();
     Ok(Box::pin(IcebergDataPageStream {
@@ -129,11 +131,13 @@ pub(super) fn data_page_stream(
             request,
             admitted,
             successor_control: Arc::clone(&successor_control),
+            delivered_rows: Arc::clone(&delivered_rows),
         })),
         turn: turn.clone(),
         stop,
         successor_control,
         metrics: PageSourceMetrics::default(),
+        delivered_rows,
         first_file_batch: None,
         retained_base_bytes,
     }))
@@ -144,6 +148,7 @@ struct DataStreamInit {
     request: DataSplitRequest,
     admitted: AdmittedSplit,
     successor_control: Arc<SuccessorPreparationGroup>,
+    delivered_rows: Arc<AtomicU64>,
 }
 
 impl DataStreamInit {
@@ -170,11 +175,11 @@ impl DataStreamInit {
         } else {
             None
         };
-        Ok(Box::new(self.request.into_source(
-            self.admitted,
-            delete_filter,
-            self.successor_control,
-        )))
+        let mut source =
+            self.request
+                .into_source(self.admitted, delete_filter, self.successor_control);
+        source.delivered_rows = self.delivered_rows;
+        Ok(Box::new(source))
     }
 }
 
@@ -203,6 +208,8 @@ pub struct IcebergDataPageStream {
     pending_preparation_control: Option<Arc<dyn ConnectorPreparationControl>>,
     /// As of the last completed step.
     metrics: PageSourceMetrics,
+    /// Live, also while a step that already delivered batches is pending.
+    delivered_rows: Arc<AtomicU64>,
     first_file_batch: Option<FileReaderFirstBatch>,
     /// The split's own retention as of the last completed step; successor
     /// and promoted preparation are read live.
@@ -268,7 +275,10 @@ impl Stream for IcebergDataPageStream {
 
 impl ConnectorPageStream for IcebergDataPageStream {
     fn metrics(&self) -> PageSourceMetrics {
-        self.metrics
+        PageSourceMetrics {
+            completed_positions: self.delivered_rows.load(Ordering::Relaxed),
+            ..self.metrics
+        }
     }
 
     fn first_file_batch(&self) -> Option<FileReaderFirstBatch> {

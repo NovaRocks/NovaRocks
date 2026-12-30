@@ -73,7 +73,7 @@ fn progress() -> SplitProgress {
 #[test]
 fn periodic_publication_coalesces_memory_progress_counters_and_writer_facts() {
     let mut m = Model::running();
-    let writer = TaskWriterFacts::empty().with_written(3, 99);
+    let writer = TaskWriterFacts::empty().with_prepared_write_entries(3);
     m.send(sample(Statistics {
         writer: Some(writer),
         memory: Some(TaskResourceFacts::empty().with_memory_reservation_bytes(3)),

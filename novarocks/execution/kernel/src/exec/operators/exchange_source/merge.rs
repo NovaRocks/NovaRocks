@@ -18,7 +18,7 @@
 //! One driver merges the currently available prefixes. A claimed Unit,
 //! confirmed positions and published output have separate lifetimes.
 use super::*;
-use crate::exec::chunk::ChunkSchemaRef;
+use crate::exec::chunk::{ChunkSchemaRef, value_bytes};
 use crate::exec::fragment::error::{FragmentBindingErrorKind, program_binding_failure};
 use crate::exec::hash_table::allocation::{AggregateAllocator, AggregateVec};
 use crate::exec::operators::compiled_expression::RuntimeKernelControl;
@@ -31,6 +31,7 @@ use crate::exec::pipeline::operator::ExitReason;
 use crate::runtime::exchange::{ExchangeReceiverPin, endpoint::MergeHead};
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::ExecutionFailure;
+use crate::runtime::task_measurements::DataVolume;
 use novarocks_execution_types::ExchangeDeliveryRequirement;
 use novarocks_functions::{EvaluationCheckpoints, KernelFailure};
 use novarocks_local_program::{StaticLayout, StreamOrderingKey};
@@ -90,9 +91,18 @@ struct Unit {
     chunk: Arc<Chunk>,
     bytes: AggregateVec<u8>,
     offsets: AggregateVec<usize>,
+    /// Confirmed rows are a prefix. The bytes of `measured..confirmed` are
+    /// added once per step, or before the Unit is released.
+    confirmed: usize,
+    measured: usize,
 }
 
 impl Unit {
+    fn measure(&mut self) -> u64 {
+        let rows = std::mem::replace(&mut self.measured, self.confirmed)..self.confirmed;
+        value_bytes(self.chunk.columns(), rows)
+    }
+
     fn encode(
         &mut self,
         keys: &[OrderKey],
@@ -125,6 +135,8 @@ struct Cursor {
     first: usize,
     unit: Option<Unit>,
     ended: bool,
+    /// Listed in `Merge::advanced` for this step.
+    advanced: bool,
 }
 struct Cursors(Vec<Cursor>);
 impl Sources for Cursors {
@@ -161,6 +173,8 @@ struct Merge {
     core: OrderedMerge,
     cursors: Cursors,
     missing: VecDeque<usize>,
+    /// Sources whose live Unit has rows confirmed but not measured yet.
+    advanced: Vec<usize>,
     live: usize,
     encoding: Option<usize>,
     page: PageGather,
@@ -229,6 +243,10 @@ impl OperatorLifecycle for MergeSource {
             .try_reserve_exact(count)
             .map_err(|_| KernelFailure::ResourceExhausted)?;
         missing.extend(0..count);
+        let mut advanced = Vec::new();
+        advanced
+            .try_reserve_exact(count)
+            .map_err(|_| KernelFailure::ResourceExhausted)?;
         pin.record_merge(0, 0);
         self.state = Some(Merge {
             pin,
@@ -236,6 +254,7 @@ impl OperatorLifecycle for MergeSource {
             core: OrderedMerge::shared(count, None)?,
             cursors: Cursors(cursors),
             missing,
+            advanced,
             encoding: None,
             live: count,
             page: PageGather::default(),
@@ -282,6 +301,7 @@ impl OperatorLifecycle for MergeSource {
 #[derive(Default)]
 struct Confirmed {
     merged: u64,
+    bytes: u64,
     skipped: u64,
 }
 fn resume() -> StepResult {
@@ -425,6 +445,8 @@ impl Merge {
                 through,
                 bytes: AggregateVec::new_in(allocator),
                 offsets,
+                confirmed: 0,
+                measured: 0,
             });
             self.encoding = Some(index);
             self.missing
@@ -444,7 +466,7 @@ impl Merge {
         confirmed: &mut Confirmed,
     ) -> ExecutionResult<bool> {
         let cursor = &mut self.cursors.0[source];
-        let unit = cursor.unit.as_ref().expect("winner has a live Unit");
+        let unit = cursor.unit.as_mut().expect("winner has a live Unit");
         let skipped = self.skip.min(count as u64);
         let mut accepted = skipped as usize;
         let mut staged = 0u64;
@@ -462,8 +484,14 @@ impl Merge {
             accepted += 1;
             staged += 1;
         }
-        let complete = start - cursor.first + accepted == unit.chunk.len();
+        unit.confirmed = start - cursor.first + accepted;
+        let complete = unit.confirmed == unit.chunk.len();
+        if !complete && !cursor.advanced {
+            cursor.advanced = true;
+            self.advanced.push(source);
+        }
         if complete {
+            confirmed.bytes += unit.measure();
             self.through
                 .try_reserve(1)
                 .map_err(|_| KernelFailure::ResourceExhausted)?;
@@ -481,6 +509,19 @@ impl Merge {
         }
         Ok(full || self.take == Some(0) || self.page.len() == policy.max_rows.get() as usize)
     }
+
+    /// Rows are confirmed one run at a time, often a single row. Measure each
+    /// Unit once per step instead of walking its columns for every run.
+    fn measure_advanced(&mut self, confirmed: &mut Confirmed) {
+        for source in self.advanced.drain(..) {
+            let cursor = &mut self.cursors.0[source];
+            cursor.advanced = false;
+            if let Some(unit) = &mut cursor.unit {
+                confirmed.bytes += unit.measure();
+            }
+        }
+    }
+
     fn poll(
         &mut self,
         source: &MergeBinding,
@@ -592,11 +633,15 @@ impl SourceKernel for MergeSource {
             .ok_or_else(|| ExecutionFailure::from_domain(ExchangeSourceFailure::NotPrepared))?;
         let mut confirmed = Confirmed::default();
         let result = state.poll(&self.binding, ctx, &mut confirmed);
+        state.measure_advanced(&mut confirmed);
         if confirmed.merged != 0 {
             state.pin.record_merge(confirmed.merged, confirmed.skipped);
         }
         let mut step = result?;
-        step.merged_input_rows = Some(confirmed.merged);
+        step.merged_input = Some(DataVolume {
+            rows: confirmed.merged,
+            bytes: confirmed.bytes,
+        });
         Ok(step)
     }
 }

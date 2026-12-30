@@ -358,7 +358,7 @@ impl ViewEngine for CatalogViewEngine {
                 self.constant_policy,
                 statement_session,
             )
-            .map(|(columns, reads)| (columns.into_vec(), reads))
+            .map(|(columns, reads, references)| (columns.into_vec(), reads, references))
     }
 }
 

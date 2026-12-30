@@ -229,12 +229,14 @@ impl<'a> ViewCommand<'a> {
 pub type ViewAnalysis = (
     Vec<ViewColumnDefinition>,
     Vec<novarocks_sql::compiler::AccessRecord>,
+    novarocks_sql::compiler::StatementReferences,
 );
 
 /// A single definition analysis shared by permission checks and publication.
 #[derive(Clone, Debug)]
 pub struct PreparedViewCreation {
     pub reads: Vec<novarocks_sql::compiler::AccessRecord>,
+    pub references: novarocks_sql::compiler::StatementReferences,
     pub(crate) publication: ViewPublication,
 }
 

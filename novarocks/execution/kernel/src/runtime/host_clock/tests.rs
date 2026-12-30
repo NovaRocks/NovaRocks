@@ -19,17 +19,13 @@ use super::*;
 use crate::runtime::task_measurements::{TaskExecutionMeasurements, measure_cpu};
 
 #[test]
-fn thread_clock_conversion_checks_both_units_and_the_sum() {
-    assert_eq!(cpu_nanos(0, 0).unwrap(), 0);
-    assert_eq!(cpu_nanos(18_446_744_073, 709_551_615).unwrap(), u64::MAX);
-    for (seconds, nanos) in [
-        (-1, 0),
-        (0, -1),
-        (1, 1_000_000_000),
-        (18_446_744_073, 709_551_616),
-        (18_446_744_074, 0),
-    ] {
-        assert!(cpu_nanos(seconds, nanos).is_err());
+fn clock_errors_stay_operational_and_keep_their_reason() {
+    use novarocks_resource_api::ThreadCpuClockError as E;
+    for error in [E::Unavailable, E::Invalid] {
+        let KernelFailure::Operational(diagnostic) = clock_failure(error) else {
+            panic!("a clock error is not a data error");
+        };
+        assert!(format!("{diagnostic:?}").contains(&error.to_string()));
     }
 }
 

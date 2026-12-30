@@ -352,12 +352,21 @@ fn emit(
         } => {
             use novarocks_execution::runtime::exchange::TestEventObserver;
             observer.observe(&format!(
-                "{} execution_id={}:{}:{} stage={} task={} backend={} source={source} version={version} cpu_ns={:?} input_bytes={:?} written_bytes={:?} network_bytes={:?} processed_rows={:?} total_drivers={:?} queued_drivers={:?} running_drivers={:?} blocked_drivers={:?} completed_drivers={:?} memory_waiting={:?} user_memory={:?}",
+                "{} execution_id={}:{}:{} stage={} task={} backend={} source={source} version={version} cpu_ns={:?} input_bytes={:?} written_bytes={:?} network_bytes={:?} processed_rows={:?} total_drivers={:?} queued_drivers={:?} running_drivers={:?} blocked_drivers={:?} completed_drivers={:?} memory_waiting={:?} user_memory={:?} scheduled_ns={:?} read_ns={:?} input_rows={:?} network_rows={:?} processed_bytes={:?} output_rows={:?} output_bytes={:?} written_rows={:?} logical_written_bytes={:?}",
                 novarocks_observation_markers::TASK_USAGE_SAMPLED,
                 execution.query_id().high(), execution.query_id().low(), execution.attempt_id().get(),
                 identity.stage_id().get(), identity.task_id().get(), identity.worker_process_id(),
                 counters.cpu_time_nanos, counters.physical_input_bytes, counters.physical_written_bytes,
                 counters.internal_network_input_bytes, counters.processed_rows, counters.total_drivers, counters.queued_drivers, counters.running_drivers, counters.blocked_drivers, counters.completed_drivers, counters.waiting_for_memory, user_memory,
+            counters.scheduled_nanos,
+            counters.physical_input_read_nanos,
+            counters.physical_input_rows,
+            counters.internal_network_input_rows,
+            counters.processed_bytes,
+            counters.output_rows,
+            counters.output_bytes,
+            counters.written_rows,
+            counters.logical_written_bytes,
             ));
         }
         TaskProtocolEvent::TaskTerminalRetained { identity, state } => {

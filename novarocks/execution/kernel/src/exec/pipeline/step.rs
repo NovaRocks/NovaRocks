@@ -23,6 +23,7 @@ use crate::{
     runtime::{
         exchange::ExchangeInputHandoff,
         task::{ExecutionFailure, ExecutionResult},
+        task_measurements::DataVolume,
     },
 };
 use std::sync::Arc;
@@ -111,7 +112,7 @@ pub struct StepResult {
     pub next: NextStep,
     pub committed_rows: u64,
     /// An ordered receiver can confirm positions without emitting rows.
-    pub(crate) merged_input_rows: Option<u64>,
+    pub(crate) merged_input: Option<DataVolume>,
     pub(crate) exchange_handoff: Option<ExchangeInputHandoff>,
 }
 impl StepResult {
@@ -120,7 +121,7 @@ impl StepResult {
             output,
             next,
             committed_rows,
-            merged_input_rows: None,
+            merged_input: None,
             exchange_handoff: None,
         }
     }

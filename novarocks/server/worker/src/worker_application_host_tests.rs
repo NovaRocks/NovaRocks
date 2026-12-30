@@ -101,6 +101,7 @@ fn worker_config(
             novarocks_worker_execution::execution_test_support::test_scan_stream_runtime(),
         execution_role_binding_factories: Vec::new(),
         static_plan_interpreter: crate::worker_application::test_compiled_static_plan(),
+        node_reader: crate::worker_test_support::test_node_reader(),
         process_memory: crate::worker_test_support::test_process_memory(),
     }
 }

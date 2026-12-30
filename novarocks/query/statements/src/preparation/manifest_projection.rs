@@ -161,8 +161,15 @@ impl PreparedManifestAttempt {
 
     /// The attempt owns the per-Task baselines. They leave with its publisher
     /// and do not consume result-window retention for optional details.
-    pub fn bind_statement_usage(&mut self, writer: crate::statement_usage::StatementUsageWriter) {
-        self.publications.protocol.bind_statement_usage(writer);
+    pub fn bind_statement_usage(
+        &mut self,
+        writer: crate::statement_usage::StatementUsageWriter,
+        client_rows: bool,
+    ) {
+        let counted = super::statement_plan::counted_stages(self.graph(), client_rows);
+        self.publications
+            .protocol
+            .bind_statement_usage(writer, &counted);
     }
 
     /// Try to retain optional statistics backing before the host issues work.

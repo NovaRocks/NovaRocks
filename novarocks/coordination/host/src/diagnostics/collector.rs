@@ -51,6 +51,10 @@ use tokio::{
 
 /// One settled fact, delivered in the order the writer applied it.
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a settled counter moves by value once per Task"
+)]
 pub enum CollectorInput {
     Counter(CounterObservation),
     Node(NodeFact),
@@ -125,6 +129,10 @@ enum Done {
     BackoffOver(Target),
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one event is matched and consumed at a time"
+)]
 enum Event {
     Input(Option<CollectorInput>),
     Deadline,

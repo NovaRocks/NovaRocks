@@ -24,7 +24,9 @@ mod position;
 pub use position::{CountedPosition, PositionCount};
 mod retention;
 pub mod stop;
+mod thread_cpu;
 pub use retention::{ExistingOwnerRetentionPin, RetentionOwner, RetentionPinError};
+pub use thread_cpu::{ThreadCpuClockError, thread_cpu_nanos};
 
 use std::{fmt, sync::Arc};
 

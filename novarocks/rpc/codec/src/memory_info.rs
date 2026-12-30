@@ -162,7 +162,7 @@ impl MemoryInfoRequest {
     }
 }
 
-fn check_process(
+pub(crate) fn check_process(
     raw: &Option<wire::WorkerProcessId>,
     expected: WorkerProcessId,
     path: FieldPath,
@@ -171,7 +171,7 @@ fn check_process(
         return Err(ProtocolError::new(
             path,
             ProtocolErrorKind::Conflict,
-            "memory report names a different Worker process",
+            "the message names a different Worker process",
         ));
     }
     Ok(())

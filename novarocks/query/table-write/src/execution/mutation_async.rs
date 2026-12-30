@@ -446,6 +446,7 @@ pub async fn compile_routed_mutation_write(
             |(_, _, assignments), _| Ok(assignments.clone()),
         )
         .await?;
+    cpu.publish_references(&bound);
     let workers = novarocks_query::preparation::planning::wait_for_workers(execution)
         .await
         .map_err(DmlError::from)?;

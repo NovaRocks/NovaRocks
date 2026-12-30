@@ -39,6 +39,7 @@ use crate::exec::pipeline::writer_failure::WriterFailure;
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
+use crate::runtime::task_measurements::DataVolume;
 fn writer_contract(detail: impl std::fmt::Display) -> ExecutionFailure {
     WriterFailure::FrozenContract {
         detail: novarocks_failure_types::BoundedDetail::truncating_display(detail),
@@ -1013,7 +1014,13 @@ impl TableWriterOperator {
         if let Some(chunk) = self.input.take()
             && !chunk.is_empty()
         {
+            let volume = DataVolume::of(&chunk);
             self.memory.clone().run(|| self.project_input(chunk))?;
+            if let Some(state) = &self.runtime_error
+                && let Some(measurements) = state.execution_measurements()
+            {
+                measurements.record_written(volume);
+            }
         }
         if self.aggregate_output.is_none()
             && let Some(child) = self.partial_aggregate.as_mut()

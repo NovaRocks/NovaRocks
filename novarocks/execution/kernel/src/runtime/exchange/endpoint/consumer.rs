@@ -503,6 +503,9 @@ impl ExchangeReceiverPin {
         if let Some(measurement) = &self.endpoint.measurement {
             measurement.received_rows(decoded.chunk.len() as u64);
         }
+        if let Some(measurements) = intake.control.execution_measurements() {
+            measurements.record_exchange_rows(decoded.chunk.len() as u64);
+        }
         Ok((
             ExchangeUnitPoll::Unit(ExchangeInputUnit {
                 stream,

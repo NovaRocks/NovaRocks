@@ -30,7 +30,8 @@ use futures::Stream;
 use futures::future::BoxFuture;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorPageSourceProvider, ConnectorPreparationStart, ConnectorPreparedPageSource,
-    ConnectorTurn, Cooperate, OwnedConnectorPageStream, PageSourceFileMetrics, SourcePage,
+    ConnectorTurn, Cooperate, OwnedConnectorPageStream, PageSourceFileMetrics, PageSourceMetrics,
+    SourcePage,
 };
 use novarocks_connector_types::ConnectorError;
 use novarocks_execution::connector::{ScheduledSplitFacts, SourcePageConverter, SplitQueue};
@@ -243,6 +244,23 @@ struct OpenSplit {
     first_chunk_observed: bool,
     successor_control_id: Option<u64>,
     file_metrics: PageSourceFileMetrics,
+    /// Source rows and read time already added to the Task.
+    recorded: (u64, u64),
+}
+
+impl OpenSplit {
+    /// Add what this stream delivered since the last observation. File reads
+    /// contribute their own time together with their bytes.
+    fn record_source(&mut self, metrics: &PageSourceMetrics, shared: &ConnectorScanShared) {
+        let (rows, nanos) = self.recorded;
+        self.recorded = (
+            metrics.completed_positions.max(rows),
+            metrics.read_time_nanos.max(nanos),
+        );
+        if let Some(input) = shared.request.physical_read_bytes() {
+            input.record_page_source(self.recorded.0 - rows, self.recorded.1 - nanos);
+        }
+    }
 }
 
 struct ClosingSplit {
@@ -256,10 +274,12 @@ struct ClosingSplit {
 impl ClosingSplit {
     /// Stops the split and observes the close of the Driver-owned stream.
     fn of(
-        split: OpenSplit,
+        mut split: OpenSplit,
         flow: &Arc<StreamPreparationFlow>,
         shared: &ConnectorScanShared,
     ) -> Self {
+        let last = split.stream.metrics();
+        split.record_source(&last, shared);
         let exit = split.stream.close();
         // Its same-file candidates still consume the shared window until
         // the stream has actually closed and observed its successors.
@@ -417,6 +437,7 @@ impl ConnectorScanStream {
             first_chunk_observed: false,
             successor_control_id: None,
             file_metrics: PageSourceFileMetrics::default(),
+            recorded: (0, 0),
         }));
         if let Some(measurement) = &self.shared.reader_measurement {
             measurement.reader_opened();
@@ -575,7 +596,9 @@ impl Stream for ConnectorScanStream {
                     let next = split.stream.as_mut().poll_next(cx);
                     split.page_pending = next.is_pending();
                     let read_bytes = this.shared.request.physical_read_bytes();
-                    let mut file_metrics = split.stream.metrics().file;
+                    let metrics = split.stream.metrics();
+                    split.record_source(&metrics, &this.shared);
+                    let mut file_metrics = metrics.file;
                     if read_bytes.is_some() {
                         // The storage event, including speculative and drained
                         // reads, is the shared source of bytes for this scan.

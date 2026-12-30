@@ -205,6 +205,11 @@
 | [`task.max-local-exchange-buffer-size`](query-keys.md#taskmax-local-exchange-buffer-size) | worker | supported |
 | [`task.max-worker-threads`](runtime-keys.md#taskmax-worker-threads) | coordinator, worker | supported |
 | [`task.termination-timeout`](query-keys.md#tasktermination-timeout) | coordinator, worker | supported |
+| [`web-ui.authentication.type`](http-keys.md#web-uiauthenticationtype) | coordinator | supported |
+| [`web-ui.enabled`](http-keys.md#web-uienabled) | coordinator | supported |
+| [`web-ui.session-timeout`](http-keys.md#web-uisession-timeout) | coordinator | supported |
+| [`web-ui.shared-secret`](http-keys.md#web-uishared-secret) | coordinator | supported |
+| [`web-ui.user`](http-keys.md#web-uiuser) | coordinator | supported |
 
 ## `node.properties`
 

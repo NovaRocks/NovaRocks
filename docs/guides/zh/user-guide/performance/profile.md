@@ -30,7 +30,7 @@ under the License.
 | 观察点 | 能回答的问题 | 误读风险 |
 |---|---|---|
 | 客户端提交到成功终页 | 用户多久拿到完整结果 | 只记第一行会漏掉其余数据和终页 |
-| 原查询 `infoUri` 与 `system.runtime.queries` | 是否排队、规划耗时多长、最终状态是什么 | 另跑 EXPLAIN ANALYZE 会产生新 ID 和新的运行条件 |
+| 原查询的[详情](../administration/queries.md#查询详情与历史)与 `system.runtime.queries` | 是否排队、规划耗时多长、最终状态是什么 | 另跑 EXPLAIN ANALYZE 会产生新 ID 和新的运行条件 |
 | `EXPLAIN ANALYZE` 的 Planning、Execution、Rows | 这次复跑的规划、执行和最终输出行数 | 汇总查询返回一行也可能遍历大量输入 |
 
 沿[原查询 ID](../administration/troubleshooting.md#从-sql-找到查询-id)检查排队。如果等待占大头，先核对并发和队列。确定要复跑一条读查询后，再按下面的次序比较。不要把写操作作为试跑。

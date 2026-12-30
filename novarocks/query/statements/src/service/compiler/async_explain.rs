@@ -137,6 +137,17 @@ impl CoordinatorQueryCompiler {
             Ok(bound) => bound,
             Err(error) => return Ok(Err(error)),
         };
+        let references = authorized.references();
+        // These two forms still have to check every name they would print.
+        let checks_names = matches!(
+            target,
+            ExplainTarget::Io | ExplainTarget::DistributedJson { .. }
+        );
+        if !checks_names {
+            execution
+                .cancellation()
+                .publish_references(references.clone());
+        }
         // Design: ADR-0454 (docs/adr/ADR-0454-validate-statements-at-the-authorized-analysis-boundary.md)
         if matches!(target, ExplainTarget::Validate) {
             connector_source
@@ -175,6 +186,7 @@ impl CoordinatorQueryCompiler {
                         return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));
                     }
                 };
+                execution.cancellation().publish_references(references);
                 let encoding_control = control.clone();
                 return Ok(planning_cpu
                     .evaluate_with(
@@ -214,6 +226,7 @@ impl CoordinatorQueryCompiler {
                         return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));
                     }
                 };
+                execution.cancellation().publish_references(references);
                 let encoding_control = control.clone();
                 return Ok(planning_cpu
                     .evaluate_with(
@@ -421,6 +434,9 @@ impl CoordinatorQueryCompiler {
         {
             return Ok(Err(CoordinatorQueryCompilerError::from_compile(error)));
         }
+        execution
+            .cancellation()
+            .publish_references(bound.references().clone());
         plan_within_limit(execution.cancellation(), async {
             Ok(planning_cpu
                 .logical_render(bound, level)
@@ -637,6 +653,9 @@ impl CoordinatorQueryCompiler {
         else {
             return Ok(Err(bind_error(connector_source)));
         };
+        execution
+            .cancellation()
+            .publish_references(authorized.references());
         let workers = match wait_for_workers(execution, &authorized).await {
             Ok(workers) => workers,
             Err(error) => return Ok(Err(error)),

@@ -1719,6 +1719,31 @@ fn query_detail_uses_original_submission_uri_identity_and_authentication() {
 }
 
 #[test]
+fn query_detail_reads_the_native_address_behind_a_browser_link() {
+    let server = FakeServer::new(vec![
+        Reply::json(r#"{"id":"q","infoUri":"$BASE/ui#/queries/q"}"#),
+        Reply::json(r#"{"queryId":"q","pruned":false}"#),
+    ]);
+    let mut detail = None;
+    let session = ClientSession::new("UTC");
+    let pending = server
+        .client()
+        .submit_observed(&session, "SELECT 1", deadline(), |trace| {
+            detail = trace.detail.cloned();
+        })
+        .unwrap();
+    pending.run(deadline()).unwrap();
+    let detail = detail.unwrap();
+    assert!(detail.info_uri().ends_with("/ui#/queries/q"));
+    assert_eq!(
+        detail.get(StatementDetailView::Full, deadline()).unwrap(),
+        br#"{"queryId":"q","pruned":false}"#
+    );
+    let paths = server.finish().into_iter().map(|request| request.path);
+    assert_eq!(paths.collect::<Vec<_>>(), ["/v1/statement", "/v1/query/q"]);
+}
+
+#[test]
 fn query_detail_refuses_foreign_and_misdirected_info_uri_before_http() {
     for uri in [
         "$PORT_BASE/v1/query/q",
@@ -1726,6 +1751,12 @@ fn query_detail_refuses_foreign_and_misdirected_info_uri_before_http() {
         "$BASE/v1/query/another",
         "$BASE/v1/statement",
         "$BASE/v1/query/q?pruned=true",
+        "$BASE/v1/query/q#/queries/q",
+        "$BASE/ui",
+        "$BASE/ui#/queries/another",
+        "$BASE/ui?q#/queries/q",
+        "$PORT_BASE/ui#/queries/q",
+        "not a link",
     ] {
         let server = FakeServer::new(vec![Reply::json(&format!(
             r#"{{"id":"q","infoUri":"{uri}"}}"#
