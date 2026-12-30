@@ -458,10 +458,7 @@ fn invalid_ldap_connection_settings_name_their_line() {
                     .position(|line| line.starts_with(&format!("{key}=")))
                     .unwrap_or(0)
                 + 1;
-            assert_eq!(
-                error.source.line.map(|n| n as usize),
-                (kind != missing).then_some(line)
-            );
+            assert_eq!(error.source.line, (kind != missing).then_some(line));
             assert!(!error.to_string().contains("private-"), "{error}");
         }
     }

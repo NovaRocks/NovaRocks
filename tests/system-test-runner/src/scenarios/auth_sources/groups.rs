@@ -268,7 +268,9 @@ pub(super) fn run(cx: &mut ScenarioContext, s: &State) -> Result<()> {
     let member_of = format!("{normal:?}");
 
     // The directory itself refuses the changed password.
-    proxies.map(|proxy| proxy.reject_bind(Some("lookup")));
+    for proxy in proxies {
+        proxy.reject_bind(Some("lookup"));
+    }
     for client in [pair.stock("alice")?, pair.nova("alice")?] {
         let response = client.submit("SELECT 1")?;
         ensure!(
@@ -287,13 +289,19 @@ pub(super) fn run(cx: &mut ScenarioContext, s: &State) -> Result<()> {
             metrics.status
         );
     }
-    proxies.map(|proxy| proxy.reject_bind(None));
+    for proxy in proxies {
+        proxy.reject_bind(None);
+    }
     pair.compare()?;
 
-    proxies.map(|proxy| proxy.offline(true));
+    for proxy in proxies {
+        proxy.offline(true);
+    }
     let offline = pair.compare()?;
     ensure!(offline.values().all(BTreeSet::is_empty));
-    proxies.map(|proxy| proxy.offline(false));
+    for proxy in proxies {
+        proxy.offline(false);
+    }
     pair.compare()?;
     trino.close()?;
     ensure!(
