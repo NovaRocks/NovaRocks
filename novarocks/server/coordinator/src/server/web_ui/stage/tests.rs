@@ -17,10 +17,11 @@
 
 use super::*;
 use crate::fixtures::statement::{Details, OutputGraph};
+use novarocks_coordination_types::CounterObservation;
 use novarocks_execution_types::{
     FinalTaskInfo, FinalTaskInfoKey, OperatorPosition, OperatorTime, OperatorTimes, QueryId,
-    RuntimeEndpoint, SafeDetail, TaskIdentity, TaskOutputFacts, TaskResourceFacts,
-    TaskStatusVersion, TaskStopVersion,
+    RuntimeEndpoint, SafeDetail, TaskFinalCounters, TaskIdentity, TaskOutputFacts,
+    TaskResourceFacts, TaskStatusVersion, TaskStopVersion,
 };
 use novarocks_query::query_control::StatementTaskObservation;
 use serde_json::{Value, json};
@@ -92,6 +93,19 @@ fn scan(operator_id: u32, name: &str, rows: u64) -> OperatorStats {
 
 fn finish(details: &Details, task: TaskIdentity, operators: Vec<OperatorStats>) {
     let key = FinalTaskInfoKey::new(task, TaskStopVersion::FIRST);
+    // The stop names the version whose operators can be read.
+    let stopped = TaskFinalCounters::actual_stopped(
+        task,
+        TaskStopVersion::FIRST,
+        TaskExecutionCounters::no_work(),
+    );
+    details
+        .writer()
+        .observe_counter(
+            task.query_execution_id(),
+            &CounterObservation::Stopped(stopped),
+        )
+        .unwrap();
     details
         .writer()
         .observe_final_task_info(Arc::new(FinalTaskInfo::new(key, operators, false)))

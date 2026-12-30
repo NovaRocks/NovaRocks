@@ -131,6 +131,8 @@ impl JobProbe {
         loop {
             if let Some(message) = self.inbox.next_in_batch() {
                 return match message {
+                    // Samples come at any time and are no step of the job.
+                    NodeMessage::SnapshotReady { .. } => continue,
                     NodeMessage::Installed { .. } => JobEvent::Installed,
                     NodeMessage::ReadyToRun { .. } => JobEvent::ReadyToRun,
                     NodeMessage::Proposals { .. } => JobEvent::Proposals,

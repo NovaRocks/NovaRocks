@@ -4008,7 +4008,8 @@ pub(crate) mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].plan_node_id(), 10);
         assert_eq!(entries[0].operator().as_str(), "ValuesSource");
-        assert_eq!(entries[0].input_rows(), Some(0));
+        // What a source reads is its input.
+        assert_eq!(entries[0].input_rows(), Some(1));
         assert_eq!(entries[0].output_rows(), Some(1));
         assert!(!final_info.operator_stats_truncated());
         fixture.abort();
