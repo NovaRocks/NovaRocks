@@ -566,6 +566,94 @@ fn jwt_config(path: &std::path::Path) -> (JwtConfig, HeaderMap) {
 }
 
 #[tokio::test]
+async fn ui_only_jwt_ignores_sql_names_and_does_not_extend_sql_methods() {
+    use novarocks_http_access::Challenges;
+    let dir = tempfile::tempdir().unwrap();
+    let (jwt, mut bearer) = jwt_config(&dir.path().join("key"));
+    let path = dir.path().join("passwords");
+    write(&path, format!("bob:{PBKDF}\n")).unwrap();
+    let mut cfg = config();
+    cfg.https_methods = vec![Method::Password];
+    cfg.management_user = Some("monitor".into());
+    cfg.management_https = true;
+    cfg.jwt = Some(jwt);
+    cfg.passwords.push(
+        PasswordFile {
+            path,
+            refresh: Duration::from_secs(30),
+            cache_size: 1,
+        }
+        .into(),
+    );
+    let role = PreparedAuthentication::prepare(cfg)
+        .unwrap()
+        .start(1)
+        .unwrap();
+    let password = basic(b"bob:password");
+    assert_eq!(
+        role.authenticate(&password, origin(true), Statement)
+            .await
+            .unwrap()
+            .user,
+        "bob"
+    );
+    assert!(role.jwt_viewer(&password).await.unwrap().is_none());
+    assert_eq!(
+        role.authenticate(&bearer, origin(true), Statement).await,
+        Err(Error::Unauthorized(Challenges::basic()))
+    );
+    bearer.insert("x-trino-user", "bob".parse().unwrap());
+    bearer.insert("x-trino-original-user", "bob".parse().unwrap());
+    bearer.insert("cookie", "Trino-UI-Token=ignored".parse().unwrap());
+    let token = bearer["authorization"]
+        .to_str()
+        .unwrap()
+        .strip_prefix("Bearer ")
+        .unwrap();
+    let value = format!("bEaReR   {token} ").parse().unwrap();
+    bearer.insert("authorization", value);
+    let viewer = role.jwt_viewer(&bearer).await.unwrap().unwrap();
+    assert_eq!(viewer.principal, "alice@corp");
+    assert_eq!(viewer.user, "alice");
+    let duplicate = bearer["authorization"].clone();
+    bearer.append("authorization", duplicate);
+    assert!(role.jwt_viewer(&bearer).await.unwrap().is_none());
+    bearer.remove("authorization");
+    assert!(role.jwt_viewer(&bearer).await.unwrap().is_none());
+    role.shutdown().await;
+}
+
+#[tokio::test]
+async fn jwt_viewer_distinguishes_rejection_from_unavailable_file_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut jwt, bearer) = jwt_config(&dir.path().join("key"));
+    jwt.mapping = Mapping::Pattern("(.*)@other".into());
+    let mut cfg = config();
+    cfg.jwt = Some(jwt.clone());
+    let role = PreparedAuthentication::prepare(cfg.clone())
+        .unwrap()
+        .start(0)
+        .unwrap();
+    assert!(role.jwt_viewer(&bearer).await.unwrap().is_none());
+    role.shutdown().await;
+
+    jwt.key = JwtKeySource::Template(dir.path().join("${KID}.key"));
+    jwt.mapping = Mapping::Identity;
+    cfg.jwt = Some(jwt);
+    let role = PreparedAuthentication::prepare(cfg)
+        .unwrap()
+        .start(0)
+        .unwrap();
+    assert!(role.jwt_viewer(&bearer).await.unwrap().is_none());
+    role.files().shutdown().await;
+    assert!(matches!(
+        role.jwt_viewer(&bearer).await,
+        Err(Error::Unavailable)
+    ));
+    role.shutdown().await;
+}
+
+#[tokio::test]
 async fn jwt_is_independently_mapped_and_never_rewrites_the_password_echo() {
     let dir = tempfile::tempdir().unwrap();
     let (jwt, mut bearer) = jwt_config(&dir.path().join("key"));
