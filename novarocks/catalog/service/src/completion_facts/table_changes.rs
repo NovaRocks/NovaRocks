@@ -154,15 +154,20 @@ impl<V: CatalogViews> CoordinatorTableChangesFacts<V> {
         {
             return Err(need.not_registered());
         }
-        let context = self.scope.access.connector_context().clone();
+        let subject = need.invocation().subject();
+        let context = novarocks_query::preparation::bindings::for_subject(
+            self.scope.access.connector_context(),
+            subject,
+        );
         check_access_record(context.stop(), access, &need.query_access()).await?;
         let mut calls = bindings.table_queries.lock().await;
         let catalog = &need.catalog_binding().catalog_name;
         let key = |index| QueryTableBindingKey::query_function(catalog.as_str(), index);
         if let Some(index) = calls.iter().position(|old| old == need.invocation()) {
             let id = bindings
-                .known_table_changes_binding(&key(index))
-                .map_err(SqlCompileError::Compilation)?
+                .resolved_for(&key(index), subject)
+                .transpose()
+                .map_err(CatalogResolutionError::into_compile)?
                 .ok_or_else(|| {
                     SqlCompileError::Compilation("Missing original table query binding".into())
                 })?;
@@ -244,7 +249,7 @@ impl<V: CatalogViews> CoordinatorTableChangesFacts<V> {
             .map_err(CatalogResolutionError::into_compile)?;
         let row_count = original.planning_facts.row_count_column().cloned();
         let id = bindings
-            .resolve_or_insert_with_id(key(calls.len()), |id| {
+            .insert_for(key(calls.len()), subject, |id| {
                 let fact = TableChangesFact::query(need, id, columns.clone(), row_count.clone())
                     .map_err(|e| e.to_string())?;
                 Ok(ChangeSource { original, pin }.binding(&fact))
