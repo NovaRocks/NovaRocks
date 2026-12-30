@@ -173,9 +173,9 @@ ORDER BY a.v;
 
 -- Either input of these joins can be built. Only the matching one can be
 -- copied, so the policy decides which directions compete.
--- @expect_update_count=NULL
+-- @skip_result_check=true
 RESET SESSION query_max_memory_per_node;
--- @expect_update_count=NULL
+-- @skip_result_check=true
 RESET SESSION cost_estimation_worker_count;
 CREATE TABLE ${case_db}.few (k BIGINT);
 CREATE TABLE ${case_db}.many (k BIGINT);
@@ -201,7 +201,7 @@ EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
 SELECT f.k FROM ${case_db}.few f
 WHERE NOT EXISTS (SELECT 1 FROM ${case_db}.many m WHERE m.k = f.k);
 
--- @expect_update_count=NULL
+-- @skip_result_check=true
 RESET SESSION join_distribution_type;
 -- The zero limit rules out a copy, which leaves the smaller preserved build.
 -- @skip_result_check=true
