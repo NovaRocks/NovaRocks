@@ -1,5 +1,5 @@
 -- query 4
--- types	integer	integer	varchar
+-- types	integer	integer	integer
 id	v	dist
 3	9	1
 2	12	2

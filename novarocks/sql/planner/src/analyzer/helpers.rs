@@ -999,6 +999,20 @@ pub(super) fn query_modifiers(query: &ast::Query) -> Result<&ast::QueryModifiers
     }
 }
 
+/// Whether nothing can observe the ORDER BY of this layer. Row clauses count by
+/// their syntax, so `LIMIT ALL` and `OFFSET 0` keep it. An outer LIMIT does not
+/// protect an inner order.
+// Design: ADR-0470 (docs/adr/ADR-0470-skip-query-ordering-that-no-reader-observes.md)
+pub(super) fn order_by_is_redundant(
+    modifiers: &ast::QueryModifiers,
+    layer: super::QueryLayer,
+) -> bool {
+    modifiers.order_by.is_some()
+        && layer == super::QueryLayer::Nested
+        && modifiers.limit.is_none()
+        && modifiers.offset.is_none()
+}
+
 pub(super) fn extract_limit(
     modifiers: &ast::QueryModifiers,
     parameters: Option<&crate::compiler::SqlPreparedParameters>,

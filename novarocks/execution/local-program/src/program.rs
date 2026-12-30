@@ -32,7 +32,7 @@ use novarocks_connector_types::{
 use novarocks_functions::ResolvedAggregateSignature;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, RowPattern,
-    RowPatternLabel, RowPatternRead, RowPatternSkip,
+    RowPatternLabel, RowPatternOutput, RowPatternRead, RowPatternSkip,
 };
 
 use crate::{
@@ -467,6 +467,7 @@ pub struct LocalRowPattern {
     pub labels: Box<[Box<str>]>,
     pub pattern: RowPattern,
     pub skip: RowPatternSkip,
+    pub output: RowPatternOutput,
     /// The complete input of the conditions, one slot per read.
     pub reads_layout: StaticLayout,
     pub reads: Box<[RowPatternRead<SlotId, SlotId>]>,
@@ -642,7 +643,7 @@ fn validate_row_pattern(
         .reads
         .iter()
         .chain(&spec.measures)
-        .map(|read| read.source);
+        .filter_map(|read| read.source.input());
     for slot in keys.chain(sources) {
         work.step()?;
         if input.value_binding(slot).is_none() {

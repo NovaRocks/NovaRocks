@@ -194,3 +194,6 @@ pub async fn show_plan(
         Err(error) => tracing::debug!(%error, "Plan descriptions are withheld"),
     }
 }
+
+#[cfg(test)]
+mod tests;

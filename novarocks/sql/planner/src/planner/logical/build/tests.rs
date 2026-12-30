@@ -228,10 +228,19 @@ fn parse_analyze_and_plan(
     authors: &dyn crate::compiler::SqlFunctionCatalog,
     sql: &str,
 ) -> Result<LogicalPlanNode, String> {
+    parse_analyze_and_plan_in(authors, sql, &Default::default())
+}
+
+fn parse_analyze_and_plan_in(
+    authors: &dyn crate::compiler::SqlFunctionCatalog,
+    sql: &str,
+    settings: &crate::optimizer::options::SessionOptimizerSettings,
+) -> Result<LogicalPlanNode, String> {
     let (resolved, cte_registry, mut factory) = parse_analyze_query(authors, sql)?;
     plan_query(
         resolved,
         cte_registry,
+        settings,
         &mut factory,
         &crate::compiler::SqlCompileControl::unbounded(),
     )
@@ -264,6 +273,7 @@ fn parse_analyze_and_plan_apply(
     plan_query(
         resolved,
         cte_registry,
+        &Default::default(),
         &mut factory,
         &crate::compiler::SqlCompileControl::unbounded(),
     )
@@ -1053,6 +1063,7 @@ fn computed_aggregate_in_predicate_preserves_projection_nullability() {
     let plan = plan_query(
         resolved,
         registry,
+        &Default::default(),
         &mut factory,
         &crate::compiler::SqlCompileControl::unbounded(),
     )
@@ -1336,6 +1347,7 @@ fn p3_cube_without_grouping_survives_optimizer_id_binding() {
     let logical_plan = plan_query(
         resolved,
         cte_registry,
+        &Default::default(),
         &mut factory,
         &crate::compiler::SqlCompileControl::unbounded(),
     )
@@ -1373,6 +1385,7 @@ fn p3_rollup_order_by_only_key_survives_optimizer_id_binding() {
     let logical_plan = plan_query(
         resolved,
         cte_registry,
+        &Default::default(),
         &mut factory,
         &crate::compiler::SqlCompileControl::unbounded(),
     )
@@ -1424,6 +1437,7 @@ fn p3_rollup_window_order_by_alias_extra_survives_optimizer_id_binding() {
     let logical_plan = plan_query(
         resolved,
         cte_registry,
+        &Default::default(),
         &mut factory,
         &crate::compiler::SqlCompileControl::unbounded(),
     )
@@ -1464,6 +1478,7 @@ fn p3_aggregate_order_by_alias_topn_survives_optimizer_id_binding() {
     let logical_plan = plan_query(
         resolved,
         cte_registry,
+        &Default::default(),
         &mut factory,
         &crate::compiler::SqlCompileControl::unbounded(),
     )
@@ -1789,13 +1804,22 @@ fn test_explain_keeps_nested_cte_anchor_inside_subquery() {
     );
 }
 
+/// The derived tables below sort for the window above them.
+fn kept_query_orders() -> crate::optimizer::options::SessionOptimizerSettings {
+    crate::optimizer::options::SessionOptimizerSettings {
+        skip_redundant_sort: Some(false),
+        ..Default::default()
+    }
+}
+
 #[test]
 fn window_reuses_ordering_through_derived_table() {
-    let plan = parse_analyze_and_plan(sql_catalog![Aggregate],
+    let plan = parse_analyze_and_plan_in(sql_catalog![Aggregate],
         "SELECT sum(o_custkey) OVER \
                     (ORDER BY o_orderkey NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) \
                     AS running_sum \
              FROM (SELECT o_orderkey, o_custkey FROM orders ORDER BY o_orderkey) s",
+        &kept_query_orders(),
     )
     .expect("planner should succeed");
 
@@ -1812,12 +1836,13 @@ fn window_reuses_ordering_through_derived_table() {
 
 #[test]
 fn window_reuses_ordering_through_derived_table_column_alias_project() {
-    let plan = parse_analyze_and_plan(
+    let plan = parse_analyze_and_plan_in(
         sql_catalog![Aggregate],
         "SELECT sum(ok) OVER \
                     (ORDER BY ok NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) \
                     AS running_sum \
              FROM (SELECT o_orderkey FROM orders ORDER BY o_orderkey NULLS FIRST) s(ok)",
+        &kept_query_orders(),
     )
     .expect("planner should succeed");
 
@@ -2392,6 +2417,7 @@ fn p2_values_output_uses_single_column_id() {
     let plan = plan_query(
         resolved,
         cte_registry,
+        &Default::default(),
         &mut factory,
         &crate::compiler::SqlCompileControl::unbounded(),
     )
@@ -2538,6 +2564,7 @@ fn plan_with_computed_repeat_key(sql: &str, key_index: usize) -> LogicalPlanNode
     plan_query(
         resolved,
         cte_registry,
+        &Default::default(),
         &mut factory,
         &crate::compiler::SqlCompileControl::unbounded(),
     )
@@ -2773,6 +2800,7 @@ fn grouping_input_quoted_column_name_cannot_replace_an_entire_aggregate() {
     let plan = plan_query(
         resolved,
         registry,
+        &Default::default(),
         &mut factory,
         &crate::compiler::SqlCompileControl::unbounded(),
     )
@@ -3236,6 +3264,7 @@ fn plan_with_single_predicate_apply_spec(
     let plan = plan_query(
         resolved,
         cte_registry,
+        &Default::default(),
         &mut factory,
         &crate::compiler::SqlCompileControl::unbounded(),
     )
@@ -3494,6 +3523,7 @@ fn assert_m07_planned_domains(
     let plan = plan_query(
         resolved,
         registry,
+        &Default::default(),
         &mut factory,
         &crate::compiler::SqlCompileControl::unbounded(),
     )
@@ -3565,6 +3595,7 @@ fn m07_aggregate_symbol_rewrites_keep_original_output_domains() {
         let plan = plan_query(
             resolved,
             registry,
+            &Default::default(),
             &mut factory,
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -3665,6 +3696,7 @@ fn m07_shared_aggregate_symbol_refuses_conflicting_occurrence_facts() {
             let error = plan_query(
                 resolved,
                 registry,
+                &Default::default(),
                 &mut factory,
                 &crate::compiler::SqlCompileControl::unbounded(),
             )
@@ -3748,6 +3780,7 @@ fn flattened_union_spine_keeps_each_original_complete_declaration() {
     let plan = plan_query(
         resolved,
         registry,
+        &Default::default(),
         &mut factory,
         &crate::compiler::SqlCompileControl::unbounded(),
     )

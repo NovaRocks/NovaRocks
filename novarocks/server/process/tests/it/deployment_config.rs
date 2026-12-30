@@ -776,6 +776,27 @@ fn join_defaults_are_coordinator_settings_and_validate_at_the_source() {
 }
 
 #[test]
+fn both_roles_validate_the_redundant_sort_switch() {
+    const KEY: &str = "optimizer.skip-redundant-sort";
+    for role in ["fe", "be"] {
+        let fixture = Directory::role(role);
+        for settings in ["", "true", "FALSE"] {
+            let line = match settings {
+                "" => String::new(),
+                value => format!("{KEY}={value}\n"),
+            };
+            fixture.config(role, &line);
+            fixture.prepare(role).unwrap();
+        }
+        for value in ["1", "yes", ""] {
+            fixture.config(role, &format!("{KEY}={value}\n"));
+            let error = fixture.refuses(role, DiagnosticKind::InvalidValue, Some(KEY));
+            assert!(error.source.path.ends_with("config.properties"));
+        }
+    }
+}
+
+#[test]
 fn coordinator_prepares_shared_query_settings() {
     let fixture = Directory::role("fe");
     fixture.config(

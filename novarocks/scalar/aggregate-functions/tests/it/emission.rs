@@ -16,6 +16,8 @@
 // under the License.
 
 //! Actual column emission and invocation lifecycle under a fallible host.
+mod distinct;
+
 use crate::approximate_aggregates::{prepare_bound_handle, prepare_handle};
 use crate::catalogue::builtin_engine_function_catalog;
 use arrow_array::{
@@ -832,23 +834,13 @@ fn output_estimates_follow_each_group_in_a_shared_column() {
 }
 
 #[test]
-fn top_k_and_distinct_payloads_follow_their_backing_allocations() {
-    use novarocks_aggregate_functions::aggregate_count_distinct_core::CountDistinctState;
+fn top_k_payloads_follow_their_backing_allocations() {
     use novarocks_functions::approx_top_k_core::{
         ApproxTopKState, evict_one_counter, merge_payload, serialize_state, update_row,
     };
     let host = Arc::new(Host::default());
     let allocator = HostAggregateAllocator::try_new(host.clone()).unwrap();
     let live = || host.ledger.lock().unwrap().bytes - allocator.metadata_bytes();
-    let mut keys = CountDistinctState::<HostAggregateAllocator>::new(allocator.clone());
-    for value in [vec![0; 19], vec![0; 19], vec![1; 4096]] {
-        keys.insert(value).unwrap();
-        assert_eq!(keys.retained_bytes(), live());
-    }
-    keys.clear();
-    assert_eq!(keys.retained_bytes(), 0);
-    assert_eq!(live(), 0);
-
     let mut top = ApproxTopKState::new(allocator.clone());
     let values: ArrayRef = Arc::new(arrow_array::StringArray::from(vec![
         "x".repeat(4096),
@@ -921,6 +913,7 @@ struct RequiredCall {
     name: &'static str,
     types: Vec<FunctionValueType>,
     columns: Vec<ArrayRef>,
+    distinct: bool,
 }
 
 fn required(name: &'static str, columns: &[&ArrayRef]) -> RequiredCall {
@@ -939,6 +932,7 @@ fn required(name: &'static str, columns: &[&ArrayRef]) -> RequiredCall {
             .iter()
             .map(|column| ArrayRef::clone(column))
             .collect(),
+        distinct: false,
     }
 }
 
@@ -998,7 +992,7 @@ impl RequiredCall {
         // ARRAY states are read only with their producer's facts.
         let state_interpretation = self.name.starts_with("array_agg").then(|| {
             Arc::new(AggregateStateInterpretation {
-                distinct: false,
+                distinct: self.distinct,
                 order_keys: AggregateStateOrderKeys::from_pure_boxed(Box::new([])),
             })
         });
@@ -1021,7 +1015,8 @@ impl RequiredCall {
                 options: AggregatePreparationOptions {
                     state_interpretation,
                     phase,
-                    distinct: false,
+                    // A merge call does not repeat the flag of its producer.
+                    distinct: self.distinct && phase.consumes_logical_arguments(),
                     order_keys: Arc::from([]),
                     state_input_type: state_input_type.clone(),
                 },
@@ -1037,14 +1032,31 @@ impl RequiredCall {
     /// Run the phase over all rows of `columns` and check its declared output.
     fn run(&self, phase: AggregateKernelPhase, columns: &[ArrayRef]) -> ArrayRef {
         let handle = self.prepare(phase);
-        let control = Control::default();
-        // Digest families also reserve their opaque heap with the host.
-        let host = Arc::new(testkit::CountingAllocator::new(usize::MAX));
-        let mut states =
-            AggregateStateColumn::try_new(handle.clone(), host, NonZeroUsize::MIN).unwrap();
+        let rows = (0..columns[0].len()).collect::<Vec<_>>();
+        let groups = vec![0; rows.len()];
+        run_batches(&handle, &[(columns, &rows, &groups)], 1)
+    }
+}
+
+/// Feed each batch of arguments or states, its selected rows and their groups
+/// to one state column, then check the declared output of the phase.
+fn run_batches(
+    handle: &PreparedAggregateHandle,
+    batches: &[(&[ArrayRef], &[usize], &[usize])],
+    groups: usize,
+) -> ArrayRef {
+    let phase = handle.contract().phase();
+    let control = Control::default();
+    // Digest families also reserve their opaque heap with the host.
+    let host = Arc::new(testkit::CountingAllocator::new(usize::MAX));
+    let mut states =
+        AggregateStateColumn::try_new(handle.clone(), host, NonZeroUsize::new(groups).unwrap())
+            .unwrap();
+    for _ in 0..groups {
         states.push(&control).unwrap();
-        let rows = columns[0].len();
-        let groups = vec![0; rows];
+    }
+    for &(columns, rows, row_groups) in batches {
+        let selection = Selection::try_sparse(columns[0].len(), rows).unwrap();
         if phase.consumes_logical_arguments() {
             let arguments = columns
                 .iter()
@@ -1052,36 +1064,37 @@ impl RequiredCall {
                 .collect::<Vec<_>>();
             let input = SelectedAggregateUpdateInput::try_new(
                 handle.contract(),
-                Selection::all(rows),
+                selection,
                 &arguments,
                 &[],
                 &control,
             )
             .unwrap();
             states
-                .prepare_update_batch_evaluation(&groups, input, &control)
+                .prepare_update_batch_evaluation(row_groups, input, &control)
                 .unwrap()
                 .run(&control)
-                .unwrap_or_else(|error| panic!("{} {phase:?}: {error:?}", self.name));
+                .unwrap_or_else(|error| panic!("{phase:?}: {error:?}"));
         } else {
             let input = SelectedAggregateMergeInput::try_new(
                 handle.contract(),
-                Selection::all(rows),
+                selection,
                 EvaluatedArgument::Column(&columns[0]),
                 &control,
             )
             .unwrap();
             states
-                .prepare_merge_batch_evaluation(&groups, input, &control)
+                .prepare_merge_batch_evaluation(row_groups, input, &control)
                 .unwrap()
                 .run(&control)
-                .unwrap_or_else(|error| panic!("{} {phase:?}: {error:?}", self.name));
+                .unwrap_or_else(|error| panic!("{phase:?}: {error:?}"));
         }
-        states
-            .emit_evaluation(&[0], 1, &control)
-            .inspect(|out| assert_aggregate(handle.contract(), out))
-            .unwrap_or_else(|error| panic!("{} {phase:?}: {error:?}", self.name))
     }
+    let output = (0..groups).collect::<Vec<_>>();
+    states
+        .emit_evaluation(&output, groups, &control)
+        .inspect(|out| assert_aggregate(handle.contract(), out))
+        .unwrap_or_else(|error| panic!("{phase:?}: {error:?}"))
 }
 
 #[test]
@@ -1118,6 +1131,7 @@ fn every_family_keeps_its_declared_nullability_over_required_arguments() {
             name: merge,
             types: vec![handle.contract().final_type().with_nullable(false).unwrap()],
             columns: vec![call.run(AggregateKernelPhase::Single, &call.columns)],
+            distinct: false,
         }
     };
 
@@ -1131,7 +1145,7 @@ fn every_family_keeps_its_declared_nullability_over_required_arguments() {
             REQUIRED,
         ),
         (
-            required("multi_distinct_count", &[&int, &text]),
+            required("multi_distinct_count", &[&row]),
             REQUIRED,
             REQUIRED,
         ),

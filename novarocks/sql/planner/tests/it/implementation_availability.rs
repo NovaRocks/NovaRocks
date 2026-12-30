@@ -114,6 +114,83 @@ fn ordered_array_agg_keeps_sql_shape_validation_before_execution_admission() {
     assert_eq!(error.kind(), AnalyzeErrorKind::ExpressionNotInDistinct);
 }
 
+/// Whether a value can be compared for DISTINCT depends on its type alone, so
+/// a column, a constructor and a cast of the same type get the same answer.
+#[test]
+fn distinct_admission_follows_the_value_type_not_its_expression() {
+    use novarocks_sql::{
+        analyze_error::AnalyzeErrorKind,
+        compiler::{SqlCompileError, SqlCompileProgressError},
+    };
+    use novarocks_sql_testkit::try_sql_source_with_declared_fields_in;
+
+    let entries = DataType::Struct(
+        vec![
+            Field::new("key", DataType::Int64, false),
+            Field::new("value", DataType::Int64, true),
+        ]
+        .into(),
+    );
+    let map = DataType::Map(Field::new("entries", entries, false).into(), false);
+    let fields = [
+        Field::new("k", DataType::Int64, false),
+        Field::new("m", map, true),
+    ];
+    let compile = |call: &str| {
+        try_sql_source_with_declared_fields_in(
+            installed![Numeric, Collection, Conversion, Aggregate],
+            &format!("SELECT {call} FROM t"),
+            &fields,
+        )
+    };
+    let refused = |call: &str| {
+        let failure = compile(call).unwrap_err();
+        let SqlCompileProgressError::Compile(SqlCompileError::Analyze(error)) = failure else {
+            panic!("{call}: expected an analysis failure, got {failure:?}");
+        };
+        error
+    };
+
+    for value in [
+        "m",
+        "MAP(ARRAY[k], ARRAY[k])",
+        "CAST(MAP(ARRAY[k], ARRAY[k]) AS MAP(BIGINT, VARCHAR))",
+        "UUID '12151fd2-7586-11e9-8f9e-2a86e4085a59'",
+    ] {
+        for aggregate in ["count", "array_agg"] {
+            let call = format!("{aggregate}(DISTINCT {value})");
+            compile(&call).unwrap_or_else(|error| panic!("{call}: {error:?}"));
+        }
+    }
+
+    // Nested JSON has no DISTINCT key, so FE refuses it before placement.
+    for (value, array_agg_kind) in [
+        ("ARRAY[JSON '1']", AnalyzeErrorKind::InvalidArgument),
+        (
+            "ROW(k, JSON '1')",
+            AnalyzeErrorKind::UnavailableImplementation,
+        ),
+        (
+            "MAP(ARRAY[k], ARRAY[JSON '1'])",
+            AnalyzeErrorKind::UnavailableImplementation,
+        ),
+    ] {
+        for (aggregate, kind) in [
+            ("count", AnalyzeErrorKind::UnavailableImplementation),
+            ("array_agg", array_agg_kind),
+        ] {
+            let call = format!("{aggregate}(DISTINCT {value})");
+            let error = refused(&call);
+            assert_eq!(error.kind(), kind, "{call}: {error}");
+        }
+    }
+
+    // MAP values can be compared for DISTINCT, but they have no order.
+    let error = refused("array_agg(DISTINCT m ORDER BY m)");
+    assert_eq!(error.kind(), AnalyzeErrorKind::TypeMismatch, "{error}");
+    assert!(error.message().contains("orderable"), "{error}");
+}
+
 #[test]
 fn row_min_is_rejected_by_the_exact_selected_profile_during_analysis() {
     use novarocks_sql::{
@@ -330,8 +407,8 @@ mod fold_frontiers {
     fn distinct_aggregates_are_selected_only_from_supported_sql_calls() {
         let probe = Arc::new(FoldProbe::default());
         analyze(
-            installed![Aggregate],
-            "SELECT count(DISTINCT 1, 2), sum(DISTINCT 1), avg(DISTINCT 1)",
+            installed![Collection, Aggregate],
+            "SELECT count(DISTINCT ROW(1, 2)), sum(DISTINCT 1), avg(DISTINCT 1)",
             &probe,
         )
         .unwrap();

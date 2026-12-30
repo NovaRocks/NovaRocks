@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One governed LIKE source read; column projection and target mutation are
+//! Observe the original target before starting LIKE or CTAS source work.
 use crate::connector::mutation::command_error_from_connector;
 use novarocks_connector_api::connector::{
     ConnectorMetadataMaintenanceIoProfile, ConnectorTableRequest, ConnectorTableResolution,
@@ -39,7 +39,30 @@ use std::{
     task::{Context, Poll, ready},
 };
 
-type Call = Pin<Box<dyn Future<Output = Result<bool, ConnectorError>> + Send>>;
+use novarocks_connector_api::connector::ConnectorReplacementTarget;
+
+pub enum TableObservation {
+    Exists(bool),
+    Replace(ConnectorReplacementTarget),
+}
+
+impl TableObservation {
+    pub fn exists(&self) -> bool {
+        match self {
+            Self::Exists(exists) => *exists,
+            Self::Replace(target) => matches!(target, ConnectorReplacementTarget::Existing { .. }),
+        }
+    }
+
+    pub fn into_replacement(self) -> Option<ConnectorReplacementTarget> {
+        match self {
+            Self::Exists(_) => None,
+            Self::Replace(target) => Some(target),
+        }
+    }
+}
+
+type Call = Pin<Box<dyn Future<Output = Result<TableObservation, ConnectorError>> + Send>>;
 
 /// Observes one strict base-table existence request on the caller's exact
 /// retained generation and original Root.
@@ -50,9 +73,10 @@ pub struct TableExistsSource {
     profile: Option<ConnectorMetadataMaintenanceIoProfile>,
     io: Option<Arc<MetadataIoAdmission>>,
     completed_io: Option<Arc<MetadataIoAdmission>>,
+    replace: bool,
     bootstrapped: bool,
     call: Option<Call>,
-    outcome: Option<Result<bool, QueryServiceError>>,
+    outcome: Option<Result<TableObservation, QueryServiceError>>,
     progress_failure: Option<StatementError>,
     delivered: bool,
     in_foreign: bool,
@@ -80,6 +104,7 @@ impl TableExistsSource {
             profile: None,
             io: None,
             completed_io: None,
+            replace: false,
             bootstrapped: false,
             call: None,
             outcome: None,
@@ -88,6 +113,11 @@ impl TableExistsSource {
             in_foreign: false,
             health: None,
         })
+    }
+
+    pub fn for_replacement(mut self, replace: bool) -> Self {
+        self.replace = replace;
+        self
     }
 
     pub fn with_io_profile(mut self, profile: ConnectorMetadataMaintenanceIoProfile) -> Self {
@@ -169,8 +199,20 @@ impl TableExistsSource {
             ),
         };
         let pin = self.binding.planning().clone();
+        let replace = self.replace;
         Ok(Box::pin(async move {
-            pin.binding().metadata().table_exists_async(request).await
+            let metadata = pin.binding().metadata();
+            if replace {
+                metadata
+                    .replacement_target(request)
+                    .await
+                    .map(TableObservation::Replace)
+            } else {
+                metadata
+                    .table_exists_async(request)
+                    .await
+                    .map(TableObservation::Exists)
+            }
         }))
     }
 
@@ -178,7 +220,7 @@ impl TableExistsSource {
         &mut self,
         owner: &mut GovernedActionContext<'_>,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<bool, QueryServiceError>> {
+    ) -> Poll<Result<TableObservation, QueryServiceError>> {
         assert!(!self.delivered, "one original table existence result");
         if self.local_health_failure().is_some() {
             return Poll::Pending;

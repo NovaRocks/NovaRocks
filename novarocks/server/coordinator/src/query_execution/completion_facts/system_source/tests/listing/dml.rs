@@ -112,7 +112,7 @@ fn target() -> (ConnectorEncodedPayload, ConnectorWriteRecipeDraft) {
 }
 #[tokio::test]
 async fn original_insert_and_ctas_completion_install_system_snapshots_before_writer_lowering() {
-    for ctas in [false, true] {
+    for (ctas, skip) in [(false, true), (true, true), (false, false), (true, false)] {
         let connector = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
         let fixture = Fixture::new(&connector, ResultWindowClass::Internal).await;
         let source = fixture.source();
@@ -123,12 +123,13 @@ async fn original_insert_and_ctas_completion_install_system_snapshots_before_wri
         let policy = crate::application::test_constant_policy();
         let settings = SessionOptimizerSettings {
             enable_materialized_view_rewrite: Some(false),
+            skip_redundant_sort: Some(skip),
             ..Default::default()
         };
         let semantics = novarocks_sql::sql_mode::SqlSemanticSettings::default();
         let decimal = semantics.sql_mode().decimal_overflow_policy();
         let query = novarocks_sql_parser::parser::parse_query(
-            "SELECT table_name, table_type FROM system.information_schema.tables",
+            "SELECT table_name, table_type FROM system.information_schema.tables ORDER BY table_name",
         )
         .unwrap();
         let mut preparation = SqlDmlCatalogPreparation::try_new(
@@ -142,7 +143,8 @@ async fn original_insert_and_ctas_completion_install_system_snapshots_before_wri
             control.clone(),
             RootDistributionRequirement::Any,
         )
-        .unwrap();
+        .unwrap()
+        .with_root_use(SqlQueryRootUse::WriteSource);
         while !preparation.needs().is_empty() {
             let facts = catalog
                 .resolve_relations(preparation.needs())
@@ -164,7 +166,7 @@ async fn original_insert_and_ctas_completion_install_system_snapshots_before_wri
         );
         let ordinal = novarocks_connector_types::WriteTargetOrdinal::try_new(0).unwrap();
         let (mut completion, reads) = if ctas {
-            let source = compile_ctas_source(optimize).unwrap();
+            let source = compile_ctas_source(optimize, None, true).unwrap();
             begin_final_ctas_connector_write_plan(
                 &source,
                 sink(),
@@ -281,6 +283,14 @@ async fn original_insert_and_ctas_completion_install_system_snapshots_before_wri
                     novarocks_physical_plan::NodeKind::TableWriter { .. }
                 ))
         );
+        let sorts = candidate
+            .plan()
+            .fragments()
+            .values()
+            .flat_map(|fragment| fragment.nodes().values())
+            .filter(|node| matches!(node.kind, novarocks_physical_plan::NodeKind::Sort { .. }))
+            .count();
+        assert_eq!(sorts, usize::from(!skip), "ctas {ctas}, skip {skip}");
         let packages = novarocks_query::preparation::package_freeze::extract_checked_packages(
             &candidate,
             &BTreeMap::new(),

@@ -1,5 +1,5 @@
 ---
-id: ADR-0469
+id: ADR-0471
 title: "Read Task details from the original worker and split diagnostic periods"
 domain: [distributed-query-lifecycle, runtime-role]
 status: active

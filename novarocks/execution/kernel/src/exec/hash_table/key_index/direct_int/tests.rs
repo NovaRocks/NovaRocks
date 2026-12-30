@@ -15,7 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
+use super::{
+    super::bulk_read::{BulkMatch, IndexView},
+    *,
+};
 use crate::runtime::{
     layout_probe::LayoutProbe, tracked_state_allocator::expression_allocation_host,
 };
@@ -246,24 +249,23 @@ fn multiple_workers_preserve_signed_slot_order_null_class_duplicates_and_exact_r
     initialize(&store, &ports);
     mark(&store, &keys, &ports);
     assert_eq!(fill_ids(&store, &ports), 4);
-    let mut assignment =
-        AssignCursor::new(Arc::clone(&store), &keys, 0..keys.len(), &ports).unwrap();
-    while !assignment.advance(2, &ports).unwrap() {}
-    let assignment = assignment.finish().unwrap();
-    assert_eq!(assignment.start, 0);
-    assert_eq!(
-        assignment.matches(),
-        &[
-            KeyMatch::Found(KeyId(0)),
-            KeyMatch::Found(KeyId(4)),
-            KeyMatch::Found(KeyId(2)),
-            KeyMatch::Found(KeyId(0)),
-            KeyMatch::Found(KeyId(0)),
-            KeyMatch::Found(KeyId(3)),
-            KeyMatch::Found(KeyId(1)),
-            KeyMatch::Found(KeyId(4))
-        ]
-    );
+    let view = IndexView::direct(Arc::clone(&store), ports.owner, ports.control).unwrap();
+    let prepared =
+        PreparedKeyBatch::from_captured(&spec, &keys, ports.allocator.clone(), &|| Ok(())).unwrap();
+    let mut ids = Vec::new();
+    for range in [0..2, 2..4, 4..6, 6..keys.len()] {
+        let found = view
+            .probe_range(&prepared, None, range, ports.owner, ports.control)
+            .unwrap();
+        for found in found.matches() {
+            let BulkMatch::Found(key) = found else {
+                panic!("every build row has a class");
+            };
+            assert_eq!(key.partition(), 0);
+            ids.push(key.id().index());
+        }
+    }
+    assert_eq!(ids, [0, 4, 2, 0, 0, 3, 1, 4]);
     let mut representatives = Vec::new();
     for shard in 0..store.geometry().shard_count() {
         for array in store.representatives(shard).unwrap().arrays() {
@@ -329,15 +331,6 @@ fn presence_only_has_no_slot_ids_representative_columns_or_assignment_and_keeps_
         assert!(shard.representatives.get().is_none());
     }
     assert!(store.null_representative.get().is_none());
-    assert_invariant(
-        &error(AssignCursor::new(
-            Arc::clone(&store),
-            &keys,
-            0..keys.len(),
-            &ports,
-        )),
-        ValueViolation::Layout,
-    );
 }
 
 #[test]

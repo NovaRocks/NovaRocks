@@ -74,19 +74,29 @@ pub async fn prepare_query_as_iceberg_write_with_write_session_async(
     )?;
     let cpu = crate::execution::planning_cpu::WritePlanningCpu::new(state, execution)?;
     let parameters = execution.prepared_parameters().cloned();
+    let root_use = if insert_source {
+        novarocks_sql::compiler::SqlQueryRootUse::WriteSource
+    } else {
+        novarocks_sql::compiler::SqlQueryRootUse::Result
+    };
     let (bound, sink) = cpu
         .bind(
             state,
             execution,
             &table_bindings,
             connector_source,
-            novarocks_sql::compiler::SqlSessionContext {
-                sql_semantics: execution.sql_semantics().clone(),
-                current_catalog: current_catalog.map(str::to_string),
-                current_database: current_database.to_string(),
-                optimizer_settings: execution.optimizer_settings().clone(),
+            crate::execution::planning_cpu::WriteSourceCompilation {
+                session: novarocks_sql::compiler::SqlSessionContext {
+                    sql_semantics: execution.sql_semantics().clone(),
+                    current_catalog: current_catalog.map(str::to_string),
+                    current_database: current_database.to_string(),
+                    optimizer_settings: execution.optimizer_settings().clone(),
+                },
+                intent: novarocks_sql::compiler::SqlCompileIntent::IcebergWrite {
+                    root_distribution,
+                },
+                root_use,
             },
-            novarocks_sql::compiler::SqlCompileIntent::IcebergWrite { root_distribution },
             false,
             move |_| {
                 let query = (*query).clone();

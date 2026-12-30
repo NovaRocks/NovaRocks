@@ -61,7 +61,7 @@ system_base
 -- query 21
 -- types	bigint
 n
-2
+3
 
 -- query 22
 -- types	varchar	varchar	boolean
@@ -73,4 +73,4 @@ table_listing	UNKNOWN	true
 -- query 25
 -- types	bigint
 n
-3
+4

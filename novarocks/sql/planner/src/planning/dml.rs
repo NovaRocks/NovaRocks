@@ -1038,10 +1038,15 @@ pub struct DmlSourceColumn {
 }
 
 impl DmlSourceColumn {
-    /// Bind byte and temporal values to the connector's complete writer declaration.
+    /// Bind values requiring conversion to the staged writer declaration.
     pub fn uses_connector_write_projection(&self) -> bool {
         fn needs_projection(value: &novarocks_scalar_types::ValueTypeRef) -> bool {
-            value.temporal().is_some()
+            matches!(
+                value.kind(),
+                novarocks_scalar_types::ValueKind::Scalar(
+                    arrow::datatypes::DataType::Int8 | arrow::datatypes::DataType::Int16
+                )
+            ) || value.temporal().is_some()
                 || value.kind().ordinary_byte_execution_layout().is_some()
                 || (0..value.child_count())
                     .any(|index| value.child_type_at(index).is_some_and(needs_projection))
@@ -1080,9 +1085,11 @@ impl DmlCtasSourcePlan {
 /// optimized, but no distributed sink is selected until the application has
 /// completed target admission.
 pub fn compile_ctas_source(
-    request: crate::compiler::SqlOptimizeRequest<'_>,
+    mut request: crate::compiler::SqlOptimizeRequest<'_>,
+    aliases: Option<&[String]>,
+    with_data: bool,
 ) -> Result<DmlCtasSourcePlan, crate::compiler::SqlCompileError> {
-    let output_names = request.definition_column_names()?.into_boxed_slice();
+    let output_names = request.prepare_ctas(aliases, with_data)?.into_boxed_slice();
     let constant_policy = request.constant_policy();
     let semantic_settings = request.semantic_settings().clone();
     let compiled = crate::compiler::SqlCompiler::optimize(request)?

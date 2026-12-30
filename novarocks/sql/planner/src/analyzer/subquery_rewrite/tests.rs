@@ -295,6 +295,7 @@ fn value_form_marker_query_uses_scalar_aggregate_not_limit() {
             predicate_apply_specs: (Vec::new()).into(),
         }),
         order_by: Vec::new(),
+        redundant_order_by: false,
         limit: None,
         offset: None,
         output_columns: vec![OutputColumn {

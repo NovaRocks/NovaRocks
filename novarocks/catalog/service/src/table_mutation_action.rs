@@ -126,6 +126,19 @@ pub(crate) struct PreparedTableMutationInput {
     execute_request: ConnectorCatalogMutationRequest,
 }
 impl PreparedTableMutationInput {
+    fn requires_guard(&self) -> bool {
+        matches!(
+            &self.original_request.operation,
+            ConnectorCatalogMutationOperation::SetTableProperties { .. }
+                | ConnectorCatalogMutationOperation::CreateTable {
+                    replacement: Some(
+                        novarocks_connector_api::connector::ConnectorReplacementTarget::Existing { .. }
+                    ),
+                    ..
+                }
+        )
+    }
+
     pub(crate) fn try_new(
         binding: CatalogTablePropertyBinding,
         original_request: ConnectorCatalogMutationRequest,
@@ -402,6 +415,16 @@ impl Source {
             })
     }
     fn effect(&self) -> Option<Effect> {
+        let initial = self
+            .execute
+            .receiving
+            .observation()
+            .initial_create()
+            .is_some()
+            .then_some(Effect::KnownCommitted);
+        Effect::combine(initial, self.publication_effect())
+    }
+    fn publication_effect(&self) -> Option<Effect> {
         if self.execute.applied() || self.reconcile.applied() {
             return Some(Effect::KnownCommitted);
         }
@@ -843,11 +866,7 @@ pub(crate) fn prepare(
     runtime: tokio::runtime::Handle,
     mv_guard: &AlterTableMvGuard,
 ) -> Result<Box<dyn GovernedStatementAction>, CommandError> {
-    let guard = matches!(
-        &prepared.original_request.operation,
-        ConnectorCatalogMutationOperation::SetTableProperties { .. }
-    )
-    .then(|| mv_guard.clone());
+    let guard = prepared.requires_guard().then(|| mv_guard.clone());
     prepare_owned(
         prepared,
         continued_io,
@@ -896,10 +915,7 @@ fn prepare_mutation_owned(
     cancellation: QueryCancellationView,
     alter_guard: Option<AlterTableMvGuard>,
 ) -> Result<Action, CommandError> {
-    let requires_guard = matches!(
-        &prepared.original_request.operation,
-        ConnectorCatalogMutationOperation::SetTableProperties { .. }
-    );
+    let requires_guard = prepared.requires_guard();
     if requires_guard != alter_guard.is_some() {
         return Err(work_command(StatementError::Conflict));
     }
@@ -1016,6 +1032,7 @@ mod recovery_tests {
                     }
                 } else {
                     ConnectorCatalogMutationOperation::CreateTable {
+                        replacement: None,
                         table: ConnectorTableIdentity {
                             catalog_name: self.descriptor.catalog_name.clone(),
                             namespace: Arc::from("db"),

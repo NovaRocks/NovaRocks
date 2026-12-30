@@ -342,6 +342,10 @@ impl Host {
     }
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "One value lives in each driver and keeps its claimed key task inline."
+)]
 enum State {
     Capture {
         writer: Option<CaptureBuilder>,

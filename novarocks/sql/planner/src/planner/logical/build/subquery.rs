@@ -15,7 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::analysis::cte::CTERegistry;
 use crate::analysis::*;
 use crate::column_id::ColumnRefFactory;
 use crate::common::ApplyKind;
@@ -25,7 +24,7 @@ use crate::planner::payload::PlanProjectNode;
 use novarocks_scalar_types::PureCompileControl;
 
 use super::output::plan_output_columns;
-use super::query::plan_scoped_query;
+use super::query::{LogicalQueryContext, plan_scoped_query};
 
 fn append_mark_projection(
     input: LogicalPlanNode,
@@ -146,7 +145,7 @@ pub(super) fn wrap_scalar_applies(
     specs: &mut Vec<ApplyScalarSpec>,
     predicate_specs: &mut Vec<ApplyPredicateSpec>,
     clause: ApplyClause,
-    cte_registry: &CTERegistry,
+    context: LogicalQueryContext<'_>,
     factory: &mut ColumnRefFactory,
     control: &dyn PureCompileControl,
 ) -> Result<LogicalPlanNode, SqlCompileError> {
@@ -166,16 +165,10 @@ pub(super) fn wrap_scalar_applies(
                     predicate.clause == clause && predicate.subquery_id < spec.subquery_id
                 })
                 .collect();
-            current = wrap_predicate_applies(
-                current,
-                &mut preceding,
-                clause,
-                cte_registry,
-                factory,
-                control,
-            )?;
+            current =
+                wrap_predicate_applies(current, &mut preceding, clause, context, factory, control)?;
         }
-        let right = plan_scoped_query(spec.inner, cte_registry, factory, control)?;
+        let right = plan_scoped_query(spec.inner, context, factory, control)?;
 
         if let Some(mark) = spec.relation_mark {
             let probe = spec
@@ -313,7 +306,7 @@ pub(super) fn wrap_predicate_applies(
     input: LogicalPlanNode,
     specs: &mut Vec<ApplyPredicateSpec>,
     clause: ApplyClause,
-    cte_registry: &CTERegistry,
+    context: LogicalQueryContext<'_>,
     factory: &mut ColumnRefFactory,
     control: &dyn PureCompileControl,
 ) -> Result<LogicalPlanNode, SqlCompileError> {
@@ -326,7 +319,7 @@ pub(super) fn wrap_predicate_applies(
             remaining.push(spec);
             continue;
         }
-        let right = plan_scoped_query(spec.inner, cte_registry, factory, control)?;
+        let right = plan_scoped_query(spec.inner, context, factory, control)?;
         let inner_output_column_id = plan_output_columns(&right)?
             .first()
             .map(|c| c.column_id)

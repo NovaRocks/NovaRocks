@@ -765,6 +765,17 @@ async fn prepare(
         }
     }
     let mut prefix = prefix.clone();
+    if let super::model::CommitProtocol::Append { schema, .. } = protocol {
+        super::append_schema::validate(schema, metadata, None)
+            .map_err(|message| validation_failure(protocol.operation(), message))?;
+        // Fence this round's interpretation, allowing a compatible evolution
+        // between the original write and the next attempt.
+        prefix
+            .requirements
+            .push(crate::iceberg::TableRequirement::CurrentSchemaIdMatch {
+                current_schema_id: metadata.current_schema_id(),
+            });
+    }
     if let Some(writer) = intent.protocol().writer_schema_spec() {
         for requirement in writer.requirements() {
             requirement

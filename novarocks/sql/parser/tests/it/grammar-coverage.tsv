@@ -26,15 +26,15 @@ optional	statement	7		1	DROP SCHEMA IF EXISTS lake.ns RESTRICT	supported	accept	
 optional	statement	7		2	DROP SCHEMA IF EXISTS lake.ns RESTRICT	supported	accept	reviewed-grammar-path	none
 alternative	statement	7	dropSchema	0	DROP SCHEMA IF EXISTS lake.ns RESTRICT	supported	accept	reviewed-grammar-path	none
 alternative	statement	8	renameSchema	0	ALTER SCHEMA lake.ns RENAME TO next_ns	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	statement	9		1	CREATE OR REPLACE TABLE lake.ns.dst AS SELECT CAST(1 AS bigint) AS id	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	statement	9		1	CREATE OR REPLACE TABLE lake.ns.dst AS SELECT CAST(1 AS bigint) AS id	supported	accept	reviewed-grammar-path	none
 optional	statement	9		2	CREATE TABLE IF NOT EXISTS lake.ns.dst AS SELECT CAST(1 AS bigint) AS id	supported	accept	reviewed-grammar-path	none
-optional	statement	9		3	CREATE TABLE lake.ns.dst (renamed_id) AS SELECT CAST(1 AS bigint) AS id	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	statement	9		3	CREATE TABLE lake.ns.dst (renamed_id) AS SELECT CAST(1 AS bigint) AS id	supported	accept	reviewed-grammar-path	none
 optional	statement	9		4	CREATE TABLE lake.ns.dst COMMENT 'note' AS SELECT CAST(1 AS bigint) AS id	supported	accept	reviewed-grammar-path	none
 optional	statement	9		5	CREATE TABLE lake.ns.dst WITH (format_version = 3) AS SELECT CAST(1 AS bigint) AS id	supported	accept	reviewed-grammar-path	none
-optional	statement	9		6	CREATE TABLE lake.ns.dst AS SELECT CAST(1 AS bigint) AS id WITH NO DATA	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	statement	9		6	CREATE TABLE lake.ns.dst AS SELECT CAST(1 AS bigint) AS id WITH NO DATA	supported	accept	reviewed-grammar-path	none
 optional	statement	9		7	CREATE TABLE lake.ns.dst AS SELECT CAST(1 AS bigint) AS id WITH DATA	supported	accept	reviewed-grammar-path	none
 alternative	statement	9	createTableAsSelect	0	CREATE TABLE lake.ns.dst AS SELECT CAST(1 AS bigint) AS id	supported	accept	reviewed-grammar-path	none
-optional	statement	10		1	CREATE OR REPLACE TABLE lake.ns.t (id bigint)	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	statement	10		1	CREATE OR REPLACE TABLE lake.ns.t (id bigint)	supported	accept	reviewed-grammar-path	none
 optional	statement	10		2	CREATE TABLE IF NOT EXISTS lake.ns.t (id bigint)	supported	accept	reviewed-grammar-path	none
 optional	statement	10		3	CREATE TABLE lake.ns.t (id bigint, k bigint)	supported	accept	reviewed-grammar-path	none
 optional	statement	10		4	CREATE TABLE lake.ns.t (id bigint) COMMENT 'note'	supported	accept	reviewed-grammar-path	none
@@ -55,23 +55,23 @@ alternative	statement	17	commentMaterializedView	0	COMMENT ON MATERIALIZED VIEW 
 alternative	statement	18	commentColumn	0	COMMENT ON COLUMN lake.ns.t.id IS 'note'	supported	accept	reviewed-grammar-path	none
 optional	statement	19		1	ALTER TABLE IF EXISTS lake.ns.t RENAME TO lake.ns.renamed	supported	accept	reviewed-grammar-path	none
 alternative	statement	19	renameTable	0	ALTER TABLE IF EXISTS lake.ns.t RENAME TO lake.ns.renamed	supported	accept	reviewed-grammar-path	none
-optional	statement	20		1	ALTER TABLE IF EXISTS lake.ns.t ADD COLUMN added bigint	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	statement	20		2	ALTER TABLE lake.ns.t ADD COLUMN IF NOT EXISTS added bigint	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	statement	20		1	ALTER TABLE IF EXISTS lake.ns.t ADD COLUMN added bigint	supported	accept	reviewed-grammar-path	none
+optional	statement	20		2	ALTER TABLE lake.ns.t ADD COLUMN IF NOT EXISTS added bigint	supported	accept	reviewed-grammar-path	none
 optional	statement	20		3	ALTER TABLE lake.ns.t ADD COLUMN added bigint FIRST	supported	accept	reviewed-grammar-path	none
 alternative	statement	20	addColumn	0	ALTER TABLE lake.ns.t ADD COLUMN added bigint	supported	accept	reviewed-grammar-path	none
-optional	statement	21		1	ALTER TABLE IF EXISTS lake.ns.t RENAME COLUMN id TO id2	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	statement	21		2	ALTER TABLE lake.ns.t RENAME COLUMN IF EXISTS id TO id2	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	statement	21		1	ALTER TABLE IF EXISTS lake.ns.t RENAME COLUMN id TO id2	supported	accept	reviewed-grammar-path	none
+optional	statement	21		2	ALTER TABLE lake.ns.t RENAME COLUMN IF EXISTS id TO id2	supported	accept	reviewed-grammar-path	none
 alternative	statement	21	renameColumn	0	ALTER TABLE lake.ns.t RENAME COLUMN id TO id2	supported	accept	reviewed-grammar-path	none
-optional	statement	22		1	ALTER TABLE IF EXISTS lake.ns.t DROP COLUMN id	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	statement	22		2	ALTER TABLE lake.ns.t DROP COLUMN IF EXISTS id	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	statement	22		1	ALTER TABLE IF EXISTS lake.ns.t DROP COLUMN id	supported	accept	reviewed-grammar-path	none
+optional	statement	22		2	ALTER TABLE lake.ns.t DROP COLUMN IF EXISTS id	supported	accept	reviewed-grammar-path	none
 alternative	statement	22	dropColumn	0	ALTER TABLE lake.ns.t DROP COLUMN id	supported	accept	reviewed-grammar-path	none
 optional	statement	23		1	ALTER TABLE IF EXISTS lake.ns.t ALTER COLUMN id SET DEFAULT 1	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	23	setDefaultValue	0	ALTER TABLE IF EXISTS lake.ns.t ALTER COLUMN id SET DEFAULT 1	parsed-not-supported	accept	reviewed-grammar-path	none
 optional	statement	24		1	ALTER TABLE IF EXISTS lake.ns.t ALTER COLUMN id DROP DEFAULT	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	24	dropDefaultValue	0	ALTER TABLE IF EXISTS lake.ns.t ALTER COLUMN id DROP DEFAULT	parsed-not-supported	accept	reviewed-grammar-path	none
-optional	statement	25		1	ALTER TABLE IF EXISTS lake.ns.t ALTER COLUMN id SET DATA TYPE bigint	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	statement	25		1	ALTER TABLE IF EXISTS lake.ns.t ALTER COLUMN id SET DATA TYPE bigint	supported	accept	reviewed-grammar-path	none
 alternative	statement	25	setColumnType	0	ALTER TABLE lake.ns.t ALTER COLUMN id SET DATA TYPE bigint	supported	accept	reviewed-grammar-path	none
-optional	statement	26		1	ALTER TABLE IF EXISTS lake.ns.t ALTER COLUMN id DROP NOT NULL	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	statement	26		1	ALTER TABLE IF EXISTS lake.ns.t ALTER COLUMN id DROP NOT NULL	supported	accept	reviewed-grammar-path	none
 alternative	statement	26	dropNotNullConstraint	0	ALTER TABLE lake.ns.t ALTER COLUMN id DROP NOT NULL	supported	accept	reviewed-grammar-path	none
 alternative	statement	27	setTableProperties	0	ALTER TABLE lake.ns.t SET PROPERTIES format = DEFAULT	supported	accept	reviewed-grammar-path	none
 optional	statement	28		1	ALTER TABLE lake.ns.t EXECUTE expire_snapshots(retention_threshold => '7d', retain_last => 2)	supported	accept	reviewed-grammar-path	none
@@ -388,11 +388,11 @@ optional	patternRecognition	1		15	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ 
 alternative	patternRecognition	1		0	SELECT * FROM x	supported	accept	reviewed-grammar-path	none
 alternative	measureDefinition	1		0	VALUES x OVER ( MEASURES ? AS x ROWS CURRENT ROW )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	rowsPerMatch	1		0	SELECT * FROM x MATCH_RECOGNIZE ( ONE ROW PER MATCH PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
-optional	rowsPerMatch	2		1	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH OMIT EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	rowsPerMatch	2		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	emptyMatchHandling	1		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH SHOW EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	emptyMatchHandling	2		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH OMIT EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	emptyMatchHandling	3		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN ( $ ) DEFINE x AS ? )	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	rowsPerMatch	2		1	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH OMIT EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
+alternative	rowsPerMatch	2		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
+alternative	emptyMatchHandling	1		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH SHOW EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
+alternative	emptyMatchHandling	2		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH OMIT EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
+alternative	emptyMatchHandling	3		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN ( $ ) DEFINE x AS ? )	supported	accept	reviewed-grammar-path	none
 alternative	skipTo	1		0	VALUES x OVER ( ROWS CURRENT ROW AFTER MATCH SKIP TO NEXT ROW )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	skipTo	2		0	VALUES x OVER ( ROWS CURRENT ROW AFTER MATCH SKIP PAST LAST ROW )	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	skipTo	3		0	VALUES x OVER ( ROWS CURRENT ROW AFTER MATCH SKIP TO FIRST x )	parsed-not-supported	accept	reviewed-grammar-path	none
@@ -1844,15 +1844,15 @@ alternative	statement	6		g3.b1	CREATE SCHEMA lake.ns WITH (location = 's3://ware
 alternative	statement	7		g1.b1	DROP SCHEMA IF EXISTS lake.ns RESTRICT	supported	accept	reviewed-grammar-path	none
 alternative	statement	7		g2.b1	DROP SCHEMA lake.ns CASCADE	supported	accept	reviewed-grammar-path	none
 alternative	statement	7		g2.b2	DROP SCHEMA IF EXISTS lake.ns RESTRICT	supported	accept	reviewed-grammar-path	none
-alternative	statement	9		g1.b1	CREATE OR REPLACE TABLE lake.ns.dst AS SELECT CAST(1 AS bigint) AS id	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	statement	9		g1.b1	CREATE OR REPLACE TABLE lake.ns.dst AS SELECT CAST(1 AS bigint) AS id	supported	accept	reviewed-grammar-path	none
 alternative	statement	9		g2.b1	CREATE TABLE IF NOT EXISTS lake.ns.dst AS SELECT CAST(1 AS bigint) AS id	supported	accept	reviewed-grammar-path	none
 alternative	statement	9		g3.b1	CREATE TABLE lake.ns.dst COMMENT 'note' AS SELECT CAST(1 AS bigint) AS id	supported	accept	reviewed-grammar-path	none
 alternative	statement	9		g4.b1	CREATE TABLE lake.ns.dst WITH (format_version = 3) AS SELECT CAST(1 AS bigint) AS id	supported	accept	reviewed-grammar-path	none
 alternative	statement	9		g5.b1	CREATE TABLE lake.ns.dst AS SELECT CAST(1 AS bigint) AS id	supported	accept	reviewed-grammar-path	none
 alternative	statement	9		g5.b2	CREATE TABLE lake.ns.dst AS (SELECT CAST(1 AS bigint) AS id)	supported	accept	reviewed-grammar-path	none
-alternative	statement	9		g6.b1.g1.b1	CREATE TABLE lake.ns.dst AS SELECT CAST(1 AS bigint) AS id WITH NO DATA	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	statement	9		g6.b1.g1.b1	CREATE TABLE lake.ns.dst AS SELECT CAST(1 AS bigint) AS id WITH NO DATA	supported	accept	reviewed-grammar-path	none
 alternative	statement	9		g6.b1	CREATE TABLE lake.ns.dst AS SELECT CAST(1 AS bigint) AS id WITH DATA	supported	accept	reviewed-grammar-path	none
-alternative	statement	10		g1.b1	CREATE OR REPLACE TABLE lake.ns.t (id bigint)	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	statement	10		g1.b1	CREATE OR REPLACE TABLE lake.ns.t (id bigint)	supported	accept	reviewed-grammar-path	none
 alternative	statement	10		g2.b1	CREATE TABLE IF NOT EXISTS lake.ns.t (id bigint)	supported	accept	reviewed-grammar-path	none
 alternative	statement	10		g3.b1	CREATE TABLE lake.ns.t (id bigint, k bigint)	supported	accept	reviewed-grammar-path	none
 alternative	statement	10		g4.b1	CREATE TABLE lake.ns.t (id bigint) COMMENT 'note'	supported	accept	reviewed-grammar-path	none
@@ -1870,19 +1870,19 @@ alternative	statement	17		g1.b2	COMMENT ON MATERIALIZED VIEW lake.ns.mv IS NULL	
 alternative	statement	18		g1.b1	COMMENT ON COLUMN lake.ns.t.id IS 'note'	supported	accept	reviewed-grammar-path	none
 alternative	statement	18		g1.b2	COMMENT ON COLUMN lake.ns.t.id IS NULL	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	19		g1.b1	ALTER TABLE IF EXISTS lake.ns.t RENAME TO lake.ns.renamed	supported	accept	reviewed-grammar-path	none
-alternative	statement	20		g1.b1	ALTER TABLE IF EXISTS lake.ns.t ADD COLUMN added bigint	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	statement	20		g2.b1	ALTER TABLE lake.ns.t ADD COLUMN IF NOT EXISTS added bigint	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	statement	20		g1.b1	ALTER TABLE IF EXISTS lake.ns.t ADD COLUMN added bigint	supported	accept	reviewed-grammar-path	none
+alternative	statement	20		g2.b1	ALTER TABLE lake.ns.t ADD COLUMN IF NOT EXISTS added bigint	supported	accept	reviewed-grammar-path	none
 alternative	statement	20		g3.b1	ALTER TABLE lake.ns.t ADD COLUMN added bigint FIRST	supported	accept	reviewed-grammar-path	none
 alternative	statement	20		g3.b2	ALTER TABLE lake.ns.t ADD COLUMN added bigint LAST	supported	accept	reviewed-grammar-path	none
 alternative	statement	20		g3.b3	ALTER TABLE lake.ns.t ADD COLUMN added bigint AFTER id	supported	accept	reviewed-grammar-path	none
-alternative	statement	21		g1.b1	ALTER TABLE IF EXISTS lake.ns.t RENAME COLUMN id TO id2	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	statement	21		g2.b1	ALTER TABLE lake.ns.t RENAME COLUMN IF EXISTS id TO id2	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	statement	22		g1.b1	ALTER TABLE IF EXISTS lake.ns.t DROP COLUMN id	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	statement	22		g2.b1	ALTER TABLE lake.ns.t DROP COLUMN IF EXISTS id	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	statement	21		g1.b1	ALTER TABLE IF EXISTS lake.ns.t RENAME COLUMN id TO id2	supported	accept	reviewed-grammar-path	none
+alternative	statement	21		g2.b1	ALTER TABLE lake.ns.t RENAME COLUMN IF EXISTS id TO id2	supported	accept	reviewed-grammar-path	none
+alternative	statement	22		g1.b1	ALTER TABLE IF EXISTS lake.ns.t DROP COLUMN id	supported	accept	reviewed-grammar-path	none
+alternative	statement	22		g2.b1	ALTER TABLE lake.ns.t DROP COLUMN IF EXISTS id	supported	accept	reviewed-grammar-path	none
 alternative	statement	23		g1.b1	ALTER TABLE IF EXISTS lake.ns.t ALTER COLUMN id SET DEFAULT 1	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	24		g1.b1	ALTER TABLE IF EXISTS lake.ns.t ALTER COLUMN id DROP DEFAULT	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	statement	25		g1.b1	ALTER TABLE IF EXISTS lake.ns.t ALTER COLUMN id SET DATA TYPE bigint	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	statement	26		g1.b1	ALTER TABLE IF EXISTS lake.ns.t ALTER COLUMN id DROP NOT NULL	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	statement	25		g1.b1	ALTER TABLE IF EXISTS lake.ns.t ALTER COLUMN id SET DATA TYPE bigint	supported	accept	reviewed-grammar-path	none
+alternative	statement	26		g1.b1	ALTER TABLE IF EXISTS lake.ns.t ALTER COLUMN id DROP NOT NULL	supported	accept	reviewed-grammar-path	none
 alternative	statement	28		g1.b1.g1.b1.g1.b1	ALTER TABLE lake.ns.t EXECUTE expire_snapshots(retention_threshold => '7d', retain_last => 2)	supported	accept	reviewed-grammar-path	none
 alternative	statement	28		g1.b1.g1.b1	ALTER TABLE lake.ns.t EXECUTE expire_snapshots(retain_last => 2)	supported	accept	reviewed-grammar-path	none
 alternative	statement	28		g1.b1	ALTER TABLE lake.ns.t EXECUTE optimize_manifests()	supported	accept	reviewed-grammar-path	none
@@ -2006,7 +2006,7 @@ alternative	columnDefinition	1		g1.b1	CREATE TABLE lake.ns.t (id bigint DEFAULT 
 alternative	columnDefinition	1		g2.b1	CREATE TABLE lake.ns.t (id bigint NOT NULL)	supported	accept	reviewed-grammar-path	none
 alternative	columnDefinition	1		g3.b1	CREATE TABLE lake.ns.t (id bigint COMMENT 'note')	supported	accept	reviewed-grammar-path	none
 alternative	columnDefinition	1		g4.b1	CREATE TABLE lake.ns.t (id bigint WITH (example_option = 1))	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	likeClause	1		g1.b1.g1.b1	CREATE TABLE lake.ns.t (LIKE lake.ns.source_table INCLUDING PROPERTIES)	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	likeClause	1		g1.b1.g1.b1	CREATE TABLE lake.ns.t (LIKE lake.ns.source_table INCLUDING PROPERTIES)	supported	accept	reviewed-grammar-path	none
 alternative	likeClause	1		g1.b1.g1.b2	CREATE TABLE lake.ns.t (LIKE lake.ns.source_table EXCLUDING PROPERTIES)	supported	accept	reviewed-grammar-path	none
 alternative	likeClause	1		g1.b1	CREATE TABLE lake.ns.t (LIKE lake.ns.source_table EXCLUDING PROPERTIES)	supported	accept	reviewed-grammar-path	none
 alternative	propertyAssignments	1		g1.b1	CREATE TABLE lake.ns.t (id bigint) WITH (format = 'PARQUET', format_version = 3)	supported	accept	reviewed-grammar-path	none

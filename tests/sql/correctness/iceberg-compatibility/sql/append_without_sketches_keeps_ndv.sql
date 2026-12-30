@@ -32,7 +32,7 @@ INSERT INTO ice_rest_add_files.${case_db}.append_ndv_${uuid0} VALUES 4, 5;
 SET SESSION ice_rest_add_files.collect_extended_statistics_on_write = true;
 
 -- query 3
--- @result_contains=SKETCHES 1:id=3 2:-
+-- @result_contains=SKETCHES 1:- 2:id=3 3:-
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' '${case_db}' 'append_ndv_${uuid0}' sketches
 
 -- query 4

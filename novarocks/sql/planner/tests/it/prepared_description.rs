@@ -159,8 +159,21 @@ fn ctas_description_checks_original_definition_names_before_presentation() {
             &session,
             crate::fixtures::without_builtins().metadata(),
             novarocks_sql_testkit::sql_fixture_constant_policy(),
+            None,
         )
     };
+    let (preparation, parameters, session) = capture("SELECT CAST(? AS BIGINT), x FROM t").unwrap();
+    let described = preparation
+        .describe_ctas_source(
+            &parameters,
+            &session,
+            crate::fixtures::without_builtins().metadata(),
+            novarocks_sql_testkit::sql_fixture_constant_policy(),
+            Some(&["renamed".into(), "second".into()]),
+        )
+        .unwrap();
+    assert_eq!(described.columns[0].display_name(), "renamed");
+    assert_eq!(described.columns[1].display_name(), "second");
     let described = describe_ctas("SELECT CAST(? AS BIGINT) AS id, x FROM t").unwrap();
     assert_eq!(described.parameters[0].data_type(), &DataType::Null);
     assert_eq!(described.columns[0].display_name(), "id");

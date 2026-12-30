@@ -379,6 +379,7 @@ pub enum ConnectorCatalogMutationOperation {
         cascade: bool,
     },
     CreateTable {
+        replacement: Option<super::ConnectorReplacementTarget>,
         table: ConnectorTableIdentity,
         columns: Vec<ConnectorColumnDefinition>,
         comment: Option<Arc<str>>,
@@ -424,6 +425,7 @@ pub enum ConnectorCatalogMutationOperation {
     MaterializedView(ConnectorMaterializedViewMutation),
     AlterSchema {
         table: ConnectorTableIdentity,
+        column_condition: novarocks_connector_types::ColumnCondition,
         changes: Vec<ConnectorSchemaChange>,
     },
     /// User-supplied declared properties evaluated for this table generation.
@@ -1303,6 +1305,7 @@ struct CatalogMutationReceivingState {
     raw: Option<Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError>>,
     validation: Option<Result<(), ConnectorError>>,
     applied_receipt: Option<ConnectorCatalogMutationReceipt>,
+    initial_create: Option<ConnectorCatalogMutationReceipt>,
     needed_committed: Option<ConnectorCatalogMutationNeededCommitted>,
     needed_validation: Option<Result<(), ConnectorError>>,
     original_owner: Option<ConnectorProcessLocalPayload>,
@@ -1366,6 +1369,10 @@ impl ConnectorCatalogMutationObservation<'_> {
     /// An original Applied fact, independent of necessary finalization and exit.
     pub fn applied_receipt(&self) -> Option<&ConnectorCatalogMutationReceipt> {
         self.state.applied_receipt.as_ref()
+    }
+    /// The service created the table before the original append was attempted.
+    pub fn initial_create(&self) -> Option<&ConnectorCatalogMutationReceipt> {
+        self.state.initial_create.as_ref()
     }
     /// Necessary business facts do not certify cleanup or actual child exit.
     pub fn needed_committed(&self) -> Option<&ConnectorCatalogMutationNeededCommitted> {
@@ -1562,6 +1569,23 @@ impl ConnectorCatalogMutationReceiving {
         &self,
         receipt: &ConnectorCatalogMutationReceipt,
     ) -> Result<(), ConnectorError> {
+        self.record_applied(receipt, false)
+    }
+
+    /// A successful create is visible independently of the subsequent append.
+    /// In particular it cannot certify that the append succeeded.
+    pub fn record_initial_create(
+        &self,
+        receipt: &ConnectorCatalogMutationReceipt,
+    ) -> Result<(), ConnectorError> {
+        self.record_applied(receipt, true)
+    }
+
+    fn record_applied(
+        &self,
+        receipt: &ConnectorCatalogMutationReceipt,
+        initial_create: bool,
+    ) -> Result<(), ConnectorError> {
         let mut state = self
             .state
             .lock()
@@ -1585,7 +1609,18 @@ impl ConnectorCatalogMutationReceiving {
                 "catalog mutation Applied receipt precedes Connector invocation",
             ));
         }
-        if let Some(original) = &state.applied_receipt {
+        let slot = if initial_create {
+            if request.operation_kind != "create-table" {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::InvalidRequest,
+                    "Initial create requires a table creation request",
+                ));
+            }
+            &mut state.initial_create
+        } else {
+            &mut state.applied_receipt
+        };
+        if let Some(original) = slot.as_ref() {
             if original != receipt {
                 return Err(ConnectorError::new(
                     ConnectorErrorKind::InvalidRequest,
@@ -1593,7 +1628,7 @@ impl ConnectorCatalogMutationReceiving {
                 ));
             }
         } else {
-            state.applied_receipt = Some(receipt.clone());
+            *slot = Some(receipt.clone());
         }
         Ok(())
     }

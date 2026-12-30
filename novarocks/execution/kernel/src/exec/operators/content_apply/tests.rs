@@ -22,8 +22,8 @@ use crate::{
     exec::{
         chunk::typed_fixture,
         hash_table::key_index::{
-            BulkBuildGraph, BulkClaim, BulkDomain, BulkInput, CaptureWork, CompleteInput,
-            EvaluatedPage, IndexPurpose,
+            BulkBuildGraph, BulkClaim, BulkDomain, BulkInput, BulkMatch, CaptureWork,
+            CompleteInput, EvaluatedPage, IndexPurpose,
         },
         pipeline::{
             driver_step::{DriverTurn, WorkPages},
@@ -156,7 +156,7 @@ fn build_index(arrays: &[ArrayRef], events: Vec<i8>, work: &BulkWork<'_>) -> Con
     )
     .unwrap();
     let positions = NonZeroUsize::new(2).unwrap();
-    let graph = BulkBuildGraph::begin(complete, positions, positions, work).unwrap();
+    let graph = BulkBuildGraph::begin(complete, positions, work).unwrap();
     while let BulkClaim::Step(mut step) = graph.claim(work).unwrap() {
         while !step.advance(17, work).unwrap().is_done() {}
         let mut complete = step.finish().unwrap();
@@ -285,6 +285,54 @@ fn net_weights_drive_distinct_location_selection_and_tail_counts() {
         (3, 2, 1)
     );
     assert_ne!(counts.fingerprint(), 0);
+}
+
+#[test]
+fn weights_follow_their_own_rows_when_keys_are_grouped_by_partition() {
+    let (owner, tracker) = work_owner();
+    let work = ports(owner.as_ref(), tracker);
+    // Interleaved keys too far apart for direct integer storage. Even keys are
+    // inserted four times and odd keys are deleted four times.
+    let key = |key: i64| key * 1_000_003_000;
+    let index = build_index(
+        &[Arc::new(Int64Array::from_iter_values(
+            (0..64).map(|row| key(row % 16)),
+        ))],
+        (0..64)
+            .map(|row| if row % 2 == 0 { 1 } else { -1 })
+            .collect(),
+        &work,
+    );
+    let values = |arrays: &[ArrayRef]| {
+        arrays[0]
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .values()
+            .to_vec()
+    };
+    let demand = index.export_demand(0..index.len(), &work).unwrap();
+    let mut deleted = values(demand.arrays());
+    deleted.sort_unstable();
+    assert_eq!(deleted, (0..8).map(|n| key(2 * n + 1)).collect::<Vec<_>>());
+
+    let mut tail = ContentApplyTail::new(0..index.len(), &index).unwrap();
+    let mut inserted = Vec::new();
+    let mut conversions = ValueConversionContext::default();
+    while tail.counts().is_none() {
+        let page = with_content_page(work_pages(9), 1, &mut conversions, |ctx| {
+            tail.next_page(&index, NonZeroUsize::new(4).unwrap(), ctx, &work, || {
+                Ok(false)
+            })
+            .unwrap()
+        });
+        inserted.extend(page.iter().flat_map(|page| values(page.arrays())));
+    }
+    inserted.sort_unstable();
+    let expected: Vec<_> = (0..32).map(|row| key(row / 4 * 2)).collect();
+    assert_eq!(inserted, expected);
+    let counts = tail.counts().unwrap();
+    assert_eq!((counts.requested(), counts.insufficient_keys()), (32, 8));
 }
 
 #[test]

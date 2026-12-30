@@ -18,8 +18,11 @@
 //! Compare the authored exchanges and complete window signatures.
 use arrow::datatypes::{DataType, Field};
 use novarocks_physical_plan::{Distribution, NodeKind, NullOrdering, SortDirection};
-use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
-use novarocks_sql_testkit::sql_source_with_declared_fields_in;
+use novarocks_sql::compiler::{SessionOptimizerSettings, SqlAuthoredPhysicalPlan};
+use novarocks_sql_testkit::{
+    fixture_optimizer_settings, sql_source_with_declared_fields_in,
+    try_sql_source_with_optimizer_in,
+};
 
 fn compile(sql: &str) -> SqlAuthoredPhysicalPlan {
     sql_source_with_declared_fields_in(
@@ -27,6 +30,20 @@ fn compile(sql: &str) -> SqlAuthoredPhysicalPlan {
         sql,
         &["a", "b", "k"].map(|name| Field::new(name, DataType::Int64, true)),
     )
+}
+
+fn compile_in(sql: &str, skip_redundant_sort: Option<bool>) -> SqlAuthoredPhysicalPlan {
+    try_sql_source_with_optimizer_in(
+        installed![Window, Aggregate, Numeric, Conversion],
+        sql,
+        &["a", "b", "k"].map(|name| Field::new(name, DataType::Int64, true)),
+        Default::default(),
+        SessionOptimizerSettings {
+            skip_redundant_sort,
+            ..fixture_optimizer_settings()
+        },
+    )
+    .unwrap()
 }
 
 fn hash_widths(source: &SqlAuthoredPhysicalPlan) -> Vec<usize> {
@@ -236,11 +253,20 @@ fn map_payload_is_legal_but_no_ordering_port_accepts_a_map_key() {
 
 #[test]
 fn window_ordering_reuses_only_the_matching_null_position() {
-    for (inner, sorts) in [("ASC NULLS FIRST", 1), ("ASC", 2)] {
-        let source = compile(&format!(
-            "SELECT sum(k) OVER (ORDER BY a ASC NULLS FIRST ROWS UNBOUNDED PRECEDING)
-             FROM (SELECT a, k FROM fixture.source ORDER BY a {inner}) t"
-        ));
+    // By default the inner order is skipped and the window orders its own input.
+    for (inner, skip, sorts) in [
+        ("ASC NULLS FIRST", Some(false), 1),
+        ("ASC", Some(false), 2),
+        ("ASC NULLS FIRST", None, 1),
+        ("ASC", None, 1),
+    ] {
+        let source = compile_in(
+            &format!(
+                "SELECT sum(k) OVER (ORDER BY a ASC NULLS FIRST ROWS UNBOUNDED PRECEDING)
+                 FROM (SELECT a, k FROM fixture.source ORDER BY a {inner}) t"
+            ),
+            skip,
+        );
         let actual: Vec<_> = source
             .plan()
             .fragments()
@@ -251,7 +277,7 @@ fn window_ordering_reuses_only_the_matching_null_position() {
                 _ => None,
             })
             .collect();
-        assert_eq!(actual.len(), sorts, "{inner}: {actual:?}");
+        assert_eq!(actual.len(), sorts, "{inner} {skip:?}: {actual:?}");
         assert!(actual.contains(&NullOrdering::First));
         assert_eq!(actual.contains(&NullOrdering::Last), sorts == 2);
     }

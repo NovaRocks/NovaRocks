@@ -52,7 +52,6 @@ FROM ${case_db}.t_v3_merge_matched_delete
 ORDER BY id;
 
 -- query 3
--- @non_trino=Trino also writes an empty snapshot when it creates the table.
 -- Atomicity proof: capture the snapshot count immediately before the MERGE.
 SELECT count(*) AS snaps_before
 FROM ${case_db}."t_v3_merge_matched_delete$snapshots";
@@ -65,7 +64,6 @@ ON t.id = s.id
 WHEN MATCHED THEN DELETE;
 
 -- query 5
--- @non_trino=Trino also writes an empty snapshot when it creates the table.
 -- Atomicity proof: a single-branch matched-DELETE MERGE commits one
 -- RowDeltaDvFromFiles snapshot, so snaps_after - snaps_before MUST be 1.
 SELECT count(*) AS snaps_after

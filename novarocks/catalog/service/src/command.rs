@@ -313,6 +313,8 @@ impl CatalogCommandExecutor {
             IcebergTableSqlAction::Schema(change) => execute_alter_iceberg_schema(
                 self,
                 crate::statement::AlterIcebergSchemaStmt {
+                    if_table_exists: command.if_table_exists,
+                    column_condition: command.column_condition,
                     table: command.table.clone(),
                     change: lower_semantic_iceberg_schema_change(change)?,
                 },
@@ -328,9 +330,11 @@ impl CatalogCommandExecutor {
                 current_database,
                 connector_context,
             ),
-            IcebergTableSqlAction::RemoveComment => Err(CommandError::new(
-                novarocks_query::api::CommandErrorKind::Unsupported,
-                "Removing a table comment is not supported in this catalog",
+            IcebergTableSqlAction::RemoveComment => Err(CommandError::from_user_error(
+                novarocks_query::sql::trino_admission::unsupported_statement_error(
+                    "Removing a table comment is not supported in this catalog",
+                    None,
+                ),
             )),
             IcebergTableSqlAction::Reference(_) => Err(
                 ("Iceberg reference command belongs to the ref command executor".to_string())
@@ -386,6 +390,7 @@ fn execute_iceberg_table_comment(
             executor
                 .protection
                 .check_alter(pin, &target, connector_context.clone())
+                .map_err(|e| e.to_string())
         },
     )
 }
@@ -452,6 +457,7 @@ fn execute_alter_iceberg_schema(
             position,
         } => {
             let column = TableColumnDef {
+                comment: None,
                 name,
                 data_type,
                 nullable: true,
@@ -513,6 +519,8 @@ fn execute_alter_iceberg_schema(
         target,
         catalog_name,
         planning,
+        if_table_exists: statement.if_table_exists,
+        column_condition: statement.column_condition,
         mutation: IcebergTableMutation::Schema(change),
         protection: executor.protection.clone(),
     }
@@ -521,6 +529,8 @@ fn execute_alter_iceberg_schema(
 
 /// Owns the catalog generation selected by the statement's preparation.
 pub struct PreparedIcebergTableMutation {
+    pub if_table_exists: bool,
+    pub column_condition: novarocks_connector_types::ColumnCondition,
     pub target: ResolvedTableTarget,
     pub catalog_name: CatalogName,
     pub planning: ConnectorControlPlanningPin,
@@ -545,6 +555,8 @@ impl PreparedIcebergTableMutation {
             planning,
             mutation,
             protection,
+            if_table_exists,
+            column_condition,
         } = self;
         let table = ConnectorTableIdentity {
             catalog_name,
@@ -555,6 +567,7 @@ impl PreparedIcebergTableMutation {
         let operation = match mutation {
             IcebergTableMutation::Schema(change) => {
                 ConnectorCatalogMutationOperation::AlterSchema {
+                    column_condition,
                     table,
                     changes: vec![change],
                 }
@@ -573,17 +586,20 @@ impl PreparedIcebergTableMutation {
         };
         // Raw property mutations guard the target before connector admission.
         if is_unset {
-            guard(&planning)?;
+            guard(&planning).map_err(|e| e.to_string())?;
         }
         execute_admitted_table_mutation_on_pin(
             &planning,
             operation,
             connector_context.clone(),
             |planning| {
-                if !is_unset {
-                    guard(planning)?;
+                if !is_unset && let Err(error) = guard(planning) {
+                    if if_table_exists && error.target_missing() {
+                        return Ok(false);
+                    }
+                    return Err(error.to_string());
                 }
-                Ok(())
+                Ok(true)
             },
         )?;
         Ok(StatementResult::Ok)
@@ -606,15 +622,18 @@ fn execute_admitted_alter_schema(
     let planning = controls
         .acquire_current(catalog_name)
         .map_err(crate::connector::mutation::command_error_from_connector)?;
-    execute_admitted_table_mutation_on_pin(&planning, operation, context, guard)
+    execute_admitted_table_mutation_on_pin(&planning, operation, context, |pin| {
+        guard(pin).map(|()| true)
+    })?
+    .ok_or_else(|| "unconditional mutation skipped".to_owned().into())
 }
 
 fn execute_admitted_table_mutation_on_pin(
     planning: &ConnectorControlPlanningPin,
     operation: ConnectorCatalogMutationOperation,
     context: ConnectorRequestContext,
-    guard: impl FnOnce(&ConnectorControlPlanningPin) -> Result<(), String>,
-) -> Result<crate::connector::mutation::CompletedCatalogMutation, CommandError> {
+    guard: impl FnOnce(&ConnectorControlPlanningPin) -> Result<bool, String>,
+) -> Result<Option<crate::connector::mutation::CompletedCatalogMutation>, CommandError> {
     let mutation = planning
         .derive_mutation_lease()
         .map_err(crate::connector::mutation::command_error_from_connector)?;
@@ -624,13 +643,16 @@ fn execute_admitted_table_mutation_on_pin(
     mutation
         .admit_operation(operation_id, operation.clone(), context.clone())
         .map_err(crate::connector::mutation::command_error_from_connector)?;
-    guard(planning)?;
+    if !guard(planning)? {
+        return Ok(None);
+    }
     crate::connector::mutation::execute_catalog_mutation_with_lease(
         &mutation,
         operation_id,
         operation,
         context,
     )
+    .map(Some)
 }
 
 /// Copy the source's complete declaration. A shared Arrow carrier alone
@@ -642,11 +664,88 @@ pub fn create_like_column(
         .declared_value_type()
         .map_err(|error| error.to_string())?;
     Ok(TableColumnDef {
+        comment: None,
         name: column.name.clone(),
         data_type: novarocks_sql::column_value_type::sql_type_from_value_type(&declared)
             .map_err(|error| error.to_string())?,
         nullable: column.nullable,
-        default: None,
+        default: column
+            .write_default
+            .as_ref()
+            .map(like_default)
+            .transpose()?,
+    })
+}
+
+fn like_default(
+    value: &novarocks_catalog_types::schema::ColumnDefault,
+) -> Result<novarocks_sql::semantic::DefaultLiteral, String> {
+    use novarocks_catalog_types::schema::ColumnDefault as Source;
+    use novarocks_scalar_types::{
+        TemporalMicros, TemporalPrecision as Precision, TemporalType, TemporalValue, TimeZoneKey,
+    };
+    use novarocks_sql::semantic::DefaultLiteral as Target;
+    let timestamp = |raw: i64, precision: Precision, zoned: bool| {
+        let picos = i128::from(raw) * i128::from(precision.picosecond_step());
+        let instant =
+            TemporalMicros::from_picos(picos).ok_or("Timestamp default is out of range")?;
+        Ok::<_, String>(if zoned {
+            Target::Temporal {
+                data_type: TemporalType::TimestampWithTimeZone(precision),
+                value: TemporalValue::TimestampWithTimeZone {
+                    instant,
+                    zone: TimeZoneKey::UTC,
+                },
+            }
+        } else {
+            Target::Temporal {
+                data_type: TemporalType::Timestamp(precision),
+                value: TemporalValue::Timestamp(instant),
+            }
+        })
+    };
+    Ok(match value {
+        Source::Null => Target::Null,
+        Source::Boolean(v) => Target::Bool(*v),
+        Source::Int32(v) => Target::Int(i64::from(*v)),
+        Source::Int64(v) => Target::Int(*v),
+        Source::Float32 { bits } => Target::Float(f64::from(f32::from_bits(*bits))),
+        Source::Float64 { bits } => Target::Float(f64::from_bits(*bits)),
+        Source::Decimal {
+            unscaled, scale, ..
+        } => Target::Decimal {
+            unscaled: *unscaled,
+            scale: *scale,
+        },
+        Source::String(v) => Target::String(v.clone()),
+        Source::Uuid(v) => Target::Uuid(*v),
+        Source::Binary(v) | Source::Fixed { bytes: v, .. } => Target::Binary(v.clone()),
+        Source::Date { days_since_epoch } => Target::Date(*days_since_epoch),
+        Source::TimeMicros {
+            micros_since_midnight,
+        } => Target::Temporal {
+            data_type: TemporalType::Time(Precision::MICROSECONDS),
+            value: TemporalValue::Time(
+                micros_since_midnight
+                    .checked_mul(1_000_000)
+                    .ok_or("Time default is out of range")?,
+            ),
+        },
+        Source::TimestampMicros { micros_since_epoch } => {
+            timestamp(*micros_since_epoch, Precision::MICROSECONDS, false)?
+        }
+        Source::TimestamptzMicros { micros_since_epoch } => {
+            timestamp(*micros_since_epoch, Precision::MICROSECONDS, true)?
+        }
+        Source::TimestampNanos { nanos_since_epoch } => {
+            timestamp(*nanos_since_epoch, Precision::NANOSECONDS, false)?
+        }
+        Source::TimestamptzNanos { nanos_since_epoch } => {
+            timestamp(*nanos_since_epoch, Precision::NANOSECONDS, true)?
+        }
+        Source::Array(items) if items.is_empty() => Target::String("[]".into()),
+        Source::Map(items) if items.is_empty() => Target::String("{}".into()),
+        _ => return Err("CREATE TABLE LIKE cannot represent this nested column default".into()),
     })
 }
 
@@ -1010,6 +1109,7 @@ mod tests {
             }
         }
         let operation = spi::ConnectorCatalogMutationOperation::AlterSchema {
+            column_condition: novarocks_connector_types::ColumnCondition::Unconditional,
             table: novarocks_connector_types::ConnectorTableIdentity {
                 catalog_name: novarocks_connector_types::CatalogName::parse("catalog").unwrap(),
                 namespace: "db".into(),
@@ -1021,6 +1121,7 @@ mod tests {
                         segments: Vec::new(),
                     },
                     column: novarocks_connector_types::ConnectorColumnDefinition {
+                        comment: None,
                         name: "payload".into(),
                         data_type: novarocks_connector_types::ConnectorDataType::Variant,
                         nullable: true,

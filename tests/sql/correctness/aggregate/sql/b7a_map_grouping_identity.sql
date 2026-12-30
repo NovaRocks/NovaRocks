@@ -98,3 +98,36 @@ RESET SESSION task_concurrency;
 
 -- query 13
 SELECT count(*) AS n FROM (VALUES (MAP(ARRAY[1,2],ARRAY[3,4])),(MAP(ARRAY[2,1],ARRAY[4,3]))) t(m) GROUP BY m;
+
+-- query 14
+-- Each call filters its own input, so equal values from both writes reach the
+-- aggregate states instead of being grouped away first.
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
+WITH prices AS (
+    SELECT id, MAP(entry_keys, entry_values) AS m
+    FROM ${case_db}.b7a_map_grouping
+), pairs AS (
+    SELECT id, m, ROW(element_at(m, 1), element_at(m, 2)) AS r
+    FROM prices
+), collected AS (
+    SELECT count(DISTINCT m) FILTER (WHERE id > 0) AS nm,
+           array_agg(DISTINCT m) FILTER (WHERE id > 0) AS ms,
+           count(DISTINCT r) FILTER (WHERE id > 0) AS nr,
+           array_agg(DISTINCT r) FILTER (WHERE id > 0) AS rs
+    FROM pairs
+)
+SELECT nm AS maps, cardinality(ms) AS map_items, nr AS row_values, cardinality(rs) AS row_items,
+       element_at(ms[1], 1) AS price, contains(map_keys(ms[1]), 2) AS has_key,
+       element_at(ms[1], 2) IS NULL AS null_price
+FROM collected;
+
+-- query 15
+-- One plain column may be grouped before it is aggregated. Array order counts.
+SELECT count(DISTINCT entry_values) AS value_lists,
+       cardinality(array_agg(DISTINCT entry_values)) AS items
+FROM ${case_db}.b7a_map_grouping;
+
+-- query 16
+SELECT id, count(DISTINCT entry_values) AS value_lists,
+       cardinality(array_agg(DISTINCT entry_values)) AS items
+FROM ${case_db}.b7a_map_grouping GROUP BY id ORDER BY id;

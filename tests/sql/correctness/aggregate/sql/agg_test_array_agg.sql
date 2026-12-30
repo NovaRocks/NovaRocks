@@ -1204,7 +1204,6 @@ USE ${case_db};
 select array_agg(MAP(ARRAY[2], ARRAY[3])) from ss;
 
 -- query 285
--- @expect_error=Unknown error
 USE ${case_db};
 select array_agg(distinct MAP(ARRAY[2], ARRAY[3])) from ss;
 

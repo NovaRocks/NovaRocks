@@ -17,8 +17,8 @@
 
 -- @order_sensitive=true
 -- Test Point: updated MoR rows inherit actual commit sequences and retain row IDs.
--- The fresh target has snapshot sequences 1 (INSERT), 2 (UPDATE), and 3 (MERGE).
--- Untouched rows retain sequence 1; a tag compares physical row IDs across writes.
+-- The fresh target has snapshot sequences 1 (CREATE), 2 (INSERT), 3 (UPDATE), and 4 (MERGE).
+-- Untouched rows retain sequence 2. a tag compares physical row IDs across writes.
 
 -- query 1
 -- @skip_result_check=true
@@ -51,7 +51,7 @@ ORDER BY id;
 -- query 6
 -- @skip_trino=The statement reads a NovaRocks metadata column.
 -- The rewritten row stores no sequence of its own and inherits the file's.
-SELECT id FROM ${case_db}.t_mor_lineage_sequence WHERE _last_updated_sequence_number = 2 ORDER BY id;
+SELECT id FROM ${case_db}.t_mor_lineage_sequence WHERE _last_updated_sequence_number = 3 ORDER BY id;
 
 -- query 7
 -- @skip_result_check=true
@@ -71,7 +71,7 @@ ORDER BY id;
 
 -- query 9
 -- @skip_trino=The statement reads a NovaRocks metadata column.
-SELECT id FROM ${case_db}.t_mor_lineage_sequence WHERE _last_updated_sequence_number = 3 ORDER BY id;
+SELECT id FROM ${case_db}.t_mor_lineage_sequence WHERE _last_updated_sequence_number = 4 ORDER BY id;
 
 -- query 10
 -- @skip_trino=The statement reads a NovaRocks metadata column.

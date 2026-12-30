@@ -28,12 +28,12 @@ CREATE TABLE p14_source (id BIGINT NOT NULL) WITH (format_version = 3);
 CREATE TABLE p14_bad_table (id INT, id BIGINT);
 
 -- query 3
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-CREATE TABLE p14_bad_table AS SELECT CAST(1 AS bigint) AS id WITH NO DATA;
+-- @expect_trino_error=MISMATCHED_COLUMN_ALIASES,USER_ERROR
+CREATE TABLE p14_bad_table (a, b) AS SELECT CAST(1 AS bigint) AS id WITH NO DATA;
 
 -- query 4
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-CREATE TABLE p14_bad_table (renamed) AS SELECT CAST(1 AS bigint) AS id;
+-- @expect_trino_error=DUPLICATE_COLUMN_NAME,USER_ERROR
+CREATE TABLE p14_bad_table (renamed, RENAMED) AS SELECT 1, 2;
 
 -- query 5
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
@@ -41,10 +41,10 @@ CREATE TABLE p14_bad_table (id bigint WITH (p = 1));
 
 -- query 6
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-CREATE TABLE p14_bad_table (LIKE p14_source INCLUDING PROPERTIES);
+CREATE TABLE p14_bad_table (LIKE p14_source INCLUDING PROPERTIES, LIKE p14_source INCLUDING PROPERTIES);
 
 -- query 7
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @expect_trino_error=DUPLICATE_COLUMN_NAME,USER_ERROR
 CREATE TABLE p14_bad_table (LIKE p14_source, id bigint);
 
 -- query 8
@@ -104,6 +104,12 @@ CREATE TABLE p14_bad_table (n mystery);
 SELECT * FROM p14_bad_table;
 
 -- query 22
+-- @non_trino=Trino supports removing the table comment. NovaRocks Iceberg rejects it after catalog binding.
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @expect_error=[sql.admit.unsupported_statement] Removing a table comment is not supported in this catalog
+COMMENT ON TABLE p14_source IS NULL;
+
+-- query 23
 -- @skip_result_check=true
 -- @cleanup=true
 DROP MATERIALIZED VIEW IF EXISTS ice_rest.p14_reject_${uuid0}.p14_bad_mv;

@@ -15,9 +15,9 @@ partially-superseded-by:
   - id: ADR-0401
     scope: "Only the diagnostic window and the single send of GetFinalNodeExecutionInfo in decision 6. Keep when a node can be read, the shared contribution and independent delivery."
     link: "ADR-0401-collect-final-statistics-in-one-job-per-execution.md"
-  - id: ADR-0469
+  - id: ADR-0471
     scope: "Only the part of decision 7 that covers replays by ordering three settings and keeps terminal information for one shared period. Keep local clocks, the call caps, the default windows, the abandonment period and that reads and replays never extend retention."
-    link: "ADR-0469-read-task-details-from-the-original-worker-and-split-diagnostic-periods.md"
+    link: "ADR-0471-read-task-details-from-the-original-worker-and-split-diagnostic-periods.md"
 partially-supersedes:
   - id: ADR-0161
     scope: "Rules 3, 5, 10 and 12 on participation setup, tickets, normal close and retirement evidence. Accepted before installation, domain ordering and actual exit remain active."

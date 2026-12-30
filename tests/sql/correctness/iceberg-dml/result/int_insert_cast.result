@@ -16,7 +16,7 @@ v
 -- query 12
 -- types	bigint
 snapshots
-2
+3
 
 -- query 15
 -- types	bigint
@@ -29,7 +29,7 @@ v
 -- query 16
 -- types	bigint
 snapshots
-2
+3
 
 -- query 22
 -- types	integer	bigint	array(varbinary)

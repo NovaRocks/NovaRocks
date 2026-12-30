@@ -34,6 +34,7 @@ pub(super) fn build_registered_file(
     candidate: CandidateFile,
     footer: &ParquetMetadataInspection,
     resolved: &ResolvedParquetFields,
+    columns: crate::commit::RegisteredColumns,
     schema: &Schema,
     spec_id: i32,
     author: &ConnectorPayloadRetentionGuard,
@@ -97,7 +98,7 @@ pub(super) fn build_registered_file(
         .map_err(|error| commit_error(error.to_string()))?;
     drop(builder);
     drop(builder_retention);
-    let entry = RegisteredFile::try_new(file, path, path_retention, file_retention)
+    let entry = RegisteredFile::try_new(file, columns, path, path_retention, file_retention)
         .map_err(registration_error)?;
     Ok((entry, required_missing))
 }

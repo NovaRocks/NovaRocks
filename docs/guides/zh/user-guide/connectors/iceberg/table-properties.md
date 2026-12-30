@@ -25,7 +25,7 @@ under the License.
 
 ## 从声明到结果
 
-这里讨论可写 REST Catalog 下的普通表。`CREATE TABLE` 和 `CREATE TABLE … AS SELECT`（CTAS）用 `WITH (…)`，已有表用 `ALTER TABLE … SET PROPERTIES`。下文说“可改”即允许该 ALTER 入口。CTAS 的属性作用于新表，包括创建时的数据写入。来源表上的属性不能视为目标设置。
+这里讨论可写 REST Catalog 下的普通表。`CREATE TABLE` 和 `CREATE TABLE … AS SELECT`（CTAS）用 `WITH (…)`，已有表用 `ALTER TABLE … SET PROPERTIES`。下文说“可改”即允许该 ALTER 入口。CTAS 的属性作用于新表，包括创建时的数据写入。CTAS 不自动继承查询来源的表属性。显式建表可以从同一目录中的一个来源用 [LIKE INCLUDING PROPERTIES](../../sql-statements/create-table.md#选择定义方式) 复制属性。
 
 - **省略。** 新表采用声明默认值或由 Catalog 分配。ALTER 没提到的属性保持不变。
 - **DEFAULT。** 请求恢复声明默认。对下文缺省为 NULL 的可改原始键，恢复时删除表级覆盖。不能用 `= NULL` 代替，显式 NULL 是一次赋值。
@@ -55,7 +55,7 @@ ARRAY(VARCHAR)。新建两种表均默认空数组，即不分区。按[变换�
 
 <!-- doc:table 公开 -->
 
-VARCHAR，表根 URI。CREATE 与 CTAS 默认无指定值，优先使用 namespace 目录下带唯一标识的新位置，缺少该目录时由 Catalog 分配。显式指定前确认目录独占、为空、两种角色均可访问。已有表不允许 SET 或重置位置。需要迁移时先验证新表，再切换读写方，参见[建表位置](dml.md)。
+VARCHAR，表根 URI。CREATE 与 CTAS 默认无指定值，优先使用 namespace 目录下带唯一标识的新位置，缺少该目录时由 Catalog 分配。显式指定前确认目录独占、为空、两种角色均可访问。使用 LIKE 继承属性时要核对位置。新表可显式覆盖为独立空目录。替换已有表时沿用原位置，显式指定其他位置会失败。已有表不允许 SET 或重置位置。需要迁移时先验证新表，再切换读写方，参见[建表位置](dml.md)。
 
 ### `data_location`
 

@@ -35,6 +35,7 @@ pub struct ObjectName {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TableColumnDef {
+    pub comment: Option<String>,
     pub name: String,
     pub data_type: SqlType,
     pub nullable: bool,

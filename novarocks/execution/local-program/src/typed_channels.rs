@@ -751,12 +751,15 @@ impl ChannelValidation<'_> {
                             if !target.nullable() {
                                 return Err(ProgramChannelTypeError::TypeMismatch);
                             }
-                            same_value(
-                                self.actual_slot(*input, Role::NodeOutput, read.source)?,
-                                target,
-                                true,
-                                work,
-                            )?;
+                            let declared = read.source.match_type();
+                            let source = match (read.source.input(), &declared) {
+                                (Some(source), _) => {
+                                    self.actual_slot(*input, Role::NodeOutput, source)?
+                                }
+                                (None, Some(declared)) => declared,
+                                (None, None) => return Err(ProgramChannelTypeError::TypeMismatch),
+                            };
+                            same_value(source, target, true, work)?;
                         }
                     }
                 }

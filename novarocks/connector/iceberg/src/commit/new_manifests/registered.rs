@@ -36,10 +36,18 @@ use super::super::write_stack::receiving::compact::{
 };
 use super::{EntrySize, ManifestEntryWrite, invariant};
 
+/// Sorted leaf IDs from the original Parquet binding. The reservation
+/// follows them into the index that survives consumption of the DataFile.
+pub(crate) struct RegisteredColumns {
+    pub(crate) leaf_ids: Vec<i32>,
+    pub(crate) _retention: ConnectorPayloadRetentionGuard,
+}
+
 /// One paid input. The path pin is shared with the caller's candidate index.
 /// The file pin covers the independent SDK DataFile backing consumed by the writer.
 pub(crate) struct RegisteredFile {
     file: Option<DataFile>,
+    columns: Option<RegisteredColumns>,
     path: ObjectIdentity,
     pub(super) size: EntrySize,
     path_retention: ConnectorPayloadRetentionGuard,
@@ -49,12 +57,14 @@ pub(crate) struct RegisteredFile {
 impl RegisteredFile {
     pub(crate) fn try_new(
         file: DataFile,
+        columns: RegisteredColumns,
         path: ObjectIdentity,
         path_retention: ConnectorPayloadRetentionGuard,
         file_retention: ConnectorPayloadRetentionGuard,
     ) -> Result<Self> {
         let mut entry = Self {
             file: Some(file),
+            columns: Some(columns),
             path,
             size: EntrySize::default(),
             path_retention,
@@ -168,16 +178,13 @@ impl RegisteredNewFiles {
         self.entries.get(index).map(|entry| entry.path.path())
     }
 
-    pub(in crate::commit) fn retain_paths(&self) -> Result<Arc<RegisteredPaths>> {
-        let entries = self
-            .entries
-            .iter()
-            .map(|entry| (&entry.path, &entry.path_retention));
-        RegisteredPaths::try_new(entries, &self.byte_author)
+    pub(in crate::commit) fn retain_paths(&mut self) -> Result<Arc<RegisteredPaths>> {
+        RegisteredPaths::try_new(&mut self.entries, &self.byte_author)
     }
 }
 
 struct RegisteredPath {
+    columns: RegisteredColumns,
     identity: ObjectIdentity,
     _retained: ConnectorPayloadRetentionGuard,
 }
@@ -190,8 +197,8 @@ pub(crate) struct RegisteredPaths {
 }
 
 impl RegisteredPaths {
-    fn try_new<'a>(
-        entries: impl ExactSizeIterator<Item = (&'a ObjectIdentity, &'a ConnectorPayloadRetentionGuard)>,
+    fn try_new(
+        entries: &mut [RegisteredFile],
         author: &ConnectorPayloadRetentionGuard,
     ) -> Result<Arc<Self>> {
         let root_layout =
@@ -206,10 +213,13 @@ impl RegisteredPaths {
         paths
             .try_reserve_exact(entries.len())
             .map_err(|error| size_error(error.to_string()))?;
-        for (identity, retention) in entries {
+        for entry in entries {
             paths.push(RegisteredPath {
-                identity: identity.clone(),
-                _retained: clone_pin(retention)?,
+                columns: entry.columns.take().ok_or_else(|| {
+                    invariant("Iceberg registered columns were already transferred")
+                })?,
+                identity: entry.path.clone(),
+                _retained: clone_pin(&entry.path_retention)?,
             });
         }
         Ok(Arc::new(Self {
@@ -225,6 +235,12 @@ impl RegisteredPaths {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.paths.is_empty()
+    }
+
+    pub(crate) fn field_sets(&self) -> impl Iterator<Item = &[i32]> {
+        self.paths
+            .iter()
+            .map(|entry| entry.columns.leaf_ids.as_slice())
     }
 
     pub(crate) fn get(&self, index: usize) -> Option<&str> {

@@ -23,9 +23,9 @@ use novarocks_execution_types::failure::connector_reason::{
     CatalogDdlFailure, DDL_CATALOG_ALREADY_EXISTS, DDL_CATALOG_NOT_FOUND, DDL_COLUMN_NOT_FOUND,
     DDL_DROP_MATERIALIZED_VIEW_NOT_FOUND, DDL_MATERIALIZED_VIEW_ALREADY_EXISTS, DDL_NOT_SUPPORTED,
     DDL_RELATION_ALREADY_EXISTS, DDL_RELATION_NOT_FOUND, DDL_SCHEMA_NOT_EMPTY,
-    DDL_SCHEMA_NOT_FOUND, ICEBERG_COMMIT_ERROR, ICEBERG_DUPLICATE_ROW_FIELD_NAME,
-    ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA, ICEBERG_TABLE_ALREADY_EXISTS,
-    PROCEDURE_ARGUMENT_INVALID, REGISTER_TABLE_DISABLED,
+    DDL_SCHEMA_NOT_FOUND, ICEBERG_COMMIT_ERROR, ICEBERG_CREATE_NAMESPACE_NOT_FOUND,
+    ICEBERG_DUPLICATE_ROW_FIELD_NAME, ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA,
+    ICEBERG_TABLE_ALREADY_EXISTS, PROCEDURE_ARGUMENT_INVALID, REGISTER_TABLE_DISABLED,
 };
 use novarocks_execution_types::failure::{
     FailureClass, FailureEvidence, FailureProjection, domain,
@@ -170,6 +170,9 @@ enum Code {
     ExpressionNotInDistinct,
     NestedWindow,
     InvalidRange,
+    InvalidRowPattern,
+    InvalidPatternRecognitionFunction,
+    InvalidProcessingMode,
     InvalidLabel,
     NestedRowPatternRecognition,
     TableHasNoColumns,
@@ -302,6 +305,11 @@ impl Code {
             ExpressionNotInDistinct => (69, "EXPRESSION_NOT_IN_DISTINCT", "USER_ERROR"),
             NestedWindow => (68, "NESTED_WINDOW", "USER_ERROR"),
             InvalidRange => (102, "INVALID_RANGE", "USER_ERROR"),
+            InvalidRowPattern => (99, "INVALID_ROW_PATTERN", "USER_ERROR"),
+            InvalidPatternRecognitionFunction => {
+                (103, "INVALID_PATTERN_RECOGNITION_FUNCTION", "USER_ERROR")
+            }
+            InvalidProcessingMode => (97, "INVALID_PROCESSING_MODE", "USER_ERROR"),
             InvalidLabel => (96, "INVALID_LABEL", "USER_ERROR"),
             NestedRowPatternRecognition => (100, "NESTED_ROW_PATTERN_RECOGNITION", "USER_ERROR"),
             TableHasNoColumns => (101, "TABLE_HAS_NO_COLUMNS", "USER_ERROR"),
@@ -1098,6 +1106,9 @@ fn catalog_ddl_failure_code(input: &ExecutionFailureInput) -> Option<Code> {
         DDL_NOT_SUPPORTED => Some(Code::NotSupported),
         DDL_SCHEMA_NOT_EMPTY => Some(Code::SchemaNotEmpty),
         DDL_SCHEMA_NOT_FOUND => Some(Code::SchemaNotFound),
+        // Trino REST location lookup raises the SPI SchemaNotFoundException,
+        // which extends NotFoundException, unlike analyzer schema resolution.
+        ICEBERG_CREATE_NAMESPACE_NOT_FOUND => Some(Code::NotFound),
         _ => None,
     }
 }
@@ -1273,6 +1284,9 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.analyze.expression_not_in_distinct" => ExpressionNotInDistinct,
         "sql.analyze.nested_window" => NestedWindow,
         "sql.analyze.invalid_range" => InvalidRange,
+        "sql.analyze.invalid_row_pattern" => InvalidRowPattern,
+        "sql.analyze.invalid_pattern_recognition_function" => InvalidPatternRecognitionFunction,
+        "sql.analyze.invalid_processing_mode" => InvalidProcessingMode,
         "sql.analyze.invalid_label" => InvalidLabel,
         "sql.analyze.nested_row_pattern_recognition" => NestedRowPatternRecognition,
         "sql.analyze.table_has_no_columns" => TableHasNoColumns,

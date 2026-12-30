@@ -19,8 +19,8 @@
 
 use super::{Error, Model, add, boxed, bytes, invalid, p, properties, required, reserve, wire};
 use novarocks_scalar_types::{
-    CompileCheckpoints, RowPattern, RowPatternLabel, RowPatternNavigation, RowPatternQuantifier,
-    RowPatternRead, RowPatternSkip, RowPatternTerm,
+    CompileCheckpoints, RowPattern, RowPatternLabel, RowPatternNavigation, RowPatternOutput,
+    RowPatternQuantifier, RowPatternRead, RowPatternSkip, RowPatternSource, RowPatternTerm,
 };
 
 type Read = RowPatternRead<p::ValueId, p::ValueId>;
@@ -158,7 +158,7 @@ pub(super) fn physical_references(
             spec.reads
                 .iter()
                 .chain(&spec.measures)
-                .flat_map(|read| [read.source, read.output]),
+                .flat_map(|read| read.source.input().into_iter().chain([read.output])),
         )
 }
 
@@ -167,12 +167,14 @@ pub(super) fn wire_references(v: &wire::RowPatternNode) -> impl Iterator<Item = 
         .iter()
         .map(|id| Some(*id))
         .chain(v.order_by.iter().map(|key| key.value_id))
-        .chain(
-            v.reads
-                .iter()
-                .chain(&v.measures)
-                .flat_map(|read| [read.source_value_id, read.output_value_id]),
-        )
+        .chain(v.reads.iter().chain(&v.measures).flat_map(|read| {
+            let source = match read.source {
+                Some(wire::row_pattern_read::Source::SourceValueId(id)) => Some(Some(id)),
+                Some(wire::row_pattern_read::Source::MatchValue(_)) => None,
+                None => Some(None),
+            };
+            source.into_iter().chain([read.output_value_id])
+        }))
 }
 
 fn copy<S, T>(
@@ -194,8 +196,17 @@ pub(super) fn emit_wire(
 ) -> Result<wire::RowPatternNode, Error> {
     let reads = |reads: &[Read], work: &mut CompileCheckpoints<'_>| {
         copy(reads, work, |read, work| {
+            use wire::row_pattern_read::Source;
             Ok(wire::RowPatternRead {
-                source_value_id: Some(read.source.get()),
+                source: Some(match read.source {
+                    RowPatternSource::Input(id) => Source::SourceValueId(id.get()),
+                    RowPatternSource::Classifier => {
+                        Source::MatchValue(wire::RowPatternMatchValue::Classifier.into())
+                    }
+                    RowPatternSource::MatchNumber => {
+                        Source::MatchValue(wire::RowPatternMatchValue::MatchNumber.into())
+                    }
+                }),
                 labels: copy(&read.navigation.labels, work, |label, _| Ok(label.get()))?,
                 output_value_id: Some(read.output.get()),
             })
@@ -233,6 +244,7 @@ pub(super) fn emit_wire(
                             greedy: quantifier.greedy,
                         })
                     }
+                    RowPatternTerm::Excluded => Kind::Excluded(wire::RowPatternExclusion {}),
                 }),
             })
         })?,
@@ -246,6 +258,13 @@ pub(super) fn emit_wire(
             .into(),
             labels: copy(spec.skip.labels(), work, |label, _| Ok(label.get()))?,
         }),
+        output: match spec.output {
+            RowPatternOutput::OneRow => wire::RowPatternOutput::OneRow,
+            RowPatternOutput::AllRows => wire::RowPatternOutput::AllRows,
+            RowPatternOutput::AllRowsShowEmpty => wire::RowPatternOutput::AllRowsShowEmpty,
+            RowPatternOutput::AllRowsWithUnmatched => wire::RowPatternOutput::AllRowsWithUnmatched,
+        }
+        .into(),
         reads: reads(&spec.reads, work)?,
         definitions: copy(&spec.definitions, work, |(label, root), _| {
             Ok(wire::RowPatternDefinition {
@@ -266,8 +285,24 @@ pub(super) fn emit_physical(
             let labels = copy(&read.labels, work, |label, _| {
                 Ok(RowPatternLabel::new(*label))
             })?;
+            use wire::row_pattern_read::Source;
+            let source = match read.source {
+                Some(Source::SourceValueId(id)) => RowPatternSource::Input(p::ValueId::new(id)),
+                Some(Source::MatchValue(value)) => {
+                    match wire::RowPatternMatchValue::try_from(value) {
+                        Ok(wire::RowPatternMatchValue::Classifier) => RowPatternSource::Classifier,
+                        Ok(wire::RowPatternMatchValue::MatchNumber) => {
+                            RowPatternSource::MatchNumber
+                        }
+                        Ok(wire::RowPatternMatchValue::Unspecified) | Err(_) => {
+                            return Err(invalid("row pattern match value is unknown"));
+                        }
+                    }
+                }
+                None => return Err(invalid("row pattern read has no source")),
+            };
             Ok(RowPatternRead {
-                source: p::ValueId::new(required(read.source_value_id, work)?),
+                source,
                 navigation: RowPatternNavigation {
                     labels: boxed(labels, work)?,
                 },
@@ -309,6 +344,7 @@ pub(super) fn emit_physical(
                     greedy: quantifier.greedy,
                 })
             }
+            Some(Kind::Excluded(wire::RowPatternExclusion {})) => RowPatternTerm::Excluded,
             None => return Err(invalid("row pattern term is absent")),
         })
     })?;
@@ -334,6 +370,15 @@ pub(super) fn emit_physical(
         Ok(wire::RowPatternSkipKind::ToLast) => RowPatternSkip::ToLast(boxed(targets, work)?),
         Ok(_) | Err(_) => return Err(invalid("row pattern skip is unknown")),
     };
+    let output = match wire::RowPatternOutput::try_from(v.output) {
+        Ok(wire::RowPatternOutput::OneRow) => RowPatternOutput::OneRow,
+        Ok(wire::RowPatternOutput::AllRows) => RowPatternOutput::AllRows,
+        Ok(wire::RowPatternOutput::AllRowsShowEmpty) => RowPatternOutput::AllRowsShowEmpty,
+        Ok(wire::RowPatternOutput::AllRowsWithUnmatched) => RowPatternOutput::AllRowsWithUnmatched,
+        Ok(wire::RowPatternOutput::Unspecified) | Err(_) => {
+            return Err(invalid("row pattern output is unknown"));
+        }
+    };
     Ok(p::RowPatternSpec {
         partition_by: boxed(partition_by, work)?,
         order_by: boxed(order_by, work)?,
@@ -341,6 +386,7 @@ pub(super) fn emit_physical(
         pattern: RowPattern::try_new(boxed(pattern, work)?)
             .ok_or_else(|| invalid("row pattern steps do not form one pattern"))?,
         skip,
+        output,
         reads: reads(&v.reads, work)?,
         definitions: boxed(definitions, work)?,
         measures: reads(&v.measures, work)?,

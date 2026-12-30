@@ -52,7 +52,7 @@ use super::write_stack::receiving::{AdditionGroup, ReceivedCompactFiles};
 mod registered;
 pub(crate) use registered::RegisteredPaths;
 pub(in crate::commit) use registered::decoded_file_clone_bytes;
-pub(crate) use registered::{RegisteredFile, RegisteredNewFiles};
+pub(crate) use registered::{RegisteredColumns, RegisteredFile, RegisteredNewFiles};
 
 pub(crate) enum StageNewFiles {
     Pending(Arc<PendingNewFiles>),

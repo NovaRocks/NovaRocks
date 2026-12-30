@@ -229,7 +229,9 @@ def metadata(name):
 
 assert json.loads(metadata("main")["properties"]["schema.name-mapping.default"]) == [
     {"field-id": 1, "names": ["id", "old_id"]}, {"field-id": 2, "names": ["note", "old_note"]}]
-append, = metadata("empty")["snapshots"]
+creation, append = metadata("empty")["snapshots"]
+assert creation.get("parent-snapshot-id") is None
+assert append["parent-snapshot-id"] == creation["snapshot-id"]
 assert append["summary"]["operation"] == "append"
 assert append["summary"]["total-data-files"] == append["summary"]["total-records"] == "0"
 print("RWM17C_REST_MAPPING_AND_EMPTY_APPEND_VERIFIED")
@@ -264,7 +266,8 @@ mapping = json.loads(main["properties"]["schema.name-mapping.default"])
 assert {f["field-id"]: set(f["names"]) for f in mapping} == {
     1: {"id", "old_id", "renamed"}, 2: {"note", "old_note"}, 3: {"fee"}}
 assert len(main["snapshots"]) == 1
-assert not metadata("foreign").get("snapshots")
+creation, = metadata("foreign")["snapshots"]
+assert creation["summary"]["total-data-files"] == creation["summary"]["total-records"] == "0"
 print("MAPPING_EVOLUTION_OK")
 PYTHON
 

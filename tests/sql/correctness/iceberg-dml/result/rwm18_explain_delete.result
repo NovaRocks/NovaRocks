@@ -1,12 +1,12 @@
 -- query 2
 -- types	bigint
 snapshots
-1
+2
 
 -- query 7
 -- types	bigint
 snapshots
-1
+2
 
 -- query 8
 -- types	bigint	integer

@@ -12,14 +12,13 @@ use novarocks_failure_types::SharedFailureCause;
 use novarocks_scalar_types::PureCompileControl;
 use novarocks_sql::{
     analyze_error::AnalyzeError,
-    semantic::command::{CommandLiteral, CreateTableSqlCommand, TableColumnSqlCommand},
+    semantic::command::{CommandLiteral, CreateTableSqlCommand, LikeSource, TableColumnSqlCommand},
 };
 use novarocks_sql_parser::{
     Span,
     ast::{
         Expr, LikePropertiesOption, Query, StatementProperty, StatementSaveMode,
-        TrinoColumnDefinition, TrinoCreateTable, TrinoCreateTableAsSelect, TrinoLikeClause,
-        TrinoTableElement,
+        TrinoColumnDefinition, TrinoCreateTable, TrinoCreateTableAsSelect, TrinoTableElement,
     },
 };
 
@@ -94,46 +93,72 @@ fn into_create_values(
     Ok(properties)
 }
 
-fn table_like<'a>(
-    source: &str,
-    statement: &'a TrinoCreateTable,
+fn policy(mode: StatementSaveMode) -> novarocks_connector_types::CreateOrReplacePolicy {
+    use novarocks_connector_types::CreateOrReplacePolicy as Policy;
+    match mode {
+        StatementSaveMode::Fail => Policy::FailIfExists,
+        StatementSaveMode::Ignore => Policy::NoOpIfExists,
+        StatementSaveMode::Replace => Policy::ReplaceIfExists,
+    }
+}
+
+fn specified_properties(
+    properties: &[StatementProperty],
     control: &dyn PureCompileControl,
-) -> Result<Option<&'a TrinoLikeClause>, QueryServiceError> {
+) -> Result<BTreeSet<String>, QueryServiceError> {
+    properties
+        .iter()
+        .map(|property| {
+            checkpoint(control, 1)?;
+            observe_bytes(&property.name.value, control)?;
+            Ok(property.name.value.to_lowercase())
+        })
+        .collect()
+}
+
+fn table_like(
+    source: &str,
+    statement: &TrinoCreateTable,
+    control: &dyn PureCompileControl,
+) -> Result<Vec<LikeSource>, QueryServiceError> {
     checkpoint(control, 1)?;
-    if statement.save_mode == StatementSaveMode::Replace {
-        return Err(unsupported(
-            source,
-            statement.span,
-            "CREATE OR REPLACE TABLE is not supported",
-        ));
-    }
-    if let [TrinoTableElement::Like(like)] = statement.elements.as_slice() {
-        if like.properties_option == Some(LikePropertiesOption::Including) {
-            return Err(unsupported(
-                source,
-                like.span,
-                "CREATE TABLE LIKE INCLUDING PROPERTIES is not supported",
-            ));
-        }
-        return Ok(Some(like));
-    }
     if statement.elements.is_empty() {
         return Err(invariant("Prepared CREATE TABLE has no table elements"));
     }
+    let mut sources = Vec::new();
+    let mut after_columns = 0;
     for element in &statement.elements {
         checkpoint(control, 1)?;
         match element {
-            TrinoTableElement::Column(column) => check_column_shape(source, column)?,
+            TrinoTableElement::Column(column) => {
+                check_column_shape(source, column)?;
+                after_columns += 1;
+            }
             TrinoTableElement::Like(like) => {
-                return Err(unsupported(
-                    source,
-                    like.span,
-                    "CREATE TABLE LIKE must be the only table element",
-                ));
+                if like.properties_option == Some(LikePropertiesOption::Including)
+                    && sources
+                        .iter()
+                        .any(|source: &LikeSource| source.including_properties)
+                {
+                    return Err(unsupported(
+                        source,
+                        like.span,
+                        "Only one LIKE clause can specify INCLUDING PROPERTIES",
+                    ));
+                }
+                for part in &like.table_name.parts {
+                    observe_bytes(&part.value, control)?;
+                }
+                sources.push(LikeSource {
+                    table: lower_object_name(&like.table_name),
+                    after_columns,
+                    including_properties: like.properties_option
+                        == Some(LikePropertiesOption::Including),
+                });
             }
         }
     }
-    Ok(None)
+    Ok(sources)
 }
 
 fn check_column_shape(
@@ -215,7 +240,7 @@ fn lower_table_column(
 fn lower_create_table(
     source: &str,
     statement: &TrinoCreateTable,
-    like: Option<&TrinoLikeClause>,
+    likes: Vec<LikeSource>,
     properties: Vec<(String, DdlPropertyValue)>,
     control: &dyn PureCompileControl,
 ) -> Result<CreateTableSqlCommand, QueryServiceError> {
@@ -232,19 +257,17 @@ fn lower_create_table(
         .as_deref()
         .map(|comment| copy_string(comment, control))
         .transpose()?;
-    for name in std::iter::once(&statement.name).chain(like.map(|like| &like.table_name)) {
-        for part in &name.parts {
-            checkpoint(control, 1)?;
-            observe_bytes(&part.value, control)?;
-        }
+    for part in &statement.name.parts {
+        checkpoint(control, 1)?;
+        observe_bytes(&part.value, control)?;
     }
     let name = lower_object_name(&statement.name);
-    let like = like.map(|like| lower_object_name(&like.table_name));
     checkpoint(control, 0)?;
     Ok(CreateTableSqlCommand {
-        if_not_exists: statement.save_mode == StatementSaveMode::Ignore,
+        policy: policy(statement.save_mode),
         name,
-        like,
+        likes,
+        specified_properties: specified_properties(&statement.properties, control)?,
         columns,
         comment,
         properties,
@@ -294,24 +317,8 @@ pub fn prepare_trino_create_table(
 pub struct PreparedTrinoCtas<'a> {
     pub table: CreateTableSqlCommand,
     pub query: &'a Query,
-}
-
-pub fn validate_trino_ctas(
-    source: &str,
-    statement: &TrinoCreateTableAsSelect,
-    control: &dyn PureCompileControl,
-) -> Result<(), QueryServiceError> {
-    checkpoint(control, 1)?;
-    let refusal = if statement.save_mode == StatementSaveMode::Replace {
-        "CREATE OR REPLACE TABLE AS is not supported"
-    } else if statement.column_aliases.is_some() {
-        "CREATE TABLE AS column aliases are not supported"
-    } else if !statement.with_data {
-        "CREATE TABLE AS WITH NO DATA is not supported"
-    } else {
-        return Ok(());
-    };
-    Err(unsupported(source, statement.span, refusal))
+    pub aliases: Option<Vec<String>>,
+    pub with_data: bool,
 }
 
 /// Caller inputs are the connector's CREATE declarations and their same-generation name policy.
@@ -324,7 +331,7 @@ pub fn prepare_trino_ctas<'a>(
     port: &mut dyn DdlPropertyConstantPort,
     control: &dyn PureCompileControl,
 ) -> Result<PreparedTrinoCtas<'a>, QueryServiceError> {
-    validate_trino_ctas(source, statement, control)?;
+    checkpoint(control, 1)?;
     let evaluated = evaluate_table_properties(
         source,
         &statement.properties,
@@ -350,14 +357,26 @@ pub fn prepare_trino_ctas<'a>(
     checkpoint(control, 0)?;
     Ok(PreparedTrinoCtas {
         table: CreateTableSqlCommand {
-            if_not_exists: statement.save_mode == StatementSaveMode::Ignore,
+            policy: policy(statement.save_mode),
             name,
-            like: None,
+            likes: Vec::new(),
+            specified_properties: specified_properties(&statement.properties, control)?,
             columns: Vec::new(),
             comment,
             properties,
         },
         query: &statement.query,
+        aliases: statement
+            .column_aliases
+            .as_ref()
+            .map(|aliases| {
+                aliases
+                    .iter()
+                    .map(|alias| copy_string(&alias.value, control))
+                    .collect::<Result<_, _>>()
+            })
+            .transpose()?,
+        with_data: statement.with_data,
     })
 }
 
@@ -452,7 +471,7 @@ mod tests {
         let TrinoStatement::AddColumn(alter_node) = parse_statement(alter).unwrap() else {
             panic!("expected ALTER TABLE ADD COLUMN");
         };
-        let create_error = lower_create_table(create, &create_node, None, vec![], &control)
+        let create_error = lower_create_table(create, &create_node, vec![], vec![], &control)
             .expect_err("two code points exceed VARCHAR(1)");
         let alter_error =
             crate::sql::trino_table_command::lower_trino_add_column(alter, &alter_node, &control)
@@ -506,14 +525,17 @@ mod tests {
             &control,
         )
         .unwrap();
-        assert!(command.if_not_exists);
+        assert_eq!(
+            command.policy,
+            novarocks_connector_types::CreateOrReplacePolicy::NoOpIfExists
+        );
         assert_eq!(command.name.parts, ["lake", "ns", "t"]);
         assert_eq!(command.comment.as_deref(), Some("note"));
         assert_eq!(
             command.properties,
             vec![("format_version".into(), DdlPropertyValue::Integer(2))]
         );
-        assert!(command.like.is_none());
+        assert!(command.likes.is_empty());
         assert_eq!(
             command.columns,
             vec![
@@ -564,7 +586,7 @@ mod tests {
             &control,
         )
         .unwrap();
-        assert_eq!(command.like.unwrap().parts, ["lake", "ns", "src"]);
+        assert_eq!(command.likes[0].table.parts, ["lake", "ns", "src"]);
         assert!(command.columns.is_empty());
         assert_eq!(
             command.properties,
@@ -629,7 +651,10 @@ mod tests {
         )
         .unwrap();
         assert!(std::ptr::eq(prepared.query, statement.query.as_ref()));
-        assert!(prepared.table.if_not_exists);
+        assert_eq!(
+            prepared.table.policy,
+            novarocks_connector_types::CreateOrReplacePolicy::NoOpIfExists
+        );
         assert!(prepared.table.columns.is_empty());
         assert_eq!(prepared.table.name.parts, ["lake", "ns", "t"]);
         assert_eq!(prepared.table.comment.as_deref(), Some("ctas"));
@@ -683,24 +708,14 @@ mod tests {
         let control = SqlCompileControl::unbounded();
         for (source, message, anchor) in [
             (
-                "CREATE TABLE lake.ns.t (LIKE lake.ns.src INCLUDING PROPERTIES)",
-                "CREATE TABLE LIKE INCLUDING PROPERTIES is not supported",
-                "LIKE",
-            ),
-            (
-                "CREATE TABLE lake.ns.t (id bigint, LIKE lake.ns.src)",
-                "CREATE TABLE LIKE must be the only table element",
+                "CREATE TABLE lake.ns.t (LIKE lake.ns.src INCLUDING PROPERTIES, LIKE lake.ns.other INCLUDING PROPERTIES)",
+                "Only one LIKE clause can specify INCLUDING PROPERTIES",
                 "LIKE",
             ),
             (
                 "CREATE TABLE lake.ns.t (id bigint WITH (unsupported = true))",
                 "CREATE TABLE column properties are not supported",
                 "unsupported",
-            ),
-            (
-                "CREATE TABLE lake.ns.t AS SELECT 1 WITH NO DATA",
-                "CREATE TABLE AS WITH NO DATA is not supported",
-                "CREATE",
             ),
         ] {
             let statement = parse_statement(source).unwrap();
@@ -711,10 +726,6 @@ mod tests {
                         TrinoTableElement::Like(like) => like.span,
                         TrinoTableElement::Column(column) => column.properties[0].span,
                     },
-                ),
-                TrinoStatement::CreateTableAsSelect(ctas) => (
-                    validate_trino_ctas(source, ctas, &control).unwrap_err(),
-                    ctas.span,
                 ),
                 _ => panic!("real CREATE"),
             };

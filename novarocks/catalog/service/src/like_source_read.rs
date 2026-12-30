@@ -368,6 +368,12 @@ impl LikeSourceRead {
         }
     }
 
+    pub(crate) fn planning(
+        &self,
+    ) -> &novarocks_connector_api::connector::ConnectorControlPlanningPin {
+        self.binding.planning()
+    }
+
     /// Transfer the same positive I/O Source once after successful read delivery.
     /// No request from this read remains active in it.
     pub(crate) fn take_completed_io(&mut self) -> Option<Arc<MetadataIoAdmission>> {
@@ -476,7 +482,7 @@ fn work(error: StatementError) -> QueryServiceError {
         error,
     )))
 }
-fn connector(error: ConnectorError) -> QueryServiceError {
+pub(crate) fn connector(error: ConnectorError) -> QueryServiceError {
     product_command_service_error(command_error_from_connector(error))
 }
 fn unproven(

@@ -80,7 +80,6 @@ pub(crate) struct FinalizeOptions {
     pub(crate) handoff: Option<Arc<LocalExchange>>,
     /// Existing K live-sketch preference. It changes partial aggregation,
     /// never input admissibility or the original driver's CPU allowance.
-    pub(crate) live_slots: NonZeroUsize,
     pub(crate) match_bits: bool,
 }
 struct ProjectionSlot {
@@ -195,7 +194,6 @@ impl PendingProjection {
                     rows,
                     ProjectionWorkers {
                         positions: frame.completion.participants().finalizers,
-                        live_slots: frame.live_slots,
                         changed: frame.completion.observable(),
                     },
                     pages,
@@ -476,7 +474,6 @@ pub(crate) struct JoinBuildFrame {
     pub(crate) completion: Arc<JoinCompletion<FinalizedBuild>>,
     pub(crate) inputs: Arc<BuildCollection<BuildInputReceipt, FinalizedBuild>>,
     state: Mutex<State>,
-    live_slots: NonZeroUsize,
     match_bits: bool,
     _storage: ValueTypeStorageLifetime,
     stage: OnceLock<ExecutionResult<Option<Arc<TrackedStateAllocator>>>>,
@@ -537,7 +534,6 @@ impl JoinBuildFrame {
                 state: Mutex::new(State::Collecting),
                 #[cfg(novarocks_dev_controls)]
                 test_control: OnceLock::new(),
-                live_slots: options.live_slots,
                 match_bits: options.match_bits,
                 stage: OnceLock::new(),
                 _storage: work.owner.storage_lifetime(),
@@ -1011,8 +1007,7 @@ impl FinalizeWorker {
                 if slot.ready.get().is_some() {
                     continue;
                 }
-                let worker =
-                    self.projections[lane].get_or_insert_with(|| ProjectionWorker::new(work));
+                let worker = self.projections[lane].get_or_insert_with(ProjectionWorker::new);
                 let before = worker.key_work_facts();
                 let before_visits = step.visits();
                 let result =

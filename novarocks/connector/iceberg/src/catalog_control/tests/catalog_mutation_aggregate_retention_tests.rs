@@ -205,6 +205,7 @@ fn exercise_result_storage_reset(
     let definition = ConnectorMvStorageResetDefinition {
         replace_properties: replace,
         columns: vec![ConnectorColumnDefinition {
+            comment: None,
             name: "region".into(),
             data_type: ConnectorDataType::BigInt,
             nullable: false,

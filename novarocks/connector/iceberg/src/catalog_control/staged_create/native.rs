@@ -100,7 +100,7 @@ impl IcebergStagedCreateAdapter {
         request.context.check_active()?;
         Ok(Some((
             StagedTableCreate {
-                source: StageSource::Native,
+                base: CreateBase::Staged(StageSource::Native),
                 table,
                 initialization_updates,
                 publication_updates: Vec::new(),

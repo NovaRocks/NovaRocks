@@ -173,7 +173,7 @@ pub(super) const SYSTEM: &[StandardProperty] = &[
     property!("rewrite_filtering_semi_join_to_inner_join", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Rewrite semi join in filtering context to inner join"),
     property!("scale_writers", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Scale out writers based on throughput (use minimum necessary)"),
     property!("skewed_partition_min_data_processed_rebalance_threshold", Kind::DataSize, true, Domain::Any, Effect::Tuning, "Minimum data processed to trigger skewed partition rebalancing in local and remote exchange"),
-    property!("skip_redundant_sort", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Skip redundant sort operations"),
+    property!("skip_redundant_sort", Kind::Boolean, false, Domain::Any, Effect::Applied, "Skip redundant sort operations"),
     property!("spatial_join", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Use spatial index for spatial join when possible"),
     property!("spatial_partitioning_table_name", Kind::Varchar, false, Domain::Any, Effect::Tuning, "Name of the table containing spatial partitioning scheme"),
     property!("spill_enabled", Kind::Boolean, false, Domain::Any, Effect::RetryMode, "Enable spilling"),

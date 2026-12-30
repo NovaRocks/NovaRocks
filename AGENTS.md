@@ -228,7 +228,7 @@ SQL client
   `novarocks/server/coordinator/src/server/web_ui/node.rs` 在打开节点页时用 `GetNodeStatus` 读取一次，内存池取现有样本并按查询权限过滤，见 [ADR-0466](docs/adr/ADR-0466-read-node-details-on-demand-and-name-process-memory-as-heap.md)。
   `web_ui/stage.rs` 用同一次读数投影当前输出图，计划图在获准读取时才由 `novarocks/sql/planner/src/explain/distributed_json/display.rs` 渲染。
   `web_ui/task.rs` 核对查询权限与节点后，用 `GetTaskInfo` 向原 Worker 进程读一次。Worker 在 `novarocks/coordination/worker/src/coordination/task_info.rs`
-  按 `task.info.max-age` 单独保留公开明细。公开阶段号、流水线号与两种保留期见 [ADR-0469](docs/adr/ADR-0469-read-task-details-from-the-original-worker-and-split-diagnostic-periods.md)。
+  按 `task.info.max-age` 单独保留公开明细。公开阶段号、流水线号与两种保留期见 [ADR-0471](docs/adr/ADR-0471-read-task-details-from-the-original-worker-and-split-diagnostic-periods.md)。
   安装根有 `web-ui/` 时 FE 启用界面，`infoUri` 随之指向页面，原生详情始终在 `/v1/query/{id}`。见 [ADR-0432](docs/adr/ADR-0432-serve-the-trino-web-ui-from-the-coordinator.md)。
 
 - `novarocks/server/http-security/src/auth.rs` 的 `RoleAuthentication` 认证请求并从 `GroupSource` 取组。
@@ -1782,8 +1782,10 @@ the guide differ.
   共享匹配同一配方和输入的准备结果。各 driver 独立打开文件。见 [ADR-0380](docs/adr/ADR-0380-keep-mutation-plans-in-the-statement-and-share-writer-preparation.md)。
   单次发送结论由 `commit/attempt/observation.rs` 的 journal 拥有，prepared owner 在 `catalog/publication_send.rs`；冻结恢复载荷与桥接证据在 `commit/recovery.rs`、
   `commit/attempt/observation.rs`。REST CTAS 和普通 CREATE TABLE 由 `catalog/rest.rs` 选择最终位置。
-  `catalog_control/staged_create/publication.rs` 在一次 assert-create 中发布 CTAS 初始化与追加。
-  零行 CTAS 发布空 append，零行 INSERT 跳过提交。普通 INSERT 的 writer 条件只核对默认分区规范。
+  `catalog_control/staged_create.rs` 在 REST 新建时按替换意图和位置选择暂存创建或立即建表再追加。
+  `staged_create/replacement.rs` 为已有表构造同一 UUID 下的新定义，`staged_create/publication.rs` 按原 main 提交新根。
+  REST 定义建表和零行 CTAS 发布空追加，零行 INSERT 跳过提交。INSERT 与文件登记在每轮核对字段和分区，
+  见 [ADR-0468](docs/adr/ADR-0468-publish-iceberg-replacements-against-the-original-table.md)。
   MV 全量刷新与重分区在同一次基准 CAS 中依次发布 delete 和 append。
   读 [ADR-0171](docs/adr/ADR-0171-commit-operation-model.md)、[ADR-0179](docs/adr/ADR-0179-iceberg-publication-lifecycle-and-evidence.md) 与 [ADR-0198](docs/adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md) 后再改身份、字段继承、派发或清理授权。
   BE seal 先不可回退撤销 writer 删除权；FE 收齐后做本地交接。缺产物清单不能报 cleanup Complete。

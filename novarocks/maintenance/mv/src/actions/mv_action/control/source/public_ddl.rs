@@ -250,6 +250,7 @@ impl ControlSource {
                     error.failure_cause().cloned().map_or_else(|| invalid(error), shared)
                 })?;
                 body.operation = Some(ConnectorCatalogMutationOperation::AlterSchema {
+                    column_condition: novarocks_connector_types::ColumnCondition::Unconditional,
                     table: ConnectorTableIdentity {
                         catalog_name: view.catalog_name,
                         namespace: view.namespace,

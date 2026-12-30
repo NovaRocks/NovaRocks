@@ -303,7 +303,7 @@ impl IcebergCommitOperation {
     pub(crate) fn install_registered_new_files(
         &self,
         stage: usize,
-        files: RegisteredNewFiles,
+        mut files: RegisteredNewFiles,
     ) -> Result<Arc<RegisteredPaths>> {
         let mut artifacts = self
             .inner

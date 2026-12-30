@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0469
+  - id: ADR-0471
     scope: "Only the clause in decision 3 that gives query details one more try within the deadline of a single read. Keep the wait and cancellation of EXPLAIN ANALYZE, the failures that are never retried and the shared cleanup deadline in decision 4."
-    link: "ADR-0469-read-task-details-from-the-original-worker-and-split-diagnostic-periods.md"
+    link: "ADR-0471-read-task-details-from-the-original-worker-and-split-diagnostic-periods.md"
 partially-supersedes:
   - id: ADR-0312
     scope: "Only the clause in decision 2 that bounds the EXPLAIN ANALYZE cut by the diagnostic window. Keep one logical read per Task and stop version, shared by query details and EXPLAIN ANALYZE."

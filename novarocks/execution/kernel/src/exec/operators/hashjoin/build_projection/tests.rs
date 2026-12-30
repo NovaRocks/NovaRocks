@@ -57,7 +57,7 @@ fn one_projection_composes_real_k_ready_with_csr_before_unique_publication() {
             &work,
         )
         .unwrap();
-        let mut workers: Vec<_> = (0..3).map(|_| ProjectionWorker::new(&work)).collect();
+        let mut workers: Vec<_> = (0..3).map(|_| ProjectionWorker::new()).collect();
         let mut seen_csr = false;
         let mut all_finished = false;
         for _ in 0..1_000_000 {
@@ -120,7 +120,7 @@ fn presence_only_uses_k_presence_ready_without_fabricated_csr() {
             &work,
         )
         .unwrap();
-        let mut workers: Vec<_> = (0..3).map(|_| ProjectionWorker::new(&work)).collect();
+        let mut workers: Vec<_> = (0..3).map(|_| ProjectionWorker::new()).collect();
         let mut finished = false;
         for _ in 0..1_000_000 {
             for worker in &mut workers {
@@ -156,11 +156,14 @@ fn normal_global_withdrawal_retires_real_csr_cursors_without_ready_or_failure() 
         &work,
     )
     .unwrap();
-    let mut workers: Vec<_> = (0..3).map(|_| ProjectionWorker::new(&work)).collect();
+    let mut workers: Vec<_> = (0..3).map(|_| ProjectionWorker::new()).collect();
     let mut pending = false;
     for _ in 0..1_000_000 {
         for worker in &mut workers {
-            let mut turn = test_turn(3);
+            // Keys assigned from larger segments leave CSR ranges that a
+            // smaller step cannot finish.
+            let keys = matches!(&*build.phase().unwrap(), Phase::Keys(_));
+            let mut turn = test_turn(if keys { 1024 } else { 3 });
             worker.step(&build, &mut turn, &work).unwrap();
             pending |= worker.csr.is_some();
         }
@@ -220,7 +223,7 @@ fn normal_withdrawal_between_projection_snapshot_and_k_claim_is_not_failure() {
             &initial_work,
         )
         .unwrap();
-        let mut worker = ProjectionWorker::new(&initial_work);
+        let mut worker = ProjectionWorker::new();
         let control = WithdrawBeforeKClaim {
             build: &build,
             checkpoints: AtomicUsize::new(0),
@@ -259,7 +262,7 @@ fn withdrawing_retained_k_work_preserves_control_and_any_earlier_failure() {
             Phase::Keys(graph) => Arc::clone(graph),
             _ => panic!("the original K graph is installed"),
         };
-        let mut worker = ProjectionWorker::new(&work);
+        let mut worker = ProjectionWorker::new();
         let mut turn = test_turn(2);
         worker.step(&build, &mut turn, &work).unwrap();
         assert!(worker.keys.retained() > 0);
@@ -312,8 +315,8 @@ fn csr_growth_holds_each_transition_until_its_original_worker_resumes() {
         &work,
     )
     .unwrap();
-    let mut worker = ProjectionWorker::new(&work);
-    let mut peer = ProjectionWorker::new(&work);
+    let mut worker = ProjectionWorker::new();
+    let mut peer = ProjectionWorker::new();
     let advance = |worker: &mut ProjectionWorker| {
         pressure.growth_step(|ctx| {
             let publication = ctx.publication_memory();

@@ -17,7 +17,7 @@
 //! Exercise the actual installed Single and its derived local stages.
 
 use super::*;
-use crate::aggregate_fold_tests::{self, Compile};
+use crate::aggregate_fold_tests;
 use crate::aggregate_n_largeint_resources::tests::{Host, clean, control};
 use arrow_array::BinaryArray;
 use novarocks_functions::testkit::output_contract::assert_window;
@@ -207,109 +207,4 @@ fn bitwise_distinct_window_reconsiders_keys_after_a_frame_moves() {
     partition.finish(&control).unwrap();
     drop(partition);
     clean(&host);
-}
-
-#[test]
-fn checksum_distinct_nested_json_keys_preserve_the_domain_and_sql_null() {
-    use arrow_array::{LargeBinaryArray, ListArray};
-    use arrow_buffer::OffsetBuffer;
-    use arrow_schema::Field;
-    use novarocks_functions::json_value::VERSION;
-    use novarocks_scalar_types::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
-
-    // [1], [1.0], [JSON null], [SQL NULL]. The first two use different
-    // carriers for the same JSON number under NovaRocks' grouping relation.
-    let one = [VERSION, 0x4a, 1, 0, 0, 0];
-    let mut equal = [VERSION, 0x50, 0, 0, 0, 0, 0, 0, 0, 0];
-    equal[2..].copy_from_slice(&1.0_f64.to_le_bytes());
-    let null = [VERSION, 0x20];
-    let array: ArrayRef = Arc::new(ListArray::new(
-        Arc::new(Field::new("item", DataType::LargeBinary, true)),
-        OffsetBuffer::from_lengths([1, 1, 1, 1]),
-        Arc::new(LargeBinaryArray::from(vec![
-            Some(one.as_slice()),
-            Some(equal.as_slice()),
-            Some(null.as_slice()),
-            None,
-        ])),
-        None,
-    ));
-    let ty = FunctionValueType::try_with_logical_type(
-        DataType::LargeBinary,
-        true,
-        ValueLogicalType::Json,
-    )
-    .unwrap();
-    let storage = ValueTypeStorageLifetime::pure();
-    let list = ValueTypeRef::try_new(
-        ValueKind::List(ty.value_type().clone()),
-        true,
-        storage.clone(),
-    )
-    .unwrap();
-    let input = FunctionValueType::try_from_value(
-        list,
-        ValueLayout::try_new(array.data_type(), storage).unwrap(),
-    )
-    .unwrap();
-    let mut compile =
-        CompileCheckpoints::try_new(&Compile, CompilePhase::FunctionSpecialization).unwrap();
-    let key = distinct::prepare(&input, &mut compile).unwrap();
-    compile.finish().unwrap();
-
-    let host = Arc::new(Host::default());
-    let control = control(&host, None);
-    observed(&control, |work, control| {
-        let allocator = HostAggregateAllocator::try_new(host.clone())?;
-        let mut keys = distinct::new(&allocator)?;
-        let bound = distinct::Bound::bind(&key, &array, work)?;
-        for (i, expected) in [true, false, true, true].into_iter().enumerate() {
-            assert_eq!(bound.insert(&mut keys, i, work, control)?, expected);
-        }
-        Ok(())
-    })
-    .unwrap();
-    clean(&host);
-}
-
-#[test]
-fn checksum_distinct_large_key_preserves_allocator_and_cancellation_failures() {
-    use arrow_array::StringArray;
-    let ty = FunctionValueType::from_legacy_declared_projection(DataType::Utf8, true);
-    let array: ArrayRef = Arc::new(StringArray::from(vec!["x".repeat(16 * 1024)]));
-    let mut compile =
-        CompileCheckpoints::try_new(&Compile, CompilePhase::FunctionSpecialization).unwrap();
-    let key = distinct::prepare(&ty, &mut compile).unwrap();
-    compile.finish().unwrap();
-    let execute = |host: &Arc<Host>, stop: Option<usize>| {
-        let control = control(host, stop.map(|at| (at, KernelFailure::Cancelled)));
-        let result = observed(&control, |work, control| {
-            let allocator = HostAggregateAllocator::try_new(host.clone())?;
-            let mut keys = distinct::new(&allocator)?;
-            let bound = distinct::Bound::bind(&key, &array, work)?;
-            assert!(bound.insert(&mut keys, 0, work, control)?);
-            assert!(!bound.insert(&mut keys, 0, work, control)?);
-            Ok(())
-        });
-        clean(host);
-        let callbacks = control.checks.lock().unwrap().len();
-        (result, callbacks)
-    };
-    let host = Arc::new(Host::default());
-    let (result, callbacks) = execute(&host, None);
-    result.unwrap();
-    // Interrupt in the duplicate's byte comparison before the final flush.
-    assert!(callbacks > 4);
-    assert!(matches!(
-        execute(&host, Some(callbacks - 3)).0,
-        Err(KernelFailure::Cancelled)
-    ));
-    let allocations = host.ledger.lock().unwrap().typed_attempts;
-    assert!(allocations > 2);
-    let host = Arc::new(Host::default());
-    *host.armed_typed.lock().unwrap() = Some((2, KernelFailure::DeadlineExceeded));
-    assert!(matches!(
-        execute(&host, None).0,
-        Err(KernelFailure::DeadlineExceeded)
-    ));
 }

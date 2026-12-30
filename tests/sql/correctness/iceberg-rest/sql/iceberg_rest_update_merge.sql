@@ -60,7 +60,6 @@ INSERT INTO ice_rest.iceberg_rest_update_merge_db_${uuid0}.s_update_merge_${uuid
 VALUES ROW(2, 'bb'), ROW(3, 'c');
 
 -- query 8
--- @non_trino=Trino also writes an empty snapshot when it creates the table.
 -- Capture the snapshot count after UPDATE and immediately before MERGE.
 SELECT count(*) AS snaps_before_merge
   FROM ice_rest.iceberg_rest_update_merge_db_${uuid0}."t_update_merge_${uuid0}$snapshots";
@@ -74,7 +73,6 @@ WHEN MATCHED THEN UPDATE SET v = s.v
 WHEN NOT MATCHED THEN INSERT (id, v) VALUES (s.id, s.v);
 
 -- query 10
--- @non_trino=Trino also writes an empty snapshot when it creates the table.
 -- MATCHED UPDATE plus NOT MATCHED INSERT are one aggregate commit, so this
 -- count must be exactly one greater than snaps_before_merge.
 SELECT count(*) AS snaps_after_merge

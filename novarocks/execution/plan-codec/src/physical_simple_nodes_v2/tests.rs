@@ -1095,8 +1095,8 @@ fn content_apply_payload_preserves_roles_and_checks_value_references() {
 #[test]
 fn row_pattern_payload_keeps_steps_navigation_and_conditions() {
     use novarocks_scalar_types::{
-        RowPattern, RowPatternLabel, RowPatternNavigation, RowPatternQuantifier, RowPatternRead,
-        RowPatternSkip, RowPatternTerm,
+        RowPattern, RowPatternLabel, RowPatternNavigation, RowPatternOutput, RowPatternQuantifier,
+        RowPatternRead, RowPatternSkip, RowPatternSource, RowPatternTerm,
     };
 
     let fixture = Fixture::new();
@@ -1133,6 +1133,7 @@ fn row_pattern_payload_keeps_steps_navigation_and_conditions() {
             RowPatternTerm::Label(second),
             RowPatternTerm::Label(first),
             RowPatternTerm::Permutation(2),
+            RowPatternTerm::Excluded,
             RowPatternTerm::Quantified(RowPatternQuantifier {
                 at_least: 0,
                 at_most: Some(3),
@@ -1143,9 +1144,16 @@ fn row_pattern_payload_keeps_steps_navigation_and_conditions() {
         ]))
         .unwrap(),
         skip: RowPatternSkip::ToFirst(Box::from([first, second])),
-        reads: Box::from([read(a, &[], b), read(b, &[first, second], c)]),
+        output: RowPatternOutput::AllRowsShowEmpty,
+        reads: Box::from([
+            read(RowPatternSource::Input(a), &[], b),
+            read(RowPatternSource::Classifier, &[first, second], c),
+        ]),
         definitions: Box::from([(second, RootOrdinal::new(1)), (first, RootOrdinal::new(0))]),
-        measures: Box::from([read(c, &[second], a)]),
+        measures: Box::from([
+            read(RowPatternSource::Input(c), &[second], a),
+            read(RowPatternSource::MatchNumber, &[], b),
+        ]),
     });
     fixture.with_tokens(&control, |values, expressions, tokens| {
         let (encoded, _) =
@@ -1156,7 +1164,8 @@ fn row_pattern_payload_keeps_steps_navigation_and_conditions() {
                 .0,
             physical
         );
-        let changes: [fn(&mut wire::RowPatternNode); 7] = [
+        use wire::row_pattern_read::Source;
+        let changes: [fn(&mut wire::RowPatternNode); 11] = [
             |pattern| pattern.skip = None,
             // A skip without a target cannot carry one.
             |pattern| {
@@ -1171,7 +1180,11 @@ fn row_pattern_payload_keeps_steps_navigation_and_conditions() {
             // A pattern without a step.
             |pattern| pattern.pattern.clear(),
             |pattern| pattern.definitions[0].root_ordinal = None,
-            |pattern| pattern.measures[0].source_value_id = Some(99),
+            |pattern| pattern.measures[0].source = Some(Source::SourceValueId(99)),
+            |pattern| pattern.measures[0].source = None,
+            |pattern| pattern.measures[1].source = Some(Source::MatchValue(0)),
+            |pattern| pattern.output = wire::RowPatternOutput::Unspecified.into(),
+            |pattern| pattern.output = i32::MAX,
         ];
         for change in changes {
             let mut invalid = encoded.clone();

@@ -27,7 +27,8 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::ConnectorDeleteCondition;
 use novarocks_query::admitted_query_context::RequestContext;
 use novarocks_sql::compiler::{
-    DeleteAbsorption, RootDistributionRequirement, SqlCompileIntent, SqlSessionContext,
+    DeleteAbsorption, RootDistributionRequirement, SqlCompileIntent, SqlQueryRootUse,
+    SqlSessionContext,
 };
 use novarocks_sql_parser::{ast, build};
 
@@ -313,14 +314,17 @@ pub(crate) async fn command_predicate(
             execution,
             &bindings,
             facts,
-            SqlSessionContext {
-                sql_semantics: execution.sql_semantics().clone(),
-                current_catalog: context.session().current_catalog().map(str::to_owned),
-                current_database: context.session().current_database().to_owned(),
-                optimizer_settings: execution.optimizer_settings().clone(),
-            },
-            SqlCompileIntent::IcebergWrite {
-                root_distribution: RootDistributionRequirement::Any,
+            crate::execution::planning_cpu::WriteSourceCompilation {
+                session: SqlSessionContext {
+                    sql_semantics: execution.sql_semantics().clone(),
+                    current_catalog: context.session().current_catalog().map(str::to_owned),
+                    current_database: context.session().current_database().to_owned(),
+                    optimizer_settings: execution.optimizer_settings().clone(),
+                },
+                intent: SqlCompileIntent::IcebergWrite {
+                    root_distribution: RootDistributionRequirement::Any,
+                },
+                root_use: SqlQueryRootUse::Result,
             },
             true,
             move |_| Ok((predicate_query(&target, Some(predicate))?, ())),

@@ -179,10 +179,7 @@ impl OperatorLifecycle for SetOpFinalizeOperator {
     }
     fn activate(&mut self, _: &RuntimeState) -> ExecutionResult<()> {
         self.ports.activate()?;
-        let prepared = self.ports.prepared()?;
-        let owner = self.ports.control.construction_owner(&prepared.schema)?;
-        let work = self.ports.work(owner.as_ref())?;
-        self.worker = Some(FinalizeWorker::new(&work));
+        self.worker = Some(FinalizeWorker::new());
         Ok(())
     }
     fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
@@ -316,7 +313,6 @@ impl PrepareKeys {
                     .expect("original SetOp capture directory"),
                 IndexPurpose::KeyIds,
                 frame.completion.participants().finalizers,
-                NonZeroUsize::MIN,
                 work,
             )?);
         }
@@ -342,10 +338,10 @@ pub(super) struct FinalizeWorker {
 }
 
 impl FinalizeWorker {
-    pub(super) fn new(work: &BulkWork<'_>) -> Self {
+    pub(super) fn new() -> Self {
         Self {
             key_preparation: None,
-            keys: KeyBuildWorker::new(work, contract),
+            keys: KeyBuildWorker::default(),
             keys_finished: false,
             bitmap_preparation: None,
             bitmap: None,

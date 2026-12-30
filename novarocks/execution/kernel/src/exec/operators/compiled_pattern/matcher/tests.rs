@@ -46,6 +46,7 @@ enum Node {
     Sequence(Vec<Node>),
     Either(Vec<Node>),
     AnyOrder(Vec<Node>),
+    Excluded(Box<Node>),
     Repeat(Box<Node>, RowPatternQuantifier),
 }
 
@@ -63,6 +64,10 @@ impl Node {
             Self::Sequence(nodes) => RowPatternTerm::Concatenation(all(nodes)),
             Self::Either(nodes) => RowPatternTerm::Alternation(all(nodes)),
             Self::AnyOrder(nodes) => RowPatternTerm::Permutation(all(nodes)),
+            Self::Excluded(node) => {
+                node.append(terms);
+                RowPatternTerm::Excluded
+            }
             Self::Repeat(node, quantifier) => {
                 node.append(terms);
                 RowPatternTerm::Quantified(*quantifier)
@@ -78,6 +83,7 @@ impl Node {
             Self::Empty | Self::Start | Self::End => true,
             Self::Sequence(nodes) | Self::AnyOrder(nodes) => nodes.iter().all(Self::is_optional),
             Self::Either(nodes) => nodes.iter().any(Self::is_optional),
+            Self::Excluded(node) => node.is_optional(),
             Self::Repeat(node, quantifier) => quantifier.at_least == 0 || node.is_optional(),
         }
     }
@@ -133,6 +139,7 @@ fn search(node: &Node, rows: &Rows, labels: &mut Vec<u32>, then: Found<'_>) -> b
         Node::Sequence(nodes) => sequence(&nodes.iter().collect::<Vec<_>>(), rows, labels, then),
         Node::Either(nodes) => nodes.iter().any(|node| search(node, rows, labels, then)),
         Node::AnyOrder(nodes) => any_order(&mut nodes.iter().collect(), rows, labels, then),
+        Node::Excluded(node) => search(node, rows, labels, then),
         Node::Repeat(node, quantifier) => repeat(node, *quantifier, 0, rows, labels, then),
     }
 }
@@ -196,7 +203,10 @@ fn compile(node: &Node, linked: bool) -> Program {
     let mut conditions = vec![Vec::new(); 3];
     let mut tracked = Vec::new();
     if linked {
-        tracked.push(either);
+        tracked.push(Tracked {
+            labels: either,
+            fact: Fact::Row,
+        });
         conditions[2].push(0);
     }
     Program::compile(
@@ -268,6 +278,7 @@ impl Random {
             12..15 => Node::Sequence(nodes(self)),
             15..18 => Node::Either(nodes(self)),
             18 => Node::AnyOrder(nodes(self)),
+            19 => Node::Excluded(Box::new(self.node(depth - 1))),
             _ => {
                 let node = self.node(depth - 1);
                 let at_least = self.below(3) as u32;
@@ -403,4 +414,73 @@ fn threads_with_different_rows_to_read_are_kept() {
     };
     assert_eq!(run(&compile(&node, true), &rows).0, Some(vec![1, 2, 2]));
     assert_eq!(expected(&node, &rows), Some(vec![1, 2, 2]));
+}
+
+/// Only the rows of the excluded part are, although all of them share a label.
+#[test]
+fn a_run_ends_where_the_exclusion_does() {
+    let label = Node::Label;
+    let excluded = |node| Node::Excluded(Box::new(node));
+    let node = Node::Sequence(vec![
+        label(0),
+        excluded(Node::Sequence(vec![
+            repeat_of(label(0), 2, Some(2)),
+            label(1),
+        ])),
+        repeat_of(label(1), 1, None),
+    ]);
+    let rows = Rows {
+        at_start: true,
+        allowed: vec![1, 1, 1, 2, 2, 2],
+        linked: false,
+    };
+    let program = compile(&node, false);
+    let mut work = EvaluationCheckpoints::new(&Control);
+    let mut matcher = Matcher::default();
+    matcher.start(&program);
+    for row in &rows.allowed {
+        matcher.expand(&program, true, false, &mut work).unwrap();
+        let labels = matcher.labels(&program);
+        let accepted = labels.map(|label| row & (1 << label.get()) != 0);
+        let accepted = accepted.collect::<Vec<_>>();
+        matcher.accept(&program, &accepted);
+    }
+    matcher.expand(&program, true, true, &mut work).unwrap();
+    let runs = matcher.take_match().unwrap().runs;
+    let runs = runs
+        .iter()
+        .map(|it| (it.start, it.label.get(), it.excluded));
+    assert_eq!(
+        runs.collect::<Vec<_>>(),
+        [(0, 0, false), (1, 0, true), (3, 1, true), (4, 1, false)]
+    );
+}
+
+/// The name of an earlier row is a fact of its own: two threads that agree on
+/// the position still differ.
+#[test]
+fn threads_with_different_labels_to_read_are_kept() {
+    let label = Node::Label;
+    // Only the second choice gives the first row label 1.
+    let node = Node::Sequence(vec![Node::Either(vec![label(0), label(1)]), label(2)]);
+    let mut conditions = vec![Vec::new(); 3];
+    conditions[2].push(0);
+    let program = Program::compile(
+        &node.pattern(),
+        Dependencies {
+            tracked: vec![Tracked {
+                labels: Box::from([0, 1].map(RowPatternLabel::new)),
+                fact: Fact::Label,
+            }],
+            conditions,
+        },
+    );
+    let mut work = EvaluationCheckpoints::new(&Control);
+    let mut matcher = Matcher::default();
+    matcher.start(&program);
+    matcher.expand(&program, true, false, &mut work).unwrap();
+    matcher.accept(&program, &[true, true]);
+    matcher.expand(&program, true, false, &mut work).unwrap();
+    let names = (0..matcher.labels(&program).count()).map(|it| matcher.tracked(&program, it, 0));
+    assert_eq!(names.collect::<Vec<_>>(), [Some(0), Some(1)]);
 }

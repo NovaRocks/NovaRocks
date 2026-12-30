@@ -1,12 +1,12 @@
 -- query 5
 -- types	bigint
 n_history
-2
+3
 
 -- query 6
 -- types	bigint
 n_ancestors
-2
+3
 
 -- query 7
 -- types	timestamp(6) with time zone	bigint	bigint	boolean

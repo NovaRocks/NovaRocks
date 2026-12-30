@@ -217,9 +217,6 @@ impl CompiledJoinFrame {
                     FinalizeOptions {
                         participants: self.participants,
                         handoff: self.handoff.clone(),
-                        // This is the existing K sketch preference, not a row/count
-                        // admission quota. Larger streams produce more partials.
-                        live_slots: NonZeroUsize::MIN,
                         match_bits: self.match_bits(),
                     },
                     work,

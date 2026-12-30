@@ -42,14 +42,12 @@ INSERT INTO ice_rest.iceberg_meta_db_${uuid0}.metasnap_${uuid0} VALUES ROW(2, 20
 INSERT INTO ice_rest.iceberg_meta_db_${uuid0}.metasnap_${uuid0} VALUES ROW(3, 30);
 
 -- query 6
--- @non_trino=Trino also writes an empty snapshot when it creates the table.
--- 3 snapshots committed.
+-- One empty CREATE snapshot and three INSERT snapshots.
 SELECT count(*) AS n_snapshots
   FROM ice_rest.iceberg_meta_db_${uuid0}."metasnap_${uuid0}$snapshots";
 
 -- query 7
--- @non_trino=Trino also writes an empty snapshot when it creates the table.
--- All 3 snapshot operations are 'append'.
+-- All 4 snapshot operations are 'append'.
 SELECT operation, count(*) AS n
   FROM ice_rest.iceberg_meta_db_${uuid0}."metasnap_${uuid0}$snapshots"
   GROUP BY operation
@@ -62,8 +60,7 @@ SELECT count(*) AS n_root
   WHERE parent_id IS NULL;
 
 -- query 9
--- @non_trino=Trino also writes an empty snapshot when it creates the table.
--- All 3 snapshots have non-null snapshot_id.
+-- All 4 snapshots have non-null snapshot_id.
 SELECT count(*) AS n_with_id
   FROM ice_rest.iceberg_meta_db_${uuid0}."metasnap_${uuid0}$snapshots"
   WHERE snapshot_id IS NOT NULL;

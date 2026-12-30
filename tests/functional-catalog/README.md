@@ -125,6 +125,7 @@ Group formation, aggregate evaluation, and partial-state merging
 - `sql-case:aggregate/b7a_map_grouping_identity`
 - `sql-case:aggregate/compressed_key`
 - `sql-case:aggregate/compressed_key2`
+- `sql-case:aggregate/distinct_aggregate_identity`
 - `sql-case:aggregate/distinct_group_by_multi_phase`
 - `sql-case:aggregate/f7_json_exact_distinct`
 - `sql-case:aggregate/f7_json_grouping_identity`
@@ -245,6 +246,10 @@ Catalog commit outcomes, preparation replay, and visibility
 - `system-scenario:connector/vended-credential-write-outcome` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/vended-credential-write-outcome-post-publish-400` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/vended-credential-write-outcome-post-publish-404` · [definition](../system-test-runner/src/scenarios/connector.rs)
+
+**System secondary**
+
+- `system-scenario:catalog-publication/atomic-replacement` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
 
 ### `catalog.view`
 
@@ -920,6 +925,7 @@ Iceberg commit validation, conflict handling, and snapshot publication
 
 **System primary**
 
+- `system-scenario:catalog-publication/atomic-replacement` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
 - `system-scenario:connector/glue-native-publication` · [definition](../system-test-runner/src/scenarios/glue_native_publication.rs)
 
 **System secondary**
@@ -2803,6 +2809,7 @@ Window partitions, frames, offsets, and ranking results
 - `sql-case:analytic/nth_value`
 - `sql-case:analytic/ordered_distinct_windows`
 - `sql-case:analytic/pattern_basics`
+- `sql-case:analytic/pattern_output`
 - `sql-case:analytic/pattern_paths`
 - `sql-case:analytic/ranking_window_topn_correctness`
 - `sql-case:analytic/topn_dense_rank_filter_tie_expand`

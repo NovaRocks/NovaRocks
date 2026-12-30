@@ -21,6 +21,7 @@
 //! depend on Core SQL, execution, or application state.
 
 mod action;
+pub(crate) mod append_schema;
 pub(crate) mod attempt;
 pub(crate) mod base_removal;
 pub(crate) mod commit_failure;
@@ -45,7 +46,9 @@ pub(crate) mod mv_send;
 pub(crate) mod mv_view_version_carry;
 mod new_manifests;
 pub(crate) use new_manifests::PendingNewFiles;
-pub(crate) use new_manifests::{RegisteredFile, RegisteredNewFiles, RegisteredPaths};
+pub(crate) use new_manifests::{
+    RegisteredColumns, RegisteredFile, RegisteredNewFiles, RegisteredPaths,
+};
 pub(crate) mod operation;
 pub(crate) mod overwrite;
 pub(crate) mod partition_key;

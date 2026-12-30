@@ -80,6 +80,9 @@ fn data_type(data: &Data) -> Result<String, ConnectorError> {
 }
 
 fn definition(column: &Column) -> Result<String, ConnectorError> {
+    if column.comment.is_some() {
+        return Err(unsupported("MySQL column comments are not supported"));
+    }
     if column.default.is_some() {
         return Err(unsupported(
             "MySQL column defaults cannot be specified through the connector",

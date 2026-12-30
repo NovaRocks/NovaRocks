@@ -7,12 +7,12 @@ id	v
 -- query 8
 -- types	bigint
 snaps_before_merge
-2
+3
 
 -- query 10
 -- types	bigint
 snaps_after_merge
-3
+4
 
 -- query 11
 -- types	bigint	varchar

@@ -67,6 +67,7 @@ pub struct WriteDescriptionInput<'a> {
     pub cpu: &'a CoordinatorPlanningCpuSource,
 }
 pub trait CtasSource: Send + Sync {
+    fn column_aliases(&self) -> Option<&[String]>;
     fn validate_source(&self, columns: &[SqlDescribedColumn]) -> Result<(), QueryServiceError>;
 }
 pub struct WriteDescription {
@@ -640,11 +641,12 @@ impl DescriptionCpuInput {
         let mut write = self.write;
         let ctas = write.as_mut().and_then(|write| write.ctas_target.take());
         let described = match ctas.as_ref() {
-            Some(_) => self.preparation.describe_ctas_source(
+            Some(target) => self.preparation.describe_ctas_source(
                 &self.parameters,
                 &self.session,
                 self.functions.as_ref(),
                 self.policy,
+                target.column_aliases(),
             ),
             None => self.preparation.describe(
                 &self.parameters,
