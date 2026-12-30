@@ -160,6 +160,7 @@ pub(in crate::catalog_control) async fn publish_definition(
             replace: replacement.is_some(),
             managed: false,
         };
+        let mut initial_create = None;
         let staged = match prepare_rest_staged_table_async(
             runtime,
             target,
@@ -167,6 +168,7 @@ pub(in crate::catalog_control) async fn publish_definition(
             proposed,
             Ok,
             |receipt| {
+                initial_create = Some(receipt.clone());
                 if let Some(receiving) = receiving {
                     receiving.record_initial_create(receipt)?;
                 }
@@ -184,7 +186,15 @@ pub(in crate::catalog_control) async fn publish_definition(
                 return Ok(active.catalog_bridge_failure(message));
             }
             Err(RestStagedPrepareFailure::AppliedButUnusable(message)) => {
-                publication.fail_finalization(message.clone());
+                let finalization = publication.fail_finalization(message.clone());
+                if let Some(receipt) = initial_create {
+                    return Ok(Outcome::KnownCommitted {
+                        effect: ExternalMutationEffect::Applied,
+                        receipt,
+                        finalization,
+                        cleanup: ExternalMutationFinalization::Complete,
+                    });
+                }
                 return Ok(rejected(failure_from_connector(corrupt(message))));
             }
             Err(RestStagedPrepareFailure::Unsupported(message)) => {

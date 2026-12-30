@@ -1420,9 +1420,14 @@ impl<'a> super::AnalyzerContext<'a> {
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
         if crate::compiler::table_changes::is_catalog_function(&invocation.name) {
             let context = self.factory.borrow().access.context();
-            let resolved = self
-                .catalog
-                .resolve_table_changes(invocation, None, None, &context)?;
+            let catalog_subject = self.factory.borrow().access.catalog_subject();
+            let resolved = self.catalog.resolve_table_changes(
+                invocation,
+                None,
+                None,
+                &context,
+                &catalog_subject,
+            )?;
             self.factory
                 .borrow_mut()
                 .access

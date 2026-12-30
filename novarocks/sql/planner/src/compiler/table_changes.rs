@@ -119,6 +119,9 @@ enum PreparedCall {
 /// Immutable SQL occurrence retained across topology replanning.
 #[derive(Clone, Eq, PartialEq)]
 pub struct TableChangesInvocation {
+    // A refresh can have an explicit access snapshot while still using the
+    // statement reader for the catalog. Delegation belongs to access checks.
+    catalog_subject: super::CheckSubject,
     context: super::CheckContext,
     catalog: LocalConnectorBindingKey,
     syntax: Arc<ast::TableFunctionInvocation>,
@@ -126,6 +129,10 @@ pub struct TableChangesInvocation {
 }
 
 impl TableChangesInvocation {
+    pub const fn subject(&self) -> &super::CheckSubject {
+        &self.catalog_subject
+    }
+
     pub fn stored_view(&self) -> Option<&TableIdentity> {
         self.stored_view.as_ref()
     }
@@ -384,12 +391,14 @@ impl TableChangesFact {
         catalog: &CatalogName,
         stored_view: Option<&TableIdentity>,
         context: &super::CheckContext,
+        catalog_subject: &super::CheckSubject,
     ) -> Option<ResolvedAnalyzerTable> {
         let original = self.need.invocation();
         (original.syntax.as_ref() == invocation
             && &original.catalog.catalog_name == catalog
             && original.stored_view() == stored_view
-            && &original.context == context)
+            && &original.context == context
+            && original.subject() == catalog_subject)
             .then(|| self.table.clone())
     }
 }
@@ -463,8 +472,17 @@ fn bind_arguments<'a, const N: usize>(
 }
 
 pub(super) enum CallSource<'a> {
-    Query(&'a ast::Query, &'a super::CheckContext),
-    Policy(&'a ast::Expr, &'a TableIdentity, &'a super::CheckContext),
+    Query(
+        &'a ast::Query,
+        &'a super::CheckContext,
+        &'a super::CheckSubject,
+    ),
+    Policy(
+        &'a ast::Expr,
+        &'a TableIdentity,
+        &'a super::CheckContext,
+        &'a super::CheckSubject,
+    ),
 }
 
 pub(super) fn prepare_calls(
@@ -472,7 +490,7 @@ pub(super) fn prepare_calls(
     current_catalog: Option<&str>,
     current_database: &str,
     parameters: Option<&SqlPreparedParameters>,
-    view: Option<(&crate::catalog::SqlViewDefinition, &super::CheckContext)>,
+    view: Option<&crate::catalog::SqlViewDefinition>,
     input: &TableChangesPlanningInput<'_>,
     first_id: u32,
 ) -> Result<Box<[TableChangesNeed]>, SqlCompileError> {
@@ -482,6 +500,7 @@ pub(super) fn prepare_calls(
         parameters: Option<&'a SqlPreparedParameters>,
         stored_view: Option<&'a TableIdentity>,
         context: super::CheckContext,
+        catalog_subject: super::CheckSubject,
         semantics: &'a crate::sql_mode::SqlSemanticSettings,
         input: &'a TableChangesPlanningInput<'a>,
         next_id: u32,
@@ -567,6 +586,7 @@ pub(super) fn prepare_calls(
                 call: Arc::new(TableChangesCall {
                     id,
                     invocation: TableChangesInvocation {
+                        catalog_subject: self.catalog_subject.clone(),
                         context: self.context.clone(),
                         catalog: binding.clone(),
                         syntax: Arc::new(invocation.clone()),
@@ -592,24 +612,28 @@ pub(super) fn prepare_calls(
             ast::walk_relation(self, relation);
         }
     }
-    let settings = view.map(|(definition, context)| {
+    let (stored_view, context, catalog_subject) = match &source {
+        CallSource::Query(_, context, reader) => (
+            view.map(|definition| &definition.identity),
+            (*context).clone(),
+            (*reader).clone(),
+        ),
+        CallSource::Policy(_, relation, context, reader) => {
+            (Some(*relation), (*context).clone(), (*reader).clone())
+        }
+    };
+    let settings = view.map(|definition| {
         context
             .subject
             .argument_settings(definition, input.semantics)
     });
-    let (stored_view, context) = match &source {
-        CallSource::Query(_, root) => (
-            view.map(|(definition, _)| &definition.identity),
-            (*root).clone(),
-        ),
-        CallSource::Policy(_, relation, context) => (Some(*relation), (*context).clone()),
-    };
     let mut discovery = Discovery {
         current_catalog,
         current_database,
         parameters,
         stored_view,
         context,
+        catalog_subject,
         semantics: settings.as_ref().unwrap_or(input.semantics),
         input,
         next_id: first_id,
@@ -617,7 +641,7 @@ pub(super) fn prepare_calls(
         error: None,
     };
     match source {
-        CallSource::Query(query, _) => discovery.visit_query(query),
+        CallSource::Query(query, ..) => discovery.visit_query(query),
         CallSource::Policy(expr, ..) => discovery.visit_expr(expr),
     }
     match discovery.error {

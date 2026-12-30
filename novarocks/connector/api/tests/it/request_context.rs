@@ -45,6 +45,34 @@ fn request_context_preserves_the_operation_deadline_and_stop_signal() {
 }
 
 #[test]
+fn changing_the_catalog_reader_does_not_transfer_publication_or_stop_ownership() {
+    use novarocks_connector_types::{ConnectorIdentity, OperationIdentity};
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let stop = novarocks_resource_api::stop::StopSource::new();
+    let request = |user| {
+        ConnectorRequestContext::try_new(deadline, stop.view(), OperationIdentity::Statement(user))
+            .unwrap()
+    };
+    let alice = ConnectorIdentity::new("alice", vec!["readers".into()]).unwrap();
+    let bob = ConnectorIdentity::new("bob", vec!["owners".into()]).unwrap();
+    let original = request(alice.clone()).with_statement_publication(None);
+    let as_bob = original.clone().with_definer(bob.clone());
+    assert_eq!(as_bob.access_identity(), Some(&bob));
+    assert_eq!(as_bob.identity(), original.identity());
+    assert!(request(bob).with_publication_from(&as_bob).is_err());
+    let child = request(alice).with_publication_from(&as_bob).unwrap();
+    assert_eq!(child.access_identity(), as_bob.access_identity());
+    assert!(matches!(child.open_publication(), Err(error)
+        if error.kind() == ConnectorErrorKind::InvalidRequest));
+    stop.request_stop();
+    assert_eq!(
+        as_bob.check_active().unwrap_err().kind(),
+        ConnectorErrorKind::Cancelled
+    );
+}
+
+#[test]
 fn request_read_sources_do_not_contribute_to_task_physical_input() {
     let task = ConnectorIoBytes::default();
     let cache = ConnectorIoBytes::default();

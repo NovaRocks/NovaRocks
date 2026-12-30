@@ -154,15 +154,20 @@ impl<V: CatalogViews> CoordinatorTableChangesFacts<V> {
         {
             return Err(need.not_registered());
         }
-        let context = self.scope.access.connector_context().clone();
+        let subject = need.invocation().subject();
+        let context = novarocks_query::preparation::bindings::for_subject(
+            self.scope.access.connector_context(),
+            subject,
+        );
         check_access_record(context.stop(), access, &need.query_access()).await?;
         let mut calls = bindings.table_queries.lock().await;
         let catalog = &need.catalog_binding().catalog_name;
         let key = |index| QueryTableBindingKey::query_function(catalog.as_str(), index);
         if let Some(index) = calls.iter().position(|old| old == need.invocation()) {
             let id = bindings
-                .known_table_changes_binding(&key(index))
-                .map_err(SqlCompileError::Compilation)?
+                .resolved_for(&key(index), subject)
+                .transpose()
+                .map_err(CatalogResolutionError::into_compile)?
                 .ok_or_else(|| {
                     SqlCompileError::Compilation("Missing original table query binding".into())
                 })?;
@@ -244,7 +249,7 @@ impl<V: CatalogViews> CoordinatorTableChangesFacts<V> {
             .map_err(CatalogResolutionError::into_compile)?;
         let row_count = original.planning_facts.row_count_column().cloned();
         let id = bindings
-            .resolve_or_insert_with_id(key(calls.len()), |id| {
+            .insert_for(key(calls.len()), subject, |id| {
                 let fact = TableChangesFact::query(need, id, columns.clone(), row_count.clone())
                     .map_err(|e| e.to_string())?;
                 Ok(ChangeSource { original, pin }.binding(&fact))
@@ -353,10 +358,13 @@ pub async fn prepare_change_read<M: Default>(
     catalogs: Option<&dyn crate::CatalogApplicationPort>,
     controls: &crate::ConnectorControlHost,
 ) -> Result<PreparedChangeRead, SqlCompileError> {
+    let subject = need.invocation().subject();
+    let context = &novarocks_query::preparation::bindings::for_subject(context, subject);
     let key = QueryTableBindingKey::table_changes(selectors, need);
     if let Some(id) = bindings
-        .known_table_changes_binding(&key)
-        .map_err(SqlCompileError::Compilation)?
+        .resolved_for(&key, subject)
+        .transpose()
+        .map_err(CatalogResolutionError::into_compile)?
     {
         let known = bindings.binding(id).map_err(SqlCompileError::Compilation)?;
         let table = novarocks_sql::planning::catalog::catalog_table(&known.resolved);
@@ -372,9 +380,12 @@ pub async fn prepare_change_read<M: Default>(
         .map_err(SqlCompileError::Compilation)?;
 
     let name = &selectors.relation;
+    let window =
+        ConnectorReadChangeWindow::new(selectors.start_snapshot_id, selectors.end_snapshot_id);
     let (original, pin) = {
         let mut sources = bindings.table_changes_sources.lock().await;
-        if let Some(pair) = sources.get(name) {
+        let inputs = sources.entry(name.clone()).or_default();
+        let (authorized, pin) = if let Some(pair) = inputs.readers.get(subject) {
             pair.clone()
         } else {
             let catalogs = catalogs.ok_or_else(|| {
@@ -410,9 +421,30 @@ pub async fn prepare_change_read<M: Default>(
             bindings
                 .verify_table_changes_pin(need.catalog_binding(), catalogs, &pin)
                 .map_err(CatalogResolutionError::into_compile)?;
-            sources.insert(name.clone(), (original.clone(), pin.clone()));
+            inputs
+                .readers
+                .insert(subject.clone(), (original.clone(), pin.clone()));
             (original, pin)
-        }
+        };
+        let (first_reader, first) = inputs
+            .first
+            .get_or_insert_with(|| (subject.clone(), authorized.clone()));
+        let original = if first_reader == subject {
+            authorized
+        } else {
+            schema_creation::with_schema_creation(context, |creation| {
+                pin.binding().metadata().bind_observed_input(
+                    first,
+                    &authorized,
+                    Some(window),
+                    context,
+                    creation,
+                )
+            })
+            .map_err(schema_creation::connector_schema_error)
+            .map_err(connector_failure)?
+        };
+        (original, pin)
     };
     let read = controls
         .read_for_planning_pin(&pin)
@@ -433,12 +465,7 @@ pub async fn prepare_change_read<M: Default>(
     })?;
     let request = ConnectorReadRelationPreparationRequest::new(
         SchemaTableName::try_new(&name.namespace, &name.table).map_err(connector_failure)?,
-        ConnectorReadRelationPreparationKind::TableChanges {
-            window: ConnectorReadChangeWindow::new(
-                selectors.start_snapshot_id,
-                selectors.end_snapshot_id,
-            ),
-        },
+        ConnectorReadRelationPreparationKind::TableChanges { window },
     )
     .with_original_table(ConnectorReadOriginalTableObservation {
         table: original.table.clone(),
@@ -449,6 +476,7 @@ pub async fn prepare_change_read<M: Default>(
             "table_changes cannot recover its original table observation".into(),
         )
     };
+    let session = context.statement_session().unwrap_or(session);
     let preparation = metadata
         .prepare_relation(session, &request)
         .await
@@ -499,7 +527,7 @@ impl ChangeSource {
     ) -> Result<TableChangesFact, SqlCompileError> {
         let key = QueryTableBindingKey::table_changes(selectors, need);
         let id = bindings
-            .resolve_or_insert_with_id(key, |id| {
+            .insert_for(key, need.invocation().subject(), |id| {
                 let fact = TableChangesFact::new(need, selectors, id, columns.clone())
                     .map_err(|error| error.to_string())?;
                 Ok(self.binding(&fact))

@@ -529,7 +529,7 @@ pub(crate) fn bind_definition_reads(
                 captured.planning_pin.clone(),
             )?;
         materialization.read_selector = ConnectorReadSelector::SnapshotId(snapshot);
-        let binding = bindings.resolve_or_insert_with_id(key, |id| {
+        let binding = bindings.insert_for(key, &captured.reader, |id| {
             let mut read = connector_query_binding_from_materialization(
                 materialization,
                 &table.catalog,
@@ -591,42 +591,46 @@ pub(crate) fn freeze_captured_source_overlays(
             Some(id) => QueryTableBindingKey::snapshot(&catalog, &namespace, &table, id),
             None => QueryTableBindingKey::strict_base(&catalog, &namespace, &table),
         };
-        overlays.push(QueryLocalTableOverlay::for_catalog(
-            catalog.clone(),
-            namespace.clone(),
-            table.clone(),
-            key,
-            move |binding| {
-                let mut result = connector_query_binding_from_materialization(
-                    materialization.clone(),
-                    &catalog,
-                    &namespace,
-                    &table,
-                    binding,
-                )?;
-                if let Some(to) = &to {
-                    result.install_prepared_source_read(
-                        to.clone(),
-                        Projection::To,
-                        materialization.planning_pin.clone(),
+        let reader = captured.reader.clone();
+        overlays.push(
+            QueryLocalTableOverlay::for_catalog(
+                catalog.clone(),
+                namespace.clone(),
+                table.clone(),
+                key,
+                move |binding| {
+                    let mut result = connector_query_binding_from_materialization(
+                        materialization.clone(),
+                        &catalog,
+                        &namespace,
+                        &table,
+                        binding,
                     )?;
-                }
-                for receipt in &receipts {
-                    if receipt.window_facts().is_some() {
-                        for projection in [Projection::From, Projection::Delta] {
-                            if receipt.permits(projection) {
-                                result.install_prepared_source_read(
-                                    receipt.clone(),
-                                    projection,
-                                    materialization.planning_pin.clone(),
-                                )?;
+                    if let Some(to) = &to {
+                        result.install_prepared_source_read(
+                            to.clone(),
+                            Projection::To,
+                            materialization.planning_pin.clone(),
+                        )?;
+                    }
+                    for receipt in &receipts {
+                        if receipt.window_facts().is_some() {
+                            for projection in [Projection::From, Projection::Delta] {
+                                if receipt.permits(projection) {
+                                    result.install_prepared_source_read(
+                                        receipt.clone(),
+                                        projection,
+                                        materialization.planning_pin.clone(),
+                                    )?;
+                                }
                             }
                         }
                     }
-                }
-                Ok(result)
-            },
-        ));
+                    Ok(result)
+                },
+            )
+            .with_reader(reader),
+        );
     }
     Ok(overlays)
 }

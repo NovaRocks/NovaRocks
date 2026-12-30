@@ -641,7 +641,7 @@ pub(crate) async fn capture_visible_refresh_analysis(
         analysis.access = authorization.checks;
         eligible = authorization.storage.len();
         for read in &authorization.storage {
-            execution.use_mv_storage(read.public_identity(), &read.public_table);
+            execution.use_mv_storage(read.public_identity(), &read.subject, &read.public_table);
         }
         if let Some(public) = public
             && (applied || previous)

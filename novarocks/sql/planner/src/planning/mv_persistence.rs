@@ -2682,6 +2682,7 @@ mod tests {
             _: Option<&str>,
             _: Option<&novarocks_catalog_types::naming::TableIdentity>,
             _: &crate::compiler::CheckContext,
+            _: &crate::compiler::CheckSubject,
         ) -> Result<ResolvedAnalyzerTable, AnalyzeError> {
             let mut changes = self
                 .resolve_table_for_analysis(Some("ice"), "sales", "east")

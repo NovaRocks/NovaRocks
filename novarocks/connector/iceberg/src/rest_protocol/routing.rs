@@ -151,12 +151,17 @@ pub(crate) fn route_for_lease(
     if let Some(access) = admission.deployment_access {
         require_deployment_credential_origin(access, &url)?;
     }
-    CredentialRoutingContext::try_new(url.to_string(), headers).map_err(|error| {
-        refusal(format!(
-            "the REST routing context for execution nodes exceeds its bounds: {}",
-            error.message()
-        ))
-    })
+    CredentialRoutingContext::try_new(url.to_string(), headers)
+        .map(|route| match &binding.policy {
+            Some(policy) => route.with_session_policy(policy.clone()),
+            None => route,
+        })
+        .map_err(|error| {
+            refusal(format!(
+                "the REST routing context for execution nodes exceeds its bounds: {}",
+                error.message()
+            ))
+        })
 }
 
 /// The address an execution node sends to, as the HTTP client will send it:
@@ -397,6 +402,8 @@ mod tests {
             http_headers: headers,
             server_routing_headers: None,
             allowed_credential_origins: allowed_origins,
+            session: None,
+            session_timeout: None,
             vended_credentials_enabled: true,
             authentication: IcebergRestDeploymentAuthentication::None,
         })
@@ -404,8 +411,7 @@ mod tests {
         let properties: HashMap<_, _> = prepared.catalog.properties.into_iter().collect();
         let persistent = PersistentRestConfig::from_properties(&properties).unwrap();
         let owner = RestAuthOwner::for_deployment(
-            ClusterRole::Coordinator,
-            prepared.access.oauth2(),
+            &prepared.access,
             persistent,
             RestHttpClient::new().unwrap(),
             None,

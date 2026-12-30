@@ -257,6 +257,7 @@ impl SqlFinalPlanCompileRequest {
                 0,
                 common.catalog_qualifications.clone(),
                 common.statement_relation.is_some(),
+                super::CheckSubject::Statement,
             )?;
         let step = catalog_or_analyze_step(common, initial_catalog, &control)?;
         Ok(SqlCompileRequest::pending(step, limits))

@@ -27,10 +27,19 @@ use crate::rest_protocol::test_server::{Reply, Script, TestServer, wait_until_re
 
 const PATH: &str = "/idp/token";
 
-fn owner(
+pub(in crate::rest_protocol) fn owner(
     role: ClusterRole,
     server: &TestServer,
     oauth2: IcebergOAuth2DeploymentInput<'_>,
+) -> Arc<RestAuthOwner> {
+    session_owner(role, server, oauth2, None)
+}
+
+fn session_owner(
+    role: ClusterRole,
+    server: &TestServer,
+    oauth2: IcebergOAuth2DeploymentInput<'_>,
+    session: Option<&str>,
 ) -> Arc<RestAuthOwner> {
     let uri = server.url();
     let endpoint = format!("{uri}{PATH}");
@@ -52,6 +61,8 @@ fn owner(
         http_headers: None,
         server_routing_headers: None,
         allowed_credential_origins: Default::default(),
+        session,
+        session_timeout: None,
         vended_credentials_enabled: role == ClusterRole::Worker,
         authentication: IcebergRestDeploymentAuthentication::OAuth2(oauth2),
     })
@@ -62,8 +73,7 @@ fn owner(
     )]))
     .unwrap();
     RestAuthOwner::for_deployment(
-        role,
-        prepared.access.oauth2(),
+        &prepared.access.with_catalog_name("warehouse"),
         persistent,
         RestHttpClient::with_timeouts(Duration::from_secs(2), Duration::from_secs(5)).unwrap(),
         None,
@@ -119,7 +129,7 @@ async fn secret_only_omits_client_id_and_opaque_token_is_reused() {
 }
 
 #[tokio::test]
-async fn coordinator_initializes_with_bearer_and_credential_while_backend_uses_its_bearer() {
+async fn both_roles_initialize_with_bearer_and_credential() {
     let server =
         TestServer::start(Script::new().on("POST", PATH, Reply::token("coordinator-session")));
     let input = || IcebergOAuth2DeploymentInput {
@@ -130,14 +140,13 @@ async fn coordinator_initializes_with_bearer_and_credential_while_backend_uses_i
     let fe = owner(ClusterRole::Coordinator, &server, input());
     let be = owner(ClusterRole::Worker, &server, input());
 
-    assert_eq!(authorization(&be).await, "Bearer configured-token");
-    assert!(server.requests().is_empty());
+    assert_eq!(authorization(&be).await, "Bearer coordinator-session");
     assert_eq!(authorization(&fe).await, "Bearer coordinator-session");
     assert_eq!(authorization(&fe).await, "Bearer coordinator-session");
-    assert_eq!(authorization(&be).await, "Bearer configured-token");
+    assert_eq!(authorization(&be).await, "Bearer coordinator-session");
 
     let requests = server.requests_to("POST", PATH);
-    assert_eq!(requests.len(), 1);
+    assert_eq!(requests.len(), 2);
     let post = &requests[0];
     assert_eq!(
         post.header("authorization"),
@@ -152,6 +161,25 @@ async fn coordinator_initializes_with_bearer_and_credential_while_backend_uses_i
             ("scope".to_owned(), "catalog".to_owned()),
         ]
     );
+}
+
+// Seed an established session, since initial acquisition now uses the
+// configured credential on both roles, independently of renewal policy.
+async fn seed_previous(owner: &RestAuthOwner, value: &str) {
+    let super::super::Credential::Deployment(role) = &owner.credential else {
+        panic!("missing deployment")
+    };
+    let token = Token::new(
+        SecretValue::new(value),
+        ACCESS_TOKEN_TYPE.into(),
+        Instant::now(),
+        None,
+    )
+    .unwrap();
+    role.token
+        .get_or_attempt(|_| async move { Ok(token) }.boxed())
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -169,6 +197,7 @@ async fn expired_bearer_uses_only_the_selected_renewal_grant() {
                 ..Default::default()
             },
         );
+        seed_previous(&owner, &expired).await;
         assert_eq!(authorization(&owner).await, "Bearer renewed");
 
         let requests = server.requests_to("POST", PATH);
@@ -221,6 +250,7 @@ async fn disabled_refresh_and_unrenewable_expired_bearer_send_nothing() {
                 ..Default::default()
             },
         );
+        seed_previous(&owner, &expired).await;
         let failure = owner.authorization().await.unwrap_err();
         assert_eq!(failure.step, BindingFailure::TokenUnavailable);
         assert_eq!(
@@ -305,6 +335,7 @@ async fn cancelling_an_unobserved_renewal_cannot_install_its_result() {
             ..Default::default()
         },
     );
+    seed_previous(&owner, &expired).await;
 
     let task = tokio::spawn({
         let owner = Arc::clone(&owner);
@@ -321,4 +352,160 @@ async fn cancelling_an_unobserved_renewal_cannot_install_its_result() {
     tokio::time::sleep(Duration::from_millis(250)).await;
     assert_eq!(authorization(&owner).await, "Bearer next-renewal");
     assert_eq!(server.count("POST", PATH), 2);
+}
+
+#[tokio::test]
+async fn discovery_applies_defaults_overrides_and_nulls_only_after_bootstrap() {
+    let server=TestServer::start(Script::new()
+        .on("POST",PATH,Reply::token("opaque-parent"))
+        .on("GET","/v1/config",Reply::json(200,&serde_json::json!({
+            "defaults":{"oauth2-server-uri":"https://unused.invalid/token","scope":"server","token-refresh-enabled":"false","resource":"unused"},
+            "overrides":{"auth.session-timeout-ms":"0","token-exchange-enabled":"false","resource":null,"audience":"next"}
+        }))));
+    let fe = owner(
+        ClusterRole::Coordinator,
+        &server,
+        IcebergOAuth2DeploymentInput {
+            credential: Some("id:secret"),
+            token: Some("configured"),
+            ..Default::default()
+        },
+    );
+    crate::rest_protocol::configuration::establish(&fe, &Default::default())
+        .await
+        .unwrap();
+    let (policy, config) = fe.effective.get().unwrap();
+    assert!(policy.refresh);
+    assert!(!policy.exchange);
+    assert_eq!(policy.timeout_ms, 0);
+    assert_eq!(config.scope.expose_secret(), "server");
+    assert_eq!(config.audience.as_deref(), Some("next"));
+    assert!(config.resource.is_none());
+    assert_eq!(
+        server.requests_to("GET", "/v1/config")[0].header("authorization"),
+        Some("Bearer opaque-parent")
+    );
+    assert_eq!(authorization(&fe).await, "Bearer configured");
+    let initial = &server.requests_to("POST", PATH)[0];
+    assert_eq!(field(&initial.form(), "scope").as_deref(), Some("catalog"));
+    assert_eq!(initial.header("x-iceberg-access-delegation"), None);
+}
+
+#[tokio::test]
+async fn discovery_cannot_redirect_an_oauth_credential() {
+    let server=TestServer::start(Script::new().on("GET","/v1/config",
+        Reply::json(200,&serde_json::json!({"defaults":{},"overrides":{"oauth2-server-uri":"https://elsewhere.invalid/token"}}))));
+    let fe = owner(
+        ClusterRole::Coordinator,
+        &server,
+        IcebergOAuth2DeploymentInput {
+            token: Some("configured"),
+            ..Default::default()
+        },
+    );
+    assert!(
+        crate::rest_protocol::configuration::establish(&fe, &Default::default())
+            .await
+            .is_err()
+    );
+    assert!(fe.effective.get().is_none());
+}
+
+#[tokio::test]
+async fn user_requests_exchange_the_service_actor_and_keep_definer_authority_separate() {
+    use novarocks_connector_api::connector::{
+        ConnectorRequestContext, read_stack::ConnectorSession,
+    };
+    use novarocks_resource_api::stop::StopSource;
+    let server = TestServer::start(
+        Script::new()
+            .on_sequence(
+                "POST",
+                PATH,
+                vec![
+                    Reply::token("service"),
+                    Reply::token("reader"),
+                    Reply::token("owner"),
+                    Reply::json(403, &serde_json::json!({})),
+                ],
+            )
+            .on(
+                "GET",
+                "/v1/config",
+                Reply::json(
+                    200,
+                    &serde_json::json!({
+                        "defaults":{},"overrides":{"scope":"warehouse:read"}
+                    }),
+                ),
+            ),
+    );
+    let fe = session_owner(
+        ClusterRole::Coordinator,
+        &server,
+        IcebergOAuth2DeploymentInput {
+            credential: Some("role:secret"),
+            token: Some("bootstrap"),
+            ..Default::default()
+        },
+        Some("USER"),
+    );
+    crate::rest_protocol::configuration::establish(&fe, &Default::default())
+        .await
+        .unwrap();
+    assert!(fe.authorization().await.is_err());
+    let stop = StopSource::new();
+    let caller = ConnectorRequestContext::try_new(
+        std::time::Instant::now() + Duration::from_secs(10),
+        stop.view(),
+        novarocks_connector_types::testkit::statement_operation_identity(),
+    )
+    .unwrap()
+    .with_statement_session(
+        ConnectorSession::try_new("q-1", "test-user", "UTC", "en", SystemTime::now())
+            .unwrap()
+            .with_source("cli")
+            .with_node_version("reported".into()),
+        Arc::new(|_, _| Default::default()),
+    );
+    let definer = |user: &str| {
+        caller
+            .clone()
+            .with_definer(novarocks_connector_types::ConnectorIdentity::new(user, vec![]).unwrap())
+    };
+    let owner = definer("owner");
+    for (input, expected) in [
+        (&caller, "Bearer reader"),
+        (&owner, "Bearer owner"),
+        (&caller, "Bearer reader"),
+    ] {
+        let ctx = RequestContext::from_connector(input);
+        assert_eq!(fe.authorization_in(&ctx).await.unwrap().unwrap(), expected);
+    }
+    assert!(
+        fe.authorization_in(&RequestContext::from_connector(&definer("denied")))
+            .await
+            .is_err()
+    );
+    let requests = server.requests_to("POST", PATH);
+    assert_eq!(requests.len(), 4);
+    assert_eq!(
+        requests[0].header("authorization"),
+        Some("Bearer bootstrap")
+    );
+    for (request, user) in requests[1..].iter().zip(["test-user", "owner", "denied"]) {
+        assert_eq!(request.header("authorization"), Some("Bearer service"));
+        let form = request.form();
+        assert_eq!(field(&form, "actor_token").as_deref(), Some("service"));
+        assert_eq!(field(&form, "scope").as_deref(), Some("warehouse:read"));
+        let jwt = field(&form, "subject_token").unwrap();
+        let payload = URL_SAFE_NO_PAD
+            .decode(jwt.split('.').nth(1).unwrap())
+            .unwrap();
+        let claims: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(claims["sub"], user);
+        assert_eq!(claims["source"], "cli");
+        assert_eq!(claims["trinoCatalog"], "warehouse");
+        assert_eq!(claims["trinoVersion"], "reported");
+    }
 }

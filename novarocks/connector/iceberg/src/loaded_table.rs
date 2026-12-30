@@ -907,6 +907,14 @@ pub(crate) struct IcebergAttemptTableAccess {
 }
 
 impl IcebergAttemptTableAccess {
+    pub(crate) fn with_authorized_access(&self, authorized: &Self) -> Self {
+        Self {
+            renewal: authorized.renewal.clone(),
+            readonly: authorized.readonly,
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn freeze(table: IcebergPhysicalTable) -> Self {
         Self {
             identifier: table.table.identifier().clone(),
@@ -2311,7 +2319,10 @@ mod tests {
 
             let renewals = server.requests_to("GET", "/credentials");
             assert_eq!(renewals.len(), 1);
-            assert_eq!(renewals[0].header("x-iceberg-access-delegation"), None);
+            assert_eq!(
+                renewals[0].header("x-iceberg-access-delegation"),
+                Some("vended-credentials")
+            );
             assert_eq!(server.count("GET", "/v1/config"), 1);
         }
 

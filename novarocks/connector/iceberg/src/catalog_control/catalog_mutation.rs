@@ -5655,6 +5655,163 @@ mod tests {
         }
     }
 
+    // The private publication entry is the only observation that distinguishes
+    // a committed create from a refused replacement with the same SQL error.
+    fn authorized_catalog(endpoint: &str) -> (tokio::runtime::Runtime, IcebergMetadata) {
+        use crate::catalog_config::{
+            IcebergDeploymentText, IcebergOAuth2DeploymentInput,
+            IcebergRestDeploymentAuthentication, IcebergRestDeploymentInput,
+            prepare_role_rest_deployment_configuration,
+        };
+        let prepared = prepare_role_rest_deployment_configuration(IcebergRestDeploymentInput {
+            role: novarocks_cluster_types::ClusterRole::Coordinator,
+            uri: Some(IcebergDeploymentText {
+                value: endpoint,
+                sensitive: false,
+            }),
+            warehouse: None,
+            prefix: None,
+            http_headers: None,
+            server_routing_headers: None,
+            allowed_credential_origins: Default::default(),
+            session: None,
+            session_timeout: None,
+            vended_credentials_enabled: false,
+            authentication: IcebergRestDeploymentAuthentication::OAuth2(
+                IcebergOAuth2DeploymentInput {
+                    token: Some("catalog-input"),
+                    ..Default::default()
+                },
+            ),
+        })
+        .unwrap();
+        rest_with_access(endpoint, None, false, Some(prepared.access))
+    }
+
+    #[test]
+    fn refused_creation_grants_preserve_the_original_table_and_view_effect() {
+        use crate::rest_protocol::test_server::{Reply, Script, TestServer};
+        for table in [true, false] {
+            let path = if table {
+                "/v1/namespaces/atomic/tables"
+            } else {
+                "/v1/namespaces/db/views"
+            };
+            let mut body = if table {
+                serde_json::json!({"metadata-location":"s3://warehouse/atomic/events/metadata/1.json","metadata":test_metadata(HashMap::new())})
+            } else {
+                complete_view_response()
+            };
+            body["config"] =
+                serde_json::json!({"urn:ietf:params:oauth:token-type:id_token":"object-input"});
+            let server = TestServer::start(
+                Script::new()
+                    .on("GET", "/v1/config", Reply::config(&[], &[], None))
+                    .on(
+                        "GET",
+                        "/v1/namespaces/db/tables",
+                        Reply::json(200, &serde_json::json!({"identifiers":[]})),
+                    )
+                    .on("GET", "/v1/namespaces/db/views/v", Reply::status(404))
+                    .on(
+                        "GET",
+                        "/v1/namespaces/atomic/tables/events",
+                        Reply::status(404),
+                    )
+                    .on(
+                        "GET",
+                        "/v1/namespaces/atomic",
+                        Reply::json(
+                            200,
+                            &serde_json::json!({"namespace":["atomic"],"properties":{}}),
+                        ),
+                    )
+                    .on("POST", path, Reply::json(200, &body))
+                    .on("POST", "/v1/oauth/tokens", Reply::status(403)),
+            );
+            let (_runtime, connector) = authorized_catalog(&server.url());
+            let request = if table {
+                create_request(
+                    &connector,
+                    novarocks_connector_types::testkit::connector_mutation_operation_id(),
+                    CreatePolicy::FailIfExists,
+                )
+            } else {
+                view_request(&connector, "create")
+            };
+            let result = connector.execute(request).unwrap();
+            assert_eq!(server.count("POST", path), 1);
+            assert_eq!(server.count("POST", "/v1/oauth/tokens"), 1);
+            assert!(matches!(
+                result,
+                ExternalMutationOutcome::KnownCommitted {
+                    effect: ExternalMutationEffect::Applied,
+                    finalization:
+                        novarocks_connector_api::connector::ExternalMutationFinalization::Failed(_),
+                    ..
+                }
+            ));
+            assert!(
+                server
+                    .requests()
+                    .iter()
+                    .all(|r| r.header("x-iceberg-access-delegation").is_none())
+            );
+        }
+    }
+
+    #[test]
+    fn replacement_requires_the_original_view_grant_before_publication() {
+        use crate::rest_protocol::test_server::{Reply, Script, TestServer};
+        const VIEW: &str = "/v1/namespaces/db/views/v";
+        for denied in [true, false] {
+            let mut old = complete_view_response();
+            old["config"] = serde_json::json!({"credential":"ignored","urn:ietf:params:oauth:token-type:id_token":"original-view"});
+            let server = TestServer::start(
+                Script::new()
+                    .on("GET", "/v1/config", Reply::config(&[], &[], None))
+                    .on(
+                        "GET",
+                        "/v1/namespaces/db/tables",
+                        Reply::json(200, &serde_json::json!({"identifiers":[]})),
+                    )
+                    .on("GET", VIEW, Reply::json(200, &old))
+                    .on(
+                        "POST",
+                        "/v1/oauth/tokens",
+                        if denied {
+                            Reply::status(403)
+                        } else {
+                            Reply::token("view-grant")
+                        },
+                    )
+                    .on("POST", VIEW, Reply::json(200, &complete_view_response())),
+            );
+            let (_runtime, connector) = authorized_catalog(&server.url());
+            let result = connector
+                .execute(view_request(&connector, "replace"))
+                .unwrap();
+            let requests = server.requests_to("POST", "/v1/oauth/tokens");
+            assert!(!requests.is_empty());
+            assert!(
+                requests
+                    .iter()
+                    .all(|r| r.header("authorization") == Some("Bearer catalog-input"))
+            );
+            if denied {
+                assert!(matches!(
+                    result,
+                    ExternalMutationOutcome::KnownUncommitted { .. }
+                ));
+                assert_eq!(server.count("POST", VIEW), 0);
+            } else {
+                let posted = server.requests_to("POST", VIEW);
+                assert_eq!(posted.len(), 1);
+                assert_eq!(posted[0].header("authorization"), Some("Bearer view-grant"));
+            }
+        }
+    }
+
     #[test]
     fn view_journal_keeps_exact_evidence_once_without_full_response_materialization() {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
@@ -9352,6 +9509,15 @@ mod tests {
         activity: Option<Arc<crate::activity::GenerationActivity>>,
         view_storage_enabled: bool,
     ) -> (tokio::runtime::Runtime, IcebergMetadata) {
+        rest_with_access(endpoint, activity, view_storage_enabled, None)
+    }
+
+    fn rest_with_access(
+        endpoint: &str,
+        activity: Option<Arc<crate::activity::GenerationActivity>>,
+        view_storage_enabled: bool,
+        access: Option<crate::catalog_config::IcebergRestDeploymentAccess>,
+    ) -> (tokio::runtime::Runtime, IcebergMetadata) {
         let executor = tokio::runtime::Runtime::new().expect("runtime");
         let configuration = crate::catalog_config::parse_catalog_configuration(
             "ice",
@@ -9378,10 +9544,13 @@ mod tests {
             Some(activity) => resources.with_activity(activity),
             None => resources,
         };
-        let runtime = IcebergMetadataContext::try_new(
-            IcebergCatalogControlState::new(configuration),
-            resources,
-        )
+        let control = IcebergCatalogControlState::new(configuration);
+        let runtime = match access {
+            Some(access) => IcebergMetadataContext::try_new_with_deployment_rest_access(
+                control, resources, access, None,
+            ),
+            None => IcebergMetadataContext::try_new(control, resources),
+        }
         .expect("lazy REST generation");
         let connector = IcebergMetadata::new(
             CatalogConnectorBinding {

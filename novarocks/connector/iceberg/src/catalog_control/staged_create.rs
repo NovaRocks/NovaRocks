@@ -141,6 +141,13 @@ impl<R: Clone + Send + Sync + 'static> StagePublication<R> {
     fn fail_finalization(&self, message: impl Into<Arc<str>>) -> ExternalMutationFinalization {
         let finalization = cleanup_failed(message);
         if let Some(entry) = self.journal.current_entry() {
+            if let crate::catalog::error::CatalogOutcome::KnownCommitted {
+                finalization: original @ ExternalMutationFinalization::Failed(_),
+                ..
+            } = self.journal.commit_outcome(entry)
+            {
+                return original;
+            }
             self.journal
                 .record_entry_finalization(entry, finalization.clone());
         }
@@ -1116,7 +1123,23 @@ async fn prepare_rest_staged_table_async<R: Clone + Send + Sync + 'static>(
             .catalog_bridge_failure(format!("REST staged create invocation: {error}"));
     }
     match stage.journal.commit_outcome(entry) {
-        crate::catalog::error::CatalogOutcome::KnownCommitted { .. } => {}
+        crate::catalog::error::CatalogOutcome::KnownCommitted { finalization, .. } => {
+            // A grant exchange can fail after the catalog made the target
+            // visible. Hand off that creation before reporting the failure.
+            if immediate {
+                runtime
+                    .control_state()
+                    .invalidate_table_cache(&namespace_name, &request.table.table);
+                observe_created(&stage.receipt).map_err(|error| {
+                    RestStagedPrepareFailure::AppliedButUnusable(error.to_string())
+                })?;
+            }
+            if let ExternalMutationFinalization::Failed(failure) = finalization {
+                return Err(RestStagedPrepareFailure::AppliedButUnusable(
+                    failure.message().into(),
+                ));
+            }
+        }
         crate::catalog::error::CatalogOutcome::Unsupported(reason) => {
             return Err(RestStagedPrepareFailure::Unsupported(
                 reason.message().into(),
@@ -1133,13 +1156,6 @@ async fn prepare_rest_staged_table_async<R: Clone + Send + Sync + 'static>(
                 failure.message().into(),
             ));
         }
-    }
-    if immediate {
-        observe_created(&stage.receipt)
-            .map_err(|error| RestStagedPrepareFailure::AppliedButUnusable(error.to_string()))?;
-        runtime
-            .control_state()
-            .invalidate_table_cache(&namespace_name, &request.table.table);
     }
     // Decisive evidence is already recorded. Everything below is independent
     // finalization and can only make the positively applied stage unusable.

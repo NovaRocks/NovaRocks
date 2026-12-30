@@ -86,6 +86,8 @@ pub(crate) struct PreparedRestMutation {
     owner: Arc<crate::rest_protocol::auth::RestAuthOwner>,
     keep_document: bool,
     original: ConnectorRequestContext,
+    actor_context: RequestContext,
+    created: Option<(Arc<RestEndpoints>, TableIdent, bool)>,
 }
 impl std::fmt::Debug for PreparedRestMutation {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -106,7 +108,6 @@ impl PreparedRestMutation {
         preparation: &ConnectorRequestContext,
         expectation: AttributionExpectation,
         keep_document: bool,
-        delegation: Option<HeaderValue>,
     ) -> PreparationResult<Self> {
         use crate::iceberg::{Error, ErrorKind};
         let stopped = PreparationFailure::from;
@@ -134,9 +135,23 @@ impl PreparedRestMutation {
         if let Some(endpoint) = route.view_endpoint() {
             endpoints.require_view_endpoint(&session, endpoint)?;
         }
-        let mut headers = session.request_headers(delegation);
+        let mut headers = endpoints.request_headers(&session);
+        let operation = match &route {
+            MutationRoute::CommitTable(table) => {
+                endpoints.object_session(&request_context, table, false)
+            }
+            MutationRoute::ReplaceView(view) => {
+                endpoints.object_session(&request_context, view, true)
+            }
+            _ => None,
+        };
         tokio::select! {
-            result = endpoints.owner().authorize_in(&mut headers, &request_context) => result.map_err(|failure| match failure.original { Some(original) => PreparationFailure::from(original), None => binding_failure(failure.step) })?,
+            result = async {
+                match &operation {
+                    Some(session)=>session.authorize(endpoints.owner(),&request_context,&mut headers).await,
+                    None=>endpoints.owner().authorize_in(&mut headers,&request_context).await,
+                }
+            } => result.map_err(|failure| match failure.original { Some(original) => PreparationFailure::from(original), None => binding_failure(failure.step) })?,
             _ = preparation.stop().stopped() => return Err(PreparationFailure(novarocks_connector_api::connector::ConnectorMutationFailure::new(novarocks_connector_api::connector::ConnectorMutationFailureKind::Cancelled, "REST publication preparation cancelled"))),
             _ = tokio::time::sleep_until(preparation.deadline().into()) => return Err(PreparationFailure(novarocks_connector_api::connector::ConnectorMutationFailure::new(novarocks_connector_api::connector::ConnectorMutationFailureKind::DeadlineExceeded, "REST publication preparation deadline elapsed"))),
         }
@@ -177,7 +192,13 @@ impl PreparedRestMutation {
             }
             request
         };
-        let principal_scope = if endpoints.owner().is_anonymous() {
+        let principal_scope = if endpoints.owner().has_deployed_oauth() {
+            RecoveryPrincipalScope::Operation {
+                operation: operation
+                    .as_ref()
+                    .map_or_else(|| Uuid::now_v7().into_bytes(), |s| s.id()),
+            }
+        } else if endpoints.owner().is_anonymous() {
             RecoveryPrincipalScope::Anonymous
         } else {
             // This records an exact constraint, without claiming knowledge of
@@ -220,7 +241,18 @@ impl PreparedRestMutation {
             owner: Arc::clone(endpoints.owner()),
             keep_document,
             original: preparation.clone(),
+            actor_context: request_context,
+            created: None,
         })
+    }
+
+    pub(crate) fn created_object(
+        &mut self,
+        endpoints: Arc<RestEndpoints>,
+        table: TableIdent,
+        view: bool,
+    ) {
+        self.created = Some((endpoints, table, view));
     }
 
     pub(crate) fn binding(&self) -> &RecoveryBinding {
@@ -258,16 +290,44 @@ impl PreparedRestMutation {
                 &request_context,
             )
             .await?;
+        let mut capture = self
+            .created
+            .as_ref()
+            .map(|_| crate::rest_protocol::object_config::Capture::new());
         let (read, document) = match (self.expectation.endpoint().response_shape(), body) {
             (Some(shape), Some(body)) => {
-                read_view(shape, &self.expectation, body, self.keep_document).await
+                read_view(
+                    shape,
+                    &self.expectation,
+                    body,
+                    self.keep_document,
+                    capture.as_mut(),
+                )
+                .await
             }
             (None, Some(body)) => (read_empty(body).await, None),
             _ => (BodyRead::NotRead, None),
         };
         let evidence = classify(&stage, read, &self.expectation);
         let document = document.filter(|_| matches!(evidence, RestEvidence::Applied { .. }));
+        let finalization = match (self.created, capture, &evidence) {
+            (Some((endpoints, table, view)), Some(config), RestEvidence::Applied { .. }) => {
+                Some(Box::new(AuthorizeCreated {
+                    endpoints,
+                    table,
+                    view,
+                    config,
+                    original: self.original,
+                    actor: self.actor_context,
+                })
+                    as Box<
+                        dyn crate::catalog::publication_send::FinalizationWork,
+                    >)
+            }
+            _ => None,
+        };
         Ok(PreparedRestOutcome {
+            finalization,
             evidence,
             stage,
             document,
@@ -275,7 +335,51 @@ impl PreparedRestMutation {
     }
 }
 
+struct AuthorizeCreated {
+    endpoints: Arc<RestEndpoints>,
+    table: TableIdent,
+    view: bool,
+    config: crate::rest_protocol::object_config::Capture,
+    original: ConnectorRequestContext,
+    actor: RequestContext,
+}
+#[async_trait::async_trait]
+impl crate::catalog::publication_send::FinalizationWork for AuthorizeCreated {
+    async fn run(
+        self: Box<Self>,
+        context: EvidenceContext,
+    ) -> novarocks_connector_api::connector::ExternalMutationFinalization {
+        use novarocks_connector_api::connector::{
+            ConnectorMutationFailure, ExternalMutationFinalization,
+        };
+        let result = async {
+            let request = context.for_io(&self.original)?;
+            let io = RequestContext::from_connector(&request);
+            if let Some(actor) = self.actor.actor() {
+                io.record_actor(actor)
+            }
+            self.endpoints
+                .bind_created_object(
+                    &io,
+                    &self.actor,
+                    &self.table,
+                    self.view,
+                    &self.config.finish()?,
+                )
+                .await
+        }
+        .await;
+        match result {
+            Ok(()) => ExternalMutationFinalization::Complete,
+            Err(error) => ExternalMutationFinalization::Failed(
+                ConnectorMutationFailure::from_connector(error),
+            ),
+        }
+    }
+}
+
 pub(crate) struct PreparedRestOutcome {
+    pub finalization: Option<Box<dyn crate::catalog::publication_send::FinalizationWork>>,
     pub evidence: RestEvidence,
     pub stage: RestSendStage,
     pub document: Option<Vec<u8>>,
@@ -400,6 +504,124 @@ mod tests {
         ))
     }
 
+    // The same operation's refresh, prepared wire request and retained
+    // authorization are private to these REST endpoints.
+    #[tokio::test]
+    async fn refreshing_a_table_keeps_its_grant_until_a_new_operation_loads_it() {
+        use crate::catalog::SnapshotLoading::All;
+        use crate::rest_protocol::endpoints::tests::load_response;
+        use crate::rest_protocol::http::RequestContext;
+        const PATH: &str = "/v1/namespaces/db/tables/t";
+        let response = |grant: Option<&str>| {
+            let mut document = load_response(false);
+            if let Some(token) = grant {
+                document["config"] = serde_json::json!({"token":token});
+            }
+            Reply::json(200, &document)
+        };
+        let server = TestServer::start(
+            Script::new()
+                .on(
+                    "GET",
+                    "/v1/config",
+                    Reply::json(200, &serde_json::json!({"defaults":{},"overrides":{}})),
+                )
+                .on_sequence(
+                    "GET",
+                    PATH,
+                    vec![
+                        response(Some("first")),
+                        response(Some("second")),
+                        response(None),
+                        response(Some("second")),
+                    ],
+                ),
+        );
+        let owner = crate::rest_protocol::auth::oauth2::tests::owner(
+            novarocks_cluster_types::ClusterRole::Coordinator,
+            &server,
+            crate::catalog_config::IcebergOAuth2DeploymentInput {
+                token: Some("catalog"),
+                ..Default::default()
+            },
+        );
+        let endpoints = Arc::new(RestEndpoints::new(
+            Arc::new(std::collections::HashMap::from([(
+                "uri".into(),
+                server.url(),
+            )])),
+            owner,
+            crate::iceberg::Runtime::try_current().unwrap(),
+            None,
+            Default::default(),
+            false,
+        ));
+        let generation = novarocks_connector_types::testkit::local_connector_binding_epoch();
+        endpoints.publication_generation.bind(generation).unwrap();
+        let stop = StopSource::new();
+        let original = context(&stop);
+        let next = context(&stop);
+        let MutationRoute::CommitTable(table) = route() else {
+            unreachable!()
+        };
+        let request = RequestContext::from_connector(&original);
+        endpoints
+            .load_table_with_snapshots_in(&table, false, All, &request)
+            .await
+            .unwrap();
+        endpoints
+            .load_table_with_snapshots_in(
+                &table,
+                false,
+                All,
+                &RequestContext::from_connector(&original),
+            )
+            .await
+            .unwrap();
+        endpoints
+            .reload_commit_base(
+                &table,
+                false,
+                All,
+                &RequestContext::from_connector(&original),
+            )
+            .await
+            .unwrap();
+        endpoints
+            .load_table_with_snapshots_in(
+                &table,
+                false,
+                All,
+                &RequestContext::from_connector(&next),
+            )
+            .await
+            .unwrap();
+        for (operation, expected) in [(&original, "Bearer first"), (&next, "Bearer second")] {
+            let prepared = PreparedRestMutation::prepare(
+                endpoints.clone(),
+                route(),
+                &descriptor(),
+                generation,
+                operation,
+                expectation(),
+                false,
+            )
+            .await
+            .unwrap();
+            assert_eq!(prepared.request.headers()["authorization"], expected);
+        }
+        let gets = server.requests_to("GET", PATH);
+        assert_eq!(gets.len(), 4);
+        for (request, expected) in gets.iter().zip([
+            "Bearer catalog",
+            "Bearer first",
+            "Bearer first",
+            "Bearer catalog",
+        ]) {
+            assert_eq!(request.header("authorization"), Some(expected));
+        }
+    }
+
     #[tokio::test]
     async fn exact_wire_body_and_supported_key_survive_statement_stop_until_evidence() {
         let reply = serde_json::json!({"metadata-location":"s3://warehouse/t/metadata/v2.json", "metadata":{"table-uuid":Uuid::nil()}});
@@ -420,7 +642,6 @@ mod tests {
             &preparation,
             expectation(),
             false,
-            None,
         )
         .await
         .unwrap();
@@ -501,7 +722,6 @@ mod tests {
                 &preparation,
                 expectation(),
                 false,
-                None,
             )
             .await
         };
@@ -570,7 +790,6 @@ mod tests {
                 &preparation,
                 expectation(),
                 false,
-                None,
             )
             .await
             .unwrap();
@@ -619,7 +838,6 @@ mod tests {
             &context(&stop),
             expectation(),
             false,
-            None,
         )
         .await
         .unwrap_err();

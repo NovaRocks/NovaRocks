@@ -22,6 +22,7 @@ use novarocks_fs::AliyunEcsStorageScope;
 use novarocks_scalar_types::CanonicalFactWriter;
 use sha2::{Digest, Sha256};
 
+use super::declarations::{REST_SESSION_TIMEOUT, session_timeout_ms};
 use super::{IcebergEcsStorageScopes, IcebergRestCredentialOrigins};
 
 /// An unexpanded reference as it appears in a deployment declaration.
@@ -64,7 +65,14 @@ pub fn static_iceberg_catalog_version(
         match value {
             IcebergCatalogDefinitionValue::PublicLiteral(literal) => {
                 fact.u32(0);
-                fact.text(literal);
+                // Trino converts this duration to milliseconds before passing it to Iceberg.
+                if *key == REST_SESSION_TIMEOUT
+                    && let Some(ms) = session_timeout_ms(literal)
+                {
+                    fact.text(&format!("{ms}ms"));
+                } else {
+                    fact.text(literal);
+                }
             }
             IcebergCatalogDefinitionValue::PublicTemplate(segments) => {
                 fact.u32(1);

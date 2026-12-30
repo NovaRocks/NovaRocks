@@ -54,7 +54,7 @@ under the License.
 | `resource-protection (delete if unavailable)` | 先检查相应资源保护能否建立，评估移除后失去的限制。不要为了通过启动检查直接删除内存保护 |
 | `unsupported (delete explicit key)` | 该显式键不受支持。即使值写为 false 也可能被拒绝，先找受支持的替代项或确认不再依赖原功能 |
 
-`fs.hadoop.enabled`、`fs.local.enabled`、`fs.gcs.enabled` 和 `fs.azure.enabled` 均不能设为 true。FE 默认使用[元数据内存缓存](../storage/properties.md#icebergmetadata-cacheenabled)。若为目录开启 `fs.cache.enabled`，请在各角色安装[本地磁盘管理器](../administration/resources.md#文件系统缓存)。`iceberg.security` 的实例策略见[目录授权](connector-keys.md#icebergsecurity)，`hive.metastore.authentication.type` 与 `iceberg.rest-catalog.session` 仅接受 `NONE`。连接身份与目录访问见[安全边界](../security/README.md)。
+`fs.hadoop.enabled`、`fs.local.enabled`、`fs.gcs.enabled` 和 `fs.azure.enabled` 均不能设为 true。FE 默认使用[元数据内存缓存](../storage/properties.md#icebergmetadata-cacheenabled)。若为目录开启 `fs.cache.enabled`，请在各角色安装[本地磁盘管理器](../administration/resources.md#文件系统缓存)。`iceberg.security` 的实例策略见[目录授权](connector-keys.md#icebergsecurity)，`hive.metastore.authentication.type` 仅接受 `NONE`。[REST 会话](connector-keys.md#icebergrest-catalogsession)可选 `NONE` 或 `USER`。连接身份与目录访问见[安全边界](../security/README.md)。
 
 ## 声明角色和允许设置的角色
 

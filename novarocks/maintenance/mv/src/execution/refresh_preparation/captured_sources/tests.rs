@@ -166,5 +166,17 @@ fn repeated_positions_share_only_the_same_original_selection() {
     assert!(!Arc::ptr_eq(&read(2), &read(3)));
     assert!(!Arc::ptr_eq(&read(4), &read(5)));
     assert_eq!(read(4).snapshot, Some(15));
-    assert!(stock.install_occurrence(7, observed(pin, 19)).is_err());
+    let owner = |snapshot| {
+        let mut value = observed(pin.clone(), snapshot);
+        value.reader = novarocks_sql::compiler::CheckSubject::Explicit(
+            novarocks_connector_types::ConnectorIdentity::new("owner", vec![]).unwrap(),
+        );
+        value
+    };
+    assert!(stock.install_occurrence(7, owner(19)).is_err());
+    stock.install_occurrence(7, owner(17)).unwrap();
+    stock.install_occurrence(8, owner(17)).unwrap();
+    assert!(!Arc::ptr_eq(&read(1), &read(7)));
+    assert!(Arc::ptr_eq(&read(7), &read(8)));
+    assert!(stock.install_occurrence(9, observed(pin, 19)).is_err());
 }

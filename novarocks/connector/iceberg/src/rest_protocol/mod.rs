@@ -33,6 +33,7 @@ pub(crate) mod http;
 pub(crate) mod json;
 pub(crate) mod minimal_view;
 pub(crate) mod mutation;
+pub(crate) mod object_config;
 pub(crate) mod routing;
 #[cfg(test)]
 pub(crate) mod test_server;

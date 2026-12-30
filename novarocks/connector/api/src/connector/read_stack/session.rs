@@ -41,6 +41,7 @@ pub type ConnectorCatalogSession = BTreeMap<Arc<str>, SessionPropertyValue>;
 #[derive(Clone, Debug)]
 pub struct ConnectorSession {
     query_id: Arc<str>,
+    node_version: Option<Arc<str>>,
     user: Arc<str>,
     source: Option<Arc<str>>,
     time_zone_id: Arc<str>,
@@ -67,6 +68,7 @@ impl ConnectorSession {
         }
         Ok(Self {
             query_id: Arc::from(query_id),
+            node_version: None,
             user: Arc::from(user.as_ref()),
             source: None,
             time_zone_id: Arc::from(time_zone_id.as_ref()),
@@ -75,6 +77,20 @@ impl ConnectorSession {
             start_time,
             properties: BTreeMap::new(),
         })
+    }
+
+    /// The coordinator's advertised release, also used by its catalog clients.
+    pub fn with_node_version(mut self, version: Arc<str>) -> Self {
+        self.node_version = Some(version);
+        self
+    }
+
+    pub fn node_version(&self) -> Option<&str> {
+        self.node_version.as_deref()
+    }
+
+    pub(crate) fn set_user(&mut self, user: Arc<str>) {
+        self.user = user;
     }
 
     pub fn with_time_zone(mut self, zone: &str) -> Self {

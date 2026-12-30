@@ -125,7 +125,7 @@ impl IcebergMetadata {
         self.create_table_from_observation(facts, creation)
     }
 
-    fn statement_table_facts(
+    pub(super) fn statement_table_facts(
         &self,
         request: ConnectorTableRequest,
         access: &IcebergAttemptTableAccess,

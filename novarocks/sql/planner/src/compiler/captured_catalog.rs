@@ -78,6 +78,7 @@ impl SqlCapturedCatalogPreparation {
             None,
             control,
             qualifications,
+            super::CheckSubject::Statement,
         )
     }
 
@@ -104,6 +105,7 @@ impl SqlCapturedCatalogPreparation {
             None,
             control,
             qualifications,
+            super::CheckSubject::Statement,
         )?;
         preparation.description = Some(Box::new(DescriptionCapture {
             session: session.clone(),
@@ -144,6 +146,27 @@ impl SqlCapturedCatalogPreparation {
             Some(target),
             control,
             qualifications,
+            super::CheckSubject::Statement,
+        )
+    }
+
+    /// A freshness probe starts in the access context of the MV reference.
+    pub fn try_new_for_storage(
+        query: novarocks_sql_parser::ast::Query,
+        current_catalog: Option<&str>,
+        current_database: &str,
+        control: SqlCompileControl,
+        qualifications: super::CatalogQualifications,
+        subject: super::CheckSubject,
+    ) -> Result<Self, SqlCompileError> {
+        Self::try_new_qualified_catalog(
+            query,
+            current_catalog,
+            current_database,
+            None,
+            control,
+            qualifications,
+            subject,
         )
     }
 
@@ -154,9 +177,10 @@ impl SqlCapturedCatalogPreparation {
         definition: Option<Option<novarocks_catalog_types::naming::TableIdentity>>,
         control: SqlCompileControl,
         qualifications: super::CatalogQualifications,
+        subject: super::CheckSubject,
     ) -> Result<Self, SqlCompileError> {
         control.check()?;
-        let catalog = CatalogCompletionState::try_new_with_qualifications(
+        let catalog = CatalogCompletionState::try_new_with_qualifications_and_statement_relation(
             query,
             &[],
             &[],
@@ -165,6 +189,8 @@ impl SqlCapturedCatalogPreparation {
             crate::catalog::TableLookupMode::SchemaOnly,
             0,
             qualifications,
+            false,
+            subject,
         )?;
         let catalog = if let Some(target) = definition {
             catalog.with_definition_context(target, &control)?
@@ -505,16 +531,24 @@ impl SqlCapturedCatalog {
     pub fn use_mv_storage(
         &mut self,
         identity: &novarocks_catalog_types::naming::TableIdentity,
+        subject: &super::CheckSubject,
         table: &crate::catalog::ResolvedAnalyzerTable,
     ) {
-        self.catalog.use_mv_storage(identity, table);
+        self.catalog.use_mv_storage(identity, subject, table);
     }
 
     /// Analyze a stored subtree against this statement's definition entries.
     /// Its callers' policies are checked independently of the persisted binding.
-    pub fn for_stored_definition(&self, catalog: &str, database: &str) -> Self {
+    pub fn for_stored_definition(
+        &self,
+        catalog: &str,
+        database: &str,
+        subject: &super::CheckSubject,
+    ) -> Self {
         let mut local = self.clone();
-        local.catalog.in_stored_definition(catalog, database);
+        local
+            .catalog
+            .in_stored_definition(catalog, database, subject);
         local
     }
 

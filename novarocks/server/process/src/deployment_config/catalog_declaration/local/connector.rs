@@ -18,7 +18,9 @@
 use anyhow::{Result, anyhow};
 use novarocks_cluster_types::ClusterRole;
 use novarocks_config_value::parse_boolean;
-use novarocks_iceberg::catalog_config::declarations::{OAUTH_EXCHANGE, OAUTH_REFRESH, REST_URI};
+use novarocks_iceberg::catalog_config::declarations::{
+    OAUTH_EXCHANGE, OAUTH_REFRESH, REST_SESSION, REST_SESSION_TIMEOUT, REST_URI,
+};
 use novarocks_iceberg::catalog_config::{
     IcebergCatalogConfiguration, IcebergCatalogDeploymentSettings, IcebergCatalogKind,
     IcebergOAuth2DeploymentInput, IcebergRestDeploymentAuthentication,
@@ -69,6 +71,8 @@ impl IcebergRoleInputs {
             http_headers: headers,
             server_routing_headers: self.value(REST_SERVER_ROUTING_HEADERS_PROPERTY),
             allowed_credential_origins: self.credential_origins.clone(),
+            session: self.value(REST_SESSION),
+            session_timeout: self.value(REST_SESSION_TIMEOUT),
             vended_credentials_enabled: self.vended,
             authentication,
         })

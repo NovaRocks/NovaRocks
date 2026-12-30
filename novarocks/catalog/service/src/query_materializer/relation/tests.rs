@@ -405,8 +405,9 @@ async fn sealed_statement_cannot_load_an_unobserved_original_by_name() {
     let bindings = QueryTableBindingStore::try_new().unwrap();
     bindings.seal_catalog_observations().await;
     let key = QueryTableBindingKey::strict_base("ice", "db", "orders");
+    let context = crate::test_support::test_request_context();
     assert!(
-        crate::query_catalog::relation::held_table_observation(&bindings, &key)
+        crate::query_catalog::relation::held_table_observation(&bindings, &key, &context)
             .await
             .is_err()
     );
