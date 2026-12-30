@@ -181,12 +181,6 @@ fn reject_unimplemented_query_syntax(query: &Query) -> Result<(), AnalyzeError> 
                         relation.span(),
                     ))
                 }
-                ast::Relation::PatternRecognition(_) => {
-                    self.0 = Some(AnalyzeError::unsupported_expression(
-                        "MATCH_RECOGNIZE is not supported",
-                        relation.span(),
-                    ))
-                }
                 ast::Relation::TableFunction(node) => {
                     match crate::analyzer::table_expansion::Expansion::lookup(&node.name) {
                         Err(error) => self.0 = Some(error),

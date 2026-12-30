@@ -1,0 +1,687 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! MATCH_RECOGNIZE. A condition or a measure reads input columns of rows that
+//! the match has labelled, so each such read becomes a column of its own. The
+//! conditions stay with the pattern. The measures are an ordinary projection
+//! above it.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use arrow::datatypes::DataType;
+use novarocks_scalar_types::{
+    FunctionValueType, RowPattern, RowPatternLabel, RowPatternNavigation, RowPatternRead,
+    RowPatternTerm,
+};
+use novarocks_sql_parser::printer::print_object_name;
+use novarocks_sql_parser::{Span, ast};
+
+use super::json_path::canonical_name;
+use super::pivot::{expression_text, resolved_query};
+use super::resolve_from::RelationAlias;
+use super::scope::AnalyzerScope;
+use super::{AnalyzerContext, OutputColumn, ProjectItem};
+use crate::analysis::{
+    ExprKind, Relation, ResolvedQuery, ResolvedSelect, RowPatternRelation, SortItem, TypedExpr,
+};
+use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
+use crate::column_id::ColumnId;
+use crate::common::{PatternRead, RowPatternSpec};
+
+/// Functions that only a row pattern gives a meaning.
+const PATTERN_FUNCTIONS: [&str; 6] = [
+    "FIRST",
+    "LAST",
+    "PREV",
+    "NEXT",
+    "CLASSIFIER",
+    "MATCH_NUMBER",
+];
+
+/// How a name reads the input inside DEFINE or MEASURES.
+pub(super) struct PatternScope {
+    labels: Rc<HashMap<String, RowPatternLabel>>,
+    reads: RefCell<Vec<PatternRead>>,
+}
+
+impl AnalyzerContext<'_> {
+    // Design: ADR-0463 (docs/adr/ADR-0463-execute-row-patterns-over-ordered-partitions.md)
+    pub(super) fn analyze_row_pattern(
+        &self,
+        node: &ast::PatternRecognitionRelation,
+        alias: Option<RelationAlias<'_>>,
+    ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
+        // The input does not see the left side of a join.
+        let (input, scope) = self.analyze_relation_with_alias(&node.input, None, None)?;
+        self.check_distinct_names(&node.input, &scope)?;
+        let query = self.analyze_pattern_query(node, input, &scope)?;
+        self.derived_relation(query, alias)
+    }
+
+    fn analyze_pattern_query(
+        &self,
+        node: &ast::PatternRecognitionRelation,
+        input: Relation,
+        scope: &AnalyzerScope,
+    ) -> Result<ResolvedQuery, AnalyzeError> {
+        let mut projection = Vec::new();
+        let mut output_columns = Vec::new();
+        let mut partition_by = Vec::with_capacity(node.partition_by.len());
+        for key in &node.partition_by {
+            let (name, expr) = self.pattern_key(key, scope, "PARTITION BY")?;
+            let column_id = match expr.kind {
+                ExprKind::ColumnRef { column_id, .. } => {
+                    self.projected_column_id(column_id, &name, &expr.value_type)?
+                }
+                _ => unreachable!("a pattern key is an input column"),
+            };
+            push_output(&mut projection, &mut output_columns, name, column_id, &expr);
+            partition_by.push(expr);
+        }
+        let mut order_by = Vec::new();
+        for item in node.order_by.iter().flat_map(|order| &order.items) {
+            let (_, expr) = self.pattern_key(&item.sort_key, scope, "ORDER BY")?;
+            let (asc, nulls_first) = super::helpers::sort_item_flags(item);
+            order_by.push(SortItem {
+                expr,
+                asc,
+                nulls_first,
+            });
+        }
+
+        let mut labels = Vec::new();
+        let pattern = pattern_steps(&node.pattern, &mut labels)?;
+        let ordinals: Rc<HashMap<_, _>> = Rc::new(
+            labels
+                .iter()
+                .zip(0..)
+                .map(|(name, ordinal)| (name.clone(), RowPatternLabel::new(ordinal)))
+                .collect(),
+        );
+        let defined = defined_labels(node, &ordinals)?;
+        self.check_pattern_expressions(node)?;
+        check_supported_clauses(node)?;
+
+        let conditions = PatternScope::over(scope, &ordinals);
+        let mut definitions = Vec::with_capacity(defined.len());
+        for (label, definition) in defined {
+            let condition = self.analyze_expr(&definition.expression, &conditions)?;
+            if *condition.value_type.data_type() != DataType::Boolean {
+                return Err(AnalyzeError::type_mismatch(
+                    format!(
+                        "Expression defining a label must be boolean (actual type: {})",
+                        type_text(&condition.value_type)
+                    ),
+                    definition.expression.span(),
+                ));
+            }
+            definitions.push((label, condition));
+        }
+
+        let results = PatternScope::over(scope, &ordinals);
+        for measure in &node.measures {
+            let expr = self.analyze_expr(&measure.expression, &results)?;
+            let name = measure.name.value.clone();
+            let column_id = self.alloc_column_id(None, name.clone(), expr.value_type.clone());
+            let logical = self.logical_output_type(Some(&measure.expression), &expr, &results)?;
+            self.factory
+                .borrow_mut()
+                .set_logical_type(column_id, logical);
+            push_output(&mut projection, &mut output_columns, name, column_id, &expr);
+        }
+        if projection.is_empty() {
+            return Err(AnalyzeError::at(
+                AnalyzeErrorKind::TableHasNoColumns,
+                "pattern recognition output table has no columns",
+                node.span,
+            ));
+        }
+
+        let measures = PatternScope::reads(&results);
+        let factory = self.factory.borrow();
+        let measure_columns = measures
+            .iter()
+            .map(|measure| {
+                let column = factory.get(measure.output);
+                crate::common::OutputColumn {
+                    column_id: measure.output,
+                    name: column.name.clone(),
+                    value_type: column.value_type.clone(),
+                    is_internal: false,
+                }
+            })
+            .collect();
+        drop(factory);
+        let relation = RowPatternRelation {
+            input,
+            spec: RowPatternSpec {
+                partition_by,
+                order_by,
+                labels,
+                pattern,
+                reads: PatternScope::reads(&conditions),
+                definitions,
+                measures,
+            },
+            measure_columns,
+        };
+        let select = ResolvedSelect {
+            from: Some(Relation::RowPattern(ast::AstBox::new(relation))),
+            filter: None,
+            group_by: Vec::new(),
+            having: None,
+            projection,
+            has_aggregation: false,
+            distinct: false,
+            repeat: None,
+            apply_specs: Vec::new().into(),
+            predicate_apply_specs: Vec::new().into(),
+        };
+        Ok(resolved_query(select, output_columns))
+    }
+
+    /// Conditions and measures name input columns without a table, so the input
+    /// cannot repeat a name. A hidden column counts as well.
+    fn check_distinct_names(
+        &self,
+        input: &ast::Relation,
+        scope: &AnalyzerScope,
+    ) -> Result<(), AnalyzeError> {
+        let mut names = std::collections::HashSet::new();
+        for (field, _) in scope.policy_fields() {
+            self.check_control()?;
+            let Some(name) = field.field_name else {
+                continue;
+            };
+            if !names.insert(name.to_lowercase()) {
+                return Err(AnalyzeError::ambiguous_name(
+                    format!("ambiguous column: {name} in row pattern input relation"),
+                    input.span(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// A key is a column of the input, not a computation over it.
+    fn pattern_key(
+        &self,
+        key: &ast::Expr,
+        scope: &AnalyzerScope,
+        clause: &str,
+    ) -> Result<(String, TypedExpr), AnalyzeError> {
+        let invalid = |text: String| {
+            AnalyzeError::at(
+                AnalyzeErrorKind::InvalidColumnReference,
+                format!("Expected column reference. Actual: {text}"),
+                key.span(),
+            )
+        };
+        let Some(parts) = self.name_parts(key)? else {
+            return Err(invalid(expression_text(key)?));
+        };
+        let column = *parts.last().expect("a name has a part");
+        let missing = || {
+            AnalyzeError::unknown_column(
+                format!(
+                    "Column {} is not present in the input relation",
+                    written(&parts)
+                ),
+                key.span(),
+            )
+        };
+        let expr = self
+            .analyze_expr(key, scope)
+            .map_err(|error| match error.kind() {
+                AnalyzeErrorKind::UnknownColumn => missing(),
+                _ => error,
+            })?;
+        // A dotted name can also read a field of a row, which computes.
+        if !matches!(expr.kind, ExprKind::ColumnRef { .. }) {
+            return Err(missing());
+        }
+        let value_type = expr.value_type.value_type();
+        let refused = |property: &str| {
+            Err(AnalyzeError::type_mismatch(
+                format!(
+                    "{} is not {property}, and therefore cannot be used in {clause}",
+                    type_text(&expr.value_type)
+                ),
+                key.span(),
+            ))
+        };
+        if value_type.non_comparable_leaf().is_some() {
+            return refused("comparable");
+        }
+        // A sort brings a partition together, so its keys need an order as well.
+        if value_type.contains_json_leaf()
+            || !novarocks_functions::position_order::is_orderable_type(value_type, &mut || {
+                self.check_control()
+            })?
+        {
+            return refused("orderable");
+        }
+        Ok((column.value.clone(), expr))
+    }
+
+    fn name_parts<'e>(
+        &self,
+        expr: &'e ast::Expr,
+    ) -> Result<Option<Vec<&'e ast::Ident>>, AnalyzeError> {
+        let chain = ast::identifier_chain_observed(expr, |_| self.check_control())?;
+        Ok(chain.map(|chain| {
+            let mut parts = chain.iter_rev().collect::<Vec<_>>();
+            parts.reverse();
+            parts
+        }))
+    }
+
+    /// Resolves a name inside DEFINE or MEASURES. `None` leaves every other
+    /// expression to its ordinary analysis.
+    pub(super) fn analyze_pattern_name(
+        &self,
+        expr: &ast::Expr,
+        pattern: &PatternScope,
+        scope: &AnalyzerScope,
+    ) -> Result<Option<TypedExpr>, AnalyzeError> {
+        let Some(parts) = self.name_parts(expr)? else {
+            return Ok(None);
+        };
+        let unresolved = |message| AnalyzeError::unknown_column(message, expr.span());
+        let (name, navigation) = match parts.as_slice() {
+            [name] => (*name, RowPatternNavigation::current()),
+            [first, rest @ ..] => {
+                let label = canonical_name(first);
+                let Some(&ordinal) = pattern.labels.get(&label) else {
+                    return Err(unresolved(format!(
+                        "Column '{}' cannot be resolved",
+                        written(&parts)
+                    )));
+                };
+                let prefixed = || {
+                    unresolved(format!(
+                        "Column {} prefixed with label {label} cannot be resolved",
+                        written(rest)
+                    ))
+                };
+                let [name] = rest else {
+                    return Err(prefixed());
+                };
+                if scope.resolve(None, &name.value).is_err() {
+                    return Err(prefixed());
+                }
+                let navigation = RowPatternNavigation {
+                    labels: Box::from([ordinal]),
+                };
+                (*name, navigation)
+            }
+            [] => unreachable!("a name has a part"),
+        };
+        let (source, value_type) = match scope.resolve_at(None, &name.value, name.span) {
+            Ok(column) => column,
+            Err(_)
+                if self
+                    .visible_to_relation(None)
+                    .is_some_and(|outer| outer.resolve(None, &name.value).is_ok()) =>
+            {
+                return Err(AnalyzeError::unsupported_expression(
+                    format!(
+                        "Reference to column '{}' from outer scope not allowed in this context",
+                        name.value
+                    ),
+                    name.span,
+                ));
+            }
+            Err(error) => return Err(error),
+        };
+        let qualifier = (parts.len() > 1).then(|| canonical_name(parts[0]));
+        // The label can have no row yet.
+        let value_type = value_type
+            .with_nullable(true)
+            .expect("validated root NULL contract");
+        let column = name.value.to_lowercase();
+        let column_id = self.pattern_read(
+            pattern,
+            source,
+            navigation,
+            &qualifier,
+            &column,
+            &value_type,
+        );
+        Ok(Some(TypedExpr {
+            kind: ExprKind::ColumnRef {
+                column_id,
+                qualifier,
+                column,
+            },
+            value_type,
+        }))
+    }
+
+    /// Two names that read one column of one row share its value.
+    fn pattern_read(
+        &self,
+        pattern: &PatternScope,
+        source: ColumnId,
+        navigation: RowPatternNavigation,
+        qualifier: &Option<String>,
+        column: &str,
+        value_type: &FunctionValueType,
+    ) -> ColumnId {
+        let mut reads = pattern.reads.borrow_mut();
+        let known = reads
+            .iter()
+            .find(|read| read.source == source && read.navigation == navigation);
+        if let Some(read) = known {
+            return read.output;
+        }
+        let output = self.alloc_column_id(qualifier.clone(), column.to_owned(), value_type.clone());
+        let mut factory = self.factory.borrow_mut();
+        let logical = factory.borrowed_logical_type(source).cloned();
+        let json_list = factory.has_json_list_provenance(source);
+        factory.set_logical_type(output, logical);
+        factory.set_json_list_provenance(output, json_list);
+        reads.push(RowPatternRead {
+            source,
+            navigation,
+            output,
+        });
+        output
+    }
+
+    /// Rejects what a condition or a measure cannot contain.
+    fn check_pattern_expressions(
+        &self,
+        node: &ast::PatternRecognitionRelation,
+    ) -> Result<(), AnalyzeError> {
+        let measures = node.measures.iter().map(|measure| &measure.expression);
+        let conditions = node.variable_definitions.iter().map(|it| &it.expression);
+        let expressions = measures.chain(conditions).collect::<Vec<_>>();
+        for expression in &expressions {
+            if let Some(span) = nested_pattern(expression) {
+                return Err(AnalyzeError::at(
+                    AnalyzeErrorKind::NestedRowPatternRecognition,
+                    "nested row pattern recognition in row pattern recognition",
+                    span,
+                ));
+            }
+        }
+        for expression in expressions {
+            let mut check = PatternExpressionCheck {
+                analyzer: self,
+                error: None,
+            };
+            ast::Visit::visit_expr(&mut check, expression);
+            if let Some(error) = check.error {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl PatternScope {
+    fn over(input: &AnalyzerScope, labels: &Rc<HashMap<String, RowPatternLabel>>) -> AnalyzerScope {
+        input.inside_pattern(Rc::new(Self {
+            labels: Rc::clone(labels),
+            reads: RefCell::default(),
+        }))
+    }
+
+    fn reads(scope: &AnalyzerScope) -> Vec<PatternRead> {
+        let pattern = scope.pattern().expect("the scope is inside a pattern");
+        pattern.reads.borrow().clone()
+    }
+}
+
+struct PatternExpressionCheck<'a, 'catalog> {
+    analyzer: &'a AnalyzerContext<'catalog>,
+    error: Option<AnalyzeError>,
+}
+
+impl PatternExpressionCheck<'_, '_> {
+    fn refuse(&self, expr: &ast::Expr) -> Option<AnalyzeError> {
+        let unsupported = |construct: &str| {
+            Some(AnalyzeError::unsupported_expression(
+                format!("{construct} in pattern recognition context is not yet supported"),
+                expr.span(),
+            ))
+        };
+        let nested_window = || {
+            Some(AnalyzeError::at(
+                AnalyzeErrorKind::NestedWindow,
+                "Cannot nest window functions or row pattern measures inside pattern recognition expressions",
+                expr.span(),
+            ))
+        };
+        match expr {
+            ast::Expr::Try(_) => unsupported("TRY expression"),
+            ast::Expr::Lambda(_) => unsupported("Lambda expression"),
+            ast::Expr::WindowOperation(_) => nested_window(),
+            ast::Expr::FunctionCall(call) if call.window.is_some() => nested_window(),
+            ast::Expr::FunctionCall(call) if call.processing_mode.is_some() => {
+                unsupported("RUNNING and FINAL")
+            }
+            ast::Expr::FunctionCall(call) if is_pattern_function(&call.name) => unsupported(
+                &format!("{} function", print_object_name(&call.name).to_uppercase()),
+            ),
+            ast::Expr::FunctionCall(call) if self.analyzer.is_aggregate_call(call) => {
+                unsupported("Aggregate function")
+            }
+            _ => None,
+        }
+    }
+}
+
+impl ast::Visit for PatternExpressionCheck<'_, '_> {
+    fn visit_query(&mut self, query: &ast::Query) {
+        self.error.get_or_insert_with(|| {
+            AnalyzeError::unsupported_expression(
+                "Subquery in pattern recognition context is not yet supported",
+                query.span,
+            )
+        });
+    }
+
+    #[recursive::recursive]
+    fn visit_expr(&mut self, expr: &ast::Expr) {
+        if self.error.is_some() {
+            return;
+        }
+        self.error = self
+            .analyzer
+            .check_control()
+            .err()
+            .or_else(|| self.refuse(expr));
+        if self.error.is_none() {
+            ast::walk_expr(self, expr);
+        }
+    }
+}
+
+fn is_pattern_function(name: &ast::ObjectName) -> bool {
+    matches!(name.parts.as_slice(), [part]
+        if PATTERN_FUNCTIONS.contains(&canonical_name(part).as_str()))
+}
+
+fn nested_pattern(expression: &ast::Expr) -> Option<Span> {
+    struct Find(Option<Span>);
+    impl ast::Visit for Find {
+        fn visit_relation(&mut self, relation: &ast::Relation) {
+            if self.0.is_some() {
+                return;
+            }
+            match relation {
+                ast::Relation::PatternRecognition(node) => self.0 = Some(node.span),
+                _ => ast::walk_relation(self, relation),
+            }
+        }
+    }
+    let mut find = Find(None);
+    ast::Visit::visit_expr(&mut find, expression);
+    find.0
+}
+
+/// The variables get their ordinals in the order of their first use.
+fn pattern_steps(
+    pattern: &ast::RowPattern,
+    labels: &mut Vec<String>,
+) -> Result<RowPattern, AnalyzeError> {
+    let mut pending = vec![pattern];
+    let mut steps = Vec::new();
+    while let Some(pattern) = pending.pop() {
+        match pattern {
+            ast::RowPattern::Variable { name, .. } => {
+                let name = canonical_name(name);
+                let ordinal = match labels.iter().position(|label| *label == name) {
+                    Some(ordinal) => ordinal,
+                    None => {
+                        labels.push(name);
+                        labels.len() - 1
+                    }
+                };
+                let ordinal = u32::try_from(ordinal).map_err(|_| too_large(pattern))?;
+                steps.push(RowPatternTerm::Label(RowPatternLabel::new(ordinal)));
+            }
+            // Grouping does not change which rows a concatenation matches.
+            ast::RowPattern::Concatenation { patterns, .. } => {
+                pending.extend(patterns.iter().rev());
+            }
+            ast::RowPattern::Empty { .. }
+            | ast::RowPattern::Alternation { .. }
+            | ast::RowPattern::Permutation { .. }
+            | ast::RowPattern::Anchor { .. }
+            | ast::RowPattern::Excluded { .. }
+            | ast::RowPattern::Quantified { .. } => {
+                return Err(AnalyzeError::unsupported_expression(
+                    "Row pattern can only concatenate pattern variables",
+                    pattern.span(),
+                ));
+            }
+        }
+    }
+    if steps.len() > 1 {
+        let count = u32::try_from(steps.len()).map_err(|_| too_large(pattern))?;
+        steps.push(RowPatternTerm::Concatenation(count));
+    }
+    Ok(RowPattern::try_new(steps.into()).expect("one complete pattern"))
+}
+
+fn too_large(pattern: &ast::RowPattern) -> AnalyzeError {
+    AnalyzeError::unsupported_expression("Row pattern is too large", pattern.span())
+}
+
+fn defined_labels<'n>(
+    node: &'n ast::PatternRecognitionRelation,
+    labels: &HashMap<String, RowPatternLabel>,
+) -> Result<Vec<(RowPatternLabel, &'n ast::VariableDefinition)>, AnalyzeError> {
+    let invalid = |message, name: &ast::Ident| {
+        AnalyzeError::at(AnalyzeErrorKind::InvalidLabel, message, name.span)
+    };
+    let mut defined = Vec::<(RowPatternLabel, _)>::new();
+    for definition in &node.variable_definitions {
+        let name = &definition.name;
+        let Some(&label) = labels.get(&canonical_name(name)) else {
+            return Err(invalid(
+                format!(
+                    "defined variable: {} is not a primary pattern variable",
+                    name.value
+                ),
+                name,
+            ));
+        };
+        if defined.iter().any(|(known, _)| *known == label) {
+            return Err(invalid(
+                format!(
+                    "pattern variable with name: {} is defined twice",
+                    name.value
+                ),
+                name,
+            ));
+        }
+        defined.push((label, definition));
+    }
+    Ok(defined)
+}
+
+fn check_supported_clauses(node: &ast::PatternRecognitionRelation) -> Result<(), AnalyzeError> {
+    if let Some(mode) = &node.pattern_search_mode {
+        let mode_text = match mode.mode {
+            ast::PatternSearchModeKind::Initial => "INITIAL",
+            ast::PatternSearchModeKind::Seek => "SEEK",
+        };
+        return Err(AnalyzeError::unsupported_expression(
+            format!(
+                "Pattern search modifier: {mode_text} is not allowed in MATCH_RECOGNIZE clause"
+            ),
+            mode.span,
+        ));
+    }
+    let unsupported = |clause: &str, span| {
+        Err(AnalyzeError::unsupported_expression(
+            format!("{clause} is not supported in MATCH_RECOGNIZE"),
+            span,
+        ))
+    };
+    if let Some(subset) = node.subsets.first() {
+        return unsupported("SUBSET", subset.span);
+    }
+    if !matches!(node.rows_per_match, None | Some(ast::RowsPerMatch::One)) {
+        return unsupported("ALL ROWS PER MATCH", node.span);
+    }
+    match &node.after_match_skip_to {
+        None | Some(ast::SkipTo::PastLast { .. }) => Ok(()),
+        Some(skip) => unsupported("An AFTER MATCH SKIP other than PAST LAST ROW", skip.span()),
+    }
+}
+
+fn push_output(
+    projection: &mut Vec<ProjectItem>,
+    output_columns: &mut Vec<OutputColumn>,
+    name: String,
+    column_id: ColumnId,
+    expr: &TypedExpr,
+) {
+    projection.push(ProjectItem {
+        expr: expr.clone(),
+        output_name: name.clone(),
+        output_column_id: column_id,
+    });
+    output_columns.push(OutputColumn {
+        aliased: false,
+        field_name: Some(name.clone()),
+        column_id,
+        name,
+        value_type: expr.value_type.clone(),
+        is_internal: false,
+    });
+}
+
+fn written(parts: &[&ast::Ident]) -> String {
+    let parts = parts.iter().map(|part| part.value.as_str());
+    parts.collect::<Vec<_>>().join(".")
+}
+
+fn type_text(value_type: &FunctionValueType) -> String {
+    if *value_type.data_type() == DataType::Null {
+        return "unknown".to_owned();
+    }
+    crate::explain::sql_type::render(value_type)
+        .unwrap_or_else(|_| format!("{:?}", value_type.data_type()))
+}

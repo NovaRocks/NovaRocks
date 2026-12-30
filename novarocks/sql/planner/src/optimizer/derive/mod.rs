@@ -162,6 +162,7 @@ pub(crate) fn derive_output(
             .unwrap_or_else(PhysicalPropertySet::any),
         Operator::PhysicalTableFunction(o) => o.derive_output(scalars, children_outputs),
         Operator::PhysicalWindow(o) => o.derive_output(scalars, children_outputs),
+        Operator::PhysicalRowPattern(o) => o.derive_output(scalars, children_outputs),
         Operator::PhysicalNestLoopJoin(o) => o.derive_output(scalars, children_outputs),
         Operator::PhysicalHashAggregate(o) => o.derive_output(scalars, children_outputs),
         Operator::PhysicalSort(o) => o.derive_output(scalars, children_outputs),
@@ -239,6 +240,9 @@ pub(crate) fn derive_required(
             o.derive_required(scalars, parent_required, num_children)
         }
         Operator::PhysicalWindow(o) => o.derive_required(scalars, parent_required, num_children),
+        Operator::PhysicalRowPattern(o) => {
+            o.derive_required(scalars, parent_required, num_children)
+        }
         Operator::PhysicalNestLoopJoin(o) => {
             o.derive_required(scalars, parent_required, num_children)
         }
@@ -373,6 +377,7 @@ pub(crate) mod hash_aggregate;
 pub(crate) mod hash_join;
 pub(crate) mod nest_loop_join;
 pub(crate) mod passthrough;
+mod row_pattern;
 pub(crate) mod scan;
 pub(crate) mod set_op;
 pub(crate) mod sort;

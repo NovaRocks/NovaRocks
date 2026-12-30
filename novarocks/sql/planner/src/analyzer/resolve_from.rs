@@ -520,12 +520,11 @@ impl<'a> super::AnalyzerContext<'a> {
             }
             ast::Relation::Sampled(node) => self.analyze_sampled_relation(node, alias),
             ast::Relation::Pivot(node) => self.analyze_pivot(node, alias),
-            ast::Relation::PatternRecognition(_) | ast::Relation::Nearest(_) => {
-                Err(AnalyzeError::unsupported_expression(
-                    "relation profile is not supported",
-                    factor.span(),
-                ))
-            }
+            ast::Relation::PatternRecognition(node) => self.analyze_row_pattern(node, alias),
+            ast::Relation::Nearest(_) => Err(AnalyzeError::unsupported_expression(
+                "relation profile is not supported",
+                factor.span(),
+            )),
         }
     }
 

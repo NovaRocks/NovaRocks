@@ -140,6 +140,7 @@ fn visit(
         LogicalPlanKind::Project(_)
         | LogicalPlanKind::Sort(_)
         | LogicalPlanKind::Window(_)
+        | LogicalPlanKind::RowPattern(_)
         | LogicalPlanKind::TableFunction(_)
         | LogicalPlanKind::Repeat(_)
         | LogicalPlanKind::AssertOneRow(_) => {
@@ -365,6 +366,26 @@ impl fmt::Display for Header<'_> {
                 out.write_str("SORT BY [")?;
                 sort_items(out, &node.items, true, self.2)?;
                 out.write_char(']')
+            }
+            LogicalPlanKind::RowPattern(node) => {
+                let spec = &node.spec;
+                let pattern = super::row_pattern::pattern_text(&spec.pattern, &spec.labels);
+                write!(out, "ROW PATTERN {pattern}")?;
+                if !spec.partition_by.is_empty() {
+                    out.write_str(" PARTITION BY ")?;
+                    expressions(out, &spec.partition_by, ", ", self.2)?;
+                }
+                if !spec.order_by.is_empty() {
+                    out.write_str(" ORDER BY ")?;
+                    sort_items(out, &spec.order_by, true, self.2)?;
+                }
+                out.write_str(" DEFINE ")?;
+                for (index, (label, condition)) in spec.definitions.iter().enumerate() {
+                    separator(out, index, ", ")?;
+                    write!(out, "{} AS ", spec.labels[label.index()])?;
+                    expression(out, condition, self.2)?;
+                }
+                Ok(())
             }
             LogicalPlanKind::Window(node) => {
                 out.write_str("WINDOW [")?;

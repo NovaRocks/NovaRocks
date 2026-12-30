@@ -21,8 +21,8 @@ use crate::analysis::{OutputColumn, SortItem};
 use crate::optimizer::operator::{
     AggregateOutputLayout, ApplyOp, AssertOneRowOp, CTEAnchorOp, CTEConsumeOp, CTEProduceOp,
     ExceptOp, FilterOp, GenerateSeriesOp, ImvDeltaOp, ImvVersionOp, IntersectOp, LimitOp,
-    LogicalAggregateOp, LogicalJoinOp, Operator, ProjectOp, RepeatOp, ScalarAggregateSpec, ScanOp,
-    SortOp, TableFunctionOp, UnionOp, ValuesOp, WindowOp,
+    LogicalAggregateOp, LogicalJoinOp, Operator, ProjectOp, RepeatOp, RowPatternOp,
+    ScalarAggregateSpec, ScanOp, SortOp, TableFunctionOp, UnionOp, ValuesOp, WindowOp,
 };
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::scalar::ScalarArena;
@@ -32,14 +32,15 @@ use crate::planner::logical::{
     LogicalUnionNode,
 };
 use crate::planner::optimizer_bridge::scalar::{
-    intern_aggregate_calls, intern_exprs, intern_project_items, intern_sort_items, intern_typed,
-    intern_window_exprs, materialize, materialize_aggregate_calls, materialize_exprs,
-    materialize_project_items, materialize_sort_keys, materialize_window_exprs,
+    intern_aggregate_calls, intern_exprs, intern_project_items, intern_row_pattern,
+    intern_sort_items, intern_typed, intern_window_exprs, materialize, materialize_aggregate_calls,
+    materialize_exprs, materialize_project_items, materialize_row_pattern, materialize_sort_keys,
+    materialize_window_exprs,
 };
 use crate::planner::payload::{
     PlanCTEAnchorNode, PlanCTEConsumeNode, PlanCTEProduceNode, PlanFilterNode,
-    PlanGenerateSeriesNode, PlanLimitNode, PlanProjectNode, PlanRepeatNode, PlanScanNode,
-    PlanSortNode, PlanTableFunctionNode, PlanValuesNode, PlanWindowNode,
+    PlanGenerateSeriesNode, PlanLimitNode, PlanProjectNode, PlanRepeatNode, PlanRowPatternNode,
+    PlanScanNode, PlanSortNode, PlanTableFunctionNode, PlanValuesNode, PlanWindowNode,
 };
 
 /// Bridge 1: convert a `LogicalPlanNode` tree into an `OptExpr` tree, interning
@@ -410,6 +411,15 @@ fn to_optimizer_expr_unchecked(
             OptExpr::new(op, vec![child])
         }
 
+        LogicalPlanKind::RowPattern(node) => {
+            let child = to_optimizer_expr_unchecked(plan.unary_input(), scalars, work)?;
+            let op = Operator::LogicalRowPattern(RowPatternOp {
+                spec: intern_row_pattern(scalars, &node.spec, control)?,
+                output_columns: node.output_columns.clone(),
+            });
+            OptExpr::new(op, vec![child])
+        }
+
         LogicalPlanKind::Repeat(node) => {
             let child = to_optimizer_expr_unchecked(plan.unary_input(), scalars, work)?;
             let op = Operator::LogicalRepeat(RepeatOp {
@@ -764,6 +774,12 @@ pub(crate) fn to_logical_plan(
                 output_columns: op.output_columns,
             })
         }
+        Operator::LogicalRowPattern(op) => LogicalPlanKind::RowPattern(PlanRowPatternNode {
+            spec: materialize_row_pattern(arena, &op.spec, control)?,
+            effective_keys: Vec::new(),
+            local: None,
+            output_columns: op.output_columns,
+        }),
         Operator::LogicalRepeat(op) => LogicalPlanKind::Repeat(PlanRepeatNode {
             repeat_column_ref_list: op.repeat_column_ref_list,
             repeat_column_ref_ids: op.repeat_column_ref_ids,

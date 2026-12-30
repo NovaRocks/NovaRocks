@@ -978,6 +978,7 @@ fn tag_window_only_requests_dependencies_of_retained_calls() {
     let rules = ColumnDemand {
         arena: &arena,
         prune_windows: false,
+        prune_row_patterns: true,
         prune_projects: true,
         prune_aggregates: true,
         prune_unions: true,

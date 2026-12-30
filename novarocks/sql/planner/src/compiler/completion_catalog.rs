@@ -1058,7 +1058,21 @@ impl<'a> CatalogNeedCollector<'a> {
                 }
                 Ok(())
             }
-            ast::Relation::PatternRecognition(_) | ast::Relation::Nearest(_) => {
+            ast::Relation::PatternRecognition(node) => {
+                self.collect_relation(&node.input, scope)?;
+                let keys = node.order_by.iter().flat_map(|order| &order.items);
+                for expression in node
+                    .partition_by
+                    .iter()
+                    .chain(keys.map(|key| &key.sort_key))
+                    .chain(node.variable_definitions.iter().map(|it| &it.expression))
+                    .chain(node.measures.iter().map(|measure| &measure.expression))
+                {
+                    self.collect_expr(expression, scope)?;
+                }
+                Ok(())
+            }
+            ast::Relation::Nearest(_) => {
                 Err(crate::analyze_error::AnalyzeError::unsupported_expression(
                     "relation profile is not supported",
                     relation.span(),

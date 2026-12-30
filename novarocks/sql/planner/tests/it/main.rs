@@ -54,6 +54,7 @@ mod public_contract;
 mod public_qdigest;
 mod root_render_type;
 mod row_counts;
+mod row_pattern;
 mod rule_statistics;
 mod sampling;
 mod set_operations;

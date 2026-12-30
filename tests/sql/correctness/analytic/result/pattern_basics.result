@@ -1,0 +1,53 @@
+-- query 1
+-- types	integer	integer	integer
+uid	viewed	bought
+1	2	3
+
+-- query 2
+-- types	integer	integer	integer	integer
+ax	bx	cur	total
+1	2	2	3
+3	4	4	7
+
+-- query 3
+-- types	integer	integer
+p	q
+4	3
+
+-- query 4
+-- types	integer	integer
+ak	bk
+3	4
+
+-- query 5
+-- types	integer	integer
+ak	bk
+2	3
+
+-- query 6
+-- types	bigint	bigint
+_col0	_col1
+2	5
+
+-- query 7
+-- types	integer	varchar	row(integer, varchar(1))
+g	s	r
+1	row(integer, varchar(1))	[7,"a"]
+
+-- query 9
+-- types	integer
+ak
+
+-- query 11
+-- types	integer
+y
+
+-- query 12
+-- types	integer	integer
+y	y
+2	2
+
+-- query 13
+-- types	varchar
+s
+yx

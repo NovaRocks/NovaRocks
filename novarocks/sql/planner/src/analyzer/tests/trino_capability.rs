@@ -326,9 +326,6 @@ fn assert_relation_capability(source: &str, owner: &str, gate: &str) {
         )
     } else {
         match (gate, unaliased_select_relation(&query)) {
-            ("match_recognize", Relation::PatternRecognition(node)) => {
-                ("MATCH_RECOGNIZE is not supported", node.span)
-            }
             ("nearest", Relation::Nearest(node)) => ("NEAREST is not supported", node.span),
             ("table_function_argument_profile", Relation::TableFunction(node)) => {
                 assert!(
@@ -376,6 +373,44 @@ fn assert_pivot(source: &str, owner: &str) {
         "default",
     ) {
         panic!("{owner}: {source}: {error}");
+    }
+}
+
+/// Fill what the grammar sample leaves open. `$` alone is a pattern that only
+/// an empty match could satisfy.
+fn pattern_query(source: &str) -> Query {
+    let twice = source.contains("DEFINE x AS ? , x AS ?");
+    let mut source = source
+        .replace("DEFINE x AS ? , x AS ?", "DEFINE x AS true , y AS true")
+        .replace("DEFINE x AS ?", "DEFINE x AS true")
+        .replace("( $ )", if twice { "( x y )" } else { "( x )" })
+        .replace("BY ? , ?", "BY x , x")
+        .replace("BY ?", "BY x");
+    if !source.contains("MEASURES") && !source.contains("PARTITION BY") {
+        // MEASURES follows ORDER BY.
+        let clause = if source.contains("ORDER BY x") {
+            "ORDER BY x"
+        } else {
+            "MATCH_RECOGNIZE ("
+        };
+        source = source.replace(clause, &format!("{clause} MEASURES ? AS x"));
+    }
+    let source = source.replace('?', "1");
+    parse_query(&source).unwrap_or_else(|error| panic!("{source}: {error:?}"))
+}
+
+fn assert_pattern(source: &str, owner: &str, supported: bool) {
+    let query = pattern_query(source);
+    match analyze(sql_catalog![Value], &query, &NoCatalog, "default") {
+        Ok(_) => assert!(supported, "{owner}: {source}"),
+        Err(error) => {
+            assert!(!supported, "{owner}: {source}: {error}");
+            assert_eq!(
+                error.kind(),
+                AnalyzeErrorKind::UnsupportedExpression,
+                "{owner}: {source}: {error}"
+            );
+        }
     }
 }
 
@@ -429,6 +464,7 @@ fn relation_grammar_cases_use_the_first_actual_table_free_analyzer_owner() {
         .collect();
     let mut covered = std::collections::BTreeSet::new();
     let (mut capability, mut unknown, mut absent, mut pivot) = (0, 0, 0, 0);
+    let (mut pattern, mut pattern_clause) = (0, 0);
     for line in include_str!("../trino_relation_capability_cases.tsv")
         .lines()
         .skip(1)
@@ -459,13 +495,22 @@ fn relation_grammar_cases_use_the_first_actual_table_free_analyzer_owner() {
                 assert_pivot(&source, &owner);
                 pivot += 1;
             }
+            "pattern" => {
+                assert_pattern(&source, &owner, true);
+                pattern += 1;
+            }
+            "pattern_clause" => {
+                assert_pattern(&source, &owner, false);
+                pattern_clause += 1;
+            }
             gate => {
                 assert_relation_capability(&source, &owner, gate);
                 capability += 1;
             }
         }
     }
-    assert_eq!((capability, unknown, absent, pivot), (80, 10, 2, 23));
+    assert_eq!((capability, unknown, absent, pivot), (47, 10, 2, 23));
+    assert_eq!((pattern, pattern_clause), (19, 14));
 }
 
 #[test]

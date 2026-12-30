@@ -88,6 +88,7 @@ pub(crate) fn plan_output_columns(plan: &LogicalPlanNode) -> Result<Vec<OutputCo
             Ok(columns)
         }
         LogicalPlanKind::Window(node) => Ok(node.output_columns.clone()),
+        LogicalPlanKind::RowPattern(node) => Ok(node.output_columns.clone()),
         LogicalPlanKind::Repeat(node) => {
             let mut columns = plan_output_columns(plan.unary_input())?;
             columns.extend(

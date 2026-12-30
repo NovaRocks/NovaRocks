@@ -5879,6 +5879,7 @@ fn derive_from_relation(
         | Relation::IcebergMetadataScan(_)
         | Relation::IcebergDeltaScan(_)
         | Relation::GenerateSeries(_)
+        | Relation::RowPattern(_)
         | Relation::Sampled(_)
         | Relation::Unnest(_)
         | Relation::CTEConsume { .. } => Err((format!(

@@ -53,6 +53,8 @@ pub(crate) struct PlannedChannels {
     /// Each join's planned channels. Nested loops can add a
     /// selection branch in `unions`.
     pub joins: BTreeMap<NodeId, crate::join::PlannedJoin>,
+    /// Fresh internal slots of each row pattern's reads, in read order.
+    pub row_patterns: BTreeMap<NodeId, Arc<[SlotId]>>,
     /// Each table function's planned channels. Its argument Project's
     /// pass-through reads are its one branch in `unions`.
     pub table_functions: BTreeMap<NodeId, crate::table_function::PlannedTableFunction>,
@@ -207,6 +209,7 @@ fn resolve_core_with_creation<H>(
     let mut writer_projections = BTreeMap::new();
     let mut finish_statistics = BTreeMap::new();
     let mut joins = BTreeMap::new();
+    let mut row_patterns = BTreeMap::new();
     let mut table_functions = BTreeMap::new();
     let mut series = BTreeMap::new();
     for &source in root_first.iter().rev() {
@@ -565,6 +568,19 @@ fn resolve_core_with_creation<H>(
                 &mut next_slot,
                 work,
             )?,
+            // The conditions of a row pattern read their own channels.
+            NodeKind::RowPattern(spec) => {
+                row_patterns.insert(source, fresh_slots(spec.reads.len(), &mut next_slot, work)?);
+                window_channels(
+                    fragment,
+                    node,
+                    spec.measures.len(),
+                    &nodes,
+                    &ports,
+                    &mut next_slot,
+                    work,
+                )?
+            }
             // Every row-count TopN phase passes its input occurrences through.
             NodeKind::TopN {
                 reduction:
@@ -950,6 +966,7 @@ fn resolve_core_with_creation<H>(
         writer_projections,
         finish_statistics,
         joins,
+        row_patterns,
         table_functions,
         series,
     })

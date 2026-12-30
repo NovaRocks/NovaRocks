@@ -51,6 +51,12 @@ pub enum ValueOrigin {
     JoinMark {
         node: NodeId,
     },
+    /// One declared read of a row pattern. Only the conditions of that node
+    /// use it; it is never a column of a relation.
+    RowPatternRead {
+        node: NodeId,
+        ordinal: u32,
+    },
     /// A Task summary output; never a row in the relational root node.
     Summary {
         field: crate::SummaryField,
@@ -1139,6 +1145,8 @@ pub enum NodeKind {
     LocalExchange(LocalExchange),
     RowNumber(RowNumberSpec),
     Window(WindowSpec),
+    /// Selects rows of successful matches and appends the measure reads.
+    RowPattern(crate::RowPatternSpec),
     SetOp {
         kind: SetOperationKind,
         input_mappings: Box<[Box<[ValueId]>]>,
@@ -1299,6 +1307,9 @@ impl NodeKind {
                         output.extend(crate::window_frame_roots(frame));
                     }
                 }
+            }
+            Self::RowPattern(spec) => {
+                output.extend(spec.definitions.iter().map(|(_, root)| *root));
             }
             Self::Values { rows } => {
                 for row in rows {

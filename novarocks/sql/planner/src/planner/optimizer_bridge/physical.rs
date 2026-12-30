@@ -18,7 +18,7 @@
 
 use super::scalar::{
     materialize, materialize_aggregate_calls, materialize_exprs, materialize_project_items,
-    materialize_sort_keys, materialize_window_exprs,
+    materialize_row_pattern, materialize_sort_keys, materialize_window_exprs,
 };
 use crate::analysis::{ExprKind, ProjectItem, TypedExpr};
 use crate::common::{JoinKind, OutputColumn};
@@ -524,6 +524,17 @@ impl BridgeCtx<'_> {
                 )?,
                 output_columns: op.output_columns.clone(),
             })),
+            Operator::PhysicalRowPattern(op) => {
+                Ok(PhysicalPlanKind::RowPattern(PlanRowPatternNode {
+                    spec: materialize_row_pattern(self.scalars, &op.spec, self.control)?,
+                    effective_keys: crate::optimizer::derive::window::effective_keys(
+                        self.scalars,
+                        &op.spec.partition_by,
+                    ),
+                    local: None,
+                    output_columns: op.output_columns.clone(),
+                }))
+            }
             Operator::PhysicalUnion(op) => {
                 // PIR-4 M1 only carries the UNION DISTINCT semantic marker through Bridge 2a.
                 // The optimizer rewrite to aggregate is the real fix; builder-side expansion is M3e.
@@ -821,6 +832,7 @@ fn validate_shape(node: &OptimizedOperatorNode) -> Result<(), String> {
         | Operator::PhysicalChangeEventExpand(_)
         | Operator::PhysicalPersistentGroupingHash(_)
         | Operator::PhysicalWindow(_)
+        | Operator::PhysicalRowPattern(_)
         | Operator::PhysicalTableFunction(_)
         | Operator::PhysicalCTEProduce(_)
         | Operator::PhysicalDistribution(_) => expect_arity(node, operator_name(&node.op), 1),
@@ -894,6 +906,7 @@ fn operator_name(op: &Operator) -> &'static str {
         Operator::PhysicalLimit(_) => "PhysicalLimit",
         Operator::PhysicalTopN(_) => "PhysicalTopN",
         Operator::PhysicalWindow(_) => "PhysicalWindow",
+        Operator::PhysicalRowPattern(_) => "PhysicalRowPattern",
         Operator::PhysicalDistribution(_) => "PhysicalDistribution",
         Operator::PhysicalCTEAnchor(_) => "PhysicalCTEAnchor",
         Operator::PhysicalCTEProduce(_) => "PhysicalCTEProduce",

@@ -743,6 +743,9 @@ impl<'a> AnalyzerContext<'a> {
             Relation::Sampled(sampled) => {
                 self.rewrite_subquery_in_relation(&mut sampled.input, scope, sq_info)
             }
+            Relation::RowPattern(pattern) => {
+                self.rewrite_subquery_in_relation(&mut pattern.input, scope, sq_info)
+            }
             Relation::Join(join_box) => {
                 if self.rewrite_subquery_in_relation(&mut join_box.left, scope, sq_info)? {
                     return Ok(true);
@@ -3963,6 +3966,7 @@ fn json_query_references_outer_scope(
                 json_query_references_outer_scope(query, inner, outer)
             }
             Relation::Sampled(sampled) => nested_relation(&sampled.input, inner, outer),
+            Relation::RowPattern(pattern) => nested_relation(&pattern.input, inner, outer),
             Relation::Join(join) => {
                 nested_relation(&join.left, inner, outer)
                     || nested_relation(&join.right, inner, outer)
@@ -4026,6 +4030,10 @@ fn relation_node_references_outer_scope(
         }
         Relation::Sampled(sampled) => {
             relation_node_references_outer_scope(&sampled.input, inner_scope, outer_scope)
+        }
+        // Keys, conditions and measures read the input only.
+        Relation::RowPattern(pattern) => {
+            relation_node_references_outer_scope(&pattern.input, inner_scope, outer_scope)
         }
         Relation::Unnest(unnest) => unnest
             .args
@@ -4233,6 +4241,7 @@ fn relation_first_output_column(rel: &Relation, scope: &AnalyzerScope) -> Option
         }
         Relation::Join(j) => relation_first_output_column(&j.left, scope),
         Relation::Sampled(sampled) => relation_first_output_column(&sampled.input, scope),
+        Relation::RowPattern(pattern) => relation_first_output_column(&pattern.input, scope),
         Relation::GenerateSeries(g) => {
             if g.output_column_id == crate::column_id::ColumnId::UNSET {
                 None
@@ -4747,6 +4756,7 @@ fn relation_exposes_qualifier(rel: &Relation, qual_lower: &str) -> bool {
             .map(|n| n.eq_ignore_ascii_case(qual_lower))
             .unwrap_or(false),
         Relation::Sampled(sampled) => relation_exposes_qualifier(&sampled.input, qual_lower),
+        Relation::RowPattern(pattern) => relation_exposes_qualifier(&pattern.input, qual_lower),
         Relation::Join(j) => {
             relation_exposes_qualifier(&j.left, qual_lower)
                 || relation_exposes_qualifier(&j.right, qual_lower)
@@ -4794,6 +4804,7 @@ fn relation_exposes_column(rel: &Relation, col_lower: &str) -> bool {
             .iter()
             .any(|c| c.name.eq_ignore_ascii_case(col_lower)),
         Relation::Sampled(sampled) => relation_exposes_column(&sampled.input, col_lower),
+        Relation::RowPattern(pattern) => relation_exposes_column(&pattern.input, col_lower),
         Relation::Join(j) => {
             relation_exposes_column(&j.left, col_lower)
                 || relation_exposes_column(&j.right, col_lower)
@@ -4876,6 +4887,9 @@ fn expr_contains_placeholder_in_relation(rel: &Relation, placeholder_id: usize) 
         }
         Relation::Sampled(sampled) => {
             expr_contains_placeholder_in_relation(&sampled.input, placeholder_id)
+        }
+        Relation::RowPattern(pattern) => {
+            expr_contains_placeholder_in_relation(&pattern.input, placeholder_id)
         }
         _ => false,
     }

@@ -2284,6 +2284,7 @@ Ordering and ordered Top-N selection, including tie and null behavior
 - `sql-case:sort/filter_project_sort_limit_combo`
 - `sql-case:sort/order_by_output_columns`
 - `sql-case:sort/order_by_window_and_distinct`
+- `sql-case:sort/pattern_order`
 - `sql-case:sort/sort_case_non_finite_float_null_semantics`
 - `sql-case:sort/sort_case_non_finite_math_null_semantics`
 - `sql-case:sort/sort_expression_distance`
@@ -2745,6 +2746,7 @@ Window partitions, frames, offsets, and ranking results
 - `sql-case:analytic/b9_window_contract`
 - `sql-case:analytic/nth_value`
 - `sql-case:analytic/ordered_distinct_windows`
+- `sql-case:analytic/pattern_basics`
 - `sql-case:analytic/ranking_window_topn_correctness`
 - `sql-case:analytic/topn_dense_rank_filter_tie_expand`
 - `sql-case:analytic/topn_rank_filter_tie_expand`

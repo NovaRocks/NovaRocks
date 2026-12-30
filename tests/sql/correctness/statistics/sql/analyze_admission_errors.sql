@@ -42,8 +42,7 @@ SELECT (x) -> x;
 WITH a AS (SELECT 1 AS x), b AS (SELECT 2 AS x) SELECT * FROM a NATURAL JOIN b;
 
 -- query 9
--- @non_trino=Trino refuses this with TABLE_HAS_NO_COLUMNS.
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @expect_trino_error=TABLE_HAS_NO_COLUMNS,USER_ERROR
 SELECT * FROM (VALUES 1) t(x) MATCH_RECOGNIZE (ORDER BY x PATTERN (A) DEFINE A AS TRUE);
 
 -- query 10

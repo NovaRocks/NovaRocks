@@ -1680,6 +1680,11 @@ fn derive_node_output_properties_from(
                 fragment, node, children, target, spec, path, errors,
             ));
         }
+        NodeKind::RowPattern(spec) => {
+            return Ok(validate_row_pattern_properties_from(
+                fragment, node, children, target, spec, path, errors,
+            ));
+        }
         NodeKind::AssertOneRow(spec) => {
             return Ok(validate_assertion_properties_from(
                 fragment, node, children, target, spec, path, errors,
@@ -2346,29 +2351,88 @@ fn validate_window_properties_from(
             "window partition lacks its exact input and output distribution contract",
         ));
     }
+    let n = spec.partition_by.len();
     if !expected_ordering.as_deref().is_some_and(|expected| {
-        let n = spec.partition_by.len();
-        let Some(prefix) = required.ordering.get(..n) else {
-            return false;
-        };
-        // Only equality matters for partition boundaries. Each SQL occurrence
-        // must be present, including repeated keys. Peers still use exactly O.
-        let mut remaining = expected[..n]
-            .iter()
-            .map(|key| key.value)
-            .collect::<Vec<_>>();
-        for key in prefix {
-            let Some(pos) = remaining.iter().position(|value| *value == key.value) else {
-                return false;
-            };
-            remaining.swap_remove(pos);
-        }
-        required.ordering[n..].starts_with(&expected[n..]) && properties_satisfy(input, required)
+        partitions_are_ordered(
+            &required.ordering,
+            expected[..n].iter().map(|key| key.value),
+            &expected[n..],
+        ) && properties_satisfy(input, required)
     }) || *input != *actual
     {
         errors.push(ValidationError::new(
             path,
             "window child and output properties differ from its exact partition ordering",
+        ));
+    }
+    Some(expected)
+}
+
+/// Only equality matters for partition boundaries. Each SQL occurrence
+/// must be present, including repeated keys. Peers still use exactly O.
+fn partitions_are_ordered(
+    ordering: &[crate::OrderingKey],
+    partition: impl Iterator<Item = ValueId>,
+    order: &[crate::OrderingKey],
+) -> bool {
+    let mut remaining = partition.collect::<Vec<_>>();
+    let Some((prefix, suffix)) = ordering.split_at_checked(remaining.len()) else {
+        return false;
+    };
+    for key in prefix {
+        let Some(pos) = remaining.iter().position(|value| *value == key.value) else {
+            return false;
+        };
+        remaining.swap_remove(pos);
+    }
+    suffix.starts_with(order)
+}
+
+/// The rows of one partition meet at one operator in their declared order.
+/// Matches keep that placement, but a row can repeat, so no order survives.
+fn validate_row_pattern_properties_from(
+    fragment: &Fragment,
+    node: &PhysicalNode,
+    children: ChildProperties<'_>,
+    target: PropertyOutputTarget,
+    spec: &crate::RowPatternSpec,
+    path: &str,
+    errors: &mut ValidationContext,
+) -> Option<crate::PhysicalProperties> {
+    let input = node
+        .inputs
+        .first()
+        .and_then(|input| children.get(fragment, input))?;
+    let required = node.required_inputs.first()?;
+    let expected = crate::PhysicalProperties {
+        ordering: Box::default(),
+        ..input.clone()
+    };
+    let colocated = if spec.partition_by.is_empty() {
+        required.distribution == Distribution::Singleton
+            && input.distribution == Distribution::Singleton
+    } else {
+        distribution_colocates_by(&input.distribution, &spec.partition_by)
+    };
+    if !colocated
+        || !locally_colocated(fragment, input, &spec.partition_by)
+        || required.row_multiplicity != RowMultiplicity::SingleCopy
+        || !properties_satisfy(input, required)
+        || *target.actual(node, &expected) != expected
+    {
+        errors.push(ValidationError::new(
+            path,
+            "row pattern lacks its exact input and output distribution contract",
+        ));
+    }
+    if !partitions_are_ordered(
+        &required.ordering,
+        spec.partition_by.iter().copied(),
+        &spec.order_by,
+    ) {
+        errors.push(ValidationError::new(
+            path,
+            "row pattern input lacks its exact partition ordering",
         ));
     }
     Some(expected)

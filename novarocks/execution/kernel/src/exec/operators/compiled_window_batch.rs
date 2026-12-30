@@ -27,17 +27,17 @@ use novarocks_functions::control_values::{
     assemble_indexed_values_in, indexed_value_offset_count, visit_indexed_value_offsets,
 };
 
-pub(super) fn invalid_batch(message: &str) -> KernelFailure {
+pub(in crate::exec::operators) fn invalid_batch(message: &str) -> KernelFailure {
     KernelFailure::InvalidProgram(novarocks_functions::KernelDiagnostic::new(message))
 }
 
-struct Layout {
+pub(in crate::exec::operators) struct Layout {
     ranges: Vec<std::ops::Range<usize>>,
     totals: Vec<usize>,
 }
 
 impl Layout {
-    fn new(schema: &ChunkSchemaRef) -> ExecutionResult<Self> {
+    pub(in crate::exec::operators) fn new(schema: &ChunkSchemaRef) -> ExecutionResult<Self> {
         let mut count = 0usize;
         let mut ranges = Vec::with_capacity(schema.slots().len());
         for slot in schema.slots() {
@@ -53,7 +53,7 @@ impl Layout {
         })
     }
 
-    fn fits(
+    pub(in crate::exec::operators) fn fits(
         &mut self,
         column: usize,
         array: &ArrayRef,

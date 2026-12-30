@@ -147,6 +147,38 @@ ORDER BY shop;
 
 元组没有别名时，列名用下划线连接各取值的文本，例如 `'N'_1`。GROUP BY 可以用 GROUPING SETS、ROLLUP 和 CUBE，不能用 AUTO。同一列写在几个集合中就输出几列，按名引用会有歧义，可用 `AS p(列名, ...)` 区分。
 
+## 按先后顺序找出几行
+
+`MATCH_RECOGNIZE` 在按顺序排好的行里找出符合模式的连续几行，每找到一处返回一行。下面找出每个用户看过商品后紧接着购买的记录。
+
+```sql
+SELECT *
+FROM (VALUES (1,1,'view'), (1,2,'view'), (1,3,'buy'), (2,1,'buy')) AS t(uid, seq, act)
+MATCH_RECOGNIZE (
+    PARTITION BY uid
+    ORDER BY seq
+    MEASURES V.seq AS viewed, B.seq AS bought
+    PATTERN (V B)
+    DEFINE V AS act = 'view', B AS act = 'buy'
+);
+```
+
+| uid | viewed | bought |
+|---:|---:|---:|
+| 1 | 2 | 3 |
+
+用户 1 的第 1 行也是浏览，但它的下一行不是购买，于是从第 2 行重新开始。用户 2 没有浏览，不返回行。
+
+- `PARTITION BY` 和 `ORDER BY` 只能写输入列。省略 PARTITION BY 时全部输入是一个分区，由一个实例处理。省略 ORDER BY 时相邻关系不确定。
+- `PATTERN` 依次写出变量，同一个变量可以出现多次。没有在 `DEFINE` 中定义的变量匹配任意一行。
+- 条件里的 `V.seq` 是最近归给 V 的那一行，还没有时为 NULL。不带变量的 `seq` 是正在判断的行。条件为 NULL 按不成立处理，条件报错则整条查询报错。
+- `MEASURES` 可以写算式，每项都要用 AS 命名。不带变量的列取匹配的最后一行。
+- 结果先是分区列，再是度量，至少要有一列。输入中的其他列不会输出。
+- 匹配到的行不再参与下一次匹配，下一次从匹配的后一行开始。
+- 输入的列名不能重复。整个结果可以在右括号后写 `AS m(列名, ...)` 命名，外层的 WHERE 只筛选匹配的结果，不影响哪些行相邻。
+
+目前 `PATTERN` 只支持依次排列和括号，变量前后的列不能带表名。量词、`|`、`ALL ROWS PER MATCH`、其他 `AFTER MATCH SKIP` 选项、`PREV` 等导航函数、聚合和子查询返回 `NOT_SUPPORTED`。物化视图的定义不能使用 `MATCH_RECOGNIZE`。
+
 ## 让分组键跟随输出列
 
 ```sql

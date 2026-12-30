@@ -1,0 +1,324 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+//! MATCH_RECOGNIZE: its names, its errors and the plan below its projection.
+
+use arrow::datatypes::{DataType, Field};
+use novarocks_functions::testkit::bundle_metadata;
+use novarocks_physical_plan::{NodeKind, PhysicalNode, PhysicalPlan, RowPatternSpec};
+use novarocks_sql::analyze_error::{AnalyzeError, AnalyzeErrorKind as Kind};
+use novarocks_sql::compiler::{SqlCompileControl, SqlCompileError, SqlPlannerTableSnapshot};
+use novarocks_sql::testkit::EmptyCatalog;
+use novarocks_sql_parser::parser::parse_query;
+use novarocks_sql_testkit::sql_source_with_declared_fields_in;
+
+use crate::fixtures::analyze_query;
+use crate::fixtures::authors::{Aggregate, Collection, Conversion, Json, Numeric, Value, Window};
+
+/// Plans over `t(a bigint, b bigint)`.
+#[track_caller]
+fn plan(sql: &str) -> PhysicalPlan {
+    let fields = ["a", "b"].map(|name| Field::new(name, DataType::Int64, true));
+    sql_source_with_declared_fields_in(
+        installed![Aggregate, Numeric, Value, Conversion],
+        sql,
+        &fields,
+    )
+    .plan()
+    .clone()
+}
+
+fn nodes(plan: &PhysicalPlan) -> impl Iterator<Item = &PhysicalNode> {
+    plan.fragments()
+        .values()
+        .flat_map(|fragment| fragment.nodes().values())
+}
+
+fn patterns(plan: &PhysicalPlan) -> Vec<&RowPatternSpec> {
+    nodes(plan)
+        .filter_map(|node| match &node.kind {
+            NodeKind::RowPattern(spec) => Some(spec),
+            _ => None,
+        })
+        .collect()
+}
+
+fn names(plan: &PhysicalPlan) -> Vec<String> {
+    let port = plan.result_port().unwrap();
+    port.fields.iter().map(|it| it.name.to_string()).collect()
+}
+
+#[test]
+fn the_result_is_the_keys_and_then_the_measures() {
+    for (body, expected) in [
+        (
+            "PARTITION BY a MEASURES A.b AS x, b AS y PATTERN (A) DEFINE A AS true",
+            vec!["a", "x", "y"],
+        ),
+        // Repeated names are only ambiguous to a reader of the result.
+        (
+            "PARTITION BY a, a MEASURES b AS x, b AS x PATTERN (A) DEFINE A AS true",
+            vec!["a", "a", "x", "x"],
+        ),
+        ("PARTITION BY a PATTERN (A) DEFINE A AS true", vec!["a"]),
+    ] {
+        let plan = plan(&format!("SELECT * FROM t MATCH_RECOGNIZE ({body})"));
+        let names = names(&plan);
+        let names = names.iter().map(|name| name.to_lowercase());
+        assert_eq!(names.collect::<Vec<_>>(), expected, "{body}");
+    }
+    // The alias belongs to the matches, not to their input.
+    let plan = plan(
+        "SELECT m.p FROM t MATCH_RECOGNIZE (PARTITION BY a MEASURES A.b AS x
+         PATTERN (A) DEFINE A AS true) AS m(p, q)",
+    );
+    assert_eq!(names(&plan), ["m.p"]);
+}
+
+#[test]
+fn reads_are_shared_and_unused_measures_are_dropped() {
+    let sql = |columns: &str| {
+        format!(
+            "SELECT {columns} FROM t MATCH_RECOGNIZE (PARTITION BY a ORDER BY b
+             MEASURES A.b AS x, A.b + B.b AS y, b AS z
+             PATTERN (A B) DEFINE A AS b > 1 AND b < 9, B AS B.b > A.b)"
+        )
+    };
+    let all = plan(&sql("*"));
+    let [spec] = patterns(&all)[..] else {
+        panic!("one row pattern");
+    };
+    // A.b, B.b and the current b.
+    assert_eq!(spec.measures.len(), 3);
+    // The same three reads, whichever condition uses them.
+    assert_eq!(spec.reads.len(), 3);
+    assert_eq!(spec.definitions.len(), 2);
+    let one = plan(&sql("x"));
+    let [spec] = patterns(&one)[..] else {
+        panic!("one row pattern");
+    };
+    assert_eq!((spec.measures.len(), spec.reads.len()), (1, 3));
+    let none = plan(&sql("count(*)"));
+    let [spec] = patterns(&none)[..] else {
+        panic!("one row pattern");
+    };
+    assert!(spec.measures.is_empty());
+}
+
+/// A filter on the matches would change which rows can match.
+#[test]
+fn a_filter_on_the_matches_stays_above_them() {
+    let plan = plan(
+        "SELECT * FROM t MATCH_RECOGNIZE (PARTITION BY a ORDER BY b MEASURES A.b AS x
+         PATTERN (A B) DEFINE A AS true) WHERE a = 1 AND x > 2",
+    );
+    let pattern = nodes(&plan)
+        .find(|node| matches!(node.kind, NodeKind::RowPattern(_)))
+        .unwrap();
+    let fragment = plan
+        .fragments()
+        .values()
+        .find(|fragment| fragment.nodes().contains_key(&pattern.id))
+        .unwrap();
+    let mut below = pattern.inputs.to_vec();
+    while let Some(id) = below.pop() {
+        let node = &fragment.nodes()[&id];
+        assert!(!matches!(node.kind, NodeKind::Filter { .. }));
+        below.extend(node.inputs.iter());
+    }
+    assert!(nodes(&plan).any(|node| matches!(node.kind, NodeKind::Filter { .. })));
+}
+
+#[track_caller]
+fn rejection(sql: &str) -> AnalyzeError {
+    match analyze_query(
+        parse_query(sql).unwrap(),
+        &SqlPlannerTableSnapshot::new(&EmptyCatalog),
+        &bundle_metadata(&[
+            &Aggregate,
+            &Collection,
+            &Conversion,
+            &Json,
+            &Numeric,
+            &Value,
+            &Window,
+        ]),
+        SqlCompileControl::unbounded(),
+    ) {
+        Err(SqlCompileError::Analyze(error)) => error,
+        Err(error) => panic!("{sql}: {error}"),
+        Ok(_) => panic!("{sql}: analysis succeeded"),
+    }
+}
+
+#[track_caller]
+fn check_rejection(sql: &str, kind: Kind, message: &str, text: &str) {
+    let error = rejection(sql);
+    assert_eq!(error.kind(), kind, "{sql}: {error}");
+    assert!(error.message().contains(message), "{sql}: {error}");
+    let span = error.span().unwrap();
+    assert_eq!(&sql[span.start()..span.end()], text, "{sql}: {error}");
+}
+
+/// Kinds and messages observed in Trino 484.
+#[test]
+fn the_first_mistake_is_reported_at_its_own_text() {
+    for (body, kind, message, text) in [
+        (
+            "PARTITION BY g + 1 PATTERN (A) DEFINE A AS true",
+            Kind::InvalidColumnReference,
+            "Expected column reference. Actual: (g + 1)",
+            "g + 1",
+        ),
+        (
+            "PARTITION BY 1 PATTERN (A) DEFINE A AS true",
+            Kind::InvalidColumnReference,
+            "Expected column reference. Actual: 1",
+            "1",
+        ),
+        (
+            "PARTITION BY z PATTERN (A) DEFINE A AS true",
+            Kind::UnknownColumn,
+            "Column z is not present in the input relation",
+            "z",
+        ),
+        (
+            "PARTITION BY g ORDER BY z PATTERN (A) DEFINE A AS true",
+            Kind::UnknownColumn,
+            "Column z is not present in the input relation",
+            "z",
+        ),
+        (
+            "ORDER BY m MEASURES g AS g PATTERN (A) DEFINE A AS true",
+            Kind::TypeMismatch,
+            "is not orderable, and therefore cannot be used in ORDER BY",
+            "m",
+        ),
+        (
+            "PARTITION BY g PATTERN (A B) DEFINE C AS true",
+            Kind::InvalidLabel,
+            "defined variable: C is not a primary pattern variable",
+            "C",
+        ),
+        (
+            "PARTITION BY g PATTERN (A) DEFINE A AS true, a AS false",
+            Kind::InvalidLabel,
+            "pattern variable with name: a is defined twice",
+            "a",
+        ),
+        // A quoted name keeps its case, so this is another variable.
+        (
+            "PARTITION BY g PATTERN (A) DEFINE \"a\" AS true",
+            Kind::InvalidLabel,
+            "defined variable: a is not a primary pattern variable",
+            "\"a\"",
+        ),
+        (
+            "PARTITION BY g PATTERN (A) DEFINE A AS x",
+            Kind::TypeMismatch,
+            "Expression defining a label must be boolean (actual type: integer)",
+            "x",
+        ),
+        (
+            "PARTITION BY g PATTERN (A) DEFINE A AS NULL",
+            Kind::TypeMismatch,
+            "Expression defining a label must be boolean (actual type: unknown)",
+            "NULL",
+        ),
+        (
+            "PARTITION BY g PATTERN (A) DEFINE A AS t.x > 1",
+            Kind::UnknownColumn,
+            "Column 't.x' cannot be resolved",
+            "t.x",
+        ),
+        (
+            "PARTITION BY g PATTERN (A) DEFINE A AS A.y > 1",
+            Kind::UnknownColumn,
+            "Column y prefixed with label A cannot be resolved",
+            "A.y",
+        ),
+        (
+            "PARTITION BY g PATTERN (A) DEFINE A AS A.x.y > 1",
+            Kind::UnknownColumn,
+            "Column x.y prefixed with label A cannot be resolved",
+            "A.x.y",
+        ),
+        (
+            "MEASURES row_number() OVER () AS n PATTERN (A) DEFINE A AS true",
+            Kind::NestedWindow,
+            "Cannot nest window functions",
+            "row_number() OVER ()",
+        ),
+        (
+            "MEASURES try(x) AS n PATTERN (A) DEFINE A AS true",
+            Kind::UnsupportedExpression,
+            "TRY expression in pattern recognition context is not yet supported",
+            "try(x)",
+        ),
+        (
+            "MEASURES filter(ARRAY[1], y -> y > 0) AS n PATTERN (A) DEFINE A AS true",
+            Kind::UnsupportedExpression,
+            "Lambda expression in pattern recognition context is not yet supported",
+            "y -> y > 0",
+        ),
+        // The nested pattern is refused before the subquery around it.
+        (
+            "MEASURES (SELECT 1 FROM t MATCH_RECOGNIZE (PARTITION BY g PATTERN (A) DEFINE A AS true)) AS n
+             PATTERN (A) DEFINE A AS true",
+            Kind::NestedRowPatternRecognition,
+            "nested row pattern recognition in row pattern recognition",
+            "t MATCH_RECOGNIZE (PARTITION BY g PATTERN (A) DEFINE A AS true)",
+        ),
+        (
+            "PARTITION BY g SEEK PATTERN (A) DEFINE A AS true",
+            Kind::UnsupportedExpression,
+            "Pattern search modifier: SEEK is not allowed in MATCH_RECOGNIZE clause",
+            "SEEK",
+        ),
+    ] {
+        let sql = format!(
+            "WITH t(g, x, m) AS (VALUES (1, 1, MAP(ARRAY[1], ARRAY[1])))
+             SELECT * FROM t MATCH_RECOGNIZE ({body})"
+        );
+        check_rejection(&sql, kind, message, text);
+    }
+}
+
+#[test]
+fn the_input_and_the_result_are_checked_as_relations() {
+    let pattern = "t MATCH_RECOGNIZE (PATTERN (A) DEFINE A AS true)";
+    check_rejection(
+        &format!("WITH t(g) AS (VALUES 1) SELECT * FROM {pattern}"),
+        Kind::TableHasNoColumns,
+        "pattern recognition output table has no columns",
+        pattern,
+    );
+    check_rejection(
+        &format!("WITH t(g, G) AS (VALUES (1, 2)) SELECT 1 FROM {pattern}"),
+        Kind::AmbiguousName,
+        "ambiguous column: G in row pattern input relation",
+        "t",
+    );
+    // An outer column has no row in the match.
+    check_rejection(
+        "SELECT * FROM (VALUES 1) o(k) CROSS JOIN LATERAL (
+             SELECT * FROM (VALUES 1) t(x)
+             MATCH_RECOGNIZE (MEASURES k AS n PATTERN (A) DEFINE A AS true))",
+        Kind::UnsupportedExpression,
+        "Reference to column 'k' from outer scope not allowed in this context",
+        "k",
+    );
+}

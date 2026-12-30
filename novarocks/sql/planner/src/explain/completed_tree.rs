@@ -1575,6 +1575,50 @@ impl TreeContext<'_> {
                     ))?;
                 }
             }
+            NodeKind::RowPattern(spec) => {
+                let pattern = super::row_pattern::pattern_text(&spec.pattern, &spec.labels);
+                line(out, format_args!("ROW PATTERN {pattern}"))?;
+                if let Some(layout) =
+                    self.node_annotation(fragment.id(), node.id, super::completed::WINDOW_INPUT_KEY)
+                {
+                    out.push(format_args!("{pad}  {layout}"))?;
+                }
+                let name = |value: &ValueId| self.value_name(fragment.id(), *value);
+                if !spec.partition_by.is_empty() {
+                    let keys = joined(&spec.partition_by, ", ", |key, f| name(key).fmt(f));
+                    out.push(format_args!("{pad}  partition by: [{keys}]"))?;
+                }
+                if !spec.order_by.is_empty() {
+                    let keys = joined(&spec.order_by, ", ", |key, f| {
+                        write!(
+                            f,
+                            "{} {} NULLS {}",
+                            name(&key.value),
+                            super::completed::sort_direction(key.direction),
+                            super::completed::null_ordering(key.null_ordering)
+                        )
+                    });
+                    out.push(format_args!("{pad}  order by: [{keys}]"))?;
+                }
+                for (label, reads) in [("reads", &spec.reads), ("measures", &spec.measures)] {
+                    if !reads.is_empty() {
+                        let reads = joined(reads, ", ", |read, f| {
+                            let source = super::row_pattern::NavigationText(
+                                &read.navigation,
+                                &spec.labels,
+                                name(&read.source),
+                            );
+                            write!(f, "{source} AS {}", name(&read.output))
+                        });
+                        out.push(format_args!("{pad}  {label}: [{reads}]"))?;
+                    }
+                }
+                let conditions = joined(&spec.definitions, ", ", |(label, condition), f| {
+                    let condition = self.expr(fragment, node.id, *condition);
+                    write!(f, "{} AS {condition}", spec.labels[label.index()])
+                });
+                out.push(format_args!("{pad}  define: [{conditions}]"))?;
+            }
             NodeKind::SetOp { kind, .. } => {
                 line(
                     out,

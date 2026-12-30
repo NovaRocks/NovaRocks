@@ -351,6 +351,15 @@ where
                 }
                 changed
             }
+            // The keys are input columns.
+            Operator::LogicalRowPattern(pattern) | Operator::PhysicalRowPattern(pattern) => {
+                self.work.step()?;
+                let mut changed = false;
+                for (_, condition) in &mut pattern.spec.definitions {
+                    changed |= self.fold_slot(condition)?;
+                }
+                changed
+            }
             Operator::LogicalValues(values) | Operator::PhysicalValues(values) => {
                 self.work.step()?;
                 let mut changed = false;
@@ -446,6 +455,9 @@ pub(super) fn operator_has_scalars(op: &Operator) -> bool {
         Operator::LogicalTopN(topn) | Operator::PhysicalTopN(topn) => !topn.items.is_empty(),
         Operator::LogicalWindow(window) | Operator::PhysicalWindow(window) => {
             !window.window_exprs.is_empty()
+        }
+        Operator::LogicalRowPattern(pattern) | Operator::PhysicalRowPattern(pattern) => {
+            !pattern.spec.definitions.is_empty()
         }
         Operator::LogicalValues(values) | Operator::PhysicalValues(values) => {
             values.rows.iter().any(|row| !row.is_empty())

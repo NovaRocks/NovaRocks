@@ -1093,6 +1093,70 @@ fn content_apply_payload_preserves_roles_and_checks_value_references() {
 }
 
 #[test]
+fn row_pattern_payload_keeps_steps_navigation_and_conditions() {
+    use novarocks_scalar_types::{
+        RowPattern, RowPatternLabel, RowPatternNavigation, RowPatternRead, RowPatternTerm,
+    };
+
+    let fixture = Fixture::new();
+    let control = Control::default();
+    let mut physical = source(3);
+    let [a, b, c] = [0, 7, u32::MAX].map(p::ValueId::new);
+    let [first, second] = [0, 1].map(RowPatternLabel::new);
+    let read = |source, labels: &[RowPatternLabel], output| RowPatternRead {
+        source,
+        navigation: RowPatternNavigation {
+            labels: labels.into(),
+        },
+        output,
+    };
+    physical.kind = p::NodeKind::RowPattern(p::RowPatternSpec {
+        partition_by: Box::from([b, a]),
+        order_by: Box::from([p::OrderingKey {
+            value: c,
+            direction: p::SortDirection::Descending,
+            null_ordering: p::NullOrdering::First,
+        }]),
+        labels: Box::from(["A".into(), "b".into()]),
+        pattern: RowPattern::try_new(Box::from([
+            RowPatternTerm::Label(second),
+            RowPatternTerm::Label(first),
+            RowPatternTerm::Label(second),
+            RowPatternTerm::Concatenation(3),
+        ]))
+        .unwrap(),
+        reads: Box::from([read(a, &[], b), read(b, &[first, second], c)]),
+        definitions: Box::from([(second, RootOrdinal::new(1)), (first, RootOrdinal::new(0))]),
+        measures: Box::from([read(c, &[second], a)]),
+    });
+    fixture.with_tokens(&control, |values, expressions, tokens| {
+        let (encoded, _) =
+            encode_simple_node(&physical, values, expressions, SOURCE, limits()).unwrap();
+        assert_eq!(
+            decode_simple_node(&encoded, tokens, SOURCE, limits())
+                .unwrap()
+                .0,
+            physical
+        );
+        let changes: [fn(&mut wire::RowPatternNode); 4] = [
+            |pattern| pattern.pattern[1].kind = None,
+            // Three steps that no longer join into one pattern.
+            |pattern| pattern.pattern.clear(),
+            |pattern| pattern.definitions[0].root_ordinal = None,
+            |pattern| pattern.measures[0].source_value_id = Some(99),
+        ];
+        for change in changes {
+            let mut invalid = encoded.clone();
+            let Some(wire::physical_node::Kind::RowPattern(payload)) = &mut invalid.kind else {
+                panic!("expected row pattern payload");
+            };
+            change(payload);
+            assert!(decode_simple_node(&invalid, tokens, SOURCE, limits()).is_err());
+        }
+    });
+}
+
+#[test]
 fn persistent_grouping_hash_preserves_order_and_the_empty_tuple() {
     use novarocks_scalar_types::PartitionHashAlgorithm;
 

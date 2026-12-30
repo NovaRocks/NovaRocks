@@ -768,22 +768,32 @@ pub(crate) fn compile_node_unit<H, F: novarocks_scalar_types::ValueSchemaCreatio
     let mut scopes = Vec::new();
     crate::creation::reserve_vec(&mut scopes, unit.ports().len(), Some(creation), work)?;
     for (ordinal, port) in unit.ports().iter().enumerate() {
-        let mut scan_values = Vec::new();
+        let mut own_values = Vec::new();
         let values: &[ValueId] = match &node.kind {
             novarocks_physical_plan::NodeKind::Scan {
                 connector_outputs, ..
             } => {
                 crate::creation::reserve_vec(
-                    &mut scan_values,
+                    &mut own_values,
                     connector_outputs.len(),
                     crate::creation::borrow_scope(&mut temporary),
                     work,
                 )?;
                 for (_, value) in connector_outputs {
                     work.step()?;
-                    scan_values.push(*value);
+                    own_values.push(*value);
                 }
-                &scan_values
+                &own_values
+            }
+            novarocks_physical_plan::NodeKind::RowPattern(spec) => {
+                crate::creation::reserve_vec(
+                    &mut own_values,
+                    spec.reads.len(),
+                    crate::creation::borrow_scope(&mut temporary),
+                    work,
+                )?;
+                own_values.extend(spec.reads.iter().map(|read| read.output));
+                &own_values
             }
             _ => package
                 .fragment()

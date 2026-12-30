@@ -1519,6 +1519,7 @@ fn relation_occurrence_ids(
         }
         Relation::Subquery { query, .. } => query_relation_occurrence_ids(query, builder),
         Relation::Sampled(sampled) => relation_occurrence_ids(&sampled.input, builder),
+        Relation::RowPattern(pattern) => relation_occurrence_ids(&pattern.input, builder),
         Relation::Join(join) => {
             let mut ids = relation_occurrence_ids(&join.left, builder)?;
             ids.extend(relation_occurrence_ids(&join.right, builder)?);
@@ -1827,6 +1828,9 @@ fn register_relation(
             Ok(())
         }
         Relation::Sampled(sampled) => register_relation(&sampled.input, builder),
+        Relation::RowPattern(_) => Err(AnalyzeError::unsupported_expression_without_span(
+            "MATCH_RECOGNIZE is not supported in a materialized view definition",
+        )),
         Relation::Join(join) => {
             register_relation(&join.left, builder)?;
             register_relation(&join.right, builder)?;
@@ -2218,6 +2222,9 @@ fn collect_relation_semantics(
         }
         Relation::Sampled(sampled) => {
             collect_relation_semantics(&sampled.input, branch_occurrences, builder)
+        }
+        Relation::RowPattern(pattern) => {
+            collect_relation_semantics(&pattern.input, branch_occurrences, builder)
         }
         Relation::Join(join) => {
             collect_relation_semantics(&join.left, branch_occurrences, builder)?;

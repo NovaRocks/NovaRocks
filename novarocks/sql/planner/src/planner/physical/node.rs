@@ -27,7 +27,8 @@ use crate::column_id::ColumnId;
 use crate::planner::payload::{
     AggregateCall, PlanAssertOneRowNode, PlanCTEAnchorNode, PlanCTEConsumeNode, PlanCTEProduceNode,
     PlanFilterNode, PlanGenerateSeriesNode, PlanLimitNode, PlanProjectNode, PlanRepeatNode,
-    PlanScanNode, PlanSortNode, PlanTableFunctionNode, PlanValuesNode, PlanWindowNode,
+    PlanRowPatternNode, PlanScanNode, PlanSortNode, PlanTableFunctionNode, PlanValuesNode,
+    PlanWindowNode,
 };
 use crate::planner::physical::runtime_filter::{
     AggregateTopNRuntimeFilterBuildIntent, RuntimeFilterBuildIntent, RuntimeFilterProbeIntent,
@@ -254,6 +255,7 @@ pub enum PhysicalPlanKind {
     SystemTable(crate::planner::system_relation::PhysicalSystemTableNode),
     Repeat(PlanRepeatNode),
     Window(PlanWindowNode),
+    RowPattern(PlanRowPatternNode),
     GenerateSeries(PlanGenerateSeriesNode),
     TableFunction(PlanTableFunctionNode),
     AssertOneRow(PlanAssertOneRowNode),
@@ -288,6 +290,7 @@ impl PhysicalPlanKind {
             "SystemTable",
             "Repeat",
             "Window",
+            "RowPattern",
             "GenerateSeries",
             "TableFunction",
             "AssertOneRow",

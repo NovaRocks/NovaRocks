@@ -520,6 +520,13 @@ pub(crate) struct WindowOp {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RowPatternOp {
+    pub spec: crate::common::RowPatternSpec<ScalarId, SortKey>,
+    /// Input columns of the first matched row, then the measures.
+    pub output_columns: Vec<OutputColumn>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct UnionOp {
     pub all: bool,
     pub output_columns: Vec<OutputColumn>,
@@ -814,6 +821,7 @@ pub(crate) enum Operator {
     LogicalLimit(LimitOp),
     LogicalTopN(TopNOp),
     LogicalWindow(WindowOp),
+    LogicalRowPattern(RowPatternOp),
     LogicalUnion(UnionOp),
     LogicalIntersect(IntersectOp),
     LogicalExcept(ExceptOp),
@@ -851,6 +859,7 @@ pub(crate) enum Operator {
     PhysicalLimit(LimitOp),
     PhysicalTopN(TopNOp),
     PhysicalWindow(WindowOp),
+    PhysicalRowPattern(RowPatternOp),
     PhysicalDistribution(PhysicalDistributionOp),
     PhysicalCTEAnchor(CTEAnchorOp),
     PhysicalCTEProduce(CTEProduceOp),
@@ -882,6 +891,7 @@ impl Operator {
                 | Operator::LogicalLimit(_)
                 | Operator::LogicalTopN(_)
                 | Operator::LogicalWindow(_)
+                | Operator::LogicalRowPattern(_)
                 | Operator::LogicalUnion(_)
                 | Operator::LogicalIntersect(_)
                 | Operator::LogicalExcept(_)
