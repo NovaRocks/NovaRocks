@@ -6,37 +6,39 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
-0:SORT BY [k ASC NULLS LAST]
+0:MERGING-EXCHANGE [k ASC NULLS LAST]
     Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-  1:GATHER
-      Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
-  STAGE PLACEMENT: follow-sources([2])
+  STAGE PLACEMENT: follow-sources([1])
   DRIVER DOMAIN: auto
   PARTITION: HASH_PARTITIONED (k)
   STREAM DATA SINK
-    EXCHANGE ID: 1
+    EXCHANGE ID: 0
     PARTITION: UNPARTITIONED
-2:PROJECT [k, sum(v)]
-    Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-  3:HASH AGGREGATE (GLOBAL, group by: [k])
-      Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-    aggregations: sum(v)
-    4:HASH EXCHANGE
+1:LOCAL EXCHANGE MergeLanes keys=[v0 ASC LAST] passthrough=OneLane
+    Estimates: {rows: 4 (<SIZE>), cpu: ?, memory: ?, network: ?}
+  2:SORT BY [k ASC NULLS LAST] scope=Lane
+      Estimates: {rows: 4 (<SIZE>), cpu: ?, memory: ?, network: ?}
+    3:PROJECT [k, sum(v)]
         Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+      4:HASH AGGREGATE (GLOBAL, group by: [k])
+          Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+        aggregations: sum(v)
+        5:HASH EXCHANGE
+            Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
   DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 4
+    EXCHANGE ID: 5
     PARTITION: HASH_PARTITIONED (k)
-5:HASH AGGREGATE (LOCAL, group by: [k])
+6:HASH AGGREGATE (LOCAL, group by: [k])
     Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   aggregations: sum(v)
-  6:SCAN ${case_db}.t_split_agg_grouped
+  7:SCAN ${case_db}.t_split_agg_grouped
       Estimates: {rows: 1000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
        TABLE: ${case_db}.t_split_agg_grouped
        connector-filter scan=cr0 disposition=not-offered

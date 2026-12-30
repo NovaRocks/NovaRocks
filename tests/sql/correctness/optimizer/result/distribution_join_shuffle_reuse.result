@@ -3,33 +3,35 @@
 Explain String
 RUNTIME FILTER GRAPH
   dynamic filter channel 1
-    producer binding 1, fragment = 1, node = 4, expr = (r.k)
-    consumer binding 1, fragment = 1, node = 5, expr = (l.k), activation = BlockingSnapshot
+    producer binding 1, fragment = 1, node = 5, expr = (r.k)
+    consumer binding 1, fragment = 1, node = 6, expr = (l.k), activation = BlockingSnapshot
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
-0:SORT BY [l.k ASC NULLS LAST]
-    Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-  1:PROJECT [l.k, sum(r.v)]
-      Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-    2:HASH AGGREGATE (SINGLE, group by: [l.k])
+0:LOCAL EXCHANGE MergeLanes keys=[v0 ASC LAST] passthrough=OneLane
+    Estimates: {rows: 3 (<SIZE>), cpu: ?, memory: ?, network: ?}
+  1:SORT BY [l.k ASC NULLS LAST] scope=Lane
+      Estimates: {rows: 3 (<SIZE>), cpu: ?, memory: ?, network: ?}
+    2:PROJECT [l.k, sum(r.v)]
         Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-      aggregations: sum(r.v)
-      3:GATHER
+      3:HASH AGGREGATE (SINGLE, group by: [l.k])
           Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+        aggregations: sum(r.v)
+        4:GATHER
+            Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
   DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 3
+    EXCHANGE ID: 4
     PARTITION: UNPARTITIONED
-4:HASH JOIN (BROADCAST, INNER, eq: [l.k = r.k])
+5:HASH JOIN (BROADCAST, INNER, eq: [l.k = r.k])
     Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-  5:SCAN ${case_db}.oq8_reuse_l (alias=l)
+  6:SCAN ${case_db}.oq8_reuse_l (alias=l)
       Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
        TABLE: ${case_db}.oq8_reuse_l
        connector-filter scan=cr0 disposition=pruning-only
@@ -37,7 +39,7 @@ PLAN FRAGMENT 1
        columns: k
        min-max stats
        predicates: l.k IS NOT NULL
-  6:BROADCAST EXCHANGE
+  7:BROADCAST EXCHANGE
       Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
@@ -45,9 +47,9 @@ PLAN FRAGMENT 2
   DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 6
+    EXCHANGE ID: 7
     PARTITION: BROADCAST
-7:SCAN ${case_db}.oq8_reuse_r (alias=r)
+8:SCAN ${case_db}.oq8_reuse_r (alias=r)
     Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.oq8_reuse_r
      connector-filter scan=cr1 disposition=pruning-only

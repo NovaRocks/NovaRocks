@@ -57,7 +57,7 @@ GROUP BY l.k;
 -- @result_contains="name":"LocalMerge"
 -- @result_contains="name":"PartialSort"
 -- @result_contains="orderBy"
--- @result_not_contains="name":"RemoteMerge"
+-- @result_contains="name":"RemoteMerge"
 EXPLAIN (TYPE DISTRIBUTED, FORMAT JSON)
 SELECT k FROM ${case_db}.explain_logical_l ORDER BY k DESC NULLS FIRST;
 

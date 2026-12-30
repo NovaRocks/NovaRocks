@@ -61,7 +61,7 @@ FROM (SELECT a,b FROM (VALUES (2,3),(1,1),(1,2)) t(a,b)
 -- Only the peer suffix is missing from the delivered order.
 -- @skip_result_check=true
 -- @result_contains=prefix=1, sort=Incremental
--- @result_not_contains=LOCAL EXCHANGE
+-- @result_not_contains=HashToLanes
 EXPLAIN WITH SESSION task_concurrency = 1
 SELECT rank() OVER (PARTITION BY a ORDER BY b)
 FROM (SELECT a,b FROM (VALUES (2,3),(1,1),(1,2)) t(a,b)

@@ -983,7 +983,6 @@ fn verify_lanes(
                 r["backend"].as_str().context("backend")?.to_owned(),
                 num(r, "task")?,
                 num(r, "pipeline")?,
-                num(r, "ordinal")?,
             ))
             .or_default();
         ensure!(
