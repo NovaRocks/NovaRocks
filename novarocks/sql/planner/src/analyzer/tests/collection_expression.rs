@@ -1203,7 +1203,7 @@ fn standalone_unnest_binds_subqueries_on_its_own_input() {
         ),
         (
             "SELECT * FROM UNNEST(NULL)",
-            AnalyzeErrorKind::InvalidArgument,
+            AnalyzeErrorKind::InvalidFunctionArgument,
         ),
         (
             "SELECT u.x FROM UNNEST(ARRAY[1]) WITH ORDINALITY AS u(x,x)",
@@ -1211,7 +1211,7 @@ fn standalone_unnest_binds_subqueries_on_its_own_input() {
         ),
         (
             "SELECT * FROM UNNEST(42)",
-            AnalyzeErrorKind::InvalidArgument,
+            AnalyzeErrorKind::InvalidFunctionArgument,
         ),
         (
             "SELECT * FROM UNNEST(ARRAY[1]) u(a,b)",
@@ -1219,7 +1219,7 @@ fn standalone_unnest_binds_subqueries_on_its_own_input() {
         ),
         (
             "SELECT * FROM UNNEST((SELECT ARRAY[1], ARRAY[2]))",
-            AnalyzeErrorKind::InvalidQueryShape,
+            AnalyzeErrorKind::InvalidFunctionArgument,
         ),
         (
             "SELECT (SELECT x FROM UNNEST(t.a) u(x)) FROM (VALUES (ARRAY[1])) t(a)",

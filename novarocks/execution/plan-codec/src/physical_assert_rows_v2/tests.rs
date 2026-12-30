@@ -549,7 +549,7 @@ fn original_fragment_constructor_remains_the_semantic_owner_after_receiving() {
 fn wire_presence_unknown_comparison_and_exact_value_namespace_refuse() {
     let control = Control::default();
     with_namespaces(&definitions(), &control, |encoded, decoded| {
-        for bad_number in [0, -1, 7, i32::MAX] {
+        for bad_number in [0, -1, 8, i32::MAX] {
             let bad = expected(wire::row_count_assertion_node::Kind::Global(
                 wire::GlobalRowCountAssertion {
                     subject: "x".into(),

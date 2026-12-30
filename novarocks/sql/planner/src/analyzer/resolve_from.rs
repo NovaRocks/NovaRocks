@@ -1280,7 +1280,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 &typed.value_type.data_type(),
                 DataType::List(_) | DataType::Map(_, _)
             ) {
-                return Err(AnalyzeError::invalid_argument(
+                return Err(AnalyzeError::invalid_function_argument(
                     format!(
                         "UNNEST argument {} must be ARRAY or MAP, got {:?}",
                         idx + 1,

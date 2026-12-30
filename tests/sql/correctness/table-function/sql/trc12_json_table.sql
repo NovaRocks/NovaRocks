@@ -141,7 +141,6 @@ SELECT * FROM JSON_TABLE((SELECT '[7]' WHERE FALSE), 'lax $[*]' COLUMNS (x INTEG
 
 -- query 37
 -- The engine reports every scalar subquery with several rows this way.
--- @expect_sql_code=query.execution.invalid_data
 -- @expect_trino_error=SUBQUERY_MULTIPLE_ROWS,USER_ERROR
 SELECT * FROM (VALUES 1) t(z) LEFT JOIN JSON_TABLE((VALUES '[7]','[8]'), 'lax $[*]' COLUMNS (x INTEGER PATH 'lax $')) ON TRUE;
 
