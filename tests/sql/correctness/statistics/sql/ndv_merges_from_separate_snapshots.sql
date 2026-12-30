@@ -34,7 +34,7 @@ ANALYZE ice_rest.ndv_split_${uuid0}.split_rows WITH (columns = ARRAY['k']);
 
 -- query 2
 -- ANALYZE also registers the sketch of id again. Another engine's ANALYZE of k does not.
--- @result_contains=SKETCHES 1:id=100 2:k=20
+-- @result_contains=SKETCHES 1:- 2:id=100 3:k=20
 shell: set -eu
 python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' 'ndv_split_${uuid0}' 'split_rows' keep-sketch k
 python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' 'ndv_split_${uuid0}' 'split_rows' sketches

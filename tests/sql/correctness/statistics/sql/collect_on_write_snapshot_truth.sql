@@ -50,7 +50,7 @@ SET SESSION ice_rest.collect_extended_statistics_on_write = true;
 INSERT INTO ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0} VALUES ROW(2, 20);
 
 -- query 6
--- @result_contains=SKETCHES 1:- 2:-
+-- @result_contains=SKETCHES 1:- 2:- 3:-
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' 'nr_collect_on_write_${uuid0}' 'cow_missing_parent_${uuid0}' sketches
 
 -- query 7
@@ -67,7 +67,7 @@ INSERT INTO ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0}
 VALUES ROW(2, 20), ROW(3, 30);
 
 -- query 9
--- @result_contains=SKETCHES 1:- 2:id=2,k=2 3:id=3,k=3
+-- @result_contains=SKETCHES 1:- 2:- 3:id=2,k=2 4:id=3,k=3
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' 'nr_collect_on_write_${uuid0}' 'cow_missing_parent_${uuid0}' sketches
 
 -- query 10
@@ -82,7 +82,7 @@ INSERT INTO ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0}
 VALUES ROW(4, 40);
 
 -- query 12
--- @result_contains=SKETCHES 1:- 2:id=2,k=2 3:id=3,k=3 4:id=4,k=4
+-- @result_contains=SKETCHES 1:- 2:- 3:id=2,k=2 4:id=3,k=3 5:id=4,k=4
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' 'nr_collect_on_write_${uuid0}' 'cow_missing_parent_${uuid0}' sketches
 
 -- query 13
@@ -91,7 +91,7 @@ shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.
 DELETE FROM ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0} WHERE id = 1;
 
 -- query 14
--- @result_contains=SKETCHES 1:- 2:id=2,k=2 3:id=3,k=3 4:id=4,k=4 5:-
+-- @result_contains=SKETCHES 1:- 2:- 3:id=2,k=2 4:id=3,k=3 5:id=4,k=4 6:-
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' 'nr_collect_on_write_${uuid0}' 'cow_missing_parent_${uuid0}' sketches
 
 -- query 15
@@ -102,7 +102,7 @@ INSERT INTO ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0}
 VALUES ROW(5, 50);
 
 -- query 16
--- @result_contains=SKETCHES 1:- 2:id=2,k=2 3:id=3,k=3 4:id=4,k=4 5:- 6:id=5,k=5
+-- @result_contains=SKETCHES 1:- 2:- 3:id=2,k=2 4:id=3,k=3 5:id=4,k=4 6:- 7:id=5,k=5
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' 'nr_collect_on_write_${uuid0}' 'cow_missing_parent_${uuid0}' sketches
 
 -- query 17
@@ -112,7 +112,7 @@ shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.
 ANALYZE ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0};
 
 -- query 18
--- @result_contains=SKETCHES 1:- 2:id=2,k=2 3:id=3,k=3 4:id=4,k=4 5:- 6:id=4,k=4
+-- @result_contains=SKETCHES 1:- 2:- 3:id=2,k=2 4:id=3,k=3 5:id=4,k=4 6:- 7:id=4,k=4
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' 'nr_collect_on_write_${uuid0}' 'cow_missing_parent_${uuid0}' sketches
 
 -- query 19
