@@ -195,10 +195,8 @@ pub(crate) fn metadata_identity_digest(metadata: &TableMetadata) -> Result<[u8; 
 pub async fn build_read_snapshot_at(
     table: &Table,
     snapshot_id: i64,
-) -> Result<IcebergReadSnapshot, String> {
-    build_read_snapshot_at_from(table, snapshot_id, ObservationSource::Control(None))
-        .await
-        .map_err(|error| error.message().to_owned())
+) -> Result<IcebergReadSnapshot, ConnectorError> {
+    build_read_snapshot_at_from(table, snapshot_id, ObservationSource::Control(None)).await
 }
 
 pub(crate) async fn build_read_snapshot_at_from(
@@ -692,7 +690,7 @@ pub(crate) async fn build_scoped_read_files_at_with_control(
     let domain = mint_read_domain(metadata, snapshot_id, &schema)?;
     observe_read_files::<ScopedDataFileProjection>(table, domain, control, None)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.into_connector().message().to_owned())
 }
 
 pub(crate) async fn make_scoped_read_snapshot(
@@ -1858,16 +1856,17 @@ pub(crate) fn observed_raw_delete_entry(
         partition,
         metrics,
     )
+    .map_err(|e| e.into_connector().message().to_owned())
 }
 
 fn observed_raw_delete_entry_for_projection(
     entry: &BoundEntry<'_>,
     format_version: FormatVersion,
     schema: &Schema,
-    historical_delete_schema: Option<&Schema>,
+    projection: Option<(&TableMetadata, Option<&Schema>)>,
     partition: TypedPartition,
     metrics: FileMetrics,
-) -> Result<RawDeleteEntry, String> {
+) -> Result<RawDeleteEntry, ReadFailure> {
     let df = entry.raw.data_file();
     i64::try_from(df.file_size_in_bytes())
         .map_err(|_| format!("delete file size is unrepresentable: {}", df.file_path()))?;
@@ -1900,32 +1899,47 @@ fn observed_raw_delete_entry_for_projection(
         ),
         (DataContentType::EqualityDeletes, DataFileFormat::Parquet) => {
             let ids = df.equality_ids().ok_or_else(|| {
-                format!("equality delete {} missing equality_ids", df.file_path())
+                ConnectorError::new(
+                    ConnectorErrorKind::CorruptData,
+                    format!("equality delete {} missing equality_ids", df.file_path()),
+                )
             })?;
             let (binding, _) = EqualityFieldGroup::binding_schema(
                 ids.iter().copied(),
                 schema,
-                historical_delete_schema,
+                projection.and_then(|(_, endpoint)| endpoint),
             );
-            let fields = EqualityFieldGroup::bind(&ids, binding).map_err(|e| e.to_string())?;
+            let fields = crate::schema_capability::bind_external_equality_group(
+                &ids,
+                binding,
+                projection.map(|(metadata, _)| metadata),
+            )?;
             (
                 DeleteContentAddress::file(df.file_path()),
                 DeleteKind::Equality(fields),
             )
         }
         _ => {
-            return Err(format!(
-                "unsupported Iceberg delete format {:?}: {}",
-                df.file_format(),
-                df.file_path()
-            ));
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::Unsupported,
+                format!(
+                    "unsupported Iceberg delete format {:?}: {}",
+                    df.file_format(),
+                    df.file_path()
+                ),
+            )
+            .into());
         }
     };
     if df.key_metadata().is_some_and(|k| !k.is_empty()) {
-        return Err(format!(
-            "Iceberg encrypted delete file {} is unsupported",
-            df.file_path()
-        ));
+        return Err(ConnectorError::new(
+            ConnectorErrorKind::Unsupported,
+            format!(
+                "Iceberg encrypted delete file {} is unsupported",
+                df.file_path()
+            ),
+        )
+        .into());
     }
     Ok(RawDeleteEntry {
         added_snapshot_id: entry.added_snapshot_id(),
@@ -2111,7 +2125,9 @@ fn check_read_control(
     Ok(())
 }
 
-pub async fn build_current_read_snapshot(table: &Table) -> Result<IcebergReadSnapshot, String> {
+pub async fn build_current_read_snapshot(
+    table: &Table,
+) -> Result<IcebergReadSnapshot, ConnectorError> {
     match table.metadata().current_snapshot() {
         Some(snapshot) => build_read_snapshot_at(table, snapshot.snapshot_id()).await,
         None => Ok(IcebergReadSnapshot {
@@ -2206,6 +2222,35 @@ pub(crate) mod tests {
             .equality_ids(Some(vec![1]))
             .build()
             .unwrap()
+    }
+    #[tokio::test]
+    async fn external_float_equality_descriptors_are_permanent_data_errors() {
+        for ty in [PrimitiveType::Float, PrimitiveType::Double] {
+            let schema = Schema::builder()
+                .with_fields([
+                    NestedField::optional(1, "price", Type::Primitive(ty.clone())).into(),
+                ])
+                .build()
+                .unwrap();
+            let table = table_with_schema_and_delete_spec(
+                vec![vec![(data("a"), 4)], vec![(equality("del"), 5)]],
+                None,
+                false,
+                false,
+                schema,
+                Transform::Identity,
+            )
+            .await;
+            let error = build_read_snapshot_at(&table, 77).await.unwrap_err();
+            assert_eq!(error.kind(), ConnectorErrorKind::CorruptData, "{error}");
+            assert!(!error.retryable_before_progress());
+            assert!(
+                error
+                    .message()
+                    .contains(&format!("field ID 1 has invalid key type {ty}")),
+                "{error}"
+            );
+        }
     }
     pub(super) fn dv(path: &str, target: &str, offset: i64, count: u64) -> DataFile {
         file(path, DataContentType::PositionDeletes, Struct::empty())
@@ -3534,6 +3579,7 @@ pub(crate) mod tests {
                 build_read_snapshot_at(&table, 77)
                     .await
                     .unwrap_err()
+                    .message()
                     .contains("deletion vector")
             );
         }
@@ -3641,6 +3687,7 @@ pub(crate) mod tests {
             build_read_snapshot_at(&table, 77)
                 .await
                 .unwrap_err()
+                .message()
                 .contains("older")
         );
     }
@@ -3672,8 +3719,14 @@ pub(crate) mod tests {
             )
             .await;
             let error = build_read_snapshot_at(&table, 77).await.unwrap_err();
-            assert!(error.contains("partition differs from target a"), "{error}");
-            assert!(error.contains("delete spec 1, data spec 0"), "{error}");
+            assert!(
+                error.message().contains("partition differs from target a"),
+                "{error}"
+            );
+            assert!(
+                error.message().contains("delete spec 1, data spec 0"),
+                "{error}"
+            );
         }
     }
 

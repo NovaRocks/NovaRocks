@@ -651,6 +651,10 @@ Applying already-published delete records during scans belongs to iceberg.delete
 
 Application of Iceberg delete records to reads across formats and snapshots
 
+**SQL secondary**
+
+- `sql-case:iceberg-compatibility/spark_rest_minio_orc_deletes`
+
 **System primary**
 
 - `system-scenario:connector/iceberg-delete-applicability` · [definition](../system-test-runner/src/scenarios/iceberg_delete_applicability.rs)
@@ -758,6 +762,7 @@ Iceberg metadata and data compatibility across engines
 - `sql-case:iceberg-compatibility/spark_rest_delete_materialization`
 - `sql-case:iceberg-compatibility/spark_rest_manifest_historical_encoding`
 - `sql-case:iceberg-compatibility/spark_rest_manifest_lineage_mixed`
+- `sql-case:iceberg-compatibility/spark_rest_minio_orc_deletes`
 - `sql-case:iceberg-compatibility/spark_rest_minio_orc_nested`
 - `sql-case:iceberg-compatibility/spark_rest_minio_orc_scalars`
 - `sql-case:iceberg-compatibility/spark_rest_minio_orc_scan`

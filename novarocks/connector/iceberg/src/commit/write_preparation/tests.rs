@@ -474,6 +474,60 @@ fn spi5m_add_equality_delete_on_an_unpartitioned_v2_table_is_admitted() {
 }
 
 #[test]
+fn equality_preparation_refuses_floating_keys_including_composite_groups() {
+    let owner = owner();
+    for (ty, carrier) in [
+        (PrimitiveType::Float, DataType::Float32),
+        (PrimitiveType::Double, DataType::Float64),
+    ] {
+        let schema = Schema::builder()
+            .with_fields([
+                NestedField::required(1, "id", PrimitiveType::Long.into()).into(),
+                NestedField::required(2, "amount", ty.clone().into()).into(),
+            ])
+            .build()
+            .unwrap();
+        let metadata = TableMetadataBuilder::new(
+            schema,
+            PartitionSpec::unpartition_spec(),
+            SortOrder::unsorted_order(),
+            "memory:///equality".into(),
+            FormatVersion::V2,
+            HashMap::new(),
+        )
+        .unwrap()
+        .build()
+        .unwrap()
+        .metadata;
+        let payload = table_payload(Some(table_info(&metadata)));
+        expect_prepared(prepare_write(equality_delete_request(&owner, &payload), &owner).unwrap());
+        for single in [false, true] {
+            let mut request = equality_delete_request(&owner, &payload);
+            let ConnectorWriteInputRequest::EqualityDelete { equality_fields } = &mut request.input
+            else {
+                unreachable!()
+            };
+            if single {
+                equality_fields.clear();
+            }
+            equality_fields.push(ConnectorWriteFieldRequest::new(Field::new(
+                "amount",
+                carrier.clone(),
+                false,
+            )));
+            let error = expect_denied(prepare_write(request, &owner).unwrap());
+            assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
+            assert!(
+                error
+                    .message()
+                    .contains(&format!("key `amount` has unsupported type {ty}")),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn equality_preparation_checks_selected_logical_keys_not_shared_fixed_carriers_or_whole_table() {
     let owner = owner();
     let schema = Schema::builder()

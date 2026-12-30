@@ -466,11 +466,6 @@ fn admit_readable_data_file(
             if file.read_file.size == 0 {
                 return Err(corrupt("empty Iceberg ORC data file".to_owned()));
             }
-            if file.read_file.deletes.member_count() != 0 {
-                return Err(unsupported(
-                    "Iceberg ORC data files with deletes are unsupported",
-                ));
-            }
         }
         IcebergFileFormat::Avro => {
             return Err(unsupported(

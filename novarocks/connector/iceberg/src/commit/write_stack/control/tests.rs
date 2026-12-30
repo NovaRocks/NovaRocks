@@ -26,6 +26,40 @@ use arrow::datatypes::{DataType, Field};
 use std::sync::Arc;
 
 #[test]
+fn equality_session_recipe_rejects_float_before_projecting_a_write_schema() {
+    use crate::commit::write_stack::test_support::binding;
+    use crate::iceberg::spec::{FormatVersion, PartitionSpec, SortOrder, TableMetadataBuilder};
+    let metadata = TableMetadataBuilder::new(
+        schema(vec![
+            NestedField::required(1, "id", PrimitiveType::Int.into()).into(),
+            NestedField::required(2, "total", PrimitiveType::Double.into()).into(),
+        ]),
+        PartitionSpec::unpartition_spec(),
+        SortOrder::unsorted_order(),
+        "memory:///test".into(),
+        FormatVersion::V2,
+        Default::default(),
+    )
+    .unwrap()
+    .build()
+    .unwrap()
+    .metadata;
+    let fields = [
+        binding("id", 1, DataType::Int32),
+        binding("total", 2, DataType::Float64),
+    ];
+    super::equality_delete_recipe(&metadata, &fields[..1], "ice.db.t").unwrap();
+    let error = super::equality_delete_recipe(&metadata, &fields, "ice.db.t")
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.kind(),
+        novarocks_connector_types::ConnectorErrorKind::Unsupported
+    );
+    assert!(error.message().contains("total"));
+}
+
+#[test]
 fn statistics_canonical_bytes_preserve_storage_identity_and_reject_forged_width() {
     use novarocks_connector_types::ConnectorWriteFieldRequest;
     use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};

@@ -324,7 +324,10 @@ impl ObservationInputs {
                         &entry,
                         format_version,
                         &self.schema,
-                        self.historical_delete_schema.as_deref(),
+                        Some((
+                            self.table.metadata(),
+                            self.historical_delete_schema.as_deref(),
+                        )),
                         typed_partition,
                         metrics,
                     )?;

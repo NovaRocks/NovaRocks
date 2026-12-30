@@ -365,6 +365,15 @@ pub enum EqualityScope {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct EqualityFieldGroup(Arc<[(i32, PrimitiveType)]>);
 
+/// Iceberg equality deletes inherit the identifier field restrictions,
+/// except that the field and its struct ancestors may be optional.
+pub(crate) fn floating_equality_key(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Primitive(PrimitiveType::Float | PrimitiveType::Double)
+    )
+}
+
 impl EqualityFieldGroup {
     /// A Current window may need a dropped key to reconstruct its From
     /// endpoint. Bind the *whole* group against one real historical schema
@@ -384,7 +393,100 @@ impl EqualityFieldGroup {
         (current, None)
     }
 
-    pub fn bind(ids: &[i32], schema: &Schema) -> Result<Self> {
+    /// Only the FE has a table history. A worker must bind the exact
+    /// group sent for its pinned schema, without consulting the catalog.
+    pub(crate) fn external(
+        ids: &[i32],
+        schema: &Schema,
+        history: Option<&crate::iceberg::spec::TableMetadata>,
+    ) -> Result<Self> {
+        let ordered = Self::ordered_ids(ids)?;
+        let mut missing = None;
+        let mut nested = None;
+        for &id in &ordered {
+            if id <= 0 || history.is_some_and(|m| id > m.last_column_id()) {
+                return Err(Error::new(
+                    Kind::InvalidFieldBinding,
+                    format!("Iceberg equality delete field ID {id} is outside the assigned range"),
+                ));
+            }
+            if schema.field_by_id(id).is_some() {
+                Self::validate_key(schema, id)?;
+                if schema.as_struct().field_by_id(id).is_none() {
+                    nested.get_or_insert(id);
+                }
+            } else {
+                missing.get_or_insert(id);
+            }
+        }
+        if let Some(id) = missing {
+            let Some(metadata) = history else {
+                return Err(Error::new(
+                    Kind::InvalidFieldBinding,
+                    format!(
+                        "Iceberg equality delete field ID {id} is absent from the bound schema"
+                    ),
+                ));
+            };
+            // A retained schema may prove an illegal key even if no single
+            // schema explains the entire group. Never assemble a mixed key.
+            let mut known_group = false;
+            for retained in metadata.schemas_iter() {
+                let mut complete = true;
+                for &field in &ordered {
+                    if retained.field_by_id(field).is_none() {
+                        complete = false;
+                    } else if schema.field_by_id(field).is_none() {
+                        Self::validate_key(retained, field)?;
+                    }
+                }
+                known_group |= complete;
+            }
+            let reason = if known_group {
+                "the key was dropped from the projected schema"
+            } else {
+                "no retained schema identifies the entire group"
+            };
+            return Err(Error::new(
+                Kind::UnsupportedEqualityKey,
+                format!("Iceberg equality delete field ID {id} cannot be read: {reason}"),
+            ));
+        }
+        if let Some(id) = nested {
+            return Err(Error::new(
+                Kind::UnsupportedEqualityKey,
+                format!("Iceberg nested equality delete field ID {id} is unsupported"),
+            ));
+        }
+        Self::from_ids(ordered, schema)
+    }
+
+    fn validate_key(schema: &Schema, id: i32) -> Result<()> {
+        let field = schema.field_by_id(id).expect("the selected field exists");
+        if floating_equality_key(&field.field_type)
+            || !matches!(field.field_type.as_ref(), Type::Primitive(_))
+        {
+            return Err(Error::new(
+                Kind::InvalidFieldBinding,
+                format!(
+                    "Iceberg equality delete field ID {id} has invalid key type {}",
+                    match field.field_type.as_ref() {
+                        Type::Primitive(ty) => ty.to_string(),
+                        _ => "non-primitive".to_owned(),
+                    }
+                ),
+            ));
+        }
+        if schema.accessor_by_field_id(id).is_none() {
+            return Err(Error::new(
+                Kind::InvalidFieldBinding,
+                format!("Iceberg equality delete field ID {id} is nested in a list or map"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn ordered_ids(ids: &[i32]) -> Result<Vec<i32>> {
         if ids.is_empty() {
             return Err(Error::new(
                 Kind::InvalidFieldBinding,
@@ -399,6 +501,14 @@ impl EqualityFieldGroup {
                 "equality delete repeats an equality field ID",
             ));
         }
+        Ok(ordered)
+    }
+
+    pub fn bind(ids: &[i32], schema: &Schema) -> Result<Self> {
+        Self::from_ids(Self::ordered_ids(ids)?, schema)
+    }
+
+    fn from_ids(ordered: Vec<i32>, schema: &Schema) -> Result<Self> {
         let fields = ordered
             .into_iter()
             .map(|id| {

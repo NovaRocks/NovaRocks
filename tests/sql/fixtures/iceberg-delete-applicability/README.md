@@ -24,11 +24,17 @@ equality、DV 正向控制，供 `spark_rest_delete_applicability.sql` 使用。
 position/DV 在相等序号下生效，equality 删除旧文件的 key 并保留同提交的新 key。
 SQL 黄金行由固定输入手算，不使用 NovaRocks record 模式生成。
 
-`--mode corpus` 运行更多官方 writer 的合法组合：position/equality、DV/equality、
+`--mode corpus` 保留官方 writer 的 23 组输入和 Java 结果：position/equality、DV/equality、
 共享 position、同容器多 DV blob、升级保留 legacy position、累积 DV 替换、
 保留 data sequence 的 rewrite、global/partition 字段组，以及不可变 Puffin 的
 端点替换。端点 oracle 按实际可见行袋分别核对 removed/added，保留重复行重数。
 多 row-group position 夹具另存物理 footer 布局，区分 full、缺失与长前缀统计。
+
+其中 `equality_nan_signed_zero` 和 `equality_promoted_float` 在快照 schema 中
+均用 ID 4 的 DOUBLE 作删除键，后者还保留历史 FLOAT 数据。Java 可生成并读取这两份
+Parquet 删除文件，独立行袋仍应与 Java 一致。Iceberg 禁止浮点等值键，NovaRocks
+在验证原文件和键类型后应报数据错误。System 场景单列两份拒绝及另外 21 份成功行袋。
+`equality_promoted_int` 继续按字段 ID 和提升后的 LONG 比较，保留旧行 2 和新行 3。
 
 `--mode promotion` 是合法类型提升的诊断模式，分别比较无分区与 identity(p)
 表在 p INT→LONG 前后的历史 snapshot 投影及显式当前 schema 投影。它保存物理
@@ -132,3 +138,44 @@ NULL 买家。下一代改名、提升 code、增加 tier，按 buyer.city 分�
 
 默认 System 场景 `connector/iceberg-complex-defaults` 还覆盖 Java 无法创建的结构初值
 和 DATE 演进。原始声明和文件摘要在 `tests/system-test-runner/fixtures/iceberg-complex-defaults/buyers.json`。
+
+### ORC 删除可见性
+
+显式案例 `spark_rest_minio_orc_deletes` 使用 `--mode orc-deletes`。每轮以独有前缀建表，
+查询后由 SQL 清理步骤用 Spark 逐表 PURGE。回执的 `orc_deletes` 按表和快照保存导出对象、
+实际清单和数据序号、分区、删除目标、DV 区间和解码的位置。比较原快照、仅位置删除的
+快照和最终快照时，核对上一份快照的对象仍然存在。所有删除均由 Java Iceberg 写出。
+
+订单样本沿用普通读的 PyArrow 版本、写入选项与 `annotate`。按下表的物理列顺序制备，
+第二列给出 Iceberg 字段 ID。跨表复用相同字节，每张表写入自己的对象。
+
+| 物理列 | ID | 11 | 12 | 13 | 14 |
+| --- | ---: | --- | --- | --- | --- |
+| order_id long | 1 | 11 | 12 | 13 | 14 |
+| region string | 2 | CN | US | CN | CN |
+| customer_id int | 3 | 101 | 102 | 103 | 101 |
+| rating double | 4 | 1.5 | 2.5 | 3.5 | 4.5 |
+| total long | 17 | 1100 | 1200 | 1300 | 1400 |
+| buyer struct、code int | 18、19 | [1] | NULL | [3] | [4] |
+
+物理目录中两条带各两行，起点为 3 和 411。清单分别记录两个起点、仅 411、无偏移。
+位置 2 是 13。Parquet 位置删除或 Puffin DV 后保留 11、12、14，再按客户 102 删除后
+保留 11、14。每组还有一份 Parquet 数据文件，含同分区的 10。v3 先写 1000 行，再
+用 ORC 替换旧文件，11 继承行 ID 1000，14 继承 1003。独立的实存样本按顺序追加
+`_row_id` 和 `_last_updated_sequence_number` 两个 long，ID 为 2147483540、2147483539。
+两列前三行均为 NULL，最后一行为 900、1。该文件的条带起点为 3 和 513。
+回执校验完整对象 SHA-256 和各自清单的实际偏移。只有第二个起点的查询按独立目录给出答案。
+
+同提交样本先写 9 和 10，两行客户均为 101，分区分别为 2 和 1。新文件与删除文件
+同属分区 1。位置删除命中新文件的 13，等值删除只命中旧文件的 10。全局复合键样本
+另用未分区表，重复键 (101,1100) 只删除一行，(101,1000) 删除另一种格式中的 10，
+(999,1300) 不命中。过滤 CN 后得到 (1300,1300)、(1400,1400)。浮点反例先读普通评分，
+再按非法的 DOUBLE 键查询未输出评分的订单号。
+
+BINARY、FIXED(16)、UUID 组复用
+`novarocks/connector/iceberg/tests/data/orc/scalars_0.orc` 的 DIRECT 实列，分别使用
+ID 2、3、4。11、13、14 的原字节为 0x80 至 0x8F，12 为 NULL。后写的 Parquet 删除键
+命中三行。时间戳组复用普通读的 UTC 样本，将 ID 1 读作金额。写前为 −999999 微秒，
+原点秒加 1000 纳秒，读取为 +1 微秒。两组删除键均为 +1 微秒。数据侧有界组保留
+写前界限，无界组省略界限，两侧均有零 NULL 计数。有界组的 Trino 规划可能按写前范围
+排除删除文件，按无过滤原值与无界组核对该行应被删除。

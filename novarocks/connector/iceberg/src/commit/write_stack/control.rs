@@ -3317,6 +3317,16 @@ pub(crate) fn equality_delete_recipe(
                     field.name()
                 )));
             }
+            if crate::delete_semantics::floating_equality_key(&iceberg_field.field_type) {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::Unsupported,
+                    format!(
+                        "Iceberg equality-delete key `{}` has unsupported type {}",
+                        iceberg_field.name, iceberg_field.field_type
+                    ),
+                )
+                .with_public_failure_detail());
+            }
             crate::commit::frozen_write::validate_writer_type(&iceberg_field.field_type).map_err(
                 |message| {
                     ConnectorError::new(
