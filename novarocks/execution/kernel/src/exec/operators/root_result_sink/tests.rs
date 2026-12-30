@@ -743,3 +743,35 @@ fn an_encoding_error_or_panic_fails_only_its_own_task() {
     }
     executor.shutdown().unwrap();
 }
+
+#[test]
+fn output_is_measured_when_the_writer_takes_it_and_not_on_a_refused_push() {
+    let owner = crate::runtime::task_control::test_support::Owner::new_measured();
+    let control = Arc::new(owner.view(novarocks_execution_types::TaskFailurePhase::Execution));
+    let state = RuntimeState::new(
+        None,
+        None,
+        None,
+        None,
+        Arc::new(RuntimeErrorState::for_task(control.clone())),
+    );
+    let output = || {
+        let counters = control.execution_measurements().unwrap().snapshot();
+        (counters.output_rows, counters.output_bytes)
+    };
+    let mut sink = Host::with_turns(1, Duration::ZERO).sink();
+    assert_eq!(output(), (Some(0), Some(0)));
+    accept(&mut sink, &state, chunk(3));
+    assert_eq!(output(), (Some(3), Some(12)));
+    for _ in 0..2 {
+        assert!(matches!(
+            push(&mut sink, &state, chunk(5)),
+            InputResult::Deferred { .. }
+        ));
+    }
+    drive(&mut sink, &state).unwrap();
+    drive(&mut sink, &state).unwrap();
+    assert_eq!(output(), (Some(3), Some(12)), "encoding adds nothing");
+    accept(&mut sink, &state, chunk(5));
+    assert_eq!(output(), (Some(8), Some(32)));
+}

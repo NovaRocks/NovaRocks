@@ -139,6 +139,8 @@ fn merged_backing_returns_exact_bytes_in_original_request_order() {
     let ranges = vec![14..20, 0..10, 5..15, 0..10];
     let bytes = read_decoder_ranges(&reader, &ranges, FileReaderOptions::default())
         .expect("read merged input");
+    let read_nanos = physical.read_nanos().unwrap();
+    assert_ne!(read_nanos, 0, "one read brought the merged range");
     assert_eq!(
         bytes.iter().map(Bytes::as_ref).collect::<Vec<_>>(),
         vec![
@@ -171,6 +173,11 @@ fn merged_backing_returns_exact_bytes_in_original_request_order() {
     assert_eq!(snapshot.read_requests, 1);
     assert_eq!(snapshot.bytes_read, 20);
     assert_eq!(physical.snapshot(), Some(20));
+    assert_eq!(
+        physical.read_nanos(),
+        Some(read_nanos),
+        "reused bytes take no more read time"
+    );
 }
 
 #[test]
@@ -255,6 +262,7 @@ fn prepared_full_hit_needs_no_file_read_and_preserves_backing_capacity() {
     assert_eq!(metrics.snapshot().bytes_read, 0);
     assert_eq!(scan_bytes.snapshot(), Some(0));
     assert_eq!(task_bytes.snapshot(), Some(0));
+    assert_eq!(task_bytes.read_nanos(), Some(0));
 }
 
 #[test]
@@ -308,6 +316,8 @@ fn prepared_partial_hit_fills_only_missing_spans() {
         ))
         .expect("physical preparation read");
     assert_eq!(task_bytes.snapshot(), Some(4));
+    let prepared_nanos = task_bytes.read_nanos().unwrap();
+    assert_ne!(prepared_nanos, 0);
     let reader = BoundChunkReader::new(
         file.clone(),
         FileReadContext {
@@ -337,10 +347,13 @@ fn prepared_partial_hit_fills_only_missing_spans() {
     assert_eq!(task_bytes.snapshot(), Some(12));
     assert_eq!(external.snapshot(), Some(12));
     assert_eq!(cached.snapshot(), Some(0));
+    let filled_nanos = task_bytes.read_nanos().unwrap();
+    assert!(filled_nanos > prepared_nanos, "the missing spans were read");
     assert_eq!(reader.read_bytes(4, 4).unwrap(), b"efgh"[..]);
     assert_eq!(snapshot.bytes_read, 8);
     assert_eq!(snapshot.partial_prefetch_copy_bytes, 4);
     assert_eq!(scan_bytes.snapshot(), Some(12));
+    assert_eq!(task_bytes.read_nanos(), Some(filled_nanos));
 }
 
 // Six decoder ranges coalesce into five cold groups. The prepared middle of

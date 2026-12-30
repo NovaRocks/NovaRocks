@@ -1531,6 +1531,7 @@ fn a_zero_column_scan_still_counts_its_rows() {
         positions += page.position_count();
     }
     assert_eq!(positions, 2 * ROWS_PER_GROUP);
+    assert_eq!(source.metrics().completed_positions, positions as u64);
 }
 
 #[test]
@@ -1619,7 +1620,8 @@ fn the_partition_only_fast_path_may_emit_zero_column_pages() {
     assert!(source.next_page().expect("end of stream").is_none());
     assert!(source.is_finished());
     source.close().expect("close source");
-    assert_eq!(bytes.snapshot(), Some(0));
+    assert_eq!(source.metrics().completed_positions, 7);
+    assert_eq!((bytes.snapshot(), bytes.read_nanos()), (Some(0), Some(0)));
 }
 
 #[test]
@@ -2053,12 +2055,17 @@ fn an_expired_turn_cooperates_while_a_split_filters_all_rows() {
         .expect("page stream");
     // The expired turn forces each original cooperation point to give
     // back control. The next poll resumes that point exactly once.
+    let total = (3 * ROWS_PER_GROUP) as u64;
+    let mut seen_while_running = false;
     harness._runtime.block_on(async {
         tokio::time::timeout(
             Duration::from_secs(30),
             std::future::poll_fn(|cx| {
                 host.begin(Instant::now());
-                stream.poll_next_unpin(cx).map(|page| {
+                let polled = stream.poll_next_unpin(cx);
+                let rows = stream.metrics().completed_positions;
+                seen_while_running |= polled.is_pending() && rows > 0 && rows < total;
+                polled.map(|page| {
                     if let Some(page) = page {
                         panic!(
                             "every row is deleted, got {:?}",
@@ -2076,6 +2083,9 @@ fn an_expired_turn_cooperates_while_a_split_filters_all_rows() {
         yields >= 3,
         "all-deleted batches must still cooperate, saw {yields}"
     );
+    // Delivered rows count before deletes, also when the scan stops midway.
+    assert!(seen_while_running);
+    assert_eq!(stream.metrics().completed_positions, total);
 }
 
 #[test]

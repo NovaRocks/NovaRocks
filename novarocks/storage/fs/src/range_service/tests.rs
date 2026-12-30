@@ -351,7 +351,7 @@ async fn drain_registers_wakeup_before_last_request_exits() {
             work: RequestWork::Read {
                 pending: VecDeque::new(),
                 completed: Vec::new(),
-                cached: 0,
+                receipt: Default::default(),
                 expected_length: 0,
                 result: None,
             },
@@ -1667,6 +1667,82 @@ async fn first_segment_error_is_reported_before_held_sibling_exits() {
     spawner.gate.add_permits(1);
     request.drained().await.expect("sibling exit");
     service.drain().await.expect("physical requests drained");
+    service.close_admission();
+    service.drain().await.expect("service drain");
+}
+
+/// Runs each admitted job, then keeps its bytes from being reported for a
+/// while. Neither the queue before a read nor this pause is read time.
+struct SlowReads(std::time::Duration);
+impl FileIoSpawner for SlowReads {
+    fn spawn(&self, mut task: FileIoFuture) -> FileResult<FileIoJob> {
+        let pause = self.0;
+        Ok(FileIoJob::new(tokio::spawn(async move {
+            tokio::time::sleep(pause).await;
+            let mut first = true;
+            std::future::poll_fn(move |cx| {
+                let polled = task.as_mut().poll(cx);
+                if std::mem::take(&mut first) {
+                    assert!(polled.is_pending() || polled.is_ready());
+                }
+                polled
+            })
+            .await;
+        })))
+    }
+}
+
+#[tokio::test]
+async fn read_time_enters_with_the_first_acceptance_of_its_bytes() {
+    let (_dir, file) = fixture();
+    let task = novarocks_connector_api::connector::ConnectorIoBytes::default();
+    let scan = task.child();
+    let file = file
+        .access()
+        .clone()
+        .with_physical_read_bytes(Some(&scan))
+        .bind(0, file.identity().clone())
+        .unwrap();
+    let pause = std::time::Duration::from_millis(200);
+    let service = FileRangeService::new(
+        NonZeroUsize::new(1).unwrap(),
+        NonZeroUsize::new(1).unwrap(),
+        NonZeroUsize::new(1).unwrap(),
+        Arc::new(SlowReads(pause)),
+    );
+    let begin = |offset| {
+        service
+            .bind(scope(1, 1), Default::default(), Default::default())
+            .start(
+                FileRangeClass::Prefetch,
+                file.clone(),
+                range(offset, 4),
+                FileCancellation::new(),
+            )
+            .expect("prefetch")
+    };
+    let mut abandoned = begin(0);
+    let unused = abandoned.prepared_input_ready().await.expect("input");
+    drop(unused);
+    abandoned.drained().await.expect("exit");
+    assert_eq!((task.snapshot(), task.read_nanos()), (Some(0), Some(0)));
+
+    let mut request = begin(4);
+    let mut input = request.prepared_input_ready().await.expect("input");
+    request.drained().await.expect("exit");
+    tokio::time::sleep(pause).await;
+    assert_eq!(task.read_nanos(), Some(0), "ready input has no reader yet");
+    let mut alias = input.clone();
+    input.accept();
+    let nanos = task.read_nanos().unwrap();
+    assert!(nanos > 0);
+    assert!(
+        u128::from(nanos) < pause.as_nanos(),
+        "neither the queue nor the idle input is read time"
+    );
+    input.accept();
+    alias.accept();
+    assert_eq!((task.snapshot(), task.read_nanos()), (Some(4), Some(nanos)));
     service.close_admission();
     service.drain().await.expect("service drain");
 }

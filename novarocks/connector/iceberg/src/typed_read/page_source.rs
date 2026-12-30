@@ -1239,11 +1239,10 @@ impl DataSplitRequest {
             completed_bytes: 0,
             retired_file_metrics: Default::default(),
             file_metrics: Default::default(),
-            completed_positions: 0,
+            delivered_rows: Arc::default(),
             first_file_batch: None,
             pending_output: None,
             output_projection: self.output_projection,
-            read_time_nanos: 0,
             retained_bytes: self.file.retained_bytes,
             file: self.file,
             finished: false,
@@ -1816,9 +1815,10 @@ pub struct IcebergDataPageSource {
     retired_file_metrics: novarocks_fs::FileMetricsSnapshot,
     /// Monotonic total including the currently open reader.
     file_metrics: novarocks_fs::FileMetricsSnapshot,
-    completed_positions: u64,
+    /// Rows of delivered file batches. The stream reads it while a step that
+    /// owns this source is still running.
+    delivered_rows: Arc<std::sync::atomic::AtomicU64>,
     first_file_batch: Option<novarocks_connector_api::connector::read_stack::FileReaderFirstBatch>,
-    read_time_nanos: u64,
     retained_bytes: u64,
     finished: bool,
 }
@@ -2360,8 +2360,11 @@ impl IcebergDataPageSource {
     fn metrics(&self) -> PageSourceMetrics {
         PageSourceMetrics {
             completed_bytes: self.completed_bytes,
-            completed_positions: self.completed_positions,
-            read_time_nanos: self.read_time_nanos,
+            completed_positions: self
+                .delivered_rows
+                .load(std::sync::atomic::Ordering::Relaxed),
+            // File reads are timed where their bytes are accepted.
+            read_time_nanos: 0,
             file: page_source_file_metrics(self.file_metrics),
         }
     }
@@ -2425,9 +2428,6 @@ impl IcebergDataPageSource {
                     if cursor.is_exhausted() {
                         self.pending_output = None;
                     }
-                    self.completed_positions = self
-                        .completed_positions
-                        .saturating_add(page.position_count() as u64);
                     return Ok(Some(page));
                 }
                 self.pending_output = None;
@@ -2467,6 +2467,10 @@ impl IcebergDataPageSource {
             let reader_batch_rows = reader.reader_batch_rows();
             let next = reader.next_batch().await;
             if let Some(batch) = self.observe_batch(next)? {
+                self.delivered_rows.fetch_add(
+                    batch.batch.num_rows() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 if self.first_file_batch.is_none()
                     && let Some(reader_batch_rows) = reader_batch_rows
                     && batch.batch.num_rows() > 0

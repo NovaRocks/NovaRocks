@@ -19,7 +19,10 @@
 
 use crate::{
     exec::chunk::Chunk,
-    runtime::task::{ExecutionFailure, ExecutionResult},
+    runtime::{
+        task::{ExecutionFailure, ExecutionResult},
+        task_measurements::DataVolume,
+    },
 };
 use std::fmt;
 
@@ -32,6 +35,9 @@ impl RawInput {
     }
     pub fn rows(&self) -> usize {
         self.chunk.len()
+    }
+    pub(crate) fn volume(&self) -> DataVolume {
+        DataVolume::of(&self.chunk)
     }
     #[cfg(test)]
     pub(crate) fn for_test(chunk: Chunk) -> Self {

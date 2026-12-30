@@ -33,7 +33,7 @@ use crate::{
 pub struct FileRangeOperation {
     file: BoundFile,
     cancellation: FileCancellation,
-    result: Option<oneshot::Receiver<FileResult<(Bytes, usize)>>>,
+    result: Option<oneshot::Receiver<FileResult<(Bytes, crate::read::ReadReceipt)>>>,
     task: FileIoJob,
 }
 
@@ -120,7 +120,7 @@ impl FileRangeOperation {
                     &operation_cancellation,
                 )
                 .await
-                .map(|cached| (target.freeze(), cached));
+                .map(|receipt| (target.freeze(), receipt));
             let _ = sender.send(outcome);
         }))?;
         Ok(Self {
@@ -135,12 +135,12 @@ impl FileRangeOperation {
     /// never a successful empty range. The receiver is awaited in place, so a
     /// dropped wait loses nothing and a later one receives the same outcome.
     pub async fn result_ready(&mut self) -> FileResult<Bytes> {
-        let (bytes, cached) = self.source_ready().await?;
-        self.file.accept(bytes.len(), cached);
+        let (bytes, receipt) = self.source_ready().await?;
+        self.file.accept(bytes.len(), receipt);
         Ok(bytes)
     }
 
-    pub(crate) async fn source_ready(&mut self) -> FileResult<(Bytes, usize)> {
+    pub(crate) async fn source_ready(&mut self) -> FileResult<(Bytes, crate::read::ReadReceipt)> {
         let receiver = self.result.as_mut().ok_or_else(|| {
             FileError::new(
                 FileErrorKind::Invalid,
