@@ -104,6 +104,7 @@ pub trait PlannerTableProvider {
         _catalog: Option<&str>,
         _stored_view: Option<&TableIdentity>,
         _subject: &crate::compiler::CheckContext,
+        _catalog_subject: &crate::compiler::CheckSubject,
     ) -> Result<ResolvedAnalyzerTable, crate::analyze_error::AnalyzeError> {
         Err(crate::compiler::table_changes::function_not_found(
             &invocation.name,
@@ -158,6 +159,7 @@ pub trait PlannerTableProvider {
     /// exact fully qualified facts.
     fn resolve_definition_table_for_analysis(
         &self,
+        _subject: &crate::compiler::CheckSubject,
         catalog: Option<&str>,
         database: &str,
         table: &str,
@@ -166,6 +168,7 @@ pub trait PlannerTableProvider {
     }
     fn resolve_definition_table_version_for_analysis(
         &self,
+        _subject: &crate::compiler::CheckSubject,
         catalog: Option<&str>,
         database: &str,
         table: &str,
@@ -175,6 +178,7 @@ pub trait PlannerTableProvider {
     }
     fn resolve_definition_view_for_analysis(
         &self,
+        _subject: &crate::compiler::CheckSubject,
         catalog: Option<&str>,
         database: &str,
         view: &str,
@@ -196,6 +200,7 @@ pub trait PlannerTableProvider {
     }
     fn resolve_definition_system_table_for_analysis(
         &self,
+        _subject: &crate::compiler::CheckSubject,
         catalog: Option<&str>,
         database: &str,
         table: &str,
@@ -223,6 +228,16 @@ pub trait PlannerTableProvider {
         None
     }
 
+    fn resolve_definition_quoted_iceberg_metadata(
+        &self,
+        _subject: &crate::compiler::CheckSubject,
+        name: &ast::ObjectName,
+        catalog: Option<&str>,
+        database: &str,
+    ) -> Option<QuotedMetadataTable> {
+        self.resolve_quoted_iceberg_metadata(name, catalog, database)
+    }
+
     fn iceberg_metadata_provider(&self) -> Option<&dyn IcebergMetadataTableProvider> {
         None
     }
@@ -236,4 +251,15 @@ pub trait IcebergMetadataTableProvider {
         table: &str,
         metadata_table_type: MetadataTableKind,
     ) -> Result<ResolvedAnalyzerTable, String>;
+
+    fn get_definition_iceberg_metadata_table(
+        &self,
+        _subject: &crate::compiler::CheckSubject,
+        catalog: Option<&str>,
+        database: &str,
+        table: &str,
+        metadata_table_type: MetadataTableKind,
+    ) -> Result<ResolvedAnalyzerTable, String> {
+        self.get_iceberg_metadata_table(catalog, database, table, metadata_table_type)
+    }
 }

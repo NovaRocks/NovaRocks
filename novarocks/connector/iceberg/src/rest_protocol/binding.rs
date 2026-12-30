@@ -35,7 +35,7 @@ const CLIENT_VERSION: &str = "0.14.1";
 /// Upstream's `user-agent`: `iceberg-rs/{its crate version}`, private upstream.
 const CLIENT_USER_AGENT: &str = "iceberg-rs/0.11.0";
 const X_CLIENT_VERSION: HeaderName = HeaderName::from_static("x-client-version");
-/// The per-call-site access delegation header (L23).
+/// Catalog-wide header for REST deployments with vended credentials.
 pub(crate) const X_ICEBERG_ACCESS_DELEGATION: HeaderName =
     HeaderName::from_static("x-iceberg-access-delegation");
 
@@ -44,10 +44,6 @@ const PROP_PREFIX: &str = "prefix";
 const HEADER_PROPERTY_PREFIX: &str = "header.";
 /// Server-sent authentication material the owner rejects (L5).
 const SERVER_AUTHENTICATION_PROPERTIES: [&str; 2] = ["token", "credential"];
-/// Token-request properties only the persistent definition decides (L16);
-/// differing merged values are reported, never used.
-const TOKEN_REQUEST_PROPERTIES: [&str; 4] = ["oauth2-server-uri", "scope", "audience", "resource"];
-
 /// The three protocol headers upstream sends on every request, with the
 /// values upstream sends (L30).
 pub(crate) fn protocol_headers() -> HeaderMap {
@@ -110,6 +106,7 @@ impl fmt::Debug for BoundHeader {
 /// from. Immutable for the generation once established.
 #[derive(Clone)]
 pub(crate) struct SessionBinding {
+    pub(crate) policy: Option<super::auth::SessionPolicy>,
     uri: String,
     prefix: Option<String>,
     deployment_uri: bool,
@@ -120,9 +117,6 @@ pub(crate) struct SessionBinding {
     /// Server-sent protocol headers left out of NovaRocks requests (L26);
     /// diagnostics only.
     excluded_protocol_headers: Vec<HeaderName>,
-    /// Server-sent token-request properties that differ from the persistent
-    /// definition and are ignored (L16); diagnostics only.
-    ignored_token_properties: Vec<&'static str>,
     /// Whether the server advertised the table `HEAD` endpoint, learned from
     /// the session probe; `false` when no probe method was observed.
     table_head_advertised: bool,
@@ -138,7 +132,6 @@ impl fmt::Debug for SessionBinding {
             .field("has_prefix", &self.prefix.is_some())
             .field("headers", &self.headers)
             .field("excluded_protocol_headers", &self.excluded_protocol_headers)
-            .field("ignored_token_properties", &self.ignored_token_properties)
             .field("table_head_advertised", &self.table_head_advertised)
             .field("idempotency", &self.idempotency)
             .finish_non_exhaustive()
@@ -206,14 +199,6 @@ impl SessionBinding {
         }
         headers.sort_by(|left, right| left.name.as_str().cmp(right.name.as_str()));
         excluded_protocol_headers.sort_by(|left, right| left.as_str().cmp(right.as_str()));
-        let ignored_token_properties = TOKEN_REQUEST_PROPERTIES
-            .into_iter()
-            .filter(|key| {
-                merged
-                    .get(*key)
-                    .is_some_and(|value| persistent.token_property(key) != Some(value.as_str()))
-            })
-            .collect();
         let uri = merged
             .get(PROP_URI)
             .cloned()
@@ -222,6 +207,7 @@ impl SessionBinding {
             return Err(BindingFailure::InvalidServerConfig);
         }
         Ok(Self {
+            policy: None,
             uri,
             prefix: merged.get(PROP_PREFIX).cloned(),
             deployment_uri: false,
@@ -229,7 +215,6 @@ impl SessionBinding {
             warehouse: merged.get("warehouse").cloned(),
             headers,
             excluded_protocol_headers,
-            ignored_token_properties,
             table_head_advertised: false,
             namespace_head_advertised: false,
             endpoints: None,
@@ -324,10 +309,6 @@ impl SessionBinding {
 
     pub(crate) fn excluded_protocol_headers(&self) -> &[HeaderName] {
         &self.excluded_protocol_headers
-    }
-
-    pub(crate) fn ignored_token_properties(&self) -> &[&'static str] {
-        &self.ignored_token_properties
     }
 
     pub(crate) fn table_head_advertised(&self) -> bool {
@@ -465,16 +446,12 @@ impl SessionBinding {
         self.url(&["views", "rename"])
     }
 
-    /// Headers of a NovaRocks request before the auth owner adds
-    /// `Authorization`: the protocol headers, the bound `header.*`, and the
-    /// access delegation header when this call site sends it (L23).
-    pub(crate) fn request_headers(&self, access_delegation: Option<HeaderValue>) -> HeaderMap {
+    /// Protocol and public catalog headers. The REST client adds its
+    /// generation's delegation preference and role-local authorization.
+    pub(crate) fn request_headers(&self) -> HeaderMap {
         let mut headers = protocol_headers();
         for header in &self.headers {
             headers.insert(header.name.clone(), header.value.clone());
-        }
-        if let Some(value) = access_delegation {
-            headers.insert(X_ICEBERG_ACCESS_DELEGATION, value);
         }
         headers
     }
@@ -639,7 +616,6 @@ mod tests {
         let tenant = header(&binding, "x-tenant").unwrap();
         assert_eq!(tenant.provenance(), HeaderProvenance::Server);
         assert_eq!(binding.excluded_protocol_headers(), &[CONTENT_TYPE]);
-        assert_eq!(binding.ignored_token_properties(), &["scope"]);
 
         // Upstream addresses the same resources NovaRocks composes (L30).
         let namespace = NamespaceIdent::from_strs(["a", "b"]).unwrap();
@@ -664,20 +640,19 @@ mod tests {
         assert_eq!(server.count("HEAD", &table_path), 1);
 
         // A NovaRocks request carries the protocol headers, the bound
-        // headers and, per call site, access delegation; the server-sent
+        // headers. The server-sent
         // content type never replaces the protocol one.
-        let headers = binding.request_headers(Some(HeaderValue::from_static("vended-credentials")));
+        let headers = binding.request_headers();
         assert_eq!(headers[CONTENT_TYPE], "application/json");
         assert_eq!(headers[X_CLIENT_VERSION], "0.14.1");
         assert_eq!(headers[USER_AGENT], "iceberg-rs/0.11.0");
         assert_eq!(headers["x-project"], "server-project");
         assert_eq!(headers["x-keep"], "kept");
         assert_eq!(headers["x-tenant"], "server-tenant");
-        assert_eq!(headers[X_ICEBERG_ACCESS_DELEGATION], "vended-credentials");
         assert!(!headers.contains_key("authorization"));
         assert!(
             !binding
-                .request_headers(None)
+                .request_headers()
                 .contains_key(X_ICEBERG_ACCESS_DELEGATION)
         );
     }
@@ -711,6 +686,7 @@ mod tests {
     #[test]
     fn resource_paths_preserve_prefix_and_encode_raw_identifiers_once() {
         let binding = SessionBinding {
+            policy: None,
             uri: "http://catalog:8181/api/".to_string(),
             prefix: Some("ws/main".to_string()),
             deployment_uri: false,
@@ -718,7 +694,6 @@ mod tests {
             warehouse: None,
             headers: Vec::new(),
             excluded_protocol_headers: Vec::new(),
-            ignored_token_properties: Vec::new(),
             table_head_advertised: false,
             namespace_head_advertised: false,
             endpoints: None,

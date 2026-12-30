@@ -77,7 +77,7 @@ pub(crate) async fn estimate_join_amplification(
         source.storage_observation(),
         &left_source.planning_pin,
         &left_metadata,
-        context.clone(),
+        left_source.read_context(context),
     )?;
     validate_observed_schema_locator(left_fields.table(), &left_metadata.identity)?;
     if left_fields.selected_snapshot_id() != Some(rewrite.pinned_snapshot_id(left)?)
@@ -96,7 +96,7 @@ pub(crate) async fn estimate_join_amplification(
         source.storage_observation(),
         &right_source.planning_pin,
         &right_metadata,
-        context.clone(),
+        right_source.read_context(context),
     )?;
     validate_observed_schema_locator(right_fields.table(), &right_metadata.identity)?;
     if right_fields.selected_snapshot_id() != Some(right_snapshot)
@@ -291,7 +291,12 @@ async fn right_from_metadata(
         revision.clone(),
     );
     let historical = io
-        .historical_cost_source(source, &captured.planning_pin, request, context.clone())
+        .historical_cost_source(
+            source,
+            &captured.planning_pin,
+            request,
+            captured.read_context(context),
+        )
         .await?;
     let retained = historical.request();
     if retained.selection() != ConnectorReadSourceSelection::Snapshot(from)

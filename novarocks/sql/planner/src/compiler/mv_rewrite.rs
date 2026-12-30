@@ -3376,6 +3376,10 @@ struct DefinitionResolutionCatalog<'a> {
 }
 
 impl PlannerTableProvider for DefinitionResolutionCatalog<'_> {
+    fn policy_catalog(&self) -> Option<&dyn PlannerTableProvider> {
+        Some(self.inner)
+    }
+
     fn view_owner(&self, owner: &str) -> Option<&novarocks_access_control::AccessSubject> {
         self.inner.view_owner(owner)
     }

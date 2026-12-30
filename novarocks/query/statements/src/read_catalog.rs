@@ -36,6 +36,13 @@ use novarocks_sql::{
 };
 use std::sync::Arc;
 
+pub type OverlayKey = (
+    String,
+    String,
+    String,
+    novarocks_sql::compiler::CheckSubject,
+);
+
 /// One application-owned relation overlay for a generated query.
 ///
 /// The overlay is a binding factory, not a planner table definition: generated rewrite and MV
@@ -49,6 +56,7 @@ pub struct QueryLocalTableOverlay {
     table: String,
     target_policies: Option<novarocks_sql::compiler::RelationPolicyFacts>,
     mutation_target: Option<(String, Option<String>)>,
+    pub reader: novarocks_sql::compiler::CheckSubject,
     pub key: QueryTableBindingKey,
     pub materialize:
         Arc<dyn Fn(SqlTableBindingId) -> Result<QueryTableBinding, String> + Send + Sync + 'static>,
@@ -73,9 +81,15 @@ impl QueryLocalTableOverlay {
             table: table.into(),
             target_policies: None,
             mutation_target: None,
+            reader: novarocks_sql::compiler::CheckSubject::Statement,
             key,
             materialize: Arc::new(materialize),
         }
+    }
+
+    pub fn with_reader(mut self, reader: novarocks_sql::compiler::CheckSubject) -> Self {
+        self.reader = reader;
+        self
     }
 
     /// The signed match lookup may isolate the target under a generated name
@@ -130,11 +144,12 @@ impl QueryLocalTableOverlay {
         })
     }
 
-    pub fn lookup_key(&self) -> (String, String, String) {
+    pub fn lookup_key(&self) -> OverlayKey {
         (
             self.catalog.to_lowercase(),
             self.namespace.to_ascii_lowercase(),
             self.table.to_ascii_lowercase(),
+            self.reader.clone(),
         )
     }
 }

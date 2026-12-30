@@ -88,14 +88,8 @@ impl IcebergExecutionRestAuthority {
         .map_err(invalid)?;
         let http = RestHttpClient::new()
             .map_err(|error| ConnectorError::new(ConnectorErrorKind::Internal, error))?;
-        let owner = RestAuthOwner::for_deployment(
-            ClusterRole::Worker,
-            access.oauth2(),
-            persistent,
-            http,
-            None,
-        )
-        .map_err(invalid)?;
+        let owner =
+            RestAuthOwner::for_deployment(access, persistent, http, None).map_err(invalid)?;
         Ok(Some(Arc::new(Self {
             handle,
             access: Arc::new(access.clone()),
@@ -113,7 +107,27 @@ impl IcebergExecutionRestAuthority {
     ) -> Result<(), ConnectorError> {
         let url = url::Url::parse(routing.url())
             .map_err(|_| invalid("the REST routing address is not a valid URL"))?;
-        require_deployment_credential_origin(&self.access, &url)
+        require_deployment_credential_origin(&self.access, &url)?;
+        match (routing.session_policy(), self.access.oauth2()) {
+            (None, None) => Ok(()),
+            (Some(policy), Some(_)) => {
+                let uri = policy
+                    .catalog_uri_override
+                    .as_deref()
+                    .unwrap_or(self.owner.persistent().uri());
+                if policy.catalog_uri_override.is_some() {
+                    let effective = url::Url::parse(uri)
+                        .map_err(|_| invalid("Invalid effective catalog URI"))?;
+                    require_deployment_credential_origin(&self.access, &effective)?;
+                }
+                self.owner
+                    .install_policy(policy.clone(), uri)
+                    .map_err(|_| invalid("Inconsistent REST acquisition session policy"))
+            }
+            _ => Err(invalid(
+                "REST acquisition policy does not match the local catalog",
+            )),
+        }
     }
 }
 
@@ -399,6 +413,7 @@ impl ExecutionNodeCredentialsEndpointRefresher {
                 None,
             ),
             RestAuthorization::Deployment(deployment) => {
+                deployment.require_route(self.path.routing())?;
                 (Arc::clone(&deployment.owner), Some(Arc::clone(deployment)))
             }
         };
@@ -579,6 +594,18 @@ mod tests {
             [(Arc::from("x-tenant"), Arc::from("t1"))],
         )
         .expect("routing context")
+        .with_session_policy(
+            novarocks_connector_api::connector::CredentialSessionPolicy {
+                timeout_ms: 0,
+                refresh: true,
+                exchange: true,
+                expires_in_ms: None,
+                scope: Some("effective".into()),
+                audience: Some("worker".into()),
+                resource: None,
+                catalog_uri_override: None,
+            },
+        )
     }
 
     fn load_table_path(server: &TestServer, uuid: &str) -> ExecutionNodeAcquisitionPath {
@@ -656,10 +683,13 @@ mod tests {
             allowed_credential_origins: allowed
                 .map(|server| IcebergRestCredentialOrigins::parse(&server.url()).unwrap())
                 .unwrap_or_default(),
+            session: None,
+            session_timeout: None,
             vended_credentials_enabled: true,
             authentication: IcebergRestDeploymentAuthentication::OAuth2(
                 IcebergOAuth2DeploymentInput {
                     credential: Some("be-local-secret"),
+                    token: Some("be-local-input"),
                     server_uri: Some(IcebergDeploymentText {
                         value: &token_url,
                         sensitive: false,
@@ -680,7 +710,7 @@ mod tests {
     }
 
     #[test]
-    fn prepared_be_routes_use_one_generation_token_for_cold_acquisitions_and_renewal() {
+    fn prepared_be_renews_its_parent_and_selects_local_input_for_opaque_responses() {
         let server = TestServer::start(
             Script::new()
                 .on_sequence("POST", "/idp/token", vec![
@@ -732,11 +762,11 @@ mod tests {
             assert_eq!(requests.len(), 2);
             assert_eq!(
                 requests[0].header("authorization"),
-                Some("Bearer first-be-token")
+                Some("Bearer be-local-input")
             );
             assert_eq!(
                 requests[1].header("authorization"),
-                Some("Bearer next-be-token")
+                Some("Bearer be-local-input")
             );
             assert!(
                 requests
@@ -745,6 +775,32 @@ mod tests {
             );
         }
         let oauth = server.requests_to("POST", "/idp/token");
+        assert_eq!(
+            oauth[0].header("authorization"),
+            Some("Bearer be-local-input")
+        );
+        assert!(
+            !oauth[0]
+                .form()
+                .contains(&("scope".into(), "effective".into()))
+        );
+        assert!(
+            oauth[1]
+                .form()
+                .contains(&("scope".into(), "effective".into()))
+        );
+        assert!(
+            oauth[1]
+                .form()
+                .contains(&("audience".into(), "worker".into()))
+        );
+        assert!(
+            server
+                .requests()
+                .iter()
+                .all(|request| request.header("x-iceberg-access-delegation")
+                    == Some("vended-credentials"))
+        );
         assert!(
             oauth[0]
                 .form()
@@ -816,7 +872,7 @@ mod tests {
             assert_eq!(requests.len(), 1);
             assert_eq!(
                 requests[0].header("authorization"),
-                Some("Bearer be-local-token")
+                Some("Bearer be-local-input")
             );
         }
     }
@@ -956,7 +1012,7 @@ mod tests {
     }
 
     #[test]
-    fn the_endpoint_route_uses_an_exchanged_token_and_no_delegation_header() {
+    fn credential_routes_use_delegation_on_independent_gets() {
         let server = TestServer::start(
             Script::new()
                 .on("POST", "/v1/oauth/tokens", Reply::token("node-token"))
@@ -984,7 +1040,7 @@ mod tests {
         assert_eq!(renewals.len(), 2);
         assert!(renewals.iter().all(|request| {
             request.header("authorization") == Some("Bearer node-token")
-                && request.header("x-iceberg-access-delegation").is_none()
+                && request.header("x-iceberg-access-delegation") == Some("vended-credentials")
         }));
     }
 

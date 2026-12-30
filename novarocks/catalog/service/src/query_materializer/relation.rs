@@ -104,10 +104,11 @@ impl<M: Default + Send + Sync> CatalogServiceMaterializer<'_, M> {
             Some(storage.catalog_name.as_str()),
             &storage.namespace,
             &storage.table,
+            &novarocks_sql::compiler::CheckSubject::Statement,
         ) else {
             return Ok(None);
         };
-        self.bind_for_sql(overlay.key.clone(), |id| {
+        self.bind_for_subject(overlay.key.clone(), &overlay.reader, |id| {
             (overlay.materialize)(id).map_err(CatalogResolutionError::failed)
         })
         .map(Some)
@@ -333,7 +334,7 @@ impl<M: Default + Send + Sync> CatalogServiceMaterializer<'_, M> {
                         )
                     },
                 );
-                let binding = self.bind_for_sql(key, |binding| {
+                let binding = self.bind_for_subject(key, need.subject(), |binding| {
                     PreparedQueryTableBinding {
                         materialization: *materialization,
                         catalog: relation.catalog.clone(),
@@ -375,7 +376,7 @@ impl<M: Default + Send + Sync> CatalogServiceMaterializer<'_, M> {
             &relation.namespace,
             &relation.table,
         );
-        let Some(Ok(binding)) = self.bindings.resolved_lookup(&key) else {
+        let Some(Ok(binding)) = self.bindings.resolved_for(&key, need.subject()) else {
             return None;
         };
         Some(self.memoized_relation_fact(
@@ -409,7 +410,7 @@ impl<M: Default + Send + Sync> CatalogServiceMaterializer<'_, M> {
             &relation.table,
             snapshot,
         );
-        let Some(Ok(binding)) = self.bindings.resolved_lookup(&key) else {
+        let Some(Ok(binding)) = self.bindings.resolved_for(&key, need.subject()) else {
             return None;
         };
         Some(
@@ -431,6 +432,7 @@ impl<M: Default + Send + Sync> CatalogServiceMaterializer<'_, M> {
                     Some(&relation.catalog),
                     &relation.namespace,
                     &relation.table,
+                    need.subject(),
                 )
                 .is_some()
             || !(need.allows_local_view_shadow() || relation.catalog == "default_catalog")
@@ -461,11 +463,13 @@ impl<M: Default + Send + Sync> CatalogServiceMaterializer<'_, M> {
             Some(&relation.catalog),
             &relation.namespace,
             &relation.table,
+            need.subject(),
         );
         let locator = (
             relation.catalog.to_ascii_lowercase(),
             relation.namespace.to_ascii_lowercase(),
             relation.table.to_ascii_lowercase(),
+            need.subject().clone(),
         );
         let mut selected = self
             .selected_overlays
@@ -527,6 +531,7 @@ impl<M: Default + Send + Sync> CatalogServiceMaterializer<'_, M> {
                         Some(&relation.catalog),
                         &relation.namespace,
                         &relation.table,
+                        need.subject(),
                     )
                     .map_err(CatalogResolutionError::into_compile)
                     .and_then(|table| {
@@ -549,6 +554,7 @@ impl<M: Default + Send + Sync> CatalogServiceMaterializer<'_, M> {
                 Some(&relation.catalog),
                 &relation.namespace,
                 &relation.table,
+                need.subject(),
             ),
         ))
     }

@@ -90,6 +90,77 @@ async fn registered_publication_follows_the_original_decision_across_stop_replac
     let _ = owner.protocol_fail();
 }
 
+#[test]
+fn connector_origins_follow_each_reference_without_changing_the_statement() {
+    use crate::sql::session::registry::SessionPropertyInputs;
+    use novarocks_connector_api::connector::read_stack::ConnectorSession;
+    use novarocks_connector_types::ConnectorIdentity;
+
+    for source in [None, Some("client")] {
+        let mut origin = ConnectorSession::try_new(
+            "client_query_42",
+            "alice",
+            "UTC",
+            "en_US",
+            std::time::SystemTime::now(),
+        )
+        .unwrap()
+        .with_node_version("published-release".into());
+        if let Some(name) = source {
+            origin = origin.with_source(name);
+        }
+        let mut inputs = SessionPropertyInputs::default();
+        inputs.origin = Some(origin.into());
+        let cancellation = QueryCancellationSource::new();
+        let request = RequestContext::admit(
+            RequestAdmission::new(
+                None,
+                "db".to_owned(),
+                ClusterRole::Coordinator,
+                crate::statement_workers::testkit::statement_workers(0),
+                None,
+                cancellation.view(),
+                SessionOptimizerSettings::default(),
+                super::test_statement_settings(),
+                None,
+            )
+            .with_session_property_inputs(inputs),
+        );
+        let original = connector_request_context_for_execution(None, request.execution()).unwrap();
+        let alice = request.connector_identity().unwrap().clone();
+        assert!(!original.is_definer());
+        assert_eq!(original.access_identity(), Some(&alice));
+        for owner in [
+            alice.clone(),
+            ConnectorIdentity::new("alice", vec!["owners".into()]).unwrap(),
+            ConnectorIdentity::new("bob", vec!["analytics".into()]).unwrap(),
+        ] {
+            let derived = original.clone().with_definer(owner.clone());
+            let child = original.clone().with_publication_from(&derived).unwrap();
+            assert_eq!(child.deadline(), original.deadline());
+            assert_eq!(child.identity(), original.identity());
+            assert!(child.is_definer());
+            assert_eq!(child.access_identity(), Some(&owner));
+            assert_eq!(child.node_version(), Some("published-release"));
+            let session = super::connector_session(&child).unwrap();
+            assert_eq!(session.query_id(), "client_query_42");
+            assert_eq!(session.source(), source);
+            assert_eq!(session.user(), owner.user().as_ref());
+            let restored = crate::preparation::bindings::for_subject(
+                &child,
+                &novarocks_sql::compiler::CheckSubject::Statement,
+            );
+            assert!(!restored.is_definer());
+            assert_eq!(restored.access_identity(), Some(&alice));
+            assert_eq!(super::connector_session(&restored).unwrap().user(), "alice");
+            assert_eq!(restored.identity(), original.identity());
+            assert_eq!(child.access_identity(), Some(&owner));
+        }
+        assert_eq!(original.statement_session().unwrap().user(), "alice");
+        assert_eq!(original.access_identity(), Some(&alice));
+    }
+}
+
 #[tokio::test]
 async fn connector_context_preserves_admitted_deadline_and_cancellation() {
     let cancellation = QueryCancellationSource::new();

@@ -22,47 +22,37 @@ use novarocks_query::preparation::bindings::{ExternalViews, StorageViews};
 use novarocks_sql::binding::SqlTableBindingId;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
+type ViewLookup = (
+    novarocks_catalog_types::naming::TableIdentity,
+    novarocks_sql::compiler::CheckSubject,
+);
 type MvStoragePinKey = (
     novarocks_catalog_types::naming::TableIdentity,
     [u8; 16],
     i32,
 );
-type MvStoragePin = Arc<
-    tokio::sync::OnceCell<
-        Result<
-            Option<crate::domain::view_read::MvObservedStorageForRead>,
-            novarocks_sql::compiler::SqlCompileError,
-        >,
-    >,
->;
+type MvStoragePin = Arc<tokio::sync::Mutex<crate::domain::view_read::StorageInputs>>;
 
 #[derive(Default)]
 pub struct MvBindings {
     pub(crate) definition_views: tokio::sync::Mutex<
         HashMap<
-            novarocks_catalog_types::naming::TableIdentity,
+            ViewLookup,
             novarocks_catalog::query_catalog::relation::ConnectorQueryViewMaterialization,
         >,
     >,
     pub mv_view_reads: tokio::sync::Mutex<
-        HashMap<
-            novarocks_catalog_types::naming::TableIdentity,
-            Option<Arc<crate::domain::view_read::QualifiedMvStorageRead>>,
-        >,
+        HashMap<ViewLookup, Option<Arc<crate::domain::view_read::QualifiedMvStorageRead>>>,
     >,
-    pub mv_storage_pins: tokio::sync::Mutex<HashMap<MvStoragePinKey, MvStoragePin>>,
+    pub(crate) mv_storage_pins: tokio::sync::Mutex<HashMap<MvStoragePinKey, MvStoragePin>>,
     pub mv_inventory_reads: tokio::sync::Mutex<
         HashMap<
             novarocks_catalog_types::naming::TableIdentity,
             crate::domain::view_read::MvInventoryRead,
         >,
     >,
-    pub retained_mv_views: tokio::sync::Mutex<
-        HashMap<
-            novarocks_catalog_types::naming::TableIdentity,
-            crate::domain::view_read::MvStorageReadCandidate,
-        >,
-    >,
+    pub retained_mv_views:
+        tokio::sync::Mutex<HashMap<ViewLookup, crate::domain::view_read::MvStorageReadCandidate>>,
     pub(crate) nested_mv_view_reads: Mutex<
         BTreeMap<
             SqlTableBindingId,
@@ -85,10 +75,7 @@ impl MvBindings {
 }
 #[async_trait::async_trait]
 impl StorageViews for MvBindings {
-    type Snapshot = HashMap<
-        novarocks_catalog_types::naming::TableIdentity,
-        crate::domain::view_read::MvStorageReadCandidate,
-    >;
+    type Snapshot = Vec<(ViewLookup, crate::domain::view_read::MvStorageReadCandidate)>;
     async fn freeze(&self) -> Self::Snapshot {
         self.mv_view_reads
             .lock()

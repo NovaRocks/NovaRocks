@@ -374,6 +374,8 @@ impl AttributionPlan {
 pub(crate) enum RecoveryPrincipalScope {
     Anonymous,
     CatalogGeneration { generation: [u8; 16] },
+    // The enclosing recovery binding already fixes the catalog generation.
+    Operation { operation: [u8; 16] },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

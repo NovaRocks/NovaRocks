@@ -113,26 +113,37 @@ enum StatementRelationObservation {
 /// projections already issued to SQL. Completion never replaces the original.
 pub struct HeldTableObservation {
     original: ConnectorTableMetadata,
+    authorized: Option<ConnectorTableMetadata>,
     planning_pin: ConnectorControlPlanningPin,
     context: ConnectorRequestContext,
     complete: tokio::sync::OnceCell<ConnectorTableMetadata>,
 }
 
+type Subject = novarocks_sql::compiler::CheckSubject;
+type ObservedName = (
+    novarocks_query::preparation::bindings::QueryTableBindingKey,
+    Subject,
+);
+use novarocks_query::preparation::bindings::access_subject;
+
 #[derive(Default)]
 pub struct StatementRelationObservations {
-    names: std::collections::HashMap<
+    inputs: std::collections::HashMap<
         novarocks_query::preparation::bindings::QueryTableBindingKey,
+        ConnectorTableMetadata,
+    >,
+    names: std::collections::HashMap<
+        ObservedName,
         CatalogResolutionResult<StatementRelationObservation>,
     >,
-    objects:
-        std::collections::HashMap<(CatalogName, ConnectorSemanticFact), Arc<HeldTableObservation>>,
+    objects: std::collections::HashMap<
+        (CatalogName, ConnectorSemanticFact, Subject),
+        Arc<HeldTableObservation>,
+    >,
 }
 
 impl novarocks_query::preparation::bindings::ExternalViews for StatementRelationObservations {
-    type Snapshot = Vec<(
-        novarocks_query::preparation::bindings::QueryTableBindingKey,
-        ConnectorQueryViewMaterialization,
-    )>;
+    type Snapshot = Vec<(ObservedName, ConnectorQueryViewMaterialization)>;
     fn frozen_views(&self) -> Self::Snapshot {
         self.names
             .iter()
@@ -159,8 +170,13 @@ pub async fn held_table_observation(
         impl Default,
     >,
     key: &novarocks_query::preparation::bindings::QueryTableBindingKey,
+    context: &ConnectorRequestContext,
 ) -> CatalogResolutionResult<Arc<HeldTableObservation>> {
-    bindings.observed_relations.lock().await.table(key)
+    bindings
+        .observed_relations
+        .lock()
+        .await
+        .table(&(key.clone(), access_subject(context)))
 }
 
 /// Resolve an already published base-table dependency without authorizing a
@@ -181,36 +197,21 @@ pub async fn observe_dependency_table(
         &identity.table,
     );
     let mut state = bindings.observed_relations.lock().await;
+    let key = (key, access_subject(&context));
     let observed = if let Some(held) = state.names.get(&key) {
         held.clone()?
     } else {
         bindings
             .require_catalog_observation_allowed()
             .map_err(CatalogResolutionError::failed)?;
-        let resolution = ConnectorTableResolution::StrictBaseTable;
-        let metadata = match io {
-            StatementCatalogIo::Governed(io) => {
-                io.metadata(
-                    pin,
-                    context.clone(),
-                    &identity.namespace,
-                    &identity.table,
-                    resolution,
-                )
-                .await
-            }
-            StatementCatalogIo::Async => {
-                crate::connector::schema_creation::load_coordinator_table_async(
-                    pin.binding().metadata().as_ref(),
-                    ConnectorTableRequest {
-                        table: identity.clone(),
-                        resolution,
-                        context: context.clone(),
-                    },
-                )
-                .await
-            }
-        };
+        let metadata = observe_table_input(
+            pin,
+            &identity,
+            &context,
+            state.inputs.contains_key(&key.0),
+            io,
+        )
+        .await;
         let original = match metadata {
             Err(e) if e.kind() == ConnectorErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(CatalogResolutionError::from_connector(e)),
@@ -232,10 +233,7 @@ pub async fn observe_dependency_table(
 }
 
 impl StatementRelationObservations {
-    fn table(
-        &self,
-        key: &novarocks_query::preparation::bindings::QueryTableBindingKey,
-    ) -> CatalogResolutionResult<Arc<HeldTableObservation>> {
+    fn table(&self, key: &ObservedName) -> CatalogResolutionResult<Arc<HeldTableObservation>> {
         match self.names.get(key) {
             Some(Ok(StatementRelationObservation::Table(held))) => Ok(held.clone()),
             Some(Err(error)) => Err(error.clone()),
@@ -263,6 +261,7 @@ impl StatementRelationObservations {
                 Some((
                     original.identity.catalog_name.clone(),
                     revision.object_identity().clone(),
+                    access_subject(&context),
                 ))
             }
             Ok(_) => {
@@ -273,9 +272,32 @@ impl StatementRelationObservations {
             Err(error) if error.kind() == ConnectorErrorKind::Unsupported => None,
             Err(error) => return Err(CatalogResolutionError::from_connector(error)),
         };
+        let name = novarocks_query::preparation::bindings::QueryTableBindingKey::strict_base(
+            original.identity.catalog_name.as_str(),
+            &original.identity.namespace,
+            &original.identity.table,
+        );
+        let (original, authorized) = match self.inputs.get(&name) {
+            Some(first) => {
+                use crate::connector::schema_creation as schema;
+                let current = schema::with_schema_creation(&context, |creation| {
+                    control
+                        .metadata()
+                        .bind_observed_input(first, &original, None, &context, creation)
+                })
+                .map_err(schema::connector_schema_error)
+                .map_err(CatalogResolutionError::from_connector)?;
+                (current, Some(original))
+            }
+            None => {
+                self.inputs.insert(name, original.clone());
+                (original, None)
+            }
+        };
         let hold = || {
             Arc::new(HeldTableObservation {
                 original,
+                authorized,
                 planning_pin,
                 context,
                 complete: tokio::sync::OnceCell::new(),
@@ -311,6 +333,9 @@ pub async fn load_statement_relation(
     let key =
         QueryTableBindingKey::strict_base(&relation.catalog, &relation.namespace, &relation.table);
     let mut state = bindings.observed_relations.lock().await;
+    let context = novarocks_query::preparation::bindings::for_subject(&context, need.subject());
+    let complete_first = complete_first || state.inputs.contains_key(&key);
+    let key = (key, need.subject().clone());
     let observation = if let Some(observed) = state.names.get(&key) {
         observed.clone()
     } else {
@@ -318,7 +343,7 @@ pub async fn load_statement_relation(
             .require_catalog_observation_allowed()
             .map_err(CatalogResolutionError::failed)?;
         let held_mutation = bindings
-            .resolved_lookup(&key)
+            .resolved_for(&key.0, &key.1)
             .and_then(Result::ok)
             .map(|id| bindings.binding(id))
             .transpose()
@@ -414,26 +439,26 @@ pub async fn observe_public_view(
     Ok(observed)
 }
 
-async fn capture_statement_relation(
-    state: &mut StatementRelationObservations,
-    controls: &dyn ConnectorControlResolver,
-    context: ConnectorRequestContext,
-    need: &CatalogRelationNeed,
+// A second reader must be able to validate the frozen snapshot even when
+// the catalog head has advanced. A refs-only listing may omit that snapshot.
+async fn observe_table_input(
+    planning_pin: &ConnectorControlPlanningPin,
+    identity: &ConnectorTableIdentity,
+    context: &ConnectorRequestContext,
     complete_first: bool,
     io: StatementCatalogIo<'_>,
-) -> CatalogResolutionResult<StatementRelationObservation> {
+) -> Result<ConnectorTableMetadata, ConnectorError> {
     use crate::connector::schema_creation as schema;
-    let (planning_pin, identity, context) = begin(controls, context, need)?;
     let metadata = planning_pin.binding().metadata();
     let request = ConnectorTableRequest {
         table: identity.clone(),
         resolution: ConnectorTableResolution::StrictBaseTable,
         context: context.clone(),
     };
-    let loaded = match (io, complete_first) {
+    match (io, complete_first) {
         (StatementCatalogIo::Governed(io), true) => {
             io.source_table_metadata(
-                &planning_pin,
+                planning_pin,
                 context.clone(),
                 &identity.namespace,
                 &identity.table,
@@ -442,7 +467,7 @@ async fn capture_statement_relation(
         }
         (StatementCatalogIo::Governed(io), false) => {
             io.metadata(
-                &planning_pin,
+                planning_pin,
                 context.clone(),
                 &identity.namespace,
                 &identity.table,
@@ -456,7 +481,20 @@ async fn capture_statement_relation(
         (StatementCatalogIo::Async, false) => {
             schema::load_coordinator_table_async(metadata.as_ref(), request).await
         }
-    };
+    }
+}
+
+async fn capture_statement_relation(
+    state: &mut StatementRelationObservations,
+    controls: &dyn ConnectorControlResolver,
+    context: ConnectorRequestContext,
+    need: &CatalogRelationNeed,
+    complete_first: bool,
+    io: StatementCatalogIo<'_>,
+) -> CatalogResolutionResult<StatementRelationObservation> {
+    use crate::connector::schema_creation as schema;
+    let (planning_pin, identity, context) = begin(controls, context, need)?;
+    let loaded = observe_table_input(&planning_pin, &identity, &context, complete_first, io).await;
     match loaded {
         Ok(original) if original.identity == identity => {
             state.remember_table(original, planning_pin, context)
@@ -635,7 +673,10 @@ impl HeldTableObservation {
             &identity.namespace,
             &identity.table,
         );
-        if !std::ptr::eq(self, state.table(&key)?.as_ref()) {
+        if !std::ptr::eq(
+            self,
+            state.table(&(key, access_subject(&self.context)))?.as_ref(),
+        ) {
             return Err(CatalogResolutionError::failed(
                 "table observation belongs to another statement",
             ));
@@ -727,6 +768,20 @@ impl HeldTableObservation {
                 ));
             }
         };
+        if let Some(authorized) = &self.authorized {
+            let (available, _) = metadata
+                .observed_read_references(authorized, context)
+                .map_err(CatalogResolutionError::from_connector)?;
+            if available
+                .snapshot_ids()
+                .binary_search(&selection.snapshot_id())
+                .is_err()
+            {
+                return Err(CatalogResolutionError::failed(
+                    "The selected snapshot is unavailable for this reader",
+                ));
+            }
+        }
         let projected = schema::with_schema_creation(context, |creation| {
             metadata.create_observed_snapshot(observed, selection.snapshot_id(), context, creation)
         })
@@ -834,6 +889,7 @@ pub async fn load_statement_public_view(
         &identity.view,
     );
     let mut state = bindings.observed_relations.lock().await;
+    let key = (key, access_subject(&context));
     if let Some(original) = state.names.get(&key) {
         return match original.clone() {
             Ok(StatementRelationObservation::View(view)) => Ok(Some(view)),

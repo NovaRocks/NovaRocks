@@ -120,7 +120,8 @@ impl AnalyzerContext<'_> {
         let query = super::query_prepass::preanalyze(query)
             .map_err(|error| stored_body_error(view, error, span))?;
         let catalog = SavedViewCatalog {
-            inner: self.catalog,
+            factory: &self.factory,
+            inner: self.catalog.policy_catalog().unwrap_or(self.catalog),
             catalog: &view.default_catalog,
             identity: &view.identity,
         };
@@ -647,6 +648,7 @@ fn unsupported_assignment(message: &str, span: Span) -> AnalyzeError {
 
 /// Saved-context lookups are exact even when the body uses a bare name.
 pub(super) struct SavedViewCatalog<'a> {
+    pub(super) factory: &'a std::cell::RefCell<crate::column_id::ColumnRefFactory>,
     pub(super) inner: &'a dyn PlannerTableProvider,
     pub(super) catalog: &'a str,
     pub(super) identity: &'a novarocks_catalog_types::naming::TableIdentity,
@@ -669,12 +671,14 @@ impl PlannerTableProvider for SavedViewCatalog<'_> {
         catalog: Option<&str>,
         stored_view: Option<&novarocks_catalog_types::naming::TableIdentity>,
         subject: &crate::compiler::CheckContext,
+        catalog_subject: &crate::compiler::CheckSubject,
     ) -> Result<ResolvedAnalyzerTable, AnalyzeError> {
         self.inner.resolve_table_changes(
             invocation,
             Some(catalog.unwrap_or(self.catalog)),
             stored_view.or(Some(self.identity)),
             subject,
+            catalog_subject,
         )
     }
 
@@ -686,6 +690,7 @@ impl PlannerTableProvider for SavedViewCatalog<'_> {
         version: &ast::QueryPeriod,
     ) -> Result<ResolvedAnalyzerTable, AnalyzeError> {
         self.inner.resolve_definition_table_version_for_analysis(
+            &self.factory.borrow().access.catalog_subject(),
             Some(catalog.unwrap_or(self.catalog)),
             database,
             table,
@@ -699,6 +704,7 @@ impl PlannerTableProvider for SavedViewCatalog<'_> {
         table: &str,
     ) -> Result<ResolvedAnalyzerTable, String> {
         self.inner.resolve_definition_table_for_analysis(
+            &self.factory.borrow().access.catalog_subject(),
             Some(catalog.unwrap_or(self.catalog)),
             database,
             table,
@@ -711,6 +717,7 @@ impl PlannerTableProvider for SavedViewCatalog<'_> {
         view: &str,
     ) -> Result<Option<&SqlViewDefinition>, AnalyzeError> {
         self.inner.resolve_definition_view_for_analysis(
+            &self.factory.borrow().access.catalog_subject(),
             Some(catalog.unwrap_or(self.catalog)),
             database,
             view,
@@ -725,6 +732,7 @@ impl PlannerTableProvider for SavedViewCatalog<'_> {
     ) -> Result<Option<&std::sync::Arc<crate::system_table::SystemTableDeclaration>>, AnalyzeError>
     {
         self.inner.resolve_definition_system_table_for_analysis(
+            &self.factory.borrow().access.catalog_subject(),
             Some(catalog.unwrap_or(self.catalog)),
             database,
             table,
@@ -741,7 +749,8 @@ impl PlannerTableProvider for SavedViewCatalog<'_> {
         catalog: Option<&str>,
         database: &str,
     ) -> Option<QuotedMetadataTable> {
-        self.inner.resolve_quoted_iceberg_metadata(
+        self.inner.resolve_definition_quoted_iceberg_metadata(
+            &self.factory.borrow().access.catalog_subject(),
             name,
             Some(catalog.unwrap_or(self.catalog)),
             database,
@@ -765,7 +774,8 @@ impl crate::catalog::IcebergMetadataTableProvider for SavedViewCatalog<'_> {
         self.inner
             .iceberg_metadata_provider()
             .ok_or_else(|| "stored view catalog has no metadata-table facts".to_string())?
-            .get_iceberg_metadata_table(
+            .get_definition_iceberg_metadata_table(
+                &self.factory.borrow().access.catalog_subject(),
                 Some(catalog.unwrap_or(self.catalog)),
                 database,
                 table,

@@ -111,6 +111,11 @@ impl BindingStepError {
     }
 }
 impl AttemptFailure {
+    /// An operation-local failure before an acquisition can be shared.
+    pub(crate) fn local(cause: BindingStepError) -> Self {
+        Self::from_cause(AttemptId(0), cause)
+    }
+
     pub(crate) fn from_cause(attempt: AttemptId, cause: BindingStepError) -> Self {
         Self {
             attempt,

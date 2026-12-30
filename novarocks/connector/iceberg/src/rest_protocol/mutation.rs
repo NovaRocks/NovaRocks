@@ -40,8 +40,6 @@ use crate::iceberg::spec::Schema;
 use crate::iceberg::{NamespaceIdent, TableIdent};
 use crate::rest_protocol::binding::SessionBinding;
 use crate::rest_protocol::endpoints::RestEndpoints;
-#[cfg(test)]
-use crate::rest_protocol::endpoints::VENDED_CREDENTIALS;
 use crate::rest_protocol::evidence::{
     AttributionExpectation, BodyRead, BodyReadFailure, NotWrittenCause, ResponseShape,
     RestEvidence, RestSendStage, classify,
@@ -257,7 +255,6 @@ impl RestEndpoints {
             Method::POST,
             |binding| binding.table_url(&ident),
             Some(&body),
-            None,
             expect,
             keep_document,
         )
@@ -275,7 +272,6 @@ impl RestEndpoints {
             Method::POST,
             |binding| binding.tables_url(namespace),
             Some(&request),
-            None,
             &AttributionExpectation::create_table(),
             true,
         )
@@ -299,7 +295,6 @@ impl RestEndpoints {
             Method::POST,
             |binding| binding.tables_url(namespace),
             Some(&request),
-            Some(VENDED_CREDENTIALS),
             &AttributionExpectation::stage_create(table),
             true,
         )
@@ -320,7 +315,6 @@ impl RestEndpoints {
             Method::POST,
             |binding| Ok(binding.namespaces_url()),
             Some(&request),
-            None,
             &AttributionExpectation::create_namespace(namespace.as_ref().clone()),
             false,
         )
@@ -332,7 +326,6 @@ impl RestEndpoints {
         self.mutate::<()>(
             Method::DELETE,
             |binding| binding.namespace_url(namespace),
-            None,
             None,
             &AttributionExpectation::drop_namespace(),
             false,
@@ -346,7 +339,6 @@ impl RestEndpoints {
         self.mutate::<()>(
             Method::DELETE,
             |binding| binding.table_url(table),
-            None,
             None,
             &AttributionExpectation::drop_table(),
             false,
@@ -366,7 +358,6 @@ impl RestEndpoints {
             Method::POST,
             |binding| binding.views_url(namespace),
             Some(&request),
-            None,
             &AttributionExpectation::create_view(),
             true,
         )
@@ -385,7 +376,6 @@ impl RestEndpoints {
             Method::POST,
             |binding| binding.view_url(replace.ident()),
             Some(&request),
-            None,
             expect,
             true,
         )
@@ -397,7 +387,6 @@ impl RestEndpoints {
         self.mutate::<()>(
             Method::DELETE,
             |binding| binding.view_url(view),
-            None,
             None,
             &AttributionExpectation::drop_view(),
             false,
@@ -411,7 +400,6 @@ impl RestEndpoints {
         method: Method,
         url: impl FnOnce(&SessionBinding) -> Result<String, novarocks_connector_types::ConnectorError>,
         body: Option<&B>,
-        delegation: Option<HeaderValue>,
         expect: &AttributionExpectation,
         keep_document: bool,
     ) -> MutationOutcome {
@@ -421,7 +409,7 @@ impl RestEndpoints {
                 return not_written(NotWrittenCause::Binding(failure.step), expect);
             }
         };
-        let mut headers = binding.request_headers(delegation);
+        let mut headers = self.request_headers(&binding);
         if let Err(failure) = self.owner().authorize(&mut headers).await {
             return not_written(NotWrittenCause::Binding(failure.step), expect);
         }
@@ -446,7 +434,7 @@ impl RestEndpoints {
             .await
             .expect("the legacy read context has no original MIO admission source");
         let (read, document) = match (expect.endpoint().response_shape(), body) {
-            (Some(shape), Some(body)) => read_view(shape, expect, body, keep_document).await,
+            (Some(shape), Some(body)) => read_view(shape, expect, body, keep_document, None).await,
             // A drop's success body must be empty (L24); its bytes are only
             // counted, never kept.
             (None, Some(body)) => (read_empty(body).await, None),
@@ -472,15 +460,16 @@ async fn read_view(
     expect: &AttributionExpectation,
     body: ResponseBody,
     keep_document: bool,
+    capture: Option<&mut super::object_config::Capture>,
 ) -> (BodyRead<MutationView>, Option<Vec<u8>>) {
     let view = match shape {
-        ResponseShape::Table => stream(body, table_sink(expect), keep_document)
+        ResponseShape::Table => stream(body, table_sink(expect), keep_document, capture)
             .await
             .map(|(view, document)| (MutationView::Table(view), document)),
-        ResponseShape::Namespace => stream(body, NamespaceSink::new(), keep_document)
+        ResponseShape::Namespace => stream(body, NamespaceSink::new(), keep_document, capture)
             .await
             .map(|(view, document)| (MutationView::Namespace(view), document)),
-        ResponseShape::View => stream(body, ViewMutationSink::new(), keep_document)
+        ResponseShape::View => stream(body, ViewMutationSink::new(), keep_document, capture)
             .await
             .map(|(view, document)| (MutationView::View(view), document)),
     };
@@ -512,11 +501,15 @@ async fn stream<S: ViewSink>(
     mut body: ResponseBody,
     sink: S,
     keep_document: bool,
+    mut capture: Option<&mut super::object_config::Capture>,
 ) -> Result<(S::View, Option<Vec<u8>>), BodyReadFailure> {
     let mut scanner = JsonScanner::new(sink);
     let mut document = keep_document.then(Vec::new);
     while let Some(chunk) = body.next_chunk().await.map_err(read_failure)? {
         scanner.feed(&chunk).map_err(scan_failure)?;
+        if let Some(capture) = capture.as_mut() {
+            capture.push(&chunk);
+        }
         if let Some(document) = &mut document {
             document.extend_from_slice(&chunk);
         }

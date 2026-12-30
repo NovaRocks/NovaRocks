@@ -3,6 +3,7 @@
 // with this work for additional information regarding copyright ownership.
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
+use novarocks_query::preparation::bindings::access_subject;
 use std::collections::BTreeMap;
 
 use crate::freshness::{
@@ -28,7 +29,7 @@ use novarocks_connector_types::{
     ConnectorReadSelector, ConnectorTableObjectId,
 };
 use novarocks_sql::binding::SqlTableBindingId;
-use novarocks_sql::compiler::SqlCompileError;
+use novarocks_sql::compiler::{CheckSubject, SqlCompileError};
 use novarocks_sql::planning::{catalog::ResolvedAnalyzerTable, mv::SqlMvCreatePersistenceFacts};
 
 use crate::bindings::QueryTableBindingStore;
@@ -47,9 +48,10 @@ use super::persistence::source_bindings::{
 use super::rewrite_prep::{bind_publication_snapshot, is_statement_control_failure};
 
 #[derive(Clone)]
-pub struct MvObservedStorageForRead {
+struct MvObservedStorageForRead {
     original: ConnectorTableMetadata,
-    documents: KeyedDocumentView,
+    authorized: Option<ConnectorTableMetadata>,
+    documents: std::sync::Arc<KeyedDocumentView>,
 }
 
 #[derive(Clone)]
@@ -123,6 +125,7 @@ impl MvSourceAssessment {
 }
 
 pub struct QualifiedMvStorageRead {
+    pub(crate) subject: CheckSubject,
     pub current: MvKeyedObservedCurrentDocuments,
     pub storage_table: ResolvedAnalyzerTable,
     pub public_table: ResolvedAnalyzerTable,
@@ -189,21 +192,101 @@ fn observation_error(error: MvApplicationError) -> SqlCompileError {
     SqlCompileError::Compilation(error.to_string())
 }
 
-pub async fn observe_mv_storage_candidate(
-    view: &ConnectorQueryViewMaterialization,
-    context: ConnectorRequestContext,
-    io: Option<&MvRefreshPreparationIo>,
-) -> Result<Option<MvStorageReadCandidate>, SqlCompileError> {
-    let Some(pinned) = observe_original_storage(view, context.clone(), io).await? else {
-        return Ok(None);
-    };
-    project_storage_candidate(view, pinned, context)
+// Freeze the first positive observation, including the publication documents.
+// A second reader must independently load this storage object before the
+// connector can pair that reader's grant with the frozen input.
+#[derive(Default)]
+pub(crate) struct StorageInputs {
+    first: Option<MvObservedStorageForRead>,
+    readers: std::collections::HashMap<
+        CheckSubject,
+        Result<Option<MvObservedStorageForRead>, SqlCompileError>,
+    >,
+}
+
+impl StorageInputs {
+    async fn observe(
+        &mut self,
+        view: &ConnectorQueryViewMaterialization,
+        context: &ConnectorRequestContext,
+        io: Option<&MvRefreshPreparationIo>,
+    ) -> Result<Option<MvObservedStorageForRead>, SqlCompileError> {
+        let subject = access_subject(context);
+        if let Some(result) = self.readers.get(&subject) {
+            return result.clone();
+        }
+        let result = self.load(view, context, io).await;
+        self.readers.insert(subject, result.clone());
+        result
+    }
+
+    async fn load(
+        &mut self,
+        view: &ConnectorQueryViewMaterialization,
+        context: &ConnectorRequestContext,
+        io: Option<&MvRefreshPreparationIo>,
+    ) -> Result<Option<MvObservedStorageForRead>, SqlCompileError> {
+        use novarocks_catalog::connector::schema_creation as schema;
+
+        let current = observe_original_storage(view, context.clone(), io).await?;
+        let Some(first) = &self.first else {
+            self.first = current.clone();
+            return Ok(current);
+        };
+        let Some(current) = current else {
+            return Err(connector_error(ConnectorError::new(
+                novarocks_connector_types::ConnectorErrorKind::Unavailable,
+                "Materialized view storage is unavailable for the current reader",
+            )));
+        };
+        let planning = &view.planning_pin;
+        let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
+            planning,
+            context.clone(),
+        )
+        .map_err(connector_error)?;
+        let metadata = planning.binding().metadata();
+        let mut authorized = current.original;
+        if first.documents.metadata_version != current.documents.metadata_version
+            && !metadata
+                .observed_read_references(&authorized, &context)
+                .map_err(connector_error)?
+                .1
+        {
+            let prepared = match io {
+                Some(io) => {
+                    io.complete_table_observation(planning, &authorized, context.clone())
+                        .await
+                }
+                None => {
+                    metadata
+                        .complete_table_observation(&authorized, context.clone())
+                        .await
+                }
+            }
+            .map_err(connector_error)?;
+            authorized = schema::with_schema_creation(&context, |creation| {
+                metadata.create_prepared_table(prepared, creation)
+            })
+            .map_err(|error| connector_error(schema::connector_schema_error(error)))?;
+        }
+        let original = schema::with_schema_creation(&context, |creation| {
+            metadata.bind_observed_input(&first.original, &authorized, None, &context, creation)
+        })
+        .map_err(|error| connector_error(schema::connector_schema_error(error)))?;
+        Ok(Some(MvObservedStorageForRead {
+            original,
+            authorized: Some(authorized),
+            documents: first.documents.clone(),
+        }))
+    }
 }
 
 pub async fn observe_mv_storage_candidate_in_query(
     view: &ConnectorQueryViewMaterialization,
     bindings: &QueryTableBindingStore,
     context: ConnectorRequestContext,
+    io: Option<&MvRefreshPreparationIo>,
     accept_storage: impl FnOnce(&novarocks_connector_types::ConnectorTableObjectId) -> bool,
 ) -> Result<Option<MvStorageReadCandidate>, SqlCompileError> {
     let Some(public) = &view.current else {
@@ -222,11 +305,7 @@ pub async fn observe_mv_storage_candidate_in_query(
         .entry(key)
         .or_default()
         .clone();
-    let Some(pinned) = pinned
-        .get_or_init(|| observe_original_storage(view, context.clone(), None))
-        .await
-        .clone()?
-    else {
+    let Some(pinned) = pinned.lock().await.observe(view, &context, io).await? else {
         return Ok(None);
     };
     // A replacement is already authoritative here, even if the replacement's
@@ -258,7 +337,8 @@ async fn observe_original_storage(
     };
     Ok(Some(MvObservedStorageForRead {
         original: *original,
-        documents: *documents,
+        authorized: None,
+        documents: documents.into(),
     }))
 }
 
@@ -272,8 +352,8 @@ fn project_storage_candidate(
     };
     let MvObservedStorageForRead {
         original,
+        authorized,
         documents,
-        ..
     } = pinned;
     let planning = &view.planning_pin;
     let catalog = planning
@@ -289,8 +369,27 @@ fn project_storage_candidate(
             .map_err(connector_error)?;
     let observe =
         |snapshot| storage.project_keyed_snapshot(&original, snapshot, true, context.clone());
-    let current = resolve_current_view_documents_with_history(documents, catalog, public, observe)
-        .map_err(document_error)?;
+    let current =
+        resolve_current_view_documents_with_history((*documents).clone(), catalog, public, observe)
+            .map_err(document_error)?;
+    // A published scan can select an ancestor of the storage head. Binding
+    // Current above proves availability of the head, not of this ancestor.
+    if let Some(authorized) = authorized
+        && let Some(scan) = current.scan_snapshot
+        && Some(scan) != current.view.current_snapshot
+    {
+        let (available, _) = planning
+            .binding()
+            .metadata()
+            .observed_read_references(&authorized, &context)
+            .map_err(connector_error)?;
+        if available.snapshot_ids().binary_search(&scan).is_err() {
+            return Err(connector_error(ConnectorError::new(
+                novarocks_connector_types::ConnectorErrorKind::Unavailable,
+                "Materialized view snapshot is unavailable for the current reader",
+            )));
+        }
+    }
     Ok(Some(MvStorageReadCandidate {
         current,
         original,
@@ -450,7 +549,9 @@ impl MvStorageReadCandidate {
                 .map_err(SqlCompileError::Compilation)?;
             let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
                 &pin,
-                context.clone(),
+                bindings
+                    .context_for_binding(relation.binding(), &context)
+                    .map_err(SqlCompileError::Compilation)?,
             )
             .map_err(connector_error)?;
             let same_content = if unknown.iter().any(|u| u.occurrence_id == id) {
@@ -731,6 +832,7 @@ impl MvStorageReadCandidate {
             observations.insert(binding, nested);
         }
         Ok(QualifiedMvStorageRead {
+            subject: access_subject(&context),
             current: self.current,
             storage_table,
             public_table,
@@ -754,7 +856,7 @@ async fn source_window_relation(
     context: &ConnectorRequestContext,
 ) -> Result<novarocks_connector_api::connector::ConnectorMvSourceEvidence, SqlCompileError> {
     use super::persistence::mapping::{complete_source, source_observation};
-    let held = source_observation(bindings, metadata).await?;
+    let held = source_observation(bindings, metadata, context).await?;
     let connector = pin.binding().metadata();
     let evaluate = |original: &ConnectorTableMetadata| {
         connector

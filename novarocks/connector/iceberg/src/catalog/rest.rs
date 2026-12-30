@@ -52,6 +52,187 @@ pub(super) struct NovaRocksRestCatalog {
 }
 
 impl NovaRocksRestCatalog {
+    async fn list_namespaces_in(
+        &self,
+        bound: ConnectorListingPageSize,
+        context: &crate::rest_protocol::http::RequestContext,
+    ) -> Result<Vec<String>, ConnectorError> {
+        let mut collector = ConnectorListingCollector::new(bound)?;
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let page = self
+                .endpoints
+                .list_namespaces_page_in(collector.continuation_token(), bound.get(), context)
+                .await?;
+            preflight_rest_page(
+                &collector,
+                page.namespaces
+                    .iter()
+                    .flat_map(|ident| ident.as_ref().iter().map(String::as_str)),
+                page.next_page_token.as_deref(),
+                &seen,
+            )?;
+            let names = page
+                .namespaces
+                .iter()
+                .flat_map(|ident| ident.as_ref().iter().map(|name| name.to_owned()))
+                .collect();
+            accept_rest_page(&mut collector, names, page.next_page_token, &mut seen)?;
+            if collector.continuation_token().is_none() {
+                break;
+            }
+        }
+        Ok(super::delegate::sorted_unique(
+            collector
+                .finish()?
+                .into_iter()
+                .filter(|name| !name.starts_with('.'))
+                .collect(),
+        ))
+    }
+
+    async fn list_tables_in(
+        &self,
+        namespace: CatalogNamespaceName,
+        bound: ConnectorListingPageSize,
+        context: &crate::rest_protocol::http::RequestContext,
+    ) -> Result<Vec<String>, ConnectorError> {
+        let ident = super::delegate::namespace_ident(&namespace)?;
+        let mut collector = ConnectorListingCollector::new(bound)?;
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let page = self
+                .endpoints
+                .list_tables_page_in(&ident, collector.continuation_token(), bound.get(), context)
+                .await?;
+            // The SDK owns this response. Validate every borrowed name and the
+            // continuation before allocating any NovaRocks-owned page vector.
+            preflight_rest_page(
+                &collector,
+                page.identifiers.iter().map(|table| table.name.as_str()),
+                page.next_page_token.as_deref(),
+                &seen,
+            )?;
+            let mut identifiers = std::collections::HashSet::with_capacity(page.identifiers.len());
+            if page.identifiers.iter().any(|table| {
+                table.namespace() != &ident || !identifiers.insert(table.name.as_str())
+            }) {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::CorruptData,
+                    "Iceberg REST catalog returned a duplicate or out-of-scope table identifier",
+                ));
+            }
+            let names = page
+                .identifiers
+                .iter()
+                .map(|table| table.name.to_owned())
+                .collect();
+            accept_rest_page(&mut collector, names, page.next_page_token, &mut seen)?;
+            if collector.continuation_token().is_none() {
+                break;
+            }
+        }
+        Ok(super::delegate::sorted_unique(collector.finish()?))
+    }
+
+    async fn list_tables_page_in(
+        &self,
+        namespace: CatalogNamespaceName,
+        page_token: Option<Arc<str>>,
+        page_size: usize,
+        context: &crate::rest_protocol::http::RequestContext,
+    ) -> Result<CatalogTablePage, ConnectorError> {
+        let ident = super::delegate::namespace_ident(&namespace)?;
+        let page = self
+            .endpoints
+            .list_tables_page_in(&ident, page_token.as_deref(), page_size, context)
+            .await?;
+        // A server without pagination support may ignore pageSize and return
+        // a complete listing. A continuing oversized page still violates the
+        // page contract; a final complete response has no listing quota.
+        if page.identifiers.len() > page_size && page.next_page_token.is_some() {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::CorruptData,
+                format!(
+                    "connector listing refused: Iceberg REST catalog returned more tables than \
+                     the page_entries bound of {page_size}"
+                ),
+            ));
+        }
+        if page.next_page_token.as_deref() == Some("") {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::CorruptData,
+                "Iceberg REST catalog returned an empty continuation token",
+            ));
+        }
+
+        let mut seen = std::collections::HashSet::with_capacity(page.identifiers.len());
+        if page
+            .identifiers
+            .iter()
+            .any(|table| table.namespace() != &ident || !seen.insert(table.name.as_str()))
+        {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::CorruptData,
+                "Iceberg REST catalog returned a duplicate or out-of-scope table identifier",
+            ));
+        }
+        Ok(CatalogTablePage {
+            tables: page
+                .identifiers
+                .into_iter()
+                .map(|table| CatalogTableName::new(namespace.namespace.clone(), table.name))
+                .collect(),
+            next_page_token: page.next_page_token.map(Arc::from),
+        })
+    }
+
+    async fn list_views_in(
+        &self,
+        namespace: CatalogNamespaceName,
+        bound: ConnectorListingPageSize,
+        context: &crate::rest_protocol::http::RequestContext,
+    ) -> Result<Vec<String>, ConnectorError> {
+        let ident = super::delegate::namespace_ident(&namespace)?;
+        let mut collector = ConnectorListingCollector::new(bound)?;
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let page = self
+                .endpoints
+                .list_views_page_in(&ident, collector.continuation_token(), bound.get(), context)
+                .await?;
+            if page
+                .identifiers
+                .iter()
+                .any(|view| view.namespace() != &ident)
+            {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::CorruptData,
+                    "Iceberg REST catalog returned an out-of-scope view identifier",
+                ));
+            }
+            preflight_rest_page(
+                &collector,
+                page.identifiers.iter().map(|view| view.name.as_str()),
+                page.next_page_token.as_deref(),
+                &seen,
+            )?;
+            accept_rest_page(
+                &mut collector,
+                page.identifiers
+                    .iter()
+                    .map(|view| view.name.to_owned())
+                    .collect(),
+                page.next_page_token,
+                &mut seen,
+            )?;
+            if collector.continuation_token().is_none() {
+                break;
+            }
+        }
+        Ok(super::delegate::sorted_unique(collector.finish()?))
+    }
+
     pub(super) fn with_unique_location(mut self, unique: bool) -> Self {
         self.unique_location = unique;
         self
@@ -154,7 +335,13 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         )))?;
         let namespace = self
             .listing
-            .run(context, self.endpoints.load_namespace(&namespace))
+            .run(
+                context,
+                self.endpoints.load_namespace_in(
+                    &namespace,
+                    &crate::rest_protocol::http::RequestContext::from_connector(context),
+                ),
+            )
             .await
             .map_err(|error| {
                 if error.kind() == ConnectorErrorKind::NotFound {
@@ -359,7 +546,13 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             };
             let exists = self
                 .listing
-                .run(&preparation, self.namespace_exists(namespace.clone()))
+                .run(
+                    &preparation,
+                    self.endpoints.namespace_exists_in(
+                        &super::delegate::namespace_ident(&namespace.clone())?,
+                        &crate::rest_protocol::http::RequestContext::from_connector(&preparation),
+                    ),
+                )
                 .await?;
             if request.namespace_no_op(exists)? {
                 return Ok(super::publication_send::PreparedPublication::NoOp);
@@ -376,7 +569,13 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             let namespace = CatalogNamespaceName::new(Arc::clone(&table.namespace));
             if !self
                 .listing
-                .run(&preparation, self.namespace_exists(namespace))
+                .run(
+                    &preparation,
+                    self.endpoints.namespace_exists_in(
+                        &super::delegate::namespace_ident(&namespace)?,
+                        &crate::rest_protocol::http::RequestContext::from_connector(&preparation),
+                    ),
+                )
                 .await?
             {
                 return Err(ConnectorError::new(
@@ -396,7 +595,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
                 ),
             ));
         }
-        let prepared = crate::rest_protocol::mutation::prepared::PreparedRestMutation::prepare(
+        let mut prepared = crate::rest_protocol::mutation::prepared::PreparedRestMutation::prepare(
             Arc::clone(&self.endpoints),
             route,
             &descriptor,
@@ -404,11 +603,23 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             &preparation,
             expectation,
             request.keep_document,
-            request
-                .stage_create
-                .then_some(crate::rest_protocol::endpoints::VENDED_CREDENTIALS),
         )
         .await?;
+        if self.endpoints.owner().has_deployed_oauth()
+            && (request.stage_create
+                || matches!(
+                    request.operation,
+                    CatalogOperation::CreateTable(CatalogCreateIntent::EmptyTable)
+                        | CatalogOperation::CreateView
+                ))
+            && let CatalogAdmissionTarget::Table(table) = &request.target
+        {
+            prepared.created_object(
+                self.endpoints.clone(),
+                super::delegate::table_ident(table)?,
+                request.operation == CatalogOperation::CreateView,
+            );
+        }
         if request.stage_create && self.endpoints.is_vended() {
             let binding = self.endpoints.established_binding().ok_or_else(|| {
                 ConnectorError::new(
@@ -591,7 +802,6 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             &preparation,
             expect,
             false,
-            None,
         )
         .await?;
         Ok(super::publication_send::PreparedPublication::Mutation {
@@ -634,38 +844,11 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         &self,
         bound: ConnectorListingPageSize,
     ) -> Result<Vec<String>, ConnectorError> {
-        let mut collector = ConnectorListingCollector::new(bound)?;
-        let mut seen = std::collections::HashSet::new();
-        loop {
-            let page = self
-                .endpoints
-                .list_namespaces_page(collector.continuation_token(), bound.get())
-                .await?;
-            preflight_rest_page(
-                &collector,
-                page.namespaces
-                    .iter()
-                    .flat_map(|ident| ident.as_ref().iter().map(String::as_str)),
-                page.next_page_token.as_deref(),
-                &seen,
-            )?;
-            let names = page
-                .namespaces
-                .iter()
-                .flat_map(|ident| ident.as_ref().iter().map(|name| name.to_owned()))
-                .collect();
-            accept_rest_page(&mut collector, names, page.next_page_token, &mut seen)?;
-            if collector.continuation_token().is_none() {
-                break;
-            }
-        }
-        Ok(super::delegate::sorted_unique(
-            collector
-                .finish()?
-                .into_iter()
-                .filter(|name| !name.starts_with('.'))
-                .collect(),
-        ))
+        self.list_namespaces_in(
+            bound,
+            &crate::rest_protocol::http::RequestContext::for_read(),
+        )
+        .await
     }
 
     async fn list_namespaces_for_read(
@@ -679,7 +862,15 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
                 "external catalog listing requires an admitted request context",
             )
         })?;
-        self.listing.run(context, self.list_namespaces(bound)).await
+        self.listing
+            .run(
+                context,
+                self.list_namespaces_in(
+                    bound,
+                    &crate::rest_protocol::http::RequestContext::from_connector(context),
+                ),
+            )
+            .await
     }
 
     async fn list_tables_for_read(
@@ -695,7 +886,14 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             )
         })?;
         self.listing
-            .run(context, self.list_tables(namespace, bound))
+            .run(
+                context,
+                self.list_tables_in(
+                    namespace,
+                    bound,
+                    &crate::rest_protocol::http::RequestContext::from_connector(context),
+                ),
+            )
             .await
     }
 
@@ -706,7 +904,14 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         bound: ConnectorListingPageSize,
     ) -> Result<Vec<String>, ConnectorError> {
         self.listing
-            .run(&context, self.list_views(namespace, bound))
+            .run(
+                &context,
+                self.list_views_in(
+                    namespace,
+                    bound,
+                    &crate::rest_protocol::http::RequestContext::from_connector(&context),
+                ),
+            )
             .await
     }
 
@@ -775,42 +980,12 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         namespace: CatalogNamespaceName,
         bound: ConnectorListingPageSize,
     ) -> Result<Vec<String>, ConnectorError> {
-        let ident = super::delegate::namespace_ident(&namespace)?;
-        let mut collector = ConnectorListingCollector::new(bound)?;
-        let mut seen = std::collections::HashSet::new();
-        loop {
-            let page = self
-                .endpoints
-                .list_tables_page(&ident, collector.continuation_token(), bound.get())
-                .await?;
-            // The SDK owns this response. Validate every borrowed name and the
-            // continuation before allocating any NovaRocks-owned page vector.
-            preflight_rest_page(
-                &collector,
-                page.identifiers.iter().map(|table| table.name.as_str()),
-                page.next_page_token.as_deref(),
-                &seen,
-            )?;
-            let mut identifiers = std::collections::HashSet::with_capacity(page.identifiers.len());
-            if page.identifiers.iter().any(|table| {
-                table.namespace() != &ident || !identifiers.insert(table.name.as_str())
-            }) {
-                return Err(ConnectorError::new(
-                    ConnectorErrorKind::CorruptData,
-                    "Iceberg REST catalog returned a duplicate or out-of-scope table identifier",
-                ));
-            }
-            let names = page
-                .identifiers
-                .iter()
-                .map(|table| table.name.to_owned())
-                .collect();
-            accept_rest_page(&mut collector, names, page.next_page_token, &mut seen)?;
-            if collector.continuation_token().is_none() {
-                break;
-            }
-        }
-        Ok(super::delegate::sorted_unique(collector.finish()?))
+        self.list_tables_in(
+            namespace,
+            bound,
+            &crate::rest_protocol::http::RequestContext::for_read(),
+        )
+        .await
     }
 
     async fn list_tables_page(
@@ -819,49 +994,13 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         page_token: Option<Arc<str>>,
         page_size: usize,
     ) -> Result<CatalogTablePage, ConnectorError> {
-        let ident = super::delegate::namespace_ident(&namespace)?;
-        let page = self
-            .endpoints
-            .list_tables_page(&ident, page_token.as_deref(), page_size)
-            .await?;
-        // A server without pagination support may ignore pageSize and return
-        // a complete listing. A continuing oversized page still violates the
-        // page contract; a final complete response has no listing quota.
-        if page.identifiers.len() > page_size && page.next_page_token.is_some() {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::CorruptData,
-                format!(
-                    "connector listing refused: Iceberg REST catalog returned more tables than \
-                     the page_entries bound of {page_size}"
-                ),
-            ));
-        }
-        if page.next_page_token.as_deref() == Some("") {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::CorruptData,
-                "Iceberg REST catalog returned an empty continuation token",
-            ));
-        }
-
-        let mut seen = std::collections::HashSet::with_capacity(page.identifiers.len());
-        if page
-            .identifiers
-            .iter()
-            .any(|table| table.namespace() != &ident || !seen.insert(table.name.as_str()))
-        {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::CorruptData,
-                "Iceberg REST catalog returned a duplicate or out-of-scope table identifier",
-            ));
-        }
-        Ok(CatalogTablePage {
-            tables: page
-                .identifiers
-                .into_iter()
-                .map(|table| CatalogTableName::new(namespace.namespace.clone(), table.name))
-                .collect(),
-            next_page_token: page.next_page_token.map(Arc::from),
-        })
+        self.list_tables_page_in(
+            namespace,
+            page_token,
+            page_size,
+            &crate::rest_protocol::http::RequestContext::for_read(),
+        )
+        .await
     }
 
     async fn list_tables_page_for_request(
@@ -874,7 +1013,12 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         self.listing
             .run(
                 &context,
-                self.list_tables_page(namespace, page_token, page_size),
+                self.list_tables_page_in(
+                    namespace,
+                    page_token,
+                    page_size,
+                    &crate::rest_protocol::http::RequestContext::from_connector(&context),
+                ),
             )
             .await
     }
@@ -898,7 +1042,16 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
                 "Table existence requires an admitted request context",
             )
         })?;
-        let exists = self.listing.run(context, self.table_exists(table)).await?;
+        let exists = self
+            .listing
+            .run(
+                context,
+                self.endpoints.table_exists_in(
+                    &super::delegate::table_ident(&table)?,
+                    &crate::rest_protocol::http::RequestContext::from_connector(context),
+                ),
+            )
+            .await?;
         context.check_active()?;
         Ok(exists)
     }
@@ -1055,6 +1208,38 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         super::CatalogCommitBase::from_table(frozen.materialize(file_io)?)
     }
 
+    async fn load_commit_base_for_request(
+        &self,
+        table: CatalogTableName,
+        file_io: crate::iceberg::io::FileIO,
+        snapshots: super::SnapshotLoading,
+        binding: crate::access_binding::IcebergReadBinding,
+    ) -> crate::iceberg::Result<super::CatalogCommitBase> {
+        let ident = super::delegate::table_ident(&table).map_err(|error| {
+            crate::iceberg::Error::new(crate::iceberg::ErrorKind::DataInvalid, error.to_string())
+                .with_source(error)
+        })?;
+        let frozen = self
+            .endpoints
+            .reload_commit_base(
+                &ident,
+                self.access_delegation == RestAccessDelegationMode::Vended,
+                snapshots,
+                &crate::rest_protocol::http::RequestContext::for_binding(binding.request_context()),
+            )
+            .await
+            .map_err(|error| {
+                let kind = match error.kind() {
+                    ConnectorErrorKind::NotFound => crate::iceberg::ErrorKind::TableNotFound,
+                    _ => crate::iceberg::ErrorKind::Unexpected,
+                };
+                crate::iceberg::Error::new(kind, error.message().to_string())
+            })?;
+        // This reload consumes metadata only. The already-admitted operation
+        // retains its exact resolver and renews credentials through its owner.
+        super::CatalogCommitBase::from_table(frozen.materialize(file_io)?)
+    }
+
     async fn view_exists_for_request(
         &self,
         view: CatalogTableName,
@@ -1062,7 +1247,16 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
     ) -> Result<bool, ConnectorError> {
         use novarocks_connector_api::connector::ConnectorOperationControl;
         context.check_active()?;
-        let result = self.listing.run(&context, self.view_exists(view)).await?;
+        let result = self
+            .listing
+            .run(
+                &context,
+                self.endpoints.view_exists_in(
+                    &super::delegate::table_ident(&view)?,
+                    &crate::rest_protocol::http::RequestContext::from_connector(&context),
+                ),
+            )
+            .await?;
         context.check_active()?;
         Ok(result)
     }
@@ -1076,7 +1270,13 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         context.check_active()?;
         let result = self
             .listing
-            .run(&context, self.load_view_document(view))
+            .run(
+                &context,
+                self.endpoints.load_view_document_in(
+                    &super::delegate::table_ident(&view)?,
+                    &crate::rest_protocol::http::RequestContext::from_connector(&context),
+                ),
+            )
             .await?;
         context.check_active()?;
         Ok(result)
@@ -1096,44 +1296,12 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         namespace: CatalogNamespaceName,
         bound: ConnectorListingPageSize,
     ) -> Result<Vec<String>, ConnectorError> {
-        let ident = super::delegate::namespace_ident(&namespace)?;
-        let mut collector = ConnectorListingCollector::new(bound)?;
-        let mut seen = std::collections::HashSet::new();
-        loop {
-            let page = self
-                .endpoints
-                .list_views_page(&ident, collector.continuation_token(), bound.get())
-                .await?;
-            if page
-                .identifiers
-                .iter()
-                .any(|view| view.namespace() != &ident)
-            {
-                return Err(ConnectorError::new(
-                    ConnectorErrorKind::CorruptData,
-                    "Iceberg REST catalog returned an out-of-scope view identifier",
-                ));
-            }
-            preflight_rest_page(
-                &collector,
-                page.identifiers.iter().map(|view| view.name.as_str()),
-                page.next_page_token.as_deref(),
-                &seen,
-            )?;
-            accept_rest_page(
-                &mut collector,
-                page.identifiers
-                    .iter()
-                    .map(|view| view.name.to_owned())
-                    .collect(),
-                page.next_page_token,
-                &mut seen,
-            )?;
-            if collector.continuation_token().is_none() {
-                break;
-            }
-        }
-        Ok(super::delegate::sorted_unique(collector.finish()?))
+        self.list_views_in(
+            namespace,
+            bound,
+            &crate::rest_protocol::http::RequestContext::for_read(),
+        )
+        .await
     }
 
     async fn load_view_document(
@@ -1156,7 +1324,17 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
                 "Table load requires an admitted request context",
             )
         })?;
-        let loaded = self.listing.run(context, self.load_table(table)).await?;
+        let loaded = self
+            .listing
+            .run(
+                context,
+                self.load_table_for_read_with_snapshots(
+                    table,
+                    binding.clone(),
+                    super::SnapshotLoading::All,
+                ),
+            )
+            .await?;
         context.check_active()?;
         Ok(loaded)
     }
@@ -1193,7 +1371,7 @@ mod tests {
     //! without declared HEAD endpoints or a StorageFactory. Expected NoOp facts
     //! come from create/drop policy; any FileIO materialization would fail.
     //! They share the listener isolation/exit owner and connector test cadence
-    //! above. Existence is a status-only GET without the delegation header.
+    //! above. A status-only GET still carries the catalog delegation header.
     use std::collections::HashMap;
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -1919,12 +2097,9 @@ mod tests {
                 request.starts_with("GET "),
                 "unexpected mutation: {request}"
             );
-            // Existence never asks the server to vend credentials (L27).
-            assert!(
-                !request
-                    .to_ascii_lowercase()
-                    .contains("x-iceberg-access-delegation")
-            );
+            assert!(request.lines().any(|line| {
+                line.eq_ignore_ascii_case("x-iceberg-access-delegation: vended-credentials")
+            }));
             if request.starts_with("GET /v1/namespaces/db/tables/present ") {
                 (200, response.clone())
             } else {
@@ -2757,7 +2932,10 @@ impl super::publication_send::PreparedCatalogSend for PreparedRestCatalogPublica
         // Moving already-read response data is infallible and performs no
         // materialization. Only the journal will record the conclusion.
         self.document.retain(result.document);
-        super::publication_send::CatalogSendCompletion::evidence(evidence)
+        super::publication_send::CatalogSendCompletion {
+            evidence,
+            finalization: result.finalization,
+        }
     }
 }
 #[async_trait]

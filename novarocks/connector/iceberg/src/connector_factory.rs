@@ -175,7 +175,9 @@ impl IcebergConnectorFactory {
                 Some(access) => IcebergMetadataContext::try_new_with_deployment_rest_access(
                     state,
                     resources,
-                    access.clone(),
+                    access
+                        .clone()
+                        .with_catalog_name(request.catalog_name().as_str()),
                     control.cloned(),
                 ),
                 None => IcebergMetadataContext::try_new_with_rest_access_delegation_and_control(

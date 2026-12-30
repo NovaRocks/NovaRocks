@@ -97,6 +97,7 @@ impl RelationPolicyFacts {
 
 #[derive(Clone, Debug)]
 pub(crate) struct BoundPolicy {
+    pub catalog_subject: CheckSubject,
     pub expression: ast::Expr,
     pub context: CheckContext,
     pub column: Option<String>,
@@ -306,7 +307,10 @@ impl CatalogCompletionState {
                     }
                     Some(CatalogEntry::View(view)) => {
                         relation = view.identity.clone();
-                        owner = context.subject.for_view(view, &catalog)?;
+                        owner = context
+                            .subject
+                            .for_view(view, &catalog)?
+                            .zip(key.subject.for_view(view, &catalog)?);
                         view.columns.iter().map(|c| c.name.to_string()).collect()
                     }
                     Some(CatalogEntry::SystemTable(Ok(declaration))) => {
@@ -333,7 +337,8 @@ impl CatalogCompletionState {
                             },
                         },
                     )
-                    .map_err(|e| SqlCompileError::InvalidRequest(e.to_string()))?;
+                    .map_err(|e| SqlCompileError::InvalidRequest(e.to_string()))?
+                    .with_subject(key.subject.clone());
                     need.policy = Some(Box::new(RelationPolicyRequest {
                         relation,
                         columns,
@@ -358,8 +363,10 @@ impl CatalogCompletionState {
                     continue;
                 }
                 let id = push(relation.clone(), columns, parent.clone())?;
-                if let Some(subject) = owner
-                    && let Some(children) = self.view_references.get(&relation)
+                if let Some((subject, catalog_subject)) = owner
+                    && let Some(children) = self
+                        .view_references
+                        .get(&(relation.clone(), catalog_subject))
                 {
                     let mut cursor = &parent;
                     while let PolicyParent::View(previous) = cursor {
@@ -487,9 +494,12 @@ impl CatalogCompletionState {
                 let expression = novarocks_sql_parser::parser::parse_expression(&policy.sql)
                     .map_err(|e| invalid(&e.to_string()))?;
                 let mut context = request.context.clone();
-                if let Some(subject) = &policy.subject {
+                let catalog_subject = if let Some(subject) = &policy.subject {
                     context.subject = CheckSubject::Explicit(subject.clone());
-                }
+                    context.subject.clone()
+                } else {
+                    fact.subject().clone()
+                };
                 let parent = PolicyParent::Expression(id, expressions.len());
                 let mut collector = CatalogNeedCollector::new(
                     Some(&request.relation.catalog),
@@ -499,6 +509,7 @@ impl CatalogCompletionState {
                 )
                 .observed(control)?;
                 collector.exact_catalog = true;
+                collector.subject = catalog_subject.clone();
                 collector.qualifications = Some(&self.qualifications);
                 collector.keys = std::mem::take(&mut self.keys);
                 collector.collect_expr(&expression, &CteScope::default())?;
@@ -516,6 +527,7 @@ impl CatalogCompletionState {
                 self.next_need_ordinal = next;
                 needs.extend(new);
                 expressions.push(BoundPolicy {
+                    catalog_subject,
                     references,
                     expression,
                     context,

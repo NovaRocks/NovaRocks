@@ -244,8 +244,8 @@
 | `iceberg.rest-catalog.prefix` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Initial REST catalog prefix |
 | `iceberg.rest-catalog.security` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Select the role-local REST authentication scheme |
 | `iceberg.rest-catalog.server-assigned-table-location-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
-| `iceberg.rest-catalog.session` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | REST session mode supports NONE |
-| `iceberg.rest-catalog.session-timeout` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
+| `iceberg.rest-catalog.session` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Select shared or per-user REST catalog sessions |
+| `iceberg.rest-catalog.session-timeout` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Duration to keep an idle REST authentication session in cache |
 | `iceberg.rest-catalog.sigv4-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `iceberg.rest-catalog.snapshot-loading-mode` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
 | `iceberg.rest-catalog.socket-timeout` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |

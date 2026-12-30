@@ -71,9 +71,17 @@ REST 初始路径前缀，核对服务端期望的表路由，避免将桶路径
 
 <!-- doc:config catalog/*.properties -->
 
-REST 会话模式。目录访问身份取各进程的部署，不能在此启用按终端用户切换身份。
+`NONE` 使用角色本地的服务身份。`USER` 配合 `OAUTH2` 按当前引用的用户取得授权。定义者视图按定义者访问基表。当前 `USER` 需要静态存储配置。参见[按用户访问 REST 目录](../connectors/iceberg/catalog.md#按用户访问-rest-目录)。
 
-`catalog/*.properties` · FE、BE · 仅 NONE · 默认值为 `NONE`。示例为 `iceberg.rest-catalog.session=NONE`。
+`catalog/*.properties` · FE、BE · NONE、USER · 默认值为 `NONE`。示例为 `iceberg.rest-catalog.session=USER`。
+
+### `iceberg.rest-catalog.session-timeout`
+
+<!-- doc:config catalog/*.properties -->
+
+从上次访问开始计算认证会话的空闲时间。设为 `0ms` 时不复用缓存。延长空闲时间不会延长授权服务签发的令牌有效期。
+
+`catalog/*.properties` · FE、BE · 非负时长 · 默认值为 `1h`。示例为 `iceberg.rest-catalog.session-timeout=30m`。
 
 ### `iceberg.security`
 
@@ -263,15 +271,15 @@ OAuth2 已发放令牌。直接使用固定令牌时按[认证示例](../connect
 
 <!-- doc:config catalog/*.properties -->
 
-OAuth2 的服务端点。单独设置时确认目录和令牌服务的信任边界，不能将访问令牌放入地址。
+OAuth2 的令牌端点。相对地址追加到目录 URI 的路径后。单独设置时确认目录和令牌服务的信任边界，不能将访问令牌放入地址。
 
-`catalog/*.properties` · FE、BE · 令牌服务地址 · 没有默认值。示例为 `iceberg.rest-catalog.oauth2.server-uri=https://auth.example/token`。
+`catalog/*.properties` · FE、BE · 令牌服务地址 · 未指定时使用目录下的 `v1/oauth/tokens`。示例为 `iceberg.rest-catalog.oauth2.server-uri=https://auth.example/token`。
 
 ### `iceberg.rest-catalog.oauth2.scope`
 
 <!-- doc:config catalog/*.properties -->
 
-OAuth2 请求的 scope，按服务端允许的范围填写。认证成功但访问受限时核对令牌授予范围。
+OAuth2 请求的 scope，按服务端允许的范围填写。不能与 `iceberg.rest-catalog.oauth2.token` 同时设置。认证成功但访问受限时核对令牌授予范围。
 
 `catalog/*.properties` · FE、BE · 授权范围文本 · 没有默认值。示例为 `iceberg.rest-catalog.oauth2.scope=catalog`。
 
@@ -287,7 +295,7 @@ OAuth2 请求的 scope，按服务端允许的范围填写。认证成功但访�
 
 <!-- doc:config catalog/*.properties -->
 
-是否允许 OAuth2 令牌交换。服务不提供相应流程时核对此项和令牌来源。
+控制续期时是否允许交换令牌。即使关闭，使用 `USER` 和 `OAUTH2` 时仍需完成首次用户令牌交换。
 
 `catalog/*.properties` · FE、BE · 布尔 · 默认值为 `true`。示例为 `iceberg.rest-catalog.oauth2.token-exchange-enabled=false`。
 
@@ -303,7 +311,7 @@ OAuth2 请求的 scope，按服务端允许的范围填写。认证成功但访�
 
 <!-- doc:config catalog/*.properties -->
 
-请求 REST 下发短期存储凭据。与显式静态 S3 和 ECS 角色设置冲突。应检查实际访问对象的 BE 获得并能续用凭据。
+请求 REST 下发短期存储凭据。当前要求 `iceberg.rest-catalog.session=NONE`。与显式静态 S3 和 ECS 角色设置冲突。应检查实际访问对象的 BE 获得并能续用凭据。
 
 `catalog/*.properties` · FE、BE · 布尔 · 默认值为 `false`。示例为 `iceberg.rest-catalog.vended-credentials-enabled=true`。
 

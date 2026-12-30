@@ -235,6 +235,105 @@ fn cache_manager_memory_cannot_satisfy_a_catalog_request_for_disk() {
 }
 
 #[test]
+fn rest_sessions_are_public_catalog_settings_with_role_local_authentication() {
+    use novarocks_iceberg::catalog_config::IcebergRestSession;
+    use novarocks_server_process::deployment_config::{
+        PreparedCatalogDeployment, PreparedRoleCatalog, RoleIcebergCatalog,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let read = |role, options: &str| {
+        let etc = temp.path().join(role);
+        let data = etc.join("data");
+        write_role(&etc, &data, role, "", "");
+        fs::create_dir_all(etc.join("catalog")).unwrap();
+        fs::write(
+            etc.join("catalog/orders.properties"),
+            format!("{REST_DEFINITION}{options}"),
+        )
+        .unwrap();
+        let config = match resolve_role(role, &etc).unwrap() {
+            ResolvedServerLaunch::Fe(role) | ResolvedServerLaunch::Be(role) => role.config,
+            _ => panic!("expected one role"),
+        };
+        let PreparedCatalogDeployment::Static(entries) =
+            config.require_prepared_catalogs().unwrap()
+        else {
+            panic!("expected static catalogs")
+        };
+        let Some(PreparedRoleCatalog::Iceberg(entry)) = entries.values().next() else {
+            panic!("expected an Iceberg catalog")
+        };
+        let RoleIcebergCatalog::Rest(rest) = &entry.catalog else {
+            panic!("expected REST")
+        };
+        (entry.handle.clone(), rest.access.clone())
+    };
+
+    for auth in [
+        "",
+        "iceberg.rest-catalog.security=OAUTH2\niceberg.rest-catalog.oauth2.token=local-token\n",
+    ] {
+        let (default_handle, defaults) = read("fe", auth);
+        assert_eq!(defaults.session(), IcebergRestSession::None);
+        assert_eq!(defaults.session_timeout_ms(), 3_600_000);
+        assert_eq!(defaults.oauth2().is_some(), !auth.is_empty());
+        let explicit = format!(
+            "{auth}iceberg.rest-catalog.session=none\niceberg.rest-catalog.session-timeout=60m\n"
+        );
+        assert_eq!(default_handle, read("be", &explicit).0);
+        let user = format!("{auth}iceberg.rest-catalog.session=uSeR\n");
+        let (user_handle, _) = read("fe", &user);
+        assert_ne!(default_handle, user_handle);
+        let zero = format!("{user}iceberg.rest-catalog.session-timeout=0ms\n");
+        let (fe_handle, fe) = read("fe", &zero);
+        let (be_handle, be) = read("be", &zero);
+        assert_ne!(user_handle, fe_handle);
+        assert_eq!(fe_handle, be_handle);
+        assert_eq!(fe.session(), IcebergRestSession::User);
+        assert_eq!(be.session(), IcebergRestSession::User);
+        assert_eq!(fe.session_timeout_ms(), 0);
+        assert_eq!(be.session_timeout_ms(), 0);
+        assert_eq!(fe.oauth2().is_some(), !auth.is_empty());
+        assert!(be.oauth2().is_none());
+    }
+}
+
+#[test]
+fn rest_session_preflight_reports_the_offending_property_before_role_start() {
+    let temp = tempfile::tempdir().unwrap();
+    for role in ["fe", "be"] {
+        let etc = temp.path().join(role);
+        let data = etc.join("data");
+        write_role(&etc, &data, role, "", "");
+        fs::create_dir(etc.join("catalog")).unwrap();
+        for (setting, key) in [
+            ("session=unknown\n", "session"),
+            ("session-timeout=-1ms\n", "session-timeout"),
+            ("session-timeout=1day\n", "session-timeout"),
+            (
+                "session=USER\niceberg.rest-catalog.vended-credentials-enabled=true\nfs.s3.enabled=true\n",
+                "session",
+            ),
+        ] {
+            fs::write(
+                etc.join("catalog/orders.properties"),
+                format!("{REST_DEFINITION}iceberg.rest-catalog.{setting}"),
+            )
+            .unwrap();
+            let error = resolve_role(role, &etc).err().expect("invalid session");
+            let diagnostic = format!("{error:#}");
+            assert!(diagnostic.contains("orders.properties:4"), "{diagnostic}");
+            assert!(
+                diagnostic.contains(&format!("iceberg.rest-catalog.{key}")),
+                "{diagnostic}"
+            );
+            assert!(!data.exists());
+        }
+    }
+}
+
+#[test]
 fn cache_manager_zero_ttl_disk_satisfies_both_roles_without_affecting_catalog_identity() {
     let temp = tempfile::tempdir().unwrap();
     let mut manifests = Vec::new();

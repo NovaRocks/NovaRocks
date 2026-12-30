@@ -299,6 +299,17 @@ impl RestEndpoints {
         self.storage_factory.is_none()
     }
 
+    pub(crate) fn request_headers(&self, binding: &SessionBinding) -> reqwest::header::HeaderMap {
+        let mut headers = binding.request_headers();
+        if self.is_vended() {
+            headers.insert(
+                super::binding::X_ICEBERG_ACCESS_DELEGATION,
+                VENDED_CREDENTIALS,
+            );
+        }
+        headers
+    }
+
     /// A FileIO from the static generation's storage factory, or `None` in
     /// the vended mode.
     pub(crate) fn static_file_io(&self) -> Option<crate::iceberg::io::FileIO> {
@@ -365,15 +376,19 @@ impl RestEndpoints {
     }
 
     /// One page of namespaces. `parent` is never sent (L27).
-    pub(crate) async fn list_namespaces_page(
+    pub(crate) async fn list_namespaces_page_in(
         &self,
         page_token: Option<&str>,
         page_size: usize,
+        context: &RequestContext,
     ) -> Result<ListNamespaceResponse, ConnectorError> {
         const OPERATION: &str = "list namespaces";
-        let binding = self.binding().await?;
+        let binding = self.binding_in(context).await?;
         let url = page_url(binding.namespaces_url(), page_token, page_size, OPERATION)?;
-        match self.get(OPERATION, &binding, url, None, &[200]).await? {
+        match self
+            .get_in(OPERATION, &binding, url, &[200], context)
+            .await?
+        {
             Answer::Success { body, .. } => decode_document(OPERATION, body).await,
             Answer::Status(code) => Err(status_error(OPERATION, code)),
         }
@@ -397,7 +412,7 @@ impl RestEndpoints {
             url
         };
         match self
-            .get_in(OPERATION, &binding, url, None, &[200], context)
+            .get_in(OPERATION, &binding, url, &[200], context)
             .await?
         {
             Answer::Success { body, .. } => decode_document(OPERATION, body).await,
@@ -407,35 +422,40 @@ impl RestEndpoints {
     }
 
     /// One page of tables in `namespace`.
-    pub(crate) async fn list_tables_page(
+    pub(crate) async fn list_tables_page_in(
         &self,
         namespace: &NamespaceIdent,
         page_token: Option<&str>,
         page_size: usize,
+        context: &RequestContext,
     ) -> Result<ListTablesResponse, ConnectorError> {
         const OPERATION: &str = "list tables";
-        let binding = self.binding().await?;
+        let binding = self.binding_in(context).await?;
         let url = page_url(
             binding.tables_url(namespace)?,
             page_token,
             page_size,
             OPERATION,
         )?;
-        match self.get(OPERATION, &binding, url, None, &[200]).await? {
+        match self
+            .get_in(OPERATION, &binding, url, &[200], context)
+            .await?
+        {
             Answer::Success { body, .. } => decode_document(OPERATION, body).await,
             Answer::Status(code) => Err(status_error(OPERATION, code)),
         }
     }
 
     /// One page of views in `namespace`; a missing namespace is `NotFound`.
-    pub(crate) async fn list_views_page(
+    pub(crate) async fn list_views_page_in(
         &self,
         namespace: &NamespaceIdent,
         page_token: Option<&str>,
         page_size: usize,
+        context: &RequestContext,
     ) -> Result<ListTablesResponse, ConnectorError> {
         const OPERATION: &str = "list views";
-        let binding = self.binding().await?;
+        let binding = self.binding_in(context).await?;
         self.require_view_endpoint(&binding, LIST_VIEWS)?;
         let url = page_url(
             binding.views_url(namespace)?,
@@ -443,7 +463,10 @@ impl RestEndpoints {
             page_size,
             OPERATION,
         )?;
-        match self.get(OPERATION, &binding, url, None, &[200]).await? {
+        match self
+            .get_in(OPERATION, &binding, url, &[200], context)
+            .await?
+        {
             Answer::Success { body, .. } => decode_document(OPERATION, body).await,
             Answer::Status(404) => Err(not_found(OPERATION)),
             Answer::Status(code) => Err(view_status_error(OPERATION, code)),
@@ -494,7 +517,7 @@ impl RestEndpoints {
         };
         let url = listing_url(collection, mode, page_size, operation)?;
         match self
-            .get_in(operation, &binding, url, None, &[200], context)
+            .get_in(operation, &binding, url, &[200], context)
             .await?
         {
             Answer::Success { body, .. } => read_document_bytes(operation, body).await,
@@ -559,7 +582,7 @@ impl RestEndpoints {
         };
         let url = listing_url(collection, mode, page_size, operation)?;
         match self
-            .get_in(operation, &binding, url, None, &[200], context)
+            .get_in(operation, &binding, url, &[200], context)
             .await?
         {
             Answer::Success { body, .. } => decode_document(operation, body).await,
@@ -580,15 +603,20 @@ impl RestEndpoints {
         if delegated {
             self.authorize_credential_destination(&url)?;
         }
-        let mut headers = binding.request_headers(delegated.then_some(VENDED_CREDENTIALS));
-        self.owner
-            .authorize_in(&mut headers, context)
-            .await
-            .map_err(|failure| {
-                failure.into_connector(|_| {
-                    unavailable("Iceberg REST load table failed: no catalog token".into())
-                })
-            })?;
+        let mut headers = self.request_headers(binding);
+        // Supplemental metadata (including refs followed by all snapshots)
+        // belongs to the same table operation as the original load. Fresh
+        // operations and post-publication observations have a new scope.
+        let operation = self.object_session(context, table, false);
+        match &operation {
+            Some(session) => session.authorize(&self.owner, context, &mut headers).await,
+            None => self.owner.authorize_in(&mut headers, context).await,
+        }
+        .map_err(|failure| {
+            failure.into_connector(|_| {
+                unavailable("Iceberg REST load table failed: no catalog token".into())
+            })
+        })?;
         let (stage, body) = self
             .owner
             .http()
@@ -603,6 +631,10 @@ impl RestEndpoints {
                 let bytes = body.read_to_end().await.map_err(table_body_failure)?;
                 let response: LoadTableResult = decode_document_bytes(OPERATION, &bytes, true)
                     .map_err(TableLoadError::Target)?;
+                if operation.is_none() {
+                    self.bind_object(context, table, false, &response.config)
+                        .await?;
+                }
                 Ok(FrozenLoadTable::from_response(
                     table.clone(),
                     response,
@@ -686,6 +718,19 @@ impl RestEndpoints {
         .await
     }
 
+    pub(crate) async fn reload_commit_base(
+        &self,
+        table: &TableIdent,
+        delegated: bool,
+        snapshots: crate::catalog::SnapshotLoading,
+        context: &RequestContext,
+    ) -> Result<FrozenLoadTable, ConnectorError> {
+        let (frozen, _) = self
+            .load_table_with_snapshots_in(table, delegated, snapshots, context)
+            .await?;
+        Ok(frozen)
+    }
+
     /// Namespace existence is a catalog fact and never requests storage authority.
     pub(crate) async fn namespace_exists(
         &self,
@@ -706,7 +751,6 @@ impl RestEndpoints {
                 &binding,
                 Method::HEAD,
                 binding.namespace_url(namespace)?,
-                None,
                 &[200, 204],
             )
             .await?
@@ -727,18 +771,10 @@ impl RestEndpoints {
         let url = binding.namespace_url(namespace)?;
         let head = binding.namespace_head_advertised();
         let answer = if head {
-            self.send_in(
-                OPERATION,
-                &binding,
-                Method::HEAD,
-                url,
-                None,
-                &[200, 204],
-                context,
-            )
-            .await?
+            self.send_in(OPERATION, &binding, Method::HEAD, url, &[200, 204], context)
+                .await?
         } else {
-            self.get_in(OPERATION, &binding, url, None, &[200], context)
+            self.get_in(OPERATION, &binding, url, &[200], context)
                 .await?
         };
         match answer {
@@ -757,15 +793,23 @@ impl RestEndpoints {
         &self,
         namespace: &NamespaceIdent,
     ) -> Result<crate::iceberg::Namespace, ConnectorError> {
+        self.load_namespace_in(namespace, &RequestContext::for_read())
+            .await
+    }
+    pub(crate) async fn load_namespace_in(
+        &self,
+        namespace: &NamespaceIdent,
+        context: &RequestContext,
+    ) -> Result<crate::iceberg::Namespace, ConnectorError> {
         const OPERATION: &str = "load namespace";
-        let binding = self.binding().await?;
+        let binding = self.binding_in(context).await?;
         match self
-            .get(
+            .get_in(
                 OPERATION,
                 &binding,
                 binding.namespace_url(namespace)?,
-                None,
                 &[200],
+                context,
             )
             .await?
         {
@@ -778,25 +822,32 @@ impl RestEndpoints {
     }
 
     /// Whether `table` exists, in both access-delegation modes (L27): `HEAD`
-    /// when the server advertised it, otherwise a `GET` without the
-    /// delegation header. Only the status is consulted; no body is read and
+    /// when the server advertised it, otherwise a `GET`. Only the status is consulted; no body is read and
     /// no FileIO or table object is built.
     pub(crate) async fn table_exists(&self, table: &TableIdent) -> Result<bool, ConnectorError> {
+        self.table_exists_in(table, &RequestContext::for_read())
+            .await
+    }
+    pub(crate) async fn table_exists_in(
+        &self,
+        table: &TableIdent,
+        context: &RequestContext,
+    ) -> Result<bool, ConnectorError> {
         const OPERATION: &str = "check table existence";
-        let binding = self.binding().await?;
+        let binding = self.binding_in(context).await?;
         let (method, success): (Method, &[u16]) = if binding.table_head_advertised() {
             (Method::HEAD, &[200, 204])
         } else {
             (Method::GET, &[200])
         };
         match self
-            .send(
+            .send_in(
                 OPERATION,
                 &binding,
                 method,
                 binding.table_url(table)?,
-                None,
                 success,
+                context,
             )
             .await?
         {
@@ -812,20 +863,8 @@ impl RestEndpoints {
         &self,
         view: &TableIdent,
     ) -> Result<LoadedViewDocument, ConnectorError> {
-        const OPERATION: &str = "load view";
-        let binding = self.binding().await?;
-        self.require_view_endpoint(&binding, LOAD_VIEW)?;
-        match self
-            .get(OPERATION, &binding, binding.view_url(view)?, None, &[200])
-            .await?
-        {
-            Answer::Success { body, .. } => Ok(LoadedViewDocument {
-                view: view.clone(),
-                bytes: read_document_bytes(OPERATION, body).await?,
-            }),
-            Answer::Status(404) => Err(not_found(OPERATION)),
-            Answer::Status(code) => Err(view_status_error(OPERATION, code)),
-        }
+        self.load_view_document_in(view, &RequestContext::for_read())
+            .await
     }
 
     pub(crate) async fn load_view_document_in(
@@ -838,13 +877,20 @@ impl RestEndpoints {
         self.require_view_endpoint(&binding, LOAD_VIEW)?;
         let url = binding.view_url(view)?;
         match self
-            .get_in(OPERATION, &binding, url, None, &[200], context)
+            .get_in(OPERATION, &binding, url, &[200], context)
             .await?
         {
-            Answer::Success { body, .. } => Ok(LoadedViewDocument {
-                view: view.clone(),
-                bytes: read_document_bytes(OPERATION, body).await?,
-            }),
+            Answer::Success { body, .. } => {
+                let bytes = read_document_bytes(OPERATION, body).await?;
+                if self.owner.has_deployed_oauth() {
+                    let config = super::object_config::parse(&bytes)?;
+                    self.bind_object(context, view, true, &config).await?;
+                }
+                Ok(LoadedViewDocument {
+                    view: view.clone(),
+                    bytes,
+                })
+            }
             Answer::Status(404) => Err(not_found(OPERATION)),
             Answer::Status(code) => Err(view_status_error(OPERATION, code)),
         }
@@ -852,23 +898,30 @@ impl RestEndpoints {
 
     /// Whether `view` exists (`HEAD`).
     pub(crate) async fn view_exists(&self, view: &TableIdent) -> Result<bool, ConnectorError> {
+        self.view_exists_in(view, &RequestContext::for_read()).await
+    }
+    pub(crate) async fn view_exists_in(
+        &self,
+        view: &TableIdent,
+        context: &RequestContext,
+    ) -> Result<bool, ConnectorError> {
         const OPERATION: &str = "check view existence";
-        let binding = self.binding().await?;
+        let binding = self.binding_in(context).await?;
         if !self.view_endpoint(&binding, HEAD_VIEW)? {
-            return match self.load_view_document(view).await {
+            return match self.load_view_document_in(view, context).await {
                 Ok(_) => Ok(true),
                 Err(error) if error.kind() == ConnectorErrorKind::NotFound => Ok(false),
                 Err(error) => Err(error),
             };
         }
         match self
-            .send(
+            .send_in(
                 OPERATION,
                 &binding,
                 Method::HEAD,
                 binding.view_url(view)?,
-                None,
                 &[200, 204],
+                context,
             )
             .await?
         {
@@ -878,8 +931,8 @@ impl RestEndpoints {
         }
     }
 
-    /// Renew through the server-provided credentials endpoint: authenticated,
-    /// without the delegation header, decoding `storage-credentials` only.
+    /// Renew through the server-provided credentials endpoint with the catalog
+    /// headers, decoding only `storage-credentials`.
     /// Every request-layer failure is retryable before progress (L17).
     pub(crate) async fn load_credentials(
         &self,
@@ -898,14 +951,7 @@ impl RestEndpoints {
         self.authorize_credential_destination(endpoint)?;
         let binding = self.binding_in(context).await.map_err(retryable)?;
         match self
-            .get_in(
-                OPERATION,
-                &binding,
-                endpoint.to_string(),
-                None,
-                &[200],
-                context,
-            )
+            .get_in(OPERATION, &binding, endpoint.to_string(), &[200], context)
             .await
             .map_err(retryable)?
         {
@@ -940,14 +986,7 @@ impl RestEndpoints {
         let url = binding.table_url(table)?;
         self.authorize_credential_destination(&url)?;
         match self
-            .get_in(
-                OPERATION,
-                &binding,
-                url,
-                Some(VENDED_CREDENTIALS),
-                &[200],
-                context,
-            )
+            .get_in(OPERATION, &binding, url, &[200], context)
             .await
             .map_err(retryable)?
         {
@@ -962,44 +1001,16 @@ impl RestEndpoints {
         }
     }
 
-    async fn get(
-        &self,
-        operation: &'static str,
-        binding: &SessionBinding,
-        url: String,
-        delegation: Option<HeaderValue>,
-        success: &[u16],
-    ) -> Result<Answer, ConnectorError> {
-        self.get_in(
-            operation,
-            binding,
-            url,
-            delegation,
-            success,
-            &RequestContext::for_read(),
-        )
-        .await
-    }
-
     async fn get_in(
         &self,
         operation: &'static str,
         binding: &SessionBinding,
         url: String,
-        delegation: Option<HeaderValue>,
         success: &[u16],
         context: &RequestContext,
     ) -> Result<Answer, ConnectorError> {
-        self.send_in(
-            operation,
-            binding,
-            Method::GET,
-            url,
-            delegation,
-            success,
-            context,
-        )
-        .await
+        self.send_in(operation, binding, Method::GET, url, success, context)
+            .await
     }
 
     /// Send one NovaRocks read with the session's headers and this role's
@@ -1010,7 +1021,6 @@ impl RestEndpoints {
         binding: &SessionBinding,
         method: Method,
         url: String,
-        delegation: Option<HeaderValue>,
         success: &[u16],
     ) -> Result<Answer, ConnectorError> {
         self.send_in(
@@ -1018,7 +1028,6 @@ impl RestEndpoints {
             binding,
             method,
             url,
-            delegation,
             success,
             &RequestContext::for_read(),
         )
@@ -1031,11 +1040,10 @@ impl RestEndpoints {
         binding: &SessionBinding,
         method: Method,
         url: String,
-        delegation: Option<HeaderValue>,
         success: &[u16],
         context: &RequestContext,
     ) -> Result<Answer, ConnectorError> {
-        let mut headers = binding.request_headers(delegation);
+        let mut headers = self.request_headers(binding);
         self.owner
             .authorize_in(&mut headers, context)
             .await
@@ -1136,12 +1144,10 @@ pub(crate) async fn acquire_routed_with_access(
         };
         headers.insert(name, value);
     }
-    if load_table {
-        headers.insert(
-            crate::rest_protocol::binding::X_ICEBERG_ACCESS_DELEGATION,
-            VENDED_CREDENTIALS,
-        );
-    }
+    headers.insert(
+        crate::rest_protocol::binding::X_ICEBERG_ACCESS_DELEGATION,
+        VENDED_CREDENTIALS,
+    );
     owner
         .authorize_in(&mut headers, context)
         .await
@@ -1392,10 +1398,10 @@ fn retryable(error: ConnectorError) -> ConnectorError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::rest_protocol) mod tests {
     //! NovaRocks read endpoints against a scripted server, through the real
     //! connector-owned session: request split (L27), one session per generation (L2,
-    //! L28), the delegation header per call site (L23) and read error classes
+    //! L28), the catalog delegation header and read error classes
     //! (L17). Each test owns its loopback server; Drop joins it.
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -1519,7 +1525,7 @@ mod tests {
         serde_json::to_value(metadata).unwrap()
     }
 
-    fn load_response(credentials: bool) -> serde_json::Value {
+    pub(in crate::rest_protocol) fn load_response(credentials: bool) -> serde_json::Value {
         let mut response = serde_json::json!({
             "metadata-location": "s3://warehouse/db/t/metadata/00001.metadata.json",
             "metadata": table_metadata_json(&[]),
@@ -1599,14 +1605,7 @@ mod tests {
                     None
                 }
             );
-            assert_eq!(
-                request.header(DELEGATION),
-                if index < 2 {
-                    None
-                } else {
-                    Some("vended-credentials")
-                }
-            );
+            assert_eq!(request.header(DELEGATION), Some("vended-credentials"));
         }
     }
 
@@ -1649,7 +1648,7 @@ mod tests {
         );
         let existence = &requests[2];
         assert_eq!(existence.header("authorization"), Some("Bearer fe-token"));
-        assert_eq!(existence.header(DELEGATION), None);
+        assert_eq!(existence.header(DELEGATION), Some("vended-credentials"));
     }
 
     #[tokio::test]
@@ -1683,7 +1682,7 @@ mod tests {
             let reads = non_session(server.requests());
             assert_eq!(reads.len(), 1, "{advertised}");
             assert_eq!(reads[0].method, if advertised { "HEAD" } else { "GET" });
-            assert_eq!(reads[0].header(DELEGATION), None);
+            assert_eq!(reads[0].header(DELEGATION), Some("vended-credentials"));
             assert_eq!(
                 reads[0].header("authorization"),
                 None,
@@ -1718,7 +1717,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn delegated_loads_send_the_delegation_header_and_other_reads_do_not() {
+    async fn catalog_delegation_applies_to_initial_load_reloads_and_independent_gets() {
         let server = TestServer::start(
             Script::new()
                 .on("GET", "/v1/config", Reply::config(&[], &[], None))
@@ -1777,8 +1776,14 @@ mod tests {
                     "/v1/namespaces/db/tables/t".to_string(),
                     Some("vended-credentials".to_string())
                 ),
-                ("/v1/namespaces/db/tables/t".to_string(), None),
-                ("/credentials".to_string(), None),
+                (
+                    "/v1/namespaces/db/tables/t".to_string(),
+                    Some("vended-credentials".into())
+                ),
+                (
+                    "/credentials".to_string(),
+                    Some("vended-credentials".into())
+                ),
                 (
                     "/v1/namespaces/db/tables/t".to_string(),
                     Some("vended-credentials".to_string())
@@ -1812,15 +1817,15 @@ mod tests {
         let db = NamespaceIdent::new("db".to_string());
 
         endpoints
-            .list_namespaces_page(Some("a b&c"), 10)
+            .list_namespaces_page_in(Some("a b&c"), 10, &super::RequestContext::for_read())
             .await
             .expect("namespaces");
         endpoints
-            .list_tables_page(&db, None, 7)
+            .list_tables_page_in(&db, None, 7, &super::RequestContext::for_read())
             .await
             .expect("tables");
         endpoints
-            .list_views_page(&db, Some("t1"), 3)
+            .list_views_page_in(&db, Some("t1"), 3, &super::RequestContext::for_read())
             .await
             .expect("views");
 
@@ -2034,7 +2039,7 @@ mod tests {
         assert!(!exists.expect("existence"));
         // Later reads keep the first binding.
         endpoints
-            .list_tables_page(&db, None, 5)
+            .list_tables_page_in(&db, None, 5, &super::RequestContext::for_read())
             .await
             .expect("tables");
         assert!(endpoints.namespace_exists(&db).await.expect("namespace"));

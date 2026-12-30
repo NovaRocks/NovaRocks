@@ -139,6 +139,7 @@ pub struct CatalogRelationNeed {
     target: CatalogLookupTarget,
     local_view_shadow: bool,
     definition_context: bool,
+    subject: super::CheckSubject,
     allow_fresh_mv_storage: bool,
     selection: Option<Box<CatalogTableSelection>>,
     quoted_metadata_binding: Option<Box<novarocks_connector_types::LocalConnectorBindingKey>>,
@@ -181,6 +182,7 @@ impl CatalogRelationNeed {
             target,
             local_view_shadow: false,
             definition_context: false,
+            subject: super::CheckSubject::Statement,
             allow_fresh_mv_storage: false,
             policy: None,
             selection: None,
@@ -200,9 +202,19 @@ impl CatalogRelationNeed {
         self.allow_fresh_mv_storage
     }
 
+    pub(super) fn with_subject(mut self, subject: super::CheckSubject) -> Self {
+        self.subject = subject;
+        self
+    }
+
     pub(super) fn in_definition_context(mut self) -> Self {
         self.definition_context = matches!(self.target, CatalogLookupTarget::Table { .. });
         self
+    }
+
+    /// Origin of this lookup, independent of statement and publication ownership.
+    pub const fn subject(&self) -> &super::CheckSubject {
+        &self.subject
     }
 
     pub const fn is_definition_context(&self) -> bool {
@@ -272,6 +284,7 @@ impl CatalogRelationNeed {
                     target: self.target,
                     local_view_shadow: self.local_view_shadow,
                     definition_context: self.definition_context,
+                    subject: self.subject.clone(),
                     selection: self.selection.clone(),
                     quoted_metadata_binding: None,
                     view_qualifications: None,
@@ -1422,6 +1435,7 @@ pub struct CatalogRelationFact {
     target: CatalogLookupTarget,
     local_view_shadow: bool,
     definition_context: bool,
+    subject: super::CheckSubject,
     selection: Option<Box<CatalogTableSelection>>,
     quoted_metadata_binding: Option<Box<novarocks_connector_types::LocalConnectorBindingKey>>,
     view_qualifications: Option<Box<super::CatalogQualifications>>,
@@ -1443,6 +1457,7 @@ impl CatalogRelationFact {
             target: need.target,
             local_view_shadow: false,
             definition_context: false,
+            subject: need.subject.clone(),
             selection: None,
             quoted_metadata_binding: None,
             view_qualifications: None,
@@ -1451,6 +1466,11 @@ impl CatalogRelationFact {
             selected_snapshot: None,
             outcome: CatalogRelationOutcome::Policies(Box::new(facts)),
         }
+    }
+
+    /// Origin of this lookup, independent of statement and publication ownership.
+    pub const fn subject(&self) -> &super::CheckSubject {
+        &self.subject
     }
 
     pub const fn is_definition_context(&self) -> bool {
@@ -1483,6 +1503,7 @@ impl CatalogRelationFact {
             target: need.target,
             local_view_shadow: need.local_view_shadow,
             definition_context: need.definition_context,
+            subject: need.subject.clone(),
             selection: None,
             quoted_metadata_binding: need.quoted_metadata_binding.clone(),
             view_qualifications: None,
@@ -1507,6 +1528,7 @@ impl CatalogRelationFact {
             });
         };
         if self.relation != need.relation
+            || self.subject != need.subject
             || self.selection_key() != need.selection_key()
             || need.version().is_none()
             || !matches!(need.target, CatalogLookupTarget::Table { .. })
@@ -1519,6 +1541,7 @@ impl CatalogRelationFact {
             target: need.target,
             local_view_shadow: need.local_view_shadow,
             definition_context: need.definition_context,
+            subject: need.subject.clone(),
             selection: need.selection.clone(),
             quoted_metadata_binding: need.quoted_metadata_binding.clone(),
             view_qualifications: None,
@@ -1654,6 +1677,7 @@ impl CatalogRelationFact {
             target: need.target,
             local_view_shadow: need.local_view_shadow,
             definition_context: need.definition_context,
+            subject: need.subject.clone(),
             selection: need.selection.clone(),
             quoted_metadata_binding: need.quoted_metadata_binding.clone(),
             view_qualifications: None,
@@ -1694,6 +1718,7 @@ impl CatalogRelationFact {
             target: need.target,
             local_view_shadow: need.local_view_shadow,
             definition_context: need.definition_context,
+            subject: need.subject.clone(),
             selection: need.selection.clone(),
             quoted_metadata_binding: need.quoted_metadata_binding.clone(),
             view_qualifications: None,
@@ -1732,6 +1757,7 @@ impl CatalogRelationFact {
             target: need.target,
             local_view_shadow: need.local_view_shadow,
             definition_context: need.definition_context,
+            subject: need.subject.clone(),
             selection: need.selection.clone(),
             quoted_metadata_binding: need.quoted_metadata_binding.clone(),
             view_qualifications: None,
@@ -3657,6 +3683,7 @@ fn validate_fact_semantics(
                             need.target,
                             need.local_view_shadow,
                             need.definition_context,
+                            &need.subject,
                             need.policy.is_some(),
                         ),
                     )
@@ -3668,6 +3695,7 @@ fn validate_fact_semantics(
                     expected_target,
                     expected_shadow,
                     expected_definition,
+                    expected_subject,
                     expects_policy,
                 ) = expected[&fact.id];
                 if expected_relation != &fact.relation {
@@ -3680,6 +3708,7 @@ fn validate_fact_semantics(
                 if expected_target != fact.target
                     || expected_shadow != fact.local_view_shadow
                     || expected_definition != fact.definition_context
+                    || expected_subject != &fact.subject
                     || expects_policy
                         != matches!(fact.outcome(), CatalogRelationOutcome::Policies(_))
                 {

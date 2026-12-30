@@ -230,7 +230,8 @@ pub struct CatalogServiceMaterializer<'a, M> {
     /// shared memory catalog: SQL can only observe their projected tokenized
     /// scan after this materializer has admitted the exact connector lease.
     selected_overlays: Vec<QueryLocalTableOverlay>,
-    query_local_overlays: HashMap<(String, String, String), QueryLocalTableOverlay>,
+    query_local_overlays:
+        HashMap<novarocks_query::read_catalog::OverlayKey, QueryLocalTableOverlay>,
 }
 
 pub use novarocks_query::read_catalog::QueryLocalTableOverlay;
@@ -419,7 +420,15 @@ impl<'a, M: Default + Send + Sync> CatalogServiceMaterializer<'a, M> {
         key: QueryTableBindingKey,
         load: impl FnOnce(SqlTableBindingId) -> CatalogResolutionResult<QueryTableBinding>,
     ) -> CatalogResolutionResult<SqlTableBindingId> {
-        self.bindings.resolve_catalog_binding(key, |id| {
+        self.bind_for_subject(key, &novarocks_sql::compiler::CheckSubject::Statement, load)
+    }
+    fn bind_for_subject(
+        &self,
+        key: QueryTableBindingKey,
+        subject: &novarocks_sql::compiler::CheckSubject,
+        load: impl FnOnce(SqlTableBindingId) -> CatalogResolutionResult<QueryTableBinding>,
+    ) -> CatalogResolutionResult<SqlTableBindingId> {
+        self.bindings.resolve_for(key, subject, |id| {
             project_binding_for_sql(id, load(id)?).map_err(CatalogResolutionError::failed)
         })
     }
@@ -433,6 +442,7 @@ impl<'a, M: Default + Send + Sync> CatalogServiceMaterializer<'a, M> {
         catalog: Option<&str>,
         database: &str,
         table: &str,
+        reader: &novarocks_sql::compiler::CheckSubject,
     ) -> Option<QueryLocalTableOverlay> {
         self.query_local_overlays
             .get(&(
@@ -441,6 +451,7 @@ impl<'a, M: Default + Send + Sync> CatalogServiceMaterializer<'a, M> {
                     .to_ascii_lowercase(),
                 database.to_ascii_lowercase(),
                 table.to_ascii_lowercase(),
+                reader.clone(),
             ))
             .cloned()
     }
@@ -450,10 +461,11 @@ impl<'a, M: Default + Send + Sync> CatalogServiceMaterializer<'a, M> {
         catalog: Option<&str>,
         database: &str,
         table: &str,
+        reader: &novarocks_sql::compiler::CheckSubject,
     ) -> CatalogResolutionResult<ResolvedAnalyzerTable> {
         match self.effective_catalog(catalog) {
             Some("default_catalog") | None => {
-                if let Some(overlay) = self.query_overlay(catalog, database, table) {
+                if let Some(overlay) = self.query_overlay(catalog, database, table, reader) {
                     return self.resolve_query_local_overlay(overlay, database, table);
                 }
                 let local = self
@@ -475,7 +487,7 @@ impl<'a, M: Default + Send + Sync> CatalogServiceMaterializer<'a, M> {
             }
             Some(catalog) => {
                 let observation = self.require_catalog_admission(catalog)?;
-                if let Some(overlay) = self.query_overlay(Some(catalog), database, table) {
+                if let Some(overlay) = self.query_overlay(Some(catalog), database, table, reader) {
                     let resolved = self.resolve_query_local_overlay(overlay, database, table)?;
                     self.verify_catalog_admission(catalog, observation.as_ref())?;
                     return Ok(resolved);
@@ -507,7 +519,7 @@ impl<'a, M: Default + Send + Sync> CatalogServiceMaterializer<'a, M> {
         table: &str,
     ) -> CatalogResolutionResult<ResolvedAnalyzerTable> {
         let catalog = overlay.catalog.clone();
-        let token = self.bind_for_sql(overlay.key, |binding_id| {
+        let token = self.bind_for_subject(overlay.key, &overlay.reader, |binding_id| {
             (overlay.materialize)(binding_id).map_err(CatalogResolutionError::failed)
         })?;
         let resolved = self
@@ -695,7 +707,12 @@ impl<'a, M: Default + Send + Sync> CatalogServiceMaterializer<'a, M> {
         database: &str,
         table: &str,
     ) -> CatalogResolutionResult<ResolvedAnalyzerTable> {
-        self.resolve_table_for_analysis_once(catalog, database, table)
+        self.resolve_table_for_analysis_once(
+            catalog,
+            database,
+            table,
+            &novarocks_sql::compiler::CheckSubject::Statement,
+        )
     }
 
     /// Resolve an Iceberg metadata relation with the same typed absence

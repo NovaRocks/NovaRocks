@@ -116,7 +116,7 @@ pub(crate) async fn prepare_aggregate_partition_replace(
         source.storage_observation(),
         &captured.planning_pin,
         window.to_metadata(),
-        context.clone(),
+        captured.read_context(context),
     )?;
     let mut partitions = impact.added().iter().chain(impact.removed());
     let Some(first) = partitions.next() else {
@@ -179,7 +179,7 @@ pub(crate) async fn prepare_aggregate_partition_replace(
             request
                 .to_snapshot_request()
                 .with_exact_partition_slice(affected.clone())?,
-            context.clone(),
+            captured.read_context(context),
         )
         .await?;
     let Some(volume) = read.exact_partition_slice_volume() else {
@@ -229,7 +229,7 @@ impl PreparedPartitionReplacementReads {
                     snapshot,
                     read.occurrence.get(),
                 );
-                let binding = store.resolve_or_insert_with_id(key, |id| {
+                let binding = store.insert_for(key, &read.source.reader, |id| {
                     let mut materialization = connector_table_materialization_from_metadata(
                         read.receipt.to_metadata().clone(),
                         pin.clone(),
@@ -322,7 +322,7 @@ pub(crate) async fn prepare_partition_replacement(
             source.storage_observation(),
             &pinned.planning_pin,
             receipt.to_metadata(),
-            context.clone(),
+            pinned.read_context(context),
         )?;
         let planned = plan_prepared_source_partitions(
             &rewrite.mv_definition,
@@ -406,7 +406,12 @@ pub(crate) async fn prepare_partition_replacement(
                 .to_snapshot_request()
                 .with_exact_partition_slice(predicate)?;
             let read = io
-                .source_read(source, &pinned.planning_pin, request, context.clone())
+                .source_read(
+                    source,
+                    &pinned.planning_pin,
+                    request,
+                    pinned.read_context(context),
+                )
                 .await?;
             if read.exact_partition_slice_volume().is_none() {
                 return Ok(None);

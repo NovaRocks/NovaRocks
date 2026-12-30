@@ -192,7 +192,7 @@ impl RefreshBindingCandidate {
             let pin = &source.planning_pin;
             let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
                 pin,
-                context.clone(),
+                source.read_context(context),
             )?;
             let metadata = source.read_observation();
             let evidence = pin

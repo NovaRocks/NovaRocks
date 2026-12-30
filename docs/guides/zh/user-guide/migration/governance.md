@@ -29,7 +29,7 @@ under the License.
 |---|---|---|
 | 用户通过 [OAuth2 / OIDC](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/security/oauth2.md) 登录 SQL | 不支持原来的浏览器授权流程。主监听可按条件使用 HTTPS 上的 PASSWORD 或 JWT，方法见[认证选项](../configuration/http-keys.md#http-serverauthenticationtype) | 已有合适令牌时另验签发方、受众、用户映射和撤销。验证 JWT 不会替客户端完成交互授权、刷新或单点登录。依赖这些行为时暂停迁移 |
 | 网关代理或连接池切换用户 | [SET SESSION AUTHORIZATION](../sql-statements/set-session.md#切换后续语句的用户) 由驱动保存授权用户。JDBC 的 `sessionUser` 优先于 `user` 作为原始用户名。两项均未配置时，第二次 SET 按本次有效用户判权 | 在同一连接依次核对成功切换、被拒后身份不变和 [RESET](../sql-statements/reset-session.md#恢复连接身份) 后的 `current_user` 与 `current_groups()`。无法确认恢复就弃用连接。另查外部目录账号 |
-| Iceberg REST 服务使用 OAuth2 或按用户传递会话 | 角色各自配置 [REST 认证](../connectors/iceberg/catalog.md#rest-认证)，支持 `iceberg.rest-catalog.security=OAUTH2`。`iceberg.rest-catalog.session` 仅支持 [NONE](../configuration/connector-keys.md#icebergrest-catalogsession) | 目录服务接收的是该角色的认证材料。若要求把 SQL 用户会话逐个传到 REST 服务，不能以共享服务凭据代替 |
+| Iceberg REST 服务使用 OAuth2 或按用户传递会话 | 各角色配置 [REST 认证](../connectors/iceberg/catalog.md#rest-认证)。搭配 `iceberg.rest-catalog.security=OAUTH2` 时，[会话模式](../configuration/connector-keys.md#icebergrest-catalogsession)默认共享服务身份，选 `USER` 可按用户交换令牌 | 验证目录能分别识别直接读者和视图定义者。当前 `USER` 需要静态存储，不能同时启用目录签发的存储凭据 |
 | [S3 按用户或位置选凭据](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/object-storage/file-system-s3.md#security-mapping) | `s3.security-mapping.enabled` 只能保持 [false](../storage/properties.md#s3security-mappingenabled)，不执行原来的逐用户、逐前缀映射 | 分别验证 FE 和所有 BE 对[目标前缀的读写](../storage/verify.md)。角色能读文件不能证明用户之间隔离。需要原有逐用户 IAM 授权时，缺少等价控制就停止 |
 
 ## 谁能改数据、查看或取消查询

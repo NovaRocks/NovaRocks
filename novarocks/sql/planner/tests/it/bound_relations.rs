@@ -193,6 +193,171 @@ fn only_ordinary_table_scans_are_reported_wherever_they_are_bound() {
 }
 
 #[test]
+fn shared_invoker_bodies_replay_the_exact_callers_catalog_answer() {
+    use novarocks_connector_types::ConnectorIdentity;
+    use novarocks_sql::compiler::{CheckSubject, SqlCapturedCatalogPreparation};
+    use novarocks_sql::sql_mode::StatementSessionEnvironment;
+
+    let identity =
+        |name: &str| ConnectorIdentity::new(name, vec![format!("{name}_group")]).unwrap();
+    let reader = StatementSessionEnvironment::new(identity("alice"), None, None);
+    let authors = crate::fixtures::without_builtins();
+    let mut bindings = SqlTableBindingAllocator::new_unique().unwrap();
+    for (left, right) in [("bob", "carol"), ("carol", "bob")] {
+        let sql = format!(
+            "SELECT reader.x FROM v_{left} CROSS JOIN v_{right} CROSS JOIN v_alice CROSS JOIN reader"
+        );
+        for denied in [Some("bob"), Some("carol"), Some("alice"), None] {
+            let mut step = SqlCapturedCatalogPreparation::try_new_definition(
+                *parse_query(&sql),
+                "ice",
+                "db",
+                None,
+                SqlCompileControl::unbounded(),
+            )
+            .unwrap();
+            for round in 0..3 {
+                assert_eq!(step.needs().len(), 4);
+                let facts = step
+                    .needs()
+                    .iter()
+                    .map(|need| {
+                        let name = need.relation().table.as_str();
+                        if round == 0 {
+                            assert_eq!(need.subject(), &CheckSubject::Statement);
+                            let mut view = view_definition(need, "SELECT x FROM bridge");
+                            if let Some(owner) = name.strip_prefix("v_") {
+                                Arc::make_mut(&mut view).execution_mode =
+                                    ViewExecutionMode::Definer {
+                                        owner: owner.into(),
+                                    };
+                                let mut fact = CatalogRelationFact::view(need, view).unwrap();
+                                fact.set_view_owner(identity(owner));
+                                return fact;
+                            }
+                            return CatalogRelationFact::view(need, view).unwrap();
+                        }
+                        if round == 1 {
+                            assert_eq!(name, "bridge");
+                            let view = view_definition(need, "SELECT x FROM orders");
+                            return CatalogRelationFact::view(need, view).unwrap();
+                        }
+                        assert_eq!(name, "orders");
+                        if let CheckSubject::Explicit(owner) = need.subject() {
+                            assert_eq!(owner, &identity(owner.user()));
+                            if Some(owner.user().as_ref()) == denied {
+                                return CatalogRelationFact::missing(need, "not visible").unwrap();
+                            }
+                        }
+                        relation(need, bindings.allocate().unwrap())
+                    })
+                    .collect();
+                step = step.continue_catalog(facts).unwrap();
+            }
+            let result = step.analyze_view_definition_with_access(
+                authors.metadata(),
+                authors.clone(),
+                novarocks_sql::testkit::test_constant_policy(),
+                Some(&reader),
+            );
+            if let Some(name) = denied {
+                let Err(SqlCompileError::Analyze(error)) = result else {
+                    panic!("only {name} should have lost its base-table lookup");
+                };
+                assert_eq!(error.kind(), AnalyzeErrorKind::InvalidView);
+                assert!(error.message().contains(&format!("ice.db.v_{name}")));
+            } else {
+                let (_, reads) = result.unwrap();
+                let orders = reads.iter().filter(|record| {
+                    record
+                        .relation()
+                        .is_some_and(|read| read.relation.table == "orders")
+                });
+                let subjects = orders
+                    .map(|record| record.context.subject.clone())
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    subjects,
+                    [
+                        CheckSubject::Explicit(identity(left)),
+                        CheckSubject::Explicit(identity(right)),
+                        CheckSubject::Explicit(identity("alice")),
+                        CheckSubject::Statement,
+                    ]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn stored_mv_replacement_is_scoped_to_the_reader_even_for_a_same_name_owner() {
+    use novarocks_connector_types::ConnectorIdentity;
+    use novarocks_sql::compiler::{
+        CatalogRelationOutcome, CheckSubject, SqlCapturedCatalogPreparation,
+    };
+
+    let alice = ConnectorIdentity::new("alice", vec![]).unwrap();
+    let owner = CheckSubject::Explicit(alice.clone());
+    let mut step = SqlCapturedCatalogPreparation::try_new(
+        *parse_query("SELECT * FROM caller_view CROSS JOIN owned_view CROSS JOIN orders"),
+        Some("ice"),
+        "db",
+        SqlCompileControl::unbounded(),
+    )
+    .unwrap()
+    .with_policy_subject(owner.clone());
+    let mut bindings = SqlTableBindingAllocator::new_unique().unwrap();
+    let mut table = None;
+    let facts = step
+        .needs()
+        .iter()
+        .map(|need| {
+            assert_eq!(need.subject(), &CheckSubject::Statement);
+            if need.relation().table == "orders" {
+                let fact = relation(need, bindings.allocate().unwrap());
+                let CatalogRelationOutcome::Resolved(resolved) = fact.outcome() else {
+                    panic!("storage table");
+                };
+                table = Some(resolved.clone());
+                return fact;
+            }
+            let mut view = view_definition(need, "SELECT x FROM shared_mv");
+            if need.relation().table == "owned_view" {
+                Arc::make_mut(&mut view).execution_mode = ViewExecutionMode::Definer {
+                    owner: "alice".into(),
+                };
+                let mut fact = CatalogRelationFact::view(need, view).unwrap();
+                fact.set_view_owner(alice.clone());
+                return fact;
+            }
+            CatalogRelationFact::view(need, view).unwrap()
+        })
+        .collect();
+    step = step.continue_catalog(facts).unwrap();
+    assert_eq!(step.needs().len(), 2);
+    let identity = step.needs()[0].relation().clone();
+    let facts = step
+        .needs()
+        .iter()
+        .map(|need| {
+            let mut view = view_definition(need, "SELECT 1 AS x");
+            Arc::make_mut(&mut view).materialized = true;
+            CatalogRelationFact::view(need, view).unwrap()
+        })
+        .collect();
+    let mut catalog = step.continue_catalog(facts).unwrap().capture(&[]).unwrap();
+    catalog.use_mv_storage(&identity, &owner, &table.unwrap());
+    for subject in [CheckSubject::Statement, owner] {
+        let declared = catalog
+            .provider()
+            .resolve_definition_view_for_analysis(&subject, Some("ice"), "db", "shared_mv")
+            .unwrap();
+        assert_eq!(declared.is_some(), subject == CheckSubject::Statement);
+    }
+}
+
+#[test]
 fn a_refused_statement_is_never_bound() {
     let Err(SqlCompileProgressError::Compile(SqlCompileError::Analyze(error))) =
         bind("SELECT x FROM refused_view", Default::default())
