@@ -112,7 +112,11 @@ impl IcebergSessionMaterial {
         let schema: crate::iceberg::spec::Schema = crate::metadata_json::from_str(frozen)
             .map_err(|error| invalid(format!("invalid frozen Iceberg target schema: {error}")))?;
         let table = format!("{}.{}", self.table.namespace(), self.table.table_name());
-        crate::commit::validation::deny_unwritable_data_files(&schema, &table)?;
+        crate::commit::validation::validate_data_file_schema(
+            &schema,
+            self.table.format_version(),
+            &table,
+        )?;
         Ok(IcebergDataBranchPlan {
             output: self.data_output.clone(),
             recipe: self.data_recipe.clone(),

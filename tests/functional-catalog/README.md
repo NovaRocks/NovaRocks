@@ -69,6 +69,7 @@ Group formation, aggregate evaluation, and partial-state merging
 - `sql-case:aggregate/agg_grouping_sets_v1`
 - `sql-case:aggregate/agg_grouping_sets_v2`
 - `sql-case:aggregate/agg_having_threshold`
+- `sql-case:aggregate/agg_ip_address`
 - `sql-case:aggregate/agg_map_agg_extract`
 - `sql-case:aggregate/agg_max_min_by_null_value`
 - `sql-case:aggregate/agg_multi_table_row_counts`
@@ -213,6 +214,7 @@ Task placement against installed or advertised catalog definitions
 
 - `system-scenario:auth-g2/rule-lifecycle` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:membership/discovery-iceberg` · [definition](../system-test-runner/src/scenarios/worker_membership.rs)
+- `system-scenario:scan/iceberg-cache-catalog-eligibility` · [definition](../system-test-runner/src/scenarios/connector.rs)
 
 ### `catalog.planning`
 
@@ -740,7 +742,7 @@ Iceberg metadata and data compatibility across engines
 
 - `sql-case:iceberg-compatibility/append_without_sketches_keeps_ndv`
 - `sql-case:iceberg-compatibility/composite_scan_units`
-- `sql-case:iceberg-compatibility/java_uuid_write_rejected`
+- `sql-case:iceberg-compatibility/java_uuid_write`
 - `sql-case:iceberg-compatibility/java_variant_bounds_hint`
 - `sql-case:iceberg-compatibility/java_variant_dv_delete`
 - `sql-case:iceberg-compatibility/java_variant_nested_projection`
@@ -779,7 +781,7 @@ Iceberg metadata and data compatibility across engines
 - `sql-case:iceberg-compatibility/timestamptz_write_adaptation`
 - `sql-case:iceberg-compatibility/trc6c_temporal_add_files_range`
 - `sql-case:iceberg-compatibility/v2_upgrade_first_novarocks_write`
-- `sql-case:iceberg-compatibility/variant_write_rejected`
+- `sql-case:iceberg-compatibility/variant_write`
 - `sql-case:iceberg-compatibility/writer_wide_page`
 - `sql-case:iceberg-hms/iceberg_hms_read_only_compatibility`
 
@@ -912,6 +914,7 @@ Iceberg commit validation, conflict handling, and snapshot publication
 
 **System secondary**
 
+- `system-scenario:connector/iceberg-complex-defaults` · [definition](../system-test-runner/src/scenarios/iceberg_complex_defaults.rs)
 - `system-scenario:oauth/rest-user-sessions` · [definition](../system-test-runner/src/scenarios/oauth/rest_user_sessions.rs)
 
 ### `iceberg.read`
@@ -1067,6 +1070,7 @@ Join matching, multiplicity, null semantics, and outer row preservation
 - `sql-case:join/join_inner_basic`
 - `sql-case:join/join_inner_with_residual_predicate`
 - `sql-case:join/join_interleaving`
+- `sql-case:join/join_ip_address`
 - `sql-case:join/join_large_in_predicate`
 - `sql-case:join/join_lateral`
 - `sql-case:join/join_lazy_materialize`
@@ -2150,6 +2154,7 @@ Scalar function binding, admission, and general evaluation
 - `sql-case:function/function_color`
 - `sql-case:function/function_filter_same_columns`
 - `sql-case:function/function_intrinsic_admission`
+- `sql-case:function/function_ip_address`
 - `sql-case:function/function_named_arguments`
 - `sql-case:function/function_synopse`
 - `sql-case:function/function_typeof`
@@ -2228,6 +2233,13 @@ Data-split placement and scan producer execution across pipelines
 
 **System primary**
 
+- `system-scenario:scan/iceberg-cache-affinity` · [definition](../system-test-runner/src/scenarios/iceberg_large_read.rs)
+- `system-scenario:scan/iceberg-cache-catalog-eligibility` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:scan/iceberg-cache-preference-off` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:scan/iceberg-cache-preferred-default` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:scan/iceberg-cache-preferred-one` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:scan/iceberg-cache-zero-ttl-off` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:scan/iceberg-cache-zero-ttl-on` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:scan/multi-split-dop` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:scan/producer-readiness` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/scan_readiness.rs)
 
@@ -2523,6 +2535,7 @@ Snapshot expiration, file compaction, and maintenance procedures
 
 **System primary**
 
+- `system-scenario:connector/glue-native-maintenance` · [definition](../system-test-runner/src/scenarios/glue_native_maintenance.rs)
 - `system-scenario:table-maintenance/target-replacement` · [definition](../system-test-runner/src/scenarios/table_maintenance.rs)
 
 **System secondary**
@@ -2688,7 +2701,7 @@ Variant value storage, access, and supported type boundaries
 **SQL primary**
 
 - `sql-case:complex-type/variant_native`
-- `sql-case:iceberg-ddl/variant_nested_rejected`
+- `sql-case:iceberg-ddl/variant_nested`
 - `sql-case:iceberg-ddl/variant_requires_v3`
 
 ### `window`

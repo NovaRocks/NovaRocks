@@ -95,6 +95,7 @@ async fn release_awaits_dormant_split_before_dropping_captures_and_waits_for_nod
         execution(),
         plan(source, &data),
         Default::default(),
+        Default::default(),
         &data,
         None,
     );

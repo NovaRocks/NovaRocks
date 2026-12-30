@@ -368,6 +368,7 @@ impl CellCursor {
                 bits: 128 | 256, ..
             }
             | N::Uuid
+            | N::IpAddress
             | N::Color
             | N::Date
             | N::Time { .. }
@@ -457,6 +458,14 @@ pub(super) fn scalar(
         N::Uuid => {
             let bytes = down::<FixedSizeBinaryArray>(array)?.value(row);
             return uuid(bytes.try_into().map_err(|_| error(E::UnsupportedCarrier))?);
+        }
+        N::IpAddress => {
+            let bytes: [u8; 16] = down::<FixedSizeBinaryArray>(array)?
+                .value(row)
+                .try_into()
+                .map_err(|_| error(E::UnsupportedCarrier))?;
+            let address = novarocks_value_arrays::ip_address::DisplayIpAddress(bytes);
+            return Ok(atom!("\"{address}\""));
         }
         _ => return Err(error(E::UnsupportedPresentation)),
     };

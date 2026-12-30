@@ -489,7 +489,7 @@ fn decode_report_bounds(
         };
         if matches!(schema_field.field_type.as_ref(), Type::Variant(_)) {
             return Err(format!(
-                "Iceberg Variant statistics for field id {field_id} are unsupported because Variant writes are unsupported"
+                "Iceberg Variant statistics for field id {field_id} cannot be decoded as primitive bounds"
             ));
         }
         let prim = match &*schema_field.field_type {
@@ -611,7 +611,7 @@ fn i64_map_to_u64(
 mod variant_statistics_tests {
     use super::*;
     #[test]
-    fn variant_report_bounds_explain_unsupported_writer_statistics() {
+    fn variant_report_bounds_reject_non_primitive_statistics() {
         let schema:crate::iceberg::spec::Schema=serde_json::from_value(serde_json::json!({"type":"struct","schema-id":42,"fields":[{"id":1,"name":"v","required":false,"type":"variant"}]})).unwrap();
         let error = decode_report_bounds(
             &schema,
@@ -620,6 +620,6 @@ mod variant_statistics_tests {
         )
         .unwrap_err();
         assert!(error.contains("Variant statistics"));
-        assert!(error.contains("Variant writes are unsupported"));
+        assert!(error.contains("primitive bounds"));
     }
 }

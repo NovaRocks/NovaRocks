@@ -21,7 +21,7 @@ use arrow::temporal_conversions::timestamp_us_to_datetime;
 use novarocks_connector_types::ConnectorError;
 use std::sync::Arc;
 
-use super::{composite_children, field_index, invalid, rebuild_composite, unsupported, widen_type};
+use super::{composite_children, field_index, invalid, rebuild_composite, unsupported};
 use crate::iceberg::{
     TableRequirement,
     spec::{FormatVersion, Literal, NestedField, PrimitiveLiteral, TableMetadata, Transform, Type},
@@ -114,7 +114,10 @@ fn modify(
         };
         match unit {
             Some(unit) => (target, Some(PromotedDate { id: field.id, unit })),
-            None => (widen_type(&field.field_type, target)?, None),
+            None => {
+                super::promotion::promote_field(field, target)?;
+                return Ok(None);
+            }
         }
     } else {
         let mut children = composite_children(&field.field_type)?;

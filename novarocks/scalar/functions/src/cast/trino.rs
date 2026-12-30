@@ -106,6 +106,7 @@ pub(super) enum Scalar {
     },
     Temporal(trino_temporal::Operation),
     Uuid(UuidConversion),
+    IpAddress(super::ip_address::Conversion),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -174,35 +175,18 @@ impl UuidConversion {
         use novarocks_value_arrays::uuid::{format_uuid, parse_uuid};
         match self {
             Self::ParseText => parse_uuid(read_text(array, row)?)
-                .map(CastRowResult::UuidBytes)
+                .map(CastRowResult::Bytes16)
                 .ok_or(ConversionFailure::Invalid),
             Self::FromBinary => {
-                let binary = match array.data_type() {
-                    DataType::Binary => array
-                        .as_any()
-                        .downcast_ref::<arrow_array::BinaryArray>()
-                        .map(|bytes| bytes.value(row)),
-                    DataType::BinaryView => array
-                        .as_any()
-                        .downcast_ref::<arrow_array::BinaryViewArray>()
-                        .map(|bytes| bytes.value(row)),
-                    _ => None,
-                }
-                .ok_or_else(|| internal("UUID byte source differs from its frozen carrier"))?;
-                let bytes = binary.try_into().map_err(|_| ConversionFailure::Invalid)?;
-                Ok(CastRowResult::UuidBytes(bytes))
+                let bytes = read_binary(array, row)?
+                    .try_into()
+                    .map_err(|_| ConversionFailure::Invalid)?;
+                Ok(CastRowResult::Bytes16(bytes))
             }
             Self::ToBinary | Self::ToText(_) => {
-                let uuid = array
-                    .as_any()
-                    .downcast_ref::<arrow_array::FixedSizeBinaryArray>()
-                    .ok_or_else(|| internal("UUID input differs from its frozen carrier"))?;
-                let bytes = uuid
-                    .value(row)
-                    .try_into()
-                    .map_err(|_| internal("UUID input lost its exact byte width"))?;
+                let bytes = read_bytes16(array, row)?;
                 match self {
-                    Self::ToBinary => Ok(CastRowResult::UuidBytes(bytes)),
+                    Self::ToBinary => Ok(CastRowResult::Bytes16(bytes)),
                     Self::ToText(limit) => {
                         if limit.is_some_and(|length| length < 36) {
                             return Err(ConversionFailure::Invalid);
@@ -219,6 +203,11 @@ impl UuidConversion {
 }
 
 impl Scalar {
+    /// Whether one side of the conversion is a fixed 16-byte value.
+    pub(super) fn converts_bytes16(self) -> bool {
+        matches!(self, Self::Uuid(_) | Self::IpAddress(_))
+    }
+
     pub(super) fn may_raise(self, source_type: &DataType) -> bool {
         match self {
             Self::Character {
@@ -238,6 +227,7 @@ impl Scalar {
             }),
             Self::Temporal(operation) => operation.may_raise(),
             Self::Uuid(operation) => operation.may_raise(),
+            Self::IpAddress(operation) => operation.may_raise(),
             Self::Numeric { source, target } => match (source, target) {
                 (Numeric::Integer(from), Numeric::Integer(to)) => from > to,
                 (Numeric::Decimal(sp, ss), Numeric::Decimal(tp, ts)) => {
@@ -465,6 +455,10 @@ pub(super) fn prepare_value(
     let to_text = TextKind::from_kind(to);
     if let Some(operation) = UuidConversion::prepare(source, result, from_text, to_text) {
         recipe.body = CastBody::Trino(Scalar::Uuid(operation));
+        return Ok(recipe);
+    }
+    if let Some(operation) = super::ip_address::Conversion::prepare(source, result) {
+        recipe.body = CastBody::Trino(Scalar::IpAddress(operation));
         return Ok(recipe);
     }
     // Domain-changing widening still requires the SQL authorization above.
@@ -871,6 +865,29 @@ pub(super) fn read_text(array: &dyn Array, row: usize) -> Result<&str, KernelFai
     .ok_or_else(|| internal("cast text source lost its checked carrier"))
 }
 
+pub(super) fn read_binary(array: &dyn Array, row: usize) -> Result<&[u8], KernelFailure> {
+    match array.data_type() {
+        DataType::Binary => array
+            .as_any()
+            .downcast_ref::<arrow_array::BinaryArray>()
+            .map(|bytes| bytes.value(row)),
+        DataType::BinaryView => array
+            .as_any()
+            .downcast_ref::<arrow_array::BinaryViewArray>()
+            .map(|bytes| bytes.value(row)),
+        _ => None,
+    }
+    .ok_or_else(|| internal("cast byte source lost its checked carrier"))
+}
+
+pub(super) fn read_bytes16(array: &dyn Array, row: usize) -> Result<[u8; 16], KernelFailure> {
+    array
+        .as_any()
+        .downcast_ref::<arrow_array::FixedSizeBinaryArray>()
+        .and_then(|bytes| bytes.value(row).try_into().ok())
+        .ok_or_else(|| internal("cast fixed byte source lost its checked carrier"))
+}
+
 pub(super) fn evaluate_scalar(
     recipe: &PreparedCastRecipe,
     body: Scalar,
@@ -890,14 +907,14 @@ pub(super) fn evaluate_scalar(
                 DataType::Time64(TimeUnit::Microsecond) => {
                     array.as_any().is::<arrow_array::Time64MicrosecondArray>()
                 }
-                DataType::FixedSizeBinary(16) if matches!(body, Scalar::Uuid(_)) => {
+                DataType::FixedSizeBinary(16) if body.converts_bytes16() => {
                     array.as_any().is::<arrow_array::FixedSizeBinaryArray>()
                 }
                 DataType::Utf8View => is_text_array(array),
-                DataType::Binary if matches!(body, Scalar::Uuid(_)) => {
+                DataType::Binary if body.converts_bytes16() => {
                     array.as_any().is::<arrow_array::BinaryArray>()
                 }
-                DataType::BinaryView if matches!(body, Scalar::Uuid(_)) => {
+                DataType::BinaryView if body.converts_bytes16() => {
                     array.as_any().is::<arrow_array::BinaryViewArray>()
                 }
                 ty => Source::from_type(ty).is_some_and(|source| source.validate(array)),
@@ -944,6 +961,7 @@ pub(super) fn evaluate_scalar(
             }
             Scalar::Temporal(operation) => operation.evaluate(array, row, work)?,
             Scalar::Uuid(operation) => operation.evaluate(array, row)?,
+            Scalar::IpAddress(operation) => operation.evaluate(array, row, work)?,
         })
     })();
     match output {

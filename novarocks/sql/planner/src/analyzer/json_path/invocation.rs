@@ -220,7 +220,7 @@ fn plain_parameter_coercion(
         Ok(None)
     } else if matches!(
         source.value_type().kind(),
-        ValueKind::Nominal(ValueLogicalType::Uuid)
+        ValueKind::Nominal(ValueLogicalType::Uuid | ValueLogicalType::IpAddress)
             | ValueKind::Temporal(TemporalType::Interval(_))
             | ValueKind::Scalar(DataType::Interval(_))
     ) {

@@ -878,6 +878,57 @@ fn two_argument_if_preserves_the_selected_type_and_null_branch() {
 }
 
 #[test]
+fn ip_address_literals_and_casts_share_one_canonical_value() {
+    let functions = installed(&[&Conversion]);
+    let parameters = parameters();
+    let context = context(&functions, &parameters);
+    let address = constant("IPADDRESS '192.0.2.1'", &context);
+    assert!(address.batch.errors.is_empty());
+    assert_eq!(
+        address.batch.result_type.logical_type(),
+        ValueLogicalType::IpAddress
+    );
+    for sql in [
+        "IPADDRESS '::ffff:c000:201'",
+        "CAST('::FFFF:192.0.2.1' AS IPADDRESS)",
+        "CAST(X'C0000201' AS IPADDRESS)",
+        "CAST(CAST(IPADDRESS '192.0.2.1' AS VARBINARY) AS IPADDRESS)",
+    ] {
+        let same = constant(sql, &context);
+        assert!(same.batch.errors.is_empty(), "{sql}");
+        assert_eq!(same.batch.result_type, address.batch.result_type, "{sql}");
+        assert_eq!(
+            same.batch.values.to_data(),
+            address.batch.values.to_data(),
+            "{sql}"
+        );
+    }
+    let text = constant(
+        "CAST(IPADDRESS '2001:0db8:0:0:0:0:0:1' AS VARCHAR)",
+        &context,
+    );
+    assert_eq!(
+        text.batch.values.to_data(),
+        StringViewArray::from(vec!["2001:db8::1"]).to_data()
+    );
+    for invalid in [
+        "CAST(X'010203' AS IPADDRESS)",
+        "CAST('localhost' AS IPADDRESS)",
+    ] {
+        let result = evaluate(&compile(invalid, &[], &context), &batch(&[], vec![]));
+        let [error] = result.batch.errors.as_ref() else {
+            panic!("expected one row error from {invalid}");
+        };
+        assert_eq!(
+            error.reason(),
+            DataFailureReason::Domain(
+                novarocks_failure_types::kernel_reason::INVALID_CAST_ARGUMENT
+            )
+        );
+    }
+}
+
+#[test]
 fn uuid_literals_and_explicit_casts_keep_the_exact_nominal_bytes() {
     let functions = installed(&[&Conversion]);
     let parameters = parameters();

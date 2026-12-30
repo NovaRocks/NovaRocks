@@ -101,7 +101,7 @@ impl Opening {
                 Arc::new(self.predicate),
                 ScanBacking::new(governed),
             ),
-            cutter: SplitCutter::try_new(&handle, IcebergSplitEnumeratorOptions::default())
+            cutter: SplitCutter::try_new(&handle, IcebergSplitEnumeratorOptions::default(), false)
                 .unwrap(),
             selection: FileSelection {
                 handle,

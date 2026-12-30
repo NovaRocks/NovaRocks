@@ -832,6 +832,14 @@ impl StatisticsCollection for IcebergMetadata {
     }
 }
 
+/// Match the whole location as Trino does. Iceberg normalizes the table
+/// location before this check. Storage authorization keeps its own prefix.
+pub(crate) fn is_s3_tables_location(location: &str) -> bool {
+    location
+        .strip_prefix("s3://")
+        .is_some_and(|bucket| bucket.ends_with("--table-s3") && !bucket.contains('/'))
+}
+
 type CollectionSessionParts = (
     novarocks_connector_types::ConnectorTableHandle,
     StatisticsDataVersion,
@@ -867,6 +875,12 @@ impl IcebergMetadata {
             ));
         }
 
+        if is_s3_tables_location(physical_table.metadata().location()) {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::Unsupported,
+                "S3 Tables do not support analyze",
+            ));
+        }
         let (snapshot_id, sequence_number, requirements) = match info.current_snapshot_id {
             Some(snapshot_id) => {
                 let snapshot = physical_table

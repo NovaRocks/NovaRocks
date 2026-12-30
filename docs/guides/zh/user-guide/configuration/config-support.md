@@ -190,7 +190,7 @@
 | `iceberg.experimental.extended-statistics.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `iceberg.expire-snapshots.min-retention` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Minimum snapshot expiration retention |
 | `iceberg.expire_snapshots.min-retention` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `iceberg.extended-statistics.collect-on-write` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `iceberg.extended-statistics.collect-on-write` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Collect extended statistics during writes |
 | `iceberg.extended-statistics.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `iceberg.file-based-conflict-detection` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `iceberg.file-delete-threads` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
@@ -257,7 +257,7 @@
 | `iceberg.sorted-writing-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `iceberg.sorted-writing.local-staging-path` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `iceberg.split-manager-threads` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Manifests read at a time to discover scan files or reclaim expired snapshot files, as a count or a multiple of the cores such as 2C |
-| `iceberg.table-statistics-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `iceberg.table-statistics-enabled` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Expose table statistics |
 | `iceberg.target-max-file-size` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Target size of Iceberg data files |
 | `iceberg.unique-table-location` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Append a random identifier to generated table locations |
 | `iceberg.use-file-size-from-metadata` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
@@ -1090,7 +1090,7 @@
 | `node-manager.http.authentication.krb5.use-canonical-hostname` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `node-scheduler.allocator-type` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `node-scheduler.allowed-no-matching-node-period` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `node-scheduler.cache-preferred-hosts-count` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `node-scheduler.cache-preferred-hosts-count` | `config.properties` | coordinator | supported |  | novarocks-server-process | Number of preferred workers per split cache key, from 1 to 2147483647 |
 | `node-scheduler.exhausted-node-wait-period` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `node-scheduler.include-coordinator` | `config.properties` | coordinator | accepted-no-effect | performance | novarocks-server-process | Trino coordinator scheduling preference |
 | `node-scheduler.location-aware-scheduling-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
@@ -1106,7 +1106,7 @@
 | `node-scheduler.min-pending-splits-per-task` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `node-scheduler.multiple-tasks-per-node-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `node-scheduler.network-topology` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `node-scheduler.optimized-local-scheduling` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `node-scheduler.optimized-local-scheduling` | `config.properties` | coordinator, worker | supported |  | novarocks-server-process | Prefer local workers for eligible splits on the coordinator, with no effect on workers |
 | `node-scheduler.policy` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `node-scheduler.splits-balancing-policy` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `node.annotation-file` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |

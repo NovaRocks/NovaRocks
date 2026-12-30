@@ -25,8 +25,12 @@ use std::{
 };
 
 const ACCOUNT: &str = "123456789012";
+type InterleavedWrite = Box<dyn FnMut(&str, &mut BTreeMap<String, Value>) -> bool + Send>;
+type AfterUpdate = Box<dyn FnOnce(&mut Value) -> Result<()> + Send>;
 #[derive(Default)]
 pub(super) struct Catalog {
+    pub(super) interleave: Option<InterleavedWrite>,
+    pub(super) after_update: Option<AfterUpdate>,
     pub(super) updates: Vec<Value>,
     pub(super) lose_update: bool,
     pub(super) reject_update: bool,
@@ -48,6 +52,11 @@ impl Catalog {
         if v["CatalogId"] != ACCOUNT {
             self.invalid = true;
             return Some(missing);
+        }
+        if let Some(interleave) = &mut self.interleave
+            && interleave(op, &mut self.tables)
+        {
+            self.interleave = None;
         }
         Some(match op {
             "CreateDatabase" => {
@@ -115,6 +124,15 @@ impl Catalog {
                 table["VersionId"] = json!((version + 1).to_string());
                 table["DatabaseName"] = v["DatabaseName"].clone();
                 *old = table;
+                if let Some(advance) = self.after_update.take()
+                    && let Err(error) = advance(old)
+                {
+                    self.invalid = true;
+                    return Some((
+                        500,
+                        json!({"__type":"InternalServiceException","Message":error.to_string()}),
+                    ));
+                }
                 if std::mem::take(&mut self.lose_update) {
                     return None;
                 }
@@ -144,31 +162,20 @@ impl Catalog {
 
 pub(super) struct Fixtures {
     pub(super) glue: AwsProtocol,
-    pub(super) storage: LoopbackS3Fixture,
+    pub(super) storage: Arc<LoopbackS3Fixture>,
     pub(super) state: Arc<Mutex<Catalog>>,
 }
 #[derive(Default)]
 pub(super) struct GlueNativeLifecycle {
     pub(super) fixtures: Mutex<Option<Fixtures>>,
 }
-impl Scenario for GlueNativeLifecycle {
-    fn name(&self) -> &'static str {
-        "connector/glue-native-lifecycle"
-    }
-    fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("iceberg.ddl")
-    }
-    fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::member(file!())
-            .with_workers(ACCEPTANCE_WORKERS)
-            .with_environment(&[ScenarioEnv::new(
-                RESULT_ENV,
-                "file-content",
-                ScenarioEnvRequirement::Optional,
-                "AWS Emulator receipt for independent protocol probes",
-            )])
-    }
-    fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
+impl GlueNativeLifecycle {
+    pub(super) fn launch(
+        &self,
+        root: &Path,
+        deadline: Instant,
+        include_statistics_catalog: bool,
+    ) -> Result<ScenarioLaunchConfig> {
         if let Some(receipt) = std::env::var_os(RESULT_ENV) {
             AwsEmulator::start(
                 root,
@@ -177,7 +184,10 @@ impl Scenario for GlueNativeLifecycle {
             )?
             .finish()?;
         }
-        let storage = LoopbackS3Fixture::start(LoopbackS3Config::for_access_key("data-id"))?;
+        let mut config = LoopbackS3Config::for_access_key("data-id");
+        // The maintenance case keeps multiple tables and their snapshot histories.
+        config.max_objects *= 4;
+        let storage = Arc::new(LoopbackS3Fixture::start(config)?);
         let state = Arc::new(Mutex::new(Catalog::default()));
         let observer = state.clone();
         let glue = AwsProtocol::glue(
@@ -233,13 +243,45 @@ impl Scenario for GlueNativeLifecycle {
                 role.insert(k.into(), v.into());
             }
         }
-        install_role_local_catalogs(root, &mut launch, &[catalog])?;
+        let mut catalogs = vec![catalog];
+        if include_statistics_catalog {
+            let mut orders = catalogs[0].clone();
+            orders.name = "orders_native".into();
+            orders.properties.insert(
+                "iceberg.extended-statistics.collect-on-write".into(),
+                "false".into(),
+            );
+            catalogs.push(orders);
+        }
+        install_role_local_catalogs(root, &mut launch, &catalogs)?;
         *self.fixtures.lock().unwrap() = Some(Fixtures {
             glue,
             storage,
             state,
         });
         Ok(launch)
+    }
+}
+
+impl Scenario for GlueNativeLifecycle {
+    fn name(&self) -> &'static str {
+        "connector/glue-native-lifecycle"
+    }
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures::primary("iceberg.ddl")
+    }
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::member(file!())
+            .with_workers(ACCEPTANCE_WORKERS)
+            .with_environment(&[ScenarioEnv::new(
+                RESULT_ENV,
+                "file-content",
+                ScenarioEnvRequirement::Optional,
+                "AWS Emulator receipt for independent protocol probes",
+            )])
+    }
+    fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
+        self.launch(root, deadline, false)
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;

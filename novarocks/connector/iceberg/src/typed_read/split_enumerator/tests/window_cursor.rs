@@ -37,10 +37,7 @@ fn surviving_file_has_one_row_owner_and_exact_range_tiling() {
         if i == 0 {
             let cursor = source.cursor.as_ref().unwrap();
             assert_eq!(cursor.next, 0);
-            assert!(matches!(
-                &cursor.current,
-                Some((FileRangeCursor::Offset(2), _))
-            ));
+            assert!(matches!(&cursor.current, Some(FileRangeCursor::Offset(2))));
         }
     }
     assert_eq!(
@@ -68,6 +65,7 @@ fn closing_one_window_does_not_advance_a_second_cursor() {
             session_max_split_size: Some(25),
             ..Default::default()
         },
+        false,
     )
     .unwrap();
     let filter = DynamicFilterSnapshot::all_complete();

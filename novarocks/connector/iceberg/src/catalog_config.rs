@@ -173,6 +173,12 @@ pub const PARQUET_MAX_READ_BLOCK_ROW_COUNT: &str = "parquet.max-read-block-row-c
 pub const PARQUET_MAX_READ_BLOCK_SIZE: &str = "parquet.max-read-block-size";
 pub const PARQUET_USE_COLUMN_INDEX: &str = "parquet.use-column-index";
 pub const PARQUET_USE_COLUMN_INDEX_SESSION_PROPERTY: &str = "parquet_use_column_index";
+pub const TABLE_STATISTICS_ENABLED: &str = "iceberg.table-statistics-enabled";
+pub const STATISTICS_ENABLED_SESSION_PROPERTY: &str = "statistics_enabled";
+pub const EXTENDED_STATISTICS_COLLECT_ON_WRITE: &str =
+    "iceberg.extended-statistics.collect-on-write";
+pub const COLLECT_EXTENDED_STATISTICS_ON_WRITE_SESSION_PROPERTY: &str =
+    "collect_extended_statistics_on_write";
 pub const INCREMENTAL_REFRESH_ENABLED: &str = "iceberg.incremental-refresh-enabled";
 pub const INCREMENTAL_REFRESH_SESSION_PROPERTY: &str = "incremental_refresh_enabled";
 const DEFAULT_PARQUET_MAX_READ_ROWS: i32 = 8192;
@@ -521,6 +527,8 @@ pub struct IcebergCatalogConfiguration {
 
 #[derive(Clone)]
 pub struct IcebergCatalogSessionConfig {
+    pub statistics_enabled: bool,
+    pub collect_extended_statistics_on_write: bool,
     pub incremental_refresh_enabled: bool,
     private_defaults: std::collections::BTreeSet<&'static str>,
 }
@@ -528,6 +536,8 @@ pub struct IcebergCatalogSessionConfig {
 impl Default for IcebergCatalogSessionConfig {
     fn default() -> Self {
         Self {
+            statistics_enabled: true,
+            collect_extended_statistics_on_write: true,
             incremental_refresh_enabled: true,
             private_defaults: Default::default(),
         }
@@ -543,6 +553,8 @@ impl IcebergCatalogSessionConfig {
             })
         };
         Ok(Self {
+            statistics_enabled: flag(TABLE_STATISTICS_ENABLED)?,
+            collect_extended_statistics_on_write: flag(EXTENDED_STATISTICS_COLLECT_ON_WRITE)?,
             incremental_refresh_enabled: flag(INCREMENTAL_REFRESH_ENABLED)?,
             private_defaults: Default::default(),
         })
@@ -586,6 +598,14 @@ impl IcebergCatalogConfiguration {
             project(
                 REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY,
                 V::Duration(self.maintenance.remove_orphan_files_min_retention),
+            ),
+            project(
+                STATISTICS_ENABLED_SESSION_PROPERTY,
+                V::Boolean(self.session.statistics_enabled),
+            ),
+            project(
+                COLLECT_EXTENDED_STATISTICS_ON_WRITE_SESSION_PROPERTY,
+                V::Boolean(self.session.collect_extended_statistics_on_write),
             ),
             project(
                 INCREMENTAL_REFRESH_SESSION_PROPERTY,

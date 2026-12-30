@@ -26,14 +26,14 @@ use novarocks_config_declaration::{
 use novarocks_config_value::{parse_boolean, parse_duration, parse_enum};
 
 use super::{
-    ADD_FILES_ENABLED, EXPIRE_SNAPSHOTS_MIN_RETENTION, INCREMENTAL_REFRESH_ENABLED,
-    IcebergCatalogKind, IcebergRestSession, MAX_PARTITIONS_PER_WRITER,
+    ADD_FILES_ENABLED, EXPIRE_SNAPSHOTS_MIN_RETENTION, EXTENDED_STATISTICS_COLLECT_ON_WRITE,
+    INCREMENTAL_REFRESH_ENABLED, IcebergCatalogKind, IcebergRestSession, MAX_PARTITIONS_PER_WRITER,
     PARQUET_MAX_READ_BLOCK_ROW_COUNT, PARQUET_MAX_READ_BLOCK_SIZE, PARQUET_USE_COLUMN_INDEX,
     PLANNING_THREADS, PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY, REFRESH_MAX_SNAPSHOTS,
     REFRESH_SNAPSHOT_RETENTION, REMOVE_ORPHAN_FILES_MIN_RETENTION,
     REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY, REST_SERVER_ROUTING_HEADERS_PROPERTY,
     REST_VIEW_ENDPOINTS_ENABLED_PROPERTY, REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY,
-    SPLIT_MANAGER_THREADS, TARGET_MAX_FILE_SIZE,
+    SPLIT_MANAGER_THREADS, TABLE_STATISTICS_ENABLED, TARGET_MAX_FILE_SIZE,
 };
 
 pub const CONNECTOR_NAME: &str = "connector.name";
@@ -547,6 +547,10 @@ const RULES: &[Rule] = rules! {
         "Minimum snapshot expiration retention";
     REMOVE_ORPHAN_FILES_MIN_RETENTION, ALL, Supported(Duration), Trino("7d"), Role(Fe),
         "Minimum orphan file retention";
+    TABLE_STATISTICS_ENABLED, ALL, Supported(Boolean), Trino("true"), Role(Fe),
+        "Expose table statistics";
+    EXTENDED_STATISTICS_COLLECT_ON_WRITE, ALL, Supported(Boolean), Trino("true"), Role(Fe),
+        "Collect extended statistics during writes";
     INCREMENTAL_REFRESH_ENABLED, ALL, Supported(Boolean), Fixed("true"), Role(Fe),
         "Enable incremental materialized-view refresh";
     PARQUET_MAX_READ_BLOCK_ROW_COUNT, ALL, Supported(Text), Trino("8192"), Role(Fe),

@@ -121,7 +121,10 @@ impl OutputContract {
                     let complete = field.ty.logical_type();
                     let agrees = match field.domain {
                         D::Plain => {
-                            matches!(complete, L::Physical | L::LargeInt | L::Uuid | L::Number)
+                            matches!(
+                                complete,
+                                L::Physical | L::LargeInt | L::Uuid | L::IpAddress | L::Number
+                            )
                         }
                         D::Json => complete == L::Json,
                         D::HyperLogLog => complete == L::HyperLogLog,

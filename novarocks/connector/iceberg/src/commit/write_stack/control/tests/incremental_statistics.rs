@@ -180,6 +180,7 @@ fn computed(metadata: &TableMetadata, write: Write) -> BTreeSet<i32> {
         handle,
         targets,
         Some(metadata),
+        true,
         Some(&request_context()),
     )
     .unwrap();
@@ -235,6 +236,51 @@ fn every_column_is_computed_when_no_earlier_rows_remain() {
 
     let populated = table(&[id_and_k()], 1, Vec::new());
     assert_eq!(computed(&populated, FULL_REFRESH), all);
+}
+
+#[test]
+fn missing_record_count_does_not_imply_an_empty_snapshot() {
+    let metadata = table_metadata(
+        LOCATION,
+        &[id_and_k()],
+        &[SnapshotSpec::append(1, None)],
+        Vec::new(),
+    );
+    assert!(
+        !metadata
+            .current_snapshot()
+            .unwrap()
+            .summary()
+            .additional_properties
+            .contains_key("total-records")
+    );
+    assert!(computed(&metadata, Write::Insert).is_empty());
+}
+
+#[test]
+fn only_normalized_s3_tables_roots_skip_write_statistics() {
+    use crate::catalog_control::statistics::is_s3_tables_location;
+    assert!(!is_s3_tables_location("s3://x--table-s3/"));
+    for (location, skip) in [
+        ("s3://x--table-s3", true),
+        ("s3://x--table-s3/", true),
+        ("s3://x--table-s3/path", false),
+        ("s3://bucket/path--table-s3", false),
+        ("s3a://x--table-s3", false),
+        ("s3://ordinary", false),
+    ] {
+        let metadata = table_metadata(location, &[id_and_k()], &[], Vec::new());
+        assert_eq!(
+            is_s3_tables_location(metadata.location()),
+            skip,
+            "{location}"
+        );
+        assert_eq!(
+            computed(&metadata, Write::Insert).is_empty(),
+            skip,
+            "{location}"
+        );
+    }
 }
 
 #[test]

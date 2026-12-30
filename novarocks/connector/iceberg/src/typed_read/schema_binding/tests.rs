@@ -311,6 +311,49 @@ fn a_missing_column_with_an_initial_default_materializes_it() {
 }
 
 #[test]
+fn a_missing_uuid_uses_the_initial_default_in_network_order() {
+    let uuid = uuid::Uuid::parse_str("00112233-4455-6677-8899-aabbccddeeff").unwrap();
+    let schema = IcebergSchema::builder()
+        .with_fields(vec![
+            Arc::new(NestedField::required(
+                1,
+                "id",
+                Type::Primitive(PrimitiveType::Long),
+            )),
+            Arc::new(
+                NestedField::optional(4, "k", Type::Primitive(PrimitiveType::Uuid))
+                    .with_initial_default(IcebergLiteral::uuid(uuid)),
+            ),
+        ])
+        .build()
+        .expect("schema with a default");
+    let file_schema: SchemaRef = Arc::new(ArrowSchema::new(vec![
+        Field::new("id", DataType::Int64, false).with_metadata(field_id_metadata(1)),
+    ]));
+    let columns = vec![handle(&schema, 4)];
+    let binding =
+        bind_scan_columns(empty_binding_request(&schema, &file_schema, &columns)).expect("binds");
+    assert!(matches!(
+        binding.columns()[0].source(),
+        IcebergColumnSource::InitialDefault(_)
+    ));
+
+    assert!(binding.root_projection().is_empty());
+    let batch = rows_without_stored_lineage(1);
+    let facts = IcebergSplitFacts {
+        path: "file.parquet",
+        file_first_row_id: None,
+        data_sequence_number: None,
+    };
+    let produced = binding.materialize(&batch, None, &facts).expect("columns");
+    let k = produced[0]
+        .as_any()
+        .downcast_ref::<arrow::array::FixedSizeBinaryArray>()
+        .unwrap();
+    assert_eq!(k.value(0), uuid.as_bytes());
+}
+
+#[test]
 fn absent_zoned_defaults_preserve_frozen_field_values_at_both_levels() {
     use arrow::array::{TimestampMicrosecondArray, TimestampNanosecondArray};
 

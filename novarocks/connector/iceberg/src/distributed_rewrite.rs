@@ -184,8 +184,9 @@ impl IcebergDistributedRewriteControl {
         validate_context(&request.context)?;
         let target = self.connector.table_payload(request.operation().table())?;
         let metadata = table.metadata();
-        crate::commit::validation::deny_unwritable_data_files(
+        crate::commit::validation::validate_data_file_schema(
             metadata.current_schema(),
+            metadata.format_version() as u8,
             &format!("{}.{}", target.namespace, target.table),
         )?;
         let base_snapshot_id = metadata.current_snapshot_id();

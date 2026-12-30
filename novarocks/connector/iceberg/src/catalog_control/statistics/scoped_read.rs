@@ -137,12 +137,18 @@ impl ReadBody {
             .expect("original summary physical table");
         let physical = IcebergMetadata::statistics_read_physical(facts);
         self.summary_result = Some((|| {
-            let summary = summary::project(
-                physical.metadata(),
-                self.metadata.as_ref().expect("original summary metadata"),
-                self.files.as_ref().expect("original summary files"),
-                scope,
-            )?;
+            let summary = self
+                .files
+                .as_ref()
+                .map(|files| {
+                    summary::project(
+                        physical.metadata(),
+                        self.metadata.as_ref().expect("original summary metadata"),
+                        files,
+                        scope,
+                    )
+                })
+                .transpose()?;
             let binding = self
                 .connector
                 .as_ref()
@@ -237,10 +243,24 @@ impl IcebergMetadataCpuOriginal {
 
     async fn read_original(
         self: Arc<Self>,
+        statistics_enabled: bool,
         cpu: Arc<dyn StatisticsCpuPort>,
         metadata: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
     ) -> Result<(), ConnectorError> {
-        let result = self.drive_read(&cpu, &metadata).await;
+        let result = if statistics_enabled {
+            self.drive_read(&cpu, &metadata).await
+        } else {
+            {
+                let mut loan = BodyLoan::take(&self);
+                let original = loan.body.as_mut().unwrap();
+                let CpuBody::Read(body) = &mut original.body else {
+                    unreachable!()
+                };
+                body.phase = 3;
+                original.started = false;
+            }
+            run_read(&cpu, &self).await
+        };
         // Ordinary result is received into the original body before this F
         // can exit or be dropped. The CPU port independently preserves health.
         if let Err(error) = result {
@@ -325,7 +345,10 @@ impl IcebergMetadataCpuOriginal {
         run_read(cpu, self).await
     }
     pub(crate) fn read_future_bytes() -> usize {
-        super::future2_bytes(Self::prepare_summary).max(super::future3_bytes(Self::read_original))
+        fn bytes<A, B, C, D, F>(_: fn(A, B, C, D) -> F) -> usize {
+            std::mem::size_of::<F>()
+        }
+        super::future2_bytes(Self::prepare_summary).max(bytes(Self::read_original))
     }
 }
 async fn run_read(
@@ -351,10 +374,11 @@ impl StatisticsSummaryReadOriginal for IcebergMetadataCpuOriginal {
     }
     fn read(
         self: Arc<Self>,
+        statistics_enabled: bool,
         cpu: Arc<dyn StatisticsCpuPort>,
         metadata: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
     ) -> StatisticsSessionFuture<'static, ()> {
-        Box::pin(Self::read_original(self, cpu, metadata))
+        Box::pin(Self::read_original(self, statistics_enabled, cpu, metadata))
     }
     fn close_original(&self) -> Result<(), ConnectorError> {
         let mut loan = BodyLoan::take(self);

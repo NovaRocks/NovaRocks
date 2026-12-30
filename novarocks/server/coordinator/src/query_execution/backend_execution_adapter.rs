@@ -122,6 +122,7 @@ pub(crate) struct CoordinatorBackendLogicalExecutionRuntime {
     transport_budget: TransportBudget,
     task_update_retry_policy: TaskUpdateRetryPolicy,
     split_initial_wait_cap: Duration,
+    split_affinity: novarocks_coordination::split::SplitAffinityPolicy,
     lifecycle_diagnostics:
         Arc<novarocks_query::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics>,
 }
@@ -178,6 +179,7 @@ impl CoordinatorBackendLogicalExecutionRuntime {
         dispatcher: DispatchExecutor,
         task_update_retry_policy: TaskUpdateRetryPolicy,
         split_initial_wait_cap: Duration,
+        split_affinity: novarocks_coordination::split::SplitAffinityPolicy,
         lifecycle_diagnostics: Arc<
             novarocks_query::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics,
         >,
@@ -204,6 +206,7 @@ impl CoordinatorBackendLogicalExecutionRuntime {
             transport_budget,
             task_update_retry_policy,
             split_initial_wait_cap,
+            split_affinity,
             lifecycle_diagnostics,
         }
     }
@@ -262,6 +265,7 @@ impl AttemptRuntime for CoordinatorBackendLogicalExecutionRuntime {
             self.dispatcher.clone(),
             self.task_update_retry_policy,
             self.split_initial_wait_cap,
+            self.split_affinity,
             self.lifecycle_diagnostics.clone(),
             #[cfg(novarocks_dev_controls)]
             self.split_open_control.clone(),

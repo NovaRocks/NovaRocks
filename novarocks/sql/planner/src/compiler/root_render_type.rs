@@ -271,6 +271,7 @@ fn kind(value: &ValueTypeRef, layout: &D) -> Result<Kind, String> {
             (V::Variant, D::LargeBinary) => N::Variant,
             (V::LargeInt, D::FixedSizeBinary(16)) => N::LargeInt,
             (V::Uuid, D::FixedSizeBinary(16)) => N::Uuid,
+            (V::IpAddress, D::FixedSizeBinary(16)) => N::IpAddress,
             (V::HyperLogLog, D::Binary) => N::HyperLogLog,
             (V::QDigestBigint, D::Binary) => N::QDigestBigint,
             (V::QDigestReal, D::Binary) => N::QDigestReal,

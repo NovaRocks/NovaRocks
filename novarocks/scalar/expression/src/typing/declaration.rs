@@ -268,6 +268,10 @@ fn resolve_leaf(
             ValueKind::Nominal(ValueLogicalType::Uuid),
             FixedSizeBinary(16),
         ),
+        "ipaddress" => (
+            ValueKind::Nominal(ValueLogicalType::IpAddress),
+            FixedSizeBinary(16),
+        ),
         "varchar" | "char" => {
             let kind = if name == "varchar" {
                 CharacterKind::Varchar
@@ -349,7 +353,7 @@ fn resolve_leaf(
             };
             return Ok((ValueKind::Nominal(domain), Binary));
         }
-        "ipaddress" | "p4hyperloglog" => {
+        "p4hyperloglog" => {
             return Err(unsupported(
                 span,
                 format!("SQL type {name} is not supported"),

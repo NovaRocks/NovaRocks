@@ -202,10 +202,18 @@ impl Fixture {
             predecessor["refs"]["late_tag"] = serde_json::json!({"snapshot-id":1,"type":"tag"});
             predecessor["statistics"] = serde_json::json!([{"snapshot-id": 1, "statistics-path":format!("{root}tag.puffin")}]);
         }
+        let mut body = serde_json::to_vec(&predecessor).unwrap();
+        if matches!(current, Current::LateTag) {
+            use std::io::Write;
+            let mut gzip =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            gzip.write_all(&body).unwrap();
+            body = gzip.finish().unwrap();
+        }
         original_io
             .new_output(&before_path)
             .unwrap()
-            .write(serde_json::to_vec(&predecessor).unwrap().into())
+            .write(body.into())
             .await
             .unwrap();
         let actual = before
@@ -348,6 +356,16 @@ async fn original_deadline_covers_read_and_deletion_of_exclusive_files() {
 }
 
 #[tokio::test]
+async fn missing_rest_predecessor_withholds_all_deletes() {
+    let f = Fixture::new(Current::Normal).await;
+    std::fs::remove_file(f.dir.path().join("before.json")).unwrap();
+    let report = f.run().await;
+    assert!(report.failure.is_some());
+    assert_eq!(f.retired_files(), 6);
+    assert_eq!(f.gate.counts(), (0, 0));
+}
+
+#[tokio::test]
 async fn invalid_current_metadata_or_missing_live_list_prevents_all_deletes() {
     for current in [
         Current::Disabled,
@@ -379,7 +397,8 @@ async fn missing_live_manifest_withholds_content_but_reclaims_exclusive_metadata
 }
 
 #[tokio::test]
-async fn a_lost_tag_protects_its_files_while_unrelated_statistics_are_deleted() {
+async fn a_lost_tag_in_a_gzip_predecessor_protects_its_files_while_unrelated_statistics_are_deleted()
+ {
     let mut f = Fixture::new(Current::LateTag).await;
     // The table root is canonical, and a temporary directory can be a symlink.
     let root = std::fs::canonicalize(f.dir.path()).unwrap();

@@ -66,22 +66,9 @@ FROM ${case_db}.a a JOIN ${case_db}.b b ON a.k = b.k
 WHERE b.v = 1 AND b.k + 0 > 0;
 
 -- Source rows are known. The inner join lacks key NDVs and produces 50 matches per nx row.
--- @skip_trino=statistics_collect_on_write is a NovaRocks table property.
-CREATE TABLE ${case_db}.nx (id BIGINT, g BIGINT) WITH (statistics_collect_on_write = false);
-
--- @only_trino=true
 SET SESSION ice_rest.collect_extended_statistics_on_write = false;
--- @only_trino=true
 CREATE TABLE ${case_db}.nx (id BIGINT, g BIGINT);
--- @skip_trino=statistics_collect_on_write is a NovaRocks table property.
-CREATE TABLE ${case_db}.nz (g BIGINT) WITH (statistics_collect_on_write = false);
-
--- @only_trino=true
 CREATE TABLE ${case_db}.nz (g BIGINT);
--- @skip_trino=statistics_collect_on_write is a NovaRocks table property.
-CREATE TABLE ${case_db}.big (id BIGINT) WITH (statistics_collect_on_write = false);
-
--- @only_trino=true
 CREATE TABLE ${case_db}.big (id BIGINT);
 INSERT INTO ${case_db}.nx SELECT i, i % 2 FROM TABLE(sequence(1, 2000)) AS t(i);
 INSERT INTO ${case_db}.nz SELECT i % 2 FROM TABLE(sequence(1, 100)) AS t(i);

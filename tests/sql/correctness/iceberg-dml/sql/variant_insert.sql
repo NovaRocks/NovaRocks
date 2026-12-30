@@ -16,19 +16,18 @@
 -- under the License.
 
 -- @order_sensitive=true
--- Variant writes fail before staging; scalar expressions retain their value domains.
+-- Write to an independently created V3 table and inspect both kinds of null.
 -- query 1
 -- @skip_result_check=true
 CREATE SCHEMA IF NOT EXISTS ice_rest.${case_db};
 
 -- query 2
 -- @result_contains=ICEBERG_TABLE_CHANGED
--- NovaRocks does not create Variant columns. The table has no snapshot.
+-- Exercise a table created outside the SQL path.
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' '${case_db}' 't_v3_variant' create id int v variant --property format-version=3
 
 -- query 3
--- @expect_error_tier=drift
--- @expect_error=Iceberg Variant writes are not supported
+-- @skip_result_check=true
 INSERT INTO ice_rest.${case_db}.t_v3_variant VALUES
   ROW(1, CAST(JSON '{"a":1,"b":"x"}' AS VARIANT)),
   ROW(2, CAST(JSON '[10,20,30]' AS VARIANT)),
@@ -47,7 +46,9 @@ SELECT json_format(CAST(CAST(JSON '{"a":1}' AS VARIANT) AS JSON)) AS object_valu
 SELECT JSON_VALUE(json_parse('{"a":1,"b":"x"}'), 'lax $.b') AS b;
 
 -- query 6
-SELECT COUNT(*) AS remaining_rows FROM ice_rest.${case_db}.t_v3_variant;
+SELECT id, json_format(CAST(v AS JSON)) AS payload, variant_is_null(v) AS embedded,
+       v IS NULL AS absent
+FROM ice_rest.${case_db}.t_v3_variant ORDER BY id;
 
 -- query 7
 -- @skip_result_check=true

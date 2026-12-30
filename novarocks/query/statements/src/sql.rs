@@ -390,6 +390,11 @@ fn lower_command_literal(
         LiteralKind::Decimal(value) => Ok(CommandLiteral::Number(value.clone())),
         LiteralKind::String(value) => Ok(CommandLiteral::String(value.clone())),
         LiteralKind::Binary(value) => Ok(CommandLiteral::Binary(value.clone())),
+        LiteralKind::Generic(literal) if literal.type_name.eq_ignore_ascii_case("uuid") => {
+            novarocks_functions::parse_uuid(&literal.value)
+                .map(CommandLiteral::Uuid)
+                .ok_or_else(|| "Invalid UUID literal".into())
+        }
         LiteralKind::Generic(_) | LiteralKind::Interval(_) => {
             Err("typed literals are not supported in command arguments".into())
         }

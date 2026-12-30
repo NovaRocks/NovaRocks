@@ -17,7 +17,7 @@ specific language governing permissions and limitations
 under the License.
 -->
 
-# ADR-0461：按每次引用授权 Iceberg REST 访问
+# ADR-0462：按每次引用授权 Iceberg REST 访问
 
 ## 问题
 

@@ -81,6 +81,7 @@ under the License.
 | 日志和认证 | `log.path`、`log.levels-file`、`log.max-size`、`log.max-total-size` 控制位置和保留。`password-authenticator.config-files` 选择认证器，身份映射分别查 `http-server.authentication.insecure.user-mapping` 与 `http-server.authentication.password.user-mapping` 下的 file、pattern |
 | HTTPS | `http-server.https.port`、`http-server.https.keystore.path`、`http-server.https.ssl-context.refresh-time`。`http-server.net.max-idle-time` 是连接空闲时限，与 SQL 客户请求间隔分开核对 |
 | 资源和传输 | `query.max-memory`、`query.max-total-memory`、`query.max-memory-per-node` 与 `memory.heap-headroom-per-node` 分别有全查询和进程范围。`sink.max-buffer-size`、`exchange.max-buffer-size` 分别涉及发送和接收。详见[资源](../administration/resources.md) |
+| 分片的缓存亲和 | FE 通过 [node-scheduler.cache-preferred-hosts-count 和 node-scheduler.optimized-local-scheduling](query-keys.md#分片的缓存亲和) 调整范围偏好。磁盘缓存仍由各目录的 `fs.cache.enabled` 选择 |
 | 查询执行 | `novarocks.properties` 的 `novarocks.runtime.` 前缀涵盖运行线程、任务准备、扫描、交换、结果保留与等待。先定位[瓶颈](../performance/README.md)，不要把线程数等同于查询并行度 |
 
 ## 做一次只影响当前连接的试验

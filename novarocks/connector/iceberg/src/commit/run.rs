@@ -460,11 +460,12 @@ mod keyed_publication_trace_tests {
             descriptor.catalog_name.clone(),
             novarocks_connector_types::CatalogVersion::from_bytes([17; 32]),
         );
-        let configuration = crate::catalog_config::parse_catalog_configuration(
+        let mut configuration = crate::catalog_config::parse_catalog_configuration(
             "ice",
             &warehouse.catalog_properties(),
         )
         .expect("catalog configuration");
+        configuration.session.collect_extended_statistics_on_write = false;
         let owner = warehouse.production_owner(binding.clone()).await;
         let resources = crate::resources::IcebergMetadataResources::new(
             binding,
@@ -501,13 +502,8 @@ mod keyed_publication_trace_tests {
                 owner,
             ),
         );
-        let mut properties = HashMap::from([
-            (
-                crate::stats_assembler::COLLECT_ON_WRITE_PROPERTY.to_string(),
-                "false".to_string(),
-            ),
-            ("write.row-lineage".to_string(), row_lineage.to_string()),
-        ]);
+        let mut properties =
+            HashMap::from([("write.row-lineage".to_string(), row_lineage.to_string())]);
         if let Some(retry_limit) = retry_limit {
             properties.insert(
                 "commit.retry.num-retries".to_owned(),

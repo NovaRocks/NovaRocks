@@ -27,7 +27,7 @@ shell: "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/datasketches-tck/interop/trino/veri
 
 -- query 2
 -- @skip_result_check=true
-ALTER TABLE ice_rest.trino_puffin_stats.trino_puffin_${uuid0} SET PROPERTIES statistics_collect_on_write = true;
+SET SESSION ice_rest.collect_extended_statistics_on_write = true;
 
 -- query 3
 -- The duplicate parent value distinguishes a Theta union from row-counting:

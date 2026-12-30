@@ -32,7 +32,6 @@ use novarocks_sql_parser::{SYNTHETIC, ast, build};
 pub enum TypeSyntaxError {
     Declaration(ColumnValueTypeError),
     Construction(build::BuildError),
-    Uuid,
     OpaqueDomain(ValueLogicalType),
     NegativeDecimalScale { precision: u8, scale: i8 },
     EmptyStruct,
@@ -43,7 +42,6 @@ impl fmt::Display for TypeSyntaxError {
         match self {
             Self::Declaration(error) => error.fmt(formatter),
             Self::Construction(error) => error.fmt(formatter),
-            Self::Uuid => formatter.write_str("UUID has no SQL DDL type spelling"),
             Self::OpaqueDomain(_) => formatter
                 .write_str("internal opaque value domains have no public Iceberg SQL type name"),
             Self::NegativeDecimalScale { precision, scale } => write!(
@@ -108,6 +106,7 @@ fn declaration_syntax(declaration: &SqlType) -> Result<ast::TypeName, TypeSyntax
         SqlType::TDigest => "tdigest",
         SqlType::SetDigest => "SetDigest",
         SqlType::Color => "color",
+        SqlType::IpAddress => "ipaddress",
         SqlType::Binary => "VARBINARY",
         SqlType::Boolean => "BOOLEAN",
         SqlType::Date => "DATE",
@@ -116,7 +115,7 @@ fn declaration_syntax(declaration: &SqlType) -> Result<ast::TypeName, TypeSyntax
         SqlType::Time => "TIME",
         SqlType::Temporal(ty) => return Ok(temporal_syntax(*ty)),
         SqlType::Variant => "VARIANT",
-        SqlType::Uuid => return Err(TypeSyntaxError::Uuid),
+        SqlType::Uuid => "UUID",
         SqlType::Object => return Err(TypeSyntaxError::OpaqueDomain(ValueLogicalType::Object)),
         SqlType::Percentile => {
             return Err(TypeSyntaxError::OpaqueDomain(ValueLogicalType::Percentile));
@@ -239,279 +238,4 @@ fn parameterized_type(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use arrow::datatypes::{DataType, Field, TimeUnit};
-    use novarocks_scalar_types::ValueTypeStorageLifetime;
-    use novarocks_sql_parser::ast::SyntaxEq;
-
-    use super::*;
-
-    fn assert_spelling(value: FunctionValueType, spelling: &str) {
-        let constructed = sql_type_syntax(&value).unwrap();
-        // The expected spelling is fixed independently of the syntax author.
-        // Parser entry exists only in this unit-test oracle.
-        let query =
-            &novarocks_sql_parser::parser::parse_query(&format!("SELECT CAST(NULL AS {spelling})"))
-                .unwrap();
-        let ast::SetExpr::Select(select) = query.body.as_ref() else {
-            panic!("SELECT");
-        };
-        let ast::SelectItem::SingleColumn(projection_column) = &select.projection[0] else {
-            panic!("CAST");
-        };
-        assert!(projection_column.alias.is_none(), "anonymous projection");
-        let ast::Expr::Cast(cast) = &projection_column.expression else {
-            panic!("CAST");
-        };
-        assert!(constructed.syntax_eq(&cast.data_type), "{spelling}");
-    }
-
-    fn declared(declaration: SqlType, carrier: DataType) -> FunctionValueType {
-        FunctionValueType::try_from_typed_binding(
-            crate::execution_value_type::execution_value_type_from_declaration(
-                &declaration,
-                &carrier,
-                true,
-                ValueTypeStorageLifetime::pure(),
-            )
-            .unwrap(),
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn scalar_syntax_preserves_the_existing_declaration_projection() {
-        for (carrier, spelling) in [
-            (DataType::Boolean, "BOOLEAN"),
-            (DataType::Int8, "TINYINT"),
-            (DataType::Int16, "SMALLINT"),
-            (DataType::Int32, "INT"),
-            (DataType::Int64, "BIGINT"),
-            (DataType::Float32, "REAL"),
-            (DataType::Float64, "DOUBLE"),
-            (DataType::Decimal128(18, 2), "DECIMAL(18, 2)"),
-            (DataType::Decimal256(76, 20), "DECIMAL(76, 20)"),
-            (DataType::Utf8, "VARCHAR"),
-            (DataType::LargeUtf8, "VARCHAR"),
-            (DataType::Utf8View, "VARCHAR"),
-            (DataType::Binary, "VARBINARY"),
-            (DataType::LargeBinary, "VARBINARY"),
-            (DataType::BinaryView, "VARBINARY"),
-            (DataType::FixedSizeBinary(7), "VARBINARY"),
-            (DataType::Date32, "DATE"),
-            (DataType::Timestamp(TimeUnit::Second, None), "TIMESTAMP"),
-            (
-                DataType::Timestamp(TimeUnit::Millisecond, None),
-                "TIMESTAMP",
-            ),
-            (
-                DataType::Timestamp(TimeUnit::Microsecond, None),
-                "TIMESTAMP",
-            ),
-            (
-                DataType::Timestamp(TimeUnit::Nanosecond, None),
-                "DATETIME_NS",
-            ),
-            (
-                DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into())),
-                "DATETIME_NS",
-            ),
-            (DataType::Time64(TimeUnit::Microsecond), "TIME"),
-            (DataType::Time64(TimeUnit::Nanosecond), "TIME"),
-        ] {
-            assert_spelling(FunctionValueType::new(carrier, true), spelling);
-        }
-    }
-
-    #[test]
-    fn nominal_syntax_uses_authored_domains() {
-        for (domain, carrier, spelling) in [
-            (ValueLogicalType::Json, DataType::LargeBinary, "JSON"),
-            (ValueLogicalType::Variant, DataType::LargeBinary, "VARIANT"),
-            (
-                ValueLogicalType::LargeInt,
-                DataType::FixedSizeBinary(16),
-                "LARGEINT",
-            ),
-        ] {
-            assert_spelling(
-                FunctionValueType::try_with_logical_type(carrier, true, domain).unwrap(),
-                spelling,
-            );
-        }
-    }
-
-    fn map_type(key: DataType, value: DataType) -> DataType {
-        DataType::Map(
-            Arc::new(Field::new(
-                "entries",
-                DataType::Struct(
-                    vec![
-                        Field::new("key", key, false),
-                        Field::new("value", value, true),
-                    ]
-                    .into(),
-                ),
-                false,
-            )),
-            false,
-        )
-    }
-
-    #[test]
-    fn collection_syntax_preserves_nesting_field_quotes_and_separator_spaces() {
-        for carrier in [
-            DataType::List(Arc::new(Field::new("item", DataType::Int32, true))),
-            DataType::LargeList(Arc::new(Field::new("item", DataType::Int32, true))),
-            DataType::FixedSizeList(Arc::new(Field::new("item", DataType::Int32, true)), 3),
-        ] {
-            assert_spelling(FunctionValueType::new(carrier, true), "ARRAY<INT>");
-        }
-        assert_spelling(
-            FunctionValueType::new(map_type(DataType::Int64, DataType::Utf8), true),
-            "MAP<BIGINT, VARCHAR>",
-        );
-        let list = DataType::List(Arc::new(Field::new("item", DataType::Boolean, true)));
-        let structure = DataType::Struct(
-            vec![
-                Field::new("a`b", DataType::Int32, true),
-                Field::new("space name", map_type(DataType::Utf8, list), true),
-            ]
-            .into(),
-        );
-        assert_spelling(
-            FunctionValueType::new(structure, true),
-            r#"ROW("a`b" INT, "space name" MAP<VARCHAR, ARRAY<BOOLEAN>>)"#,
-        );
-    }
-
-    #[test]
-    fn nested_nominal_syntax_retains_complete_child_declarations() {
-        let declaration = SqlType::Struct(vec![
-            ("documents".into(), SqlType::Array(Box::new(SqlType::Json))),
-            (
-                "lookup".into(),
-                SqlType::Map(
-                    Box::new(SqlType::String),
-                    Box::new(SqlType::Struct(vec![("value".into(), SqlType::Variant)])),
-                ),
-            ),
-        ]);
-        let carrier = DataType::Struct(
-            vec![
-                Field::new(
-                    "documents",
-                    DataType::LargeList(Arc::new(Field::new("item", DataType::LargeBinary, true))),
-                    true,
-                ),
-                Field::new(
-                    "lookup",
-                    map_type(
-                        DataType::Utf8,
-                        DataType::Struct(
-                            vec![Field::new("value", DataType::LargeBinary, true)].into(),
-                        ),
-                    ),
-                    true,
-                ),
-            ]
-            .into(),
-        );
-        assert_spelling(
-            declared(declaration, carrier),
-            r#"ROW("documents" ARRAY<JSON>, "lookup" MAP<VARCHAR, ROW("value" VARIANT)>)"#,
-        );
-    }
-
-    #[test]
-    fn domains_without_public_spellings_keep_their_original_rejections() {
-        for (domain, carrier, expected) in [
-            (
-                ValueLogicalType::Uuid,
-                DataType::FixedSizeBinary(16),
-                TypeSyntaxError::Uuid,
-            ),
-            (
-                ValueLogicalType::Object,
-                DataType::Binary,
-                TypeSyntaxError::OpaqueDomain(ValueLogicalType::Object),
-            ),
-            (
-                ValueLogicalType::Percentile,
-                DataType::Binary,
-                TypeSyntaxError::OpaqueDomain(ValueLogicalType::Percentile),
-            ),
-        ] {
-            let value = FunctionValueType::try_with_logical_type(carrier, true, domain).unwrap();
-            let error = sql_type_syntax(&value).unwrap_err();
-            assert_eq!(error, expected);
-            assert_eq!(
-                error.to_string(),
-                if domain == ValueLogicalType::Uuid {
-                    "UUID has no SQL DDL type spelling"
-                } else {
-                    "internal opaque value domains have no public Iceberg SQL type name"
-                }
-            );
-        }
-    }
-
-    #[test]
-    fn previously_unparseable_declarations_are_rejected_by_type() {
-        for carrier in [DataType::Decimal128(18, -2), DataType::Decimal256(76, -2)] {
-            let error =
-                sql_type_syntax(&FunctionValueType::new(carrier.clone(), true)).unwrap_err();
-            let precision = match carrier {
-                DataType::Decimal128(precision, _) | DataType::Decimal256(precision, _) => {
-                    precision
-                }
-                _ => unreachable!(),
-            };
-            assert_eq!(
-                error,
-                TypeSyntaxError::NegativeDecimalScale {
-                    precision,
-                    scale: -2
-                }
-            );
-            assert!(
-                novarocks_sql_parser::parser::parse_query(&format!(
-                    "SELECT CAST(NULL AS DECIMAL({precision}, -2))"
-                ))
-                .is_err()
-            );
-        }
-        assert_eq!(
-            sql_type_syntax(&FunctionValueType::new(
-                DataType::Struct(Vec::<Field>::new().into()),
-                true
-            )),
-            Err(TypeSyntaxError::EmptyStruct)
-        );
-        assert!(
-            novarocks_sql_parser::parser::parse_query("SELECT CAST(NULL AS STRUCT<>)").is_err()
-        );
-    }
-
-    #[test]
-    fn declaration_projection_failure_keeps_its_original_typed_cause() {
-        let error = sql_type_syntax(&FunctionValueType::new(DataType::UInt64, true)).unwrap_err();
-        let TypeSyntaxError::Declaration(original) = &error else {
-            panic!("declaration failure");
-        };
-        assert_eq!(
-            original,
-            &ColumnValueTypeError::UnrepresentableCarrier(DataType::UInt64)
-        );
-        assert_eq!(
-            error
-                .source()
-                .unwrap()
-                .downcast_ref::<ColumnValueTypeError>(),
-            Some(original)
-        );
-        assert_eq!(error.to_string(), original.to_string());
-    }
-}
+mod tests;

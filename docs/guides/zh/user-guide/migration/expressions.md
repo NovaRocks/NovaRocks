@@ -84,7 +84,7 @@ FROM (VALUES 8,1234) t(id) ORDER BY id;
 
 - [HyperLogLog](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/functions/hyperloglog.md)、[qdigest](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/functions/qdigest.md)、[tdigest](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/functions/tdigest.md) 和 [SetDigest](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/functions/setdigest.md) 有条件支持。用[同三行数据](../functions/statistics.md#按日保存和恢复摘要)在目标端验证生成、转 VARBINARY、恢复类型并合并。两天的访客数应合为 2，最高和最低用时为 30、10 秒。这项检查无法证明源端历史字节可以跨系统直接合并。应另取一份可从明细重算的旧摘要，对照算法、输入类型、误差和解码结果。`P4HyperLogLog` 在目标端不可用，见[摘要类型](../sql-language/types.md#摘要颜色和路径)。
 - [Geometry 和 SphericalGeography](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/functions/geospatial.md) 在目标端没有对应的空间运算。平面距离与球面距离的单位和计算规则不同。需要 `ST_Distance` 时可在源端计算并保留单位、坐标系与结果，再迁移汇总步骤。
-- [IPADDRESS 与网络包含判断](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/functions/ipaddress.md) 不支持。文本能保留原始地址。若需要判断地址是否落入某一 CIDR，请保留原来的网络计算。字符串前缀无法表达任意长度的掩码。
+- [IPADDRESS 与网络包含判断](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/functions/ipaddress.md) 支持，写法见 [IP 地址](../sql-language/types.md#ip-地址)。前缀长度不是整数时，484 报内部错误，目标端报 `INVALID_FUNCTION_ARGUMENT`，`TRY` 可返回 NULL。表列中仍须保存文本或 `VARBINARY`。
 
 ## 自定义函数的作用域
 

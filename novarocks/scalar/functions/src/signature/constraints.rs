@@ -205,7 +205,9 @@ fn admits_comparison(
             | Binary
             | BoundedCharacter(_)
             | Temporal(_)
-            | Nominal(ValueLogicalType::Uuid | ValueLogicalType::LargeInt)
+            | Nominal(
+                ValueLogicalType::Uuid | ValueLogicalType::IpAddress | ValueLogicalType::LargeInt
+            )
     ))
 }
 
@@ -230,7 +232,10 @@ pub(super) fn orderable(
         | ValueKind::BoundedCharacter(_)
         | ValueKind::Temporal(_)
         | ValueKind::Nominal(
-            ValueLogicalType::Uuid | ValueLogicalType::LargeInt | ValueLogicalType::Number,
+            ValueLogicalType::Uuid
+            | ValueLogicalType::IpAddress
+            | ValueLogicalType::LargeInt
+            | ValueLogicalType::Number,
         ) => true,
         _ => false,
     })

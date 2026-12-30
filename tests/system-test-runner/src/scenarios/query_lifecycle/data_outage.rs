@@ -91,7 +91,8 @@ impl Scenario for DataOutage {
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
         create_catalog(&mut setup, "outage", &warehouse)?;
         setup.execute("CREATE SCHEMA outage.db")?;
-        setup.execute("CREATE TABLE outage.db.files (delay_s BIGINT) WITH (statistics_collect_on_write = false)")?;
+        setup.execute("SET SESSION outage.collect_extended_statistics_on_write = false")?;
+        setup.execute("CREATE TABLE outage.db.files (delay_s BIGINT)")?;
         let result = (|| {
             // Each write creates a separate one-row file. No outstanding
             // Split or incoming Exchange should depend on the cut Data port.

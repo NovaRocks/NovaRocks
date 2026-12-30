@@ -23,8 +23,12 @@
 #[cfg(test)]
 use std::collections::BTreeSet;
 
-use crate::commit::model::EntryIdentity;
+use std::sync::Arc;
+
+use crate::commit::model::{EntryIdentity, FrozenEntry};
+use crate::iceberg::spec::Struct;
 use async_trait::async_trait;
+use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
 
 #[cfg(test)]
 #[derive(Clone, Debug, Default)]
@@ -114,6 +118,117 @@ impl super::staging::Preparer for SelectedRewritePreparer {
 #[cfg(test)]
 fn selected_invalid(message: impl Into<String>) -> crate::iceberg::Error {
     crate::iceberg::Error::new(crate::iceberg::ErrorKind::DataInvalid, message)
+}
+
+/// Only a change of partition spec can move rows between delete scopes.
+/// Keep just the destination tuples after the compact stage releases its files.
+/// Bind them against each attempt's retained types, just like the original inputs.
+#[derive(Debug, Default)]
+pub(crate) struct RewritePartitions {
+    pub(super) tuples: Vec<Struct>,
+    _receipts: Vec<ConnectorPayloadRetentionGuard>,
+}
+
+pub(super) fn rewrite_protocol(
+    operation: &super::operation::IcebergCommitOperation,
+    stage: usize,
+    replaced: Arc<[FrozenEntry]>,
+    output_spec_id: i32,
+) -> crate::iceberg::Result<super::model::CommitProtocol> {
+    let crosses_specs = replaced.iter().any(|entry| {
+        matches!(entry.identity(), EntryIdentity::DataFile { .. })
+            && entry.facts().partition_spec_id != output_spec_id
+    });
+    let repartitioned = if crosses_specs {
+        Some(Arc::new(RewritePartitions::freeze(operation, stage)?))
+    } else {
+        None
+    };
+    Ok(super::model::CommitProtocol::RewriteFiles {
+        replaced,
+        output_spec_id,
+        repartitioned,
+    })
+}
+
+impl RewritePartitions {
+    fn freeze(
+        operation: &super::operation::IcebergCommitOperation,
+        stage: usize,
+    ) -> crate::iceberg::Result<Self> {
+        use super::write_stack::control::publication::rewrite_file_backing;
+        use crate::iceberg::{Error, ErrorKind};
+        use novarocks_connector_types::ConnectorError;
+
+        let pending = operation.pending_stage_new_files(stage)?;
+        if pending.received.is_empty() {
+            return Ok(Self::default());
+        }
+        let author = pending.received.author.as_ref().ok_or_else(|| {
+            Error::new(
+                ErrorKind::Unexpected,
+                "Iceberg rewrite has no compact byte author",
+            )
+        })?;
+        let project = |error: ConnectorError| {
+            Error::new(ErrorKind::DataInvalid, error.message()).with_source(error)
+        };
+        let mut output = Self::default();
+        for entry in pending.received.entries() {
+            operation.check_active()?;
+            let addition = entry.addition.as_ref().ok_or_else(|| {
+                Error::new(
+                    ErrorKind::Unexpected,
+                    "Iceberg rewrite has no compact output",
+                )
+            })?;
+            let (fragment, _decoded) =
+                pending
+                    .codec
+                    .decode(&addition.payload, author)
+                    .map_err(|error| {
+                        Error::new(
+                            ErrorKind::Unexpected,
+                            "Could not decode compact rewrite partition",
+                        )
+                        .with_source(error)
+                    })?;
+            let backing = rewrite_file_backing(&fragment, &pending.source).map_err(project)?;
+            let bytes = backing
+                .partition
+                .checked_add(size_of::<Struct>() + size_of::<ConnectorPayloadRetentionGuard>())
+                .ok_or_else(|| {
+                    Error::new(
+                        ErrorKind::DataInvalid,
+                        "Iceberg rewrite partition size overflow",
+                    )
+                })?;
+            output
+                ._receipts
+                .push(author.reserve_owned_bytes(bytes).map_err(project)?);
+            let partition = fragment.partition().ok_or_else(|| {
+                Error::new(
+                    ErrorKind::DataInvalid,
+                    "Iceberg rewrite has no written partition",
+                )
+            })?;
+            let tuple = crate::write_descriptor::decode_partition_descriptor_with_type(
+                partition.descriptor(),
+                pending.source.default_partition_type(),
+            )
+            .map_err(|error| Error::new(ErrorKind::DataInvalid, error.detail_message()))?;
+            output.tuples.push(tuple);
+        }
+        Ok(output)
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture(tuples: Vec<Struct>) -> Self {
+        Self {
+            tuples,
+            ..Self::default()
+        }
+    }
 }
 
 // Design: ADR-0251 (docs/adr/ADR-0251-iceberg-maintenance-commits-by-operation.md)

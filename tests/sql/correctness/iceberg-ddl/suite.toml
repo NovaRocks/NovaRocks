@@ -202,7 +202,7 @@ catalogs = ["ice_rest"]
 [case_conditions.v3_default_v2_rejected]
 catalogs = ["ice_rest"]
 
-[case_conditions.variant_nested_rejected]
+[case_conditions.variant_nested]
 catalogs = ["ice_rest"]
 
 [case_conditions.variant_requires_v3]
@@ -349,7 +349,7 @@ primary = "iceberg.defaults"
 [case_functions.v3_default_v2_rejected]
 primary = "iceberg.defaults"
 
-[case_functions.variant_nested_rejected]
+[case_functions.variant_nested]
 primary = "variant"
 
 [case_functions.variant_requires_v3]

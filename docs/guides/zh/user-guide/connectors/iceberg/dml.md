@@ -47,7 +47,7 @@ CREATE TABLE orders_native.scratch.copied AS SELECT * FROM orders_native.scratch
 ALTER TABLE orders_native.scratch.copied ADD COLUMN detail varchar;
 ```
 
-CTAS 在首次创建 Glue 条目时就指向完整快照，空结果也有一个追加快照。同名对象已存在时不会替换。已有表的追加、列修改和属性修改采用[条件更新](lake-publication.md#glue-条件更新)。下文的行级变更、文件登记等能力按目录分别开放，当前 Native Glue 不支持这些操作。
+CTAS 在首次创建 Glue 条目时就指向完整快照，空结果也有一个追加快照。同名对象已存在时不会替换。已有表的追加、列修改和属性修改采用[条件更新](lake-publication.md#glue-条件更新)。Native Glue 的 UPDATE、DELETE、MERGE、TRUNCATE 与整理操作也走条件更新。V2 使用位置删除文件，V3 使用删除向量。文件登记仍未开放。
 
 ## 并发提交政策
 
@@ -89,6 +89,8 @@ ALTER TABLE lake.sales.orders EXECUTE add_files(
 目录中的隐藏条目及目录标记跳过，末尾斜杠不改变这个规则。候选按路径处理，读取时检查实际 Parquet footer。对象存储前缀完全不存在时返回 `NOT_FOUND`。存在的目录或前缀若只有 `_SUCCESS` 等跳过项，仍提交一次空 append。成功返回 `metric_name varchar` 和 `metric_value bigint`，一行 `('added_data_files', N)`。Trino update type 为 `ALTER TABLE EXECUTE`。
 
 登记要求 Parquet 带嵌入式 field ID。文件缺少 ID 时在准备阶段返回 `NOT_SUPPORTED`，目录没有收到提交请求。已有 `schema.name-mapping.default` 的表仍可按该映射读取原文件。
+
+文件带有 ID 时，还会检查表上未出现的字段编号。若表只分配到 #1，文件额外带有 #2，未来新增的列可能误读 #2 中的值。此时整批登记被拒绝，源文件保留。请按目标字段 ID 重新生成文件，去掉冲突字段。曾经分配并已删除的编号不会再分给新列，仍可按原规则忽略。
 
 登记先共享实际读取绑定，能正常忽略未映射的额外列。文件的原始字段只有部分 ID、目标绑定使用当前未支持的载体（如 INT96），都会拒绝。必填列有 NULL 或无法从 footer 确认其 NULL 个数为零时返回 `CONSTRAINT_VIOLATION`。重复的存活路径返回 `ICEBERG_COMMIT_ERROR`。成功后可从 `"orders$files"` 检查登记路径、记录数和列指标，并从 `"orders$snapshots"` 核对追加快照。
 

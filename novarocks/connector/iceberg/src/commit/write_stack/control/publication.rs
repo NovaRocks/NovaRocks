@@ -635,12 +635,14 @@ impl<'a> WriteRecipe<'a> {
             ),
             WriteSessionCommitProtocol::RewriteFiles => (
                 Vec::new(),
-                CommitProtocol::RewriteFiles {
-                    output_spec_id: self.writer.default_spec_id,
-                    replaced: Arc::clone(self.rewrite_removals.as_ref().ok_or_else(|| {
+                crate::commit::selected_rewrite::rewrite_protocol(
+                    operation,
+                    self.data_stage(),
+                    Arc::clone(self.rewrite_removals.as_ref().ok_or_else(|| {
                         format_error(internal("Iceberg rewrite lost its original removal facts"))
                     })?),
-                },
+                    self.writer.default_spec_id,
+                )?,
             ),
             WriteSessionCommitProtocol::RefreshMaterializedView(mode) => (
                 Vec::new(),

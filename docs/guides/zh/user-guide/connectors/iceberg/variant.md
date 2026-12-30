@@ -21,16 +21,15 @@ under the License.
 
 [Iceberg 操作与版本](README.md) · [排查统计读取失败](#manifest-统计限制) · [用户手册](../../README.md)
 
-Iceberg `variant` 是逻辑类型。NovaRocks 读取其他引擎写出的顶层 Variant，包括未 shred 的 `metadata/value` group 与包含 `typed_value` 的 shredded group；Connector 在读取边界合并为执行层的 `LargeBinary` 值。普通 `STRUCT<metadata BINARY, value BINARY>` 仍按 STRUCT 读取，字段名与物理形状不赋予 Variant 语义。
+Iceberg `variant` 是逻辑类型。NovaRocks 读取其他引擎写出的 Variant，包括未 shred 的 `metadata/value` group 与包含 `typed_value` 的 shredded group；Connector 在读取边界合并为执行层的 `LargeBinary` 值。普通 `STRUCT<metadata BINARY, value BINARY>` 仍按 STRUCT 读取，字段名与物理形状不赋予 Variant 语义。
 
 | 操作 | 支持边界 |
 | --- | --- |
 | 顶层 Variant 读取与表达式求值 | 支持；受下文 manifest 统计限制 |
-| STRUCT / LIST / MAP 中嵌套 Variant | 不支持；投影该基础列时报错，只选其他列仍可读 |
-| CREATE / ALTER ADD Variant 列 | 任意层级、默认 / v2 / v3 均拒绝；含 IF NOT EXISTS |
-| INSERT / UPDATE / MERGE / OPTIMIZE 数据重写 | 目标表任意层级含 Variant 时拒绝，包括只插入的 MERGE |
-| CTAS / MV 暂存建表 | 列定义含 Variant 时在 namespace 探测与暂存请求之前拒绝 |
-| CREATE TABLE LIKE | 保留源声明类型；目标含 Variant 时拒绝，不探测或创建目标 |
+| ROW 字段、ARRAY 元素、MAP 值 | 支持嵌套读写。父结构为 NULL 和某个成员为 NULL 可以区分 |
+| CREATE / ALTER ADD | 在 V3 表中声明 VARIANT。默认格式 V2 不能建这种列 |
+| INSERT / UPDATE / MERGE / OPTIMIZE | 写出未拆列的 Variant。改写未赋值的列保留原值 |
+| CTAS / CREATE TABLE LIKE | 目标表指定 `WITH (format_version = 3)`。物化视图另按存储表限制检查 |
 | 已有表的普通 schema 修改 | 普通 ADD、rename / comment / drop / reorder 等保留；已有 Variant 同类型 MODIFY 沿原 no-op 规则 |
 | `add_files` | 规划准入目标为 v1/v2，含 Variant 的 v3 表不准入 |
 | DELETE | v3 部分覆盖写 DV，完整覆盖逻辑移除数据文件及独占旧位置删除项；不因表内存在普通 Variant 列而拒绝 |
@@ -68,12 +67,24 @@ SQL 客户端接收安全的错误描述，不能依赖这段本地提示。Conn
 2. 核对当前快照引用的 manifest 和历史 schema。删除当前的 Variant 列不会改写旧 manifest。
 3. 如果原始错误确实指向无法解码的 Variant 上下界统计，请使用能读写该表的引擎处理。不要忽略统计错误或跳过失败的文件。
 
-## 写入限制与恢复条件
+## 写入与改写
 
-新 Variant 列由外部引擎创建，NovaRocks 读取这些外部表。CREATE 与 ALTER ADD 的新列定义在 Connector 纯准入阶段递归拒绝，早于目标 metadata 读取或创建副作用；ALTER 保留同一代 planning / mutation lease，准入成功后才执行原 MV 与 DROP 依赖保护。仅检查本次新增定义，已有表含 Variant 不会阻止普通 metadata 修改、DELETE、合法等值键的 equality delete 或 TRUNCATE。CAST、parse_json 与读取类型词汇保持可用。
+在可写的 Iceberg REST Catalog 中，用一张新表比较三种值。
 
-NovaRocks 当前不写出 Variant Parquet 数据文件。SDK 写出类型仍不支持 Variant，执行载体不能代替 Parquet `LogicalType::Variant`、extension 与统计语义。写入在 connector 准入处返回 `Unsupported`，拒绝时不产生数据文件、暂存请求或提交。
+```sql
+CREATE TABLE events (id INTEGER, payload VARIANT)
+WITH (format_version = 3);
+INSERT INTO events VALUES
+  (1, CAST(DECIMAL '1.23' AS VARIANT)),
+  (2, CAST(JSON 'null' AS VARIANT)),
+  (3, NULL);
+UPDATE events SET id = 11 WHERE id = 1;
+SELECT id, payload IS NULL AS missing, variant_is_null(payload) AS embedded,
+       TRY_CAST(payload AS DECIMAL(4,2)) AS price
+FROM events ORDER BY id;
+DROP TABLE events;
+```
 
-恢复写入需由 Connector 拥有正式的 Variant writer：正确输出 Variant logical annotation、metadata/value 与可选 typed_value，生成规范的统计，保留 field ID、required 与 NULL 语义，并完成独立实现互读及真实 1FE+3BE 数据正确性验证。不能靠 schema override 或仅改 Arrow metadata 恢复。
+第 2 行保留嵌入的 null，`missing` 为 false，`embedded` 为 true。第 3 行的 `missing` 为 true。id 改为 11 的那一行仍能读回金额 1.23。
 
-输入适配与所有权规则见 [ADR-0178](../../../../../adr/ADR-0178-iceberg-write-type-boundary-and-variant-layering.md)。读取功能与写入能力分别验收；完整独立 footer / 跨引擎类型矩阵的跳过不构成互读通过证据。
+Parquet 文件的外层组携带字段 ID 和 VARIANT 注解，内部的 `metadata`、`value` 不占用户字段编号，也不作为独立列写入清单统计。已有拆列数据在改写时合并为未拆列格式。需要其他引擎继续维护拆列布局的表，应先核对写入属性。
