@@ -16,5 +16,6 @@
 // under the License.
 
 mod challenges;
+mod forwarding;
 mod node_state;
 mod web_ui;

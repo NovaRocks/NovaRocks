@@ -242,7 +242,7 @@ class Flow:
 
     def after(self, method, path, status, headers, data):
         url = self.origin + path
-        if method == "POST" and status == 401 and self.redirect is None:
+        if method in ("POST", "HEAD") and status == 401 and self.redirect is None:
             self.challenge(headers)
         elif url == self.redirect:
             check(status == 303, "initiate response")
@@ -350,6 +350,9 @@ def invocation(probe, origin, driver, printed, case, sql, jdbc, opener):
                         user="etl", externalAuthentication="true")
         if printed:
             settings["externalAuthenticationRedirectHandlers"] = "PRINT"
+        if case == "validate-without-user":
+            del settings["user"]
+            settings["validateConnection"] = "true"
         if case == "client-timeout":
             settings["externalAuthenticationTimeout"] = "1s"
         files.update({"driver.jar": probe.jar, "driver.properties": private / "driver.properties",

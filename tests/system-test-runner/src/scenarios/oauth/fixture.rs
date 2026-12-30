@@ -59,6 +59,10 @@ impl Fixture {
         })
     }
 
+    pub(super) fn gateway_root(&self) -> &Path {
+        &self.root
+    }
+
     fn dir(&self) -> Result<PathBuf> {
         self.files
             .as_ref()
@@ -109,8 +113,9 @@ impl Fixture {
         Ok(())
     }
 
-    fn invoke(&self, action: &str, phase: &str, port: u16, deadline: Instant) -> Result<()> {
-        let mut command = self.command("clients.py")?;
+    pub(super) fn invoke(&self, action: &str, phase: &str, port: u16, deadline: Instant) -> Result<()> {
+        let script = if phase.starts_with("gateway-") { "gateway_cutover.py" } else { "clients.py" };
+        let mut command = self.command(script)?;
         command.arg(action).arg(phase).arg(port.to_string());
         command.observe_group_exit_until(deadline);
         let run = capture_command_until(
@@ -129,11 +134,14 @@ impl Fixture {
     }
 
     pub(super) fn launch(&self, phase: &str, deadline: Instant) -> Result<ScenarioLaunchConfig> {
+        self.launch_for(phase, deadline, self.lake.as_ref().context("missing OAuth lake")?)
+    }
+
+    pub(super) fn launch_for(&self, phase: &str, deadline: Instant, lake: &ManagedMvRestFixture) -> Result<ScenarioLaunchConfig> {
         let dir = self.dir()?;
         self.invoke("configure", phase, 0, deadline)?;
         let properties: BTreeMap<String, String> =
             serde_json::from_slice(&fs::read(dir.join("properties.json"))?)?;
-        let lake = self.lake.as_ref().context("missing OAuth lake")?;
         let mut cfg = lake.static_launch_at(&dir.join(phase), "lake", lake.rest_uri())?;
         cfg.rpc_trust_fixture =
             RpcTrustFixture::automatic_encoded_ip().with_primary(PrimaryFixture::BearerHttps {
@@ -213,7 +221,7 @@ impl Fixture {
             "SQL_OAUTH_CLIENT_SECRET".into(),
             fs::read_to_string(dir.join("server.secret"))?,
         );
-        if phase.starts_with("browser-") || phase.starts_with("refresh-") {
+        if phase.starts_with("browser-") || phase.starts_with("refresh-") || phase.starts_with("gateway-") {
             cfg.child_environment
                 .fe
                 .insert("SSL_CERT_FILE".into(), path("ca.pem"));
@@ -282,6 +290,11 @@ impl Fixture {
                     .is_ok_and(|dir| dir.join("reference.json").exists())
             {
                 errors.push("OAuth cluster exit not confirmed".into());
+            }
+            if self.dir().is_ok_and(|dir| dir.join("gateway-owner").exists())
+                && let Err(error) = self.invoke("cleanup", "gateway-cleanup", 0, Instant::now() + Duration::from_secs(60))
+            {
+                errors.push(error.to_string());
             }
             if let Err(error) = self.invoke(
                 "cleanup",
