@@ -48,11 +48,7 @@ pub(super) fn qualifications(connector: &str) -> CatalogQualifications {
     qualified
 }
 
-fn start(
-    sql: &str,
-    connector: &str,
-    control: &SqlCompileControl,
-) -> Result<SqlCompileProgress, SqlCompileProgressError> {
+fn source_session() -> novarocks_sql::compiler::SqlSessionContext {
     let semantics = SqlSemanticSettings::default().with_statement_session(Some(
         StatementSessionEnvironment::new(
             novarocks_connector_types::ConnectorIdentity::new("reader", vec![]).unwrap(),
@@ -62,6 +58,15 @@ fn start(
     ));
     let mut session = super::fixtures::session(semantics, true);
     session.current_catalog = Some("ice".into());
+    session
+}
+
+fn start(
+    sql: &str,
+    connector: &str,
+    control: &SqlCompileControl,
+) -> Result<SqlCompileProgress, SqlCompileProgressError> {
+    let session = source_session();
     let request = super::fixtures::table_free_request(
         crate::fixtures::without_builtins(),
         sql,
@@ -79,8 +84,7 @@ fn write_source(
         RootDistributionRequirement, SqlCompileIntent, SqlDmlCatalogPreparation, SqlStatementInput,
     };
     let installation = crate::fixtures::without_builtins();
-    let mut session = super::fixtures::session(SqlSemanticSettings::default(), true);
-    session.current_catalog = Some("ice".into());
+    let session = source_session();
     SqlDmlCatalogPreparation::try_new_for_intent_with_qualifications(
         SqlStatementInput::parsed_query(novarocks_sql_testkit::parse_query(sql)),
         session,
