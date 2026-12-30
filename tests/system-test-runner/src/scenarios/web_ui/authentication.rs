@@ -67,7 +67,7 @@ impl Scenario for Authentication {
         }
     }
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration = ScenarioDeclaration::container(file!())
+        let mut declaration = ScenarioDeclaration::member(file!())
             .with_workers(3)
             .with_heavy(EXPLICIT_DISTRIBUTED)
             .with_fixture(ScenarioFixture::Docker)
