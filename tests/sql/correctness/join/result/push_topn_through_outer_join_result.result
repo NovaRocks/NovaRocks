@@ -6,19 +6,21 @@ Explain String
   1:LIMIT (limit=4, offset=0)
       Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
     2:MERGING-EXCHANGE [score ASC NULLS LAST, id ASC NULLS LAST]
-3:LOCAL TOP-N (limit=4, offset=0) [l.score ASC NULLS LAST, l.id ASC NULLS LAST]
-    Estimates: {rows: 12 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-  4:HASH JOIN (BROADCAST, LEFT OUTER, eq: [l.id = r.id])
+3:LOCAL EXCHANGE MergeLanes keys=[v1 ASC LAST, v0 ASC LAST] limit=4 passthrough=OneLane
+    Estimates: {rows: 4 (<SIZE>), cpu: ?, memory: ?, network: ?}
+  4:LOCAL TOP-N (limit=4, offset=0) [l.score ASC NULLS LAST, l.id ASC NULLS LAST]
       Estimates: {rows: 12 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-    5:LOCAL TOP-N (limit=4, offset=0) [l.score ASC NULLS LAST, l.id ASC NULLS LAST]
+    5:HASH JOIN (BROADCAST, LEFT OUTER, eq: [l.id = r.id])
         Estimates: {rows: 12 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-      6:SCAN ${case_db}.topn_outer_result_left (alias=l)
-          Estimates: {rows: 100000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-           TABLE: ${case_db}.topn_outer_result_left
-           connector-filter scan=cr0 disposition=not-offered
-    7:BROADCAST EXCHANGE
-        Estimates: {rows: 993 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-8:SCAN ${case_db}.topn_outer_result_right (alias=r)
+      6:LOCAL TOP-N (limit=4, offset=0) [l.score ASC NULLS LAST, l.id ASC NULLS LAST]
+          Estimates: {rows: 12 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+        7:SCAN ${case_db}.topn_outer_result_left (alias=l)
+            Estimates: {rows: 100000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+             TABLE: ${case_db}.topn_outer_result_left
+             connector-filter scan=cr0 disposition=not-offered
+      8:BROADCAST EXCHANGE
+          Estimates: {rows: 993 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+9:SCAN ${case_db}.topn_outer_result_right (alias=r)
     Estimates: {rows: 993 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.topn_outer_result_right
      connector-filter scan=cr1 disposition=not-offered

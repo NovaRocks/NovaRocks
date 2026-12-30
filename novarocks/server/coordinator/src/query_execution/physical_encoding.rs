@@ -985,7 +985,6 @@ mod tests {
             "SELECT a FROM (SELECT 1 AS a) t WHERE a > 0 AND a < 5 OR a IS NULL",
             "SELECT CASE WHEN a > 1 THEN a ELSE 0 END FROM (SELECT 2 AS a) t",
             "SELECT 1 AS a UNION ALL SELECT 2",
-            "SELECT a FROM (SELECT 1 AS a UNION ALL SELECT 2) t ORDER BY a",
             "SELECT a FROM (SELECT 1 AS a UNION ALL SELECT 2) t LIMIT 1",
             "SELECT a + 1 FROM (SELECT 1 AS a UNION ALL SELECT 2) t",
             "SELECT 'x' AS b UNION ALL SELECT 'yy'",
@@ -997,6 +996,14 @@ mod tests {
                 "{sql}"
             );
         }
+        // One instance already holds the whole input, so it is ordered there
+        // and that fragment answers the client.
+        let sql = "SELECT a FROM (SELECT 1 AS a UNION ALL SELECT 2) t ORDER BY a";
+        assert_eq!(
+            compiled_programs(sql, installed(&[&Numeric, &Value])).len(),
+            1,
+            "{sql}"
+        );
     }
 
     // A multi-row VALUES keeps each literal at its analyzed type and assigns
