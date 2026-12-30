@@ -47,6 +47,8 @@ Glue 身份按以下次序选择。文件访问不会继承 Glue 的角色或静
 2. 否则，配置 `hive.metastore.glue.iam-role` 时，由初始身份向 STS 请求该角色。可同时指定 `hive.metastore.glue.external-id`。
 3. 初始身份或直接调用身份使用成对配置的 `hive.metastore.glue.aws-access-key` 和 `hive.metastore.glue.aws-secret-key`。未配齐时使用默认凭据链。请通过环境变量引用密钥。
 
+已有表可用 [register_table 和 unregister_table](procedures.md#登记与注销-glue-基表) 交接。选择接收方 Catalog 后，在它的角色目录定义中加入 `iceberg.register-table-procedure.enabled=true`。该开关默认关闭，没有会话覆盖。登记前须确认 FE 可直接读取元数据文件，未指定文件名时还须能列举目录。BE 需要自己的数据访问凭据。
+
 `hive.metastore.glue.skip-archive` 默认 true。设为 false 时，请求 Glue 在更新表时归档旧版本。它独立于 [Iceberg 元数据历史](table-properties.md#max_previous_versions)。
 
 `hive.metastore.glue.max-connections` 默认 30，至少为 1。`hive.metastore.glue.max-error-retries` 默认 10，包含首次请求。配置检查接受 0，安装客户端时要求正数。按名删除失答后不自动重删。`iceberg.metadata.parallelism` 默认 8，设为 1 时串行列举各库。`iceberg.glue.cache-table-metadata` 默认开启。列清单可以复用与当前元数据指针对应的列投影。读取数据仍使用 Iceberg 元数据文件。

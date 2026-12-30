@@ -259,7 +259,10 @@ impl CatalogCommandExecutor {
             CatalogSqlCommand::TruncateTable { .. } => {
                 Err(("TRUNCATE belongs to the DML lifecycle executor".to_string()).into())
             }
-            CatalogSqlCommand::CreateCatalog(_)
+            CatalogSqlCommand::RegisterTable { .. }
+            | CatalogSqlCommand::UnregisterTable { .. }
+            | CatalogSqlCommand::RenameTable { .. }
+            | CatalogSqlCommand::CreateCatalog(_)
             | CatalogSqlCommand::DropCatalog { .. }
             | CatalogSqlCommand::ShowCreateTable { .. }
             | CatalogSqlCommand::CreateTable(_)

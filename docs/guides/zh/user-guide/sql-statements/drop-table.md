@@ -21,7 +21,9 @@ under the License.
 
 [语句索引](README.md) · [语言规则](../sql-language/README.md) · [Iceberg 版本限制](../connectors/iceberg/README.md)
 
-删除表。若只需清空当前数据并保留定义，应先了解 TRUNCATE TABLE。
+删除表。需要保留文件并移除原生 Glue 条目时，请使用 [unregister_table](../connectors/iceberg/procedures.md#登记与注销-glue-基表)。`DROP TABLE` 可能删除与另一个条目共享的文件。
+
+若只需清空当前数据并保留定义，应先了解 TRUNCATE TABLE。
 
 ## 语法
 

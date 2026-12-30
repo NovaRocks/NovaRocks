@@ -7,7 +7,6 @@ use crate::{
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
 use novarocks_constant_types::ConstantValue;
-use novarocks_sql::compiler::RequiredConstantTarget;
 use novarocks_sql_parser::{
     Span,
     ast::{Expr, ObjectName, TrinoCall},
@@ -16,7 +15,8 @@ use novarocks_user_error::{
     ErrorCodeDescriptor, ErrorCodeId, ErrorCodeStatus, ErrorPhase, RetryClass, UserError,
 };
 
-use super::property_evaluation::{DdlPropertyConstantError, DdlPropertyConstantPort};
+use super::maintenance_call::{bind_varchar_arguments, evaluate_varchar, utf8};
+use super::property_evaluation::DdlPropertyConstantPort;
 
 #[derive(Clone, Copy)]
 pub(super) enum KillQuerySqlError {
@@ -89,78 +89,16 @@ pub(super) fn resolves_kill_query(
 /// scoped constant evaluator applies the procedure's VARCHAR contract.
 #[derive(Debug)]
 pub struct KillQueryCall {
-    query_id: Expr,
-    message: Option<Expr>,
-    message_first: bool,
+    arguments: Vec<(usize, Expr)>,
 }
 
 impl KillQueryCall {
     pub(super) fn bind(source: &str, call: TrinoCall) -> Result<Self, QueryServiceError> {
-        let error = |span, message| {
-            KillQuerySqlError::Arguments.service_error(Some((source, span)), message)
-        };
-        let named = call
-            .arguments
-            .iter()
-            .any(|argument| argument.name.is_some());
-        if named
-            && call
-                .arguments
-                .iter()
-                .any(|argument| argument.name.is_none())
-        {
-            return Err(error(
-                call.span,
-                "Named and positional arguments cannot be mixed".into(),
-            ));
-        }
-        let mut arguments = [None, None];
-        let mut message_first = false;
-        for (position, argument) in call.arguments.into_iter().enumerate() {
-            let index = match argument.name {
-                Some(name) => {
-                    let matches = |value: &str| {
-                        if name.quoted {
-                            name.value == value
-                        } else {
-                            name.value.eq_ignore_ascii_case(value)
-                        }
-                    };
-                    if matches("QUERY_ID") {
-                        0
-                    } else if matches("MESSAGE") {
-                        1
-                    } else {
-                        return Err(error(
-                            argument.span,
-                            format!("Unknown argument name: {}", name.value),
-                        ));
-                    }
-                }
-                None if position < arguments.len() => position,
-                None => return Err(error(call.span, "Too many arguments for procedure".into())),
-            };
-            message_first |= position == 0 && index == 1;
-            if arguments[index].replace(argument.value).is_some() {
-                let name = ["QUERY_ID", "MESSAGE"][index];
-                return Err(error(
-                    argument.span,
-                    format!("Duplicate procedure argument: {name}"),
-                ));
-            }
-        }
-        let [query_id, message] = arguments;
-        let query_id = query_id.ok_or_else(|| {
-            error(
-                call.span,
-                "Required procedure argument 'QUERY_ID' is missing".into(),
-            )
-        })?;
-        Ok(Self {
-            query_id,
-            message,
-            message_first,
-        })
+        let arguments =
+            bind_varchar_arguments(call, &["QUERY_ID", "MESSAGE"], 1, |span, message| {
+                KillQuerySqlError::Arguments.service_error(Some((source, span)), message)
+            })?;
+        Ok(Self { arguments })
     }
 
     pub fn evaluate(
@@ -168,28 +106,15 @@ impl KillQueryCall {
         source: &str,
         constants: &mut impl DdlPropertyConstantPort,
     ) -> Result<KillQueryArguments, QueryServiceError> {
-        let mut evaluate = |expression: &Expr| {
-            constants
-                .evaluate(expression, RequiredConstantTarget::Varchar)
-                .map_err(|error| match error {
-                    DdlPropertyConstantError::InvalidValue {
-                        message,
-                        cause: None,
-                    } => KillQuerySqlError::ArgumentType
-                        .service_error(Some((source, expression.span())), message),
-                    DdlPropertyConstantError::InvalidValue {
-                        cause: Some(cause), ..
-                    } => QueryServiceError::from_failure_cause(cause),
-                    DdlPropertyConstantError::Failure(error) => error,
-                })
-        };
-        let (query_id, message) = if self.message_first {
-            let message = self.message.as_ref().map(&mut evaluate).transpose()?;
-            (evaluate(&self.query_id)?, message)
-        } else {
-            let query_id = evaluate(&self.query_id)?;
-            (query_id, self.message.as_ref().map(evaluate).transpose()?)
-        };
+        let mut values = [None, None];
+        for (index, expression) in &self.arguments {
+            values[*index] = Some(evaluate_varchar(expression, constants, |message| {
+                KillQuerySqlError::ArgumentType
+                    .service_error(Some((source, expression.span())), message)
+            })?);
+        }
+        let [query_id, message] = values;
+        let query_id = query_id.expect("binding requires QUERY_ID");
         if utf8(&query_id)?.is_none() {
             return Err(
                 KillQuerySqlError::InvalidArgument.service_error(None, "query_id cannot be null")
@@ -197,12 +122,6 @@ impl KillQueryCall {
         }
         Ok(KillQueryArguments { query_id, message })
     }
-}
-
-fn utf8(value: &ConstantValue) -> Result<Option<&str>, QueryServiceError> {
-    value
-        .try_utf8()
-        .map_err(|error| QueryServiceError::new(QueryServiceErrorKind::Internal, error.to_string()))
 }
 
 pub struct KillQueryArguments {

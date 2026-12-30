@@ -139,6 +139,7 @@ impl PreparedCatalogSend for Publication {
         };
         let binding = binding.for_request(io);
         match request {
+            Request::Handoff(action) => action.send(&client, handoff).await,
             Request::CreateNamespace {
                 namespace,
                 properties,

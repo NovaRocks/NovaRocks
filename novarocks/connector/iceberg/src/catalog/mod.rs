@@ -363,6 +363,9 @@ pub(crate) struct StagedPublicationExpectation {
 /// admission completes before the first side effect.
 #[async_trait]
 pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
+    fn native_glue(&self) -> Option<&glue::GlueCatalog> {
+        None
+    }
     fn prepared_drop(&self) -> Option<&dyn PreparedTableDrop> {
         None
     }

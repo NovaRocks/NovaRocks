@@ -221,7 +221,7 @@
 | `iceberg.projection-pushdown-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `iceberg.query-partition-filter-required` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `iceberg.query-partition-filter-required-schemas` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `iceberg.register-table-procedure.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `iceberg.register-table-procedure.enabled` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Enable the register_table procedure |
 | `iceberg.remove-orphan-files.min-retention` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Minimum orphan file retention |
 | `iceberg.remove_orphan_files.min-retention` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `iceberg.rest-catalog.case-insensitive-name-matching` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |

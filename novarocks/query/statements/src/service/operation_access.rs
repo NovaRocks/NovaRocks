@@ -56,6 +56,27 @@ impl<'a> CommandAccess<'a> {
         self.access.check_catalog(&catalog, action(name)).await?;
         Ok(())
     }
+    async fn catalog_procedure(
+        &self,
+        parts: &[String],
+        procedure: &str,
+        table_action: impl FnOnce(TableName) -> Action,
+    ) -> Result<(), QueryServiceError> {
+        let (catalog, table) = self.target(parts)?;
+        self.access
+            .check_catalog(
+                &catalog,
+                Action::ExecuteProcedure {
+                    schema: "system".into(),
+                    procedure: procedure.into(),
+                },
+            )
+            .await?;
+        self.access
+            .check_catalog(&catalog, table_action(table))
+            .await?;
+        Ok(())
+    }
     async fn object(
         &self,
         name: &ast::ObjectName,
@@ -135,6 +156,22 @@ impl<'a> CommandAccess<'a> {
             }
             Catalog::CreateTable(node) => self.table(&node.name.parts, Action::CreateTable).await,
             Catalog::DropTable { name, .. } => self.table(&name.parts, Action::DropTable).await,
+            Catalog::RenameTable { name, target, .. } => {
+                let (catalog, from) = self.target(&name.parts)?;
+                let (_, to) = self.target(&target.parts)?;
+                self.access
+                    .check_catalog(&catalog, Action::RenameTable { from, to })
+                    .await?;
+                Ok(())
+            }
+            Catalog::RegisterTable { name, .. } => {
+                self.catalog_procedure(&name.parts, "register_table", Action::CreateTable)
+                    .await
+            }
+            Catalog::UnregisterTable { name } => {
+                self.catalog_procedure(&name.parts, "unregister_table", Action::DropTable)
+                    .await
+            }
             Catalog::ShowCreateTable { name } => {
                 self.table(&name.parts, Action::ShowCreateTable).await
             }
@@ -382,7 +419,6 @@ impl<'a> CommandAccess<'a> {
             Prep::DropSchemaCascade(_)
             | Prep::RenameSchema(_)
             | Prep::CreateTable(_)
-            | Prep::RenameTable(_)
             | Prep::AddColumn(_)
             | Prep::RenameColumn(_)
             | Prep::DropColumn(_)
@@ -393,6 +429,7 @@ impl<'a> CommandAccess<'a> {
             | Prep::DropBranch(_)
             | Prep::FastForwardBranch(_)
             | Prep::ShowBranches(_)
+            | Prep::CatalogCall(_)
             | Prep::Call(_)
             | Prep::KillQuery(_) => Ok(()),
         }

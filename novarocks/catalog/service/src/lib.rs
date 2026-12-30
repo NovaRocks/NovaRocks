@@ -85,8 +85,8 @@ pub mod completion_facts;
 
 pub mod session_catalog;
 
+mod catalog_publication_action;
 pub mod commands;
-mod drop_action;
 
 mod catalog_action;
 mod like_source_read;

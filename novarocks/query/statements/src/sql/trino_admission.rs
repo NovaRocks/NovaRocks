@@ -14,6 +14,7 @@ use novarocks_sql::sql_mode::{self, SqlSemanticSettings};
 
 use super::{
     ProductSqlCommand,
+    catalog_call::{CatalogCall, CatalogProcedure},
     kill_query::{KillQueryCall, KillQuerySqlError, resolves_kill_query},
     lower_object_name,
     property_evaluation::validate_create_authorization,
@@ -51,13 +52,13 @@ const UNKNOWN_TYPE: ErrorCodeDescriptor = ErrorCodeDescriptor {
     status: ErrorCodeStatus::Active,
 };
 
-const MV_RENAME_MISSING_CATALOG: ErrorCodeDescriptor = ErrorCodeDescriptor {
+const RENAME_MISSING_CATALOG: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.admit.mv_rename_missing_catalog"),
     phase: ErrorPhase::Admit,
     status: ErrorCodeStatus::Active,
 };
 
-const MV_RENAME_MISSING_SCHEMA: ErrorCodeDescriptor = ErrorCodeDescriptor {
+const RENAME_MISSING_SCHEMA: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.admit.mv_rename_missing_schema"),
     phase: ErrorPhase::Admit,
     status: ErrorCodeStatus::Active,
@@ -158,8 +159,8 @@ pub const TRINO_STATEMENT_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     NOT_IN_TRANSACTION,
     PROCEDURE_NOT_REGISTERED,
     UNKNOWN_TYPE,
-    MV_RENAME_MISSING_CATALOG,
-    MV_RENAME_MISSING_SCHEMA,
+    RENAME_MISSING_CATALOG,
+    RENAME_MISSING_SCHEMA,
     UseAdmitError::MissingCatalogName.descriptor(),
     UseAdmitError::CatalogNotFound.descriptor(),
     UseAdmitError::SchemaNotFound.descriptor(),
@@ -305,7 +306,6 @@ pub enum TrinoStatementPreparation {
     RenameSchema(ast::TrinoRenameSchema),
     CreateTable(ast::TrinoCreateTable),
     CreateTableAsSelect(ast::TrinoCreateTableAsSelect),
-    RenameTable(ast::TrinoRenameTable),
     AddColumn(ast::TrinoAddColumn),
     RenameColumn(ast::TrinoRenameColumn),
     DropColumn(ast::TrinoDropColumn),
@@ -330,6 +330,7 @@ pub enum TrinoStatementPreparation {
     Update(ast::TrinoUpdate),
     Merge(ast::TrinoMerge),
     Call(ast::TrinoCall),
+    CatalogCall(Box<CatalogCall>),
     KillQuery(Box<KillQueryCall>),
     CreateView(ast::TrinoCreateView),
     SetViewAuthorization(ast::TrinoSetAuthorization),
@@ -453,6 +454,37 @@ pub fn admit_trino_statement_in_namespace(
     prepared::admit_ordinary_statement(source, statement, current_catalog, current_schema)
 }
 
+fn require_rename_namespace(
+    source: &str,
+    span: Span,
+    name: &ast::ObjectName,
+    current_catalog: Option<&str>,
+    current_schema: Option<&str>,
+) -> Result<(), QueryServiceError> {
+    let missing = match (name.parts.len(), current_catalog, current_schema) {
+        (1, _, None) => Some((
+            RENAME_MISSING_SCHEMA,
+            "Schema must be specified when session schema is not set",
+        )),
+        (1 | 2, None, _) => Some((
+            RENAME_MISSING_CATALOG,
+            "Catalog must be specified when session catalog is not set",
+        )),
+        _ => None,
+    };
+    if let Some((descriptor, message)) = missing {
+        return Err(QueryServiceError::from_user_error(
+            UserError::from_descriptor(
+                descriptor,
+                message,
+                Some(span.to_user_error_location(source)),
+                RetryClass::Never,
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn select_trino_statement_owner(
     source: &str,
     statement: ast::TrinoStatement,
@@ -556,7 +588,15 @@ fn select_trino_statement_owner(
                 .as_str()
                 .to_owned(),
         }),
-        Statement::RenameTable(node) => Prepare(Preparation::RenameTable(node)),
+        Statement::RenameTable(node) => {
+            require_rename_namespace(source, span, &node.source, current_catalog, current_schema)?;
+            catalog(super::trino_table_command::lower_trino_rename_table(
+                source,
+                &node,
+                current_catalog,
+                current_schema,
+            )?)
+        }
         Statement::AddColumn(node) => Prepare(Preparation::AddColumn(node)),
         Statement::RenameColumn(node) => Prepare(Preparation::RenameColumn(node)),
         Statement::DropColumn(node) => Prepare(Preparation::DropColumn(node)),
@@ -603,7 +643,14 @@ fn select_trino_statement_owner(
                 source, node,
             )?)))
         }
-        Statement::Call(node) => Prepare(Preparation::Call(node)),
+        Statement::Call(node) => {
+            match CatalogProcedure::resolve(&node.name, current_catalog, current_schema) {
+                Some((catalog, procedure)) => Prepare(Preparation::CatalogCall(Box::new(
+                    CatalogCall::bind(source, catalog, procedure, node)?,
+                ))),
+                None => Prepare(Preparation::Call(node)),
+            }
+        }
         Statement::CreateView(node) => Prepare(Preparation::CreateView(node)),
         Statement::DropView(node) => Prepare(Preparation::DropView(node)),
         Statement::RenameView(_) => return unsupported("ALTER VIEW RENAME"),
@@ -628,27 +675,7 @@ fn select_trino_statement_owner(
             Prepare(Preparation::RefreshMaterializedView(node))
         }
         Statement::RenameMaterializedView(node) => {
-            let missing = match (node.source.parts.len(), current_catalog, current_schema) {
-                (1, _, None) => Some((
-                    MV_RENAME_MISSING_SCHEMA,
-                    "Schema must be specified when session schema is not set",
-                )),
-                (1 | 2, None, _) => Some((
-                    MV_RENAME_MISSING_CATALOG,
-                    "Catalog must be specified when session catalog is not set",
-                )),
-                _ => None,
-            };
-            if let Some((descriptor, message)) = missing {
-                return Err(QueryServiceError::from_user_error(
-                    UserError::from_descriptor(
-                        descriptor,
-                        message,
-                        Some(span.to_user_error_location(source)),
-                        RetryClass::Never,
-                    ),
-                ));
-            }
+            require_rename_namespace(source, span, &node.source, current_catalog, current_schema)?;
             Prepare(Preparation::RenameMaterializedView(node))
         }
         Statement::MaterializedViewExecute(node) => {

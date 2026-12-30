@@ -570,6 +570,7 @@ Iceberg namespace and table definition and property management
 
 **System primary**
 
+- `system-scenario:connector/glue-native-handoff` · [definition](../system-test-runner/src/scenarios/glue_native_handoff.rs)
 - `system-scenario:connector/glue-native-lifecycle` · [definition](../system-test-runner/src/scenarios/glue_native_lifecycle.rs)
 
 **System secondary**

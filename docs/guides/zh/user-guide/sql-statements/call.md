@@ -21,9 +21,9 @@ under the License.
 
 [语句索引](README.md) · [语言规则](../sql-language/README.md) · [Iceberg 版本限制](../connectors/iceberg/README.md)
 
-请求取消自己正在运行的查询。
+可请求取消正在运行的查询，也可在原生 Glue 上[登记与注销已有 Iceberg 基表](../connectors/iceberg/procedures.md#登记与注销-glue-基表)。后者使用 `CALL catalog.system.register_table(...)` 或 `CALL catalog.system.unregister_table(...)`，先完成[停写和清理交接](../connectors/iceberg/lifecycle.md#交接-glue-基表)。
 
-## 语法
+## 取消查询的语法
 
 ```text
 CALL system.runtime.kill_query(query_id [, message])
