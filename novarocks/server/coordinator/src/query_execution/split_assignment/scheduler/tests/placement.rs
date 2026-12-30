@@ -278,3 +278,49 @@ fn every_split_lands_where_a_full_search_would_put_it() {
         }
     }
 }
+
+/// The fixed rank vectors for A/B/C are ABC and CAB. Place all the
+/// splits of each batch before sending any to a worker.
+#[test]
+fn preference_uses_task_load_across_scans_and_recomputes_for_each_range() {
+    let mut bench = Bench::preferred(2);
+    bench.scheduler.start_at_first_target();
+    bench.give(1, &[(500, 1), (200, 2)], false);
+    bench.settle();
+    bench
+        .scheduler
+        .accept_batch(
+            scan(2),
+            [
+                bench.splits.keyed("range-1", 100, 3),
+                bench.splits.keyed("range-5", 100, 4),
+            ]
+            .into(),
+            false,
+        )
+        .unwrap();
+    bench.settle();
+    assert!(bench.targets.received(0, 2).is_empty());
+    assert_eq!(bench.targets.received(1, 2), [3]);
+    assert_eq!(bench.targets.received(2, 2), [4]);
+}
+
+#[test]
+fn a_full_first_choice_does_not_promote_the_second_rank_over_a_lighter_third() {
+    let mut bench = Bench::preferred(1);
+    bench.scheduler.start_at_first_target();
+    bench.give(1, &[(FULL, 1), (100, 2)], false);
+    bench.settle();
+    bench
+        .scheduler
+        .accept_batch(
+            scan(1),
+            [bench.splits.keyed("range-1", 100, 3)].into(),
+            true,
+        )
+        .unwrap();
+    bench.settle();
+    assert_eq!(bench.targets.received(0, 1), [1]);
+    assert_eq!(bench.targets.received(1, 1), [2]);
+    assert_eq!(bench.targets.received(2, 1), [3]);
+}

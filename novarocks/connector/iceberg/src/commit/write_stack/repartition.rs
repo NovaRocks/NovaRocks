@@ -519,10 +519,6 @@ mod tests {
                         Arc::from("parquet_writer_row_group_size"),
                         Change::Set(Value::Varchar("1MB".into())),
                     ),
-                    (
-                        Arc::from("statistics_collect_on_write"),
-                        Change::Set(Value::Boolean(false)),
-                    ),
                     (Arc::from("max_commit_retry"), Change::Reset(Value::Null)),
                 ]),
                 1,
@@ -539,10 +535,6 @@ mod tests {
                 .unwrap(),
             Some(1_048_576)
         );
-        let statistics = &effective.properties()[crate::stats_assembler::COLLECT_ON_WRITE_PROPERTY];
-        assert!(!super::super::control::collect_on_write_property_enabled(
-            statistics
-        ));
         assert!(
             !effective
                 .properties()

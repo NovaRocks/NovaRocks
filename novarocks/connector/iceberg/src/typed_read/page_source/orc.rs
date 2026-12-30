@@ -23,11 +23,6 @@ pub(super) fn admit(request: &IcebergPageSourceRequest<'_>) -> Result<(), Connec
     if request.split.file_size() == 0 {
         return Err(corrupt("empty Iceberg ORC data file".to_owned()));
     }
-    if !request.split.deletes().is_empty() {
-        return Err(unsupported(
-            "Iceberg ORC data files with deletes are unsupported",
-        ));
-    }
     admit_orc_columns(request.columns)
 }
 

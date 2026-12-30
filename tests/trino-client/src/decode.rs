@@ -63,6 +63,7 @@ fn decode(signature: &TypeSignature, raw: &RawValue) -> Result<TrinoValue, State
         | "interval day to second"
         | "json" => TrinoValue::Text(serde_json::from_str(raw.get())?),
         "color" => decode_color(serde_json::from_str(raw.get())?)?,
+        "ipaddress" => decode_ip_address(serde_json::from_str(raw.get())?)?,
         "uuid" => decode_uuid(serde_json::from_str(raw.get())?)?,
         "varbinary" | "HyperLogLog" | "qdigest" | "tdigest" | "SetDigest" => {
             let text: String = serde_json::from_str(raw.get())?;
@@ -120,6 +121,14 @@ fn decode(signature: &TypeSignature, raw: &RawValue) -> Result<TrinoValue, State
         _ => return Err(StatementFailure::protocol("unsupported Trino type")),
     })
 }
+fn decode_ip_address(text: String) -> Result<TrinoValue, StatementFailure> {
+    let address = text.parse::<std::net::IpAddr>();
+    if !address.is_ok_and(|address| address.to_string() == text) {
+        return Err(StatementFailure::protocol("invalid IPADDRESS wire text"));
+    }
+    Ok(TrinoValue::Text(text))
+}
+
 fn decode_color(text: String) -> Result<TrinoValue, StatementFailure> {
     let named = matches!(
         text.as_str(),
@@ -204,6 +213,7 @@ pub fn decode_map_key(
         | "interval day to second"
         | "json" => Ok(TrinoValue::Text(text.to_owned())),
         "color" => decode_color(text.to_owned()),
+        "ipaddress" => decode_ip_address(text.to_owned()),
         "uuid" => decode_uuid(text.to_owned()),
         "varbinary" => Ok(TrinoValue::Binary(STANDARD.decode(text).map_err(|e| {
             StatementFailure::protocol(format!("invalid base64 map key: {e}"))

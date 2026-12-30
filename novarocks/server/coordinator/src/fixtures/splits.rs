@@ -47,10 +47,14 @@ struct Column;
 impl read::ColumnHandle for Column {}
 #[derive(Debug)]
 struct Unit {
+    affinity: Option<&'static str>,
     weight: u64,
     bytes: u64,
 }
 impl read::ConnectorSplit for Unit {
+    fn affinity_key(&self) -> Option<&str> {
+        self.affinity
+    }
     fn split_weight(&self) -> read::SplitWeight {
         read::SplitWeight::try_from_raw(self.weight).unwrap()
     }
@@ -165,7 +169,24 @@ impl Splits {
     }
 
     pub(crate) fn split(&self, weight: u64, bytes: u64) -> read::ConnectorReadSplit {
-        self.adapter.wrap_split(Unit { weight, bytes })
+        self.adapter.wrap_split(Unit {
+            weight,
+            bytes,
+            affinity: None,
+        })
+    }
+
+    pub(crate) fn keyed(&self, key: &'static str, weight: u64, bytes: u64) -> MeasuredSplit {
+        novarocks_coordination::split::SplitCodec::measure(
+            &novarocks_coordinator_rpc::split::SplitEncoding,
+            self.adapter.wrap_split(Unit {
+                weight,
+                bytes,
+                affinity: Some(key),
+            }),
+            &*self.encoder,
+        )
+        .unwrap()
     }
 
     pub(crate) fn measured(&self, weight: u64, bytes: u64) -> MeasuredSplit {

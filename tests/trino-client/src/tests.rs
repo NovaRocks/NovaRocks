@@ -962,6 +962,30 @@ fn color_preserves_system_names_and_rgb_text_for_values_and_map_keys() {
 }
 
 #[test]
+fn ip_address_wire_values_require_canonical_text() {
+    let address = sig(r#"{"rawType":"ipaddress"}"#);
+    for text in ["10.0.0.1", "::", "::1", "2001:db8::ff00:42:8329"] {
+        assert_eq!(
+            cell(&address, &serde_json::to_string(text).unwrap()),
+            TrinoValue::Text(text.into())
+        );
+    }
+    for invalid in [r#""10.0.0.01""#, r#""0:0:0:0:0:0:0:1""#, r#""::FF""#, "1"] {
+        assert!(decode_value(&address, &RawValue::from_string(invalid.into()).unwrap()).is_err());
+    }
+    let map = sig(
+        r#"{"rawType":"map","arguments":[{"kind":"TYPE","value":{"rawType":"ipaddress"}},{"kind":"TYPE","value":{"rawType":"bigint"}}]}"#,
+    );
+    assert_eq!(
+        cell(&map, r#"{"::1":2}"#),
+        TrinoValue::Map(vec![(
+            TrinoValue::Text("::1".into()),
+            TrinoValue::Integer(2)
+        )])
+    );
+}
+
+#[test]
 fn uuid_wire_values_require_the_exact_signature_and_canonical_text() {
     let uuid = sig(r#"{"rawType":"uuid"}"#);
     let canonical = "f24f9b64-81fa-49d1-b74e-8c09a6e31c56";

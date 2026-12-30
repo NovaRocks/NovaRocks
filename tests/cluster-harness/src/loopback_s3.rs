@@ -238,6 +238,17 @@ impl LoopbackS3Fixture {
             .collect()
     }
 
+    pub fn remove_object_for_test(&self, bucket: &str, key: &str) -> Result<()> {
+        let old = self
+            .state
+            .objects
+            .lock()
+            .expect("loopback S3 fixture object lock poisoned")
+            .remove(&object_id(bucket, key));
+        ensure!(old.is_some(), "external writer retired a missing object");
+        Ok(())
+    }
+
     pub fn replace_object_for_test(&self, object: LoopbackS3Object) -> Result<()> {
         ensure!(
             !object.bucket.trim().is_empty() && !object.key.trim().is_empty(),
@@ -770,6 +781,26 @@ fn dispatch_request(
         ("GET", Some(key)) => get_response(state, bucket, key, request),
         ("HEAD", Some(key)) => head_response(state, bucket, key),
         ("DELETE", Some(key)) => delete_response(state, bucket, key),
+        ("POST", None) if request.query.contains_key("delete") => {
+            #[derive(serde::Deserialize)]
+            struct Delete {
+                #[serde(rename = "Object")]
+                objects: Vec<Removal>,
+            }
+            #[derive(serde::Deserialize)]
+            struct Removal {
+                #[serde(rename = "Key")]
+                key: String,
+            }
+            let request: Delete = quick_xml::de::from_reader(request.body.as_slice())?;
+            let mut body = String::from("<DeleteResult>");
+            for object in request.objects {
+                delete_response(state, bucket, &object.key)?;
+                body.push_str(&format!("<Deleted><Key>{}</Key></Deleted>", xml_escape(&object.key)));
+            }
+            body.push_str("</DeleteResult>");
+            Ok(xml_response(200, body))
+        }
         ("HEAD", None) => Ok(empty_response(200)),
         ("GET", None) if request.query.contains_key("location") => Ok(xml_response(
             200,

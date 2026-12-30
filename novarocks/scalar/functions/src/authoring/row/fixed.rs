@@ -188,6 +188,7 @@ impl Output for Color {
 }
 
 pub struct Uuid;
+pub struct IpAddress;
 pub struct LargeInt;
 
 pub trait FixedValue: 'static {
@@ -204,6 +205,17 @@ pub trait FixedValue: 'static {
 
 impl FixedValue for Uuid {
     const DOMAIN: ValueLogicalType = ValueLogicalType::Uuid;
+    type Native = [u8; 16];
+    fn read(bytes: Self::Native) -> Self::Native {
+        bytes
+    }
+    fn write(value: Self::Native) -> Self::Native {
+        value
+    }
+}
+
+impl FixedValue for IpAddress {
+    const DOMAIN: ValueLogicalType = ValueLogicalType::IpAddress;
     type Native = [u8; 16];
     fn read(bytes: Self::Native) -> Self::Native {
         bytes

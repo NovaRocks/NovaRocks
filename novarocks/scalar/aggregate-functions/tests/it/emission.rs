@@ -1214,7 +1214,7 @@ fn every_family_keeps_its_declared_nullability_over_required_arguments() {
     ] {
         calls.push((required(name, &[&int]), NULLABLE, NULLABLE));
     }
-    for name in ["bool_and", "bool_or", "booland_agg", "boolor_agg"] {
+    for name in ["bool_and", "every", "bool_or", "booland_agg", "boolor_agg"] {
         calls.push((required(name, &[&boolean]), NULLABLE, NULLABLE));
     }
     for name in [

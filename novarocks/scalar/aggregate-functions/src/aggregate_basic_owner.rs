@@ -104,6 +104,7 @@ pub(super) fn register(
         )?;
     for (name, meaning) in [
         ("bool_and", AggregateSemantics::And),
+        ("every", AggregateSemantics::And),
         ("bool_or", AggregateSemantics::Or),
     ] {
         Aggregate::exact(name, 1, "(any)->derived")
@@ -206,7 +207,7 @@ impl Fold for BasicOperation {
         false
     }
     fn supports_window_distinct(self) -> bool {
-        matches!(self, Self::CountIf | Self::Avg) || self.is_moment()
+        matches!(self, Self::CountIf | Self::Avg | Self::And | Self::Or) || self.is_moment()
     }
     fn prepare(
         self,

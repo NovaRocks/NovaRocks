@@ -198,7 +198,7 @@ FROM (VALUES DECIMAL '1.00', DECIMAL '1.01', DECIMAL '1.01') t(x);
 
 `min_by(V, K) → V`
 
-先传要带回的值，再传比较键。取最小有效键对应的值，并列时不要依赖具体胜出行。
+先传要带回的值，再传比较键。取最小有效键对应的值。键为 NULL 时跳过该行，获胜行的值可以是 NULL。并列时若输入次序不确定，胜出行也可能不同。
 
 `SELECT min_by(v,k) FROM (VALUES ('a',2),('b',1)) t(v,k)` 得到 `"b"`。
 
@@ -208,7 +208,7 @@ FROM (VALUES DECIMAL '1.00', DECIMAL '1.01', DECIMAL '1.01') t(x);
 
 `max_by(V, K) → V`
 
-返回最大有效键对应的值。需要明确并列优先级时用 [稳定排序](window.md#每个地区只取一笔)。
+返回最大有效键对应的值。窗口写法 `max_by(DISTINCT v,k)` 按[完整参数对](window-frame.md#同分时选择哪一行)去重。需要明确并列优先级时用 [稳定排序](window.md#每个地区只取一笔)。
 
 `SELECT max_by(v,k) FROM (VALUES ('a',2),('b',1)) t(v,k)` 得到 `"a"`。
 
@@ -231,6 +231,16 @@ FROM (VALUES DECIMAL '1.00', DECIMAL '1.01', DECIMAL '1.01') t(x);
 忽略空值，全部有效值为真才得到 true，没有有效值返回 NULL。
 
 `SELECT bool_and(x) FROM (VALUES true,NULL) t(x)` 得到 `true`。
+
+### `every`
+
+<!-- doc:function -->
+
+`every(boolean) → boolean`
+
+`every` 是 [bool_and](#bool_and) 的别名。两者在分组和窗口中都忽略 NULL。没有有效值时返回 NULL。
+
+`SELECT every(DISTINCT x) OVER () FROM (VALUES true,true,NULL) t(x)` 的三行结果均为 `true`。
 
 ### `bool_or`
 

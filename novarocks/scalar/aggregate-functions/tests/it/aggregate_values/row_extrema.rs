@@ -33,7 +33,7 @@ use novarocks_scalar_types::{
 };
 use std::{ops::Range, sync::Arc};
 
-fn prepare(name: &str, ty: FunctionValueType) -> Arc<dyn PreparedWindowKernel> {
+fn prepare(name: &str, ty: FunctionValueType, distinct: bool) -> Arc<dyn PreparedWindowKernel> {
     let catalog = builtin_engine_function_catalog();
     let args = [FunctionArgument::Value {
         value_type: ty.clone(),
@@ -85,7 +85,7 @@ fn prepare(name: &str, ty: FunctionValueType) -> Arc<dyn PreparedWindowKernel> {
                 distinct: true,
                 ordered: false,
             },
-            false,
+            true,
         ),
         (
             PureCallLifecycle::AggregateWindow {
@@ -137,7 +137,10 @@ fn prepare(name: &str, ty: FunctionValueType) -> Arc<dyn PreparedWindowKernel> {
     let preparation = PureCallPreparation::AggregateWindow {
         arguments,
         options: AggregateWindowPreparationOptions {
-            aggregate: options,
+            aggregate: AggregatePreparationOptions {
+                distinct,
+                ..options
+            },
             window: WindowCallOptions::try_new(None, false, &Control).unwrap(),
         },
     };
@@ -205,7 +208,16 @@ fn check_typed(
     ty: FunctionValueType,
     frames: &[(Range<usize>, Option<usize>)],
 ) {
-    let kernel = prepare(name, ty);
+    for distinct in [false, true] {
+        check_frames(prepare(name, ty.clone(), distinct), input, frames);
+    }
+}
+
+fn check_frames(
+    kernel: Arc<dyn PreparedWindowKernel>,
+    input: &ArrayRef,
+    frames: &[(Range<usize>, Option<usize>)],
+) {
     let host = Arc::new(testkit::CountingAllocator::new(usize::MAX));
     let batches = Batches((0..input.len()).map(|i| input.slice(i, 1)).collect());
     let mut cursor = kernel
@@ -545,17 +557,19 @@ fn nested_map_is_rejected_by_the_selected_window_lifecycle() {
                 &Control,
             )
             .unwrap();
-        assert!(matches!(
-            installed.admit_selected_lifecycle_observed(
-                &bound.selected,
-                1,
-                PureCallLifecycle::AggregateWindow {
-                    distinct: false,
-                    ordered: false
-                },
-                &Control
-            ),
-            Err(FunctionBindingError::UnavailableImplementation(_))
-        ));
+        for distinct in [false, true] {
+            assert!(matches!(
+                installed.admit_selected_lifecycle_observed(
+                    &bound.selected,
+                    1,
+                    PureCallLifecycle::AggregateWindow {
+                        distinct,
+                        ordered: false
+                    },
+                    &Control
+                ),
+                Err(FunctionBindingError::UnavailableImplementation(_))
+            ));
+        }
     }
 }

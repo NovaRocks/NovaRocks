@@ -19,6 +19,7 @@
 //! a temporary file and is driven through the normal connector stream.
 use super::*;
 
+mod deletes;
 mod nested;
 
 fn fixture(name: &str) -> Harness {
@@ -210,15 +211,17 @@ fn whole_file_constants_need_no_object_but_cannot_bypass_delete_or_type_checks()
         }
         assert_eq!(count, 4);
     }
+    let mut delete = equality_delete_of(&h, &["emea"]).to_proto();
+    delete.partition_data_json = opts().partition_data_json;
     let split = build_split(
-        path,
+        &h.file_name,
         SplitOptions {
-            deletes: vec![equality_delete_of(&h, &["emea"])],
+            deletes: vec![IcebergDeleteFile::from_proto(&delete).unwrap()],
             ..opts()
         },
     );
-    let err = h.page_source(&split, &table, &[]).err().unwrap();
-    assert_eq!(err.kind(), ConnectorErrorKind::Unsupported);
+    let mut scan = h.page_source(&split, &table, &[]).unwrap();
+    assert!(scan.next_page().unwrap().is_none());
 }
 
 #[test]

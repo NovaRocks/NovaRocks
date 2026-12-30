@@ -163,6 +163,7 @@ pub const MAX_PARTITIONS_PER_WRITER_SESSION_PROPERTY: &str = "max_partitions_per
 const TARGET_MAX_FILE_SIZE: &str = "iceberg.target-max-file-size";
 pub const PLANNING_THREADS: &str = "iceberg.planning-threads";
 pub const SPLIT_MANAGER_THREADS: &str = "iceberg.split-manager-threads";
+const REGISTER_TABLE_ENABLED: &str = "iceberg.register-table-procedure.enabled";
 const ADD_FILES_ENABLED: &str = "iceberg.add-files-procedure.enabled";
 pub(crate) const DEFAULT_MAX_PARTITIONS_PER_WRITER: u32 = 100;
 pub(crate) const DEFAULT_TARGET_FILE_SIZE_BYTES: u64 = 1 << 30;
@@ -173,6 +174,12 @@ pub const PARQUET_MAX_READ_BLOCK_ROW_COUNT: &str = "parquet.max-read-block-row-c
 pub const PARQUET_MAX_READ_BLOCK_SIZE: &str = "parquet.max-read-block-size";
 pub const PARQUET_USE_COLUMN_INDEX: &str = "parquet.use-column-index";
 pub const PARQUET_USE_COLUMN_INDEX_SESSION_PROPERTY: &str = "parquet_use_column_index";
+pub const TABLE_STATISTICS_ENABLED: &str = "iceberg.table-statistics-enabled";
+pub const STATISTICS_ENABLED_SESSION_PROPERTY: &str = "statistics_enabled";
+pub const EXTENDED_STATISTICS_COLLECT_ON_WRITE: &str =
+    "iceberg.extended-statistics.collect-on-write";
+pub const COLLECT_EXTENDED_STATISTICS_ON_WRITE_SESSION_PROPERTY: &str =
+    "collect_extended_statistics_on_write";
 pub const INCREMENTAL_REFRESH_ENABLED: &str = "iceberg.incremental-refresh-enabled";
 pub const INCREMENTAL_REFRESH_SESSION_PROPERTY: &str = "incremental_refresh_enabled";
 const DEFAULT_PARQUET_MAX_READ_ROWS: i32 = 8192;
@@ -514,6 +521,7 @@ pub struct IcebergCatalogConfiguration {
     pub read: IcebergCatalogReadConfig,
     pub manifest_reads: IcebergCatalogManifestReadConfig,
     pub add_files_enabled: bool,
+    pub register_table_enabled: bool,
     pub maintenance: IcebergCatalogMaintenanceConfig,
     pub session: IcebergCatalogSessionConfig,
     pub(crate) deployment_sensitivity: DeploymentSensitivity,
@@ -521,6 +529,8 @@ pub struct IcebergCatalogConfiguration {
 
 #[derive(Clone)]
 pub struct IcebergCatalogSessionConfig {
+    pub statistics_enabled: bool,
+    pub collect_extended_statistics_on_write: bool,
     pub incremental_refresh_enabled: bool,
     private_defaults: std::collections::BTreeSet<&'static str>,
 }
@@ -528,6 +538,8 @@ pub struct IcebergCatalogSessionConfig {
 impl Default for IcebergCatalogSessionConfig {
     fn default() -> Self {
         Self {
+            statistics_enabled: true,
+            collect_extended_statistics_on_write: true,
             incremental_refresh_enabled: true,
             private_defaults: Default::default(),
         }
@@ -543,6 +555,8 @@ impl IcebergCatalogSessionConfig {
             })
         };
         Ok(Self {
+            statistics_enabled: flag(TABLE_STATISTICS_ENABLED)?,
+            collect_extended_statistics_on_write: flag(EXTENDED_STATISTICS_COLLECT_ON_WRITE)?,
             incremental_refresh_enabled: flag(INCREMENTAL_REFRESH_ENABLED)?,
             private_defaults: Default::default(),
         })
@@ -586,6 +600,14 @@ impl IcebergCatalogConfiguration {
             project(
                 REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY,
                 V::Duration(self.maintenance.remove_orphan_files_min_retention),
+            ),
+            project(
+                STATISTICS_ENABLED_SESSION_PROPERTY,
+                V::Boolean(self.session.statistics_enabled),
+            ),
+            project(
+                COLLECT_EXTENDED_STATISTICS_ON_WRITE_SESSION_PROPERTY,
+                V::Boolean(self.session.collect_extended_statistics_on_write),
             ),
             project(
                 INCREMENTAL_REFRESH_SESSION_PROPERTY,
@@ -1141,6 +1163,7 @@ fn normalize_rest_configuration(
         write,
         manifest_reads,
         add_files_enabled,
+        register_table_enabled: false,
         maintenance,
         session: IcebergCatalogSessionConfig::parse(&properties)?,
         kind: IcebergCatalogKind::Rest,
@@ -1220,6 +1243,7 @@ fn parse_hive_configuration(
         write,
         manifest_reads,
         add_files_enabled,
+        register_table_enabled: false,
         maintenance,
         session: IcebergCatalogSessionConfig::parse(&properties)?,
         kind: IcebergCatalogKind::Hive,

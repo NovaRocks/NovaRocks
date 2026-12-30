@@ -206,7 +206,10 @@ impl ScopedOldPositions {
                             target,
                             &access,
                             &context,
-                            crate::file_reader::default_reader_sizing(),
+                            (
+                                crate::file_reader::default_reader_sizing(),
+                                Default::default(),
+                            ),
                             |_| {},
                         )
                         .await?;

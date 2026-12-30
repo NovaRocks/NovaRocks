@@ -82,7 +82,7 @@ fn expected_owner(rule: &str, alternative: &str, clause: &str) -> Owner {
     match (rule, alternative) {
         ("columnDefinition" | "likeClause", _) => Owner::CreateTable,
         ("statement", "9") if !matches!(clause, "1" | "g1.b1") => Owner::Ctas,
-        ("statement", "15" | "18" | "19" | "20" | "21" | "22" | "25" | "26") => Owner::Alter,
+        ("statement", "15" | "18" | "20" | "21" | "22" | "25" | "26") => Owner::Alter,
         ("statement", "28") => Owner::TableExecute,
         ("statement", "32") => Owner::View,
         ("statement", "44") => Owner::CreateBranch,
@@ -116,7 +116,6 @@ fn expected_subject(rule: &str, alternative: &str) -> &'static str {
         "15" => "COMMENT ON TABLE",
         "16" => "COMMENT ON VIEW",
         "18" => "COMMENT ON COLUMN",
-        "19" => "ALTER TABLE RENAME TO",
         "20" => "ADD COLUMN",
         "21" => "RENAME COLUMN",
         "22" => "DROP COLUMN",
@@ -171,9 +170,6 @@ fn assert_refusal(line: usize, source: &str, owner: Owner, subject: &str) {
         }
         (Owner::View, Ok(Prepare(Prep::CreateView(node)))) => {
             ViewCommand::trino_create(source, &node, "alice".into()).map(drop)
-        }
-        (Owner::Alter, Ok(Prepare(Prep::RenameTable(node)))) => {
-            trino_table_command::lower_trino_rename_table(source, &node).map(drop)
         }
         (Owner::Alter, Ok(Prepare(Prep::AddColumn(node)))) => {
             trino_table_command::lower_trino_add_column(
@@ -280,7 +276,7 @@ fn each_pure_parsed_only_statement_witness_has_its_typed_gate() {
         exercised += 1;
     }
     assert_eq!(
-        exercised, 189,
+        exercised, 186,
         "reconcile the statement gate with the grammar ledger"
     );
 }

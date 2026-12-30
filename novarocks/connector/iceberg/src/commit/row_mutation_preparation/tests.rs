@@ -932,7 +932,6 @@ fn a_branch_write_on_a_non_v3_table_is_denied_with_the_actual_format_version() {
 
 #[test]
 fn mor_preparation_denials_preserve_their_typed_admission_facts() {
-    use crate::iceberg::spec::VariantType;
     use novarocks_failure_types::{FailureClass, FailureProjection, domain};
 
     let invalid_identity = (
@@ -956,31 +955,13 @@ fn mor_preparation_denials_preserve_their_typed_admission_facts() {
         "Row-level changes require an Iceberg v2 or v3 table",
         None,
     );
-    let uuid_message = "Iceberg uuid writes are not supported yet: table ice.db.t, column payload";
-    let unsupported_uuid = (
-        ConnectorErrorKind::Unsupported,
-        FailureClass::Unsupported,
-        4,
-        uuid_message,
-        Some(uuid_message),
-    );
-    let variant_message =
-        "Iceberg Variant writes are not supported yet: table ice.db.t, column payload";
-    let unsupported_variant = (
-        ConnectorErrorKind::Unsupported,
-        FailureClass::Unsupported,
-        4,
-        variant_message,
-        Some(variant_message),
-    );
     let owner = owner();
-    for (case, format, target_ref, intent, payload_type, empty_identity, expected) in [
+    for (case, format, target_ref, intent, empty_identity, expected) in [
         (
             "v3 UPDATE without identity",
             FormatVersion::V3,
             "main",
             ConnectorRowMutationIntent::Update,
-            None,
             true,
             invalid_identity,
         ),
@@ -989,52 +970,14 @@ fn mor_preparation_denials_preserve_their_typed_admission_facts() {
             FormatVersion::V2,
             "dev",
             ConnectorRowMutationIntent::Update,
-            None,
             false,
             invalid_branch,
-        ),
-        (
-            "v3 uuid UPDATE",
-            FormatVersion::V3,
-            "main",
-            ConnectorRowMutationIntent::Update,
-            Some(Type::Primitive(PrimitiveType::Uuid)),
-            false,
-            unsupported_uuid,
-        ),
-        (
-            "v3 uuid insert-only MERGE",
-            FormatVersion::V3,
-            "main",
-            merge(&[ConnectorRowMutationEffect::Insert]),
-            Some(Type::Primitive(PrimitiveType::Uuid)),
-            false,
-            unsupported_uuid,
-        ),
-        (
-            "v3 Variant UPDATE",
-            FormatVersion::V3,
-            "main",
-            ConnectorRowMutationIntent::Update,
-            Some(Type::Variant(VariantType)),
-            false,
-            unsupported_variant,
-        ),
-        (
-            "v3 Variant insert-only MERGE",
-            FormatVersion::V3,
-            "main",
-            merge(&[ConnectorRowMutationEffect::Insert]),
-            Some(Type::Variant(VariantType)),
-            false,
-            unsupported_variant,
         ),
         (
             "v1 main UPDATE",
             FormatVersion::V1,
             "main",
             ConnectorRowMutationIntent::Update,
-            None,
             false,
             invalid_format,
         ),
@@ -1043,19 +986,11 @@ fn mor_preparation_denials_preserve_their_typed_admission_facts() {
             FormatVersion::V1,
             "main",
             merge(&[ConnectorRowMutationEffect::Insert]),
-            None,
             false,
             invalid_format,
         ),
     ] {
-        let schema = match payload_type {
-            Some(data_type) => IcebergSchema::builder()
-                .with_fields(vec![NestedField::optional(1, "payload", data_type).into()])
-                .build()
-                .expect("unsupported write type is a valid Iceberg schema"),
-            None => iceberg_schema(),
-        };
-        let metadata = metadata_with_schema(format, &[], schema);
+        let metadata = metadata_with_schema(format, &[], iceberg_schema());
         let mut spec = PayloadSpec::new(&metadata);
         if empty_identity {
             spec.metadata_columns.clear();

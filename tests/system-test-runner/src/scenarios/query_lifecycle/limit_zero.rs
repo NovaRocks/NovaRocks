@@ -117,7 +117,8 @@ impl Scenario for LimitZeroUnknownSender {
         )?;
         crate::scenarios::connector::create_catalog(&mut control, "cbw_catalog", &warehouse)?;
         control.execute("CREATE SCHEMA cbw_catalog.cbw_db")?;
-        control.execute("CREATE TABLE cbw_catalog.cbw_db.cbw_data (v BIGINT) WITH (statistics_collect_on_write = false)")?;
+        control.execute("SET SESSION cbw_catalog.collect_extended_statistics_on_write = false")?;
+        control.execute("CREATE TABLE cbw_catalog.cbw_db.cbw_data (v BIGINT)")?;
         for value in [1, 2, 3] {
             control.execute(format!(
                 "INSERT INTO cbw_catalog.cbw_db.cbw_data VALUES ROW({value})"

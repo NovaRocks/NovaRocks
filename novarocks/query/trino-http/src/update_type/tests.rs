@@ -48,6 +48,7 @@ fn task_names_match_trino_and_novarocks_extensions() {
         (DropDatabase, "DROP SCHEMA"),
         (CreateTable, "CREATE TABLE"),
         (DropTable, "DROP TABLE"),
+        (RenameTable, "RENAME TABLE"),
         (TruncateTable, "TRUNCATE TABLE"),
         (AddColumn, "ADD COLUMN"),
         (DropColumn, "DROP COLUMN"),

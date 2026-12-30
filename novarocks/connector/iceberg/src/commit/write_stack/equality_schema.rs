@@ -218,8 +218,10 @@ fn resolve_core(
             work.append(&mut message, "`")?;
             return Err(invalid(message));
         }
-        work.opaque(|| crate::commit::frozen_write::validate_writer_type(&target.field_type))?
-            .map_err(invalid)?;
+        work.opaque(|| {
+            crate::commit::frozen_write::validate_equality_key_type(&target.field_type)
+        })?
+        .map_err(invalid)?;
         work.step()?;
     }
     let target = work

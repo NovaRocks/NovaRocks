@@ -347,7 +347,10 @@ impl StatisticsReadAction {
                     .project(
                         &target,
                         &access,
-                        planning::Observation { metadata, input },
+                        planning::Observation {
+                            metadata,
+                            input: Some(input),
+                        },
                         pin,
                         context,
                     )
@@ -429,16 +432,18 @@ impl StatisticsReadAction {
                         }
                         checked = target.check_show_stats(&access, &fields) => checked?,
                     };
-                    source.clone().read(cpu.clone(), metadata).await
+                    let enabled = novarocks_query::preparation::statistics::statistics_enabled(planning.binding(), &context)
+                        .map_err(connector_error)?;
+                    source.clone().read(enabled, cpu.clone(), metadata).await
                         .map_err(|error| target_error(error, &target))?;
                 }
                 let result = read_summary(is_mv,source, cpu, planning.clone(), target.clone(), context.clone()).await
                     .map_err(|error| target_error(error, &target))?;
                 if !check_policies {
-                    return Ok(DisplayStatistics::Stored(result.summary));
+                    return Ok(DisplayStatistics::from_read(result.summary,result.binding.metadata.schema().fields()));
                 }
                 let projection = projection.ok_or_else(|| service_error("SHOW STATS requires its statement planner"))?;
-                let observed=planning::Observation{metadata:result.binding.metadata,input:novarocks_sql::compiler::SqlEstimateInput::Stored(result.summary)};
+                let observed=planning::Observation{metadata:result.binding.metadata,input:result.summary.map(novarocks_sql::compiler::SqlEstimateInput::Stored)};
                 projection.project(&target, &access, observed, planning, context).await
             }.await;
             let mut slot = receiver.lock().unwrap_or_else(|poison| poison.into_inner());

@@ -972,6 +972,43 @@ fn count_distinct_preserves_named_and_rgb_colors_alone_and_in_arrays() {
 }
 
 #[test]
+fn count_distinct_keys_addresses_by_value_alone_and_in_arrays() {
+    use arrow_array::{FixedSizeBinaryArray, ListArray};
+    use arrow_buffer::OffsetBuffer;
+
+    let address = FunctionValueType::try_with_logical_type(
+        DataType::FixedSizeBinary(16),
+        true,
+        ValueLogicalType::IpAddress,
+    )
+    .unwrap();
+    let list = novarocks_functions::signature::declared_list(&address, true).unwrap();
+    let control = Control::default();
+    for source in [&address, &list] {
+        let kernel = kernel(std::slice::from_ref(source), AggregateKernelPhase::Single);
+        let host = Arc::new(Host::default());
+        let mut state = new_state(&kernel, host.clone());
+        for (last, expected) in [(1u128, 1), (1 << 127, 2), (1, 2)] {
+            let mut value: ArrayRef = Arc::new(
+                FixedSizeBinaryArray::try_from_iter(std::iter::once(last.to_be_bytes())).unwrap(),
+            );
+            if let DataType::List(item) = source.data_type() {
+                value = Arc::new(ListArray::new(
+                    item.clone(),
+                    OffsetBuffer::from_lengths([1]),
+                    value,
+                    None,
+                ));
+            }
+            update(&kernel, &mut state, &[value], &control).unwrap();
+            assert_eq!(state.values.len(), expected);
+        }
+        drop(state);
+        released(&host);
+    }
+}
+
+#[test]
 fn count_variant_distinct_keeps_nested_sql_null_and_variant_null_separate() {
     use arrow_array::ListArray;
     use arrow_buffer::OffsetBuffer;

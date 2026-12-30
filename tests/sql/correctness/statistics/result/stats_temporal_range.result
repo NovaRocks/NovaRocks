@@ -1,4 +1,4 @@
--- query 5
+-- query 4
 -- types	varchar	double	double	double	double	varchar	varchar
 column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
 id	NULL	NULL	0.0	NULL	0	10
@@ -9,7 +9,7 @@ tz	NULL	NULL	0.0	NULL	2024-01-01 00:00:00.000 UTC	2024-01-11 00:00:00.000 UTC
 nz	NULL	NULL	0.0	NULL	2024-01-01 00:00:00.000 UTC	2024-01-11 00:00:00.000 UTC
 NULL	NULL	NULL	NULL	10.0	NULL	NULL
 
--- query 7
+-- query 6
 -- types	integer
 id
 2
@@ -18,7 +18,7 @@ id
 5
 6
 
--- query 9
+-- query 8
 -- types	integer
 id
 2
@@ -27,7 +27,7 @@ id
 5
 6
 
--- query 11
+-- query 10
 -- types	integer
 id
 2
@@ -36,7 +36,7 @@ id
 5
 6
 
--- query 13
+-- query 12
 -- types	integer
 id
 2
@@ -45,7 +45,7 @@ id
 5
 6
 
--- query 15
+-- query 14
 -- types	integer
 id
 2
@@ -54,7 +54,7 @@ id
 5
 6
 
--- query 17
+-- query 16
 -- types	varchar	double	double	double	double	varchar	varchar
 column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
 id	NULL	NULL	0.0	NULL	0	10
@@ -65,7 +65,7 @@ tz	NULL	NULL	0.0	NULL	2024-01-01 00:00:00.000 UTC	2024-01-11 00:00:00.000 UTC
 nz	NULL	NULL	0.0	NULL	2024-01-01 00:00:00.000 UTC	2024-01-11 00:00:00.000 UTC
 NULL	NULL	NULL	NULL	10.0	NULL	NULL
 
--- query 19
+-- query 18
 -- types	integer
 id
 2
@@ -74,7 +74,7 @@ id
 5
 6
 
--- query 21
+-- query 20
 -- types	integer
 id
 2

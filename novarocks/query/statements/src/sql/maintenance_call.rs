@@ -17,13 +17,116 @@
 
 use std::collections::BTreeSet;
 
-use novarocks_sql::semantic::command::ProcedureArgumentModeSql;
+use super::property_evaluation::{DdlPropertyConstantError, DdlPropertyConstantPort};
+use crate::session_error::{QueryServiceError, QueryServiceErrorKind};
+use novarocks_constant_types::ConstantValue;
+use novarocks_sql::{
+    compiler::RequiredConstantTarget, semantic::command::ProcedureArgumentModeSql,
+};
 use novarocks_sql_parser::{
     Span,
     ast::{Expr, Ident, Literal, LiteralKind, ObjectName, TrinoCall},
 };
 
 use crate::api::{CommandError, CommandErrorKind};
+
+fn argument_mode(call: &TrinoCall) -> Option<ProcedureArgumentModeSql> {
+    let Some(first) = call.arguments.first() else {
+        return Some(ProcedureArgumentModeSql::Empty);
+    };
+    let named = first.name.is_some();
+    if call
+        .arguments
+        .iter()
+        .any(|argument| argument.name.is_some() != named)
+    {
+        return None;
+    }
+    Some(if named {
+        ProcedureArgumentModeSql::Named
+    } else {
+        ProcedureArgumentModeSql::Positional
+    })
+}
+
+/// Resolve the declared argument slots without reordering evaluation. CALL
+/// compares quoted names exactly and folds unquoted names to upper case.
+pub(super) fn bind_varchar_arguments(
+    call: TrinoCall,
+    names: &[&str],
+    required: usize,
+    error: impl Fn(Span, String) -> QueryServiceError,
+) -> Result<Vec<(usize, Expr)>, QueryServiceError> {
+    if argument_mode(&call).is_none() {
+        return Err(error(
+            call.span,
+            "Named and positional arguments cannot be mixed".into(),
+        ));
+    }
+    let mut seen = vec![false; names.len()];
+    let mut arguments = Vec::with_capacity(names.len());
+    for (position, argument) in call.arguments.into_iter().enumerate() {
+        let index = match argument.name {
+            Some(name) => names
+                .iter()
+                .position(|&expected| {
+                    if name.quoted {
+                        name.value == expected
+                    } else {
+                        name.value.eq_ignore_ascii_case(expected)
+                    }
+                })
+                .ok_or_else(|| {
+                    error(
+                        argument.span,
+                        format!("Unknown argument name: {}", name.value),
+                    )
+                })?,
+            None if position < names.len() => position,
+            None => return Err(error(call.span, "Too many arguments for procedure".into())),
+        };
+        if seen[index] {
+            return Err(error(
+                argument.span,
+                format!("Duplicate procedure argument: {}", names[index]),
+            ));
+        }
+        seen[index] = true;
+        arguments.push((index, argument.value));
+    }
+    if let Some(index) = seen[..required].iter().position(|&present| !present) {
+        return Err(error(
+            call.span,
+            format!("Required procedure argument '{}' is missing", names[index]),
+        ));
+    }
+    Ok(arguments)
+}
+
+pub(super) fn evaluate_varchar(
+    expression: &Expr,
+    constants: &mut impl DdlPropertyConstantPort,
+    type_error: impl FnOnce(String) -> QueryServiceError,
+) -> Result<ConstantValue, QueryServiceError> {
+    constants
+        .evaluate(expression, RequiredConstantTarget::Varchar)
+        .map_err(|error| match error {
+            DdlPropertyConstantError::InvalidValue {
+                message,
+                cause: None,
+            } => type_error(message),
+            DdlPropertyConstantError::InvalidValue {
+                cause: Some(cause), ..
+            } => QueryServiceError::from_failure_cause(cause),
+            DdlPropertyConstantError::Failure(error) => error,
+        })
+}
+
+pub(super) fn utf8(value: &ConstantValue) -> Result<Option<&str>, QueryServiceError> {
+    value
+        .try_utf8()
+        .map_err(|error| QueryServiceError::new(QueryServiceErrorKind::Internal, error.to_string()))
+}
 
 /// Arguments retained for registered management and development CALL routes.
 /// Literal spelling remains available to domain checks that require it.
@@ -44,25 +147,12 @@ pub struct PreparedMaintenanceArgument {
 
 impl PreparedMaintenanceCall {
     pub fn from_trino(statement: &TrinoCall) -> Result<Self, CommandError> {
-        let has_named = statement
-            .arguments
-            .iter()
-            .any(|argument| argument.name.is_some());
-        let has_positional = statement
-            .arguments
-            .iter()
-            .any(|argument| argument.name.is_none());
-        let argument_mode = match (has_named, has_positional) {
-            (false, false) => ProcedureArgumentModeSql::Empty,
-            (true, false) => ProcedureArgumentModeSql::Named,
-            (false, true) => ProcedureArgumentModeSql::Positional,
-            (true, true) => {
-                return Err(CommandError::new(
-                    CommandErrorKind::Invalid,
-                    "CALL requires only named or only positional procedure arguments",
-                ));
-            }
-        };
+        let argument_mode = argument_mode(statement).ok_or_else(|| {
+            CommandError::new(
+                CommandErrorKind::Invalid,
+                "CALL requires only named or only positional procedure arguments",
+            )
+        })?;
         let mut names = BTreeSet::new();
         for name in statement
             .arguments

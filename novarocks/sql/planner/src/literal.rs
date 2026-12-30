@@ -305,6 +305,7 @@ fn type_name_to_sql_type(data_type: &ast::TypeName) -> Result<SqlType, LiteralFa
         "tdigest" if generic.arguments.is_empty() => Ok(SqlType::TDigest),
         "setdigest" if generic.arguments.is_empty() => Ok(SqlType::SetDigest),
         "color" if generic.arguments.is_empty() => Ok(SqlType::Color),
+        "ipaddress" if generic.arguments.is_empty() => Ok(SqlType::IpAddress),
         "jsonpath" if generic.arguments.is_empty() => Ok(SqlType::JsonPath),
         "number" if generic.arguments.is_empty() => Ok(SqlType::Number),
         "varbinary" | "binary" => Ok(SqlType::Binary),
@@ -623,7 +624,7 @@ pub fn sql_type_to_arrow_type(sql_type: &SqlType) -> Result<DataType, String> {
                 .into(),
         )),
         SqlType::Variant => Ok(DataType::LargeBinary),
-        SqlType::Uuid => Ok(DataType::FixedSizeBinary(16)),
+        SqlType::Uuid | SqlType::IpAddress => Ok(DataType::FixedSizeBinary(16)),
     }
 }
 
@@ -645,6 +646,7 @@ fn sql_type_to_arrow_field(
         SqlType::TDigest => Some(ValueLogicalType::TDigest),
         SqlType::SetDigest => Some(ValueLogicalType::SetDigest),
         SqlType::Color => Some(ValueLogicalType::Color),
+        SqlType::IpAddress => Some(ValueLogicalType::IpAddress),
         _ => None,
     };
     if let Some(domain) = domain {

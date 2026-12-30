@@ -189,6 +189,22 @@ ORDER BY id;
 
 EXCLUDE GROUP 删除当前同伴组，计数为 1、1、2。EXCLUDE TIES 在组内保留当前行，计数为 2、2、3。当前行原本就在帧外时不会加回。EXCLUDE CURRENT ROW 只删除当前行，本例计数均为 2。默认的 EXCLUDE NO OTHERS 保留整个帧。首尾值和第 N 项在排除后的行中取值。
 
+### 按另一列排序并去重
+
+`OVER` 中的排序决定窗口包含哪些行。对 `array_agg` 和 `listagg`，函数内的排序键还参与去重，随后决定输出顺序。
+
+```sql
+SELECT i, array_agg(DISTINCT v ORDER BY k) OVER w AS items,
+       listagg(DISTINCT v, '|') WITHIN GROUP (ORDER BY k) OVER w AS labels
+FROM (VALUES (1,'b',2),(2,'b',1),(3,'a',3),(4,'b',1),(5,NULL,0)) t(i,v,k)
+WINDOW w AS (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)
+ORDER BY i;
+```
+
+第 3 行中，两个 b 的 k 分别是 2 和 1，拼接结果是 `b|b|a`。第 4 行中，两个 b 的 k 都是 1，只保留一个，得到 `b|a`。第 5 行的数组为 `[NULL,'b','a']`，拼接时跳过 NULL，仍得到 `b|a`。
+
+JSON 可以作为数组元素参与去重，不能作为排序键。若要只按值去重，可在函数中按值本身排序。去掉 OVER 后，普通分组要求 DISTINCT 聚合的排序表达式出现在实参中。
+
 ### 累计与滚动去重计数
 
 `count(DISTINCT x)` 统计当前帧内不同的非空值。`count_if(DISTINCT p)` 在帧内有 TRUE 时返回 1，否则返回 0。两者在空帧上都返回 0。需要对多个字段一起去重时，用 `ROW(a,b)` 作为一个实参。ROW 的某个字段为 NULL 时，ROW 自身仍可参与计数。
@@ -237,6 +253,25 @@ ORDER BY i;
 ```
 
 总体方差依次为 0、0、0、1，样本协方差依次为 NULL、0、0、1。第 3 行的读数只有一个，完整观测却有两对。第 4 行移出了第一对 (1,2)，第 3 行的 (1,2) 还在帧内。输入转换可能改变不同观测的数量，详见[统计函数的实参类型](statistics.md#实参类型与样本数)。
+
+### 同分时选择哪一行
+
+查看最近三次质检的最高分和对应设备。按唯一的 `i` 排列输入，让同分时先进入当前帧的设备胜出。
+
+```sql
+SELECT i, max(DISTINCT score) OVER w AS high_score,
+       max_by(DISTINCT device, score) OVER w AS device_at_high_score
+FROM (VALUES (1,'A',9),(2,'B',9),(3,'A',9),(4,'C',3),(5,NULL,10))
+     t(i,device,score)
+WINDOW w AS (ORDER BY i ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)
+ORDER BY i;
+```
+
+前三行都返回 9 和 A。第 4 行的帧依次是 B、A、C，B 和 A 同为 9 分，先遇到的 B 胜出。第 5 行的 10 分获胜，设备名为 NULL。若窗口排序不能确定同分记录的先后，就不能依赖某台设备一定胜出。
+
+`min_by` 和 `max_by` 的 DISTINCT 作用于完整的值和键。两者都要能判断相等，只有键需要能排序。比较键为 NULL 时跳过该行。函数括号里的 ORDER BY 不能用来指定同分优先级。请在 OVER 中写明顺序。
+
+`bool_and`、`every`、`bool_or` 和单参数 `min`、`max` 也支持窗口 DISTINCT。它们忽略 NULL，空帧或全为 NULL 的帧返回 NULL。单参数极值窗口仍不支持 VARBINARY 和 UUID。按数量取多项的重载不在此范围内。
 
 ### 比较分组与逐行求和
 

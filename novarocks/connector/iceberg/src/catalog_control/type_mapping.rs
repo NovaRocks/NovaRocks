@@ -226,6 +226,7 @@ fn iceberg_type_with_output(
             "Iceberg tables do not support JSON columns",
         )
         .with_public_failure_detail()),
+        ConnectorDataType::Uuid => primitive(PrimitiveType::Uuid),
         ConnectorDataType::Binary => {
             if preserve_fixed_binary
                 && let Some(ValueKind::Scalar(arrow::datatypes::DataType::FixedSizeBinary(width))) =
@@ -259,6 +260,13 @@ fn iceberg_type_with_output(
                     ));
                 }
             })
+        }
+        ConnectorDataType::Variant if format_version != FormatVersion::V3 => {
+            Err(ConnectorError::new(
+                ConnectorErrorKind::Unsupported,
+                "Iceberg VARIANT requires format-version 3",
+            )
+            .with_public_failure_detail())
         }
         ConnectorDataType::Variant => Ok(Type::Variant(crate::iceberg::spec::VariantType)),
         ConnectorDataType::Array(element) => {
@@ -477,6 +485,9 @@ pub(crate) fn default_literal(
         }
         (ConnectorDefaultValue::String(value), Type::Primitive(PrimitiveType::String)) => {
             PrimitiveLiteral::String(value.to_string())
+        }
+        (ConnectorDefaultValue::Uuid(bytes), Type::Primitive(PrimitiveType::Uuid)) => {
+            PrimitiveLiteral::UInt128(u128::from_be_bytes(*bytes))
         }
         (ConnectorDefaultValue::Binary(value), Type::Primitive(PrimitiveType::Binary)) => {
             PrimitiveLiteral::Binary(value.to_vec())

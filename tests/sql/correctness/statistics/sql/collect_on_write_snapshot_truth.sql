@@ -20,7 +20,7 @@
 -- not merely a frontend presentation. Each check lists the snapshots in commit order
 -- with the distinct counts that their own StatisticsFile registers.
 
--- @skip_trino=The case checks when NovaRocks writes statistics files for a NovaRocks table property.
+-- @skip_trino=The case checks when NovaRocks writes statistics files under different session settings.
 
 -- query 1
 -- @skip_result_check=true
@@ -31,10 +31,11 @@ CREATE SCHEMA IF NOT EXISTS ice_rest.nr_collect_on_write_${uuid0};
 -- Puffin. Enabling it for the second append must not publish an NDV that only
 -- describes the second row.
 -- @skip_result_check=true
+SET SESSION ice_rest.collect_extended_statistics_on_write = false;
 CREATE TABLE ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0} (
     id BIGINT,
     k BIGINT
-) WITH (statistics_collect_on_write = false);
+);
 
 -- query 3
 -- @skip_result_check=true
@@ -42,7 +43,7 @@ INSERT INTO ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0} VA
 
 -- query 4
 -- @skip_result_check=true
-ALTER TABLE ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0} SET PROPERTIES statistics_collect_on_write = true;
+SET SESSION ice_rest.collect_extended_statistics_on_write = true;
 
 -- query 5
 -- @skip_result_check=true

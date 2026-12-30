@@ -80,6 +80,48 @@ SELECT id, val
 -- @skip_result_check=true
 DROP TABLE ice_rest.iceberg_rest_se_db_${uuid0}.t_se_${uuid0};
 
+-- A missing field, an explicit NULL and an omitted write survive promotion.
+
 -- query 14
+-- @skip_result_check=true
+CREATE TABLE ice_rest.iceberg_rest_se_db_${uuid0}.ratings (id BIGINT) WITH (format_version = 3);
+
+-- query 15
+-- @skip_result_check=true
+INSERT INTO ice_rest.iceberg_rest_se_db_${uuid0}.ratings VALUES (7);
+
+-- query 16
+-- @skip_result_check=true
+ALTER TABLE ice_rest.iceberg_rest_se_db_${uuid0}.ratings ADD COLUMN score INTEGER DEFAULT 7;
+
+-- query 17
+-- @result_contains=ICEBERG_TABLE_CHANGED
+-- An external writer changes only the default for newly omitted values.
+shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' 'iceberg_rest_se_db_${uuid0}' 'ratings' set-write-default score '9'
+
+-- query 18
+-- @skip_result_check=true
+INSERT INTO ice_rest.iceberg_rest_se_db_${uuid0}.ratings (id, score) VALUES (8, NULL);
+
+-- query 19
+-- @skip_result_check=true
+ALTER TABLE ice_rest.iceberg_rest_se_db_${uuid0}.ratings RENAME COLUMN score TO rating;
+
+-- query 20
+-- @skip_result_check=true
+ALTER TABLE ice_rest.iceberg_rest_se_db_${uuid0}.ratings ALTER COLUMN rating SET DATA TYPE BIGINT;
+
+-- query 21
+-- @skip_result_check=true
+INSERT INTO ice_rest.iceberg_rest_se_db_${uuid0}.ratings (id) VALUES (9);
+
+-- query 22
+SELECT id, rating, typeof(rating) AS rating_type FROM ice_rest.iceberg_rest_se_db_${uuid0}.ratings ORDER BY id;
+
+-- query 23
+-- @skip_result_check=true
+DROP TABLE ice_rest.iceberg_rest_se_db_${uuid0}.ratings;
+
+-- query 24
 -- @skip_result_check=true
 DROP SCHEMA ice_rest.iceberg_rest_se_db_${uuid0};

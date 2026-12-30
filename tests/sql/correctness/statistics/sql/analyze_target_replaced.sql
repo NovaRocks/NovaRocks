@@ -26,30 +26,22 @@
 CREATE SCHEMA IF NOT EXISTS ice_rest.nr_replaced_${uuid0};
 
 -- query 2
--- @skip_trino=statistics_collect_on_write is a NovaRocks table property.
--- @skip_result_check=true
-CREATE TABLE ice_rest.nr_replaced_${uuid0}.same_name_${uuid0} (
-    k BIGINT NOT NULL
-) WITH (statistics_collect_on_write = false);
-
--- query 3
--- @only_trino=true
 -- @skip_result_check=true
 SET SESSION ice_rest.collect_extended_statistics_on_write = false;
 CREATE TABLE ice_rest.nr_replaced_${uuid0}.same_name_${uuid0} (
     k BIGINT NOT NULL
 );
 
--- query 4
+-- query 3
 -- @skip_result_check=true
 INSERT INTO ice_rest.nr_replaced_${uuid0}.same_name_${uuid0} VALUES
     ROW(37);
 
--- query 5
+-- query 4
 -- @skip_result_check=true
 ANALYZE ice_rest.nr_replaced_${uuid0}.same_name_${uuid0} WITH (columns = ARRAY['k']);
 
--- query 6
+-- query 5
 -- The REST ANALYZE has published before the next statement can read NDV.
 -- @result_rows_where=column_name=k
 -- @result_rows_count=1
@@ -59,34 +51,26 @@ ANALYZE ice_rest.nr_replaced_${uuid0}.same_name_${uuid0} WITH (columns = ARRAY['
 -- @skip_result_check=true
 SHOW STATS FOR ice_rest.nr_replaced_${uuid0}.same_name_${uuid0};
 
--- query 7
+-- query 6
 -- @skip_result_check=true
 DROP TABLE ice_rest.nr_replaced_${uuid0}.same_name_${uuid0} ;
 
--- query 8
--- @skip_trino=statistics_collect_on_write is a NovaRocks table property.
--- @skip_result_check=true
-CREATE TABLE ice_rest.nr_replaced_${uuid0}.same_name_${uuid0} (
-    k BIGINT NOT NULL
-) WITH (statistics_collect_on_write = false);
-
--- query 9
--- @only_trino=true
+-- query 7
 -- @skip_result_check=true
 CREATE TABLE ice_rest.nr_replaced_${uuid0}.same_name_${uuid0} (
     k BIGINT NOT NULL
 );
 
--- query 10
+-- query 8
 -- @skip_result_check=true
 INSERT INTO ice_rest.nr_replaced_${uuid0}.same_name_${uuid0} VALUES
     ROW(99);
 
--- query 11
+-- query 9
 -- The current table has a new physical identity. It must not inherit the
 -- predecessor's NDV or bounds for the former value 37.
 SHOW STATS FOR ice_rest.nr_replaced_${uuid0}.same_name_${uuid0};
 
--- query 12
+-- query 10
 -- @skip_result_check=true
 DROP TABLE ice_rest.nr_replaced_${uuid0}.same_name_${uuid0};

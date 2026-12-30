@@ -310,6 +310,16 @@ impl FieldAdaptation {
             .get(NR_LOGICAL_TYPE_KEY)
             .and_then(|value| ValueLogicalType::from_metadata_value(value).ok())
             == Some(ValueLogicalType::Variant);
+        if !matches!(context.input, BindingInput::Orc)
+            && matches!(physical, DataType::Struct(_))
+            && crate::schema_mapping::parquet_variant(source) != logical_variant
+        {
+            return Err(corrupt(format!(
+                "Parquet VARIANT annotation differs from Iceberg field {}",
+                target.name()
+            ))
+            .into());
+        }
         Ok(match (physical, desired) {
             (DataType::Struct(source), DataType::Struct(target)) if !logical_variant => {
                 Adaptation::Struct(bind_struct_members(source, target, child_layout, context)?)

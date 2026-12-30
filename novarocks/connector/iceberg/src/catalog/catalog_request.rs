@@ -36,6 +36,7 @@ pub(crate) struct CatalogCreatePublicationRequest {
 }
 
 pub(crate) enum CatalogPublicationRequest {
+    Handoff(super::glue::handoff::Action),
     CreateNamespace {
         namespace: CatalogNamespaceName,
         properties: HashMap<String, String>,
@@ -289,6 +290,17 @@ impl CatalogPublicationRequest {
         let mut table_drop_policy = None;
         let mut table_drop_capture = None;
         let (operation, target, body) = match &self {
+            Self::Handoff(action) => (
+                if action.input.is_some() {
+                    CatalogOperation::RegisterTable
+                } else {
+                    CatalogOperation::UnregisterTable
+                },
+                action.table.clone().into(),
+                serde_json::json!({"pointer":action.pointer, "projection":action.input.as_ref().map(|input| serde_json::json!({
+                    "parameters":input.parameters(), "owner":input.owner(), "location":input.storage_descriptor().and_then(|sd| sd.location())
+                }))}),
+            ),
             Self::CreateNamespace {
                 namespace,
                 properties,
@@ -385,6 +397,12 @@ impl CatalogPublicationRequest {
         let mut purge_table_uuid = None;
         let mut namespace_no_op = None;
         let (operation, target, route, expectation, request) = match self {
+            Self::Handoff(_) => {
+                return Err(Error::new(
+                    ErrorKind::FeatureUnsupported,
+                    "Native catalog handoff requires Glue",
+                ));
+            }
             Self::CreateNamespace {
                 namespace,
                 properties,

@@ -627,7 +627,8 @@ pub struct StatisticsReadRequest {
 /// that binding without resolving the table name a second time.
 #[derive(Clone)]
 pub struct StatisticsSummaryReadResult {
-    pub summary: TableStatisticsSummary,
+    /// None when the caller requested only the binding for policy checks.
+    pub summary: Option<TableStatisticsSummary>,
     pub binding: super::ConnectorTableObjectBinding,
 }
 

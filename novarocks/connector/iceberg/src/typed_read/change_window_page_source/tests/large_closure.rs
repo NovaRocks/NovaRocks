@@ -212,7 +212,7 @@ fn cancel_during_hot_lookup(
             schema,
             &bindings,
             DeleteEvaluationMode::ExcludeDeleted,
-            crate::file_reader::default_reader_sizing(),
+            crate::file_reader::default_reader_sizing().into(),
             &demand,
             None,
         ));

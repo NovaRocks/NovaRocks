@@ -453,6 +453,18 @@ pub fn encode_row<'array, R: CountScalarReader, B: CountBuffer<'array>>(
             |v: i64| v.to_ne_bytes(),
             "failed to downcast to TimestampNanosecondArray"
         ),
+        DataType::FixedSizeBinary(16) => {
+            let values = array
+                .as_any()
+                .downcast_ref::<FixedSizeBinaryArray>()
+                .ok_or_else(|| {
+                    source_failure::contract("failed to downcast to FixedSizeBinaryArray")
+                })?;
+            if values.is_null(row) {
+                return Ok(None);
+            }
+            out.raw_inline(values.value(row), work).map(Some)
+        }
         DataType::Utf8 | DataType::Utf8View | DataType::Binary | DataType::BinaryView => {
             use novarocks_value_arrays::{ByteLayout, access::ByteSource};
             let layout = ByteLayout::from_data_type(array.data_type()).expect("exact byte layout");
@@ -657,6 +669,7 @@ pub fn validate_source_type(ty: &DataType) -> Result<(), novarocks_functions::Ke
         | DataType::Timestamp(..)
         | DataType::Decimal128(..)
         | DataType::Decimal256(..)
+        | DataType::FixedSizeBinary(16)
         | DataType::List(_)
         | DataType::Struct(_) => Ok(()),
         other => Err(source_failure::contract(format_args!(
@@ -690,6 +703,10 @@ pub fn validate_source_array(array: &ArrayRef) -> Result<(), novarocks_functions
         DataType::Utf8View => carrier!(StringViewArray, "failed to downcast to StringViewArray"),
         DataType::Binary => carrier!(BinaryArray, "failed to downcast to BinaryArray"),
         DataType::BinaryView => carrier!(BinaryViewArray, "failed to downcast to BinaryViewArray"),
+        DataType::FixedSizeBinary(16) => carrier!(
+            FixedSizeBinaryArray,
+            "failed to downcast to FixedSizeBinaryArray"
+        ),
         DataType::Date32 => carrier!(Date32Array, "failed to downcast to Date32Array"),
         DataType::Decimal128(..) => {
             carrier!(Decimal128Array, "failed to downcast to Decimal128Array")

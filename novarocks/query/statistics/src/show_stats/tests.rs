@@ -247,6 +247,36 @@ fn non_finite_or_incomplete_ranges_and_unordered_types_render_no_bounds() {
     }
 }
 #[test]
+fn disabled_summary_retains_visible_columns_and_unknown_metrics() {
+    use arrow::datatypes::{Field, Fields};
+    let fields = Fields::from(vec![
+        Field::new("id", DataType::Int64, false),
+        Field::new("hidden", DataType::Int64, false).with_metadata([(
+            novarocks_connector_types::CONNECTOR_FIELD_HIDDEN_FROM_SQL.to_string(),
+            "true".to_string(),
+        )]),
+        Field::new("name", DataType::Utf8, true),
+    ]);
+    let display = DisplayStatistics::from_read(None, &fields);
+    assert_eq!(display.row_count(), None);
+    assert_eq!(display.len(), 2);
+    for (ordinal, name) in ["id", "name"].into_iter().enumerate() {
+        let (actual, output) = display.column(ordinal);
+        assert_eq!(actual, name);
+        assert_eq!(
+            output,
+            ColumnOutput {
+                data_size: None,
+                ndv: None,
+                nulls: None,
+                low: None,
+                high: None
+            }
+        );
+    }
+}
+
+#[test]
 fn result_has_seven_typed_columns_and_a_last_summary_row() {
     let value = column(Kind::Integer, Some(0), Some(3), None, Some((1.0, 3.0)));
     use novarocks_query::api::LocalColumnKind;

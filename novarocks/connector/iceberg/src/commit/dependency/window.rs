@@ -30,8 +30,8 @@ use crate::commit::manifest_sources::SnapshotSources;
 use crate::commit::model::{ArtifactWriter, CommitOperation, IsolationLevel};
 use crate::delete_semantics::POSITION_FILE_PATH_FIELD_ID;
 use crate::iceberg::spec::{
-    DataContentType, DataFile, DataFileFormat, ManifestContentType, Operation, PrimitiveLiteral,
-    TableMetadata,
+    DataContentType, DataFile, DataFileFormat, ManifestContentType, ManifestFile, Operation,
+    PrimitiveLiteral, Snapshot, TableMetadata,
 };
 use crate::iceberg::{Error, ErrorKind, Result};
 use crate::manifest::binding::BoundEntry;
@@ -117,39 +117,58 @@ impl WindowFiles<'_> {
         mut find: impl FnMut(&BoundEntry<'_>) -> Result<Option<String>>,
     ) -> Result<Option<String>> {
         for snapshot in self.window.filtered(operations) {
-            let sources = SnapshotSources::load(self.metadata, snapshot, self.io.file_io(), || {
-                self.io.check_active()
-            })
-            .await?;
-            let result = sources
-                .fold(
-                    self.io.file_io(),
-                    || self.io.check_active(),
+            if let Some(detail) = self
+                .find_snapshot(
+                    snapshot,
                     |descriptor| {
                         descriptor.content == content
                             && descriptor.added_snapshot_id == snapshot.snapshot_id()
                             && (!must_have_additions || descriptor.has_added_files())
                     },
-                    |entry| match find(&entry)? {
-                        Some(detail) => Err(Error::new(
-                            ErrorKind::Unexpected,
-                            "Commit window entry matched",
-                        )
-                        .with_source(MatchedEntry(detail))),
-                        None => Ok(()),
-                    },
+                    &mut find,
                 )
-                .await;
-            if let Err(error) = result {
-                use std::error::Error as _;
-                if let Some(matched) = error
-                    .source()
-                    .and_then(|cause| cause.downcast_ref::<MatchedEntry>())
-                {
-                    return Ok(Some(matched.0.clone()));
-                }
-                return Err(error);
+                .await?
+            {
+                return Ok(Some(detail));
             }
+        }
+        Ok(None)
+    }
+
+    pub(super) async fn find_snapshot(
+        &self,
+        snapshot: &Snapshot,
+        select: impl Fn(&ManifestFile) -> bool,
+        mut find: impl FnMut(&BoundEntry<'_>) -> Result<Option<String>>,
+    ) -> Result<Option<String>> {
+        let sources = SnapshotSources::load(self.metadata, snapshot, self.io.file_io(), || {
+            self.io.check_active()
+        })
+        .await?;
+        let result = sources
+            .fold(
+                self.io.file_io(),
+                || self.io.check_active(),
+                select,
+                |entry| match find(&entry)? {
+                    Some(detail) => Err(Error::new(
+                        ErrorKind::Unexpected,
+                        "Commit window entry matched",
+                    )
+                    .with_source(MatchedEntry(detail))),
+                    None => Ok(()),
+                },
+            )
+            .await;
+        if let Err(error) = result {
+            use std::error::Error as _;
+            if let Some(matched) = error
+                .source()
+                .and_then(|cause| cause.downcast_ref::<MatchedEntry>())
+            {
+                return Ok(Some(matched.0.clone()));
+            }
+            return Err(error);
         }
         Ok(None)
     }

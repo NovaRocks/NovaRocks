@@ -10,38 +10,7 @@ use crate::iceberg::io::FileIO;
 use crate::iceberg::spec::TableMetadata;
 use crate::iceberg::{Error, ErrorKind, MetadataLocation, Result};
 
-/// Trino 484 IcebergUtil.parseVersion accepts both Hadoop and regular names,
-/// including a compression extension on either side of ".metadata.json".
-fn version(file: &str) -> Option<i32> {
-    fn extension(value: &str) -> bool {
-        !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
-    }
-    let (prefix, suffix) = file.split_once(".metadata.json")?;
-    if !suffix.is_empty() && !suffix.strip_prefix('.').is_some_and(extension) {
-        return None;
-    }
-    let stem = match prefix.split_once('.') {
-        Some((stem, codec)) if extension(codec) => stem,
-        Some(_) => return None,
-        None => prefix,
-    };
-    let digits = if let Some(digits) = stem.strip_prefix('v') {
-        digits
-    } else {
-        let (digits, id) = stem.split_once('-')?;
-        if !id
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
-        {
-            return None;
-        }
-        digits
-    };
-    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    digits.parse().ok()
-}
+use crate::catalog_control::registration::version;
 
 pub(crate) fn next_location(metadata: &TableMetadata, previous: &str) -> Result<String> {
     let number = previous

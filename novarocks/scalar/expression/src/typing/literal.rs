@@ -223,12 +223,28 @@ pub(super) fn type_literal(
             if target.logical_type() == ValueLogicalType::Number {
                 return number_constant(context, value, target, work);
             }
-            if target.logical_type() == ValueLogicalType::Uuid {
-                let bytes = novarocks_functions::parse_uuid(value)
-                    .ok_or_else(|| TypingError::InvalidLiteral("Invalid UUID literal".into()))?;
+            let bytes16 = match target.logical_type() {
+                ValueLogicalType::Uuid => {
+                    Some(novarocks_functions::parse_uuid(value).ok_or_else(|| {
+                        TypingError::InvalidLiteral("Invalid UUID literal".into())
+                    })?)
+                }
+                ValueLogicalType::IpAddress => {
+                    for _ in value.bytes() {
+                        work.step()?;
+                    }
+                    Some(novarocks_functions::parse_ip_address(value).ok_or_else(|| {
+                        TypingError::InvalidLiteral(format!(
+                            "'{value}' is not a valid IPADDRESS literal"
+                        ))
+                    })?)
+                }
+                _ => None,
+            };
+            if let Some(bytes) = bytes16 {
                 let field = Arc::new(Field::new("literal", DataType::FixedSizeBinary(16), false));
                 work.flush()?;
-                let value = ConstantValue::from_uuid(
+                let value = ConstantValue::from_bytes16(
                     field,
                     target.clone(),
                     bytes,

@@ -64,11 +64,13 @@ impl Targets {
         let mut all = Self::default();
         for target in 0..targets {
             let mut progress = installed_test_progress(scans[0]);
+            let mut id = progress.task.worker_process_id().to_bytes();
+            id[12..].copy_from_slice(&(target as u32).to_be_bytes());
             progress.task = TaskIdentity::new(
                 progress.task.query_execution_id(),
                 progress.task.stage_id(),
                 TaskId::new(target as u32 + 1).unwrap(),
-                progress.task.worker_process_id(),
+                novarocks_cluster_types::WorkerProcessId::try_from_bytes(id).unwrap(),
             );
             progress.operation_limit = operation_limit;
             progress.queues = scans
@@ -185,18 +187,71 @@ impl Bench {
         body: usize,
         operation_limit: usize,
     ) -> Self {
+        Self::configured(
+            execution,
+            targets,
+            body,
+            operation_limit,
+            Default::default(),
+        )
+    }
+
+    pub(super) fn preferred(preferred_count: usize) -> Self {
+        Self::configured(
+            query(2),
+            3,
+            8,
+            64 << 20,
+            novarocks_coordination::split::SplitAffinityPolicy {
+                optimized: true,
+                preferred_count,
+            },
+        )
+    }
+
+    fn configured(
+        execution: QueryExecutionId,
+        targets: usize,
+        body: usize,
+        operation_limit: usize,
+        policy: novarocks_coordination::split::SplitAffinityPolicy,
+    ) -> Self {
         let splits = Splits::new(body);
         let all: Vec<_> = (0..targets).map(target).collect();
         let encoder = splits.encoder();
+        let installed = Targets::installed(targets, &[1, 2], operation_limit);
+        let workers = all
+            .iter()
+            .map(|target| {
+                let index = target.worker_index;
+                (
+                    target.task_key,
+                    novarocks_coordination::split::SplitDestination {
+                        task: installed.progress[&index].task,
+                        node_id: novarocks_cluster_types::InstallationNodeId::try_new(
+                            &match index {
+                                0 => "A".to_owned(),
+                                1 => "B".to_owned(),
+                                2 => "C".to_owned(),
+                                _ => format!("be-{index}"),
+                            },
+                        )
+                        .unwrap(),
+                    },
+                )
+            })
+            .collect();
         let scheduler = SplitAssignmentScheduler::new(
             &novarocks_coordinator_rpc::split::SplitEncoding,
             execution,
             BTreeMap::from([(scan(1), all.clone()), (scan(2), all)]),
             BTreeMap::from([(scan(1), encoder.clone()), (scan(2), encoder)]),
+            policy,
+            &workers,
         );
         Self {
             scheduler,
-            targets: Targets::installed(targets, &[1, 2], operation_limit),
+            targets: installed,
             splits,
         }
     }

@@ -117,12 +117,26 @@ SELECT * FROM ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0};
 
 -- query 21
 -- @skip_result_check=true
-DROP VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0};
+CREATE VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.checks_${uuid0} AS SELECT i, every(DISTINCT ok) OVER w AS all_ok, bool_and(DISTINCT ok) OVER w AS also_all,
+       max_by(DISTINCT device, score) OVER w AS best
+FROM (VALUES (1,TRUE,7,9),(2,FALSE,NULL,10)) t(i,ok,device,score)
+WINDOW w AS (ORDER BY i ROWS UNBOUNDED PRECEDING);
 
 -- query 22
+SELECT i, all_ok, also_all, best FROM ice_rest.iceberg_rest_vr_db_${uuid0}.checks_${uuid0} ORDER BY i;
+
+-- query 23
+-- @skip_result_check=true
+DROP VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.checks_${uuid0};
+
+-- query 24
+-- @skip_result_check=true
+DROP VIEW ice_rest.iceberg_rest_vr_db_${uuid0}.v_vr_${uuid0};
+
+-- query 25
 -- @skip_result_check=true
 DROP TABLE ice_rest.iceberg_rest_vr_db_${uuid0}.t_vr_${uuid0};
 
--- query 23
+-- query 26
 -- @skip_result_check=true
 DROP SCHEMA ice_rest.iceberg_rest_vr_db_${uuid0};

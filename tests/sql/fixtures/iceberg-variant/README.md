@@ -4,16 +4,15 @@
 Spark SQL does not need to represent Variant values.
 
 The protected product properties are reading externally authored unshredded and
-shredded Variant, preserving ordinary struct identity, refusing unsupported data
-writes before publication or physical data creation, projecting unrelated fields
-of nested-Variant tables, and retaining supported DV/equality-delete behavior.
+shredded Variant, preserving ordinary struct identity, reading typed UUID and nested Variant values
+after data writes, rejecting unsupported equality keys, and retaining supported DV/equality-delete behavior.
 The existing NovaRocks-only tests cannot supply independent Variant files or an
 independent reader, so a Java-backed SQL correctness fixture is the minimum
 sufficient level. Expected values come from fixed Java construction inputs and
 the Variant physical-type specification, not from NovaRocks output.
 
 The Iceberg connector owns this fixture and its maintenance. Consumers are the
-`java_variant_*`, `java_uuid_write_rejected`, and
+`java_variant_*`, `java_uuid_write`, and
 `java_timestamptz_write_adaptation` cases in `iceberg-compatibility`, the three
 `iceberg-dml/variant_*` cases, and `trino-interop/encoding-conformance`. Run the
 affected SQL cases and System scenarios when changing the corresponding fixture mode; the full
@@ -31,7 +30,7 @@ tests/sql/fixtures/iceberg-variant/run.sh \
 
 Modes `unshredded`, `shredded`, `bounds`, `nested`, and `uuid`
 create one new table. A creating mode accepts `--location` when its caller owns
-an explicit S3 table location. `observe` prints sorted IDs through `IcebergGenerics`.
+an explicit S3 table location. `observe` prints sorted IDs through `IcebergGenerics`. For UUID and nested Variant tables it also verifies the typed row set after NovaRocks writes and checks the nested INT32 tag.
 `unchanged` compares both the current snapshot and the physical object-store
 `data/` listing with facts saved before the rejected operations. The shredded
 mode supplies an explicit `VariantShreddingFunction`; its manifest omits Variant

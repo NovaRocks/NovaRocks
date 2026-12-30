@@ -75,12 +75,26 @@ DROP TABLE ice_rest.ctas_db_${uuid0}.numeric_${uuid0};
 
 -- query 12
 -- @skip_result_check=true
-DROP TABLE ice_rest.ctas_db_${uuid0}.dst_${uuid0};
+CREATE TABLE ice_rest.ctas_db_${uuid0}.checks_${uuid0} AS SELECT i, every(DISTINCT ok) OVER w AS all_ok, bool_and(DISTINCT ok) OVER w AS also_all,
+       max_by(DISTINCT device, score) OVER w AS best
+FROM (VALUES (1,TRUE,7,9),(2,FALSE,NULL,10)) t(i,ok,device,score)
+WINDOW w AS (ORDER BY i ROWS UNBOUNDED PRECEDING);
 
 -- query 13
+SELECT i, all_ok, also_all, best FROM ice_rest.ctas_db_${uuid0}.checks_${uuid0} ORDER BY i;
+
+-- query 14
+-- @skip_result_check=true
+DROP TABLE ice_rest.ctas_db_${uuid0}.checks_${uuid0};
+
+-- query 15
+-- @skip_result_check=true
+DROP TABLE ice_rest.ctas_db_${uuid0}.dst_${uuid0};
+
+-- query 16
 -- @skip_result_check=true
 DROP TABLE ice_rest.ctas_db_${uuid0}.src_${uuid0};
 
--- query 14
+-- query 17
 -- @skip_result_check=true
 DROP SCHEMA ice_rest.ctas_db_${uuid0};

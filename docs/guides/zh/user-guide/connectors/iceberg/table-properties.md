@@ -85,11 +85,7 @@ VARCHAR，带单位的行组大小。CREATE、CTAS 默认不覆盖，可改。`w
 
 INTEGER，非负，单位为首次尝试之后的次数。新表未显式指定时取 `iceberg.max-commit-retry`，目录未配置时不写入 `commit.retry.num-retries`。可改，0 表示不追加重试，DEFAULT 写入当前目录的配置值，目录未配置时拒绝重置。没有原始键时，[提交方](lake-publication.md#冲突与重新准备)对允许重试的冲突使用 4 次预算，期限或依赖检查可能更早结束。客户端收到未知结果时仍须停止重提，建表发布也不因此自动重复。
 
-### `statistics_collect_on_write`
-
-<!-- doc:table 公开 -->
-
-BOOLEAN。CREATE、CTAS 默认无表级覆盖，可改。DEFAULT 移除 `novarocks.statistics.collect-on-write`。缺键时写入方允许对适用的列和值收集统计。向非空表 INSERT 只更新已有不同值数的列，其余列先执行一次 ANALYZE。空表首次写入会统计所有支持的列。false 禁用这一项，不会删除已有统计。按目标快照查统计文件和 `SHOW STATS`。手工 [ANALYZE](../../sql-statements/analyze.md) 是独立操作。
+写入时收集哪些统计由[目录和会话设置](../../configuration/session-usage.md#collect_extended_statistics_on_write)决定。`SHOW CREATE TABLE` 只显示表本身的属性。
 
 ## 维护与保留
 
@@ -127,14 +123,14 @@ BOOLEAN，CREATE 和 CTAS 缺省不写 `novarocks.maintenance.enabled`，可改�
 CREATE TABLE sales (id BIGINT);
 SHOW CREATE TABLE sales;
 ALTER TABLE sales SET PROPERTIES format='PARQUET', max_commit_retry=0, gc_enabled=false,
-    maintenance_enabled=false, statistics_collect_on_write=true,
+    maintenance_enabled=false,
     target_max_file_size='1024B', parquet_writer_row_group_size='512B';
 SHOW CREATE TABLE sales;
 INSERT INTO sales SELECT x FROM TABLE(sequence(1,20000)) t(x);
 SELECT count(*), sum(record_count) FROM "sales$files" WHERE content=0;
 SELECT count(*),sum(id) FROM sales;
 ALTER TABLE sales SET PROPERTIES format=DEFAULT, gc_enabled=DEFAULT,
-    maintenance_enabled=DEFAULT, statistics_collect_on_write=DEFAULT,
+    maintenance_enabled=DEFAULT,
     target_max_file_size=DEFAULT, parquet_writer_row_group_size=DEFAULT;
 SHOW CREATE TABLE sales;
 SELECT count(*), sum(record_count) FROM "sales$files" WHERE content=0;
@@ -146,7 +142,7 @@ SELECT count(*), sum(record_count) FROM "sales$files" WHERE content=0;
 
 ```sql
 CREATE TABLE sales_copy WITH (format='PARQUET', format_version=3, partitioning=ARRAY['id'],
-    gc_enabled=false, maintenance_enabled=false, statistics_collect_on_write=false, max_commit_retry=2,
+    gc_enabled=false, maintenance_enabled=false, max_commit_retry=2,
     parquet_writer_row_group_size='1MB', target_max_file_size='8MB') AS SELECT BIGINT '1' id;
 SHOW CREATE TABLE sales_copy;
 ALTER TABLE sales SET PROPERTIES format_version=3;

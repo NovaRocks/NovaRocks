@@ -157,7 +157,11 @@ impl DataStreamInit {
                         &self.admitted.table_schema,
                         &snapshot.domains,
                         snapshot.mode.clone(),
-                        self.request.budget,
+                        crate::file_reader::equality_delete::DeleteReadOptions {
+                            sizing: self.request.budget,
+                            options: self.request.reader_options,
+                            version: self.admitted.table_version,
+                        },
                         &self.request.context,
                         self.admitted.verified.take(),
                     )

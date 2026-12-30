@@ -132,6 +132,8 @@ enum NominalValue {
   NOMINAL_VALUE_T_DIGEST = 15;
   NOMINAL_VALUE_SET_DIGEST = 16;
   NOMINAL_VALUE_COLOR = 17;
+  // An IPv6 address in network order. IPv4 uses the IPv4-mapped form.
+  NOMINAL_VALUE_IP_ADDRESS = 18;
 }
 
 enum TimeUnit {

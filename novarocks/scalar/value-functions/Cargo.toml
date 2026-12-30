@@ -31,6 +31,7 @@ doctest = false
 arrow-schema.workspace = true
 novarocks-functions.workspace = true
 novarocks-scalar-types.workspace = true
+novarocks-value-arrays.workspace = true
 rand.workspace = true
 
 [dev-dependencies]

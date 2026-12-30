@@ -567,6 +567,10 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Trino role checked against the selected NovaRocks role";
     Server, "node-scheduler.include-coordinator", Fe, AcceptedNoEffect(Impact::Performance), Trino("true"),
         "Trino coordinator scheduling preference";
+    Server, "node-scheduler.cache-preferred-hosts-count", Fe, Supported(Text), Trino("2"),
+        "Number of preferred workers per split cache key, from 1 to 2147483647";
+    Server, "node-scheduler.optimized-local-scheduling", Both, Supported(Boolean), Trino("true"),
+        "Prefer local workers for eligible splits on the coordinator, with no effect on workers";
     Server, "http-server.http.enabled", Both, Supported(Boolean), Trino("true"),
         "Enable the primary HTTP listener";
     Server, "http-server.http.port", Both, Supported(Text), Trino("8080"),

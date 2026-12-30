@@ -129,7 +129,9 @@ object LargeReadFixture {
       }
       require(ordinals.sorted == deletes.indices)
       export(t.io(), file.location(), "data")
+      val firstOffset = Option(file.splitOffsets()).filterNot(_.isEmpty).map(_.get(0).longValue()).getOrElse(0L)
       obj("path" -> file.location(), "data_sequence" -> file.dataSequenceNumber(),
+        "split_start" -> firstOffset, "file_size" -> file.fileSizeInBytes(),
         "record_count" -> file.recordCount(), "delete_ordinals" -> ordinals)
     }.toVector finally tasks.close()
     require(planned.size == files)

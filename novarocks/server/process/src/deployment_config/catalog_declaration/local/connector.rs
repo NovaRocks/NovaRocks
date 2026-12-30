@@ -127,6 +127,11 @@ impl IcebergRoleInputs {
                 "parquet.max-read-block-row-count",
                 "parquet_max_read_block_row_count",
             ),
+            ("iceberg.table-statistics-enabled", "statistics_enabled"),
+            (
+                "iceberg.extended-statistics.collect-on-write",
+                "collect_extended_statistics_on_write",
+            ),
             ("parquet.max-read-block-size", "parquet_max_read_block_size"),
         ]
         .into_iter()
@@ -143,6 +148,7 @@ impl IcebergRoleInputs {
                 metadata_parallelism: self.value("iceberg.metadata.parallelism"),
                 planning_threads: self.value("iceberg.planning-threads"),
                 split_manager_threads: self.value("iceberg.split-manager-threads"),
+                register_table_enabled: self.value("iceberg.register-table-procedure.enabled"),
                 add_files_enabled: self.value("iceberg.add-files-procedure.enabled"),
                 refresh_snapshot_retention: self
                     .value("iceberg.materialized-views.refresh-snapshot-retention-period"),
@@ -154,6 +160,9 @@ impl IcebergRoleInputs {
                     .value("iceberg.remove-orphan-files.min-retention"),
                 parquet_max_read_block_row_count: self.value("parquet.max-read-block-row-count"),
                 parquet_max_read_block_size: self.value("parquet.max-read-block-size"),
+                statistics_enabled: self.value("iceberg.table-statistics-enabled"),
+                collect_extended_statistics_on_write: self
+                    .value("iceberg.extended-statistics.collect-on-write"),
                 incremental_refresh_enabled: self
                     .for_connector("iceberg.incremental-refresh-enabled"),
                 private_session_defaults: &private_session_defaults,
