@@ -710,7 +710,7 @@ async fn begin_original(
     let mut request = Some(ConnectorRewriteSourceRequest {
         require_partition_filter: novarocks_query::connector_read_facts::partition_filter_required(
             original.engine.execution.session_property_inputs(),
-            original.rewrite.planning_pin(),
+            &original.rewrite.planning_pin(),
             &identity.namespace,
         )
         .map_err(from_connector_cause)?,
