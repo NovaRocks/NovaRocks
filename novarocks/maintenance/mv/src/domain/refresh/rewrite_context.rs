@@ -364,7 +364,7 @@ pub(crate) fn project_prepared_change_window_for_table_original(
         storage_observation,
         &captured.planning_pin,
         prepared.to_metadata(),
-        connector_context.clone(),
+        captured.read_context(connector_context),
     )?;
     Ok((facts, observation))
 }

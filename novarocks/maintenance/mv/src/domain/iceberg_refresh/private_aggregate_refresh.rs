@@ -1222,7 +1222,7 @@ async fn prepare_join_windows(
                     source,
                     &right_source.planning_pin,
                     request,
-                    context.clone(),
+                    right_source.read_context(context),
                 )
                 .await?;
             if historical.request().to_revision() != revision
@@ -1236,7 +1236,7 @@ async fn prepare_join_windows(
                 io,
                 &right_source.planning_pin,
                 historical.to_metadata(),
-                context,
+                &right_source.read_context(context),
             )
             .await?
         } else {
@@ -1244,7 +1244,7 @@ async fn prepare_join_windows(
                 io,
                 &right_source.planning_pin,
                 right_read.to_metadata(),
-                context,
+                &right_source.read_context(context),
             )
             .await?
         };
@@ -1255,7 +1255,7 @@ async fn prepare_join_windows(
             io,
             &left_source.planning_pin,
             left_read.to_metadata(),
-            context,
+            &left_source.read_context(context),
         )
         .await?;
         bytes = bytes
@@ -1544,7 +1544,7 @@ async fn exact_null_rows_at_to(
         ports.storage_observation(),
         &captured.planning_pin,
         to,
-        context.clone(),
+        captured.read_context(context),
     )?;
     if schema.table() != &to.identity
         || schema.table_object_id() != read.object_id()
@@ -1585,7 +1585,7 @@ async fn exact_null_rows_at_to(
             &captured.planning_pin,
             to,
             StatisticsMetricRequest::try_new(vec![StatisticsMetric::RowCount, null_count.clone()])?,
-            context,
+            &captured.read_context(context),
         )
         .await?
     else {
@@ -1718,7 +1718,7 @@ async fn aggregate_scan_costs(
     for occurrence in &binding.occurrences {
         let source = captured.occurrence(occurrence.occurrence_id)?;
         let metadata = source.sql_metadata()?;
-        let bytes = manifest_scan_bytes(io, &source.planning_pin, &metadata, context).await?;
+        let bytes = manifest_scan_bytes(io, &source.planning_pin, &metadata, &source.read_context(context)).await?;
         source_bytes = source_bytes
             .zip(bytes)
             .and_then(|(total, bytes)| total.checked_add(bytes));
