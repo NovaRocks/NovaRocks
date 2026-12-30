@@ -20,7 +20,8 @@ use arrow::datatypes::{DataType, Field};
 use novarocks_functions::testkit::bundle_metadata;
 use novarocks_physical_plan::{NodeKind, PhysicalNode, PhysicalPlan, RowPatternSpec};
 use novarocks_scalar_types::{
-    RowPatternLabel, RowPatternQuantifier, RowPatternSkip, RowPatternTerm,
+    RowPatternLabel, RowPatternOutput, RowPatternQuantifier, RowPatternSkip, RowPatternSource,
+    RowPatternTerm,
 };
 use novarocks_sql::analyze_error::{AnalyzeError, AnalyzeErrorKind as Kind};
 use novarocks_sql::compiler::{SqlCompileControl, SqlCompileError, SqlPlannerTableSnapshot};
@@ -89,6 +90,90 @@ fn the_result_is_the_keys_and_then_the_measures() {
          PATTERN (A) DEFINE A AS true) AS m(p, q)",
     );
     assert_eq!(names(&plan), ["m.p"]);
+}
+
+/// Keys come first, each as often as it is written. The rest of the input
+/// follows the measures.
+#[test]
+fn every_returned_row_brings_the_whole_input() {
+    for (body, expected) in [
+        (
+            "PARTITION BY a ORDER BY b MEASURES A.b AS x ALL ROWS PER MATCH",
+            vec!["a", "b", "x"],
+        ),
+        (
+            "PARTITION BY b MEASURES 1 AS x ALL ROWS PER MATCH",
+            vec!["b", "x", "a"],
+        ),
+        (
+            "ORDER BY b, a, b DESC ALL ROWS PER MATCH",
+            vec!["b", "a", "b"],
+        ),
+        ("ALL ROWS PER MATCH", vec!["a", "b"]),
+        ("PARTITION BY b ORDER BY a ONE ROW PER MATCH", vec!["b"]),
+    ] {
+        let plan = plan(&format!(
+            "SELECT * FROM t MATCH_RECOGNIZE ({body} PATTERN (A) DEFINE A AS true)"
+        ));
+        let names = names(&plan);
+        let names = names.iter().map(|name| name.to_lowercase());
+        assert_eq!(names.collect::<Vec<_>>(), expected, "{body}");
+    }
+}
+
+#[test]
+fn the_output_clause_and_the_match_values_reach_the_plan() {
+    for (clause, output) in [
+        ("", RowPatternOutput::OneRow),
+        ("ONE ROW PER MATCH", RowPatternOutput::OneRow),
+        ("ALL ROWS PER MATCH", RowPatternOutput::AllRowsShowEmpty),
+        (
+            "ALL ROWS PER MATCH SHOW EMPTY MATCHES",
+            RowPatternOutput::AllRowsShowEmpty,
+        ),
+        (
+            "ALL ROWS PER MATCH OMIT EMPTY MATCHES",
+            RowPatternOutput::AllRows,
+        ),
+        (
+            "ALL ROWS PER MATCH WITH UNMATCHED ROWS",
+            RowPatternOutput::AllRowsWithUnmatched,
+        ),
+    ] {
+        let plan = plan(&format!(
+            "SELECT * FROM t MATCH_RECOGNIZE (PARTITION BY a ORDER BY b
+             MEASURES classifier() AS c, CLASSIFIER(U) AS u, match_number() AS n, 1 AS one
+             {clause} PATTERN (A B) SUBSET U = (A, B)
+             DEFINE B AS CLASSIFIER(A) = 'A' AND MATCH_NUMBER() < 9)"
+        ));
+        let [spec] = patterns(&plan)[..] else {
+            panic!("one row pattern");
+        };
+        assert_eq!(spec.output, output, "{clause}");
+        let sources = |reads: &[novarocks_scalar_types::RowPatternRead<_, _>]| {
+            let sources = reads
+                .iter()
+                .map(|it| (it.source, it.navigation.labels.len()));
+            sources.collect::<Vec<_>>()
+        };
+        // A constant measure of an unmatched row shares the number.
+        assert_eq!(
+            sources(&spec.measures),
+            [
+                (RowPatternSource::Classifier, 0),
+                (RowPatternSource::Classifier, 2),
+                (RowPatternSource::MatchNumber, 0),
+            ],
+            "{clause}"
+        );
+        assert_eq!(
+            sources(&spec.reads),
+            [
+                (RowPatternSource::Classifier, 1),
+                (RowPatternSource::MatchNumber, 0)
+            ]
+        );
+    }
 }
 
 #[test]
@@ -378,6 +463,66 @@ fn the_first_mistake_is_reported_at_its_own_text() {
             Kind::InvalidLabel,
             "Z is not a primary or union pattern variable",
             "Z",
+        ),
+        (
+            "ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN (A {- B -}) DEFINE A AS true",
+            Kind::InvalidRowPattern,
+            "Pattern exclusion syntax is not allowed when ALL ROWS PER MATCH WITH UNMATCHED ROWS is specified",
+            "{- B -}",
+        ),
+        (
+            "MEASURES CLASSIFIER(\"a\") AS c PATTERN (A) DEFINE A AS true",
+            Kind::InvalidFunctionArgument,
+            "a is not a primary pattern variable or subset name",
+            "\"a\"",
+        ),
+        (
+            "MEASURES CLASSIFIER(A.x) AS c PATTERN (A) DEFINE A AS true",
+            Kind::TypeMismatch,
+            "CLASSIFIER function argument should be primary pattern variable or subset name",
+            "A.x",
+        ),
+        (
+            "MEASURES CLASSIFIER(A, A) AS c PATTERN (A) DEFINE A AS true",
+            Kind::InvalidFunctionArgument,
+            "CLASSIFIER pattern recognition function takes no arguments or 1 argument",
+            "CLASSIFIER(A, A)",
+        ),
+        (
+            "MEASURES MATCH_NUMBER(1) AS n PATTERN (A) DEFINE A AS true",
+            Kind::InvalidFunctionArgument,
+            "MATCH_NUMBER pattern recognition function takes no arguments",
+            "MATCH_NUMBER(1)",
+        ),
+        (
+            "MEASURES CLASSIFIER(DISTINCT A) AS c PATTERN (A) DEFINE A AS true",
+            Kind::InvalidPatternRecognitionFunction,
+            "Cannot use DISTINCT with classifier pattern recognition function",
+            "CLASSIFIER(DISTINCT A)",
+        ),
+        (
+            "MEASURES CLASSIFIER() FILTER (WHERE true) AS c PATTERN (A) DEFINE A AS true",
+            Kind::InvalidPatternRecognitionFunction,
+            "Cannot use FILTER with classifier pattern recognition function",
+            "CLASSIFIER() FILTER (WHERE true)",
+        ),
+        (
+            "MEASURES FINAL MATCH_NUMBER() AS n PATTERN (A) DEFINE A AS true",
+            Kind::InvalidProcessingMode,
+            "FINAL semantics is not supported with match_number pattern recognition function",
+            "FINAL",
+        ),
+        (
+            "MEASURES CLASSIFIER() OVER () AS c PATTERN (A) DEFINE A AS true",
+            Kind::NestedWindow,
+            "Cannot nest window functions or row pattern measures",
+            "CLASSIFIER() OVER ()",
+        ),
+        (
+            "MEASURES \"CLASSIFIER\"() AS c PATTERN (A) DEFINE A AS true",
+            Kind::UnknownFunction,
+            "",
+            "\"CLASSIFIER\"()",
         ),
         (
             "PARTITION BY g SEEK PATTERN (A) DEFINE A AS true",

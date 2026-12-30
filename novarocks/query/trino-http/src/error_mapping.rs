@@ -170,6 +170,9 @@ enum Code {
     ExpressionNotInDistinct,
     NestedWindow,
     InvalidRange,
+    InvalidRowPattern,
+    InvalidPatternRecognitionFunction,
+    InvalidProcessingMode,
     InvalidLabel,
     NestedRowPatternRecognition,
     TableHasNoColumns,
@@ -302,6 +305,11 @@ impl Code {
             ExpressionNotInDistinct => (69, "EXPRESSION_NOT_IN_DISTINCT", "USER_ERROR"),
             NestedWindow => (68, "NESTED_WINDOW", "USER_ERROR"),
             InvalidRange => (102, "INVALID_RANGE", "USER_ERROR"),
+            InvalidRowPattern => (99, "INVALID_ROW_PATTERN", "USER_ERROR"),
+            InvalidPatternRecognitionFunction => {
+                (103, "INVALID_PATTERN_RECOGNITION_FUNCTION", "USER_ERROR")
+            }
+            InvalidProcessingMode => (97, "INVALID_PROCESSING_MODE", "USER_ERROR"),
             InvalidLabel => (96, "INVALID_LABEL", "USER_ERROR"),
             NestedRowPatternRecognition => (100, "NESTED_ROW_PATTERN_RECOGNITION", "USER_ERROR"),
             TableHasNoColumns => (101, "TABLE_HAS_NO_COLUMNS", "USER_ERROR"),
@@ -1276,6 +1284,9 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.analyze.expression_not_in_distinct" => ExpressionNotInDistinct,
         "sql.analyze.nested_window" => NestedWindow,
         "sql.analyze.invalid_range" => InvalidRange,
+        "sql.analyze.invalid_row_pattern" => InvalidRowPattern,
+        "sql.analyze.invalid_pattern_recognition_function" => InvalidPatternRecognitionFunction,
+        "sql.analyze.invalid_processing_mode" => InvalidProcessingMode,
         "sql.analyze.invalid_label" => InvalidLabel,
         "sql.analyze.nested_row_pattern_recognition" => NestedRowPatternRecognition,
         "sql.analyze.table_has_no_columns" => TableHasNoColumns,

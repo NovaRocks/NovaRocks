@@ -19,7 +19,9 @@
 
 use std::fmt::{self, Display};
 
-use novarocks_scalar_types::{RowPattern, RowPatternNavigation, RowPatternSkip, RowPatternTerm};
+use novarocks_scalar_types::{
+    RowPattern, RowPatternOutput, RowPatternRead, RowPatternSkip, RowPatternSource, RowPatternTerm,
+};
 
 /// `(A (B | C)+?)` with the grouping of the written pattern.
 pub(crate) fn pattern_text<S: AsRef<str>>(pattern: &RowPattern, labels: &[S]) -> String {
@@ -51,6 +53,7 @@ pub(crate) fn pattern_text<S: AsRef<str>>(pattern: &RowPattern, labels: &[S]) ->
                 }
                 text
             }
+            RowPatternTerm::Excluded => format!("{{- {} -}}", operands.pop().unwrap_or_default()),
         });
     }
     let grouped = matches!(
@@ -60,6 +63,15 @@ pub(crate) fn pattern_text<S: AsRef<str>>(pattern: &RowPattern, labels: &[S]) ->
     match parts.pop() {
         Some(part) if grouped => part,
         part => format!("({})", part.unwrap_or_default()),
+    }
+}
+
+pub(crate) const fn output_text(output: RowPatternOutput) -> &'static str {
+    match output {
+        RowPatternOutput::OneRow => "ONE ROW PER MATCH",
+        RowPatternOutput::AllRows => "ALL ROWS PER MATCH OMIT EMPTY MATCHES",
+        RowPatternOutput::AllRowsShowEmpty => "ALL ROWS PER MATCH SHOW EMPTY MATCHES",
+        RowPatternOutput::AllRowsWithUnmatched => "ALL ROWS PER MATCH WITH UNMATCHED ROWS",
     }
 }
 
@@ -76,21 +88,34 @@ pub(crate) fn skip_text<S: AsRef<str>>(skip: &RowPatternSkip, labels: &[S]) -> S
     format!("AFTER MATCH SKIP TO {target} {names}")
 }
 
-/// `LAST(B.price)`: which matched row a value is read from.
-pub(crate) struct NavigationText<'a, S, V>(pub &'a RowPatternNavigation, pub &'a [S], pub V);
+/// `LAST(B.price)`: which matched row a value is read from. The last field
+/// names the input column.
+pub(crate) struct ReadText<'a, S, I, O, V>(
+    pub &'a RowPatternRead<I, O>,
+    pub &'a [S],
+    pub Option<V>,
+);
 
-impl<S: AsRef<str>, V: Display> Display for NavigationText<'_, S, V> {
+impl<S: AsRef<str>, I, O, V: Display> Display for ReadText<'_, S, I, O, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self(navigation, names, value) = self;
-        f.write_str("LAST(")?;
-        for (index, label) in navigation.labels.iter().enumerate() {
+        let Self(read, names, input) = self;
+        f.write_str(match read.source {
+            RowPatternSource::Input(_) => "LAST(",
+            RowPatternSource::Classifier => "CLASSIFIER(",
+            RowPatternSource::MatchNumber => "MATCH_NUMBER(",
+        })?;
+        for (index, label) in read.navigation.labels.iter().enumerate() {
             f.write_str(if index == 0 { "" } else { "|" })?;
             f.write_str(names[label.index()].as_ref())?;
         }
-        write!(
-            f,
-            "{}{value})",
-            if navigation.is_current() { "" } else { "." }
-        )
+        if let Some(input) = input {
+            let dot = if read.navigation.is_current() {
+                ""
+            } else {
+                "."
+            };
+            write!(f, "{dot}{input}")?;
+        }
+        f.write_str(")")
     }
 }

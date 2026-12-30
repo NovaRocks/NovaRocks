@@ -29,7 +29,9 @@ use novarocks_physical_plan::{
     Fragment, FragmentPackage, NullOrdering, PhysicalNode, ResultPort, RowPatternSpec,
     SortDirection, ValueId,
 };
-use novarocks_scalar_types::{CompileCheckpoints, RowPatternRead, ValueSchemaCreation};
+use novarocks_scalar_types::{
+    CompileCheckpoints, RowPatternRead, RowPatternSource, ValueSchemaCreation,
+};
 
 /// The condition port: one nullable channel per read, in read order.
 pub(crate) fn reads_layout<H>(
@@ -136,7 +138,13 @@ impl Input<'_> {
         reserve_vec(&mut lowered, reads.len(), work)?;
         for (read, output) in reads.iter().zip(outputs) {
             lowered.push(RowPatternRead {
-                source: self.slot(read.source, work)?,
+                source: match read.source {
+                    RowPatternSource::Input(input) => {
+                        RowPatternSource::Input(self.slot(input, work)?)
+                    }
+                    RowPatternSource::Classifier => RowPatternSource::Classifier,
+                    RowPatternSource::MatchNumber => RowPatternSource::MatchNumber,
+                },
                 navigation: read.navigation.clone(),
                 output: *output,
             });
@@ -191,6 +199,7 @@ pub(crate) fn lower<H>(
         labels: spec.labels.clone(),
         pattern: spec.pattern.clone(),
         skip: spec.skip.clone(),
+        output: spec.output,
         reads: input.reads(&spec.reads, reads_layout.slots(), work)?,
         reads_layout,
         definitions: definitions.into_boxed_slice(),

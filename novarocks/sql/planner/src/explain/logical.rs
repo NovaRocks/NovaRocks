@@ -371,7 +371,8 @@ impl fmt::Display for Header<'_> {
                 let spec = &node.spec;
                 let pattern = super::row_pattern::pattern_text(&spec.pattern, &spec.labels);
                 let skip = super::row_pattern::skip_text(&spec.skip, &spec.labels);
-                write!(out, "ROW PATTERN {pattern} {skip}")?;
+                let output = super::row_pattern::output_text(spec.output);
+                write!(out, "ROW PATTERN {pattern} {output} {skip}")?;
                 if !spec.partition_by.is_empty() {
                     out.write_str(" PARTITION BY ")?;
                     expressions(out, &spec.partition_by, ", ", self.2)?;

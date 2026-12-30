@@ -67,7 +67,7 @@ use novarocks_physical_plan::ConnectorReadOccurrenceId;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, OrderedComparisonAlgorithm,
     PartitionCountParameterId, PartitionHashAlgorithm, PartitionSpaceId, PureCompileControl,
-    SemanticParameterId, SemanticParameterValue, SemanticParameters,
+    RowPatternSource, SemanticParameterId, SemanticParameterValue, SemanticParameters,
 };
 use sha2::{Digest, Sha256};
 use {
@@ -9705,6 +9705,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                     .collect(),
                 pattern: spec.pattern.clone(),
                 skip: spec.skip.clone(),
+                output: spec.output,
                 reads,
                 definitions: definitions.into_boxed_slice(),
                 measures,
@@ -9740,15 +9741,28 @@ impl<'a> ContractLoweringVisitor<'a> {
         let mut lowered = Vec::with_capacity(reads.len());
         for (ordinal, read) in reads.iter().enumerate() {
             self.work.step()?;
-            let source = child
-                .columns
-                .get(&read.source)
-                .copied()
-                .ok_or(ContractLoweringError::UnknownColumnReference(read.source))?;
-            let ty = self
-                .value_declared_type(source)?
-                .with_nullable(true)
-                .expect("validated root NULL contract");
+            let (source, ty) = match read.source {
+                RowPatternSource::Input(column) => {
+                    let source = child
+                        .columns
+                        .get(&column)
+                        .copied()
+                        .ok_or(ContractLoweringError::UnknownColumnReference(column))?;
+                    let ty = self
+                        .value_declared_type(source)?
+                        .with_nullable(true)
+                        .expect("validated root NULL contract");
+                    (RowPatternSource::Input(source), ty)
+                }
+                RowPatternSource::Classifier => (
+                    RowPatternSource::Classifier,
+                    ValueType::new(DataType::Utf8, true),
+                ),
+                RowPatternSource::MatchNumber => (
+                    RowPatternSource::MatchNumber,
+                    ValueType::new(DataType::Int64, true),
+                ),
+            };
             let output = self.fragment_mut().add_value(ty, origin(ordinal)?)?;
             columns.insert(read.output, output);
             lowered.push(novarocks_scalar_types::RowPatternRead {
