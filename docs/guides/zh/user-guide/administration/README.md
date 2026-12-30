@@ -19,7 +19,7 @@ under the License.
 
 # 集群运维
 
-[多用户授权和排队实操](multi-user.md) · [排队与取消实操](queue.md) · [管理端点与指标](observations.md) · [按故障恢复](recovery.md)
+[多用户授权和排队实操](multi-user.md) · [排队与取消实操](queue.md) · [管理端点与指标](observations.md) · [网页界面](web-ui.md) · [按故障恢复](recovery.md)
 
 [用户手册](../README.md) · [部署集群](../deployment/README.md) · [身份与安全](../security/README.md)
 

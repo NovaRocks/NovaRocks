@@ -81,7 +81,7 @@ impl MonitorReaders {
 
 /// Everything the product serves relative to `/ui/api`.
 pub(super) fn routes(access: HttpAccess, readers: MonitorReaders) -> Router {
-    query::routes(access.clone(), readers.clone()).merge(monitor_routes(access, readers))
+    query::routes(access, readers.clone()).merge(monitor_routes(access, readers))
 }
 
 /// Relative to `/ui/api`. None of these shows a query, so a viewer is enough.

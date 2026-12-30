@@ -267,7 +267,7 @@ def verify_access():
         observed = (last["stats"]["state"], error, actual, effects)
         if observed != expected:
             raise AssertionError(f"{policy_at}: {user} {sql} {extra}: expected {expected}, got {observed}")
-        return replies[0][0]["infoUri"]
+        return FE + "/v1/query/" + replies[0][0]["id"]
 
     for user in users:
         denied = user == "bob"

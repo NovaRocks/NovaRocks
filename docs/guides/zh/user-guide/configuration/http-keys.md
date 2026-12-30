@@ -730,6 +730,50 @@ default 拒绝冒充及系统信息写。allow-all 全放行。read-only 限制�
 
 `plugin properties` · FE、BE · 时长，至少 1ms · 默认沿用初装版本。示例为 `security.refresh-period=1m`。
 
+## 网页界面
+
+安装步骤、登录方式和代理要求见[网页界面](../administration/web-ui.md)。只在 FE 配置。
+
+### `web-ui.enabled`
+
+<!-- doc:config config.properties -->
+
+是否提供网页。未设置时由安装根下是否有 `web-ui/` 决定。设为 `true` 而文件缺失时，预检和启动都会失败。
+
+`config.properties` · FE · 布尔值 · 省略时按安装目录判断。示例为 `web-ui.enabled=false`。
+
+### `web-ui.authentication.type`
+
+<!-- doc:config config.properties -->
+
+网页的登录方式，与 SQL 的认证方法分别设置。SQL 首选 JWT 或 OAUTH2 且没有 PASSWORD 时必须填写。
+
+`config.properties` · FE · FORM、INSECURE 或 FIXED · 省略时按 SQL 的认证列表推导。示例为 `web-ui.authentication.type=FORM`。
+
+### `web-ui.user`
+
+<!-- doc:config config.properties -->
+
+FIXED 模式下所有访问者使用的身份，权限按这个用户判断。其他模式设置它会报错。
+
+`config.properties` · FE · 非空用户名 · FIXED 时必填。示例为 `web-ui.user=dashboard`。
+
+### `web-ui.session-timeout`
+
+<!-- doc:config config.properties -->
+
+登录后会话的有效时长，到期需要重新登录。FIXED 模式不使用会话，设置它会报错。
+
+`config.properties` · FE · 时长 · 默认值为 `1d`。示例为 `web-ui.session-timeout=8h`。
+
+### `web-ui.shared-secret`
+
+<!-- doc:config config.properties -->
+
+签发会话的密钥。设置后，FE 重启不会让已登录的用户退出。省略时每次启动随机生成。FIXED 模式设置它会报错。
+
+`config.properties` · FE · 非空字符串，用环境变量引用提供 · 省略时随机生成。示例为 `web-ui.shared-secret=${ENV:NOVAROCKS_WEB_UI_SECRET}`。
+
 ## 其他插件选择器
 
 ### `cache-manager.config-files`

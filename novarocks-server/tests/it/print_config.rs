@@ -352,7 +352,7 @@ fn preview_and_startup_agree_on_the_installed_web_ui() {
     let config = root.join("config.properties");
     let original = std::fs::read_to_string(&config).unwrap();
     let base = ["run", "--etc-dir", root.to_str().unwrap()];
-    let mut preview = |settings: &str| {
+    let preview = |settings: &str| {
         std::fs::write(&config, format!("{original}{settings}\n")).unwrap();
         let mut args = base.to_vec();
         args.extend(["--print-config", "--format", "json"]);
@@ -376,7 +376,7 @@ fn preview_and_startup_agree_on_the_installed_web_ui() {
     assert!(accepted);
     assert_eq!(enabled(&disabled), off);
 
-    let mut refused = |settings: &str, key: &str| {
+    let refused = |settings: &str, key: &str| {
         let (accepted, report) = preview(settings);
         assert!(!accepted, "{settings}");
         let diagnostic = &report["diagnostics"][0];

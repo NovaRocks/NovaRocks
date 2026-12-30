@@ -223,7 +223,9 @@ SQL client
   `novarocks/server/coordinator/src/server.rs::start_management_with_web_ui_business` 把它接到两个主监听。
   `novarocks/server/coordinator/src/server/web_ui.rs::monitor_routes` 提供首页统计、节点列表和版本五个接口，读取器后装，
   累计与活动语句在 `novarocks/query/statements/src/query_control/client_lifecycle/summary.rs` 的登记锁内一起读取。
-  产品启动目前不启用界面，`web-ui.*` 配置仍被拒绝。见 [ADR-0432](docs/adr/ADR-0432-serve-the-trino-web-ui-from-the-coordinator.md)。
+  `novarocks/server/coordinator/src/server/web_ui/query.rs` 提供查询列表、详情和终止，数据来自登记时冻结的会话、检查后公开的引用
+  和原语句用量，见 [ADR-0462](docs/adr/ADR-0462-describe-client-queries-from-facts-fixed-on-the-original-statement.md)。
+  安装根有 `web-ui/` 时 FE 启用界面，`infoUri` 随之指向页面，原生详情始终在 `/v1/query/{id}`。见 [ADR-0432](docs/adr/ADR-0432-serve-the-trino-web-ui-from-the-coordinator.md)。
 
 - `novarocks/server/process/src/roles/{coordinator,worker}.rs` 与 `supervisor/final_stop.rs`
   分别推进角色排空并独立监督最终截止点。FE 的 HTTP、产品服务与执行任务共用剩余清理时间。

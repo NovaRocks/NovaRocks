@@ -433,6 +433,22 @@ REST 视图端点，需服务实现对应操作。用普通视图的创建、读
 
 `catalog/*.properties` · FE · 正数据量 · 默认值为 `1GB`。示例为 `iceberg.target-max-file-size=1GB`。
 
+### `iceberg.table-statistics-enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+决定规划器能否从该目录取得表统计。会话属性 [`statistics_enabled`](session-usage.md#statistics_enabled) 可以按目录覆盖。
+
+`catalog/*.properties` · FE · 布尔值 · 默认值为 `true`。示例为 `iceberg.table-statistics-enabled=false`。
+
+### `iceberg.extended-statistics.collect-on-write`
+
+<!-- doc:config catalog/*.properties -->
+
+决定写入时是否收集扩展统计。会话属性 [`collect_extended_statistics_on_write`](session-usage.md#collect_extended_statistics_on_write) 可以按目录覆盖，操作见 [Iceberg 表统计](catalogs.md#iceberg-表统计)。
+
+`catalog/*.properties` · FE · 布尔值 · 默认值为 `true`。示例为 `iceberg.extended-statistics.collect-on-write=false`。
+
 ### `iceberg.planning-threads`
 
 <!-- doc:config catalog/*.properties -->

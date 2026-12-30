@@ -666,8 +666,10 @@ fn materialized_view_creation_through_the_users_own_view_is_not_delegated() {
     assert!(contexts(CheckSubject::Statement)[1].delegated);
 }
 
+type Described<'a> = (Vec<(&'a str, &'a str, bool)>, Vec<(&'a str, &'a str)>);
+
 /// `(table, user, direct)`, with "-" for the statement's own user.
-fn described(references: &StatementReferences) -> (Vec<(&str, &str, bool)>, Vec<(&str, &str)>) {
+fn described(references: &StatementReferences) -> Described<'_> {
     fn user(user: &Option<std::sync::Arc<str>>) -> &str {
         user.as_deref().unwrap_or("-")
     }
