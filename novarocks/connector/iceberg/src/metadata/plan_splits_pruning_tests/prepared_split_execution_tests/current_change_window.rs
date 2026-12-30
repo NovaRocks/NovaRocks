@@ -812,16 +812,24 @@ fn only_from_needs_the_dropped_key_so_the_current_receipt_permits_only_to() {
 
 #[test]
 fn active_to_key_and_invalid_historical_key_are_read_errors() {
-    for (evolution, expected) in [(Evolution::ActiveKey, 2), (Evolution::InvalidDelete, 99)] {
+    for (evolution, expected, kind) in [
+        (Evolution::ActiveKey, 2, ConnectorErrorKind::Unsupported),
+        (
+            Evolution::InvalidDelete,
+            99,
+            ConnectorErrorKind::CorruptData,
+        ),
+    ] {
         let (executor, warehouse, connector) = connector();
         executor.block_on(async {
             let mut source = fixture(&connector).await;
             history(&source, warehouse.path(), evolution).await;
             let error = prepare(&mut source, Selection::Current).await.unwrap_err();
+            assert_eq!(error.kind(), kind, "{error:?}");
             assert!(
                 error
                     .message()
-                    .contains(&format!("equality field ID {expected}")),
+                    .contains(&format!("equality delete field ID {expected}")),
                 "{error:?}"
             );
         });
