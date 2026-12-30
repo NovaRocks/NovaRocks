@@ -330,7 +330,7 @@ fn add_operator_metrics(
 ) {
     let common = parent.child(name).child(COMMON_METRICS);
     common.counter_set("PullRowNum", ProfileUnit::Unit, output_rows);
-    common.counter_set("OperatorTotalTime", ProfileUnit::TimeNs, total_time_ns);
+    common.counter_set("OperatorExecutionTime", ProfileUnit::TimeNs, total_time_ns);
     common.counter_set(
         "OperatorPeakMemoryUsage",
         ProfileUnit::Bytes,
@@ -667,7 +667,8 @@ fn summarizes_distributed_profile_attribution_from_trees() {
     profiler.counter_set("TaskWallTime", ProfileUnit::TimeNs, 20_000);
     let driver = profiler.child("Pipeline (id=0)").child("Driver (id=0)");
     driver.counter_set("DriverTotalTime", ProfileUnit::TimeNs, 10_000);
-    driver.counter_set("DriverBlockedTime", ProfileUnit::TimeNs, 4_500);
+    driver.counter_set("OperatorBlockedTime", ProfileUnit::TimeNs, 4_500);
+    driver.counter_set("OperatorCpuTime", ProfileUnit::TimeNs, 3_500);
     driver.counter_set("DriverInputEmptyTime", ProfileUnit::TimeNs, 2_000);
     driver.counter_set("DriverOutputFullTime", ProfileUnit::TimeNs, 1_500);
     driver.counter_set("DriverDependencyWaitTime", ProfileUnit::TimeNs, 1_000);
@@ -692,7 +693,8 @@ fn summarizes_distributed_profile_attribution_from_trees() {
     assert_eq!(summary.task_wall_sum_ns, 20_000);
     assert_eq!(summary.driver_total_time_ns, 10_000);
     assert_eq!(summary.operator_active_time_ns, 5_000);
-    assert_eq!(summary.driver_blocked_time_ns, 4_500);
+    assert_eq!(summary.operator_blocked_time_ns, 4_500);
+    assert_eq!(summary.operator_cpu_time_ns, 3_500);
     assert_eq!(summary.source_wait_time_ns, 2_000);
     assert_eq!(summary.sink_wait_time_ns, 1_500);
     assert_eq!(summary.dependency_wait_time_ns, 1_000);
@@ -792,7 +794,7 @@ fn collects_phase_timers_and_minmax_from_tree() {
     let op = profiler.child("HASH JOIN (plan_node_id=9)");
     let common = op.child("CommonMetrics");
     common.add_counter("PullRowNum", ProfileUnit::Unit).set(100);
-    let total = common.add_timer("OperatorTotalTime");
+    let total = common.add_timer("OperatorExecutionTime");
     total.set(44_000);
     total.set_min(43_000);
     total.set_max(46_000);
@@ -830,7 +832,7 @@ fn collects_per_fragment_metrics_with_reused_plan_node_ids() {
         let pipeline = p.child("Pipeline (id=0)");
         pipeline.counter_set("DriverTotalTime", ProfileUnit::TimeNs, 1);
         let driver = pipeline.child("Driver (id=0)");
-        driver.counter_set("DriverBlockedTime", ProfileUnit::TimeNs, blocked);
+        driver.counter_set("OperatorBlockedTime", ProfileUnit::TimeNs, blocked);
         add_operator_metrics(&driver, "HASH JOIN (plan_node_id=9)", 1, active, 0);
         add_operator_metrics(&driver, "SCAN (plan_node_id=4)", 1, 0, 0);
         p.to_tree()
@@ -840,7 +842,7 @@ fn collects_per_fragment_metrics_with_reused_plan_node_ids() {
         let pipeline = p.child("Pipeline (id=0)");
         pipeline.counter_set("DriverTotalTime", ProfileUnit::TimeNs, 1);
         let driver = pipeline.child("Driver (id=0)");
-        driver.counter_set("DriverBlockedTime", ProfileUnit::TimeNs, 300);
+        driver.counter_set("OperatorBlockedTime", ProfileUnit::TimeNs, 300);
         add_operator_metrics(&driver, "SCAN (plan_node_id=4)", 7, 5_000, 0);
         p.to_tree()
     };
@@ -855,11 +857,11 @@ fn collects_per_fragment_metrics_with_reused_plan_node_ids() {
     let a = &by_fragment[&a_id];
     assert_eq!(a.task_count, 2);
     assert_eq!(a.operator_active_time_ns, 30_000);
-    assert_eq!(a.driver_blocked_time_ns, 300);
+    assert_eq!(a.operator_blocked_time_ns, 300);
     let b = &by_fragment[&b_id];
     assert_eq!(b.task_count, 1);
     assert_eq!(b.operator_active_time_ns, 5_000);
-    assert_eq!(b.driver_blocked_time_ns, 300);
+    assert_eq!(b.operator_blocked_time_ns, 300);
     let actuals = collect_per_fragment_actuals(&trees);
     assert_eq!(actuals[&a_id][&4].output_rows, 2);
     assert_eq!(actuals[&b_id][&4].output_rows, 7);
@@ -1410,10 +1412,10 @@ fn a_task_profile_keeps_the_fragment_supplied_by_the_caller() {
                 vec![
                     OperatorStats::new(5, SafeDetail::new("HASH_JOIN").expect("detail"))
                         .with_rows(6, 3)
-                        .with_wall_time(std::time::Duration::from_nanos(10_000)),
+                        .with_times(executed(10_000, 0, 0)),
                     OperatorStats::new(3, SafeDetail::new("SCAN").expect("detail"))
                         .with_rows(0, 6)
-                        .with_wall_time(std::time::Duration::from_nanos(4_000)),
+                        .with_times(executed(4_000, 0, 0)),
                 ],
             ),
             FragmentId::new(7),
@@ -1429,7 +1431,7 @@ fn a_task_profile_keeps_the_fragment_supplied_by_the_caller() {
                 vec![
                     OperatorStats::new(3, SafeDetail::new("SCAN").expect("detail"))
                         .with_rows(0, 2)
-                        .with_wall_time(std::time::Duration::from_nanos(1_000)),
+                        .with_times(executed(1_000, 0, 0)),
                 ],
             ),
             FragmentId::new(7),
@@ -1464,7 +1466,7 @@ fn collects_actuals_clamps_negative_operator_total_time() {
     let profiler = Profiler::new("Fragment");
     let op = profiler.child("SCAN (plan_node_id=2)");
     let common = op.child("CommonMetrics");
-    let total = common.add_timer("OperatorTotalTime");
+    let total = common.add_timer("OperatorExecutionTime");
     total.set(-10_000);
     total.set_min(-5_000);
     total.set_max(-1_000);
@@ -1477,8 +1479,101 @@ fn collects_actuals_clamps_negative_operator_total_time() {
     assert_eq!(m.total_time_max_ns, 0);
 }
 
+/// Times in nanoseconds. The two calls split the elapsed time unevenly so that
+/// a reader of only one of them sees a different total.
+fn executed(wall: u64, cpu: u64, blocked: u64) -> novarocks_execution_types::OperatorTimes {
+    use novarocks_execution_types::{OperatorTime, OperatorTimes};
+    use std::time::Duration;
+    OperatorTimes {
+        add_input: OperatorTime {
+            cpu: Duration::from_nanos(cpu),
+            wall: Duration::from_nanos(1),
+        },
+        get_output: OperatorTime {
+            cpu: Duration::ZERO,
+            wall: Duration::from_nanos(wall - 1),
+        },
+        finish: OperatorTime::default(),
+        blocked: Duration::from_nanos(blocked),
+    }
+}
+
 #[test]
-fn merge_actual_metrics_keeps_min_from_winning_total_time_source() {
+fn a_node_adds_up_the_work_of_every_operator_instead_of_the_longest_one() {
+    use novarocks_execution_types::OperatorPosition;
+    let position = |pipeline_id, operator_id| OperatorPosition {
+        pipeline_id,
+        operator_id,
+    };
+    let fragment = FragmentId::new(7);
+    let row = |name: &str, at, times| {
+        OperatorStats::new(3, SafeDetail::new(name).unwrap())
+            .with_position(at)
+            .with_times(times)
+    };
+    let mut builder = ProfileTerminalBuilder::new();
+    // One node runs two operators in the first Task and one in the second.
+    for (task, rows) in [
+        (
+            1,
+            vec![
+                row("sort", position(1, 2), executed(2_000_000, 600_000, 40)),
+                row("sort", position(6, 0), executed(3_000_000, 700_000, 2)),
+            ],
+        ),
+        (
+            2,
+            vec![row("sort", position(1, 2), executed(400_000, 0, 0))],
+        ),
+    ] {
+        builder
+            .apply_task_operator_stats(&finished_task_info(2, task, rows), fragment)
+            .unwrap();
+    }
+    let profiles = builder.finish().into_profiles();
+    let node = collect_per_fragment_actuals(&profiles)[&fragment][&3];
+    assert_eq!(node.total_time_ns, 5_400_000);
+    assert_eq!(node.cpu_time_ns, 1_300_000);
+    assert_eq!(node.total_time_max_ns, 3_000_000);
+    assert_eq!(node.total_time_min_ns, 400_000);
+    let summary = collect_per_fragment_profile_summaries(&profiles)[&fragment];
+    assert_eq!(summary.operator_active_time_ns, 5_400_000);
+    assert_eq!(summary.operator_cpu_time_ns, 1_300_000);
+    assert_eq!(summary.operator_blocked_time_ns, 42);
+}
+
+#[test]
+fn an_operator_at_two_positions_still_counts_its_task_once() {
+    let fragment = FragmentId::new(7);
+    let both = |first, second| {
+        vec![
+            scan_operator(Some(first), Some(0)),
+            scan_operator(Some(second), Some(0)),
+        ]
+    };
+    let mut builder = ProfileTerminalBuilder::new();
+    for (task, rows) in [(1, both(1, 2)), (2, both(4, 8))] {
+        builder
+            .apply_task_operator_stats(&finished_task_info(2, task, rows), fragment)
+            .unwrap();
+    }
+    assert_eq!(
+        builder.finish_analysis().1[&(fragment, 3)].from_cache,
+        Some(15)
+    );
+
+    // Two rows of one Task cannot stand in for the Task that reported none.
+    let mut builder = ProfileTerminalBuilder::new();
+    for (task, rows) in [(1, both(1, 2)), (2, vec![])] {
+        builder
+            .apply_task_operator_stats(&finished_task_info(2, task, rows), fragment)
+            .unwrap();
+    }
+    assert_eq!(builder.finish_analysis().1[&(fragment, 3)].from_cache, None);
+}
+
+#[test]
+fn merging_operators_of_a_node_adds_their_times_and_keeps_the_extremes() {
     let mut actuals = std::collections::HashMap::new();
     merge_actual_metrics(
         &mut actuals,
@@ -1517,10 +1612,10 @@ fn merge_actual_metrics_keeps_min_from_winning_total_time_source() {
         actuals.get(&9).copied(),
         Some(ActualMetrics {
             output_rows: 103,
-            total_time_ns: 100,
+            total_time_ns: 110,
             peak_mem_bytes: Some(64),
             total_time_max_ns: 120,
-            total_time_min_ns: 80,
+            total_time_min_ns: 1,
             build_ht_ns: 25,
             search_ns: 30,
             out_build_ns: 45,

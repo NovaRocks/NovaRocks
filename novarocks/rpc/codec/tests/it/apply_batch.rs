@@ -800,7 +800,7 @@ fn final_task_info_lane_inputs_use_bounded_wide_moments_and_explicit_loss() {
     let label = SafeDetail::new("x".repeat(SAFE_DETAIL_MAX_BYTES)).unwrap();
     let row = OperatorStats::new(i32::MIN, label)
         .with_rows(u64::MAX, u64::MAX)
-        .with_wall_time(Duration::from_millis(u64::MAX))
+        .with_times(widest_times())
         .with_peak_memory_bytes(u64::MAX)
         .with_counters_truncated();
     let mut rows = vec![row.clone().with_lane_inputs(wide); 4_100];
@@ -871,7 +871,7 @@ fn final_task_info_peak_memory_is_independent_of_counters_and_truncation() {
             OperatorStats::new(2, SafeDetail::truncating("filter")).with_peak_memory_bytes(0),
             OperatorStats::new(i32::MIN, label.clone())
                 .with_rows(u64::MAX, u64::MAX)
-                .with_wall_time(Duration::from_millis(u64::MAX))
+                .with_times(widest_times())
                 .with_peak_memory_bytes(u64::MAX)
                 .with_counters(vec![OperatorCounter::new(label, i64::MIN)])
                 .with_counters_truncated(),
@@ -2945,5 +2945,19 @@ fn every_closing_operation_requires_its_protocol_retention() {
             Instant::now(),
         );
         assert_eq!(decoded.is_ok(), millis.is_some_and(|millis| millis != 0));
+    }
+}
+
+fn widest_times() -> novarocks_execution_types::OperatorTimes {
+    let nanos = Duration::from_nanos(u64::MAX);
+    let time = novarocks_execution_types::OperatorTime {
+        cpu: nanos,
+        wall: nanos,
+    };
+    novarocks_execution_types::OperatorTimes {
+        add_input: time,
+        get_output: time,
+        finish: time,
+        blocked: nanos,
     }
 }

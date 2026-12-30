@@ -358,6 +358,7 @@ fn render_completed_profile(
                                 )
                                 .with_lane_inputs(inputs.lanes)
                                 .with_scan_bytes(inputs.from_cache, inputs.external)
+                                .with_cpu_time(metrics.cpu_time_ns)
                                 .with_time_range(
                                     metrics.total_time_min_ns,
                                     metrics.total_time_max_ns,
@@ -396,8 +397,9 @@ fn render_completed_profile(
                     SqlExplainObservation::Available(
                         SqlExplainFragmentMetrics::new(
                             summary.operator_active_time_ns,
-                            summary.driver_blocked_time_ns,
+                            summary.operator_blocked_time_ns,
                         )
+                        .with_cpu_time(summary.operator_cpu_time_ns)
                         .with_wait_times(
                             summary.dependency_wait_time_ns,
                             summary.exchange_wait_time_ns,
@@ -458,16 +460,17 @@ fn format_distributed_profile_summary(
     summary: &crate::completion::profile::DistributedProfileSummary,
 ) -> String {
     format!(
-        "Profile: tasks={} task_wall_max={} task_wall_sum={} driver_total={} driver_blocked={} source_wait={} sink_wait={} dependency_wait={} operator_active={} exchange_wait={} exchange_process={} network={} scan_io={}",
+        "Profile: tasks={} task_wall_max={} task_wall_sum={} driver_total={} source_wait={} sink_wait={} dependency_wait={} operator_active={} operator_cpu={} operator_blocked={} exchange_wait={} exchange_process={} network={} scan_io={}",
         summary.task_count,
         format_explain_analyze_duration_ns(summary.task_wall_max_ns),
         format_explain_analyze_duration_ns(summary.task_wall_sum_ns),
         format_explain_analyze_duration_ns(summary.driver_total_time_ns),
-        format_explain_analyze_duration_ns(summary.driver_blocked_time_ns),
         format_explain_analyze_duration_ns(summary.source_wait_time_ns),
         format_explain_analyze_duration_ns(summary.sink_wait_time_ns),
         format_explain_analyze_duration_ns(summary.dependency_wait_time_ns),
         format_explain_analyze_duration_ns(summary.operator_active_time_ns),
+        format_explain_analyze_duration_ns(summary.operator_cpu_time_ns),
+        format_explain_analyze_duration_ns(summary.operator_blocked_time_ns),
         format_explain_analyze_duration_ns(summary.exchange_wait_time_ns),
         format_explain_analyze_duration_ns(summary.exchange_process_time_ns),
         format_explain_analyze_duration_ns(summary.network_time_ns),

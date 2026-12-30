@@ -906,9 +906,6 @@ fn decode_operator_stats(
     if let Some(output) = entry.output_rows {
         stats = stats.with_output_rows(output);
     }
-    if let Some(millis) = entry.wall_time_millis {
-        stats = stats.with_wall_time(Duration::from_millis(millis));
-    }
     if let Some(peak) = entry.peak_memory_bytes {
         stats = stats.with_peak_memory_bytes(peak);
     }
@@ -949,7 +946,6 @@ fn encode_operator_stats(entry: &OperatorStats) -> novarocks::TaskOperatorStats 
         operator: entry.operator().as_str().to_owned(),
         input_rows: entry.input_rows(),
         output_rows: entry.output_rows(),
-        wall_time_millis: entry.wall_time().map(|value| value.as_millis() as u64),
         counters: entry
             .counters()
             .iter()

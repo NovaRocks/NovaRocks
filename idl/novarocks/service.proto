@@ -1504,12 +1504,13 @@ message TaskLaneInputs {
 
 // Bounded operator statistics of one final info entry.
 message TaskOperatorStats {
+  reserved 5;
+  reserved "wall_time_millis";
   int32 plan_node_id = 1;
   string operator = 2;  // <= 512 bytes
   optional uint64 input_rows = 3;
   optional uint64 output_rows = 4;
-  optional uint64 wall_time_millis = 5;
-  // Every counter the operator's subtree carried beyond the three above:
+  // Every counter the operator's subtree carried beyond rows and time:
   // a connector page source opened, a conjunct applied, a row group pruned.
   // Rows and time are separate fields because every operator has them; this
   // set is open, and an operator that reports nothing here reported nothing,

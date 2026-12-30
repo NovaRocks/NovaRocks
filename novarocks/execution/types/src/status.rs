@@ -1199,7 +1199,6 @@ pub struct OperatorStats {
     lane_inputs: Option<LaneInputStats>,
     input_rows: Option<u64>,
     output_rows: Option<u64>,
-    wall_time: Option<Duration>,
     peak_memory_bytes: Option<u64>,
     /// Every other counter this operator's own profile subtree carried, up to
     /// `OPERATOR_COUNTER_BUDGET`.
@@ -1231,7 +1230,6 @@ impl OperatorStats {
             lane_inputs: None,
             input_rows: None,
             output_rows: None,
-            wall_time: None,
             peak_memory_bytes: None,
             counters: Vec::new(),
             counters_truncated: false,
@@ -1329,11 +1327,6 @@ impl OperatorStats {
         self
     }
 
-    pub const fn with_wall_time(mut self, value: Duration) -> Self {
-        self.wall_time = Some(value);
-        self
-    }
-
     pub const fn plan_node_id(&self) -> i32 {
         self.plan_node_id
     }
@@ -1348,10 +1341,6 @@ impl OperatorStats {
 
     pub const fn output_rows(&self) -> Option<u64> {
         self.output_rows
-    }
-
-    pub const fn wall_time(&self) -> Option<Duration> {
-        self.wall_time
     }
 
     /// Largest reported instance peak for this operator within the Task.

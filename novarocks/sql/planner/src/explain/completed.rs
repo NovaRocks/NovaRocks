@@ -324,6 +324,7 @@ pub struct SqlExplainOperatorMetrics {
     bytes_read_externally: Option<u64>,
     output_rows: i64,
     total_time_ns: i64,
+    cpu_time_ns: i64,
     peak_mem_bytes: Option<u64>,
     total_time_max_ns: i64,
     total_time_min_ns: i64,
@@ -371,6 +372,7 @@ impl SqlExplainOperatorMetrics {
             bytes_read_externally: None,
             output_rows,
             total_time_ns,
+            cpu_time_ns: 0,
             peak_mem_bytes,
             total_time_max_ns: 0,
             total_time_min_ns: 0,
@@ -386,6 +388,11 @@ impl SqlExplainOperatorMetrics {
             dict_hydrated_columns: 0,
             dict_unsupported_columns: 0,
         }
+    }
+
+    pub const fn with_cpu_time(mut self, value: i64) -> Self {
+        self.cpu_time_ns = value;
+        self
     }
 
     pub const fn with_time_range(mut self, min_ns: i64, max_ns: i64) -> Self {
@@ -432,7 +439,8 @@ impl SqlExplainOperatorMetrics {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct SqlExplainFragmentMetrics {
     operator_active_time_ns: i64,
-    driver_blocked_time_ns: i64,
+    operator_cpu_time_ns: i64,
+    operator_blocked_time_ns: i64,
     dependency_wait_time_ns: i64,
     exchange_wait_time_ns: i64,
     network_time_ns: i64,
@@ -440,15 +448,21 @@ pub struct SqlExplainFragmentMetrics {
 }
 
 impl SqlExplainFragmentMetrics {
-    pub const fn new(operator_active_time_ns: i64, driver_blocked_time_ns: i64) -> Self {
+    pub const fn new(operator_active_time_ns: i64, operator_blocked_time_ns: i64) -> Self {
         Self {
             operator_active_time_ns,
-            driver_blocked_time_ns,
+            operator_cpu_time_ns: 0,
+            operator_blocked_time_ns,
             dependency_wait_time_ns: 0,
             exchange_wait_time_ns: 0,
             network_time_ns: 0,
             scan_io_time_ns: 0,
         }
+    }
+
+    pub const fn with_cpu_time(mut self, value: i64) -> Self {
+        self.operator_cpu_time_ns = value;
+        self
     }
 
     pub const fn with_wait_times(
@@ -2129,9 +2143,10 @@ fn render_fragment_profile(
 ) -> Result<(), SqlCompileError> {
     match observation {
         SqlExplainObservation::Available(metrics) => lines.push(format_args!(
-            "  Profile: active={}ns, blocked={}ns, dependency-wait={}ns, exchange-wait={}ns, network={}ns, scan-io={}ns",
+            "  Profile: active={}ns, cpu={}ns, blocked={}ns, dependency-wait={}ns, exchange-wait={}ns, network={}ns, scan-io={}ns",
             metrics.operator_active_time_ns,
-            metrics.driver_blocked_time_ns,
+            metrics.operator_cpu_time_ns,
+            metrics.operator_blocked_time_ns,
             metrics.dependency_wait_time_ns,
             metrics.exchange_wait_time_ns,
             metrics.network_time_ns,
@@ -2754,9 +2769,10 @@ fn render_operator_profile(
         SqlExplainObservation::Available(metrics) => {
             if metrics.merge_tasks.is_empty() {
                 lines.push(format_args!(
-            "{pad}  act={{rows={}, time={}ns, min={}ns, max={}ns, peak-mem={}, build-ht={}ns, search={}ns, out-build={}ns, out-probe={}ns, dict={{in_rows={}, kept_rows={}, hydrated_rows={}, in_cols={}, kept_cols={}, hydrated_cols={}, unsupported_cols={}}}}}",
+            "{pad}  act={{rows={}, time={}ns, cpu={}ns, min={}ns, max={}ns, peak-mem={}, build-ht={}ns, search={}ns, out-build={}ns, out-probe={}ns, dict={{in_rows={}, kept_rows={}, hydrated_rows={}, in_cols={}, kept_cols={}, hydrated_cols={}, unsupported_cols={}}}}}",
             metrics.output_rows,
             metrics.total_time_ns,
+            metrics.cpu_time_ns,
             metrics.total_time_min_ns,
             metrics.total_time_max_ns,
             OptionalBytes(metrics.peak_mem_bytes),
