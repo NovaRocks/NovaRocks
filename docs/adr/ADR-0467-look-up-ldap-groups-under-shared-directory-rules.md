@@ -1,5 +1,5 @@
 ---
-id: ADR-0465
+id: ADR-0467
 title: "Look up LDAP groups under shared directory rules"
 domain: [runtime-role, configuration]
 status: active
