@@ -17,6 +17,8 @@
 
 //! What the UI shows about this cluster, from readings of this process alone.
 
+mod query;
+
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -75,6 +77,11 @@ impl MonitorReaders {
             .and_then(QueryControlService::client_query_summary)
             .ok_or(StatusCode::SERVICE_UNAVAILABLE)
     }
+}
+
+/// Everything the product serves relative to `/ui/api`.
+pub(super) fn routes(access: HttpAccess, readers: MonitorReaders) -> Router {
+    query::routes(access.clone(), readers.clone()).merge(monitor_routes(access, readers))
 }
 
 /// Relative to `/ui/api`. None of these shows a query, so a viewer is enough.

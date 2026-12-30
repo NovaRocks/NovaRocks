@@ -846,7 +846,7 @@ pub fn start_coordinator_management_server(
         shutdown,
         drain_timeout,
         cleanup_timeout,
-        web_ui::monitor_routes,
+        web_ui::routes,
     )
 }
 
