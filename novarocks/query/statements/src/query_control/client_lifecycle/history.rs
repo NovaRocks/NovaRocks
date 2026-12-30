@@ -176,6 +176,7 @@ impl HistoricalQuery {
             current_group: None,
             failure_message: message.flatten().cloned().flatten(),
             finalized: fixed && !matches!(message, Some(None)),
+            pruned: self.pruned,
         }
     }
 

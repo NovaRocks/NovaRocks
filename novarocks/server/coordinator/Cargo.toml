@@ -111,6 +111,7 @@ novarocks-catalog = { workspace = true, features = ["test-support"] }
 novarocks-query = { workspace = true, features = ["test-support"] }
 novarocks-secret.workspace = true
 novarocks-sql = { workspace = true }
+novarocks-sql-testkit.workspace = true
 tempfile.workspace = true
 rcgen.workspace = true
 tokio-rustls.workspace = true

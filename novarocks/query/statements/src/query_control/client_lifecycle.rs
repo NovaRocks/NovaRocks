@@ -629,6 +629,8 @@ pub struct ClientQueryDescription {
     /// The statement has settled, its usage is fixed and its public failure
     /// text is known or will never be.
     pub finalized: bool,
+    /// The history gave up the execution details of this statement.
+    pub pruned: bool,
 }
 
 /// The original registration a viewer may see. It can leave history before it
@@ -1177,6 +1179,7 @@ impl QueryApplicationControl {
                 current_group: None,
                 failure_message: None,
                 finalized: false,
+                pruned: false,
             };
             drop(state);
             description.current_group = admission.and_then(|source| source.active_path());

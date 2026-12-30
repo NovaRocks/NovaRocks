@@ -25,7 +25,7 @@
 
 pub use crate::explain::distributed_json::{
     DisplayChild, DisplayChildRole, DisplayFragment, DisplayIndex, DisplayNode, DisplayNodeKind,
-    DisplaySource, DistributedJson, PlanDisplay, PlanDisplayDraft,
+    DisplaySource, DisplayTree, DistributedJson, PlanDisplay, PlanDisplayDraft,
 };
 pub use crate::explain::visibility::PlanNames;
 use std::fmt;

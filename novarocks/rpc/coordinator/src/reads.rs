@@ -17,17 +17,18 @@
 
 //! Single RPC reads from a frozen Worker process. These futures do not
 //! decide which observations are due, replay a request or advance a cursor.
+use crate::data_runtime::WorkerCalls;
 use crate::transport::{ChannelAcquisitionError, Client};
 use novarocks_execution_types::{
     DomainVersion, FetchTaskDynamicFilters, FinalTaskInfoKey, OperationOutcome, QueryId,
-    TaskIdentity, TaskInfo, TaskInfoUnavailable, TaskOperationId,
+    RuntimeEndpoint, TaskIdentity, TaskInfo, TaskInfoUnavailable, TaskOperationId,
 };
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::operation::{
     decode_operation_outcome, encode_fetch_dynamic_filters, encode_get_final_task_info,
     encode_get_task_info,
 };
-use novarocks_rpc_codec::rpc::RpcMethod;
+use novarocks_rpc_codec::rpc::{RpcEndpointDomain, RpcMethod};
 use novarocks_rpc_codec::status::{decode_final_task_info, decode_task_info_response};
 use novarocks_rpc_transport::process_refusal::refusing_process;
 use std::sync::Arc;
@@ -140,6 +141,24 @@ fn classify_node_outcome(
         )),
         outcome => Ok(FinalNodeExecutionInfoRead::Unavailable(outcome)),
     }
+}
+
+/// Read one Task for a person. The request names the original process, and it
+/// uses a connection of its own choice, not one an execution froze.
+pub async fn read_task_info(
+    calls: &WorkerCalls,
+    data_endpoint: &RuntimeEndpoint,
+    task: TaskIdentity,
+    deadline: std::time::Instant,
+) -> Result<Result<TaskInfo, TaskInfoUnavailable>, FinalReadError> {
+    Client::for_endpoint(
+        data_endpoint.rpc_endpoint().clone(),
+        RpcEndpointDomain::WorkerData,
+        task.worker_process_id(),
+        calls.clone(),
+    )
+    .task_info(task, Instant::from_std(deadline))
+    .await
 }
 
 impl Client {

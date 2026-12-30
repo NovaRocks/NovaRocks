@@ -19,7 +19,7 @@
 
 use super::execution_detail::{
     StatementDetailAttempt, StatementDetailMissingReason, StatementDetailOperators,
-    StatementDetailPlan, StatementDetailStage, StatementDetailTask,
+    StatementDetailPlan, StatementDetailStage, StatementDetailTask, StatementDetailWorker,
 };
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination::protocol_facts::StageProgress;
@@ -430,13 +430,17 @@ impl StatementExecutionWriter {
         Ok(())
     }
 
-    /// Attach what the plan of this attempt may show. When its descriptions do
-    /// not fit, keep the graph without them.
+    /// Attach what the plan of this attempt may show and the workers its Tasks
+    /// were placed on. When its descriptions do not fit, keep the graph
+    /// without them.
     pub fn register_plan_display(
         &self,
         attempt: QueryExecutionId,
         display: PlanDisplay,
+        mut workers: Vec<StatementDetailWorker>,
     ) -> Result<(), StatementExecutionError> {
+        workers.sort_unstable_by_key(|worker| worker.process);
+        let workers: Arc<[_]> = workers.into();
         let mut state = self.0.lock_for_update();
         if !state.accepts_optional_details() {
             return Ok(());
@@ -444,10 +448,10 @@ impl StatementExecutionWriter {
         let graph = state.attempt_mut(attempt)?;
         let retain = |display: &PlanDisplay| {
             graph.retention.as_ref().is_some_and(|retention| {
-                retention
-                    .lock()
-                    .unwrap()
-                    .retain_detail(|| u64::try_from(display.retained_bytes()).ok())
+                retention.lock().unwrap().retain_detail(|| {
+                    let bytes = u64::try_from(display.retained_bytes()).ok()?;
+                    bytes.checked_add(workers_retention_bytes(&workers)?)
+                })
             })
         };
         let retained = if retain(&display) {
@@ -455,6 +459,9 @@ impl StatementExecutionWriter {
         } else {
             Some(display.restricted()).filter(retain)
         };
+        if retained.is_some() {
+            graph.workers = workers;
+        }
         graph.display = retained.ok_or(StatementDetailMissingReason::StorageUnavailable);
         Ok(())
     }
@@ -1421,6 +1428,7 @@ struct AttemptObservation {
     pending_counters: usize,
     detail_plan: Result<Arc<StatementDetailPlan>, StatementDetailMissingReason>,
     display: Result<PlanDisplay, StatementDetailMissingReason>,
+    workers: Arc<[StatementDetailWorker]>,
     /// The public stage numbers of an execution that produces the output.
     output_numbers: Option<Range<u32>>,
     analyzed: bool,
@@ -1487,6 +1495,8 @@ impl AttemptObservation {
                 },
                 upstream: upstream.map_err(|_| StatementExecutionError::InvalidGraph)?,
                 table_scan: stage.table_scan,
+                user_memory_bytes: 0,
+                peak_user_memory_bytes: 0,
                 tasks,
             });
         }
@@ -1506,6 +1516,7 @@ impl AttemptObservation {
             retention: retention.map(StatementObservationBacking::new),
             detail_plan: Err(StatementDetailMissingReason::Unavailable),
             display: Err(StatementDetailMissingReason::Unavailable),
+            workers: Arc::default(),
             output_numbers,
             analyzed: false,
         })
@@ -1563,19 +1574,30 @@ impl AttemptObservation {
             } else {
                 self.display.clone()
             },
+            workers: if pruned {
+                Arc::default()
+            } else {
+                Arc::clone(&self.workers)
+            },
             _retention: if pruned { None } else { self.retention.clone() },
         }
+    }
+
+    fn stage_mut(
+        &mut self,
+        task: TaskIdentity,
+    ) -> Result<&mut StageObservation, StatementExecutionError> {
+        self.stages
+            .binary_search_by_key(&task.stage_id(), |stage| stage.id)
+            .map(|index| &mut self.stages[index])
+            .map_err(|_| StatementExecutionError::UnknownTask(task))
     }
 
     fn task_mut(
         &mut self,
         task: TaskIdentity,
     ) -> Result<&mut TaskObservation, StatementExecutionError> {
-        let stage = self
-            .stages
-            .binary_search_by_key(&task.stage_id(), |stage| stage.id)
-            .map_err(|_| StatementExecutionError::UnknownTask(task))?;
-        let stage = &mut self.stages[stage];
+        let stage = self.stage_mut(task)?;
         let index = stage.find_task(task)?;
         Ok(&mut stage.tasks[index])
     }
@@ -1598,9 +1620,10 @@ impl AttemptObservation {
         let changed = update(row)?;
         if changed {
             memory.replace_task(previous, row);
-            if pending && !row.counter_pending() {
-                self.pending_counters -= 1;
-            }
+            let current = row.user_memory_reservation_bytes();
+            let settled = pending && !row.counter_pending();
+            self.pending_counters -= usize::from(settled);
+            self.stage_mut(task)?.replace_task_memory(previous, current);
         }
         Ok(changed)
     }
@@ -1694,10 +1717,33 @@ struct StageObservation {
     output_number: u32,
     upstream: Arc<[usize]>,
     table_scan: bool,
+    /// The sum of the last reports of its Tasks.
+    user_memory_bytes: u128,
+    peak_user_memory_bytes: u64,
     tasks: Box<[TaskObservation]>,
 }
 
 impl StageObservation {
+    fn replace_task_memory(&mut self, previous: Option<u64>, current: Option<u64>) {
+        self.user_memory_bytes -= u128::from(previous.unwrap_or_default());
+        self.user_memory_bytes += u128::from(current.unwrap_or_default());
+        let held = u64::try_from(self.user_memory_bytes).unwrap_or(u64::MAX);
+        self.peak_user_memory_bytes = self.peak_user_memory_bytes.max(held);
+    }
+
+    /// The Tasks report now and then. A peak one of them kept itself can lie
+    /// above every sum seen here.
+    fn peak_user_memory_bytes(&self) -> u64 {
+        self.tasks
+            .iter()
+            .filter(|task| task.create != CreateEvidence::Rejected)
+            .filter_map(|task| {
+                let resources = task.status.as_ref()?.resources();
+                resources.peak_memory_reservation_bytes()
+            })
+            .fold(self.peak_user_memory_bytes, u64::max)
+    }
+
     fn detail(
         &self,
         observation_closed: bool,
@@ -1715,6 +1761,7 @@ impl StageObservation {
             output_number: self.output_number,
             state: self.state(observation_closed),
             counters: counters.counters,
+            peak_user_memory_bytes: self.peak_user_memory_bytes(),
             tasks,
             upstream,
         }
@@ -2095,6 +2142,16 @@ fn detail_plan_retention_bytes(plan: &StatementDetailPlan) -> Option<u64> {
                 bytes = bytes.checked_add(relation.len())?;
             }
         }
+    }
+    u64::try_from(bytes).ok()
+}
+
+fn workers_retention_bytes(workers: &[StatementDetailWorker]) -> Option<u64> {
+    let mut bytes = std::mem::size_of_val(workers);
+    for worker in workers {
+        bytes = bytes
+            .checked_add(worker.node_id.len())?
+            .checked_add(worker.data_endpoint.host().len())?;
     }
     u64::try_from(bytes).ok()
 }

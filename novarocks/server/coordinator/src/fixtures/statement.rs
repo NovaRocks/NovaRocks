@@ -18,21 +18,104 @@
 //! A live governed statement that receives final counters and operator details.
 
 use futures::FutureExt;
-use novarocks_execution_types::{FinalTaskInfo, TaskIdentity};
+use novarocks_execution_types::{
+    AttemptId, FinalTaskInfo, QueryExecutionId, QueryId, StageId, TaskId, TaskIdentity,
+};
 use novarocks_query::cancellation::deadlines::StatementService;
 use novarocks_query::preparation::manifest_projection::StatementExecutionProjection;
 use novarocks_query::{
     query_control::{
-        ClientQueryDetailLookup, ClientQueryLifecyclePort, ClientQueryRegistration,
-        ClientQueryStart, ClientQueryTime, QueryApplicationControl, StatementDetailMissingReason,
-        StatementDetailOperators, StatementDetailTask, StatementExecutionWriter,
-        StatementStagePlan,
+        ClientQueryDescription, ClientQueryDetailLookup, ClientQueryLifecyclePort,
+        ClientQueryRegistration, ClientQueryStart, ClientQueryTime, QueryApplicationControl,
+        StatementDetailAttempt, StatementDetailMissingReason, StatementDetailOperators,
+        StatementDetailTask, StatementDetailWorker, StatementExecutionWriter, StatementStagePlan,
     },
     session_control::{QueryControlService, SessionIdentity},
 };
 use novarocks_query_admission::AdmissionConfig;
 use novarocks_query_results::ResultWindowAlias;
+use novarocks_sql::compiler::PlanDisplay;
 use std::sync::Arc;
+
+/// What a sorted read of one table may show. Fragment 0 merges what the other
+/// fragment sends.
+pub(crate) fn plan_display() -> PlanDisplay {
+    use novarocks_functions::testkit::{TextIdentity, installed_bundles};
+    let plan = novarocks_sql_testkit::sql_source_in(
+        installed_bundles(&[&TextIdentity]),
+        "SELECT k FROM fixture ORDER BY k",
+        arrow::datatypes::DataType::Int64,
+    );
+    let draft = plan.display().expect("the plan is executed");
+    draft.allow();
+    draft.publish()
+}
+
+/// One output execution of `plan_display`.
+pub(crate) struct OutputGraph {
+    pub root: TaskIdentity,
+    /// One Task on every worker, in the order of the partitions.
+    pub leaves: Vec<TaskIdentity>,
+}
+
+impl OutputGraph {
+    pub(crate) fn register(
+        writer: &StatementExecutionWriter,
+        window: &ResultWindowAlias,
+        execution: QueryId,
+        workers: &[StatementDetailWorker],
+    ) -> Self {
+        let display = plan_display();
+        let leaf = display.fragments().last().unwrap().id().get();
+        assert!(leaf > 0 && display.fragments().count() == 2);
+        let execution = QueryExecutionId::new(execution, AttemptId::new(1).unwrap()).unwrap();
+        let task = |stage, task, worker: &StatementDetailWorker| {
+            TaskIdentity::new(
+                execution,
+                StageId::new(stage).unwrap(),
+                TaskId::new(task).unwrap(),
+                worker.process,
+            )
+        };
+        let root = task(9, 1, &workers[0]);
+        let leaves: Vec<_> = workers
+            .iter()
+            .zip(2..)
+            .map(|(worker, id)| task(4, id, worker))
+            .collect();
+        let bytes =
+            StatementExecutionWriter::attempt_retention_bytes(2, [(1, 1), (leaves.len(), 0)])
+                .unwrap();
+        writer
+            .register_retained_attempt(
+                root,
+                vec![
+                    StatementStagePlan {
+                        stage: root.stage_id(),
+                        fragment: 0,
+                        tasks: [root].into(),
+                        upstream: [leaves[0].stage_id()].into(),
+                        table_scan: false,
+                    },
+                    StatementStagePlan {
+                        stage: leaves[0].stage_id(),
+                        fragment: leaf,
+                        tasks: leaves.clone().into(),
+                        upstream: Box::new([]),
+                        table_scan: true,
+                    },
+                ],
+                true,
+                None,
+                window.track_payload_bytes(bytes).unwrap(),
+            )
+            .unwrap();
+        writer
+            .register_plan_display(execution, display, workers.to_vec())
+            .unwrap();
+        Self { root, leaves }
+    }
+}
 
 /// A governed statement whose original writer registered every Task.
 pub(crate) struct Details {
@@ -121,6 +204,16 @@ impl Details {
 
     pub(crate) fn writer(&self) -> &StatementExecutionWriter {
         &self.writer
+    }
+
+    pub(crate) fn window(&self) -> &ResultWindowAlias {
+        &self.window
+    }
+
+    pub(crate) fn output(&self) -> (ClientQueryDescription, Option<StatementDetailAttempt>) {
+        self.control
+            .describe_client_query_output(self.registration.id(), ClientQueryTime::now())
+            .expect("a live query")
     }
 
     pub(crate) fn projection(&self) -> StatementExecutionProjection {

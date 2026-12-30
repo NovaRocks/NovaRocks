@@ -22,8 +22,8 @@ use crate::compiler::SqlCompileError;
 mod display;
 mod identity;
 pub use display::{
-    DisplayChild, DisplayChildRole, DisplayFragment, DisplayNode, DisplayNodeKind, PlanDisplay,
-    PlanDisplayDraft,
+    DisplayChild, DisplayChildRole, DisplayFragment, DisplayNode, DisplayNodeKind, DisplayTree,
+    PlanDisplay, PlanDisplayDraft,
 };
 pub use identity::{DisplayIndex, DisplaySource};
 

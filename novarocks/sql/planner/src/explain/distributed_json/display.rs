@@ -34,6 +34,7 @@ use novarocks_physical_plan::{
     PhysicalPlan, RowCountAssertion, RowCountAssertionSpec, SetOperationKind, SortMode,
     SummaryKind, TopNPhase,
 };
+use serde::{Serialize, Serializer, ser::SerializeMap};
 use serde_json::{Map, Value};
 use std::{
     collections::BTreeMap,
@@ -406,6 +407,15 @@ impl DisplayFragment {
             .then(|| &self.nodes[self.physical_root])
     }
 
+    /// `plan.root` of this fragment: the types and ids the stage page walks.
+    pub fn tree(&self, stage_base: u32) -> DisplayTree<'_> {
+        DisplayTree {
+            fragment: self,
+            node: self.root(),
+            stage_base,
+        }
+    }
+
     /// `plan.jsonRepresentation` of this fragment. `stage_base` moves the
     /// fragments it reads to the public stage numbers of this execution.
     pub fn render(&self, stage_base: u32) -> Result<String, SqlCompileError> {
@@ -422,6 +432,48 @@ impl DisplayFragment {
             physical_root: self.physical_root,
             multicast: self.multicast,
         }
+    }
+}
+
+/// A node with its inputs under the field names Trino gives them.
+pub struct DisplayTree<'a> {
+    fragment: &'a DisplayFragment,
+    node: &'a DisplayNode,
+    stage_base: u32,
+}
+
+impl Serialize for DisplayTree<'_> {
+    #[recursive::recursive]
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut tree = serializer.serialize_map(None)?;
+        tree.serialize_entry("@type", self.node.kind.type_name())?;
+        tree.serialize_entry("id", &*self.node.id)?;
+        if !self.node.remote_sources.is_empty() {
+            let ids: Vec<_> = self
+                .node
+                .remote_sources
+                .iter()
+                .map(|id| self.stage_base.saturating_add(id.get()).to_string())
+                .collect();
+            tree.serialize_entry("sourceFragmentIds", &ids)?;
+        }
+        let input = |child: &DisplayChild| DisplayTree {
+            fragment: self.fragment,
+            node: self.fragment.child(child),
+            stage_base: self.stage_base,
+        };
+        let mut sources = Vec::new();
+        for child in &self.node.children {
+            match child.role.field() {
+                None => {}
+                Some("sources") => sources.push(input(child)),
+                Some(field) => tree.serialize_entry(field, &input(child))?,
+            }
+        }
+        if !sources.is_empty() {
+            tree.serialize_entry("sources", &sources)?;
+        }
+        tree.end()
     }
 }
 

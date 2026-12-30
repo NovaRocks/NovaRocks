@@ -179,6 +179,13 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
         };
         detail
     };
+    // The page reads the current output alone and learns whether to ask again.
+    let page = |at| {
+        fixture
+            .service
+            .describe_client_query_output(registration.id(), fixture.at(at))
+            .unwrap()
+    };
     let request_pruned = detail(true, 5);
     assert!(request_pruned.pruned);
     assert_eq!(request_pruned.attempts[0].stages[0].output_number, 1);
@@ -217,6 +224,9 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
         1
     );
     assert!(!detail(false, 5).pruned);
+    let (query, output) = page(5);
+    assert!(!query.finalized && !query.pruned);
+    assert_eq!(output.unwrap().root, root.stage_id());
     let info = Arc::new(FinalTaskInfo::new(
         FinalTaskInfoKey::new(root, stop.version()),
         Vec::new(),
@@ -228,6 +238,9 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
     assert!(
         matches!(profile, StatementDetailOperators::Available(backing) if Arc::ptr_eq(backing, &info))
     );
+    let (query, output) = page(6);
+    assert!(query.finalized && output.is_some());
+    drop(output);
     let backing = Arc::downgrade(&info);
     assert_eq!(
         fixture
@@ -252,6 +265,8 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
     assert!(pruned.pruned);
     assert!(!pruned.storage_unavailable);
     assert!(pruned.attempts.is_empty());
+    let (query, output) = page(7);
+    assert!(query.finalized && query.pruned && output.is_none());
     let graph = pruned.execution.output_stage.as_ref().unwrap();
     assert_eq!(graph.stages.len(), 1);
     assert_eq!(graph.stages[graph.root].counters.processed_rows, Some(20));
@@ -1891,7 +1906,7 @@ async fn plan_descriptions_are_charged_to_the_original_detail_budget() {
         Err(StatementDetailMissingReason::Unavailable)
     );
     writer
-        .register_plan_display(execution, display.clone())
+        .register_plan_display(execution, display.clone(), Vec::new())
         .unwrap();
     assert_eq!(shown(execution).as_ref(), Ok(&display));
     assert_eq!(
@@ -1905,7 +1920,9 @@ async fn plan_descriptions_are_charged_to_the_original_detail_budget() {
         .register_attempt(unretained, one_stage(&[unretained], false), true, None)
         .unwrap();
     let execution = unretained.query_execution_id();
-    writer.register_plan_display(execution, display).unwrap();
+    writer
+        .register_plan_display(execution, display, Vec::new())
+        .unwrap();
     assert_eq!(
         shown(execution),
         Err(StatementDetailMissingReason::StorageUnavailable)

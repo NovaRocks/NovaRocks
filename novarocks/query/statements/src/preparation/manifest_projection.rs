@@ -218,9 +218,23 @@ impl PreparedManifestAttempt {
                     self.inputs.statement_detail.take(),
                 )?;
                 if let Some(display) = self.inputs.statement_display.take() {
-                    observation
-                        .writer
-                        .register_plan_display(root.query_execution_id(), display)?;
+                    let workers = self
+                        .inputs
+                        .backends
+                        .iter()
+                        .filter_map(|backend| {
+                            Some(crate::query_control::StatementDetailWorker {
+                                process: backend.process_id(),
+                                node_id: backend.node_id()?.as_str().into(),
+                                data_endpoint: backend.endpoint().clone(),
+                            })
+                        })
+                        .collect();
+                    observation.writer.register_plan_display(
+                        root.query_execution_id(),
+                        display,
+                        workers,
+                    )?;
                 }
                 self.publications
                     .protocol
