@@ -23,6 +23,24 @@ under the License.
 
 部署键按文件和角色读取。这里的时长示例用 ms、s、m、h、d 等后缀，数据量用 B、kB、MB、GB 等，不能互换。修改后分别预检和重启受影响的角色，从新连接查看默认值。实测在同一套 1 FE + 3 BE 配置中将 FE 的 `enable-dynamic-filtering` 从 true 改为 false 后，新连接的当前值和默认值都变为 false。
 
+## 分片的缓存亲和
+
+为 Iceberg 目录启用 [文件系统缓存](../administration/resources.md#文件系统缓存)后，FE 优先把相同文件范围交给稳定的一组 Worker。两个设置都写在角色的 `config.properties` 中，目录属性和会话属性均不能覆盖。更改后重新预检并重启相应角色。
+
+### `node-scheduler.cache-preferred-hosts-count`
+
+<!-- doc:config config.properties -->
+
+`config.properties` · 仅 FE · 整数 1 至 2147483647 · 默认值为 `2`。例如 `node-scheduler.cache-preferred-hosts-count=1` 可让小范围的重复读取集中到一台 Worker。只从本次扫描已经选定且符合目录条件的进程里选。合格进程数不足时全部入选。首选集合内先选未取走权重最轻的 Task，平手轮转。关闭偏好时仍校验数量。
+
+### `node-scheduler.optimized-local-scheduling`
+
+<!-- doc:config config.properties -->
+
+`config.properties` · FE 和 BE · 布尔值 · 默认值为 `true`。由 FE 的设置决定是否优先选取首选节点。BE 接受并校验该值，对派发没有影响。要保留磁盘缓存并观察普通负载轮转，可在 FE 写 `node-scheduler.optimized-local-scheduling=false`。目录的 `fs.cache.ttl=0s` 则停用页复用，仍可按范围选址。
+
+排查重复回源时，先核对 FE 的生效值、两次查询的目录版本、文件范围和可用 Worker。不同安装宜使用不同且稳定的 `node.id`。首选端都已满时，NovaRocks 允许其他目标接收，Trino 484 在部分情况下会等待。再用同一查询的 `bytesReadFromCache` 与 `bytesReadExternally` 核对实际命中和回源，热读仍计入物理扫描量。
+
 ## 排队、语句与查询历史
 
 修改前先取查询 ID 和 [system.runtime.queries](../sql-statements/system-tables.md) 的状态、时间和错误列。区分排队、执行、客户端拉取与历史清退。会话覆盖可在 [SHOW SESSION](../sql-statements/show-session.md) 中查证。

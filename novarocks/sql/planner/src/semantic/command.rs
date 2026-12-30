@@ -80,6 +80,7 @@ pub enum CommandLiteral {
     Bool(bool),
     Number(String),
     String(String),
+    Uuid([u8; 16]),
     Binary(Vec<u8>),
 }
 

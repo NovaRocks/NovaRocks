@@ -43,6 +43,10 @@ impl WindowProbe {
     }
 }
 impl WindowObserver for WindowProbe {
+    fn placement(&self, placement: novarocks_coordination::split::SplitPlacement<'_>) {
+        self.control.split_placement(placement);
+    }
+
     fn observe(
         &self,
         marker: &'static str,

@@ -67,10 +67,15 @@ impl PublicationPreparer for MutationPublisher {
         attempt: &IcebergCommitAttempt,
     ) -> crate::iceberg::Result<StagingBase> {
         let base = self.inner.load_target(attempt).await?;
-        let StagingBase::Existing {
+        let (StagingBase::Existing {
             metadata,
             metadata_location,
-        } = &base
+        }
+        | StagingBase::Glue {
+            metadata,
+            metadata_location,
+            ..
+        }) = &base
         else {
             return Err(format_error(invalid(
                 "Data mutation requires an existing target",

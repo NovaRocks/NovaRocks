@@ -2925,6 +2925,7 @@ pub(crate) mod tests {
             &handle,
             vec![planned],
             IcebergSplitEnumeratorOptions::default(),
+            false,
         )
         .unwrap();
         let splits = source
@@ -2949,6 +2950,7 @@ pub(crate) mod tests {
             &empty,
             Vec::new(),
             IcebergSplitEnumeratorOptions::default(),
+            false,
         )
         .unwrap();
         assert!(empty.is_finished());

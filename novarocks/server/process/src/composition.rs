@@ -706,6 +706,10 @@ pub(crate) fn compose_coordinator_role_config(
     )
     .map_err(|error| anyhow::anyhow!("construct catalog prune configuration: {error}"))?
     .with_optimizer_query_mem_limit_bytes(runtime_config.optimizer_query_mem_limit_bytes)
+    .with_split_affinity(novarocks_coordination::split::SplitAffinityPolicy {
+        optimized: runtime_config.optimized_local_scheduling,
+        preferred_count: runtime_config.cache_preferred_hosts_count,
+    })
     .with_connector_split_initial_dynamic_filter_wait_cap(Duration::from_millis(
         runtime_config.connector_split_initial_dynamic_filter_wait_cap_ms,
     ))

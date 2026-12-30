@@ -20,7 +20,6 @@
 use super::*;
 use crate::catalog::SnapshotLoading;
 use crate::commit::dependency::ValidationInputs;
-use crate::commit::model::CommitProtocol;
 use crate::commit::new_manifests::tests::install_rewrite;
 use crate::commit::selected_rewrite::CompactRewritePreparer;
 use novarocks_failure_types::FailureProjection;
@@ -46,10 +45,13 @@ async fn rewrite_intent(fixture: &Fixture, source: &TableMetadata) -> OperationI
         start: seed.start(),
         changes: FileChanges::default(),
         dependencies: Vec::new(),
-        protocol: CommitProtocol::RewriteFiles {
-            output_spec_id: source.default_partition_spec_id(),
-            replaced: replaced.into(),
-        },
+        protocol: crate::commit::selected_rewrite::rewrite_protocol(
+            &fixture.operation,
+            0,
+            replaced.into(),
+            source.default_partition_spec_id(),
+        )
+        .unwrap(),
         shape: RequestShape::SnapshotProducing,
         summary: Default::default(),
         token: fixture.operation.token(),
@@ -264,4 +266,122 @@ async fn optimize_cannot_publish_after_its_output_spec_stops_being_default() {
     let actual = publisher.metadata.lock().unwrap();
     assert_eq!(actual.default_partition_spec_id(), evolved_spec_id);
     assert_eq!(actual.current_snapshot_id(), original_head);
+}
+
+#[tokio::test]
+async fn optimize_detects_an_input_only_equality_delete_on_first_load_and_retry() {
+    use crate::commit::row_delta::RowDeltaPreparer;
+    use crate::iceberg::spec::{
+        DataContentType, DataFileBuilder, DataFileFormat, Literal, Transform, UnboundPartitionSpec,
+    };
+
+    let seed = Fixture::new();
+    let spec = UnboundPartitionSpec::builder()
+        .add_partition_field(1, "old_id", Transform::Identity)
+        .unwrap()
+        .build();
+    let partitioned = seed
+        .metadata(FormatVersion::V2)
+        .into_builder(None)
+        .add_default_partition_spec(spec)
+        .unwrap()
+        .build()
+        .unwrap()
+        .metadata;
+    let old_spec = partitioned.default_partition_spec_id();
+    assert_ne!(old_spec, 0);
+    let partition = || [Some(Literal::long(7))].into_iter().collect::<Struct>();
+    let file = data(
+        &format!("{}/data/old.parquet", partitioned.location()),
+        5,
+        partition(),
+    );
+    let append = seed.intent(
+        &partitioned,
+        "main",
+        vec![AddedContent::new_logical_data(file, old_spec).unwrap()],
+    );
+    let (before, _) = seed.stage(partitioned, &append, &FastAppendPreparer).await;
+    let delete = DataFileBuilder::default()
+        .content(DataContentType::EqualityDeletes)
+        .file_path(format!("{}/data/equality.parquet", before.location()))
+        .file_format(DataFileFormat::Parquet)
+        .record_count(1)
+        .file_size_in_bytes(100)
+        .partition_spec_id(old_spec)
+        .partition(partition())
+        .equality_ids(Some(vec![1]))
+        .build()
+        .unwrap();
+    let delta = seed.intent(
+        &before,
+        "main",
+        vec![AddedContent::new_logical_data(delete, old_spec).unwrap()],
+    );
+    let (after, _) = seed.stage(before.clone(), &delta, &RowDeltaPreparer).await;
+    // Switch back to unpartitioned output. The delete still applies only to
+    // the original partitioned file in the concurrent snapshot.
+    let evolve = |metadata: TableMetadata| {
+        metadata
+            .into_builder(None)
+            .set_default_partition_spec(0)
+            .unwrap()
+            .build()
+            .unwrap()
+            .metadata
+    };
+    let source = evolve(before);
+    let winner = evolve(after);
+    for retry in [false, true] {
+        let fixture = Fixture::new();
+        let intent = rewrite_intent(&fixture, &source).await;
+        let (base, send) = if retry {
+            (
+                source.clone(),
+                SendScenario::ConflictThen(Box::new(winner.clone())),
+            )
+        } else {
+            (winner.clone(), SendScenario::Commit)
+        };
+        let publisher = ControlledPublisher::new(&fixture, base, send);
+        let report = run(
+            &fixture.operation,
+            &intent,
+            &PreparedChange::default(),
+            &[&CompactRewritePreparer {
+                operation: fixture.operation.clone(),
+                stage: 0,
+            }],
+            &publisher,
+            RetryPolicy {
+                retries: 1,
+                ..policy()
+            },
+        )
+        .await;
+        let PublicationOutcome::KnownUncommitted(failure) = report.publication else {
+            panic!("expected a rewrite validation conflict: {report:?}");
+        };
+        assert_eq!(
+            failure.failure_fact().reason(),
+            ICEBERG_COMMIT_VALIDATION_CONFLICT
+        );
+        assert!(
+            failure
+                .connector_source()
+                .unwrap()
+                .public_failure_detail()
+                .unwrap()
+                .contains("scope of new equality delete")
+        );
+        assert_eq!(
+            publisher.loads.load(Ordering::SeqCst),
+            1 + usize::from(retry)
+        );
+        assert_eq!(publisher.requests.lock().unwrap().len(), usize::from(retry));
+        assert_eq!(
+            publisher.metadata.lock().unwrap().current_snapshot_id(),
+            winner.current_snapshot_id()
+        );
+    }
 }

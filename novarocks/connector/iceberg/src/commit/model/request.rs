@@ -199,13 +199,16 @@ impl FrozenRequest {
                         ));
                     }
                 } else if parts.shape == RequestShape::MetadataOnly
+                    // Schema evolution can depend on retained files and aliases.
+                    // It may compare ref heads but must never advance one.
+                    && !parts.updates.iter().any(|update| matches!(update,TableUpdate::SetCurrentSchema { .. }))
                     && parts
                         .requirements
                         .iter()
                         .any(|r| matches!(r, TableRequirement::RefSnapshotIdMatch { .. }))
                 {
                     return Err(invalid(
-                        "Metadata-only publication must not acquire a ref CAS",
+                        "Only schema evolution can guard refs in a metadata-only publication",
                     ));
                 }
                 if parts.shape == RequestShape::DocumentExpiry {

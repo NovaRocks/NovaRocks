@@ -24,17 +24,18 @@ use novarocks_coordination::diagnostics::profile::{
     ProfileSplitDiagnostic, ProfileSplitDiagnosticMissing,
 };
 use novarocks_coordination::split::{
-    SplitAssignmentScheduler,
+    SplitAffinityPolicy, SplitAssignmentScheduler, SplitDestination,
     supply::{self, BoundSource, InitialScan, ProfileCallback},
 };
-use novarocks_execution_types::{QueryExecutionId, TaskIdentity};
+use novarocks_execution_types::QueryExecutionId;
 use std::collections::BTreeMap;
 use tokio::sync::oneshot;
 pub type SplitSupply = supply::SplitSupply<ConnectorBlockingIoSupervisor>;
 pub fn prepare(
     execution: QueryExecutionId,
     mut plan: RoundSplitAssignmentPlan,
-    tasks: BTreeMap<UniqueId, TaskIdentity>,
+    tasks: BTreeMap<UniqueId, SplitDestination>,
+    policy: SplitAffinityPolicy,
     runtime: &impl super::activation::AttemptTransport,
     published: Option<oneshot::Sender<ProfileSplitDiagnostic>>,
 ) -> SplitSupply {
@@ -80,8 +81,14 @@ pub fn prepare(
         }))
         .collect();
     let by_task = novarocks_coordination::split::task_targets(&targets, &tasks);
-    let scheduler =
-        SplitAssignmentScheduler::new(runtime.split_codec(), execution, targets, encoders);
+    let scheduler = SplitAssignmentScheduler::new(
+        runtime.split_codec(),
+        execution,
+        targets,
+        encoders,
+        policy,
+        &tasks,
+    );
     #[cfg(novarocks_dev_controls)]
     let scheduler = {
         let mut scheduler = scheduler;

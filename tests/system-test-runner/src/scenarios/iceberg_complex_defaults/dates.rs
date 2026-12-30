@@ -13,7 +13,10 @@ use novarocks_iceberg::iceberg::spec::{
     DataContentType, DataFileBuilder, DataFileFormat, Datum, ManifestListWriter,
     ManifestWriterBuilder, PartitionSpec, Schema, Struct,
 };
-use novarocks_iceberg::testkit::{http::Reply, rest_catalog::RestTestCatalog};
+use novarocks_iceberg::testkit::{
+    http::{RecordedRequest, Reply},
+    rest_catalog::RestTestCatalog,
+};
 use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -77,10 +80,16 @@ const LAYOUTS: [Layout; 6] = [
     Layout::Overflow(DataFileFormat::Parquet),
 ];
 
-pub(super) fn catalog(root: &Path) -> Result<RestTestCatalog> {
+pub(super) fn catalog(
+    root: &Path,
+    intercept: impl Fn(&RecordedRequest) -> Option<Reply> + Send + Sync + 'static,
+) -> Result<RestTestCatalog> {
     let responses = Arc::new(OnceLock::<BTreeMap<String, Value>>::new());
     let tables = Arc::clone(&responses);
     let catalog = RestTestCatalog::with_interceptor(move |request| {
+        if let Some(reply) = intercept(request) {
+            return Some(reply);
+        }
         let name = request
             .path()
             .strip_prefix("/v1/namespaces/defaults/tables/")?;

@@ -54,8 +54,26 @@ use super::split::{
 };
 use super::table_handle::{IcebergTableHandle, identity_partition_source_field_ids};
 
-fn data_file_affinity_key(path: &str) -> String {
-    format!("{:x}", Sha256::digest(path.as_bytes()))
+/// Use the immutable manifest location, never an endpoint or a signed request.
+/// The resulting preference is independent of snapshot and page identity.
+fn range_affinity_key(disk_enabled: bool, path: &str, start: i64, length: i64) -> Option<String> {
+    if !disk_enabled {
+        return None;
+    }
+    if let Some((scheme, rest)) = path.split_once("://")
+        && (scheme.eq_ignore_ascii_case("https")
+            || scheme.eq_ignore_ascii_case("http")
+            || rest.split('/').next()?.contains('@'))
+    {
+        return None;
+    }
+    let digest = Sha256::new()
+        .chain_update((path.len() as u64).to_be_bytes())
+        .chain_update(path.as_bytes())
+        .chain_update(start.to_be_bytes())
+        .chain_update(length.to_be_bytes())
+        .finalize();
+    Some(format!("{digest:x}"))
 }
 
 /// The Iceberg default target split size.
@@ -117,6 +135,7 @@ impl Default for IcebergSplitEnumeratorOptions {
 /// open at a time.
 #[derive(Debug)]
 pub(crate) struct SplitCutter {
+    disk_enabled: bool,
     ordinary_table_query: bool,
     open: Option<(IcebergPlannedDataFile, PlannedFileRanges)>,
     effective_predicate: TupleDomain<IcebergColumnHandle>,
@@ -171,6 +190,7 @@ impl SplitCutter {
     pub(crate) fn try_new(
         table_handle: &IcebergTableHandle,
         options: IcebergSplitEnumeratorOptions,
+        disk_enabled: bool,
     ) -> Result<Self, ConnectorError> {
         let mut partition_types = BTreeMap::new();
         let mut identity_partition_ids = BTreeMap::new();
@@ -216,6 +236,7 @@ impl SplitCutter {
         };
 
         Ok(Self {
+            disk_enabled,
             ordinary_table_query: table_handle.ordinary_table_query(),
             open: None,
             effective_predicate: table_handle.effective_predicate()?,
@@ -309,7 +330,7 @@ impl SplitCutter {
             file_first_row_id: read_file.first_row_id,
             decryption_data: None,
             split_weight: iceberg_split_weight(length, &planned.deletes, self.weight_parameters)?,
-            affinity_key: Some(planned.affinity_key.clone()),
+            affinity_key: range_affinity_key(self.disk_enabled, &read_file.path, start, length),
         })?;
         if planned.ranges.is_finished() {
             self.open = None;
@@ -409,7 +430,6 @@ impl SplitCutter {
             partition_data_json,
             ranges,
             deletes,
-            affinity_key: data_file_affinity_key(&read_file.path),
         })
     }
 
@@ -508,7 +528,6 @@ struct PlannedFileRanges {
     partition_data_json: String,
     ranges: FileRangeCursor,
     deletes: IcebergSplitDeletes,
-    affinity_key: String,
 }
 
 #[derive(Debug)]
@@ -626,8 +645,9 @@ impl IcebergSplitEnumerator {
         table_handle: &IcebergTableHandle,
         files: Vec<IcebergPlannedDataFile>,
         options: IcebergSplitEnumeratorOptions,
+        disk_enabled: bool,
     ) -> Result<Self, ConnectorError> {
-        let cutter = SplitCutter::try_new(table_handle, options)?;
+        let cutter = SplitCutter::try_new(table_handle, options, disk_enabled)?;
         // Recording this here keeps `next_batch` from walking a file list that
         // cannot contribute.
         let exhausted = table_handle.reads_nothing()?;
@@ -656,8 +676,9 @@ impl IcebergSplitEnumerator {
         table_handle: &IcebergTableHandle,
         files: Vec<IcebergPlannedDataFile>,
         options: IcebergSplitEnumeratorOptions,
+        disk_enabled: bool,
     ) -> Result<Self, ConnectorError> {
-        let mut source = Self::try_new(table_handle, files, options)?;
+        let mut source = Self::try_new(table_handle, files, options, disk_enabled)?;
         source.finish_expanded_file = true;
         Ok(source)
     }
@@ -852,7 +873,7 @@ impl WindowFile {
         &self,
         start: i64,
         length: i64,
-        affinity: &str,
+        disk_enabled: bool,
         weights: IcebergSplitWeightParameters,
     ) -> Result<IcebergChangeSplit, ConnectorError> {
         let deletes = IcebergSplitDeletes::Planned(self.deletes.clone());
@@ -873,7 +894,7 @@ impl WindowFile {
             file_first_row_id: self.first_row,
             decryption_data: None,
             split_weight,
-            affinity_key: Some(affinity.to_owned()),
+            affinity_key: range_affinity_key(disk_enabled, &self.path, start, length),
         })?;
         Ok(match &self.change {
             WindowChange::Added => {
@@ -899,6 +920,7 @@ pub fn plan_change_window_splits(
     endpoints: IcebergChangeWindowEndpoints<'_>,
     partition_types: &BTreeMap<i32, Type>,
     options: IcebergSplitEnumeratorOptions,
+    disk_enabled: bool,
     context: Option<&ConnectorRequestContext>,
 ) -> Result<IcebergChangeWindowSplitEnumerator, ConnectorError> {
     let check = || context.map_or(Ok(()), ConnectorOperationControl::check_active);
@@ -929,7 +951,7 @@ pub fn plan_change_window_splits(
     // Explicit windows never reopen against another table observation, so
     // only the cursor and its output splits retain metadata after comparison.
     let window = WindowFiles::freeze(files, [&[], &[]], context)?;
-    IcebergChangeWindowSplitEnumerator::open(window, options)
+    IcebergChangeWindowSplitEnumerator::open(window, options, disk_enabled)
 }
 
 /// The charge travels with the last cursor or prepared receipt, independently
@@ -1007,7 +1029,8 @@ impl WindowFiles {
 struct WindowCursor {
     window: Arc<WindowFiles>,
     next: usize,
-    current: Option<(FileRangeCursor, String)>,
+    current: Option<FileRangeCursor>,
+    disk_enabled: bool,
     weights: IcebergSplitWeightParameters,
     merge_adjacent: bool,
 }
@@ -1026,6 +1049,7 @@ impl IcebergChangeWindowSplitEnumerator {
     pub(crate) fn open(
         files: Arc<WindowFiles>,
         options: IcebergSplitEnumeratorOptions,
+        disk_enabled: bool,
     ) -> Result<Self, ConnectorError> {
         let weights = IcebergSplitWeightParameters::try_new(
             options
@@ -1038,6 +1062,7 @@ impl IcebergChangeWindowSplitEnumerator {
                 window: files,
                 next: 0,
                 current: None,
+                disk_enabled,
                 weights,
                 merge_adjacent: options.merge_adjacent_split_offsets,
             }),
@@ -1065,16 +1090,13 @@ impl ConnectorSplitEnumerator for IcebergChangeWindowSplitEnumerator {
         let target = i64::try_from(cursor.weights.target_split_size).unwrap_or(i64::MAX);
         while produced.len() < max_size {
             let file = &cursor.window.files[cursor.next];
-            let (ranges, affinity) = cursor.current.get_or_insert_with(|| {
-                (
-                    FileRangeCursor::new(&file.offsets, file.size),
-                    data_file_affinity_key(&file.path),
-                )
-            });
+            let ranges = cursor
+                .current
+                .get_or_insert_with(|| FileRangeCursor::new(&file.offsets, file.size));
             let (start, length) = ranges
                 .next(&file.offsets, file.size, target, cursor.merge_adjacent)
                 .expect("finished ranges advance the file in the same iteration");
-            produced.push(file.split(start, length, affinity, cursor.weights)?);
+            produced.push(file.split(start, length, cursor.disk_enabled, cursor.weights)?);
             if ranges.is_finished() {
                 cursor.current = None;
                 cursor.next += 1;

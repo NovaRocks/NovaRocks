@@ -32,6 +32,20 @@ under the License.
 
 两种方式都必须显式指定类型。使用静态文件时，把 `connector.name=iceberg` 和 `iceberg.catalog.type` 写在同一份公共定义中。`novarocks/catalog/` 仅用于 [Paimon](../connectors/paimon.md) 定义，不能放置 Iceberg 文件。
 
+## Iceberg 表统计
+
+在协调节点的目录定义中，`iceberg.table-statistics-enabled` 决定是否向查询提供统计，`iceberg.extended-statistics.collect-on-write` 决定写入时是否收集扩展统计。两者均为布尔值，默认 `true`。会话覆盖只对指定目录生效，RESET 恢复该目录的设置。下面的操作会暂停随写收集，显式测量后再读回。
+
+```sql
+SET SESSION lake.collect_extended_statistics_on_write = false;
+INSERT INTO lake.demo_shop.sales (id) VALUES BIGINT '42';
+ANALYZE lake.demo_shop.sales;
+SET SESSION lake.statistics_enabled = true;
+SHOW STATS FOR lake.demo_shop.sales;
+RESET SESSION lake.statistics_enabled;
+RESET SESSION lake.collect_extended_statistics_on_write;
+```
+
 ## 在各角色安装定义
 
 生产部署的 FE 与各 BE 从各自的角色配置目录安装 catalog。默认目录是角色配置目录下的 `catalog/`。同一角色目录中的 `novarocks/catalog-extensions/` 为同名 Trino 文件补充 NovaRocks 属性。`config.properties` 中的 `catalog.config-dir` 可覆盖公共目录。相对路径以 `node.data-dir` 为基准，其中 `etc/…` 指向本角色的配置目录。显式指定的目录必须存在。

@@ -1020,6 +1020,7 @@ impl DormantAttemptOwner for RecipeDormant {
                     },
                     prepared,
                     split_plan: &mut self.split,
+                    split_affinity: Default::default(),
                     header: &mut header,
                     policy: AttemptPlanPolicy {
                         retry: Default::default(),

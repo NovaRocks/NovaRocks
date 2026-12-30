@@ -131,9 +131,8 @@ impl Scenario for UnreachablePeerLocalExit {
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
         create_catalog(&mut setup, "cut", &warehouse)?;
         setup.execute("CREATE SCHEMA cut.db")?;
-        setup.execute(
-            "CREATE TABLE cut.db.seeds (g BIGINT) WITH (statistics_collect_on_write = false)",
-        )?;
+        setup.execute("SET SESSION cut.collect_extended_statistics_on_write = false")?;
+        setup.execute("CREATE TABLE cut.db.seeds (g BIGINT)")?;
         let result = (|| {
             // One file for each split, so every Worker produces rows.
             for seed in 1..=FILES {

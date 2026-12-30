@@ -642,7 +642,7 @@ fn bound_type(
         crate::iceberg::spec::Type::Variant(_)
     ) {
         return Err(corrupt(format!(
-            "Iceberg Variant statistics for field id {field_id} are unsupported because Variant writes are unsupported"
+            "Iceberg Variant statistics for field id {field_id} cannot be decoded as primitive bounds"
         )));
     }
     field.field_type.as_primitive_type().ok_or_else(|| {
@@ -1916,10 +1916,14 @@ pub(crate) fn session_plan_from_targets(
     mut handle: IcebergWriteCommitSession,
     targets: Vec<crate::commit::write_stack::planning::IcebergWriteTargetPlan>,
     statistics_metadata: Option<&TableMetadata>,
+    collect_statistics: bool,
     statistics_context: Option<&novarocks_connector_api::connector::ConnectorRequestContext>,
 ) -> Result<ConnectorWriteSessionPlan, ConnectorError> {
-    let statistics_enabled = !handle.flavor().is_distributed_rewrite()
-        && statistics_metadata.is_some_and(collect_on_write_enabled);
+    let statistics_enabled = collect_statistics
+        && !handle.flavor().is_distributed_rewrite()
+        && statistics_metadata.is_some_and(|metadata| {
+            !crate::catalog_control::statistics::is_s3_tables_location(metadata.location())
+        });
     // An empty or metadata-only publication launches no statistics writer.
     let writes_rows = handle.document_publication().is_none_or(|publication| {
         publication.technique()
@@ -2067,15 +2071,20 @@ fn position_contribution_group(
     Ok((group, writer_input))
 }
 
-pub(crate) fn collect_on_write_property_enabled(value: &str) -> bool {
-    !value.eq_ignore_ascii_case("false")
-}
-
-fn collect_on_write_enabled(metadata: &TableMetadata) -> bool {
-    metadata
-        .properties()
-        .get(crate::stats_assembler::COLLECT_ON_WRITE_PROPERTY)
-        .is_none_or(|value| collect_on_write_property_enabled(value))
+fn collect_statistics_on_write(
+    overrides: &novarocks_connector_api::connector::read_stack::ConnectorCatalogSession,
+    default: bool,
+) -> Result<bool, ConnectorError> {
+    use novarocks_connector_api::connector::read_stack::SessionPropertyValue;
+    match overrides
+        .get(crate::catalog_config::COLLECT_EXTENDED_STATISTICS_ON_WRITE_SESSION_PROPERTY)
+    {
+        None => Ok(default),
+        Some(SessionPropertyValue::Boolean(value)) => Ok(*value),
+        Some(_) => Err(invalid(
+            "Admitted collect_extended_statistics_on_write must be a boolean",
+        )),
+    }
 }
 
 fn write_statistics_contract(
@@ -3317,8 +3326,8 @@ pub(crate) fn equality_delete_recipe(
                     field.name()
                 )));
             }
-            crate::commit::frozen_write::validate_writer_type(&iceberg_field.field_type).map_err(
-                |message| {
+            crate::commit::frozen_write::validate_equality_key_type(&iceberg_field.field_type)
+                .map_err(|message| {
                     ConnectorError::new(
                         ConnectorErrorKind::Unsupported,
                         format!(
@@ -3326,8 +3335,7 @@ pub(crate) fn equality_delete_recipe(
                             iceberg_field.name
                         ),
                     )
-                },
-            )?;
+                })?;
             projected.push(iceberg_field.clone());
             IcebergEqualityDeleteColumnFacts::try_new(field.name().to_string(), iceberg_field.id)
         })
@@ -5618,7 +5626,7 @@ mod terminal_finalization_tests {
 mod variant_statistics_tests {
     use super::*;
     #[test]
-    fn variant_bounds_explain_unsupported_writer_statistics() {
+    fn variant_bounds_reject_non_primitive_statistics() {
         let schema:crate::iceberg::spec::Schema=serde_json::from_value(serde_json::json!({"type":"struct","schema-id":42,"fields":[{"id":1,"name":"v","required":false,"type":"variant"}]})).unwrap();
         let metadata = crate::iceberg::spec::TableMetadataBuilder::new(
             schema,
@@ -5634,7 +5642,7 @@ mod variant_statistics_tests {
         .metadata;
         let error = decode_bounds(&BTreeMap::from([(1, vec![0])]), &metadata).unwrap_err();
         assert!(error.message().contains("Variant statistics"));
-        assert!(error.message().contains("Variant writes are unsupported"));
+        assert!(error.message().contains("primitive bounds"));
     }
 }
 
@@ -5668,6 +5676,14 @@ impl IcebergWriteSessionControl {
             handle,
             targets,
             Some(&statistics_metadata),
+            collect_statistics_on_write(
+                &request.catalog_session,
+                self.runtime
+                    .control_state()
+                    .configuration()
+                    .session
+                    .collect_extended_statistics_on_write,
+            )?,
             Some(&request.context),
         )
     }
