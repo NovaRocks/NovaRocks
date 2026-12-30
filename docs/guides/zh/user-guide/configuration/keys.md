@@ -27,6 +27,7 @@
 | [`hive.metastore.glue.max-error-retries`](connector-keys.md#hivemetastoregluemax-error-retries) | coordinator | supported |
 | [`hive.metastore.glue.pin-client-to-current-region`](connector-keys.md#hivemetastoregluepin-client-to-current-region) | coordinator | supported |
 | [`hive.metastore.glue.region`](connector-keys.md#hivemetastoreglueregion) | coordinator | supported |
+| [`hive.metastore.glue.skip-archive`](connector-keys.md#hivemetastoreglueskip-archive) | coordinator | supported |
 | [`hive.metastore.glue.sts.endpoint`](connector-keys.md#hivemetastoregluestsendpoint) | coordinator | supported |
 | [`hive.metastore.glue.sts.region`](connector-keys.md#hivemetastoregluestsregion) | coordinator | supported |
 | [`hive.metastore.glue.use-web-identity-token-credentials-provider`](connector-keys.md#hivemetastoreglueuse-web-identity-token-credentials-provider) | coordinator | supported |

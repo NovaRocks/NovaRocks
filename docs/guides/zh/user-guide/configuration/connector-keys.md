@@ -213,6 +213,12 @@ FE 访问 Glue 的静态访问密钥 ID，与 `hive.metastore.glue.aws-secret-ke
 
 Glue 请求的尝试次数上限，计入首次请求。默认 `10`。配置解析接受零，但创建客户端时要求正整数。
 
+### `hive.metastore.glue.skip-archive`
+
+<!-- doc:config catalog/*.properties -->
+
+默认 `true`。设为 `false` 时，FE 更新表时会请求 Glue 归档旧版本。此设置不影响 [Iceberg 元数据历史](../connectors/iceberg/table-properties.md#max_previous_versions)。
+
 ### `hive.metastore.glue.default-warehouse-dir`
 
 <!-- doc:config catalog/*.properties -->
