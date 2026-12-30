@@ -21,7 +21,7 @@ mod server;
 mod settings;
 pub use request::QueryTextLimit;
 pub use server::TrinoService;
-pub use settings::TrinoServiceSettings;
+pub use settings::{QueryInfoPage, TrinoServiceSettings};
 
 mod body;
 mod columns;

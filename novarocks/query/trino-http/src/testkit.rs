@@ -151,6 +151,7 @@ impl RegisteredStream {
             Arc::new(factory),
             control.clone(),
             Duration::from_secs(60),
+            crate::QueryInfoPage::Details,
         );
         let mut headers = axum::http::HeaderMap::new();
         headers.insert("x-trino-user", axum::http::HeaderValue::from_static("root"));

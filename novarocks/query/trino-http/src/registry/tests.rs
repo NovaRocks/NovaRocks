@@ -1412,6 +1412,7 @@ async fn drain_cut_retires_both_deliveries_before_either_driver_is_released() {
             .clone()
             .with_reclaimer(observer.clone()),
         fixture.idle_timeout,
+        crate::QueryInfoPage::Details,
     );
     let release = Arc::new(Barrier::new(3));
     let mut pending = Vec::new();

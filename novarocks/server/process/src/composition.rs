@@ -756,6 +756,11 @@ pub(crate) fn compose_coordinator_role_config(
     let trino_service = novarocks_trino_http::TrinoServiceSettings {
         client_timeout: trino_settings.client_timeout,
         query_max_length: trino_settings.query_max_length,
+        info_page: if http.web_ui.is_some() {
+            novarocks_trino_http::QueryInfoPage::WebUi
+        } else {
+            novarocks_trino_http::QueryInfoPage::Details
+        },
     };
     #[cfg(novarocks_dev_controls)]
     let test_slots = crate::connector_test_slots::ConnectorTestSlots::default();

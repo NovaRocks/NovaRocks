@@ -313,32 +313,68 @@ fn same_config_pair_has_cross_process_and_all_in_one_listener_parity_without_sta
         .expect("release successful supervisor smoke output");
 }
 
-/// An installed UI package alone must not open any browser entry.
+fn submit_statement(port: u16, sql: &str) -> serde_json::Value {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let timeout = Some(Duration::from_secs(10));
+    stream.set_read_timeout(timeout).unwrap();
+    let length = sql.len();
+    write!(
+        stream,
+        "POST /v1/statement HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Trino-User: viewer\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{sql}"
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let start = response.find('{').expect("a JSON page");
+    let end = response.rfind('}').expect("a JSON page");
+    serde_json::from_str(&response[start..=end]).unwrap()
+}
+
+/// The same port, configuration and binary with and without the UI files.
 #[test]
-fn installed_web_ui_files_do_not_change_the_product_listener() {
+fn installed_web_ui_files_open_the_ui_and_its_query_links() {
     let _lock = lock_server_binary_smoke();
     let mut pair = ConfigPair::new();
     let install = pair.runtime.path().canonicalize().unwrap().join("install");
-    let binary = install.join("bin/novarocks");
-    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_novarocks"), &binary).unwrap();
-    let package = install.join("web-ui");
-    for tree in ["assets", "static"] {
-        std::fs::create_dir_all(package.join(tree)).unwrap();
-    }
-    std::fs::write(package.join("index.html"), "<html>entry</html>").unwrap();
+    let binary = install_binary(&install);
+    install_web_ui(&install);
     pair.release_fe();
+    let port = pair.fe_http_port;
     for installed in [true, false] {
         if !installed {
-            std::fs::remove_dir_all(&package).unwrap();
+            std::fs::remove_dir_all(install.join("web-ui")).unwrap();
         }
         let mut coordinator = spawn_installed(&binary, "fe", pair.fe_config.path());
-        for path in ["/", "/ui", "/ui/", "/ui/auth/info", "/ui/api/query"] {
-            let response = http_request(pair.fe_http_port, "GET", path);
-            assert!(response.starts_with("HTTP/1.1 404"), "{path}: {response}");
+        for (path, open) in [
+            ("/", 303),
+            ("/ui", 303),
+            ("/ui/", 200),
+            ("/ui/auth/info", 200),
+            ("/ui/api/query", 401),
+            ("/ui/assets/missing.js", 404),
+        ] {
+            let status = if installed { open } else { 404 };
+            let response = http_request(port, "GET", path);
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {status}")),
+                "{path}: {response}"
+            );
         }
-        let info = http_request(pair.fe_http_port, "GET", "/v1/info");
+        let info = http_request(port, "GET", "/v1/info");
         assert!(info.starts_with("HTTP/1.1 200"), "{info}");
+        let page = submit_statement(port, "SELECT 1");
+        let link = if installed {
+            "/ui#/queries/"
+        } else {
+            "/v1/query/"
+        };
+        let id = page["id"].as_str().unwrap();
+        let origin = format!("http://127.0.0.1:{port}");
+        assert_eq!(page["infoUri"], format!("{origin}{link}{id}"));
+        let next = page["nextUri"].as_str().unwrap();
+        let next = next.strip_prefix(&origin).unwrap();
+        let canceled = http_request_with_user(port, "DELETE", next, Some("viewer"));
+        assert!(canceled.starts_with("HTTP/1.1 204"), "{canceled}");
         coordinator
             .interrupt_and_wait(Duration::from_secs(10))
             .unwrap();

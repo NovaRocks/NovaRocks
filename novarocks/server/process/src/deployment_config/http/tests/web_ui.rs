@@ -15,8 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The decision taken from an installation is private to role preparation.
-//! Product preparation passes no installation.
+//! What an installation and the UI keys decide during role preparation.
 
 use std::{io::ErrorKind, os::unix::fs::symlink};
 
@@ -328,30 +327,48 @@ async fn a_password_form_brings_its_sources_without_extending_sql() {
     );
 }
 
+const EVERY_KEY: [&str; 5] = [
+    "web-ui.enabled=false",
+    "web-ui.authentication.type=INSECURE",
+    "web-ui.session-timeout=1h",
+    "web-ui.shared-secret=private-key",
+    "web-ui.user=private-viewer",
+];
+
 #[test]
-fn product_preparation_ignores_the_installation_and_rejects_every_ui_key() {
+fn a_switched_off_ui_accepts_its_other_keys_without_reading_them() {
     let deployment = Deployment::installed();
-    let prepare =
-        |settings: &str| try_prepare(deployment.0.path(), ClusterRole::Coordinator, settings);
-    assert!(prepare("").unwrap().0.web_ui.is_none());
-    for setting in [
-        "web-ui.enabled=false",
-        "web-ui.preview.enabled=true",
-        "web-ui.legacy.enabled=false",
-        "web-ui.authentication.type=INSECURE",
-        "web-ui.session-timeout=1h",
-        "web-ui.shared-secret=private-key",
-        "web-ui.user=viewer",
-    ] {
-        let failure = prepare(setting).err().unwrap();
-        let key = setting.split('=').next();
-        assert_eq!(failure.source.key.as_deref(), key);
-        assert!(
-            matches!(
-                failure.kind,
-                DiagnosticKind::Unsupported(_) | DiagnosticKind::WrongBinding
-            ),
-            "{failure}"
-        );
+    let (policy, report) = deployment.prepare(&EVERY_KEY.join("\n")).unwrap();
+    assert!(policy.web_ui.is_none());
+    effective(&report, ENABLED, "false");
+    for setting in &EVERY_KEY[1..] {
+        let key = setting.split('=').next().unwrap();
+        assert_eq!(fact(&report, key).runtime, RuntimeState::AcceptedNoEffect);
+    }
+    assert!(!format!("{report:?}").contains("private-"));
+}
+
+#[test]
+fn a_worker_refuses_every_ui_key_and_no_role_knows_the_other_uis() {
+    let deployment = Deployment::installed();
+    let prepare = |role, setting: &str| {
+        let root = deployment.0.path().join("install");
+        let root = (role == ClusterRole::Coordinator).then_some(root.as_path());
+        try_prepare_with_web_ui(deployment.0.path(), role, setting, root)
+    };
+    let (policy, _) = prepare(ClusterRole::Worker, "").unwrap();
+    assert!(policy.web_ui.is_none());
+    for setting in EVERY_KEY {
+        let failure = prepare(ClusterRole::Worker, setting).err().unwrap();
+        assert_eq!(failure.source.key.as_deref(), setting.split('=').next());
+        assert_eq!(failure.kind, DiagnosticKind::WrongBinding);
+        assert!(!failure.to_string().contains("private-"));
+    }
+    for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
+        for setting in ["web-ui.preview.enabled=true", "web-ui.legacy.enabled=false"] {
+            let failure = prepare(role, setting).err().unwrap();
+            assert_eq!(failure.source.key.as_deref(), setting.split('=').next());
+            assert!(matches!(failure.kind, DiagnosticKind::Unsupported(_)));
+        }
     }
 }

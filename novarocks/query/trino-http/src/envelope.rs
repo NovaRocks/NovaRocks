@@ -47,14 +47,14 @@ pub(crate) struct PageUris {
 }
 
 impl PageUris {
-    pub(crate) fn info(base: &str, id: &str) -> Bytes {
-        encoded_uri(format!("{base}/v1/query/{id}"))
+    pub(crate) fn info(page: crate::QueryInfoPage, base: &str, id: &str) -> Bytes {
+        encoded_uri(page.uri(base, id))
     }
 
-    pub(crate) fn new(base: &str, id: &str) -> Self {
+    pub(crate) fn new(page: crate::QueryInfoPage, base: &str, id: &str) -> Self {
         let mut slug_key = [0; 16];
         rand::rngs::OsRng.fill_bytes(&mut slug_key);
-        let info = Self::info(base, id);
+        let info = Self::info(page, base, id);
         let mut next_prefix = encoded_uri(format!("{base}/v1/statement/executing/{id}/"));
         // Append the fixed-width hexadecimal slug, separator and decimal token
         // just before the closing quote. The logical wire budget includes it.

@@ -66,6 +66,7 @@ pub(crate) struct TrinoQueryRegistry {
     control: QueryControlService,
     pub(crate) draining: AtomicBool,
     timeout: Duration,
+    info_page: crate::QueryInfoPage,
     result_requests_closed: AtomicBool,
     pub(crate) failure: std::sync::OnceLock<String>,
     pub(crate) observation: crate::observation::TrinoProtocolObservation,
@@ -76,6 +77,7 @@ impl TrinoQueryRegistry {
         sessions: Arc<dyn QuerySessionFactory>,
         control: QueryControlService,
         timeout: Duration,
+        info_page: crate::QueryInfoPage,
     ) -> Arc<Self> {
         Arc::new(Self {
             runtime,
@@ -84,6 +86,7 @@ impl TrinoQueryRegistry {
             control,
             draining: AtomicBool::new(false),
             timeout,
+            info_page,
             result_requests_closed: AtomicBool::new(false),
             failure: Default::default(),
             observation: crate::observation::TrinoProtocolObservation::new()
@@ -114,7 +117,7 @@ impl TrinoQueryRegistry {
     pub(crate) fn denied(&self, base: &str) -> Arc<QueryResultsResponse> {
         let id = self.control.mint_client_query_id();
         let error = query_error_for_query(id.as_str(), TrinoErrorSource::ImpersonationDenied);
-        let info = PageUris::info(base, id.as_str());
+        let info = PageUris::info(self.info_page, base, id.as_str());
         let mut rejected = envelope(id.as_str(), &info, None, "FAILED", Some(&error), None);
         rejected
             .stats
@@ -134,7 +137,7 @@ impl TrinoQueryRegistry {
         base: String,
     ) -> Arc<QueryResultsResponse> {
         let id = self.control.mint_client_query_id();
-        let uris = PageUris::new(&base, id.as_str());
+        let uris = PageUris::new(self.info_page, &base, id.as_str());
         let (command, _) = watch::channel(None);
         let mut entries = self.entries.lock().expect("query registry");
         let (registration, rejection) = if self.draining.load(Ordering::Acquire) {

@@ -603,6 +603,7 @@ fn with_reclaimer() -> (Fixture, Arc<Observer>) {
         Arc::new(Factory(f.state.clone())),
         f.state.control.clone().with_reclaimer(observer.clone()),
         f.idle_timeout,
+        crate::QueryInfoPage::Details,
     );
     (f, observer)
 }
