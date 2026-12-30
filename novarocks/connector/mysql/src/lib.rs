@@ -27,6 +27,7 @@ mod read;
 pub use read::{codec::ReadCompiler, read_io_geometry};
 pub mod metadata;
 mod names;
+mod native;
 pub mod role;
 pub use dialect::{Bind, Conversion, Mapping, MySql, NativeType};
 pub use novarocks_relational::{

@@ -27,7 +27,9 @@ use crate::delete_file::{
     IcebergFileFormat as PhysicalDeleteFormat,
 };
 use crate::delete_semantics::*;
-use crate::file_reader::equality_delete::{EqualityColumnBinding, visit_bound_equality_batches};
+use crate::file_reader::equality_delete::{
+    DeleteReadOptions, EqualityColumnBinding, visit_bound_equality_batches,
+};
 use crate::file_reader::map_file_error;
 use crate::iceberg::spec::{PartitionSpec, Schema};
 use crate::position_delete::load_position_deletes_async_with_metrics;
@@ -321,7 +323,7 @@ impl DeleteManager {
             schema,
             bindings,
             mode,
-            crate::file_reader::default_reader_sizing(),
+            crate::file_reader::default_reader_sizing().into(),
             &self.context,
             None,
         )
@@ -334,7 +336,7 @@ impl DeleteManager {
         schema: &Schema,
         bindings: &DeleteDomainBindings,
         mode: DeleteEvaluationMode,
-        sizing: novarocks_fs::ReaderSizing,
+        read_options: DeleteReadOptions,
         demand: &FileReadContext,
         verified: Option<VerifiedDeletes>,
     ) -> Result<SplitDeleteFilter, ConnectorError> {
@@ -342,7 +344,7 @@ impl DeleteManager {
         tokio::select! {
             biased;
             error = stop.ended() => Err(map_file_error(error)),
-            result = self.prepare_filter(split, schema, bindings, mode, sizing, demand, verified) => result,
+            result = self.prepare_filter(split, schema, bindings, mode, read_options, demand, verified) => result,
         }
     }
 
@@ -352,7 +354,7 @@ impl DeleteManager {
         schema: &Schema,
         bindings: &DeleteDomainBindings,
         mode: DeleteEvaluationMode,
-        sizing: novarocks_fs::ReaderSizing,
+        read_options: DeleteReadOptions,
         demand: &FileReadContext,
         verified: Option<VerifiedDeletes>,
     ) -> Result<SplitDeleteFilter, ConnectorError> {
@@ -361,7 +363,7 @@ impl DeleteManager {
             Some(plan) => plan,
             None => VerifiedDeletes::prepare(split, schema, bindings, &mode, Some(demand)).await?,
         };
-        let mut loaded = self.load_sides(split, sides, sizing, demand).await?;
+        let mut loaded = self.load_sides(split, sides, read_options, demand).await?;
         demand.check_active().map_err(map_file_error)?;
         let verdict = match mode {
             DeleteEvaluationMode::ExcludeDeleted => FilterVerdict::Exclude(loaded.remove(0)),
@@ -492,8 +494,8 @@ impl BoundDomain {
         if let Some(group) = self.groups.get(&canonical) {
             return Ok(group.clone());
         }
-        let group = EqualityFieldGroup::bind(&canonical, &self.schema)
-            .map_err(|e| corrupt(e.to_string()))?;
+        let group =
+            crate::schema_capability::bind_external_equality_group(&canonical, &self.schema, None)?;
         self.groups.insert(canonical, group.clone());
         Ok(group)
     }

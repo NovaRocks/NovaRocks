@@ -639,35 +639,23 @@ fn only_actual_table_absence_enters_the_same_generation_view_capability() {
         assert_eq!(source_kind(error), kind);
         assert_eq!(resolver.counts.view_prepare.load(Ordering::Relaxed), 0);
     }
-    for (exists, expected) in [
-        (true, CatalogRelationMissingKind::Table),
-        (false, CatalogRelationMissingKind::Schema),
-    ] {
-        let resolver = fixture(Some(absent()), None);
-        *resolver.counts.namespace_result.lock().unwrap() = Some(Ok(exists));
-        assert!(matches!(
-            load_relation(&resolver, context(), &need("SELECT x FROM ice.db.orders")),
-            Err(CatalogResolutionError::Missing { kind, .. }) if kind == expected
-        ));
-        assert_eq!(resolver.counts.acquired.load(Ordering::Relaxed), 1);
-        assert_eq!(
-            resolver.counts.events.lock().unwrap().as_slice(),
-            &["table-prepare", "namespace"]
-        );
-    }
-    let resolver = fixture(Some(absent()), Some(Some(absent())));
-    *resolver.counts.namespace_result.lock().unwrap() = Some(Ok(true));
-    assert!(matches!(
-        load_relation(&resolver, context(), &need("SELECT x FROM ice.db.orders")),
-        Err(CatalogResolutionError::Missing {
-            kind: CatalogRelationMissingKind::Table,
-            ..
-        })
-    ));
 }
 
 #[tokio::test]
 async fn ordinary_missing_relations_probe_namespace_after_table_and_view() {
+    assert_namespace_probe(
+        Some(Some(absent())),
+        &["table-prepare", "view-prepare", "namespace"],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn ordinary_missing_relations_probe_namespace_without_view_metadata() {
+    assert_namespace_probe(None, &["table-prepare", "namespace"]).await;
+}
+
+async fn assert_namespace_probe(view: Option<Option<ConnectorError>>, expected_events: &[&str]) {
     use novarocks_failure_types::FailureProjection;
     let request = need("SELECT * FROM ice.db.orders");
     for namespace in [
@@ -684,7 +672,7 @@ async fn ordinary_missing_relations_probe_namespace_after_table_and_view() {
         Err(ConnectorError::observed_cancellation("original cancelled")),
         Err(ConnectorError::observed_deadline("original deadline")),
     ] {
-        let resolver = fixture(Some(absent()), Some(Some(absent())));
+        let resolver = fixture(Some(absent()), view.clone());
         *resolver.counts.namespace_result.lock().unwrap() = Some(namespace.clone());
         let result = load_relation_async(&resolver, context(), &request).await;
         let Err(error) = result else {
@@ -711,7 +699,7 @@ async fn ordinary_missing_relations_probe_namespace_after_table_and_view() {
         assert_eq!(resolver.counts.acquired.load(Ordering::Relaxed), 1);
         assert_eq!(
             resolver.counts.events.lock().unwrap().as_slice(),
-            &["table-prepare", "view-prepare", "namespace"]
+            expected_events
         );
     }
 }

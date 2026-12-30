@@ -214,7 +214,6 @@ pub fn preparation_plan(
         Prep::RenameSchema(_) => local(CreateDatabase),
         Prep::CreateTable(_) => local(CreateTable),
         Prep::CreateTableAsSelect(_) => CommandPlan::write(CreateTable),
-        Prep::RenameTable(_) => local(CreateTable),
         Prep::AddColumn(_) => local(AddColumn),
         Prep::RenameColumn(_) => local(RenameColumn),
         Prep::DropColumn(_) => local(DropColumn),
@@ -281,7 +280,7 @@ pub fn preparation_plan(
             }
         }
         Prep::Call(_) => CommandPlan::local(Call, UndeterminedCall),
-        Prep::KillQuery(_) => CommandPlan::local(Call, Empty),
+        Prep::CatalogCall(_) | Prep::KillQuery(_) => local(Call),
         Prep::SetViewAuthorization(_) => local(SetViewAuthorization),
         Prep::SetMaterializedViewAuthorization(_) => local(SetMaterializedViewAuthorization),
         Prep::CreateView(_) => local(CreateView),
@@ -335,6 +334,7 @@ pub fn product_plan(command: &ProductSqlCommand) -> Result<CommandPlan, QuerySer
                 CatalogSqlCommand::DropCatalog { .. } => CommandPlan::local(DropCatalog, Empty),
                 CatalogSqlCommand::DropDatabase { .. } => CommandPlan::local(DropDatabase, Empty),
                 CatalogSqlCommand::DropTable { .. } => CommandPlan::local(DropTable, Empty),
+                CatalogSqlCommand::RenameTable { .. } => CommandPlan::local(RenameTable, Empty),
                 CatalogSqlCommand::TruncateTable { .. } => CommandPlan::local(TruncateTable, Empty),
                 CatalogSqlCommand::ShowCreateTable { .. } => {
                     CommandPlan::local(ShowCreateTable, ResultSet)

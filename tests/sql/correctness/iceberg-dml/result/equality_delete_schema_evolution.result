@@ -9,7 +9,45 @@ snapshot_count_after_equality_delete
 2
 
 -- query 7
--- types	integer	double
+-- types	integer	bigint
 id	total_amount
+1	10
+3	30
+
+-- query 9
+-- types	integer	real
+id	amount
 1	10.5
+2	20.25
+3	30.75
+
+-- query 12
+-- types	bigint	boolean	bigint
+snapshots	unchanged	delete_files
+1	true	0
+
+-- query 13
+-- types	integer	real
+id	amount
+1	10.5
+2	20.25
+3	30.75
+
+-- query 15
+-- types	integer	double
+id	amount
+1	10.5
+2	20.25
+3	30.75
+
+-- query 17
+-- types	bigint	boolean	bigint
+snapshots	unchanged	delete_files
+1	true	0
+
+-- query 18
+-- types	integer	double
+id	amount
+1	10.5
+2	20.25
 3	30.75

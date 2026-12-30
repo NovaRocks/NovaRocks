@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! SQL completion of the Iceberg file-event relation.
+//! SQL completion of catalog table functions.
 
 use std::sync::Arc;
 
@@ -48,20 +48,20 @@ pub(super) const PARAMETERS: [&str; 4] = [
     "END_SNAPSHOT_ID",
 ];
 
-pub(crate) fn is_table_changes(name: &ast::ObjectName) -> bool {
+pub(crate) fn is_catalog_function(name: &ast::ObjectName) -> bool {
     let parts = &name.parts;
     matches!(parts.len(), 2 | 3)
         && parts[parts.len() - 2].value.eq_ignore_ascii_case("system")
-        && parts[parts.len() - 1]
-            .value
-            .eq_ignore_ascii_case("table_changes")
+        && ["table_changes", "query"]
+            .iter()
+            .any(|n| parts[parts.len() - 1].value.eq_ignore_ascii_case(n))
 }
 
 pub(super) fn catalog_candidate(
     name: &ast::ObjectName,
     current_catalog: Option<&str>,
 ) -> Option<CatalogName> {
-    let catalog = if is_table_changes(name) {
+    let catalog = if is_catalog_function(name) {
         match name.parts.as_slice() {
             [catalog, _, _] => Some(catalog.value.as_str()),
             _ => current_catalog,
@@ -109,13 +109,20 @@ impl PartialEq for TableChangesNeed {
 struct TableChangesCall {
     id: CompileNeedId,
     invocation: TableChangesInvocation,
-    prepared: [PreparedRequiredConstant; 4],
+    prepared: PreparedCall,
+}
+enum PreparedCall {
+    Query(Box<PreparedRequiredConstant>),
+    Changes(Box<[PreparedRequiredConstant; 4]>),
 }
 
 /// Immutable SQL occurrence retained across topology replanning.
 #[derive(Clone, Eq, PartialEq)]
 pub struct TableChangesInvocation {
-    pub(crate) subject: super::CheckSubject,
+    // A refresh can have an explicit access snapshot while still using the
+    // statement reader for the catalog. Delegation belongs to access checks.
+    catalog_subject: super::CheckSubject,
+    context: super::CheckContext,
     catalog: LocalConnectorBindingKey,
     syntax: Arc<ast::TableFunctionInvocation>,
     stored_view: Option<TableIdentity>,
@@ -123,7 +130,7 @@ pub struct TableChangesInvocation {
 
 impl TableChangesInvocation {
     pub const fn subject(&self) -> &super::CheckSubject {
-        &self.subject
+        &self.catalog_subject
     }
 
     pub fn stored_view(&self) -> Option<&TableIdentity> {
@@ -144,9 +151,9 @@ impl TableChangesNeed {
         self.call.id
     }
 
-    /// A stored invocation is authorized in expansion order after analysis.
+    /// Stored change windows are authorized in expansion order after analysis.
     pub fn requires_early_authorization(&self) -> bool {
-        self.invocation().stored_view().is_none()
+        self.is_query() || self.invocation().stored_view().is_none()
     }
 
     pub fn catalog_binding(&self) -> &LocalConnectorBindingKey {
@@ -157,8 +164,42 @@ impl TableChangesNeed {
         self.call.invocation.syntax.span
     }
 
-    pub fn arguments(&self) -> &[PreparedRequiredConstant; 4] {
-        &self.call.prepared
+    pub fn is_query(&self) -> bool {
+        matches!(self.call.prepared, PreparedCall::Query(_))
+    }
+
+    pub fn query_access(&self) -> super::AccessRecord {
+        super::AccessRecord {
+            context: self.invocation().context.clone(),
+            span: self.span(),
+            target: super::AccessTarget::Function {
+                catalog: self.catalog_binding().catalog_name.as_str().into(),
+                schema: "system".into(),
+                function: "query".into(),
+            },
+        }
+    }
+
+    pub fn query_text(&self, value: ConstantValue) -> Result<String, SqlCompileError> {
+        Ok(value
+            .try_utf8()?
+            .ok_or_else(|| {
+                AnalyzeError::invalid_function_argument(
+                    "Table function query argument QUERY must not be NULL",
+                    self.span(),
+                )
+            })?
+            .to_owned())
+    }
+    pub fn not_registered(&self) -> SqlCompileError {
+        function_not_found(&self.invocation().syntax.name).into()
+    }
+
+    pub fn arguments(&self) -> &[PreparedRequiredConstant] {
+        match &self.call.prepared {
+            PreparedCall::Query(sql) => std::slice::from_ref(sql.as_ref()),
+            PreparedCall::Changes(args) => args.as_ref(),
+        }
     }
 
     pub fn invocation(&self) -> &TableChangesInvocation {
@@ -238,7 +279,7 @@ pub(super) fn validate_descriptions(
             .all(|(need, fact)| fact.matches(need))
     {
         return Err(SqlCompileError::InvalidRequest(
-            "table_changes descriptions differ from their original invocations".into(),
+            "Table function descriptions differ from their original invocations".into(),
         ));
     }
     Ok(())
@@ -256,7 +297,48 @@ impl TableChangesFact {
                 "table_changes fact changed catalog".into(),
             ));
         }
-        let relation = &selectors.relation;
+        Self::create(
+            need,
+            &selectors.relation,
+            binding,
+            columns,
+            SqlScanKind::TableChanges {
+                occurrence: need.span(),
+                start_snapshot_id: selectors.start_snapshot_id,
+                end_snapshot_id: selectors.end_snapshot_id,
+            },
+        )
+    }
+
+    pub fn query(
+        need: &TableChangesNeed,
+        binding: SqlTableBindingId,
+        columns: Vec<ColumnDef>,
+        row_count: Option<Arc<str>>,
+    ) -> Result<Self, SqlCompileError> {
+        let mut result = Self::create(
+            need,
+            &TableIdentity {
+                catalog: need.catalog_binding().catalog_name.as_str().into(),
+                namespace: "system".into(),
+                table: "query".into(),
+            },
+            binding,
+            columns,
+            SqlScanKind::TableFunction,
+        )?;
+        let ScanSource::Sql(source) = &mut result.table.planner.source;
+        source.row_count_column = row_count;
+        Ok(result)
+    }
+
+    fn create(
+        need: &TableChangesNeed,
+        relation: &TableIdentity,
+        binding: SqlTableBindingId,
+        columns: Vec<ColumnDef>,
+        kind: SqlScanKind,
+    ) -> Result<Self, SqlCompileError> {
         let table = ResolvedAnalyzerTable::from_planner(
             Some(&relation.catalog),
             &relation.namespace,
@@ -271,11 +353,7 @@ impl TableChangesFact {
                         namespace: relation.namespace.clone(),
                         table: relation.table.clone(),
                     },
-                    SqlScanKind::TableChanges {
-                        occurrence: need.span(),
-                        start_snapshot_id: selectors.start_snapshot_id,
-                        end_snapshot_id: selectors.end_snapshot_id,
-                    },
+                    kind,
                 )),
             },
         );
@@ -312,20 +390,23 @@ impl TableChangesFact {
         invocation: &ast::TableFunctionInvocation,
         catalog: &CatalogName,
         stored_view: Option<&TableIdentity>,
-        subject: &super::CheckSubject,
+        context: &super::CheckContext,
+        catalog_subject: &super::CheckSubject,
     ) -> Option<ResolvedAnalyzerTable> {
         let original = self.need.invocation();
         (original.syntax.as_ref() == invocation
             && &original.catalog.catalog_name == catalog
             && original.stored_view() == stored_view
-            && &original.subject == subject)
+            && &original.context == context
+            && original.subject() == catalog_subject)
             .then(|| self.table.clone())
     }
 }
 
-fn bind_arguments(
-    invocation: &ast::TableFunctionInvocation,
-) -> Result<[&ast::Expr; 4], AnalyzeError> {
+fn bind_arguments<'a, const N: usize>(
+    invocation: &'a ast::TableFunctionInvocation,
+    parameters: [&str; N],
+) -> Result<[&'a ast::Expr; N], AnalyzeError> {
     if !invocation.copartitioning.is_empty() {
         return Err(AnalyzeError::unsupported_expression(
             "table function copartitioning is not supported",
@@ -343,7 +424,7 @@ fn bind_arguments(
             invocation.span,
         ));
     }
-    let mut args = [None; 4];
+    let mut args = [None; N];
     for (pos, arg) in invocation.arguments.iter().enumerate() {
         let slot = if let Some(name) = &arg.name {
             let canonical = if name.quoted {
@@ -351,7 +432,7 @@ fn bind_arguments(
             } else {
                 name.value.to_ascii_uppercase()
             };
-            PARAMETERS
+            parameters
                 .iter()
                 .position(|p| *p == canonical)
                 .ok_or_else(|| {
@@ -360,30 +441,30 @@ fn bind_arguments(
                         name.span,
                     )
                 })?
-        } else if pos < PARAMETERS.len() {
+        } else if pos < parameters.len() {
             pos
         } else {
             return Err(AnalyzeError::invalid_argument(
-                "Too many arguments for table_changes",
+                "Too many arguments for table function",
                 invocation.span,
             ));
         };
         let ast::TableFunctionArgumentValue::Expression(expr) = &arg.value else {
             return Err(AnalyzeError::unsupported_expression(
-                "table_changes arguments must be scalar",
+                "table function arguments must be scalar",
                 arg.span,
             ));
         };
         if args[slot].replace(expr).is_some() {
             return Err(AnalyzeError::invalid_function_argument(
-                format!("Duplicate argument: {}", PARAMETERS[slot]),
+                format!("Duplicate argument: {}", parameters[slot]),
                 arg.span,
             ));
         }
     }
     if let Some(slot) = args.iter().position(Option::is_none) {
         return Err(AnalyzeError::missing_argument(
-            format!("Missing required argument: {}", PARAMETERS[slot]),
+            format!("Missing required argument: {}", parameters[slot]),
             invocation.span,
         ));
     }
@@ -391,15 +472,8 @@ fn bind_arguments(
 }
 
 pub(super) enum CallSource<'a> {
-    Query(&'a ast::Query),
-    Policy(&'a ast::Expr, &'a TableIdentity, &'a super::CheckSubject),
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct StoredCallContext<'a> {
-    pub view: &'a crate::catalog::SqlViewDefinition,
-    pub argument_subject: &'a super::CheckSubject,
-    pub catalog_subject: &'a super::CheckSubject,
+    Query(&'a ast::Query, &'a super::CheckContext, &'a super::CheckSubject),
+    Policy(&'a ast::Expr, &'a TableIdentity, &'a super::CheckContext, &'a super::CheckSubject),
 }
 
 pub(super) fn prepare_calls(
@@ -407,7 +481,7 @@ pub(super) fn prepare_calls(
     current_catalog: Option<&str>,
     current_database: &str,
     parameters: Option<&SqlPreparedParameters>,
-    view: Option<StoredCallContext<'_>>,
+    view: Option<&crate::catalog::SqlViewDefinition>,
     input: &TableChangesPlanningInput<'_>,
     first_id: u32,
 ) -> Result<Box<[TableChangesNeed]>, SqlCompileError> {
@@ -416,7 +490,8 @@ pub(super) fn prepare_calls(
         current_database: &'a str,
         parameters: Option<&'a SqlPreparedParameters>,
         stored_view: Option<&'a TableIdentity>,
-        subject: super::CheckSubject,
+        context: super::CheckContext,
+        catalog_subject: super::CheckSubject,
         semantics: &'a crate::sql_mode::SqlSemanticSettings,
         input: &'a TableChangesPlanningInput<'a>,
         next_id: u32,
@@ -437,7 +512,12 @@ pub(super) fn prepare_calls(
             else {
                 return Err(function_not_found(&invocation.name).into());
             };
-            if connector.as_str() != "iceberg" {
+            let query = invocation
+                .name
+                .parts
+                .last()
+                .is_some_and(|part| part.value.eq_ignore_ascii_case("query"));
+            if !query && connector.as_str() != "iceberg" {
                 return Err(function_not_found(&invocation.name).into());
             }
             if self.needs.iter().any(|need| {
@@ -445,14 +525,14 @@ pub(super) fn prepare_calls(
             }) {
                 return Ok(());
             }
-            let [schema, table, start, end] = bind_arguments(invocation)?;
+
             let prepare = |expr, target| {
                 if let Some(parameters) = self.parameters
                     && parameters.is_description()
                     && let Some(span) = parameters.first_in_expression(expr)
                 {
                     return Err(AnalyzeError::unsupported_query_shape(
-                        "DESCRIBE requires bound table_changes arguments",
+                        "DESCRIBE requires bound table function arguments",
                         span,
                     )
                     .into());
@@ -477,21 +557,28 @@ pub(super) fn prepare_calls(
                     },
                 )
             };
-            let prepared = [
-                prepare(schema, RequiredConstantTarget::Varchar)?,
-                prepare(table, RequiredConstantTarget::Varchar)?,
-                prepare(start, RequiredConstantTarget::Bigint)?,
-                prepare(end, RequiredConstantTarget::Bigint)?,
-            ];
+            let prepared = if query {
+                let [sql] = bind_arguments(invocation, ["QUERY"])?;
+                PreparedCall::Query(Box::new(prepare(sql, RequiredConstantTarget::Varchar)?))
+            } else {
+                let [schema, table, start, end] = bind_arguments(invocation, PARAMETERS)?;
+                PreparedCall::Changes(Box::new([
+                    prepare(schema, RequiredConstantTarget::Varchar)?,
+                    prepare(table, RequiredConstantTarget::Varchar)?,
+                    prepare(start, RequiredConstantTarget::Bigint)?,
+                    prepare(end, RequiredConstantTarget::Bigint)?,
+                ]))
+            };
             let id = CompileNeedId::new(self.next_id);
             self.next_id = self.next_id.checked_add(1).ok_or_else(|| {
-                SqlCompileError::InvalidRequest("table_changes need identity overflow".into())
+                SqlCompileError::InvalidRequest("Table function need identity overflow".into())
             })?;
             self.needs.push(TableChangesNeed {
                 call: Arc::new(TableChangesCall {
                     id,
                     invocation: TableChangesInvocation {
-                        subject: self.subject.clone(),
+                        catalog_subject: self.catalog_subject.clone(),
+                        context: self.context.clone(),
                         catalog: binding.clone(),
                         syntax: Arc::new(invocation.clone()),
                         stored_view: self.stored_view.cloned(),
@@ -508,7 +595,7 @@ pub(super) fn prepare_calls(
                 return;
             }
             if let ast::Relation::TableFunction(invocation) = relation
-                && is_table_changes(&invocation.name)
+                && is_catalog_function(&invocation.name)
             {
                 self.error = self.record(invocation).err();
                 return;
@@ -516,23 +603,22 @@ pub(super) fn prepare_calls(
             ast::walk_relation(self, relation);
         }
     }
-    let settings = view.map(|v| {
-        v.argument_subject
-            .argument_settings(v.view, input.semantics)
-    });
-    let (stored_view, subject) = match &source {
-        CallSource::Query(_) => (
-            view.map(|v| &v.view.identity),
-            view.map(|v| v.catalog_subject.clone()).unwrap_or_default(),
+    let (stored_view, context, catalog_subject) = match &source {
+        CallSource::Query(_, context, reader) => (
+            view.map(|definition| &definition.identity),
+            (*context).clone(),
+            (*reader).clone(),
         ),
-        CallSource::Policy(_, relation, subject) => (Some(*relation), (*subject).clone()),
+        CallSource::Policy(_, relation, context, reader) => (Some(*relation), (*context).clone(), (*reader).clone()),
     };
+    let settings = view.map(|definition| context.subject.argument_settings(definition, input.semantics));
     let mut discovery = Discovery {
         current_catalog,
         current_database,
         parameters,
         stored_view,
-        subject,
+        context,
+        catalog_subject,
         semantics: settings.as_ref().unwrap_or(input.semantics),
         input,
         next_id: first_id,
@@ -540,7 +626,7 @@ pub(super) fn prepare_calls(
         error: None,
     };
     match source {
-        CallSource::Query(query) => discovery.visit_query(query),
+        CallSource::Query(query, ..) => discovery.visit_query(query),
         CallSource::Policy(expr, ..) => discovery.visit_expr(expr),
     }
     match discovery.error {

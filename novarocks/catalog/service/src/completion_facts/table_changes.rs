@@ -71,6 +71,10 @@ impl<V: CatalogViews> TableChangesFactPort for CoordinatorTableChangesFacts<V> {
         let mut facts = Vec::with_capacity(needs.len());
         let access = statement_access(&self.owners, &self.scope)?;
         for need in needs {
+            if need.is_query() {
+                facts.push(self.describe_query(cpu, need, &access).await?);
+                continue;
+            }
             let fact = authorize_description(
                 need.requires_early_authorization(),
                 self.scope.access.connector_context().stop(),
@@ -123,6 +127,133 @@ async fn authorize_description<T>(
 }
 
 impl<V: CatalogViews> CoordinatorTableChangesFacts<V> {
+    async fn describe_query(
+        &self,
+        cpu: &CoordinatorPlanningCpuSource,
+        need: &TableChangesNeed,
+        access: &StatementAccess,
+    ) -> Result<TableChangesFact, SqlCompileError> {
+        use novarocks_connector_api::connector::ConnectorSystemRoutine;
+        let bindings = self.scope.access.bindings();
+        let catalogs = self
+            .owners
+            .catalog_application
+            .as_deref()
+            .ok_or_else(|| need.not_registered())?;
+        let pin = bindings
+            .acquire_table_changes_pin(
+                need.catalog_binding(),
+                catalogs,
+                self.owners.connector_control.as_ref(),
+            )
+            .map_err(CatalogResolutionError::into_compile)?;
+        let control = pin.binding().metadata().clone();
+        if !control
+            .system_routines()
+            .contains(&ConnectorSystemRoutine::Query)
+        {
+            return Err(need.not_registered());
+        }
+        let context = self.scope.access.connector_context().clone();
+        check_access_record(context.stop(), access, &need.query_access()).await?;
+        let mut calls = bindings.table_queries.lock().await;
+        let catalog = &need.catalog_binding().catalog_name;
+        let key = |index| QueryTableBindingKey::query_function(catalog.as_str(), index);
+        if let Some(index) = calls.iter().position(|old| old == need.invocation()) {
+            let id = bindings
+                .known_table_changes_binding(&key(index))
+                .map_err(SqlCompileError::Compilation)?
+                .ok_or_else(|| {
+                    SqlCompileError::Compilation("Missing original table query binding".into())
+                })?;
+            let known = bindings.binding(id).map_err(SqlCompileError::Compilation)?;
+            return TableChangesFact::query(
+                need,
+                id,
+                novarocks_sql::planning::catalog::catalog_table(&known.resolved).columns,
+                known
+                    .source_metadata
+                    .as_ref()
+                    .and_then(|m| m.planning_facts.row_count_column().cloned()),
+            );
+        }
+        bindings
+            .require_catalog_observation_allowed()
+            .map_err(SqlCompileError::Compilation)?;
+        let sql = cpu
+            .table_query_text(
+                self.owners.required_constants.clone(),
+                self.scope.access.capacity().try_clone().map_err(
+                    novarocks_query::preparation::required_constant_eval::work_error_to_compile,
+                )?,
+                need.clone(),
+            )
+            .await
+            .map_err(|h| {
+                SqlCompileError::Compilation(format!("Table query argument CPU failed: {h:?}"))
+            })??;
+        let table = ConnectorTableIdentity {
+            catalog_name: catalog.clone(),
+            namespace: "system".into(),
+            table: "query".into(),
+        };
+        let prepared = control
+            .prepare_table_query(
+                ConnectorTableRequest {
+                    table: table.clone(),
+                    resolution: ConnectorTableResolution::StrictBaseTable,
+                    context: context.clone(),
+                },
+                sql,
+            )
+            .await
+            .map_err(connector_failure)?;
+        let (original, columns) = cpu
+            .evaluate_with(
+                move || {
+                    let original = schema_creation::with_schema_creation(&context, |creation| {
+                        control.create_prepared_table(prepared, creation)
+                    })
+                    .map_err(schema_creation::connector_schema_error)
+                    .map_err(connector_failure)?;
+                    if original.identity != table {
+                        return Err(SqlCompileError::Compilation(
+                            "Table query changed identity".into(),
+                        ));
+                    }
+                    let columns = original
+                        .schema()
+                        .fields()
+                        .iter()
+                        .zip(original.execution_schema().bindings())
+                        .map(|(field, ty)| {
+                            ColumnDef::from_value_type(field.name().clone(), ty.clone(), None)
+                                .map_err(|e| SqlCompileError::Compilation(e.to_string()))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok((original, columns))
+                },
+                SqlCompileError::CompilationSource,
+            )
+            .await
+            .map_err(|h| {
+                SqlCompileError::Compilation(format!("Table query description CPU failed: {h:?}"))
+            })??;
+        bindings
+            .verify_table_changes_pin(need.catalog_binding(), catalogs, &pin)
+            .map_err(CatalogResolutionError::into_compile)?;
+        let row_count = original.planning_facts.row_count_column().cloned();
+        let id = bindings
+            .resolve_or_insert_with_id(key(calls.len()), |id| {
+                let fact = TableChangesFact::query(need, id, columns.clone(), row_count.clone())
+                    .map_err(|e| e.to_string())?;
+                Ok(ChangeSource { original, pin }.binding(&fact))
+            })
+            .map_err(SqlCompileError::Compilation)?;
+        calls.push(need.invocation().clone());
+        TableChangesFact::query(need, id, columns, row_count)
+    }
+
     async fn describe_call(
         &self,
         cpu: &CoordinatorPlanningCpuSource,
@@ -359,6 +490,26 @@ pub async fn prepare_change_read<M: Default>(
 }
 
 impl ChangeSource {
+    fn binding(self, fact: &TableChangesFact) -> QueryTableBinding {
+        let Self { original, pin } = self;
+        QueryTableBinding {
+            resolved: fact.resolved().clone(),
+            statistics_pin: None,
+            admission: QueryTableBindingAdmission::Exact(pin.clone()),
+            source_metadata: Some(original.clone()),
+            scan_materialization: Some(QueryScanMaterialization {
+                table: original.table.clone(),
+                selector: ConnectorReadSelector::Current,
+                mv_partition_selection: None,
+                planning_pin: pin.clone(),
+            }),
+            mv_target_read: None,
+            write_target_admission: None,
+            frozen_cohort_read: None,
+            frozen_snapshot_materializations: Default::default(),
+            prepared_source_reads: Default::default(),
+        }
+    }
     pub fn install<M: Default>(
         self,
         bindings: &novarocks_query::preparation::bindings::BindingScope<
@@ -369,29 +520,12 @@ impl ChangeSource {
         selectors: &TableChangesSelectors,
         columns: Vec<ColumnDef>,
     ) -> Result<TableChangesFact, SqlCompileError> {
-        let Self { original, pin } = self;
         let key = QueryTableBindingKey::table_changes(selectors, need);
         let id = bindings
             .insert_for(key, need.invocation().subject(), |id| {
                 let fact = TableChangesFact::new(need, selectors, id, columns.clone())
                     .map_err(|error| error.to_string())?;
-                Ok(QueryTableBinding {
-                    resolved: fact.resolved().clone(),
-                    statistics_pin: None,
-                    admission: QueryTableBindingAdmission::Exact(pin.clone()),
-                    source_metadata: Some(original.clone()),
-                    scan_materialization: Some(QueryScanMaterialization {
-                        table: original.table.clone(),
-                        selector: ConnectorReadSelector::Current,
-                        mv_partition_selection: None,
-                        planning_pin: pin.clone(),
-                    }),
-                    mv_target_read: None,
-                    write_target_admission: None,
-                    frozen_cohort_read: None,
-                    frozen_snapshot_materializations: Default::default(),
-                    prepared_source_reads: Default::default(),
-                })
+                Ok(self.binding(&fact))
             })
             .map_err(SqlCompileError::Compilation)?;
         TableChangesFact::new(need, selectors, id, columns)

@@ -152,6 +152,7 @@ impl IcebergRoleInputs {
                 metadata_parallelism: self.value("iceberg.metadata.parallelism"),
                 planning_threads: self.value("iceberg.planning-threads"),
                 split_manager_threads: self.value("iceberg.split-manager-threads"),
+                register_table_enabled: self.value("iceberg.register-table-procedure.enabled"),
                 add_files_enabled: self.value("iceberg.add-files-procedure.enabled"),
                 refresh_snapshot_retention: self
                     .value("iceberg.materialized-views.refresh-snapshot-retention-period"),

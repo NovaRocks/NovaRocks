@@ -167,6 +167,7 @@ code-anchors:
 
 ### pipeline-execution
 
+- [ADR-0461](ADR-0461-reuse-strict-winners-for-distinct-extrema-windows.md) — 布尔与极值窗口何时可复用普通折叠及如何保留首个胜者（active）
 - [ADR-0454](ADR-0454-keep-numeric-aggregate-order-and-result-types.md) — 数值窗口如何按帧判重并保持分组、窗口和物化视图的返回类型与溢出语义（active）
 - [ADR-0453](ADR-0453-bind-statistical-arguments-before-window-deduplication.md) — 统计窗口何时转换实参、按整对判重和重建离差（active）
 - [ADR-0450](ADR-0450-install-scan-drivers-independently-of-computation.md) — 扫描组、共享在途上限与计算宽度为何分别确定（active）
@@ -212,7 +213,8 @@ code-anchors:
 - [ADR-0307](ADR-0307-memory-waits-follow-original-work-and-step-boundaries.md) — 原 Work 的内存等待如何退出作用域、定向唤醒和保留源头排空（active，部分替代 ADR-0239 的 Execution 标量出资；按步检查和结清页见 [ADR-0313](ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md)）
 - [ADR-0293](ADR-0293-partial-limits-pair-with-exclusive-demand-driven-gathers.md) — 无序 LIMIT 如何证明独占 Gather 的直接配对、在每个发送 Task 限行，并按准确需求交付尾批或撤回（active，保留独占交付、观测和撤回，生成与直接检查见 ADR-0353）
 - [ADR-0285](ADR-0285-checked-function-installations-own-execution-admission.md) — 实际受检注册怎样与应装声明对账，并让 FE 准入与 BE 准备使用同一封存（active，承接 ADR-0185 的独立安装证据；部署兼容材料按 ADR-0295；新 builtin 的登记由 [ADR-0322](ADR-0322-author-scalar-functions-through-one-registration.md) 细化）
-- [ADR-0274](ADR-0274-window-setup-precedes-tracked-batch-output.md) — 窗口调用怎样核对原重载，在需求前完成必需检查并按实际布局和预算发射（active，第 1 条无序窗口聚合的排序处理见 ADR-0364，第 2 条的投影与首发时序见 ADR-0427）
+- [ADR-0462](ADR-0462-include-retained-order-keys-in-window-distinct.md) — 窗口 DISTINCT 如何按逻辑实参和保留的函数排序键选取代表行（active，部分替代 ADR-0274 第 1 条）
+- [ADR-0274](ADR-0274-window-setup-precedes-tracked-batch-output.md) — 窗口调用怎样核对原重载，在需求前完成必需检查并按实际布局和预算发射（active，第 1 条有序窗口的去重见 ADR-0462，无序窗口聚合的排序处理见 ADR-0364，第 2 条的投影与首发时序见 ADR-0427）
 - [ADR-0278](ADR-0278-mv-maintains-visible-tuples-and-replays-verification.md) — ContentApply 按实际参与位置核对删除汇总和计划输入覆盖（active，第 6 条的同句重算由 ADR-0329 替代，跨语句重放等由 ADR-0333 替代）
 - [ADR-0286](ADR-0286-retained-cte-output-breaks-structural-waits.md) — 共享 CTE 如何按准确等待边冻结生产侧留存，并让发送和退出独立推进（active，部分替代 ADR-0002，落实 ADR-0209 的选项 6）
 - [ADR-0269](ADR-0269-cte-multicast-freezes-exact-branches.md) — 共享 CTE 为何逐分支绑定既有 stream sink，撤回、End、实际退出与共享 backing 如何分工（active）
@@ -260,6 +262,7 @@ code-anchors:
 
 ### provider-spi
 
+- [ADR-0461](ADR-0461-authorize-catalog-routines-before-remote-preparation.md) — 如何在远端预备前检查目录表函数权限，并在原语句记录过程效果（active）
 - [ADR-0460](ADR-0460-negotiate-relations-before-search-and-on-the-selected-tree.md) — 如何在逻辑改写后和选定连接树上分两轮协商关系（active）
 - [ADR-0459](ADR-0459-stream-current-mysql-reads.md) — MySQL 如何按当前表绑定枚举一个 Split 并按需交付结果（active）
 - [ADR-0458](ADR-0458-bind-mysql-metadata-per-statement.md) — 静态 MySQL 目录如何共享远端事实并逐句决定公开列（active）
@@ -376,7 +379,7 @@ code-anchors:
 - ADR-0118 — Iceberg catalog 语义为何收敛到一个 provider-private owner，并以 operation-shaped admission 取代能力表（active；SDK transaction/action 准备复用许可由 ADR-0171 部分取代，catalog owner 与 operation admission 仍有效；统一 Transaction 与 late TableCommit carrier 由 ADR-0179 替代；Hadoop 客户端由 ADR-0303 退役）
 - [ADR-0171](ADR-0171-commit-operation-model.md) — Iceberg 提交为何由不可变意图、依赖验证、attempt staging 与产物 owner 共同完成（active；部分取代 ADR-0118、ADR-0055，细化 lake publication ADR-0110；文档请求形状由 ADR-0180 部分替代，不可变操作、依赖验证与产物所有权保留；late SDK carrier、transaction outcome 与可复用 rewrite manifest 生命周期由 ADR-0179 部分替代；同步等待及 finalize/cleanup 完成边界、无条件年龄窗延续由 ADR-0198 部分替代，原有 Unknown 保护保留；产物类别、每轮清理、不复用 manifest、完整账本证据与对象数预算由 ADR-0234 部分替代，原意图、依赖、字段、一次派发、路径唯一与实际退出仍有效。第 1 节的紧凑新增文件表示由 [ADR-0239](ADR-0239-iceberg-compact-receiving-and-rolling-manifests.md) 部分替代；ADD FILES 候选依赖由 [ADR-0246](ADR-0246-iceberg-add-files-uses-read-binding-and-atomic-registration.md) 部分替代；由 [ADR-0251](ADR-0251-iceberg-maintenance-commits-by-operation.md) 部分替代 OPTIMIZE 与 main TRUNCATE 的 RefUnchanged 政策及已退役的 DV 压实提交路径。普通 INSERT 只断言默认分区规范的合同由 [ADR-0262](ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md) 部分替代）
 - [ADR-0175](ADR-0175-iceberg-rest-session-authority-and-mutation-evidence.md) — Iceberg REST 为何每个 generation 只有一份会话、认证头只由角色本地 owner 写、BE 按冻结路由上下文取得，并把 NovaRocks 发出的每个变更请求归为可归属的证据（active；部分替代 ADR-0151 的取得路径含义与 ADR-0174 的 REST 补丁清单、临时结果收窄和 SDK 认证妥协；「core 中只为 REST 服务的补丁仍在」这一妥协由 ADR-0176 部分替代，会话建立、SDK facade、派发后期限与 FE stage 结果投影由 ADR-0179 替代；请求属性保留量与确定拒绝集由 ADR-0224 部分替代，认证、路由、其余状态码与脱敏规则仍有效）
-- [ADR-0462](ADR-0462-bind-iceberg-rest-authorization-to-each-reader.md) — Iceberg REST 如何对原语句的同一输入分别授权并保留创建结果（active）
+- [ADR-0463](ADR-0463-bind-iceberg-rest-authorization-to-each-reader.md) — Iceberg REST 如何对原语句的同一输入分别授权并保留创建结果（active）
 - [ADR-0176](ADR-0176-iceberg-rest-request-vocabulary-and-supported-server-floor.md) — Iceberg REST 请求词汇为何归连接器、`add-schema` 为何不带 `last-column-id`（支持下限为 Iceberg Java 1.9 语义），view 替换为何总是新增带操作身份的版本并以 `-1` 选择、语义校验为何在派发之前（active；部分替代 ADR-0174 的 core U2/P8/View API 保留项与 ADR-0175 的 core REST 补丁妥协）
 - [ADR-0169](ADR-0169-read-only-hms-and-single-writer-admission.md) — catalog owner 为何在零副作用点统一准入、HMS 永久只读，并保留 publication 分离（active；作业来源、按 catalog 分离完成与 job 取消条款由 ADR-0232 部分替代；Hadoop 单写者条款由 ADR-0303 退役）
 - ADR-0140 — Provider 契约与测试机制的隔离原则（active，StateStore 专属 API 与 testkit 由 ADR-0343 退役，守卫由 ADR-0190 部分替代）
@@ -524,6 +527,7 @@ code-anchors:
 
 ### sql-compiler
 
+- [ADR-0461](ADR-0461-reuse-strict-winners-for-distinct-extrema-windows.md) — 布尔与极值窗口何时可复用普通折叠及如何保留首个胜者（active）
 - [ADR-0459](ADR-0459-limit-lateral-rows-by-window-position.md) — 读左列的 LATERAL 怎样按左行排序取行，LEFT 展开左数组时怎样区分元素和补行（active）
 - [ADR-0454](ADR-0454-keep-numeric-aggregate-order-and-result-types.md) — 数值窗口如何按帧判重并保持分组、窗口和物化视图的返回类型与溢出语义（active）
 - [ADR-0453](ADR-0453-bind-statistical-arguments-before-window-deduplication.md) — 统计窗口何时转换实参、按整对判重和重建离差（active）
@@ -596,7 +600,8 @@ code-anchors:
 - [ADR-0279](ADR-0279-one-logical-type-depth-and-schema-free-constants.md) — 统一逻辑深度、Arrow 编码语法、单记录常量、Iceberg 位置和 MOR 签发身份（本地已验证）
 - [ADR-0276](ADR-0276-plan-freezing-uses-frontend-planning-memory.md) — FE 静态片段冻结的规划侧内存归属、可失败整段编码分配和最后字节别名观测（active）
 - [ADR-0275](ADR-0275-approximate-distinct-freezes-precision-for-split.md) — 近似去重怎样从原参数取得固定精度，统一 HLL 状态并复核分阶段来源（active，部分替代 ADR-0259 的普通近似去重状态）
-- [ADR-0274](ADR-0274-window-setup-precedes-tracked-batch-output.md) — 窗口调用怎样核对原重载，在需求前完成必需检查并按实际布局和预算发射（active，第 1 条无序窗口聚合的排序处理见 ADR-0364，第 2 条的投影与首发时序见 ADR-0427）
+- [ADR-0462](ADR-0462-include-retained-order-keys-in-window-distinct.md) — 窗口 DISTINCT 如何按逻辑实参和保留的函数排序键选取代表行（active，部分替代 ADR-0274 第 1 条）
+- [ADR-0274](ADR-0274-window-setup-precedes-tracked-batch-output.md) — 窗口调用怎样核对原重载，在需求前完成必需检查并按实际布局和预算发射（active，第 1 条有序窗口的去重见 ADR-0462，无序窗口聚合的排序处理见 ADR-0364，第 2 条的投影与首发时序见 ADR-0427）
 
 - [ADR-0272](ADR-0272-collection-lambdas-use-bound-body-requests.md) — 集合 lambda 如何定稿原重载、按需请求准确体，以及如何沿原宿主保管捕获、错误与资源（active，同一父行越过停止前沿的提前批处理由 ADR-0281 部分替代）
 - [ADR-0267](ADR-0267-mv-publishes-bound-source-and-storage-facts.md) — MV 如何沿原语句捕获结构化源事实、用真实存储映射解释发布并在绑定变化时重建（active；新非聚合解释键与分支存储角色由 ADR-0278 部分替代，刷新分析错误见 ADR-0410）

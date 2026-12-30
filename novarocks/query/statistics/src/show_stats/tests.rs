@@ -415,7 +415,7 @@ fn projected_summary_preserves_unknowns_and_fractional_rows() {
             columns: vec![
                 SqlColumnEstimates {
                     name: "amount".into(),
-                    column_type: Kind::Integer,
+                    column_type: Some(Kind::Integer),
                     data_size: None,
                     ndv: None,
                     null_fraction: None,
@@ -423,7 +423,7 @@ fn projected_summary_preserves_unknowns_and_fractional_rows() {
                 },
                 SqlColumnEstimates {
                     name: "id".into(),
-                    column_type: Kind::Integer,
+                    column_type: Some(Kind::Integer),
                     data_size: None,
                     ndv: Some(1.),
                     null_fraction: Some(0.),
@@ -442,4 +442,24 @@ fn projected_summary_preserves_unknowns_and_fractional_rows() {
         assert_eq!(visible.low, Some((Kind::Integer, 2.)));
         assert_eq!(visible.high, visible.low);
     }
+}
+
+#[test]
+fn mysql_live_zero_is_an_estimate_but_policy_false_is_empty() {
+    use novarocks_sql::compiler::{SqlColumnEstimates, SqlOutputEstimates};
+    let output = |row_count| SqlOutputEstimates {
+        row_count,
+        columns: vec![SqlColumnEstimates {
+            name: "id".into(),
+            column_type: None,
+            data_size: None,
+            ndv: None,
+            null_fraction: Some(0.33),
+            bounds: None,
+        }],
+    };
+    let zero = DisplayStatistics::Live(output(Some(0.))).column(0).1;
+    assert_eq!((zero.nulls, zero.ndv), (Some(0.33), None));
+    let empty = DisplayStatistics::Projected(output(Some(0.))).column(0).1;
+    assert_eq!(empty, ColumnOutput::zero());
 }

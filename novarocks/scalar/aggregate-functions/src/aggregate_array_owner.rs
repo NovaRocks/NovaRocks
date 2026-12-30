@@ -245,7 +245,7 @@ impl ArrayOwner {
         is_unresolved: &dyn Fn(usize) -> bool,
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
-        let distinct = match lifecycle {
+        let grouped_distinct = match lifecycle {
             PureCallLifecycle::AggregateWindow { distinct, ordered } => {
                 if !matches!(self.operation, Operation::Array) {
                     return Err(FunctionBindingError::UnavailableImplementation(
@@ -281,7 +281,8 @@ impl ArrayOwner {
                         selected.overload.clone(),
                     ));
                 }
-                distinct
+                // The frame selects representatives before ARRAY consumes the payload.
+                false
             }
             PureCallLifecycle::AggregateModifiers { distinct, .. } => distinct,
             PureCallLifecycle::Aggregate => false,
@@ -318,13 +319,17 @@ impl ArrayOwner {
                 }
                 let ordered_distinct_json = ordinal == 0
                     && matches!(self.operation, Operation::Array)
-                    && distinct
+                    && grouped_distinct
                     && super::aggregate_array::is_scalar_json(argument)
                     && selected.argument_types.len() != logical_argument_count;
                 if ordered_distinct_json
-                    || !supports_argument(self.operation, distinct, ordinal, argument, &mut || {
-                        work.step()
-                    })?
+                    || !supports_argument(
+                        self.operation,
+                        grouped_distinct,
+                        ordinal,
+                        argument,
+                        &mut || work.step(),
+                    )?
                 {
                     return Ok(false);
                 }
@@ -397,7 +402,7 @@ impl PureAggregateImplementation for ArrayOwner {
         contract: Arc<AggregateCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<ArrayKernel>, KernelFailure> {
-        self.prepare_core(input, contract, control, || {
+        self.prepare_core(input, contract, control, false, || {
             self.validate_selected(input.selected, input.request, control)
         })
     }
@@ -408,7 +413,7 @@ impl PureAggregateImplementation for ArrayOwner {
         contract: Arc<AggregateCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<Self::Kernel>, novarocks_functions::CheckedOwnerFailure<KernelFailure>> {
-        self.prepare_core(input, contract, control, || {
+        self.prepare_core(input, contract, control, false, || {
             checked.require_binding_author(self.resolver.as_ref(), input)
         })
         .map_err(novarocks_functions::CheckedOwnerFailure::Original)
@@ -416,6 +421,28 @@ impl PureAggregateImplementation for ArrayOwner {
 }
 
 impl PureAggregateWindowImplementation for ArrayOwner {
+    fn prepare_aggregate_for_window(
+        &self,
+        input: CallEffectInput<'_>,
+        contract: Arc<AggregateCallContract>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<ArrayKernel>, KernelFailure> {
+        self.prepare_core(input, contract, control, true, || {
+            self.validate_selected(input.selected, input.request, control)
+        })
+    }
+    fn prepare_aggregate_for_window_checked(
+        &self,
+        input: CallEffectInput<'_>,
+        checked: &novarocks_functions::CheckedCallEffectInput<'_>,
+        contract: Arc<AggregateCallContract>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<Self::Kernel>, novarocks_functions::CheckedOwnerFailure<KernelFailure>> {
+        self.prepare_core(input, contract, control, true, || {
+            checked.require_binding_author(self.resolver.as_ref(), input)
+        })
+        .map_err(novarocks_functions::CheckedOwnerFailure::Original)
+    }
     fn prepare_aggregate_window(
         &self,
         aggregate: Arc<ArrayKernel>,
@@ -470,6 +497,7 @@ impl ArrayOwner {
         input: CallEffectInput<'_>,
         contract: Arc<AggregateCallContract>,
         control: &dyn PureCompileControl,
+        window: bool,
         validate: impl FnOnce() -> Result<(), FunctionBindingError>,
     ) -> Result<Arc<ArrayKernel>, KernelFailure> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
@@ -521,7 +549,7 @@ impl ArrayOwner {
                     ));
                 }
             }
-            validate_contract(self.operation, &contract, &mut work)?;
+            validate_contract(self.operation, &contract, window, &mut work)?;
             work.flush().map_err(compile_failure)?;
             let ordering = novarocks_functions::aggregate_scalar::RetainedOrder::for_call(
                 &contract, &mut work,

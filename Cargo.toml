@@ -98,6 +98,7 @@ ldap3 = { version = "0.12.1", default-features = false }
 libc = "0.2"
 loom = "0.7.2"
 mime = "0.3"
+mysql_async = { version = "=0.37.1", default-features = false, features = ["minimal-rust", "rustls-tls", "ring", "tls12"] }
 md-5 = "0.10"
 mur3 = "0.1"
 num-bigint = "0.5.1"

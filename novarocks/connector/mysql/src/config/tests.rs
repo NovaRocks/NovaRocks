@@ -119,6 +119,7 @@ fn comments_use_original_values_and_validate_after_rendering() {
 }
 pub(crate) fn column(kind: &str, declaration: &str) -> ColumnFacts {
     ColumnFacts {
+        aggregate: None,
         is_view: false,
         name: "x".into(),
         ordinal: 1,
@@ -185,4 +186,43 @@ fn preserve_unsigned_bounds_and_nullable_conversion() {
         .unwrap();
     assert_eq!(forced.mapping.read, crate::Conversion::ToVarchar);
     assert!(forced.mapping.write.is_none());
+}
+
+#[test]
+fn pushdown_defaults_are_overridden_only_in_the_current_session() {
+    use novarocks_connector_types::{ConnectorValue as V, RelationPushdown as Mode};
+    let p = parse(&[]).unwrap().pushdown;
+    assert_eq!(p.capability(), Mode::Automatic);
+    assert!(p.dynamic && p.aggregate && p.complex && p.topn);
+    assert_eq!(p.wait.rounded_millis(), Some(20_000));
+    assert_eq!(p.threshold, 256);
+    assert_eq!(p.max_bytes, None);
+    assert_eq!(p.ratio, 1.25);
+    let s = ConnectorSession::try_new("q", "u", "UTC", "en", std::time::UNIX_EPOCH)
+        .unwrap()
+        .try_with_properties(BTreeMap::from([
+            ("join_pushdown_enabled".into(), V::Boolean(false)),
+            (
+                "dynamic_filtering_wait_timeout".into(),
+                V::Varchar("0s".into()),
+            ),
+        ]))
+        .unwrap();
+    let local = p.effective(Some(&s)).unwrap();
+    assert_eq!(local.capability(), Mode::Unary);
+    assert_eq!(local.wait.rounded_millis(), Some(0));
+    assert!(local.dynamic);
+    assert_eq!(p.effective(None).unwrap().capability(), Mode::Automatic);
+    assert_eq!(
+        parse(&[
+            ("statistics.enabled", "false"),
+            ("join-pushdown.strategy", "EAGER")
+        ])
+        .unwrap()
+        .pushdown
+        .capability(),
+        Mode::Eager
+    );
+    assert!(parse(&[("domain-compaction-threshold", "0")]).is_err());
+    assert!(parse(&[("join-pushdown.strategy", "ON")]).is_err());
 }

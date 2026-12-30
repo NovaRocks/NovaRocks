@@ -499,18 +499,34 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
         Field::new("x", DataType::Float64, true),
     ];
     for sql in [
+        "SELECT bool_and(b ORDER BY k) OVER (ORDER BY k) FROM t",
         "SELECT count_if(b) OVER (ORDER BY k), bool_and(b) OVER (ORDER BY k), every(b) OVER (ORDER BY k) FROM t",
         "SELECT count_if(DISTINCT b) OVER (ORDER BY k), count(DISTINCT v ORDER BY k) OVER () FROM t",
         "SELECT var_pop(x) OVER (ORDER BY k), stddev_pop(x) OVER (ORDER BY k) FROM t",
         "SELECT min(v) OVER (ORDER BY k), array_agg(v ORDER BY k) OVER (ORDER BY k) FROM t",
         "SELECT array_agg(DISTINCT v ORDER BY v) OVER (ORDER BY k) FROM t",
+        "SELECT array_agg(DISTINCT v ORDER BY k) OVER (ORDER BY k) FROM t",
         "SELECT listagg(DISTINCT v, '|') WITHIN GROUP (ORDER BY v) OVER (ORDER BY k) FROM t",
+        "SELECT listagg(DISTINCT v, '|') WITHIN GROUP (ORDER BY k) OVER (ORDER BY k) FROM t",
     ] {
         try_sql_source_with_declared_fields_in(installed![Aggregate], sql, &fields)
             .unwrap_or_else(|failure| panic!("{sql}: {failure:?}"));
     }
 
     for (expression, expected) in [
+        ("every(DISTINCT b ORDER BY k)", vec![DataType::Boolean]),
+        ("bool_and(DISTINCT b)", vec![DataType::Boolean]),
+        ("bool_or(DISTINCT b)", vec![DataType::Boolean]),
+        ("min(DISTINCT k ORDER BY x)", vec![DataType::Int64]),
+        ("max(DISTINCT x)", vec![DataType::Float64]),
+        (
+            "min_by(DISTINCT x, k)",
+            vec![DataType::Float64, DataType::Int64],
+        ),
+        (
+            "max_by(DISTINCT b, k ORDER BY x DESC)",
+            vec![DataType::Boolean, DataType::Int64],
+        ),
         ("var_samp(DISTINCT k ORDER BY x)", vec![DataType::Int64]),
         ("stddev(DISTINCT x)", vec![DataType::Float64]),
         ("covar_pop(DISTINCT k,k)", vec![DataType::Float32; 2]),
@@ -528,9 +544,9 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
                 NodeKind::Window(window) => Some((fragment, node, window)),
                 _ => None,
             })
-            .expect("statistical window");
+            .expect("aggregate window");
         let [call] = window.calls.as_ref() else {
-            panic!("one statistical call")
+            panic!("one aggregate call")
         };
         assert!(call.distinct);
         assert!(call.order_by.is_empty());
@@ -660,6 +676,11 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
 
     for (sql, kind, overload) in [
         (
+            "SELECT array_agg(DISTINCT v ORDER BY JSON '1') OVER () FROM t",
+            AnalyzeErrorKind::TypeMismatch,
+            "",
+        ),
+        (
             "SELECT var_pop(DISTINCT b) OVER () FROM t",
             AnalyzeErrorKind::UnknownFunction,
             "",
@@ -680,27 +701,12 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
             "min",
         ),
         (
-            "SELECT bool_and(b ORDER BY k) OVER (ORDER BY k) FROM t",
-            AnalyzeErrorKind::UnavailableImplementation,
-            "bool_and",
-        ),
-        (
             "SELECT array_agg(DISTINCT v ORDER BY k) FROM t",
             AnalyzeErrorKind::ExpressionNotInDistinct,
             "",
         ),
         (
-            "SELECT array_agg(DISTINCT v ORDER BY k) OVER (ORDER BY k) FROM t",
-            AnalyzeErrorKind::ExpressionNotInDistinct,
-            "",
-        ),
-        (
             "SELECT listagg(DISTINCT v, '|') WITHIN GROUP (ORDER BY k) FROM t",
-            AnalyzeErrorKind::ExpressionNotInDistinct,
-            "",
-        ),
-        (
-            "SELECT listagg(DISTINCT v, '|') WITHIN GROUP (ORDER BY k) OVER (ORDER BY k) FROM t",
             AnalyzeErrorKind::ExpressionNotInDistinct,
             "",
         ),
@@ -732,7 +738,7 @@ fn mixed_window_freezes_one_node_with_independent_function_order_roots() {
         installed![Numeric, Collection, Window, Aggregate],
         "SELECT min_by(v,k) OVER (PARTITION BY p ORDER BY k), \
          lag(a,1,ARRAY[-k]) OVER (PARTITION BY p ORDER BY k), \
-         array_agg(v ORDER BY k DESC NULLS FIRST) OVER (PARTITION BY p ORDER BY k) FROM t",
+         array_agg(DISTINCT v ORDER BY -k DESC NULLS FIRST) OVER (PARTITION BY p ORDER BY k) FROM t",
         &fields,
     )
     .unwrap();
@@ -761,6 +767,7 @@ fn mixed_window_freezes_one_node_with_independent_function_order_roots() {
     let [key] = array.order_by.as_ref() else {
         panic!("one independently bound function order key");
     };
+    assert!(array.distinct);
     assert_ne!(*value, key.expr);
     let state = array.aggregate_binding.as_ref().unwrap();
     assert_eq!(state.phase, AggregatePhase::Single);

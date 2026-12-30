@@ -40,18 +40,15 @@ SELECT id, dt FROM mysql_zero.${mysql_db}.dates ORDER BY id;
 SELECT id FROM mysql_zero.${mysql_db}.dates WHERE dt IS NULL ORDER BY id;
 
 -- query 6
--- @only_trino=true
 -- @skip_result_check=true
 -- @exact_explain_estimates=true
 EXPLAIN SELECT id FROM mysql_zero.${mysql_db}.dates WHERE dt IS NULL ORDER BY id;
 
 -- query 7
--- @only_trino=true
 WITH SESSION allow_pushdown_into_connectors = false
 SELECT id FROM mysql_zero.${mysql_db}.dates WHERE dt IS NULL ORDER BY id;
 
 -- query 8
--- @only_trino=true
 -- @skip_result_check=true
 -- @exact_explain_estimates=true
 EXPLAIN WITH SESSION allow_pushdown_into_connectors = false
@@ -62,18 +59,15 @@ SELECT id FROM mysql_zero.${mysql_db}.dates WHERE dt IS NULL ORDER BY id;
 SELECT count(dt) AS present_count FROM mysql_zero.${mysql_db}.dates;
 
 -- query 10
--- @only_trino=true
 -- @skip_result_check=true
 -- @exact_explain_estimates=true
 EXPLAIN SELECT count(dt) AS present_count FROM mysql_zero.${mysql_db}.dates;
 
 -- query 11
--- @only_trino=true
 WITH SESSION allow_pushdown_into_connectors = false
 SELECT count(dt) AS present_count FROM mysql_zero.${mysql_db}.dates;
 
 -- query 12
--- @only_trino=true
 -- @skip_result_check=true
 -- @exact_explain_estimates=true
 EXPLAIN WITH SESSION allow_pushdown_into_connectors = false

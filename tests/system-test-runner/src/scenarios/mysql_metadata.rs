@@ -31,7 +31,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
     RoleFile, RoleTarget, TestClusterOwner,
-    mysql::{MySqlBatch, MySqlSide, MySqlTestTls},
+    mysql::{MySqlBatch, MySqlSide, MySqlTestTls, private_database},
     preconfigured_catalog::{PreparedRoleCatalogDirectory, RoleCatalogFixture},
 };
 use novarocks_test_functional_catalog::{InputKind, OwnedInput};
@@ -151,7 +151,12 @@ impl<const LINE: u8> Scenario for Metadata<LINE> {
         let rules = root.join("visibility.json");
         fs::write(
             &rules,
-            serde_json::to_vec(&json!({"tables":[
+            serde_json::to_vec(&json!({
+                "functions":[{"user":"masked_reader","function":"query","privileges":[]},{"privileges":["EXECUTE"]}],
+                "procedures":[{"user":"masked_reader","privileges":[]},{"privileges":["EXECUTE"]}],
+                "tables":[
+              {"user":"all_seven","catalog":"full_shop","schema":"shop","table":"orders","privileges":["SELECT"],"columns":[{"name":"customer_id","mask":"CAST(7 AS INTEGER)"}]},
+              {"user":"paid_seven","catalog":"full_shop","schema":"shop","table":"orders","privileges":["SELECT"],"filter":"status_id = 1","columns":[{"name":"customer_id","mask":"CAST(7 AS INTEGER)"}]},
               {"user":"masked_reader","catalog":"full_shop","schema":"shop","table":"orders","privileges":["SELECT"],"columns":[{"name":"status","allow":false}]},
               {"privileges":["SELECT"]}
             ]}))?,
@@ -213,6 +218,72 @@ impl<const LINE: u8> Scenario for Metadata<LINE> {
         };
         let reader = client("shop_reader")?;
         let masked = client("masked_reader")?;
+        let db = private_database();
+        let guard = self.0.lock().unwrap();
+        let batch = guard.as_ref().unwrap();
+        batch.bind(MySqlSide::NovaRocks,Some(&db))?.prepare("CREATE TABLE one_customer (customer_id INT PRIMARY KEY); INSERT INTO one_customer VALUES (7);")?;
+        batch.observe_statements()?;
+        for (user, n) in [("all_seven", 5), ("paid_seven", 4)] {
+            let actor = client(user)?;
+            for prefix in [
+                "WITH SESSION full_shop.join_pushdown_strategy='EAGER' ",
+                "WITH SESSION allow_pushdown_into_connectors=false ",
+            ] {
+                for join in [
+                    String::new(),
+                    format!(" JOIN full_shop.{db}.one_customer c ON o.customer_id=c.customer_id"),
+                ] {
+                    let sql = format!(
+                        "{prefix}SELECT o.customer_id,count(*) FROM full_shop.shop.orders o{join} GROUP BY o.customer_id"
+                    );
+                    let (_, plan) = query(&actor, &format!("EXPLAIN {sql}"))?;
+                    ensure!(!plan.is_empty());
+                    let (_, rows) = query(&actor, &sql)?;
+                    ensure!(rows == [json!([7, n])], "{user} {rows:?}");
+                }
+            }
+        }
+        let reads = batch.executed_reads()?.rows;
+        let orders = reads
+            .iter()
+            .filter(|r| r[1].contains("FROM `shop`.`orders`"))
+            .collect::<Vec<_>>();
+        ensure!(
+            orders.len() == 8
+                && orders
+                    .iter()
+                    .all(|r| !r[1].contains(" JOIN ") && !r[1].contains("GROUP BY")),
+            "{orders:?}"
+        );
+        let before = batch.executed_reads()?.rows.len();
+        let denied = masked.execute("SHOW STATS FOR full_shop.shop.orders")?;
+        ensure!(denied.last().context("missing denial")?.json()?["error"].is_object());
+        ensure!(
+            !batch.executed_reads()?.rows[before..]
+                .iter()
+                .any(|r| r[1].contains("information_schema.COLUMN_STATISTICS"))
+        );
+        let query_sql = "SELECT * FROM TABLE(full_shop.system.query('SELECT customer_id AS native_customer FROM shop.orders'))";
+        ensure!(query(&reader, query_sql)?.1.len() == 5);
+        let before = batch.native_calls()?.rows.len();
+        for sql in [
+            query_sql,
+            "CALL full_shop.system.execute('SET @private_marker = 1')",
+            "CALL full_shop.system.flush_metadata_cache()",
+        ] {
+            let denied = masked.execute(sql)?;
+            let result = denied.last().context("missing procedure denial")?.json()?;
+            ensure!(
+                result["error"]["errorName"] == "PERMISSION_DENIED",
+                "{result}"
+            );
+        }
+        ensure!(
+            !batch.native_calls()?.rows[before..]
+                .iter()
+                .any(|r| r[2].contains("native_customer") || r[2].contains("private_marker"))
+        );
+        drop(guard);
         let describe = "DESCRIBE full_shop.shop.orders";
         let (_, before) = query(&reader, describe)?;
         ensure!(

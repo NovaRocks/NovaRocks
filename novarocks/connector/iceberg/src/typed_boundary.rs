@@ -2315,6 +2315,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorRead
                 pinned_change_window_handle(name, physical.table.metadata(), *window)?
                     .map(crate::typed_read::IcebergRuntimeRelation::ChangeWindow)
             }
+            K::TableFunction => return Err(invalid("unsupported Iceberg table function")),
             K::TableChanges { window } => {
                 let metadata = physical.table.metadata();
                 let handle = crate::typed_read::table_changes_relation::bind_table_changes(

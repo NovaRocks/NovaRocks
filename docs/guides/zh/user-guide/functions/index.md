@@ -231,6 +231,7 @@
 | [`empty_approx_set`](statistics.md#empty_approx_set) | scalar | — | `HyperLogLog` |
 | [`ends_with`](strings.md#ends_with) | scalar | `varchar(x), varchar(y)` | `boolean` |
 | [`euclidean_distance`](collections.md#euclidean_distance) | scalar | `array(double), array(double)` | `double` |
+| [`every`](aggregate.md#every) | aggregate | `boolean` | `boolean` |
 | [`exp`](math.md#exp) | scalar | `double` | `double` |
 
 ## F

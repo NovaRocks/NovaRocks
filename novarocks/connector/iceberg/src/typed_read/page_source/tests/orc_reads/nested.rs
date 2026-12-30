@@ -74,6 +74,27 @@ fn struct_list_and_map_evolve_per_parent_and_preserve_offsets() {
         cols.push(cols[1].dereference(&[i]).unwrap());
     }
     let h = fixture("nested");
+    let filtered = build_split(
+        &h.file_name,
+        SplitOptions {
+            deletes: vec![super::deletes::key::<parquet::data_type::Int64Type>(
+                &h,
+                1,
+                "int64 original",
+                12,
+            )],
+            ..whole(&h)
+        },
+    );
+    let mut visible = h.page_source(&filtered, &table, &cols).unwrap();
+    let mut ids = Vec::new();
+    while let Some(page) = visible.next_page().unwrap() {
+        let (_, data) = page.into_columns().unwrap();
+        let buyer = data[1].as_struct();
+        assert_eq!(buyer.null_count(), 0);
+        ids.extend(buyer.column(1).as_primitive::<Int64Type>().iter());
+    }
+    assert_eq!(ids, [Some(42), Some(43), Some(42)]);
     let split = build_split(&h.file_name, whole(&h));
     let mut scan = h.page_source(&split, &table, &cols).unwrap();
     let arrays = drain_columns(&mut scan, cols.len());

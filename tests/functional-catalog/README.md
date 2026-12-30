@@ -572,6 +572,7 @@ Iceberg namespace and table definition and property management
 
 **System primary**
 
+- `system-scenario:connector/glue-native-handoff` · [definition](../system-test-runner/src/scenarios/glue_native_handoff.rs)
 - `system-scenario:connector/glue-native-lifecycle` · [definition](../system-test-runner/src/scenarios/glue_native_lifecycle.rs)
 
 **System secondary**
@@ -654,6 +655,10 @@ Applying already-published delete records during scans belongs to iceberg.delete
 ### `iceberg.delete-read`
 
 Application of Iceberg delete records to reads across formats and snapshots
+
+**SQL secondary**
+
+- `sql-case:iceberg-compatibility/spark_rest_minio_orc_deletes`
 
 **System primary**
 
@@ -762,6 +767,7 @@ Iceberg metadata and data compatibility across engines
 - `sql-case:iceberg-compatibility/spark_rest_delete_materialization`
 - `sql-case:iceberg-compatibility/spark_rest_manifest_historical_encoding`
 - `sql-case:iceberg-compatibility/spark_rest_manifest_lineage_mixed`
+- `sql-case:iceberg-compatibility/spark_rest_minio_orc_deletes`
 - `sql-case:iceberg-compatibility/spark_rest_minio_orc_nested`
 - `sql-case:iceberg-compatibility/spark_rest_minio_orc_scalars`
 - `sql-case:iceberg-compatibility/spark_rest_minio_orc_scan`
@@ -1549,7 +1555,9 @@ MySQL connector compatibility, remote reads, and write effects
 - `sql-case:mysql/metadata_mapping`
 - `sql-case:mysql/metadata_names`
 - `sql-case:mysql/metadata_zero`
+- `sql-case:mysql/native_sql`
 - `sql-case:mysql/orders`
+- `sql-case:mysql/pushdown`
 - `sql-case:mysql/receipt` (paused: INSERT requires the MySQL write connector.)
 - `sql-case:mysql/source_types`
 - `sql-case:mysql/time_filter`
@@ -2744,6 +2752,7 @@ Window partitions, frames, offsets, and ranking results
 - `sql-case:analytic/analytic_test_window_with_null_child`
 - `sql-case:analytic/b9_window_contract`
 - `sql-case:analytic/nth_value`
+- `sql-case:analytic/ordered_distinct_windows`
 - `sql-case:analytic/ranking_window_topn_correctness`
 - `sql-case:analytic/topn_dense_rank_filter_tie_expand`
 - `sql-case:analytic/topn_rank_filter_tie_expand`

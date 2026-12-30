@@ -120,7 +120,7 @@ async fn verify(batch: &MySqlBatch, tls: &MySqlTestTls) -> Result<()> {
             .await?
             .command("SELECT 1 WHERE FALSE", vec![])
             .await,
-        Err(Failure::UnexpectedResult)
+        Err(Failure::PreparedResultSet)
     ));
     let observe = || binding.read(false, "SELECT id,note FROM receipt ORDER BY id;");
     ensure!(observe()?.rows.is_empty());

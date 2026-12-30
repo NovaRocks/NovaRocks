@@ -30,7 +30,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
     RoleTarget, TestClusterOwner,
-    mysql::{MySqlBatch, MySqlSide, MySqlTestTls, private_database},
+    mysql::{CaseBinding, MySqlBatch, MySqlSide, MySqlTestTls, private_database},
     preconfigured_catalog::{PreparedRoleCatalogDirectory, RoleCatalogFixture},
 };
 use novarocks_test_functional_catalog::{InputKind, OwnedInput};
@@ -40,7 +40,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     },
     time::{Duration, Instant},
 };
@@ -120,7 +120,22 @@ impl<const LINE: u8> Scenario for Reads<LINE> {
                 properties,
             }
         };
+        let mut no_stats = catalog("no_stats", "UTC", false);
+        no_stats
+            .properties
+            .insert("statistics.enabled".into(), "false".into());
+        let cached = |name| {
+            let mut c = catalog(name, "UTC", false);
+            let (user, _) = MySqlSide::NovaRocks.credentials(false);
+            c.properties.insert("connection-user".into(), user.into());
+            c.properties
+                .insert("metadata.cache-ttl".into(), "10m".into());
+            c
+        };
         let shared = vec![
+            cached("write_one"),
+            cached("write_two"),
+            no_stats,
             catalog("live", "UTC", true),
             catalog("east", "%2B08:00", false),
         ];
@@ -154,9 +169,15 @@ impl<const LINE: u8> Scenario for Reads<LINE> {
         ]);
         f.signatures(&client)?;
         f.observe(&client)?;
+        f.pushdown(&client)?;
+        f.dynamic_filters(&client, cx.deadline())?;
+        cx.action("Checked actual MySQL aggregate transfers and join placement");
         cx.action("Verified MySQL read identities, types, time zones and data execution counts");
         f.stream(&client, cx.deadline())?;
+        f.native_sql(&client, cx.deadline())?;
+        cx.action("Checked prepared native reads, command replay, session isolation, lost acknowledgements and independent catalog refresh");
         for mode in [
+            Stop::Native,
             Stop::Before,
             Stop::During,
             Stop::Limit,
@@ -179,6 +200,7 @@ impl<const LINE: u8> Scenario for Reads<LINE> {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Stop {
+    Native,
     Before,
     During,
     Limit,
@@ -187,6 +209,8 @@ enum Stop {
 }
 
 struct Fixture {
+    input: CaseBinding,
+    lose_reply: Arc<AtomicBool>,
     batch: MySqlBatch,
     db: String,
     runtime: tokio::runtime::Runtime,
@@ -200,11 +224,12 @@ impl Fixture {
     fn new(batch: MySqlBatch) -> Result<Self> {
         let db = private_database();
         let input = batch.bind(MySqlSide::NovaRocks, Some(&db))?;
-        input.prepare(&format!("CREATE TABLE amounts (amount DECIMAL(40,8)); INSERT INTO amounts VALUES(12),(12.01);
+        input.prepare(&format!("CREATE TABLE native_rows (id INT PRIMARY KEY,marker INT); CREATE TABLE amounts (amount DECIMAL(40,8)); INSERT INTO amounts VALUES(12),(12.01);
             CREATE TABLE durations (elapsed TIME NOT NULL); INSERT INTO durations VALUES ('26:00:00');
             CREATE VIEW clock_read AS SELECT CAST(UNIX_TIMESTAMP('2024-03-01 00:00:00') AS SIGNED) AS epoch, CAST(CONNECTION_ID() AS SIGNED) AS cid;
             CREATE TABLE seq (id INT PRIMARY KEY);
             INSERT INTO seq WITH RECURSIVE n AS (SELECT 1 AS i UNION ALL SELECT i+1 FROM n WHERE i<512) SELECT i FROM n;
+            CREATE VIEW gate_keys AS SELECT id FROM seq WHERE id = 7 AND GET_LOCK('{db}',120) = 1;
             CREATE VIEW chunks AS SELECT id, REPEAT('a',131072) AS body FROM seq;
             CREATE VIEW blocked AS SELECT id, IF(id=1,IF(GET_LOCK('{db}',120), 'end','timeout'),'next') AS body FROM seq;
             CREATE VIEW partial_rows AS SELECT id, IF(id<=16,REPEAT('a',131072),IF(GET_LOCK('{db}',120),REPEAT('b',131072),'timeout')) AS body FROM seq;"))?;
@@ -218,23 +243,28 @@ impl Fixture {
         let address = batch.host_address();
         let open = active.clone();
         let total = bytes.clone();
+        let lose_reply = Arc::<AtomicBool>::default();
+        let fault = lose_reply.clone();
         runtime.spawn(async move {
             while let Ok((client, _)) = listener.accept().await {
                 let open = open.clone();
                 let total = total.clone();
+                let fault = fault.clone();
                 let mut watch = watch.clone();
                 watch.borrow_and_update();
                 open.fetch_add(1, Relaxed);
                 tokio::spawn(async move {
                     tokio::select! {
                         _=watch.changed()=>{},
-                        _=relay(client,address,total)=>{},
+                        _=relay(client,address,total,fault)=>{},
                     }
                     open.fetch_sub(1, Relaxed);
                 });
             }
         });
         Ok(Self {
+            input,
+            lose_reply,
             batch,
             db,
             runtime,
@@ -261,6 +291,138 @@ impl Fixture {
             );
             ensure!(rows == [json!(["12", "12"]), json!(["12.01", "12.01"])]);
         }
+        Ok(())
+    }
+    fn native_sql(&self, actor: &TrinoClient, deadline: Instant) -> Result<()> {
+        let db = &self.db;
+        let raw = format!(
+            "SELECT id AS native_id, CAST(@@transaction_read_only AS SIGNED) AS ro FROM {db}.seq WHERE id = 7"
+        );
+        let sql = format!("SELECT native_id, ro FROM TABLE(live.system.query(query => '{raw}'))");
+        let calls = || -> Result<Vec<Vec<String>>> {
+            Ok(self
+                .batch
+                .native_calls()?
+                .rows
+                .into_iter()
+                .filter(|r| r[2].contains("native_id"))
+                .collect())
+        };
+        query(actor, &format!("EXPLAIN {sql}"))?;
+        let explain = calls()?;
+        ensure!(!explain.is_empty() && explain.iter().all(|r| r[1] == "Prepare"));
+        ensure!(query(actor, &sql)?.1 == [json!([7, 1])]);
+        let executed = calls()?
+            .into_iter()
+            .filter(|r| r[1] == "Execute")
+            .collect::<Vec<_>>();
+        ensure!(executed.len() == 1 && executed[0][2].contains(&format!("FROM ({raw}")));
+        for bad in [
+            format!("SELECT * FROM TABLE(live.system.query('SHOW COLUMNS FROM {db}.seq'))"),
+            format!(
+                "SELECT * FROM TABLE(write_one.system.query('INSERT INTO {db}.native_rows VALUES (8,0)'))"
+            ),
+            format!(
+                "CALL write_one.system.execute('INSERT INTO {db}.native_rows VALUES (4,0); INSERT INTO {db}.native_rows VALUES (5,0)')"
+            ),
+            "CALL write_one.system.execute('SELECT 1')".into(),
+            "CALL write_one.system.execute('DELETE FROM shop.orders WHERE order_id = 1')".into(),
+            "SELECT * FROM TABLE(live.system.query('SELECT NULL AS unsupported_col'))".into(),
+            "SELECT * FROM TABLE(live.system.query('SELECT FROM'))".into(),
+        ] {
+            let pages = actor.execute(&bad)?;
+            ensure!(
+                pages.last().context("missing native failure")?.json()?["error"].is_object(),
+                "{bad}"
+            );
+        }
+        ensure!(
+            !self
+                .batch
+                .native_calls()?
+                .rows
+                .iter()
+                .any(|r| r[1] == "Execute" && r[2].starts_with("SHOW COLUMNS FROM "))
+        );
+        let describe = |name: &str| -> Result<usize> {
+            Ok(query(actor, &format!("DESCRIBE {name}.{db}.native_rows"))?
+                .1
+                .len())
+        };
+        ensure!(describe("write_one")? == 2 && describe("write_two")? == 2);
+        query(actor, "CALL write_one.system.execute('SET @marker = 1')")?;
+        let insert = format!(
+            "CALL write_one.system.execute('INSERT INTO {db}.native_rows VALUES (1,@marker)')"
+        );
+        let pages = actor.execute(&insert)?;
+        let last = pages
+            .last()
+            .context("missing command response")?
+            .assert_success()?;
+        ensure!(last["updateCount"].is_null());
+        let uri = pages
+            .iter()
+            .rev()
+            .nth(1)
+            .context("no GET to replay")?
+            .next_uri()?
+            .context("missing final URI")?;
+        let replay = actor.get(&uri)?.assert_success()?;
+        ensure!(replay["id"] == last["id"]);
+        let rows = || {
+            self.input
+                .read(false, "SELECT id,marker FROM native_rows ORDER BY id;")
+        };
+        ensure!(rows()?.rows == [["1", "NULL"]]);
+        let observed = self.batch.native_calls()?.rows;
+        let commands = observed
+            .iter()
+            .filter(|r| {
+                r[1] == "Execute"
+                    && (r[2] == "SET @marker = 1" || r[2].contains("VALUES (1,@marker)"))
+            })
+            .collect::<Vec<_>>();
+        ensure!(commands.len() == 2 && commands[0][0] != commands[1][0]);
+        wait(deadline, || Ok(self.active.load(Relaxed) == 0))?;
+        let mut page=self.with_lock(||{
+            let mut page=actor.submit(&format!("CALL write_one.system.execute('INSERT INTO {db}.native_rows SELECT 2,GET_LOCK(''{db}'',120)')"))?;
+            while page.assert_success()?["stats"]["state"]=="QUEUED" {
+                page=actor.get(&page.next_uri()?.context("lost command admission")?)?;
+            }
+            wait(deadline,||self.batch.writer_waiting())?;
+            ensure!(self.active.load(Relaxed)==1);
+            self.lose_reply.store(true,Relaxed);
+            Ok(page)
+        })?;
+        while let Some(next) = page.next_uri()? {
+            page = actor.get(&next)?
+        }
+        let lost = page.json()?;
+        ensure!(
+            lost["error"]["message"].as_str().is_some_and(
+                |m| m.contains("OutcomeUnknown") || m.to_ascii_lowercase().contains("unknown")
+            ),
+            "{lost}"
+        );
+        ensure!(rows()?.rows == [["1", "NULL"], ["2", "1"]]);
+        ensure!(
+            self.batch
+                .native_calls()?
+                .rows
+                .iter()
+                .filter(|r| r[1] == "Execute" && r[2].contains("native_rows SELECT 2"))
+                .count()
+                == 1
+        );
+        query(
+            actor,
+            &format!(
+                "CALL write_one.system.execute('ALTER TABLE {db}.native_rows ADD COLUMN source_tag VARCHAR(20)')"
+            ),
+        )?;
+        ensure!(describe("write_one")? == 2 && describe("write_two")? == 2);
+        query(actor, "CALL write_one.system.flush_metadata_cache()")?;
+        ensure!(describe("write_one")? == 3 && describe("write_two")? == 2);
         Ok(())
     }
     fn data(&self, table: &str) -> Result<Vec<Vec<String>>> {
@@ -294,7 +456,7 @@ impl Fixture {
         let log = self.data("durations")?;
         ensure!(
             log.len() == 1
-                && log[0][1].contains("1 AS c0")
+                && log[0][1].contains("COUNT(*)")
                 && !log[0][1].contains("elapsed")
                 && log[0][1].ends_with(&format!("/*{id} shop reader mysql-test*/")),
             "{log:?}"
@@ -320,6 +482,141 @@ impl Fixture {
         let failed = actor.execute(&format!("SELECT count(*) FROM unplaced.{db}.durations"))?;
         let terminal = failed.last().context("missing terminal page")?.json()?;
         ensure!(terminal["error"].is_object() && self.data("durations")?.len() == 1);
+        Ok(())
+    }
+    fn pushdown(&self, actor: &TrinoClient) -> Result<()> {
+        let db = &self.db;
+        let table = format!("live.{db}.seq");
+        let estimates = || -> Result<usize> {
+            Ok(self
+                .batch
+                .executed_reads()?
+                .rows
+                .iter()
+                .filter(|r| r[1].contains("information_schema.COLUMN_STATISTICS"))
+                .count())
+        };
+        let initial = estimates()?;
+        for source in [
+            format!("no_stats.{db}.seq"),
+            format!("live.{db}.clock_read"),
+        ] {
+            let (_, rows) = query(actor, &format!("SHOW STATS FOR {source}"))?;
+            ensure!(!rows.is_empty() && rows.iter().all(|r| r[4].is_null()));
+        }
+        ensure!(estimates()? == initial);
+        let (_, rows) = query(actor, &format!("SHOW STATS FOR {table}"))?;
+        ensure!(rows.iter().any(|r| r[0].is_null() && r[4].is_number()));
+        ensure!(estimates()? == initial + 1);
+        let off = "WITH SESSION allow_pushdown_into_connectors = false ";
+        for (prefix, pushed, sent) in [("", true, "1"), (off, false, "512"), ("", true, "1")] {
+            let before = self.data("seq")?.len();
+            let sql = format!("{prefix}SELECT count(*) FROM {table}");
+            let (_, plan) = query(actor, &format!("EXPLAIN {sql}"))?;
+            let plan = format!("{plan:?}").to_ascii_lowercase();
+            ensure!(plan.contains("connector-operations") == pushed, "{plan}");
+            let (_, rows) = query(actor, &sql)?;
+            ensure!(rows == [json!([512])]);
+            let log = self.data("seq")?;
+            ensure!(
+                log.len() == before + 1 && log[before][1].contains("COUNT(*)") == pushed,
+                "{log:?}"
+            );
+            let observed = self.batch.completed_reads()?.rows;
+            ensure!(
+                observed.iter().any(|r| r[0] == log[before][0]
+                    && r[1] == sent
+                    && r[2].contains(&format!("FROM `{db}`.`seq`"))),
+                "Missing {sent} transferred rows on the data connection"
+            );
+        }
+        let eager = "WITH SESSION join_reordering_strategy='NONE',join_distribution_type='PARTITIONED',enable_dynamic_filtering=false,live.join_pushdown_strategy='EAGER' ";
+        for (prefix, right, join) in [
+            (eager, "live", true),
+            (
+                "WITH SESSION live.join_pushdown_enabled=false ",
+                "live",
+                false,
+            ),
+            (eager, "east", false),
+            (off, "east", false),
+        ] {
+            let before = self.data("seq")?.len();
+            let sql = format!(
+                "{prefix}SELECT count(*) FROM {table} l JOIN {right}.{db}.seq r ON l.id=r.id"
+            );
+            ensure!(query(actor, &sql)?.1 == [json!([512])]);
+            let log = self.data("seq")?;
+            let reads = &log[before..];
+            ensure!(reads.len() == if join { 1 } else { 2 });
+            ensure!(
+                reads.iter().any(|r| r[1].contains(" JOIN ")) == join,
+                "{reads:?}"
+            );
+            if prefix == off {
+                ensure!(reads.iter().all(|r| !r[1].contains(" WHERE ")));
+            }
+        }
+        let before = self.data("seq")?.len();
+        let previous = estimates()?;
+        let sql = format!(
+            "WITH SESSION join_reordering_strategy='NONE',join_distribution_type='PARTITIONED',enable_dynamic_filtering=false,live.join_pushdown_strategy='AUTOMATIC' SELECT count(*) FROM {table} l JOIN {table} r ON l.id=r.id"
+        );
+        ensure!(query(actor, &sql)?.1 == [json!([512])]);
+        ensure!(estimates()? > previous);
+        let reads = self.data("seq")?;
+        ensure!(
+            reads.len() == before + 1 && reads[before][1].contains(" JOIN "),
+            "{reads:?}"
+        );
+        Ok(())
+    }
+    fn dynamic_filters(&self, actor: &TrinoClient, deadline: Instant) -> Result<()> {
+        let db = &self.db;
+        let sql = |options: &str| {
+            format!(
+                "WITH SESSION join_distribution_type='BROADCAST', join_reordering_strategy='NONE', enable_dynamic_filtering=true, {options} SELECT l.id FROM live.{db}.seq l JOIN east.{db}.gate_keys r ON l.id=r.id"
+            )
+        };
+        for (options, filtered) in [
+            ("allow_pushdown_into_connectors=false", false),
+            ("live.dynamic_filtering_wait_timeout='20s'", true),
+        ] {
+            let before = self.data("seq")?.len();
+            ensure!(query(actor, &sql(options))?.1 == [json!([7])]);
+            self.verify_probe(before, filtered)?;
+        }
+        let before = self.data("seq")?.len();
+        let delayed = sql("live.dynamic_filtering_wait_timeout='0s'");
+        // Release the build only after observing the probe on MySQL.
+        std::thread::scope(|scope| -> Result<()> {
+            let read = self.with_lock(|| {
+                let handle = scope.spawn(|| query(actor, &delayed));
+                wait(deadline, || Ok(self.data("seq")?.len() > before))?;
+                Ok(handle)
+            })?;
+            let (_, rows) = read
+                .join()
+                .map_err(|_| anyhow::anyhow!("Delayed join panicked"))??;
+            ensure!(rows == [json!([7])]);
+            Ok(())
+        })?;
+        self.verify_probe(before, false)
+    }
+    fn verify_probe(&self, before: usize, filtered: bool) -> Result<()> {
+        let log = self.data("seq")?;
+        ensure!(
+            log.len() == before + 1 && log[before][1].contains(" WHERE ") == filtered,
+            "{log:?}"
+        );
+        let sent = if filtered { "1" } else { "512" };
+        let observed = self.batch.completed_reads()?.rows;
+        ensure!(
+            observed.iter().any(|r| r[0] == log[before][0]
+                && r[1] == sent
+                && r[2].contains(&format!("FROM `{}`.`seq`", self.db))),
+            "Wrong transfer for dynamic filter {filtered}"
+        );
         Ok(())
     }
     fn stream(&self, actor: &TrinoClient, deadline: Instant) -> Result<()> {
@@ -353,7 +650,7 @@ impl Fixture {
         ensure!(seen.len() == 512 && self.data("chunks")?.len() == 1);
         Ok(())
     }
-    fn stop(&self, actor: &TrinoClient, deadline: Instant, mode: Stop) -> Result<()> {
+    fn with_lock<T>(&self, body: impl FnOnce() -> Result<T>) -> Result<T> {
         use mysql_async::{Conn, OptsBuilder, prelude::Queryable};
         let (user, password) = MySqlSide::NovaRocks.credentials(false);
         let opts = OptsBuilder::default()
@@ -370,7 +667,7 @@ impl Fixture {
             ensure!(got == Some(1));
             Ok::<_, anyhow::Error>(holder)
         })?;
-        let result = self.while_locked(actor, deadline, mode);
+        let result = body();
         self.runtime.block_on(async {
             let released: Option<i32> = holder
                 .exec_first("SELECT RELEASE_LOCK(?)", (&self.db,))
@@ -379,7 +676,10 @@ impl Fixture {
             holder.disconnect().await?;
             Ok::<_, anyhow::Error>(())
         })?;
-        result?;
+        result
+    }
+    fn stop(&self, actor: &TrinoClient, deadline: Instant, mode: Stop) -> Result<()> {
+        self.with_lock(|| self.while_locked(actor, deadline, mode))?;
         wait(deadline, || Ok(self.batch.reader_states()?.rows.is_empty()))?;
         ensure!(
             query(
@@ -402,7 +702,20 @@ impl Fixture {
         wait(deadline, || Ok(self.active.load(Relaxed) == 0))?;
         let start = self.bytes.load(Relaxed);
         let executions = self.data(table)?.len();
-        let mut page = actor.submit(&format!("SELECT body FROM live.{}.{table}{tail}", self.db))?;
+        let prefix = if mode == Stop::Limit {
+            "WITH SESSION allow_pushdown_into_connectors = false "
+        } else {
+            ""
+        };
+        let sql = if mode == Stop::Native {
+            format!(
+                "SELECT body FROM TABLE(live.system.query('SELECT body FROM `{}`.`{table}`'))",
+                self.db
+            )
+        } else {
+            format!("{prefix}SELECT body FROM live.{}.{table}{tail}", self.db)
+        };
+        let mut page = actor.submit(&sql)?;
         // Starting GET is required for some client result producers to advance.
         while page.assert_success()?["stats"]["state"] == "QUEUED" {
             page = actor.get(&page.next_uri()?.context("query ended before admission")?)?;
@@ -419,7 +732,7 @@ impl Fixture {
             self.cut.send_modify(|v| *v += 1);
         }
         match mode {
-            Stop::Before | Stop::During => {
+            Stop::Native | Stop::Before | Stop::During => {
                 if mode == Stop::During {
                     while page.assert_success()?["data"]
                         .as_array()
@@ -483,6 +796,7 @@ async fn relay(
     mut client: tokio::net::TcpStream,
     address: std::net::SocketAddr,
     total: Arc<AtomicU64>,
+    lose_reply: Arc<AtomicBool>,
 ) -> std::io::Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut remote = tokio::net::TcpStream::connect(address).await?;
@@ -497,6 +811,7 @@ async fn relay(
             read=up_read.read(&mut buf)=>{
                 let n=read?;
                 if n==0 {return Ok(())}
+                if lose_reply.swap(false,Relaxed){return Ok(())}
                 total.fetch_add(n as u64,Relaxed);
                 down_write.write_all(&buf[..n]).await?;
             }

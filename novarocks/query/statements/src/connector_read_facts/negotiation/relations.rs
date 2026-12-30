@@ -178,6 +178,18 @@ impl CoordinatorConnectorReadFacts {
                     })
                     .collect::<Vec<_>>();
                 RelationEstimate {
+                    columns: items
+                        .iter()
+                        .map(|e| match e.expression {
+                            RelationScalar::Input { side: 0, position } => first
+                                .estimate
+                                .columns
+                                .get(position)
+                                .copied()
+                                .unwrap_or_default(),
+                            _ => Default::default(),
+                        })
+                        .collect(),
                     origin: EstimateOrigin::Derived,
                     rows: first.estimate.rows,
                     bytes: sizes.iter().try_fold(0u64, |sum, v| sum.checked_add((*v)?)),

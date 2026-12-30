@@ -30,7 +30,7 @@ use super::{
     INCREMENTAL_REFRESH_ENABLED, IcebergCatalogKind, IcebergRestSession, MAX_PARTITIONS_PER_WRITER,
     PARQUET_MAX_READ_BLOCK_ROW_COUNT, PARQUET_MAX_READ_BLOCK_SIZE, PARQUET_USE_COLUMN_INDEX,
     PLANNING_THREADS, PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY, REFRESH_MAX_SNAPSHOTS,
-    REFRESH_SNAPSHOT_RETENTION, REMOVE_ORPHAN_FILES_MIN_RETENTION,
+    REFRESH_SNAPSHOT_RETENTION, REGISTER_TABLE_ENABLED, REMOVE_ORPHAN_FILES_MIN_RETENTION,
     REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY, REST_SERVER_ROUTING_HEADERS_PROPERTY,
     REST_VIEW_ENDPOINTS_ENABLED_PROPERTY, REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY,
     SPLIT_MANAGER_THREADS, TABLE_STATISTICS_ENABLED, TARGET_MAX_FILE_SIZE,
@@ -528,6 +528,9 @@ const RULES: &[Rule] = rules! {
         "Literal scope file for Iceberg data access"
         => private_source(Extension, Some(S3_ENABLED))
         => binding(Binding::S3);
+    REGISTER_TABLE_ENABLED, GLUE, Supported(Boolean), Trino("false"), Role(Fe),
+        "Enable the register_table procedure"
+        => canonicalize(Canonicalization::Boolean);
     ADD_FILES_ENABLED, ALL, Supported(Boolean), Trino("false"), Role(Fe),
         "Enable the add_files procedure"
         => canonicalize(Canonicalization::Boolean);

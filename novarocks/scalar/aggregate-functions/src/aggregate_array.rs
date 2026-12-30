@@ -363,7 +363,7 @@ pub(super) fn supported<E>(
 }
 pub(super) fn supports_argument<E>(
     operation: Operation,
-    distinct: bool,
+    grouped_distinct: bool,
     ordinal: usize,
     value: &FunctionValueType,
     step: &mut impl FnMut() -> Result<(), E>,
@@ -372,7 +372,7 @@ pub(super) fn supports_argument<E>(
         return RetainedOrder::supports(value, step);
     }
     let json_payload = (matches!(operation, Operation::Array)
-        && (!distinct || is_scalar_json(value)))
+        && (!grouped_distinct || is_scalar_json(value)))
     .then_some(value.value_type());
     supported(value.data_type(), json_payload, step)
 }
@@ -384,6 +384,7 @@ pub(super) fn is_scalar_json(value: &FunctionValueType) -> bool {
 pub(super) fn validate_contract(
     operation: Operation,
     contract: &AggregateCallContract,
+    window: bool,
     work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), KernelFailure> {
     let arguments = &contract.call().selected().argument_types;
@@ -401,6 +402,7 @@ pub(super) fn validate_contract(
             "ARRAY aggregate requires its original state interpretation facts",
         ));
     };
+    let grouped_distinct = distinct && !window;
     if order_count != arguments.len() - 1 {
         return Err(invalid(
             "ARRAY aggregate state interpretation has a different channel shape",
@@ -412,7 +414,7 @@ pub(super) fn validate_contract(
         };
         // JSON payloads may cross ordinary or window stages. Key channels
         // still require the exact domain their DISTINCT and order readers use.
-        if !supports_argument(operation, distinct, index, value, &mut || {
+        if !supports_argument(operation, grouped_distinct, index, value, &mut || {
             work.step().map_err(compile_failure)
         })? {
             return Err(invalid(&format!(
@@ -425,7 +427,7 @@ pub(super) fn validate_contract(
     let FunctionArgumentType::Value(value) = &arguments[0] else {
         unreachable!("validated value")
     };
-    if distinct && is_scalar_json(value) && order_count != 0 {
+    if grouped_distinct && is_scalar_json(value) && order_count != 0 {
         return Err(invalid(
             "ARRAY_AGG DISTINCT JSON has no function ORDER BY profile",
         ));

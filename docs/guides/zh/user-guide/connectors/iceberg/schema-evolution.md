@@ -28,7 +28,7 @@ under the License.
 
 [普通表属性索引](table-property-index.md)列出可声明属性，改变分区和版本时先查对应条目。
 
-列操作不接受表级 `IF EXISTS` 或列级存在性条件。改列名可保留字段 ID，改表名的 `ALTER TABLE … RENAME TO` 则不支持。参见[允许的 ALTER TABLE 写法](../../sql-statements/alter-table.md#选择动作)。
+列操作不接受表级 `IF EXISTS` 或列级存在性条件。改列名可保留字段 ID，改表名的 `ALTER TABLE … RENAME TO` 仅支持原生 Glue 的 Iceberg 基表，需先[暂停并发操作](lifecycle.md#交接-glue-基表)。参见[允许的 ALTER TABLE 写法](../../sql-statements/alter-table.md#选择动作)。
 
 ## ✅ ADD COLUMN
 

@@ -537,6 +537,44 @@ fn queries() -> Vec<Case> {
         exchanges: 1,
         distribution: Distribution::DistributedHash,
     });
+    // The first A and its duplicate belong to different writes. On the
+    // fourth row, the remaining A follows B, and the NULL payload wins
+    // independently when its key is raised to ten.
+    cases.push(Case {
+        types: &[
+            "bigint",
+            "boolean",
+            "integer",
+            "integer",
+            "varchar(1)",
+            "varchar(1)",
+            "varchar(1)",
+        ],
+        sort: "Full",
+        sql: format!(
+            "SELECT id, every(DISTINCT v <> 8) OVER w,
+                    min(DISTINCT score) OVER w, max(DISTINCT score) OVER w,
+                    min_by(DISTINCT device, score) OVER w,
+                    max_by(DISTINCT device, score) OVER w,
+                    max_by(DISTINCT IF(v=8,NULL,device), IF(v=8,10,score)) OVER w
+             FROM (SELECT id, tenant, v, IF(v=8,3,9) AS score,
+                          CASE v WHEN 2 THEN 'B' WHEN 8 THEN 'C' ELSE 'A' END AS device
+                   FROM {LEDGER}) t
+             WINDOW w AS (PARTITION BY tenant ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)
+             ORDER BY id"
+        ),
+        expected: (0..4 * TENANTS)
+            .map(|id| {
+                if id % 4 == 3 {
+                    json!([id, false, 3, 9, "C", "B", null])
+                } else {
+                    json!([id, true, 9, 9, "A", "A", "A"])
+                }
+            })
+            .collect(),
+        exchanges: 1,
+        distribution: Distribution::DistributedHash,
+    });
     // Final TopN establishes a single, ordered producer without an H.
     cases.push(Case {
             types: &[],

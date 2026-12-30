@@ -22,7 +22,7 @@ use novarocks_connector_types::{
 };
 use novarocks_scalar_types::ValueTypeStorageLifetime;
 
-fn table() -> Table {
+pub(super) fn table() -> Table {
     let mut a = column("int", "int");
     a.name = "A".into();
     let mut b = a.clone();
@@ -31,6 +31,8 @@ fn table() -> Table {
     Table {
         id: [1; 16],
         remote: ("Shop".into(), "Orders".into()),
+        query: None,
+        plan: None,
         columns: vec![a, b],
         row_count: "$rows".into(),
         suffix: String::new(),
@@ -97,7 +99,7 @@ fn projection_binds_occurrences_and_changes_the_selection() {
 
 #[test]
 fn each_read_has_one_remotely_accessible_split() {
-    let mut single = Single(Some(Split([1; 16])));
+    let mut single = Single(Some(Split([1; 16], None)), None);
     let filter = DynamicFilterSnapshot::all_complete();
     assert!(single.next_batch(0, &filter).unwrap().is_empty());
     assert!(!single.is_finished());
@@ -107,7 +109,7 @@ fn each_read_has_one_remotely_accessible_split() {
     assert!(batch.splits()[0].is_remotely_accessible());
     assert!(single.is_finished());
     assert!(single.next_batch(1, &filter).unwrap().is_empty());
-    let mut single = Single(Some(Split([2; 16])));
+    let mut single = Single(Some(Split([2; 16], None)), None);
     single.close().unwrap();
     assert!(single.next_batch(1, &filter).unwrap().no_more_splits());
 }
@@ -152,6 +154,8 @@ async fn cannot_reopen_from_a_table_name() {
         source: novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
             key.clone(),
             Arc::new(Binding {
+                query: None,
+                pushdown: novarocks_connector_types::RelationPushdown::Automatic,
                 key: key.clone(),
                 identity: ConnectorTableIdentity {
                     catalog_name: key.catalog_name.clone(),
@@ -194,6 +198,30 @@ fn codec_validates_envelopes_and_preserves_projection_order_without_io() {
         .project(&[assign(table.id, Some(2)), assign(table.id, Some(1))])
         .unwrap();
     let keys = selected.keys();
+    let mut query = selected.clone();
+    query.query = Some(crate::native::NativeQuery::new(
+        "SELECT private_value".into(),
+        &[crate::Column::new(crate::ColumnType::MYSQL_TYPE_LONG).with_name(b"a")],
+    ));
+    assert!(!format!("{query:?}").contains("private_value"));
+    let relation = |kind| {
+        ConnectorReadRelation::new(
+            kind,
+            adapter.wrap_table(query.clone()),
+            adapter.wrap_transaction(()),
+        )
+    };
+    assert!(
+        codec
+            .encode_relation_payload(&relation(ConnectorReadRelationKind::Table))
+            .is_err()
+    );
+    let payload = codec
+        .encode_relation_payload(&relation(ConnectorReadRelationKind::TableFunction))
+        .unwrap();
+    let decoded = codec.decode_relation_payload(&payload, &Control).unwrap();
+    assert_eq!(decoded.kind(), ConnectorReadRelationKind::TableFunction);
+    assert_eq!(adapter.table(decoded.table()).unwrap().keys(), keys);
     let handle = ConnectorReadRelation::new(
         ConnectorReadRelationKind::Table,
         adapter.wrap_table(selected),

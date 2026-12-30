@@ -8,3 +8,8 @@ customer_id
 order_id	customer_id
 1	7
 2	7
+
+-- query 5
+-- types	integer	varchar	varchar
+customer_id	order_ids	segment
+7	1,2	retail

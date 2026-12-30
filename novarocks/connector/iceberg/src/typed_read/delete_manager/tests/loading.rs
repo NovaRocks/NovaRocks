@@ -102,7 +102,7 @@ fn open_bound<'a>(
                 &table_schema(),
                 &bindings,
                 mode,
-                sizing,
+                sizing.into(),
                 context,
                 None,
             )

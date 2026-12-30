@@ -64,20 +64,34 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
             return Err(invalid());
         }
         let columns = t.bound()?;
-        let query = Relation::<MySql>::table(
-            &t.remote.0,
-            &t.remote.1,
-            columns
-                .iter()
-                .map(|c| {
-                    c.mapping
-                        .clone()
-                        .field(c.original.name.clone(), c.original.nullable)
-                })
-                .collect(),
-        )
-        .query();
-        let sql = query.sql + &t.suffix;
+        let (mut sql, parameters) = if let Some(query) = &t.query {
+            query.project(&t.columns)?
+        } else if let Some(plan) = &t.plan {
+            plan.query().finish()
+        } else {
+            let query = Relation::<MySql>::table(
+                &t.remote.0,
+                &t.remote.1,
+                columns
+                    .iter()
+                    .map(|c| {
+                        c.mapping
+                            .clone()
+                            .field(c.original.name.clone(), c.original.nullable)
+                    })
+                    .collect(),
+            )
+            .query();
+            (query.sql, query.parameters)
+        };
+        let native = t.query.clone();
+        let mut parameters = parameters;
+        if let Some(condition) = &split.1 {
+            let (expr, values) = condition.sql().finish();
+            sql = format!("SELECT t0.* FROM ({sql}) AS t0 WHERE {expr}");
+            parameters.extend(values);
+        }
+        sql.push_str(&t.suffix);
         let config = self.0.clone();
         let resources = self.1.clone();
         let turn = turn.clone();
@@ -85,9 +99,10 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
         let observer = counters.clone();
         let stream = async_stream::try_stream! {
             resources.checkpoint()?;
-            let (read,offset)=config.open_read().await?;
-            let params=query.parameters.into_iter().map(crate::Bind::into_value).collect();
-            let rows=read.rows(&sql,params,|header|decode::header::check(&columns,header));
+            let (mut read,offset)=config.open_read().await?;
+            if let Some(native)=&native{native.verify_labels(&mut read).await?;}
+            let params=parameters.into_iter().map(crate::Bind::into_value).collect();
+            let rows=read.rows(&sql,params,|header|if native.is_some(){crate::native::check_header(&columns,header)}else{decode::header::check(&columns,header)});
             let pages=pages(rows,&columns,offset,&resources,&turn,&observer);
             futures::pin_mut!(pages);
             while let Some(page)=pages.next().await {yield page?;}

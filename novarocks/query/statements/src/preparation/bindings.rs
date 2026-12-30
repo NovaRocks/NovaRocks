@@ -98,6 +98,7 @@ pub enum QueryFrozenReadInput {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum QueryTableBindingSelector {
     StrictBaseTable,
+    TableFunction(usize),
     TableChanges {
         occurrence: novarocks_sql_parser::Span,
         stored_view: Option<novarocks_catalog_types::naming::TableIdentity>,
@@ -145,6 +146,14 @@ pub enum QueryTableBindingSelector {
 }
 
 impl QueryTableBindingKey {
+    pub fn query_function(catalog: &str, index: usize) -> Self {
+        Self::new(
+            catalog,
+            "system",
+            "query",
+            QueryTableBindingSelector::TableFunction(index),
+        )
+    }
     pub fn table_changes(
         selectors: &novarocks_sql::compiler::TableChangesSelectors,
         need: &novarocks_sql::compiler::TableChangesNeed,
@@ -874,6 +883,7 @@ pub struct StatementTables<C: CatalogBindings> {
     pub table_changes_sources: tokio::sync::Mutex<
         HashMap<novarocks_catalog_types::naming::TableIdentity, TableChangesInputs>,
     >,
+    pub table_queries: tokio::sync::Mutex<Vec<novarocks_sql::compiler::TableChangesInvocation>>,
     pub table_changes_calls: tokio::sync::Mutex<
         Vec<(
             novarocks_sql::compiler::TableChangesInvocation,
@@ -987,6 +997,7 @@ impl<C: CatalogBindings, M: Default> BindingScope<C, M> {
                 observed_relations: tokio::sync::Mutex::new(Default::default()),
                 catalog_observations_sealed: AtomicBool::new(false),
                 table_changes_sources: tokio::sync::Mutex::new(HashMap::new()),
+                table_queries: Default::default(),
                 table_changes_calls: tokio::sync::Mutex::new(Vec::new()),
                 local_views: Mutex::new(None),
                 #[cfg(any(test, feature = "test-support"))]
@@ -1067,6 +1078,7 @@ impl<C: CatalogBindings, M: Default> BindingScope<C, M> {
     /// Close catalog capture after the owner's final round. An already
     /// admitted write session can still register its write-target binding.
     pub async fn seal_catalog_observations(&self) {
+        let _queries = self.table_queries.lock().await;
         let _table_changes = self.table_changes_calls.lock().await;
         let _observations = self.observed_relations.lock().await;
         self.catalog_observations_sealed

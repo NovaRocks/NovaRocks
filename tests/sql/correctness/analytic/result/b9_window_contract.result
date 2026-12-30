@@ -5,6 +5,20 @@ seq	ordered_values	distinct_values	distinct_ordered	ordered_text	distinct_ordere
 2	b,b	b	b	b|b	b
 3	b,b,a	b,a	a,b	b|b|a	a|b
 
+-- query 2
+-- types	varchar
+items
+b
+b,b
+b,a,b
+
+-- query 3
+-- types	varchar
+labels
+b
+b,b
+b,a,b
+
 -- query 4
 -- types	integer	bigint	boolean	boolean	double	double
 seq	n	both_values	every_value	variance	deviation
@@ -39,9 +53,9 @@ seq	representatives	first_value
 3	1	1.00
 
 -- query 10
--- types	bigint	bigint	boolean
-num_rows	partitions	verified
-24588	6	true
+-- types	bigint	bigint	boolean	bigint	varchar	varchar
+num_rows	partitions	verified	violations	first_sample	last_sample
+24588	6	true	0	b,a,b	a|a|c
 
 -- query 12
 -- types	integer	bigint	varchar	varchar	varchar
@@ -446,3 +460,31 @@ i	s	d	p	alias_d
 i	sample_v	population_v
 1	NULL	0.0
 2	NULL	0.0
+
+-- query 109
+-- types	integer	boolean	boolean	boolean	integer	integer	varchar(1)	varchar(1)
+i	all_ok	also_all	any_ok	lo	hi	low_device	high_device
+1	true	true	true	9	9	A	A
+2	true	true	true	9	9	A	A
+3	true	true	true	9	9	A	A
+4	false	false	true	3	9	C	B
+5	false	false	false	3	10	C	NULL
+6	false	false	false	3	10	C	NULL
+7	NULL	NULL	NULL	10	10	NULL	NULL
+8	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+
+-- query 110
+-- types	integer	boolean	integer	integer
+i	prior_ok	prior_high	through_peers
+1	NULL	NULL	9
+2	NULL	NULL	9
+3	true	9	3
+4	false	9	3
+
+-- query 111
+-- types	integer	boolean	boolean	integer
+i	all_ok	any_ok	high_value
+1	NULL	NULL	NULL
+2	true	true	7
+3	true	true	7
+4	false	false	8

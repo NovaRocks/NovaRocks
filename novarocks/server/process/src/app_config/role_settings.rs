@@ -518,6 +518,8 @@ pub(crate) fn apply_runtime_and_state(
         "task-operation-create-wait-cap-ms" => task_operation_create_wait_cap_ms: "Milliseconds",
         "task-operation-update-wait-cap-ms" => task_operation_update_wait_cap_ms: "Milliseconds",
         "optimizer-query-mem-limit-bytes" => optimizer_query_mem_limit_bytes: "Bytes",
+    });
+    optional_settings!("novarocks.runtime.", runtime, Coordinator, {
         "connector-split-initial-dynamic-filter-wait-cap-ms" => connector_split_initial_dynamic_filter_wait_cap_ms: "Milliseconds",
     });
     settings!("novarocks.runtime.", runtime, Worker, {

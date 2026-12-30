@@ -695,8 +695,6 @@ fn ensure_supported_equality_key_type(
             | DataType::Int16
             | DataType::Int32
             | DataType::Int64
-            | DataType::Float32
-            | DataType::Float64
             | DataType::Decimal128(_, _)
             | DataType::Utf8
             | DataType::Date32
@@ -779,34 +777,6 @@ fn validate_equality_literals(column: &Field, values: &[&Literal]) -> Result<(),
             }),
             other => Err(format!(
                 "literal {:?} is not valid for LONG equality column `{}`",
-                other,
-                column.name()
-            )),
-        }),
-        DataType::Float32 => values.iter().try_for_each(|value| match value {
-            Literal::Null | Literal::Int(_) | Literal::Float(_) => Ok(()),
-            Literal::String(v) => v.trim().parse::<f32>().map(|_| ()).map_err(|_| {
-                format!(
-                    "literal `{v}` is not valid for FLOAT equality column `{}`",
-                    column.name()
-                )
-            }),
-            other => Err(format!(
-                "literal {:?} is not valid for FLOAT equality column `{}`",
-                other,
-                column.name()
-            )),
-        }),
-        DataType::Float64 => values.iter().try_for_each(|value| match value {
-            Literal::Null | Literal::Int(_) | Literal::Float(_) => Ok(()),
-            Literal::String(v) => v.trim().parse::<f64>().map(|_| ()).map_err(|_| {
-                format!(
-                    "literal `{v}` is not valid for DOUBLE equality column `{}`",
-                    column.name()
-                )
-            }),
-            other => Err(format!(
-                "literal {:?} is not valid for DOUBLE equality column `{}`",
                 other,
                 column.name()
             )),
@@ -1696,6 +1666,26 @@ mod tests {
         let query =
             super::build_equality_delete_sink_query(&after, &raw_rows).expect("same shape author");
         assert_sink_rows(&query, &raw_rows);
+    }
+
+    #[test]
+    fn floating_equality_key_reaches_connector_admission_before_literal_checks() {
+        use novarocks_catalog_types::schema::SqlType;
+        for (ty, sql) in [
+            (DataType::Float32, SqlType::Float),
+            (DataType::Float64, SqlType::Double),
+        ] {
+            let table = loaded_table(vec![(Field::new("n", ty.clone(), true), None)], vec![sql]);
+            let refusal = super::prepare_equality_delete_input::<()>(
+                &table,
+                &["n".to_owned()],
+                &[vec![Literal::String("not a number".into())]],
+                |_| Err("connector refused key".into()),
+            )
+            .unwrap_err();
+            assert_eq!(refusal, "connector refused key");
+            assert!(super::ensure_supported_equality_key_type(&ty, "n").is_err());
+        }
     }
 
     #[test]

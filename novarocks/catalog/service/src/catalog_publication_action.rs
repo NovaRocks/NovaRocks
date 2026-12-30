@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exact-generation Iceberg DROP in the original statement.
+//! Govern Iceberg DROP and catalog-only table transfers in the original statement.
 
 use super::{
     command::CatalogCommandExecutor,
@@ -61,9 +61,23 @@ pub(crate) fn prepare(
     request: &RequestContext,
     command_context: &CommandContext,
 ) -> Result<Option<Box<dyn GovernedStatementAction>>, CommandError> {
+    use novarocks_connector_api::connector::ConnectorCatalogMutationOperation as Mutation;
     let catalog = request.session().current_catalog();
     let database = request.session().current_database();
     let (connector_name, catalog, namespace, table, if_exists, cascade) = match command {
+        CatalogSqlCommand::RegisterTable { name, .. }
+        | CatalogSqlCommand::UnregisterTable { name }
+        | CatalogSqlCommand::RenameTable { name, .. } => {
+            let source = super::resolver::resolve_table_target(executor, name, catalog, database)?;
+            (
+                source.connector_name,
+                source.catalog,
+                source.namespace,
+                Some(source.table),
+                false,
+                false,
+            )
+        }
         CatalogSqlCommand::DropDatabase {
             name,
             if_exists,
@@ -125,11 +139,67 @@ pub(crate) fn prepare(
                 Target::RestrictNamespace(identity)
             }
         }
-        Some(table) => Target::PrivateTable(ConnectorTableIdentity {
-            catalog_name,
-            namespace: namespace.into(),
-            table: table.into(),
-        }),
+        Some(table) => {
+            let table = ConnectorTableIdentity {
+                catalog_name,
+                namespace: namespace.into(),
+                table: table.into(),
+            };
+            if matches!(command, CatalogSqlCommand::DropTable { .. }) {
+                Target::PrivateTable(table)
+            } else {
+                if is_private_mv_table_name(&table.table) {
+                    return Err("Cannot transfer a materialized view storage table"
+                        .to_owned()
+                        .into());
+                }
+                let operation = match command {
+                    CatalogSqlCommand::RegisterTable {
+                        table_location,
+                        metadata_file_name,
+                        metadata_location,
+                        ..
+                    } => Mutation::RegisterTable {
+                        table,
+                        table_location: table_location.clone(),
+                        metadata_file_name: metadata_file_name.clone(),
+                        metadata_location: metadata_location.clone(),
+                    },
+                    CatalogSqlCommand::UnregisterTable { .. } => {
+                        Mutation::UnregisterTable { table }
+                    }
+                    CatalogSqlCommand::RenameTable {
+                        target, if_exists, ..
+                    } => {
+                        let dest = super::resolver::resolve_table_target(
+                            executor,
+                            target,
+                            request.session().current_catalog(),
+                            database,
+                        )?;
+                        if dest.catalog != catalog || is_private_mv_table_name(&dest.table) {
+                            return Err(
+                                "Cannot rename across catalogs or into materialized view storage"
+                                    .to_owned()
+                                    .into(),
+                            );
+                        }
+                        let target = ConnectorTableIdentity {
+                            catalog_name: table.catalog_name.clone(),
+                            namespace: dest.namespace.into(),
+                            table: dest.table.into(),
+                        };
+                        Mutation::RenameTable {
+                            table,
+                            target,
+                            if_exists: *if_exists,
+                        }
+                    }
+                    _ => unreachable!("only catalog table commands have a table target"),
+                };
+                Target::TableHandoff(Box::new(operation))
+            }
+        }
     };
     let restrictive = matches!(target, Target::RestrictNamespace(_));
     Ok(Some(Box::new(Action(Some(State {
@@ -191,7 +261,7 @@ fn work_error(error: StatementError) -> QueryServiceError {
 
 fn health(cause: SharedFailureCause) -> StatementBackendHealthFailure {
     StatementBackendHealthFailure::actual_exit_unproven(
-        "Iceberg DROP original exit is unproven",
+        "Iceberg catalog publication original exit is unproven",
         Arc::new(cause),
     )
 }
@@ -301,7 +371,10 @@ impl State {
         if !io.poll_progress(work, cx).map_err(work_error)? {
             return Poll::Pending;
         }
-        let input = self.input.take().expect("one Iceberg DROP input");
+        let input = self
+            .input
+            .take()
+            .expect("one Iceberg catalog publication input");
         let context = novarocks_query::preparation::request::context_for_planning_pin_typed(
             &input.pin,
             self.command
@@ -391,7 +464,10 @@ impl GovernedStatementAction for Action {
         owner: &mut GovernedActionContext<'_>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
-        let state = self.0.as_mut().expect("same Iceberg DROP action");
+        let state = self
+            .0
+            .as_mut()
+            .expect("same Iceberg catalog publication action");
         std::task::ready!(state.start(owner, cx))?;
         if let Some(Err(error)) = &state.outcome {
             owner
@@ -407,7 +483,7 @@ impl GovernedStatementAction for Action {
         let result = state
             .outcome
             .take()
-            .expect("terminal Iceberg DROP business result");
+            .expect("terminal Iceberg catalog publication business result");
         let failure = result
             .err()
             .map(product_command_service_error)

@@ -19,7 +19,7 @@
 //! the applications it actually needs and can poll their shared physical read.
 use super::*;
 use futures::{StreamExt, stream::FuturesUnordered};
-use novarocks_fs::{FileReadTurn, ReaderSizing};
+use novarocks_fs::FileReadTurn;
 use std::sync::{OnceLock, Weak};
 
 type Outcome = Result<(), ConnectorError>;
@@ -238,7 +238,7 @@ impl PhysicalRead {
         Ok(())
     }
 
-    async fn run(self, delete: IcebergDeleteFile, sizing: ReaderSizing) -> Outcome {
+    async fn run(self, delete: IcebergDeleteFile, read_options: DeleteReadOptions) -> Outcome {
         self.context.check_active().map_err(map_file_error)?;
         self.resources.checkpoint()?;
         let _group = self.counters.attempted.fetch_add(1, Ordering::Relaxed) + 1;
@@ -269,7 +269,7 @@ impl PhysicalRead {
                 &self.targets[0].union.group,
                 &access,
                 &self.context,
-                sizing,
+                read_options,
                 |batch| self.merge(batch),
             )
             .await
@@ -348,7 +348,7 @@ impl DeleteManager {
     fn start(
         &self,
         group: Group,
-        sizing: ReaderSizing,
+        read_options: DeleteReadOptions,
         pending: &Pending,
         joined: &mut Joined,
     ) -> Result<bool, ConnectorError> {
@@ -383,7 +383,7 @@ impl DeleteManager {
             targets,
             columns: OnceLock::new(),
         }
-        .run(group.delete, sizing)
+        .run(group.delete, read_options)
         .boxed()
         .shared();
         let read = Arc::new(read);
@@ -409,7 +409,7 @@ impl DeleteManager {
         &self,
         split: &IcebergSplit,
         sides: Vec<SidePlan>,
-        sizing: ReaderSizing,
+        read_options: DeleteReadOptions,
         demand: &FileReadContext,
     ) -> Result<Vec<ResolvedDeletes>, ConnectorError> {
         let mut loaded = Vec::new();
@@ -513,7 +513,7 @@ impl DeleteManager {
                 loop {
                     cooperate(demand).await?;
                     if !active && let Some(group) = groups.next() {
-                        active = self.start(group, sizing, &pending, &mut joined)?;
+                        active = self.start(group, read_options, &pending, &mut joined)?;
                         if !active {
                             continue;
                         }
@@ -533,7 +533,9 @@ impl DeleteManager {
             .await?;
         for (side, delete, decode, key) in positions {
             cooperate(demand).await?;
-            let bitmap = self.position(split, delete, decode, key, sizing).await?;
+            let bitmap = self
+                .position(split, delete, decode, key, read_options)
+                .await?;
             let existing = &mut loaded[side].positions;
             if existing.is_empty() {
                 *existing = bitmap;
@@ -550,7 +552,7 @@ impl DeleteManager {
         delete: IcebergDeleteFile,
         decode_key: DecodeKey,
         application_key: ApplicationKey,
-        sizing: ReaderSizing,
+        read_options: DeleteReadOptions,
     ) -> Result<Bitmap, ConnectorError> {
         let live = decode_key.live;
         let (decode, application) = {
@@ -591,7 +593,7 @@ impl DeleteManager {
                                     &data_path,
                                     &access,
                                     &load_context,
-                                    sizing,
+                                    (read_options.sizing, read_options.options),
                                     |rows| {
                                         loaded.decoded_rows.fetch_add(rows, Ordering::Relaxed);
                                     },

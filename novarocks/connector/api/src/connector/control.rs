@@ -43,6 +43,7 @@ pub enum ConnectorSessionDefaultValue {
     Enum(&'static str),
     Boolean(bool),
     Integer(i32),
+    DoubleBits(u64),
     DataSize(u64),
     Duration(super::ConnectorMaintenanceDuration),
 }

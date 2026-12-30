@@ -26,11 +26,12 @@ use super::{
     IcebergCatalogMaintenanceConfig, IcebergCatalogManifestReadConfig, IcebergCatalogReadConfig,
     IcebergCatalogWriteConfig, IcebergDeploymentText, MAX_PARTITIONS_PER_WRITER,
     PARQUET_MAX_READ_BLOCK_ROW_COUNT, PARQUET_MAX_READ_BLOCK_SIZE, PLANNING_THREADS,
-    REFRESH_MAX_SNAPSHOTS, REFRESH_SNAPSHOT_RETENTION, REMOVE_ORPHAN_FILES_MIN_RETENTION,
-    REST_VIEW_ENDPOINTS_ENABLED_PROPERTY, REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY,
-    SPLIT_MANAGER_THREADS, TABLE_STATISTICS_ENABLED, TARGET_MAX_FILE_SIZE,
-    parse_catalog_parquet_read_rows, parse_file_size, parse_max_partitions_per_writer,
-    parse_parquet_read_block_size, parse_refresh_max, parse_refresh_retention, parse_thread_count,
+    REFRESH_MAX_SNAPSHOTS, REFRESH_SNAPSHOT_RETENTION, REGISTER_TABLE_ENABLED,
+    REMOVE_ORPHAN_FILES_MIN_RETENTION, REST_VIEW_ENDPOINTS_ENABLED_PROPERTY,
+    REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY, SPLIT_MANAGER_THREADS, TABLE_STATISTICS_ENABLED,
+    TARGET_MAX_FILE_SIZE, parse_catalog_parquet_read_rows, parse_file_size,
+    parse_max_partitions_per_writer, parse_parquet_read_block_size, parse_refresh_max,
+    parse_refresh_retention, parse_thread_count,
 };
 
 /// Canonical property text consumed by this deployment role.
@@ -42,6 +43,7 @@ pub struct IcebergCatalogDeploymentSettings<'a> {
     pub metadata_parallelism: Option<&'a str>,
     pub planning_threads: Option<&'a str>,
     pub split_manager_threads: Option<&'a str>,
+    pub register_table_enabled: Option<&'a str>,
     pub add_files_enabled: Option<&'a str>,
     pub refresh_snapshot_retention: Option<&'a str>,
     pub refresh_max_snapshots_to_expire: Option<&'a str>,
@@ -160,6 +162,12 @@ impl IcebergCatalogConfiguration {
                 ConnectorMaintenanceDuration::parse,
             )?,
         };
+        let register_table_enabled = apply(
+            REGISTER_TABLE_ENABLED,
+            settings.register_table_enabled,
+            self.register_table_enabled,
+            |value| novarocks_config_value::parse_boolean(value).ok(),
+        )?;
         let add_files_enabled = apply(
             ADD_FILES_ENABLED,
             settings.add_files_enabled,
@@ -261,6 +269,7 @@ impl IcebergCatalogConfiguration {
             (TARGET_MAX_FILE_SIZE, settings.target_max_file_size),
             (PLANNING_THREADS, settings.planning_threads),
             (SPLIT_MANAGER_THREADS, settings.split_manager_threads),
+            (REGISTER_TABLE_ENABLED, settings.register_table_enabled),
             (ADD_FILES_ENABLED, settings.add_files_enabled),
             (TABLE_STATISTICS_ENABLED, settings.statistics_enabled),
             (
@@ -309,6 +318,7 @@ impl IcebergCatalogConfiguration {
         self.read = read;
         self.manifest_reads = manifest_reads;
         self.maintenance = maintenance;
+        self.register_table_enabled = register_table_enabled;
         self.add_files_enabled = add_files_enabled;
         self.session = session;
         Ok(())

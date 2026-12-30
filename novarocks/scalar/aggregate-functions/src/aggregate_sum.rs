@@ -202,7 +202,7 @@ impl InlineAggregateWindowKernel for SumKernel {
         Ok(*state)
     }
 
-    fn supports_window_distinct(&self) -> bool {
+    fn uses_numeric_frames(&self) -> bool {
         true
     }
 

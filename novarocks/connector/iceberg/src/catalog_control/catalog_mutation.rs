@@ -173,6 +173,31 @@ impl ConnectorCatalogMutation for IcebergMetadata {
 
     fn admit(&self, request: &ConnectorCatalogMutationRequest) -> Result<(), ConnectorError> {
         validate_request(self, request)?;
+        use ConnectorCatalogMutationOperation as Operation;
+        match &request.operation {
+            Operation::RenameTable { .. }
+            | Operation::RegisterTable { .. }
+            | Operation::UnregisterTable { .. }
+                if self.runtime().novarocks_catalog().native_glue().is_none() =>
+            {
+                return Err(unsupported("This catalog does not support table handoff"));
+            }
+            Operation::RegisterTable { .. }
+                if !self
+                    .runtime()
+                    .control_state()
+                    .configuration()
+                    .register_table_enabled =>
+            {
+                return Err(super::add_files::procedure_error(
+                    ConnectorErrorKind::PermissionDenied,
+                    novarocks_failure_types::FailureClass::Data,
+                    novarocks_failure_types::connector_reason::REGISTER_TABLE_DISABLED,
+                    "register_table procedure is disabled",
+                ));
+            }
+            _ => {}
+        }
         self.runtime()
             .novarocks_catalog()
             .admit(&catalog_admission_request(request))
@@ -190,10 +215,13 @@ impl ConnectorCatalogMutation for IcebergMetadata {
         if matches!(
             &request.operation,
             ConnectorCatalogMutationOperation::MaterializedView(_)
+                | ConnectorCatalogMutationOperation::RenameTable { .. }
+                | ConnectorCatalogMutationOperation::RegisterTable { .. }
+                | ConnectorCatalogMutationOperation::UnregisterTable { .. }
                 | ConnectorCatalogMutationOperation::PurgeTable { .. }
         ) {
             return Ok(known_uncommitted(unsupported(
-                "Iceberg materialized view and catalog-owned purge require asynchronous publication",
+                "This Iceberg operation requires asynchronous publication",
             )));
         }
         if let ConnectorCatalogMutationOperation::KeyedDocuments { intent } = &request.operation {
@@ -253,6 +281,9 @@ impl ConnectorCatalogMutation for IcebergMetadata {
                 | ConnectorCatalogMutationOperation::DropView { .. }
                 | ConnectorCatalogMutationOperation::CreateTable { .. }
                 | ConnectorCatalogMutationOperation::DropTable { .. }
+                | ConnectorCatalogMutationOperation::RenameTable { .. }
+                | ConnectorCatalogMutationOperation::RegisterTable { .. }
+                | ConnectorCatalogMutationOperation::UnregisterTable { .. }
                 | ConnectorCatalogMutationOperation::PurgeTable { .. }
                 | ConnectorCatalogMutationOperation::MaterializedView(_)
                 | ConnectorCatalogMutationOperation::AlterProperties { .. }
@@ -334,6 +365,13 @@ fn catalog_admission_request(request: &ConnectorCatalogMutationRequest) -> Catal
             keyed::catalog_operation(intent),
             table_target(intent.admission.target()),
         ),
+        Mutation::RegisterTable { table, .. } => {
+            (CatalogOperation::RegisterTable, table_target(table))
+        }
+        Mutation::UnregisterTable { table } => {
+            (CatalogOperation::UnregisterTable, table_target(table))
+        }
+        Mutation::RenameTable { table, .. } => (CatalogOperation::RenameTable, table_target(table)),
         Mutation::DropTable { table, .. } => (CatalogOperation::DropTable, table_target(table)),
         Mutation::PurgeTable { table, .. } => (CatalogOperation::PurgeTable, table_target(table)),
         Mutation::CreateView { view, policy, .. } => (
@@ -420,6 +458,14 @@ fn validate_request(
         ));
     }
     match &request.operation {
+        ConnectorCatalogMutationOperation::RegisterTable { table, .. }
+        | ConnectorCatalogMutationOperation::UnregisterTable { table } => {
+            ensure_owner(connector, &table.catalog_name)?
+        }
+        ConnectorCatalogMutationOperation::RenameTable { table, target, .. } => {
+            ensure_owner(connector, &table.catalog_name)?;
+            ensure_owner(connector, &target.catalog_name)?;
+        }
         ConnectorCatalogMutationOperation::CreateTable { table, .. }
         | ConnectorCatalogMutationOperation::AlterSchema { table, .. } => {
             // Version-dependent types are checked against the actual target.
@@ -3329,7 +3375,10 @@ fn mutation_evidence(
                 "keyed document evidence requires its exact commit path",
             ));
         }
-        ConnectorCatalogMutationOperation::PurgeTable { .. }
+        ConnectorCatalogMutationOperation::RegisterTable { .. }
+        | ConnectorCatalogMutationOperation::UnregisterTable { .. }
+        | ConnectorCatalogMutationOperation::RenameTable { .. }
+        | ConnectorCatalogMutationOperation::PurgeTable { .. }
         | ConnectorCatalogMutationOperation::MaterializedView(_) => {
             return Err(internal(
                 "catalog publication requires its original exact admission",

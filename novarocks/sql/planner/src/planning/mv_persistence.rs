@@ -1722,7 +1722,10 @@ fn register_applies(
 
 fn is_table_changes(scan: &crate::analysis::ScanRelation) -> bool {
     let ScanSource::Sql(source) = &scan.table.source;
-    matches!(source.kind, SqlScanKind::TableChanges { .. })
+    matches!(
+        source.kind,
+        SqlScanKind::TableFunction | SqlScanKind::TableChanges { .. }
+    )
 }
 
 fn argument_lineage(inputs: Vec<ColumnLineage>) -> ColumnLineage {
@@ -2671,6 +2674,7 @@ mod tests {
             invocation: &novarocks_sql_parser::ast::TableFunctionInvocation,
             _: Option<&str>,
             _: Option<&novarocks_catalog_types::naming::TableIdentity>,
+            _: &crate::compiler::CheckContext,
             _: &crate::compiler::CheckSubject,
         ) -> Result<ResolvedAnalyzerTable, AnalyzeError> {
             let mut changes = self

@@ -549,6 +549,9 @@ pub enum ConnectorReadRelationNeed {
         from_snapshot_id: i64,
         to_snapshot_id: i64,
     },
+    TableFunction {
+        relation: TableIdentity,
+    },
     TableChanges {
         relation: TableIdentity,
         occurrence: novarocks_sql_parser::Span,
@@ -597,6 +600,7 @@ impl ConnectorReadRelationNeed {
             | Self::FrozenInputSet { relation, .. }
             | Self::Metadata { relation, .. }
             | Self::Delta { relation, .. }
+            | Self::TableFunction { relation }
             | Self::TableChanges { relation, .. }
             | Self::MvTarget { relation, .. }
             | Self::MvContentTarget { relation, .. }
@@ -613,7 +617,9 @@ impl ConnectorReadRelationNeed {
             | Self::MvContentTarget { .. } => ConnectorReadRelationKind::Table,
             Self::Metadata { .. } => ConnectorReadRelationKind::SystemTable,
             Self::Delta { .. } => ConnectorReadRelationKind::ChangeWindow,
-            Self::TableChanges { .. } => ConnectorReadRelationKind::TableFunction,
+            Self::TableFunction { .. } | Self::TableChanges { .. } => {
+                ConnectorReadRelationKind::TableFunction
+            }
         }
     }
 }
@@ -643,6 +649,7 @@ impl fmt::Debug for ConnectorReadRelationNeed {
                     .field("from_snapshot_id", from_snapshot_id)
                     .field("to_snapshot_id", to_snapshot_id);
             }
+            Self::TableFunction { .. } => {}
             Self::TableChanges {
                 occurrence,
                 start_snapshot_id,
@@ -774,6 +781,8 @@ impl ConnectorRelationFact {
 /// Static connector negotiation input. No runtime connector capability enters it.
 #[derive(Clone, PartialEq)]
 pub struct ConnectorReadNeed {
+    pub(super) remote_operations: Vec<&'static str>,
+    pub(super) estimate_origin: novarocks_connector_types::relation::EstimateOrigin,
     pub(super) selected_relation: Option<CompileNeedId>,
     allow_dynamic_filters: bool,
     id: CompileNeedId,
@@ -836,6 +845,8 @@ impl ConnectorReadNeed {
             filter,
             predicates,
             limit,
+            remote_operations: Vec::new(),
+            estimate_origin: Default::default(),
             selected_relation: None,
             allow_dynamic_filters: true,
             split_samples: Box::default(),
@@ -1061,7 +1072,8 @@ fn validate_connector_relation(
         ConnectorReadRelationNeed::MvContentTarget {
             target_snapshot_id, ..
         } => *target_snapshot_id < 0,
-        ConnectorReadRelationNeed::TableChanges { .. }
+        ConnectorReadRelationNeed::TableFunction { .. }
+        | ConnectorReadRelationNeed::TableChanges { .. }
         | ConnectorReadRelationNeed::PinnedFileSet { .. } => false,
     };
     if invalid_snapshot {
@@ -1100,6 +1112,7 @@ pub(super) fn connector_relation_need_from_sql_scan(
             from_snapshot_id: *from_snapshot_id,
             to_snapshot_id: *to_snapshot_id,
         },
+        SqlScanKind::TableFunction=> ConnectorReadRelationNeed::TableFunction {relation},
         SqlScanKind::TableChanges {
             occurrence,
             start_snapshot_id,
@@ -2424,6 +2437,8 @@ pub enum SqlDisplayIntent {
 /// request projection, never the connector's opaque column or read payload.
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct ConnectorFilterDisplay {
+    pub(crate) remote_operations: Vec<&'static str>,
+    pub(crate) estimate_origin: novarocks_connector_types::relation::EstimateOrigin,
     pub(crate) disposition: Option<ReadPushdownDisposition>,
     pub(crate) columns: Box<[Box<str>]>,
     pub(crate) predicates: BTreeMap<ConnectorPredicateOccurrenceId, ConnectorConstraintDisplay>,
@@ -2524,6 +2539,8 @@ impl SqlDisplayAnnotation {
             filters.insert(
                 need.occurrence,
                 ConnectorFilterDisplay {
+                    remote_operations: need.remote_operations,
+                    estimate_origin: need.estimate_origin,
                     disposition: fact.filter_disposition,
                     columns: need
                         .columns

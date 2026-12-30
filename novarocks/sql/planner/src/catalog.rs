@@ -103,7 +103,8 @@ pub trait PlannerTableProvider {
         invocation: &ast::TableFunctionInvocation,
         _catalog: Option<&str>,
         _stored_view: Option<&TableIdentity>,
-        _subject: &crate::compiler::CheckSubject,
+        _subject: &crate::compiler::CheckContext,
+        _catalog_subject: &crate::compiler::CheckSubject,
     ) -> Result<ResolvedAnalyzerTable, crate::analyze_error::AnalyzeError> {
         Err(crate::compiler::table_changes::function_not_found(
             &invocation.name,

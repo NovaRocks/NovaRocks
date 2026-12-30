@@ -36,6 +36,7 @@
 | [`iceberg.catalog.type`](connector-keys.md#icebergcatalogtype) | coordinator, worker | required |
 | [`iceberg.delete-after-commit-enabled`](connector-keys.md#icebergdelete-after-commit-enabled) | coordinator | supported |
 | [`iceberg.expire-snapshots.min-retention`](connector-keys.md#icebergexpire-snapshotsmin-retention) | coordinator | supported |
+| [`iceberg.extended-statistics.collect-on-write`](connector-keys.md#icebergextended-statisticscollect-on-write) | coordinator | supported |
 | [`iceberg.glue.cache-table-metadata`](connector-keys.md#iceberggluecache-table-metadata) | coordinator | supported |
 | [`iceberg.incremental-refresh-enabled`](connector-keys.md#icebergincremental-refresh-enabled) | coordinator | supported |
 | [`iceberg.materialized-views.refresh-max-snapshots-to-expire`](connector-keys.md#icebergmaterialized-viewsrefresh-max-snapshots-to-expire) | coordinator | supported |
@@ -64,6 +65,7 @@
 | [`iceberg.rest-catalog.warehouse`](connector-keys.md#icebergrest-catalogwarehouse) | coordinator | mapped |
 | [`iceberg.security`](connector-keys.md#icebergsecurity) | coordinator, worker | supported |
 | [`iceberg.split-manager-threads`](connector-keys.md#icebergsplit-manager-threads) | coordinator | supported |
+| [`iceberg.table-statistics-enabled`](connector-keys.md#icebergtable-statistics-enabled) | coordinator | supported |
 | [`iceberg.target-max-file-size`](connector-keys.md#icebergtarget-max-file-size) | coordinator | supported |
 | [`iceberg.unique-table-location`](connector-keys.md#icebergunique-table-location) | coordinator | supported |
 | [`parquet.max-read-block-row-count`](connector-keys.md#parquetmax-read-block-row-count) | coordinator | supported |
@@ -318,10 +320,12 @@
 
 | 键 | 声明角色 | 状态 |
 |---|---|---|
+| [`aggregation-pushdown.enabled`](connector-keys.md#aggregation-pushdownenabled) | coordinator, worker | supported |
 | [`case-insensitive-name-matching`](connector-keys.md#case-insensitive-name-matching) | coordinator, worker | supported |
 | [`case-insensitive-name-matching.cache-ttl`](connector-keys.md#case-insensitive-name-matchingcache-ttl) | coordinator, worker | supported |
 | [`case-insensitive-name-matching.config-file`](connector-keys.md#case-insensitive-name-matchingconfig-file) | coordinator, worker | supported |
 | [`case-insensitive-name-matching.config-file.refresh-period`](connector-keys.md#case-insensitive-name-matchingconfig-filerefresh-period) | coordinator, worker | supported |
+| [`complex-expression-pushdown.enabled`](connector-keys.md#complex-expression-pushdownenabled) | coordinator, worker | supported |
 | [`connection-credential-file`](connector-keys.md#connection-credential-file) | coordinator, worker | supported |
 | [`connection-password`](connector-keys.md#connection-password) | coordinator, worker | supported |
 | [`connection-url`](connector-keys.md#connection-url) | coordinator, worker | required |
@@ -330,7 +334,14 @@
 | [`decimal-default-scale`](connector-keys.md#decimal-default-scale) | coordinator, worker | supported |
 | [`decimal-mapping`](connector-keys.md#decimal-mapping) | coordinator, worker | supported |
 | [`decimal-rounding-mode`](connector-keys.md#decimal-rounding-mode) | coordinator, worker | supported |
+| [`domain-compaction-threshold`](connector-keys.md#domain-compaction-threshold) | coordinator, worker | supported |
+| [`dynamic-filtering.enabled`](connector-keys.md#dynamic-filteringenabled) | coordinator, worker | supported |
+| [`dynamic-filtering.wait-timeout`](connector-keys.md#dynamic-filteringwait-timeout) | coordinator, worker | supported |
+| [`experimental.join-pushdown.automatic.max-join-to-tables-ratio`](connector-keys.md#experimentaljoin-pushdownautomaticmax-join-to-tables-ratio) | coordinator, worker | supported |
+| [`experimental.join-pushdown.automatic.max-table-size`](connector-keys.md#experimentaljoin-pushdownautomaticmax-table-size) | coordinator, worker | supported |
 | [`jdbc-types-mapped-to-varchar`](connector-keys.md#jdbc-types-mapped-to-varchar) | coordinator, worker | supported |
+| [`join-pushdown.enabled`](connector-keys.md#join-pushdownenabled) | coordinator, worker | supported |
+| [`join-pushdown.strategy`](connector-keys.md#join-pushdownstrategy) | coordinator, worker | supported |
 | [`metadata.cache-maximum-size`](connector-keys.md#metadatacache-maximum-size) | coordinator, worker | supported |
 | [`metadata.cache-missing`](connector-keys.md#metadatacache-missing) | coordinator, worker | supported |
 | [`metadata.cache-ttl`](connector-keys.md#metadatacache-ttl) | coordinator, worker | supported |
@@ -341,6 +352,8 @@
 | [`mysql.jdbc.use-information-schema`](connector-keys.md#mysqljdbcuse-information-schema) | coordinator, worker | supported |
 | [`paimon.catalog.type`](connector-keys.md#paimoncatalogtype) | coordinator, worker | required |
 | [`query.comment-format`](connector-keys.md#querycomment-format) | coordinator, worker | supported |
+| [`statistics.enabled`](connector-keys.md#statisticsenabled) | coordinator, worker | supported |
+| [`topn-pushdown.enabled`](connector-keys.md#topn-pushdownenabled) | coordinator, worker | supported |
 | [`unsupported-type-handling`](connector-keys.md#unsupported-type-handling) | coordinator, worker | supported |
 | [`warehouse`](connector-keys.md#warehouse) | coordinator, worker | required |
 
