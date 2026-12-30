@@ -16,7 +16,9 @@
 // under the License.
 
 //! Selected ARRAY family through its original tracked rows and output codec.
-use super::aggregate_array_core::{self as core, ArrayAggConfig, ArrayAggState};
+use super::aggregate_array_core::{
+    self as core, ArrayAggConfig, ArrayAggState, BoundValues, DistinctValues,
+};
 use arrow_array::{Array, ArrayRef};
 use arrow_schema::DataType;
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
@@ -26,7 +28,8 @@ use novarocks_functions::kernel_control::{
 };
 use novarocks_functions::kernel_input::EvaluationCheckpoints;
 use novarocks_functions::*;
-use novarocks_scalar_types::{ValueLogicalType, ValueTypeRef};
+use novarocks_scalar_types::{CompileCheckpoints, KeyRelation, ValueLogicalType, ValueTypeRef};
+use novarocks_value_arrays::hash_eq::{KeyPreparationFailure, PreparedKeyOperations};
 use std::sync::Arc;
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Operation {
@@ -35,13 +38,23 @@ pub(super) enum Operation {
 }
 #[derive(Debug)]
 pub(super) struct ArrayKernel {
-    pub(super) contract: Arc<AggregateCallContract>,
-    pub(super) operation: Operation,
-    pub(super) ordering: Arc<[RetainedOrder]>,
+    contract: Arc<AggregateCallContract>,
+    ordering: Arc<[RetainedOrder]>,
+    // From the original call. A merge does not repeat its DISTINCT flag, and
+    // a window has already chosen its rows.
+    distinct: Option<Arc<DistinctValues>>,
+}
+pub(super) struct Update<'a> {
+    input: SelectedAggregateUpdateInput<'a, 'a>,
+    distinct: Option<BoundValues<'a>>,
+}
+pub(super) struct Merge<'a> {
+    input: SelectedAggregateMergeInput<'a, 'a>,
+    distinct: Option<BoundValues<'a>>,
 }
 #[derive(Debug)]
 pub(super) struct ArrayState {
-    values: ArrayAggState<HostAggregateAllocator>,
+    values: ArrayAggState,
     failed: bool,
 }
 impl ArrayState {
@@ -62,23 +75,58 @@ fn observed<T>(
     observation.finish(result)
 }
 impl ArrayKernel {
-    fn config(&self) -> ArrayAggConfig<'_> {
-        let DataType::List(item) = self.contract.final_type().data_type() else {
-            unreachable!("validated ARRAY result")
+    pub(super) fn prepare(
+        operation: Operation,
+        contract: Arc<AggregateCallContract>,
+        window: bool,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Self, KernelFailure> {
+        let grouped_distinct = validate_contract(operation, &contract, window, work)?;
+        work.flush().map_err(compile_failure)?;
+        let ordering = RetainedOrder::for_call(&contract, work)?;
+        work.flush().map_err(compile_failure)?;
+        let distinct = if grouped_distinct || matches!(operation, Operation::Distinct) {
+            let item = contract
+                .final_type()
+                .child_at(0)
+                .ok_or_else(|| invalid("ARRAY aggregate result has no element type"))?;
+            Some(Arc::new(if is_scalar_json(&item) {
+                DistinctValues::Json
+            } else {
+                PreparedKeyOperations::prepare_observed(&item, KeyRelation::Identical, &mut |_| {
+                    work.step()
+                })
+                .map(DistinctValues::Typed)
+                .map_err(|cause| match cause {
+                    KeyPreparationFailure::Caller(cause) => compile_failure(cause),
+                    KeyPreparationFailure::Unsupported(_) => {
+                        invalid("ARRAY aggregate DISTINCT requires a comparable argument")
+                    }
+                })?
+            }))
+        } else {
+            None
         };
+        Ok(Self {
+            contract,
+            ordering,
+            distinct,
+        })
+    }
+    fn config(&self) -> ArrayAggConfig<'_> {
         ArrayAggConfig {
-            distinct: matches!(self.operation, Operation::Distinct)
-                || self
-                    .contract
-                    .state_interpretation()
-                    .map_or_else(|| self.contract.distinct(), |original| original.distinct),
+            declaration: self
+                .contract
+                .final_type()
+                .value_type()
+                .child_type_at(0)
+                .expect("validated ARRAY result"),
             ordering: &self.ordering,
             output_type: self.contract.final_type().data_type(),
             intermediate_type: self
                 .contract
                 .merge_state()
                 .map(|state| state.intermediate_type.data_type()),
-            input_arg_type: Some(item.data_type()),
         }
     }
     fn output<'s, I: ExactSizeIterator<Item = &'s ArrayState>>(
@@ -99,20 +147,12 @@ impl ArrayKernel {
                 }
                 checked.push(&state.values);
             }
-            let spec = self.config();
-            let json_distinct = spec.distinct
-                && self
-                    .contract
-                    .logical_argument_types()
-                    .next()
-                    .is_some_and(is_scalar_json);
-            let control = work.control();
-            let mut work = ScalarWork::new(Some(work));
-            if !intermediate && json_distinct {
-                core::build_json_distinct_array(&spec, checked.into_iter(), &mut work, control)
-            } else {
-                core::build_array(&spec, checked.into_iter(), intermediate, &mut work)
-            }
+            core::build_array(
+                &self.config(),
+                checked.into_iter(),
+                intermediate,
+                &mut ScalarWork::new(Some(work)),
+            )
         })
     }
 }
@@ -133,13 +173,13 @@ impl PreparedAggregateKernel for ArrayKernel {
             .map_err(novarocks_functions::kernel_control::compile_failure)?;
         Ok(Arc::new(Self {
             contract,
-            operation: self.operation,
             ordering: Arc::clone(&self.ordering),
+            distinct: self.distinct.clone(),
         }))
     }
     type State = ArrayState;
-    type PreparedUpdateBatch<'a> = SelectedAggregateUpdateInput<'a, 'a>;
-    type PreparedMergeBatch<'a> = SelectedAggregateMergeInput<'a, 'a>;
+    type PreparedUpdateBatch<'a> = Update<'a>;
+    type PreparedMergeBatch<'a> = Merge<'a>;
     fn contract(&self) -> &Arc<AggregateCallContract> {
         &self.contract
     }
@@ -176,7 +216,7 @@ impl PreparedAggregateKernel for ArrayKernel {
     }
     fn prepare_update<'a>(
         &'a self,
-        input: Self::PreparedUpdateBatch<'a>,
+        input: SelectedAggregateUpdateInput<'a, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<Self::PreparedUpdateBatch<'a>, KernelFailure> {
         observed(control, |work| {
@@ -190,7 +230,12 @@ impl PreparedAggregateKernel for ArrayKernel {
                     "ARRAY aggregate update differs from its exact phase or channels",
                 ));
             }
-            Ok(input)
+            let distinct = self
+                .distinct
+                .as_ref()
+                .map(|values| values.bind(input.logical_arguments()[0].array(), work))
+                .transpose()?;
+            Ok(Update { input, distinct })
         })
     }
     fn update_row<'a>(
@@ -204,6 +249,7 @@ impl PreparedAggregateKernel for ArrayKernel {
             return Err(KernelFailure::InstanceFailed);
         }
         let result = observed(control, |work| {
+            let Update { input, distinct } = input;
             let row = input
                 .selection()
                 .row(ordinal)
@@ -232,9 +278,10 @@ impl PreparedAggregateKernel for ArrayKernel {
             });
             core::update_row(
                 &mut state.values,
+                &self.config(),
+                distinct.as_ref(),
                 addresses,
-                &self.ordering,
-                &mut ScalarWork::new(Some(work)),
+                work,
             )
         });
         if result.is_err() {
@@ -244,7 +291,7 @@ impl PreparedAggregateKernel for ArrayKernel {
     }
     fn prepare_merge<'a>(
         &'a self,
-        input: Self::PreparedMergeBatch<'a>,
+        input: SelectedAggregateMergeInput<'a, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<Self::PreparedMergeBatch<'a>, KernelFailure> {
         observed(control, |work| {
@@ -256,9 +303,14 @@ impl PreparedAggregateKernel for ArrayKernel {
                     "ARRAY aggregate merge differs from its exact phase or channels",
                 ));
             }
-            core::merge_input_list_array(input.state().array())
+            let (list, _) = core::merge_input_list_array(input.state().array())
                 .map_err(KernelFailure::from_domain)?;
-            Ok(input)
+            let distinct = self
+                .distinct
+                .as_ref()
+                .map(|values| values.bind(list.values(), work))
+                .transpose()?;
+            Ok(Merge { input, distinct })
         })
     }
     fn merge_row<'a>(
@@ -272,6 +324,7 @@ impl PreparedAggregateKernel for ArrayKernel {
             return Err(KernelFailure::InstanceFailed);
         }
         let result = observed(control, |work| {
+            let Merge { input, distinct } = input;
             let row = input
                 .selection()
                 .row(ordinal)
@@ -284,10 +337,11 @@ impl PreparedAggregateKernel for ArrayKernel {
             }
             core::merge_row(
                 &mut state.values,
+                &self.config(),
+                distinct.as_ref(),
                 argument.array(),
                 address,
-                &self.ordering,
-                &mut ScalarWork::new(Some(work)),
+                work,
             )
         });
         if result.is_err() {
@@ -371,22 +425,31 @@ pub(super) fn supports_argument<E>(
     if ordinal != 0 {
         return RetainedOrder::supports(value, step);
     }
-    let json_payload = (matches!(operation, Operation::Array)
-        && (!grouped_distinct || is_scalar_json(value)))
-    .then_some(value.value_type());
-    supported(value.data_type(), json_payload, step)
+    let json_payload = matches!(operation, Operation::Array).then_some(value.value_type());
+    if !supported(value.data_type(), json_payload, step)? {
+        return Ok(false);
+    }
+    // A distinct value must also be comparable. A scalar JSON document has its
+    // own canonical key, while JSON inside a container has none here.
+    let distinct = grouped_distinct || matches!(operation, Operation::Distinct);
+    Ok(!distinct
+        || is_scalar_json(value)
+        || KeyRelation::Identical
+            .validate_type_observed(value.value_type(), |_| step())?
+            .is_ok())
 }
 
 pub(super) fn is_scalar_json(value: &FunctionValueType) -> bool {
     value.logical_type() == ValueLogicalType::Json && value.data_type() == &DataType::LargeBinary
 }
 
-pub(super) fn validate_contract(
+/// Return whether this grouped call selects distinct values itself.
+fn validate_contract(
     operation: Operation,
     contract: &AggregateCallContract,
     window: bool,
-    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
-) -> Result<(), KernelFailure> {
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<bool, KernelFailure> {
     let arguments = &contract.call().selected().argument_types;
     if contract.call().logical_argument_count() != 1 || arguments.is_empty() {
         return Err(invalid(
@@ -444,13 +507,8 @@ pub(super) fn validate_contract(
         ));
     }
     let Some(state) = contract.merge_state() else {
-        return validate_full_selected_types(
-            operation,
-            arguments,
-            contract.final_type(),
-            None,
-            work,
-        );
+        validate_full_selected_types(operation, arguments, contract.final_type(), None, work)?;
+        return Ok(grouped_distinct);
     };
     if !state.intermediate_type.nullable() {
         return Err(invalid("ARRAY aggregate state must be nullable"));
@@ -499,14 +557,14 @@ pub(super) fn validate_contract(
         Some(&state.intermediate_type),
         work,
     )?;
-    Ok(())
+    Ok(grouped_distinct)
 }
 fn validate_full_selected_types(
     operation: Operation,
     arguments: &[FunctionArgumentType],
     output: &FunctionValueType,
     state: Option<&FunctionValueType>,
-    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
+    work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), KernelFailure> {
     let name = match operation {
         Operation::Array => "array_agg",

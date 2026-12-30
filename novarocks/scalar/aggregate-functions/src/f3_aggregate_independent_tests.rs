@@ -104,21 +104,26 @@ fn f3_array_aggregate_retains_order_duplicate_and_null_from_handwritten_input() 
     // Derivation: unordered ARRAY_AGG emits each input, including a NULL, in
     // update order. The expectation is literal, not another kernel invocation.
     use crate::aggregate_array_core::{ArrayAggConfig, ArrayAggState, build_array, update_row};
+    use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
+    use novarocks_functions::kernel_input::EvaluationCheckpoints;
     let source: ArrayRef = Arc::new(Int32Array::from(vec![Some(7), None, Some(2), Some(7)]));
-    let mut state = ArrayAggState::new(TestAllocator);
-    let mut work = ScalarWork::new(None);
-    for row in 0..source.len() {
-        update_row(&mut state, std::iter::once((&source, row)), &[], &mut work).unwrap();
-    }
+    let host = Arc::new(novarocks_functions::UnaccountedAggregateStateAllocator);
+    let mut state = ArrayAggState::new(HostAggregateAllocator::try_new(host).unwrap());
     let ty = DataType::List(Arc::new(Field::new("item", DataType::Int32, true)));
-    let input_type = DataType::Int32;
+    let declaration = novarocks_functions::FunctionValueType::new(DataType::Int32, true);
     let spec = ArrayAggConfig {
-        distinct: false,
+        declaration: declaration.value_type(),
         ordering: &[],
         output_type: &ty,
         intermediate_type: Some(&ty),
-        input_arg_type: Some(&input_type),
     };
+    let control = novarocks_functions::testkit::EvaluationRecorder::new(false, None);
+    let mut work = EvaluationCheckpoints::new(&control);
+    for row in 0..source.len() {
+        let columns = std::iter::once((&source, row));
+        update_row(&mut state, &spec, None, columns, &mut work).unwrap();
+    }
+    let mut work = ScalarWork::new(None);
     let out = build_array(&spec, std::iter::once(&state), false, &mut work).unwrap();
     let list = out.as_any().downcast_ref::<ListArray>().unwrap();
     assert_eq!(list.value_length(0), 4);

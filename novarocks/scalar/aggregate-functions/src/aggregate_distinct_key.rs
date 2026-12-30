@@ -32,6 +32,9 @@ use novarocks_value_arrays::{
 };
 use std::hash::{DefaultHasher, Hasher};
 
+mod set;
+pub(super) use set::DistinctKeys;
+
 pub(super) type Bytes = HostVec<u8, HostAggregateAllocator>;
 const BLOCK: usize = 4096;
 
