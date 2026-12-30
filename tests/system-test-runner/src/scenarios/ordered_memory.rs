@@ -77,7 +77,7 @@ fn partition_trial(limit: usize, window: bool) -> String {
         TABLE.to_owned()
     };
     format!(
-        "WITH SESSION task_concurrency=4, query_max_memory_per_node='{limit}B' SELECT payload FROM {source}"
+        "WITH SESSION task_concurrency=4, max_drivers_per_task=1, query_max_memory_per_node='{limit}B' SELECT payload FROM {source}"
     )
 }
 
@@ -260,6 +260,13 @@ fn run_trial(
             assert_query_memory_per_node_error(&error)?;
             assert_query_memory_per_node_terminal(&terminal, LOW as u64)?;
             check_limit_message(&terminal, &error)?;
+            // The limit covers every Task of the Worker, so a scan beside the
+            // sort can ask for the last bytes.
+            ensure!(
+                error.message.contains("Top Consumers: {SortOperator="),
+                "the sort did not hold most of the exhausted limit: {}",
+                error.message
+            );
         } else {
             assert_healthy_terminal(&terminal)?;
         }
@@ -351,11 +358,8 @@ fn held_segments(
             );
             if let Some(task) = failed {
                 ensure!(
-                    task.worker_process_id() == process
-                        && task.query_execution_id() == bound
-                        && prepared["stage"] == task.stage_id().to_string()
-                        && prepared["task"] == task.task_id().to_string(),
-                    "failure originated outside the retaining sort Task"
+                    task.worker_process_id() == process && task.query_execution_id() == bound,
+                    "failure originated outside the Worker that retains the sort"
                 );
             }
             return Ok(json!({"worker":worker,"prepared":prepared,"held":held}));
