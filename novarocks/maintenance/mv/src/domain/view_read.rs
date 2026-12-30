@@ -3,6 +3,7 @@
 // with this work for additional information regarding copyright ownership.
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
+use novarocks_query::preparation::bindings::access_subject;
 use std::collections::BTreeMap;
 
 use crate::freshness::{
@@ -191,10 +192,6 @@ fn observation_error(error: MvApplicationError) -> SqlCompileError {
     SqlCompileError::Compilation(error.to_string())
 }
 
-pub(super) fn storage_subject(context: &ConnectorRequestContext) -> CheckSubject {
-    context.definer().cloned().map_or(CheckSubject::Statement, CheckSubject::Explicit)
-}
-
 // Freeze the first positive observation, including the publication documents.
 // A second reader must independently load this storage object before the
 // connector can pair that reader's grant with the frozen input.
@@ -214,7 +211,7 @@ impl StorageInputs {
         context: &ConnectorRequestContext,
         io: Option<&MvRefreshPreparationIo>,
     ) -> Result<Option<MvObservedStorageForRead>, SqlCompileError> {
-        let subject = storage_subject(context);
+        let subject = access_subject(context);
         if let Some(result) = self.readers.get(&subject) {
             return result.clone();
         }
@@ -821,7 +818,7 @@ impl MvStorageReadCandidate {
             observations.insert(binding, nested);
         }
         Ok(QualifiedMvStorageRead {
-            subject: storage_subject(&context),
+            subject: access_subject(&context),
             current: self.current,
             storage_table,
             public_table,
