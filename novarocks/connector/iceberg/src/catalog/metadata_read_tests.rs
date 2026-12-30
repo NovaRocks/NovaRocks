@@ -180,7 +180,10 @@ async fn real_vended_owner_reads_all_without_storage_materialization() {
         request.header("authorization"),
         Some("Bearer gc-role-token")
     );
-    assert_eq!(request.header("x-iceberg-access-delegation"), None);
+    assert_eq!(
+        request.header("x-iceberg-access-delegation"),
+        Some("vended-credentials")
+    );
     assert_eq!(server.count("GET", "/v1/config"), 1);
     assert_eq!(server.count("POST", "/v1/oauth/tokens"), 1);
     assert_eq!(

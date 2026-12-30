@@ -1371,7 +1371,7 @@ mod tests {
     //! without declared HEAD endpoints or a StorageFactory. Expected NoOp facts
     //! come from create/drop policy; any FileIO materialization would fail.
     //! They share the listener isolation/exit owner and connector test cadence
-    //! above. Existence is a status-only GET without the delegation header.
+    //! above. A status-only GET still carries the catalog delegation header.
     use std::collections::HashMap;
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -2097,12 +2097,9 @@ mod tests {
                 request.starts_with("GET "),
                 "unexpected mutation: {request}"
             );
-            // Existence never asks the server to vend credentials (L27).
-            assert!(
-                !request
-                    .to_ascii_lowercase()
-                    .contains("x-iceberg-access-delegation")
-            );
+            assert!(request.lines().any(|line| {
+                line.eq_ignore_ascii_case("x-iceberg-access-delegation: vended-credentials")
+            }));
             if request.starts_with("GET /v1/namespaces/db/tables/present ") {
                 (200, response.clone())
             } else {

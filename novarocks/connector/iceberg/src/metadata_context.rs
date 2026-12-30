@@ -555,13 +555,13 @@ impl IcebergMetadataContext {
         &self.control_state
     }
 
-    /// The generation's single catalog owner.
     fn requires_rest_authorization(&self) -> bool {
         self.novarocks_catalog
             .rest_view_endpoints()
             .is_some_and(|endpoint| endpoint.owner().has_deployed_oauth())
     }
 
+    /// The generation's single catalog owner.
     pub(crate) fn novarocks_catalog(&self) -> &Arc<dyn crate::catalog::NovaRocksCatalog> {
         &self.novarocks_catalog
     }

@@ -931,8 +931,8 @@ impl RestEndpoints {
         }
     }
 
-    /// Renew through the server-provided credentials endpoint: authenticated,
-    /// without the delegation header, decoding `storage-credentials` only.
+    /// Renew through the server-provided credentials endpoint with the catalog
+    /// headers, decoding only `storage-credentials`.
     /// Every request-layer failure is retryable before progress (L17).
     pub(crate) async fn load_credentials(
         &self,
@@ -1401,7 +1401,7 @@ fn retryable(error: ConnectorError) -> ConnectorError {
 pub(in crate::rest_protocol) mod tests {
     //! NovaRocks read endpoints against a scripted server, through the real
     //! connector-owned session: request split (L27), one session per generation (L2,
-    //! L28), the delegation header per call site (L23) and read error classes
+    //! L28), the catalog delegation header and read error classes
     //! (L17). Each test owns its loopback server; Drop joins it.
     use std::collections::HashMap;
     use std::sync::Arc;

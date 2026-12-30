@@ -2319,7 +2319,10 @@ mod tests {
 
             let renewals = server.requests_to("GET", "/credentials");
             assert_eq!(renewals.len(), 1);
-            assert_eq!(renewals[0].header("x-iceberg-access-delegation"), None);
+            assert_eq!(
+                renewals[0].header("x-iceberg-access-delegation"),
+                Some("vended-credentials")
+            );
             assert_eq!(server.count("GET", "/v1/config"), 1);
         }
 

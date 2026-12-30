@@ -35,7 +35,7 @@ const CLIENT_VERSION: &str = "0.14.1";
 /// Upstream's `user-agent`: `iceberg-rs/{its crate version}`, private upstream.
 const CLIENT_USER_AGENT: &str = "iceberg-rs/0.11.0";
 const X_CLIENT_VERSION: HeaderName = HeaderName::from_static("x-client-version");
-/// The per-call-site access delegation header (L23).
+/// Catalog-wide header for REST deployments with vended credentials.
 pub(crate) const X_ICEBERG_ACCESS_DELEGATION: HeaderName =
     HeaderName::from_static("x-iceberg-access-delegation");
 
