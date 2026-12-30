@@ -22,7 +22,7 @@ use super::{
     ClientQueryColumns, ClientQueryDescription, ClientQueryDetail, ClientQueryFacts,
     ClientQueryFailure, ClientQueryHistoryConfig, ClientQueryHistoryStatus, ClientQueryObservation,
     ClientQueryState, ClientQueryText, ClientQueryTime, LiveQuery, ObservationTimes,
-    StatementDetailStage, StatementExecutionSnapshot,
+    StatementDetailAttempt, StatementDetailStage, StatementExecutionSnapshot,
 };
 use crate::optimizer_rules::OptimizerRuleSummary;
 use novarocks_query_results::ResultPayloadBytes;

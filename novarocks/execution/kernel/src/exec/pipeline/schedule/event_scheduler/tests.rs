@@ -950,7 +950,7 @@ struct PreparedOperator {
 }
 
 impl PreparedOperator {
-    fn new(node: i32, label: &str, operator: Box<dyn Operator>) -> Box<dyn OperatorFactory> {
+    fn new(node: u32, label: &str, operator: Box<dyn Operator>) -> Box<dyn OperatorFactory> {
         Box::new(Self {
             operator: Mutex::new(Some(operator)),
             identity: Arc::new(CompiledOperatorProfile {

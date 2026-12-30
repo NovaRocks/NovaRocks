@@ -22,6 +22,7 @@ use novarocks_execution_types::{
     RuntimeEndpoint, SafeDetail, TaskIdentity, TaskOutputFacts, TaskResourceFacts,
     TaskStatusVersion, TaskStopVersion,
 };
+use novarocks_query::query_control::StatementTaskObservation;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -203,7 +204,13 @@ async fn reported_work_is_added_once_and_keeps_its_units() {
         });
     let writer = details.writer();
     for report in [running(2, 100, 100), done, running(4, 300, 300)] {
-        writer.observe_status(report).unwrap();
+        writer
+            .observe_tasks(vec![StatementTaskObservation {
+                identity: report.identity(),
+                acceptance: None,
+                status: Some(Arc::new(report)),
+            }])
+            .unwrap();
     }
 
     let stages = shown(&details).await.unwrap();

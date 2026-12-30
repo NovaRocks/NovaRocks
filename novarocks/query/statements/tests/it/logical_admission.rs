@@ -116,7 +116,7 @@ impl LogicalRuntimeInstall for Executions {
     fn install(
         &self,
         _: LogicalStart,
-        _: OperationWaitCaps,
+        _: LogicalExecutionSupervisorConfig,
         _: LogicalExecutors,
     ) -> Result<InstalledRun, LogicalInstallRefusal> {
         unreachable!("placement never succeeds here")

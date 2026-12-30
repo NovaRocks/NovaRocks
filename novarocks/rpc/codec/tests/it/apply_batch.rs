@@ -2942,7 +2942,7 @@ fn every_closing_operation_requires_its_protocol_retention() {
             },
             TransportBudget::DEFAULT,
             FieldPath::root("apply"),
-            Instant::now(),
+            std::time::Instant::now(),
         );
         assert_eq!(decoded.is_ok(), millis.is_some_and(|millis| millis != 0));
     }

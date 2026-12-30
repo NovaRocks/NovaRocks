@@ -183,7 +183,10 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
     let page = |at| {
         fixture
             .service
-            .describe_client_query_output(registration.id(), fixture.at(at))
+            .describe_query_output(
+                &description::find(&fixture, &registration, at),
+                fixture.at(at),
+            )
             .unwrap()
     };
     let request_pruned = detail(true, 5);

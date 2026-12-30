@@ -208,13 +208,15 @@ impl<A: Bindings> Writer<A> {
             self.now = self.now.max(active.core.now());
             if let Some(end) = self.cutoff {
                 active.roster.tighten(end);
-                self.collect(CollectorInput::Until(end));
             }
             self.counter = Some(Box::pin(statement::counter_window(
                 execution,
                 active.statement.clone(),
             )));
             let membership = active.initial_membership.clone();
+            if let Some(end) = self.cutoff {
+                self.collect(CollectorInput::Until(end));
+            }
             self.attempt_input(AttemptInput::Bootstrap)?;
             self.attempt_input(AttemptInput::Membership(membership))?;
         }

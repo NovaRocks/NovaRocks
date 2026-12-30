@@ -784,7 +784,7 @@ mod tests {
         let fragment = RuntimeProfile::new("execute_fragment (plan_node_id=3)");
         let driver = fragment.child("Pipeline (id=0)").child("Driver (id=0)");
         add_operator(&driver, "SCAN (plan_node_id=2)", 0, 5);
-        add_operator(&driver, "RESULT_BUFFER_SINK (plan_node_id=-1)", 5, 0, 500);
+        add_operator(&driver, "RESULT_BUFFER_SINK (plan_node_id=-1)", 5, 0);
 
         let projection = project_operator_stats(&fragment.to_tree());
 
@@ -806,7 +806,6 @@ mod tests {
             "AGGREGATE (id=3)",
             10,
             1,
-            2_000,
         );
 
         let projection = project_operator_stats(&fragment.to_tree());
@@ -824,9 +823,9 @@ mod tests {
     fn entries_are_ordered_by_plan_node_then_operator() {
         let fragment = RuntimeProfile::new("execute_fragment (plan_node_id=3)");
         let driver = fragment.child("Pipeline (id=0)").child("Driver (id=0)");
-        add_operator(&driver, "PROJECT (id=8)", 1, 1, 10);
-        add_operator(&driver, "SCAN (plan_node_id=2)", 0, 1, 10);
-        add_operator(&driver, "AGGREGATE (id=8)", 1, 1, 10);
+        add_operator(&driver, "PROJECT (id=8)", 1, 1);
+        add_operator(&driver, "SCAN (plan_node_id=2)", 0, 1);
+        add_operator(&driver, "AGGREGATE (id=8)", 1, 1);
 
         let projection = project_operator_stats(&fragment.to_tree());
 
@@ -844,7 +843,7 @@ mod tests {
     fn negative_counter_values_are_not_reported_as_zero() {
         let fragment = RuntimeProfile::new("execute_fragment (plan_node_id=3)");
         let driver = fragment.child("Pipeline (id=0)").child("Driver (id=0)");
-        add_operator(&driver, "SCAN (plan_node_id=2)", -1, 4, 1_000);
+        add_operator(&driver, "SCAN (plan_node_id=2)", -1, 4);
 
         let projection = project_operator_stats(&fragment.to_tree());
 

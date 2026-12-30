@@ -159,6 +159,8 @@ pub(super) fn creation_header(
             ..Default::default()
         }),
         query_deadline_remaining_ms: None,
+        protocol_retention_millis: Some(60_000),
+        task_info_update_interval_nanos: Some(3_000_000_000),
     }
 }
 async fn establish(data: &mut Peer, node_execution: &protocol::NodeExecutionRef) {

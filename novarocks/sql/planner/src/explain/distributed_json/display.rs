@@ -190,7 +190,7 @@ impl DisplayNode {
             descriptor: structural_descriptor(self.table.as_deref(), &self.remote_sources),
             outputs: Vec::new(),
             details: Vec::new(),
-            estimate: self.estimate.clone(),
+            estimate: None,
             table: self.table.clone(),
             remote_sources: self.remote_sources.clone(),
             children: self.children.clone(),
@@ -492,7 +492,7 @@ impl PlanDisplay {
         self.fragments.values()
     }
 
-    /// Node types and ids, edges, scanned table names and estimates only.
+    /// Node types and ids, edges and scanned table names only.
     pub fn restricted(&self) -> Self {
         Self {
             fragments: Arc::new(

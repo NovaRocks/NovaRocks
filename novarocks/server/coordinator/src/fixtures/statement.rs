@@ -53,7 +53,6 @@ pub(crate) fn plan_display() -> PlanDisplay {
 
 /// One output execution of `plan_display`.
 pub(crate) struct OutputGraph {
-    pub root: TaskIdentity,
     /// One Task on every worker, in the order of the partitions.
     pub leaves: Vec<TaskIdentity>,
 }
@@ -113,7 +112,7 @@ impl OutputGraph {
         writer
             .register_plan_display(execution, display, workers.to_vec())
             .unwrap();
-        Self { root, leaves }
+        Self { leaves }
     }
 }
 
@@ -211,8 +210,11 @@ impl Details {
     }
 
     pub(crate) fn output(&self) -> (ClientQueryDescription, Option<StatementDetailAttempt>) {
+        let now = ClientQueryTime::now();
+        let id = self.registration.id().as_str();
+        let (query, _) = self.control.query_owner(id, now).expect("a live query");
         self.control
-            .describe_client_query_output(self.registration.id(), ClientQueryTime::now())
+            .describe_client_query_output(&query, now)
             .expect("a live query")
     }
 
