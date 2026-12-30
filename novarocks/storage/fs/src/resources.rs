@@ -48,6 +48,7 @@ pub struct FsAccessResources {
     storage_authority_registry: Arc<StorageAuthorityRegistry>,
     access_resolver: FsAccessResolver,
     memory: Option<Arc<crate::file_system_cache::MemoryStore>>,
+    disk: Option<Arc<crate::file_system_cache::disk::DiskStore>>,
     file_runtime: Arc<dyn FileIoRuntime>,
     file_io_spawner: Arc<dyn FileIoSpawner>,
 }
@@ -92,6 +93,7 @@ impl FsAccessResources {
             object_store_provider_pool,
             storage_authority_registry,
             memory: None,
+            disk: None,
             access_resolver,
             file_runtime,
             file_io_spawner,
@@ -113,6 +115,7 @@ impl FsAccessResources {
             storage_authority_registry: Arc::clone(&self.storage_authority_registry),
             access_resolver: self.access_resolver.clone(),
             memory: self.memory.clone(),
+            disk: self.disk.clone(),
             file_runtime,
             file_io_spawner,
         }
@@ -121,6 +124,17 @@ impl FsAccessResources {
     pub fn with_memory_store(mut self, store: Arc<crate::file_system_cache::MemoryStore>) -> Self {
         self.memory = Some(store);
         self
+    }
+
+    pub fn with_disk_store(
+        mut self,
+        store: Arc<crate::file_system_cache::disk::DiskStore>,
+    ) -> Self {
+        self.disk = Some(store);
+        self
+    }
+    pub fn disk_store(&self) -> Option<&Arc<crate::file_system_cache::disk::DiskStore>> {
+        self.disk.as_ref()
     }
 
     pub fn memory_store(&self) -> Option<&Arc<crate::file_system_cache::MemoryStore>> {

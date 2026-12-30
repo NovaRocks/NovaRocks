@@ -1082,7 +1082,6 @@ fn runtime_state() -> Arc<RuntimeState> {
         None,
         None,
         None,
-        None,
         Some(crate::runtime::execution_runtime::test_execution_runtime()),
     ))
 }
@@ -1136,7 +1135,6 @@ pub(crate) fn try_run_with_tracker(
 ) -> Result<(), String> {
     let original = fixture.state(instance);
     let mut state = Arc::new(RuntimeState::new(
-        None,
         None,
         None,
         Some(instance),

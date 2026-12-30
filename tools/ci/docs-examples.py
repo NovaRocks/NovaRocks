@@ -46,7 +46,6 @@ GROUPS = USER_GUIDE / "administration/resources.md"
 BUDGET_KEYS = {
     ("all", "novarocks.properties"): {"novarocks.runtime.mem-limit",
                                       "novarocks.runtime.coordination-runtime-worker-threads"},
-    ("be", "novarocks.properties"): {"novarocks.runtime.cache.page-cache-capacity"},
     ("fe", "config.properties"): {"query.max-memory", "query.max-total-memory"},
     ("be", "config.properties"): {"memory.heap-headroom-per-node", "query.max-memory-per-node"},
 }

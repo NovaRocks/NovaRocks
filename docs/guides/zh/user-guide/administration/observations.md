@@ -77,7 +77,7 @@ curl -fsS -H 'X-Trino-User: root' "$FE/v1/query/$QID" |
 for port in 18040 18041 18042 18043; do
   printf 'port=%s\n' "$port"
   curl -fsS -H 'X-Trino-User: root' "http://127.0.0.1:$port/metrics" |
-    grep -E '^novarocks_(node_info|eligible_workers|cluster_memory_missing_members|memory_pool_.*_bytes|memory_waits_active|file_cache_.*|detached_work_current|coordinator_result_bytes)'
+    grep -E '^novarocks_(node_info|eligible_workers|cluster_memory_missing_members|memory_pool_.*_bytes|memory_waits_active|file_system_cache_.*|detached_work_current|coordinator_result_bytes)'
 done
 ```
 
@@ -88,7 +88,7 @@ done
 | `novarocks_coordinator_result_bytes` | FE，按 kind 和 stat 区分当前或峰值字节数 | 结果缓冲、重放及响应可能引用相同内容。避免相加后当作物理常驻量 |
 | `novarocks_memory_pool_capacity_bytes`、`novarocks_memory_pool_accounted_bytes`、`novarocks_memory_pool_residual_bytes` | 单个 BE，有效容量、已计入池、作用域关闭后仍存活的字节 | 已计入量包含残留，压力变化还会改变有效容量。与查询峰值、进程 RSS 分开看 |
 | `novarocks_memory_waits_active` | BE，当前等候池内存的 Driver 数 | 连续观察等待和可用量，再与执行阶段对照。单次为零不能排除早先等待 |
-| `novarocks_file_cache_enabled`、`novarocks_file_cache_indexed_bytes` | BE，开关 0 或 1、当前索引权重字节数 | 没开启和开启后尚无条目要区分。仅有空间占用不能推算命中率 |
+| `novarocks_file_system_cache_manager`、`novarocks_file_system_cache_bytes` | FE 和 BE 的容量、占用和分来源交付 | 按管理器与实际执行节点对照[缓存指标](metrics-migration.md#文件系统缓存指标) |
 | `novarocks_detached_work_current` | 本进程，按 kind 列出已分离但尚无退出确认的工作数 | 判断是否仍有清理。按[原查询日志](metrics-migration.md#按查询定位)查来源 |
 
 同一进程分两次抓取，累计量看增量，瞬时量看区间内走势。采集不可用时查看对应的 `snapshot_available` 类指标。多个进程和各端点没有共同的原子快照。对一次慢查询还需记录结果行、`queryStats`、终页和客户端首末时间，见[性能分析](../performance/profile.md)。

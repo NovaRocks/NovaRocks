@@ -25,7 +25,7 @@ under the License.
 
 ## 选择目录和元数据服务
 
-优先阅读 [Iceberg 连接示例](../connectors/iceberg/catalog.md)。两种目录模式不能混写。表中角色表示使用设置的一方，部署时仍需按角色准备同名的完整目录定义。先在 FE 列出目录、Schema 和表，再检查 BE 清单与实际列查询。
+优先阅读 [Iceberg 连接示例](../connectors/iceberg/catalog.md)。不同目录模式的专用配置不能混写。表中角色表示使用设置的一方，部署时仍需按角色准备同名的完整目录定义。先在 FE 列出目录、Schema 和表，再检查 BE 清单与实际列查询。
 
 ### `connector.name`
 
@@ -39,9 +39,9 @@ under the License.
 
 <!-- doc:config catalog/*.properties -->
 
-前者用于 REST 目录读写，后者提供 HMS 只读访问。切换类型之前先核对原有元数据、文件位置和对应认证。
+可连接 REST 目录、AWS Glue Data Catalog 或只读的 HMS。切换类型之前先核对原有元数据、文件位置和对应认证。
 
-`catalog/*.properties` · FE、BE · REST 或 HIVE_METASTORE · 选用此模式时必填。示例为 `iceberg.catalog.type=REST`。
+`catalog/*.properties` · FE、BE · REST、GLUE 或 HIVE_METASTORE · 选用此模式时必填。示例为 `iceberg.catalog.type=REST`。
 
 ### `iceberg.rest-catalog.uri`
 
@@ -130,6 +130,100 @@ HMS 的服务端点，不能换成文件地址或多个端点。能列举名称�
 HMS 同名扩展中的仓库，配合 metastore URI 使用。不要在 REST 模式设置，文件访问仍需单独验证。
 
 `novarocks/catalog-extensions/*.properties` · FE · 仓库位置，非空 · 选用此模式时必填。示例为 `hms.warehouse=s3://example-bucket/warehouse`。
+
+## AWS Glue 目录
+
+在 `catalog/*.properties` 中设置 `iceberg.catalog.type=GLUE`。以下参数由 FE 使用。访问 Glue 的凭据和角色各自访问对象存储的凭据分开配置。
+
+### `hive.metastore.glue.catalogid`
+
+<!-- doc:config catalog/*.properties -->
+
+指定目标 Glue Data Catalog ID。省略时使用调用方账号的目录。
+
+### `hive.metastore.glue.region`
+
+<!-- doc:config catalog/*.properties -->
+
+Glue 服务所在的 AWS 区域。指定 Glue 端点时必须一并设置。
+
+### `hive.metastore.glue.endpoint-url`
+
+<!-- doc:config catalog/*.properties -->
+
+可选的 Glue HTTP(S) 服务地址。地址中不能包含用户凭据、查询参数或片段。
+
+### `hive.metastore.glue.pin-client-to-current-region`
+
+<!-- doc:config catalog/*.properties -->
+
+未指定区域时从当前环境解析 AWS 区域，默认 `false`。显式区域优先。
+
+### `hive.metastore.glue.aws-access-key`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 访问 Glue 的静态访问密钥 ID，与 `hive.metastore.glue.aws-secret-key` 配对使用。
+
+### `hive.metastore.glue.aws-secret-key`
+
+<!-- doc:config catalog/*.properties -->
+
+与访问密钥 ID 配套的密钥。可用 `${ENV:GLUE_SECRET}` 引用 FE 环境变量。
+
+### `hive.metastore.glue.use-web-identity-token-credentials-provider`
+
+<!-- doc:config catalog/*.properties -->
+
+使用 Web 身份令牌取得 Glue 凭据，默认 `false`。
+
+### `hive.metastore.glue.iam-role`
+
+<!-- doc:config catalog/*.properties -->
+
+访问 Glue 时要扮演的 IAM 角色 ARN。
+
+### `hive.metastore.glue.external-id`
+
+<!-- doc:config catalog/*.properties -->
+
+扮演 Glue 角色时传给 STS 的外部 ID。
+
+### `hive.metastore.glue.sts.region`
+
+<!-- doc:config catalog/*.properties -->
+
+取得 Glue 角色凭据时访问的 STS 区域。
+
+### `hive.metastore.glue.sts.endpoint`
+
+<!-- doc:config catalog/*.properties -->
+
+可选的 STS HTTP(S) 地址，配置了 STS 区域才会生效。
+
+### `hive.metastore.glue.max-connections`
+
+<!-- doc:config catalog/*.properties -->
+
+并发调用 Glue 的上限，取正整数，默认 `30`。
+
+### `hive.metastore.glue.max-error-retries`
+
+<!-- doc:config catalog/*.properties -->
+
+Glue 请求的尝试次数上限，计入首次请求。默认 `10`。配置解析接受零，但创建客户端时要求正整数。
+
+### `hive.metastore.glue.default-warehouse-dir`
+
+<!-- doc:config catalog/*.properties -->
+
+数据库没有指定存储位置时使用的仓库目录。
+
+### `iceberg.glue.cache-table-metadata`
+
+<!-- doc:config catalog/*.properties -->
+
+是否在 Glue 中缓存 Iceberg 列信息，默认 `true`。列举元数据时可以使用该投影。读取具体表时仍按元数据文件定位，与 `fs.cache.enabled` 分别配置。
 
 ## REST 认证、路由与发布
 
@@ -234,6 +328,36 @@ REST 发布结果核实的时间预算。到期后仍不确定时按[提交证�
 ## Iceberg 功能与存储布局
 
 在实际目录名下用 [SHOW SESSION](../sql-statements/show-session.md) 检查可覆盖的初始值。其余值用预检和实际语句核对。参数变更不会重新组织既有表文件。
+
+### `iceberg.metadata.parallelism`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 并发列举数据库的上限，取正整数，默认 `8`。
+
+### `iceberg.unique-table-location`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 生成表位置时是否在路径中追加随机标识，默认 `true`。
+
+### `iceberg.max-commit-retry`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 为新表设置的额外提交重试次数，取非负整数。`0` 表示首次尝试后不再重试。
+
+### `iceberg.max-previous-versions`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 为新表设置的历史元数据版本保留数量，取正整数。
+
+### `iceberg.delete-after-commit-enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 为新表设置的提交后清理旧元数据开关，取 `true` 或 `false`。
 
 ### `iceberg.rest-catalog.view-endpoints-enabled`
 
@@ -374,3 +498,145 @@ Parquet 读取块大小设置。与分区、文件和网络请求大小分别观
 同一 Paimon 目录中的仓库。预检仅能确认配置被识别，不能用它证明表可读。
 
 `novarocks/catalog/*.properties` · FE、BE · 仓库位置文本 · 选用此模式时必填。示例为 `warehouse=s3://example-bucket/paimon`。
+
+## MySQL 目录配置
+
+在 FE 和每台 BE 的 `novarocks/catalog/*.properties` 中配置同一目录。各角色读取本机的凭据。这里的元数据缓存控制 MySQL 目录查找，与 [Iceberg 文件系统缓存](../administration/resources.md#文件系统缓存) 分开设置。
+
+### `connection-url`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+必填。使用单实例地址，例如 `jdbc:mysql://db.example:3306`。端口默认 3306，地址中不带库名或登录信息。
+
+### `credential-provider.type`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `INLINE`，从目录配置取用户名和密码。选用 `FILE` 时改从本角色的凭据文件读取，两组设置互斥。
+
+### `connection-user`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+`INLINE` 模式必填，指定非空的 MySQL 登录名。
+
+### `connection-password`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+`INLINE` 模式必填。提供与登录名对应的密码，避免在公开样例或命令行中放入真实密码。
+
+### `connection-credential-file`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+`FILE` 模式必填。指定本机的 properties 凭据文件，确保每个角色进程可读。
+
+### `mysql.connection-timeout`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+建立连接的超时时间，默认 `10s`。
+
+### `mysql.auto-reconnect`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+固定为 `false`。开启自动重连会使目录准备失败。
+
+### `mysql.jdbc.use-information-schema`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `true`，通过信息架构读取元数据。当前只接受开启。
+
+### `metadata.cache-ttl`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+表定义的缓存时间，默认 `0s`。要单独设置库列表、表列表的缓存时间或最大条目数，须先设置非零的表定义缓存时间。
+
+### `metadata.schemas.cache-ttl`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+数据库列表的缓存时间，未设置时沿用 `metadata.cache-ttl`。
+
+### `metadata.tables.cache-ttl`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+表列表的缓存时间，未设置时沿用 `metadata.cache-ttl`。
+
+### `metadata.cache-missing`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+是否记住已确认不存在的对象，默认 `false`。开启后，新建的同名对象可能要等缓存过期才可见。
+
+### `metadata.cache-maximum-size`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+元数据缓存的最大条目数，取正整数，默认 `10000`。
+
+### `case-insensitive-name-matching`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+是否忽略名称大小写，默认 `false`。需要配置名称映射时先开启此项。
+
+### `case-insensitive-name-matching.cache-ttl`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+用于名称匹配的标识符缓存时间，默认 `1m`。
+
+### `case-insensitive-name-matching.config-file`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+可选的 JSON 名称映射文件，分别指定库名和表名的映射规则。
+
+### `case-insensitive-name-matching.config-file.refresh-period`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+名称映射文件的刷新周期。仅在指定映射文件时设置，取正时长。默认不定期重读。
+
+### `decimal-mapping`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+超出精度范围的十进制数映射方式。默认 `MAP_TO_NUMBER`，也可选 `STRICT` 或 `ALLOW_OVERFLOW`。
+
+### `decimal-default-scale`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+超出精度范围时使用的默认小数位数，取 0 至 38 的整数，默认 `0`。
+
+### `decimal-rounding-mode`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `UNNECESSARY`，需要舍入时会报错。还可选 `HALF_UP`、`HALF_DOWN`、`HALF_EVEN`、`UP`、`DOWN`、`CEILING` 或 `FLOOR`。
+
+### `unsupported-type-handling`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `IGNORE`，省略不支持的列。设为 `CONVERT_TO_VARCHAR` 时将它们映射到文本。
+
+### `jdbc-types-mapped-to-varchar`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+逗号分隔的类型名列表，默认空。列出的类型按文本读取，匹配时忽略大小写。
+
+### `query.comment-format`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+可选的远端查询注释模板。可引用 `$QUERY_ID`、`$SOURCE`、`$USER` 和 `$TRACE_TOKEN`。例如 `query.comment-format=id=$QUERY_ID`。

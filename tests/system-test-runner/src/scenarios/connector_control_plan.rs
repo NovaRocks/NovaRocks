@@ -123,6 +123,8 @@ impl Spec {
 }
 #[derive(Clone)]
 pub(in crate::scenarios) struct Selected {
+    /// Stable non-secret evidence directory key for repeated identical SQL.
+    pub(super) index: usize,
     pub statement: SelectedStatement,
     root: PathBuf,
     observations: Vec<(usize, &'static str)>,
@@ -305,6 +307,7 @@ impl Owner {
                 );
             }
             selected.push(Selected {
+                index: selected.len(),
                 statement: SelectedStatement {
                     sql: spec.sql,
                     token,
@@ -847,6 +850,30 @@ mod tests {
             let plan = recipe.freeze(&owner, 3, deadline).unwrap();
             plan.validate_selected_intents(3).unwrap();
             assert_eq!(plan.deadline(), deadline);
+        }
+    }
+
+    #[test]
+    fn collision_reads_have_separate_original_query_observations() {
+        let owner = Owner::default();
+        let plan = AccessDomainCacheIsolation::control_recipe()
+            .freeze(&owner, 3, Instant::now() + Duration::from_secs(5))
+            .unwrap();
+        plan.validate_selected_intents(3).unwrap();
+        let mut tokens = BTreeSet::new();
+        for (i, color) in ["blue", "blue", "green", "blue"].into_iter().enumerate() {
+            let selected = owner.take(i).unwrap();
+            assert_eq!(selected.index, i);
+            assert!(tokens.insert(selected.statement.token));
+            assert!(
+                selected
+                    .statement
+                    .sql
+                    .contains(&format!("cca_cache_domain_{color}."))
+            );
+            for action in [GRPC, READER] {
+                assert!(selected.observations.contains(&(0, action)));
+            }
         }
     }
 

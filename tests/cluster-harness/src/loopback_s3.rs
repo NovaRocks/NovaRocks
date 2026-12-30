@@ -25,7 +25,8 @@
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -101,10 +102,34 @@ impl LoopbackS3Config {
 /// request bodies, and credential secret/signature fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoopbackS3Request {
+    pub endpoint_id: u64,
+    pub ordinal: u64,
+    /// Inclusive start and optional inclusive end from a bytes request.
+    pub requested: Option<(usize, Option<usize>)>,
+    /// Half-open extent of the selected object body, excluding list responses.
+    pub response_range: Option<Range<usize>>,
+    pub complete: bool,
+    pub bytes_written: usize,
     pub method: String,
     pub path: String,
     pub credential_key_id: Option<String>,
     pub status: u16,
+}
+
+impl LoopbackS3Request {
+    pub fn object_tag(&self) -> String {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(self.path.as_bytes()))
+    }
+
+    pub fn delivered(&self) -> Option<Range<usize>> {
+        let range = self.response_range.clone()?;
+        (self.complete
+            && matches!(self.status, 200 | 206)
+            && self.method == "GET"
+            && self.bytes_written == range.len())
+        .then_some(range)
+    }
 }
 
 /// A bounded fixture object snapshot used only to prepare a cross-endpoint
@@ -140,7 +165,9 @@ impl LoopbackS3Fixture {
             "loopback S3 fixture bound a non-loopback address"
         );
 
+        static NEXT_ENDPOINT: AtomicU64 = AtomicU64::new(1);
         let state = Arc::new(SharedState {
+            endpoint_id: NEXT_ENDPOINT.fetch_add(1, Ordering::Relaxed),
             authorized: Mutex::new(vec![config.access_key_id.clone()]),
             config,
             objects: Mutex::new(BTreeMap::new()),
@@ -184,6 +211,10 @@ impl LoopbackS3Fixture {
             .lock()
             .expect("loopback S3 principal lock") =
             keys.iter().map(|key| key.to_string()).collect();
+    }
+
+    pub fn endpoint_id(&self) -> u64 {
+        self.state.endpoint_id
     }
 
     pub fn request_count(&self) -> u64 {
@@ -248,6 +279,7 @@ impl Drop for LoopbackS3Fixture {
 }
 
 struct SharedState {
+    endpoint_id: u64,
     authorized: Mutex<Vec<String>>,
     config: LoopbackS3Config,
     objects: Mutex<BTreeMap<String, StoredObject>>,
@@ -320,39 +352,42 @@ fn handle_connection(mut stream: TcpStream, state: Arc<SharedState>) -> Result<(
         }
     };
     let ordinal = state.accepted_requests.fetch_add(1, Ordering::AcqRel) + 1;
-    if ordinal > state.config.max_requests as u64 {
-        log_request(&state, &request, 429);
-        write_response(stream, 429, &[], &[])?;
-        return Ok(());
-    }
-    let credential_key_id = request.credential_key_id();
-    if !credential_key_id.as_ref().is_some_and(|key| {
+    let response = if ordinal > state.config.max_requests as u64 {
+        empty_response(429)
+    } else if !request.credential_key_id().as_ref().is_some_and(|key| {
         state
             .authorized
             .lock()
             .expect("loopback S3 principal lock")
             .contains(key)
     }) {
-        log_request_with_key(&state, &request, credential_key_id, 403);
-        write_response(stream, 403, &[], &[])?;
-        return Ok(());
-    }
-
-    let response = dispatch_request(&state, &request, ordinal)?;
-    log_request_with_key(&state, &request, credential_key_id, response.status);
-    write_response(stream, response.status, &response.headers, &response.body)
+        empty_response(403)
+    } else {
+        dispatch_request(&state, &request, ordinal)?
+    };
+    send_and_record(&mut stream, &state, &request, ordinal, response)
 }
 
-fn log_request(state: &SharedState, request: &ParsedRequest, status: u16) {
-    log_request_with_key(state, request, request.credential_key_id(), status);
-}
-
-fn log_request_with_key(
+fn send_and_record(
+    stream: &mut impl Write,
     state: &SharedState,
     request: &ParsedRequest,
-    credential_key_id: Option<String>,
-    status: u16,
-) {
+    ordinal: u64,
+    response: Response,
+) -> Result<()> {
+    // Do not retain a raw Range header, even on a rejected request.
+    let requested = request.headers.get("range").and_then(|raw| {
+        let (start, end) = raw.strip_prefix("bytes=")?.split_once('-')?;
+        Some((
+            start.parse().ok()?,
+            if end.is_empty() {
+                None
+            } else {
+                Some(end.parse().ok()?)
+            },
+        ))
+    });
+    let sent = write_response(stream, response.status, &response.headers, &response.body);
     let mut requests = state
         .requests
         .lock()
@@ -363,9 +398,16 @@ fn log_request_with_key(
     requests.push(LoopbackS3Request {
         method: request.method.clone(),
         path: request.path.clone(),
-        credential_key_id,
-        status,
+        endpoint_id: state.endpoint_id,
+        ordinal,
+        credential_key_id: request.credential_key_id(),
+        status: response.status,
+        requested,
+        response_range: response.object_range,
+        complete: sent.is_ok(),
+        bytes_written: if sent.is_ok() { response.body.len() } else { 0 },
     });
+    sent
 }
 
 struct ParsedRequest {
@@ -706,6 +748,7 @@ fn credential_key_from_value(value: &str) -> Option<String> {
 }
 
 struct Response {
+    object_range: Option<Range<usize>>,
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
@@ -780,6 +823,7 @@ fn put_response(
         },
     );
     Ok(Response {
+        object_range: None,
         status: 200,
         headers: vec![("ETag".to_string(), format!("\"{etag}\""))],
         body: Vec::new(),
@@ -819,6 +863,7 @@ fn get_response(
         ));
     }
     Ok(Response {
+        object_range: Some(start..end),
         status,
         headers,
         body: object.bytes[start..end].to_vec(),
@@ -833,6 +878,7 @@ fn head_response(state: &SharedState, bucket: &str, key: &str) -> Result<Respons
     Ok(objects
         .get(&object_id(bucket, key))
         .map(|object| Response {
+            object_range: None,
             status: 200,
             headers: object_headers(object),
             body: Vec::new(),
@@ -959,6 +1005,7 @@ fn xml_escape(value: &str) -> String {
 
 fn xml_response(status: u16, body: String) -> Response {
     Response {
+        object_range: None,
         status,
         headers: vec![("Content-Type".to_string(), "application/xml".to_string())],
         body: body.into_bytes(),
@@ -967,6 +1014,7 @@ fn xml_response(status: u16, body: String) -> Response {
 
 fn empty_response(status: u16) -> Response {
     Response {
+        object_range: None,
         status,
         headers: Vec::new(),
         body: Vec::new(),
@@ -974,7 +1022,7 @@ fn empty_response(status: u16) -> Response {
 }
 
 fn write_response(
-    mut stream: TcpStream,
+    mut stream: impl Write,
     status: u16,
     headers: &[(String, String)],
     body: &[u8],
@@ -1012,188 +1060,9 @@ fn write_response(
     stream
         .write_all(body)
         .context("write loopback S3 response body")?;
-    let _ = stream.shutdown(Shutdown::Both);
+    stream.flush().context("flush loopback S3 response")?;
     Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::{BufRead, BufReader};
-    use std::net::TcpStream;
-
-    fn fixture() -> LoopbackS3Fixture {
-        LoopbackS3Fixture::start(LoopbackS3Config::for_access_key("test-key"))
-            .expect("start loopback fixture")
-    }
-
-    fn request(fixture: &LoopbackS3Fixture, raw: &str) -> (u16, BTreeMap<String, String>, Vec<u8>) {
-        let address = fixture
-            .endpoint()
-            .strip_prefix("http://")
-            .expect("http endpoint");
-        let mut stream = TcpStream::connect(address).expect("connect fixture");
-        stream.write_all(raw.as_bytes()).expect("write request");
-        stream.shutdown(Shutdown::Write).expect("finish request");
-        let mut reader = BufReader::new(stream);
-        let mut status_line = String::new();
-        reader.read_line(&mut status_line).expect("read status");
-        let status = status_line
-            .split_ascii_whitespace()
-            .nth(1)
-            .expect("status value")
-            .parse()
-            .expect("numeric status");
-        let mut headers = BTreeMap::new();
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).expect("read response header");
-            if line == "\r\n" {
-                break;
-            }
-            let (name, value) = line.trim_end().split_once(':').expect("response header");
-            headers.insert(name.to_ascii_lowercase(), value.trim().to_string());
-        }
-        let content_length = headers
-            .get("content-length")
-            .expect("content length")
-            .parse::<usize>()
-            .expect("content length number");
-        let mut body = vec![
-            0;
-            if raw.starts_with("HEAD ") {
-                0
-            } else {
-                content_length
-            }
-        ];
-        reader.read_exact(&mut body).expect("read response body");
-        (status, headers, body)
-    }
-
-    fn signed(method: &str, target: &str, body: &str) -> String {
-        format!(
-            "{method} {target} HTTP/1.1\r\nHost: loopback\r\nAuthorization: AWS4-HMAC-SHA256 Credential=test-key/20260829/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=must-not-log\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        )
-    }
-
-    #[test]
-    fn performs_bounded_path_style_s3_object_operations() {
-        let fixture = fixture();
-        let (status, _, _) = request(&fixture, &signed("PUT", "/bucket/data/file", "abcdef"));
-        assert_eq!(status, 200);
-        let (status, headers, body) = request(
-            &fixture,
-            "GET /bucket/data/file HTTP/1.1\r\nHost: loopback\r\nAuthorization: AWS4-HMAC-SHA256 Credential=test-key/20260829/us-east-1/s3/aws4_request, Signature=must-not-log\r\nRange: bytes=2-4\r\n\r\n",
-        );
-        assert_eq!(status, 206);
-        assert_eq!(
-            headers.get("content-range").map(String::as_str),
-            Some("bytes 2-4/6")
-        );
-        assert_eq!(body, b"cde");
-        let (status, _, _) = request(&fixture, &signed("HEAD", "/bucket/data/file", ""));
-        assert_eq!(status, 200);
-        let (status, _, body) = request(
-            &fixture,
-            &signed("GET", "/bucket?list-type=2&prefix=data/", ""),
-        );
-        assert_eq!(status, 200);
-        assert!(
-            String::from_utf8(body)
-                .expect("list XML")
-                .contains("data/file")
-        );
-        let (status, _, _) = request(&fixture, &signed("DELETE", "/bucket/data/file", ""));
-        assert_eq!(status, 204);
-        let (status, _, _) = request(&fixture, &signed("GET", "/bucket/data/file", ""));
-        assert_eq!(status, 404);
-    }
-
-    #[test]
-    fn accepts_chunked_puts_sent_with_headers_and_body_in_one_write() {
-        let fixture = fixture();
-        let request_text = "PUT /bucket/data/chunked HTTP/1.1\r\nHost: loopback\r\nAuthorization: AWS4-HMAC-SHA256 Credential=test-key/20260829/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=must-not-log\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n3;extension=value\r\ndef\r\n0\r\n\r\n";
-        let (status, _, _) = request(&fixture, request_text);
-        assert_eq!(status, 200);
-        let (status, _, body) = request(&fixture, &signed("GET", "/bucket/data/chunked", ""));
-        assert_eq!(status, 200);
-        assert_eq!(body, b"abcdef");
-    }
-
-    #[test]
-    fn answers_a_client_that_waits_before_sending_its_body() {
-        let fixture = fixture();
-        let address = fixture
-            .endpoint()
-            .strip_prefix("http://")
-            .expect("http endpoint");
-        let mut stream = TcpStream::connect(address).expect("connect fixture");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .expect("bound the wait for a missing interim response");
-        stream
-            .write_all(
-                signed("PUT", "/bucket/data/waiting", "abcdef")
-                    .replacen("\r\n\r\nabcdef", "\r\nExpect: 100-continue\r\n\r\n", 1)
-                    .as_bytes(),
-            )
-            .expect("write request headers");
-        let interim = b"HTTP/1.1 100 Continue\r\n\r\n";
-        let mut received = vec![0; interim.len()];
-        stream
-            .read_exact(&mut received)
-            .expect("read interim response");
-        assert_eq!(received, interim);
-        stream.write_all(b"abcdef").expect("write request body");
-        let mut response = String::new();
-        stream
-            .read_to_string(&mut response)
-            .expect("read final response");
-        assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
-        let (_, _, body) = request(&fixture, &signed("GET", "/bucket/data/waiting", ""));
-        assert_eq!(body, b"abcdef");
-    }
-
-    #[test]
-    fn stores_decoded_aws_chunked_content_under_a_fixed_http_length() {
-        let fixture = fixture();
-        let chunks = "3;chunk-signature=fixture\r\nabc\r\n0;chunk-signature=fixture\r\n\r\n";
-        let fixed = signed("PUT", "/bucket/data/aws-chunked", chunks);
-        let encoded_request = |decoded_length| {
-            fixed.replacen(
-                "\r\n\r\n",
-                &format!("\r\nContent-Encoding: aws-chunked\r\nx-amz-decoded-content-length: {decoded_length}\r\n\r\n"),
-                1,
-            )
-        };
-        assert_eq!(request(&fixture, &encoded_request(4)).0, 400);
-        assert_eq!(request(&fixture, &encoded_request(3)).0, 200);
-        let (status, _, body) = request(&fixture, &signed("GET", "/bucket/data/aws-chunked", ""));
-        assert_eq!(status, 200);
-        assert_eq!(body, b"abc");
-    }
-
-    #[test]
-    fn only_accepts_expected_key_id_and_log_omits_secret_material() {
-        let fixture = fixture();
-        let request_text = "GET /bucket/object?X-Amz-Signature=secret-signature HTTP/1.1\r\nHost: loopback\r\nAuthorization: AWS4-HMAC-SHA256 Credential=wrong-key/20260829/us-east-1/s3/aws4_request, Signature=must-not-log\r\n\r\n";
-        let (status, _, _) = request(&fixture, request_text);
-        assert_eq!(status, 403);
-        let log = fixture.request_log();
-        assert_eq!(log.len(), 1);
-        assert_eq!(log[0].credential_key_id.as_deref(), Some("wrong-key"));
-        assert_eq!(log[0].path, "/bucket/object");
-        let rendered = format!("{log:?}");
-        assert!(!rendered.contains("secret-signature"));
-        assert!(!rendered.contains("must-not-log"));
-    }
-
-    #[test]
-    fn rejects_configurations_that_remove_fixture_bounds() {
-        let mut config = LoopbackS3Config::for_access_key("test-key");
-        config.max_objects = 0;
-        assert!(LoopbackS3Fixture::start(config).is_err());
-    }
-}
+mod tests;

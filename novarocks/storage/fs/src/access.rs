@@ -53,9 +53,7 @@ use object_store_signing::{
 };
 
 use crate::storage_authority::{StorageAuthority, StorageAuthorityId};
-use crate::{
-    FileCache, FileCancellation, FileError, FileErrorKind, FileReadRange, FileResult, SecretValue,
-};
+use crate::{FileCancellation, FileError, FileErrorKind, FileReadRange, FileResult, SecretValue};
 
 const DEFAULT_OBJECT_STORE_RETRY_MAX_TIMES: usize = 6;
 const DEFAULT_OBJECT_STORE_RETRY_MIN_DELAY_MS: u64 = 100;
@@ -266,8 +264,8 @@ impl ResolvedFsPath {
 #[derive(Clone)]
 pub struct FsAccessHandle {
     disk: Option<Arc<DiskBinding>>,
+    page_reference: Option<FileReference>,
     access_domain: StorageAccessDomainId,
-    file_cache: Option<Arc<FileCache>>,
     scheme: FsScheme,
     operator: Operator,
     authority: Option<String>,
@@ -283,6 +281,18 @@ impl FsAccessHandle {
     pub fn with_authorized_pages(mut self, binding: Arc<DiskBinding>) -> Self {
         self.disk = Some(binding);
         self
+    }
+
+    /// Set the reference for a single resolved delete or metadata input.
+    pub fn with_page_reference(mut self, reference: FileReference) -> Self {
+        if self.disk.is_some() {
+            self.page_reference = Some(reference);
+        }
+        self
+    }
+
+    pub fn page_reference(&self) -> Option<FileReference> {
+        self.page_reference
     }
 
     /// Derive only a request view. The pooled operator, signer, client and
@@ -341,7 +351,7 @@ impl FsAccessHandle {
             root,
             paths,
             disk: None,
-            file_cache: None,
+            page_reference: None,
             failed_read_bytes: ConnectorIoBytes::default(),
             physical_read_bytes: None,
         }
@@ -405,6 +415,20 @@ impl FsAccessHandle {
             path,
             identity,
         })
+    }
+
+    /// Discover length and the conditional identity from the same metadata
+    /// response. A connector-supplied file length is never overwritten here.
+    pub async fn bind_metadata(
+        &self,
+        path: &str,
+        cancellation: &FileCancellation,
+    ) -> FileResult<BoundFile> {
+        let mut file = self.bind_location(path, FileIdentity::new(path, 0, None))?;
+        let metadata = file.stat_metadata(cancellation).await?;
+        file.identity.file_size = metadata.content_length();
+        file.pin_observed(FileReference::Metadata, cancellation, Some(metadata))
+            .await
     }
 
     fn resolve_bound_relative_path(&self, location: &FsLocation) -> FileResult<String> {
@@ -806,10 +830,6 @@ impl BoundFile {
         }
     }
 
-    pub fn file_cache(&self) -> Option<&Arc<FileCache>> {
-        self.access.file_cache.as_ref()
-    }
-
     pub fn access(&self) -> &FsAccessHandle {
         &self.access
     }
@@ -1171,16 +1191,35 @@ impl BoundFile {
     /// Pin one live immutable reference before allowing shared access.
     /// Every clone and subsequent operation uses the same conditional source.
     pub async fn pin_generation(
-        mut self,
+        self,
         table_uuid: [u8; 16],
         added_snapshot_id: i64,
         cancellation: &FileCancellation,
     ) -> FileResult<Self> {
+        self.pin_reference(
+            FileReference::Snapshot(table_uuid, added_snapshot_id),
+            cancellation,
+        )
+        .await
+    }
+
+    pub async fn pin_reference(
+        self,
+        reference: FileReference,
+        cancellation: &FileCancellation,
+    ) -> FileResult<Self> {
+        self.pin_observed(reference, cancellation, None).await
+    }
+
+    async fn pin_observed(
+        mut self,
+        reference: FileReference,
+        cancellation: &FileCancellation,
+        observed: Option<Metadata>,
+    ) -> FileResult<Self> {
         cancellation.check()?;
         if let Some(generation) = self.identity.generation() {
-            if (generation.table_uuid, generation.added_snapshot_id)
-                != (table_uuid, added_snapshot_id)
-            {
+            if generation.reference != reference {
                 return Err(FileError::invalid(
                     "file generation differs from its original binding",
                 ));
@@ -1191,8 +1230,7 @@ impl BoundFile {
         if self.access.scheme == FsScheme::Local {
             if let Some(version) = self.local_generation(cancellation).await? {
                 self.identity.generation = Some(FileGeneration {
-                    table_uuid,
-                    added_snapshot_id,
+                    reference,
                     condition: Some(ReadCondition::Local(Box::new(version))),
                 });
             }
@@ -1204,7 +1242,10 @@ impl BoundFile {
         if self.access.scheme != FsScheme::ObjectStore || !(versioned || conditional) {
             return Ok(self);
         }
-        let metadata = self.stat_metadata(cancellation).await?;
+        let metadata = match observed {
+            Some(metadata) => metadata,
+            None => self.stat_metadata(cancellation).await?,
+        };
         if metadata.content_length() != self.identity.file_size() {
             return Err(FileError::new(
                 FileErrorKind::Corrupt,
@@ -1225,8 +1266,7 @@ impl BoundFile {
             return Ok(self);
         };
         self.identity.generation = Some(FileGeneration {
-            table_uuid,
-            added_snapshot_id,
+            reference,
             condition: Some(condition),
         });
         Ok(self)
@@ -1268,11 +1308,18 @@ enum ReadCondition {
     ETag(Box<str>),
 }
 
+/// Immutable metadata names are observed through a current table reference.
+/// A snapshot file additionally requires proof of the original live entry.
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub enum FileReference {
+    Snapshot([u8; 16], i64),
+    Metadata,
+}
+
 /// A connector's immutable file reference, scoped by domain and full location.
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub struct FileGeneration {
-    table_uuid: [u8; 16],
-    added_snapshot_id: i64,
+    reference: FileReference,
     condition: Option<ReadCondition>,
 }
 
@@ -1288,8 +1335,13 @@ impl FileGeneration {
     pub(crate) fn update_digest(&self, hash: &mut sha2::Sha256) {
         use sha2::Digest;
 
-        hash.update(self.table_uuid);
-        hash.update(self.added_snapshot_id.to_le_bytes());
+        match self.reference {
+            FileReference::Snapshot(uuid, added) => {
+                hash.update(uuid);
+                hash.update(added.to_le_bytes());
+            }
+            FileReference::Metadata => hash.update(b"immutable-metadata-input\xff"),
+        }
         match &self.condition {
             None => hash.update([0]),
             Some(ReadCondition::Version(version)) => {
@@ -1311,18 +1363,8 @@ impl FileGeneration {
     /// The caller guarantees this location cannot change while referenced.
     pub fn immutable(table_uuid: [u8; 16], added_snapshot_id: i64) -> Self {
         Self {
-            table_uuid,
-            added_snapshot_id,
+            reference: FileReference::Snapshot(table_uuid, added_snapshot_id),
             condition: None,
-        }
-    }
-
-    pub(crate) fn heap_bytes(&self) -> usize {
-        match &self.condition {
-            Some(ReadCondition::Version(v) | ReadCondition::ETag(v)) => v.len(),
-            #[cfg(unix)]
-            Some(ReadCondition::Local(_)) => size_of::<local_generation::LocalGeneration>(),
-            None => 0,
         }
     }
 }
@@ -1364,21 +1406,6 @@ impl FileIdentity {
 
     pub fn modification_time(&self) -> Option<i64> {
         self.modification_time
-    }
-
-    pub fn with_modification_time_override(mut self, modification_time: Option<i64>) -> Self {
-        if modification_time.is_some() {
-            self.modification_time = modification_time;
-        }
-        self
-    }
-
-    pub fn starrocks_cache_tail(&self) -> u32 {
-        if self.modification_time.unwrap_or(0) > 0 {
-            ((self.modification_time.unwrap_or(0) >> 9) & 0x0000_0000_FFFF_FFFF) as u32
-        } else {
-            self.file_size as u32
-        }
     }
 }
 
@@ -2487,7 +2514,6 @@ impl Debug for ObjectStoreAccessContext<'_> {
 pub struct FsAccessResolver {
     failed_read_bytes: ConnectorIoBytes,
     hdfs: Option<Arc<HdfsRuntimeView>>,
-    file_cache: Option<Arc<FileCache>>,
 }
 
 // The former HDFS operator cache is owned by this original resolver view,
@@ -2517,7 +2543,6 @@ impl FsAccessResolver {
     /// The caller retains the Runtime itself through all filesystem work.
     pub fn with_runtime(runtime: tokio::runtime::Handle) -> Self {
         Self {
-            file_cache: None,
             failed_read_bytes: ConnectorIoBytes::default(),
             hdfs: Some(Arc::new(HdfsRuntimeView {
                 runtime,
@@ -2529,16 +2554,6 @@ impl FsAccessResolver {
     /// Bytes observed in unsuccessful source segments across this role.
     pub fn failed_read_bytes(&self) -> Option<u64> {
         self.failed_read_bytes.snapshot()
-    }
-
-    pub fn has_file_cache(&self) -> bool {
-        self.file_cache.is_some()
-    }
-
-    /// Share this worker's cache across authorized bindings and I/O views.
-    pub fn with_file_cache(mut self, cache: Arc<FileCache>) -> Self {
-        self.file_cache = Some(cache);
-        self
     }
 
     pub fn parse_location(&self, raw: impl AsRef<str>) -> FileResult<FsLocation> {
@@ -2629,7 +2644,6 @@ impl FsAccessResolver {
                 resolve_hdfs_locations(access_domain, locations, self.hdfs.as_deref())
             }
         }?;
-        access.file_cache = self.file_cache.clone();
         access.failed_read_bytes = self.failed_read_bytes.clone();
         Ok(access)
     }
@@ -2691,7 +2705,6 @@ impl FsAccessResolver {
                 resolve_hdfs_locations(access_domain, locations, self.hdfs.as_deref())
             }
         }?;
-        access.file_cache = self.file_cache.clone();
         access.failed_read_bytes = self.failed_read_bytes.clone();
         Ok(access)
     }

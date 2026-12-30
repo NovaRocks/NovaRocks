@@ -245,28 +245,6 @@ pub(super) fn system_declarations(
         }
     );
     declaration!(
-        "novarocks_enable_scan_datacache",
-        Boolean,
-        Some(V::Boolean(execution.enable_scan_datacache())),
-        "Read from the scan data cache",
-        Any,
-        |state, value| {
-            state.execution_settings.set_enable_scan_datacache(*value);
-        }
-    );
-    declaration!(
-        "novarocks_enable_populate_datacache",
-        Boolean,
-        Some(V::Boolean(execution.enable_populate_datacache())),
-        "Populate the scan data cache",
-        Any,
-        |state, value| {
-            state
-                .execution_settings
-                .set_enable_populate_datacache(*value);
-        }
-    );
-    declaration!(
         "novarocks_disable_optimizer_rules",
         Varchar,
         Some(V::Varchar(optimizer.disabled_rules.join(","))),

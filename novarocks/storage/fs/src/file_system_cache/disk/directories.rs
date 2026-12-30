@@ -20,7 +20,10 @@
 use novarocks_connector_api::connector::read_stack::ConnectorWorkObservation;
 use std::collections::BTreeMap;
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex, Weak,
+    atomic::{AtomicBool, Ordering},
+};
 
 use super::recovery::Recovery;
 use super::store::{Directory, DirectorySnapshot, PageFill};
@@ -33,6 +36,8 @@ pub struct DiskStore {
     directories: Vec<Arc<Directory>>,
     page_size: u64,
     recovery: Recovery,
+    pressure: AtomicBool,
+    inventory: Mutex<Weak<()>>,
     pub(super) meters: Mutex<BTreeMap<String, Arc<DiskCounters>>>,
 }
 
@@ -87,8 +92,71 @@ impl DiskStore {
             directories,
             page_size: config.page_size,
             recovery: Recovery::new(),
+            pressure: AtomicBool::new(false),
+            inventory: Default::default(),
             meters: Default::default(),
         }))
+    }
+
+    /// Optional work borrows the role's runtime. Refuse excess work instead
+    /// of retaining an unbounded queue of open temporary files.
+    pub fn open_on(
+        config: DiskConfig,
+        observation: ConnectorWorkObservation,
+        spawner: Arc<dyn crate::FileIoSpawner>,
+        parallelism: usize,
+    ) -> io::Result<Arc<Self>> {
+        let permits = Arc::new(tokio::sync::Semaphore::new(parallelism));
+        let store = Self::open_observed(config, observation, move |work| {
+            let Ok(slot) = permits.clone().try_acquire_owned() else {
+                return;
+            };
+            if let Ok(job) = spawner.spawn(Box::pin(async move {
+                let _slot = slot;
+                super::read::local_io(work);
+            })) {
+                job.detach();
+            }
+        })?;
+        store.resume();
+        Ok(store)
+    }
+
+    pub fn capacity(&self) -> u64 {
+        self.directories
+            .iter()
+            .fold(0u64, |sum, dir| sum.saturating_add(dir.capacity()))
+    }
+
+    /// The Worker signals the same pressure transition used for allocator
+    /// reclamation. A missing sample does not clear an earlier suspension.
+    pub fn set_pressure(self: &Arc<Self>, high: bool) {
+        if high != self.pressure.swap(high, Ordering::AcqRel) {
+            if high { self.shrink() } else { self.resume() }
+        }
+    }
+
+    pub(super) fn resume(self: &Arc<Self>) {
+        if self.pressure.load(Ordering::Acquire)
+            || !self.directories.iter().any(|dir| dir.needs_inventory())
+        {
+            return;
+        }
+        let token = Arc::new(());
+        {
+            let mut current = self.inventory.lock().expect("inventory job");
+            if current.upgrade().is_some() {
+                return;
+            }
+            *current = Arc::downgrade(&token);
+        }
+        let store = Arc::downgrade(self);
+        (self.submit)(Box::new(move || {
+            let _token = token;
+            if let Some(store) = store.upgrade() {
+                let _ = store.recover();
+            }
+        }));
     }
 
     pub fn page_size(&self) -> u64 {
@@ -103,8 +171,10 @@ impl DiskStore {
 
     /// Run on a role-owned background job at startup or after pressure clears.
     pub fn recover(&self) -> io::Result<()> {
-        self.observation
-            .run(|| self.recovery.run(&self.directories))
+        self.observation.run(|| {
+            self.recovery
+                .run_if(&self.directories, || !self.pressure.load(Ordering::Acquire))
+        })
     }
 
     /// Release indexes without waiting for I/O or forgetting in-flight charges.

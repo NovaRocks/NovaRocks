@@ -124,6 +124,18 @@ pub(crate) struct BoundEntry<'a> {
     pub(crate) first_row_id: Option<i64>,
 }
 
+impl BoundEntry<'_> {
+    /// Only a newly added file can inherit the manifest's adding snapshot.
+    /// For a deleted file the entry snapshot identifies the removal event.
+    pub(crate) fn added_snapshot_id(&self) -> Option<i64> {
+        match self.raw.status {
+            ManifestStatus::Added => self.sequences.snapshot_id,
+            ManifestStatus::Existing => self.raw.snapshot_id,
+            ManifestStatus::Deleted => None,
+        }
+    }
+}
+
 pub(crate) struct BoundEntries<'a> {
     source: ManifestSource<'a>,
     entries: std::iter::Enumerate<Iter<'a, ManifestEntryRef>>,
@@ -256,6 +268,17 @@ mod tests {
         assert_eq!(entries[0].sequences.data_sequence, Some(4));
         assert_eq!(entries[3].sequences.file_sequence, Some(6));
         assert_eq!(entries[3].sequences.snapshot_id, Some(11));
+        assert_eq!(entries[0].added_snapshot_id(), Some(7));
+        assert_eq!(entries[1].added_snapshot_id(), Some(11));
+        assert_eq!(entries[2].added_snapshot_id(), None);
+
+        let unproven = entry("legacy", ManifestStatus::Existing, 25, None);
+        let legacy = BoundEntry {
+            raw: &unproven,
+            sequences: EntrySequences::resolve(&unproven, &with_range, false),
+            ..entries[0]
+        };
+        assert_eq!(legacy.added_snapshot_id(), None);
 
         let without_range = descriptor(None);
         let committed = ManifestSource::committed(11, "legacy-list", &without_range)

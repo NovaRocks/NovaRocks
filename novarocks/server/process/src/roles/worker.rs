@@ -38,6 +38,7 @@ mod tests;
 const SUPERVISION_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 pub(crate) struct WorkerShutdown {
+    pub(crate) disk: Option<std::sync::Arc<novarocks_fs::file_system_cache::disk::DiskStore>>,
     pub(crate) signal: RoleStop,
     pub(crate) graceful: GracefulShutdown,
     pub(crate) activity: Option<novarocks_worker::WorkerLocalActivity>,
@@ -96,7 +97,8 @@ pub(crate) async fn run_until_shutdown(
     events.observe_worker(shutdown, activity.clone());
     stop.activity = Some(activity);
     host.start_refresh();
-    let pressure = memory_pressure::install(shutdown, &host, local_memory, pressure);
+    let pressure =
+        memory_pressure::install(shutdown, &host, local_memory, pressure, stop.disk.clone());
     supervise(
         host,
         pressure,

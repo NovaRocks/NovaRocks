@@ -205,7 +205,7 @@ impl PressureTask {
         let binding =
             QueryMemoryBinding::for_worker_context(execution, &manager, task.clone()).unwrap();
         let state = Arc::new(
-            RuntimeState::for_local_execution(None, None, Some(id), None, Some(runtime.clone()))
+            RuntimeState::for_local_execution(None, Some(id), None, Some(runtime.clone()))
                 .with_query_memory(Some(binding)),
         );
         Self {

@@ -73,7 +73,7 @@ fn same_file_interpretations_preserve_physical_facts_and_apply_the_selected_hint
         1024 * 1024,
     );
     let inspect = |policy| {
-        inspect_parquet_metadata(fixture.file.clone(), None, request.context.clone(), policy)
+        inspect_parquet_metadata(fixture.file.clone(), request.context.clone(), policy)
             .expect("inspect under selected policy")
     };
     let skipped = inspect(ParquetInterpretationPolicy::SkipArrowHint);
@@ -119,7 +119,6 @@ fn bad_last_arrow_hint_is_not_a_fallback_and_skip_policy_ignores_all_hints() {
     );
     let error = inspect_parquet_metadata(
         fixture.file.clone(),
-        None,
         request.context.clone(),
         ParquetInterpretationPolicy::UseArrowHint,
     )
@@ -127,7 +126,6 @@ fn bad_last_arrow_hint_is_not_a_fallback_and_skip_policy_ignores_all_hints() {
     assert_eq!(error.kind(), FileErrorKind::Corrupt);
     let inspection = inspect_parquet_metadata(
         fixture.file.clone(),
-        None,
         request.context.clone(),
         ParquetInterpretationPolicy::SkipArrowHint,
     )
@@ -166,7 +164,6 @@ fn inspection_cannot_be_used_under_a_different_interpretation_policy() {
     );
     let inspection = inspect_parquet_metadata(
         fixture.file.clone(),
-        None,
         request.context.clone(),
         ParquetInterpretationPolicy::SkipArrowHint,
     )
@@ -213,7 +210,6 @@ fn skip_policy_survives_async_and_prepared_footer_open() {
     fixture.io.handle().block_on(async {
         let inspection = novarocks_fs::inspect_parquet_metadata_async(
             fixture.file.clone(),
-            None,
             request.context.clone(),
             ParquetInterpretationPolicy::SkipArrowHint,
         )

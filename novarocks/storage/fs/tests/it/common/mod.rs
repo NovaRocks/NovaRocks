@@ -22,7 +22,7 @@ pub mod receipts;
 pub mod statistics_file;
 
 use std::fs::File;
-use std::num::{NonZeroU64, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -33,10 +33,10 @@ use novarocks_connector_types::{
     Bound, ConnectorValue, Domain, Range, StorageAccessDomainId, ValueSet,
 };
 use novarocks_fs::{
-    BoundFile, FileBatch, FileBatchReader, FileBytesFuture, FileCache, FileCacheScope,
-    FileCancellation, FileFormat, FileIdentity, FileIoFuture, FileIoJob, FileIoRuntime,
-    FileIoSpawner, FileProjection, FileReadContext, FileReadRange, FileReadRequest, FileResult,
-    FileU64Future, FsAccessResolver, ParquetLeafPredicate, ReaderSizing,
+    BoundFile, FileBatch, FileBatchReader, FileBytesFuture, FileCancellation, FileFormat,
+    FileIdentity, FileIoFuture, FileIoJob, FileIoRuntime, FileIoSpawner, FileProjection,
+    FileReadContext, FileReadRange, FileReadRequest, FileResult, FileU64Future, FsAccessResolver,
+    ParquetLeafPredicate, ReaderSizing,
 };
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
@@ -88,19 +88,6 @@ impl FileIoSpawner for TestIo {
     fn spawn(&self, task: FileIoFuture) -> FileResult<FileIoJob> {
         Ok(FileIoJob::new(self.runtime.spawn(task)))
     }
-}
-
-pub fn file_cache(capacity: u64) -> Arc<FileCache> {
-    struct InlineScope;
-    impl FileCacheScope for InlineScope {
-        fn run(&self, step: &mut dyn FnMut()) {
-            step();
-        }
-    }
-    FileCache::new(
-        NonZeroU64::new(capacity).expect("positive capacity"),
-        Arc::new(InlineScope),
-    )
 }
 
 pub struct Fixture {
@@ -175,7 +162,7 @@ impl Fixture {
             predicates: Arc::new([]),
             row_groups: None,
             options: Default::default(),
-            cache: None,
+
             prepared_input: None,
             context: FileReadContext {
                 turn: None,

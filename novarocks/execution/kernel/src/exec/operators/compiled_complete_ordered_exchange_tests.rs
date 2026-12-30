@@ -68,7 +68,6 @@ pub(super) fn retain_received_buffer(
     let runtime = crate::runtime::runtime_state::RuntimeState::new(
         None,
         None,
-        None,
         Some(destination),
         Some(fixture.runtime.clone()),
         original.error_state().clone(),

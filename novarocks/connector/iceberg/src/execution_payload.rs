@@ -159,7 +159,6 @@ pub fn materialize_local_scan_units(
         )?;
         let inspection = inspect_parquet_metadata(
             file,
-            None,
             context,
             novarocks_fs::ParquetInterpretationPolicy::SkipArrowHint,
         )

@@ -70,7 +70,7 @@
 | `connector.name` | `catalog/*.properties` | coordinator, worker | required |  | novarocks-iceberg | Literal Iceberg connector name |
 | `fs.alluxio.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `fs.azure.enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Provide a supported Azure filesystem binding |
-| `fs.cache.enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Select the file system cache on every node (disk caching is not available) |
+| `fs.cache.enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Select the alluxio file system cache on every node |
 | `fs.gcs.enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Provide a supported GCS filesystem binding |
 | `fs.hadoop.enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Provide a supported Hadoop filesystem binding |
 | `fs.local.enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Provide an equivalent Trino local filesystem binding |
@@ -1573,7 +1573,6 @@
 | `novarocks.public-source.novarocks.internal-communication.bind-ip` | `novarocks.properties` | worker | supported |  | novarocks-server-process | Authorize an exact whole-value reference for a published field |
 | `novarocks.public-source.novarocks.internal-communication.control-port` | `novarocks.properties` | worker | supported |  | novarocks-server-process | Authorize an exact whole-value reference for a published field |
 | `novarocks.public-source.novarocks.internal-communication.port` | `novarocks.properties` | worker | supported |  | novarocks-server-process | Authorize an exact whole-value reference for a published field |
-| `novarocks.runtime.cache.page-cache-capacity` | `novarocks.properties` | worker | supported |  | novarocks-server-process | Exact file range cache capacity in bytes (default 0, disabled) |
 | `novarocks.runtime.catalog-bind-failed-retention-ms` | `novarocks.properties` | worker | supported |  | novarocks-server-process | Milliseconds |
 | `novarocks.runtime.catalog-bind-max-failed` | `novarocks.properties` | worker | supported |  | novarocks-server-process | Count |
 | `novarocks.runtime.catalog-bind-provider-max-concurrent` | `novarocks.properties` | worker | supported |  | novarocks-server-process | Count |
@@ -1671,6 +1670,11 @@
 | `file.group-file` | `plugin properties` | coordinator, worker | required |  | novarocks-server-process | Group membership file |
 | `file.password-file` | `plugin properties` | coordinator, worker | required |  | novarocks-server-process | Password hash file |
 | `file.refresh-period` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Password or group file refresh interval (minimum 1ms) |
+| `fs.cache.directories` | `plugin properties` | coordinator, worker | required |  | novarocks-server-process | Absolute local cache directories in capacity order |
+| `fs.cache.max-disk-usage-percentages` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | One integer from 0 to 100 per directory, based on total filesystem space |
+| `fs.cache.max-sizes` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | One data size per directory, mutually exclusive with disk usage percentages |
+| `fs.cache.page-size` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Size of a cache page, from 64kB to 15MB |
+| `fs.cache.ttl` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Time to retain a disk page, rounded to seconds |
 | `fs.memory-cache.max-content-length` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Largest eligible whole metadata file, up to 15MB |
 | `fs.memory-cache.max-size` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Total retained cache weight, defaulting to two percent of the process memory bound |
 | `fs.memory-cache.ttl` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Time to retain a file after insertion |

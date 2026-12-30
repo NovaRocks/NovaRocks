@@ -432,8 +432,6 @@ const ICEBERG_RUNTIME_FILE_PRUNING_COUNTER_NAMES: &[&str] = &[
     "IcebergRuntimeFilePruning/Unavailable",
 ];
 const CONNECTOR_FILE_COUNTER_NAMES: &[&str] = &[
-    "ConnectorFileCacheHits",
-    "ConnectorFileCacheMisses",
     "ConnectorFileRowGroupsRead",
     "ConnectorFileRowGroupsPruned",
     "ConnectorUnitReadersOpened",
@@ -565,8 +563,6 @@ mod tests {
         assert_eq!(
             super::CONNECTOR_FILE_COUNTER_NAMES,
             [
-                "ConnectorFileCacheHits",
-                "ConnectorFileCacheMisses",
                 "ConnectorFileRowGroupsRead",
                 "ConnectorFileRowGroupsPruned",
                 "ConnectorUnitReadersOpened",

@@ -744,7 +744,37 @@ default 拒绝冒充及系统信息写。allow-all 全放行。read-only 限制�
 
 <!-- doc:config plugin properties -->
 
-缓存管理器文件中的必填名称。当前支持 `memory`。名称按字面选择工厂，不能写环境变量引用。下面三个属性的值可使用已有的环境变量引用语法。属性按管理器文件设置，不能放入目录或会话。
+缓存管理器文件中的必填名称。可选 `memory` 和 `alluxio`，分别使用独立的文件。名称按字面选择工厂，不能写环境变量引用。其他属性值可使用已有的环境变量引用语法。属性按管理器文件设置，不能放入目录或会话。
+
+### `fs.cache.directories`
+
+<!-- doc:config plugin properties -->
+
+必填，按顺序列出本机绝对目录，用逗号分隔。各角色进程独占自己的目录。示例为 `/data/nvme0/iceberg,/data/nvme1/iceberg`。容量列表须按相同次序逐项对应。
+
+### `fs.cache.max-sizes`
+
+<!-- doc:config plugin properties -->
+
+每个目录的 DataSize 列表，默认为空。例如 `50GB,100GB`。与 `fs.cache.max-disk-usage-percentages` 二选一。小于一整页的额度只可能放下足够短的文件尾页。
+
+### `fs.cache.max-disk-usage-percentages`
+
+<!-- doc:config plugin properties -->
+
+每个目录所在文件系统总容量的整数百分比，取值 0 到 100，默认为空。示例为 `40,60`。按总容量计算，同一文件系统的多个目录应合计规划，另留日志和临时文件空间。
+
+### `fs.cache.page-size`
+
+<!-- doc:config plugin properties -->
+
+每页 DataSize，默认 `1MB`，最小 `64kB`，最大 `15MB`。读取小范围可能向存储请求完整页。
+
+### `fs.cache.ttl`
+
+<!-- doc:config plugin properties -->
+
+Duration，默认 `7d`，换算到整秒，半秒向上取整。按页写入时间过期，读取和重启不续期。有效值为零时不查页、不填页，也不为填页扩大回源范围。目录仍选择磁盘管理器。
 
 ### `fs.memory-cache.max-size`
 

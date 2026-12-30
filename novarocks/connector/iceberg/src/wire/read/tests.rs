@@ -430,7 +430,7 @@ fn metadata_work_unit_round_trip_preserves_exact_reference_and_manifest() {
         content: TrinoManifestContent::Data,
         sequence_number: 1,
         min_sequence_number: 1,
-        added_snapshot_id: 11,
+        added_snapshot_id: 7,
         added_files_count: Some(1),
         existing_files_count: Some(0),
         deleted_files_count: Some(0),
@@ -524,6 +524,8 @@ fn metadata_work_unit_round_trip_preserves_exact_reference_and_manifest() {
             (IcebergReadSplit::SystemManifest(before), IcebergReadSplit::SystemManifest(after)) => {
                 assert_eq!(before.reference(), after.reference());
                 assert_eq!(before.manifest(), after.manifest());
+                assert_eq!(after.reference().snapshot_id(), Some(11));
+                assert_eq!(after.manifest().added_snapshot_id(), 7);
             }
             _ => panic!("metadata work unit kind changed"),
         }
@@ -638,6 +640,7 @@ fn planned_suffix_wire_expansion_preserves_public_descriptor_charge() {
         entries: files
             .into_iter()
             .map(|(path, kind, sequence)| RawDeleteEntry {
+                added_snapshot_id: Some(sequence + 100),
                 sequence: EntrySequence {
                     format_version: crate::iceberg::spec::FormatVersion::V2,
                     status: crate::iceberg::spec::ManifestStatus::Existing,
@@ -727,6 +730,13 @@ fn planned_suffix_wire_expansion_preserves_public_descriptor_charge() {
             after.deletes().to_vec().unwrap()
         );
         assert!(matches!(after.deletes(), IcebergSplitDeletes::Decoded(_)));
+        for delete in after.deletes().iter() {
+            let delete = delete.unwrap();
+            assert_eq!(
+                delete.added_snapshot_id(),
+                Some(delete.data_sequence_number() + 100)
+            );
+        }
     }
 }
 

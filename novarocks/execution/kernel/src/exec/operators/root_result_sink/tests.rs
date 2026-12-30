@@ -286,7 +286,6 @@ fn deferred_task() -> (RuntimeState, Arc<DeferredOwner>, Arc<TaskExecutionContro
         None,
         None,
         None,
-        None,
         Arc::new(RuntimeErrorState::for_task(control.clone())),
     );
     (state, owner, control)

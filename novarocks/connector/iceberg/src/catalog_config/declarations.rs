@@ -564,7 +564,7 @@ const RULES: &[Rule] = rules! {
         "Trino local filesystem access must remain disabled"
         => disabled_capability("Provide an equivalent Trino local filesystem binding", Binding::Core);
     FS_CACHE_ENABLED, ALL, Supported(Boolean), Trino("false"), Role(Both),
-        "Select the file system cache on every node (disk caching is not available)"
+        "Select the alluxio file system cache on every node"
         => check(Check::Boolean, Canonicalization::Boolean)
         => digest(DigestDefault::Always);
     METADATA_CACHE_ENABLED, ALL, Supported(Boolean), Trino("true"), Role(Both),

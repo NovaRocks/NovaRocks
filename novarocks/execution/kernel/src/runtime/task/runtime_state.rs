@@ -92,12 +92,8 @@ pub(crate) fn build_runtime_state(
             ));
         }
     };
-    let cache_options = crate::runtime::cache::ExecutionCacheOptions::from_query_options(
-        inputs.query_options.as_ref(),
-    )?;
     let state = RuntimeState::new(
         inputs.query_options,
-        Some(cache_options),
         inputs.query_id,
         inputs.task_key,
         inputs.execution_runtime,

@@ -1449,8 +1449,7 @@ pub trait ConnectorPageSourceProvider: Send + Sync {
 /// use crate::connector::ConnectorRequestContext;
 /// let factory: &dyn ConnectorPageSourceProviderFactory = todo!();
 /// let request: &ConnectorRequestContext = todo!();
-/// let options: crate::connector::read_stack::ConnectorPageSourceProviderOptions = todo!();
-/// let _ = factory.create_page_source_provider(request, request.clone(), options);
+/// let _ = factory.create_page_source_provider(request, request.clone());
 /// ```
 pub trait ConnectorPageSourceProviderFactory: Send + Sync {
     /// Independent splits of one unordered table scan may share the provider.
@@ -1465,7 +1464,6 @@ pub trait ConnectorPageSourceProviderFactory: Send + Sync {
         &self,
         request: &ConnectorRequestContext,
         resources: ConnectorExecutionResources,
-        options: super::ConnectorPageSourceProviderOptions,
     ) -> Result<Arc<dyn ConnectorPageSourceProvider>, ConnectorError>;
 }
 

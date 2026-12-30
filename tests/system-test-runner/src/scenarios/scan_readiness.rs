@@ -162,19 +162,11 @@ fn launch_config(root: &Path, catalogs: &Mutex<Option<Catalogs>>) -> Result<Scen
             .insert(variable.into(), value.clone());
         launch.child_environment.be.insert(variable.into(), value);
     }
-    // With the file cache off, the proxy observes every object read even after
-    // another catalog reads the same file.
     launch.config_overlay.set(
         RoleTarget::AllBe,
         RoleFile::Config,
         "task.max-worker-threads",
         "1",
-    );
-    launch.config_overlay.set(
-        RoleTarget::AllBe,
-        RoleFile::Sidecar,
-        "novarocks.runtime.cache.page-cache-capacity",
-        "0",
     );
     // Every scan runs on BE[0], the only worker that installs these catalogs.
     for (target, role, installed) in [

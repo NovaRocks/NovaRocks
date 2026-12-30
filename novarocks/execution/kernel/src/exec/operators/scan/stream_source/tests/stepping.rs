@@ -139,7 +139,6 @@ fn a_full_output_blocks_the_scan_driver_only_after_its_page_arrived() {
         None,
         None,
         None,
-        None,
         Arc::new(RuntimeErrorState::for_task(Arc::clone(&view))),
     ));
     let control = Arc::new(StreamControl::default());

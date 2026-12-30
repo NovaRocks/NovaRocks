@@ -268,7 +268,6 @@ fn assert_writer_via_production_fs(writer: Writer) {
     };
     let inspection = inspect_parquet_metadata(
         file.clone(),
-        None,
         context.clone(),
         novarocks_fs::ParquetInterpretationPolicy::UseArrowHint,
     )
@@ -302,7 +301,7 @@ fn assert_writer_via_production_fs(writer: Writer) {
         predicates: std::sync::Arc::new([]),
         row_groups: None,
         options: Default::default(),
-        cache: None,
+
         prepared_input: None,
         context,
     };

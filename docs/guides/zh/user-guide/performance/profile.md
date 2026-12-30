@@ -92,7 +92,7 @@ RESET SESSION enable_dynamic_filtering;
 |---|---|
 | 静态谓词和运行时过滤 | `novarocks_enable_connector_static_predicate_pushdown`、`enable_dynamic_filtering`。二者在不同阶段生效 |
 | 连接顺序 | [`join_reordering_strategy`](../configuration/session-usage.md#join_reordering_strategy)，做法见 [SSB 实验](ssb.md)。记录实际 Join 树 |
-| 缓存 | `novarocks_enable_scan_datacache` 控制读已有条目，`novarocks_enable_populate_datacache` 控制填充，分别记录冷、热状态 |
+| 缓存 | 记录目录 `fs.cache.enabled`、实际 BE 和冷热状态，对照缓存交付字节与回源字节 |
 | 并行度与改写 | `task_concurrency`、`max_drivers_per_task`、`novarocks_enable_materialized_view_rewrite`。调整前记录基线和当前可用资源 |
 
 如果结果的行数、类型、NULL 或金额变化，先暂停性能结论，保留两份原始查询与输出。完成后按[原例清理](README.md#清理与下一步)。
