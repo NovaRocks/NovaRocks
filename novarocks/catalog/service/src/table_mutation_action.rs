@@ -15,8 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! CREATE TABLE and SET PROPERTIES retain the admitted generation through
+//! Catalog mutations retain the admitted generation through
 //! publication, one permitted observation, and actual Connector/CPU/I/O exit.
+
+mod direct;
+pub(crate) use direct::prepare_direct;
 
 use crate::connector::mutation::{
     CompletedCatalogMutation, MutationSendState, ResolvedCatalogMutation,
@@ -479,6 +482,7 @@ impl Source {
                     .map_err(work_command)?,
                 ),
                 (MutationBinding::Namespace(_), None) => None,
+                (MutationBinding::Table(table), None) if table.mutation().direct_ddl() => None,
                 _ => return Err(work_command(StatementError::Conflict)),
             };
             self.metadata_cpu.clone_from(&port);
@@ -659,9 +663,17 @@ impl Source {
     fn result(&mut self) -> Result<StatementActionValue, QueryServiceError> {
         assert!(self.closed, "result follows actual quiescence");
         let primary = match self.resolved.clone() {
-            Some(resolved) => present_catalog_mutation_command_result(resolved)
-                .map(|_| StatementActionValue::Ok(StatementCommandCompletion::empty()))
-                .map_err(product_command_service_error),
+            Some(resolved) => match self.input.as_ref().map(|input| &input.request.operation) {
+                Some(ConnectorCatalogMutationOperation::DropNamespace { namespace, .. }) => {
+                    crate::connector::mutation::present_drop_namespace_result(
+                        &namespace.namespace,
+                        resolved,
+                    )
+                }
+                _ => present_catalog_mutation_command_result(resolved),
+            }
+            .map(|_| StatementActionValue::Ok(StatementCommandCompletion::empty()))
+            .map_err(product_command_service_error),
             None => Err(self
                 .before_call_failure
                 .take()

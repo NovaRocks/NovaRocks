@@ -402,6 +402,7 @@ impl CoordinatorQuerySession {
                     return self.run_trino_action(statement, action).await;
                 }
                 command @ (CatalogSqlCommand::DropDatabase { .. }
+                | CatalogSqlCommand::AlterIcebergTable(_)
                 | CatalogSqlCommand::DropTable { .. }
                 | CatalogSqlCommand::RenameTable { .. }
                 | CatalogSqlCommand::RegisterTable { .. }

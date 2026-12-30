@@ -371,7 +371,7 @@ fn validate_requirement_tokens(
     let layout = match &requirements.layout {
         ConnectorWriteLayoutPreference::ClusterBy(keys)
         | ConnectorWriteLayoutPreference::PartitionAffinity { inputs: keys, .. } => keys.as_slice(),
-        ConnectorWriteLayoutPreference::None => &[],
+        ConnectorWriteLayoutPreference::None | ConnectorWriteLayoutPreference::Spread(_) => &[],
     };
     for token in colocation.iter().chain(layout) {
         if !inputs.iter().any(|input| input.token() == *token) {

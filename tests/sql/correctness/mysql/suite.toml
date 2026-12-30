@@ -25,7 +25,6 @@ heavy = { reason = "fixture", detail = "Requires an isolated MySQL instance." }
 catalogs = ["mysql"]
 
 [case_conditions.receipt]
-engine_scope = { engines = ["trino"], reason = "INSERT requires the MySQL write connector." }
 catalogs = ["mysql", "mysql_ro"]
 
 [case_conditions.zero_date]

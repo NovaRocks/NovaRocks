@@ -38,3 +38,28 @@ FROM TABLE(mysql.system.query(query => 'SELECT customer_id, GROUP_CONCAT(order_i
 JOIN (SELECT customer_id, CAST('retail' AS VARCHAR) AS segment FROM ice_rest.${case_db}.customers) s
   ON q.customer_id = s.customer_id
 ORDER BY q.customer_id;
+
+-- query 6
+-- @expect_update_count=2
+CREATE TABLE mysql.${mysql_db}.customer_totals AS
+SELECT customer_id, count(*) AS paid_count
+FROM (VALUES (17,1),(17,1),(17,1),(23,1),(23,1),(41,1)) AS x(customer_id,status_id)
+WHERE status_id=1 GROUP BY customer_id HAVING count(*)>=2;
+
+-- query 7
+-- @mysql_native={"op":"read","db":"case","role":"observer","columns":["customer_id","paid_count"],"rows":[["17","3"],["23","2"]]}
+SELECT customer_id, paid_count FROM customer_totals ORDER BY customer_id;
+
+-- query 8
+-- @expect_update_count=2
+CREATE TABLE ice_rest.${case_db}.published AS
+SELECT customer_id, paid_count FROM mysql.${mysql_db}.customer_totals;
+
+-- query 9
+-- @expect_update_count=2
+INSERT INTO mysql.${mysql_db}.customer_totals (paid_count, customer_id)
+SELECT paid_count, customer_id + 100 FROM ice_rest.${case_db}.published;
+
+-- query 10
+-- @mysql_native={"op":"read","db":"case","role":"observer","columns":["customer_id","paid_count"],"rows":[["17","3"],["23","2"],["117","3"],["123","2"]]}
+SELECT customer_id, paid_count FROM customer_totals ORDER BY customer_id;

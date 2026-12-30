@@ -331,6 +331,7 @@ async fn drop_namespace(
         input,
         operation_id,
         ConnectorCatalogMutationOperation::DropNamespace {
+            cascade: false,
             namespace: namespace.clone(),
             policy: if input.if_exists {
                 DropPolicy::NoOpIfMissing

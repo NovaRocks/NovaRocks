@@ -355,6 +355,8 @@
 | [`topn-pushdown.enabled`](connector-keys.md#topn-pushdownenabled) | coordinator, worker | supported |
 | [`unsupported-type-handling`](connector-keys.md#unsupported-type-handling) | coordinator, worker | supported |
 | [`warehouse`](connector-keys.md#warehouse) | coordinator, worker | required |
+| [`write.batch-size`](connector-keys.md#writebatch-size) | coordinator, worker | supported |
+| [`write.parallelism`](connector-keys.md#writeparallelism) | coordinator, worker | supported |
 
 ## `plugin properties`
 

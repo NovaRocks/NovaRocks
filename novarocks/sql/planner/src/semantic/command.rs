@@ -127,6 +127,7 @@ pub struct AlterIcebergTableSqlCommand {
 pub enum IcebergTableSqlAction {
     Schema(IcebergSchemaSqlChange),
     Comment(String),
+    RemoveComment,
     Reference(IcebergReferenceSqlAction),
 }
 

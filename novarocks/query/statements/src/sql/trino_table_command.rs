@@ -96,13 +96,6 @@ pub fn lower_trino_add_column(
         "ADD COLUMN with an existence condition",
     )?;
     let column = &statement.column;
-    if !column.nullable {
-        return Err(unsupported_statement(
-            source,
-            column.span,
-            "ADD COLUMN NOT NULL",
-        ));
-    }
     if column.comment.is_some() || !column.properties.is_empty() {
         return Err(unsupported_statement(
             source,
@@ -242,14 +235,16 @@ pub fn lower_trino_table_comment(
         }
     }
     let Some(comment) = &statement.comment else {
+        if statement.kind == ast::CommentKind::Table {
+            return Ok(table_command(
+                lower_object_name(&statement.name),
+                IcebergTableSqlAction::RemoveComment,
+            ));
+        }
         return Err(unsupported_statement(
             source,
             statement.span,
-            if statement.kind == ast::CommentKind::Table {
-                "COMMENT ON TABLE IS NULL"
-            } else {
-                "COMMENT ON COLUMN IS NULL"
-            },
+            "COMMENT ON COLUMN IS NULL",
         ));
     };
     let mut table = lower_object_name(&statement.name);

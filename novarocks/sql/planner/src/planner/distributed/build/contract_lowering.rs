@@ -3351,35 +3351,42 @@ impl<'a> ContractLoweringVisitor<'a> {
         source: LoweredNode,
         mut write: SqlWritePlanInput,
     ) -> Result<(LoweredNode, SqlWritePlanInput), ContractLoweringError> {
-        let ConnectorWriteLayoutPreference::PartitionAffinity { inputs, recipe } =
-            &write.write_layout
-        else {
-            return Ok((source, write));
+        let (affinity, max_instances) = match &write.write_layout {
+            ConnectorWriteLayoutPreference::PartitionAffinity { inputs, recipe } => {
+                (Some((inputs, recipe)), None)
+            }
+            ConnectorWriteLayoutPreference::Spread(cap) => (None, Some(*cap)),
+            _ => return Ok((source, write)),
         };
-        require_single_copy_input("WriteLayoutKey", &source.properties)?;
+        require_single_copy_input("Writer exchange", &source.properties)?;
         let projected = self.lower_writer_projection(source, &write)?;
-        let inputs = inputs
-            .iter()
-            .map(|token| {
-                for (field, value) in write
-                    .contract
-                    .target
-                    .fields
-                    .iter()
-                    .zip(projected.output.iter())
-                {
-                    self.work.step()?;
-                    if field.token == *token {
-                        return Ok(*value);
+        let (layout_node, source_key) = if let Some((inputs, recipe)) = affinity {
+            let inputs = inputs
+                .iter()
+                .map(|token| {
+                    for (field, value) in write
+                        .contract
+                        .target
+                        .fields
+                        .iter()
+                        .zip(projected.output.iter())
+                    {
+                        self.work.step()?;
+                        if field.token == *token {
+                            return Ok(*value);
+                        }
                     }
-                }
-                Err(invalid_write(
-                    "partition-affinity token is absent from writer projection".into(),
-                ))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let (layout_node, source_key) =
-            self.lower_write_layout_key(&projected, inputs.into_boxed_slice(), recipe.clone())?;
+                    Err(invalid_write(
+                        "partition-affinity token is absent from writer projection".into(),
+                    ))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let (layout_node, source_key) =
+                self.lower_write_layout_key(&projected, inputs.into_boxed_slice(), recipe.clone())?;
+            (layout_node, Some(source_key))
+        } else {
+            (projected.node, None)
+        };
         let source_types = projected
             .output
             .iter()
@@ -3389,9 +3396,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         let writer_fragment = self.allocate_fragment()?;
         self.write_stage_placements.insert(
             writer_fragment,
-            novarocks_physical_plan::StagePlacementPolicy::Spread {
-                max_instances: None,
-            },
+            novarocks_physical_plan::StagePlacementPolicy::Spread { max_instances },
         );
         self.current_fragment = writer_fragment;
         let receiver = self.fragment_mut().reserve_node_id()?;
@@ -3408,7 +3413,16 @@ impl<'a> ContractLoweringVisitor<'a> {
             })
             .collect::<Result<Box<[_]>, ContractLoweringError>>()?;
         let output: Box<[_]> = imports.iter().map(|(_, imported)| *imported).collect();
-        let partitioning = self.write_layout_partitioning(writer_fragment, edge, source_key)?;
+        let partitioning = match source_key {
+            Some(key) => self.write_layout_partitioning(writer_fragment, edge, key)?,
+            None => EdgePartitioning {
+                source: Distribution::RoundRobin,
+                destination: Distribution::RoundRobin,
+                source_multiplicity: RowMultiplicity::SingleCopy,
+                destination_multiplicity: RowMultiplicity::SingleCopy,
+                routing_only: Box::new([]),
+            },
+        };
         self.fragment_mut().add_exchange_source(
             receiver,
             edge,
@@ -4472,7 +4486,8 @@ impl<'a> ContractLoweringVisitor<'a> {
             };
             let mut source_layout_key = None;
             let layout = match &route.requirements.layout {
-                ConnectorWriteLayoutPreference::None => {
+                ConnectorWriteLayoutPreference::None
+                | ConnectorWriteLayoutPreference::Spread(_) => {
                     novarocks_physical_plan::WriteLayoutPreference::None
                 }
                 ConnectorWriteLayoutPreference::ClusterBy(tokens) => {

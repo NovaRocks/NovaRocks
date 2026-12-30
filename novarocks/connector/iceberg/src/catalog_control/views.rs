@@ -1434,6 +1434,7 @@ mod tests {
             let original = lease.operation_request(
                 novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 ConnectorCatalogMutationOperation::DropNamespace {
+                    cascade: false,
                     namespace: listing.namespace.clone(),
                     policy: DropPolicy::FailIfMissing,
                 },

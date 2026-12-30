@@ -44,6 +44,7 @@ pub fn original_request(
     lease.operation_request(
         ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
         ConnectorCatalogMutationOperation::DropNamespace {
+            cascade: false,
             namespace,
             policy: if if_exists {
                 DropPolicy::NoOpIfMissing
@@ -62,8 +63,9 @@ pub async fn run(
     cpu: Arc<dyn ConnectorMetadataCpuPort>,
     effects: &Mutex<Effects>,
 ) -> Result<(), CommandError> {
-    let ConnectorCatalogMutationOperation::DropNamespace { namespace, policy } =
-        &original.operation
+    let ConnectorCatalogMutationOperation::DropNamespace {
+        namespace, policy, ..
+    } = &original.operation
     else {
         unreachable!("original restrictive DROP namespace request");
     };

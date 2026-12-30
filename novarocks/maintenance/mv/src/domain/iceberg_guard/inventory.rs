@@ -591,6 +591,7 @@ pub async fn prepare_namespace_cascade(
     pin.derive_mutation_lease()?.admit_operation(
         operation_id,
         ConnectorCatalogMutationOperation::DropNamespace {
+            cascade: false,
             namespace: namespace.clone(),
             policy: if if_exists {
                 DropPolicy::NoOpIfMissing

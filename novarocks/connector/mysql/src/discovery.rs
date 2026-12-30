@@ -213,6 +213,11 @@ impl Catalog {
     }
 }
 impl ConnectorMetadata for Catalog {
+    fn read_planning_initial_dependencies(
+        &self,
+    ) -> Result<Vec<novarocks_resource_api::SharedDependency>> {
+        Ok(vec![novarocks_resource_api::SharedDependency::LocalHost])
+    }
     fn system_routines(&self) -> &'static [ConnectorSystemRoutine] {
         use ConnectorSystemRoutine::*;
         &[Query, Execute, FlushMetadataCache]

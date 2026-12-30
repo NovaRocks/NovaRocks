@@ -31,9 +31,16 @@ SELECT id, qty FROM receipt ORDER BY id;
 SELECT id, qty FROM mysql_ro.${mysql_db}.receipt ORDER BY id;
 
 -- query 5
+-- @only_trino=true
 -- @expect_trino_error=JDBC_ERROR,EXTERNAL
 INSERT INTO mysql_ro.${mysql_db}.receipt (id, qty) VALUES (42, 5);
 
 -- query 6
+-- @skip_trino=The JDBC error does not expose the MySQL permission code.
+-- @expect_error_tier=drift
+-- @expect_error=1142
+INSERT INTO mysql_ro.${mysql_db}.receipt (id, qty) VALUES (42, 5);
+
+-- query 7
 -- @mysql_native={"op":"read","db":"case","role":"observer","columns":["id","qty"],"rows":[["41","3"]]}
 SELECT id, qty FROM receipt ORDER BY id;

@@ -1547,6 +1547,7 @@ MySQL connector compatibility, remote reads, and write effects
 
 - `sql-case:mysql/cross_catalog`
 - `sql-case:mysql/current_reads`
+- `sql-case:mysql/ddl`
 - `sql-case:mysql/decimal_filter`
 - `sql-case:mysql/decimal_mapping`
 - `sql-case:mysql/decimal_rounding`
@@ -1556,8 +1557,9 @@ MySQL connector compatibility, remote reads, and write effects
 - `sql-case:mysql/native_sql`
 - `sql-case:mysql/orders`
 - `sql-case:mysql/pushdown`
-- `sql-case:mysql/receipt` (paused: INSERT requires the MySQL write connector.)
+- `sql-case:mysql/receipt`
 - `sql-case:mysql/source_types`
+- `sql-case:mysql/staged_writes`
 - `sql-case:mysql/time_filter`
 - `sql-case:mysql/time_projection`
 - `sql-case:mysql/zero_date`
@@ -1569,6 +1571,10 @@ MySQL connector compatibility, remote reads, and write effects
 - `system-scenario:mysql/metadata-9` · [definition](../system-test-runner/src/scenarios/mysql_metadata.rs)
 - `system-scenario:mysql/reads-8` · [definition](../system-test-runner/src/scenarios/mysql_reads.rs)
 - `system-scenario:mysql/reads-9` · [definition](../system-test-runner/src/scenarios/mysql_reads.rs)
+- `system-scenario:mysql/writes-8-off` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
+- `system-scenario:mysql/writes-8-on` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
+- `system-scenario:mysql/writes-9-off` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
+- `system-scenario:mysql/writes-9-on` · [definition](../system-test-runner/src/scenarios/mysql_writes.rs)
 
 ### `object-storage`
 

@@ -15,11 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! FE-only atomic staged-table publication contract.
+//! FE-only staged-table publication contract.
 //!
-//! A connector prepares an invisible table, distributed writers stage data
-//! against the returned opaque handle, and one connector commit publishes the
-//! table initialization and the sealed writer aggregate. The handle payload
+//! A connector prepares a writer destination and states whether preparation
+//! already exposed the target. Distributed writers stage data against the
+//! returned handle. One connector commit publishes the sealed aggregate.
+//! Aborting a visible target requires separate compensation. The handle payload
 //! remains connector-private and is always fenced by the exact connector
 //! incarnation that issued it.
 
@@ -473,7 +474,7 @@ pub struct ConnectorStagedWritePlanningRequest {
     pub context: ConnectorRequestContext,
 }
 
-/// The frozen facts a write session needs to open on one exact invisible
+/// The frozen facts a write session needs to open on one exact staged
 /// target.
 ///
 /// This carries no write operation, cohort, or input shape: a staged target is
@@ -800,6 +801,9 @@ pub enum ConnectorStagedCreateReceiptPhase {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorStagedCreateReceipt {
+    target_visible_at_prepare: bool,
+    compensation_completed: bool,
+    affected_rows: Option<u64>,
     owner: LocalConnectorBindingKey,
     operation_id: ConnectorStagedCreateOperationId,
     phase: ConnectorStagedCreateReceiptPhase,
@@ -808,6 +812,32 @@ pub struct ConnectorStagedCreateReceipt {
 }
 
 impl ConnectorStagedCreateReceipt {
+    /// The destination became visible before writers started. A compensating
+    /// drop cannot undo observations made during that interval.
+    pub fn with_visible_target(mut self) -> Self {
+        self.target_visible_at_prepare = true;
+        self
+    }
+    pub fn with_completed_compensation(mut self) -> Self {
+        self.compensation_completed = true;
+        self
+    }
+    pub fn compensation_completed(&self) -> bool {
+        self.compensation_completed
+    }
+    pub fn target_visible_at_prepare(&self) -> bool {
+        self.target_visible_at_prepare
+    }
+
+    /// Optional affected-row count reported by this publication command.
+    /// This is independent of the table cardinality and staged input count.
+    pub fn with_affected_rows(mut self, rows: u64) -> Self {
+        self.affected_rows = Some(rows);
+        self
+    }
+    pub fn affected_rows(&self) -> Option<u64> {
+        self.affected_rows
+    }
     pub fn try_new(
         owner: LocalConnectorBindingKey,
         operation_id: ConnectorStagedCreateOperationId,
@@ -822,6 +852,9 @@ impl ConnectorStagedCreateReceipt {
             ));
         }
         Ok(Self {
+            target_visible_at_prepare: false,
+            compensation_completed: false,
+            affected_rows: None,
             owner,
             operation_id,
             phase,

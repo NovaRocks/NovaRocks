@@ -19,7 +19,11 @@
 pub const CONNECTOR_NAME: &str = "mysql";
 pub mod columns;
 pub mod config;
+mod write;
+pub use write::WriteCompiler;
+mod batch;
 mod connection;
+mod ddl;
 mod decode;
 mod dialect;
 mod discovery;

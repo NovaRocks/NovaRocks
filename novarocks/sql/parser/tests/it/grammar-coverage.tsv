@@ -1862,7 +1862,7 @@ alternative	statement	12		g1.b1	INSERT INTO lake.ns.t @dev VALUES (1)	supported	
 alternative	statement	13		g1.b1	DELETE FROM lake.ns.t @dev	supported	accept	reviewed-grammar-path	none
 alternative	statement	13		g2.b1	DELETE FROM lake.ns.t WHERE id = 1	supported	accept	reviewed-grammar-path	none
 alternative	statement	15		g1.b1	COMMENT ON TABLE lake.ns.t IS 'note'	supported	accept	reviewed-grammar-path	none
-alternative	statement	15		g1.b2	COMMENT ON TABLE lake.ns.t IS NULL	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	statement	15		g1.b2	COMMENT ON TABLE lake.ns.t IS NULL	supported	accept	reviewed-grammar-path	none
 alternative	statement	16		g1.b1	COMMENT ON VIEW lake.ns.v IS 'note'	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	16		g1.b2	COMMENT ON VIEW lake.ns.v IS NULL	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	17		g1.b1	COMMENT ON MATERIALIZED VIEW lake.ns.mv IS 'note'	supported	accept	reviewed-grammar-path	none

@@ -101,6 +101,7 @@ impl ConnectorExecutionRoleBindingFactory for Factory {
             binding: ConnectorReadBinding::new(properties.handle().clone(), connector_name()),
             catalog: None,
         }));
+        let write = crate::write::execution(properties.handle(), config.clone());
         let read = ConnectorExecutionReadBinding::new(
             Arc::new(PageSourceProviderFactoryAdapter::new(
                 adapter.clone(),
@@ -108,7 +109,8 @@ impl ConnectorExecutionRoleBindingFactory for Factory {
             )),
             Arc::new(Codec(adapter)),
         );
-        ConnectorExecutionRoleBinding::try_new(p.clone(), Some(read), None).map_err(Into::into)
+        ConnectorExecutionRoleBinding::try_new(p.clone(), Some(read), Some(write))
+            .map_err(Into::into)
     }
 }
 impl ConnectorControlRoleBindingFactory for Factory {
@@ -147,6 +149,10 @@ impl ConnectorCatalogControlFactory for Factory {
             let descriptor = descriptor(properties_ref.handle());
             let types = config.types;
             let mut defaults = config.pushdown.defaults();
+            defaults.extend([
+                ("write_batch_size", Public(Integer(config.batch_size))),
+                ("write_parallelism", Public(Integer(config.parallelism))),
+            ]);
             let catalog = Arc::new(Catalog::new(
                 LocalConnectorBindingKey {
                     catalog_name: descriptor.catalog_name.clone(),
@@ -176,13 +182,25 @@ impl ConnectorCatalogControlFactory for Factory {
                 ("decimal_rounding_mode", Public(Enum(types.rounding))),
                 ("unsupported_type_handling", Public(Enum(types.unsupported))),
             ]);
-            let control = ConnectorControlBinding::try_new(
+            let ddl = Arc::new(crate::ddl::Mutation::new(
+                descriptor.clone(),
+                catalog.clone(),
+            ));
+            let writer =
+                crate::write::Control::new(properties_ref.handle(), catalog.clone(), ddl.clone());
+            let write = writer.binding();
+            let control = ConnectorControlBinding::try_new_with_all_capabilities_and_staged_create(
                 descriptor,
                 incarnation,
                 runtime,
                 catalog.clone(),
                 catalog.clone(),
                 catalog,
+                Some(ddl),
+                None,
+                None,
+                Some(writer.clone()),
+                Some(writer),
                 None,
             )?
             .with_session_defaults(defaults)
@@ -192,7 +210,7 @@ impl ConnectorCatalogControlFactory for Factory {
                 properties,
                 Arc::new(control),
                 Some(read),
-                None,
+                Some(write),
             )
             .map_err(Into::into)
         })

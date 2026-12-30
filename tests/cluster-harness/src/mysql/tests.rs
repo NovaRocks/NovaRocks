@@ -71,6 +71,10 @@ const SAMPLE: &str = "CREATE TABLE orders (id INT);";
 
 impl Fake {
     fn start(self: &Arc<Self>, root: &Path, shop: &str) -> Result<MySqlBatch> {
+        self.start_mode(root, shop, GtidMode::Off)
+    }
+
+    fn start_mode(self: &Arc<Self>, root: &Path, shop: &str, mode: GtidMode) -> Result<MySqlBatch> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let address = listener.local_addr()?;
         let fake = self.clone();
@@ -117,7 +121,7 @@ impl Fake {
                 }
             }),
         );
-        let batch = MySqlBatch::launch(root, resources, "sha256:bound", shop, None)?;
+        let batch = MySqlBatch::launch(root, resources, "sha256:bound", shop, None, mode)?;
         assert_eq!(batch.host_address(), address);
         assert_eq!(batch.container_address(), "mysql:3306");
         assert_eq!(batch.server_version(), "8.4.13");
@@ -171,6 +175,17 @@ fn native_clients_use_side_specific_accounts_and_fresh_databases() {
         );
         assert!(!grants.2.contains("GRANT OPTION"));
         assert!(!grants.2.contains("ON *.*"));
+        let restricted = grants
+            .2
+            .lines()
+            .filter(|line| line.contains("_no_drop"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            restricted,
+            [format!(
+                "GRANT CREATE, ALTER, SELECT, INSERT ON {database}.* TO '{user}_no_drop'@'%';"
+            )]
+        );
         let local: Vec<_> = calls.iter().filter(|(_, db, _)| db == &database).collect();
         assert_eq!(local.len(), 2);
         assert_eq!(local[0].0, format!("{user}_setup"));
@@ -180,6 +195,8 @@ fn native_clients_use_side_specific_accounts_and_fresh_databases() {
     }
     let commands = fake.docker.lock().unwrap();
     assert!(commands[1].contains("--pull never"));
+    assert!(commands[1].contains("--gtid-mode=OFF"));
+    assert!(!commands[1].contains("--enforce-gtid-consistency=ON"));
     assert!(commands[1].contains("--publish 127.0.0.1::3306"));
     assert!(commands[1].contains("--volume /var/lib/mysql"));
     assert!(commands[1].contains("MYSQL_ROOT_HOST=localhost"));
@@ -190,6 +207,17 @@ fn native_clients_use_side_specific_accounts_and_fresh_databases() {
     assert!(commands[1].contains("sha256:bound"));
     assert!(commands.iter().any(|s| s == "rm -f -v owned-cid"));
     assert_eq!(commands.last().unwrap(), "network rm owned-network");
+}
+
+#[test]
+fn gtid_server_enables_consistency_before_loading_any_sample() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    let batch = fake.start_mode(root.path(), SAMPLE, GtidMode::On).unwrap();
+    batch.close().unwrap();
+    let commands = fake.docker.lock().unwrap();
+    assert!(commands[1].contains("--gtid-mode=ON --enforce-gtid-consistency=ON"));
+    assert!(!commands[1].contains("--gtid-mode=OFF"));
 }
 
 #[test]

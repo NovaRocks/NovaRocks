@@ -360,6 +360,7 @@ pub fn execute_drop_database_statement(
         context.connector_control(),
         &catalog_name,
         ConnectorCatalogMutationOperation::DropNamespace {
+            cascade: false,
             namespace: ConnectorNamespaceIdentity {
                 catalog_name: catalog_name.clone(),
                 namespace: Arc::from(target.namespace),
@@ -393,6 +394,7 @@ fn enumerate_admitted_force_drop_children(
                     uuid::Uuid::now_v7().into_bytes(),
                 ),
                 ConnectorCatalogMutationOperation::DropNamespace {
+                    cascade: false,
                     namespace: namespace_identity.clone(),
                     policy: if if_exists {
                         DropPolicy::NoOpIfMissing

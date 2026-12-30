@@ -62,6 +62,18 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
     owner: OWNER,
     properties: &[
         property(
+            "write.batch-size",
+            Trino("1000"),
+            false,
+            "Maximum number of rows in a write batch",
+        ),
+        property(
+            "write.parallelism",
+            Trino("8"),
+            false,
+            "Maximum number of parallel write tasks",
+        ),
+        property(
             "complex-expression-pushdown.enabled",
             Trino("true"),
             false,
@@ -306,6 +318,8 @@ pub struct Config {
     pub zero_to_null: bool,
     pub types: TypeOptions,
     pub pushdown: Pushdown,
+    pub batch_size: i32,
+    pub parallelism: i32,
     pub forced: BTreeSet<String>,
     pub cache: CachePolicy,
     pub case_insensitive: bool,
@@ -441,12 +455,30 @@ impl Config {
             !values.contains_key(period) || !refresh.is_zero(),
             "Mapping refresh period must be positive"
         );
+        let batch_size = p
+            .value("write.batch-size", "1000")
+            .parse()
+            .context("Invalid write.batch-size")?;
+        ensure!(
+            (1..=10_000_000).contains(&batch_size),
+            "write.batch-size must be in 1..=10000000"
+        );
+        let parallelism = p
+            .value("write.parallelism", "8")
+            .parse()
+            .context("Invalid write.parallelism")?;
+        ensure!(
+            (1..=128).contains(&parallelism),
+            "write.parallelism must be in 1..=128"
+        );
         let timeout = p.duration("mysql.connection-timeout", Duration::from_secs(10))?;
         Ok(Self {
             endpoint,
             local_offset,
             timeout,
             zero_to_null,
+            batch_size,
+            parallelism,
             pushdown: Pushdown::parse(&p)?,
             types: TypeOptions {
                 decimals: p.choice("decimal-mapping", DECIMALS)?,
