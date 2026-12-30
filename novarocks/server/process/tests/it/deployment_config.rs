@@ -44,6 +44,14 @@ impl Directory {
         fixture
     }
 
+    fn role_with_node_id(role: &str) -> Self {
+        // Compare preview and startup on the same node, including its identity.
+        let fixture = Self::role(role);
+        let node = fs::read_to_string(fixture.path().join("node.properties")).unwrap();
+        fixture.write("node.properties", format!("{node}node.id=cache-{role}\n"));
+        fixture
+    }
+
     fn path(&self) -> &Path {
         self.root.path()
     }
@@ -680,7 +688,7 @@ fn split_preferences_validate_the_role_and_value_even_when_disabled() {
         ("fe", LOCAL_SCHEDULING, "yes", InvalidValue),
         ("be", LOCAL_SCHEDULING, "0", InvalidValue),
     ] {
-        let fixture = Directory::role(role);
+        let fixture = Directory::role_with_node_id(role);
         let mut settings = String::new();
         if key == CACHE_HOSTS {
             settings.push_str(&format!("{LOCAL_SCHEDULING}=false\n"));
@@ -1315,10 +1323,7 @@ fn cache_manager_reports_the_original_file_key_and_line_before_catalog_loading()
     let name = "cache-manager.name";
     let unsupported = UnsupportedPlugin(Impact::Performance);
     for role in ["fe", "be"] {
-        let fixture = Directory::role(role);
-        // Compare preview and startup on the same node, including its identity.
-        let node = fs::read_to_string(fixture.path().join("node.properties")).unwrap();
-        fixture.write("node.properties", format!("{node}node.id=cache-{role}\n"));
+        let fixture = Directory::role_with_node_id(role);
         fixture.config(role, "cache-manager.config-files=etc/selected.properties\n");
         let missing = fixture.refuses(role, MissingFile, None);
         assert!(missing.source.path.ends_with("selected.properties"));
