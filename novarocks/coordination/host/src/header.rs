@@ -278,6 +278,7 @@ pub struct HeaderInputs<'a, C> {
     pub catalogs: &'a [novarocks_connector_types::CatalogProperties],
     pub filters: Vec<(novarocks_cluster_types::WorkerProcessId, C)>,
     pub options: &'a novarocks_execution_types::query_options::QueryOptions,
+    pub query_credentials: &'a novarocks_connector_types::QueryCredentials,
     pub descriptors: &'a [novarocks_connector_api::connector::CredentialLeaseDescriptor],
     pub identity: novarocks_connector_types::OperationIdentity,
     pub deadline: Option<std::time::Instant>,

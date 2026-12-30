@@ -61,7 +61,7 @@ use prost::Message;
 use crate::descriptor::decode_task_descriptor;
 use crate::domain::{
     DecodedNodeExecutionDomain, MAX_NODE_DOMAIN_RECEIPTS, WireContent, decode_catalog_assignment,
-    decode_credential_domain, decode_node_execution_domain, decode_plan_node_split_receipt,
+    decode_initial_credential_domain, decode_node_execution_domain, decode_plan_node_split_receipt,
     decode_task_domain,
 };
 
@@ -469,6 +469,46 @@ fn decode_identity_field(
     crate::identity::decode_task_identity(identity, path.field("identity"))
 }
 
+fn decode_query_credentials(
+    entries: &[novarocks::QueryLoginOverride],
+    path: FieldPath,
+) -> Result<novarocks_connector_types::QueryCredentials, ProtocolError> {
+    use novarocks_connector_types::{LoginOverride, QueryCredentials};
+    let mut selected = std::collections::BTreeMap::new();
+    for (index, item) in entries.iter().enumerate() {
+        let field = path.clone().index(index);
+        let owner = item.owner.as_ref().ok_or_else(|| {
+            missing(
+                field.clone().field("owner"),
+                "query credentials require an owner",
+            )
+        })?;
+        let owner =
+            crate::catalog::decode_catalog_handle(owner.clone(), field.clone().field("owner"))?;
+        if selected
+            .last_key_value()
+            .is_some_and(|(previous, _)| previous >= &owner)
+        {
+            return Err(invalid(
+                field,
+                "credential owners must be strictly ordered and unique",
+            ));
+        }
+        let fields = LoginOverride {
+            user: item.user.as_deref().map(Arc::from),
+            password: item.password.as_deref().map(Arc::from),
+        };
+        if fields.is_empty() {
+            return Err(invalid(
+                field,
+                "a login override requires at least one field",
+            ));
+        }
+        selected.insert(owner, fields);
+    }
+    Ok(QueryCredentials::new(selected))
+}
+
 pub fn decode_creation_header(
     header: &novarocks::NodeExecutionCreationHeader,
     header_path: FieldPath,
@@ -556,8 +596,15 @@ pub fn decode_creation_header(
             "creation header requires an initial credential",
         )
     })?;
-    let initial_credential =
-        decode_credential_domain(credential, header_path.clone().field("initial_credential"))?;
+    let query_credentials = decode_query_credentials(
+        &header.query_credentials,
+        header_path.clone().field("query_credentials"),
+    )?;
+    let initial_credential = decode_initial_credential_domain(
+        credential,
+        query_credentials,
+        header_path.field("initial_credential"),
+    )?;
     Ok(DecodedCreationHeader {
         identity,
         node_execution,
@@ -1273,7 +1320,7 @@ pub fn encode_creation_header(
     request: &NodeExecutionCreationHeader,
     catalog: &catalog::NodeExecutionCatalogAssignment,
     initial_runtime_filter: novarocks::RuntimeFilterContribution,
-    initial_credential: novarocks::NodeExecutionCredentialDomain,
+    material: &crate::domain::WireCredential,
     query_options: novarocks::QueryOptions,
     now: Instant,
 ) -> novarocks::NodeExecutionCreationHeader {
@@ -1297,7 +1344,12 @@ pub fn encode_creation_header(
         node_execution: Some(encode_node_execution_ref(request.node_execution())),
         catalog_assignment: Some(catalog.clone()),
         initial_runtime_filter: Some(initial_runtime_filter),
-        initial_credential: Some(initial_credential),
+        initial_credential: Some(novarocks::NodeExecutionCredentialDomain {
+            credential_domain_id: request.initial_credential().credential_domain_id().get(),
+            epoch: request.initial_credential().epoch().get(),
+            descriptors: material.descriptors().to_vec(),
+        }),
+        query_credentials: material.encode_query_credentials().collect(),
         query_options: Some(query_options),
         query_deadline_remaining_ms: request.query_deadline().map(|deadline| {
             deadline

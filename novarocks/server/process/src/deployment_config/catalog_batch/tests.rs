@@ -839,6 +839,57 @@ fn mysql_static_roles_resolve_credentials_locally_and_keep_catalog_versions_sepa
 }
 
 #[test]
+fn mysql_generation_includes_resolved_request_key_names_but_not_role_logins() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "role/catalog/shop.properties",
+        "connector.name=mysql\nconnection-url=jdbc:mysql://db/\nconnection-user=${ENV:LOGIN}\nconnection-password=${ENV:PASSWORD}\nuser-credential-name=${ENV:USER_KEY}\npassword-credential-name=${ENV:PASSWORD_KEY}\n",
+    );
+    let handle = |role, user: &'static str, password: &'static str| {
+        let mut deployment = role_directory(dir.path(), role, "", true, move |key| {
+            Some(
+                match key {
+                    "USER_KEY" => user,
+                    "PASSWORD_KEY" => password,
+                    "LOGIN" | "PASSWORD" => {
+                        if role == ClusterRole::Coordinator {
+                            "fe"
+                        } else {
+                            "be"
+                        }
+                    }
+                    _ => panic!("unexpected variable"),
+                }
+                .into(),
+            )
+        })
+        .unwrap();
+        let PreparedCatalogDeployment::Static(catalogs) =
+            prepare_plugins_and_catalogs(&mut deployment).unwrap()
+        else {
+            panic!("expected static catalogs")
+        };
+        catalogs[&CatalogName::parse("shop").unwrap()]
+            .handle()
+            .clone()
+    };
+    let original = handle(ClusterRole::Coordinator, "shop_user", "shop_password");
+    assert_eq!(
+        original,
+        handle(ClusterRole::Worker, "shop_user", "shop_password")
+    );
+    assert_ne!(
+        original,
+        handle(ClusterRole::Worker, "other_user", "shop_password")
+    );
+    assert_ne!(
+        original,
+        handle(ClusterRole::Worker, "shop_user", "other_password")
+    );
+}
+
+#[test]
 fn cache_manager_preview_reports_local_choices_capacity_and_automatic_memory() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

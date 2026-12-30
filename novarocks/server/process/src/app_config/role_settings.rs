@@ -1126,6 +1126,8 @@ pub(crate) fn apply_query_settings(
 
     // Bind the FE-only keys on both roles so workers reject them at their
     // source before resolving any deployment references.
+    let retry = public_declaration("retry-policy");
+    let requested_retry = input.take_public(retry)?;
     let distribution = public_declaration("join-distribution-type");
     let size = public_declaration("join-max-broadcast-table-size");
     let configured_distribution = input.take_public(distribution)?;
@@ -1140,6 +1142,14 @@ pub(crate) fn apply_query_settings(
         return Ok(None);
     }
 
+    if let Some(value) = requested_retry {
+        if !value.as_str().eq_ignore_ascii_case("NONE") {
+            return Err(invalid(input, &value, "Only retry-policy=NONE is supported").into());
+        }
+        public_record(input, retry.key, &value, "NONE", retry.description);
+    } else {
+        public_default(input, retry.key, "NONE", retry.description);
+    }
     let settings = &mut config.query_settings;
     let zone = match input.lookup_env("TZ") {
         Some(value) => value.into_string().ok(),

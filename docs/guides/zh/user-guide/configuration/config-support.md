@@ -1320,7 +1320,7 @@
 | `retry-delay-scale-factor` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `retry-initial-delay` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `retry-max-delay` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `retry-policy` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `retry-policy` | `config.properties` | coordinator | supported |  | novarocks-server-process | Only NONE is supported for statement execution |
 | `retry-policy.allowed` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `scale-writers` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | result-semantics | novarocks-server-process | Query or SQL behavior |
 | `scheduler.http-client.authentication.enabled` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
@@ -1658,9 +1658,11 @@
 | `dynamic-filtering.wait-timeout` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Wait for the first dynamic filter |
 | `experimental.join-pushdown.automatic.max-join-to-tables-ratio` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Exclusive automatic join size ratio |
 | `experimental.join-pushdown.automatic.max-table-size` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Maximum automatic join input size |
+| `insert.non-transactional-insert.enabled` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Write INSERT batches directly to the target |
 | `jdbc-types-mapped-to-varchar` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Read specific types as text |
 | `join-pushdown.enabled` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Allow joins in this catalog |
 | `join-pushdown.strategy` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Choose cost-based or eager join pushdown |
+| `merge.non-transactional-merge.enabled` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Allow non-transactional primary-key mutations |
 | `metadata.cache-maximum-size` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Maximum metadata entries |
 | `metadata.cache-missing` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Remember confirmed negative lookups |
 | `metadata.cache-ttl` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Table definition lifetime |
@@ -1670,10 +1672,12 @@
 | `mysql.connection-timeout` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Connection establishment timeout |
 | `mysql.jdbc.use-information-schema` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Read information schema |
 | `paimon.catalog.type` | `novarocks/catalog/*.properties` | coordinator, worker | required |  | novarocks-paimon | Resume Paimon reads when paimon-rust and its readers support Arrow 60 and zstd 0.14 (ADR-0204) |
+| `password-credential-name` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Extra credential key for the MySQL password |
 | `query.comment-format` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Remote query comment template |
 | `statistics.enabled` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Read current table estimates |
 | `topn-pushdown.enabled` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Allow TopN pushdown |
 | `unsupported-type-handling` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Unsupported column policy |
+| `user-credential-name` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Extra credential key for the MySQL login |
 | `warehouse` | `novarocks/catalog/*.properties` | coordinator, worker | required |  | novarocks-paimon | Resume Paimon reads when paimon-rust and its readers support Arrow 60 and zstd 0.14 (ADR-0204) |
 | `write.batch-size` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Maximum number of rows in a write batch |
 | `write.parallelism` | `novarocks/catalog/*.properties` | coordinator, worker | supported |  | novarocks-mysql | Maximum number of parallel write tasks |

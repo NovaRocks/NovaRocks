@@ -30,8 +30,9 @@ use novarocks_connector_api::connector::{
     ConnectorCatalogMutationReceipt as Receipt, ConnectorCatalogMutationReceiving,
     ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest as Request,
     ConnectorMutationFailure as Rejection, ConnectorMutationFailureKind as Reason,
-    ExternalMutationEffect as Effect, ExternalMutationEvidence as Evidence,
-    ExternalMutationFinalization::Complete, ExternalMutationOutcome,
+    ConnectorRequestContext, ExternalMutationEffect as Effect,
+    ExternalMutationEvidence as Evidence, ExternalMutationFinalization::Complete,
+    ExternalMutationOutcome,
 };
 use novarocks_connector_types::{
     CatalogConnectorBinding, ConnectorError as Error, ConnectorErrorKind as Kind,
@@ -249,10 +250,10 @@ fn committed(effect: Effect, receipt: Receipt) -> Outcome {
     }
 }
 
-struct Invalidate<'a>(&'a Catalog);
+struct Invalidate<'a>(&'a Catalog, &'a ConnectorRequestContext);
 impl Drop for Invalidate<'_> {
     fn drop(&mut self) {
-        self.0.invalidate();
+        self.0.invalidate(self.1);
     }
 }
 
@@ -287,7 +288,7 @@ impl Mutation {
             }
             Err(e) => return Ok(rejected(e)),
         };
-        let _invalidate = Invalidate(&self.catalog);
+        let _invalidate = Invalidate(&self.catalog, &r.context);
         match crate::write::execute_ddl(&self.catalog, &r.context, &sql).await {
             Ok(_) => Ok(committed(Effect::Applied, receipt)),
             Err(error @ (Failure::OutcomeUnknown | Failure::UnexpectedCommandResult)) => {

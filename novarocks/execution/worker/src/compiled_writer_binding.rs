@@ -470,7 +470,14 @@ fn bind_compiled_writer<'a>(
     let request_context = task
         .query_options
         .connector_request_context(task.stop.clone(), task.identity.clone())
-        .map(|context| context.with_storage_resolver(task.runtime.storage_resolver()))
+        .map(|context| {
+            context
+                .with_query_credentials(
+                    task.runtime
+                        .credentials_for(draft.binding().catalog_handle()),
+                )
+                .with_storage_resolver(task.runtime.storage_resolver())
+        })
         .map_err(|source| CompiledWriterBindingError::at_domain(id, source))?;
     let execution = ObservedConnectorWriteExecution::new(
         binding.execution(),

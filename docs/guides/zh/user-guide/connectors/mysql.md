@@ -126,11 +126,32 @@ SELECT count(*) FROM shop.sales.orders WHERE status_id = 1;
 
 ## 连接与身份
 
-只接受单实例地址，默认端口 3306。URL 中禁止填写数据库或用户。默认 `credential-provider.type=INLINE`，设置 `FILE` 时改用 `connection-credential-file` 指向本机 Java 属性文件，内含 `connection-user` 和 `connection-password`。两种来源不能混用。KEYSTORE、查询级凭据、自动重连和关闭信息模式都不支持。
+只接受单实例地址，默认端口 3306。URL 中禁止填写数据库或用户。默认 `credential-provider.type=INLINE`，设置 `FILE` 时改用 `connection-credential-file` 指向本机 Java 属性文件，内含 `connection-user` 和 `connection-password`。两种来源不能混用。KEYSTORE、自动重连和关闭信息模式都不支持。
 
 `mysql.connection-timeout` 默认为 10 秒，原操作期限依然有效。默认 `sslMode=REQUIRED` 只要求加密。VERIFY_CA 额外验证证书链，VERIFY_IDENTITY 同时验证主机名。两种验证都要求示例中的 PEM 信任设置。Connector/J 的 PREFERRED 可能退回明文，当前驱动拒绝该选项。隔离测试可显式指定 `sslMode=DISABLED&allowPublicKeyRetrieval=true`。该模式不保护传输内容。
 
 `connectionTimeZone` 默认取本次建连时的本机 UTC 偏移，支持 UTC 和分钟偏移，例如 `%2B08:00`。固定偏移不能覆盖地区夏令时变化。具名地区覆盖会被拒绝。默认零日期报错，`zeroDateTimeBehavior=convertToNull` 会使对应日期和时间戳列可空。可选 `query.comment-format` 支持 `$QUERY_ID`、`$USER`、`$SOURCE` 和 `$TRACE_TOKEN`。后两项缺失时为空，插值含 `*/` 将阻止发送。
+
+### 查询级凭据
+
+在 FE 和每台 BE 的同一 MySQL 目录中保留静态凭据，再按需加入以下两个键名。这里以 `shop` 目录为例。
+
+```properties
+user-credential-name=shop_user
+password-credential-name=shop_password
+```
+
+客户端在首次 HTTPS POST 的 `X-Trino-Extra-Credential` 中提供同名键值对。多项用逗号分隔，只对值作 UTF-8 表单编码，例如值中的加号写作 `%2B`、等号写作 `%3D`。重复键取最后一项。`internal$` 前缀保留。不要把请求头写入代理日志。可信代理终止 HTTPS 时必须先清除外部转发头并正确设置转发协议。有效 HTTP 入口会拒绝携带额外凭据的请求。
+
+两项独立选择。缺项取角色本地值，显式空值覆盖该项。MySQL 拒绝登录后不会切换到服务账号。SQL 权限仍按原用户和每处视图的授权上下文检查。视图不保存创建者的登录信息。可以在有函数执行权限时核对远端账号。
+
+```sql
+SELECT * FROM TABLE(shop.system.query('SELECT CURRENT_USER() AS remote_login'));
+```
+
+分布式执行需要在 FE 和每台 BE 的 NovaRocks 扩展配置中设置 `novarocks.internal-communication.transport=automatic` 或 `pem`，见[内部通信](../security/internal-communication.md)。默认 `h2c` 无法发送覆盖字段。FE、BE 到 MySQL 的保护由前述 `sslMode` 独立决定。
+
+使用覆盖时按语句隔离元数据并按次建连。换密后下一次连接需要新密码。撤销表或列权限从下一请求起检查，库权限在重新选择库或新连接后检查。在途读取可能继续完成。写入和补偿使用原请求的字段。撤权可能导致清理失败，应检查残留表和已写行。只支持 `retry-policy=NONE`。
 
 ## 按语句解释列
 

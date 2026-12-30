@@ -239,6 +239,7 @@ pub(crate) async fn run(
         Arc::clone(&request.access.policy),
     )
     .with_session_authorization(request.supports_session_authorization())
+    .with_extra_credentials(request.take_extra_credentials())
     .with_selection_inputs(request.take_selection_inputs())
     .with_client_query_claim(claim);
     let mut admission = session_request.admission().subscribe();

@@ -138,6 +138,7 @@ pub(super) fn creation_header(
     node_execution: &protocol::NodeExecutionRef,
 ) -> protocol::NodeExecutionCreationHeader {
     protocol::NodeExecutionCreationHeader {
+        query_credentials: vec![],
         envelope: Some(envelope()),
         identity: Some(
             protocol::node_execution_creation_header::Identity::Background(Default::default()),

@@ -146,9 +146,10 @@ fn a_submission_keeps_public_values_and_never_credentials_or_other_statements() 
     ] {
         input.insert(name, HeaderValue::from_static(value));
     }
-    let request = parse(&input)
+    let request = parse_secure(&input)
         .unwrap()
         .with_client_address(Some("192.0.2.9".into()));
+    assert!(!format!("{request:?}").contains("secret-credential"));
     let submission = request.submission();
     assert_eq!(submission.source.as_deref(), Some("cli"));
     assert_eq!(

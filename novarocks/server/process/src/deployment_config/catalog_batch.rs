@@ -324,7 +324,7 @@ fn visible_catalog_error(
 
 enum FrozenCatalog {
     MySql(
-        CatalogHandle,
+        CanonicalFactWriter,
         BTreeMap<String, String>,
         Vec<CatalogPropertyReport>,
     ),
@@ -371,9 +371,20 @@ fn prepare_static_catalogs(
             )
             .with_context(|| origin(name, files))?,
             FrozenCatalog::PausedPaimon(entry, rows) => (entry, rows),
-            FrozenCatalog::MySql(handle, values, rows) => {
+            FrozenCatalog::MySql(mut fact, values, rows) => {
                 let configuration = prepare_mysql(values, namespaces, lookup)
                     .with_context(|| origin(name, files))?;
+                // The same environment reference can name different request
+                // keys on the two roles. Include the resolved public key names
+                // in the generation, never the login or password they select.
+                let keys = &configuration.credential_names;
+                for key in [&keys.user, &keys.password].into_iter().flatten() {
+                    fact.text(key);
+                }
+                let handle = CatalogHandle::new(
+                    name.clone(),
+                    CatalogVersion::from_bytes(Sha256::digest(fact.finish()).into()),
+                );
                 (
                     PreparedRoleCatalog::MySql {
                         handle,
@@ -570,11 +581,7 @@ fn freeze_mysql(
             }
         }
     }
-    let handle = CatalogHandle::new(
-        name,
-        CatalogVersion::from_bytes(Sha256::digest(fact.finish()).into()),
-    );
-    Ok(FrozenCatalog::MySql(handle, values, reports))
+    Ok(FrozenCatalog::MySql(fact, values, reports))
 }
 
 fn prepare_mysql(

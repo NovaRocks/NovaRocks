@@ -93,13 +93,18 @@ pub fn query_connector_request_context(
     cancellation: crate::cancellation::QueryCancellationView,
     identity: novarocks_connector_types::OperationIdentity,
 ) -> Result<ConnectorRequestContext, String> {
+    let credentials = cancellation
+        .decision()
+        .map(|decision| decision.query_credentials())
+        .transpose()?
+        .unwrap_or_default();
     ConnectorRequestContext::try_new(deadline, cancellation.stop_token(), identity)
         .map(|request| match request.initiation() {
-            ConnectorRequestInitiation::Statement => {
-                request.with_statement_publication(cancellation.publication().map(|original| {
+            ConnectorRequestInitiation::Statement => request
+                .with_query_credentials(credentials)
+                .with_statement_publication(cancellation.publication().map(|original| {
                     Arc::new(QueryPublication(original)) as Arc<dyn ConnectorPublicationAuthority>
-                }))
-            }
+                })),
             ConnectorRequestInitiation::Background => request,
         })
         .map_err(|error| error.to_string())

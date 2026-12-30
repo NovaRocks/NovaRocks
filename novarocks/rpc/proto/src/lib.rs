@@ -117,4 +117,11 @@ pub mod novarocks {
     };
 
     include!(concat!(env!("OUT_DIR"), "/novarocks.rs"));
+
+    // Also protects Debug on every enclosing operation and batch.
+    impl std::fmt::Debug for QueryLoginOverride {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("QueryLoginOverride(..)")
+        }
+    }
 }

@@ -39,6 +39,24 @@ impl SessionCatalogPropertyPort for NoCatalog {
 }
 
 #[test]
+fn retry_policy_only_admits_none() {
+    let registry = registry();
+    for value in ["NONE", "none"] {
+        assert!(
+            registry
+                .prepare_system_header("retry_policy", value)
+                .is_ok()
+        );
+    }
+    for value in ["TASK", "QUERY"] {
+        assert!(matches!(
+            registry.prepare_system_header("retry_policy", value),
+            Err(SessionPropertyError::UnsupportedValue { .. })
+        ));
+    }
+}
+
+#[test]
 fn header_preserves_original_text_and_projects_explicit_settings() {
     let registry = registry();
     let raw = Vec::from([

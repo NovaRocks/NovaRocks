@@ -207,6 +207,7 @@ impl<D: ProjectionTransport> Projection<D> {
         >,
     ) -> impl crate::api::AttemptPreparationPort {
         let factory = DormantAttemptFactory {
+            query_credentials: launch.query_credentials,
             identity: launch.identity,
             logical_binding: launch.logical_binding,
             statement: launch.statement,
@@ -238,6 +239,7 @@ impl<D: ProjectionTransport> Projection<D> {
     }
 }
 struct ManifestProjection<D: ProjectionTransport> {
+    query_credentials: novarocks_connector_types::QueryCredentials,
     identity: novarocks_connector_types::OperationIdentity,
     statement: Option<crate::preparation::manifest_projection::StatementExecutionProjection>,
     usage: Option<StatementUsageWriter>,
@@ -501,6 +503,7 @@ fn attempt_id_seed() -> novarocks_attempt::ids::IdSeed {
 }
 
 struct DormantAttemptFactory<D: ProjectionTransport> {
+    query_credentials: novarocks_connector_types::QueryCredentials,
     identity: novarocks_connector_types::OperationIdentity,
     statement: Option<crate::preparation::manifest_projection::StatementExecutionProjection>,
     usage: Option<StatementUsageWriter>,
@@ -553,6 +556,7 @@ impl<D: ProjectionTransport> CoordinatorDormantAttemptFactory for DormantAttempt
         let delivery = ProductionRootDelivery::bind(carrier, Some(capacity.window_alias()))
             .map_err(|error| attempt_failure(QueryFailureReason::PreparationProtocol, error))?;
         self.pending_projection = Some(ManifestProjection {
+            query_credentials: self.query_credentials.clone(),
             identity: self.identity.clone(),
             statement: self.statement.clone(),
             usage: self.usage.clone(),
@@ -801,7 +805,8 @@ impl<D: ProjectionTransport> ManifestProjection<D> {
             crate::cancellation::QueryCancellationView::governed(cancellation.clone(), timeout_ms),
             self.identity.clone(),
         )
-        .map_err(projection_message)?;
+        .map_err(projection_message)?
+        .with_query_credentials(self.query_credentials.clone());
         // The original action strongly owns and drives this source until all
         // original initializers actually exit. A scope cannot replace it.
         let unavailable = || {
@@ -928,6 +933,7 @@ impl<D: ProjectionTransport> ManifestProjection<D> {
             })?,
             manifest: Arc::clone(manifest),
             options: self.options.clone(),
+            query_credentials: self.query_credentials.clone(),
             identity: self.identity.clone(),
             descriptors,
             writer: write_session

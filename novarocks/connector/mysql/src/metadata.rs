@@ -15,7 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One catalog generation and static remote principal own the raw cache.
+//! Only the static principal shares the generation's raw cache across requests.
+//! Query overrides keep remote facts in the original request scope.
 //! Authorization and public type selection are applied after each lookup.
 use crate::{
     Failure, Row, Value,
@@ -27,7 +28,7 @@ use novarocks_connector_api::connector::{
     ConnectorOperationControl, ConnectorRequestContext, read_stack::ConnectorSession,
 };
 use novarocks_connector_types::{
-    ConnectorControlRuntimeId, ConnectorError as Error, ConnectorErrorKind as Kind,
+    CatalogHandle, ConnectorControlRuntimeId, ConnectorError as Error, ConnectorErrorKind as Kind,
     LocalConnectorBindingKey,
 };
 use std::{
@@ -95,30 +96,62 @@ impl RawCache {
         }
     }
 }
+type SharedCache = Arc<Mutex<RawCache>>;
+
+// One request scope has a single effective login per catalog runtime,
+// including when SQL authorization enters a view under a different subject.
+#[derive(Default)]
+struct RequestCaches(Mutex<HashMap<ConnectorControlRuntimeId, SharedCache>>);
+
 pub struct Catalog {
+    pub(crate) handle: CatalogHandle,
     pub(crate) key: LocalConnectorBindingKey,
     pub(crate) runtime: ConnectorControlRuntimeId,
     pub(crate) config: Arc<Config>,
-    cache: Mutex<Arc<Mutex<RawCache>>>,
+    cache: Mutex<SharedCache>,
 }
 impl Catalog {
     pub(crate) fn new(
+        handle: CatalogHandle,
         key: LocalConnectorBindingKey,
         runtime: ConnectorControlRuntimeId,
         config: Arc<Config>,
     ) -> Self {
         let cache = Mutex::new(Arc::new(Mutex::new(RawCache::new(config.cache.capacity))));
         Self {
+            handle,
             key,
             runtime,
             config,
             cache,
         }
     }
-    /// An old request can finish filling its own snapshot after invalidation.
-    pub fn invalidate(&self) {
+    fn cache_for(&self, context: &ConnectorRequestContext) -> SharedCache {
+        if context.login_override(&self.handle).is_none() {
+            return self.cache.lock().expect("metadata cache").clone();
+        }
+        let caches = context.request_scope_extension_or_insert_with(RequestCaches::default);
+        caches
+            .0
+            .lock()
+            .expect("request caches")
+            .entry(self.runtime)
+            .or_insert_with(|| Arc::new(Mutex::new(RawCache::new(self.config.cache.capacity))))
+            .clone()
+    }
+    /// A mutation also changes what the static account may see next.
+    /// Outstanding lookups can finish filling their original snapshot.
+    pub(crate) fn invalidate(&self, context: &ConnectorRequestContext) {
         *self.cache.lock().expect("metadata cache") =
             Arc::new(Mutex::new(RawCache::new(self.config.cache.capacity)));
+        if context.login_override(&self.handle).is_some() {
+            context
+                .request_scope_extension_or_insert_with(RequestCaches::default)
+                .0
+                .lock()
+                .expect("request caches")
+                .remove(&self.runtime);
+        }
     }
     pub(crate) async fn operation<'a>(
         &'a self,
@@ -143,7 +176,7 @@ impl Catalog {
             session,
             options,
             rules,
-            cache: self.cache.lock().expect("metadata cache").clone(),
+            cache: self.cache_for(context),
         })
     }
 }
@@ -153,7 +186,7 @@ pub(crate) struct Lookup<'a> {
     pub(crate) session: Option<ConnectorSession>,
     pub(crate) options: crate::config::TypeOptions,
     rules: Arc<MappingRules>,
-    cache: Arc<Mutex<RawCache>>,
+    cache: SharedCache,
 }
 pub(crate) fn remote(error: Failure) -> Error {
     let kind = match &error {
@@ -240,6 +273,12 @@ fn column_query(schema: &str, names: &[String]) -> (String, Vec<Value>) {
     (sql, params)
 }
 impl Lookup<'_> {
+    pub(crate) async fn open_read(&self) -> Result<crate::Read> {
+        let login = self.context.login_override(&self.catalog.handle);
+        let (connection, _) = self.catalog.config.open_read(login).await?;
+        Ok(connection)
+    }
+
     pub(crate) async fn query(
         &self,
         sql: &str,
@@ -253,7 +292,7 @@ impl Lookup<'_> {
         let control = self.context.original_operation_control();
         control.check_active()?;
         let run = async {
-            let (connection, _) = config.open_read().await?;
+            let connection = self.open_read().await?;
             let mut failure = Ok(());
             connection
                 .stream(&sql, params, |row| {

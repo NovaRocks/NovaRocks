@@ -218,7 +218,7 @@ impl Control {
             stage::Command::Stage,
         )
         .await;
-        self.catalog.invalidate();
+        self.catalog.invalidate(&r.context);
         Ok(match outcome {
             // The sealed write supplies the row count. RENAME reports DDL counts.
             Ok(_) => Published::Applied {

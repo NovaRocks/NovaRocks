@@ -2736,7 +2736,6 @@ fn refusals(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
     for (name, value) in [
         ("x-trino-transaction-id", "123"),
         ("x-trino-role", "system=ALL"),
-        ("x-trino-extra-credential", "key=value"),
         ("x-trino-path", "catalog.schema"),
     ] {
         failed_query(
@@ -2745,6 +2744,14 @@ fn refusals(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
             (13, "NOT_SUPPORTED", "USER_ERROR"),
         )?;
     }
+    ensure!(
+        actor
+            .with_session(&[("x-trino-extra-credential", "key=value")])
+            .submit("SELECT 1")?
+            .status
+            == 400,
+        "cleartext extra credentials reached statement registration"
+    );
     let invalid = actor
         .with_session(&[("x-trino-prepared-statement", "p=SELECT+%29")])
         .submit("SELECT 1")?;

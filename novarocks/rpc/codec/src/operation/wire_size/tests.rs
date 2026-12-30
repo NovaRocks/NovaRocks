@@ -182,18 +182,7 @@ fn encoded_header(
     let options =
         *stored_message::<novarocks::QueryOptions>(value.query_options().as_ref()).unwrap();
     let material = stored_credential(value.initial_credential().material().as_ref()).unwrap();
-    encode_creation_header(
-        value,
-        catalog,
-        filter,
-        novarocks::NodeExecutionCredentialDomain {
-            credential_domain_id: value.initial_credential().credential_domain_id().get(),
-            epoch: value.initial_credential().epoch().get(),
-            descriptors: material.descriptors().to_vec(),
-        },
-        options,
-        now,
-    )
+    encode_creation_header(value, catalog, filter, material, options, now)
 }
 
 #[test]
@@ -311,6 +300,94 @@ fn header_matches_wire_at_scalar_and_nested_length_boundaries() {
             header_batch(encoded_header(&value, Instant::now())).encoded_len() - limit_size()
         );
     }
+}
+
+#[test]
+fn query_credentials_are_creation_only_scoped_confidential_and_fully_invoiced() {
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogName, CatalogVersion, LoginOverride, QueryCredentials,
+    };
+    use novarocks_execution_types::task_execution::domain::ConfidentialContent;
+    let (node_execution, _) = pair(1);
+    let owner = CatalogHandle::new(
+        CatalogName::try_from_canonical("c").unwrap(),
+        CatalogVersion::from_bytes([0x71; 32]),
+    );
+    let now = Instant::now();
+    let make = |secret: &str| {
+        let fields = LoginOverride {
+            user: Some("".into()),
+            password: Some(secret.into()),
+        };
+        let query = QueryCredentials::new([(owner.clone(), fields)].into());
+        WireCredential::decode(&[], FieldPath::root("credential"))
+            .unwrap()
+            .with_query_credentials(query)
+    };
+    let original = make("private-A");
+    assert!(!original.is_empty());
+    assert!(original.leases().is_empty());
+    assert!(!original.matches_exact(&make("private-B")));
+    assert_eq!(original.encoded_len(), make("private-B").encoded_len());
+    let update = CredentialUpdate::new(
+        CredentialDomainId::new(1),
+        CredentialEpoch::FIRST,
+        Arc::new(original),
+    );
+    assert!(
+        crate::domain::encode_neutral_node_execution_domain(
+            &NodeExecutionDomainUpdate::Credential(update.clone()),
+            FieldPath::root("domain"),
+        )
+        .is_err()
+    );
+    let request = NodeExecutionCreationHeader::new(
+        novarocks_execution_types::testkit::task_operation_id(),
+        node_execution,
+        Arc::new(WireContent::new(MANAGED_CATALOG_DOMAIN_TAG, catalog(1))),
+        Arc::new(WireContent::new(
+            CREATION_HEADER_FILTER_DOMAIN_TAG,
+            contribution(0),
+        )),
+        Arc::new(WireContent::new(
+            CREATION_HEADER_QUERY_OPTIONS_DOMAIN_TAG,
+            novarocks::QueryOptions::default(),
+        )),
+        update,
+        OperationIdentity::Statement(ConnectorIdentity::new("alice", vec![]).unwrap()),
+    );
+    let invoice = size::creation_header(&request).unwrap();
+    let wire = encoded_header(&request, now);
+    let batch = header_batch(wire.clone());
+    assert_eq!(invoice, batch.encoded_len() - limit_size());
+    assert!(!format!("{batch:?}").contains("private-A"));
+    let decode = |header: &novarocks::NodeExecutionCreationHeader| {
+        decode_creation_header(header, FieldPath::root("header"), now)
+    };
+    let decoded = decode(&wire).unwrap().as_neutral().unwrap();
+    let material = stored_credential(decoded.initial_credential().material().as_ref()).unwrap();
+    assert!(material.matches_exact(&make("private-A")));
+    assert_eq!(
+        material
+            .query_credentials()
+            .get(&owner)
+            .unwrap()
+            .user
+            .as_deref(),
+        Some("")
+    );
+    let mut malformed = wire.clone();
+    malformed
+        .query_credentials
+        .push(wire.query_credentials[0].clone());
+    assert!(decode(&malformed).is_err());
+    let mut malformed = wire.clone();
+    malformed.query_credentials[0].owner = None;
+    assert!(decode(&malformed).is_err());
+    let mut malformed = wire;
+    malformed.query_credentials[0].user = None;
+    malformed.query_credentials[0].password = None;
+    assert!(decode(&malformed).is_err());
 }
 
 #[test]

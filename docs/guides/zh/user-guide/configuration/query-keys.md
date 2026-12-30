@@ -275,6 +275,12 @@ FE 已完成查询的历史目标数量。和最小寿命一起生效，不能�
 
 `config.properties` · BE · 正数据量 · 默认值为 `32MB`。示例为 `sink.max-buffer-size=32MB`。
 
+### `retry-policy`
+
+<!-- doc:config config.properties -->
+
+FE 只支持默认值 `NONE`。显式设置 `QUERY` 或 `TASK` 会在启动时失败。对应会话属性 `retry_policy` 也只接受 `NONE`。语句失败时要先核对远端写入结果。下方的远端任务通信错误窗口不授权重新执行语句。
+
 ### `query.remote-task.max-error-duration`
 
 <!-- doc:config config.properties -->

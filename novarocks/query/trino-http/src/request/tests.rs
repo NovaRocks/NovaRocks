@@ -45,6 +45,76 @@ fn headers() -> HeaderMap {
 fn parse(headers: &HeaderMap) -> Result<ParsedStatementRequest, RequestRejection> {
     ParsedStatementRequest::parse(headers, "SELECT 1".into(), "root")
 }
+
+fn parse_secure(headers: &HeaderMap) -> Result<ParsedStatementRequest, RequestRejection> {
+    use std::sync::Arc;
+    let mut identity = novarocks_query::identity::StatementIdentity::declared("root").unwrap();
+    Arc::make_mut(&mut identity).secure = true;
+    ParsedStatementRequest::parse_with_identity(
+        headers,
+        StatementBody::Complete("SELECT 1".into()),
+        None,
+        identity,
+        Arc::new(novarocks_access_control_rules::DefaultSystemAccessControl),
+        QueryTextLimit::default(),
+    )
+}
+
+#[test]
+fn extra_credentials_decode_values_once_and_move_only_on_the_original_claim() {
+    use novarocks_connector_types::{
+        CATALOG_VERSION_BYTES, CatalogHandle, CatalogName, CatalogVersion, CredentialNames,
+    };
+    let mut input = headers();
+    for value in [
+        " , case%2Bkey = first,pass=ignored,,",
+        "case%2Bkey=second, case%2Bkey = +A%2BB%2C%3D%25%E4%B8%AD%FF,pass= ,",
+    ] {
+        input.append("x-trino-extra-credential", HeaderValue::from_static(value));
+    }
+    let mut request = parse_secure(&input).unwrap();
+    assert!(request.session_value().is_ok());
+    assert_eq!(request.identity().user().as_ref(), "root");
+    let handle = CatalogHandle::new(
+        CatalogName::parse("shop").unwrap(),
+        CatalogVersion::from_bytes([1; CATALOG_VERSION_BYTES]),
+    );
+    let names = CredentialNames {
+        user: Some("case%2Bkey".into()),
+        password: Some("pass".into()),
+    };
+    let selected = request
+        .take_extra_credentials()
+        .select(&[(handle.clone(), names)].into());
+    let login = selected.get(&handle).unwrap();
+    assert!(login.user.as_deref() == Some(" A+B,=%中\u{fffd}"));
+    assert!(login.password.as_deref() == Some(""));
+    assert!(request.take_extra_credentials().is_empty());
+}
+
+#[test]
+fn extra_credentials_reject_malformed_or_reserved_fields_without_echoing_values() {
+    for invalid in [
+        "sensitive",
+        "sensitive=a=b",
+        "id=sensitive%Q0,id=valid",
+        "id=sensitive%",
+        " internal$sensitive = ignored",
+    ] {
+        let mut input = headers();
+        input.append(
+            "x-trino-extra-credential",
+            HeaderValue::from_static(invalid),
+        );
+        let error = parse_secure(&input).unwrap_err();
+        assert_eq!(error.status, StatusCode::BAD_REQUEST);
+        assert!(!format!("{error:?}").contains("sensitive"));
+    }
+    let mut input = headers();
+    input.append("x-trino-extra-credential", HeaderValue::from_static(" ,, "));
+    assert!(parse(&input).unwrap().take_extra_credentials().is_empty());
+}
+
 #[test]
 fn query_length_accepts_the_exact_utf16_limit_and_rejects_one_more() {
     let limit = QueryTextLimit::new(8).unwrap();
@@ -270,7 +340,6 @@ fn unsupported_features_and_invalid_zones_are_deferred_to_first_get() {
     for (name, value) in [
         ("x-trino-transaction-id", "123"),
         ("x-trino-role", "NONE"),
-        ("x-trino-extra-credential", "secret=value"),
         ("x-trino-path", "lake.sales"),
     ] {
         let mut input = headers();
@@ -283,9 +352,6 @@ fn unsupported_features_and_invalid_zones_are_deferred_to_first_get() {
             ),
             "{name}"
         );
-        if name == "x-trino-extra-credential" {
-            assert!(!format!("{request:?}").contains("secret=value"));
-        }
     }
     let mut input = headers();
     input.insert(

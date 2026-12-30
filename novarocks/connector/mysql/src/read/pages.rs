@@ -25,7 +25,7 @@ use novarocks_connector_api::connector::{
     ConnectorExecutionResources, ConnectorRequestContext, ConnectorResourceClass,
     read_stack::{adapter::*, *},
 };
-use novarocks_connector_types::ConnectorError as Error;
+use novarocks_connector_types::{CatalogHandle, ConnectorError as Error, LoginOverride};
 use std::{
     pin::Pin,
     sync::{
@@ -36,15 +36,26 @@ use std::{
     time::Instant,
 };
 
-pub(crate) struct Factory(pub(crate) Arc<Config>);
-struct Provider(Arc<Config>, ConnectorExecutionResources);
+pub(crate) struct Factory {
+    pub(crate) config: Arc<Config>,
+    pub(crate) handle: CatalogHandle,
+}
+struct Provider {
+    config: Arc<Config>,
+    resources: ConnectorExecutionResources,
+    login: Option<LoginOverride>,
+}
 impl TypedConnectorPageSourceProviderFactory<Runtime> for Factory {
     fn create_page_source_provider(
         &self,
-        _: &ConnectorRequestContext,
+        context: &ConnectorRequestContext,
         resources: ConnectorExecutionResources,
     ) -> Result<Arc<dyn TypedConnectorPageSourceProvider<Runtime>>, Error> {
-        Ok(Arc::new(Provider(self.0.clone(), resources)))
+        Ok(Arc::new(Provider {
+            config: self.config.clone(),
+            resources,
+            login: context.login_override(&self.handle).cloned(),
+        }))
     }
 }
 
@@ -94,15 +105,16 @@ impl TypedConnectorPageSourceProvider<Runtime> for Provider {
             parameters.extend(values);
         }
         sql.push_str(&t.suffix);
-        let config = self.0.clone();
-        let resources = self.1.clone();
+        let config = self.config.clone();
+        let resources = self.resources.clone();
+        let login = self.login.clone();
         let turn = turn.clone();
         let counters = Arc::<Counters>::default();
         let observer = counters.clone();
         let stream = async_stream::try_stream! {
             resources.checkpoint()?;
             let reading=observer.reading();
-            let (mut read,offset)=config.open_read().await?;
+            let (mut read,offset)=config.open_read(login.as_ref()).await?;
             if let Some(native)=&native{native.verify_labels(&mut read).await?;}
             drop(reading);
             let params=parameters.into_iter().map(crate::Bind::into_value).collect();

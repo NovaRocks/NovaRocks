@@ -43,6 +43,7 @@ fn main() {
         .collect::<Vec<_>>();
     let mut config = prost_build::Config::new();
     config.protoc_executable(protoc);
+    config.skip_debug([".novarocks.QueryLoginOverride"]);
     config.file_descriptor_set_path(out_dir.join("novarocks_descriptor.bin"));
     // Connector maps are generated as BTreeMap so map fields retain a
     // deterministic key order for canonical codecs and structural validation.

@@ -160,6 +160,7 @@ fn action_index(actions: Option<&Int64Array>, row: usize) -> Result<usize, Error
 impl Batch {
     pub(crate) async fn open(
         config: &Config,
+        login: Option<&novarocks_connector_types::LoginOverride>,
         commands: Vec<Command>,
         batch_size: usize,
         keyed: bool,
@@ -168,7 +169,7 @@ impl Batch {
     ) -> Result<Self, Error> {
         let size = NonZeroUsize::new(batch_size).ok_or_else(invalid)?;
         let endpoint = config
-            .endpoint()
+            .endpoint_for(login)
             .map_err(|_| Error::new(Kind::InvalidRequest, "Invalid MySQL connection settings"))?;
         let connection = if config.timeout.is_zero() {
             endpoint.write().await

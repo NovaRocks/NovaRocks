@@ -215,6 +215,11 @@ pub trait TaskNodeExecutionFacts: Send + Sync {
         &self,
         execution: QueryExecutionId,
     ) -> Result<Arc<dyn ConnectorStorageResolver>, HostRejection>;
+
+    fn query_credentials(
+        &self,
+        execution: QueryExecutionId,
+    ) -> Result<novarocks_connector_types::QueryCredentials, HostRejection>;
 }
 
 pub(crate) mod execution_job;
@@ -1389,7 +1394,8 @@ impl WorkerTaskExecutionHost {
             read_context,
             storage,
             self.scan_stream_host.clone(),
-        ))
+        )
+        .with_query_credentials(self.node_execution_facts.query_credentials(execution)?))
     }
 
     /// Enqueues one split batch into the queue of the plan node it names.
@@ -2568,6 +2574,12 @@ pub(crate) mod tests {
     }
 
     impl TaskNodeExecutionFacts for StubNodeExecutionFacts {
+        fn query_credentials(
+            &self,
+            _execution: QueryExecutionId,
+        ) -> Result<novarocks_connector_types::QueryCredentials, HostRejection> {
+            Ok(Default::default())
+        }
         fn node_execution_resources(
             &self,
             execution: QueryExecutionId,
@@ -6187,6 +6199,12 @@ pub(crate) mod tests {
         );
 
         impl TaskNodeExecutionFacts for ScanNodeExecutionFacts {
+            fn query_credentials(
+                &self,
+                execution: QueryExecutionId,
+            ) -> Result<novarocks_connector_types::QueryCredentials, HostRejection> {
+                self.0.query_credentials(execution)
+            }
             fn node_execution_resources(
                 &self,
                 execution: QueryExecutionId,
@@ -6662,6 +6680,12 @@ pub(crate) mod tests {
         }
 
         impl TaskNodeExecutionFacts for WriteNodeExecutionFacts {
+            fn query_credentials(
+                &self,
+                execution: QueryExecutionId,
+            ) -> Result<novarocks_connector_types::QueryCredentials, HostRejection> {
+                self.stub.query_credentials(execution)
+            }
             fn node_execution_resources(
                 &self,
                 execution: QueryExecutionId,

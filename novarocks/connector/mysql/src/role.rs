@@ -105,7 +105,10 @@ impl ConnectorExecutionRoleBindingFactory for Factory {
         let read = ConnectorExecutionReadBinding::new(
             Arc::new(PageSourceProviderFactoryAdapter::new(
                 adapter.clone(),
-                Arc::new(pages::Factory(config)),
+                Arc::new(pages::Factory {
+                    config,
+                    handle: properties.handle().clone(),
+                }),
             )),
             Arc::new(Codec(adapter)),
         );
@@ -162,6 +165,7 @@ impl ConnectorCatalogControlFactory for Factory {
                 ("write_parallelism", Public(Integer(config.parallelism))),
             ]);
             let catalog = Arc::new(Catalog::new(
+                properties_ref.handle().clone(),
                 LocalConnectorBindingKey {
                     catalog_name: descriptor.catalog_name.clone(),
                     incarnation,

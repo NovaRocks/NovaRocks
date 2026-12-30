@@ -265,6 +265,7 @@ fn batch(
                 .into_proto(),
         ),
         initial_runtime_filter: Some(Default::default()),
+        query_credentials: vec![],
         initial_credential: Some(proto::NodeExecutionCredentialDomain {
             credential_domain_id: 1,
             epoch: 1,

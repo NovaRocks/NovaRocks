@@ -158,6 +158,7 @@ fn work(
         manifest.root().worker_process_id(),
     );
     let work = ActivationWork {
+        query_credentials: Default::default(),
         encoding: RpcActivationEncoding,
         scheduled: ScheduleBoundDistributedQuery::protocol_fixture(&manifest),
         catalog_mode: CatalogManagementMode::Static,

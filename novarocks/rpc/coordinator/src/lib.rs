@@ -75,7 +75,16 @@ mod coordinator_selected_origin_tests {
             RpcCallerSubject::parse("fe@localhost:19040").unwrap(),
             RpcTransportMode::Automatic,
         );
-        let material = AutomaticTlsMaterial::for_endpoint(trust, endpoint.clone()).unwrap();
+        let material = AutomaticTlsMaterial::for_endpoint(trust.clone(), endpoint.clone()).unwrap();
+        assert!(!crate::transport::protects_query_credentials(
+            &material.client_transport(),
+            &trust
+        ));
+        trust
+            .bind_process_identity(novarocks_rpc_trust::RpcProcessIdentity::Coordinator(
+                novarocks_cluster_types::testkit::coordinator_process_id(),
+            ))
+            .unwrap();
         for (transport, expected) in [
             (
                 RpcClientTransport::plaintext(),
@@ -89,6 +98,10 @@ mod coordinator_selected_origin_tests {
                 .into_owned();
             let connector = transport.connector_for(endpoint.clone()).unwrap();
             assert_eq!(projected.as_str(), expected);
+            assert_eq!(
+                crate::transport::protects_query_credentials(&transport, &trust),
+                expected.starts_with("https://")
+            );
             assert_eq!(
                 projected,
                 connector.selected_network_origin().unwrap().into_owned()
