@@ -1153,7 +1153,7 @@ fn mark_group(
         .as_ref()
         .ok_or_else(|| build_contract("row-matching index has no CSR"))?;
     let bits = match_bits(loaded)?;
-    while !positions.is_empty() {
+    while positions.start < positions.end {
         if visits.take(limit, 1) == 0 {
             return Ok(false);
         }
