@@ -642,7 +642,7 @@ fn bound_type(
         crate::iceberg::spec::Type::Variant(_)
     ) {
         return Err(corrupt(format!(
-            "Iceberg Variant statistics for field id {field_id} are unsupported because Variant writes are unsupported"
+            "Iceberg Variant statistics for field id {field_id} cannot be decoded as primitive bounds"
         )));
     }
     field.field_type.as_primitive_type().ok_or_else(|| {
@@ -3326,8 +3326,8 @@ pub(crate) fn equality_delete_recipe(
                     field.name()
                 )));
             }
-            crate::commit::frozen_write::validate_writer_type(&iceberg_field.field_type).map_err(
-                |message| {
+            crate::commit::frozen_write::validate_equality_key_type(&iceberg_field.field_type)
+                .map_err(|message| {
                     ConnectorError::new(
                         ConnectorErrorKind::Unsupported,
                         format!(
@@ -3335,8 +3335,7 @@ pub(crate) fn equality_delete_recipe(
                             iceberg_field.name
                         ),
                     )
-                },
-            )?;
+                })?;
             projected.push(iceberg_field.clone());
             IcebergEqualityDeleteColumnFacts::try_new(field.name().to_string(), iceberg_field.id)
         })
@@ -5627,7 +5626,7 @@ mod terminal_finalization_tests {
 mod variant_statistics_tests {
     use super::*;
     #[test]
-    fn variant_bounds_explain_unsupported_writer_statistics() {
+    fn variant_bounds_reject_non_primitive_statistics() {
         let schema:crate::iceberg::spec::Schema=serde_json::from_value(serde_json::json!({"type":"struct","schema-id":42,"fields":[{"id":1,"name":"v","required":false,"type":"variant"}]})).unwrap();
         let metadata = crate::iceberg::spec::TableMetadataBuilder::new(
             schema,
@@ -5643,7 +5642,7 @@ mod variant_statistics_tests {
         .metadata;
         let error = decode_bounds(&BTreeMap::from([(1, vec![0])]), &metadata).unwrap_err();
         assert!(error.message().contains("Variant statistics"));
-        assert!(error.message().contains("Variant writes are unsupported"));
+        assert!(error.message().contains("primitive bounds"));
     }
 }
 

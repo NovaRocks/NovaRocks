@@ -184,6 +184,7 @@ pub enum ConnectorDataType {
     Decimal { precision: u8, scale: i8 },
     String,
     BoundedCharacter(novarocks_scalar_types::CharacterType),
+    Uuid,
     Binary,
     Json,
     Date,
@@ -221,6 +222,7 @@ pub enum ConnectorDefaultValue {
         data_type: novarocks_scalar_types::TemporalType,
         value: novarocks_scalar_types::TemporalValue,
     },
+    Uuid([u8; 16]),
     Binary(Bytes),
 }
 

@@ -254,10 +254,14 @@ fn expect_prepared(outcome: ConnectorWritePreparationOutcome) -> ConnectorWriteP
 }
 
 #[test]
-fn variant_and_uuid_data_admission_denies_before_input_binding() {
-    for data_type in [
-        Type::Variant(crate::iceberg::spec::VariantType),
-        Type::Primitive(PrimitiveType::Uuid),
+fn data_admission_precedes_input_binding() {
+    for (version, data_type) in [
+        (
+            FormatVersion::V3,
+            Type::Variant(crate::iceberg::spec::VariantType),
+        ),
+        (FormatVersion::V3, Type::Primitive(PrimitiveType::Uuid)),
+        (FormatVersion::V2, Type::Primitive(PrimitiveType::Uuid)),
     ] {
         let metadata = TableMetadataBuilder::new(
             Schema::builder()
@@ -267,35 +271,30 @@ fn variant_and_uuid_data_admission_denies_before_input_binding() {
             PartitionSpec::unpartition_spec().into_unbound(),
             SortOrder::unsorted_order(),
             "file:///warehouse/db/t".to_owned(),
-            FormatVersion::V3,
+            version,
             HashMap::new(),
         )
         .unwrap()
         .build()
         .unwrap()
         .metadata;
-        let denied = insert_intent_support_denial(
+        let denial = insert_intent_support_denial(
             &metadata,
             ConnectorWriteIntent::Append,
             "main",
             "ice.db.t",
-        )
-        .expect("data-file writes are denied");
-        assert_eq!(denied.kind(), ConnectorErrorKind::Unsupported);
-        assert!(denied.message().contains("column payload"), "{denied}");
+        );
+        assert!(denial.is_none());
         let owner = owner();
         let payload = table_payload(Some(table_info(&metadata)));
-        // This request asks for absent id/name columns: the type denial
-        // must win before any input declaration or execution allocation.
-        for purpose in [
-            ConnectorWriteAdmissionPurpose::OrdinaryDml,
+        let request = data_request(
+            &owner,
+            &payload,
             ConnectorWriteAdmissionPurpose::MaterializedViewRefresh,
-        ] {
-            let request = data_request(&owner, &payload, purpose);
-            let denied = expect_denied(prepare_write(request, &owner).unwrap());
-            assert_eq!(denied.kind(), ConnectorErrorKind::Unsupported);
-            assert!(denied.message().contains("ice.db.t"), "{denied}");
-        }
+        );
+        let denied = expect_denied(prepare_write(request, &owner).unwrap());
+        assert_eq!(denied.kind(), ConnectorErrorKind::Unsupported);
+        assert!(denied.message().contains("column payload"), "{denied}");
     }
 }
 

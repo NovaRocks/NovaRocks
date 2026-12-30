@@ -9,6 +9,9 @@ b
 x
 
 -- query 6
--- types	bigint
-remaining_rows
-0
+-- types	integer	varchar	boolean	boolean
+id	payload	embedded	absent
+1	{"a":1,"b":"x"}	false	false
+2	[10,20,30]	false	false
+3	null	true	false
+4	NULL	NULL	true

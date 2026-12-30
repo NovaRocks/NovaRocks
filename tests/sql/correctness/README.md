@@ -258,10 +258,10 @@ matches another case's row, fails instead of passing.
 
 涉及冻结 wire、跨 BE exchange 或真实退出时使用现有 `--cluster-mode cross-process --cluster-size 3` 路径；需要 REST/MinIO 的用例消费原 fixture publication，依赖 Spark 的用例只能是显式成员。纯语义或 creator/refusal 的问题优先在所属 crate 验证。实际 case 发现数以 runner 当前发现为准，零命中不算通过；上述示例不代替所属变更冻结的完整必跑集合。
 
-### IRU-9 Iceberg write boundaries
+### Iceberg write boundaries
 
-`iceberg-dml` covers Variant expression semantics without writing Variant,
-explicit unsupported write errors, ordinary `STRUCT<metadata,value>` identity,
+`iceberg-dml` covers typed Variant writes, row-level rewrites,
+unsupported equality keys, ordinary `STRUCT<metadata,value>` identity,
 and nested binary/string plus decimal write adaptation. `iceberg-ddl` covers
 nested Variant, format-version 3 admission, CREATE LIKE, and rejected shredding
 properties including CTAS without Variant columns. `iceberg-compatibility` uses

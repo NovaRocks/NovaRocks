@@ -56,10 +56,10 @@ SELECT id, v, region FROM lake.demo_shop.t ORDER BY id;
 | `DEFAULT CURRENT_TIMESTAMP`、函数调用或其他列的表达式 | 此处只接收字面量。需要当前时间时在写入查询中计算，明确目标列的精度和时区 |
 | `ALTER COLUMN … SET DEFAULT`、`DROP DEFAULT` | 当前不支持。在 CREATE TABLE 或 ADD COLUMN 时给出与列类型匹配的字面量 |
 
-可用布尔、整数、小数、文本、十六进制字节等字面量。值要符合目标类型和范围。完成后只删除本例创建的表。
+可用布尔、整数、小数、文本、十六进制字节及 UUID 等字面量。例如 `k UUID DEFAULT UUID '00112233-4455-6677-8899-aabbccddeeff'`。值要符合目标类型和范围。完成后只删除本例创建的表。
 
 ```sql
 DROP TABLE lake.demo_shop.t;
 ```
 
-[在同一批订单上核对初始值、写入值和改型限制](schema-evolution.md#新旧文件同读)。已有初始默认值的整数列有拓宽失败的实测记录。
+[在同一批订单上核对初始值、写入值和改型限制](schema-evolution.md#新旧文件同读)。拓宽列类型时，初始默认值和写入默认值分别转换。

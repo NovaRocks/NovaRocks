@@ -41,22 +41,21 @@ use novarocks_iceberg::iceberg::spec::{
     DataFile, DataFileBuilder, DataFileFormat, PartitionSpecRef, SchemaRef, TableMetadata,
 };
 use novarocks_iceberg::iceberg::writer::base_writer::data_file_writer::DataFileWriterBuilder;
-use novarocks_iceberg::iceberg::writer::file_writer::ParquetWriterBuilder;
+#[path = "data_writer/parquet.rs"]
+mod parquet_file;
 use novarocks_iceberg::iceberg::writer::file_writer::location_generator::{
     DefaultFileNameGenerator, DefaultLocationGenerator, LocationGenerator,
 };
 use novarocks_iceberg::iceberg::writer::file_writer::rolling_writer::RollingFileWriterBuilder;
 use novarocks_iceberg::iceberg::writer::{IcebergWriter, IcebergWriterBuilder};
 use parquet::file::properties::WriterProperties;
+use parquet_file::DataParquetBuilder;
 
 use novarocks_iceberg::commit::report as iceberg_report;
 use novarocks_iceberg::delete_file::IcebergFileContent;
 
-type IcebergDataFileWriterBuilder = DataFileWriterBuilder<
-    ParquetWriterBuilder,
-    JournaledLocationGenerator,
-    DefaultFileNameGenerator,
->;
+type IcebergDataFileWriterBuilder =
+    DataFileWriterBuilder<DataParquetBuilder, JournaledLocationGenerator, DefaultFileNameGenerator>;
 
 /// Wrap the original SDK's resolved path, including its real partition/object
 /// placement policy. No copied path template or second allocation identity.
@@ -310,10 +309,11 @@ impl StagedWriteContext {
             Some(unique_file_suffix()),
             DataFileFormat::Parquet,
         );
-        let parquet_builder = ParquetWriterBuilder::new(
+        let parquet_builder = DataParquetBuilder::new(
             parquet_writer_properties(self.max_row_group_bytes()?),
             self.writer_schema.clone(),
-        );
+            &self.annotated_schema,
+        )?;
         let rolling_builder = RollingFileWriterBuilder::new(
             parquet_builder,
             self.target_file_size_bytes,

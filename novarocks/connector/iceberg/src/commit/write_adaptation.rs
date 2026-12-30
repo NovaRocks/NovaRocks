@@ -19,6 +19,8 @@
 
 use std::{fmt, sync::Arc};
 
+mod variant;
+
 use crate::temporal::TemporalReadProjection;
 use arrow::array::{
     Array, ArrayRef, BinaryArray, DictionaryArray, FixedSizeBinaryArray, FixedSizeBinaryBuilder,
@@ -40,6 +42,7 @@ pub(crate) enum WriteAdaptationError {
         expected: usize,
         actual: usize,
     },
+    VariantOffset(String),
     RequiredNull {
         path: String,
     },
@@ -61,6 +64,10 @@ impl fmt::Display for WriteAdaptationError {
                 f,
                 "Iceberg write adaptation required column `{path}` contains NULL; the upstream writer obligation must reject it before Connector I/O"
             ),
+            Self::VariantOffset(path) => write!(
+                f,
+                "Iceberg VARIANT batch at {path} exceeds the Arrow binary offset range"
+            ),
             Self::Contract(message) => message.fmt(f),
             Self::Temporal(error) => error.fmt(f),
         }
@@ -79,6 +86,7 @@ impl WriteAdaptationError {
         }
         let kind = match self {
             Self::ValueWidth { .. } => ConnectorErrorKind::InvalidRequest,
+            Self::VariantOffset(_) => ConnectorErrorKind::ResourceExhausted,
             Self::RequiredNull { .. } | Self::Contract(_) => ConnectorErrorKind::Internal,
             Self::Temporal(_) => unreachable!("temporal failure is already typed"),
         };
@@ -236,6 +244,7 @@ enum Adaptation {
     Binary,
     BorrowView,
     FixedWidth(i32),
+    Variant,
     Timezone,
     Dictionary,
     Struct,
@@ -245,10 +254,19 @@ enum Adaptation {
 
 fn adaptation(
     from: &DataType,
-    to: &DataType,
+    target: &Field,
     path: &str,
     top_level: bool,
 ) -> Result<Adaptation, String> {
+    let to = target.data_type();
+    if target.has_valid_extension_type::<parquet::variant::VariantType>() {
+        if from == &DataType::LargeBinary {
+            return Ok(Adaptation::Variant);
+        }
+        return Err(format!(
+            "Iceberg VARIANT at {path} requires the bound VARIANT carrier, got {from:?}"
+        ));
+    }
     Ok(match (from, to) {
         (x, y) if x == y => Adaptation::Identity,
         (DataType::Int8, DataType::Int32) if top_level => Adaptation::Int8,
@@ -324,7 +342,7 @@ fn validate_field_schema(
     if !top_level {
         nested_nullability(from, to, path)?;
     }
-    match adaptation(from.data_type(), to.data_type(), path, top_level)? {
+    match adaptation(from.data_type(), to, path, top_level)? {
         Adaptation::Struct => {
             let (DataType::Struct(sources), DataType::Struct(targets)) =
                 (from.data_type(), to.data_type())
@@ -495,10 +513,7 @@ fn adapt_array(
     }
     check_required_values(array, to, path, reachable)?;
     let target = to.data_type();
-    let kind = match (
-        adaptation(array.data_type(), target, path, top_level)?,
-        target,
-    ) {
+    let kind = match (adaptation(array.data_type(), to, path, top_level)?, target) {
         (Adaptation::Identity, DataType::Struct(_)) if needs_child_rows(target) => {
             Adaptation::Struct
         }
@@ -539,6 +554,7 @@ fn adapt_array(
                 a.nulls().cloned(),
             )) as ArrayRef
         }
+        Adaptation::Variant => variant::expand(array, to, path, reachable)?,
         Adaptation::FixedWidth(width) => adapt_fixed_width(array, to, path, width, reachable)?,
         Adaptation::Timezone => {
             let data = array

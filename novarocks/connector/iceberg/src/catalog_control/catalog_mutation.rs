@@ -51,8 +51,7 @@ use crate::catalog::view_request::RUN_AS_OWNER;
 use crate::catalog::{CatalogCreateIntent, CatalogNamespaceName, CatalogTableName};
 use crate::commit::lower_ref_action;
 use crate::commit::validation::{
-    IcebergWriteTypeRefusal, NewColumnDomain, check_column_definitions, deny_column_definition,
-    deny_column_definitions,
+    IcebergWriteTypeRefusal, check_column_definitions, deny_column_definition,
 };
 use crate::iceberg::spec::{
     FormatVersion, NestedField, PrimitiveType, Schema, StructType, Transform, Type,
@@ -78,8 +77,12 @@ pub(in crate::catalog_control) mod create_cpu;
 mod date_promotion;
 #[path = "catalog_mutation/keyed.rs"]
 mod keyed;
+#[path = "catalog_mutation/mapping.rs"]
+mod mapping;
 #[path = "catalog_mutation/materialized_views.rs"]
 pub(super) mod materialized_views;
+#[path = "catalog_mutation/promotion.rs"]
+mod promotion;
 #[path = "catalog_mutation/view_authorization.rs"]
 mod view_authorization;
 
@@ -416,21 +419,11 @@ fn validate_request(
             "Iceberg catalog mutation does not match this control generation",
         ));
     }
-    // Preserve the early Variant definition contract, including IF NOT EXISTS.
-    // JSON definitions are rejected only on the actual create/evolution paths.
     match &request.operation {
-        ConnectorCatalogMutationOperation::CreateTable { table, columns, .. } => {
+        ConnectorCatalogMutationOperation::CreateTable { table, .. }
+        | ConnectorCatalogMutationOperation::AlterSchema { table, .. } => {
+            // Version-dependent types are checked against the actual target.
             ensure_owner(connector, &table.catalog_name)?;
-            deny_column_definitions(
-                columns,
-                &format!(
-                    "{}.{}.{}",
-                    table.catalog_name.as_str(),
-                    table.namespace,
-                    table.table
-                ),
-                NewColumnDomain::Variant,
-            )?;
         }
         ConnectorCatalogMutationOperation::DropTable {
             table,
@@ -438,25 +431,6 @@ fn validate_request(
             ..
         } => {
             fence.validate_for(&request.target, request.operation_id, table)?;
-        }
-        ConnectorCatalogMutationOperation::AlterSchema { table, changes } => {
-            ensure_owner(connector, &table.catalog_name)?;
-            for change in changes {
-                if let ConnectorSchemaChange::AddColumn { parent, column, .. } = change {
-                    let path = schema_add_path(parent, &column.name);
-                    deny_column_definition(
-                        &column.data_type,
-                        &path,
-                        &format!(
-                            "{}.{}.{}",
-                            table.catalog_name.as_str(),
-                            table.namespace,
-                            table.table
-                        ),
-                        NewColumnDomain::Variant,
-                    )?;
-                }
-            }
         }
         _ => {}
     }
@@ -1146,7 +1120,6 @@ fn prepare_create_preflight(
             table.namespace,
             table.table
         ),
-        NewColumnDomain::Json,
     )
     .err();
     Ok(CreatePreflightFacts {
@@ -2313,7 +2286,9 @@ fn prepare_schema_change(
     {
         return Err(invalid("Iceberg column defaults require format-version 3"));
     }
-    prepare_schema_updates(metadata, change)
+    let mut prepared = prepare_schema_updates(metadata, change)?;
+    mapping::prepare(runtime, loaded, change, &mut prepared, context)?;
+    Ok(prepared)
 }
 
 fn schema_add_path(parent: &ConnectorColumnPath, name: &str) -> String {
@@ -2354,7 +2329,6 @@ fn validate_json_schema_definition(
             table.namespace,
             table.table
         ),
-        NewColumnDomain::Json,
     ) else {
         return Ok(());
     };
@@ -2815,52 +2789,6 @@ fn insert_at_position(
     };
     updated.insert(index, field);
     Ok(updated)
-}
-
-fn widen_type(current: &Type, target: Type) -> Result<Type, ConnectorError> {
-    if current == &target {
-        return Ok(target);
-    }
-    match (current, &target) {
-        (Type::Primitive(PrimitiveType::Int), Type::Primitive(PrimitiveType::Long))
-        | (Type::Primitive(PrimitiveType::Float), Type::Primitive(PrimitiveType::Double)) => {
-            Ok(target)
-        }
-        (
-            Type::Primitive(PrimitiveType::Decimal {
-                precision: current_precision,
-                scale: current_scale,
-            }),
-            Type::Primitive(PrimitiveType::Decimal {
-                precision: target_precision,
-                scale: target_scale,
-            }),
-        ) => {
-            // Iceberg admits a decimal precision increase and nothing else, so
-            // each rejection says which rule the change broke.
-            if current_scale != target_scale {
-                return Err(ConnectorError::new(
-                    ConnectorErrorKind::Unsupported,
-                    format!(
-                        "decimal scale change is not allowed (current decimal({current_precision},{current_scale}), new decimal({target_precision},{target_scale}))"
-                    ),
-                ));
-            }
-            if target_precision <= current_precision {
-                return Err(ConnectorError::new(
-                    ConnectorErrorKind::Unsupported,
-                    format!(
-                        "decimal precision must strictly increase (current decimal({current_precision},{current_scale}), new decimal({target_precision},{target_scale}))"
-                    ),
-                ));
-            }
-            Ok(target)
-        }
-        _ => Err(ConnectorError::new(
-            ConnectorErrorKind::Unsupported,
-            format!("unsupported Iceberg type evolution from {current} to {target}"),
-        )),
-    }
 }
 
 fn ensure_owner(
@@ -9434,38 +9362,6 @@ mod tests {
         );
     }
 
-    fn variant_definitions() -> Vec<(ConnectorDataType, &'static str)> {
-        vec![
-            (ConnectorDataType::Variant, "payload"),
-            (
-                ConnectorDataType::Array(Box::new(ConnectorDataType::Variant)),
-                "payload.element",
-            ),
-            (
-                ConnectorDataType::Map(
-                    Box::new(ConnectorDataType::Variant),
-                    Box::new(ConnectorDataType::String),
-                ),
-                "payload.key",
-            ),
-            (
-                ConnectorDataType::Map(
-                    Box::new(ConnectorDataType::String),
-                    Box::new(ConnectorDataType::Variant),
-                ),
-                "payload.value",
-            ),
-            (
-                ConnectorDataType::Struct(vec![novarocks_connector_types::ConnectorStructField {
-                    name: "v".into(),
-                    data_type: ConnectorDataType::Array(Box::new(ConnectorDataType::Variant)),
-                    nullable: true,
-                }]),
-                "payload.v.element",
-            ),
-        ]
-    }
-
     fn assert_definition_refused(
         connector: &IcebergMetadata,
         request: ConnectorCatalogMutationRequest,
@@ -9586,87 +9482,6 @@ mod tests {
             if let Err(error) = result {
                 assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
             }
-        }
-    }
-
-    #[test]
-    fn variant_new_definitions_refuse_create_and_add_before_catalog_or_file_io() {
-        use crate::rest_protocol::test_server::{Script, TestServer};
-        let server = TestServer::start(Script::new());
-        let (_executor, connector) = variant_definition_connector(&server.url());
-        for (data_type, path) in variant_definitions() {
-            for format in [None, Some(2), Some(3)] {
-                for policy in [CreatePolicy::FailIfExists, CreatePolicy::NoOpIfExists] {
-                    let mut request = create_request(
-                        &connector,
-                        novarocks_connector_types::testkit::connector_mutation_operation_id(),
-                        policy,
-                    );
-                    let ConnectorCatalogMutationOperation::CreateTable {
-                        columns,
-                        properties,
-                        ..
-                    } = &mut request.operation
-                    else {
-                        unreachable!()
-                    };
-                    *columns = vec![definition_column(data_type.clone())];
-                    let overrides = format
-                        .into_iter()
-                        .map(|version| {
-                            (
-                                Arc::from("format_version"),
-                                novarocks_connector_types::DdlPropertyValue::Integer(version),
-                            )
-                        })
-                        .collect::<Vec<_>>();
-                    *properties = evaluated_create_property_inputs(&overrides);
-                    assert_definition_refused(
-                        &connector,
-                        request,
-                        ConnectorErrorKind::Unsupported,
-                        &format!(
-                            "Iceberg Variant writes are not supported yet: table ice.atomic.events, column {path}"
-                        ),
-                    );
-                }
-            }
-            for parent in [vec![], vec![Arc::from("outer"), Arc::from("record")]] {
-                let path = if parent.is_empty() {
-                    path.to_owned()
-                } else {
-                    format!("outer.record.{path}")
-                };
-                let mut request = create_request(
-                    &connector,
-                    novarocks_connector_types::testkit::connector_mutation_operation_id(),
-                    CreatePolicy::FailIfExists,
-                );
-                request.operation = ConnectorCatalogMutationOperation::AlterSchema {
-                    table: ConnectorTableIdentity {
-                        catalog_name: connector.descriptor().catalog_name.clone(),
-                        namespace: "atomic".into(),
-                        table: "events".into(),
-                    },
-                    changes: vec![ConnectorSchemaChange::AddColumn {
-                        parent: ConnectorColumnPath { segments: parent },
-                        column: definition_column(data_type.clone()),
-                        position: ConnectorColumnPosition::Default,
-                    }],
-                };
-                assert_definition_refused(
-                    &connector,
-                    request,
-                    ConnectorErrorKind::Unsupported,
-                    &format!(
-                        "Iceberg Variant writes are not supported yet: table ice.atomic.events, column {path}"
-                    ),
-                );
-            }
-            assert!(
-                server.requests().is_empty(),
-                "new definitions must not probe a target or namespace"
-            );
         }
     }
 
