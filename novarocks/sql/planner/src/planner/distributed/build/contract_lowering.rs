@@ -8367,11 +8367,8 @@ impl<'a> ContractLoweringVisitor<'a> {
         source = self.merge_lanes(source, None, &plan.stats)?;
         if crosses {
             self.enter_destination(destination)?;
-            source = self.append_exchange(
-                source,
-                &plan.output_columns,
-                ExchangeLayout::OrderedGather,
-            )?;
+            source =
+                self.append_exchange(source, &plan.output_columns, ExchangeLayout::OrderedGather)?;
         }
         self.append_offset(source, offset)
     }
@@ -8839,7 +8836,12 @@ impl<'a> ContractLoweringVisitor<'a> {
         )?;
         self.annotate_window_input(&source, &plan.stats, None)?;
         let source = self.merge_lanes(source, std::num::NonZeroU64::new(prefix), &plan.stats)?;
-        self.append_limit(source, Some(window.limit), window.offset, LimitPhase::Single)
+        self.append_limit(
+            source,
+            Some(window.limit),
+            window.offset,
+            LimitPhase::Single,
+        )
     }
 
     /// Reduces each lane to the rows that a later selection can still return.

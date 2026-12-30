@@ -313,9 +313,7 @@ pub(crate) fn encode_ordering_key(key: &physical::OrderingKey) -> wire::Ordering
         null_ordering: encode_nulls(key.null_ordering),
     }
 }
-pub(crate) fn decode_ordering_key(
-    key: &wire::OrderingKey,
-) -> Result<physical::OrderingKey, Error> {
+pub(crate) fn decode_ordering_key(key: &wire::OrderingKey) -> Result<physical::OrderingKey, Error> {
     Ok(physical::OrderingKey {
         value: physical::ValueId::new(
             key.value_id

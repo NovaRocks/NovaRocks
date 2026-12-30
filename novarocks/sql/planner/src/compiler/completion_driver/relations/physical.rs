@@ -18,8 +18,8 @@
 use super::*;
 use crate::common::JoinKind;
 use expressions::{Scope, limit};
-use optimizer::optimized_tree::PlanExecutionProps;
 use optimizer::PhysicalPropertySet;
+use optimizer::optimized_tree::PlanExecutionProps;
 
 pub(super) struct Selected {
     input: Candidate,

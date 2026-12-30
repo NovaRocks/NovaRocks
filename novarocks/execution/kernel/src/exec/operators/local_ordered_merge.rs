@@ -510,8 +510,12 @@ impl State {
             .swap_remove_front(position)
             .expect("observed missing lane");
         let chunk = merge.take(lane).expect("one reader takes observed batches");
-        let chunk =
-            row_gather::align(chunk, &self.schema, control.construction_factory()?, control)?;
+        let chunk = row_gather::align(
+            chunk,
+            &self.schema,
+            control.construction_factory()?,
+            control,
+        )?;
         self.cursors.0[lane].batch = Some(EncodedBatch::new(Arc::new(chunk), control)?);
         self.encoding = Some(lane);
         Ok(())
@@ -622,21 +626,23 @@ impl SourceKernel for LocalOrderedMergeSource {
                     ctx.step_work().take(limit, 1);
                     state.claim(position, merge, control)?;
                 }
-                Progress::Compare => match state.core.poll(&state.cursors, ctx.step_work(), limit) {
-                    MergePoll::Winner {
-                        source,
-                        start,
-                        count,
-                    } => {
-                        if state.accept(source, start, count, ctx, control)? {
-                            return state.emit(control);
+                Progress::Compare => {
+                    match state.core.poll(&state.cursors, ctx.step_work(), limit) {
+                        MergePoll::Winner {
+                            source,
+                            start,
+                            count,
+                        } => {
+                            if state.accept(source, start, count, ctx, control)? {
+                                return state.emit(control);
+                            }
+                        }
+                        MergePoll::Yield => return Ok(resume()),
+                        MergePoll::NeedHead(_) | MergePoll::End => {
+                            unreachable!("every live lane has a head")
                         }
                     }
-                    MergePoll::Yield => return Ok(resume()),
-                    MergePoll::NeedHead(_) | MergePoll::End => {
-                        unreachable!("every live lane has a head")
-                    }
-                },
+                }
             }
         }
     }

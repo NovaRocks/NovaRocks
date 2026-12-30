@@ -553,7 +553,11 @@ fn finish_lane_merge(
 fn lane_sort_keeps_its_layout_and_only_a_merge_makes_one_ordered_stream() {
     for (source, hashed, scope) in [
         (SourceDistribution::Singleton, false, OrderScope::Lanes),
-        (SourceDistribution::Hash(73), true, OrderScope::PartitionLanes),
+        (
+            SourceDistribution::Hash(73),
+            true,
+            OrderScope::PartitionLanes,
+        ),
     ] {
         let fragment = finish_lane_merge(source, hashed, |_| {}).unwrap();
         let merge = &fragment.nodes()[&fragment.root()];

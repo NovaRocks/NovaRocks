@@ -46,12 +46,7 @@ impl DeriveRequired for RowPatternOp {
     ) -> Vec<PhysicalPropertySet> {
         let distribution = super::window::partition_distribution(scalars, &self.spec.partition_by);
         let ordering = if distribution == DistributionSpec::Gather {
-            super::partition_then_order(
-                scalars,
-                &self.spec.partition_by,
-                &self.spec.order_by,
-                &[],
-            )
+            super::partition_then_order(scalars, &self.spec.partition_by, &self.spec.order_by, &[])
         } else {
             OrderingSpec::Any
         };

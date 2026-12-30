@@ -550,10 +550,9 @@ fn wire_outer(input: &wire::PhysicalNode) -> Result<(usize, usize), Error> {
             use wire::local_exchange_node::Action;
             Ok(match wire_exchange_action(v)? {
                 Action::Gather(_) | Action::BatchesToLanes(_) => (0, 0),
-                Action::HashToLanes(ids) => (
-                    ids.value_ids.len(),
-                    bytes::<u32>(ids.value_ids.capacity())?,
-                ),
+                Action::HashToLanes(ids) => {
+                    (ids.value_ids.len(), bytes::<u32>(ids.value_ids.capacity())?)
+                }
                 Action::MergeLanes(merge) => (
                     merge.keys.len(),
                     bytes::<wire::OrderingKey>(merge.keys.capacity())?,
@@ -1563,8 +1562,7 @@ fn emit_encode(
                     p::LocalExchange::MergeLanes { keys, limit } => {
                         let mut output = reserve(keys.len(), w)?;
                         for key in keys {
-                            output
-                                .push(crate::physical_properties_v2::encode_ordering_key(key));
+                            output.push(crate::physical_properties_v2::encode_ordering_key(key));
                             w.step()?;
                         }
                         Action::MergeLanes(wire::MergeLanes {

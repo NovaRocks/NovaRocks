@@ -249,7 +249,10 @@ fn a_different_outer_order_completes_the_stream_without_a_second_exchange() {
         .plan(),
     );
     assert_eq!(
-        steps.iter().filter(|step| *step == "ordered exchange").count(),
+        steps
+            .iter()
+            .filter(|step| *step == "ordered exchange")
+            .count(),
         1,
         "{steps:?}"
     );

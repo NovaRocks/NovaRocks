@@ -96,7 +96,10 @@ fn trials() -> Vec<Trial> {
         },
         Trial {
             name: "offset",
-            sql: format!("SELECT k FROM {TABLE} ORDER BY k DESC OFFSET {} ROWS", ROWS - 2),
+            sql: format!(
+                "SELECT k FROM {TABLE} ORDER BY k DESC OFFSET {} ROWS",
+                ROWS - 2
+            ),
             session: "",
             expected: vec![json!([1]), json!([0])],
             work: Work::Lanes { limit: None },
@@ -356,7 +359,10 @@ fn verify_work(lanes: &[Value], work: Work, profile: &str) -> Result<()> {
     );
     let sorted = total(&sorts);
     let merged = (total(&sinks).0, total(&sources).1);
-    ensure!(sorted.0 == ROWS, "rows were lost before the sort: {sorted:?}");
+    ensure!(
+        sorted.0 == ROWS,
+        "rows were lost before the sort: {sorted:?}"
+    );
     ensure!(
         sorts.keys().eq(sinks.keys()) && sinks.keys().eq(sources.keys()),
         "each sorting Task merges its own lanes"

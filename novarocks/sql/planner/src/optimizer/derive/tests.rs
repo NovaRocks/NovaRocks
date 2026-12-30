@@ -207,7 +207,12 @@ fn one_ordered_stream_serves_every_prefix_of_its_order() {
         distribution: DistributionSpec::Gather,
         ordering: ordered(&[1, 2]),
     };
-    for (columns, steps) in [(vec![1], 0), (vec![1, 2], 0), (vec![2], 1), (vec![1, 2, 3], 1)] {
+    for (columns, steps) in [
+        (vec![1], 0),
+        (vec![1, 2], 0),
+        (vec![2], 1),
+        (vec![1, 2, 3], 1),
+    ] {
         let required = PhysicalPropertySet {
             distribution: DistributionSpec::Gather,
             ordering: ordered(&columns),

@@ -24,9 +24,7 @@ use crate::exec::operators::family_fixture::{
     cell, compile, constant_sources, int64, int64_rows, package, paid_input, values,
 };
 use crate::exec::pipeline::{
-    driver_step::WorkPages,
-    operator_exit::test_support::exit_now,
-    test_driver::TestDriver,
+    driver_step::WorkPages, operator_exit::test_support::exit_now, test_driver::TestDriver,
 };
 use crate::runtime::layout_probe::LayoutProbe;
 use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
@@ -170,15 +168,7 @@ fn lanes_merge_by_key_across_batches_with_nulls_last() {
     let rows = f.page(1024);
     assert_eq!(
         rows.iter().map(|row| row.0).collect::<Vec<_>>(),
-        [
-            Some(1),
-            Some(2),
-            Some(3),
-            Some(4),
-            Some(4),
-            Some(9),
-            None
-        ]
+        [Some(1), Some(2), Some(3), Some(4), Some(4), Some(9), None]
     );
     // One lane keeps its own order between equal keys.
     assert_eq!((rows[3].1, rows[4].1), (1, 2));
@@ -202,10 +192,7 @@ fn a_missing_lane_holds_rows_back_until_it_delivers_or_ends() {
     f.end(1);
     assert!(waiting.is_ready());
     f.end(0);
-    assert_eq!(
-        f.page(1024),
-        [(Some(1), 2), (Some(5), 0), (Some(6), 1)]
-    );
+    assert_eq!(f.page(1024), [(Some(1), 2), (Some(5), 0), (Some(6), 1)]);
 }
 
 #[test]

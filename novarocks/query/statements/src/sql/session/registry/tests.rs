@@ -677,11 +677,7 @@ fn planner_switch_is_visible_and_restores_its_deployment_default(
             &SessionPropertyValue::Boolean(true),
         ) {
             let state = state.unwrap();
-            assert_eq!(
-                setting(&state),
-                Some(true),
-                "{entry}"
-            );
+            assert_eq!(setting(&state), Some(true), "{entry}");
             assert_eq!(
                 shown(&registry, &state),
                 (Some("true".into()), default.clone()),
@@ -693,10 +689,7 @@ fn planner_switch_is_visible_and_restores_its_deployment_default(
                 name,
                 &SessionPropertyValue::Boolean(false),
             );
-            assert_eq!(
-                setting(&statement.unwrap()),
-                Some(false)
-            );
+            assert_eq!(setting(&statement.unwrap()), Some(false));
             assert_eq!(setting(&state), Some(true));
         }
 
@@ -731,10 +724,9 @@ fn planner_switch_is_visible_and_restores_its_deployment_default(
                 .apply_session_property_text(&registry, name, value)
                 .unwrap();
         }
-        let parsed = novarocks_sql_parser::parser::parse_query(&format!(
-            "WITH SESSION {name} = 1 SELECT 1"
-        ))
-        .unwrap();
+        let parsed =
+            novarocks_sql_parser::parser::parse_query(&format!("WITH SESSION {name} = 1 SELECT 1"))
+                .unwrap();
         let property = registry
             .resolve_sql_property(&parsed.session_properties[0].name, &catalogs)
             .unwrap();

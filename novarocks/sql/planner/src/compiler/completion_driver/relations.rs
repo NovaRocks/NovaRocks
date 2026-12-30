@@ -231,7 +231,9 @@ impl Pending {
                 edit.retain || matches!(guarantee, RelationGuarantee::Limit { guaranteed: false });
             match &mut self.phase {
                 Phase::Logical(plan) => logical::replace(&mut plan.expr, &edit.path, scan, keep)?,
-                Phase::Physical(plan) => physical::replace(plan, &edit.path, scan, keep, &costs, control)?,
+                Phase::Physical(plan) => {
+                    physical::replace(plan, &edit.path, scan, keep, &costs, control)?
+                }
             }
         }
         self.context.advance(self.phase, control)
