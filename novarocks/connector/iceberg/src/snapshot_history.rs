@@ -98,10 +98,14 @@ pub(crate) fn source_evidence(
     // Iceberg accepts small clock skew. Do not binary-search this log or
     // assign a switch time to a path whose chronological order is unknown.
     let switches = || {
-        metadata
-            .history()
-            .iter()
-            .filter(move |entry| cutoff.is_none_or(|ms| entry.timestamp_ms() <= ms))
+        // A time pointer can only observe the first switch at each millisecond.
+        // Current and main follow the full log, including same-tick switches.
+        let mut previous = None;
+        metadata.history().iter().filter(move |entry| {
+            let Some(ms) = cutoff else { return true };
+            let time = entry.timestamp_ms();
+            time <= ms && previous.replace(time) != Some(time)
+        })
     };
     let mut previous_ms = None;
     let mut last = None;
