@@ -94,7 +94,7 @@ impl FileBinding<'_> {
             return Err(incompatible());
         }
         if !present
-            && !crate::schema_mapping::promotion::same_initial_default(old, new)
+            && !crate::schema_mapping::promotion::same_initial_default(self.version, old, new)
                 .map_err(|error| error.to_string())?
         {
             return Err(format!(

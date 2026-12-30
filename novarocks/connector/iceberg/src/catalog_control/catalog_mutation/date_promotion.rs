@@ -115,7 +115,7 @@ fn modify(
         match unit {
             Some(unit) => (target, Some(PromotedDate { id: field.id, unit })),
             None => {
-                super::promotion::promote_field(field, target)?;
+                crate::schema_mapping::promotion::promote_field(field, target)?;
                 return Ok(None);
             }
         }

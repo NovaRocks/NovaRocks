@@ -94,3 +94,25 @@ fn missing_registered_values_follow_the_promoted_initial_default() {
     .field(&old, &new)
     .unwrap();
 }
+
+#[test]
+fn registered_file_without_a_date_column_requires_the_same_midnight_in_v3() {
+    let old = NestedField::optional(2, "d", Type::Primitive(PrimitiveType::Date))
+        .with_initial_default(Literal::date(-1));
+    for (target, midnight) in [
+        (PrimitiveType::Timestamp, -86_400_000_000),
+        (PrimitiveType::TimestampNs, -86_400_000_000_000),
+    ] {
+        let mut new = NestedField::optional(2, "d", Type::Primitive(target))
+            .with_initial_default(Literal::timestamp(midnight));
+        let mut file = FileBinding {
+            version: FormatVersion::V2,
+            bound_leaves: Some(&[1]),
+        };
+        assert!(file.field(&old, &new).is_err());
+        file.version = FormatVersion::V3;
+        file.field(&old, &new).unwrap();
+        new.initial_default = Some(Literal::timestamp(midnight + 1));
+        assert!(file.field(&old, &new).is_err());
+    }
+}
