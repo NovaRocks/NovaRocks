@@ -46,6 +46,22 @@ pub enum MySqlSide {
     NovaRocks,
 }
 
+/// Each mode needs its own server. Avoid global mode transitions on a live batch.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum GtidMode {
+    Off,
+    On,
+}
+
+impl GtidMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "OFF",
+            Self::On => "ON",
+        }
+    }
+}
+
 impl MySqlSide {
     pub fn credentials(self, read_only: bool) -> (&'static str, &'static str) {
         let user = match (self, read_only) {
@@ -67,6 +83,14 @@ impl MySqlSide {
         )
     }
 
+    pub fn no_drop_credentials(self) -> (&'static str, &'static str) {
+        let user = match self {
+            Self::Trino => "trino_no_drop",
+            Self::NovaRocks => "novarocks_no_drop",
+        };
+        (user, PASSWORD)
+    }
+
     fn setup(self) -> String {
         format!("{}_setup", self.credentials(false).0)
     }
@@ -80,10 +104,12 @@ impl MySqlSide {
             "CREATE DATABASE {database};\n\
              GRANT ALL PRIVILEGES ON {database}.* TO '{}'@'%';\n\
              GRANT ALL PRIVILEGES ON {database}.* TO '{}'@'localhost';\n\
+             GRANT CREATE, ALTER, SELECT, INSERT ON {database}.* TO '{}'@'%';\n\
              GRANT SELECT ON {database}.* TO '{}'@'%';\n\
              GRANT SELECT ON {database}.* TO '{}'@'localhost';\n",
             self.credentials(false).0,
             self.setup(),
+            self.no_drop_credentials().0,
             self.credentials(true).0,
             self.observer()
         )
@@ -110,6 +136,7 @@ fn accounts(directory: &Path) -> Result<String> {
         for (user, host) in [
             (side.credentials(false).0, "%"),
             (side.credentials(true).0, "%"),
+            (side.no_drop_credentials().0, "%"),
             (observer.as_str(), "localhost"),
             (setup.as_str(), "localhost"),
         ] {
@@ -152,7 +179,14 @@ impl MySqlBatch {
             timeout,
             Arc::new(|cmd, end| client::capture(cmd, end, || false)),
         );
-        let mut batch = Self::launch(repo_root, resources, image_id, shop_sql, None)?;
+        let mut batch = Self::launch(
+            repo_root,
+            resources,
+            image_id,
+            shop_sql,
+            None,
+            GtidMode::Off,
+        )?;
         batch.client.run = Arc::new(move |cmd, end| {
             client::capture(cmd, end, || {
                 cancelled.load(std::sync::atomic::Ordering::Relaxed)
@@ -167,8 +201,9 @@ impl MySqlBatch {
         image_id: &str,
         shop_sql: &str,
         tls: Option<&MySqlTestTls>,
+        gtid: GtidMode,
     ) -> Result<Self> {
-        match initialize(repo_root, &mut resources, image_id, shop_sql, tls) {
+        match initialize(repo_root, &mut resources, image_id, shop_sql, tls, gtid) {
             Ok((client, address, version)) => Ok(Self {
                 resources,
                 client,
@@ -263,6 +298,17 @@ impl MySqlBatch {
         Ok(!NativeRows::decode(&data)?.rows.is_empty())
     }
 
+    /// Record only statements sent by the application's writer accounts. An
+    /// Execute here proves dispatch, not successful commit or delivery of an OK.
+    pub fn writer_commands(&self, deadline: Instant) -> Result<NativeRows> {
+        let data = self.client.execute(
+            "root", "mysql",
+            "SELECT thread_id, SUBSTRING_INDEX(user_host,'[',1) AS writer, command_type, CONVERT(argument USING utf8mb4) AS statement_text FROM mysql.general_log WHERE command_type IN ('Prepare','Execute','Query') AND SUBSTRING_INDEX(user_host,'[',1) IN ('novarocks','novarocks_no_drop') AND UPPER(CONVERT(argument USING utf8mb4)) REGEXP '^(CREATE|ALTER|DROP|INSERT|COMMIT)' ORDER BY event_time, thread_id;",
+            deadline,
+        )?;
+        NativeRows::decode(&data)
+    }
+
     pub fn executed_reads(&self) -> Result<NativeRows> {
         let data=self.client.execute("root","mysql",
             "SELECT thread_id, CONVERT(argument USING utf8mb4) AS statement_text FROM mysql.general_log WHERE command_type='Execute' AND SUBSTRING_INDEX(user_host,'[',1)='novarocks_ro' ORDER BY event_time, thread_id;",
@@ -304,6 +350,7 @@ fn initialize(
     image_id: &str,
     shop_sql: &str,
     tls: Option<&MySqlTestTls>,
+    gtid: GtidMode,
 ) -> Result<(Client, SocketAddr, String)> {
     let deadline = Instant::now() + resources.timeout;
     let directory = resources.create_workspace()?;
@@ -359,7 +406,11 @@ fn initialize(
         "--character-set-server=utf8mb4",
         "--default-time-zone=+00:00",
         &format!("--sql-mode={SQL_MODE}"),
+        &format!("--gtid-mode={}", gtid.name()),
     ]);
+    if gtid == GtidMode::On {
+        command.arg("--enforce-gtid-consistency=ON");
+    }
     if let Some(tls) = tls {
         tls.install(&directory, &mut command)?;
     }

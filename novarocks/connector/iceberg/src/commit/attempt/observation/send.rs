@@ -1969,6 +1969,7 @@ mod tests {
                     incarnation: epoch,
                 },
                 operation: ConnectorCatalogMutationOperation::DropNamespace {
+                    cascade: false,
                     namespace: ConnectorNamespaceIdentity {
                         catalog_name: descriptor.catalog_name.clone(),
                         namespace: "db".into(),

@@ -260,6 +260,14 @@ impl StatementPublication {
                 _ => None,
             })
     }
+    /// A connector that imports a staged subset owns the final row count.
+    /// Other sinks publish the complete frozen input.
+    pub(crate) fn command_rows(&self, frozen: Option<u64>) -> Option<u64> {
+        self.committed_needed()
+            .and_then(|n| n.receipt().affected_rows())
+            .or(frozen)
+    }
+
     /// Clone only the same received fact's Arc; this does not settle the Call
     /// or mint another publication/cleanup authority.
     pub fn committed_needed_arc(&self) -> Option<Arc<ConnectorWriteNeededReady>> {
@@ -930,7 +938,7 @@ mod selection_migration_tests {
         }
         let completion = crate::selection::selected_command_completion(
             publication.select(cancellation),
-            Some(rows),
+            publication.command_rows(Some(rows)),
         );
         match selected_rows {
             Some(expected_rows) => {
@@ -953,6 +961,25 @@ mod selection_migration_tests {
         assert_eq!(fixture.session.finish_invocations(), 1);
         assert_eq!(fixture.recorded.lock().unwrap().finish, 1);
     }
+    #[test]
+    fn mysql_import_count_can_differ_from_the_frozen_root_count() {
+        let mut outcome = known_committed();
+        let novarocks_connector_api::connector::ExternalMutationOutcome::KnownCommitted {
+            receipt,
+            ..
+        } = &mut outcome
+        else {
+            unreachable!()
+        };
+        *receipt = receipt.clone().with_affected_rows(5);
+        assert_original_rows_reach_actual_selection(
+            outcome,
+            LakePublicationDisposition::KnownCommitted,
+            Some(5),
+            None,
+        );
+    }
+
     #[test]
     fn affected_rows_are_reported_only_after_a_known_successful_commit() {
         assert_original_rows_reach_actual_selection(

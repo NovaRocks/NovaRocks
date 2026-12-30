@@ -707,6 +707,18 @@ Parquet 读取块大小设置。与分区、文件和网络请求大小分别观
 
 默认 `UNNECESSARY`，需要舍入时会报错。还可选 `HALF_UP`、`HALF_DOWN`、`HALF_EVEN`、`UP`、`DOWN`、`CEILING` 或 `FLOOR`。
 
+### `write.batch-size`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+MySQL 写端每批最多提交的行数，默认 1000，可设为 1 到 10000000。目录会话属性为 `write_batch_size`。
+
+### `write.parallelism`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+MySQL 每个写入阶段的并行任务上限，默认 8，目录可设为 1 到 128。会话属性 `write_parallelism` 接受正整数。实际任务数还受可用 Worker 限制。
+
 ### `unsupported-type-handling`
 
 <!-- doc:config novarocks/catalog/*.properties -->

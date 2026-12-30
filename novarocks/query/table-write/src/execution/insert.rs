@@ -42,8 +42,8 @@ pub struct InsertStatementInput {
     pub observation: Option<novarocks_query::preparation_diagnostics::StatementObservationHandle>,
 }
 
-/// Iceberg write port used by coordinator-owned INSERT orchestration.
-// Design: ADR-0021 (docs/adr/ADR-0021-native-frontend-insert-is-iceberg-only.md)
+/// Connector write port used by coordinator-owned INSERT orchestration.
+// Design: ADR-0464 (docs/adr/ADR-0464-import-confirmed-mysql-writers.md)
 pub struct InsertDescriptionInput {
     pub command: crate::dml::insert::command::InsertCommand,
     pub reference: crate::dml::insert::InsertTargetRef,

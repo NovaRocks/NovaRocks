@@ -193,7 +193,7 @@ impl<'a> CommandAccess<'a> {
                         Alter::Schema(Change::ModifyColumn { .. } | Change::AlterColumn { .. }) => {
                             Action::AlterColumn(table)
                         }
-                        Alter::Comment(_) => Action::SetTableComment(table),
+                        Alter::Comment(_) | Alter::RemoveComment => Action::SetTableComment(table),
                         Alter::Reference(IcebergReferenceSqlAction::Create {
                             kind, name, ..
                         }) => match kind {

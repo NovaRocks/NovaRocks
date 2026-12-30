@@ -19,6 +19,7 @@
 // Design: ADR-0453 (docs/adr/ADR-0453-compose-relations-inside-sql-connectors.md)
 mod compose;
 mod render;
+pub mod write;
 
 use std::sync::Arc;
 

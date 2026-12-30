@@ -96,6 +96,17 @@ impl TrinoTablePropertyCpuInput {
                     &mut constants,
                     &context.control,
                 )?;
+                if binding.mutation().direct_ddl()
+                    && table
+                        .columns
+                        .iter()
+                        .any(|c| c.comment.is_some() || c.default.is_some())
+                {
+                    return Err(QueryServiceError::new(
+                        QueryServiceErrorKind::Unsupported,
+                        "MySQL CREATE TABLE does not support column comments or defaults",
+                    ));
+                }
                 if table.like.is_some() {
                     return Ok(TrinoTablePropertyOutput::Like(Box::new(
                         PreparedTrinoTableLike {

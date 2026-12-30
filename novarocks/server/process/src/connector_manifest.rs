@@ -143,11 +143,11 @@ const CONNECTOR_BUILDERS: &[ConnectorBuilderDefinition] = &[
         pure: Some(PureProgramEntry {
             build: mysql_pure_program,
             read: true,
-            write: false,
+            write: true,
             write_layout: false,
         }),
         metadata_io_geometry: None,
-        write_io_geometry: None,
+        write_io_geometry: Some(novarocks_mysql::read_io_geometry),
         read_io_geometry: Some(novarocks_mysql::read_io_geometry),
         staged_create_source_bytes: None,
     },
@@ -576,7 +576,7 @@ fn mysql_pure_program(
     PureConnectorProgramDefinition::new(
         connector,
         Some(Arc::new(novarocks_mysql::ReadCompiler)),
-        None,
+        Some(Arc::new(novarocks_mysql::WriteCompiler)),
     )
 }
 
@@ -779,6 +779,8 @@ mod tests {
         .pushdown
         .defaults();
         mysql_defaults.extend([
+            ("write_batch_size", Public(Integer(1000))),
+            ("write_parallelism", Public(Integer(8))),
             ("decimal_mapping", Public(Enum("MAP_TO_NUMBER"))),
             ("decimal_default_scale", Public(Integer(0))),
             ("decimal_rounding_mode", Public(Enum("UNNECESSARY"))),
@@ -787,7 +789,7 @@ mod tests {
         let mysql = registry
             .bind_catalog_with_defaults("shop", identity("shop", "mysql"), &mysql_defaults)
             .unwrap();
-        assert_eq!(mysql.declarations().count(), 14);
+        assert_eq!(mysql.declarations().count(), 16);
         assert!(
             mysql
                 .prepare_header("shop", "join_pushdown_enabled", "false")
@@ -828,6 +830,13 @@ mod tests {
                 .prepare_header("shop", "decimal_default_scale", "39")
                 .is_err()
         );
+        for (key, valid, invalid) in [
+            ("write_batch_size", "10000000", "10000001"),
+            ("write_parallelism", "8", "0"),
+        ] {
+            assert!(mysql.prepare_header("shop", key, valid).is_ok());
+            assert!(mysql.prepare_header("shop", key, invalid).is_err());
+        }
         assert_eq!(
             mysql.lookup("decimal_mapping").unwrap().default_value(),
             Some(&SessionPropertyValue::Varchar("MAP_TO_NUMBER".into()))
@@ -1220,7 +1229,8 @@ mod tests {
             .find(|builder| builder.connector_name.as_str() == "mysql")
             .unwrap();
         let ports = mysql.pure.expect("MySQL pure ports");
-        assert!(ports.read && !ports.write && !ports.write_layout);
+        assert!(ports.read && ports.write && !ports.write_layout);
+        assert!(mysql.write_io_geometry.is_some());
         assert!(mysql.read_io_geometry.is_some());
         let paimon = manifest
             .builders
@@ -1345,6 +1355,38 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
                     |_| Ok(()),
                 )?
                 .with_default_source(Source::Deployment(key)),
+            );
+        }
+        for (key, source, description) in [
+            (
+                "write_batch_size",
+                "write.batch-size",
+                "Maximum number of rows in a write batch",
+            ),
+            (
+                "write_parallelism",
+                "write.parallelism",
+                "Maximum number of parallel write tasks",
+            ),
+        ] {
+            let Some(Public(D::Integer(default))) = defaults.get(key) else {
+                return Err(invalid());
+            };
+            declarations.push(
+                PropertyDeclaration::catalog(
+                    key,
+                    T::Integer,
+                    Some(V::Integer(*default)),
+                    description,
+                    false,
+                    move |v| match v {
+                        V::Integer(n @ 1..) if key != "write_batch_size" || *n <= 10_000_000 => {
+                            Ok(())
+                        }
+                        _ => Err(format!("Invalid {key}")),
+                    },
+                )?
+                .with_default_source(Source::Deployment(source)),
             );
         }
         let Some(Public(D::Integer(threshold))) = defaults.get("domain_compaction_threshold")

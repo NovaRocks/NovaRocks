@@ -355,6 +355,10 @@ impl Visit for NamespaceFields<'_> {
             TrinoStatement::Analyze(s) => self.table_name(&s.table_name),
             TrinoStatement::CreateMaterializedView(s) => self.table_name(&s.name),
             TrinoStatement::DropMaterializedView(s) => self.table_name(&s.name),
+            TrinoStatement::RenameTable(s) => {
+                self.table_name(&s.source);
+                self.table_name(&s.target);
+            }
             TrinoStatement::RenameMaterializedView(s) => {
                 self.table_name(&s.source);
                 self.table_name(&s.target);
@@ -462,6 +466,24 @@ mod tests {
         )));
         assert!(sql.contains(&format!("DROP SCHEMA c.\"{bound}\"")));
         assert!(trace.identifiers.is_some() && trace.delta.is_some() && trace.hms.is_some());
+    }
+
+    #[test]
+    fn rename_keeps_a_recreated_private_database_and_binds_regular_schemas() {
+        let mut vars = case_placeholder_variables(&test_variables(&["probe"]), "probe").unwrap();
+        vars.insert("mysql_db".into(), "private_db".into());
+        let mut trace = NamespaceTrace::default();
+        let (sql, names) = prepare_trino_namespaces_observed(
+            "CREATE SCHEMA c.private_db; CREATE SCHEMA c.other_schema; ALTER TABLE c.private_db.t RENAME TO c.other_schema.u;",
+            &vars,
+            &mut trace,
+        )
+        .unwrap();
+        assert!(!names.contains_key("private_db"));
+        assert!(sql.contains(&format!(
+            "ALTER TABLE c.private_db.t RENAME TO c.{}.u",
+            names["other_schema"]
+        )));
     }
 
     #[test]

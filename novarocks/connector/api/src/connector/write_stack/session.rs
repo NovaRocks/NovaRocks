@@ -541,6 +541,7 @@ pub struct ConnectorWriteTargetPlan {
     handle: ConnectorWriterHandle,
     input: ConnectorWriteInputShape,
     statistics: WriteStatisticsContract,
+    max_parallelism: Option<std::num::NonZeroU32>,
     route: Option<ConnectorWriteRouteFacts>,
     position_materialization: Option<ConnectorMutationContributionGroup>,
     rewrite_group_digest: Option<[u8; 32]>,
@@ -564,6 +565,8 @@ pub enum ConnectorWriteColocation {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConnectorWriteLayoutPreference {
     None,
+    /// Round-robin exchange to at most this many ordinary writers.
+    Spread(std::num::NonZeroU32),
     ClusterBy(Vec<ConnectorWriteFieldToken>),
     PartitionAffinity {
         inputs: Vec<ConnectorWriteFieldToken>,
@@ -599,7 +602,7 @@ impl ConnectorWriteRouteRequirements {
             validate_keys(keys)?;
         }
         match &self.layout {
-            ConnectorWriteLayoutPreference::None => {}
+            ConnectorWriteLayoutPreference::None | ConnectorWriteLayoutPreference::Spread(_) => {}
             ConnectorWriteLayoutPreference::ClusterBy(keys) => validate_keys(keys)?,
             ConnectorWriteLayoutPreference::PartitionAffinity { inputs, recipe } => {
                 validate_keys(inputs)?;
@@ -675,7 +678,9 @@ impl ConnectorWriteRouteFacts {
             ConnectorWriteColocation::None | ConnectorWriteColocation::Singleton => &[],
         };
         let layout_keys = match &requirements.layout {
-            ConnectorWriteLayoutPreference::None => &[][..],
+            ConnectorWriteLayoutPreference::None | ConnectorWriteLayoutPreference::Spread(_) => {
+                &[][..]
+            }
             ConnectorWriteLayoutPreference::ClusterBy(keys) => keys.as_slice(),
             ConnectorWriteLayoutPreference::PartitionAffinity { inputs, .. } => inputs.as_slice(),
         };
@@ -854,6 +859,7 @@ impl ConnectorWriteTargetPlan {
             statistics: WriteStatisticsContract {
                 requirements: Vec::new(),
             },
+            max_parallelism: None,
             route: None,
             position_materialization: None,
             rewrite_group_digest: None,
@@ -893,6 +899,14 @@ impl ConnectorWriteTargetPlan {
     }
     pub const fn rewrite_group_digest(&self) -> Option<[u8; 32]> {
         self.rewrite_group_digest
+    }
+
+    pub fn with_max_parallelism(mut self, cap: std::num::NonZeroU32) -> Self {
+        self.max_parallelism = Some(cap);
+        self
+    }
+    pub const fn max_parallelism(&self) -> Option<std::num::NonZeroU32> {
+        self.max_parallelism
     }
 
     /// Change-event routing and connector-authored layout facts for this target.
@@ -1184,6 +1198,12 @@ pub trait ConnectorWriteControl: Send + Sync {
         &self,
     ) -> Result<crate::connector::ConnectorMetadataMaintenanceIoProfile, ConnectorError>;
 
+    /// Return false when all writers share a destination already owned by
+    /// the coordinator. Missing fragments still prohibit publication.
+    fn cleanup_requires_fragments(&self) -> bool {
+        true
+    }
+
     /// Pure observation of the original session's object responsibility.
     /// Business completion, timeout and a lost waiter never prove disposal.
     fn cleanup_responsibility(
@@ -1286,6 +1306,16 @@ pub trait ConnectorWriteControl: Send + Sync {
         request: ConnectorWriteBeginRequest,
     ) -> Result<ConnectorWriteSessionPlan, ConnectorError>;
 
+    /// Prepare any shared destination only after source and policy admission.
+    /// The original action owns this session and can now abort it.
+    fn prepare_writers<'a>(
+        &'a self,
+        _commit: &'a ConnectorWriteCommitSession,
+        _context: &'a ConnectorRequestContext,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ConnectorError>> + Send + 'a>>
+    {
+        Box::pin(async { Ok(()) })
+    }
     /// Register the frozen targets and optional writer cohort proof before
     /// the query produces any commit fragments. An ordinary row mutation also
     /// supplies the connector's fact from its final rewritten-target scan.

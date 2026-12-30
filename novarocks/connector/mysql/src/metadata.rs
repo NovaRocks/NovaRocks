@@ -231,7 +231,7 @@ fn column_query(schema: &str, names: &[String]) -> (String, Vec<Value>) {
     (sql, params)
 }
 impl Lookup<'_> {
-    async fn query(
+    pub(crate) async fn query(
         &self,
         sql: &str,
         params: Vec<Value>,
@@ -369,6 +369,29 @@ impl Lookup<'_> {
         }
         Ok(result.clone())
     }
+    /// A CREATE or RENAME target may have an explicit rule but no existing row.
+    pub(crate) async fn destination(&self, schema: Option<&str>, name: &str) -> Result<String> {
+        match self.resolve(schema, name).await {
+            Err(error)
+                if error.kind() == Kind::NotFound
+                    && self.catalog.config.case_insensitive
+                    && (schema.is_some() || !internal(name)) =>
+            {
+                let remote = self.rules.remote(schema, name);
+                if self.rules.public(schema, &remote) != name
+                    || schema.is_none() && internal(&remote)
+                {
+                    return Err(Error::new(
+                        Kind::InvalidRequest,
+                        "MySQL name is reserved by an identifier mapping",
+                    ));
+                }
+                Ok(remote)
+            }
+            result => result,
+        }
+    }
+
     pub(crate) async fn schema_exists(&self, name: &str) -> Result<bool> {
         if internal(name) {
             return Ok(false);

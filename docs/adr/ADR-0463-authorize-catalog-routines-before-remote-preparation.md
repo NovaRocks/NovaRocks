@@ -1,5 +1,5 @@
 ---
-id: ADR-0461
+id: ADR-0463
 title: "Authorize catalog routines before remote preparation"
 domain: [provider-spi]
 status: active

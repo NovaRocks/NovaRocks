@@ -53,6 +53,7 @@ mod mv_uea7_documents;
 mod mv_uea7_storage;
 mod mysql_metadata;
 mod mysql_reads;
+mod mysql_writes;
 mod oauth;
 mod observation_records;
 mod ordered_memory;
@@ -236,6 +237,10 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<mysql_metadata::Metadata<9>>::default());
     scenarios.push(Box::<mysql_reads::Reads<8>>::default());
     scenarios.push(Box::<mysql_reads::Reads<9>>::default());
+    scenarios.push(Box::<mysql_writes::Writes<8, false>>::default());
+    scenarios.push(Box::<mysql_writes::Writes<8, true>>::default());
+    scenarios.push(Box::<mysql_writes::Writes<9, false>>::default());
+    scenarios.push(Box::<mysql_writes::Writes<9, true>>::default());
     scenarios.push(Box::new(
         show_metadata_type_signatures::ShowMetadataTypeSignatures,
     ));
