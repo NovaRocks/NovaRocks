@@ -224,6 +224,24 @@ pub enum JoinType {
     LeftMark,
 }
 
+impl JoinType {
+    /// Whether a probe row without a match leaves no trace in the output, so
+    /// that a filter on the probe keys may drop it first. The right kinds
+    /// return build rows and read the probe only for matches.
+    pub const fn drops_unmatched_probe_rows(self) -> bool {
+        match self {
+            Self::Inner | Self::LeftSemi | Self::RightOuter | Self::RightSemi | Self::RightAnti => {
+                true
+            }
+            Self::LeftOuter
+            | Self::FullOuter
+            | Self::LeftAnti
+            | Self::NullAwareLeftAnti
+            | Self::LeftMark => false,
+        }
+    }
+}
+
 /// Source of one hash join result slot after orienting the inputs.
 /// Ordinals address the original input layouts. Output slots are independent
 /// and multiple occurrences may read the same source.
@@ -2861,7 +2879,7 @@ fn validate_shape(
             }
             let keys = condition.keys();
             let bad = (!runtime_filter_consumers.is_empty()
-                && !matches!(join_type, JoinType::Inner | JoinType::LeftSemi))
+                && !join_type.drops_unmatched_probe_rows())
                 || matches!(join_type, JoinType::NullAwareLeftAnti | JoinType::LeftMark)
                     != condition.is_null_aware()
                 || (condition.is_null_aware() && keys.is_empty())

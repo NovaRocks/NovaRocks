@@ -35,8 +35,8 @@ SELECT a.k AS ak, a.v, b.k AS bk, b.w
 FROM ${case_db}.a a LEFT JOIN ${case_db}.b b ON a.k = b.k
 ORDER BY a.v NULLS LAST, b.w NULLS LAST;
 
--- Commuting the right join permits building the left input.
--- @explain_contains=HASH JOIN (BROADCAST, LEFT OUTER
+-- The left input only supplies matches, so it can be copied and built.
+-- @explain_contains=HASH JOIN (BROADCAST, RIGHT OUTER
 SELECT a.k AS ak, a.v, b.k AS bk, b.w
 FROM ${case_db}.a a RIGHT JOIN ${case_db}.b b ON a.k = b.k
 ORDER BY a.v NULLS LAST, b.w NULLS LAST;
