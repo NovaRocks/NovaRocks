@@ -136,3 +136,37 @@ SELECT ROW(1, 'A').* UNION ALL SELECT ROW(2, 'B').* ORDER BY 1;
 
 -- query 37
 SELECT (ROW(1, 1 / 0)).* LIMIT 0;
+
+-- query 38
+WITH profiles(seq, profile) AS (
+    VALUES
+        (1, CAST(ROW(1, 'Alice') AS ROW(uid INTEGER, label VARCHAR(5)))),
+        (2, CAST(NULL AS ROW(uid INTEGER, label VARCHAR(5)))),
+        (3, CAST(ROW(3, NULL) AS ROW(uid INTEGER, label VARCHAR(5))))
+)
+SELECT p.seq, p.profile.* AS (id, name), p.profile IS NULL AS missing
+FROM profiles p
+ORDER BY p.seq;
+
+-- query 39
+WITH profiles(seq, profile) AS (
+    VALUES
+        (1, CAST(ROW(1, 'Alice') AS ROW(uid INTEGER, label VARCHAR(5)))),
+        (2, CAST(NULL AS ROW(uid INTEGER, label VARCHAR(5)))),
+        (3, CAST(ROW(3, NULL) AS ROW(uid INTEGER, label VARCHAR(5))))
+)
+SELECT p.seq, p.profile.* AS (id, name), p.profile IS NULL AS missing
+FROM profiles p
+ORDER BY 3, 1;
+
+-- query 40
+SELECT ROW(ROW(1,2),3).* AS (pair,n);
+
+-- query 41
+SELECT ROW(1,2).* AS (x,x);
+
+-- query 42
+SELECT a FROM (SELECT ROW(1,2).* AS (a,b));
+
+-- query 43
+SELECT (SELECT x AS a,x AS b FROM (VALUES 1) t(x)).*;

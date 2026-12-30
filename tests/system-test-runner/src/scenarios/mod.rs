@@ -82,6 +82,7 @@ mod role_directories;
 mod role_local_rest_identity;
 mod role_local_rest_mv;
 mod role_startup;
+mod row_projection;
 mod rpc;
 mod rpc_ingress;
 mod rpc_trust;
@@ -148,6 +149,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<ordered_memory::OrderedMemory>::default());
     scenarios.push(Box::<ordered_window::OrderedWindow>::default());
     scenarios.extend(query_output::scenarios());
+    scenarios.push(Box::<row_projection::RowProjection>::default());
     scenarios.extend(control_rpc_progress::scenarios());
     scenarios.extend(memory_attribution::scenarios());
     scenarios.push(Box::new(listing::CatalogListing::default()));

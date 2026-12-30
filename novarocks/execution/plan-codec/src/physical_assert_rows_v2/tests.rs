@@ -332,6 +332,10 @@ fn assertion_mut(node: &mut wire::PhysicalNode) -> &mut wire::RowCountAssertionN
 fn all_six_global_comparisons_preserve_zero_max_count_and_complete_hand_wire() {
     let control = Control::default();
     with_namespaces(&definitions(), &control, |encoded, decoded| {
+        let scalar = global(p::RowCountAssertion::ScalarSubquery, 1);
+        let (wire, _) = encode_assert_rows_node(&scalar, encoded, SOURCE, limits()).unwrap();
+        let (received, _) = decode_assert_rows_node(&wire, decoded, SOURCE, limits()).unwrap();
+        assert_eq!(received, scalar);
         for (comparison, number) in [
             (p::RowCountAssertion::Eq, 1),
             (p::RowCountAssertion::Ne, 2),

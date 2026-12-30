@@ -133,3 +133,37 @@ _col0	_col1
 -- query 37
 -- types	integer	integer
 _col0	_col1
+
+-- query 38
+-- types	integer	integer	varchar(5)	boolean
+seq	ID	NAME	missing
+1	1	Alice	false
+2	NULL	NULL	true
+3	3	NULL	false
+
+-- query 39
+-- types	integer	integer	varchar(5)	boolean
+seq	ID	NAME	missing
+1	1	Alice	false
+2	NULL	NULL	true
+3	3	NULL	false
+
+-- query 40
+-- types	row(integer, integer)	integer
+PAIR	N
+[1,2]	3
+
+-- query 41
+-- types	integer	integer
+X	X
+1	2
+
+-- query 42
+-- types	integer
+a
+1
+
+-- query 43
+-- types	integer	integer
+a	b
+1	1

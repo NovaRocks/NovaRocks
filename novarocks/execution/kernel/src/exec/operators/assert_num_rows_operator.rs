@@ -1300,6 +1300,28 @@ mod failure_fact_tests {
     }
 
     #[test]
+    fn only_the_scalar_subquery_assertion_reports_error_28_on_the_second_chunk() {
+        for (assertion, reason) in [
+            (
+                Assertion::ScalarSubquery,
+                novarocks_failure_types::execution_reason::SUBQUERY_MULTIPLE_ROWS,
+            ),
+            (Assertion::Le, ExecutionReason::AssertRowsMismatch.reason()),
+        ] {
+            let mut mode = RuntimeAssertNumRowsMode::from_plan(&AssertNumRowsMode::Global {
+                desired_num_rows: Some(1),
+                assertion,
+                subquery_string: Some("same subject".into()),
+            })
+            .unwrap();
+            mode.observe_chunk(&one_row()).unwrap();
+            let failure = mode.observe_chunk(&one_row()).unwrap_err().failure_fact();
+            assert_eq!(failure.class(), FailureClass::Data);
+            assert_eq!(failure.reason(), reason);
+        }
+    }
+
+    #[test]
     fn actual_row_constraint_and_counter_refusal_have_different_domains_and_atomic_state() {
         let mut mode = RuntimeAssertNumRowsMode::from_plan(&AssertNumRowsMode::Global {
             desired_num_rows: Some(0),
