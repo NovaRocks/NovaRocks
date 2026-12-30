@@ -30,9 +30,13 @@ under the License.
 | 角色目录的 `catalog/<名称>.properties` | [`rest`](../connectors/iceberg/catalog.md#iceberg-rest-和独立凭据服务) | [`hive_metastore`](../connectors/iceberg/catalog.md#hive-metastore)，只读 | [`glue`](../connectors/iceberg/catalog.md#aws-glue) |
 | [开发构建的 `CREATE CATALOG`](#开发动态目录) | `rest` | `hive`，只读 | 不支持 |
 
-原生 Glue 通过 `iceberg.register-table-procedure.enabled=true` 允许[登记已有 Iceberg 表](../connectors/iceberg/procedures.md#登记与注销-glue-基表)。此布尔项由 FE 使用，默认 `false`。请只对获准接管现有文件的 Catalog 开启。注销由 DROP 权限控制。
-
 两种方式都必须显式指定类型。使用静态文件时，把 `connector.name=iceberg` 和 `iceberg.catalog.type` 写在同一份公共定义中。`novarocks/catalog/` 仅用于 [Paimon](../connectors/paimon.md) 定义，不能放置 Iceberg 文件。
+
+### `iceberg.register-table-procedure.enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+原生 Glue 通过 `iceberg.register-table-procedure.enabled=true` 允许[登记已有 Iceberg 表](../connectors/iceberg/procedures.md#登记与注销-glue-基表)。此布尔项由 FE 使用，默认 `false`。请只对获准接管现有文件的 Catalog 开启。注销由 DROP 权限控制。
 
 ## Iceberg 表统计
 

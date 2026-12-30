@@ -73,7 +73,17 @@ DROP TABLE sales;
 
 ## 隐藏不可访问列
 
-协调节点的 `config.properties` 可设置 `hide-inaccessible-columns`，布尔值默认 false。系统会话属性 `hide_inaccessible_columns` 继承部署值。
+### `hide-inaccessible-columns`
+
+<!-- doc:config config.properties -->
+
+在协调节点的 `config.properties` 中设置，类型为布尔值，默认 `false`。设为 `true` 后，所有会话使用星号查询时都隐藏没有读取权限的列。
+
+### `hide_inaccessible_columns`
+
+<!-- doc:session 系统 -->
+
+系统会话属性，类型为 `boolean`，默认值继承协调节点的 `hide-inaccessible-columns`。
 
 ```sql
 SHOW SESSION LIKE 'hide_inaccessible_columns';
