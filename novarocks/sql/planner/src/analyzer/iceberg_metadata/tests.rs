@@ -391,7 +391,7 @@ fn every_relation_has_unique_non_empty_column_names_so_select_star_expands() {
 #[test]
 fn select_star_expands_to_exactly_the_frozen_column_list() {
     // `SELECT *` expands the relation schema in declaration order, so the
-    // frozen list *is* the star expansion. Pin all seven at once.
+    // frozen list *is* the star expansion. Pin all eleven at once.
     let derived = full_derivation();
     let expansion: Vec<(&str, Vec<String>)> = ALL_RELATIONS
         .iter()
@@ -495,6 +495,46 @@ fn select_star_expands_to_exactly_the_frozen_column_list() {
                 "deleted_data_files_count",
                 "deleted_rows_count",
                 "partition_summaries",
+            ],
+        ),
+        (
+            "$all_entries",
+            vec![
+                "status",
+                "snapshot_id",
+                "sequence_number",
+                "file_sequence_number",
+                "data_file",
+                "readable_metrics",
+            ],
+        ),
+        (
+            "$all_manifests",
+            vec![
+                "content",
+                "path",
+                "length",
+                "partition_spec_id",
+                "added_snapshot_id",
+                "added_data_files_count",
+                "existing_data_files_count",
+                "deleted_data_files_count",
+                "added_delete_files_count",
+                "existing_delete_files_count",
+                "deleted_delete_files_count",
+                "partition_summaries",
+                "reference_snapshot_id",
+            ],
+        ),
+        ("$properties", vec!["key", "value"]),
+        (
+            "$metadata_log_entries",
+            vec![
+                "timestamp",
+                "file",
+                "latest_snapshot_id",
+                "latest_schema_id",
+                "latest_sequence_number",
             ],
         ),
         (
