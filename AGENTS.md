@@ -1771,7 +1771,7 @@ the guide differ.
   `catalog_control/staged_create.rs` 在 REST 新建时按替换意图和位置选择暂存创建或立即建表再追加。
   `staged_create/replacement.rs` 为已有表构造同一 UUID 下的新定义，`staged_create/publication.rs` 按原 main 提交新根。
   REST 定义建表和零行 CTAS 发布空追加，零行 INSERT 跳过提交。INSERT 与文件登记在每轮核对字段和分区，
-  见 [ADR-0462](docs/adr/ADR-0462-publish-iceberg-replacements-against-the-original-table.md)。
+  见 [ADR-0463](docs/adr/ADR-0463-publish-iceberg-replacements-against-the-original-table.md)。
   MV 全量刷新与重分区在同一次基准 CAS 中依次发布 delete 和 append。
   读 [ADR-0171](docs/adr/ADR-0171-commit-operation-model.md)、[ADR-0179](docs/adr/ADR-0179-iceberg-publication-lifecycle-and-evidence.md) 与 [ADR-0198](docs/adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md) 后再改身份、字段继承、派发或清理授权。
   BE seal 先不可回退撤销 writer 删除权；FE 收齐后做本地交接。缺产物清单不能报 cleanup Complete。

@@ -1,5 +1,5 @@
 ---
-id: ADR-0462
+id: ADR-0463
 title: "Publish Iceberg replacements against the original table"
 domain: [provider-spi, frontend-dml]
 status: active
