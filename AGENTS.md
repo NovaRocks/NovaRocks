@@ -306,7 +306,7 @@ SQL client
   关系取得别名后，该别名是该关系在当前查询层的唯一限定名。
   SQL 分析器以类型化错误报告未支持的查询构造。
   `analyzer/row_projection.rs` 按查询层绑定关系和 ROW 展开，保留语句身份下的可见列与字段序号。
-  `planner/logical/build/window.rs` 在窗口和聚合之后共享同一展开项的计算，见 [ADR-0463](docs/adr/ADR-0463-bind-row-expansion-by-source-and-ordinal.md)。
+  `planner/logical/build/window.rs` 在窗口和聚合之后共享同一展开项的计算，见 [ADR-0465](docs/adr/ADR-0465-bind-row-expansion-by-source-and-ordinal.md)。
 
 - `novarocks/sql/planner/src/analyzer/access_columns.rs::AccessColumns::enter_view`
   在进入普通视图前记录输出列访问，进入定义时更新 `CheckContext` 的身份和受托要求。
