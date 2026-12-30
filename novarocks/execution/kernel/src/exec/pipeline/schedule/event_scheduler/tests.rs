@@ -950,7 +950,7 @@ struct PreparedOperator {
 }
 
 impl PreparedOperator {
-    fn new(node: u32, label: &str, operator: Box<dyn Operator>) -> Box<dyn OperatorFactory> {
+    fn factory(node: u32, label: &str, operator: Box<dyn Operator>) -> Box<dyn OperatorFactory> {
         Box::new(Self {
             operator: Mutex::new(Some(operator)),
             identity: Arc::new(CompiledOperatorProfile {
@@ -1027,8 +1027,12 @@ fn a_wait_ends_when_its_event_happens_not_when_the_driver_is_rescheduled() {
         let mut driver = DriverFactory::new(
             1,
             vec![
-                PreparedOperator::new(2, "source", Box::new(source)),
-                PreparedOperator::new(3, "sink", NoopSinkOperatorFactory::default().create(1, 0)),
+                PreparedOperator::factory(2, "source", Box::new(source)),
+                PreparedOperator::factory(
+                    3,
+                    "sink",
+                    NoopSinkOperatorFactory::default().create(1, 0),
+                ),
             ],
             1,
         )
