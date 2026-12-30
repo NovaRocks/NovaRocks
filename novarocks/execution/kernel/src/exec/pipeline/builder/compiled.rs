@@ -1457,7 +1457,7 @@ fn place_compiled_aggregate_groups(
         PartitionHashAlgorithm::ExchangeV2 => {
             shuffle_compiled_map_group_keys(build, ctx, owner, keys, partitions)
         }
-        _ => shuffle_compiled_group_input_slots(build, ctx, owner, slots, partitions),
+        _ => shuffle_compiled_typed_keys(build, ctx, owner, keys, None, partitions),
     }
 }
 

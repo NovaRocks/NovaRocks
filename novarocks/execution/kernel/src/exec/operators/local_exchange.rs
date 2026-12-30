@@ -36,8 +36,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::exec::chunk::Chunk;
-#[cfg(test)]
-use crate::exec::operators::data_stream_sink::partition_chunk_by_hash_arrays;
 use crate::exec::pipeline::chunk_buffer_memory_manager::{ChunkBufferMemoryManager, QueuedChunk};
 use crate::exec::pipeline::driver_step::DriverStep;
 use crate::exec::pipeline::operator::InputConstructionOwner;
@@ -69,7 +67,6 @@ struct LocalExchangeState {
 /// Partitioning strategies used by local exchange routing.
 pub(crate) enum LocalExchangePartitionSpec {
     Single,
-    InputSlotIds(Vec<SlotId>),
     CanonicalMapInputSlots(Vec<(SlotId, novarocks_scalar_types::FunctionValueType)>),
     VariantGroupingInputSlots(Vec<(SlotId, novarocks_scalar_types::FunctionValueType)>),
     HierarchicalInputSlotIds(Vec<(SlotId, novarocks_scalar_types::FunctionValueType)>),
@@ -347,7 +344,14 @@ impl LocalExchange {
         self: &Arc<Self>,
         chunk: Chunk,
     ) -> crate::runtime::task::ExecutionResult<()> {
-        self.accept_with(chunk, |chunk| self.partition_chunk(chunk))
+        debug_assert!(matches!(
+            &self.partition_spec,
+            LocalExchangePartitionSpec::Single
+        ));
+        if !chunk.is_empty() && !self.all_consumers_closed() {
+            self.push_chunk_to_partition(0, chunk);
+        }
+        Ok(())
     }
     pub(crate) fn accept_created(
         self: &Arc<Self>,
@@ -361,10 +365,7 @@ impl LocalExchange {
             return Ok(());
         }
         if self.partition_count <= 1
-            && matches!(
-                &self.partition_spec,
-                LocalExchangePartitionSpec::Single | LocalExchangePartitionSpec::InputSlotIds(_)
-            )
+            && matches!(&self.partition_spec, LocalExchangePartitionSpec::Single)
         {
             return self.publish_partition(0, chunk, Some(ctx));
         }
@@ -374,34 +375,6 @@ impl LocalExchange {
             }
 
             self.publish_partition(index, part, Some(ctx))?;
-        }
-        Ok(())
-    }
-    #[cfg(test)]
-    fn accept_with(
-        self: &Arc<Self>,
-        chunk: Chunk,
-        mut partition: impl FnMut(&Chunk) -> crate::runtime::task::ExecutionResult<Vec<(usize, Chunk)>>,
-    ) -> crate::runtime::task::ExecutionResult<()> {
-        if chunk.is_empty() || self.all_consumers_closed() {
-            return Ok(());
-        }
-        if self.partition_count <= 1
-            && matches!(
-                &self.partition_spec,
-                LocalExchangePartitionSpec::Single | LocalExchangePartitionSpec::InputSlotIds(_)
-            )
-        {
-            self.push_chunk_to_partition(0, chunk);
-            return Ok(());
-        }
-        let partitioned = partition(&chunk)?;
-        for (idx, part_chunk) in partitioned {
-            if part_chunk.is_empty() {
-                continue;
-            }
-
-            self.push_chunk_to_partition(idx, part_chunk);
         }
         Ok(())
     }
@@ -523,48 +496,11 @@ impl LocalExchange {
         control: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
         bypass_cursor: &mut usize,
     ) -> ExecutionResult<Vec<(usize, Chunk)>> {
-        let partitioned = match &self.partition_spec {
-            LocalExchangePartitionSpec::InputSlotIds(slots) => {
-                let arrays = slots
-                    .iter()
-                    .map(|slot| chunk.column_by_slot_id(*slot))
-                    .collect::<Result<Vec<_>, _>>()?;
-                super::data_stream_sink::partition_chunk_by_hash_arrays_created(
-                    chunk,
-                    &arrays,
-                    |column| {
-                        let slot = slots.get(column).ok_or_else(|| {
-                            crate::runtime::task::ExecutionFailure::from_domain(
-                                LocalPartitionContract,
-                            )
-                        })?;
-                        chunk
-                            .chunk_schema()
-                            .slot(*slot)
-                            .map(|signed| signed.field_schema().value_type())
-                            .ok_or_else(|| {
-                                crate::runtime::task::ExecutionFailure::from_domain(
-                                    LocalPartitionContract,
-                                )
-                            })
-                    },
-                    self.partition_count,
-                    false,
-                    factory,
-                    &|| control.checkpoint(),
-                )?
-            }
+        match &self.partition_spec {
             LocalExchangePartitionSpec::CanonicalMapInputSlots(slots)
             | LocalExchangePartitionSpec::VariantGroupingInputSlots(slots)
             | LocalExchangePartitionSpec::HierarchicalInputSlotIds(slots) => {
-                return self.partition_typed_keys(
-                    chunk,
-                    slots,
-                    None,
-                    bypass_cursor,
-                    factory,
-                    control,
-                );
+                self.partition_typed_keys(chunk, slots, None, bypass_cursor, factory, control)
             }
             LocalExchangePartitionSpec::HierarchicalFileInput(ty) => {
                 let slot = chunk
@@ -575,32 +511,21 @@ impl LocalExchange {
                         crate::runtime::task::ExecutionFailure::from_domain(LocalPartitionContract)
                     })?
                     .slot_id();
-                return self.partition_typed_keys(
+                self.partition_typed_keys(
                     chunk,
                     &[(slot, ty.clone())],
                     None,
                     bypass_cursor,
                     factory,
                     control,
-                );
+                )
             }
-            LocalExchangePartitionSpec::ConditionalKey { applies, keys } => {
-                return self.partition_typed_keys(
-                    chunk,
-                    keys,
-                    Some(*applies),
-                    bypass_cursor,
-                    factory,
-                    control,
-                );
-            }
-            LocalExchangePartitionSpec::Single => {
-                return Err(crate::runtime::task::ExecutionFailure::from_domain(
-                    LocalPartitionContract,
-                ));
-            }
-        };
-        Ok(partitioned.into_iter().enumerate().collect())
+            LocalExchangePartitionSpec::ConditionalKey { applies, keys } => self
+                .partition_typed_keys(chunk, keys, Some(*applies), bypass_cursor, factory, control),
+            LocalExchangePartitionSpec::Single => Err(
+                crate::runtime::task::ExecutionFailure::from_domain(LocalPartitionContract),
+            ),
+        }
     }
 
     fn partition_typed_keys(
@@ -752,12 +677,7 @@ impl LocalExchange {
                 }
             });
             let partition = if let Some(hash) = hash {
-                let hash = if canonical_map {
-                    hash
-                } else {
-                    PartitionHashDomain::DriverV1.mix(hash)
-                };
-                (hash % self.partition_count as u64) as usize
+                (PartitionHashDomain::DriverV1.mix(hash) % self.partition_count as u64) as usize
             } else if canonical_map {
                 return Err(ExecutionFailure::from_domain(LocalPartitionContract));
             } else {
@@ -796,33 +716,6 @@ impl LocalExchange {
             }
         }
         Ok(result)
-    }
-
-    #[cfg(test)]
-    fn partition_chunk(
-        &self,
-        chunk: &Chunk,
-    ) -> crate::runtime::task::ExecutionResult<Vec<(usize, Chunk)>> {
-        let partitioned = match &self.partition_spec {
-            LocalExchangePartitionSpec::InputSlotIds(slot_ids) => {
-                let mut arrays = Vec::with_capacity(slot_ids.len());
-                for slot_id in slot_ids {
-                    arrays.push(chunk.column_by_slot_id(*slot_id)?);
-                }
-                partition_chunk_by_hash_arrays(chunk, &arrays, self.partition_count, false)?
-            }
-            LocalExchangePartitionSpec::Single
-            | LocalExchangePartitionSpec::CanonicalMapInputSlots(_)
-            | LocalExchangePartitionSpec::VariantGroupingInputSlots(_)
-            | LocalExchangePartitionSpec::HierarchicalInputSlotIds(_)
-            | LocalExchangePartitionSpec::HierarchicalFileInput(_)
-            | LocalExchangePartitionSpec::ConditionalKey { .. } => {
-                return Err(crate::runtime::task::ExecutionFailure::from_domain(
-                    LocalPartitionContract,
-                ));
-            }
-        };
-        Ok(partitioned.into_iter().enumerate().collect())
     }
 
     fn read_chunk_from_partition(
