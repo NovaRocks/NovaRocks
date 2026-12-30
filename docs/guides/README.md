@@ -42,6 +42,7 @@ NovaRocks 是用 Rust 编写的分布式 SQL 查询引擎。你可以用 Trino �
 
 [Sign in to the Web UI with OAuth2](en/user-guide/security/web-ui-oauth2.md)
 
+[Route OAuth2 through a blue-green cutover](en/user-guide/administration/disposable-frontend.md) ·
 [Switch the SQL user on a pooled connection](en/user-guide/session-authorization.md)
 
 [全部文档](../README.md) · [返回仓库首页](../../README.md)

@@ -96,7 +96,7 @@ class Gateway:
         wait(lambda: self.state(name)["trinoStatus"] == "HEALTHY")
         self.record(backend=name, status="HEALTHY")
 
-    def start(self, mode, forwarded=True):
+    def start(self, mode, forwarded=True, *, oauth2=None):
         self.cleanup()
         refs = json.loads((self.private / "reference.json").read_text())["gateway_images"]
         gateway, postgres = [item["image_id"] for item in refs]
@@ -128,6 +128,13 @@ class Gateway:
             "backendState": {"username": "gateway_monitor", "ssl": True,
                              "password": (self.private / "gateway_monitor.password").read_text()},
         }
+        if oauth2 is not None:
+            self.database = db
+            config["serverConfig"]["http-server.log.enabled"] = "false"
+            config["routing"] = {"forwardedHeadersEnabled": True}
+            if oauth2:
+                config["routing"]["oauth2RoutingEnabled"] = True
+            config["dataStore"]["oauth2RoutingRetention"] = "20m"
         if not forwarded:
             config["routing"] = {"forwardedHeadersEnabled": False}
         config_file = self.private / "gateway.yaml"
