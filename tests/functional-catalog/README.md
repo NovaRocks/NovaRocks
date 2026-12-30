@@ -69,6 +69,7 @@ Group formation, aggregate evaluation, and partial-state merging
 - `sql-case:aggregate/agg_grouping_sets_v1`
 - `sql-case:aggregate/agg_grouping_sets_v2`
 - `sql-case:aggregate/agg_having_threshold`
+- `sql-case:aggregate/agg_ip_address`
 - `sql-case:aggregate/agg_map_agg_extract`
 - `sql-case:aggregate/agg_max_min_by_null_value`
 - `sql-case:aggregate/agg_multi_table_row_counts`
@@ -1060,6 +1061,7 @@ Join matching, multiplicity, null semantics, and outer row preservation
 - `sql-case:join/join_inner_basic`
 - `sql-case:join/join_inner_with_residual_predicate`
 - `sql-case:join/join_interleaving`
+- `sql-case:join/join_ip_address`
 - `sql-case:join/join_large_in_predicate`
 - `sql-case:join/join_lateral`
 - `sql-case:join/join_lazy_materialize`
@@ -2141,6 +2143,7 @@ Scalar function binding, admission, and general evaluation
 - `sql-case:function/function_color`
 - `sql-case:function/function_filter_same_columns`
 - `sql-case:function/function_intrinsic_admission`
+- `sql-case:function/function_ip_address`
 - `sql-case:function/function_named_arguments`
 - `sql-case:function/function_synopse`
 - `sql-case:function/function_typeof`

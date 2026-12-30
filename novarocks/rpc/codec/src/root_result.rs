@@ -176,6 +176,7 @@ fn encode_type(ty: &RenderType, nodes: &mut Vec<wire::RenderField>) -> wire::Ren
         RenderType::TDigest => K::TDigest,
         RenderType::SetDigest => K::SetDigest,
         RenderType::Uuid => K::Uuid,
+        RenderType::IpAddress => K::IpAddress,
         RenderType::Color => K::Color,
         RenderType::Date => K::Date,
         RenderType::Temporal(temporal) => {
@@ -529,6 +530,7 @@ fn decode_type(
         K::TDigest => RenderType::TDigest,
         K::SetDigest => RenderType::SetDigest,
         K::Uuid => RenderType::Uuid,
+        K::IpAddress => RenderType::IpAddress,
         K::Color => RenderType::Color,
         K::Date => RenderType::Date,
         K::Temporal => RenderType::Temporal(

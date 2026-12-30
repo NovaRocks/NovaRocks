@@ -165,6 +165,7 @@ fn signed_domains_are_selected_from_the_declaration() {
     for (domain, ranks) in [
         (ValueLogicalType::LargeInt, [0, 1, 2, 3]),
         (ValueLogicalType::Uuid, [2, 3, 0, 1]),
+        (ValueLogicalType::IpAddress, [2, 3, 0, 1]),
     ] {
         check(
             FunctionValueType::try_with_logical_type(bytes.data_type().clone(), true, domain)

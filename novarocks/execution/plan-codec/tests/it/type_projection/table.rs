@@ -255,6 +255,13 @@ fn fixed_binary_sixteen_preserves_three_explicit_root_identities_without_inferen
                     logical::NominalValue::Uuid as i32,
                 )),
             },
+            logical::LogicalTypeDefinition {
+                id: Some(10),
+                nullable: true,
+                kind: Some(logical::logical_type_definition::Kind::Nominal(
+                    logical::NominalValue::IpAddress as i32,
+                )),
+            },
         ],
         carriers: vec![c(u32::MAX, Kind::FixedSizeBinary(16))],
         fields: vec![],
@@ -271,12 +278,17 @@ fn fixed_binary_sixteen_preserves_three_explicit_root_identities_without_inferen
                 logical_type_id: Some(u32::MAX),
                 ..v(u32::MAX, u32::MAX)
             },
+            wire::ValueTypeDefinition {
+                logical_type_id: Some(10),
+                ..v(10, u32::MAX)
+            },
         ],
     };
     let decoded = decode_type_table(&table, limits(), &Control::default()).unwrap();
     for (id, logical) in [
         (0, ValueLogicalType::Physical),
         (9, ValueLogicalType::LargeInt),
+        (10, ValueLogicalType::IpAddress),
         (u32::MAX, ValueLogicalType::Uuid),
     ] {
         let expected =

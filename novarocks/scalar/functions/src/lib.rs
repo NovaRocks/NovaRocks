@@ -3118,5 +3118,5 @@ mod f3_recipe_independent_tests;
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod testkit;
 
-pub use novarocks_value_arrays::uuid::parse_uuid;
+pub use novarocks_value_arrays::{ip_address::parse_ip_address, uuid::parse_uuid};
 pub use nullif::{PreparedNullIf, PreparedNullIfEquality};

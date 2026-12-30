@@ -104,6 +104,7 @@ pub enum TypeSpec {
     SetDigest,
     Variant,
     Uuid,
+    IpAddress,
     Color,
     Binary,
     Date,
@@ -393,6 +394,7 @@ impl TypeSpec {
             Self::SetDigest => output.push_str("setdigest"),
             Self::Variant => output.push_str("variant"),
             Self::Uuid => output.push_str("uuid"),
+            Self::IpAddress => output.push_str("ipaddress"),
             Self::Color => output.push_str("color"),
             Self::Binary | Self::JsonBinary => output.push_str("varbinary"),
             Self::Date => output.push_str("date"),
@@ -516,6 +518,7 @@ impl TypeSpec {
             Self::SetDigest => output.push_str("setdigest"),
             Self::Variant => output.push_str("variant"),
             Self::Uuid => output.push_str("uuid"),
+            Self::IpAddress => output.push_str("ipaddress"),
             Self::Color => output.push_str("color"),
             Self::Binary => output.push_str("binary"),
             Self::Date => output.push_str("date"),
@@ -661,7 +664,7 @@ pub(crate) fn anchor_matches(spec: &TypeSpec, dt: &DataType) -> bool {
             TypeSpec::Json | TypeSpec::JsonPath | TypeSpec::Variant | TypeSpec::Number,
             DataType::LargeBinary,
         ) => true,
-        (TypeSpec::Uuid, DataType::FixedSizeBinary(16)) => true,
+        (TypeSpec::Uuid | TypeSpec::IpAddress, DataType::FixedSizeBinary(16)) => true,
         (
             TypeSpec::Binary
             | TypeSpec::HyperLogLog
@@ -807,7 +810,7 @@ pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings<'_>) -> Result<DataTy
         TypeSpec::Float64 => DataType::Float64,
         TypeSpec::Utf8 => DataType::Utf8View,
         TypeSpec::Json | TypeSpec::JsonPath | TypeSpec::Variant => DataType::LargeBinary,
-        TypeSpec::Uuid => DataType::FixedSizeBinary(16),
+        TypeSpec::Uuid | TypeSpec::IpAddress => DataType::FixedSizeBinary(16),
         TypeSpec::Character(..) => {
             return Err("character declarations require complete SQL value types".into());
         }
@@ -1721,10 +1724,13 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
                 || (ty.logical_type() == ValueLogicalType::Color
                     && ty.data_type() == &DataType::Int32)
         }
-        TypeSpec::Uuid => {
+        TypeSpec::Uuid | TypeSpec::IpAddress => {
+            let domain = match spec {
+                TypeSpec::Uuid => ValueLogicalType::Uuid,
+                _ => ValueLogicalType::IpAddress,
+            };
             ty.data_type() == &DataType::Null
-                || (ty.logical_type() == ValueLogicalType::Uuid
-                    && ty.data_type() == &DataType::FixedSizeBinary(16))
+                || (ty.logical_type() == domain && ty.data_type() == &DataType::FixedSizeBinary(16))
         }
         _ => ty.logical_type() == ValueLogicalType::Physical,
     })

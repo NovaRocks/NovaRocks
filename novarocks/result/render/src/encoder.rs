@@ -1243,7 +1243,7 @@ fn validate_field(f: &RenderField, d: &DataType, nested: bool) -> Result<(), Ren
         | (N::UnsignedInteger(16), DataType::UInt16)
         | (N::UnsignedInteger(32), DataType::UInt32)
         | (N::UnsignedInteger(64), DataType::UInt64)
-        | (N::LargeInt | N::Uuid, DataType::FixedSizeBinary(16))
+        | (N::LargeInt | N::Uuid | N::IpAddress, DataType::FixedSizeBinary(16))
         | (N::Float32, DataType::Float32)
         | (N::Float64, DataType::Float64)
         | (

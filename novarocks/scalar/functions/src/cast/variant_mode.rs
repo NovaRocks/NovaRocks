@@ -330,11 +330,11 @@ fn fixed_value(
                 .map_err(strict_failure)
         }
         Target::Uuid => match value {
-            Primitive::Uuid(bytes) => Ok(R::UuidBytes(bytes)),
+            Primitive::Uuid(bytes) => Ok(R::Bytes16(bytes)),
             Primitive::String(bytes) => {
                 let text = checked_text(bytes, work)?;
                 novarocks_value_arrays::uuid::parse_uuid(text)
-                    .map(R::UuidBytes)
+                    .map(R::Bytes16)
                     .ok_or_else(conversion::bad_cast)
             }
             _ => Err(conversion::bad_cast()),

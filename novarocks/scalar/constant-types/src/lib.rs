@@ -3472,7 +3472,8 @@ impl ConstantValue {
         };
         Self::from_scalar_array(field, ty, array, validation, phase, control)
     }
-    pub fn from_uuid(
+    /// A UUID or IPADDRESS value in its stored byte order.
+    pub fn from_bytes16(
         field: Arc<Field>,
         ty: FunctionValueType,
         bytes: [u8; 16],
@@ -3482,11 +3483,13 @@ impl ConstantValue {
     ) -> Result<Self, ConstantError> {
         let validation = validation.into();
         factory_preflight(&field, &ty, 0, false, validation, phase, control)?;
-        if ty.logical_type() != ValueLogicalType::Uuid
-            || *ty.data_type() != DataType::FixedSizeBinary(16)
+        if !matches!(
+            ty.logical_type(),
+            ValueLogicalType::Uuid | ValueLogicalType::IpAddress
+        ) || *ty.data_type() != DataType::FixedSizeBinary(16)
         {
             return Err(ConstantError::Invalid(
-                "UUID factory requires exact logical UUID type",
+                "the 16-byte factory requires a UUID or IPADDRESS type",
             ));
         }
         let array = arrow_array::FixedSizeBinaryArray::try_from_iter([bytes].into_iter())

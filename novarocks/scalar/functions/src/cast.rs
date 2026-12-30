@@ -49,6 +49,7 @@ mod f3_scalar;
 pub(crate) use f3_scalar::decimal_integral_coefficient;
 
 mod f3_array;
+mod ip_address;
 
 pub(crate) mod array_json;
 mod array_mode;
@@ -421,7 +422,7 @@ pub enum CastRowResult {
     Decimal128(i128),
     Timestamp(i64),
     Text(String),
-    UuidBytes([u8; 16]),
+    Bytes16([u8; 16]),
     VariantFixed([u8; 14], u8),
     RowError(RowDataError),
 }

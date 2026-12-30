@@ -134,6 +134,11 @@ fn root_render_type_preserves_nested_nominal_declarations() {
     let facts = TrinoJsonFacts::default();
     for (storage, nominal, expected) in [
         (D::FixedSizeBinary(16), ValueLogicalType::Uuid, R::Uuid),
+        (
+            D::FixedSizeBinary(16),
+            ValueLogicalType::IpAddress,
+            R::IpAddress,
+        ),
         (D::Binary, ValueLogicalType::HyperLogLog, R::HyperLogLog),
         (D::Binary, ValueLogicalType::QDigestBigint, R::QDigestBigint),
         (D::Binary, ValueLogicalType::QDigestReal, R::QDigestReal),
