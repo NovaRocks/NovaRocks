@@ -18,7 +18,10 @@
 //! One directory operation per cold credential. Its lifetime is exactly the union
 //! of the waiters' lifetimes. The cache retains only successful credential keys.
 
+mod address;
 mod directory;
+mod filter;
+mod name;
 mod wire;
 
 use crate::{DirectoryResult, config::LdapConfig};
