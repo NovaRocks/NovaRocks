@@ -149,8 +149,48 @@ SELECT IF(min(sort_order_id)>0 AND sum(record_count)=4,'LEAF_OK','wrong leaf ord
  FROM "by_leaf$files";
 
 -- query 29
+-- @skip_result_check=true
+CREATE TABLE ordered_copy WITH (sorted_by=ARRAY['amount DESC'], compression_codec='SNAPPY')
+AS SELECT id, amount FROM ordered_rows;
+
+-- query 30
+-- @result_contains=CTAS_OK
+SELECT IF(min(sort_order_id)>0 AND sum(record_count)=7,'CTAS_OK','wrong CTAS order')
+FROM "ordered_copy$files" WHERE content=0;
+
+-- query 31
+-- Reorder the columns to exercise rebinding against the replacement schema.
+-- @skip_result_check=true
+CREATE OR REPLACE TABLE ordered_copy WITH (sorted_by=ARRAY['id'], compression_codec='ZSTD')
+AS SELECT amount, id FROM ordered_copy WHERE id <= 9;
+
+-- query 32
+-- @result_contains=REPLACED_OK
+SELECT IF(min(sort_order_id)>0 AND sum(record_count)=3,'REPLACED_OK','wrong replacement order')
+FROM "ordered_copy$files" WHERE content=0;
+
+-- query 33
+-- @skip_result_check=true
+UPDATE ordered_copy SET amount=200 WHERE id=7;
+MERGE INTO ordered_copy t USING (VALUES (8, 250), (14, 300)) s(id, amount)
+ON t.id=s.id WHEN MATCHED THEN UPDATE SET amount=s.amount
+WHEN NOT MATCHED THEN INSERT (id,amount) VALUES (s.id,s.amount);
+
+-- query 34
+-- @result_contains=MUTATION_OK
+SELECT IF(count(*)=4 AND sum(amount)=750,'MUTATION_OK','wrong visible rows')
+FROM ordered_copy;
+
+-- query 35
+-- @result_contains=MUTATION_SORT_OK
+SELECT IF(min(sort_order_id)>0 AND count_if(sort_order_id IS NULL)=0,
+          'MUTATION_SORT_OK','wrong mutation order')
+FROM "ordered_copy$files" WHERE content=0;
+
+-- query 36
 -- @cleanup=true
 -- @skip_result_check=true
+DROP TABLE IF EXISTS ordered_copy;
 DROP TABLE IF EXISTS by_leaf;
 DROP TABLE IF EXISTS ordered_rows;
 DROP TABLE p;

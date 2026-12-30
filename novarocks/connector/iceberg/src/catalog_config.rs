@@ -1218,7 +1218,10 @@ fn normalize_rest_configuration(
         warehouse_uri,
         rest_uri: uri,
         glue: None,
-        table_defaults: Default::default(),
+        table_defaults: crate::table_properties::TableDefaults::parse(|key| {
+            properties.get(key).map(String::as_str)
+        })
+        .map_err(|key| format!("Invalid Iceberg table default: {key}"))?,
         hms_uris: None,
         properties: sorted_properties(&properties),
         object_store_config,
@@ -1298,7 +1301,10 @@ fn parse_hive_configuration(
         warehouse_uri,
         rest_uri: None,
         glue: None,
-        table_defaults: Default::default(),
+        table_defaults: crate::table_properties::TableDefaults::parse(|key| {
+            properties.get(key).map(String::as_str)
+        })
+        .map_err(|key| format!("Invalid Iceberg table default: {key}"))?,
         hms_uris: Some(hms_uris),
         properties: sorted_properties(&properties),
         object_store_config,
