@@ -540,10 +540,6 @@ fn publish_stream(
 }
 
 /// Join the ordered lanes of `build` into one ordered stream.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "One graph node is assembled from its bound facts and the build context."
-)]
 fn merge_lanes(
     program: &Arc<LocalProgram>,
     node: ProgramNodeId,

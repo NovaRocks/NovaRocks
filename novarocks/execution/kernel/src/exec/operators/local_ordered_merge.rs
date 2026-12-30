@@ -282,10 +282,6 @@ pub(crate) struct LocalOrderedMergeSourceFactory {
 }
 
 impl LocalOrderedMergeSourceFactory {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "The factory freezes one bound plan node."
-    )]
     pub(crate) fn try_new(
         owner_node_id: i32,
         merge: Arc<LocalOrderedMerge>,

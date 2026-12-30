@@ -183,7 +183,7 @@ fn exchanging_an_ordered_input_requires_sorting_again() {
     // Every producer sorts below the gather that merges them.
     let steps = needed_enforcers(&required, &provided, None, true);
     assert!(matches!(steps.as_slice(), [EnforcerKind::Sort(_)]));
-    assert_eq!(enforcer_output(&steps[0], &provided), required);
+    assert_eq!(enforcer_output(&steps[0]), required);
 }
 
 #[test]

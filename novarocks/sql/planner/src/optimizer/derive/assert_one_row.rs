@@ -23,7 +23,7 @@
 //! requirements pass through.
 
 use crate::optimizer::operator::AssertOneRowOp;
-use crate::optimizer::property::{DistributionSpec, PhysicalPropertySet};
+use crate::optimizer::property::PhysicalPropertySet;
 use crate::optimizer::scalar::ScalarArena;
 
 use super::passthrough::passthrough_output;

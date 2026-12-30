@@ -320,7 +320,7 @@ pub(super) fn replace(
     );
     for step in &needed {
         let input = &current.execution_props.output_property;
-        let output = optimizer::derive::enforcer_output(step, input);
+        let output = optimizer::derive::enforcer_output(step);
         let cost = optimizer::derive::estimate_enforcer_cost_estimate(
             step,
             &input.distribution,

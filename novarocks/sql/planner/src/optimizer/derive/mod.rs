@@ -351,7 +351,7 @@ pub(crate) fn needed_enforcers(
     }
     let exchanged;
     let input = if let Some(step) = enforcers.first() {
-        exchanged = enforcer_output(step, provided);
+        exchanged = enforcer_output(step);
         &exchanged
     } else {
         provided
@@ -362,10 +362,7 @@ pub(crate) fn needed_enforcers(
     enforcers
 }
 
-pub(crate) fn enforcer_output(
-    kind: &EnforcerKind,
-    input: &PhysicalPropertySet,
-) -> PhysicalPropertySet {
+pub(crate) fn enforcer_output(kind: &EnforcerKind) -> PhysicalPropertySet {
     match kind {
         EnforcerKind::Distribution(spec) => enforcer::exchange_output(spec),
         // Like a sort in the query, this one produces one global stream.

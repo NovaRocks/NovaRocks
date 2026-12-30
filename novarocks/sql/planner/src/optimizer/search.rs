@@ -486,7 +486,7 @@ impl<'a> SearchContext<'a> {
                         .sanitized();
                         candidate_estimate = candidate_estimate.add_sanitized(&cost_estimate);
                         let child_props = actual_output;
-                        actual_output = super::derive::enforcer_output(&kind, &child_props);
+                        actual_output = super::derive::enforcer_output(&kind);
                         steps.push(EnforcerInfo {
                             kind,
                             child_props,
