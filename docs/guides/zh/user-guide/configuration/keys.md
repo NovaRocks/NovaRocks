@@ -37,6 +37,7 @@
 | [`iceberg.rest-catalog.prefix`](connector-keys.md#icebergrest-catalogprefix) | coordinator | supported |
 | [`iceberg.rest-catalog.security`](connector-keys.md#icebergrest-catalogsecurity) | coordinator, worker | supported |
 | [`iceberg.rest-catalog.session`](connector-keys.md#icebergrest-catalogsession) | coordinator, worker | supported |
+| [`iceberg.rest-catalog.session-timeout`](connector-keys.md#icebergrest-catalogsession-timeout) | coordinator, worker | supported |
 | [`iceberg.rest-catalog.uri`](connector-keys.md#icebergrest-cataloguri) | coordinator, worker | required |
 | [`iceberg.rest-catalog.vended-credentials-enabled`](connector-keys.md#icebergrest-catalogvended-credentials-enabled) | coordinator, worker | supported |
 | [`iceberg.rest-catalog.view-endpoints-enabled`](connector-keys.md#icebergrest-catalogview-endpoints-enabled) | coordinator, worker | supported |
