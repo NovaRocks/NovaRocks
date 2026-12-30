@@ -47,6 +47,7 @@
 | [`iceberg.metadata-cache.enabled`](../storage/properties.md#icebergmetadata-cacheenabled) | coordinator, worker | supported |
 | [`iceberg.metadata.parallelism`](connector-keys.md#icebergmetadataparallelism) | coordinator | supported |
 | [`iceberg.planning-threads`](connector-keys.md#icebergplanning-threads) | coordinator | supported |
+| [`iceberg.register-table-procedure.enabled`](catalogs.md#icebergregister-table-procedureenabled) | coordinator | supported |
 | [`iceberg.remove-orphan-files.min-retention`](connector-keys.md#icebergremove-orphan-filesmin-retention) | coordinator | supported |
 | [`iceberg.rest-catalog.http-headers`](connector-keys.md#icebergrest-cataloghttp-headers) | coordinator | supported |
 | [`iceberg.rest-catalog.oauth2.credential`](connector-keys.md#icebergrest-catalogoauth2credential) | coordinator, worker | supported |
@@ -107,6 +108,7 @@
 | [`exchange.http-client.max-response-content-length`](query-keys.md#exchangehttp-clientmax-response-content-length) | worker | supported |
 | [`exchange.max-buffer-size`](query-keys.md#exchangemax-buffer-size) | worker | supported |
 | [`exchange.max-response-size`](query-keys.md#exchangemax-response-size) | worker | supported |
+| [`hide-inaccessible-columns`](session-usage.md#hide-inaccessible-columns) | coordinator | supported |
 | [`http-server.authentication.allow-insecure-over-http`](http-keys.md#http-serverauthenticationallow-insecure-over-http) | coordinator, worker | supported |
 | [`http-server.authentication.insecure.user-mapping.file`](http-keys.md#http-serverauthenticationinsecureuser-mappingfile) | coordinator, worker | supported |
 | [`http-server.authentication.insecure.user-mapping.pattern`](http-keys.md#http-serverauthenticationinsecureuser-mappingpattern) | coordinator, worker | supported |

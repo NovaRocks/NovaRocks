@@ -479,6 +479,19 @@ pub(super) fn system_declarations(
         }
     );
     declaration!(
+        "hide_inaccessible_columns",
+        Boolean,
+        Some(V::Boolean(baseline.hide_inaccessible_columns)),
+        "When enabled non-accessible columns are silently filtered from results from SELECT * statements",
+        Any,
+        |state, value| {
+            state.sql_semantics = state
+                .sql_semantics
+                .clone()
+                .with_hide_inaccessible_columns(*value);
+        }
+    );
+    declaration!(
         "max_recursion_depth",
         Integer,
         Some(V::Integer(baseline.max_recursion_depth)),
@@ -518,6 +531,21 @@ pub(super) fn system_declarations(
             "required_workers_count" => {
                 property.default_visibility = baseline.required_workers_visibility;
                 property.default_source = Source::Deployment("query-manager.required-workers");
+            }
+            "hide_inaccessible_columns" => {
+                property.default_visibility = baseline.hide_inaccessible_columns_visibility;
+                property.default_source = Source::Deployment("hide-inaccessible-columns");
+                if baseline.hide_inaccessible_columns {
+                    property.validate = Arc::new(|value, _| {
+                        if matches!(value, V::Boolean(false)) {
+                            return Err(
+                                "Cannot disable hide_inaccessible_columns when it is enabled on the server"
+                                    .into(),
+                            );
+                        }
+                        Ok(())
+                    });
+                }
             }
             "max_recursion_depth" => {
                 property.default_visibility = baseline.max_recursion_depth_visibility;

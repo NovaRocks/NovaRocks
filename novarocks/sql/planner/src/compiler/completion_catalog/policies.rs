@@ -35,6 +35,7 @@ pub(crate) enum PolicyParent {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RelationPolicyRequest {
+    pub hide_inaccessible_columns: bool,
     pub relation: TableIdentity,
     pub context: CheckContext,
     pub branch: Option<String>,
@@ -58,6 +59,9 @@ pub struct SelectedPolicy {
 
 #[derive(Clone, Debug, Default)]
 pub struct RelationPolicyFacts {
+    /// SQL-visible source names in this occurrence's access context. A missing
+    /// set means wildcard filtering was not requested.
+    pub wildcard_columns: Option<Names>,
     /// Column names whose masks matched before selecting readable expressions.
     pub matched_masks: Names,
     pub masks: std::collections::BTreeMap<String, SelectedPolicy>,
@@ -107,6 +111,7 @@ pub(crate) struct BoundPolicy {
 
 #[derive(Clone, Debug)]
 pub(crate) struct PolicyOccurrence {
+    pub wildcard_columns: Option<Names>,
     pub id: CompileNeedId,
     pub request: RelationPolicyRequest,
     pub matched_masks: Names,
@@ -340,6 +345,7 @@ impl CatalogCompletionState {
                     .map_err(|e| SqlCompileError::InvalidRequest(e.to_string()))?
                     .with_subject(key.subject.clone());
                     need.policy = Some(Box::new(RelationPolicyRequest {
+                        hide_inaccessible_columns: self.hide_inaccessible_columns,
                         relation,
                         columns,
                         parent,
@@ -407,6 +413,7 @@ impl CatalogCompletionState {
             SqlCompileError::InvalidRequest("policy need identity overflow".into())
         })?;
         let request = RelationPolicyRequest {
+            hide_inaccessible_columns: false,
             relation: target.relation.clone(),
             context: Default::default(),
             branch: target.branch.clone(),
@@ -538,6 +545,7 @@ impl CatalogCompletionState {
             bindings.occurrences.push(PolicyOccurrence {
                 id,
                 request: request.clone(),
+                wildcard_columns: answer.wildcard_columns.clone(),
                 matched_masks: answer.matched_masks.clone(),
                 expressions,
             });

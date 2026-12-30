@@ -1010,6 +1010,8 @@ enum RowCountComparison {
   ROW_COUNT_COMPARISON_LE = 4;
   ROW_COUNT_COMPARISON_GT = 5;
   ROW_COUNT_COMPARISON_GE = 6;
+  // LE 1 with the scalar-subquery cardinality violation.
+  ROW_COUNT_COMPARISON_SCALAR_SUBQUERY = 7;
 }
 message AssertionApplicability {
   oneof kind {

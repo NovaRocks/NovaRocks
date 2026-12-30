@@ -79,7 +79,7 @@ pub(super) fn register(
             overloads: vec![
                 overload(
                     vec![TypeSpec::Boolean],
-                    ScalarImplementation::Row(RowKernelFactory::new(AssertTrue { insert: false })),
+                    ScalarImplementation::Row(RowKernelFactory::new(AssertTrue::Ordinary)),
                     &implementation_id,
                 ),
                 overload(
@@ -100,8 +100,25 @@ pub(super) fn register(
             },
             overloads: vec![overload(
                 vec![TypeSpec::Boolean],
-                ScalarImplementation::Row(RowKernelFactory::new(AssertTrue { insert: true })),
+                ScalarImplementation::Row(RowKernelFactory::new(AssertTrue::Insert)),
                 &PureImplementationId::try_new("builtin.scalar/assert_insert_row/selected-v1")?,
+            )],
+        },
+    )?;
+    builder.register_partial_scalar(
+        "system",
+        ScalarPartialDefinition {
+            facts: ScalarFunctionFacts {
+                name: "assert_scalar_subquery",
+                visibility: FunctionVisibility::Hidden,
+                description: "",
+            },
+            overloads: vec![overload(
+                vec![TypeSpec::Boolean],
+                ScalarImplementation::Row(RowKernelFactory::new(AssertTrue::ScalarSubquery)),
+                &PureImplementationId::try_new(
+                    "builtin.scalar/assert_scalar_subquery/selected-v1",
+                )?,
             )],
         },
     )
@@ -158,8 +175,27 @@ impl FailureProjection for InsertDenied {
     }
 }
 
-struct AssertTrue {
-    insert: bool,
+#[derive(Debug)]
+struct MultipleRows;
+impl fmt::Display for MultipleRows {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Scalar sub-query has returned multiple rows")
+    }
+}
+impl std::error::Error for MultipleRows {}
+impl FailureProjection for MultipleRows {
+    fn failure_fact(&self) -> FailureFact {
+        FailureFact::new(
+            FailureClass::Data,
+            novarocks_failure_types::execution_reason::SUBQUERY_MULTIPLE_ROWS,
+        )
+    }
+}
+
+enum AssertTrue {
+    Ordinary,
+    Insert,
+    ScalarSubquery,
 }
 
 impl RowFunction for AssertTrue {
@@ -191,8 +227,12 @@ impl RowFunction for AssertTrue {
         _: &mut (),
         _: &'row RowWork<'control>,
     ) -> Result<RowResult<bool>, RowFailure> {
-        if self.insert && condition != Some(true) {
-            return Err(RowFailure::data(InsertDenied));
+        if condition != Some(true) {
+            match self {
+                Self::Insert => return Err(RowFailure::data(InsertDenied)),
+                Self::ScalarSubquery => return Err(RowFailure::data(MultipleRows)),
+                Self::Ordinary => {}
+            }
         }
         assertion(condition, FALSE_MESSAGE)
     }

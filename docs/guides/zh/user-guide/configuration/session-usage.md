@@ -71,6 +71,31 @@ DROP TABLE sales;
 
 [enable_dynamic_filtering](lookup.md#enable_dynamic_filtering) 控制动态过滤是否可用，部署来源和重置方法见该条目。以下未声明固定基准的属性，先查 SHOW SESSION 的两列。空白可表示没有设置覆盖，不能当成数值零。
 
+## 隐藏不可访问列
+
+### `hide-inaccessible-columns`
+
+<!-- doc:config config.properties -->
+
+在协调节点的 `config.properties` 中设置，类型为布尔值，默认 `false`。设为 `true` 后，所有会话使用星号查询时都隐藏没有读取权限的列。
+
+### `hide_inaccessible_columns`
+
+<!-- doc:session 系统 -->
+
+系统会话属性，类型为 `boolean`，默认值继承协调节点的 `hide-inaccessible-columns`。
+
+```sql
+SHOW SESSION LIKE 'hide_inaccessible_columns';
+SET SESSION hide_inaccessible_columns = true;
+WITH SESSION hide_inaccessible_columns = false SELECT * FROM profiles;
+RESET SESSION hide_inaccessible_columns;
+```
+
+上例适用于部署值为 false 的环境。WITH SESSION 只覆盖本句。部署值为 true 时，请求头、SET SESSION 和 WITH SESSION 都不能关闭隐藏，尝试关闭会得到 `INVALID_SESSION_PROPERTY`。RESET 恢复部署值。
+
+只有 id 可读时，开启隐藏后 `SELECT p.* AS (x) FROM profiles p` 只输出 id。没有可见列时报 `TABLE_NOT_FOUND`。关闭隐藏后，星号包含所有普通列，列权限不足会导致查询失败。直接写 `p.profile` 或 `p.profile.*` 始终检查 profile 列的读取权限。列掩码在字段展开前生效。
+
 ## 语句和诊断
 
 ### `max_recursion_depth`

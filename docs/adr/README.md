@@ -605,6 +605,7 @@ code-anchors:
 - [ADR-0276](ADR-0276-plan-freezing-uses-frontend-planning-memory.md) — FE 静态片段冻结的规划侧内存归属、可失败整段编码分配和最后字节别名观测（active）
 - [ADR-0275](ADR-0275-approximate-distinct-freezes-precision-for-split.md) — 近似去重怎样从原参数取得固定精度，统一 HLL 状态并复核分阶段来源（active，部分替代 ADR-0259 的普通近似去重状态）
 - [ADR-0462](ADR-0462-include-retained-order-keys-in-window-distinct.md) — 窗口 DISTINCT 如何按逻辑实参和保留的函数排序键选取代表行（active，部分替代 ADR-0274 第 1 条）
+- [ADR-0465](ADR-0465-bind-row-expansion-by-source-and-ordinal.md) — 星号如何按来源绑定，ROW 按字段位置展开并共享一次计算（active）
 - [ADR-0274](ADR-0274-window-setup-precedes-tracked-batch-output.md) — 窗口调用怎样核对原重载，在需求前完成必需检查并按实际布局和预算发射（active，第 1 条有序窗口的去重见 ADR-0462，无序窗口聚合的排序处理见 ADR-0364，第 2 条的投影与首发时序见 ADR-0427）
 
 - [ADR-0272](ADR-0272-collection-lambdas-use-bound-body-requests.md) — 集合 lambda 如何定稿原重载、按需请求准确体，以及如何沿原宿主保管捕获、错误与资源（active，同一父行越过停止前沿的提前批处理由 ADR-0281 部分替代）

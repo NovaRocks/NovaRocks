@@ -299,6 +299,18 @@ fn apply_query_modifiers(
     control: &dyn PureCompileControl,
 ) -> Result<LogicalPlanNode, SqlCompileError> {
     let columns = plan_output_columns(&plan)?;
+    // LIMIT 0 demands no input, including in a LATERAL query. Keep the
+    // analyzed output identities and omit private ORDER BY columns.
+    if limit == Some(0) {
+        return Ok(LogicalPlanNode::new(
+            LogicalPlanKind::Values(PlanValuesNode {
+                rows: vec![],
+                columns: columns.into_iter().take(width).collect(),
+            }),
+            vec![],
+            None,
+        ));
+    }
     let mut extended = columns.len() > width;
     let requires_order = !order_by.is_empty();
     if requires_order {

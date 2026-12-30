@@ -392,7 +392,7 @@ impl Context<'_> {
                             RowCountAssertion::Eq => "=",
                             RowCountAssertion::Ne => "<>",
                             RowCountAssertion::Lt => "<",
-                            RowCountAssertion::Le => "<=",
+                            RowCountAssertion::Le | RowCountAssertion::ScalarSubquery => "<=",
                             RowCountAssertion::Gt => ">",
                             RowCountAssertion::Ge => ">=",
                         };

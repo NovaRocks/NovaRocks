@@ -388,6 +388,12 @@ fn check_preconditions_opt(
     apply_right: &OptExpr,
     arena: &ScalarArena,
 ) -> Option<WinMagicMatch> {
+    if matches!(
+        arena.node(a.subquery_expr),
+        crate::optimizer::scalar::ScalarNode::FunctionCall { .. }
+    ) {
+        return None;
+    }
     // (0) Inner: peel optional leading Project, require a vector Aggregate with a
     // single non-DISTINCT whitelisted aggregate.
     let agg = peel_to_aggregate(apply_right)?;

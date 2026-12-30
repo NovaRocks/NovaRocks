@@ -725,7 +725,7 @@
 | `filter-and-project-min-output-page-row-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | result-semantics | novarocks-server-process | Query or SQL behavior |
 | `filter-and-project-min-output-page-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | result-semantics | novarocks-server-process | Query or SQL behavior |
 | `force-spilling-join-operator` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | result-semantics | novarocks-server-process | Query or SQL behavior |
-| `hide-inaccessible-columns` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | result-semantics | novarocks-server-process | Query or SQL behavior |
+| `hide-inaccessible-columns` | `config.properties` | coordinator | supported |  | novarocks-server-process | Hide inaccessible columns in SELECT * |
 | `histogram.implementation` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `http-server.accept-queue-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `http-server.admin.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |

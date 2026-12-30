@@ -2537,7 +2537,8 @@ fn row_count_comparison(comparison: novarocks_physical_plan::RowCountAssertion) 
         novarocks_physical_plan::RowCountAssertion::Eq => "eq",
         novarocks_physical_plan::RowCountAssertion::Ne => "ne",
         novarocks_physical_plan::RowCountAssertion::Lt => "lt",
-        novarocks_physical_plan::RowCountAssertion::Le => "le",
+        novarocks_physical_plan::RowCountAssertion::Le
+        | novarocks_physical_plan::RowCountAssertion::ScalarSubquery => "le",
         novarocks_physical_plan::RowCountAssertion::Gt => "gt",
         novarocks_physical_plan::RowCountAssertion::Ge => "ge",
     }

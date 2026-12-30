@@ -33,7 +33,7 @@ SELECT o.id, (SELECT i.v FROM ${case_db}.inner_rows i WHERE i.k = o.k) AS v
 FROM ${case_db}.outer_rows o WHERE o.id = 1;
 
 -- query 4
--- @expect_error=[query.execution.invalid_data] Data failure (reason 1:422)
+-- @expect_trino_error=SUBQUERY_MULTIPLE_ROWS,USER_ERROR
 SELECT o.id, (SELECT i.v FROM ${case_db}.inner_rows i WHERE i.k = o.k) AS v
 FROM ${case_db}.outer_rows o WHERE o.id = 2;
 
@@ -44,7 +44,7 @@ SELECT count(*) FILTER (
 FROM ${case_db}.outer_rows o WHERE o.id = 1;
 
 -- query 6
--- @expect_error=[query.execution.invalid_data] Data failure (reason 1:422)
+-- @expect_trino_error=SUBQUERY_MULTIPLE_ROWS,USER_ERROR
 SELECT count(*) FILTER (
            WHERE (SELECT i.v FROM ${case_db}.inner_rows i WHERE i.k = o.k) > 99
        )

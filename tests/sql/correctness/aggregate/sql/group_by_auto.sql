@@ -117,3 +117,7 @@ SELECT a, (SELECT 1), sum(b) FROM (VALUES (-1, 10), (1, 20)) AS t(a, b) GROUP BY
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 -- NovaRocks does not combine AUTO with other grouping elements.
 SELECT a, sum(b) FROM (VALUES (-1, 10), (1, 20)) AS t(a, b) GROUP BY a, AUTO;
+
+-- query 27
+-- @expect_trino_error=EXPRESSION_NOT_AGGREGATE,USER_ERROR
+SELECT t.r.*, count(*) FROM (VALUES ROW(ROW(1,2)),ROW(ROW(1,2))) t(r) GROUP BY AUTO;

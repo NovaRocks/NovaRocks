@@ -114,6 +114,8 @@ impl SqlCapturedCatalogPreparation {
             qualifications,
             super::CheckSubject::Statement,
         )?;
+        preparation.catalog.hide_inaccessible_columns =
+            session.sql_semantics.hide_inaccessible_columns();
         preparation.description = Some(Box::new(DescriptionCapture {
             session: session.clone(),
             parameters: parameters.positions().into(),

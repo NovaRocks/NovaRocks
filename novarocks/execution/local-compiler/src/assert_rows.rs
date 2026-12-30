@@ -73,6 +73,7 @@ fn lower_core(
                 RowCountAssertion::Eq => RowAssertion::Eq,
                 RowCountAssertion::Ne => RowAssertion::Ne,
                 RowCountAssertion::Lt => RowAssertion::Lt,
+                RowCountAssertion::ScalarSubquery => RowAssertion::ScalarSubquery,
                 RowCountAssertion::Le => RowAssertion::Le,
                 RowCountAssertion::Gt => RowAssertion::Gt,
                 RowCountAssertion::Ge => RowAssertion::Ge,

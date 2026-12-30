@@ -451,7 +451,7 @@ fn assertion(
         PlanRowCountAssertion::Eq => "=",
         PlanRowCountAssertion::Ne => "!=",
         PlanRowCountAssertion::Lt => "<",
-        PlanRowCountAssertion::Le => "<=",
+        PlanRowCountAssertion::Le | PlanRowCountAssertion::ScalarSubquery => "<=",
         PlanRowCountAssertion::Gt => ">",
         PlanRowCountAssertion::Ge => ">=",
     };

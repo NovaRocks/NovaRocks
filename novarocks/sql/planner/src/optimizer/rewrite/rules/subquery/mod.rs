@@ -45,7 +45,7 @@ pub(crate) use push_down_apply_filter::PushDownApplyFilter;
 pub(crate) use quantified_apply_to_join::QuantifiedApplyToJoin;
 pub(crate) use scalar_apply_to_join::ScalarApplyToJoin;
 #[cfg(test)]
-pub(crate) use scalar_utils::assert_true;
+pub(crate) use scalar_utils::assert_scalar_subquery;
 pub(crate) use scalar_utils::{
     opt_output_columns, project_item_for_column, rewrite_scalar_children,
 };

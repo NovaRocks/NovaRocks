@@ -1749,6 +1749,7 @@ fn assertion_mode(mode: &AssertRowsMode) -> AssertNumRowsMode {
                 RowAssertion::Eq => Assertion::Eq,
                 RowAssertion::Ne => Assertion::Ne,
                 RowAssertion::Lt => Assertion::Lt,
+                RowAssertion::ScalarSubquery => Assertion::ScalarSubquery,
                 RowAssertion::Le => Assertion::Le,
                 RowAssertion::Gt => Assertion::Gt,
                 RowAssertion::Ge => Assertion::Ge,

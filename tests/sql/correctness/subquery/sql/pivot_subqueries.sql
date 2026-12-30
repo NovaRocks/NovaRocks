@@ -56,7 +56,7 @@ SELECT * FROM ${case_db}.t_sales PIVOT (sum(CASE WHEN item IN (SELECT item FROM 
 SELECT p.x, (SELECT count(*) FROM ${case_db}.t_items) AS items FROM ${case_db}.t_sales PIVOT (sum(n) FOR item IN ('x' AS x)) AS p;
 
 -- query 10
--- @expect_error=[query.execution.invalid_data] Data failure (reason 7:316)
+-- @expect_trino_error=SUBQUERY_MULTIPLE_ROWS,USER_ERROR
 SELECT * FROM ${case_db}.t_sales PIVOT (sum(n * (SELECT price FROM ${case_db}.t_items)) FOR item IN ('x' AS x));
 
 -- query 11

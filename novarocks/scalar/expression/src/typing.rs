@@ -247,6 +247,8 @@ pub enum NodeShape<'a> {
     Row {
         fields: Option<&'a [novarocks_sql_parser::ast::RowField]>,
     },
+    /// Names already bound by SELECT, including anonymous fields.
+    SubqueryRow(&'a [Option<&'a str>]),
     RowField,
     MapSubscript,
     ArrayOrVariantSubscript,
@@ -672,8 +674,15 @@ pub fn type_node(
                 })?;
             type_catalog_call(context, "coalesce", None, children, work)?
         }
-        NodeShape::Row { fields } => {
-            if fields.is_some_and(|fields| fields.len() != children.len()) {
+        NodeShape::Row { .. } | NodeShape::SubqueryRow(_) => {
+            let fields = if let NodeShape::Row { fields } = shape {
+                fields
+            } else {
+                None
+            };
+            if fields.is_some_and(|fields| fields.len() != children.len())
+                || matches!(shape,NodeShape::SubqueryRow(names) if names.len()!=children.len())
+            {
                 return Err(TypingError::InvalidShape(
                     "ROW names do not match its value operands",
                 ));
@@ -694,7 +703,10 @@ pub fn type_node(
             });
             let result = row_constructor_result(
                 children.iter().enumerate().map(|(ordinal, child)| {
-                    let name = names.as_ref().and_then(|names| names[ordinal].as_deref());
+                    let name = match shape {
+                        NodeShape::SubqueryRow(names) => names[ordinal],
+                        _ => names.as_ref().and_then(|names| names[ordinal].as_deref()),
+                    };
                     (name, &child.value_type)
                 }),
                 work,

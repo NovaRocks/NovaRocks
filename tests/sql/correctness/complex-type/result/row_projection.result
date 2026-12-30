@@ -1,0 +1,197 @@
+-- query 1
+-- types	integer	varchar(5)
+ID	NAME
+1	Alice
+
+-- query 2
+-- types	integer	integer
+id	Name
+1	2
+
+-- query 3
+-- types	integer	varchar(5)
+ID	NAME
+1	Alice
+
+-- query 4
+-- types	integer
+x
+7
+
+-- query 7
+-- types	integer	integer
+_col0	_col1
+1	2
+
+-- query 8
+-- types	integer
+x
+7
+
+-- query 15
+-- types	integer	integer
+x	y
+1	2
+
+-- query 16
+-- types	integer	integer	varchar(5)
+id	LEVEL	NAME
+1	10	Alice
+2	20	NULL
+3	NULL	NULL
+
+-- query 17
+-- types	integer
+id
+0
+
+-- query 18
+-- types	integer	integer
+LO	HI
+1	3
+
+-- query 19
+-- types	integer	bigint
+I	N
+1	1
+3	2
+
+-- query 20
+-- types	integer	integer
+ID	N
+2	20
+1	10
+
+-- query 24
+-- types	integer	integer	bigint
+_col0	_col1	_col2
+1	2	2
+
+-- query 25
+-- types	integer	integer
+a	b
+1	2
+
+-- query 26
+-- types	boolean	boolean
+_col0	_col1
+false	true
+
+-- query 27
+-- types	integer	integer
+a	b
+NULL	NULL
+
+-- query 28
+-- types	integer	integer
+x	x
+1	2
+
+-- query 29
+-- types	integer	integer	integer
+k	a	b
+1	10	11
+3	NULL	NULL
+
+-- query 30
+-- types	integer	bigint	integer
+k	n	v
+1	2	20
+3	0	NULL
+
+-- query 31
+-- types	integer	integer	integer	bigint
+_col0	A	B	_col3
+0	3	4	2
+
+-- query 32
+-- types	integer	integer
+ID	NAME
+1	2
+
+-- query 33
+-- types	integer	integer
+X	Y
+3	4
+
+-- query 34
+-- types	boolean
+same_value
+true
+
+-- query 35
+-- types	integer
+i
+1
+
+-- query 36
+-- types	integer	varchar(1)
+_col0	_col1
+1	A
+2	B
+
+-- query 37
+-- types	integer	integer
+_col0	_col1
+
+-- query 38
+-- types	integer	integer	varchar(5)	boolean
+seq	ID	NAME	missing
+1	1	Alice	false
+2	NULL	NULL	true
+3	3	NULL	false
+
+-- query 39
+-- types	integer	integer	varchar(5)	boolean
+seq	ID	NAME	missing
+1	1	Alice	false
+2	NULL	NULL	true
+3	3	NULL	false
+
+-- query 40
+-- types	row(integer, integer)	integer
+PAIR	N
+[1,2]	3
+
+-- query 41
+-- types	integer	integer
+X	X
+1	2
+
+-- query 42
+-- types	integer
+a
+1
+
+-- query 43
+-- types	integer	integer
+a	b
+1	1
+
+-- query 49
+-- types	integer	integer
+a	b
+2	2
+
+-- query 50
+-- types	integer	integer
+_col0	_col1
+1	2
+
+-- query 51
+-- types	integer	integer
+_col0	_col1
+NULL	NULL
+
+-- query 52
+-- types	integer
+_col0
+1
+
+-- query 53
+-- types	integer	integer	varchar(5)	bigint	bigint
+seq	id	name	uv	previous_uv
+1	1	Alice	1	0
+2	NULL	NULL	1	1
+3	1	Alice	1	0
+4	3	NULL	2	1

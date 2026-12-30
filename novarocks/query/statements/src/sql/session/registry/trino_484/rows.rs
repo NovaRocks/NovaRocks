@@ -102,7 +102,7 @@ pub(super) const SYSTEM: &[StandardProperty] = &[
     property!("filter_conjunction_independence_factor", Kind::Double, false, Domain::Double(0.0, 1.0), Effect::Tuning, "Scales the strength of independence assumption for selectivity estimates of the conjunction of multiple filters"),
     property!("force_single_node_output", Kind::Boolean, true, Domain::Any, Effect::Tuning, "Force single node output"),
     property!("force_spilling_join", Kind::Boolean, false, Domain::Any, Effect::RetryMode, "Force the usage of spliing join operator in favor of the non-spilling one, even if spill is not enabled"),
-    property!("hide_inaccessible_columns", Kind::Boolean, false, Domain::Any, Effect::Security, "When enabled non-accessible columns are silently filtered from results from SELECT * statements"),
+    property!("hide_inaccessible_columns", Kind::Boolean, false, Domain::Any, Effect::Applied, "When enabled non-accessible columns are silently filtered from results from SELECT * statements"),
     property!("idle_writer_min_data_size_threshold", Kind::DataSize, true, Domain::Any, Effect::Tuning, "Minimum amount of data written by a writer operator on average before it tries to close the idle writers"),
     property!("ignore_downstream_preferences", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Ignore Parent's PreferredProperties in AddExchange optimizer"),
     property!("ignore_stats_calculator_failures", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Ignore statistics calculator failures"),

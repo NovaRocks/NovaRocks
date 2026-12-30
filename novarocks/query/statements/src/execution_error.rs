@@ -284,6 +284,8 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
                 == novarocks_failure_types::execution_reason::RECURSION_DEPTH_EXCEEDED
         {
             K::RecursionDepthExceeded
+        } else if self.fact().class()==FailureClass::Data && self.fact().reason()==novarocks_failure_types::execution_reason::SUBQUERY_MULTIPLE_ROWS{
+            K::SubqueryMultipleRows
         } else if is_local_memory_limit_failure(self) {
             match local_memory_facts(self) {
                 Ok(_) => K::ExceededLocalMemoryLimit,
@@ -555,6 +557,7 @@ pub enum SqlExecutionErrorKind {
     ExceededGlobalMemoryLimit,
     ClusterOutOfMemory,
     ExceededLocalMemoryLimit,
+    SubqueryMultipleRows,
     RecursionDepthExceeded,
     NumericOutOfRange,
     DivisionByZero,
@@ -629,6 +632,7 @@ impl SqlExecutionErrorDescriptor {
             ExceededLocalMemoryLimit => {
                 ("query.execution.exceeded_local_memory_limit", 1041, "HY000")
             }
+            SubqueryMultipleRows => ("query.execution.subquery_multiple_rows", 1105, "HY000"),
             RecursionDepthExceeded => ("query.execution.recursion_depth_exceeded", 1105, "HY000"),
             NumericOutOfRange => ("query.execution.numeric_out_of_range", 1690, "22003"),
             DivisionByZero => ("query.execution.division_by_zero", 1365, "22012"),
@@ -699,6 +703,7 @@ pub const EXECUTION_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ClusterOutOfMemory).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ExceededLocalMemoryLimit)
         .descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::SubqueryMultipleRows).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::RecursionDepthExceeded).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::NumericOutOfRange).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::DivisionByZero).descriptor,
@@ -747,6 +752,7 @@ pub fn execution_descriptor_for_code(code: ErrorCodeId) -> Option<SqlExecutionEr
         ExceededGlobalMemoryLimit,
         ClusterOutOfMemory,
         ExceededLocalMemoryLimit,
+        SubqueryMultipleRows,
         RecursionDepthExceeded,
         NumericOutOfRange,
         DivisionByZero,

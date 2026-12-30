@@ -728,7 +728,8 @@ fn output_ordinal(key: &ast::Expr, outputs: usize) -> Result<Option<usize>, Anal
         AnalyzeError::invalid_literal(format!("invalid ORDER BY position: {error}"), key.span())
     })?;
     if position == 0 || position > outputs {
-        return Err(AnalyzeError::invalid_argument(
+        return Err(AnalyzeError::at(
+            AnalyzeErrorKind::InvalidColumnReference,
             format!("ORDER BY position {position} is out of range (1..{outputs})"),
             key.span(),
         ));

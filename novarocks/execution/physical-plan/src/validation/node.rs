@@ -1968,7 +1968,18 @@ pub(crate) fn validate_node_semantics(
         NodeKind::AssertOneRow(spec) => {
             require_passthrough_output(fragment, node, path, errors);
             match spec {
-                crate::RowCountAssertionSpec::Global { subject, .. } => {
+                crate::RowCountAssertionSpec::Global {
+                    subject,
+                    desired_rows,
+                    comparison,
+                } => {
+                    if *comparison == crate::RowCountAssertion::ScalarSubquery && *desired_rows != 1
+                    {
+                        errors.push(ValidationError::new(
+                            path,
+                            "a scalar subquery requires a one-row limit",
+                        ));
+                    }
                     if subject.is_empty() {
                         errors.push(ValidationError::new(
                             path,

@@ -1805,6 +1805,14 @@ Output expression binding, naming, and row projection
 - `sql-case:project/project_projection_and_limit_counts`
 - `sql-case:project/trino_output_column_naming`
 
+**SQL secondary**
+
+- `sql-case:complex-type/row_projection`
+
+**System primary**
+
+- `system-scenario:projection/row-expansion` · [definition](../system-test-runner/src/scenarios/row_projection.rs)
+
 **System secondary**
 
 - `system-scenario:auth-g4/policy-errors` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
@@ -1865,6 +1873,7 @@ Query cancellation and cleanup of canceled execution
 - `system-scenario:connector/paimon-cancel-and-budget` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
 - `system-scenario:exchange/merging-cancel` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:exchange/merging-cancel-held-head` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+- `system-scenario:projection/row-expansion` · [definition](../system-test-runner/src/scenarios/row_projection.rs)
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/terminal-releases-slot` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
@@ -2051,6 +2060,7 @@ ROW fields, nested structure, ordering, and type compatibility
 - `sql-case:complex-type/complex_struct_prune`
 - `sql-case:complex-type/complex_struct_union_field_order`
 - `sql-case:complex-type/complex_struct_uppercase`
+- `sql-case:complex-type/row_projection`
 - `sql-case:complex-type/temporal_nested_grouping`
 
 ### `rpc.ingress`
@@ -2496,6 +2506,10 @@ Subquery evaluation, cardinality checks, and correlated results
 - `sql-case:subquery/lateral_limit`
 - `sql-case:subquery/pivot_subqueries`
 - `sql-case:subquery/scalar_subquery_multi_row_error`
+
+**SQL secondary**
+
+- `sql-case:complex-type/row_projection`
 
 **System secondary**
 

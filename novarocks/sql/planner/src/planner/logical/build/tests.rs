@@ -341,6 +341,22 @@ fn first_repeat_node(plan: &LogicalPlanNode) -> (&LogicalPlanNode, &PlanRepeatNo
 }
 
 #[test]
+fn row_projection_limit_zero_keeps_only_the_declared_output_columns() {
+    let plan = plan_test_query(
+        sql_catalog![Collection, Value],
+        "SELECT ROW(o_orderkey, o_orderkey).* AS (a, b) FROM orders ORDER BY o_custkey LIMIT 0",
+    );
+    let LogicalPlanKind::Values(values) = plan.kind else {
+        panic!("LIMIT 0 must not evaluate its input");
+    };
+    assert!(values.rows.is_empty());
+    assert_eq!(values.columns.len(), 2);
+    assert_eq!(values.columns[0].name, "A");
+    assert_eq!(values.columns[1].name, "B");
+    assert_ne!(values.columns[0].column_id, values.columns[1].column_id);
+}
+
+#[test]
 fn planner_deduplicates_repeated_group_by_but_keeps_repeated_projection_outputs() {
     let plan = parse_analyze_and_plan(
         sql_catalog![Aggregate],

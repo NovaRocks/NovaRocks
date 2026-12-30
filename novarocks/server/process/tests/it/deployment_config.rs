@@ -768,7 +768,7 @@ fn coordinator_prepares_shared_query_settings() {
         "fe",
         concat!(
             "query.client.timeout=31s\nquery.max-length=504\n",
-            "query.max-run-time=92s\nquery.max-planning-time=0.5ms\nmax-recursion-depth=17\n",
+            "query.max-run-time=92s\nquery.max-planning-time=0.5ms\nmax-recursion-depth=17\nhide-inaccessible-columns=true\n",
             "sql.forced-session-time-zone=Asia/Shanghai\n"
         ),
     );
@@ -785,6 +785,7 @@ fn coordinator_prepares_shared_query_settings() {
         ("sql.forced-session-time-zone", "Invalid/Zone"),
         ("query.client.timeout", "0.1s"),
         ("query.max-length", "1000000001"),
+        ("hide-inaccessible-columns", "yes"),
         ("max-recursion-depth", "0"),
         ("query.max-run-time", "-1m"),
         ("query.max-planning-time", "-1m"),

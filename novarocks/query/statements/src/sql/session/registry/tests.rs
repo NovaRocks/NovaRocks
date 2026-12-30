@@ -2605,3 +2605,57 @@ async fn checked_inputs_use_declared_system_names_and_actual_catalog_instances()
         ]
     );
 }
+
+#[test]
+fn hide_inaccessible_columns_preserves_deployment_restrictions() {
+    for hide in [false, true] {
+        let baseline = SessionPropertyBaseline::trino_defaults()
+            .unwrap()
+            .with_hide_inaccessible_columns(hide, SessionPropertyDefaultVisibility::Public);
+        let registry =
+            SessionPropertyRegistry::with_configured_baseline(Vec::new(), baseline).unwrap();
+        let key = "hide_inaccessible_columns";
+        let mut state = registry.new_session_sql_state();
+        state
+            .apply_session_property_text(&registry, key, "true")
+            .unwrap();
+        assert!(state.sql_semantics().hide_inaccessible_columns());
+        assert_eq!(
+            state
+                .apply_session_property_text(&registry, key, "false")
+                .is_err(),
+            hide
+        );
+        state
+            .apply_session_property_text(&registry, key, "true")
+            .unwrap();
+        let parsed = novarocks_sql_parser::parser::parse_query(
+            "WITH SESSION hide_inaccessible_columns=true SELECT 1",
+        )
+        .unwrap();
+        let property = registry
+            .resolve_sql_property(
+                &parsed.session_properties[0].name,
+                &NoCatalog {
+                    calls: AtomicUsize::new(0),
+                },
+            )
+            .unwrap();
+        state
+            .apply_effects(&crate::session_effects::SessionEffects::reset_property(
+                property,
+            ))
+            .unwrap();
+        assert_eq!(state.sql_semantics().hide_inaccessible_columns(), hide);
+        assert_eq!(
+            registry
+                .new_session_sql_state()
+                .sql_semantics()
+                .hide_inaccessible_columns(),
+            hide
+        );
+        assert!(registry.prepare_system_header(key, "true").is_ok());
+        assert_eq!(registry.prepare_system_header(key, "false").is_err(), hide);
+        assert!(registry.prepare_system_header(key, "1").is_err());
+    }
+}

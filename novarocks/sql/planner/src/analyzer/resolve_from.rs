@@ -541,6 +541,18 @@ impl<'a> super::AnalyzerContext<'a> {
         node: &ast::Table,
         alias: Option<RelationAlias<'_>>,
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
+        let (relation, mut scope) = self.bind_table_relation(node, alias)?;
+        if alias.is_none() && node.name.parts.len() > 1 {
+            scope.register_relation_path(&node.name);
+        }
+        Ok((relation, scope))
+    }
+
+    fn bind_table_relation(
+        &self,
+        node: &ast::Table,
+        alias: Option<RelationAlias<'_>>,
+    ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
         if let Some((site, source)) = self.statement_relation
             && std::ptr::eq(site, node)
         {
@@ -1281,7 +1293,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 &typed.value_type.data_type(),
                 DataType::List(_) | DataType::Map(_, _)
             ) {
-                return Err(AnalyzeError::invalid_argument(
+                return Err(AnalyzeError::invalid_function_argument(
                     format!(
                         "UNNEST argument {} must be ARRAY or MAP, got {:?}",
                         idx + 1,

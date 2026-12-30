@@ -73,6 +73,7 @@ mod pivot;
 mod policy;
 mod resolve_from;
 mod row_pattern;
+mod row_projection;
 mod sampling;
 pub(crate) mod table_expansion;
 mod value_conversion;
@@ -1339,7 +1340,11 @@ impl<'a> AnalyzerContext<'a> {
         name: &str,
         value_type: &novarocks_scalar_types::FunctionValueType,
     ) -> Result<crate::column_id::ColumnId, AnalyzeError> {
-        if !self.is_enclosing_column(column_id) {
+        // A later SELECT references the completed field. It does not own
+        // the inner block's ROW producer or its field extraction.
+        if !self.is_enclosing_column(column_id)
+            && !self.factory.borrow().row_producers.contains_key(&column_id)
+        {
             return Ok(column_id);
         }
         let id = self.alloc_column_id(None, name.to_string(), value_type.clone());
@@ -2038,9 +2043,14 @@ impl<'a> AnalyzerContext<'a> {
         let has_aggregation =
             self.analyze_select_inputs(select, scope, select.group_by.is_some())?;
         // --- SELECT list (before GROUP BY so ordinals and AUTO can reuse its items) ---
-        let (projection, output_columns, output_spans) = self
-            .analyze_spanned_projection(&select.projection, |items| {
-                self.analyze_projection(items, scope)
+        let (projection, output_columns, output_spans) =
+            self.analyze_spanned_projection(&select.projection, |items| {
+                self.analyze_projection_with_wildcard_scope(
+                    items,
+                    scope,
+                    scope,
+                    select.group_by.is_some(),
+                )
             })?;
 
         if let Some(state) = self.grouping_scope.borrow().as_ref() {
@@ -2065,65 +2075,10 @@ impl<'a> AnalyzerContext<'a> {
                 group_by.push(typed);
                 continue;
             }
-            if let ast::Expr::Literal(ast::Literal {
-                kind:
-                    ast::LiteralKind::Long {
-                        parsed_value: n, ..
-                    },
-                ..
-            }) = gb_expr
-            {
-                let pos = usize::try_from(*n).map_err(|e| {
-                    AnalyzeError::invalid_literal(
-                        format!("invalid GROUP BY position: {e}"),
-                        gb_expr.span(),
-                    )
-                })?;
-                if pos == 0 || pos > projection.len() {
-                    return Err(AnalyzeError::invalid_argument(
-                        format!(
-                            "GROUP BY position {pos} is out of range (1..{})",
-                            projection.len()
-                        ),
-                        gb_expr.span(),
-                    ));
+            if let Some(index) = group_ordinal(gb_expr, &projection, &output_spans)? {
+                if grouping.is_some() || seen_ordinals.insert(index) {
+                    group_by.push(projection[index].expr.clone());
                 }
-                if grouping.is_none() && !seen_ordinals.insert(pos) {
-                    continue;
-                }
-                let select_item = select.projection.get(pos - 1).ok_or_else(|| {
-                    AnalyzeError::invalid_argument(
-                        format!("GROUP BY position {pos} is out of range"),
-                        gb_expr.span(),
-                    )
-                })?;
-                let select_expr = match select_item {
-                    ast::SelectItem::SingleColumn(column) => &column.expression,
-                    _ => {
-                        return Err(AnalyzeError::invalid_argument(
-                            format!("GROUP BY position {pos} must reference a select expression"),
-                            gb_expr.span(),
-                        ));
-                    }
-                };
-                self.reject_windows(
-                    std::iter::once(select_expr),
-                    AnalyzeErrorKind::ExpressionNotScalar,
-                    "GROUP BY clause cannot contain window functions",
-                )?;
-                if self.expr_contains_aggregate(select_expr) {
-                    return Err(AnalyzeError::invalid_argument(
-                        format!("GROUP BY position {pos} cannot reference an aggregate expression"),
-                        gb_expr.span(),
-                    ));
-                }
-                if contains_subquery_placeholder(&projection[pos - 1].expr) {
-                    return Err(AnalyzeError::unsupported_query_shape(
-                        "subquery is not supported in GROUP BY",
-                        gb_expr.span(),
-                    ));
-                }
-                group_by.push(projection[pos - 1].expr.clone());
                 continue;
             }
             let typed = self.analyze_expr(gb_expr, scope)?;
@@ -2158,8 +2113,8 @@ impl<'a> AnalyzerContext<'a> {
 
         if has_aggregation {
             self.check_grouped_window_definitions(&select.windows, &group_by)?;
-            for item in &projection {
-                self.check_grouped_window_inputs(&item.expr, &group_by, select.span, false)?;
+            for (item, span) in projection.iter().zip(&output_spans) {
+                self.check_projection_grouping(item, &group_by, *span)?;
             }
         }
 
@@ -2366,11 +2321,12 @@ impl<'a> AnalyzerContext<'a> {
             )
     }
 
-    /// Analyze the SELECT projection list.
-    fn analyze_projection(
+    fn analyze_projection_with_wildcard_scope(
         &self,
         items: &[ast::SelectItem],
         scope: &AnalyzerScope,
+        wildcard_scope: &AnalyzerScope,
+        grouped: bool,
     ) -> Result<(Vec<ProjectItem>, Vec<OutputColumn>), AnalyzeError> {
         let mut projection: Vec<ProjectItem> = Vec::new();
         let mut output_columns = Vec::new();
@@ -2478,109 +2434,13 @@ impl<'a> AnalyzerContext<'a> {
                     }
                 }
                 ast::SelectItem::AllColumns(columns) => {
-                    if !columns.aliases.is_empty() {
-                        return Err(AnalyzeError::unsupported_expression(
-                            "wildcard column aliases are not supported",
-                            columns.span,
-                        ));
-                    }
-                    let Some(target) = &columns.target else {
-                        self.append_wildcard_projection(
-                            columns.span,
-                            scope,
-                            &mut projection,
-                            &mut output_columns,
-                        )?;
-                        continue;
-                    };
-                    let chain = ast::identifier_chain_observed(target, |_| self.check_control())?
-                        .ok_or_else(|| {
-                        AnalyzeError::unsupported_expression(
-                            "computed wildcard targets are not supported",
-                            columns.span,
-                        )
-                    })?;
-                    let mut prefix = chain.iter_rev().collect::<Vec<_>>();
-                    prefix.reverse();
-                    let qualifier_str = prefix
-                        .iter()
-                        .map(|ident| ident.value.as_str())
-                        .collect::<Vec<_>>()
-                        .join(".");
-                    // Tables are registered under their alias (or bare table
-                    // name) in scope, but users can address them with the
-                    // multi-part name they typed (e.g. `db.t0.*`). Fall back
-                    // to the last identifier segment when the full string
-                    // does not match anything, so `<db>.<tbl>.*` finds the
-                    // same columns as `<tbl>.*`.
-                    let fallback_qualifier = qualifier_str
-                        .rsplit('.')
-                        .next()
-                        .unwrap_or(&qualifier_str)
-                        .to_string();
-                    let mut found = false;
-                    let scope =
-                        match self.enclosing.as_deref() {
-                            Some(enclosing)
-                                if [&qualifier_str, &fallback_qualifier].into_iter().all(
-                                    |name| scope.iter_qualified_columns(name).next().is_none(),
-                                ) =>
-                            {
-                                enclosing
-                            }
-                            _ => scope,
-                        };
-                    for (qualifier, col_name, col_id, value_type, field_name) in
-                        scope.iter_qualified_columns(&qualifier_str).chain(
-                            if fallback_qualifier != qualifier_str {
-                                Some(scope.iter_qualified_columns(&fallback_qualifier))
-                            } else {
-                                None
-                            }
-                            .into_iter()
-                            .flatten(),
-                        )
-                    {
-                        self.check_control()?;
-                        found = true;
-                        self.factory
-                            .borrow_mut()
-                            .access
-                            .reference(*col_id, columns.span);
-                        let typed = TypedExpr {
-                            kind: ExprKind::ColumnRef {
-                                column_id: *col_id,
-                                qualifier: qualifier.clone(),
-                                column: col_name.clone(),
-                            },
-                            value_type: value_type.clone(),
-                        };
-                        let output_id = self.projected_column_id(*col_id, col_name, value_type)?;
-                        output_columns.push(OutputColumn {
-                            aliased: false,
-                            field_name: field_name.clone(),
-                            column_id: output_id,
-                            name: col_name.clone(),
-                            value_type: value_type.clone(),
-
-                            is_internal: false,
-                        });
-                        projection.push(ProjectItem {
-                            expr: typed,
-                            output_name: col_name.clone(),
-                            output_column_id: output_id,
-                        });
-                    }
-                    if !found {
-                        return Err(AnalyzeError::unknown_table(
-                            format!("no columns found for qualifier `{qualifier_str}`"),
-                            columns.span,
-                        ));
-                    }
+                    let (items, fields) =
+                        self.expand_columns(columns, scope, wildcard_scope, grouped)?;
+                    projection.extend(items);
+                    output_columns.extend(fields);
                 }
             }
         }
-
         Ok((projection, output_columns))
     }
 
@@ -2618,74 +2478,6 @@ impl<'a> AnalyzerContext<'a> {
             });
         }
         Ok(())
-    }
-
-    /// Like `analyze_projection` but uses `wildcard_scope` for `SELECT *`
-    /// expansion and `expr_scope` for all other expression resolution.
-    /// This prevents outer scope columns from leaking into wildcard expansion
-    /// inside correlated subqueries.
-    fn analyze_projection_with_wildcard_scope(
-        &self,
-        items: &[ast::SelectItem],
-        expr_scope: &AnalyzerScope,
-        wildcard_scope: &AnalyzerScope,
-    ) -> Result<(Vec<ProjectItem>, Vec<OutputColumn>), AnalyzeError> {
-        let mut projection = Vec::new();
-        let mut output_columns = Vec::new();
-
-        for item in items {
-            self.check_control()?;
-            match item {
-                ast::SelectItem::AllColumns(columns) if columns.target.is_none() => {
-                    if !columns.aliases.is_empty() {
-                        return Err(AnalyzeError::unsupported_expression(
-                            "wildcard column aliases are not supported",
-                            columns.span,
-                        ));
-                    }
-                    for (qualifier, col_name, col_id, value_type, field_name) in
-                        wildcard_scope.iter_columns()
-                    {
-                        self.factory
-                            .borrow_mut()
-                            .access
-                            .reference(*col_id, columns.span);
-                        self.check_control()?;
-                        let typed = TypedExpr {
-                            kind: ExprKind::ColumnRef {
-                                column_id: *col_id,
-                                qualifier: qualifier.clone(),
-                                column: col_name.clone(),
-                            },
-                            value_type: value_type.clone(),
-                        };
-                        output_columns.push(OutputColumn {
-                            aliased: false,
-                            field_name: field_name.clone(),
-                            column_id: *col_id,
-                            name: col_name.clone(),
-                            value_type: value_type.clone(),
-
-                            is_internal: false,
-                        });
-                        projection.push(ProjectItem {
-                            expr: typed,
-                            output_name: col_name.clone(),
-                            output_column_id: *col_id,
-                        });
-                    }
-                }
-                // All other items use the full scope (including outer for correlation)
-                _ => {
-                    let (mut p, mut o) =
-                        self.analyze_projection(std::slice::from_ref(item), expr_scope)?;
-                    projection.append(&mut p);
-                    output_columns.append(&mut o);
-                }
-            }
-        }
-
-        Ok((projection, output_columns))
     }
 
     /// The names that an already resolved relation gives to its query.
@@ -3050,6 +2842,62 @@ fn natural_field_name(expr: &ast::Expr) -> Option<String> {
             _ => return None,
         }
     }
+}
+
+/// Bind a positional GROUP BY key to the expanded output list in either SELECT path.
+fn group_ordinal(
+    gb_expr: &ast::Expr,
+    projection: &[ProjectItem],
+    output_spans: &[novarocks_sql_parser::Span],
+) -> Result<Option<usize>, AnalyzeError> {
+    if let ast::Expr::Literal(ast::Literal {
+        kind: ast::LiteralKind::Long {
+            parsed_value: n, ..
+        },
+        ..
+    }) = gb_expr
+    {
+        let pos = usize::try_from(*n).map_err(|e| {
+            AnalyzeError::invalid_literal(format!("invalid GROUP BY position: {e}"), gb_expr.span())
+        })?;
+        if pos == 0 || pos > projection.len() {
+            return Err(AnalyzeError::at(
+                AnalyzeErrorKind::InvalidColumnReference,
+                format!(
+                    "GROUP BY position {pos} is out of range (1..{})",
+                    projection.len()
+                ),
+                gb_expr.span(),
+            ));
+        }
+        let expression = &projection[pos - 1].expr;
+        if crate::analysis::any_expression(expression, &|e| {
+            matches!(e.kind, ExprKind::WindowCall { .. })
+        }) {
+            return Err(AnalyzeError::at(
+                AnalyzeErrorKind::ExpressionNotScalar,
+                "GROUP BY clause cannot contain window functions",
+                output_spans[pos - 1],
+            ));
+        }
+        if crate::analysis::any_expression(expression, &|e| {
+            matches!(e.kind, ExprKind::AggregateCall { .. })
+        }) {
+            return Err(AnalyzeError::invalid_argument(
+                format!("GROUP BY position {pos} cannot reference an aggregate expression"),
+                gb_expr.span(),
+            ));
+        }
+        if contains_subquery_placeholder(&projection[pos - 1].expr) {
+            return Err(AnalyzeError::unsupported_query_shape(
+                "subquery is not supported in GROUP BY",
+                gb_expr.span(),
+            ));
+        }
+
+        return Ok(Some(pos - 1));
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

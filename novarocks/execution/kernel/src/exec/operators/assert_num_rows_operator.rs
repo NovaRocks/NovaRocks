@@ -39,6 +39,7 @@ use std::num::NonZeroU32;
 #[derive(Debug)]
 enum AssertRowsFailure {
     Contract(BoundedDetail),
+    SubqueryMultipleRows,
     Mismatch {
         detail: BoundedDetail,
     },
@@ -59,6 +60,9 @@ enum AssertRowsFailure {
 impl std::fmt::Display for AssertRowsFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::SubqueryMultipleRows => {
+                f.write_str("Scalar sub-query has returned multiple rows")
+            }
             Self::Contract(detail) | Self::Mismatch { detail, .. } => detail.fmt(f),
             Self::RecursionDepthExceeded { max_depth } => write!(
                 f,
@@ -100,6 +104,12 @@ impl FailureProjection for AssertRowsFailure {
     fn failure_fact(&self) -> FailureFact {
         let (class, reason) = match self {
             Self::Contract(_) => (FailureClass::Invariant, ExecutionReason::AssertRowsContract),
+            Self::SubqueryMultipleRows => {
+                return FailureFact::new(
+                    FailureClass::Data,
+                    novarocks_failure_types::execution_reason::SUBQUERY_MULTIPLE_ROWS,
+                );
+            }
             Self::Mismatch { .. } => (FailureClass::Data, ExecutionReason::AssertRowsMismatch),
             Self::RecursionDepthExceeded { .. } => {
                 return FailureFact::new(
@@ -386,7 +396,7 @@ impl RuntimeAssertNumRowsMode {
             Assertion::Eq => actual == desired,
             Assertion::Ne => actual != desired,
             Assertion::Lt => actual < desired,
-            Assertion::Le => actual <= desired,
+            Assertion::Le | Assertion::ScalarSubquery => actual <= desired,
             Assertion::Gt => actual > desired,
             Assertion::Ge => actual >= desired,
         };
@@ -399,6 +409,11 @@ impl RuntimeAssertNumRowsMode {
             Assertion::Eq => "=",
             Assertion::Ne => "!=",
             Assertion::Lt => "<",
+            Assertion::ScalarSubquery => {
+                return Err(ExecutionFailure::from_domain(
+                    AssertRowsFailure::SubqueryMultipleRows,
+                ));
+            }
             Assertion::Le => "<=",
             Assertion::Gt => ">",
             Assertion::Ge => ">=",
@@ -476,7 +491,7 @@ impl RuntimeAssertNumRowsMode {
         let actual = rows_seen;
 
         let must_fail = match assertion {
-            Assertion::Eq | Assertion::Le => actual > desired,
+            Assertion::Eq | Assertion::Le | Assertion::ScalarSubquery => actual > desired,
             Assertion::Lt => actual >= desired,
             // For these, we can't be sure until EOS.
             Assertion::Ne | Assertion::Gt | Assertion::Ge => false,
@@ -490,6 +505,11 @@ impl RuntimeAssertNumRowsMode {
             Assertion::Eq => "=",
             Assertion::Ne => "!=",
             Assertion::Lt => "<",
+            Assertion::ScalarSubquery => {
+                return Err(ExecutionFailure::from_domain(
+                    AssertRowsFailure::SubqueryMultipleRows,
+                ));
+            }
             Assertion::Le => "<=",
             Assertion::Gt => ">",
             Assertion::Ge => ">=",
@@ -1277,6 +1297,28 @@ mod failure_fact_tests {
         let shape = crate::exec::chunk::ChunkSchema::try_ref_from_schema_and_slot_ids(&schema, &[])
             .unwrap();
         Chunk::try_new_with_chunk_schema(batch, shape).unwrap()
+    }
+
+    #[test]
+    fn only_the_scalar_subquery_assertion_reports_error_28_on_the_second_chunk() {
+        for (assertion, reason) in [
+            (
+                Assertion::ScalarSubquery,
+                novarocks_failure_types::execution_reason::SUBQUERY_MULTIPLE_ROWS,
+            ),
+            (Assertion::Le, ExecutionReason::AssertRowsMismatch.reason()),
+        ] {
+            let mut mode = RuntimeAssertNumRowsMode::from_plan(&AssertNumRowsMode::Global {
+                desired_num_rows: Some(1),
+                assertion,
+                subquery_string: Some("same subject".into()),
+            })
+            .unwrap();
+            mode.observe_chunk(&one_row()).unwrap();
+            let failure = mode.observe_chunk(&one_row()).unwrap_err().failure_fact();
+            assert_eq!(failure.class(), FailureClass::Data);
+            assert_eq!(failure.reason(), reason);
+        }
     }
 
     #[test]

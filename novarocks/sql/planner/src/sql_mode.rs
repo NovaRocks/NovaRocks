@@ -153,6 +153,7 @@ pub struct SqlSemanticSettings {
     sql_mode: SqlMode,
     recursive_cte_max_depth: Option<i32>,
     // Statement environment.
+    hide_inaccessible_columns: bool,
     statement_time: Option<novarocks_scalar_types::StatementTimeEnvironment>,
     statement_session: Option<Arc<StatementSessionEnvironment>>,
 }
@@ -162,6 +163,7 @@ impl SqlSemanticSettings {
     pub fn has_default_computation_semantics(&self) -> bool {
         let Self {
             sql_mode,
+            hide_inaccessible_columns: _,
             recursive_cte_max_depth: _,
             statement_time: _,
             statement_session: _,
@@ -175,15 +177,26 @@ impl SqlSemanticSettings {
         let Self {
             sql_mode: _,
             recursive_cte_max_depth,
+            hide_inaccessible_columns,
             statement_time,
             statement_session,
         } = self;
         Self {
             recursive_cte_max_depth,
+            hide_inaccessible_columns,
             statement_time,
             statement_session,
             ..Self::default()
         }
+    }
+
+    pub const fn hide_inaccessible_columns(&self) -> bool {
+        self.hide_inaccessible_columns
+    }
+
+    pub fn with_hide_inaccessible_columns(mut self, hide: bool) -> Self {
+        self.hide_inaccessible_columns = hide;
+        self
     }
 
     pub fn statement_session(&self) -> Option<&StatementSessionEnvironment> {

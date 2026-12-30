@@ -385,13 +385,7 @@ impl<'a> AnalyzerContext<'a> {
         // inside it now carry outer ColumnIds.
         let (mut resolved_sub, inner_scope) =
             self.analyze_query_in_scope_with_inner(&sq_info.subquery, scope)?;
-        if resolved_sub.output_columns.len() != 1 {
-            return Err(AnalyzeError::invalid_query_shape(
-                "scalar subquery must produce exactly one output column",
-                sq_info.subquery.span,
-            ));
-        }
-
+        let scalar_result = self.scalar_subquery_result(&resolved_sub, sq_info.subquery.span)?;
         if let QueryBody::Select(ref mut sel) = resolved_sub.body
             && let Some(ref filter) = sel.filter
         {
@@ -417,40 +411,28 @@ impl<'a> AnalyzerContext<'a> {
             }
         }
 
-        // Mint an output column representing the subquery's scalar value in
-        // the outer expressions. Always nullable (the inner may produce NULL
-        // for non-matching rows).
-        let inner_out = &resolved_sub.output_columns[0];
         let output_name = format!("__scalar_sq_{}", sq_info.id);
-        let output_id = self.alloc_column_id(
-            None,
-            output_name.clone(),
-            super::helpers::with_nullability(inner_out.value_type.clone(), true),
-        );
+        let value_type = scalar_result.value_type.clone();
+        let output_id = self.alloc_column_id(None, output_name.clone(), value_type.clone());
         let output_column = OutputColumn {
             aliased: false,
             field_name: Some(output_name.clone()),
             column_id: output_id,
             name: output_name.clone(),
-            value_type: (inner_out.value_type.clone())
-                .with_nullable(true)
-                .expect("valid value root nullability transform"),
-
+            value_type: value_type.clone(),
             is_internal: true,
         };
-
-        let replacement = crate::analysis::TypedExpr {
-            kind: crate::analysis::ExprKind::ColumnRef {
+        let replacement = TypedExpr {
+            kind: ExprKind::ColumnRef {
                 column_id: output_id,
                 qualifier: None,
-                column: output_name.clone(),
+                column: output_name,
             },
-            value_type: (inner_out.value_type.clone())
-                .with_nullable(true)
-                .expect("valid value root nullability transform"),
+            value_type,
         };
         Ok((
             ApplyScalarSpec {
+                scalar_result: Some(scalar_result),
                 mark_probe: None,
                 mark_key_bindings: None,
                 relation_mark: None,
@@ -2545,6 +2527,7 @@ impl<'a> AnalyzerContext<'a> {
         };
 
         select.apply_specs.push(ApplyScalarSpec {
+            scalar_result: None,
             mark_probe: Some(probe),
             mark_key_bindings: Some(JsonMarkKeyBindings {
                 keys,
@@ -2658,6 +2641,7 @@ impl<'a> AnalyzerContext<'a> {
             return Ok(());
         };
         select.apply_specs.push(ApplyScalarSpec {
+            scalar_result: None,
             mark_probe: Some(lhs),
             mark_key_bindings: None,
             relation_mark: Some(RelationMarkSpec {
@@ -3237,9 +3221,14 @@ impl<'a> AnalyzerContext<'a> {
         // the subquery's own columns, not outer scope columns) but use
         // merged_scope for column/expression resolution so that correlated
         // references can resolve against the outer scope.
-        let (mut projection, output_columns, output_spans) = self
-            .analyze_spanned_projection(&select.projection, |items| {
-                self.analyze_projection_with_wildcard_scope(items, &merged_scope, &inner_scope)
+        let (mut projection, output_columns, output_spans) =
+            self.analyze_spanned_projection(&select.projection, |items| {
+                self.analyze_projection_with_wildcard_scope(
+                    items,
+                    &merged_scope,
+                    &inner_scope,
+                    select.group_by.is_some(),
+                )
             })?;
         for item in &mut projection {
             self.check_control()?;
@@ -3252,8 +3241,15 @@ impl<'a> AnalyzerContext<'a> {
         }
         // --- GROUP BY ---
         let mut group_by = Vec::with_capacity(group_by_exprs.len());
+        let mut seen_ordinals = std::collections::HashSet::new();
         for gb_expr in group_by_exprs {
             self.check_control()?;
+            if let Some(index) = super::group_ordinal(gb_expr, &projection, &output_spans)? {
+                if seen_ordinals.insert(index) {
+                    group_by.push(projection[index].expr.clone());
+                }
+                continue;
+            }
             group_by.push(qualify_inner_shadowing_column_refs(
                 self.analyze_expr(gb_expr, &merged_scope)?,
                 &inner_scope,
@@ -3267,8 +3263,8 @@ impl<'a> AnalyzerContext<'a> {
 
         if has_aggregation {
             self.check_grouped_window_definitions(&select.windows, &group_by)?;
-            for item in &projection {
-                self.check_grouped_window_inputs(&item.expr, &group_by, select.span, false)?;
+            for (item, span) in projection.iter().zip(&output_spans) {
+                self.check_projection_grouping(item, &group_by, *span)?;
             }
         }
 

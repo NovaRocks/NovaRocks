@@ -34,7 +34,7 @@
 | `filter_and_project_min_output_page_size` | varchar | 无执行效果 | — | 内置 | Experimental: Minimum output page size for filter and project operators. Accepted without execution effect |
 | `filter_conjunction_independence_factor` | double | 无执行效果 | — | 内置 | Scales the strength of independence assumption for selectivity estimates of the conjunction of multiple filters. Accepted without execution effect |
 | `force_spilling_join` | boolean | 不支持 | — | 内置 | Force the usage of spliing join operator in favor of the non-spilling one, even if spill is not enabled. Unsupported: this Trino execution or retry mode is unavailable |
-| `hide_inaccessible_columns` | boolean | 不支持 | — | 内置 | When enabled non-accessible columns are silently filtered from results from SELECT * statements. Unsupported: the requested Trino security policy is unavailable |
+| [`hide_inaccessible_columns`](session-usage.md#hide_inaccessible_columns) | boolean | 生效 | `false` | 部署 `hide-inaccessible-columns` | When enabled non-accessible columns are silently filtered from results from SELECT * statements |
 | `ignore_downstream_preferences` | boolean | 无执行效果 | — | 内置 | Ignore Parent's PreferredProperties in AddExchange optimizer. Accepted without execution effect |
 | `ignore_stats_calculator_failures` | boolean | 无执行效果 | — | 内置 | Ignore statistics calculator failures. Accepted without execution effect |
 | `incremental_hash_array_load_factor_enabled` | boolean | 无执行效果 | — | 内置 | Use smaller load factor for small hash arrays in order to improve performance. Accepted without execution effect |
