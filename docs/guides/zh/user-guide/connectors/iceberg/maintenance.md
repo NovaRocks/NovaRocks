@@ -34,6 +34,8 @@ Iceberg 表可压缩小文件、清理历史快照、回收孤儿文件、重写
 | `EXECUTE expire_snapshots` | ✅ | 保留期、分支与标签保留规则，可清理未使用的 schema 和 partition spec |
 | `EXECUTE remove_orphan_files` | ✅ | REST 与 Native Glue 表内扫描，按保留期与完整有效文件名集合判定 |
 | `EXECUTE optimize_manifests` | ✅ | 聚簇重写数据 manifest，实际重写时返回四行指标 |
+| [`rollback_to_snapshot`](procedures.md#rollback_to_snapshot) | REST | 把 main 切至保留中的快照，保留当前表定义 |
+| [`drop_extended_stats`](procedures.md#drop_extended_stats) | REST | 解除表级扩展统计引用，返回成功轮列举数 |
 | 独立 deletion-vector 压实 | 已退役 | `OPTIMIZE` 仍会应用所选数据文件上的删除 |
 | 批量转换 V2 位置删除文件为 V3 删除向量 | ❌ | 与[升级表格式](format-versions.md#版本升级)分开判断 |
 | `REWRITE DATA FILES BY SORT ORDER` | ❌ | |
@@ -105,7 +107,7 @@ SELECT id,amount FROM sales ORDER BY id;
 - 在该表目录放入一个本次创建、未登记的 8 字节对象。未授权的 HEAD 得到 403，有权限的 HEAD 能读到长度。一次孤儿清理返回扫描 16、有效 15、删除 1、删除 8 字节。同一授权身份随后 HEAD 得到 404。再次扫描删除数和字节数均为 0。两轮后都重新核对了两个引用的行集。
 - 403 只说明该次读取被拒绝。删除过程失败时先保存错误、已报告的删除量和仍可用文件清单，不能假定它一次也没删。过期提交与文件清理分开核实，结论未定就按[原发布证据](lake-publication.md#不确定提交)停手。
 
-只要旧快照和数据仍可读取，就可以[按版本查行](time-travel.md)，另建独占目标表，显式选择所需列并逐行对账。查询历史不会移动 main。当前没有通用的快照回滚命令，CTAS 也不会恢复原表身份、引用或已丢失的物理文件。
+只要旧快照和数据仍可读取，就可以[按版本查行](time-travel.md)，另建独占目标表，显式选择所需列并逐行对账。查询历史不会移动 main。也可在核对列兼容性后[切换原表快照](recovery.md#在原表切换快照)。CTAS 生成独立的表，两个操作都无法找回丢失的物理文件。
 
 ## Native Glue 基表
 

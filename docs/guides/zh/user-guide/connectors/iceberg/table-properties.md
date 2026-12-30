@@ -101,6 +101,8 @@ BOOLEAN，对应 `write.metadata.delete-after-commit.enabled`。新表未显式�
 
 INTEGER，至少 1，对应 `write.metadata.previous-versions-max`。新表未显式指定时取 `iceberg.max-previous-versions`。两处均省略时不写入该键。它决定历史元数据文件保留数量，与数据快照保留数量不同。
 
+例如使用 `ALTER TABLE lake.sales.orders SET PROPERTIES max_previous_versions = 2, delete_after_commit_enabled = true`。历史积累足够时，`"orders$metadata_log_entries"` 中可见两版历史加当前一版。REST 服务决定实际清理行为。核实物理删除时，另查对象存储中退出日志的具体路径。日志缩短不能证明文件已删除，保留旧 JSON 也不能替代快照保留。
+
 Native Glue 每次发布新元数据都会滚动历史，包括没有新增快照的 ALTER。只有 `delete_after_commit_enabled=true` 且已确认发布，才尝试删除本次从日志退出的文件。之后打开开关不会追删更早遗留的文件。两个保留属性使用 DEFAULT 时都需要相应的目录配置。
 
 ### `gc_enabled`

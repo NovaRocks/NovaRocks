@@ -90,3 +90,19 @@ SELECT count(*) AS versions FROM ice_rest.${case_db}."recovery$history";
 
 -- query 19
 SELECT id FROM ${case_db}.recovery ORDER BY id;
+
+-- query 20
+-- @expect_error=Required procedure argument 'SNAPSHOT_ID' is missing
+CALL ice_rest.system.rollback_to_snapshot('${case_db}', 'recovery');
+
+-- query 21
+-- @expect_error=Duplicate procedure argument: SNAPSHOT_ID
+CALL ice_rest.system.rollback_to_snapshot(snapshot_id => 1, snapshot_id => 2);
+
+-- query 22
+-- @expect_error=snapshot_id cannot be null
+CALL ice_rest.system.rollback_to_snapshot('${case_db}', 'recovery', CAST(NULL AS BIGINT));
+
+-- query 23
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+ALTER TABLE ${case_db}.recovery EXECUTE drop_extended_stats WHERE id = 8;

@@ -127,9 +127,9 @@ SELECT * FROM "orders$refs";
 | `name` | VARCHAR |
 | `type` | VARCHAR（`BRANCH` / `TAG`） |
 | `snapshot_id` | BIGINT |
+| `max_reference_age_in_ms` | BIGINT |
 | `min_snapshots_to_keep` | INT |
-| `max_snapshot_age_ms` | BIGINT |
-| `max_ref_age_ms` | BIGINT |
+| `max_snapshot_age_in_ms` | BIGINT |
 
 ## ✅ `<tbl>$files`、`<tbl>$entries` 与 `<tbl>$manifests`
 

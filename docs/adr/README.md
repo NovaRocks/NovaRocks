@@ -314,6 +314,7 @@ code-anchors:
 - [ADR-0264](ADR-0264-iceberg-rewrites-preserve-row-identity.md) — Iceberg OPTIMIZE 保留已分配的行身份，由 manifest list 为重写输出分配新范围，v3 缺 next-row-id 返回明确诊断（active。部分替代 ADR-0171 的重写 lineage 规则和 ADR-0174 的 P7a。原不可变 operation、依赖验证、产物归属和其余 vendor 补丁政策继续有效）
 - [ADR-0262](ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md) — Iceberg 写类为何共用紧凑接收与 operation 账本，怎样选择建表位置、冻结追加条件并按精确对象清理（active；部分替代 lake publication ADR-0110、ADR-0171、ADR-0198、Iceberg ADR-0239 与维护 ADR-0243）（建表事务与追加条件由 [ADR-0468](ADR-0468-publish-iceberg-replacements-against-the-original-table.md) 部分替代，保留紧凑接收和精确清理）
 - [ADR-0468](ADR-0468-publish-iceberg-replacements-against-the-original-table.md) — Iceberg 建表如何选择事务，已有表替换如何保留原身份并校验在途写入（active，部分替代 ADR-0262）
+- [ADR-0474](ADR-0474-restore-iceberg-main-and-remove-statistics-by-snapshot.md) — Iceberg 如何切换 main 并按快照移除扩展统计，保留两种回滚入口的权限和结果（active）
 - [ADR-0473](ADR-0473-freeze-iceberg-file-layout-and-rewrite-scope.md) — Iceberg 写者如何保持文件内排序，按范围整理时哪些删除条目可以随之撤下（active，部分替代 ADR-0251）
 - [ADR-0472](ADR-0472-bind-iceberg-audit-reads-and-validate-each-scan.md) — Iceberg 审计如何区分清单引用与条目，分区过滤怎样逐扫描判断（active）
 - [ADR-0260](ADR-0260-iceberg-metadata-delete-proves-original-fields-on-each-round.md) — Iceberg 元数据 DELETE 如何在原读观察证明完全吸收，并按当轮最新文件与获胜快照解释原字段和计数（active；部分替代 ADR-0251）

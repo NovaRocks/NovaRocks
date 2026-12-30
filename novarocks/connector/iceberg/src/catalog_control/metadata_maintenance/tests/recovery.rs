@@ -138,7 +138,28 @@ fn fixture_stats(id: i64, name: &str) -> TableUpdate {
 
 #[test]
 fn statistics_removal_lists_again_after_conflict_and_leaves_partition_statistics() {
-    let ((executor, warehouse, base, _), conflict) = adapter_with_commit_conflicts();
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (intercept, held) = hold_request(|_| true);
+    let armed = AtomicBool::new(true);
+    let (executor, warehouse, base, _) = adapter_with_catalog(RestTestCatalog::with_interceptor(
+        move |r| {
+            if r.method == "POST"
+                && r.path() == EXPIRY_RACE_TABLE_PATH
+                && expiry_race_request(r)
+                    .updates
+                    .iter()
+                    .any(|u| matches!(u, TableUpdate::RemoveStatistics { .. }))
+                && armed.swap(false, Ordering::SeqCst)
+            {
+                intercept(r);
+                return Some(Reply::json(
+                    409,
+                    &serde_json::json!({"error":{"code":409,"type":"CommitFailedException","message":"concurrent statistics update"}}),
+                ));
+            }
+            None
+        },
+    ));
     let (before, a) = expiry_race_table(&executor, &base);
     let b = before.metadata().current_snapshot_id().unwrap();
     executor.block_on(publish_expiry_fixture_updates(
@@ -146,7 +167,6 @@ fn statistics_removal_lists_again_after_conflict_and_leaves_partition_statistics
         before.identifier(),
         vec![
             fixture_stats(a, "a"),
-            fixture_stats(b, "b"),
             TableUpdate::SetPartitionStatistics {
                 partition_statistics: crate::iceberg::spec::PartitionStatisticsFile {
                     snapshot_id: b,
@@ -161,13 +181,24 @@ fn statistics_removal_lists_again_after_conflict_and_leaves_partition_statistics
         .block_on(lease.plan_maintenance(recovery_request(&executor, &base, None)))
         .unwrap();
     let offset = warehouse.requests_to("POST", EXPIRY_RACE_TABLE_PATH).len();
-    conflict.store(true, std::sync::atomic::Ordering::SeqCst);
-    let result =
-        executor
-            .block_on(lease.execute(
-                ConnectorMetadataMaintenanceExecuteRequest::try_new(plan, context()).unwrap(),
-            ))
-            .unwrap();
+    let result = std::thread::scope(|scope| {
+        let mut held = held;
+        let change = scope.spawn(|| {
+            executor
+                .block_on(lease.execute(
+                    ConnectorMetadataMaintenanceExecuteRequest::try_new(plan, context()).unwrap(),
+                ))
+                .unwrap()
+        });
+        executor.block_on(held.reached());
+        executor.block_on(publish_expiry_fixture_updates(
+            &base,
+            before.identifier(),
+            vec![fixture_stats(a, "new-a"), fixture_stats(b, "b")],
+        ));
+        held.release();
+        change.join().unwrap()
+    });
     let ExternalMutationOutcome::KnownCommitted {
         effect: ExternalMutationEffect::Applied,
         receipt,
@@ -178,9 +209,15 @@ fn statistics_removal_lists_again_after_conflict_and_leaves_partition_statistics
     };
     assert_eq!(receipt.summary().removed_statistics_count, Some(2));
     let posts = warehouse.requests_to("POST", EXPIRY_RACE_TABLE_PATH);
-    assert_eq!(posts.len() - offset, 2);
-    for post in &posts[offset..] {
-        let commit = expiry_race_request(post);
+    let [first, _, second] = &posts[offset..] else {
+        panic!("expected a conflict, replacement and retry")
+    };
+    assert_eq!(
+        expiry_race_request(first).updates,
+        vec![TableUpdate::RemoveStatistics { snapshot_id: a }]
+    );
+    {
+        let commit = expiry_race_request(second);
         assert_eq!(
             commit.requirements,
             vec![TableRequirement::UuidMatch {
@@ -201,4 +238,94 @@ fn statistics_removal_lists_again_after_conflict_and_leaves_partition_statistics
     assert_eq!(after.metadata().statistics_iter().count(), 0);
     assert_eq!(after.metadata().partition_statistics_iter().count(), 1);
     assert_eq!(after.metadata().snapshots().len(), 2);
+}
+
+#[test]
+fn a_lost_rollback_or_statistics_response_cannot_be_proved_by_the_end_state() {
+    for rollback in [true, false] {
+        let (executor, warehouse, base, key) = adapter();
+        let (before, a) = expiry_race_table(&executor, &base);
+        if !rollback {
+            executor.block_on(publish_expiry_fixture_updates(
+                &base,
+                before.identifier(),
+                vec![fixture_stats(a, "a")],
+            ));
+        }
+        let catalog =
+            crate::catalog::admission_test_support::all_admitted_recording_with_lost_reply(
+                Arc::clone(base.runtime.novarocks_catalog()),
+                Arc::new(|_, _| {}),
+            );
+        let runtime = IcebergMetadataContext::with_catalog_for_test(
+            base.runtime.control_state().clone(),
+            base.runtime.resources().clone(),
+            catalog,
+        );
+        let lease = real_maintenance_lease(
+            IcebergMetadataMaintenanceAdapter::new(key, Arc::new(runtime)).unwrap(),
+        );
+        let plan = executor
+            .block_on(lease.plan_maintenance(recovery_request(
+                &executor,
+                &base,
+                rollback.then_some(a),
+            )))
+            .unwrap();
+        let posts = warehouse.requests_to("POST", EXPIRY_RACE_TABLE_PATH).len();
+        let outcome = executor
+            .block_on(lease.execute(
+                ConnectorMetadataMaintenanceExecuteRequest::try_new(plan, context()).unwrap(),
+            ))
+            .unwrap();
+        assert!(
+            matches!(outcome, ExternalMutationOutcome::CommitUnknown { .. }),
+            "{outcome:?}"
+        );
+        let after = read_expiry_race_table(&executor, &base, before.identifier());
+        if rollback {
+            assert_eq!(after.metadata().current_snapshot_id(), Some(a));
+        } else {
+            assert_eq!(after.metadata().statistics_iter().count(), 0);
+        }
+        assert_eq!(
+            warehouse.requests_to("POST", EXPIRY_RACE_TABLE_PATH).len(),
+            posts + 1
+        );
+    }
+}
+
+#[test]
+fn recovery_does_not_follow_a_name_to_another_uuid_during_planning() {
+    let replacement = Arc::new(Mutex::new(None::<serde_json::Value>));
+    let copy = replacement.clone();
+    let (executor, warehouse, base, _) =
+        adapter_with_catalog(RestTestCatalog::with_interceptor(move |r| {
+            if r.method == "GET" && r.path() == EXPIRY_RACE_TABLE_PATH {
+                return copy.lock().unwrap().as_ref().map(|v| Reply::json(200, v));
+            }
+            None
+        }));
+    let (before, a) = expiry_race_table(&executor, &base);
+    let requests = [Some(a), None].map(|id| recovery_request(&executor, &base, id));
+    let mut other = serde_json::to_value(before.metadata()).unwrap();
+    other["table-uuid"] = uuid::Uuid::now_v7().to_string().into();
+    *replacement.lock().unwrap() = Some(
+        serde_json::json!({"metadata":other,"metadata-location":before.metadata_location().unwrap()}),
+    );
+    let posts = warehouse.requests_to("POST", EXPIRY_RACE_TABLE_PATH).len();
+    for request in requests {
+        let lease = expiry_race_maintenance_session(&base);
+        let error = executor
+            .block_on(lease.plan_maintenance(request))
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("originally resolved table UUID"),
+            "{error}"
+        );
+    }
+    assert_eq!(
+        warehouse.requests_to("POST", EXPIRY_RACE_TABLE_PATH).len(),
+        posts
+    );
 }

@@ -1804,6 +1804,8 @@ the guide differ.
   CTAS 确定失败时由原写会话或建表 operation 按准确所有权处理对象。Unknown 和崩溃遗留对象保留。
   写语句沿原查询或会话期限，Connector 请求及清理仍各按原有期限和预算运行。
   三项元数据维护的提交、删除与 SQL 结果契约见 [ADR-0243](docs/adr/ADR-0243-statement-authorized-iceberg-metadata-maintenance.md)。
+  快照切换与统计解除引用由 `novarocks/connector/iceberg/src/catalog_control/metadata_maintenance/recovery.rs` 按轮准备。
+  目录 CALL 与表过程保留各自的权限与结果，见 [ADR-0474](docs/adr/ADR-0474-restore-iceberg-main-and-remove-statistics-by-snapshot.md)。
   必要业务事实与原 receipt/cause 由同 canonical `ConnectorWriteNeededReady` Arc 保管；
   `novarocks/query/table-write/src/write_session/publication_call.rs` 保留同一 Connector F 到真实退出，安全 GC 由同 Call 的残留继续驱动。
   NeededReady、cleanup Pending/Observed、实际 F 退出及库存 Disposed 不可互换；封存必要 finalize 失败不能授权最终 CTAS publication。
