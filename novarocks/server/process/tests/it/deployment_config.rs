@@ -1773,3 +1773,24 @@ fn cache_manager_alluxio_rejects_invalid_limits_and_inaccessible_directories_at_
     assert!(duplicate.source.path.ends_with("second.properties"));
     assert!(!root.exists());
 }
+
+#[test]
+fn ldap_group_provider_is_selected_by_either_role() {
+    let provider = "group-provider.name=ldap\nldap.url=ldaps://directory.test\nldap.admin-user=\nldap.admin-password=\nldap.user-base-dn=dc=test\n";
+    for role in ["fe", "be"] {
+        let fixture = Directory::role(role);
+        fixture.write("group-provider.properties", provider);
+        assert!(fixture.prepare(role).is_ok());
+        let file = fixture.write(
+            "group-provider.properties",
+            format!("{provider}ldap.group-base-dn=dc=test\n"),
+        );
+        let refused = fixture.refuses(
+            role,
+            DiagnosticKind::WrongBinding,
+            Some("ldap.group-base-dn"),
+        );
+        assert_eq!(refused.source.path, file.canonicalize().unwrap());
+        assert_eq!(refused.source.line, Some(6));
+    }
+}

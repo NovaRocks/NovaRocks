@@ -69,7 +69,7 @@ impl Client {
     fn new(server: &CoordinatorManagementServer, pem: &Path) -> Self {
         Self {
             ports: [false, true].map(|secure| server.metrics_http_server.advertised(secure).1),
-            tls: Arc::new(client_tls(Some(pem), None).unwrap()).into(),
+            tls: Arc::new(client_tls(Some(pem)).unwrap()).into(),
         }
     }
 

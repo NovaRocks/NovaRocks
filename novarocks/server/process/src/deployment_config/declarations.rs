@@ -489,7 +489,7 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     Plugin, "password-authenticator.name", Both, Supported(Enum(&["file", "ldap"])), Required,
         "PASSWORD authenticator implementation";
     Plugin, "ldap.url", Both, Supported(NonEmptyText), Required,
-        "LDAP directory URL", true;
+        "Space-separated LDAP directory addresses", true;
     Plugin, "ldap.allow-insecure", Both, Supported(Boolean), Trino("false"),
         "Allow plaintext LDAP";
     Plugin, "ldap.ignore-referrals", Both, Supported(Boolean), Trino("false"),
@@ -511,15 +511,33 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     Plugin, "ldap.cache-ttl", Both, Supported(Duration), Trino("1h"),
         "Successful login cache lifetime";
     Plugin, "ldap.ssl.keystore.path", Both, Supported(NonEmptyText), Unavailable,
-        "LDAP client PEM identity", true;
+        "LDAP client certificate in a PEM, JKS or PKCS#12 file", true;
     Plugin, "ldap.ssl.truststore.path", Both, Supported(NonEmptyText), Unavailable,
-        "LDAP PEM trust bundle", true;
-    Plugin, "ldap.ssl.keystore.password", Both, Policy::Unsupported(Impact::Security), Unavailable,
-        "Encrypted client key stores are unsupported", true => "Convert LDAP key and trust stores to PEM";
-    Plugin, "ldap.ssl.truststore.password", Both, Policy::Unsupported(Impact::Security), Unavailable,
-        "Encrypted trust stores are unsupported", true => "Convert LDAP key and trust stores to PEM";
-    Plugin, "group-provider.name", Both, Supported(Enum(&["file"])), Required,
+        "Trusted LDAP certificates in a PEM, JKS or PKCS#12 file", true;
+    Plugin, "ldap.ssl.keystore.password", Both, Supported(Text), Unavailable,
+        "Password of the LDAP client certificate file", true;
+    Plugin, "ldap.ssl.truststore.password", Both, Supported(Text), Unavailable,
+        "Password of the trusted LDAP certificate file", true;
+    Plugin, "group-provider.name", Both, Supported(Enum(&["file", "ldap"])), Required,
         "Group provider implementation";
+    Plugin, "ldap.admin-user", Both, Supported(Text), Required,
+        "DN that looks up LDAP groups, empty for anonymous access", true;
+    Plugin, "ldap.admin-password", Both, Supported(Text), Required,
+        "Password of the DN that looks up LDAP groups", true;
+    Plugin, "ldap.user-search-filter", Both, Supported(Text), Trino("(uid={0})"),
+        "Filter that finds the user entry, with {0} as the user name", true;
+    Plugin, "ldap.group-name-attribute", Both, Supported(Text), Trino("cn"),
+        "Attribute that names a group";
+    Plugin, "ldap.use-group-filter", Both, Supported(Boolean), Trino("false"),
+        "Search group entries instead of reading the user entry";
+    Plugin, "ldap.user-member-of-attribute", Both, Supported(NonEmptyText), Trino("memberOf"),
+        "User attribute that lists group DNs";
+    Plugin, "ldap.group-base-dn", Both, Supported(Text), Unavailable,
+        "Group search base, required with ldap.use-group-filter", true;
+    Plugin, "ldap.group-search-filter", Both, Supported(Text), Unavailable,
+        "Additional filter for group entries", true;
+    Plugin, "ldap.group-search-member-attribute", Both, Supported(Text), Trino("member"),
+        "Group attribute that lists member DNs";
     Plugin, "file.password-file", Both, Supported(NonEmptyText), Required,
         "Password hash file", true;
     Plugin, "file.group-file", Both, Supported(NonEmptyText), Required,

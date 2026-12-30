@@ -20,7 +20,7 @@ use novarocks_secret::SecretValue;
 use rustls::{
     ClientConfig, ConfigBuilder, RootCertStore, WantsVerifier,
     crypto::{CryptoProvider, ring},
-    pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
+    pki_types::{CertificateDer, pem::PemObject},
 };
 use std::{path::Path, sync::Arc};
 
@@ -114,46 +114,24 @@ pub fn directory_tls(
     })
 }
 
-pub const LDAP_PEM: &str = "Use PEM certificates and an unencrypted client private key. Convert JKS or PKCS#12 to PEM before startup";
-
-pub const LDAP_IDENTITY: &str = "Expected a PEM client certificate chain and one matching unencrypted private key. Convert JKS or PKCS#12 to PEM before startup";
-
-pub fn client_tls(
-    ca: Option<&Path>,
-    identity: Option<&Path>,
-) -> Result<ClientConfig, &'static str> {
-    let mut roots = RootCertStore::empty();
-    if let Some(path) = ca {
-        for cert in CertificateDer::pem_file_iter(path).map_err(|_| LDAP_PEM)? {
-            roots
-                .add(cert.map_err(|_| LDAP_PEM)?)
-                .map_err(|_| LDAP_PEM)?;
+/// TLS without a client certificate, trusting `ca` or else the system roots.
+pub fn client_tls(ca: Option<&Path>) -> Result<ClientConfig, &'static str> {
+    const INVALID: &str = "Expected PEM trust certificates";
+    let roots = if let Some(path) = ca {
+        let mut roots = RootCertStore::empty();
+        for cert in CertificateDer::pem_file_iter(path).map_err(|_| INVALID)? {
+            roots.add(cert.map_err(|_| INVALID)?).map_err(|_| INVALID)?;
         }
         if roots.is_empty() {
-            return Err(LDAP_PEM);
+            return Err(INVALID);
         }
+        roots
     } else {
-        roots = system_roots()?;
-    }
-    let builder = builder(Arc::new(ring::default_provider()))?.with_root_certificates(roots);
-    let Some(path) = identity else {
-        return Ok(builder.with_no_client_auth());
+        system_roots()?
     };
-    let bytes = std::fs::read(path).map_err(|_| LDAP_IDENTITY)?;
-    let certs = CertificateDer::pem_slice_iter(&bytes)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| LDAP_IDENTITY)?;
-    let mut keys = PrivateKeyDer::pem_slice_iter(&bytes);
-    let key = keys
-        .next()
-        .ok_or(LDAP_IDENTITY)?
-        .map_err(|_| LDAP_IDENTITY)?;
-    if keys.next().is_some() {
-        return Err(LDAP_IDENTITY);
-    }
-    builder
-        .with_client_auth_cert(certs, key)
-        .map_err(|_| LDAP_IDENTITY)
+    Ok(builder(Arc::new(ring::default_provider()))?
+        .with_root_certificates(roots)
+        .with_no_client_auth())
 }
 
 #[cfg(test)]

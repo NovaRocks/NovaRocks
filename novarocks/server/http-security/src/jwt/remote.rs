@@ -52,7 +52,7 @@ impl Remote {
             return Err("Expected an HTTP or HTTPS JWKS endpoint".into());
         }
         let tls = (url.scheme() == "https")
-            .then(|| client_tls(None, None).map(Arc::new))
+            .then(|| client_tls(None).map(Arc::new))
             .transpose()
             .map_err(|reason| format!("JWKS {}: {reason}", url.origin().ascii_serialization()))?;
         Ok(Self {

@@ -18,7 +18,8 @@
 use super::*;
 use rustls::{
     CertificateError, ClientConnection, Connection, Error, ServerConfig, ServerConnection,
-    pki_types::ServerName, server::WebPkiClientVerifier,
+    pki_types::{PrivateKeyDer, ServerName},
+    server::WebPkiClientVerifier,
 };
 use std::path::PathBuf;
 
