@@ -967,9 +967,10 @@ fn right_outer_shuffle_output_retains_chosen_parent_aligned_composite_key_order(
         ordering: OrderingSpec::Any,
     };
     let alternatives = op.derive_required_alternatives(&parent, 2);
-    let [alternative] = alternatives.as_slice() else {
-        panic!("right outer keeps one original shuffle alternative")
+    let [broadcast, alternative] = alternatives.as_slice() else {
+        panic!("right outer broadcasts its left build or keeps the original shuffle")
     };
+    assert_eq!(broadcast.kind, PropertyAlternativeKind::BroadcastJoin);
     assert_eq!(alternative.kind, PropertyAlternativeKind::ShuffleJoin);
     assert_eq!(
         alternative.child_props[0].distribution,

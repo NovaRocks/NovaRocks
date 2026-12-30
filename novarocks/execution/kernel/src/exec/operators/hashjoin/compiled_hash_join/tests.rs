@@ -449,10 +449,16 @@ fn a_paused_group_stays_with_the_probe_that_claimed_it() {
         let error = open.runtime.error_state();
         let mut first = TestDriver::with_pages(open.probes[0].as_mut(), error, pages(2));
         first.accept_without_output(chunk).unwrap();
-        let step = first.drive().unwrap();
-        assert!(step.output.is_none());
-        assert!(matches!(step.next, NextStep::Runnable));
-        assert_eq!(take_probe_work().group_rows_marked, 1);
+        // Looking the key up takes steps of its own before the first mark.
+        let marked = (0..8)
+            .map(|_| {
+                let step = first.drive().unwrap();
+                assert!(step.output.is_none());
+                assert!(matches!(step.next, NextStep::Runnable));
+                take_probe_work().group_rows_marked
+            })
+            .find(|marked| *marked > 0);
+        assert_eq!(marked, Some(1));
         open
     };
 
