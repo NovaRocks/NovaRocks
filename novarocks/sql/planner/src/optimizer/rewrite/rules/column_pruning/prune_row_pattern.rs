@@ -16,10 +16,11 @@
 // under the License.
 
 //! PruneRowPatternColumns: drop measures and input columns that nothing above
-//! reads, and condition reads that folding left without a use. The operator itself stays, because it decides which rows remain.
+//! reads, and columns of the conditions that folding left without a use. The
+//! operator itself stays, because it decides which rows remain.
 
 use crate::compiler::SqlCompileError;
-use crate::optimizer::operator::Operator;
+use crate::optimizer::operator::{Operator, RowPatternOp};
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::pattern::{OpKind, Pattern};
 use crate::optimizer::rewrite::context::RewriteContext;
@@ -57,17 +58,24 @@ impl LogicalRewriteRule for PruneRowPatternColumns {
         let Operator::LogicalRowPattern(node) = &mut expr.op else {
             unreachable!()
         };
-        let before = (node.spec.reads.len(), node.output_columns.len());
-        let used = node.spec.used_reads(&ctx.scalar_arena().borrow());
-        node.spec.reads.retain(|read| used.contains(&read.output));
-        if let Some(needed) = &expr.required_output_columns {
+        let count =
+            |node: &RowPatternOp| node.spec.created_columns().count() + node.output_columns.len();
+        let before = count(node);
+        let needed = expr.required_output_columns.as_ref();
+        let used = node.spec.used_columns(&ctx.scalar_arena().borrow(), needed);
+        let spec = &mut node.spec;
+        spec.rows.retain(|read| used.contains(&read.output));
+        spec.reads.retain(|read| used.contains(&read.output));
+        spec.aggregates
+            .retain(|(call, _)| used.contains(&call.output_column_id));
+        if let Some(needed) = needed {
             node.output_columns
                 .retain(|column| needed.contains(&column.column_id));
             node.spec
                 .measures
                 .retain(|measure| needed.contains(&measure.output));
         }
-        if before == (node.spec.reads.len(), node.output_columns.len()) {
+        if before == count(node) {
             return Ok(RewriteResult::Unchanged);
         }
         Ok(RewriteResult::Changed(expr))

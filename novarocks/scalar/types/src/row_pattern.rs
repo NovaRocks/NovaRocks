@@ -194,25 +194,46 @@ impl RowPattern {
     }
 }
 
-/// Selects one row among the rows matched so far, or none. The row being
-/// tested already carries its tentative label.
+/// Selects one row, or none. The search looks at the rows matched so far. The
+/// row being tested already carries its tentative label.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RowPatternNavigation {
     /// Ascending labels whose rows are considered. Empty means every row.
     pub labels: Box<[RowPatternLabel]>,
+    /// Counts from the first considered row on, not from the last one back.
+    pub from_first: bool,
+    /// Considered rows to pass over.
+    pub skipped: u32,
+    /// Considers the whole match, also the rows after the current one.
+    pub whole_match: bool,
+    /// Rows of the partition to move by from there, whatever their labels are.
+    pub shift: i32,
 }
 
 impl RowPatternNavigation {
     /// The last matched row, whatever its label is. While a condition runs it
     /// is the row being tested, so the read does not depend on the match.
     pub fn current() -> Self {
+        Self::latest(Box::default())
+    }
+
+    /// The last matched row with one of these labels.
+    pub fn latest(labels: Box<[RowPatternLabel]>) -> Self {
         Self {
-            labels: Box::default(),
+            labels,
+            from_first: false,
+            skipped: 0,
+            whole_match: false,
+            shift: 0,
         }
     }
 
     pub fn is_current(&self) -> bool {
         self.labels.is_empty()
+            && !self.from_first
+            && self.skipped == 0
+            && !self.whole_match
+            && self.shift == 0
     }
 }
 
@@ -251,4 +272,29 @@ pub struct RowPatternRead<Input, Output> {
     pub source: RowPatternSource<Input>,
     pub navigation: RowPatternNavigation,
     pub output: Output,
+}
+
+/// The rows of a match that one aggregate call takes in.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RowPatternFold {
+    /// Ascending labels whose rows are taken. Empty takes every row.
+    pub labels: Box<[RowPatternLabel]>,
+    pub extent: RowPatternExtent,
+}
+
+/// How much of a match an aggregate call sees, which follows from its place.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RowPatternExtent {
+    /// The rows matched so far, for a condition.
+    Attempt,
+    /// The rows up to the returned one, for a measure.
+    Running,
+    /// Every row of the match, for a measure.
+    Whole,
+}
+
+impl RowPatternExtent {
+    pub const fn is_condition(self) -> bool {
+        matches!(self, Self::Attempt)
+    }
 }

@@ -15,7 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Complete Aggregate node representation with original namespace loans.
+//! Complete representation of the nodes whose results are aggregate calls, with
+//! original namespace loans. A row pattern folds the rows of its matches with
+//! the same calls that Aggregate folds groups with.
+//!
 //! Group completeness, phase/state compatibility, output roles and installed
 //! implementations remain the original Fragment/Package owners' obligations.
 
@@ -42,12 +45,14 @@ type Error = AggregateNodeCodecError;
 
 mod collections;
 mod empty_groups;
+mod row_pattern;
 pub(crate) use collections::{
     CollectionProjection, decode_collection_lookup_work, decode_collection_references,
     decode_collections, encode_collection_lookup_work, encode_collection_references,
     encode_collections, node_facts, node_gate, preflight_collection_binding_copies,
     preflight_collection_binding_copies_in,
 };
+pub(crate) use row_pattern::backing as row_pattern_backing;
 
 #[derive(Clone, Copy, Debug)]
 pub struct AggregateNodeProjectionLimits<N = NodeProjectionLimits> {
@@ -78,9 +83,34 @@ fn required(id: Option<u32>, w: &mut CompileCheckpoints<'_>) -> Result<u32, Erro
 type AggregateBody<'a> = (
     &'a [(novarocks_expression_types::RootOrdinal, p::ValueId)],
     &'a [p::AggregateCall],
-    p::AggregateGrouping,
-    &'a [Box<[Option<i64>]>],
+    PhysicalRest<'a>,
 );
+/// What the node declares beside its keys and calls.
+#[derive(Clone, Copy)]
+enum PhysicalRest<'a> {
+    Groups(p::AggregateGrouping, &'a [Box<[Option<i64>]>]),
+    Pattern(&'a p::RowPatternSpec),
+}
+impl PhysicalRest<'_> {
+    fn count(self, model: &mut Model, w: &mut CompileCheckpoints<'_>) -> Result<usize, Error> {
+        match self {
+            Self::Groups(_, groups) => empty_groups::count_encode(groups, model, w),
+            Self::Pattern(spec) => row_pattern::count_encode(spec, model),
+        }
+    }
+    fn request(self, model: &mut Model, w: &mut CompileCheckpoints<'_>) -> Result<(), Error> {
+        match self {
+            Self::Groups(_, groups) => empty_groups::request_encode(groups, model, w),
+            Self::Pattern(spec) => row_pattern::request_encode(spec, model),
+        }
+    }
+    fn roots(self) -> usize {
+        match self {
+            Self::Groups(..) => 0,
+            Self::Pattern(spec) => spec.definitions.len(),
+        }
+    }
+}
 fn physical(input: &p::PhysicalNode) -> Result<AggregateBody<'_>, Error> {
     match &input.kind {
         p::NodeKind::Aggregate {
@@ -88,13 +118,60 @@ fn physical(input: &p::PhysicalNode) -> Result<AggregateBody<'_>, Error> {
             calls,
             grouping,
             empty_groups,
-        } => Ok((group_by, calls, *grouping, empty_groups)),
+        } => Ok((
+            group_by,
+            calls,
+            PhysicalRest::Groups(*grouping, empty_groups),
+        )),
+        p::NodeKind::RowPattern(spec) => Ok((&[], &spec.calls, PhysicalRest::Pattern(spec))),
         _ => Err(invalid("physical node is not Aggregate")),
     }
 }
-fn raw(input: &wire::PhysicalNode) -> Result<&wire::AggregateNode, Error> {
+struct WireBody<'a> {
+    group_by: &'a Vec<wire::ExpressionOutput>,
+    calls: &'a Vec<wire::AggregateCall>,
+    rest: WireRest<'a>,
+}
+#[derive(Clone, Copy)]
+enum WireRest<'a> {
+    Groups(i32, &'a Vec<wire::EmptyGroup>),
+    Pattern(&'a wire::RowPatternNode),
+}
+impl WireRest<'_> {
+    fn count(self, model: &mut Model, w: &mut CompileCheckpoints<'_>) -> Result<usize, Error> {
+        match self {
+            Self::Groups(_, groups) => {
+                empty_groups::count_decode(groups, groups.capacity(), model, w)
+            }
+            Self::Pattern(pattern) => row_pattern::count_decode(pattern, model),
+        }
+    }
+    fn request(self, model: &mut Model, w: &mut CompileCheckpoints<'_>) -> Result<(), Error> {
+        match self {
+            Self::Groups(_, groups) => empty_groups::request_decode(groups, model, w),
+            Self::Pattern(pattern) => row_pattern::request_decode(pattern, model),
+        }
+    }
+    fn roots(self) -> usize {
+        match self {
+            Self::Groups(..) => 0,
+            Self::Pattern(pattern) => pattern.definitions.len(),
+        }
+    }
+}
+fn raw(input: &wire::PhysicalNode) -> Result<WireBody<'_>, Error> {
+    const NO_KEYS: &Vec<wire::ExpressionOutput> = &Vec::new();
     match input.kind.as_ref() {
-        Some(wire::physical_node::Kind::Aggregate(body)) => Ok(body),
+        Some(wire::physical_node::Kind::Aggregate(body)) => Ok(WireBody {
+            group_by: &body.group_by,
+            calls: &body.calls,
+            rest: WireRest::Groups(body.grouping, &body.empty_groups),
+        }),
+        Some(wire::physical_node::Kind::RowPattern(body)) => Ok(WireBody {
+            group_by: NO_KEYS,
+            calls: &body.calls,
+            rest: WireRest::Pattern(body),
+        }),
         _ => Err(invalid("wire node is not Aggregate")),
     }
 }
@@ -184,7 +261,7 @@ fn encode_root_model(
     roots: bool,
     w: &mut CompileCheckpoints<'_>,
 ) -> Result<(Model, usize), Error> {
-    let (groups, calls, _, empty_groups) = physical(input)?;
+    let (groups, calls, rest) = physical(input)?;
     let mut model = base_model(
         input.inputs.len(),
         input.required_inputs.len(),
@@ -199,18 +276,18 @@ fn encode_root_model(
             bytes::<p::AggregateCall>(calls.len())?,
         )?,
     )?;
-    let known = add(
-        known,
-        empty_groups::count_encode(empty_groups, &mut model, w)?,
-    )?;
+    let known = add(known, rest.count(&mut model, w)?)?;
     // This namespace count is admitted before its source lookup loop. The
     // original expression invoice includes the same aggregate source owners.
-    model.delegated_work = encode_collection_lookup_work(groups, calls, e)?;
+    model.delegated_work = add(
+        encode_collection_lookup_work(groups, calls, e)?,
+        mul(rest.roots(), e.lookup_work_upper_bound()?)?,
+    )?;
     if roots {
         encode_header_requests(input, &mut model)?;
         model.request::<wire::ExpressionOutput>(groups.len(), 1)?;
         model.request::<wire::AggregateCall>(calls.len(), 1)?;
-        empty_groups::request_encode(empty_groups, &mut model, w)?;
+        rest.request(&mut model, w)?;
     }
     Ok((model, known))
 }
@@ -256,7 +333,7 @@ fn prepare_encode_core<'parent>(
         },
         w,
     )?;
-    let (groups, calls, _, empty_groups) = completed(physical(input), w)?;
+    let (groups, calls, rest) = completed(physical(input), w)?;
     let roots_prepared = early.is_some();
     let (mut model, known) = match early.take() {
         Some(roots) => roots,
@@ -271,7 +348,7 @@ fn prepare_encode_core<'parent>(
         encode_header_requests(input, &mut model)?;
         model.request::<wire::ExpressionOutput>(groups.len(), 1)?;
         model.request::<wire::AggregateCall>(calls.len(), 1)?;
-        empty_groups::request_encode(empty_groups, &mut model, w)?;
+        rest.request(&mut model, w)?;
     }
     node_gate(&model, source, values.count(), l.node, &mut admit)?;
     let collection = CollectionProjection {
@@ -319,6 +396,9 @@ fn prepare_encode_core<'parent>(
     }
     let facts = node_facts(&model, source, values.count(), l.node, &mut admit, w)?;
     encode_collection_references(groups, calls, values, e, w)?;
+    if let PhysicalRest::Pattern(spec) = rest {
+        row_pattern::encode_references(spec, values, e, w)?;
+    }
     for value in &input.output.columns {
         reference(value.get(), values, w)?;
         w.step()?;
@@ -368,18 +448,13 @@ fn decode_root_model(
             bytes::<wire::AggregateCall>(body.calls.capacity())?,
         )?,
     )?;
-    let known = add(
-        known,
-        empty_groups::count_decode(
-            &body.empty_groups,
-            body.empty_groups.capacity(),
-            &mut base,
-            w,
-        )?,
-    )?;
+    let known = add(known, body.rest.count(&mut base, w)?)?;
     // Counts, types and emit each use the same actual count-sized lookup.
     // Admit all three passes before lending this immutable base to the child.
-    base.delegated_work = decode_collection_lookup_work(&body.group_by, &body.calls, e, a)?;
+    base.delegated_work = add(
+        decode_collection_lookup_work(body.group_by, body.calls, e, a)?,
+        mul(body.rest.roots(), e.lookup_work_upper_bound()?)?,
+    )?;
     if roots {
         decode_header_requests(input, port, &mut base)?;
         base.request::<(novarocks_expression_types::RootOrdinal, p::ValueId)>(
@@ -387,7 +462,7 @@ fn decode_root_model(
             2,
         )?;
         base.request::<p::AggregateCall>(body.calls.len(), 2)?;
-        empty_groups::request_decode(&body.empty_groups, &mut base, w)?;
+        body.rest.request(&mut base, w)?;
     }
     Ok((base, known))
 }
@@ -435,7 +510,9 @@ fn prepare_decode_core<'parent>(
         w,
     )?;
     let body = completed(raw(input), w)?;
-    completed(decode_grouping(body.grouping), w)?;
+    if let WireRest::Groups(grouping, _) = body.rest {
+        completed(decode_grouping(grouping), w)?;
+    }
     let port = completed(
         input
             .output
@@ -469,7 +546,7 @@ fn prepare_decode_core<'parent>(
             2,
         )?;
         base.request::<p::AggregateCall>(body.calls.len(), 2)?;
-        empty_groups::request_decode(&body.empty_groups, &mut base, w)?;
+        body.rest.request(&mut base, w)?;
     }
     node_gate(&base, source, e.values().count(), l.node, &mut admit)?;
     let collection = CollectionProjection {
@@ -480,8 +557,8 @@ fn prepare_decode_core<'parent>(
         limits: l.node,
     };
     match admit.as_deref_mut() {
-        Some(parent) => collection.count_decode_in(&body.calls, e, parent, w)?,
-        None => collection.count_decode(&body.calls, e, w)?,
+        Some(parent) => collection.count_decode_in(body.calls, e, parent, w)?,
+        None => collection.count_decode(body.calls, e, w)?,
     }
     node_facts(&base, source, e.values().count(), l.node, &mut admit, w)?;
     for property in input.required_inputs.iter().chain(std::iter::once(props)) {
@@ -520,26 +597,16 @@ fn prepare_decode_core<'parent>(
     };
     let facts = match admit {
         Some(parent) => preflight_collection_binding_copies_in(
-            &body.calls,
-            e,
-            a,
-            projection,
-            dependency,
-            l.binding,
-            parent,
-            w,
+            body.calls, e, a, projection, dependency, l.binding, parent, w,
         )?,
         None => preflight_collection_binding_copies(
-            &body.calls,
-            e,
-            a,
-            projection,
-            dependency,
-            l.binding,
-            w,
+            body.calls, e, a, projection, dependency, l.binding, w,
         )?,
     };
-    decode_collection_references(&body.group_by, &body.calls, e, w)?;
+    decode_collection_references(body.group_by, body.calls, e, w)?;
+    if let WireRest::Pattern(pattern) = body.rest {
+        row_pattern::decode_references(pattern, e, w)?;
+    }
     for value in &port.value_ids {
         reference(*value, e.values(), w)?;
         w.step()?;
@@ -558,9 +625,21 @@ fn emit_encode(
 ) -> Result<wire::PhysicalNode, Error> {
     let (inputs, required_inputs, output_properties, output) =
         encode_header(input, source, l.node, w)?;
-    let (groups, calls, grouping, empty_groups) = physical(input)?;
+    let (groups, calls, rest) = physical(input)?;
     let (group_by, emitted) = encode_collections(groups, calls, e, w)?;
-    let empty_groups = empty_groups::encode(empty_groups, w)?;
+    let kind = match rest {
+        PhysicalRest::Groups(grouping, groups) => {
+            wire::physical_node::Kind::Aggregate(wire::AggregateNode {
+                group_by,
+                calls: emitted,
+                grouping: encode_grouping(grouping),
+                empty_groups: empty_groups::encode(groups, w)?,
+            })
+        }
+        PhysicalRest::Pattern(spec) => {
+            wire::physical_node::Kind::RowPattern(row_pattern::emit_wire(spec, emitted, w)?)
+        }
+    };
     let output = wire::PhysicalNode {
         expressions: None,
         id: input.id.get(),
@@ -568,12 +647,7 @@ fn emit_encode(
         required_inputs,
         output_properties: Some(output_properties),
         output: Some(output),
-        kind: Some(wire::physical_node::Kind::Aggregate(wire::AggregateNode {
-            group_by,
-            calls: emitted,
-            grouping: encode_grouping(grouping),
-            empty_groups,
-        })),
+        kind: Some(kind),
     };
     w.step()?;
     Ok(output)
@@ -589,8 +663,22 @@ fn emit_decode(
     let (inputs, required_inputs, output_properties, output) =
         decode_header(input, source, l.node, w)?;
     let body = raw(input)?;
-    let (group_by, calls) = decode_collections(&body.group_by, &body.calls, a, w)?;
-    let empty_groups = empty_groups::decode(&body.empty_groups, w)?;
+    let (group_by, calls) = decode_collections(body.group_by, body.calls, a, w)?;
+    let kind = match body.rest {
+        WireRest::Groups(grouping, groups) => {
+            let empty_groups = empty_groups::decode(groups, w)?;
+            p::NodeKind::Aggregate {
+                group_by: boxed(group_by, w)?,
+                calls: boxed(calls, w)?,
+                grouping: decode_grouping(grouping)?,
+                empty_groups,
+            }
+        }
+        WireRest::Pattern(pattern) => {
+            let calls = boxed(calls, w)?;
+            p::NodeKind::RowPattern(row_pattern::emit_physical(pattern, calls, w)?)
+        }
+    };
     let output = p::PhysicalNode {
         expressions: None,
         id: p::NodeId::new(input.id),
@@ -598,12 +686,7 @@ fn emit_decode(
         required_inputs,
         output_properties,
         output,
-        kind: p::NodeKind::Aggregate {
-            group_by: boxed(group_by, w)?,
-            calls: boxed(calls, w)?,
-            grouping: decode_grouping(body.grouping)?,
-            empty_groups,
-        },
+        kind,
     };
     // The AggregateBinding lives inline in each AggregateCall. No outer Box is
     // requested here, unlike an aggregate WindowCall expression.

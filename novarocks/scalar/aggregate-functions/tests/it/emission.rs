@@ -1287,3 +1287,51 @@ fn every_family_keeps_its_declared_nullability_over_required_arguments() {
         call.run(AggregateKernelPhase::Final, &[merged]);
     }
 }
+
+#[test]
+fn a_forked_state_keeps_its_own_rows() {
+    let host = Arc::new(Host::default());
+    let control = Control::default();
+    let values: ArrayRef = Arc::new(Int64Array::from(vec![3, 5, 7]));
+    let fold = |state: &mut OwnedAggregateState, row: usize| {
+        let arguments = [EvaluatedArgument::Column(&values)];
+        let handle = state.handle().clone();
+        let rows = [row];
+        let selection = Selection::try_sparse(3, &rows).unwrap();
+        let contract = handle.contract();
+        let input =
+            SelectedAggregateUpdateInput::try_new(contract, selection, &arguments, &[], &control);
+        let mut frame = state
+            .prepare_update_batch_evaluation(&[0], input.unwrap(), &control)
+            .unwrap();
+        frame.run(&control).unwrap();
+    };
+    let result = |state: &OwnedAggregateState| {
+        let value = state.emit_evaluation(1, &control).unwrap();
+        value
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .value(0)
+    };
+    for (name, first, second) in [("sum", 8, 10), ("count", 2, 2), ("max", 5, 7)] {
+        let handle = prepare_handle(name, std::slice::from_ref(&values));
+        let mut state = OwnedAggregateState::try_new(handle, host.clone(), &control).unwrap();
+        fold(&mut state, 0);
+        let mut fork = state.try_fork(&control).unwrap().expect(name);
+        fold(&mut state, 1);
+        fold(&mut fork, 2);
+        assert_eq!((result(&state), result(&fork)), (first, second), "{name}");
+        // Either one can leave first.
+        drop(state);
+        assert_eq!(result(&fork), second, "{name}");
+    }
+    // Not every kernel copies its state.
+    let handle = prepare_handle("approx_distinct", std::slice::from_ref(&values));
+    let mut state = OwnedAggregateState::try_new(handle, host.clone(), &control).unwrap();
+    fold(&mut state, 0);
+    assert!(state.try_fork(&control).unwrap().is_none());
+    assert_eq!(state.emit_evaluation(1, &control).unwrap().len(), 1);
+    drop(state);
+    assert_eq!(host.ledger.lock().unwrap().bytes, 0);
+}

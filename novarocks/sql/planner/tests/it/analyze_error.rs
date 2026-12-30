@@ -61,6 +61,8 @@ fn descriptors_are_the_frozen_analyze_contract() {
             "sql.analyze.invalid_row_pattern",
             "sql.analyze.invalid_pattern_recognition_function",
             "sql.analyze.invalid_processing_mode",
+            "sql.analyze.nested_aggregation",
+            "sql.analyze.invalid_navigation_nesting",
             "sql.analyze.invalid_label",
             "sql.analyze.nested_row_pattern_recognition",
             "sql.analyze.table_has_no_columns",

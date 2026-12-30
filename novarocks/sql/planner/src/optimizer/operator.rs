@@ -521,7 +521,7 @@ pub(crate) struct WindowOp {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RowPatternOp {
-    pub spec: crate::common::RowPatternSpec<ScalarId, SortKey>,
+    pub spec: crate::common::ScalarRowPattern,
     /// Input columns of the first matched row, then the measures.
     pub output_columns: Vec<OutputColumn>,
 }

@@ -140,6 +140,16 @@ const INVALID_PROCESSING_MODE: ErrorCodeDescriptor = ErrorCodeDescriptor {
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
+const NESTED_AGGREGATION: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.nested_aggregation"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const INVALID_NAVIGATION_NESTING: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_navigation_nesting"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
 const INVALID_LABEL: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.invalid_label"),
     phase: ErrorPhase::Analyze,
@@ -417,6 +427,8 @@ pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     INVALID_ROW_PATTERN,
     INVALID_PATTERN_RECOGNITION_FUNCTION,
     INVALID_PROCESSING_MODE,
+    NESTED_AGGREGATION,
+    INVALID_NAVIGATION_NESTING,
     INVALID_LABEL,
     NESTED_ROW_PATTERN_RECOGNITION,
     TABLE_HAS_NO_COLUMNS,
@@ -485,6 +497,8 @@ pub enum AnalyzeErrorKind {
     InvalidRowPattern,
     InvalidPatternRecognitionFunction,
     InvalidProcessingMode,
+    NestedAggregation,
+    InvalidNavigationNesting,
     InvalidLabel,
     NestedRowPatternRecognition,
     TableHasNoColumns,
@@ -565,6 +579,8 @@ impl AnalyzeErrorKind {
             Self::InvalidRowPattern => INVALID_ROW_PATTERN,
             Self::InvalidPatternRecognitionFunction => INVALID_PATTERN_RECOGNITION_FUNCTION,
             Self::InvalidProcessingMode => INVALID_PROCESSING_MODE,
+            Self::NestedAggregation => NESTED_AGGREGATION,
+            Self::InvalidNavigationNesting => INVALID_NAVIGATION_NESTING,
             Self::InvalidLabel => INVALID_LABEL,
             Self::NestedRowPatternRecognition => NESTED_ROW_PATTERN_RECOGNITION,
             Self::TableHasNoColumns => TABLE_HAS_NO_COLUMNS,

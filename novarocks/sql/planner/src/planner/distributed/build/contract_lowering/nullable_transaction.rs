@@ -509,7 +509,11 @@ impl ContractLoweringVisitor<'_> {
                     let actual = match (site, &node.kind) {
                         (
                             PhysicalCallSite::Aggregate { call, .. },
-                            NodeKind::Aggregate { calls, .. },
+                            NodeKind::Aggregate { calls, .. }
+                            | NodeKind::RowPattern(novarocks_physical_plan::RowPatternSpec {
+                                calls,
+                                ..
+                            }),
                         )
                         | (
                             PhysicalCallSite::TopNState { call, .. },

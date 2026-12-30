@@ -3168,7 +3168,7 @@ condition,
             lines.push(format_args!("{pad}  pattern={}", super::row_pattern::pattern_text(&spec.pattern, &spec.labels)));
             lines.push(format_args!("{pad}  {}", super::row_pattern::output_text(spec.output)));
             lines.push(format_args!("{pad}  {}", super::row_pattern::skip_text(&spec.skip, &spec.labels)));
-            for (kind, reads) in [("READ", &spec.reads), ("MEASURE", &spec.measures)] {
+            for (kind, reads) in [("ROW", &spec.rows), ("READ", &spec.reads), ("MEASURE", &spec.measures)] {
                 for read in reads {
                     lines.push(format_args!(
                         "{pad}  {kind} v{}={}",
@@ -3176,6 +3176,17 @@ condition,
                         super::row_pattern::ReadText(read, &spec.labels, read.source.input().map(|input| context.value_name(fragment_id, input)))
                     ));
                 }
+            }
+            for (call, fold) in spec.calls.iter().zip(&spec.folds) {
+                let arguments = joined(&call.arguments, ", ", |root: &RootOrdinal, formatter: &mut fmt::Formatter<'_>| {
+                    format_root(plan, fragment_id, fragment, node.id, *root).fmt(formatter)
+                });
+                let text = format!("{}({arguments})", call.binding.function.function_id.as_str());
+                lines.push(format_args!(
+                    "{pad}  AGGREGATE v{}={}",
+                    call.output.get(),
+                    super::row_pattern::FoldText(fold, &spec.labels, text)
+                ));
             }
             for (label, condition) in &spec.definitions {
                 lines.push(format_args!(

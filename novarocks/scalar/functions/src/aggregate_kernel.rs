@@ -150,6 +150,11 @@ pub trait PreparedAggregateKernel: Send + Sync + fmt::Debug + 'static {
         }
         self.create_state(control)
     }
+    /// A second state with the same rows, if one costs no more than its own
+    /// bytes. A caller must otherwise fold the rows again.
+    fn fork_state(&self, _state: &Self::State) -> Option<Self::State> {
+        None
+    }
     /// Borrow only actually selected values; never inspect unused batch rows
     /// or advance group state while preparing the input view.
     fn prepare_update<'batch>(

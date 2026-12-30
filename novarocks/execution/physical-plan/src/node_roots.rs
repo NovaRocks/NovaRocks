@@ -196,8 +196,9 @@ pub(crate) fn visit_node_roots(
             }
         }
         NodeKind::RowPattern(spec) => {
+            calls(&spec.calls, &mut add, work)?;
             for (_, root) in &spec.definitions {
-                add(*root, TruthOnly, Port(0), work)?;
+                add(*root, TruthOnly, Port(1), work)?;
             }
         }
         NodeKind::Values { rows } => {

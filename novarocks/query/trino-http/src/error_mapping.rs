@@ -173,6 +173,8 @@ enum Code {
     InvalidRowPattern,
     InvalidPatternRecognitionFunction,
     InvalidProcessingMode,
+    NestedAggregation,
+    InvalidNavigationNesting,
     InvalidLabel,
     NestedRowPatternRecognition,
     TableHasNoColumns,
@@ -310,6 +312,8 @@ impl Code {
                 (103, "INVALID_PATTERN_RECOGNITION_FUNCTION", "USER_ERROR")
             }
             InvalidProcessingMode => (97, "INVALID_PROCESSING_MODE", "USER_ERROR"),
+            NestedAggregation => (67, "NESTED_AGGREGATION", "USER_ERROR"),
+            InvalidNavigationNesting => (98, "INVALID_NAVIGATION_NESTING", "USER_ERROR"),
             InvalidLabel => (96, "INVALID_LABEL", "USER_ERROR"),
             NestedRowPatternRecognition => (100, "NESTED_ROW_PATTERN_RECOGNITION", "USER_ERROR"),
             TableHasNoColumns => (101, "TABLE_HAS_NO_COLUMNS", "USER_ERROR"),
@@ -1287,6 +1291,8 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.analyze.invalid_row_pattern" => InvalidRowPattern,
         "sql.analyze.invalid_pattern_recognition_function" => InvalidPatternRecognitionFunction,
         "sql.analyze.invalid_processing_mode" => InvalidProcessingMode,
+        "sql.analyze.nested_aggregation" => NestedAggregation,
+        "sql.analyze.invalid_navigation_nesting" => InvalidNavigationNesting,
         "sql.analyze.invalid_label" => InvalidLabel,
         "sql.analyze.nested_row_pattern_recognition" => NestedRowPatternRecognition,
         "sql.analyze.table_has_no_columns" => TableHasNoColumns,

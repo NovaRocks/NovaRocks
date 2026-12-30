@@ -229,7 +229,41 @@ MATCH_RECOGNIZE (
 - `WITH UNMATCHED ROWS` 还返回没有被任何匹配占用的行，它们的度量全部是 NULL。这时模式里不能写 `{- -}`。
 - 匹配重叠时，同一行会随每次匹配各返回一次。
 
-`PREV` 等导航函数、聚合、`RUNNING`、`FINAL` 和子查询返回 `NOT_SUPPORTED`。条件和度量里的列不能带表名。物化视图的定义不能使用 `MATCH_RECOGNIZE`。
+条件和度量还可以读匹配中指定的行，或对它们聚合。下面在每一行显示前一行的值、到当前行为止的合计，以及整个匹配的合计。
+
+```sql
+SELECT seq, prev_v, subtotal, total
+FROM (VALUES (1,10), (2,20), (3,30)) AS t(seq, v)
+MATCH_RECOGNIZE (
+    ORDER BY seq
+    MEASURES PREV(v) AS prev_v, RUNNING sum(v) AS subtotal, FINAL sum(v) AS total
+    ALL ROWS PER MATCH
+    PATTERN (A B+)
+    DEFINE B AS v > PREV(v)
+);
+```
+
+| seq | prev_v | subtotal | total |
+|---:|---:|---:|---:|
+| 1 | NULL | 10 | 60 |
+| 2 | 10 | 30 | 60 |
+| 3 | 20 | 60 | 60 |
+
+| 写法 | 读哪一行 |
+|---|---|
+| `FIRST(A.v)`、`FIRST(A.v, n)` | 最早归给 A 的行，或再往后数 n 个 A |
+| `LAST(A.v)`、`LAST(A.v, n)` | 最近归给 A 的行，或再往前数 n 个 A |
+| `PREV(v)`、`PREV(v, n)` | 当前行之前第 1 或第 n 行，可以在匹配之外，但不出分区 |
+| `NEXT(v)`、`NEXT(v, n)` | 当前行之后第 1 或第 n 行，范围同上 |
+| `PREV(FIRST(A.v))` | 先选出 A 的行，再从那里移动 |
+
+- 偏移只能是非负整数字面量。选不到行时结果是 NULL。
+- `RUNNING` 看匹配开头到当前行，是默认写法。`FINAL` 看整个匹配，只能写在度量里。两者只能修饰 `FIRST`、`LAST` 和聚合。
+- `sum(A.v)` 只取归给 A 的行，不带变量则取全部行，`count(A.*)` 数归给 A 的行。条件里的聚合包含正在判断的这一行。
+- 一个导航或聚合的参数只能用同一个变量。聚合和导航不能互相嵌套，聚合也不能带 `DISTINCT`、`ORDER BY` 或 `FILTER`。
+- 可以使用不引用外层列的子查询，它按输入行计算。`IN (SELECT ...)` 的左侧不能出现导航、带变量的列、`CLASSIFIER` 或 `MATCH_NUMBER`。
+
+条件和度量里不能使用 `TRY` 和 lambda，列不能带表名。物化视图的定义不能使用 `MATCH_RECOGNIZE`。窗口的 `OVER (... PATTERN ...)` 写法返回 `NOT_SUPPORTED`。
 
 ## 让分组键跟随输出列
 

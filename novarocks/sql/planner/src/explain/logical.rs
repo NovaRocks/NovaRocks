@@ -387,6 +387,12 @@ impl fmt::Display for Header<'_> {
                     write!(out, "{} AS ", spec.labels[label.index()])?;
                     expression(out, condition, self.2)?;
                 }
+                for (index, (call, _)) in spec.aggregates.iter().enumerate() {
+                    out.write_str(if index == 0 { " AGGREGATE " } else { ", " })?;
+                    write!(out, "{}(", call.name)?;
+                    expressions(out, call.source.arguments(), ", ", self.2)?;
+                    out.write_char(')')?;
+                }
                 Ok(())
             }
             LogicalPlanKind::Window(node) => {

@@ -277,6 +277,9 @@ impl PreparedAggregateKernel for SumKernel {
     fn retained_bytes(&self, _: &SumState) -> usize {
         0
     }
+    fn fork_state(&self, state: &SumState) -> Option<SumState> {
+        Some(*state)
+    }
     fn create_state(
         &self,
         control: &dyn KernelEvaluationControl,

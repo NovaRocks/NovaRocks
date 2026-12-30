@@ -439,7 +439,7 @@ fn row_pattern_statistics(
     child.output_row_count /= rows_per_match;
     child.grounded_rows = child.grounded_rows.map(|rows| rows / rows_per_match);
     child.row_count_confidence = Confidence::Estimated;
-    let measures = pattern.output_columns.len() - pattern.spec.measures.len();
+    let measures = pattern.output_columns.len() - pattern.spec.measure_columns().count();
     child.append_outputs(&pattern.output_columns[measures..]);
     child
 }

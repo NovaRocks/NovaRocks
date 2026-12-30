@@ -227,6 +227,11 @@ pub(crate) fn validate<E>(
                 }
             }
             ProgramNodeKind::RowPattern { spec, .. } => {
+                for call in &spec.calls {
+                    for argument in &call.call.inputs {
+                        validation.root(*argument, Input::Layout(&spec.rows_layout))?;
+                    }
+                }
                 for (_, condition) in &spec.definitions {
                     validation.root(*condition, Input::Layout(&spec.reads_layout))?;
                 }

@@ -110,10 +110,6 @@ fn values_inputs_expose_the_nested_pattern_and_set_operation_gates() {
             "VALUES 1 UNION CORRESPONDING BY (x) VALUES 2",
             "CORRESPONDING set operations are not supported",
         ),
-        (
-            "SELECT * FROM (VALUES 1) AS facts(x) MATCH_RECOGNIZE (MEASURES first(A.x) AS y PATTERN (A) DEFINE A AS TRUE)",
-            "FIRST function in pattern recognition context is not yet supported",
-        ),
     ] {
         let query = parse_query(source).unwrap_or_else(|error| panic!("{source}: {error:?}"));
         let (error, _) = assert_unsupported(query, source);
