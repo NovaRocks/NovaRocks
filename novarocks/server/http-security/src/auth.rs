@@ -422,12 +422,26 @@ impl RoleAuthentication {
         jwt.refresh_status().expect("completed remote key refresh")
     }
 
-    pub fn oauth2_routes(&self, access: novarocks_http_access::HttpAccess) -> axum::Router {
+    pub fn oauth2_routes(&self, access: novarocks_http_access::HttpAccess, ui: Option<crate::OAuth2CookieIssuer>) -> axum::Router {
         self.login
             .as_ref()
-            .map_or_else(axum::Router::new, |login| login.routes(access))
+            .map_or_else(axum::Router::new, |login| login.routes(access, self.config.methods.contains(&Method::OAuth2), ui))
+    }
+
+    pub fn oauth2_ui_login(&self, origin: &novarocks_http_access::PublicOrigin) -> Option<axum::response::Response> {
+        self.login.as_ref()?.ui_login(origin)
+    }
+
+    pub async fn oauth2_ui_access(&self, token: &str) -> Option<crate::OAuth2UiAccess> {
+        Some(self.login.as_ref()?.ui_access(token).await)
+    }
+
+    pub fn oauth2_ui_logout(&self, origin: &novarocks_http_access::PublicOrigin, id: Option<&str>) -> Option<http::HeaderValue> {
+        self.login.as_ref()?.ui_logout(origin, id)
+
     }
     pub fn login_timer(&self) -> Option<impl Future<Output = ()> + Send + 'static + use<>> {
+        if !self.config.methods.contains(&Method::OAuth2) { return None; }
         let login = self.login.clone()?;
         Some(async move { login.run().await })
     }
@@ -656,7 +670,7 @@ impl Authenticator for RoleAuthentication {
             .authenticate_methods(headers, origin.secure, purpose, &mut renewal)
             .await;
         if let Err(Error::Unauthorized(mut challenges)) = result {
-            if let Some(login) = &self.login {
+            if self.config.methods.contains(&Method::OAuth2) && let Some(login) = &self.login {
                 let hint = self
                     .config
                     .oauth2

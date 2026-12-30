@@ -30,6 +30,13 @@ struct TokenResponse {
     expires_in: Option<Value>,
 }
 
+/// Only the authorization response can supply the UI's logout hint.
+/// The ID token never enters the serialized grant.
+pub(super) struct Authorization {
+    pub grant: Grant,
+    pub id: Option<String>,
+}
+
 fn component(value: &str) -> String {
     Serializer::new(String::new())
         .append_key_only(value)
@@ -100,7 +107,7 @@ impl Provider {
         code: &str,
         callback: &str,
         nonce: Option<&str>,
-    ) -> Option<Grant> {
+    ) -> Option<Authorization> {
         let form = Serializer::new(String::new())
             .append_pair("grant_type", "authorization_code")
             .append_pair("code", code)
@@ -118,14 +125,14 @@ impl Provider {
             .append_pair("refresh_token", refresh)
             .append_pair("scope", &self.settings.scopes.join(" "))
             .finish();
-        let mut grant = self.exchange(form, None).await?;
+        let mut grant = self.exchange(form, None).await?.grant;
         if grant.refresh.is_none() {
             grant.refresh = Some(refresh.to_owned());
         }
         Ok(grant)
     }
 
-    async fn exchange(&self, form: String, nonce: Option<&str>) -> Result<Grant, ExchangeFailure> {
+    async fn exchange(&self, form: String, nonce: Option<&str>) -> Result<Authorization, ExchangeFailure> {
         use ExchangeFailure::{Rejected, Unavailable};
         let endpoints = self.active.get().ok_or(Unavailable)?;
         let settings = &self.settings;
@@ -164,7 +171,7 @@ impl Provider {
         endpoints: &Endpoints,
         response: TokenResponse,
         nonce: Option<&str>,
-    ) -> Option<Grant> {
+    ) -> Option<Authorization> {
         let settings = &self.settings;
         let now = SystemTime::now();
         let access = response.access_token;
@@ -188,10 +195,12 @@ impl Provider {
         }
         let claims = self.access_claims(&access).await?;
         let expires = expiration(response.expires_in.as_ref(), &claims, now)?;
-        Some(Grant {
+        Some(Authorization {
+            id: if self.oidc() { response.id_token } else { None },
+            grant: Grant {
             access,
             expires,
-            refresh: response.refresh_token.filter(|t| !t.is_empty()),
+            refresh: response.refresh_token.filter(|t| !t.is_empty()), },
         })
     }
 }

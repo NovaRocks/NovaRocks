@@ -36,7 +36,7 @@ async fn login(mut s: OAuth2Settings) -> (Arc<BrowserLogin>, Router) {
     provider.initialize("test-version").await.unwrap();
     let login = Arc::new(BrowserLogin::new(provider));
     let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Accept);
-    let router = access.finish(login.routes(access));
+    let router = access.finish(login.routes(access, true, None));
     (login, router)
 }
 
