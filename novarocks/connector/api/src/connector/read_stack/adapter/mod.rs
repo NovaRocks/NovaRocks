@@ -496,6 +496,10 @@ pub trait TypedConnectorSplitSource<P: TypedConnectorReadRuntime>: Send {
     fn initial_dynamic_filter_wait_request(&self) -> std::time::Duration {
         std::time::Duration::ZERO
     }
+    /// Applied only when the coordinator has no explicit override.
+    fn default_initial_wait_cap(&self) -> Option<std::time::Duration> {
+        Some(std::time::Duration::from_secs(1))
+    }
 
     fn next_batch(
         &mut self,
@@ -1494,6 +1498,9 @@ impl<P: TypedConnectorReadRuntime> ConnectorSplitSource for AdapterSplitSource<P
 
     fn initial_dynamic_filter_wait_request(&self) -> std::time::Duration {
         self.source.initial_dynamic_filter_wait_request()
+    }
+    fn default_initial_wait_cap(&self) -> Option<std::time::Duration> {
+        self.source.default_initial_wait_cap()
     }
 
     fn next_batch(

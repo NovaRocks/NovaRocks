@@ -418,7 +418,7 @@ enum PlanningCpuInput {
     LogicalEstimates {
         bound: Box<novarocks_sql::compiler::SqlBoundQuery>,
         binding: novarocks_sql::binding::SqlTableBindingId,
-        summary: novarocks_connector_types::TableStatisticsSummary,
+        summary: novarocks_sql::compiler::SqlEstimateInput,
     },
 }
 
@@ -1520,7 +1520,7 @@ impl CoordinatorPlanningCpuSource {
         &self,
         bound: novarocks_sql::compiler::SqlBoundQuery,
         binding: novarocks_sql::binding::SqlTableBindingId,
-        summary: novarocks_connector_types::TableStatisticsSummary,
+        summary: novarocks_sql::compiler::SqlEstimateInput,
     ) -> Result<
         Result<novarocks_sql::compiler::SqlOutputEstimates, SqlCompileError>,
         StatementBackendHealthFailure,

@@ -254,7 +254,7 @@ struct CoordinatorExecutionRuntimeOwner {
 #[derive(Clone, Copy)]
 struct CoordinatorQueryRuntimeConfig {
     task_update_retry_policy: TaskUpdateRetryPolicy,
-    split_initial_wait_cap: Duration,
+    split_initial_wait_cap: Option<Duration>,
 }
 
 impl CoordinatorExecutionRuntimeOwner {
@@ -640,7 +640,6 @@ pub struct CoordinatorApplicationHost {
 
 /// Matches the historical `[runtime] optimizer_query_mem_limit_bytes` default.
 const DEFAULT_OPTIMIZER_QUERY_MEM_LIMIT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-const DEFAULT_CONNECTOR_SPLIT_INITIAL_DYNAMIC_FILTER_WAIT_CAP: Duration = Duration::from_secs(1);
 
 /// Query-control timeouts frozen from `[runtime]` at startup.
 ///
@@ -751,7 +750,7 @@ pub struct CoordinatorExecutionConfig {
     transport_budget: CoordinatorTaskTransportBudget,
     /// Connector split enumeration's bounded, server-owned initial feedback
     /// wait. This is frozen at startup and deliberately has no SQL override.
-    connector_split_initial_dynamic_filter_wait_cap: Duration,
+    connector_split_initial_dynamic_filter_wait_cap: Option<Duration>,
     catalog_materialization: CatalogMaterializationConfig,
     catalog_prune: CatalogPruneConfig,
     /// The deployment's catalog desired-state authority, selected and validated
@@ -805,8 +804,7 @@ impl CoordinatorExecutionConfig {
             task_update_retry_policy: TaskUpdateRetryPolicy::default(),
             transport_budget: CoordinatorTaskTransportBudget::DEFAULT,
             logical_runtime,
-            connector_split_initial_dynamic_filter_wait_cap:
-                DEFAULT_CONNECTOR_SPLIT_INITIAL_DYNAMIC_FILTER_WAIT_CAP,
+            connector_split_initial_dynamic_filter_wait_cap: None,
             catalog_materialization: CatalogMaterializationConfig::default(),
             catalog_prune: CatalogPruneConfig::try_new(
                 Duration::from_secs(30),
@@ -915,7 +913,10 @@ impl CoordinatorExecutionConfig {
         self
     }
 
-    pub fn with_connector_split_initial_dynamic_filter_wait_cap(mut self, cap: Duration) -> Self {
+    pub fn with_connector_split_initial_dynamic_filter_wait_cap(
+        mut self,
+        cap: Option<Duration>,
+    ) -> Self {
         self.connector_split_initial_dynamic_filter_wait_cap = cap;
         self
     }

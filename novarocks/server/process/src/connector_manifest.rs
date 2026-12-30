@@ -753,7 +753,18 @@ mod tests {
             ConnectorSessionDefault::Public,
             ConnectorSessionDefaultValue::{Enum, Integer},
         };
-        let mysql_defaults = BTreeMap::from([
+        let mut mysql_defaults = novarocks_mysql::config::Config::parse(
+            &BTreeMap::from([
+                ("connection-user".into(), "reader".into()),
+                ("connection-password".into(), "test".into()),
+                ("connection-url".into(), "jdbc:mysql://localhost/".into()),
+            ]),
+            |_| unreachable!(),
+        )
+        .unwrap()
+        .pushdown
+        .defaults();
+        mysql_defaults.extend([
             ("decimal_mapping", Public(Enum("MAP_TO_NUMBER"))),
             ("decimal_default_scale", Public(Integer(0))),
             ("decimal_rounding_mode", Public(Enum("UNNECESSARY"))),
@@ -762,7 +773,32 @@ mod tests {
         let mysql = registry
             .bind_catalog_with_defaults("shop", identity("shop", "mysql"), &mysql_defaults)
             .unwrap();
-        assert_eq!(mysql.declarations().count(), 4);
+        assert_eq!(mysql.declarations().count(), 14);
+        assert!(
+            mysql
+                .prepare_header("shop", "join_pushdown_enabled", "false")
+                .is_ok()
+        );
+        assert!(
+            mysql
+                .prepare_header("shop", "join_pushdown_strategy", "unknown")
+                .is_err()
+        );
+        assert!(
+            mysql
+                .prepare_header("shop", "domain_compaction_threshold", "0")
+                .is_err()
+        );
+        assert!(
+            mysql
+                .prepare_header("shop", "dynamic_filtering_wait_timeout", "1s")
+                .is_ok()
+        );
+        assert!(
+            mysql
+                .prepare_header("shop", "join_pushdown_automatic_max_table_size", "12MB")
+                .is_ok()
+        );
         assert!(
             mysql
                 .prepare_header("shop", "decimal_mapping", "strict")
@@ -1239,11 +1275,14 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
         Vec<novarocks_query::sql::session::registry::PropertyDeclaration>,
         novarocks_query::sql::session::registry::SessionPropertyError,
     > {
+        use novarocks_connector_api::connector::ConnectorSessionDefaultValue as D;
         use novarocks_connector_api::connector::{
             ConnectorSessionDefault::Public,
             ConnectorSessionDefaultValue::{Enum, Integer},
         };
-        use novarocks_mysql::config::{DECIMALS, ROUNDING, UNSUPPORTED, enum_value};
+        use novarocks_mysql::config::{
+            DECIMALS, MAX_SIZE, Pushdown, RATIO, ROUNDING, STRATEGIES, UNSUPPORTED, enum_value,
+        };
         use novarocks_query::sql::session::registry::{
             PropertyDeclaration, SessionPropertyDefaultSource as Source, SessionPropertyError,
             SessionPropertyType as T, SessionPropertyValue as V,
@@ -1252,7 +1291,128 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
             detail: "Invalid MySQL catalog session defaults",
         };
         let mut declarations = Vec::new();
+        for (name, key, description) in [
+            (
+                "complex_expression_pushdown",
+                "complex-expression-pushdown.enabled",
+                "Push complex predicates",
+            ),
+            (
+                "aggregation_pushdown_enabled",
+                "aggregation-pushdown.enabled",
+                "Push complete aggregations",
+            ),
+            (
+                "topn_pushdown_enabled",
+                "topn-pushdown.enabled",
+                "Push ordered limits",
+            ),
+            (
+                "join_pushdown_enabled",
+                "join-pushdown.enabled",
+                "Push same-catalog joins",
+            ),
+            (
+                "dynamic_filtering_enabled",
+                "dynamic-filtering.enabled",
+                "Apply dynamic filters",
+            ),
+        ] {
+            let Some(Public(D::Boolean(default))) = defaults.get(name) else {
+                return Err(invalid());
+            };
+            declarations.push(
+                PropertyDeclaration::catalog(
+                    name,
+                    T::Boolean,
+                    Some(V::Boolean(*default)),
+                    description,
+                    false,
+                    |_| Ok(()),
+                )?
+                .with_default_source(Source::Deployment(key)),
+            );
+        }
+        let Some(Public(D::Integer(threshold))) = defaults.get("domain_compaction_threshold")
+        else {
+            return Err(invalid());
+        };
+        declarations.push(
+            PropertyDeclaration::catalog(
+                "domain_compaction_threshold",
+                T::Integer,
+                Some(V::Integer(*threshold)),
+                "Compact larger value sets",
+                false,
+                |v| match v {
+                    V::Integer(1..) => Ok(()),
+                    _ => Err("Expected a positive threshold".into()),
+                },
+            )?
+            .with_default_source(Source::Deployment("domain-compaction-threshold")),
+        );
+        let Some(Public(D::Duration(wait))) = defaults.get("dynamic_filtering_wait_timeout") else {
+            return Err(invalid());
+        };
+        declarations.push(
+            PropertyDeclaration::catalog(
+                "dynamic_filtering_wait_timeout",
+                T::Varchar,
+                Some(V::Varchar(wait.to_string())),
+                "Initial dynamic filter wait",
+                false,
+                |v| match v {
+                    V::Varchar(s) if Pushdown::duration(s).is_some() => Ok(()),
+                    _ => Err("Expected a valid duration".into()),
+                },
+            )?
+            .with_default_source(Source::Deployment("dynamic-filtering.wait-timeout")),
+        );
+        let ratio = "join_pushdown_automatic_max_join_to_tables_ratio";
+        let Some(Public(D::DoubleBits(bits))) = defaults.get(ratio) else {
+            return Err(invalid());
+        };
+        declarations.push(
+            PropertyDeclaration::catalog(
+                ratio,
+                T::Double,
+                Some(V::Double(f64::from_bits(*bits))),
+                "Exclusive output to input size ratio",
+                false,
+                |v| match v {
+                    V::Double(v) if v.is_finite() => Ok(()),
+                    _ => Err("Expected a finite ratio".into()),
+                },
+            )?
+            .with_default_source(Source::Deployment(RATIO)),
+        );
+        let max_size = "join_pushdown_automatic_max_table_size";
+        let size = match defaults.get(max_size) {
+            Some(Public(D::DataSize(n))) => Some(V::Varchar(format!("{n}B"))),
+            None => None,
+            _ => return Err(invalid()),
+        };
+        declarations.push(
+            PropertyDeclaration::catalog(
+                max_size,
+                T::Varchar,
+                size,
+                "Maximum automatic join input size",
+                false,
+                |v| match v {
+                    V::Varchar(s) if novarocks_config_value::parse_data_size(s).is_ok() => Ok(()),
+                    _ => Err("Expected a valid data size".into()),
+                },
+            )?
+            .with_default_source(Source::Deployment(MAX_SIZE)),
+        );
         for (name, key, choices, description) in [
+            (
+                "join_pushdown_strategy",
+                "join-pushdown.strategy",
+                STRATEGIES,
+                "Automatic or eager join pushdown",
+            ),
             (
                 "decimal_mapping",
                 "decimal-mapping",

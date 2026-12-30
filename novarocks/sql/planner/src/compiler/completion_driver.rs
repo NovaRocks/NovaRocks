@@ -1349,6 +1349,14 @@ fn collect_connector_needs_with_next(
                 .with_split_samples(source.system_samples());
                 let mut need = need;
                 need.selected_relation = source.selected_relation;
+                need.remote_operations = source.remote_operations.clone();
+                need.estimate_origin = if let Some(derived) = &source.derived_estimate {
+                    derived.origin
+                } else if source.estimate.is_some() {
+                    novarocks_connector_types::relation::EstimateOrigin::Statement
+                } else {
+                    Default::default()
+                };
                 needs.push(need);
                 crate::planner::physical::PhysicalPlanKind::Scan(
                     scan.finalize_connector_read_occurrence(occurrence)

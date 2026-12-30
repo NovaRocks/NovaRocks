@@ -121,7 +121,7 @@ pub(crate) struct CoordinatorBackendLogicalExecutionRuntime {
     dispatcher: DispatchExecutor,
     transport_budget: TransportBudget,
     task_update_retry_policy: TaskUpdateRetryPolicy,
-    split_initial_wait_cap: Duration,
+    split_initial_wait_cap: Option<Duration>,
     lifecycle_diagnostics:
         Arc<novarocks_query::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics>,
 }
@@ -177,7 +177,7 @@ impl CoordinatorBackendLogicalExecutionRuntime {
         attempt_runtime: Arc<crate::coordination::install::Process>,
         dispatcher: DispatchExecutor,
         task_update_retry_policy: TaskUpdateRetryPolicy,
-        split_initial_wait_cap: Duration,
+        split_initial_wait_cap: Option<Duration>,
         lifecycle_diagnostics: Arc<
             novarocks_query::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics,
         >,

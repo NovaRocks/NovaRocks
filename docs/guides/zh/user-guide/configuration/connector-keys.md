@@ -533,6 +533,72 @@ Parquet 读取块大小设置。与分区、文件和网络请求大小分别观
 
 `FILE` 模式必填。指定本机的 properties 凭据文件，确保每个角色进程可读。
 
+### `aggregation-pushdown.enabled`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `true`。只有整层分组和聚合都能精确表达时才交给 MySQL。
+
+### `complex-expression-pushdown.enabled`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `true`。允许翻译复合条件和 LIKE 等表达式。字符比较仍需本地复查。
+
+### `domain-compaction-threshold`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+正整数，默认 `256`。超过阈值的离散值可压成范围，无法保证覆盖所有匹配值时放弃该条件。
+
+### `dynamic-filtering.enabled`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `true`。允许用取首批时已知的连接键缩小远端读取。
+
+### `dynamic-filtering.wait-timeout`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+非负时长，默认 `20s`。仅在存在可用目标时等待首批。显式设置的 [FE 上限](runtime-keys.md#novarocksruntimeconnector-split-initial-dynamic-filter-wait-cap-ms) 仍生效。
+
+### `experimental.join-pushdown.automatic.max-join-to-tables-ratio`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `1.25`。自动模式要求估计结果字节数严格小于两侧输入字节之和乘以该值。
+
+### `experimental.join-pushdown.automatic.max-table-size`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+自动模式对任一侧输入估计大小的上限，默认不设，例如 `64MB`。
+
+### `join-pushdown.enabled`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `true`。只允许合并同一目录版本及相同有效会话下可精确执行的连接。
+
+### `join-pushdown.strategy`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `AUTOMATIC`，按估计的传输量判断收益。选 `EAGER` 时跳过收益判断。
+
+### `statistics.enabled`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `true`。按需读取表行数、索引基数和可用的直方图，关闭后不向 MySQL 查询估计。
+
+### `topn-pushdown.enabled`
+
+<!-- doc:config novarocks/catalog/*.properties -->
+
+默认 `true`。允许远端筛选有序的前 N 行，最终顺序仍由引擎保证。
+
 ### `mysql.connection-timeout`
 
 <!-- doc:config novarocks/catalog/*.properties -->

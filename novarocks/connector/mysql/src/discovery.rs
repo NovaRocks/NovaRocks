@@ -74,6 +74,7 @@ pub(crate) struct Binding {
     pub(crate) remote: (String, String),
     pub(crate) columns: Vec<BoundColumn>,
     pub(crate) row_count: Arc<str>,
+    pub(crate) pushdown: novarocks_connector_types::RelationPushdown,
 }
 impl Binding {
     fn discover(
@@ -139,7 +140,8 @@ impl Binding {
         let header = ConnectorTableMetadataHeader {
             identity: self.identity.clone(),
             planning_facts: ConnectorTablePlanningFacts::empty()
-                .with_row_count_column(self.row_count.clone()),
+                .with_row_count_column(self.row_count.clone())
+                .with_relation_pushdown(self.pushdown),
             definition_facts: ConnectorTableDefinitionFacts::empty(),
             version: None,
             statistics_data_version: None,
@@ -191,6 +193,12 @@ impl Catalog {
             row_count.push('_');
         }
         Ok(Binding {
+            pushdown: self
+                .config
+                .pushdown
+                .effective(lookup.session.as_ref())
+                .map_err(|_| invalid())?
+                .capability(),
             row_count: row_count.into(),
             key: self.key.clone(),
             identity: r.table.clone(),
@@ -200,6 +208,35 @@ impl Catalog {
     }
 }
 impl ConnectorMetadata for Catalog {
+    fn statement_estimate_profile(&self) -> Result<Option<ConnectorMetadataMaintenanceIoProfile>> {
+        ConnectorMetadataMaintenanceIoProfile::from_geometry(
+            crate::read_io_geometry()?,
+            vec![novarocks_resource_api::SharedDependency::LocalHost],
+        )
+        .map(Some)
+    }
+    fn statement_estimate<'a>(
+        &'a self,
+        table: &'a ConnectorTableMetadata,
+        context: &'a ConnectorRequestContext,
+    ) -> BoxFuture<'a, Result<Option<novarocks_connector_types::StatementEstimate>>> {
+        Box::pin(async move {
+            if !self.config.pushdown.statistics {
+                return Ok(None);
+            }
+            let facts = table.source_read_facts().ok_or_else(invalid)?;
+            facts.validate_owner(&self.key)?;
+            let source = facts.value::<Binding>(self.key.catalog_name.as_str())?;
+            if source.columns.first().is_some_and(|c| c.original.is_view) {
+                return Ok(None);
+            }
+            self.operation(context)
+                .await?
+                .estimates(source)
+                .await
+                .map(Some)
+        })
+    }
     fn connector_metadata_cpu_author(
         &self,
     ) -> Option<(LocalConnectorBindingKey, std::any::TypeId)> {

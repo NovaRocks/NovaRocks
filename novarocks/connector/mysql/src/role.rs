@@ -146,6 +146,7 @@ impl ConnectorCatalogControlFactory for Factory {
             let runtime = ConnectorControlRuntimeId::from_bytes(uuid::Uuid::now_v7().into_bytes());
             let descriptor = descriptor(properties_ref.handle());
             let types = config.types;
+            let mut defaults = config.pushdown.defaults();
             let catalog = Arc::new(Catalog::new(
                 LocalConnectorBindingKey {
                     catalog_name: descriptor.catalog_name.clone(),
@@ -169,6 +170,12 @@ impl ConnectorCatalogControlFactory for Factory {
                 Some(Arc::new(Planning(adapter.clone()))),
                 Arc::new(Codec((*adapter).clone())),
             );
+            defaults.extend([
+                ("decimal_mapping", Public(Enum(types.decimals))),
+                ("decimal_default_scale", Public(Integer(types.scale.into()))),
+                ("decimal_rounding_mode", Public(Enum(types.rounding))),
+                ("unsupported_type_handling", Public(Enum(types.unsupported))),
+            ]);
             let control = ConnectorControlBinding::try_new(
                 descriptor,
                 incarnation,
@@ -178,12 +185,7 @@ impl ConnectorCatalogControlFactory for Factory {
                 catalog,
                 None,
             )?
-            .with_session_defaults(BTreeMap::from([
-                ("decimal_mapping", Public(Enum(types.decimals))),
-                ("decimal_default_scale", Public(Integer(types.scale.into()))),
-                ("decimal_rounding_mode", Public(Enum(types.rounding))),
-                ("unsupported_type_handling", Public(Enum(types.unsupported))),
-            ]))
+            .with_session_defaults(defaults)
             .with_catalog_properties(properties_ref.clone())?;
             ConnectorControlRoleBinding::try_new(
                 Arc::new(novarocks_access_control_rules::AllowAll),

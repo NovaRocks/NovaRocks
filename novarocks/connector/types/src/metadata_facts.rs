@@ -382,9 +382,28 @@ pub enum RelationPushdown {
     Automatic,
 }
 
+/// The ratio is observed directly, independently of an estimated row count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StatementColumnEstimate {
+    pub distinct: Option<u64>,
+    null_fraction: Option<u64>,
+}
+impl StatementColumnEstimate {
+    pub fn new(distinct: Option<u64>, null_fraction: Option<f64>) -> Self {
+        Self {
+            distinct,
+            null_fraction: null_fraction.map(f64::to_bits),
+        }
+    }
+    pub fn null_fraction(self) -> Option<f64> {
+        self.null_fraction.map(f64::from_bits)
+    }
+}
+
 /// Cost hints for one statement. They never authorize a versioned read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatementEstimate {
+    pub columns: std::collections::BTreeMap<String, StatementColumnEstimate>,
     pub rows: Option<u64>,
     pub bytes: Option<u64>,
     pub column_bytes: std::collections::BTreeMap<String, u64>,

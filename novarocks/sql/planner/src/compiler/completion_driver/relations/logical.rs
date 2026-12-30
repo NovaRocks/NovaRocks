@@ -86,14 +86,28 @@ impl Batch {
         )?;
         work.finish()?;
         let estimate = if let Some(s) = &source.estimate {
+            let column_bytes = columns
+                .iter()
+                .map(|c| {
+                    let width =
+                        optimizer::statistics::fixed_payload_width(c.engine_type().data_type());
+                    match (s.rows, width) {
+                        (Some(rows), Some(width)) => rows.checked_mul(width as u64 + 1),
+                        _ => s.column_bytes.get(c.name()).copied(),
+                    }
+                })
+                .collect::<Vec<_>>();
             RelationEstimate {
+                columns: columns
+                    .iter()
+                    .map(|c| s.columns.get(c.name()).copied().unwrap_or_default())
+                    .collect(),
                 origin: EstimateOrigin::Statement,
                 rows: s.rows,
-                bytes: s.bytes,
-                column_bytes: columns
+                bytes: column_bytes
                     .iter()
-                    .map(|c| s.column_bytes.get(c.name()).copied())
-                    .collect(),
+                    .try_fold(0u64, |total, n| total.checked_add((*n)?)),
+                column_bytes,
             }
         } else if let Some(key) = scan.stats_ref
             && let Some(s) = stats.get(key)
@@ -115,6 +129,7 @@ impl Batch {
                 })
                 .collect::<Vec<_>>();
             RelationEstimate {
+                columns: vec![],
                 origin: EstimateOrigin::Versioned,
                 rows: Some(*rows),
                 bytes: column_bytes
@@ -163,6 +178,7 @@ impl Batch {
         input: &Candidate,
         ids: &[ScalarId],
         arena: &ScalarArena,
+        estimate: RelationEstimate,
     ) -> ResultOf<Option<Candidate>> {
         let scope = Scope {
             arena,
@@ -197,7 +213,7 @@ impl Batch {
             RelationOperation::Filter(items),
             input.outputs.clone(),
             residual,
-            Default::default(),
+            estimate,
         )?;
         Ok(proposed.filter(|_| complete))
     }
@@ -218,7 +234,18 @@ impl Batch {
             return if scan.predicates.is_empty() {
                 Ok(Some(candidate))
             } else {
-                self.filter(path, &candidate, &scan.predicates, arena)
+                let estimate = if candidate.source().estimate.is_some() {
+                    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
+                        control,
+                        novarocks_scalar_types::CompilePhase::ConnectorValidation,
+                    )?;
+                    let stats = optimizer::stats::derive_scan(scan, arena, &plan.stats, &mut work)?;
+                    work.finish()?;
+                    physical::derived(&stats, &candidate.outputs)
+                } else {
+                    RelationEstimate::default()
+                };
+                self.filter(path, &candidate, &scan.predicates, arena, estimate)
             };
         }
         let mut children = Vec::new();
@@ -255,7 +282,15 @@ impl Batch {
                 (op, input.outputs.clone())
             }
             _ if matches!(node.children[0].op, Op::LogicalSort(_)) => return Ok(None),
-            Op::LogicalFilter(f) => return self.filter(path, input, &[f.predicate], arena),
+            Op::LogicalFilter(f) => {
+                return self.filter(
+                    path,
+                    input,
+                    &[f.predicate],
+                    arena,
+                    RelationEstimate::default(),
+                );
+            }
             Op::LogicalProject(p) => {
                 let outputs = p
                     .items

@@ -20,3 +20,45 @@ customer_code
 customer_code
 7
 9
+
+-- query 12
+-- types	decimal(38, 0)	bigint
+amount	n
+12	2
+
+-- query 13
+-- types	decimal(38, 0)	bigint
+amount	n
+12	2
+
+-- query 14
+-- types	bigint
+n
+4
+
+-- query 15
+-- types	bigint
+n
+4
+
+-- query 17
+-- types	decimal(38, 2)	bigint
+amount	n
+12.00	1
+12.01	1
+
+-- query 18
+-- types	decimal(38, 2)	bigint
+amount	n
+12.00	1
+12.01	1
+
+-- query 19
+-- types	bigint
+n
+2
+
+-- query 20
+-- types	bigint
+n
+2

@@ -706,9 +706,11 @@ pub(crate) fn compose_coordinator_role_config(
     )
     .map_err(|error| anyhow::anyhow!("construct catalog prune configuration: {error}"))?
     .with_optimizer_query_mem_limit_bytes(runtime_config.optimizer_query_mem_limit_bytes)
-    .with_connector_split_initial_dynamic_filter_wait_cap(Duration::from_millis(
-        runtime_config.connector_split_initial_dynamic_filter_wait_cap_ms,
-    ))
+    .with_connector_split_initial_dynamic_filter_wait_cap(
+        runtime_config
+            .connector_split_initial_dynamic_filter_wait_cap_ms
+            .map(Duration::from_millis),
+    )
     .with_catalog_materialization_config(
         novarocks_catalog::CatalogMaterializationConfig::try_new(
             Duration::from_millis(runtime_config.catalog_materialization_attempt_timeout_ms),

@@ -27,7 +27,7 @@ use novarocks_catalog::{
     query_materializer::connector_query_binding_from_materialization,
 };
 use novarocks_connector_api::connector::{
-    ConnectorControlPlanningPin, ConnectorRequestContext, StatisticsSummaryReadResult,
+    ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableMetadata,
 };
 use novarocks_query::read_catalog::LogicalCatalog;
 use novarocks_query::{
@@ -47,6 +47,39 @@ use novarocks_sql::compiler::{
 };
 use novarocks_sql_parser::{ast, build};
 use std::sync::Arc;
+
+use novarocks_sql::compiler::{SqlColumnEstimates, SqlEstimateInput, SqlOutputEstimates};
+pub(super) struct Observation {
+    pub metadata: ConnectorTableMetadata,
+    pub input: SqlEstimateInput,
+}
+
+pub(super) fn display(input: SqlEstimateInput) -> DisplayStatistics {
+    match input {
+        SqlEstimateInput::Stored(s) => DisplayStatistics::Stored(s),
+        SqlEstimateInput::Live { names, estimate } => DisplayStatistics::Live(SqlOutputEstimates {
+            row_count: estimate.rows.map(|n| n as f64),
+            columns: names
+                .into_iter()
+                .map(|name| {
+                    let c = estimate
+                        .columns
+                        .get(name.as_ref())
+                        .copied()
+                        .unwrap_or_default();
+                    SqlColumnEstimates {
+                        name,
+                        column_type: None,
+                        data_size: None,
+                        ndv: c.distinct.map(|n| n as f64),
+                        null_fraction: c.null_fraction(),
+                        bounds: None,
+                    }
+                })
+                .collect(),
+        }),
+    }
+}
 
 pub(super) struct PlanningServices<V: CatalogViews> {
     pub completion: CompletionFactOwners<V>,
@@ -118,7 +151,7 @@ impl ReadPlanning {
         &self,
         target: &StatisticsTableTarget,
         access: &StatementAccess,
-        result: StatisticsSummaryReadResult,
+        result: Observation,
         pin: ConnectorControlPlanningPin,
         context: ConnectorRequestContext,
     ) -> Result<DisplayStatistics, QueryServiceError> {
@@ -135,7 +168,7 @@ pub(super) trait PolicyPlanner: Send + Sync {
         read: &ReadPlanning,
         target: &StatisticsTableTarget,
         access: &StatementAccess,
-        result: StatisticsSummaryReadResult,
+        result: Observation,
         pin: ConnectorControlPlanningPin,
         context: ConnectorRequestContext,
     ) -> Result<DisplayStatistics, QueryServiceError>;
@@ -150,7 +183,7 @@ impl<V: CatalogViews> PolicyPlanner for PlanningServices<V> {
         read: &ReadPlanning,
         target: &StatisticsTableTarget,
         access: &StatementAccess,
-        result: StatisticsSummaryReadResult,
+        result: Observation,
         pin: ConnectorControlPlanningPin,
         context: ConnectorRequestContext,
     ) -> Result<DisplayStatistics, QueryServiceError> {
@@ -168,7 +201,7 @@ impl<V: CatalogViews> PolicyPlanner for PlanningServices<V> {
         let binding = bindings
             .resolve_or_insert_with_id(key, |id| {
                 connector_query_binding_from_materialization(
-                    connector_table_materialization_from_metadata(result.binding.metadata, pin)?,
+                    connector_table_materialization_from_metadata(result.metadata, pin)?,
                     &target.catalog,
                     &target.namespace,
                     &target.table,
@@ -273,7 +306,7 @@ impl<V: CatalogViews> PolicyPlanner for PlanningServices<V> {
                 .await,
         )?;
         if !bound.policy_applied() {
-            return Ok(DisplayStatistics::Stored(result.summary));
+            return Ok(display(result.input));
         }
         catalog
             .check_relation_access(&bound.take_relation_access())
@@ -285,7 +318,7 @@ impl<V: CatalogViews> PolicyPlanner for PlanningServices<V> {
                 async {
                     let estimates = receive(
                         read.cpu
-                            .logical_estimates(bound, binding, result.summary)
+                            .logical_estimates(bound, binding, result.input)
                             .await,
                     )?;
                     Ok(DisplayStatistics::Projected(estimates))

@@ -173,6 +173,7 @@ const COLUMNS: [(&str, DataType); 7] = [
 /// A projected estimate can be fractional or unknown.
 pub(super) enum DisplayStatistics {
     Stored(TableStatisticsSummary),
+    Live(novarocks_sql::compiler::SqlOutputEstimates),
     Projected(novarocks_sql::compiler::SqlOutputEstimates),
 }
 
@@ -182,14 +183,14 @@ impl DisplayStatistics {
     fn row_count(&self) -> Option<f64> {
         match self {
             Self::Stored(summary) => Some(summary.row_count as f64),
-            Self::Projected(output) => output.row_count,
+            Self::Projected(output) | Self::Live(output) => output.row_count,
         }
     }
 
     fn len(&self) -> usize {
         match self {
             Self::Stored(summary) => summary.columns.len(),
-            Self::Projected(output) => output.columns.len(),
+            Self::Projected(output) | Self::Live(output) => output.columns.len(),
         }
     }
 
@@ -203,20 +204,23 @@ impl DisplayStatistics {
                 .expect("normalization of numeric facts is infallible");
                 (&column.name, output)
             }
-            Self::Projected(output) => {
+            Self::Projected(output) | Self::Live(output) => {
                 let column = &output.columns[row];
-                if output.row_count == Some(0.) || column.ndv == Some(0.) {
+                if matches!(self, Self::Projected(_))
+                    && (output.row_count == Some(0.)
+                        || (column.column_type.is_some() && column.ndv == Some(0.)))
+                {
                     return (&column.name, ColumnOutput::zero());
                 }
-                let bound = |n| (column.column_type, n);
+                let bound = |n| column.column_type.map(|kind| (kind, n));
                 (
                     &column.name,
                     ColumnOutput {
                         data_size: column.data_size,
                         ndv: column.ndv,
                         nulls: column.null_fraction,
-                        low: column.bounds.map(|(low, _)| bound(low)),
-                        high: column.bounds.map(|(_, high)| bound(high)),
+                        low: column.bounds.and_then(|(low, _)| bound(low)),
+                        high: column.bounds.and_then(|(_, high)| bound(high)),
                     },
                 )
             }

@@ -55,3 +55,21 @@ orders_count
 -- types	bigint
 orders_count
 5
+
+-- query 18
+-- types	integer	bigint
+customer_id	paid_count
+7	2
+
+-- query 19
+-- types	integer	bigint
+customer_id	paid_count
+7	2
+
+-- query 20
+-- types	integer	bigint
+customer_id	paid_count
+
+-- query 21
+-- types	integer	bigint
+customer_id	paid_count

@@ -52,6 +52,8 @@ fn raw_exact_can_retain_every_original_expression_including_an_empty_summary() {
     ]))
     .unwrap();
     let display = ConnectorFilterDisplay {
+        remote_operations: vec![],
+        estimate_origin: Default::default(),
         disposition: Some(ReadPushdownDisposition::Exact),
         columns: Box::from(["c\n".into(), "qty".into()]),
         predicates: BTreeMap::from([

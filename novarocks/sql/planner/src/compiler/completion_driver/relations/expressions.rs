@@ -20,6 +20,31 @@ use crate::common::{BooleanOp, LiteralValue as L};
 use RelationScalar as S;
 use RelationValue as V;
 
+fn widens_varchar(from: &FunctionValueType, to: &FunctionValueType) -> bool {
+    use novarocks_scalar_types::{CharacterKind, ValueKind as K};
+    let width = |t: &FunctionValueType| match t.value_type().kind() {
+        K::BoundedCharacter(c) if c.kind() == CharacterKind::Varchar => Some(c.length()),
+        K::String => Some(u32::MAX),
+        _ => None,
+    };
+    width(from).zip(width(to)).is_some_and(|(a, b)| a <= b)
+}
+
+fn decimal(value: String, scale: i8) -> V {
+    let sign = if value.starts_with('-') { "-" } else { "" };
+    let digits = value.trim_start_matches('-');
+    if scale <= 0 {
+        return V::Decimal(format!(
+            "{value}{}",
+            "0".repeat(scale.unsigned_abs() as usize)
+        ));
+    }
+    let scale = scale as usize;
+    let padded = format!("{digits:0>width$}", width = scale + 1);
+    let (left, right) = padded.split_at(padded.len() - scale);
+    V::Decimal(format!("{sign}{left}.{right}"))
+}
+
 pub(super) struct Scope<'a> {
     pub arena: &'a ScalarArena,
     pub inputs: &'a [&'a Candidate],
@@ -79,17 +104,33 @@ impl Scope<'_> {
                         DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64 => {
                             v.try_i64().ok()?.map(|v| V::Integer(i128::from(v)))
                         }
-                        DataType::Utf8 | DataType::LargeUtf8 => {
+                        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => {
                             v.try_utf8().ok()?.map(|v| V::Text(v.to_owned()))
                         }
-                        DataType::Binary | DataType::LargeBinary => {
+                        DataType::Binary | DataType::LargeBinary | DataType::BinaryView => {
                             v.try_binary().ok()?.map(|v| V::Binary(v.to_vec()))
+                        }
+                        DataType::Date32 => v.try_date32().ok()?.map(V::Date),
+                        DataType::Decimal128(_, s) => {
+                            v.try_decimal128().ok()?.map(|n| decimal(n.to_string(), *s))
+                        }
+                        DataType::Decimal256(_, s) => {
+                            v.try_decimal256().ok()?.map(|n| decimal(n.to_string(), *s))
                         }
                         DataType::Float64 => v.try_f64_bits().ok()?.map(V::FloatBits),
                         _ => return None,
                     }
                     .unwrap_or(V::Null),
                 )
+            }
+            ScalarNode::Cast { child, .. }
+                if widens_varchar(self.arena.value_type(*child), &value_type) =>
+            {
+                let source = self.scalar(*child)?;
+                match source.expression {
+                    S::Input { .. } | S::Literal(V::Text(_)) => source.expression,
+                    _ => return None,
+                }
             }
             ScalarNode::Cast { .. } => S::Literal(V::Integer(i128::from(
                 scalar_expr::signed_integer_literal(self.arena, id)?,

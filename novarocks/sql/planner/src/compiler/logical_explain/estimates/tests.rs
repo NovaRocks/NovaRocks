@@ -121,7 +121,7 @@ fn bind(filter: Option<&str>, mask: Option<&str>) -> SqlBoundQuery {
 #[test]
 fn filter_uses_grounded_selectivity_and_masks_only_use_their_outputs() {
     let stats = bind(Some("id = 2"), Some("7"))
-        .output_estimates(binding(), &summary())
+        .output_estimates(binding(), &SqlEstimateInput::Stored(summary()))
         .unwrap();
     assert_eq!(stats.row_count, Some(1.));
     assert_eq!(stats.columns[0].bounds, Some((2., 2.)));
@@ -130,12 +130,12 @@ fn filter_uses_grounded_selectivity_and_masks_only_use_their_outputs() {
     assert_eq!(stats.columns[1].ndv, None);
 
     let filtered = bind(Some("id = 2"), None)
-        .output_estimates(binding(), &summary())
+        .output_estimates(binding(), &SqlEstimateInput::Stored(summary()))
         .unwrap();
     assert_eq!(filtered.columns[1].bounds, None);
 
     let swapped = bind(None, Some("id"))
-        .output_estimates(binding(), &summary())
+        .output_estimates(binding(), &SqlEstimateInput::Stored(summary()))
         .unwrap();
     assert_eq!(swapped.row_count, Some(4.));
     assert_eq!(swapped.columns[1].bounds, Some((1., 4.)));
@@ -145,7 +145,7 @@ fn filter_uses_grounded_selectivity_and_masks_only_use_their_outputs() {
 fn true_empty_and_fractional_outputs_have_no_costing_floor() {
     let estimate = |filter, summary: &TableStatisticsSummary| {
         bind(Some(filter), None)
-            .output_estimates(binding(), summary)
+            .output_estimates(binding(), &SqlEstimateInput::Stored(summary.clone()))
             .unwrap()
             .row_count
     };
@@ -165,7 +165,7 @@ fn missing_selectivity_does_not_expose_unfiltered_evidence() {
     source.columns[0].ndv = None;
     source.columns[0].upper_bound = None;
     let output = bind(Some("id = 2"), None)
-        .output_estimates(binding(), &source)
+        .output_estimates(binding(), &SqlEstimateInput::Stored(source.clone()))
         .unwrap();
     assert_eq!(output.row_count, None);
     assert!(
@@ -195,4 +195,32 @@ fn logical_explain_shows_the_same_bound_filter_and_mask() {
     );
     let plain = bind(None, None).explain(ExplainLevel::Normal).unwrap();
     assert!(plain.iter().all(|line| !line.contains("predicate")));
+}
+
+#[test]
+fn mysql_live_row_estimate_cannot_prove_an_empty_scan() {
+    use novarocks_connector_types::{StatementColumnEstimate, StatementEstimate};
+    let estimate = |rows, filter| {
+        bind(Some(filter), None)
+            .output_estimates(
+                binding(),
+                &SqlEstimateInput::Live {
+                    names: vec!["id".into(), "amount".into()],
+                    estimate: Arc::new(StatementEstimate {
+                        rows,
+                        columns: [(
+                            "amount".to_string(),
+                            StatementColumnEstimate::new(Some(2), Some(0.33)),
+                        )]
+                        .into(),
+                        ..Default::default()
+                    }),
+                },
+            )
+            .unwrap()
+            .row_count
+    };
+    assert_eq!(estimate(Some(0), "true"), None);
+    assert_eq!(estimate(Some(6), "false"), Some(0.));
+    assert_eq!(estimate(Some(6), "true"), Some(6.));
 }

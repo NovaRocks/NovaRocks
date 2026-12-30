@@ -35,6 +35,25 @@ use novarocks_connector_types::{StatisticsSummaryColumnType as Kind, TableStatis
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 use std::sync::Arc;
 
+pub enum SqlEstimateInput {
+    Stored(TableStatisticsSummary),
+    Live {
+        names: Vec<Arc<str>>,
+        estimate: Arc<novarocks_connector_types::StatementEstimate>,
+    },
+}
+impl SqlEstimateInput {
+    fn columns(&self) -> impl Iterator<Item = (&Arc<str>, Option<Kind>)> {
+        let len = match self {
+            Self::Stored(s) => s.columns.len(),
+            Self::Live { names, .. } => names.len(),
+        };
+        (0..len).map(|i| match self {
+            Self::Stored(s) => (&s.columns[i].name, Some(s.columns[i].column_type)),
+            Self::Live { names, .. } => (&names[i], None),
+        })
+    }
+}
 #[derive(Debug)]
 pub struct SqlOutputEstimates {
     pub row_count: Option<f64>,
@@ -44,7 +63,7 @@ pub struct SqlOutputEstimates {
 #[derive(Debug)]
 pub struct SqlColumnEstimates {
     pub name: Arc<str>,
-    pub column_type: Kind,
+    pub column_type: Option<Kind>,
     pub data_size: Option<f64>,
     pub ndv: Option<f64>,
     pub null_fraction: Option<f64>,
@@ -58,7 +77,7 @@ impl SqlBoundQuery {
     pub fn output_estimates(
         self,
         binding: SqlTableBindingId,
-        summary: &TableStatisticsSummary,
+        summary: &SqlEstimateInput,
     ) -> Result<SqlOutputEstimates, SqlCompileError> {
         let control = self.control.clone();
         let mut arena = ScalarArena::with_constant_policy(self.constant_policy);
@@ -74,14 +93,14 @@ impl SqlBoundQuery {
         let stats = estimate(&mut plan, &arena, binding, summary, &mut work)?;
         let row_count = stats.as_ref().and_then(|s| s.grounded_rows.value());
         let mut columns = Vec::with_capacity(outputs.len());
-        for (output, source) in outputs.iter().zip(&summary.columns) {
+        for (output, (name, column_type)) in outputs.iter().zip(summary.columns()) {
             work.step()?;
             let stat = stats
                 .as_ref()
                 .and_then(|s| s.column_statistics.get(&output.column_id));
             let facts = stat.map(|column| column.grounded).unwrap_or_default();
-            let data_size = match (source.column_type, stat, row_count, facts.nulls) {
-                (Kind::Varchar | Kind::Varbinary, Some(column), Some(rows), Some(nulls))
+            let data_size = match (column_type, stat, row_count, facts.nulls) {
+                (Some(Kind::Varchar | Kind::Varbinary), Some(column), Some(rows), Some(nulls))
                     if column.reported_width_source.is_some() =>
                 {
                     match column.width {
@@ -94,8 +113,8 @@ impl SqlBoundQuery {
                 _ => None,
             };
             columns.push(SqlColumnEstimates {
-                name: source.name.clone(),
-                column_type: source.column_type,
+                name: name.clone(),
+                column_type,
                 data_size,
                 ndv: facts.ndv.zip(row_count).map(|(n, rows)| n.min(rows)),
                 null_fraction: facts.nulls,
@@ -154,20 +173,29 @@ fn estimate(
     plan: &mut OptExpr,
     arena: &ScalarArena,
     binding: SqlTableBindingId,
-    summary: &TableStatisticsSummary,
+    summary: &SqlEstimateInput,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Option<Statistics>, SqlCompileError> {
     work.step()?;
     match &mut plan.op {
         Operator::LogicalScan(scan) => {
-            let crate::planner::table::ScanSource::Sql(source) = &scan.table.source;
+            let crate::planner::table::ScanSource::Sql(source) = &mut scan.table.source;
             if source.binding != binding {
                 return Ok(None);
             }
             let mut input = QueryStatsSnapshot::empty();
-            let key = StatsRef::new(0);
-            input.insert(key, &scan.database, base_statistics(summary, work)?);
-            scan.stats_ref = Some(key);
+            let rows = match summary {
+                SqlEstimateInput::Stored(s) => {
+                    let key = StatsRef::new(0);
+                    input.insert(key, &scan.database, base_statistics(s, work)?);
+                    scan.stats_ref = Some(key);
+                    Some(s.row_count)
+                }
+                SqlEstimateInput::Live { estimate, .. } => {
+                    source.estimate = Some(estimate.clone());
+                    estimate.rows.filter(|&n| n != 0)
+                }
+            };
             let predicates = std::mem::take(&mut scan.predicates);
             let mut stats = derive_opt_expr_statistics(
                 plan,
@@ -176,7 +204,8 @@ fn estimate(
                 work.control(),
             )?;
             // The scan's costing minimum of one row is not a measurement.
-            stats.grounded_rows = GroundedRows::known(summary.row_count as f64);
+            stats.grounded_rows =
+                rows.map_or(GroundedRows::MissingBase, |n| GroundedRows::known(n as f64));
             estimate_output_filter(arena, stats, &predicates, work)
         }
         Operator::LogicalProject(project) => {

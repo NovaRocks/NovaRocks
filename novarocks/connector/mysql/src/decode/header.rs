@@ -54,6 +54,19 @@ fn compatible(bound: &BoundColumn, c: &Column) -> bool {
         MYSQL_TYPE_TINY_BLOB | MYSQL_TYPE_BLOB | MYSQL_TYPE_MEDIUM_BLOB | MYSQL_TYPE_LONG_BLOB
     );
     let variable = matches!(ty, MYSQL_TYPE_VAR_STRING | MYSQL_TYPE_VARCHAR);
+    use crate::columns::AggregateWire;
+    if let Some(wire) = f.aggregate {
+        return match wire {
+            AggregateWire::Count => ty == MYSQL_TYPE_LONGLONG,
+            AggregateWire::Floating => ty == MYSQL_TYPE_DOUBLE,
+            AggregateWire::IntegerSum
+            | AggregateWire::DecimalSum
+            | AggregateWire::DecimalAverage => {
+                matches!(ty, MYSQL_TYPE_NEWDECIMAL | MYSQL_TYPE_DECIMAL)
+                    && f.scale == Some(c.decimals())
+            }
+        };
+    }
     match f.kind.as_str() {
         "bit" => {
             ty == MYSQL_TYPE_BIT

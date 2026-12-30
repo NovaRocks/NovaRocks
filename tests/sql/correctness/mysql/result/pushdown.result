@@ -1,0 +1,103 @@
+-- query 3
+-- types	integer	bigint
+buyer	paid
+7	3
+9	3
+
+-- query 4
+-- types	integer	bigint
+buyer	paid
+7	3
+9	3
+
+-- query 5
+-- types	integer
+id
+4
+1
+2
+
+-- query 6
+-- types	integer
+id
+4
+1
+2
+
+-- query 7
+-- types	bigint	bigint
+n	total
+4	3
+
+-- query 8
+-- types	bigint	bigint
+n	total
+4	3
+
+-- query 9
+-- types	varchar(8)	varchar(8)
+lo	hi
+Z	a
+
+-- query 10
+-- types	varchar(8)	varchar(8)
+lo	hi
+Z	a
+
+-- query 11
+-- types	bigint	bigint	bigint	double	integer	integer
+n	present	total	mean_value	lo	hi
+0	0	NULL	NULL	NULL	NULL
+
+-- query 12
+-- types	bigint	bigint	bigint	double	integer	integer
+n	present	total	mean_value	lo	hi
+0	0	NULL	NULL	NULL	NULL
+
+-- query 13
+-- types	bigint	bigint	bigint	double	integer	integer
+n	present	total	mean_value	lo	hi
+1	0	NULL	NULL	NULL	NULL
+
+-- query 14
+-- types	bigint	bigint	bigint	double	integer	integer
+n	present	total	mean_value	lo	hi
+1	0	NULL	NULL	NULL	NULL
+
+-- query 15
+-- types	bigint	bigint	bigint	double	integer	integer
+n	present	total	mean_value	lo	hi
+1	1	1	1.0	1	1
+
+-- query 16
+-- types	bigint	bigint	bigint	double	integer	integer
+n	present	total	mean_value	lo	hi
+1	1	1	1.0	1	1
+
+-- query 17
+-- types	double	double	double	double
+sd	pd	sv	pv
+NULL	0.0	NULL	0.0
+
+-- query 18
+-- types	double	double	double	double
+sd	pd	sv	pv
+NULL	0.0	NULL	0.0
+
+-- query 19
+-- types	integer	bigint
+buyer	n
+
+-- query 20
+-- types	integer	bigint
+buyer	n
+
+-- query 21
+-- types	integer
+id
+1
+
+-- query 22
+-- types	integer
+id
+1

@@ -22,7 +22,7 @@ use novarocks_connector_types::{
 };
 use novarocks_scalar_types::ValueTypeStorageLifetime;
 
-fn table() -> Table {
+pub(super) fn table() -> Table {
     let mut a = column("int", "int");
     a.name = "A".into();
     let mut b = a.clone();
@@ -31,6 +31,7 @@ fn table() -> Table {
     Table {
         id: [1; 16],
         remote: ("Shop".into(), "Orders".into()),
+        plan: None,
         columns: vec![a, b],
         row_count: "$rows".into(),
         suffix: String::new(),
@@ -97,7 +98,7 @@ fn projection_binds_occurrences_and_changes_the_selection() {
 
 #[test]
 fn each_read_has_one_remotely_accessible_split() {
-    let mut single = Single(Some(Split([1; 16])));
+    let mut single = Single(Some(Split([1; 16], None)), None);
     let filter = DynamicFilterSnapshot::all_complete();
     assert!(single.next_batch(0, &filter).unwrap().is_empty());
     assert!(!single.is_finished());
@@ -107,7 +108,7 @@ fn each_read_has_one_remotely_accessible_split() {
     assert!(batch.splits()[0].is_remotely_accessible());
     assert!(single.is_finished());
     assert!(single.next_batch(1, &filter).unwrap().is_empty());
-    let mut single = Single(Some(Split([2; 16])));
+    let mut single = Single(Some(Split([2; 16], None)), None);
     single.close().unwrap();
     assert!(single.next_batch(1, &filter).unwrap().no_more_splits());
 }
@@ -152,6 +153,7 @@ async fn cannot_reopen_from_a_table_name() {
         source: novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
             key.clone(),
             Arc::new(Binding {
+                pushdown: novarocks_connector_types::RelationPushdown::Automatic,
                 key: key.clone(),
                 identity: ConnectorTableIdentity {
                     catalog_name: key.catalog_name.clone(),

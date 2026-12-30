@@ -104,7 +104,7 @@ fn query_control_config_defaults_are_fixed() {
 
     assert_eq!(
         runtime.connector_split_initial_dynamic_filter_wait_cap_ms,
-        1_000
+        None
     );
 
     assert_eq!(runtime.catalog_prune_interval_ms, 30_000);

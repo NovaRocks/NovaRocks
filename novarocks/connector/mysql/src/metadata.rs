@@ -39,6 +39,7 @@ use std::{
 };
 type Result<T> = std::result::Result<T, Error>;
 type Names = Arc<[String]>;
+mod estimates;
 type Definition = Arc<[ColumnFacts]>;
 type Object = (String, String);
 
@@ -149,7 +150,7 @@ impl Catalog {
 pub(crate) struct Lookup<'a> {
     catalog: &'a Catalog,
     context: &'a ConnectorRequestContext,
-    session: Option<ConnectorSession>,
+    pub(crate) session: Option<ConnectorSession>,
     options: crate::config::TypeOptions,
     rules: Arc<MappingRules>,
     cache: Arc<Mutex<RawCache>>,
@@ -184,6 +185,7 @@ fn decode(row: &Row) -> Result<ColumnFacts> {
     let nullable: String = get!(11);
     let table_type: String = get!(14);
     Ok(ColumnFacts {
+        aggregate: None,
         is_view: match table_type.as_str() {
             "VIEW" => true,
             "BASE TABLE" => false,

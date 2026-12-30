@@ -384,7 +384,7 @@ FE 后续清理阶段的等待预算。检查停止日志里的 `NOVAROCKS_ROLE_
 
 FE 在生成 Connector 初始分片时等待动态过滤器的上限。0 不增加这段等待，过滤器是否产生还取决于计划。
 
-`novarocks.properties` · FE · 非负整数毫秒 · 运行时默认值为 `1000`。示例为 `novarocks.runtime.connector-split-initial-dynamic-filter-wait-cap-ms=1000`。
+`novarocks.properties` · FE · 非负整数毫秒 · 缺省时 MySQL 按目录请求等待，其他来源沿用 `1000` 毫秒上限。显式设置后，所有来源取上限与自身请求中的较小值。示例为 `novarocks.runtime.connector-split-initial-dynamic-filter-wait-cap-ms=1000`。
 
 ### `novarocks.runtime.io-coalesce-read-enable`
 

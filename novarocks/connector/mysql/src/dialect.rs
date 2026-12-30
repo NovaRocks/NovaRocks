@@ -107,8 +107,9 @@ impl NativeType {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Bind {
+    DoubleBits(u64),
     Signed(i64),
     Unsigned(u64),
     Decimal {
@@ -124,6 +125,7 @@ pub enum Bind {
 impl Bind {
     pub fn into_value(self) -> Value {
         match self {
+            Self::DoubleBits(n) => Value::Double(f64::from_bits(n)),
             Self::Signed(v) => Value::Int(v),
             Self::Unsigned(v) => Value::UInt(v),
             Self::Text(text) => Value::Bytes(text.into_bytes()),
@@ -149,6 +151,7 @@ impl Dialect for MySql {
             Bind::Decimal {
                 precision, scale, ..
             } => format!("CAST(? AS DECIMAL({precision},{scale}))"),
+            Bind::DoubleBits(_) => "CAST(? AS DOUBLE)".into(),
             Bind::Binary(_) => "CAST(? AS BINARY)".into(),
             Bind::NullBigInt => "CAST(? AS SIGNED)".into(),
             _ => "?".into(),
@@ -225,6 +228,7 @@ impl Dialect for MySql {
 
     fn literal(value: &Bind) -> Result<Field<Mapping>, Error> {
         let (source, output) = match value {
+            Bind::DoubleBits(_) => return Err(Error::Unsupported),
             Bind::Signed(_) | Bind::NullBigInt => {
                 (NativeType::BigInt, ValueKind::Scalar(DataType::Int64))
             }

@@ -490,6 +490,11 @@ pub trait ConnectorMetadata: Send + Sync {
 
     /// Optional live statistics of the exact admitted observation. Never cached
     /// in the snapshot statistics resolver or used to identify a read version.
+    fn statement_estimate_profile(
+        &self,
+    ) -> Result<Option<super::ConnectorMetadataMaintenanceIoProfile>, ConnectorError> {
+        Ok(None)
+    }
     fn statement_estimate<'a>(
         &'a self,
         _table: &'a ConnectorTableMetadata,

@@ -16,6 +16,8 @@
 // under the License.
 
 //! Typed local settings. Only the deployment layer sees unresolved references.
+mod pushdown;
+pub use pushdown::{MAX_SIZE, Pushdown, RATIO, STRATEGIES};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -59,6 +61,72 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
     connector: crate::CONNECTOR_NAME,
     owner: OWNER,
     properties: &[
+        property(
+            "complex-expression-pushdown.enabled",
+            Trino("true"),
+            false,
+            "Allow complex predicate pushdown",
+        ),
+        property(
+            "aggregation-pushdown.enabled",
+            Trino("true"),
+            false,
+            "Allow full aggregation pushdown",
+        ),
+        property(
+            "topn-pushdown.enabled",
+            Trino("true"),
+            false,
+            "Allow TopN pushdown",
+        ),
+        property(
+            "join-pushdown.enabled",
+            Trino("true"),
+            false,
+            "Allow joins in this catalog",
+        ),
+        property(
+            "join-pushdown.strategy",
+            Trino("AUTOMATIC"),
+            false,
+            "Choose cost-based or eager join pushdown",
+        ),
+        property(
+            MAX_SIZE,
+            Unavailable,
+            false,
+            "Maximum automatic join input size",
+        ),
+        property(
+            RATIO,
+            Trino("1.25"),
+            false,
+            "Exclusive automatic join size ratio",
+        ),
+        property(
+            "domain-compaction-threshold",
+            Trino("256"),
+            false,
+            "Compact larger value sets",
+        ),
+        property(
+            "statistics.enabled",
+            Trino("true"),
+            false,
+            "Read current table estimates",
+        ),
+        property(
+            "dynamic-filtering.enabled",
+            Trino("true"),
+            false,
+            "Apply dynamic filters to reads",
+        ),
+        property(
+            "dynamic-filtering.wait-timeout",
+            Trino("20s"),
+            false,
+            "Wait for the first dynamic filter",
+        ),
         property(
             "connection-url",
             Required,
@@ -237,6 +305,7 @@ pub struct Config {
     pub timeout: Duration,
     pub zero_to_null: bool,
     pub types: TypeOptions,
+    pub pushdown: Pushdown,
     pub forced: BTreeSet<String>,
     pub cache: CachePolicy,
     pub case_insensitive: bool,
@@ -378,6 +447,7 @@ impl Config {
             local_offset,
             timeout,
             zero_to_null,
+            pushdown: Pushdown::parse(&p)?,
             types: TypeOptions {
                 decimals: p.choice("decimal-mapping", DECIMALS)?,
                 scale,
