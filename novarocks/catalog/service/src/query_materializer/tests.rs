@@ -741,9 +741,17 @@ fn captured_catalog_keeps_canonical_frozen_relations_separate_from_local_names()
     let service = crate::query_catalog::new_query_catalog_service();
     let bindings = Arc::new(QueryTableBindingStore::try_new().unwrap());
     let creations = Arc::new(AtomicUsize::new(0));
-    let overlays = ["ice", "other"]
+    use novarocks_sql::compiler::CheckSubject;
+    let definer = CheckSubject::Explicit(
+        novarocks_connector_types::ConnectorIdentity::new("owner", vec![]).unwrap(),
+    );
+    let overlays = [
+        ("ice", CheckSubject::Statement),
+        ("other", CheckSubject::Statement),
+        ("ice", definer.clone()),
+    ]
         .into_iter()
-        .map(|catalog| {
+        .map(|(catalog, reader)| {
             let creations = creations.clone();
             QueryLocalTableOverlay::for_catalog(
                 catalog,
@@ -762,6 +770,7 @@ fn captured_catalog_keeps_canonical_frozen_relations_separate_from_local_names()
                     Ok(facts)
                 },
             )
+            .with_reader(reader)
         })
         .collect();
     let materializer = CatalogServiceMaterializer::new_with_query_local_overlays(
@@ -814,6 +823,13 @@ fn captured_catalog_keeps_canonical_frozen_relations_separate_from_local_names()
         tokens[0]
     );
     assert_eq!(creations.load(Ordering::Relaxed), 2);
+    let owned = materializer
+        .resolve_table_for_analysis_once(Some("ice"), "db", "orders", &definer)
+        .unwrap();
+    let owned = novarocks_sql::planning::catalog::table_binding_id(&owned);
+    assert!(!tokens.contains(&owned));
+    assert_eq!(bindings.subject_for_binding(owned).unwrap(), definer);
+    assert_eq!(creations.load(Ordering::Relaxed), 3);
     assert!(
         materializer
             .resolve_table_for_analysis(Some("default_catalog"), "db", "orders")
