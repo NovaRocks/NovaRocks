@@ -1693,21 +1693,30 @@
 | `fs.memory-cache.ttl` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Time to retain a file after insertion |
 | `group-provider.group-case` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Group name normalization |
 | `group-provider.name` | `plugin properties` | coordinator, worker | required |  | novarocks-server-process | Group provider implementation |
+| `ldap.admin-password` | `plugin properties` | coordinator, worker | required |  | novarocks-server-process | Password of the DN that looks up LDAP groups |
+| `ldap.admin-user` | `plugin properties` | coordinator, worker | required |  | novarocks-server-process | DN that looks up LDAP groups, empty for anonymous access |
 | `ldap.allow-insecure` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Allow plaintext LDAP |
 | `ldap.bind-dn` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Service account DN |
 | `ldap.bind-password` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Service account credential |
 | `ldap.cache-ttl` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Successful login cache lifetime |
 | `ldap.group-auth-pattern` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Login qualification filter |
+| `ldap.group-base-dn` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Group search base, required with ldap.use-group-filter |
+| `ldap.group-name-attribute` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Attribute that names a group |
+| `ldap.group-search-filter` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Additional filter for group entries |
+| `ldap.group-search-member-attribute` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Group attribute that lists member DNs |
 | `ldap.ignore-referrals` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Ignore directory referrals |
-| `ldap.ssl.keystore.password` | `plugin properties` | coordinator, worker | unsupported (delete explicit key) | security | novarocks-server-process | Convert LDAP key and trust stores to PEM |
-| `ldap.ssl.keystore.path` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | LDAP client PEM identity |
-| `ldap.ssl.truststore.password` | `plugin properties` | coordinator, worker | unsupported (delete explicit key) | security | novarocks-server-process | Convert LDAP key and trust stores to PEM |
-| `ldap.ssl.truststore.path` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | LDAP PEM trust bundle |
+| `ldap.ssl.keystore.password` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Password of the LDAP client certificate file |
+| `ldap.ssl.keystore.path` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | LDAP client certificate in a PEM, JKS or PKCS#12 file |
+| `ldap.ssl.truststore.password` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Password of the trusted LDAP certificate file |
+| `ldap.ssl.truststore.path` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Trusted LDAP certificates in a PEM, JKS or PKCS#12 file |
 | `ldap.timeout.connect` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Connection and bind timeout |
 | `ldap.timeout.read` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Search read timeout |
-| `ldap.url` | `plugin properties` | coordinator, worker | required |  | novarocks-server-process | LDAP directory URL |
+| `ldap.url` | `plugin properties` | coordinator, worker | required |  | novarocks-server-process | Space-separated LDAP directory addresses |
+| `ldap.use-group-filter` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Search group entries instead of reading the user entry |
 | `ldap.user-base-dn` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Directory search base |
 | `ldap.user-bind-pattern` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Ordered direct bind templates |
+| `ldap.user-member-of-attribute` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | User attribute that lists group DNs |
+| `ldap.user-search-filter` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | Filter that finds the user entry, with {0} as the user name |
 | `password-authenticator.name` | `plugin properties` | coordinator, worker | required |  | novarocks-server-process | PASSWORD authenticator implementation |
 | `security.config-file` | `plugin properties` | coordinator, worker | required |  | novarocks-server-process | Authorization JSON file or URL |
 | `security.json-pointer` | `plugin properties` | coordinator, worker | supported |  | novarocks-server-process | JSON Pointer to the authorization rules |

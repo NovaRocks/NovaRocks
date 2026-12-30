@@ -5,7 +5,7 @@ domain: [runtime-role, configuration]
 status: active
 supersedes: []
 superseded-by: null
-related: [ADR-0334, ADR-0362]
+related: [ADR-0334, ADR-0362, ADR-0463]
 date: 2026-12-19
 provenance:
   - "discussion: 2026-12-19, directory login and JWT key rotation"

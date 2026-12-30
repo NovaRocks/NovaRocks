@@ -58,7 +58,7 @@ FE 就绪后，第一条请求应返回 200。中间两条没有身份，应返�
 SELECT current_user, current_groups();
 ```
 
-在没有配置组文件的本机示例中，root 看到自己的名字和空数组。配置组文件后重新提交语句，核实期望成员关系。查询本身的组信息与角色访问对象存储的凭据分开管理。
+在没有配置组文件的本机示例中，root 看到自己的名字和空数组。配置[组文件](#客户端身份与主监听)或 [LDAP 用户组](#从-ldap-取得用户组)后重新提交语句，核实期望成员关系。查询本身的组信息与角色访问对象存储的凭据分开管理。
 
 | 现象 | 验证步骤 |
 |---|---|
@@ -100,7 +100,7 @@ file.password-file=/etc/novarocks/password.db
 file.refresh-period=5s
 ```
 
-文件密码和文件组的 `file.refresh-period` 默认均为 5 秒。密码认证结果按文件版本缓存，`file.auth-token-cache.max-size` 默认 1000 条，0 关闭。逐台更新后等各自周期到达，再用新请求验证新旧密码。可选的 `group-provider.properties` 如下。组文件每行形如 `analysts:alice,bob`。新提交使用刷新后的组，已登记语句保留原组。执行 `SELECT current_user, current_groups()` 可查看本次有效身份。连接器操作收到有效用户和组，REST、存储凭据由各角色自行提供。
+文件密码和文件组的 `file.refresh-period` 默认均为 5 秒。密码认证结果按文件版本缓存，`file.auth-token-cache.max-size` 默认 1000 条，0 关闭。逐台更新后等各自周期到达，再用新请求验证新旧密码。用户组来自可选的 `group-provider.properties`，可以用本地文件或 [LDAP 目录](#从-ldap-取得用户组)。使用本地文件的配置如下。组文件每行形如 `analysts:alice,bob`。新提交使用刷新后的组，已登记语句保留原组。执行 `SELECT current_user, current_groups()` 可查看本次有效身份。连接器操作收到有效用户和组，REST、存储凭据由各角色自行提供。
 
 ```properties
 group-provider.name=file
@@ -125,7 +125,7 @@ ldap.user-base-dn=ou=people,dc=example
 ldap.group-auth-pattern=(&(uid=${USER})(description=member))
 ```
 
-直接绑定时可同时省略搜索基和组过滤器。需要验证组资格时，服务使用登录用户的连接查询。也可改成下列服务账号模式，保留上例的目录地址、信任库、搜索基与过滤器。服务先用自己的凭据查找唯一的用户 DN，再用客户密码绑定。两种模式都只决定能否登录，SQL 用户组仍由组文件提供。
+直接绑定时可同时省略搜索基和组过滤器。需要验证组资格时，服务使用登录用户的连接查询。也可改成下列服务账号模式，保留上例的目录地址、信任库、搜索基与过滤器。服务先用自己的凭据查找唯一的用户 DN，再用客户密码绑定。两种模式都只决定能否登录，SQL 用户组由组文件或[目录中的组](#从-ldap-取得用户组)提供。
 
 ```properties
 ldap.bind-dn=uid=lookup,ou=service,dc=example
@@ -134,9 +134,96 @@ ldap.bind-password=${ENV:LDAP_BIND_PASSWORD}
 
 服务账号的两项须同时配置。两项齐备时忽略直接绑定候选，只检查搜索过滤器。直接绑定按冒号分隔，每个非空候选和配置的组过滤器都要包含字面量 `${USER}`。例如 `uid=${USER},ou=a:uid=fixed,ou=b` 的第 2 项会令预览和启动失败。诊断给出插件文件、行号和键名。
 
-可在 `config.properties` 中设置 `password-authenticator.config-files=etc/ldap.properties,etc/file.properties` 按序尝试多个插件。用户或服务账号错密时可以继续尝试 file。必须访问的目录超时或失联时立即返回 401。连接及每次绑定由 `ldap.timeout.connect` 控制，搜索等待读取由 `ldap.timeout.read` 控制，默认各 1 分钟。默认跟随转介，请仅使用可信目录和转介目标。设置 `ldap.ignore-referrals=true` 可忽略转介。成功缓存默认 1 小时，命中不续期。改密或撤销登录组后，相同凭据可能仍可用于新登录，设置 `ldap.cache-ttl=0s` 可禁用成功缓存。
+可在 `config.properties` 中设置 `password-authenticator.config-files=etc/ldap.properties,etc/file.properties` 按序尝试多个插件。用户或服务账号错密时可以继续尝试 file。必须访问的目录超时或失联时立即返回 401。连接及每次绑定由 `ldap.timeout.connect` 控制，搜索等待读取由 `ldap.timeout.read` 控制，默认各 1 分钟。成功缓存默认 1 小时，命中不续期。改密或撤销登录组后，相同凭据可能仍可用于新登录，设置 `ldap.cache-ttl=0s` 可禁用成功缓存。
 
-显式配置的信任库只采用其中的 PEM CA。需要客户端证书时，`ldap.ssl.keystore.path` 指向含证书链及未加密私钥的 PEM。JKS 和 PKCS#12 须先转换，删除库密码键。只有 `ldap.allow-insecure=true` 才允许 `ldap://`，该链路会传送明文密码。
+### 连接 LDAP 目录
+
+登录和取组使用[相同的连接选项](../configuration/http-keys.md#ldap-目录连接)，规则与 Trino 484 一致。两者写在各自的插件文件中，不会互相继承。
+
+| 事项 | 行为 |
+|---|---|
+| 多个地址 | `ldap.url` 用空格分隔多个地址。前一个连不上就试下一个。目录回答密码错误时立即停止。已经连上后搜索失败，不再换地址 |
+| 地址中的路径 | `ldaps://directory.example/dc=example` 加 `ldap.user-base-dn=ou=people`，实际从 `ou=people,dc=example` 开始搜索 |
+| 是否加密 | 配置了信任库或密钥库时，所有连接都用 TLS，包括 `ldap://` 地址和转介目标。两者都没配置时按每个地址自己的写法 |
+| 信任哪些证书 | 配了信任库就只信任它。只配密钥库时信任密钥库中的证书。都没配时用系统根 |
+| 证书文件 | 支持 PEM、JKS 和 PKCS#12，用 `ldap.ssl.truststore.password` 和 `ldap.ssl.keystore.password` 提供密码。读不出文件、密码错误或客户端证书不在有效期内会启动失败 |
+| 转介 | 默认跟随，账号和密码也会发给转介目标。`ldap.ignore-referrals=true` 时不跟随 |
+| 别名 | 搜索时总是换成别名指向的条目 |
+
+信任库可以直接放目录服务器自己的证书，包括自签名证书。此时只核对主机名，不再检查签发者和有效期。更换服务器证书后要同步更新文件并重启角色。
+
+> **明文风险。** 没有配置信任库和密钥库时，列表中的 `ldap://` 地址以及目录返回的 `ldap://` 转介会收到明文密码，即使 `ldap.url` 以 `ldaps://` 开头。请配置 `ldap.ssl.truststore.path`，或设置 `ldap.ignore-referrals=true`。
+
+以下写法与 Trino 484 不同。启动时能发现的会指出文件、行号和键名，其余在连接目录时失败。
+
+| 情况 | NovaRocks 的处理 |
+|---|---|
+| 目录服务器证书只有 CN，没有主题备用名称（SAN） | 连接失败。请重新签发带 SAN 的证书 |
+| 客户端私钥使用 P-521 曲线 | 启动失败。改用 P-256、P-384 或 RSA |
+| PEM 私钥用旧式 PKCS#12 算法加密，如 `PBE-SHA1-3DES` | 启动失败。用 `openssl pkcs8 -topk8` 的默认算法重新加密 |
+| `ldap:///dc=example,dc=com` 这类不写主机名、靠 DNS 查找目录的地址 | 不支持，请写出主机名 |
+| 过滤器中的属性名含下划线 | 按过滤器错误处理 |
+| 组来源配置了 `ldap.ssl.*` | 按配置使用证书。Trino 484 的组来源在这种配置下始终取不到组，日志报 `SSLContext was not set`，迁移后同一份配置会开始返回组 |
+
+升级已有的 LDAP 登录前检查以下配置，它们可能使原来能登录的用户登录失败。
+
+- `ldap.url` 带路径。路径现在会接在搜索起点之后，删掉多余的路径或缩短 `ldap.user-base-dn`。
+- 配置了信任库或密钥库，地址却写成 `ldap://`。连接现在使用 TLS，端口也要支持 TLS。
+- 只配置了密钥库。目录服务器现在只由密钥库中的证书校验，需要系统根或其他 CA 时加上信任库。
+- 密钥库中的证书已过期。现在启动失败，先更换证书。
+- 设置了 `ldap.ignore-referrals=true`，目录却仍返回转介。服务账号登录现在返回 401，应缩小搜索范围或改为跟随可信转介。
+
+### 从 LDAP 取得用户组
+
+在需要用户组的角色安装 `group-provider.properties`。FE 上的组用于 SQL 权限、资源组选择和 `current_groups()`，BE 的配置只影响它自己的管理请求。LDAP 登录不是前提，使用文件密码、JWT 或 OAuth2 时也可以从目录取组。
+
+先确认目录怎样记录成员关系，再选查询方式。
+
+| 方式 | 适用的目录 | 每次取组 |
+|---|---|---|
+| 读用户条目，默认 | 用户条目上有 `memberOf` 这类属性，如启用了相应功能的 OpenLDAP 或 Active Directory | 一次查询 |
+| 搜索组条目，`ldap.use-group-filter=true` | 组条目用 `member` 等属性列出成员，或只想保留一部分组 | 两次查询 |
+
+> Trino 484 的文档写 `ldap.use-group-filter` 默认为 `true`，但程序的实际默认值是 `false`。从 Trino 迁移时按实际默认值核对。
+
+读用户条目的配置如下。
+
+```properties
+group-provider.name=ldap
+ldap.url=ldaps://directory.example:636
+ldap.ssl.truststore.path=/etc/novarocks/directory-ca.pem
+ldap.admin-user=uid=lookup,ou=service,dc=example
+ldap.admin-password=${ENV:LDAP_ADMIN_PASSWORD}
+ldap.user-base-dn=ou=people,dc=example
+```
+
+改为搜索组条目时，再加上以下选项。`ldap.group-search-filter` 可以省略，这里只保留名字以 `trino_` 开头的组。
+
+```properties
+ldap.use-group-filter=true
+ldap.group-base-dn=ou=groups,dc=example
+ldap.group-search-filter=(cn=trino_*)
+```
+
+`ldap.user-search-filter` 默认是 `(uid={0})`，Active Directory 通常改为 `(sAMAccountName={0})`。组名默认取 `cn`，`group-provider.group-case` 可以统一大小写。其余选项见[配置键](../configuration/http-keys.md#ldap-用户组)。查询账号只需要读取权限。
+
+重启角色后，用一个组成员执行以下语句，与目录中的成员关系核对。结果为空时先看角色日志。
+
+```sql
+SELECT current_user, current_groups();
+```
+
+组没有缓存，每个需要身份的请求都查一次目录，成员变更从下一个请求起生效。已提交的语句保留提交时的组。目录变慢会延长提交语句的等待，取组和 LDAP 登录共用每个角色 200 个并发目录访问名额。
+
+| 情况 | 请求结果 | 日志 |
+|---|---|---|
+| 目录中没有该用户，或用户没有组 | 组为空，继续执行 | WARN 或 DEBUG |
+| 目录连不上、超时、搜索起点不存在、只返回一部分结果或过滤器写错 | 组为空，继续执行 | ERROR `LDAP group lookup failed` |
+| 目录拒绝查询账号的密码 | 提交语句返回 500，管理请求和按 ID 的查询操作返回 403，错误为 `Access Denied: Invalid credentials` | ERROR `LDAP directory refused the group lookup credentials` |
+
+> **不要只靠“拒绝某个组”来限制访问。** 目录故障或过滤器写错时，所有用户的组都为空。按组放行的用户会暂时失去权限，但拒绝 `contractors` 组这样的规则也匹配不到任何人，后面若有放行规则，这些用户就能通过。应按组放行，最后默认拒绝，并对上述 ERROR 日志告警。
+
+单个组的名字为空、是二进制值或不符合 DN 语法时，只忽略这个组并记 WARN。不支持展开嵌套组的专用选项。Active Directory 可以设置 `ldap.group-search-member-attribute=member:1.2.840.113556.1.4.1941:`，由目录展开嵌套组。这一写法以及 AD 单次结果超过服务器上限时的行为尚未在真实 AD 上验证，上线前请自行核对。
 
 ### OAuth2 作业与预置访问令牌
 
@@ -213,7 +300,7 @@ http-server.authentication.jwt.user-mapping.pattern=([^@]+)@corp
 | 文件模板，例如 `etc/keys/${KID}.pem` | 缺少 kid 用 `default-key`。英文字母、数字、下划线和连字符以外的字符替换为下划线。首次成功后缓存至角色退出。删除旧钥后须重启已加载它的角色 |
 | HTTP 或 HTTPS JWKS | 首取失败阻止启动。按原始 kid 查找，每轮完成 15 分钟后再取。先发布新旧公钥，确认各角色接受新钥，再删除旧钥并逐角色验证旧令牌返回 401。成功发布空集合会撤下全部旧钥 |
 
-HTTPS JWKS 和未指定信任库的 LDAPS 使用系统根，尊重 `SSL_CERT_FILE`。HTTP JWKS 依赖部署网络保护公钥完整性。刷新失败时检查每个角色的最近尝试与成功记录。服务保留上次成功集合，持续失联时没有固定撤钥期限。需要限制令牌寿命时由签发方写入 `exp`。已提交的语句仍可凭原有效分页地址继续，按查询 ID 查看或取消须重新认证。
+HTTPS JWKS 以及未配置信任库和密钥库的 LDAPS 使用系统根，尊重 `SSL_CERT_FILE`。HTTP JWKS 依赖部署网络保护公钥完整性。刷新失败时检查每个角色的最近尝试与成功记录。服务保留上次成功集合，持续失联时没有固定撤钥期限。需要限制令牌寿命时由签发方写入 `exp`。已提交的语句仍可凭原有效分页地址继续，按查询 ID 查看或取消须重新认证。
 
 例如先发布 A、B 两把公钥，签发带 `kid=B`、`exp` 为签发后 5 分钟的短期令牌。确认四个角色都接受 B，再停止签发 A、撤下 A 的公钥。若一次拉取失败，等待该轮结束后再过 15 分钟核对下一轮。用仍在有效期内、分别由 A 和 B 签发的样本区分撤钥和自然过期。`exp`、`nbf` 均可省略，若令牌没有 `exp` 且密钥服务持续失联，旧令牌可能一直有效。外部轮换不改变节点间的部署身份。
 
@@ -242,10 +329,11 @@ FE 安装[网页界面](../administration/web-ui.md)后，浏览器使用单独�
 | SQL 返回 HTTP 200 却失败 | 查错误页。冒充被拒时提交已有 ID、`FAILED` 和 `PERMISSION_DENIED`，无 `nextUri`，未登记。首次有效 GET 才检查 EXECUTE 和会话属性，拒绝会留下失败历史。重放不会重复结算 |
 | 握手、上传或登录卡住 | HTTP/1 首部读取限时 30 秒。`http-server.net.max-idle-time` 默认 200 秒，按握手和正文等连接读写进展回收，0 只关闭空闲回收。持续上传可超过空闲时长，正文未传完就中断不会登记 SQL |
 | 目录失联或改密后结果不一 | 分角色按文件刷新周期、LDAP 成功缓存和冷请求核对。LDAP 明确拒绝可继续尝试下一插件，必须访问目录却超时或失联时返回带 Basic 挑战的 401，不再尝试文件密码。检查本地认证服务不可用导致的 503。恢复后用冷请求重新登录 |
+| 登录成功但组为空，或按组授权突然失效 | 查执行请求的角色日志。`LDAP group lookup failed` 给出阶段和原因，按[取组结果表](#从-ldap-取得用户组)区分目录故障、过滤器错误和用户不存在。提交返回 500 且正文为 `Access Denied: Invalid credentials` 时，检查 `ldap.admin-user` 和密码 |
 | 规则修改后无变化 | 未配刷新时重新启动对应角色。到期加载失败时该次调用报告来源故障，恢复来源后由后续请求重试。先用独立请求确认新版本，再比较已绑定语句、新提交与重新执行的预处理语句 |
 | 写入或重建中断 | 按原 ID 核实终态、实际快照、当前定义和剩余工作，检查[发布和恢复](access.md#从订单到区域汇总)后再决定是否重试 |
 
-认证没有统一总期限。各角色独立执行认证计算，等待可以取消，已经开始的计算占用线程直到退出。LDAP 另限出站并发。检查慢登录时，同时核对原查询还能取页、探针可用、三台 BE 仍在续报。取消后确认等待结束、实际连接释放，再验证服务恢复。
+认证没有统一总期限。各角色独立执行认证计算，等待可以取消，已经开始的计算占用线程直到退出。LDAP 登录和取组共用出站并发名额。检查慢登录时，同时核对原查询还能取页、探针可用、三台 BE 仍在续报。取消后确认等待结束、实际连接释放，再验证服务恢复。
 
 ## 配置支持与 Trino 484
 
@@ -253,7 +341,7 @@ FE 安装[网页界面](../administration/web-ui.md)后，浏览器使用单独�
 
 | 范围 | 部署时的判断 |
 |---|---|
-| 客户端与认证 | 两端均区分有效 HTTP 与 HTTPS，支持上述自报、PASSWORD、JWT 路径和有序认证。FE 也支持 OAuth2 作业、预置访问令牌、浏览器登录及交互会话续期。NovaRocks 只采用已注册的插件和配置键，Java 密钥库需先转 PEM |
+| 客户端与认证 | 两端均区分有效 HTTP 与 HTTPS，支持上述自报、PASSWORD、JWT 路径和有序认证。FE 也支持 OAuth2 作业、预置访问令牌、浏览器登录及交互会话续期。NovaRocks 只采用已注册的插件和配置键。LDAP 目录证书支持 PEM、JKS 和 PKCS#12，HTTPS 服务证书只支持 PEM。LDAP 的其余差别见[连接 LDAP 目录](#连接-ldap-目录) |
 | 对象和查询 | 两端均区分认证、查询执行与对象权限。NovaRocks 在首次有效 GET 检查执行权。基表策略不保护独立的文件清单或原始变更，详见[权限边界](access.md#不同对象和操作的边界) |
 | 物化视图 | 刷新从执行用户开始。上游过期处理、默认宽限、存储和转让有[具体差别](access.md#与-trino-484-的差别)。私有状态、发布记录和透明改写须在 NovaRocks 单独检查 |
 | 节点和运维 | 公开信息与 worker 下线沿用 Trino 接口。NovaRocks 的 Data、Control、成员核验、`novarocks.properties`、管理清单及最终清理标记独立配置和检查 |

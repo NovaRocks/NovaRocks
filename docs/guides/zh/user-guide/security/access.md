@@ -262,7 +262,7 @@ WITH SESSION enable_dynamic_filtering = false SELECT 1;
 | `monitor` / `ops` | `observers` / `operators` | 前者管理读，后者管理写，均不授予执行 SQL 的权限 |
 | `gateway_monitor` | `routing` | 执行监控 SQL、查看他人查询及读取 `system.runtime.queries`，无需 KILL 或管理写 |
 
-示例中组文件提供成员关系，`lake.json` 的首条表规则按 `analysts` 组选择，其他多项权限直接按用户名选择。改组会改变命中的规则，请先核对两层规则的顺序。审查所有可以改写目录定义、上游视图和授权文件的账号。
+示例中组文件提供成员关系，也可以改用 [LDAP 目录](README.md#从-ldap-取得用户组)。`lake.json` 的首条表规则按 `analysts` 组选择，其他多项权限直接按用户名选择。改组会改变命中的规则，请先核对两层规则的顺序。审查所有可以改写目录定义、上游视图和授权文件的账号。
 
 ```bash
 orders_sql etl 'CREATE MATERIALIZED VIEW lake.sales.mv_region AS SELECT region, sum(amount) AS total FROM lake.sales.orders GROUP BY region'
@@ -340,7 +340,7 @@ ORDER BY id;
 ### 嵌套视图和组刷新
 
 - 从读者开始，每层先按进入前的身份检查视图本身。进入 INVOKER 保留该身份。进入 DEFINER 改用该视图的所有者，若用户名不同（区分大小写）就需要受托权限。外层已经要求受托权限时，后续同名所有者和 INVOKER 都会保留这一要求。
-- 读者的组在提交语句时固定。进入 DEFINER 时从登录使用的组来源取所有者当前的组，每条语句对同一所有者只取一次。即使读者就是所有者，组也按此规则获取。若排队期间组文件已刷新，直接读表可能成功，通过自己的 DEFINER 视图却被拒。组来源读取失败会报错。
+- 读者的组在提交语句时固定。进入 DEFINER 时从登录使用的组来源取所有者当前的组，每条语句对同一所有者只取一次。即使读者就是所有者，组也按此规则获取。若排队期间组成员已变化，直接读表可能成功，通过自己的 DEFINER 视图却被拒。组文件读取失败会报错。使用 LDAP 时，目录故障按没有组处理，目录拒绝查询账号时语句以 `Access Denied: Invalid credentials` 失败。
 - 普通表达式中的 `CURRENT_USER`、`current_groups()` 和清单的行可见性仍取决于读者。**分析时求值的表函数参数**使用当前层检查的用户和组，Catalog 和 Schema 取视图保存的值。切换当前 Schema 不会改变视图中这些参数指定的源表。升级后如结果行数变化，先核对这些参数。
 
 ### 共享 Iceberg REST 视图
@@ -463,5 +463,5 @@ ORDER BY id;
 
 - HTTPS 上的 `http-server.authentication.type` 按声明顺序选择认证方式。`PASSWORD` 使用密码文件或 [LDAP 目录](README.md#ldap-登录)。`PASSWORD,INSECURE` 仍接受自报身份，不适用于必须验证密码的入口。明文监听按单独的 `allow-insecure-over-http` 开关处理，禁止在其上传输密码。参见[完整键名与用户映射](../configuration/http-keys.md#身份管理读和映射)。
 - 对照认证得到的名字、映射后的用户和请求中的 `X-Trino-User`、`X-Trino-Original-User`。映射规则按方法设置。不能通过同时传入不一致的用户头取得代理权限。缺少身份和凭据不匹配通常是 401，禁用 HTTP 自报或身份冲突可返回 403，转发头被拒绝为 406。代理配置见[证书、公告和转发](README.md#证书公告和转发)。
-- 默认已登录用户可查看和取消他人查询。组身份不会自行生成表权限。没有可依赖的 SQL `GRANT`、`REVOKE`、`SET ROLE` 等授权流程，见[元数据与权限语句](../sql-statements/metadata.md)。业务要求用户间强隔离时，先验证部署隔离和外部资源策略能覆盖读写、查询详情与取消。无法满足就停止切换。
+- 默认已登录用户可查看和取消他人查询。组身份不会自行生成表权限。组来自 LDAP 时，目录故障会让所有组为空，因此应[按组放行，不要只按组拒绝](README.md#从-ldap-取得用户组)。没有可依赖的 SQL `GRANT`、`REVOKE`、`SET ROLE` 等授权流程，见[元数据与权限语句](../sql-statements/metadata.md)。业务要求用户间强隔离时，先验证部署隔离和外部资源策略能覆盖读写、查询详情与取消。无法满足就停止切换。
 - 认证已过但 REST 返回拒绝时，核对该 Catalog 的服务身份和命名空间权限。能读表定义而数据文件被拒绝时，保留访问角色、操作类别、时间、服务错误码，检查对应存储前缀、区域和凭据来源。写入还可能需要单独的对象创建和 Catalog 提交权限。只在授权的演练表上测试，不在工单中粘贴文件签名、口令或请求头。

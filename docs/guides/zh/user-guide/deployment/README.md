@@ -150,7 +150,7 @@ SELECT node_id, coordinator, state FROM system.runtime.nodes ORDER BY node_id;
 
 ### 部署外部认证
 
-在 FE 和每台受保护的 BE 分别安装[LDAP 登录](../security/README.md#ldap-登录)或[JWT 验签](../security/README.md#bearer-jwt-与撤钥)配置。先用 `bin/launcher run --etc-dir <角色目录> --print-config --format json` 检查生效模板、文件及来源。预览不会连接目录或拉取远程公钥。开通每个角色到目录、转介目标和签发方的出站访问，安装对应 CA，再启动角色。逐台检查就绪、受保护的管理读和拒绝响应，最后在 FE 验证 SQL 用户和组。目录组只控制登录资格，节点公告继续使用部署凭据。
+在 FE 和每台受保护的 BE 分别安装[LDAP 登录](../security/README.md#ldap-登录)或[JWT 验签](../security/README.md#bearer-jwt-与撤钥)配置。先用 `bin/launcher run --etc-dir <角色目录> --print-config --format json` 检查生效模板、文件及来源。预览不会连接目录或拉取远程公钥。开通每个角色到目录、转介目标和签发方的出站访问，安装对应 CA，再启动角色。逐台检查就绪、受保护的管理读和拒绝响应，最后在 FE 验证 SQL 用户和组。登录插件里的目录组只控制登录资格。权限和资源组使用的用户组由[组来源](../security/README.md#从-ldap-取得用户组)提供。节点公告继续使用部署凭据。
 
 ## 连接或节点异常
 
