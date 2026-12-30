@@ -165,7 +165,7 @@ Trino 执行时略过 `novarocks_` 开头的会话属性，其余设置与查询
 
 ## MySQL 兼容性用例
 
-[MySQL 语料](correctness/mysql/README.md)记录每种输入的手算预期与待校准项。当前用例属于显式重项，只有指定 Trino 的验证和录制可执行。首次运行前按[镜像供给说明](../../docker/fixture-inputs/README.md#mysql-参照环境)准备对应平台的本地别名。只查声明时不需要服务。
+[MySQL 语料](correctness/mysql/README.md)记录每种输入的手算预期与待校准项。当前用例属于显式重项，读取用例可以分别在 NovaRocks 和 Trino 上验证。套件声明标记了仅限参照引擎的用例。首次运行前按[镜像供给说明](../../docker/fixture-inputs/README.md#mysql-参照环境)准备对应平台的本地别名。只查声明时不需要服务。
 
 ```bash
 "$sql_runner" --feature mysql --engine trino --list-declarations

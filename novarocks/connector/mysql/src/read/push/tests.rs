@@ -93,8 +93,9 @@ fn predicates_stay_inside_their_own_limit_and_preserve_parameters() {
     let b = unary(&a.table, Operation::Limit(5), a.types).unwrap();
     let c = unary(&b.table, Operation::Filter(vec![compare(0, 99)]), b.types).unwrap();
     let (sql, parameters) = c.table.plan.unwrap().query().finish();
-    assert!(sql.contains("WHERE (t0.c1 = ?) LIMIT 5"));
-    assert!(sql.ends_with("WHERE (t0.c0 = ?)"));
+    let (inner, outer) = sql.split_once(" LIMIT 5").unwrap();
+    assert!(inner.ends_with("WHERE (t0.c1 = ?)\n) AS t0"), "{sql}");
+    assert_eq!(outer, "\n) AS t0 WHERE (t0.c0 = ?)");
     assert_eq!(
         parameters,
         [crate::Bind::Signed(77), crate::Bind::Signed(99)]
@@ -175,7 +176,8 @@ fn dynamic_snapshot_is_frozen_once_before_opening_mysql() {
         dynamic::Targets::new(t, &[k.clone()].into(), settings, constraint).unwrap()
     };
     let single = |constraint| Single(Some(Split(t.id, None)), targets(&t, constraint));
-    let mut source = single(&TupleDomain::all());
+    let all = TupleDomain::all();
+    let mut source = single(&all);
     assert_eq!(source.default_initial_wait_cap(), None);
     assert_eq!(source.initial_dynamic_filter_wait_request().as_secs(), 20);
     let now = DynamicFilterSnapshot::new(domain(7), true);
@@ -187,7 +189,7 @@ fn dynamic_snapshot_is_frozen_once_before_opening_mysql() {
         expr.sql().finish(),
         ("t0.c0 IN (?)".into(), vec![crate::Bind::Signed(7)])
     );
-    let mut late = single(&TupleDomain::all());
+    let mut late = single(&all);
     assert!(
         late.next_batch(1, &pending).unwrap().splits()[0]
             .1
