@@ -559,6 +559,10 @@ fn maps_list_roles_and_keeps_unused_and_idless_entries() {
 
 #[test]
 fn maps_keep_dotted_aliases_and_reused_names_under_their_own_parent() {
+    fn struct_of(fields: Vec<Field>) -> DataType {
+        DataType::Struct(fields.into())
+    }
+
     let entries = Field::new(
         "entries",
         struct_of(vec![
