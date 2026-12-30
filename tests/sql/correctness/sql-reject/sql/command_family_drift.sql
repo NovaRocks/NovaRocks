@@ -60,7 +60,7 @@ ALTER SCHEMA reject_ice.reject_ns RENAME TO next_ns;
 -- query 10
 -- @non_trino=Trino refuses this with TABLE_NOT_FOUND.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-COMMENT ON TABLE reject_ice.reject_ns.t IS NULL;
+COMMENT ON COLUMN reject_ice.reject_ns.t.id IS NULL;
 
 -- query 11
 -- @non_trino=Trino refuses this with TABLE_NOT_FOUND.
