@@ -1355,6 +1355,22 @@ fn the_task_operation_and_node_execution_command_sets_are_closed() {
     assert_eq!(cpu.number(), 9);
     assert_eq!(cpu.kind(), prost_reflect::Kind::Uint64);
     assert!(cpu.supports_presence());
+    for (name, number) in [
+        ("scheduled_nanos", 12),
+        ("physical_input_read_nanos", 13),
+        ("physical_input_rows", 14),
+        ("internal_network_input_rows", 15),
+        ("processed_bytes", 16),
+        ("output_rows", 17),
+        ("output_bytes", 18),
+        ("written_rows", 19),
+        ("logical_written_bytes", 20),
+    ] {
+        let field = counters.get_field_by_name(name).unwrap();
+        assert_eq!(field.number(), number);
+        assert_eq!(field.kind(), prost_reflect::Kind::Uint64);
+        assert!(field.supports_presence());
+    }
 }
 
 /// All exchange frames and topology members name the original Tasks.

@@ -626,40 +626,23 @@ impl TaskResourceFacts {
     }
 }
 
-/// Writer facts of a distributed write task. Absent for a read task.
+/// Writer facts of a distributed write task. Absent for a read task. Written
+/// amounts belong to [`TaskExecutionCounters`].
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct TaskWriterFacts {
-    written_rows: Option<u64>,
-    written_bytes: Option<u64>,
     prepared_write_entries: Option<u32>,
 }
 
 impl TaskWriterFacts {
     pub const fn empty() -> Self {
         Self {
-            written_rows: None,
-            written_bytes: None,
             prepared_write_entries: None,
         }
-    }
-
-    pub const fn with_written(mut self, rows: u64, bytes: u64) -> Self {
-        self.written_rows = Some(rows);
-        self.written_bytes = Some(bytes);
-        self
     }
 
     pub const fn with_prepared_write_entries(mut self, value: u32) -> Self {
         self.prepared_write_entries = Some(value);
         self
-    }
-
-    pub const fn written_rows(self) -> Option<u64> {
-        self.written_rows
-    }
-
-    pub const fn written_bytes(self) -> Option<u64> {
-        self.written_bytes
     }
 
     pub const fn prepared_write_entries(self) -> Option<u32> {
@@ -737,6 +720,23 @@ pub struct TaskExecutionCounters {
     pub blocked_drivers: Option<u64>,
     /// Whether any of the blocked drivers waits for memory.
     pub waiting_for_memory: Option<bool>,
+    /// Cumulative monotonic time spent executing on threads. It covers the
+    /// same work as `cpu_time_nanos`.
+    pub scheduled_nanos: Option<u64>,
+    /// Request time of the file reads this task received first, or the elapsed
+    /// fetch time reported by a source without files. Parallel reads add up.
+    pub physical_input_read_nanos: Option<u64>,
+    /// Rows the page sources produced, before the engine deletes or filters.
+    pub physical_input_rows: Option<u64>,
+    pub internal_network_input_rows: Option<u64>,
+    /// Logical size of the rows counted by `processed_rows`.
+    pub processed_bytes: Option<u64>,
+    /// Rows the task's output accepted, once for any number of receivers.
+    pub output_rows: Option<u64>,
+    pub output_bytes: Option<u64>,
+    pub written_rows: Option<u64>,
+    /// Logical size of the written rows, before file encoding.
+    pub logical_written_bytes: Option<u64>,
 }
 
 impl TaskExecutionCounters {
@@ -754,6 +754,15 @@ impl TaskExecutionCounters {
             cpu_time_nanos: Some(0),
             blocked_drivers: Some(0),
             waiting_for_memory: Some(false),
+            scheduled_nanos: Some(0),
+            physical_input_read_nanos: Some(0),
+            physical_input_rows: Some(0),
+            internal_network_input_rows: Some(0),
+            processed_bytes: Some(0),
+            output_rows: Some(0),
+            output_bytes: Some(0),
+            written_rows: Some(0),
+            logical_written_bytes: Some(0),
         }
     }
 }

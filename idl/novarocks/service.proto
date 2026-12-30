@@ -1291,9 +1291,10 @@ message TaskResourceFacts {
 }
 
 // Writer facts of a distributed write task. Absent for a read task.
+// Written amounts belong to TaskExecutionCounters.
 message TaskWriterFacts {
-  optional uint64 written_rows = 1;
-  optional uint64 written_bytes = 2;
+  reserved 1, 2;
+  reserved "written_rows", "written_bytes";
   optional uint32 prepared_write_entries = 3;
 }
 
@@ -1313,6 +1314,17 @@ message TaskExecutionCounters {
   // the current split page does not count as blocked.
   optional uint64 blocked_drivers = 10;
   optional bool waiting_for_memory = 11;  // any blocked driver waits for memory
+  optional uint64 scheduled_nanos = 12;  // monotonic time spent on execution threads
+  // Request time of the file reads this task received first, or the elapsed
+  // fetch time a source without files reports.
+  optional uint64 physical_input_read_nanos = 13;
+  optional uint64 physical_input_rows = 14;  // before engine deletes and filters
+  optional uint64 internal_network_input_rows = 15;
+  optional uint64 processed_bytes = 16;  // logical size of processed_rows
+  optional uint64 output_rows = 17;  // accepted by the task's output once
+  optional uint64 output_bytes = 18;
+  optional uint64 written_rows = 19;
+  optional uint64 logical_written_bytes = 20;  // before file encoding
 }
 
 // The entire bound node set travels with each installed snapshot.

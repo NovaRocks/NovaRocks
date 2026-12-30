@@ -709,7 +709,7 @@ fn a_status_snapshot_round_trips_every_termination_family() {
 }
 
 #[test]
-fn a_half_reported_writer_pair_is_refused_rather_than_dropped() {
+fn writer_presence_survives_and_a_half_reported_output_pair_is_refused() {
     let process = backend();
     let value = identity(2, 3, process);
     let finished = TaskStatus::try_new(
@@ -721,34 +721,17 @@ fn a_half_reported_writer_pair_is_refused_rather_than_dropped() {
     )
     .expect("legal");
 
-    let mut half = encode_task_status(&finished);
-    half.writer = Some(novarocks::TaskWriterFacts {
-        written_rows: Some(7),
-        written_bytes: None,
-        prepared_write_entries: None,
-    });
-    assert_eq!(
-        decode_task_status(&half, FieldPath::root("status"))
-            .expect_err("a half-reported pair loses a metric silently otherwise")
-            .kind(),
-        &ProtocolErrorKind::InconsistentFields
-    );
+    for prepared_write_entries in [None, Some(0), Some(2)] {
+        let mut wire = encode_task_status(&finished);
+        wire.writer = Some(novarocks::TaskWriterFacts {
+            prepared_write_entries,
+        });
+        let decoded = decode_task_status(&wire, FieldPath::root("status")).expect("writer facts");
+        let writer = decoded.writer().expect("a writer stays a writer");
+        assert_eq!(writer.prepared_write_entries(), prepared_write_entries);
+        assert_eq!(encode_task_status(&decoded), wire);
+    }
 
-    let mut both = encode_task_status(&finished);
-    both.writer = Some(novarocks::TaskWriterFacts {
-        written_rows: Some(7),
-        written_bytes: Some(64),
-        prepared_write_entries: Some(2),
-    });
-    let decoded =
-        decode_task_status(&both, FieldPath::root("status")).expect("a complete pair is legal");
-    let writer = decoded.writer().expect("writer facts");
-    assert_eq!(writer.written_rows(), Some(7));
-    assert_eq!(writer.written_bytes(), Some(64));
-    assert_eq!(writer.prepared_write_entries(), Some(2));
-
-    // The output pair has always behaved this way; the writer pair now
-    // matches it.
     let mut half_output = encode_task_status(&finished);
     half_output.output = Some(novarocks::TaskOutputFacts {
         responsibility_complete: true,

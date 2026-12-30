@@ -244,6 +244,98 @@ fn blocked_driver_facts_keep_their_presence_in_statuses_and_stop_receipts() {
     }
 }
 
+/// Both carriers keep unknown, known zero and full-width measurements apart.
+#[test]
+fn execution_measurements_keep_their_presence_in_statuses_and_stop_receipts() {
+    let (_, task) = node_execution_and_task();
+    let full = TaskExecutionCounters {
+        scheduled_nanos: Some(u64::MAX - 0),
+        physical_input_read_nanos: Some(u64::MAX - 1),
+        physical_input_rows: Some(u64::MAX - 2),
+        internal_network_input_rows: Some(u64::MAX - 3),
+        processed_bytes: Some(u64::MAX - 4),
+        output_rows: Some(u64::MAX - 5),
+        output_bytes: Some(u64::MAX - 6),
+        written_rows: Some(u64::MAX - 7),
+        logical_written_bytes: Some(u64::MAX - 8),
+        ..TaskExecutionCounters::no_work()
+    };
+    let partial = TaskExecutionCounters {
+        physical_input_rows: Some(7),
+        output_bytes: Some(0),
+        logical_written_bytes: Some(13),
+        ..TaskExecutionCounters::default()
+    };
+    for counters in [
+        full,
+        partial,
+        TaskExecutionCounters::no_work(),
+        TaskExecutionCounters::default(),
+    ] {
+        let status = TaskStatus::try_new(
+            task,
+            TaskStatusVersion::new(2).unwrap(),
+            TaskState::Running,
+            None,
+            TaskOutputFacts::new(false),
+        )
+        .unwrap()
+        .with_execution_counters(counters);
+        for fact in [
+            CoveredStatusStreamFact::Status(status),
+            CoveredStatusStreamFact::FinalCounters(TaskFinalCounters::actual_stopped(
+                task,
+                TaskStopVersion::FIRST,
+                counters,
+            )),
+        ] {
+            let frame = CoveredStatusStreamEvent {
+                fact,
+                source_revision: Some(1),
+            };
+            let bytes = encode_revision_status_event(&frame)
+                .unwrap()
+                .encode_to_vec();
+            let wire = novarocks_proto::novarocks::TaskStatusStreamEvent::decode(bytes.as_slice())
+                .unwrap();
+            let sent = match wire.event.as_ref().unwrap() {
+                Event::TaskStatus(status) => status.execution_counters.as_ref(),
+                Event::FinalCounters(receipt) => receipt.final_counters.as_ref(),
+                _ => None,
+            }
+            .unwrap();
+            assert_eq!(
+                [
+                    sent.scheduled_nanos,
+                    sent.physical_input_read_nanos,
+                    sent.physical_input_rows,
+                    sent.internal_network_input_rows,
+                    sent.processed_bytes,
+                    sent.output_rows,
+                    sent.output_bytes,
+                    sent.written_rows,
+                    sent.logical_written_bytes,
+                ],
+                [
+                    counters.scheduled_nanos,
+                    counters.physical_input_read_nanos,
+                    counters.physical_input_rows,
+                    counters.internal_network_input_rows,
+                    counters.processed_bytes,
+                    counters.output_rows,
+                    counters.output_bytes,
+                    counters.written_rows,
+                    counters.logical_written_bytes,
+                ]
+            );
+            assert_eq!(
+                decode_revision_status_event(&wire, FieldPath::root("frame")).unwrap(),
+                frame
+            );
+        }
+    }
+}
+
 #[test]
 fn terminal_progress_and_final_counters_use_independent_versions_and_presence() {
     let (_, task) = node_execution_and_task();

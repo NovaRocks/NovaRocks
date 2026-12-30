@@ -1921,8 +1921,23 @@ impl Aggregation {
             (Some(false), Some(false)) => Some(false),
             _ => None,
         };
+        sum.scheduled_nanos = add(sum.scheduled_nanos, task.scheduled_nanos);
+        sum.physical_input_read_nanos = add(
+            sum.physical_input_read_nanos,
+            task.physical_input_read_nanos,
+        );
+        sum.physical_input_rows = add(sum.physical_input_rows, task.physical_input_rows);
+        sum.internal_network_input_rows = add(
+            sum.internal_network_input_rows,
+            task.internal_network_input_rows,
+        );
+        sum.output_rows = add(sum.output_rows, task.output_rows);
+        sum.output_bytes = add(sum.output_bytes, task.output_bytes);
+        sum.written_rows = add(sum.written_rows, task.written_rows);
+        sum.logical_written_bytes = add(sum.logical_written_bytes, task.logical_written_bytes);
         if include_rows {
             sum.processed_rows = add(sum.processed_rows, task.processed_rows);
+            sum.processed_bytes = add(sum.processed_bytes, task.processed_bytes);
         }
     }
 

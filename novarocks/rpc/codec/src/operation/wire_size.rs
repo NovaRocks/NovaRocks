@@ -148,7 +148,11 @@ fn task_resource_facts_bound() -> usize {
 }
 
 fn task_execution_counters_bound() -> SizeResult {
-    add(sum((1..=10).map(max_u64))?, uint(11, 1))
+    sum([
+        sum((1..=10).map(max_u64))?,
+        uint(11, 1),
+        sum((12..=20).map(max_u64))?,
+    ])
 }
 
 fn task_status_reply_bound() -> SizeResult {
@@ -165,7 +169,7 @@ fn task_status_reply_bound() -> SizeResult {
     let nodes = message(12, progress)?
         .checked_mul(novarocks_execution_types::MAX_SPLIT_PROGRESS_NODES)
         .ok_or(WireSizeError::Overflow)?;
-    let writer = max_u64(1) + max_u64(2) + max_u32(3);
+    let writer = max_u32(3);
     sum([
         message(1, maximum_task_identity()?)?,
         max_u64(2),
