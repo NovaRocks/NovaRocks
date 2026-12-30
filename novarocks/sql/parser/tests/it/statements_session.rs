@@ -100,3 +100,37 @@ fn explain_prefers_the_complete_inner_analyze_statement() {
     };
     assert!(matches!(&*explain.statement, TrinoStatement::Analyze(_)));
 }
+
+#[test]
+fn session_authorization_accepts_one_identifier_or_string() {
+    use novarocks_sql_parser::ast::TrinoAuthorizationUser;
+    for (text, expected) in [
+        ("RePort", "RePort"),
+        (r#""a""b""#, "a\"b"),
+        ("'o''brien'", "o'brien"),
+        ("U&'rep!006Frter' UESCAPE '!'", "reporter"),
+        ("DEFAULT", "DEFAULT"),
+        (r#""null""#, "null"),
+        ("'null'", "null"),
+    ] {
+        let sql = format!("SET SESSION AUTHORIZATION {text}");
+        let TrinoStatement::SetSessionAuthorization(node) = parser::parse_statement(&sql).unwrap()
+        else {
+            panic!("{sql}");
+        };
+        let value = match node.user {
+            TrinoAuthorizationUser::Identifier(ident) => ident.value,
+            TrinoAuthorizationUser::String { value, .. } => value,
+        };
+        assert_eq!(value, expected);
+    }
+    for sql in [
+        "SET SESSION AUTHORIZATION user-a",
+        "SET SESSION AUTHORIZATION NULL",
+        "SET SESSION AUTHORIZATION ?",
+        "SET SESSION AUTHORIZATION 'a' || 'b'",
+        "RESET SESSION AUTHORIZATION user",
+    ] {
+        assert!(parser::parse_statement(sql).is_err(), "{sql}");
+    }
+}

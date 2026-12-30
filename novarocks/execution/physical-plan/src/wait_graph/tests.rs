@@ -109,6 +109,7 @@ impl Fixture {
         self.edges.insert(
             edge,
             Edge {
+                merge_keys: None,
                 id: edge,
                 role: OutputRole::Relational,
                 delivery: DeliveryRequirement::DemandDriven,

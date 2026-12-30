@@ -17,7 +17,8 @@
 
 //! Raw metadata facts for SHOW STATS; optimizer statistics remain independent.
 use super::*;
-use crate::iceberg::spec::{Literal, PrimitiveLiteral, PrimitiveType, TableMetadata, Transform};
+use crate::catalog_control::statistics::temporal_bounds::identity_value;
+use crate::iceberg::spec::{Literal, PrimitiveLiteral, PrimitiveType, TableMetadata};
 use novarocks_connector_types::{
     StatisticsSummaryColumn, StatisticsSummaryColumnType as Kind, TableStatisticsSummary,
 };
@@ -170,6 +171,7 @@ pub(super) fn column_facts<F: StatisticsFileFacts>(
     };
     let mut nulls = None;
     let mut size = None;
+    let temporal = TemporalTarget::new(metadata, primitive);
     let mut lower = None::<f64>;
     let mut upper = None::<f64>;
     let mut missing_lower = false;
@@ -190,23 +192,38 @@ pub(super) fn column_facts<F: StatisticsFileFacts>(
         if file_nulls == Some(rows) {
             continue;
         }
-        let identity_bound = identity.flatten().and_then(|literal| match literal {
-            Literal::Primitive(value) => primitive_bound(
-                &crate::manifest::partition_types::resolved_partition_primitive(value, primitive),
+        let (file_lower, file_upper) = if let Some(target) = &temporal {
+            let display = |ticks: i64| display_ticks(ticks, primitive);
+            (
+                target
+                    .bound(file.facts, field.id, true, identity)?
+                    .map(display),
+                target
+                    .bound(file.facts, field.id, false, identity)?
+                    .map(display),
+            )
+        } else {
+            let identity_bound = identity.flatten().and_then(|literal| match literal {
+                Literal::Primitive(value) => primitive_bound(
+                    &crate::manifest::partition_types::resolved_partition_primitive(
+                        value, primitive,
+                    ),
+                    primitive,
+                ),
+                _ => None,
+            });
+            let file_lower = bound(
+                stats.and_then(|stats| stats.lower_bound.as_deref()),
                 primitive,
-            ),
-            _ => None,
-        });
-        let file_lower = bound(
-            stats.and_then(|stats| stats.lower_bound.as_deref()),
-            primitive,
-        )?
-        .or(identity_bound);
-        let file_upper = bound(
-            stats.and_then(|stats| stats.upper_bound.as_deref()),
-            primitive,
-        )?
-        .or(identity_bound);
+            )?
+            .or(identity_bound);
+            let file_upper = bound(
+                stats.and_then(|stats| stats.upper_bound.as_deref()),
+                primitive,
+            )?
+            .or(identity_bound);
+            (file_lower, file_upper)
+        };
         match file_lower {
             Some(value) => lower = Some(lower.map_or(value, |current| current.min(value))),
             None => missing_lower = true,
@@ -222,34 +239,6 @@ pub(super) fn column_facts<F: StatisticsFileFacts>(
         (!missing_lower).then_some(lower).flatten(),
         (!missing_upper).then_some(upper).flatten(),
     ))
-}
-
-fn identity_value<'a, F: StatisticsFileFacts>(
-    metadata: &TableMetadata,
-    file: &'a F,
-    field_id: i32,
-) -> Result<Option<Option<&'a Literal>>, ConnectorError> {
-    let Some(spec_id) = file.partition_spec_id() else {
-        return Ok(None);
-    };
-    let spec = metadata
-        .partition_spec_by_id(spec_id)
-        .ok_or_else(|| corrupt("statistics file references an absent partition spec"))?;
-    let Some(ordinal) = spec
-        .fields()
-        .iter()
-        .position(|field| field.source_id == field_id && field.transform == Transform::Identity)
-    else {
-        return Ok(None);
-    };
-    let partition = file
-        .partition_values()
-        .ok_or_else(|| corrupt("statistics file is missing its declared partition values"))?;
-    partition
-        .fields()
-        .get(ordinal)
-        .map(|value| Some(value.as_ref()))
-        .ok_or_else(|| corrupt("statistics partition tuple arity differs from its spec"))
 }
 
 pub(super) fn bound(
@@ -275,24 +264,30 @@ pub(super) fn bound(
         .transpose()
         .map(Option::flatten)
 }
+// SHOW exposes microseconds on the local timeline and milliseconds on
+// the zoned timeline. The optimizer retains the full declared precision.
+fn display_ticks(ticks: i64, primitive: &PrimitiveType) -> f64 {
+    match primitive {
+        PrimitiveType::TimestampNs | PrimitiveType::Timestamptz => ticks.div_euclid(1_000) as f64,
+        PrimitiveType::TimestamptzNs => ticks.div_euclid(1_000_000) as f64,
+        _ => ticks as f64,
+    }
+}
+
 pub(super) fn primitive_bound(value: &PrimitiveLiteral, primitive: &PrimitiveType) -> Option<f64> {
     let value = match (value, primitive) {
         (PrimitiveLiteral::Boolean(value), PrimitiveType::Boolean) => f64::from(u8::from(*value)),
         (PrimitiveLiteral::Int(value), PrimitiveType::Int | PrimitiveType::Date) => {
             f64::from(*value)
         }
-        (PrimitiveLiteral::Long(value), PrimitiveType::Long | PrimitiveType::Timestamp) => {
-            *value as f64
-        }
-        (PrimitiveLiteral::Long(value), PrimitiveType::TimestampNs) => {
-            value.div_euclid(1_000) as f64
-        }
-        (PrimitiveLiteral::Long(value), PrimitiveType::Timestamptz) => {
-            value.div_euclid(1_000) as f64
-        }
-        (PrimitiveLiteral::Long(value), PrimitiveType::TimestamptzNs) => {
-            value.div_euclid(1_000_000) as f64
-        }
+        (
+            PrimitiveLiteral::Long(value),
+            PrimitiveType::Long
+            | PrimitiveType::Timestamp
+            | PrimitiveType::TimestampNs
+            | PrimitiveType::Timestamptz
+            | PrimitiveType::TimestamptzNs,
+        ) => display_ticks(*value, primitive),
         (PrimitiveLiteral::Float(value), PrimitiveType::Float) => f64::from(value.0),
         (PrimitiveLiteral::Double(value), PrimitiveType::Double) => value.0,
         (PrimitiveLiteral::Int128(value), PrimitiveType::Decimal { scale, .. }) => {

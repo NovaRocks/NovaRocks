@@ -7,3 +7,20 @@ id	score
 6	85
 7	80
 8	70
+
+-- query 6
+-- types	integer	integer
+id	score
+8191	0
+8192	0
+8193	0
+8194	0
+8195	0
+8196	0
+
+-- query 7
+-- types	integer	integer
+id	score
+8194	0
+8195	0
+8196	0

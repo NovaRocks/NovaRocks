@@ -26,17 +26,21 @@ SELECT customer_code, amount, amount = 12 AS matches_twelve
 FROM amounts ORDER BY customer_code;
 
 -- query 3
--- @only_trino=true
 SET SESSION mysql.decimal_mapping = 'ALLOW_OVERFLOW';
 
 -- query 4
--- @only_trino=true
 SET SESSION mysql.decimal_default_scale = 0;
 
 -- query 5
--- @only_trino=true
 SET SESSION mysql.decimal_rounding_mode = 'UNNECESSARY';
 
 -- query 6
+-- @only_trino=true
 -- @expect_trino_error=JDBC_ERROR,EXTERNAL
+SELECT amount FROM mysql.${mysql_db}.amounts WHERE customer_code = 9;
+
+-- query 7
+-- @skip_trino=The driver reports conversion failures as JDBC_ERROR.
+-- @expect_error_tier=drift
+-- @expect_error=MySQL decimal rounding necessary
 SELECT amount FROM mysql.${mysql_db}.amounts WHERE customer_code = 9;

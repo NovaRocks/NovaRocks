@@ -1,0 +1,46 @@
+{
+  "writer": "PyArrow 23.0.1, uncompressed, DATE32, iceberg_files.py annotate ORC id=1",
+  "leap": {
+    "field": 1,
+    "type": "date",
+    "values": [
+      "2000-02-29",
+      null
+    ],
+    "days": 11016,
+    "bound-le": "082b0000",
+    "sha256": {
+      "orc": "759fb7894fb9899b17bdef17871d04e04adb67aff4c933e3a749f07ae14716ce",
+      "parquet": "417d0ad07e0a5a128223f0140d25a6f8eba3d12796847023c33a18b5815e8162"
+    }
+  },
+  "overflow": {
+    "field": 1,
+    "type": "date",
+    "values": [
+      "2300-01-01",
+      null
+    ],
+    "days": 120530,
+    "bound-le": "d2d60100",
+    "sha256": {
+      "orc": "9ce99d2c022acd42c9349f30565d5ec1d086779248d3b12ba9b3edf3e2284664",
+      "parquet": "499ed8217bf1e34c067e9ec9868e5968882588f9d8651f41ee5952a90c2b1f61"
+    }
+  },
+  "wide": {
+    "field": 1,
+    "type": "date",
+    "values": [
+      "2000-02-29",
+      "2300-01-01"
+    ],
+    "days": 120530,
+    "lower-days": 11016,
+    "bound-le": "d2d60100",
+    "lower-bound-le": "082b0000",
+    "sha256": {
+      "parquet": "bb3ad1c830fc567706e617e32985e49e3bedcabda38f266a704540ff24b17527"
+    }
+  }
+}

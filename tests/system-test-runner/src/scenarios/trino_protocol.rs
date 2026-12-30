@@ -1080,7 +1080,55 @@ fn temporal_language_effects(actor: &TrinoClient) -> Result<()> {
     Ok(())
 }
 
+fn partial_topn_effects(actor: &TrinoClient) -> Result<()> {
+    let mut session = actor.clone();
+    let pages = success(&session, "SET SESSION use_partial_topn = false")?;
+    let set = terminal(&pages)?;
+    ensure!(
+        set.headers
+            .get("x-trino-set-session")
+            .is_some_and(|v| v == "use_partial_topn=false"),
+        "missing Boolean partial TopN override"
+    );
+    session.apply_effects(set)?;
+    let (_, visible) = result_rows_and_columns(
+        &session,
+        "SHOW SESSION LIKE 'use!_partial!_topn' ESCAPE '!'",
+    )?;
+    ensure!(
+        visible.is_empty(),
+        "hidden partial TopN appeared in SHOW SESSION"
+    );
+    let pages = success(
+        &session,
+        "WITH SESSION use_partial_topn = true SELECT id FROM trc1_catalog.first.items ORDER BY id LIMIT 1",
+    )?;
+    let end = terminal(&pages)?;
+    ensure!(
+        !end.headers.contains_key("x-trino-set-session")
+            && !end.headers.contains_key("x-trino-clear-session"),
+        "single-statement partial TopN override escaped its request"
+    );
+    let pages = success(&session, "RESET SESSION use_partial_topn")?;
+    let reset = terminal(&pages)?;
+    ensure!(
+        reset
+            .headers
+            .get("x-trino-clear-session")
+            .is_some_and(|v| v == "use_partial_topn"),
+        "partial TopN reset omitted its session effect"
+    );
+    session.apply_effects(reset)?;
+    failed_query(
+        &actor.with_session(&[("x-trino-session", "use_partial_topn=1")]),
+        "SELECT 1",
+        (14, "INVALID_SESSION_PROPERTY", "USER_ERROR"),
+    )?;
+    Ok(())
+}
+
 fn session_effects(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
+    partial_topn_effects(actor)?;
     configured_session_defaults(actor)?;
     context.action("checked the FE deployment defaults, independent connection, resets and immediate query expiry");
     single_statement_admission(actor)?;

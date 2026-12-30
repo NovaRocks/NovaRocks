@@ -42,6 +42,7 @@ use novarocks_scalar_types::{ValueKind, ValueLogicalType, ValueTypeStorageLifeti
 mod absorption;
 mod catalog_config;
 mod deployment_config_redaction;
+mod schema_binding;
 mod table_changes;
 mod temporal_projection;
 

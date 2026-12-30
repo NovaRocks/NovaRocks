@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
+mod dates;
+
 use crate::scenario::ScenarioFixture;
 use std::path::Path;
 use std::sync::Mutex;
@@ -30,18 +32,23 @@ impl Scenario for IcebergComplexDefaults {
     }
 
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("iceberg.defaults")
+        ScenarioFeatures {
+            primary: "iceberg.defaults",
+            secondary: &["iceberg.schema", "statistics"],
+        }
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        crate::scenario::ScenarioDeclaration::member(file!())
+        let mut declaration = ScenarioDeclaration::member(file!())
             .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::InProcessRest)
+            .with_fixture(ScenarioFixture::InProcessRest);
+        dates::declare(&mut declaration);
+        declaration
     }
 
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
         // The stock Java fixture cannot decode collection literals in schema updates.
-        let catalog = RestTestCatalog::start();
+        let catalog = dates::catalog(root)?;
         let catalogs = [RoleCatalogFixture {
             name: CATALOG.into(),
             properties: [
@@ -117,6 +124,8 @@ impl Scenario for IcebergComplexDefaults {
         ensure!(written.rows == expected, "write defaults: {written:?}");
         sql.execute(format!("DROP TABLE {TABLE}"))?;
         context.action("verified Iceberg initial and write collection defaults over REST");
+        dates::verify(&mut sql)?;
+        context.action("verified v3 DATE reads, overflow and manifest bounds for ORC and Parquet");
         Ok(())
     }
 

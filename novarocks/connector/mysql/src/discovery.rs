@@ -48,7 +48,7 @@ fn schema_error(error: Compile<Error>) -> Error {
 fn invalid() -> Error {
     Error::new(Kind::CorruptData, "Invalid MySQL column mapping")
 }
-fn typed(
+pub(crate) fn typed(
     c: &BoundColumn,
     creation: &mut Creation<'_>,
 ) -> SchemaResult<(DataType, FunctionValueType)> {
@@ -68,11 +68,12 @@ fn typed(
     let binding = FunctionValueType::try_from_value(semantic, layout).map_err(|_| invalid())?;
     Ok((ty, binding))
 }
-struct Binding {
-    key: LocalConnectorBindingKey,
-    identity: ConnectorTableIdentity,
-    remote: (String, String),
-    columns: Vec<BoundColumn>,
+pub(crate) struct Binding {
+    pub(crate) key: LocalConnectorBindingKey,
+    pub(crate) identity: ConnectorTableIdentity,
+    pub(crate) remote: (String, String),
+    pub(crate) columns: Vec<BoundColumn>,
+    pub(crate) row_count: Arc<str>,
 }
 impl Binding {
     fn discover(
@@ -137,7 +138,8 @@ impl Binding {
         let bytes = serde_json::to_vec(&self.remote).map_err(|_| invalid())?;
         let header = ConnectorTableMetadataHeader {
             identity: self.identity.clone(),
-            planning_facts: ConnectorTablePlanningFacts::empty(),
+            planning_facts: ConnectorTablePlanningFacts::empty()
+                .with_row_count_column(self.row_count.clone()),
             definition_facts: ConnectorTableDefinitionFacts::empty(),
             version: None,
             statistics_data_version: None,
@@ -181,7 +183,15 @@ impl Catalog {
         } else {
             Vec::new()
         };
+        let mut row_count = "$rows".to_string();
+        while columns
+            .iter()
+            .any(|c| c.original.name.eq_ignore_ascii_case(&row_count))
+        {
+            row_count.push('_');
+        }
         Ok(Binding {
+            row_count: row_count.into(),
             key: self.key.clone(),
             identity: r.table.clone(),
             remote,

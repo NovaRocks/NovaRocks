@@ -32,6 +32,8 @@ pub struct StatementIdentity {
     pub principal: Arc<str>,
     pub mapped_user: Arc<str>,
     pub original_user: Arc<str>,
+    /// Groups of the original user at submission, for session authorization only.
+    pub original_groups: Arc<[String]>,
     pub method: AuthenticationMethod,
     pub secure: bool,
     pub effective: ConnectorIdentity,
@@ -45,6 +47,7 @@ impl StatementIdentity {
             principal: Arc::clone(&user),
             mapped_user: Arc::clone(&user),
             original_user: Arc::clone(&user),
+            original_groups: Arc::default(),
             method: AuthenticationMethod::Insecure,
             secure: false,
             effective: ConnectorIdentity::new(user, vec![])?,

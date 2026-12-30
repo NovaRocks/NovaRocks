@@ -68,6 +68,7 @@ impl Authenticator for Authentication {
             principal: user.clone(),
             mapped_user: user.clone(),
             original_user: user.clone(),
+            original_groups: Arc::default(),
             user,
             groups: vec![],
             method: AuthMethod::Insecure,

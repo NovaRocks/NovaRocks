@@ -41,6 +41,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, path::Path, time::Instant};
 
 mod cluster_memory;
+pub(super) use cluster_memory::{EXCHANGE_BUDGET_INPUTS, exchange_memory_layout};
 mod cluster_memory_limits;
 mod cluster_memory_pressure;
 mod heterogeneous;

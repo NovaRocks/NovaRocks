@@ -30,3 +30,26 @@ id	k
 2	2
 6	3
 1	NULL
+
+-- query 9
+-- types	integer	integer
+id	k
+3	1
+5	1
+1	NULL
+4	NULL
+
+-- query 10
+-- types	integer	integer
+id	k
+4	NULL
+6	3
+2	2
+
+-- query 11
+-- types	integer
+id
+
+-- query 12
+-- types	integer
+id

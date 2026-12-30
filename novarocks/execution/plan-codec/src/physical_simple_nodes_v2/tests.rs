@@ -1139,6 +1139,12 @@ fn limit_phase_preserves_presence_and_both_sequence_extremes() {
         for (phase, limit, offset, kind) in [
             (p::LimitPhase::Single, Some(0), 7, Kind::Single(Empty {})),
             (
+                p::LimitPhase::OrderedFinal,
+                Some(i64::MAX as u64),
+                i64::MAX as u64,
+                Kind::OrderedFinal(Empty {}),
+            ),
+            (
                 p::LimitPhase::Partial {
                     sequence: p::LimitSequenceId::new(0),
                 },

@@ -248,6 +248,7 @@ fn split_scope_probe_fixture(kind: JoinKind, adjacent_count: usize) -> PhysicalP
         edges.insert(
             edge,
             Edge {
+                merge_keys: None,
                 id: edge,
                 role: crate::OutputRole::Relational,
                 delivery: crate::DeliveryRequirement::MustDrain,

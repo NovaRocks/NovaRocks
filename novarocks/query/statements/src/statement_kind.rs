@@ -92,6 +92,8 @@ pub enum StatementKind {
     DescribeInput,
     DescribeOutput,
     SetSession,
+    SetSessionAuthorization,
+    ResetSessionAuthorization,
     SetTimeZone,
     ResetSession,
     Use,
@@ -177,6 +179,8 @@ impl StatementKind {
             | Self::Prepare
             | Self::DeallocatePrepare
             | Self::SetSession
+            | Self::SetSessionAuthorization
+            | Self::ResetSessionAuthorization
             | Self::SetTimeZone
             | Self::ResetSession
             | Self::Use

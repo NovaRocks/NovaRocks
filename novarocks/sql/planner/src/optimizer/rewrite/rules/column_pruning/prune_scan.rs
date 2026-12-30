@@ -113,7 +113,29 @@ impl LogicalRewriteRule for PruneScanColumns {
         // does not require an Iceberg data value.
         let required_columns = if required_columns.is_empty() {
             let crate::planner::table::ScanSource::Sql(source) = &node.table.source;
-            let column = if matches!(
+            let column = if let Some(name) = &source.row_count_column {
+                let factory = ctx.column_ref_factory().ok_or_else(|| {
+                    SqlCompileError::Compilation(
+                        "Row count projection requires a column factory".into(),
+                    )
+                })?;
+                let mut factory = factory.borrow_mut();
+                factory
+                    .try_reserve_columns(1)
+                    .map_err(|_| SqlCompileError::ResourceExhausted)?;
+                let value_type = novarocks_scalar_types::FunctionValueType::new(
+                    arrow::datatypes::DataType::Int32,
+                    false,
+                );
+                let column_id = factory.create(None, name.to_string(), value_type.clone());
+                node.columns.push(crate::analysis::OutputColumn {
+                    column_id,
+                    name: name.to_string(),
+                    value_type,
+                    is_internal: true,
+                });
+                node.columns.last()
+            } else if matches!(
                 source.kind,
                 crate::planner::table::SqlScanKind::TableChanges { .. }
             ) {

@@ -75,6 +75,8 @@ mod async_existing;
 mod async_reconciliation;
 #[path = "catalog_mutation/create_cpu.rs"]
 pub(in crate::catalog_control) mod create_cpu;
+#[path = "catalog_mutation/date_promotion.rs"]
+mod date_promotion;
 #[path = "catalog_mutation/keyed.rs"]
 mod keyed;
 #[path = "catalog_mutation/materialized_views.rs"]
@@ -2396,15 +2398,26 @@ pub(crate) fn prepare_schema_updates(
         .last_column_id()
         .checked_add(1)
         .ok_or_else(|| invalid("Iceberg field ID space exhausted"))?;
-    let fields = apply_schema_change(
+    let edit = apply_schema_change(
         metadata.current_schema().as_struct().fields(),
         change,
         metadata.format_version(),
         &mut next_id,
     )?;
+    let mut requirements = vec![
+        TableRequirement::CurrentSchemaIdMatch {
+            current_schema_id: metadata.current_schema_id(),
+        },
+        TableRequirement::LastAssignedFieldIdMatch {
+            last_assigned_field_id: metadata.last_column_id(),
+        },
+    ];
+    if let Some(source) = edit.promoted_date {
+        source.check_partitioning(metadata, &mut requirements)?;
+    }
     let new_schema = Schema::builder()
         .with_schema_id(metadata.current_schema_id())
-        .with_fields(fields)
+        .with_fields(edit.fields)
         .with_identifier_field_ids(metadata.current_schema().identifier_field_ids())
         .build()
         .map_err(|error| invalid(format!("build evolved Iceberg schema: {error}")))?;
@@ -2418,14 +2431,7 @@ pub(crate) fn prepare_schema_updates(
     }
     let updates = scalar_integer_schema_updates(metadata, change, new_schema, integer_domains)?;
     Ok(crate::commit::staging::PreparedChange {
-        requirements: vec![
-            TableRequirement::CurrentSchemaIdMatch {
-                current_schema_id: metadata.current_schema_id(),
-            },
-            TableRequirement::LastAssignedFieldIdMatch {
-                last_assigned_field_id: metadata.last_column_id(),
-            },
-        ],
+        requirements,
         updates,
     })
 }
@@ -2548,13 +2554,20 @@ fn reject_reserved_schema_change(change: &ConnectorSchemaChange) -> Result<(), C
     }
 }
 
+#[derive(Debug)]
+struct SchemaEdit {
+    fields: Vec<Arc<NestedField>>,
+    promoted_date: Option<date_promotion::PromotedDate>,
+}
+
 fn apply_schema_change(
     fields: &[Arc<NestedField>],
     change: &ConnectorSchemaChange,
     format_version: FormatVersion,
     next_id: &mut i32,
-) -> Result<Vec<Arc<NestedField>>, ConnectorError> {
-    match change {
+) -> Result<SchemaEdit, ConnectorError> {
+    let mut promoted_date = None;
+    let fields = match change {
         ConnectorSchemaChange::AddColumn {
             parent,
             column,
@@ -2597,18 +2610,15 @@ fn apply_schema_change(
             })
         }
         ConnectorSchemaChange::ModifyColumn { path, data_type } => {
-            let (parent, name) = split_path(path)?;
-            update_parent(fields, parent, |siblings| {
-                let index = field_index(siblings, name)?;
-                let mut field = (*siblings[index]).clone();
-                let mut unused_id = *next_id;
-                let target =
-                    super::type_mapping::iceberg_type(data_type, format_version, &mut unused_id)?;
-                field.field_type = Box::new(widen_type(&field.field_type, target)?);
-                let mut updated = siblings.to_vec();
-                updated[index] = Arc::new(field);
-                Ok(updated)
-            })
+            let mut updated = fields.to_vec();
+            let mut unused_id = *next_id;
+            promoted_date = date_promotion::modify_column(
+                &mut updated,
+                &path.segments,
+                format_version,
+                || super::type_mapping::iceberg_type(data_type, format_version, &mut unused_id),
+            )?;
+            Ok(updated)
         }
         ConnectorSchemaChange::SetColumnNullability { path, nullable } => {
             let (parent, name) = split_path(path)?;
@@ -2641,7 +2651,11 @@ fn apply_schema_change(
                 Ok(updated)
             })
         }
-    }
+    }?;
+    Ok(SchemaEdit {
+        fields,
+        promoted_date,
+    })
 }
 
 /// The children a path segment descends into. A LIST exposes its `element`
@@ -2813,10 +2827,7 @@ fn widen_type(current: &Type, target: Type) -> Result<Type, ConnectorError> {
     }
     match (current, &target) {
         (Type::Primitive(PrimitiveType::Int), Type::Primitive(PrimitiveType::Long))
-        | (Type::Primitive(PrimitiveType::Float), Type::Primitive(PrimitiveType::Double))
-        // A date widens into either timestamp precision without losing a value.
-        | (Type::Primitive(PrimitiveType::Date), Type::Primitive(PrimitiveType::Timestamp))
-        | (Type::Primitive(PrimitiveType::Date), Type::Primitive(PrimitiveType::TimestampNs)) => {
+        | (Type::Primitive(PrimitiveType::Float), Type::Primitive(PrimitiveType::Double)) => {
             Ok(target)
         }
         (
@@ -7954,13 +7965,14 @@ mod tests {
             },
         };
         let mut next_id = 3;
-        let fields = apply_schema_change(
+        let edit = apply_schema_change(
             schema().as_struct().fields(),
             &change,
             FormatVersion::V2,
             &mut next_id,
         )
         .expect("apply schema change");
+        let fields = edit.fields;
         assert_eq!(
             fields
                 .iter()
@@ -8692,7 +8704,7 @@ mod tests {
         assert!(
             !scalar_integer_modify_is_noop(metadata.current_schema(), &domains, change).unwrap()
         );
-        let fields = apply_schema_change(
+        let edit = apply_schema_change(
             metadata.current_schema().as_struct().fields(),
             change,
             metadata.format_version(),
@@ -8701,7 +8713,7 @@ mod tests {
         .unwrap();
         let next = Schema::builder()
             .with_schema_id(metadata.current_schema_id())
-            .with_fields(fields)
+            .with_fields(edit.fields)
             .build()
             .unwrap();
         let updates = scalar_integer_schema_updates(&metadata, change, next, domains).unwrap();

@@ -171,6 +171,7 @@ async fn submit(
         principal: user.principal.into(),
         mapped_user: user.mapped_user.into(),
         original_user: user.original_user.into(),
+        original_groups: user.original_groups,
         secure: user.secure,
         method,
         effective,

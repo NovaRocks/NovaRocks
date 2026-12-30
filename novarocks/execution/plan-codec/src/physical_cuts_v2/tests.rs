@@ -139,6 +139,7 @@ fn cut() -> p::FragmentCuts {
     p::FragmentCuts {
         inbound: Box::from([
             p::InboundFragmentCut {
+                merge_keys: Box::default(),
                 order: p::ExchangeInputOrder::Unordered,
                 edge: p::EdgeId::new(0),
                 kind: p::EdgeKind::Stream,
@@ -165,6 +166,7 @@ fn cut() -> p::FragmentCuts {
                 }),
             },
             p::InboundFragmentCut {
+                merge_keys: Box::default(),
                 order: p::ExchangeInputOrder::Unordered,
                 edge: p::EdgeId::new(1),
                 kind: p::EdgeKind::Stream,
@@ -188,6 +190,8 @@ fn cut() -> p::FragmentCuts {
             },
         ]),
         outbound: Box::from([p::OutboundFragmentCut {
+            merge_keys: Box::default(),
+            order: novarocks_physical_plan::ExchangeInputOrder::Unordered,
             edge: p::EdgeId::new(u32::MAX),
             kind: p::EdgeKind::CteMulticast(p::CteDeliveryMode::Coupled),
             destination_fragment: p::FragmentId::new(0),
@@ -323,6 +327,11 @@ fn full_cut_fields_have_independent_sparse_wire_oracle() {
     );
     assert_eq!(raw.outbound[0].kind, wire::EdgeKind::CteMulticast as i32);
     assert_eq!(
+        raw.outbound[0].order,
+        wire::ExchangeInputOrder::Unordered as i32
+    );
+    assert!(raw.outbound[0].merge_keys.is_empty());
+    assert_eq!(
         raw.outbound[0].cte_delivery_mode,
         Some(wire::CteDeliveryMode::Coupled as i32)
     );
@@ -338,6 +347,7 @@ fn cte_delivery_mode_survives_protobuf_and_preflight_refuses_invalid_presence() 
     let outbound = &mut input.outbound[0];
     outbound.kind = p::EdgeKind::CteMulticast(p::CteDeliveryMode::Retained);
     input.inbound[0] = p::InboundFragmentCut {
+        merge_keys: Box::default(),
         order: p::ExchangeInputOrder::Unordered,
         edge: outbound.edge,
         kind: outbound.kind,
@@ -634,6 +644,7 @@ fn independent_container_layout_and_all_seven_exact_under_envelopes() {
     let c = Control::default();
     let source = p::FragmentCuts {
         inbound: Box::from([p::InboundFragmentCut {
+            merge_keys: Box::default(),
             order: p::ExchangeInputOrder::Unordered,
             edge: p::EdgeId::new(0),
             kind: p::EdgeKind::Stream,
@@ -1159,6 +1170,7 @@ fn position_contributions_and_final_shards_roundtrip_as_distinct_cut_roles() {
     physical.inbound[1].payload = p::ExchangePayloadContract::PositionShards { group, target };
     physical.inbound[1].order = p::ExchangeInputOrder::OrderedPerStream;
     physical.outbound[0].payload = p::ExchangePayloadContract::PositionShards { group, target };
+    physical.outbound[0].order = p::ExchangeInputOrder::OrderedPerStream;
     let (encoded, _) = encode(&physical, &control, limits()).unwrap();
     let mut encoded = wire::FragmentCuts::decode(encoded.encode_to_vec().as_slice()).unwrap();
     assert_eq!(
@@ -1187,3 +1199,61 @@ fn position_contributions_and_final_shards_roundtrip_as_distinct_cut_roles() {
 }
 
 mod summary_contract;
+
+#[test]
+fn merge_keys_charge_their_own_lists_and_require_every_wire_field() {
+    use prost::Message;
+    let c = Control::default();
+    let mut source = cut();
+    let key = |id| p::OrderingKey {
+        value: p::ValueId::new(id),
+        direction: p::SortDirection::Descending,
+        null_ordering: p::NullOrdering::First,
+    };
+    source.inbound[0].order = p::ExchangeInputOrder::MergeSorted;
+    source.inbound[0].payload = p::ExchangePayloadContract::Relational;
+    source.outbound[0].order = p::ExchangeInputOrder::MergeSorted;
+    source.outbound[0].kind = p::EdgeKind::Stream;
+    source.outbound[0].payload = p::ExchangePayloadContract::Relational;
+    let (raw, empty_encode) = encode(&source, &c, limits()).unwrap();
+    let (_, empty_decode) = decode(&raw, &c, limits()).unwrap();
+    source.inbound[0].merge_keys = Box::new([key(0)]);
+    source.outbound[0].merge_keys = Box::new([key(u32::MAX)]);
+    let (raw, ef) = encode(&source, &c, limits()).unwrap();
+    let raw = wire::FragmentCuts::decode(raw.encode_to_vec().as_slice()).unwrap();
+    let (owned, df) = decode(&raw, &c, limits()).unwrap();
+    assert_eq!(owned, source);
+    for (order, keys, id) in [
+        (raw.inbound[0].order, &raw.inbound[0].merge_keys, 0),
+        (raw.outbound[0].order, &raw.outbound[0].merge_keys, u32::MAX),
+    ] {
+        assert_eq!(order, wire::ExchangeInputOrder::MergeSorted as i32);
+        assert_eq!(
+            keys.as_slice(),
+            &[wire::OrderingKey {
+                value_id: Some(id),
+                direction: wire::SortDirection::Descending as i32,
+                null_ordering: wire::NullOrdering::First as i32
+            }]
+        );
+    }
+    for (before, now) in [(empty_encode, ef), (empty_decode, df)] {
+        assert_eq!(now.list_item_count, before.list_item_count + 2);
+        assert_eq!(now.value_reference_count, before.value_reference_count + 2);
+        assert!(
+            now.allocation_request_bytes_upper_bound > before.allocation_request_bytes_upper_bound
+        );
+    }
+    for mutation in 0..6 {
+        let mut invalid = raw.clone();
+        match mutation {
+            0 => invalid.outbound[0].order = 0,
+            1 => invalid.outbound[0].order = i32::MAX,
+            2 => invalid.inbound[0].merge_keys[0].value_id = None,
+            3 => invalid.outbound[0].merge_keys[0].direction = 0,
+            4 => invalid.inbound[0].merge_keys[0].null_ordering = i32::MAX,
+            _ => invalid.outbound[0].destination_node_id = None,
+        }
+        assert!(decode(&invalid, &c, limits()).is_err());
+    }
+}

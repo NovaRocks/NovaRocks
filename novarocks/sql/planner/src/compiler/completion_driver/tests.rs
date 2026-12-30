@@ -1648,6 +1648,7 @@ pub(super) fn complete_with_exact_statistics(
 // derived two-column boundary, not the original ten-column query 114.
 fn distinct_rows_topn_stages_fixture(
     sql: &str,
+    estimates: bool,
 ) -> Result<SqlCompileProgress, super::super::SqlCompileProgressError> {
     let columns = vec![
         novarocks_catalog_types::schema::ColumnDef {
@@ -1665,7 +1666,15 @@ fn distinct_rows_topn_stages_fixture(
             logical_type: None,
         },
     ];
-    let mut input = request(installed![Value], sql, SqlCompileIntent::Query);
+    let intent = if estimates {
+        SqlCompileIntent::Explain {
+            level: crate::explain::ExplainLevel::Verbose,
+            analyze: false,
+        }
+    } else {
+        SqlCompileIntent::Query
+    };
+    let mut input = request(installed![Value], sql, intent);
     input.dop_domain.requested = 2;
     input.dop_domain.domain = PipelineDopDomain {
         min: 2,
@@ -1703,18 +1712,24 @@ fn distinct_rows_topn_stages_fixture(
         SqlFactBatch::CatalogRelations(facts.into_boxed_slice()),
         &control,
     )?);
-    let mut frozen = available_statistics_evidence(30_004);
-    let DmlStatisticsEvidence::Available {
-        label,
-        columns: statistics_columns,
-        ..
-    } = &mut frozen
-    else {
-        unreachable!();
+    // The explicit estimates lane retains the exact historical evidence.
+    // A mandatory sender alone does not require the query to load it.
+    let connector = if estimates {
+        let mut frozen = available_statistics_evidence(30_004);
+        let DmlStatisticsEvidence::Available {
+            label,
+            columns: statistics_columns,
+            ..
+        } = &mut frozen
+        else {
+            unreachable!();
+        };
+        *label = "iceberg.db.all_numbers_t0".into();
+        *statistics_columns = columns;
+        incomplete(answer_frozen_statistics(statistics, frozen))
+    } else {
+        statistics
     };
-    *label = "iceberg.db.all_numbers_t0".into();
-    *statistics_columns = columns;
-    let connector = incomplete(answer_frozen_statistics(statistics, frozen));
     let SqlNeedBatch::ConnectorReads(needs) = connector.needs() else {
         panic!("expected connector needs");
     };
@@ -2261,69 +2276,61 @@ fn assert_distinct_rows_topn_stages() {
             30,
         ),
     ] {
-        match distinct_rows_topn_stages_fixture(sql) {
-            Ok(SqlCompileProgress::Complete(completed)) => {
-                let plan = completed.plan();
-                let result = plan.result_port().expect("result port");
-                let fields = result
-                    .fields
-                    .iter()
-                    .map(|field| (field.name.as_ref(), field.ty.clone()))
-                    .collect::<Vec<_>>();
-                assert_eq!(
-                    fields,
-                    vec![
-                        ("c2", ValueType::new(DataType::Int16, true)),
-                        ("c1", ValueType::new(DataType::Int8, true)),
-                    ],
-                );
-                assert!(plan.fragments().values().all(|fragment| {
-                    fragment.dop_domain().min == 2 && fragment.dop_domain().max == 2
-                }));
-                let fragment = &plan.fragments()[&result.fragment];
-                let root = &fragment.nodes()[&fragment.root()];
-                if offset == 0 {
-                    // Completed publication already proves the exact
-                    // reduction path; retain ordinary parallel Rows split.
-                    assert!(matches!(
+        for estimates in [false, true] {
+            match distinct_rows_topn_stages_fixture(sql, estimates) {
+                Ok(SqlCompileProgress::Complete(completed)) => {
+                    let plan = completed.plan();
+                    let result = plan.result_port().expect("result port");
+                    let fields = result
+                        .fields
+                        .iter()
+                        .map(|field| (field.name.as_ref(), field.ty.clone()))
+                        .collect::<Vec<_>>();
+                    assert_eq!(
+                        fields,
+                        vec![
+                            ("c2", ValueType::new(DataType::Int16, true)),
+                            ("c1", ValueType::new(DataType::Int8, true)),
+                        ],
+                    );
+                    assert!(plan.fragments().values().all(|fragment| {
+                        fragment.dop_domain().min == 2 && fragment.dop_domain().max == 2
+                    }));
+                    let fragment = &plan.fragments()[&result.fragment];
+                    let root = &fragment.nodes()[&fragment.root()];
+                    assert_eq!(
                         root.kind,
+                        NodeKind::Limit {
+                            phase: novarocks_physical_plan::LimitPhase::OrderedFinal,
+                            limit: Some(1),
+                            offset,
+                        }
+                    );
+                    let NodeKind::ExchangeSource { edge, .. } =
+                        fragment.nodes()[&root.inputs[0]].kind
+                    else {
+                        panic!("expected ordered gather");
+                    };
+                    let gather = &plan.edges()[&edge];
+                    assert_eq!(gather.merge_keys.as_ref().unwrap().source.len(), 2);
+                    let producer = &plan.fragments()[&gather.source.fragment];
+                    assert!(matches!(
+                        producer.nodes()[&producer.root()].kind,
                         NodeKind::TopN {
-                            phase: novarocks_physical_plan::TopNPhase::Final,
+                            phase: novarocks_physical_plan::TopNPhase::Partial,
                             reduction: novarocks_physical_plan::TopNReduction::Rows,
-                            limit: 1,
+                            limit,
                             offset: 0,
                             ..
-                        }
-                    ));
-                    assert!(plan.fragments().values().any(|fragment| {
-                        fragment.nodes().values().any(|node| {
-                            matches!(
-                                node.kind,
-                                NodeKind::TopN {
-                                    phase: novarocks_physical_plan::TopNPhase::Partial,
-                                    reduction: novarocks_physical_plan::TopNReduction::Rows,
-                                    ..
-                                }
-                            )
-                        })
-                    }));
-                } else {
-                    assert!(matches!(
-                        root.kind,
-                        NodeKind::TopN {
-                            phase: novarocks_physical_plan::TopNPhase::Single,
-                            limit: 1,
-                            offset: 30,
-                            ..
-                        }
+                        } if limit == offset + 1
                     ));
                 }
-            }
-            Ok(SqlCompileProgress::Incomplete(_)) => {
-                failures.push(format!("unexpected incomplete plan for {sql}"));
-            }
-            Err(error) => {
-                failures.push(error.to_string());
+                Ok(SqlCompileProgress::Incomplete(_)) => {
+                    failures.push(format!("unexpected incomplete plan for {sql}"));
+                }
+                Err(error) => {
+                    failures.push(error.to_string());
+                }
             }
         }
     }
@@ -2894,6 +2901,7 @@ fn distributed_json_preserves_each_fragment_root_children_and_exchange() {
     use serde_json::Value;
     let control = SqlCompileControl::unbounded();
     let mut saw_exchange = false;
+    let mut saw_merge = false;
     for sql in [
         "SELECT 1 AS a, 1 AS a",
         "SELECT count(order_key) FROM orders WHERE order_key >= 100",
@@ -2933,9 +2941,15 @@ fn distributed_json_preserves_each_fragment_root_children_and_exchange() {
                 assert_eq!(children.len(), node.inputs.len());
                 pending.extend(node.inputs.iter().copied().zip(children));
                 if let NodeKind::ExchangeSource { edge, .. } = &node.kind {
-                    saw_exchange = true;
-                    let source = plan.edges()[edge].source.fragment;
-                    assert_eq!(rendered["name"], "RemoteSource");
+                    let exchange = &plan.edges()[edge];
+                    let source = exchange.source.fragment;
+                    if exchange.merge_keys.is_some() {
+                        saw_merge = true;
+                        assert_eq!(rendered["name"], "RemoteMerge");
+                    } else {
+                        saw_exchange = true;
+                        assert_eq!(rendered["name"], "RemoteSource");
+                    }
                     assert_eq!(
                         rendered["descriptor"]["sourceFragmentIds"],
                         format!("[{}]", source.get())
@@ -2944,7 +2958,7 @@ fn distributed_json_preserves_each_fragment_root_children_and_exchange() {
             }
         }
     }
-    assert!(saw_exchange);
+    assert!(saw_exchange && saw_merge);
 }
 
 #[test]

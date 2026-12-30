@@ -25,3 +25,14 @@ present_count
 -- types	bigint
 present_count
 1
+
+-- query 13
+-- types	integer
+id
+1
+2
+
+-- query 14
+-- types	bigint
+present_count
+1

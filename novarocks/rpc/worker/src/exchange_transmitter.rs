@@ -441,6 +441,40 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
     }
 
     #[cfg(novarocks_dev_controls)]
+    fn test_send_rows(
+        &self,
+        frame: &novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitReceiverFrame,
+        previous: u64,
+        first_rows: u64,
+    ) {
+        let stream = frame.stream;
+        let Ok(Some(observer)) = self.probe_observer(stream) else {
+            return;
+        };
+        if !observer.is_active() {
+            return;
+        }
+        let Some(first) = frame.units.first() else {
+            return;
+        };
+        let dest = stream.destination();
+        let execution = dest.query_execution_id();
+        let replay = frame
+            .units
+            .iter()
+            .take_while(|unit| unit.range.sequence.get() <= previous)
+            .count();
+        let bytes: u64 = frame.units.iter().map(|unit| unit.range.wire_bytes).sum();
+        observer.observe(&format!(
+            "{} event={} execution_id={}:{}:{} sequence={} source_task_key={} sender_ordinal={} destination_task_key={} destination_stage={} destination_task={} node_id={} units={} replay_units={replay} wire_bytes={bytes} rows={first_rows}",
+            novarocks_observation_markers::EXCHANGE_SNAPSHOT, novarocks_observation_markers::EXCHANGE_UNIT_OFFER,
+            execution.query_id().high(), execution.query_id().low(), execution.attempt_id().get(),
+            first.range.sequence.get(), stream.source().task().task_key(), stream.source().sender_ordinal(),
+            dest.task_key(), dest.stage_id().get(), dest.task_id().get(), stream.destination_node().get(), frame.units.len()
+        ));
+    }
+
+    #[cfg(novarocks_dev_controls)]
     fn test_send_backlog_sealed(
         &self,
         stream: novarocks_execution_types::ExchangeStreamIdentity,

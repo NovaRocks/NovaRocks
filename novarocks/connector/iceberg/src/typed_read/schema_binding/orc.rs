@@ -47,6 +47,7 @@ const TIMESTAMP: i32 = 9;
 const LIST: i32 = 10;
 const MAP: i32 = 11;
 const STRUCT: i32 = 12;
+const DATE: i32 = 15;
 const VARCHAR: i32 = 16;
 const CHAR: i32 = 17;
 const TIMESTAMP_INSTANT: i32 = 18;
@@ -66,9 +67,11 @@ pub(in crate::typed_read) fn admit_orc_columns(
             }
             continue;
         }
+        let base = parse_type(column.base_type_json(), "base_type_json")?;
         if !column.is_base_column()
+            || base != parse_type(column.type_json(), "type_json")?
             || !matches!(
-                parse_type(column.base_type_json(), "base_type_json")?,
+                base,
                 Type::Primitive(
                     PrimitiveType::Boolean
                         | PrimitiveType::Int
@@ -76,6 +79,16 @@ pub(in crate::typed_read) fn admit_orc_columns(
                         | PrimitiveType::Float
                         | PrimitiveType::Double
                         | PrimitiveType::String
+                        | PrimitiveType::Date
+                        | PrimitiveType::Time
+                        | PrimitiveType::Timestamp
+                        | PrimitiveType::Timestamptz
+                        | PrimitiveType::TimestampNs
+                        | PrimitiveType::TimestamptzNs
+                        | PrimitiveType::Binary
+                        | PrimitiveType::Fixed(_)
+                        | PrimitiveType::Uuid
+                        | PrimitiveType::Decimal { .. }
                 )
             )
         {
@@ -174,6 +187,11 @@ impl FileSchema<'_> {
             FLOAT => DataType::Float32,
             DOUBLE => DataType::Float64,
             STRING | VARCHAR | CHAR => DataType::Utf8,
+            DATE => DataType::Date32,
+            TIMESTAMP | TIMESTAMP_INSTANT => {
+                metadata.insert("orc.kind".to_owned(), node.kind.to_string());
+                DataType::Decimal128(38, 9)
+            }
             BINARY => DataType::Binary,
             STRUCT => DataType::Struct(self.members(
                 node,
@@ -310,17 +328,12 @@ pub(super) fn admit_projection(schema: &SchemaRef) -> Result<(), ConnectorError>
                 | DataType::Float32
                 | DataType::Float64
                 | DataType::Utf8
+                | DataType::Binary
+                | DataType::Date32
+                | DataType::Decimal128(38, 9)
         ) {
             return Err(unsupported(format!(
                 "unsupported physical Iceberg ORC column {}",
-                field.name()
-            )));
-        }
-        if let Some(kind) = field.metadata().get("iceberg.long-type")
-            && kind != "LONG"
-        {
-            return Err(unsupported(format!(
-                "unsupported Iceberg ORC long type {kind} for {}",
                 field.name()
             )));
         }
@@ -329,7 +342,11 @@ pub(super) fn admit_projection(schema: &SchemaRef) -> Result<(), ConnectorError>
             .and_then(IcebergMetadataColumn::from_field_id)
             .and_then(IcebergMetadataColumn::row_lineage_column)
             .is_some()
-            && field.data_type() != &DataType::Int64
+            && (field.data_type() != &DataType::Int64
+                || field
+                    .metadata()
+                    .get("iceberg.long-type")
+                    .is_some_and(|ty| ty != "LONG"))
         {
             return Err(corrupt(format!(
                 "Iceberg ORC stored row lineage column {} is not LONG",

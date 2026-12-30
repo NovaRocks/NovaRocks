@@ -30,10 +30,11 @@ use novarocks_connector_types::ConnectorError;
 use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
 
 use crate::default_value::materialize_initial_default;
-use crate::iceberg::spec::{NestedField, Schema};
-use crate::schema_mapping::field_id_for_arrow_field;
+use crate::iceberg::spec::{FormatVersion, NestedField, PrimitiveType, Schema};
+use crate::schema_mapping::{date_promotion::DatePromotion, field_id_for_arrow_field};
 
 use super::super::column_handle::corrupt;
+use super::orc_scalar::OrcScalar;
 use super::{
     IcebergPhysicalAdaptation, apply_adaptation, initial_default_field, physical_adaptation,
 };
@@ -70,12 +71,14 @@ impl From<ConnectorError> for AdaptationError {
 pub(super) struct FieldAdaptation {
     target: FieldRef,
     kind: Adaptation,
-    has_required_missing: bool,
+    needs_reachability: bool,
 }
 
 #[derive(Clone, Debug)]
 enum Adaptation {
     Leaf(IcebergPhysicalAdaptation),
+    Date(DatePromotion),
+    Orc(OrcScalar),
     Struct(Vec<StructMember>),
     List(Box<FieldAdaptation>),
     Map(Box<FieldAdaptation>),
@@ -153,23 +156,56 @@ impl FieldAdaptation {
         source: Option<&Field>,
         target: &FieldRef,
         table_schema: &Schema,
+        version: Option<FormatVersion>,
     ) -> Result<Self, AdaptationError> {
-        Self::bind_with_layout(source, target, BindingLayout::Canonical, table_schema)
+        Self::bind_with_layout(
+            source,
+            target,
+            BindingLayout::Canonical,
+            table_schema,
+            version,
+        )
     }
 
     pub(super) fn bind_for_scan(
         source: Option<&Field>,
         target: &FieldRef,
         table_schema: &Schema,
+        version: Option<FormatVersion>,
     ) -> Result<Self, AdaptationError> {
-        Self::bind_with_layout(source, target, BindingLayout::ScanRoot, table_schema)
+        Self::bind_with_layout(
+            source,
+            target,
+            BindingLayout::ScanRoot,
+            table_schema,
+            version,
+        )
     }
 
     pub(super) fn bind_orc(
         source: Option<&Field>,
         target: &FieldRef,
         table_schema: &Schema,
+        version: Option<FormatVersion>,
     ) -> Result<Self, AdaptationError> {
+        if let Some(source) = source {
+            let id = target_id(target)?;
+            let ty = table_schema
+                .field_by_id(id)
+                .and_then(|field| field.field_type.as_primitive_type())
+                .ok_or_else(|| {
+                    super::super::column_handle::unsupported(format!(
+                        "unsupported ORC target field {id}"
+                    ))
+                })?;
+            if let Some(scalar) = OrcScalar::bind(source, ty)? {
+                return Ok(Self {
+                    target: Arc::clone(target),
+                    kind: Adaptation::Orc(scalar),
+                    needs_reachability: false,
+                });
+            }
+        }
         // ORC BYTE and SHORT are signed Iceberg ints. Widen directly to
         // the requested width, including when int has evolved to long.
         if matches!(
@@ -182,10 +218,10 @@ impl FieldAdaptation {
             return Ok(Self {
                 target: Arc::clone(target),
                 kind: Adaptation::Leaf(IcebergPhysicalAdaptation::RepresentationCast),
-                has_required_missing: false,
+                needs_reachability: false,
             });
         }
-        Self::bind(source, target, table_schema)
+        Self::bind(source, target, table_schema, version)
     }
 
     fn bind_with_layout(
@@ -193,6 +229,7 @@ impl FieldAdaptation {
         target: &FieldRef,
         layout: BindingLayout,
         table_schema: &Schema,
+        version: Option<FormatVersion>,
     ) -> Result<Self, AdaptationError> {
         // Resolve the physical field by ID before choosing its byte layout.
         // This preserves decoder storage even when struct members were reordered.
@@ -211,20 +248,22 @@ impl FieldAdaptation {
                 None if target.is_nullable() => Adaptation::TypedNull,
                 None => Adaptation::RequiredMissing,
             },
-            Some(source) => Self::bind_present(source, &target, layout.child(), table_schema)?,
+            Some(source) => {
+                Self::bind_present(source, &target, layout.child(), table_schema, version)?
+            }
         };
-        let has_required_missing = match &kind {
+        let needs_reachability = match &kind {
             Adaptation::Struct(children) => children
                 .iter()
-                .any(|child| child.adaptation.has_required_missing),
-            Adaptation::List(child) | Adaptation::Map(child) => child.has_required_missing,
-            Adaptation::RequiredMissing => true,
+                .any(|child| child.adaptation.needs_reachability),
+            Adaptation::List(child) | Adaptation::Map(child) => child.needs_reachability,
+            Adaptation::RequiredMissing | Adaptation::Date(_) => true,
             _ => false,
         };
         Ok(Self {
             target,
             kind,
-            has_required_missing,
+            needs_reachability,
         })
     }
 
@@ -233,6 +272,7 @@ impl FieldAdaptation {
         target: &Field,
         child_layout: BindingLayout,
         table_schema: &Schema,
+        version: Option<FormatVersion>,
     ) -> Result<Adaptation, AdaptationError> {
         let physical = source.data_type();
         let desired = target.data_type();
@@ -241,7 +281,7 @@ impl FieldAdaptation {
         }
         Ok(match (physical, desired) {
             (DataType::Struct(source), DataType::Struct(target)) => Adaptation::Struct(
-                bind_struct_members(source, target, child_layout, table_schema)?,
+                bind_struct_members(source, target, child_layout, table_schema, version)?,
             ),
             (DataType::List(source), DataType::List(target))
             | (DataType::LargeList(source), DataType::LargeList(target)) => {
@@ -250,6 +290,7 @@ impl FieldAdaptation {
                     target,
                     child_layout,
                     table_schema,
+                    version,
                 )?))
             }
             (DataType::FixedSizeList(source, n), DataType::FixedSizeList(target, m)) if n == m => {
@@ -258,6 +299,7 @@ impl FieldAdaptation {
                     target,
                     child_layout,
                     table_schema,
+                    version,
                 )?))
             }
             (DataType::Map(source, s), DataType::Map(target, t)) if s == t => {
@@ -267,7 +309,38 @@ impl FieldAdaptation {
                     target,
                     child_layout,
                     table_schema,
+                    version,
                 )?))
+            }
+            (source, DataType::Timestamp(_, _))
+                if source == &DataType::Date32
+                    || matches!(source, DataType::Dictionary(_, value) if value.as_ref() == &DataType::Date32) =>
+            {
+                let id = target_id(target)?;
+                let ty = table_schema
+                    .field_by_id(id)
+                    .and_then(|field| field.field_type.as_primitive_type())
+                    .ok_or_else(|| {
+                        corrupt(format!(
+                            "missing Iceberg timestamp declaration for field {id}"
+                        ))
+                    })?;
+                if version.is_none()
+                    && matches!(ty, PrimitiveType::Timestamp | PrimitiveType::TimestampNs)
+                {
+                    return Err(super::super::column_handle::unsupported(
+                        "Iceberg DATE promotion requires a pinned table format version",
+                    )
+                    .into());
+                }
+                let promotion = version.and_then(|v| DatePromotion::bind(v, &PrimitiveType::Date, ty))
+                    .ok_or_else(|| AdaptationError::TypeMismatch {
+                        field: target.name().clone(),
+                        source: physical.clone(),
+                        target: desired.clone(),
+                        read_error: corrupt(format!("Iceberg field {id}: DATE can only evolve to an unzoned timestamp on a v3 table")),
+                    })?;
+                Adaptation::Date(promotion)
             }
             _ => {
                 let logical_variant = target
@@ -296,7 +369,9 @@ impl FieldAdaptation {
         visit: &mut impl FnMut(i32),
     ) -> Result<(), ConnectorError> {
         match &self.kind {
-            Adaptation::Leaf(_) => visit_field_leaf_ids(&self.target, visit),
+            Adaptation::Leaf(_) | Adaptation::Date(_) | Adaptation::Orc(_) => {
+                visit_field_leaf_ids(&self.target, visit)
+            }
             Adaptation::Struct(children) => {
                 for child in children {
                     child.adaptation.visit_bound_leaf_ids(visit)?;
@@ -372,10 +447,18 @@ impl FieldAdaptation {
             _ => source.ok_or_else(|| corrupt("iceberg reader lost a bound field"))?,
         };
         let reachable = self
-            .has_required_missing
+            .needs_reachability
             .then(|| NullBuffer::union(reachable, source.nulls()))
             .flatten();
         match &self.kind {
+            Adaptation::Orc(scalar) => scalar.apply(source, self.target.name(), path),
+            Adaptation::Date(promotion) => promote_dates(
+                source,
+                *promotion,
+                reachable.as_ref(),
+                path,
+                self.target.name(),
+            ),
             Adaptation::Leaf(adaptation) => apply_adaptation(
                 source,
                 self.target.as_ref(),
@@ -532,7 +615,7 @@ impl FieldAdaptation {
         offsets: &[O],
         reachable: Option<&NullBuffer>,
     ) -> Option<NullBuffer> {
-        if !self.has_required_missing {
+        if !self.needs_reachability {
             return None;
         }
         let start = offsets[0].as_usize();
@@ -553,11 +636,51 @@ impl FieldAdaptation {
     }
 }
 
+fn promote_dates(
+    source: &ArrayRef,
+    promotion: DatePromotion,
+    reachable: Option<&NullBuffer>,
+    path: &str,
+    name: &str,
+) -> Result<ArrayRef, ConnectorError> {
+    use arrow::array::{Date32Array, TimestampMicrosecondArray, TimestampNanosecondArray};
+    let decoded;
+    let source = if matches!(source.data_type(), DataType::Dictionary(_, _)) {
+        decoded = arrow::compute::cast(source, &DataType::Date32)
+            .map_err(|error| corrupt(format!("Iceberg DATE dictionary in {path}: {error}")))?;
+        &decoded
+    } else {
+        source
+    };
+    let dates = source
+        .as_any()
+        .downcast_ref::<Date32Array>()
+        .ok_or_else(|| corrupt("Iceberg reader lost a DATE array"))?;
+    let mut ticks = Vec::with_capacity(dates.len());
+    for (row, &days) in dates.values().iter().enumerate() {
+        // Retain validity (including required Map keys) and the original
+        // offsets. The payload in an unreachable slot is never observed.
+        if dates.is_null(row) || reachable.is_some_and(|mask| mask.is_null(row)) {
+            ticks.push(0);
+        } else {
+            ticks.push(promotion.midnight(days).ok_or_else(|| corrupt(format!(
+                "Iceberg field {name} in {path}: DATE {days} days overflows timestamp at midnight"
+            )))?);
+        }
+    }
+    let nulls = dates.nulls().cloned();
+    Ok(match promotion {
+        DatePromotion::Micros => Arc::new(TimestampMicrosecondArray::new(ticks.into(), nulls)),
+        DatePromotion::Nanos => Arc::new(TimestampNanosecondArray::new(ticks.into(), nulls)),
+    })
+}
+
 fn bind_struct_members(
     source: &Fields,
     target: &Fields,
     child_layout: BindingLayout,
     table_schema: &Schema,
+    version: Option<FormatVersion>,
 ) -> Result<Vec<StructMember>, AdaptationError> {
     let mut slots = HashMap::with_capacity(source.len());
     for (slot, field) in source.iter().enumerate() {
@@ -577,6 +700,7 @@ fn bind_struct_members(
                 field,
                 child_layout,
                 table_schema,
+                version,
             )?;
             Ok(StructMember {
                 source_slot,

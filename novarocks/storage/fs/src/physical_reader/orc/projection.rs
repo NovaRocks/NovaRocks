@@ -23,7 +23,7 @@ use std::sync::Arc;
 use arrow::datatypes::SchemaRef;
 use orc_rust::{projection::ProjectionMask, proto::r#type::Kind, schema::RootDataType};
 
-use super::{OrcFooterRead, OrcType, corrupt};
+use super::{OrcFooterRead, OrcType, corrupt, scalar};
 use crate::{FileError, FileErrorKind, FileProjection, FileResult};
 
 pub(super) struct Layout {
@@ -47,7 +47,7 @@ impl Layout {
                 check_type(id, node)?;
             }
         }
-        let decoded = Arc::new(roots.create_arrow_schema(&HashMap::new()));
+        let decoded = Arc::new(scalar::schema(&roots));
         let output = Arc::new(decoded.project(&slots).map_err(|err| {
             FileError::with_source(FileErrorKind::Internal, "invalid ORC output slots", err)
         })?);
@@ -134,9 +134,6 @@ fn check_type(id: usize, node: &OrcType) -> FileResult<()> {
             "empty STRUCT decoder cannot preserve length"
         }
         Ok(Kind::Union) => "UNION child validity is unsupported",
-        Ok(Kind::Timestamp | Kind::TimestampInstant) => {
-            "timestamp decoding requires an explicit time representation"
-        }
         _ => return Ok(()),
     };
     Err(FileError::unsupported(format!(

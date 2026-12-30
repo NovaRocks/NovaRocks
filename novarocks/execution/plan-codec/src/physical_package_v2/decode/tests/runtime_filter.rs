@@ -400,6 +400,7 @@ pub(super) fn finish_join_build_filter_plan() -> PhysicalPlan {
     plan.add_fragment(right_source).unwrap();
     plan.add_fragment(join_stage).unwrap();
     plan.add_edge(Edge {
+        merge_keys: None,
         role: novarocks_physical_plan::OutputRole::Relational,
         delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
         id: left_edge,
@@ -430,6 +431,7 @@ pub(super) fn finish_join_build_filter_plan() -> PhysicalPlan {
     })
     .unwrap();
     plan.add_edge(Edge {
+        merge_keys: None,
         role: novarocks_physical_plan::OutputRole::Relational,
         delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
         id: right_edge,

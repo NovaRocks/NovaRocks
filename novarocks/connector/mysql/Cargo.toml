@@ -11,6 +11,11 @@ workspace = true
 doctest = false
 
 [dependencies]
+arrow-array.workspace = true
+async-stream = "0.3.6"
+novarocks-functions.workspace = true
+novarocks-resource-api.workspace = true
+sha2.workspace = true
 anyhow.workspace = true
 futures.workspace = true
 novarocks-access-control-rules.workspace = true

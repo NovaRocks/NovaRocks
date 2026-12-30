@@ -34,6 +34,7 @@ INSERT INTO ${case_db}.topn_outer_result_right VALUES
 ANALYZE ${case_db}.topn_outer_result_left;
 ANALYZE ${case_db}.topn_outer_result_right;
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- PushTopNThroughJoin caps the preserved-side input before the LEFT JOIN, so
@@ -52,6 +53,7 @@ LEFT JOIN ${case_db}.topn_outer_result_right r ON l.id = r.id
 ORDER BY l.score ASC, l.id ASC
 LIMIT 4;
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = 'PushTopNThroughJoin';
 
 SELECT l.id, l.score, r.payload
@@ -60,6 +62,7 @@ LEFT JOIN ${case_db}.topn_outer_result_right r ON l.id = r.id
 ORDER BY l.score ASC, l.id ASC
 LIMIT 4;
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- RIGHT preserved-side pushdown remains disabled. Equivalent plans may use
@@ -74,6 +77,7 @@ RIGHT JOIN ${case_db}.topn_outer_result_right r ON l.id = r.id
 ORDER BY r.payload DESC, r.id ASC
 LIMIT 4;
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = 'PushTopNThroughJoin';
 
 SELECT l.id, l.score, r.payload
@@ -82,4 +86,29 @@ RIGHT JOIN ${case_db}.topn_outer_result_right r ON l.id = r.id
 ORDER BY r.payload DESC, r.id ASC
 LIMIT 4;
 
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
+SET SESSION novarocks_disable_optimizer_rules = '';
+
+INSERT INTO ${case_db}.topn_outer_result_right VALUES ROW(99999, 1999990);
+
+-- @order_sensitive=true
+SELECT x.i, x.s, y.payload
+FROM (
+    SELECT id AS i, score AS s, id AS link FROM ${case_db}.topn_outer_result_left
+) x
+LEFT JOIN ${case_db}.topn_outer_result_right y ON x.link = y.id
+ORDER BY x.s, x.i OFFSET 1 LIMIT 3;
+
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
+SET SESSION novarocks_disable_optimizer_rules = 'PushTopNThroughJoin';
+
+-- @order_sensitive=true
+SELECT x.i, x.s, y.payload
+FROM (
+    SELECT id AS i, score AS s, id AS link FROM ${case_db}.topn_outer_result_left
+) x
+LEFT JOIN ${case_db}.topn_outer_result_right y ON x.link = y.id
+ORDER BY x.s, x.i OFFSET 1 LIMIT 3;
+
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = '';

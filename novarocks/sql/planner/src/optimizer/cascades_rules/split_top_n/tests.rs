@@ -95,10 +95,11 @@ fn fires_on_final_unsplit_with_limit() {
 }
 
 #[test]
-fn does_not_fire_with_non_zero_offset() {
+fn rejects_negative_offset_zero_limit_and_unrepresentable_prefix() {
     let mut memo = Memo::new();
     let scan_group = mk_scan_group(&mut memo);
-    for offset in [-1, 10, i64::MAX] {
+    assert!(split_window(Some(0), Some(10)).is_none());
+    for offset in [-1, i64::MAX] {
         let topn_mexpr = MExpr {
             id: memo.next_expr_id(),
             op: Operator::LogicalTopN(TopNOp {
@@ -389,4 +390,57 @@ fn grouped_topn_completion_keeps_state_and_row_budgets_on_their_actual_producers
             )));
         }
     }
+}
+
+#[test]
+fn positive_offset_keeps_the_final_window_and_reuses_the_prefix_group() {
+    let mut memo = Memo::new();
+    let input = mk_scan_group(&mut memo);
+    let request = MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::LogicalTopN(TopNOp {
+            with_ties: false,
+            items: vec![],
+            limit: Some(4),
+            offset: Some(7),
+            phase: TopNPhase::Final,
+            is_split: false,
+        }),
+        children: vec![input],
+    };
+    let control = crate::compiler::SqlCompileControl::unbounded();
+    let first = SplitTopN.apply(&request, &mut memo, &control).unwrap();
+    let size = memo.groups.len();
+    let again = SplitTopN.apply(&request, &mut memo, &control).unwrap();
+    assert_eq!(memo.groups.len(), size);
+    assert_eq!(first[0].children, again[0].children);
+    let Operator::LogicalTopN(final_request) = &first[0].op else {
+        panic!("missing final")
+    };
+    assert!(final_request.is_split);
+    assert_eq!(
+        (final_request.limit, final_request.offset),
+        (Some(4), Some(7))
+    );
+    let partial = &memo.groups[first[0].children[0]].logical_exprs[0];
+    let Operator::LogicalTopN(prefix) = &partial.op else {
+        panic!("missing partial")
+    };
+    assert_eq!(prefix.phase, TopNPhase::Partial);
+    assert_eq!((prefix.limit, prefix.offset), (Some(11), Some(0)));
+    assert_eq!(partial.children, [input]);
+    let root = memo.new_group(request);
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
+        &control,
+        novarocks_scalar_types::CompilePhase::Validate,
+    )
+    .unwrap();
+    let mut add = |alternatives: Vec<crate::optimizer::rule::NewExpr>| {
+        memo.add_expr_to_group(root, alternatives.into_iter().next().unwrap(), &mut work)
+            .unwrap()
+    };
+    assert!(add(first));
+    assert!(!add(again));
+    work.finish().unwrap();
+    assert_eq!(memo.groups[root].logical_exprs.len(), 2);
 }

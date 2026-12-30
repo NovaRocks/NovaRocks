@@ -116,6 +116,7 @@ fn app(access: HttpAccess, calls: Arc<AtomicUsize>) -> Router {
                 principal: user.clone(),
                 mapped_user: user.clone(),
                 original_user: user.clone(),
+                original_groups: Arc::default(),
                 user,
                 groups: vec![],
                 method: crate::Method::Insecure,

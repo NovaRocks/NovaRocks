@@ -421,6 +421,8 @@ pub enum ExchangeStreamSenderStatus {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExchangeStreamSenderSnapshot {
+    /// Rows in Units handed to transport for the first time on this stream.
+    pub first_offer_rows: u64,
     pub retention: RetainedStreamSnapshot,
     pub status: ExchangeStreamSenderStatus,
     pub credit_end_offset: u64,
@@ -449,6 +451,7 @@ impl fmt::Debug for ExchangeStreamSenderDiagnosticSnapshot {
 }
 
 struct RetainedPayload {
+    rows: usize,
     range: ExchangeUnitRange,
     bytes: Bytes,
     _send_buffer: Option<Arc<SendBufferCharge>>,
@@ -475,6 +478,7 @@ struct PreparedExchangeSend {
     identity: u64,
     range: ExchangeBatchRange,
     already_offered: u64,
+    first_rows: u64,
     frame: ExchangeUnitFrame,
 }
 
@@ -625,6 +629,7 @@ impl SenderState {
 }
 
 pub struct ExchangeStreamSender {
+    first_offer_rows: std::sync::atomic::AtomicU64,
     config: ExchangeStreamSenderConfig,
     transmitter: Arc<dyn ExchangeFrameTransmitter>,
     scheduler: Arc<ExchangeUnitSendScheduler>,
@@ -713,6 +718,7 @@ impl ExchangeStreamSender {
             observation,
             task_memory,
             on_failure,
+            first_offer_rows: std::sync::atomic::AtomicU64::new(0),
             state: Mutex::new(SenderState {
                 target_bytes: None,
                 payloads: VecDeque::new(),
@@ -773,6 +779,9 @@ impl ExchangeStreamSender {
         let state = self.state.lock().expect("exchange stream sender lock");
         ExchangeStreamSenderSnapshot {
             retention: state.retention(),
+            first_offer_rows: self
+                .first_offer_rows
+                .load(std::sync::atomic::Ordering::Relaxed),
             status: state.status,
             credit_end_offset: state.credit_end_offset,
             active_calls: state.active.len(),
@@ -793,6 +802,9 @@ impl ExchangeStreamSender {
         Some(ExchangeStreamSenderDiagnosticSnapshot {
             sender: ExchangeStreamSenderSnapshot {
                 retention: state.retention(),
+                first_offer_rows: self
+                    .first_offer_rows
+                    .load(std::sync::atomic::Ordering::Relaxed),
                 status: state.status,
                 credit_end_offset: state.credit_end_offset,
                 active_calls: state.active.len(),
@@ -811,20 +823,22 @@ impl ExchangeStreamSender {
         payload: &Bytes,
         end_after_unit: bool,
     ) -> Result<PublishedStreamRange, ExchangeUnitSenderError> {
-        self.publish_bytes(payload, None, end_after_unit)
+        self.publish_bytes(payload, 1, None, end_after_unit)
     }
 
     /// Take a custody holder only when the original driver publishes.
     pub(super) fn publish_retained(
         self: &Arc<Self>,
         payload: &ExchangeRetainedPayload,
+        rows: usize,
     ) -> Result<PublishedStreamRange, ExchangeUnitSenderError> {
-        self.publish_bytes(payload.bytes(), payload.send_buffer_charge(), false)
+        self.publish_bytes(payload.bytes(), rows, payload.send_buffer_charge(), false)
     }
 
     fn publish_bytes(
         self: &Arc<Self>,
         payload: &Bytes,
+        rows: usize,
         send_buffer: Option<Arc<SendBufferCharge>>,
         end_after_unit: bool,
     ) -> Result<PublishedStreamRange, ExchangeUnitSenderError> {
@@ -871,6 +885,7 @@ impl ExchangeStreamSender {
                 charge.mark_accepted();
             }
             state.payloads.push_back(RetainedPayload {
+                rows,
                 range,
                 bytes: payload.clone(),
                 _send_buffer: send_buffer,
@@ -1813,6 +1828,15 @@ impl ExchangeStreamSender {
             .expect("exchange call identity exhausted");
         let identity = state.next_call_id;
         let already_offered = state.offered_through;
+        // A retry may share its packet with a newly credited suffix. Read
+        // the original counts while custody still pins these exact records.
+        let first_rows = state
+            .payloads
+            .iter()
+            .skip(start)
+            .take(receiver.units.len())
+            .filter(|unit| unit.range.sequence.get() > already_offered)
+            .fold(0u64, |sum, unit| sum.saturating_add(unit.rows as u64));
         state.active.insert(
             first,
             ActiveCall {
@@ -1840,6 +1864,7 @@ impl ExchangeStreamSender {
             identity,
             range,
             already_offered,
+            first_rows,
             frame: ExchangeUnitFrame {
                 destination: self.config.destination.clone(),
                 receiver,
@@ -1868,6 +1893,7 @@ impl ExchangeStreamSender {
             identity,
             range,
             already_offered,
+            first_rows,
             frame,
         } = match self.prepare_send() {
             Ok(Some(prepared)) => prepared,
@@ -1905,6 +1931,16 @@ impl ExchangeStreamSender {
         })
         .with_task_memory(self.task_memory.as_ref());
         let sender = Arc::clone(self);
+        if first_rows != 0 {
+            let _ = self.first_offer_rows.try_update(
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+                |rows| Some(rows.saturating_add(first_rows)),
+            );
+        }
+        #[cfg(novarocks_dev_controls)]
+        self.transmitter
+            .test_send_rows(&frame.receiver, already_offered, first_rows);
         self.transmitter.deliver_unit(
             frame,
             self.stop.view(),

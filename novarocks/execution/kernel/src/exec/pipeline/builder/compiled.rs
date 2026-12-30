@@ -653,6 +653,21 @@ fn build_recursive_node(
     ordered: Option<&CompiledOrderedFilterContext>,
     prompt: bool,
 ) -> ExecutionResult<PipelineBuildResult> {
+    // The compiler binds OrderedFinal to its exclusive, adjacent receiver.
+    // Attribute this one driver to the receiver; the FE retains both nodes.
+    let (id, node, demand) = match node.kind() {
+        ProgramNodeKind::Limit {
+            input,
+            limit: Some(take),
+            offset,
+            scope: LimitScope::OrderedFinal,
+        } => (
+            *input,
+            &program.graph().nodes()[input.index()],
+            Some((*offset, *take)),
+        ),
+        _ => (id, node, None),
+    };
     let owner = FactoryOwner {
         id: display_id(id)?,
         node: Some(node),
@@ -953,6 +968,21 @@ fn build_recursive_node(
                 let edge = &program.exchange_inputs()[&id];
                 source.with_observed_edge(edge.edge, edge.source_fragment)
             };
+            if program.exchange_inputs()[&id].order
+                == novarocks_local_program::ExchangeInputOrder::MergeSorted
+            {
+                let source = source.with_merge(
+                    node,
+                    demand,
+                    prompt || demand.is_some(),
+                    Arc::clone(error),
+                )?;
+                return Ok(PipelineBuildResult {
+                    pipeline: owner.source(ctx, Box::new(source), 1)?,
+                    extra_pipelines: PipelineSpan::default(),
+                    stream: StreamDesc::single(),
+                });
+            }
             let source: Box<dyn OperatorFactory> = Box::new(source);
             // Every driver pulls from the one instance-wide receiver.
             let pipeline = owner.source(ctx, source, ctx.pipeline_dop)?;
@@ -979,6 +1009,12 @@ fn build_recursive_node(
             let mut build = match scope {
                 LimitScope::WholeInput => gather_to_one(build, ctx, owner)?,
                 LimitScope::PerInstance => build,
+                LimitScope::OrderedFinal => {
+                    return Err(program_failure(
+                        FragmentBindingErrorKind::InvalidAssignment,
+                        "ordered final limit requires a finite count".to_owned(),
+                    ));
+                }
             };
             owner.push(
                 &mut build.pipeline,

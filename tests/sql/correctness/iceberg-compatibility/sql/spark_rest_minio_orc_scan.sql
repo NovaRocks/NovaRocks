@@ -110,50 +110,57 @@ SELECT count(id) AS n FROM ice_rest_add_files.${case_db}.o_${uuid0}_us_whole;
 SELECT count(id) AS n FROM ice_rest_add_files.${case_db}.o_${uuid0}_us_positive;
 
 -- query 23
+SELECT id, ts FROM ice_rest_add_files.${case_db}.o_${uuid0}_days ORDER BY id;
+
+-- query 24
+-- @non_trino=Writer-day pruning can skip the +1 microsecond read value in the pre-epoch file. Filter the unpruned rows above.
+SELECT id FROM ice_rest_add_files.${case_db}.o_${uuid0}_days WHERE ts = TIMESTAMP '1970-01-01 00:00:00.000001';
+
+-- query 25
 -- @skip_result_check=true
 -- @result_contains=TableDelete
 EXPLAIN DELETE FROM ice_rest_add_files.${case_db}.o_${uuid0}_days WHERE ts < TIMESTAMP '1970-01-01 00:00:00.000000';
 
--- query 24
+-- query 26
 -- @skip_trino=NovaRocks cannot prove a whole-file match from pre-epoch ORC writer bounds.
 -- @expect_trino_error=ICEBERG_COMMIT_ERROR,EXTERNAL
 -- @expect_error=Cannot delete file where some, but not all, rows match filter
 -- @statement_stats=nodes=0
 DELETE FROM ice_rest_add_files.${case_db}.o_${uuid0}_days WHERE ts < TIMESTAMP '1970-01-01 00:00:00.000000';
 
--- query 25
-SELECT id FROM ice_rest_add_files.${case_db}.o_${uuid0}_days ORDER BY id;
+-- query 27
+SELECT id, ts FROM ice_rest_add_files.${case_db}.o_${uuid0}_days ORDER BY id;
 
--- query 26
+-- query 28
 SELECT count(DISTINCT f.file_path) AS unchanged_files
 FROM ice_rest_add_files.${case_db}."o_${uuid0}_days$refs" AS head
 JOIN ice_rest_add_files.${case_db}."o_${uuid0}_days$refs" AS saved ON head.snapshot_id = saved.snapshot_id
 CROSS JOIN ice_rest_add_files.${case_db}."o_${uuid0}_days$files" AS f
 WHERE head.name = 'main' AND saved.name = 'before_delete' AND f.content = 0;
 
--- query 27
+-- query 29
 -- @skip_result_check=true
 -- @result_contains=TableDelete
 EXPLAIN DELETE FROM ice_rest_add_files.${case_db}.o_${uuid0}_days WHERE ts >= TIMESTAMP '1970-01-01 00:00:00.000000';
 
--- query 28
+-- query 30
 -- @skip_trino=NovaRocks cannot prove a whole-file match from pre-epoch ORC writer bounds.
 -- @expect_trino_error=ICEBERG_COMMIT_ERROR,EXTERNAL
 -- @expect_error=Cannot delete file where some, but not all, rows match filter
 -- @statement_stats=nodes=0
 DELETE FROM ice_rest_add_files.${case_db}.o_${uuid0}_days WHERE ts >= TIMESTAMP '1970-01-01 00:00:00.000000';
 
--- query 29
-SELECT id FROM ice_rest_add_files.${case_db}.o_${uuid0}_days ORDER BY id;
+-- query 31
+SELECT id, ts FROM ice_rest_add_files.${case_db}.o_${uuid0}_days ORDER BY id;
 
--- query 30
+-- query 32
 SELECT count(DISTINCT f.file_path) AS unchanged_files
 FROM ice_rest_add_files.${case_db}."o_${uuid0}_days$refs" AS head
 JOIN ice_rest_add_files.${case_db}."o_${uuid0}_days$refs" AS saved ON head.snapshot_id = saved.snapshot_id
 CROSS JOIN ice_rest_add_files.${case_db}."o_${uuid0}_days$files" AS f
 WHERE head.name = 'main' AND saved.name = 'before_delete' AND f.content = 0;
 
--- query 31
+-- query 33
 -- @cleanup=true
 -- @result_contains=ORC_CLEANUP_OK
 shell: set -eu

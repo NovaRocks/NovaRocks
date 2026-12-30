@@ -1,0 +1,14 @@
+-- query 15
+-- types	integer
+sales
+10000
+
+-- query 17
+-- types	integer	bigint
+k	total
+1	5
+
+-- query 20
+-- types	integer	bigint
+k	total
+1	5

@@ -273,6 +273,8 @@ impl Body {
             BodySink::Stream(kind) => {
                 let edge = EdgeId::new(0);
                 cuts.outbound = Box::from([OutboundFragmentCut {
+                    merge_keys: Box::default(),
+                    order: novarocks_physical_plan::ExchangeInputOrder::Unordered,
                     edge,
                     kind: EdgeKind::Stream,
                     destination_fragment: FragmentId::new(8),
@@ -352,6 +354,8 @@ impl Body {
                     ty: ty.clone(),
                 };
                 OutboundFragmentCut {
+                    merge_keys: Box::default(),
+                    order: novarocks_physical_plan::ExchangeInputOrder::Unordered,
                     edge,
                     kind: EdgeKind::CteMulticast(CteDeliveryMode::Coupled),
                     destination_fragment: FragmentId::new(fragment),

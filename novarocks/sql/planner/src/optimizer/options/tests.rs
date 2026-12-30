@@ -305,3 +305,45 @@ fn mv_rewrite_enabled_defaults_to_true() {
     on.enable_materialized_view_rewrite = Some(true);
     assert!(on.mv_rewrite_enabled());
 }
+
+#[test]
+fn partial_topn_switch_preserves_independent_choices_and_diagnostic_disables() {
+    for value in [None, Some(true), Some(false)] {
+        for disabled in [
+            "SplitTopN",
+            "PushTopNThroughSetOp",
+            "PushTopNThroughJoin",
+            "SortLimitToTopN",
+            "TopNToPhysical",
+        ] {
+            let opts = OptimizerOptions::from_session(
+                &SessionOptimizerSettings {
+                    use_partial_topn: value,
+                    disabled_rules: vec![disabled.to_owned()],
+                    ..Default::default()
+                },
+                workers(3),
+            );
+            for rule in ["SplitTopN", "PushTopNThroughSetOp", "PushTopNThroughJoin"] {
+                assert_eq!(
+                    opts.is_enabled(rule),
+                    value.unwrap_or(true) && disabled != rule
+                );
+            }
+            let policy = opts.topn_policy();
+            assert_eq!(policy.split, opts.is_enabled("SplitTopN"));
+            assert_eq!(
+                policy.can_convert(Some(2), None),
+                !matches!(disabled, "SortLimitToTopN" | "TopNToPhysical")
+            );
+            assert!(!policy.can_convert(Some(2), Some(1)));
+            for independent in [
+                "PushTopNThroughProject",
+                "PushTopNIntoScan",
+                "PushDownTopNToPreAgg",
+            ] {
+                assert!(opts.is_enabled(independent));
+            }
+        }
+    }
+}
