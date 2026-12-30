@@ -129,8 +129,7 @@ fn direct_cte_topn_keeps_its_multicast_gather_and_single_window() {
             }
         );
         let candidates = super::ordering::merged_candidates(fragment, root.inputs[0], 3);
-        let spread = &fragment.nodes()[&candidates.inputs[0]];
-        assert_eq!(spread.inputs.as_ref(), &[edge.destination.node]);
+        assert_eq!(candidates.inputs.as_ref(), &[edge.destination.node]);
     }
 }
 

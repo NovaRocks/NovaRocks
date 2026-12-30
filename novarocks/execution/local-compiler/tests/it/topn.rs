@@ -484,7 +484,7 @@ fn lowered_window(
                 limit,
                 offset,
                 with_ties: false,
-                per_lane: false,
+                ..
             },
     } = program.graph().nodes()[1].kind()
     else {
