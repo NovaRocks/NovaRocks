@@ -72,6 +72,31 @@ fn start(
     SqlCompiler::start(request.try_into_completion()?, control)
 }
 
+fn write_source(
+    sql: &str,
+) -> Result<novarocks_sql::compiler::SqlDmlAnalysisProgress, SqlCompileError> {
+    use novarocks_sql::compiler::{
+        RootDistributionRequirement, SqlCompileIntent, SqlDmlCatalogPreparation, SqlStatementInput,
+    };
+    let installation = crate::fixtures::without_builtins();
+    let mut session = super::fixtures::session(SqlSemanticSettings::default(), true);
+    session.current_catalog = Some("ice".into());
+    SqlDmlCatalogPreparation::try_new_for_intent_with_qualifications(
+        SqlStatementInput::parsed_query(novarocks_sql_testkit::parse_query(sql)),
+        session,
+        SqlCompileControl::unbounded(),
+        SqlCompileIntent::IcebergWrite {
+            root_distribution: RootDistributionRequirement::Any,
+        },
+        qualifications("iceberg"),
+    )?
+    .begin_analysis(
+        installation.metadata(),
+        installation.clone(),
+        novarocks_sql_testkit::sql_fixture_constant_policy(),
+    )
+}
+
 fn finish_description(
     sql: &str,
     control: &SqlCompileControl,
@@ -232,6 +257,16 @@ fn table_changes_requests_one_description_per_call_and_reuses_a_cte_call() {
     };
     assert_ne!(older.span(), newer.span());
     assert_ne!(older.id(), newer.id());
+    let novarocks_sql::compiler::SqlDmlAnalysisProgress::TableChanges(pending) =
+        write_source(sql).unwrap()
+    else {
+        panic!("expected write descriptions")
+    };
+    assert_eq!(
+        pending.needs().iter().map(|n| n.span()).collect::<Vec<_>>(),
+        [older.span(), newer.span()]
+    );
+    assert!(pending.resume(Box::default()).is_err());
 }
 
 #[test]
@@ -265,6 +300,11 @@ fn table_changes_reports_typed_argument_binding_errors() {
             panic!("expected typed argument error: {arguments}");
         };
         assert_eq!(error.kind(), expected, "{arguments}: {error}");
+        let Err(SqlCompileError::Analyze(write_error)) = write_source(&sql) else {
+            panic!("expected a write argument refusal")
+        };
+        assert_eq!(write_error.kind(), expected);
+        assert_eq!(write_error.span(), error.span());
         assert!(error.span().is_some());
     }
 }
