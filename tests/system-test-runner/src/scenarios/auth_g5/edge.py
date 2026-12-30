@@ -32,15 +32,18 @@ HOP = {"host", "connection", "keep-alive", "proxy-authorization", "proxy-authent
 
 
 @contextmanager
-def tls_edge(private, upstream_port, upstream_host="127.0.0.1", bind="127.0.0.1"):
+def tls_edge(private, upstream_port, upstream_host="127.0.0.1", bind="127.0.0.1", web_ui=False):
+    """With web_ui, the origin serves the whole UI at its root and the same
+    coordinator below /lake. Only the prefixed requests carry the prefix."""
     class Edge(BaseHTTPRequestHandler):
         def log_message(self, *args):
             # A cursor path is a private credential.
             pass
 
         def forward(self):
-            path = self.path.removeprefix("/lake") if self.path.startswith("/lake/") else self.path
-            if not path.startswith("/v1/") and path != "/metrics":
+            prefixed = self.path.startswith("/lake/")
+            path = self.path.removeprefix("/lake") if prefixed else self.path
+            if not web_ui and not path.startswith("/v1/") and path != "/metrics":
                 self.send_error(404)
                 return
             host = f"auth.test:{self.server.server_port}"
@@ -56,7 +59,8 @@ def tls_edge(private, upstream_port, upstream_host="127.0.0.1", bind="127.0.0.1"
                 upstream.putheader("X-Forwarded-Host", host)
                 upstream.putheader("X-Forwarded-For", self.client_address[0])
                 upstream.putheader("X-Forwarded-Proto", "https")
-                upstream.putheader("X-Forwarded-Prefix", "/lake")
+                if prefixed or not web_ui:
+                    upstream.putheader("X-Forwarded-Prefix", "/lake")
                 length = int(self.headers.get("Content-Length", 0))
                 if "Content-Length" in self.headers:
                     upstream.putheader("Content-Length", str(length))
