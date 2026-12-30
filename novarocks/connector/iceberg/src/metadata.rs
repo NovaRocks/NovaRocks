@@ -2192,7 +2192,14 @@ pub(crate) fn build_table_metadata_with_domains(
         &iceberg_schema_def(definition_schema.as_ref()),
     )
     .map_err(corrupt)?;
-    let metadata_columns = metadata_column_names(metadata);
+    let mut metadata_columns = metadata_column_names(metadata);
+    metadata_columns.extend(
+        crate::typed_read::IcebergMetadataColumn::public_for_schema(
+            &definition_schema,
+            row_lineage_enabled(metadata),
+        )
+        .map(|column| column.column_name().to_owned()),
+    );
     let table_info = IcebergTableInfo {
         catalog: descriptor.catalog_name.as_str().to_string(),
         namespace: request.table.namespace.to_string(),
@@ -2375,6 +2382,18 @@ pub(crate) fn build_table_metadata_with_domains(
         original_schema.as_ref(),
         creation,
         |ordinal, source, binding, creation| {
+            if (metadata_columns.is_some()
+                || ordinal
+                    .checked_sub(definition_schema.as_struct().fields().len())
+                    .and_then(|index| payload.metadata_columns.get(index))
+                    .is_some_and(|name| {
+                        name == crate::typed_read::IcebergMetadataColumn::FileModifiedTime
+                            .column_name()
+                    }))
+                && crate::temporal::matches_metadata_instant(source, binding)
+            {
+                return Ok(true);
+            }
             let declaration = if let Some(columns) = &metadata_columns {
                 columns
                     .get(ordinal)
@@ -2990,10 +3009,20 @@ pub(crate) fn metadata_arrow_fields(names: &[String]) -> Result<Vec<Arc<Field>>,
             let metadata = ALWAYS_BOUND_METADATA_COLUMNS
                 .into_iter()
                 .chain(ROW_LINEAGE_METADATA_COLUMNS)
+                .chain(crate::typed_read::schema_binding::SQL_METADATA_COLUMNS)
                 .find(|metadata| metadata.column_name() == name)
                 .ok_or_else(|| corrupt(format!("unknown Iceberg metadata column `{name}`")))?;
             let data_type = match metadata {
-                IcebergMetadataColumn::Path => arrow::datatypes::DataType::Utf8,
+                IcebergMetadataColumn::Path
+                | IcebergMetadataColumn::FilePath
+                | IcebergMetadataColumn::PartitionPath => arrow::datatypes::DataType::Utf8,
+                IcebergMetadataColumn::PublicRowId | IcebergMetadataColumn::PublicSequence => {
+                    arrow::datatypes::DataType::Int64
+                }
+                IcebergMetadataColumn::FileModifiedTime => arrow::datatypes::DataType::Timestamp(
+                    arrow::datatypes::TimeUnit::Microsecond,
+                    Some("UTC".into()),
+                ),
                 IcebergMetadataColumn::RowPosition
                 | IcebergMetadataColumn::RowId
                 | IcebergMetadataColumn::LastUpdatedSequenceNumber => {
@@ -3040,7 +3069,11 @@ fn scan_fact_columns(
         .into_iter()
         .zip(output_schema.fields())
         .filter_map(|(ordinal, field)| {
-            if is_metadata_column(field.name()) {
+            if ordinal >= table_info.schema.fields.len()
+                && field
+                    .metadata()
+                    .contains_key(novarocks_connector_types::CONNECTOR_FIELD_HIDDEN_FROM_SQL)
+            {
                 return None;
             }
             Some((ordinal, field))
@@ -3175,13 +3208,6 @@ fn select_snapshot(
                 })
         }
     }
-}
-
-fn is_metadata_column(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "_file" | "_pos" | "_row_id" | "_last_updated_sequence_number" | "_spec_id" | "_partition"
-    )
 }
 
 pub(crate) fn is_metadata_table_alias(requested: &str) -> bool {
@@ -5082,15 +5108,24 @@ mod plan_splits_pruning_tests {
                         .iter()
                         .map(|field| field.name().as_str())
                         .collect::<Vec<_>>(),
-                    ["id", "_file", "_pos", "_spec_id", "_partition"],
+                    [
+                        "id",
+                        "_file",
+                        "_pos",
+                        "$path",
+                        "$partition",
+                        "$file_modified_time",
+                        "_spec_id",
+                        "_partition"
+                    ],
                 );
-                assert!(!schema.field(3).is_nullable());
+                assert!(!schema.field(6).is_nullable());
                 assert_eq!(
-                    schema.field(3).data_type(),
+                    schema.field(6).data_type(),
                     &arrow::datatypes::DataType::Int32
                 );
                 assert_eq!(
-                    schema.field(4).data_type(),
+                    schema.field(7).data_type(),
                     &arrow::datatypes::DataType::Struct(arrow::datatypes::Fields::empty()),
                 );
             });

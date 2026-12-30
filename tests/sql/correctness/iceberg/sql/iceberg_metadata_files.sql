@@ -66,5 +66,33 @@ SELECT f.lower_bounds."1" AS lower_id, f.upper_bounds."1" AS upper_id,
 SELECT * FROM ice_rest.iv38f_db_${uuid0}."t_${uuid0}$files" LIMIT 0;
 
 -- query 10
+-- @result_contains=FILES_OK
+SELECT IF(count(*)=2 AND count(DISTINCT "$path")=2 AND count_if("$partition"=concat('region=',region))=2
+ AND count("$file_modified_time")=2 AND min(typeof("$file_modified_time"))='timestamp(3) with time zone',
+ 'FILES_OK','wrong file facts') FROM ice_rest.iv38f_db_${uuid0}.t_${uuid0};
+
+-- query 11
+-- @result_contains=LINEAGE_OK
+SELECT IF(count(DISTINCT "$row_id")=2 AND min("$last_updated_sequence_number")=1
+ AND max("$last_updated_sequence_number")=2,'LINEAGE_OK','wrong lineage') FROM ice_rest.iv38f_db_${uuid0}.t_${uuid0};
+
+-- query 12
+-- @result_contains=FILTER_OK
+SELECT IF(count(*)=1,'FILTER_OK','wrong filter') FROM ice_rest.iv38f_db_${uuid0}.t_${uuid0}
+ WHERE "$partition"='region=us' AND "$path" LIKE '%/region=us/%' AND "$file_modified_time" IS NOT NULL;
+
+-- query 13
+-- @skip_result_check=true
+CREATE TABLE ice_rest.iv38f_db_${uuid0}.shadow ("$path" VARCHAR, id INTEGER);
+
+-- query 14
+-- @skip_result_check=true
+INSERT INTO ice_rest.iv38f_db_${uuid0}.shadow VALUES ('user-value',1);
+
+-- query 15
+-- @result_contains=SHADOW_OK
+SELECT IF("$path"='user-value' AND id=1,'SHADOW_OK','wrong column') FROM (SELECT * FROM ice_rest.iv38f_db_${uuid0}.shadow);
+
+-- query 16
 -- @skip_result_check=true
 DROP SCHEMA ice_rest.iv38f_db_${uuid0} CASCADE;

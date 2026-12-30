@@ -722,7 +722,8 @@ mod entry_pages;
 mod entry_view;
 mod schema_author;
 pub(crate) use schema_author::{
-    output_columns, publish_read_schema_from_facts, row as metadata_row_value, value_for_primitive,
+    metadata_instant_binding, output_columns, publish_read_schema_from_facts,
+    row as metadata_row_value, value_for_primitive,
 };
 #[cfg(test)]
 pub(crate) use schema_author::{publish_read_schema, publish_read_schema_with_metadata};
@@ -2471,6 +2472,17 @@ pub(crate) fn validate_system_column_value(
 ) -> Result<(), PureConnectorCompileError<ConnectorError>> {
     if field.is_nullable() != binding.nullable() {
         return Err(invalid("system root NULL declaration differs").into());
+    }
+    if declaration.field_type.as_ref() == &Type::Primitive(PrimitiveType::Timestamptz) {
+        if !crate::temporal::matches_metadata_instant(source.data_type(), binding)
+            || field.data_type() != binding.data_type()
+        {
+            return Err(invalid(
+                "Iceberg system timestamp differs from its millisecond declaration",
+            )
+            .into());
+        }
+        return Ok(());
     }
     if crate::temporal::contains_temporal(&declaration.field_type) {
         let matches = crate::temporal::matches_projection(

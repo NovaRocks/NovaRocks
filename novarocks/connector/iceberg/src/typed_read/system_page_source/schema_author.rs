@@ -149,6 +149,18 @@ impl LayoutError {
         }
     }
 }
+pub(crate) fn metadata_instant_binding(
+    creation: &mut ConnectorReadSchemaCreation<'_>,
+) -> Result<FunctionValueType, Failure> {
+    let instant = crate::temporal::metadata_instant();
+    bind(
+        ValueKind::Temporal(instant),
+        instant.carrier(),
+        false,
+        creation,
+    )
+}
+
 fn scalar(
     ty: DataType,
     nullable: bool,
@@ -910,7 +922,9 @@ fn publish_read_schema_inner(
             value.data_type(),
             creation,
         )?;
-        let execution = if crate::temporal::contains_temporal(&declaration) {
+        let execution = if declaration == Type::Primitive(PrimitiveType::Timestamptz) {
+            metadata_instant_binding(creation)?
+        } else if crate::temporal::contains_temporal(&declaration) {
             crate::schema_mapping::typed_value::from_system_read_declaration(
                 &declaration,
                 value.nullable(),
@@ -1257,7 +1271,11 @@ mod tests {
                     Type::Primitive(primitive)
                         if crate::temporal::declaration(primitive).is_some() =>
                     {
-                        let declaration = crate::temporal::declaration(primitive).unwrap();
+                        let declaration = if *primitive == PrimitiveType::Timestamptz {
+                            crate::temporal::metadata_instant()
+                        } else {
+                            crate::temporal::declaration(primitive).unwrap()
+                        };
                         assert_eq!(field.data_type(), &declaration.carrier());
                         assert_eq!(binding.value_type().temporal(), Some(declaration));
                     }
@@ -1611,7 +1629,7 @@ mod tests {
         drop(public);
         drop(creation);
         assert_eq!(exits.load(Ordering::SeqCst), 0);
-        let timestamp = crate::temporal::declaration(&PrimitiveType::Timestamptz).unwrap();
+        let timestamp = crate::temporal::metadata_instant();
         assert_eq!(value.value_type().temporal(), Some(timestamp));
         assert_eq!(value.data_type(), &timestamp.carrier());
         drop(value);

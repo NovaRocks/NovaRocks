@@ -145,6 +145,7 @@ fn table_from_document(
         for column in crate::typed_read::ALWAYS_BOUND_METADATA_COLUMNS
             .into_iter()
             .chain(crate::typed_read::ROW_LINEAGE_METADATA_COLUMNS)
+            .chain(crate::typed_read::schema_binding::SQL_METADATA_COLUMNS)
         {
             creation.work(1)?;
             if column.column_name() == name {
@@ -203,6 +204,9 @@ fn metadata_column_with_nullability(
     nullable: bool,
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<novarocks_scalar_types::FunctionValueType, Failure> {
+    if column == IcebergMetadataColumn::FileModifiedTime {
+        return crate::typed_read::system_page_source::metadata_instant_binding(creation);
+    }
     let ty = Type::Primitive(column.declared_type());
     Ok(super::typed_value::from_declaration(&ty, nullable, None, creation)?.binding)
 }

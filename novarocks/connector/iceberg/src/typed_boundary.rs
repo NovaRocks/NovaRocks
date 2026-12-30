@@ -2548,6 +2548,16 @@ impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorRead
                 {
                     columns.push((name.to_string(), column, true));
                 }
+                for metadata in IcebergMetadataColumn::public_for_schema(
+                    &schema,
+                    self.relation_has_row_lineage(handle)?,
+                ) {
+                    columns.push((
+                        metadata.column_name().to_owned(),
+                        pseudo_column(metadata)?,
+                        true,
+                    ));
+                }
                 if let Some(mutation) = handle.mutation_metadata()? {
                     let partition = mutation.read_field(
                         crate::typed_read::schema_binding::mutation_partition::PARTITION_ID,

@@ -1192,6 +1192,20 @@ impl BoundFile {
         Ok(self.stat_metadata(cancellation).await?.content_length())
     }
 
+    /// Read the timestamp under the same generation condition as the file data.
+    pub async fn modification_time_ms(&self, cancellation: &FileCancellation) -> FileResult<i64> {
+        let metadata = self.stat_metadata(cancellation).await?;
+        metadata
+            .last_modified()
+            .map(|value| value.into_inner().as_millisecond())
+            .ok_or_else(|| {
+                FileError::new(
+                    FileErrorKind::Unsupported,
+                    "File storage did not report a modification time",
+                )
+            })
+    }
+
     async fn stat_metadata(&self, cancellation: &FileCancellation) -> FileResult<Metadata> {
         cancellation.check()?;
         let stat = self

@@ -29,6 +29,24 @@ use novarocks_scalar_types::{
     TimeZoneKey, ValueKind, ValueTypeError, ValueTypeRef,
 };
 
+/// Snapshot, metadata-log and file modification times are SQL millisecond instants.
+pub(crate) const fn metadata_instant() -> TemporalType {
+    let Ok(precision) = TemporalPrecision::new(3) else {
+        unreachable!()
+    };
+    TemporalType::TimestampWithTimeZone(precision)
+}
+
+pub(crate) fn matches_metadata_instant(
+    source: &DataType,
+    binding: &novarocks_scalar_types::FunctionValueType,
+) -> bool {
+    let instant = metadata_instant();
+    matches!(source,DataType::Timestamp(TimeUnit::Microsecond|TimeUnit::Millisecond,Some(zone)) if zone.as_ref()=="UTC")
+        && binding.value_type().temporal() == Some(instant)
+        && binding.data_type() == &instant.carrier()
+}
+
 pub(crate) fn declaration(primitive: &PrimitiveType) -> Option<TemporalType> {
     let micros = TemporalPrecision::MICROSECONDS;
     let nanos = TemporalPrecision::NANOSECONDS;

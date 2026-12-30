@@ -251,6 +251,8 @@ async fn sdk_file_nested_binary_and_timestamptz_bind_to_sql_carriers() {
     .unwrap();
     let batch = builder.build().unwrap().next().unwrap().unwrap();
     let facts = IcebergSplitFacts {
+        partition_path: None,
+        modified_micros: None,
         path,
         file_first_row_id: None,
         data_sequence_number: None,
