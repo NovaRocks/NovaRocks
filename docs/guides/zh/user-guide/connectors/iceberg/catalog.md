@@ -25,6 +25,17 @@ under the License.
 
 Catalog 负责按名称查找表定义和提交快照。按[角色配置与类型选择](../../configuration/catalogs.md)安装同名文件。公开定义应匹配，访问凭据由各角色从本地取得。
 
+## 查找 Iceberg 表
+
+在 REST 或 Glue 目录中，用当前用户的权限列出可见的 Iceberg 表。按库名筛选能减少请求。Glue 的普通外部表、视图及物化视图不会列入结果。Hive Metastore 的名称清单无法区分表类型，查询这个系统表会报不支持。
+
+```sql
+SELECT table_schema, table_name
+FROM ice_rest.system.iceberg_tables
+WHERE table_schema = 'sales'
+ORDER BY table_name;
+```
+
 ## AWS Glue
 
 在每个角色的 `catalog/orders_native.properties` 安装相同的公开定义。FE 使用 AWS SDK 访问 Glue Data Catalog。FE 与每台 BE 分别按[本机 S3 配置](../../storage/properties.md#s3auth-type)读取文件。示例假设各角色已有可用的 AWS 默认凭据，仓库路径归这个测试目录独占。请替换账号和桶。

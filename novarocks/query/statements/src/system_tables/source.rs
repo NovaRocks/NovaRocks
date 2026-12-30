@@ -233,7 +233,7 @@ pub trait StatementSystemTableSource: Send + Sync {
         &self,
         _catalog: &str,
         _schemas: &[String],
-        _columns: bool,
+        _listing: novarocks_connector_api::connector::RelationListing,
     ) -> Result<Option<Vec<novarocks_connector_api::connector::ListedRelation>>, SystemTableError>
     {
         Ok(None)

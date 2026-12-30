@@ -5,7 +5,7 @@ domain: [provider-spi, sql-compiler]
 status: active
 supersedes: []
 superseded-by: null
-partially-supersedes: []
+partially-supersedes: [ADR-0192]
 date: 2026-12-31
 provenance:
   - "discussion: 2026-12-31 Trino 484 Iceberg metadata and scan policy"

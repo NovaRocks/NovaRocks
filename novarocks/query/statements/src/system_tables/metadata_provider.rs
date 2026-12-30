@@ -24,7 +24,7 @@ use novarocks_catalog_types::naming::{DEFAULT_CATALOG, INFORMATION_SCHEMA, SYSTE
 use novarocks_connector_api::connector::{
     ConnectorOperationControl, DiscoveredColumn, DiscoveredRelation, DiscoveryColumnProjection,
     DiscoveryProjection, DiscoveryRelationKind, DiscoveryTableColumnsUnavailable,
-    DiscoveryViewDomainUnavailable, ListedRelation, ListedRelationKind,
+    DiscoveryViewDomainUnavailable, ListedRelation, ListedRelationKind, RelationListing,
 };
 use novarocks_sql::system_table::SystemTableKeyValues;
 
@@ -259,30 +259,8 @@ impl CoordinatorSystemTableProvider {
                 }
             }
         }
-        if request.declaration.schema == "system" && request.declaration.table == "iceberg_tables" {
-            for schema in selected {
-                if schema == INFORMATION_SCHEMA {
-                    continue;
-                }
-                let tables = self
-                    .source
-                    .table_names(catalog, &schema, request.context)
-                    .await?;
-                let names = tables
-                    .iter()
-                    .filter(|name| {
-                        request.key_constraint.allows(1, name)
-                            && !novarocks_connector_api::connector::is_private_mv_table_name(name)
-                    })
-                    .cloned()
-                    .collect();
-                let visible = batches.listing().tables(catalog, &schema, names).await?;
-                for table in tables.iter().filter(|name| visible.contains(name.as_str())) {
-                    batches.push(&[Some(&schema), Some(table)]).await?;
-                }
-            }
-            return Ok(());
-        }
+        let native_tables =
+            request.declaration.schema == "system" && request.declaration.table == "iceberg_tables";
         // The statement owns a single I/O receiver. Submit all already
         // authorized schemas together and let the connector schedule pages.
         let mut inventory = None;
@@ -302,7 +280,17 @@ impl CoordinatorSystemTableProvider {
             if !external.is_empty() {
                 inventory = self
                     .source
-                    .list_relations(catalog, &external, table == DiscoveryTable::Columns)
+                    .list_relations(
+                        catalog,
+                        &external,
+                        if native_tables {
+                            RelationListing::NativeTables
+                        } else if table == DiscoveryTable::Columns {
+                            RelationListing::Columns
+                        } else {
+                            RelationListing::Names
+                        },
+                    )
                     .await?
                     .map(|entries| {
                         let mut grouped = std::collections::BTreeMap::<_, Vec<_>>::new();
@@ -317,6 +305,39 @@ impl CoordinatorSystemTableProvider {
             }
         }
         for schema in selected {
+            if native_tables {
+                if schema == INFORMATION_SCHEMA {
+                    continue;
+                }
+                let eligible = |name: &str| {
+                    request.key_constraint.allows(1, name)
+                        && !novarocks_connector_api::connector::is_private_mv_table_name(name)
+                };
+                let names = if let Some(grouped) = &mut inventory {
+                    grouped
+                        .get(schema.as_str())
+                        .into_iter()
+                        .flatten()
+                        .filter(|entry| {
+                            entry.kind == ListedRelationKind::Table
+                                && eligible(&entry.identity.table)
+                        })
+                        .map(|entry| entry.identity.table.to_string())
+                        .collect()
+                } else {
+                    self.source
+                        .table_names(catalog, &schema, request.context)
+                        .await?
+                        .iter()
+                        .filter(|name| eligible(name))
+                        .cloned()
+                        .collect()
+                };
+                for table in batches.listing().tables(catalog, &schema, names).await? {
+                    batches.push(&[Some(&schema), Some(&table)]).await?;
+                }
+                continue;
+            }
             if let Some(grouped) = &mut inventory
                 && schema != INFORMATION_SCHEMA
             {

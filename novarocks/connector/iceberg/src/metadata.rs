@@ -1316,7 +1316,7 @@ impl ConnectorMetadata for IcebergMetadata {
         &self,
         schemas: Vec<ConnectorNamespaceIdentity>,
         cpu: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
-        columns: bool,
+        listing: novarocks_connector_api::connector::RelationListing,
         context: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> futures::future::BoxFuture<
         '_,
@@ -1328,6 +1328,17 @@ impl ConnectorMetadata for IcebergMetadata {
             for schema in &schemas {
                 self.ensure_owner(&schema.catalog_name)?;
             }
+            use novarocks_connector_api::connector::RelationListing;
+            if listing == RelationListing::NativeTables
+                && self.runtime.control_state().configuration().kind
+                    == crate::catalog_config::IcebergCatalogKind::Hive
+            {
+                return Err(ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Unsupported,
+                    "Hive Metastore cannot distinguish Iceberg tables in a name listing",
+                ));
+            }
+            let columns = listing == RelationListing::Columns;
             let names = schemas.into_iter().map(|s| s.namespace).collect();
             let Some(entries) = self
                 .runtime

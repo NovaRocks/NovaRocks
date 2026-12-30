@@ -705,7 +705,7 @@ pub trait ConnectorMetadata: Send + Sync {
         &self,
         _schemas: Vec<ConnectorNamespaceIdentity>,
         _cpu: Arc<dyn super::ConnectorMetadataCpuPort>,
-        _columns: bool,
+        _listing: super::RelationListing,
         _context: ConnectorRequestContext,
     ) -> futures::future::BoxFuture<'_, Result<Option<Vec<super::ListedRelation>>, ConnectorError>>
     {
