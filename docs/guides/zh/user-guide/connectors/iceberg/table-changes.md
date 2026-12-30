@@ -115,4 +115,4 @@ CTAS 写入四行。两组各有两行，先 insert 后 delete。函数返回的
 
 验证用例还可对照[同一窗口的两端输入](../../../../../../tests/sql/correctness/trino-reference/sql/iceberg_table_changes_window.sql)。其中 96 和 104 之间插入了纯 replace 快照 103，(96,103] 为空，(101,104] 仍有四条事件。本文 SQL 独立造表，不依赖固定快照号。
 
-记录失败时的表 UUID、原位点、目标端点、查询 ID 与错误，保留文件和快照。无法补齐历史时，另行核对全量基线与切换时刻。完成演练且无后续作业使用时，删除本次的 `lake.demo_sync.source_orders` 与独占空 Schema。若继续更新订单，先保留两者。
+记录失败时的表 UUID、原位点、目标端点、查询 ID 与错误，保留文件和快照。无法补齐历史时，另行核对全量基线与切换时刻。完成演练且无后续作业使用时，先删除本次创建的 `lake.demo_sync.order_events` 和 `lake.demo_sync.source_orders`，再删除专用的空 Schema。若继续更新订单，保留这些表。

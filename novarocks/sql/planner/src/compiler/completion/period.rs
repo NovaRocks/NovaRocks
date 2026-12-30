@@ -168,7 +168,7 @@ impl CatalogRelationNeed {
         let semantics = selection.semantics.as_ref().ok_or_else(|| {
             SqlCompileError::InvalidRequest("Temporal pointer needs its original session".into())
         })?;
-        prepare_required_constant(RequiredConstantRequest {
+        let prepared = prepare_required_constant(RequiredConstantRequest {
             input: match selection.parameters.as_deref() {
                 Some(parameters) => RequiredConstantInput::PreparedExpression {
                     expression,
@@ -186,7 +186,18 @@ impl CatalogRelationNeed {
             sql_semantics: semantics,
             constant_policy: policy,
             control,
-        })
+        })?;
+        // Reject a non-temporal expression by its SQL type, before a result
+        // carrier is constructed for a value that cannot select a snapshot.
+        let ty = prepared.value_type();
+        if !matches!(
+            ty.value_type().temporal(),
+            Some(TemporalType::Timestamp(_) | TemporalType::TimestampWithTimeZone(_))
+        ) && !matches!(ty.data_type(), DataType::Date32 | DataType::Null)
+        {
+            return Err(wrong_type(selection.version.span).into());
+        }
+        Ok(prepared)
     }
 
     pub fn with_timestamp(

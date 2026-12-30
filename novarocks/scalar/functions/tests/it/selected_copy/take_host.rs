@@ -90,8 +90,9 @@ impl Drop for FlatSourceLease {
 #[test]
 fn independent_flat_take_releases_source_but_keeps_real_new_backing_until_last_alias() {
     use arrow_array::{
-        BooleanArray, Float64Array, Int32Array, TimestampMicrosecondArray,
-        TimestampMillisecondArray, TimestampNanosecondArray, TimestampSecondArray, UInt64Array,
+        BooleanArray, Date32Array, FixedSizeBinaryArray, Float64Array, Int32Array,
+        TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
+        TimestampSecondArray, UInt64Array,
     };
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     let sources: Vec<ArrayRef> = vec![
@@ -99,6 +100,21 @@ fn independent_flat_take_releases_source_but_keeps_real_new_backing_until_last_a
         Arc::new(Int32Array::from(vec![Some(i32::MIN), None, Some(i32::MAX)])),
         Arc::new(Int64Array::from(vec![Some(i64::MIN), None, Some(i64::MAX)])),
         Arc::new(Float64Array::from(vec![Some(-3.0), None, Some(7.5)])),
+        Arc::new(Date32Array::from(vec![Some(-1), None, Some(1)])),
+        Arc::new(
+            FixedSizeBinaryArray::try_from_sparse_iter_with_size(
+                [Some(&[1_u8; 12][..]), None, Some(&[2_u8; 12][..])].into_iter(),
+                12,
+            )
+            .unwrap(),
+        ),
+        Arc::new(
+            FixedSizeBinaryArray::try_from_sparse_iter_with_size(
+                [Some(&[1_u8; 14][..]), None, Some(&[2_u8; 14][..])].into_iter(),
+                14,
+            )
+            .unwrap(),
+        ),
         Arc::new(TimestampSecondArray::from(vec![Some(-1), None, Some(1)])),
         Arc::new(TimestampMillisecondArray::from(vec![
             Some(-1_001),

@@ -605,6 +605,8 @@ pub fn take_flat_owned_copy_in<C: Send + Sync + 'static>(
             | DataType::Int64
             | DataType::Float64
             | DataType::Utf8
+            | DataType::Date32
+            | DataType::FixedSizeBinary(_)
             | DataType::Timestamp(_, _)
     ) {
         return Err(
