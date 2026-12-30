@@ -1749,8 +1749,12 @@ fn trino_table_execute_resolves_connector_and_where_before_evaluating_arguments(
             "sql.admit.table_procedure_not_found",
         ),
         (
-            "ALTER TABLE lake.ns.t EXECUTE optimize(bad => missing) WHERE id > 0",
+            "ALTER TABLE lake.ns.t EXECUTE optimize_manifests(bad => missing) WHERE id > 0",
             "sql.admit.unsupported_statement",
+        ),
+        (
+            "ALTER TABLE lake.ns.t EXECUTE optimize(bad => missing) WHERE id > 0",
+            "sql.admit.invalid_table_procedure_argument",
         ),
         (
             "ALTER TABLE lake.ns.t EXECUTE optimize(bad => missing)",

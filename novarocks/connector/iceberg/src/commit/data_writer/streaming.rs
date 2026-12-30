@@ -723,8 +723,24 @@ mod tests {
             object_store: true,
             ..Default::default()
         };
-        let context = tracked_context(&table, &journal, Some(1))
+        let mut context = tracked_context(&table, &journal, Some(1))
             .with_file_layout(Compression::SNAPPY, Arc::new(layout));
+        // Supply the resolved root just as the distributed writer does.
+        let root = format!(
+            "{}/data",
+            context.metadata().location().trim_end_matches('/')
+        );
+        context.metadata = Arc::new(
+            context
+                .metadata()
+                .clone()
+                .into_builder(None)
+                .set_properties(HashMap::from([("write.data.path".to_owned(), root)]))
+                .unwrap()
+                .build()
+                .unwrap()
+                .metadata,
+        );
         let io = context.file_io().clone();
         let mut writer = StreamingStagedDataFileWriter::new(context, &journal)
             .unwrap()
