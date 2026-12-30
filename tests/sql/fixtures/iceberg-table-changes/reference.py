@@ -113,6 +113,31 @@ def verify(owner, container, phase, namespace, table):
         _, rows = query(owner, container, f"SELECT count(*) FROM TABLE({function}, BIGINT '96', BIGINT '103'))")
         if rows != [[0]]:
             raise RuntimeError(f"Replace-only window is not empty: {rows}")
+        bag = f"iceberg.{namespace}.{table}_trino_bag"
+        totals = f"iceberg.{namespace}.{table}_trino_totals"
+        source = f"TABLE({positional}) AS e(id, business, kind, commit_id, event_time, ord)"
+        try:
+            query(owner, container, f"CREATE TABLE {bag} AS SELECT * FROM {source}")
+            query(owner, container, f"INSERT INTO {bag} SELECT * FROM {source}")
+            _, rows = query(owner, container, f"""
+                SELECT id, business, kind, commit_id, s.committed_at, ord
+                FROM {bag} e JOIN {metadata} s ON e.commit_id=s.snapshot_id
+                WHERE e.event_time=s.committed_at AND typeof(event_time)='timestamp(6) with time zone'
+            """)
+            if Counter(map(tuple, rows)) != expected + expected:
+                raise RuntimeError(f"Unexpected Trino load: {rows}")
+            query(owner, container, f"CREATE TABLE {totals} (id BIGINT, n BIGINT)")
+            query(owner, container, f"""
+                MERGE INTO {totals} t USING (
+                    SELECT id, count(*) n FROM {source} WHERE kind='insert' GROUP BY id
+                ) s ON s.id=t.id WHEN NOT MATCHED THEN INSERT (id,n) VALUES (s.id,s.n)
+            """)
+            _, rows = query(owner, container, f"SELECT * FROM {totals}")
+            if rows != [[7, 2]]:
+                raise RuntimeError(f"Unexpected Trino merge: {rows}")
+        finally:
+            for target in [totals, bag]:
+                query(owner, container, f"DROP TABLE IF EXISTS {target}")
     elif phase == "history":
         try:
             columns, rows = query(owner, container, f"""

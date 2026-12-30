@@ -54,7 +54,7 @@ under the License.
 
 ## 第三关，能否复现历史查询和审计
 
-- **FOR TIMESTAMP AS OF**。Trino 支持 DATE 和带时区的 TIMESTAMP 等写法。目标用 RFC 3339 字符串、UTC 的 `'YYYY-MM-DD HH:MM:SS'` 或 Unix 毫秒整数。原条件若是维也纳当地 2022-03-23 零点，先按当地时区转换，写成 `FOR TIMESTAMP AS OF '2022-03-22T23:00:00Z'`。不直接传日期运算表达式。沿[快照和引用](../connectors/iceberg/time-travel.md)核对实际 ID。
+- **FOR TIMESTAMP AS OF**。保留 Trino 的带类型表达式。维也纳当地 2022-03-23 零点可写为 `TIMESTAMP '2022-03-23 00:00:00 Europe/Vienna'`。用 DATE 或无时区时间时请核对会话时区。按[快照和引用](../connectors/iceberg/time-travel.md)检查实际选中的 ID。
 - **历史元数据**。Trino 的 `$all_entries`、`$all_manifests` 和 `$metadata_log_entries` 在目标不支持。`$entries` 和 `$manifests` 对应本次查询的当前快照，前者可含已删除条目，后者在 V1 受限。不能对[元数据表做时间旅行](../connectors/iceberg/metadata-tables.md#时间旅行的限制)。`$history` 和 `$snapshots` 也无法重建完整元数据日志。需要追溯全部历史文件时，保留原审计入口。
 - **Catalog 清单**。没有等价的 `catalog.system.iceberg_tables`。SHOW TABLES 列名称，逐表核验类型、UUID 和位置。[列清单缺行](../connectors/iceberg/catalog.md#列清单缺少表时)可能来自定义加载失败，不能直接判定表不存在。
 
@@ -62,7 +62,7 @@ under the License.
 
 [Trino 484 的 table_changes](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/iceberg.md#limitations)也有删除文件限制。目标按[窗口内每个非 replace 快照](../connectors/iceberg/table-changes.md)检查删除清单。即使清单从更早的提交继承，已没有存活删除文件，也可能被拒绝。只看最后一次 append 或 `$files` 当前计数会漏判。
 
-原作业若直接从 `table_changes` 建表或插入，要把[读取和保存批次](../connectors/iceberg/order-updates.md#冻结来源批次并更新)分开核对。能查出事件不代表能在写语句里调用这个函数。
+原作业可以直接从 `table_changes` 建表、追加或合并。先核对[批次的事件和重复次数](../connectors/iceberg/order-updates.md#冻结来源批次并更新)，再比较目标快照、行数及事件时间。
 
 例如[继承删除清单的用例](../../../../../novarocks/connector/iceberg/src/typed_read/table_changes_split_source/tests.rs)中，快照 12 带有快照 5 的删除清单，新增和存活文件数均为 0，窗口仍被拒绝。排查时请目录管理员按快照逐份核对清单类型与来源。
 

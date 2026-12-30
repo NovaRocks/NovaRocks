@@ -50,6 +50,17 @@ fn capture(
     dev_kind: Kind,
     policies: impl Fn(&RelationPolicyRequest) -> RelationPolicyFacts,
 ) -> Reads {
+    capture_at(sql, head, dev_kind, &[], policies)
+}
+
+fn capture_at(
+    sql: &str,
+    head: i64,
+    dev_kind: Kind,
+    cutoffs: &[i64],
+    policies: impl Fn(&RelationPolicyRequest) -> RelationPolicyFacts,
+) -> Reads {
+    let mut cutoffs = cutoffs.iter().copied();
     let mut log = vec![Log::new(101, 1000)];
     if head == 102 {
         log.push(Log::new(102, 2000));
@@ -79,17 +90,12 @@ fn capture(
     .with_policy_subject(subject.clone());
     while !step.needs().is_empty() {
         let mut answers = Vec::new();
-        for (ordinal, need) in step.needs().iter().enumerate() {
+        for need in step.needs() {
             let evaluated;
             let need = if need.needs_timestamp() {
-                let first = if sql.contains("01.900 UTC") {
-                    1900
-                } else {
-                    1500
-                };
                 evaluated = novarocks_sql::compiler::fixtures::evaluated_timestamp(
                     need.clone(),
-                    [first, 2500][ordinal],
+                    cutoffs.next().expect("expected a time pointer"),
                 );
                 &evaluated
             } else {
@@ -153,6 +159,7 @@ fn capture(
         }
         step = step.continue_catalog(answers.into_boxed_slice()).unwrap();
     }
+    assert_eq!(cutoffs.next(), None);
     let declaration = step.capture_definition().unwrap();
     let execution = step.capture(&[]).unwrap();
     let authors = installed![Numeric, Value, Aggregate];
@@ -229,8 +236,12 @@ fn shared_binding_preserves_current_main_named_and_numeric_requests() {
 fn timestamps_that_initially_share_a_snapshot_can_diverge_on_the_next_analysis() {
     let sql = "SELECT a.amount FROM orders FOR TIMESTAMP AS OF TIMESTAMP '1970-01-01 00:00:01.500 UTC' a
                JOIN orders FOR TIMESTAMP AS OF TIMESTAMP '1970-01-01 00:00:02.500 UTC' b ON a.amount = b.amount";
-    let first = capture(sql, 101, Kind::Branch, |_| Default::default());
-    let later = capture(sql, 102, Kind::Branch, |_| Default::default());
+    let first = capture_at(sql, 101, Kind::Branch, &[1500, 2500], |_| {
+        Default::default()
+    });
+    let later = capture_at(sql, 102, Kind::Branch, &[1500, 2500], |_| {
+        Default::default()
+    });
     assert_eq!(first.selected, BTreeMap::from([(1500, 101), (2500, 101)]));
     assert_eq!(later.selected, BTreeMap::from([(1500, 101), (2500, 102)]));
     let before = first.definition.relation_occurrences();
@@ -244,9 +255,13 @@ fn timestamps_that_initially_share_a_snapshot_can_diverge_on_the_next_analysis()
             after[index].canonical_bytes()
         );
     }
-    let changed = capture(&sql.replace("01.500", "01.900"), 101, Kind::Branch, |_| {
-        Default::default()
-    });
+    let changed = capture_at(
+        &sql.replace("01.500", "01.900"),
+        101,
+        Kind::Branch,
+        &[1900, 2500],
+        |_| Default::default(),
+    );
     assert_ne!(
         changed.definition.relation_occurrences()[0].canonical_bytes(),
         before[0].canonical_bytes()

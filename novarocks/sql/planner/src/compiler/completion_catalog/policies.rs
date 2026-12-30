@@ -551,6 +551,11 @@ impl CatalogCompletionState {
             });
         }
         self.discovery_round = true;
+        if let Some(semantics) = &self.period_semantics {
+            for need in &mut needs[existing..] {
+                need.bind_period_context(semantics, None);
+            }
+        }
         self.all_needs.extend(needs[existing..].iter().cloned());
         self.needs = needs.into_boxed_slice();
         Ok(())

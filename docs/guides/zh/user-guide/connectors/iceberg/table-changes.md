@@ -25,7 +25,7 @@ under the License.
 
 要查某一时点的订单，用[时间旅行](time-travel.md)。两次查询做差能看净变化。要保留期间发生过的两次插入和两次删除，用这个表函数，不能直接查询 `"表名$changes"` 替代。
 
-需要保存事件时，先独立查询并读完所有页。把此函数直接放在 CTAS 或 INSERT 的来源中会遇到 `FUNCTION_NOT_FOUND`。如何核对同一事件的次数、单独保存结果并安全重启，见[冻结来源批次](order-updates.md#冻结来源批次并更新)。
+可以直接用 CTAS 保存窗口，向已有表 INSERT，或先按业务键汇总再 MERGE。如何核对同一事件的次数、保存结果并安全重启，见[冻结来源批次](order-updates.md#冻结来源批次并更新)。
 
 ## 先定表和窗口
 
@@ -94,6 +94,24 @@ GROUP BY id, amount, _change_type, _change_ordinal;
 | 历史数据文件加密、不是 Parquet 或无法读取 | 当前只处理可读取的未加密 Parquet 整文件事件。检查对象版本、生命周期和原始读取权限 |
 | 非 replace 快照中含删除清单 | `NOT_SUPPORTED`。即便是继承的清单、当前存活删除文件为零，也可能拒绝。见[写入后的续读检查](../../migration/lake.md#写入后还能续读吗) |
 | 作业身份未获授权 | 停止读取，按安全策略复核实际授权，不能用管理员查询成功代替 |
+
+## 保存四条事件
+
+下面用一个新的、仅同步作业可读写的目标表。把两个编号换成上文的 s0 和 s2。不要重复向同一个批次表追加这个窗口。
+
+```sql
+CREATE TABLE lake.demo_sync.order_events AS
+SELECT * FROM TABLE(lake.system.table_changes(
+  'demo_sync','source_orders',BIGINT '101',BIGINT '104'));
+
+SELECT _change_type, _change_ordinal, typeof(_change_timestamp), count(*)
+FROM lake.demo_sync.order_events
+GROUP BY 1, 2, 3 ORDER BY 2;
+```
+
+CTAS 写入四行。两组各有两行，先 insert 后 delete。函数返回的事件时间是 `timestamp(3) with time zone`，Iceberg 目标列为可空的 `timestamp(6) with time zone`，表示同一时刻。`WITH NO DATA` 只保存定义，仍检查函数和列权限。对已有表执行 INSERT 或 MERGE 时按目标列类型写入。
+
+表被原子替换后，旧快照可能仍可查询，新主分支从新的快照根开始。跨根窗口会失败。先用新根上的快照重建下游基线，再继续取增量。若遇到不支持的删除清单，先保留旧位点。即使能创建空表，也不能据此推断整个窗口可读。
 
 验证用例还可对照[同一窗口的两端输入](../../../../../../tests/sql/correctness/trino-reference/sql/iceberg_table_changes_window.sql)。其中 96 和 104 之间插入了纯 replace 快照 103，(96,103] 为空，(101,104] 仍有四条事件。本文 SQL 独立造表，不依赖固定快照号。
 

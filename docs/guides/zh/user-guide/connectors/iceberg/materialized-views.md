@@ -103,7 +103,7 @@ REFRESH MATERIALIZED VIEW order_totals;
 SELECT source_name, total FROM order_totals ORDER BY source_name;
 ```
 
-两边起初都是 30。只向主表追加 6 后再刷新，当前读得到 36，分支仍为 30。标签也用带引号的名字。固定快照写成 `FOR VERSION AS OF 101`，请换成实际 ID。时间条件如 `FOR TIMESTAMP AS OF '2026-12-01 10:00:00'`，每次按原时刻重新选择。显式指定 `'main'` 采用快照的历史列定义，隐式当前读采用当前列定义。同名列重新创建后两者可以不同。引用已删除或快照已过期时，先核对来源，不能用当前数据代替。
+两边起初都是 30。只向主表追加 6 后再刷新，当前读得到 36，分支仍为 30。标签也用带引号的名字。固定快照写成 `FOR VERSION AS OF 101`，请换成实际 ID。时间条件如 `FOR TIMESTAMP AS OF TIMESTAMP '2026-12-01 10:00:00 UTC'`，每次按原时刻重新选择。显式指定 `'main'` 采用快照的历史列定义，隐式当前读采用当前列定义。同名列重新创建后两者可以不同。引用已删除或快照已过期时，先核对来源，不能用当前数据代替。
 
 公开视图定义会保留创建时的默认目录与 Schema。跨 Catalog 经过中间视图、最终只读本 Catalog 的基表，可以判定新鲜。最终基表跨 Catalog 时按完整查询刷新，不能依赖增量或透明改写。公开记录按有序数组表示命名空间，SQL 寻址仍限当前支持的层级。
 重启和升级参见[物化视图刷新、启动与升级](../../administration/mv-management-continuation.md)。

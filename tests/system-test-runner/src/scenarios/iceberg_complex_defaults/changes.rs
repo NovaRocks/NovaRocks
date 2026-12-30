@@ -148,6 +148,46 @@ pub(super) fn verify(sql: &mut SqlSession) -> Result<()> {
         number(sql, &format!("SELECT n FROM {totals} WHERE id=7"))? == 2,
         "duplicate updates changed the target"
     );
+    write(
+        sql,
+        &format!("CREATE OR REPLACE TABLE {table} AS SELECT id,state FROM {events}"),
+        4,
+    )?;
+    verify_events(sql, &events, 1)?;
+    let root = number(
+        sql,
+        &format!(
+            "SELECT snapshot_id FROM {snapshots} WHERE parent_id IS NULL AND snapshot_id <> {start}"
+        ),
+    )?;
+    dates::fails(
+        sql,
+        &format!("SELECT * FROM {}", window(end, root)),
+        "INVALID_FUNCTION_ARGUMENT",
+    )?;
+    write(
+        sql,
+        &format!("UPDATE {table} SET state='sent' WHERE id=7"),
+        4,
+    )?;
+    let updated = number(
+        sql,
+        &format!("SELECT snapshot_id FROM {snapshots} WHERE parent_id={root}"),
+    )?;
+    let unreadable = window(root, updated);
+    write(
+        sql,
+        &format!("CREATE TABLE {db}.described AS SELECT * FROM {unreadable} WITH NO DATA"),
+        0,
+    )?;
+    for statement in [
+        format!("SELECT * FROM {unreadable}"),
+        format!("INSERT INTO {audit} SELECT * FROM {unreadable}"),
+        format!("CREATE OR REPLACE TABLE {audit} AS SELECT * FROM {unreadable}"),
+    ] {
+        dates::fails(sql, &statement, "NOT_SUPPORTED")?;
+    }
+    verify_events(sql, &audit, 2)?;
     Ok(())
 }
 pub(super) const SOURCE: &str = file!();
