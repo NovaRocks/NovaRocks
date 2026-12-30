@@ -75,7 +75,7 @@ under the License.
 
 ## 表过程速查
 
-当前表过程不接受 WHERE。若只授权整理某些分区，不能删掉条件执行。
+只有普通表的 `optimize` 支持按完整文件限定范围。若只授权整理某些分区，不能删掉条件执行。
 
 在可写的 Iceberg REST 表上使用 `ALTER TABLE 表名 EXECUTE 过程名`。带参数时，在过程名后加括号，例如 `ALTER TABLE lake.demo_shop.sales EXECUTE create_tag(name => 'before_load')`。这条语句会为当前快照创建标签，执行前请确认表已有快照且标签名可用。
 
@@ -89,7 +89,7 @@ under the License.
 
 ## 用三行数据核对维护参数
 
-保留[首次读写](../../getting-started/first-iceberg-table.md)创建的表，在同一个客户端终端逐行执行。后两条有意触发错误。
+保留[首次读写](../../getting-started/first-iceberg-table.md)创建的表，在同一个客户端终端逐行执行。第二条有意触发错误。
 
 ```bash
 sql "ALTER TABLE $T EXECUTE optimize(file_size_threshold => '0B')"
@@ -99,7 +99,7 @@ sql "ALTER TABLE $T EXECUTE optimize(sorted_by => ARRAY['region'])"
 
 1. `0B` 是有效大小。本例只有追加，没有删除文件，三个计数都是 0。有删除记录时仍可能重写文件，详见[排序和定时维护](maintenance.md#排序和定时维护)。
 2. `abc` 不能解析为大小，错误中含 `sql.admit.invalid_table_procedure_argument`。
-3. `sorted_by` 尚不支持，返回 `NOT_SUPPORTED`。调整大小不能启用排序写入。
+3. `sorted_by` 只为这次整理指定文件内的排序。没有候选文件时三项计数仍为 0。
 
 用 `sql "SELECT count(*), sum(amount) FROM $T"` 复核三行合计 600，完成后回到[清理步骤](../../getting-started/first-iceberg-table.md#清理)。
 
@@ -108,7 +108,7 @@ sql "ALTER TABLE $T EXECUTE optimize(sorted_by => ARRAY['region'])"
 | 读者手上的信息 | 下一步 | 还需要核实 |
 |---|---|---|
 | 只知道 Catalog | [REST、AWS Glue 与 HMS](catalog.md) → [列举 Schema、表和字段](../../sql-statements/metadata.md) | 目录、对象存储和执行节点的访问条件分别核对。[Paimon](../paimon.md) 仍暂停读取 |
-| 拿到建表定义 | [列映射](data-types.md) → [默认值](default-values.md) → [演进](schema-evolution.md) | 新建使用 Parquet。ORC、AVRO 建表和 sorted_by 属性目前拒绝。查询 ORDER BY 不会设置文件排序 |
+| 拿到建表定义 | [列映射](data-types.md) → [默认值](default-values.md) → [演进](schema-evolution.md) | 新建使用 Parquet。ORC、AVRO 建表仍受限。`sorted_by` 控制文件内顺序。查询 ORDER BY 不会设置文件排序 |
 | 打算删改行 | [变更与版本对照](../../sql-statements/mutation-checks.md) → [删除文件](deletion-vectors.md) → [行血缘](row-lineage.md) | V1 要证明整文件命中，V2 可按文件路径和位置删除，V3 需核对删除向量与已有删除记录，更新时检查行标识和最后更新序号 |
 | 知道某次发布或快照 | [分支和标签](branches-and-tags.md) → [时间旅行](time-travel.md) → [逐文件核实](metadata-tables.md) | 保留历史还需要保留关联的数据和删除文件。整理前后用同一业务查询对照 |
 | 需要估计行数和分布 | [SHOW STATS](../../sql-statements/show-stats.md) → [ANALYZE](../../sql-statements/analyze.md) | 列统计的空项、统计发布和文件级行数含义不同 |

@@ -24,11 +24,11 @@ under the License.
 [Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
 
 Iceberg 表可压缩小文件、清理历史快照、回收孤儿文件、重写 manifest 和清空主分支。
-以下维护操作均在原语句内执行。增量压缩、按排序顺序重写和通用定时调度仍待支持。
+以下维护操作均在原语句内执行。增量压缩和通用定时调度仍待支持。
 
 | 能力 | 状态 | 备注 |
 | --- | --- | --- |
-| `ALTER TABLE ... EXECUTE optimize` | ✅ | 按文件条件选择候选，不接受 WHERE，返回三行指标 |
+| `ALTER TABLE ... EXECUTE optimize` | ✅ | 按 WHERE 和文件大小选取完整文件，返回三行指标 |
 | `OPTIMIZE` 文件大小阈值 | ✅ | `file_size_threshold` 默认 100MB |
 | `TRUNCATE TABLE` | ✅ | [清空主分支](../../sql-statements/truncate-table.md)，含不可见行，返回无计数的命令完成 |
 | `EXECUTE expire_snapshots` | ✅ | 保留期、分支与标签保留规则，可清理未使用的 schema 和 partition spec |
@@ -48,7 +48,7 @@ Iceberg 表可压缩小文件、清理历史快照、回收孤儿文件、重写
 
 见[从小文件到历史保留](lifecycle.md)，先确认哪些下游仍需要旧快照，清理后如何[判断可恢复的范围](recovery.md)。
 
-[表过程](procedures.md)不接受 WHERE。只准备整理某个分区时，去掉条件会扩大候选范围，须停止并重新确认维护窗口。
+普通表只有 [optimize](procedures.md#optimize) 接受 WHERE。只准备整理某个分区时，去掉条件会扩大候选范围，须停止并重新确认维护窗口。
 
 | 现象 | 选用的操作 | 复查与停手条件 |
 |---|---|---|
@@ -169,7 +169,7 @@ Trino `updateType` 为 `ALTER TABLE EXECUTE`，不填 `updateCount`；客户端�
 `novarocks/connector/iceberg/src/commit/selected_rewrite.rs`。
 这些入口不构成全工作区或分布式验收完成证明。
 
-任意 `WHERE` 尚未开放。`sorted_by` 返回 `NOT_SUPPORTED`，恢复条件是支持按指定 sort order 写出。
+普通列谓词必须覆盖每份 DATA 清单对应的完整分区，只有已删除条目的清单也参与判断。按路径或修改时间筛选时保留可能共享的删除文件。按分区整理时保留全局等值删除。跨分区规范重写期间，如果新的等值删除可能改变行的可见性，提交会报冲突。
 
 ## ✅ TRUNCATE
 
@@ -391,7 +391,7 @@ Spark 命名的 Iceberg 维护 CALL，包括 `rewrite_position_delete_files`，�
 
 ## 排序和定时维护
 
-`optimize` 目前不提供按排序列重排文件的选项。`sorted_by` 会返回 `NOT_SUPPORTED`。文件阈值只影响小文件选择，有删除记录的文件仍可能被重写。不能用 `0B` 作为通用预演开关。先查 [`$files` 和 `$partitions`](metadata-tables.md) 了解文件数、删除文件和大小，再核对过程返回的计数。
+`optimize` 默认沿用表排序，也可用 `sorted_by` 临时指定顺序。文件阈值只影响小文件选择，有删除记录的文件仍可能被重写。不能用 `0B` 作为通用预演开关。先查 [`$files` 和 `$partitions`](metadata-tables.md) 了解文件数、删除文件和大小，再核对过程返回的计数。
 
 普通表维护由外部调度器发起。一次执行的建议步骤如下。
 

@@ -160,28 +160,62 @@ ALTER TABLE sales SET PROPERTIES format_version=DEFAULT;
 ALTER TABLE sales SET PROPERTIES location=DEFAULT;
 ALTER TABLE sales SET PROPERTIES max_commit_retry=NULL;
 ALTER TABLE sales SET PROPERTIES max_commit_retry=-1;
-CREATE TABLE t (id BIGINT) WITH (sorted_by=ARRAY['id']);
+CREATE TABLE t (id BIGINT) WITH (sorted_by=ARRAY['missing_column']);
 CREATE TABLE t (id BIGINT) WITH (made_up=true);
 SHOW TABLES LIKE 't';
 ```
 
-依次为禁止降级（`INVALID_TABLE_PROPERTY`）、位置不可修改（`NOT_SUPPORTED`）、两次非法属性值（`INVALID_TABLE_PROPERTY`）、已识别但不支持（`NOT_SUPPORTED`）、未知名（`INVALID_TABLE_PROPERTY`）。最后没有 t。确认只创建了自己的两张表后，执行 `DROP TABLE sales_copy` 和 `DROP TABLE sales`。
+依次为禁止降级（`INVALID_TABLE_PROPERTY`）、位置不可修改（`NOT_SUPPORTED`）、两次非法属性值（`INVALID_TABLE_PROPERTY`）、排序列不存在、未知名（`INVALID_TABLE_PROPERTY`）。最后没有 t。确认只创建了自己的两张表后，执行 `DROP TABLE sales_copy` 和 `DROP TABLE sales`。
 
-## 容易误用的名称
+## 数据文件的写出布局
 
-以下属性在普通表的 CREATE、CTAS、ALTER 中均受限。物化视图的[存储属性](materialized-views.md)、[过程参数](procedures.md)有各自的适用范围。隐藏入口 `extra_properties` 接受特定原始键值，见[扩展属性](schema-evolution.md)。保存一对字符串不能证明引擎会执行对应策略，已声明的原始键也不能靠这个入口绕过检查。
+以下四个 Parquet 写出属性可用于普通表的 CREATE、CTAS 和 ALTER，只影响后续写出的文件。物化视图的[存储属性](materialized-views.md)、[过程参数](procedures.md)有各自的适用范围。隐藏入口 `extra_properties` 接受特定原始键值，见[扩展属性](schema-evolution.md)。保存一对字符串不能证明引擎会执行对应策略，已声明的原始键也不能靠这个入口绕过检查。
+
+```sql
+CREATE TABLE lake.sales.orders_layout (
+    id BIGINT, region VARCHAR, amount DOUBLE
+) WITH (
+    partitioning = ARRAY['region'],
+    sorted_by = ARRAY['amount DESC NULLS LAST', 'id'],
+    compression_codec = 'SNAPPY',
+    parquet_bloom_filter_columns = ARRAY['id'],
+    object_store_layout_enabled = true
+);
+INSERT INTO lake.sales.orders_layout VALUES (7,'east',120), (8,'east',150), (9,'east',NULL);
+SHOW CREATE TABLE lake.sales.orders_layout;
+SELECT file_path, sort_order_id, record_count
+FROM lake.sales."orders_layout$files" WHERE content = 0;
+```
+
+同一文件内，150 排在 120 前面，NULL 在最后。文件数随分布和滚动变化。要验证文件顺序，按物理顺序读取 Parquet 的全部行组。要保证 SQL 返回顺序，查询时仍需使用 ORDER BY。
 
 ### `sorted_by`
 
-<!-- doc:table 受限 -->
+<!-- doc:table 公开 -->
 
-不能指定普通表写入排序。要让查询结果有序，显式写 ORDER BY。
+`ARRAY(VARCHAR)`，默认 `ARRAY[]`。可指定方向和 NULL 位置。升序默认 NULL 在前，降序默认 NULL 在后。嵌套 ROW 使用带引号的完整路径，例如 `ARRAY['"payload.label" DESC NULLS FIRST']`。任一级 ROW 为空时该键也为空。不能以数组元素或映射的键值排序。
+
+`ALTER TABLE lake.sales.orders_layout SET PROPERTIES sorted_by=ARRAY[]` 清除表排序。只想暂时停用时，使用 [`sorted_writing_enabled`](../../configuration/session-usage.md#sorted_writing_enabled)。未排序、仅执行外部排序定义的部分键或临时顺序未登记时，文件的排序 ID 为 0。
 
 ### `compression_codec`
 
-<!-- doc:table 受限 -->
+<!-- doc:table 公开 -->
 
-不能通过该 SQL 属性选择普通表压缩算法。已有文件的编码按文件元数据核对。
+`VARCHAR`。可选 NONE、SNAPPY、GZIP 或 ZSTD。NONE 写出未压缩列块。省略时表级编码为空，写者采用目录 `iceberg.compression-codec`，默认 ZSTD。SHOW CREATE 可以省略该属性。LZ4 写入不受支持。核对压缩时检查新文件的列块。
+
+### `parquet_bloom_filter_columns`
+
+<!-- doc:table 公开 -->
+
+`ARRAY(VARCHAR)`，默认 `ARRAY[]`。列类型可为 BIGINT、DOUBLE、INTEGER、REAL、UUID、VARBINARY 或 VARCHAR。设置新列表会完整替换旧列表，空列表关闭过滤器。查看 Parquet 列块中的 Bloom filter 可核对是否生效。
+
+### `object_store_layout_enabled`
+
+<!-- doc:table 公开 -->
+
+`BOOLEAN`，建表时采用目录 `iceberg.object-store-layout.enabled`，默认 false。开启后数据文件路径增加散列前缀，便于分散对象存储请求。切换此设置不搬迁已有对象，读取仍按清单中的路径定位。
+
+## 受限的 ORC 属性
 
 ### `orc_bloom_filter_columns`
 
@@ -194,15 +228,3 @@ SHOW TABLES LIKE 't';
 <!-- doc:table 受限 -->
 
 不能设置 ORC 过滤器的误判率。
-
-### `parquet_bloom_filter_columns`
-
-<!-- doc:table 受限 -->
-
-不能通过列清单启用 Parquet Bloom filter。不要把分区裁剪当作过滤器已写出的证据。
-
-### `object_store_layout_enabled`
-
-<!-- doc:table 受限 -->
-
-不能通过该名称开启对象存储路径分散策略。指定数据目录只改变文件根路径。

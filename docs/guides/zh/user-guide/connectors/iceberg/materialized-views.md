@@ -270,7 +270,7 @@ FE 重启后，重新发现改写候选需要时间。没命中时先核对会�
 
 ## 有宽限时为什么直查也只有四行
 
-换新 Schema 和新连接。沿用前面的配置。此处显式指定五分钟宽限，必须在刷新开始后的五分钟内比较。`sorted_by` 在此属于 MV 的存储设置，[同名普通表属性](table-properties.md#sorted_by)会被拒绝。首个 SELECT 预期返回 `VIEW_IS_STALE`，因为还没有可用发布，按语句分开运行。
+换新 Schema 和新连接。沿用前面的配置。此处显式指定五分钟宽限，必须在刷新开始后的五分钟内比较。`sorted_by` 在此属于 MV 的存储设置，[普通表写出排序](table-properties.md#sorted_by)另行设置。首个 SELECT 预期返回 `VIEW_IS_STALE`，因为还没有可用发布，按语句分开运行。
 
 ```sql
 CREATE TABLE sales (id INTEGER, amount DECIMAL(9,2), region VARCHAR)

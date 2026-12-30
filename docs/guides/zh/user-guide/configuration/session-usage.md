@@ -536,3 +536,11 @@ SHOW SESSION LIKE 'lake.incremental_refresh_enabled';
 前提是当前连接可见 lake。另开一个连接检查第一项 SHOW，部署默认 true 时，原连接的临时 false 不会传给新连接。节点查询只确认这期间能正常发 SQL。需要判断刷新是否发生时按[物化视图](../connectors/iceberg/materialized-views.md)准备数据，执行 REFRESH 并核对行数和结果。
 
 [完整索引](session.md)保留所有公开的无执行效果与不支持项。前者仍会校验输入，例如 initial_splits_per_node。后者不能用于开启功能，例如 `SET SESSION spill_enabled=true` 会报 NOT_SUPPORTED。迁移时先删去不适用的覆盖，查当前版本明确有效的属性。
+
+### `sorted_writing_enabled`
+
+<!-- doc:session Iceberg -->
+
+`boolean`，公开基准为 `true`，来源为部署 `iceberg.sorted-writing-enabled`。关闭后，新数据文件按无序写出，表上的 [`sorted_by`](../connectors/iceberg/table-properties.md#sorted_by) 定义保持不变。
+
+`SET SESSION lake.sorted_writing_enabled = false` · `RESET SESSION lake.sorted_writing_enabled`
