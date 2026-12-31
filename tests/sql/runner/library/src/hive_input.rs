@@ -16,7 +16,7 @@
 // under the License.
 
 //! A prepared ordinary Hive input has no mutable case database or cleanup authority.
-// Design: ADR-0477 (docs/adr/ADR-0477-share-prepared-hive-inputs-with-read-only-sql-suites.md)
+// Design: ADR-0480 (docs/adr/ADR-0480-share-prepared-hive-inputs-with-read-only-sql-suites.md)
 use anyhow::{Context, Result, ensure};
 pub(crate) use novarocks_cluster_harness::hive_input::CATALOGS;
 use novarocks_cluster_harness::hive_input::HiveInput;

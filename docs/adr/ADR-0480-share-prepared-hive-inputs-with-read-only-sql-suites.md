@@ -1,5 +1,5 @@
 ---
-id: ADR-0477
+id: ADR-0480
 title: "Share prepared Hive inputs with read-only SQL suites"
 domain: [test-fixtures]
 status: active
