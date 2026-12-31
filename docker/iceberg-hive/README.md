@@ -38,7 +38,11 @@ docker compose --env-file "$NOVA_ENV_HIVE_COMPOSE_ENV" \
   up -d --wait --no-recreate
 ```
 
-按 [HMS 用例说明](../../tests/sql/fixtures/iceberg-hms/README.md) 手工准备本次
+普通 Hive 的两个目录使用[独立的准备与回收入口](../../tests/sql/fixtures/hive/README.md)。
+它们共用上述 HMS。容器使用 `NOVAROCKS_HIVE_CONTAINER_URI`，主机使用
+`NOVAROCKS_ICEBERG_HMS_URI`。
+
+Iceberg 按 [HMS 用例说明](../../tests/sql/fixtures/iceberg-hms/README.md) 手工准备本次
 SQL 输入和清理中断的准备或用例。HMS 只读合同见
 [ADR-0169](../../docs/adr/ADR-0169-read-only-hms-and-single-writer-admission.md)。
 
