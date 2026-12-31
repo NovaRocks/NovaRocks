@@ -160,14 +160,7 @@ impl RegistrationPreparation<'_> {
 
             let coverage = original_field_id_coverage(footer.schema()).map_err(identity_error)?;
             let mapping = match coverage {
-                FileFieldIdCoverage::Complete => {
-                    schema_mapping::check_registration_ids(
-                        footer.schema(),
-                        source.last_column_id(),
-                    )
-                    .map_err(unsupported_scan_carrier)?;
-                    None
-                }
+                FileFieldIdCoverage::Complete => None,
                 FileFieldIdCoverage::None => {
                     if effective_mapping.is_none() {
                         effective_mapping = Some(match source.properties().get(PROPERTY) {
@@ -196,6 +189,10 @@ impl RegistrationPreparation<'_> {
             )
             .map_err(preview_error)?;
 
+            // An external mapping can give an otherwise ignored column an ID
+            // that a later schema would allocate, just like an embedded ID.
+            schema_mapping::check_registration_ids(&resolved.schema, source.last_column_id())
+                .map_err(unsupported_scan_carrier)?;
             let names = if let Some(mapping) = mapping {
                 let names = RegistrationNames::capture(&resolved.schema, self.byte_author)?;
                 names

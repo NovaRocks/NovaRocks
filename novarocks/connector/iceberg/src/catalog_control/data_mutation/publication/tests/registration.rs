@@ -486,16 +486,23 @@ fn registration_accepts_mixed_files_and_reuses_published_aliases_verbatim() {
 }
 
 #[test]
-fn registration_refuses_missing_current_alias_before_sending_any_file() {
+fn registration_refuses_missing_ambiguous_or_unallocated_bindings_before_sending_any_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = external_file(&dir.path().join("data.parquet"), vec![Some(7)], None, None);
-    for raw in [
-        r#"[{"field-id":1,"names":["old"]}]"#,
-        r#"[{"field-id":1,"names":["value"]},{"names":["VALUE"]}]"#,
+    for (current, raw) in [
+        ("value", r#"[{"field-id":1,"names":["old"]}]"#),
+        (
+            "value",
+            r#"[{"field-id":1,"names":["value"]},{"names":["VALUE"]}]"#,
+        ),
+        (
+            "other",
+            r#"[{"field-id":1,"names":["other"]},{"field-id":2,"names":["value"]}]"#,
+        ),
     ] {
         let (_runtime, warehouse, connector) = exact_connector_with_table(
             FormatVersion::V2,
-            NestedField::optional(1, "value", Type::Primitive(PrimitiveType::Long)),
+            NestedField::optional(1, current, Type::Primitive(PrimitiveType::Long)),
             vec![(
                 TableProperties::PROPERTY_DEFAULT_NAME_MAPPING.into(),
                 raw.into(),
