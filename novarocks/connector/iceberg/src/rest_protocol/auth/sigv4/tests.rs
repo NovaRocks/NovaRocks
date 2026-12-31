@@ -396,7 +396,12 @@ async fn discovery_retries_never_authorize_as_the_first_reader() {
     let attempts = server.requests_to("GET", "/v1/config");
     assert_eq!(attempts.len(), 2);
     for request in attempts {
-        assert!(request.header("authorization").unwrap().starts_with("AWS4-"));
+        assert!(
+            request
+                .header("authorization")
+                .unwrap()
+                .starts_with("AWS4-")
+        );
         assert!(request.header(ORIGINAL).is_none());
     }
     assert!(owner.authorization_in(&context).await.is_err());

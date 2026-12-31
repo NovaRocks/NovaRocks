@@ -129,7 +129,9 @@ impl RestAuthOwner {
                     })
                 })
                 .await?;
-                let replay = lifetime.filter(|_| retry != 0).map(|window| (start, window));
+                let replay = lifetime
+                    .filter(|_| retry != 0)
+                    .map(|window| (start, window));
                 // After the handoff the evidence phase, rather than caller
                 // cancellation, determines how long we can collect a result.
                 self.http()

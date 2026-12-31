@@ -53,6 +53,14 @@ fn document(table: &TableMetadata, version: usize, staged: bool) -> Value {
     doc
 }
 
+fn catalog_authorization(name: &str) -> Result<Authorization> {
+    match name {
+        "retry" => Ok(Authorization::None),
+        "lost" | "refused" => Ok(Authorization::User),
+        _ => anyhow::bail!("unexpected test table"),
+    }
+}
+
 impl Catalog {
     fn handle(&mut self, req: &Request) -> Result<Reply> {
         ensure!(!req.delegated);
@@ -121,7 +129,7 @@ impl Catalog {
             let body = req.json().context("missing create body")?;
             let name = body["name"].as_str().context("missing table name")?;
             let stage = body["stage-create"] == true;
-            ensure!(req.authorization != Authorization::Table);
+            ensure!(req.authorization == catalog_authorization(name)?);
             if name == "retry" && !self.throttled {
                 self.throttled = true;
                 return Ok(Reply::empty(429).retry_after("1"));
@@ -217,7 +225,7 @@ impl Catalog {
                 })
             }
             "DELETE" => {
-                ensure!(req.authorization != Authorization::Table);
+                ensure!(req.authorization == catalog_authorization(&name)?);
                 let purge = req
                     .query
                     .iter()
