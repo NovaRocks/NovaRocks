@@ -117,6 +117,7 @@ pub(super) enum SelectionDifference {
     RenewalPath,
     MissingRenewalPath,
     PrivateGrant,
+    ClientDelegation,
 }
 
 /// Both values come through the real request resolver. Only the second
@@ -156,6 +157,13 @@ impl ConnectorStorageResolver for TwoLocationVendedResolver {
             }
             Some(SelectionDifference::MissingRenewalPath) => path = None,
             Some(SelectionDifference::PrivateGrant) => source = CredentialSource::Prefix,
+            Some(SelectionDifference::ClientDelegation) => {
+                source = CredentialSource::CoordinatorOnly;
+                path = Some(CredentialRenewalPath::LoadTableDelegation {
+                    routing: routing("https://rest/v1/namespaces/sales/tables/orders"),
+                    table: credential_table(),
+                });
+            }
             None => {}
         }
         Ok(ResolvedVendedS3Access::new(
@@ -286,41 +294,44 @@ fn expired_seed_resolution_keeps_the_actual_renewing_authority_unseeded() {
 #[test]
 fn worker_admission_checks_only_the_selected_grant_without_starting_io() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let resolver = Arc::new(TwoLocationVendedResolver {
-        difference: Some(SelectionDifference::PrivateGrant),
-        calls: AtomicUsize::new(0),
-    });
-    let binding = vending_binding(&runtime, None, false).for_request(
-        ConnectorRequestContext::try_new(
-            Instant::now() + Duration::from_secs(1),
-            novarocks_resource_api::stop::StopSource::new().view(),
-            novarocks_connector_types::testkit::statement_operation_identity(),
-        )
-        .unwrap()
-        .with_credential_set_id(novarocks_connector_types::CredentialSetId::from_bytes(
-            [6; 16],
-        ))
-        .with_storage_resolver(resolver.clone()),
-    );
-    binding
-        .admit_worker_location(MULTI_VENDED_LOCATIONS[0])
-        .unwrap();
-    assert_eq!(
+    for (difference, reason) in [
+        (SelectionDifference::PrivateGrant, "coordinator-only"),
+        (SelectionDifference::ClientDelegation, "client-supplied"),
+    ] {
+        let resolver = Arc::new(TwoLocationVendedResolver {
+            difference: Some(difference),
+            calls: AtomicUsize::new(0),
+        });
+        let binding = vending_binding(&runtime, None, false).for_request(
+            ConnectorRequestContext::try_new(
+                Instant::now() + Duration::from_secs(1),
+                novarocks_resource_api::stop::StopSource::new().view(),
+                novarocks_connector_types::testkit::statement_operation_identity(),
+            )
+            .unwrap()
+            .with_credential_set_id(novarocks_connector_types::CredentialSetId::from_bytes(
+                [6; 16],
+            ))
+            .with_storage_resolver(resolver.clone()),
+        );
         binding
+            .admit_worker_location(MULTI_VENDED_LOCATIONS[0])
+            .unwrap();
+        let error = binding
             .admit_worker_location(MULTI_VENDED_LOCATIONS[1])
-            .unwrap_err()
-            .kind(),
-        ConnectorErrorKind::Unsupported,
-    );
-    assert_eq!(resolver.calls.load(Ordering::SeqCst), 2);
-    assert_eq!(
-        binding
-            .resources
-            .storage_authority_registry()
-            .metrics()
-            .misses,
-        0
-    );
+            .unwrap_err();
+        assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
+        assert!(error.to_string().contains(reason));
+        assert_eq!(resolver.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            binding
+                .resources
+                .storage_authority_registry()
+                .metrics()
+                .misses,
+            0
+        );
+    }
 }
 
 #[test]

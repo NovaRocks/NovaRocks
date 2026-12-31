@@ -16,6 +16,7 @@
 // under the License.
 
 //! Explicit OAuth interoperability scenarios.
+mod explicit_catalog_credentials;
 pub(super) mod rest_fixture;
 mod rest_user_sessions;
 mod table_storage;
@@ -23,8 +24,11 @@ mod table_storage;
 mod access_tokens;
 mod external_authentication;
 mod fixture;
+mod gateway_cutover;
 mod refresh;
 mod session_authorization;
+mod web_ui_jwt;
+mod web_ui_oauth2;
 
 use crate::scenario::Scenario;
 
@@ -32,9 +36,13 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(rest_user_sessions::RestUserSessions::<false>::default()),
         Box::new(rest_user_sessions::RestUserSessions::<true>::default()),
+        Box::new(rest_user_sessions::RestUserSessions::<false, true>::default()),
         Box::new(access_tokens::AccessTokens::default()),
         Box::new(external_authentication::ExternalAuthentication::default()),
         Box::new(refresh::Refresh::default()),
+        Box::new(gateway_cutover::GatewayCutover::default()),
         Box::new(session_authorization::SessionAuthorization::default()),
+        Box::new(web_ui_jwt::WebUiJwt::default()),
+        Box::new(web_ui_oauth2::WebUiOAuth2::default()),
     ]
 }

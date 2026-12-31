@@ -23,6 +23,7 @@
 //! and transport error texts never leave it.
 
 mod retry;
+pub(crate) use retry::RetryAuth;
 #[cfg(test)]
 mod retry_tests;
 use std::fmt;
@@ -353,6 +354,7 @@ impl RestRequest {
 #[derive(Clone)]
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct RequestContext {
+    catalog_credentials: Option<novarocks_connector_types::CatalogCredentials>,
     pub(crate) credential_user: Option<novarocks_connector_api::connector::CredentialUserContext>,
     pub(crate) standalone: Option<Option<crate::loaded_table::EndpointAuth>>,
     actor: std::sync::Arc<std::sync::OnceLock<super::auth::oauth2::Token>>,
@@ -377,6 +379,23 @@ impl RequestContext {
         }
     }
 
+    pub(crate) fn catalog_credentials(
+        &self,
+    ) -> Option<&novarocks_connector_types::CatalogCredentials> {
+        if self.standalone.is_some() {
+            return None;
+        }
+        self.catalog_credentials.as_ref()
+    }
+
+    pub(crate) fn with_catalog_credentials(
+        mut self,
+        credentials: Option<novarocks_connector_types::CatalogCredentials>,
+    ) -> Self {
+        self.catalog_credentials = credentials;
+        self
+    }
+
     pub(crate) fn for_credentials(
         mut self,
         auth: Option<crate::loaded_table::EndpointAuth>,
@@ -389,6 +408,8 @@ impl RequestContext {
         mut self,
         user: Option<novarocks_connector_api::connector::CredentialUserContext>,
     ) -> Self {
+        // A refresh may run under a different operation. Use only its frozen reader.
+        self.catalog_credentials = None;
         self.credential_user = user;
         self
     }
@@ -414,6 +435,7 @@ impl RequestContext {
     pub(crate) fn with_deadline(deadline: Instant) -> Self {
         Self {
             deadline: Some(deadline),
+            catalog_credentials: None,
             credential_user: None,
             standalone: None,
             actor: Default::default(),
@@ -426,11 +448,14 @@ impl RequestContext {
     ) -> Self {
         Self {
             deadline: Some(original.deadline().into()),
+            catalog_credentials: original.catalog_credentials().cloned(),
             credential_user: None,
             standalone: None,
             actor: Default::default(),
             mutation: None,
-            original: Some(original.clone()),
+            // Keep the caller grant in exactly one place so a shared
+            // initializer can discard it without losing I/O admission.
+            original: Some(original.clone().with_catalog_credentials(None)),
         }
     }
     pub(crate) fn for_mutation(

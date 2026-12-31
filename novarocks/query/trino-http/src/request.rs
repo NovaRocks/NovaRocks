@@ -432,7 +432,7 @@ impl ParsedStatementRequest {
 
 /// Trino 484 splits before decoding and applies the last value for each
 /// literal key. The authentication layer already resolved the trusted origin.
-fn parse_extra_credentials(
+pub(crate) fn parse_extra_credentials(
     headers: &HeaderMap,
     secure: bool,
 ) -> Result<ExtraCredentials, RequestRejection> {
@@ -459,11 +459,32 @@ fn parse_extra_credentials(
             let bytes = decode_form_bytes(raw.trim()).ok_or_else(|| {
                 RequestRejection::malformed("Invalid X-Trino-Extra-Credential URL encoding")
             })?;
-            // Java URLDecoder uses UTF-8 replacement for malformed byte sequences.
-            fields.insert(key.to_owned(), String::from_utf8_lossy(&bytes).into_owned());
+            fields.insert(key.to_owned(), credential_text(bytes));
         }
     }
     Ok(fields)
+}
+
+fn credential_text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|error| {
+        // Java URLDecoder replaces a UTF-8 encoded surrogate (including a
+        // truncated pair of bytes) once. Rust replaces each byte separately.
+        let mut bytes = error.as_bytes();
+        let mut text = String::with_capacity(bytes.len());
+        while let Some(index) = bytes
+            .windows(2)
+            .position(|pair| matches!(pair, [0xed, 0xa0..=0xbf]))
+        {
+            text.push_str(&String::from_utf8_lossy(&bytes[..index]));
+            text.push(char::REPLACEMENT_CHARACTER);
+            bytes = &bytes[index + 2..];
+            if let [0x80..=0xbf, rest @ ..] = bytes {
+                bytes = rest;
+            }
+        }
+        text.push_str(&String::from_utf8_lossy(bytes));
+        text
+    })
 }
 
 fn first<'a>(

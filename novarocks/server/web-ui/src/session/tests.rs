@@ -52,7 +52,7 @@ fn long_tokens_use_consecutive_shards_and_need_every_one() {
     assert_eq!(cookies.len(), 3);
     for (index, cookie) in cookies.iter().enumerate() {
         let cookie = Cookie::parse(cookie.to_str().unwrap()).unwrap();
-        assert_eq!(cookie.name(), shard_name(index));
+        assert_eq!(cookie.name(), shard_name(NAME, index));
         // Trino 484: 4096 bytes less "Trino-UI-Token_999".
         assert!(cookie.value().len() <= 4_078);
         assert_eq!(cookie.path(), Some("/ui"));

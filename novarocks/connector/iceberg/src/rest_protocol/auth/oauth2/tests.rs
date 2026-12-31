@@ -25,6 +25,8 @@ use crate::catalog_config::{
 use crate::rest_protocol::http::RestHttpClient;
 use crate::rest_protocol::test_server::{Reply, Script, TestServer, wait_until_requests};
 
+mod explicit;
+
 const PATH: &str = "/idp/token";
 
 pub(in crate::rest_protocol) fn owner(
@@ -50,6 +52,21 @@ fn session_owner(
         }),
         ..oauth2
     };
+    deployment_owner(
+        role,
+        server,
+        IcebergRestDeploymentAuthentication::OAuth2(oauth2),
+        session,
+    )
+}
+
+fn deployment_owner(
+    role: ClusterRole,
+    server: &TestServer,
+    authentication: IcebergRestDeploymentAuthentication<'_>,
+    session: Option<&str>,
+) -> Arc<RestAuthOwner> {
+    let uri = server.url();
     let prepared = prepare_role_rest_deployment_configuration(IcebergRestDeploymentInput {
         role,
         uri: Some(IcebergDeploymentText {
@@ -64,7 +81,7 @@ fn session_owner(
         session,
         session_timeout: None,
         vended_credentials_enabled: role == ClusterRole::Worker,
-        authentication: IcebergRestDeploymentAuthentication::OAuth2(oauth2),
+        authentication,
     })
     .unwrap();
     let persistent = PersistentRestConfig::from_properties(&std::collections::HashMap::from([(

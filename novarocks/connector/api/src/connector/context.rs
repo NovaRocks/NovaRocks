@@ -556,6 +556,7 @@ type SessionProjection = dyn Fn(
 #[derive(Clone)]
 pub struct ConnectorRequestContext {
     query_credentials: novarocks_connector_types::QueryCredentials,
+    catalog_credentials: Option<novarocks_connector_types::CatalogCredentials>,
     statement_session: Option<Arc<super::read_stack::ConnectorSession>>,
     catalog_overrides: Option<Arc<SessionProjection>>,
     publication: PublicationScope,
@@ -684,6 +685,22 @@ impl ConnectorRequestContext {
         self
     }
 
+    pub fn with_catalog_credentials(
+        mut self,
+        credentials: Option<novarocks_connector_types::CatalogCredentials>,
+    ) -> Self {
+        self.catalog_credentials = credentials;
+        self
+    }
+
+    /// A definer rebuilds the reader even when it has the same name as the caller.
+    pub fn catalog_credentials(&self) -> Option<&novarocks_connector_types::CatalogCredentials> {
+        if self.is_definer() || self.access_identity().is_none() {
+            return None;
+        }
+        self.catalog_credentials.as_ref()
+    }
+
     pub fn login_override(
         &self,
         handle: &CatalogHandle,
@@ -725,6 +742,7 @@ impl ConnectorRequestContext {
     ) -> Result<Self, ConnectorError> {
         Ok(Self {
             query_credentials: Default::default(),
+            catalog_credentials: None,
             statement_session: None,
             catalog_overrides: None,
             publication: PublicationScope::Independent,
@@ -864,6 +882,7 @@ impl ConnectorRequestContext {
         self.publication = original.publication.clone();
         self.statement_session = original.statement_session.clone();
         self.query_credentials = original.query_credentials.clone();
+        self.catalog_credentials = original.catalog_credentials.clone();
         self.catalog_overrides = original.catalog_overrides.clone();
         self.definer = original.definer.clone();
         Ok(self)

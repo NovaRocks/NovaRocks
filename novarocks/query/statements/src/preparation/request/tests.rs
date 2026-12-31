@@ -60,25 +60,42 @@ async fn registered_publication_and_credentials_follow_the_original_decision_acr
         .unwrap();
     use novarocks_connector_types::{
         CATALOG_VERSION_BYTES, CatalogHandle, CatalogName, CatalogVersion, ConnectorIdentity,
-        LoginOverride, QueryCredentials,
+        CredentialNames, ExtraCredentials,
     };
     let catalog = CatalogHandle::new(
         CatalogName::try_from_canonical("shop").unwrap(),
         CatalogVersion::from_bytes([9; CATALOG_VERSION_BYTES]),
     );
-    let login = LoginOverride {
-        user: Some("shop_reader".into()),
+    // The administrator may map the same key to a named login. Selecting
+    // one consumer must not remove the input from the other.
+    let mut extra = ExtraCredentials::default();
+    extra.insert("token".into(), "shop_reader".into());
+    let login = CredentialNames {
+        user: Some("token".into()),
         password: None,
     };
-    owner
-        .decision()
-        .bind_query_credentials(QueryCredentials::new([(catalog.clone(), login)].into()));
+    let credentials =
+        crate::session::StatementCredentials::select(extra, &[(catalog.clone(), login)].into());
+    let state = credentials
+        .catalog
+        .as_ref()
+        .unwrap()
+        .get_or_insert_with(|| 7u8);
+    let weak = Arc::downgrade(&state);
+    drop(state);
+    owner.decision().bind_query_credentials(credentials);
     let context = super::connector_request_context_for_query(owner.query_cancellation()).unwrap();
+    assert_eq!(
+        context.catalog_credentials().unwrap().get("token"),
+        Some("shop_reader")
+    );
     let view = context
         .clone()
         .with_definer(ConnectorIdentity::new("view_owner", vec![]).unwrap());
     assert!(view.is_definer());
+    assert!(view.catalog_credentials().is_none());
     assert!(view.login_override(&catalog).unwrap().user.as_deref() == Some("shop_reader"));
+    drop(view);
     let projected = context
         .for_existing_obligation(
             context.deadline(),
@@ -101,6 +118,12 @@ async fn registered_publication_and_credentials_follow_the_original_decision_acr
     assert!(owner.decision().query_credentials().is_err());
     assert!(super::connector_request_context_for_query(owner.query_cancellation()).is_err());
     assert!(projected.login_override(&catalog).unwrap().user.as_deref() == Some("shop_reader"));
+    assert_eq!(
+        projected.catalog_credentials().unwrap().get("token"),
+        Some("shop_reader")
+    );
+    drop(projected);
+    assert!(weak.upgrade().is_some());
     assert_eq!(frozen.disposition, Some(Effect::CommitUnknown));
     assert!(frozen.confirmed_deletion);
     operation.observe(
@@ -111,6 +134,8 @@ async fn registered_publication_and_credentials_follow_the_original_decision_acr
     assert_eq!(owner.decision().facts(), frozen);
     assert!(operation.authorize().is_err());
     assert!(context.open_publication().is_err());
+    drop(context);
+    assert!(weak.upgrade().is_none());
     let _ = owner.protocol_fail();
 }
 
@@ -150,7 +175,11 @@ fn connector_origins_follow_each_reference_without_changing_the_statement() {
             )
             .with_session_property_inputs(inputs),
         );
-        let original = connector_request_context_for_execution(None, request.execution()).unwrap();
+        let mut extra = novarocks_connector_types::ExtraCredentials::default();
+        extra.insert("token".into(), "private".into());
+        let original = connector_request_context_for_execution(None, request.execution())
+            .unwrap()
+            .with_catalog_credentials(extra.catalog_credentials());
         let alice = request.connector_identity().unwrap().clone();
         assert!(!original.is_definer());
         assert_eq!(original.access_identity(), Some(&alice));
@@ -164,6 +193,14 @@ fn connector_origins_follow_each_reference_without_changing_the_statement() {
             assert_eq!(child.deadline(), original.deadline());
             assert_eq!(child.identity(), original.identity());
             assert!(child.is_definer());
+            assert!(child.catalog_credentials().is_none());
+            assert!(
+                child
+                    .clone()
+                    .with_definer(alice.clone())
+                    .catalog_credentials()
+                    .is_none()
+            );
             assert_eq!(child.access_identity(), Some(&owner));
             assert_eq!(child.node_version(), Some("published-release"));
             let session = super::connector_session(&child).unwrap();
@@ -175,6 +212,10 @@ fn connector_origins_follow_each_reference_without_changing_the_statement() {
                 &novarocks_sql::compiler::CheckSubject::Statement,
             );
             assert!(!restored.is_definer());
+            assert_eq!(
+                restored.catalog_credentials().unwrap().get("token"),
+                Some("private")
+            );
             assert_eq!(restored.access_identity(), Some(&alice));
             assert_eq!(super::connector_session(&restored).unwrap().user(), "alice");
             assert_eq!(restored.identity(), original.identity());

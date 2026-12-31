@@ -1429,19 +1429,23 @@ impl IcebergReadBinding {
     /// Decline a worker operation when the selected endpoint requires a
     /// private grant. The coordinator can still use that grant for metadata.
     pub(crate) fn admit_worker_location(&self, location: &str) -> Result<(), ConnectorError> {
-        if let Some(IcebergStorageAccess::VendedObjectStore { owner, .. }) = &self.storage_access
-            && !self
-                .resolve_vended_location(owner, location)?
-                .binding()
-                .source
-                .is_role_local()
-        {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::Unsupported,
-                "The selected file endpoint requires coordinator-only authorization",
-            ));
+        let Some(IcebergStorageAccess::VendedObjectStore { owner, .. }) = &self.storage_access
+        else {
+            return Ok(());
+        };
+        let access = self.resolve_vended_location(owner, location)?;
+        if access.binding().source.is_role_local() {
+            return Ok(());
         }
-        Ok(())
+        let reason = match access.renewal_path() {
+            Some(
+                novarocks_connector_api::connector::CredentialRenewalPath::LoadTableDelegation {
+                    ..
+                },
+            ) => "Worker table delegation requires client-supplied catalog credentials",
+            _ => "The selected file endpoint requires coordinator-only authorization",
+        };
+        Err(ConnectorError::new(ConnectorErrorKind::Unsupported, reason))
     }
 
     fn resolve_vended_location(

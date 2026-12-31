@@ -164,14 +164,16 @@ pub(crate) async fn establish_in(
         headers.insert(name.clone(), value.clone());
     }
     owner
-        .authorize_in(&mut headers, context)
+        .authorize_bootstrap(&mut headers, context)
         .await
         .map_err(BindingStepError::from)?;
     let (stage, body) = owner
-        .send_catalog(
+        .send_operation(
             RestRequest::new(Method::GET, url.to_string(), headers),
             &[200],
             context,
+            context,
+            super::http::RetryAuth::Bootstrap,
             None,
         )
         .await

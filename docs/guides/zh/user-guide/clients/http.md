@@ -227,3 +227,9 @@ WWW-Authenticate: Bearer x_token_server="https://sql.example.com/lake/oauth2/tok
 原查询的 `nextUri` 仍按原地址、页序和保留期限处理 GET、HEAD 和 DELETE，无需访问提供方。按查询 ID 查看或终止查询需要当前身份。请像保护凭据一样保护原查询链接。
 
 **Poll-only challenge** · Poll the URL without opening a browser. Resubmit only after receiving a token. A terminal error ends this attempt. Network and parsing failures can require another browser login. Existing query pages, heartbeats and cancellations through the original continuation URL remain independent of renewal.
+
+## 向 Iceberg 目录提供额外凭据
+
+仅在 HTTPS 语句 POST 上提供 `X-Trino-Extra-Credential: token=<已编码的目录令牌>`。只对值做 UTF-8 表单编码，用逗号分隔多项，重复键取最后一项。保留原始键名。下一条语句可更换或省略该头，取页无需再次发送。
+
+SQL 登录与目录取权分别处理。目录拒绝时请核对目录凭据及其权限。默认目录不限制接收方，同一句涉及的多个目录可能使用同名键。接收范围不同请分开连接和查询。详见[选择顺序与角色限制](../connectors/iceberg/catalog.md#向-rest-目录提供额外凭据)。

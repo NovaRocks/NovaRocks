@@ -85,6 +85,10 @@ impl SessionCodec {
         })
     }
 
+    pub(super) fn expires(&self, now: SystemTime) -> Option<SystemTime> {
+        now.checked_add(self.lifetime)
+    }
+
     pub(super) fn issue(
         &self,
         grant: &Grant,
@@ -94,7 +98,7 @@ impl SessionCodec {
         let payload = serde_json::to_vec(&Session {
             iss: self.issuer.clone(),
             aud: self.audience.clone(),
-            exp: now.checked_add(self.lifetime)?,
+            exp: self.expires(now)?,
             principal: principal.into(),
             grant,
         })

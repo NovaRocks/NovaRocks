@@ -148,15 +148,20 @@ impl RestEndpoints {
         };
         let folded = name.to_lowercase();
         let key = (scope.clone(), folded.clone());
-        let (generation, list) = {
+        // Identical SQL identities can carry different statement grants.
+        // Never retain credentials or their visibility in a catalog cache.
+        let cacheable = context.catalog_credentials().is_none() && !settings.ttl.is_zero();
+        let (generation, list) = if cacheable {
             let state = self.names.0.lock().unwrap();
             if let Some(found) = state.mappings.get(&key, settings.ttl) {
                 return Ok(found);
             }
             (
-                state.generation.clone(),
+                Some(state.generation.clone()),
                 state.lists.get(&scope, settings.ttl),
             )
+        } else {
+            (None, None)
         };
         if let Some(list) = list
             && let Some(found) = unique(&list, &folded)?
@@ -175,7 +180,7 @@ impl RestEndpoints {
         });
         let found = unique(&names, &folded)?;
         let mut state = self.names.0.lock().unwrap();
-        if Arc::ptr_eq(&generation, &state.generation) && !settings.ttl.is_zero() {
+        if generation.is_some_and(|g| Arc::ptr_eq(&g, &state.generation)) {
             if settings.cache_lists {
                 let weight = names.len().saturating_add(1);
                 state
@@ -407,6 +412,21 @@ mod tests {
             );
         }
         assert_eq!(server.requests().len(), 6);
+        for token in ["one", "two"] {
+            let mut credentials = novarocks_connector_types::ExtraCredentials::default();
+            credentials.insert("token".into(), token.into());
+            let granted = ctx
+                .clone()
+                .with_catalog_credentials(credentials.catalog_credentials());
+            assert_eq!(
+                endpoints
+                    .spelled(Children::Namespaces(None), "org", &granted)
+                    .await
+                    .unwrap(),
+                "Org"
+            );
+        }
+        assert_eq!(server.requests().len(), 8);
         assert_eq!(
             endpoints
                 .resolve_namespace(&CatalogNamespaceName::new("org.sales"), &ctx)

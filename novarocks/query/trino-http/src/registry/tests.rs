@@ -138,6 +138,57 @@ async fn delete_before_success_seal_cancels_the_real_original_scope_once() {
     fixture.registry.finalize().await;
 }
 
+fn register_private_request(fixture: &Fixture) -> Arc<QueryEntry> {
+    use crate::request::{QueryTextLimit, StatementBody};
+    let mut identity = novarocks_query::identity::StatementIdentity::declared("root").unwrap();
+    Arc::make_mut(&mut identity).secure = true;
+    let mut headers = HeaderMap::new();
+    headers.insert("x-trino-user", HeaderValue::from_static("root"));
+    headers.insert(
+        "x-trino-extra-credential",
+        HeaderValue::from_static("token=private-catalog-input"),
+    );
+    let request = ParsedStatementRequest::parse_with_identity(
+        &headers,
+        StatementBody::Complete("SELECT fixture".into()),
+        None,
+        identity,
+        Arc::new(novarocks_access_control_rules::DefaultSystemAccessControl),
+        QueryTextLimit::default(),
+    )
+    .unwrap();
+    assert!(!format!("{request:?}").contains("private-catalog-input"));
+    let page = json(
+        &fixture
+            .registry
+            .register(request, "https://localhost:8443".into()),
+    );
+    assert!(!page.to_string().contains("private-catalog-input"));
+    let mut parts = page["nextUri"].as_str().unwrap().rsplit('/');
+    assert_eq!(parts.next(), Some("0"));
+    let slug = parts.next().unwrap();
+    fixture
+        .registry
+        .lookup(parts.next().unwrap(), slug, 0)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn cancel_before_claim_discards_the_private_request_before_replay() {
+    let fixture = Fixture::standard();
+    let entry = register_private_request(&fixture);
+    assert!(entry.request.lock().unwrap().is_some());
+    assert!(fixture.registry.cancel(&entry).await);
+    assert!(entry.request.lock().unwrap().is_none());
+    let page = get(&fixture.registry, &entry, 0).await;
+    assert_eq!(json(&page)["error"]["errorName"], "USER_CANCELED");
+    let replay = get(&fixture.registry, &entry, 0).await;
+    assert_eq!(bytes(&page), bytes(&replay));
+    assert!(!json(&replay).to_string().contains("private-catalog-input"));
+    assert_eq!(fixture.state.opened.load(Ordering::Acquire), 0);
+    fixture.registry.finalize().await;
+}
+
 #[tokio::test]
 async fn draining_rejects_registered_and_new_submissions_without_creating_work() {
     let fixture = Fixture::standard();
@@ -347,7 +398,7 @@ async fn seven_mib_row_is_delivered_intact_and_protocol_limit_plus_one_is_refuse
 async fn registered_touch_preserves_entry_and_expiry_never_instantiates_a_statement() {
     let timeout = Duration::from_millis(100);
     let fixture = Fixture::new(false, false, timeout);
-    let (entry, _) = fixture.register();
+    let entry = register_private_request(&fixture);
     let id = entry.id.to_string();
     let slug = entry.uris.slug(0);
     assert_eq!(
