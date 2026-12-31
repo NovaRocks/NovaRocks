@@ -655,6 +655,12 @@ mod tests {
         for (first, closed, effect) in [
             (Reply::status(429), false, Effect::KnownUncommitted),
             (Reply::status(429), true, Effect::KnownUncommitted),
+            (Reply::status(503), false, Effect::CommitUnknown),
+            (
+                Reply::status(503).with_header("Retry-After", "1"),
+                true,
+                Effect::CommitUnknown,
+            ),
             (Reply::CloseAfterRequest, true, Effect::CommitUnknown),
         ] {
             let success = serde_json::json!({"metadata-location":"s3://warehouse/t/metadata/v2.json", "metadata":{"table-uuid":Uuid::nil()}});

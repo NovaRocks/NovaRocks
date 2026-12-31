@@ -110,6 +110,11 @@ async fn catalog_requests_send_raw_json_and_bind_the_exact_encoded_target() {
     let server = TestServer::start(
         Script::new()
             .on("GET", "/v1/config", Reply::config(&[], &[], None))
+            .on_sequence(
+                "POST",
+                "/v1/tables/rename",
+                vec![Reply::status(429), Reply::status(409)],
+            )
             .otherwise(|_| Reply::status(409)),
     );
     let endpoints = crate::catalog_runtime::build_vended_rest_generation_for_test(
@@ -211,6 +216,25 @@ async fn catalog_requests_send_raw_json_and_bind_the_exact_encoded_target() {
             json!({"identifier":{"namespace":[NS],"name":NAME},"requirements":[{"type":"assert-view-uuid","uuid":uuid}]}),
         ),
         (
+            RenameTable {
+                source: item(),
+                destination: CatalogTableName::discovery("Other#.Sub", "A?B"),
+            },
+            "POST",
+            "/v1/tables/rename",
+            json!({"source":{"namespace":[NS],"name":NAME},"destination":{"namespace":["Other#","Sub"],"name":"A?B"}}),
+        ),
+        (
+            RegisterTable {
+                table: CatalogTableName::discovery("Root.MiX+d b", NAME),
+                pointer: "s3://warehouse/db/a/metadata/3.metadata.json".to_owned(),
+                uuid,
+            },
+            "POST",
+            "/v1/namespaces/Root%1FMiX%2Bd%20b/register",
+            json!({"name":NAME,"metadata-location":"s3://warehouse/db/a/metadata/3.metadata.json"}),
+        ),
+        (
             RenameView {
                 source: item(),
                 destination: CatalogTableName::discovery("Other#", "A?B"),
@@ -306,5 +330,9 @@ async fn catalog_requests_send_raw_json_and_bind_the_exact_encoded_target() {
             assert_eq!(version["representations"][0]["sql"], "SELECT 1 AS id");
         }
     }
-    assert_eq!(server.requests().len(), count + 1);
+    let rename = server.requests_to("POST", "/v1/tables/rename");
+    assert_eq!(rename.len(), 2);
+    assert_eq!(rename[0].body, rename[1].body);
+    assert_eq!(rename[0].header("idempotency-key"), None);
+    assert_eq!(server.requests().len(), count + 2);
 }
