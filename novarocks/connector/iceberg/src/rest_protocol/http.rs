@@ -353,6 +353,8 @@ impl RestRequest {
 #[derive(Clone)]
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct RequestContext {
+    pub(crate) credential_user: Option<novarocks_connector_api::connector::CredentialUserContext>,
+    pub(crate) standalone: Option<Option<crate::loaded_table::EndpointAuth>>,
     actor: std::sync::Arc<std::sync::OnceLock<super::auth::oauth2::Token>>,
     mutation: Option<CatalogHandoff>,
     deadline: Option<Instant>,
@@ -375,6 +377,21 @@ impl RequestContext {
         }
     }
 
+    pub(crate) fn for_credentials(
+        mut self,
+        auth: Option<crate::loaded_table::EndpointAuth>,
+    ) -> Self {
+        self.standalone = Some(auth);
+        self
+    }
+
+    pub(crate) fn for_table_credentials(
+        mut self,
+        user: Option<novarocks_connector_api::connector::CredentialUserContext>,
+    ) -> Self {
+        self.credential_user = user;
+        self
+    }
     pub(crate) fn record_actor(&self, actor: super::auth::oauth2::Token) {
         let _ = self.actor.set(actor);
     }
@@ -397,6 +414,8 @@ impl RequestContext {
     pub(crate) fn with_deadline(deadline: Instant) -> Self {
         Self {
             deadline: Some(deadline),
+            credential_user: None,
+            standalone: None,
             actor: Default::default(),
             mutation: None,
             original: None,
@@ -407,6 +426,8 @@ impl RequestContext {
     ) -> Self {
         Self {
             deadline: Some(original.deadline().into()),
+            credential_user: None,
+            standalone: None,
             actor: Default::default(),
             mutation: None,
             original: Some(original.clone()),

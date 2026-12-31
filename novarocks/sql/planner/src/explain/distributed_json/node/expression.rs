@@ -27,7 +27,7 @@ use novarocks_expression_types::{BoundExprSet, ExprId, ExprKind, RootOrdinal, Va
 use novarocks_physical_plan::FunctionId;
 use novarocks_scalar_types::{OperatorFunction, TrinoCastMode};
 
-pub(super) fn function_name(id: &FunctionId) -> Result<&str> {
+pub(in crate::explain::distributed_json) fn function_name(id: &FunctionId) -> Result<&str> {
     id.as_str()
         .split('/')
         .nth(1)

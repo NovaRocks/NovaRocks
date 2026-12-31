@@ -52,14 +52,12 @@ pub(crate) struct RuntimeFilterPlacementConfig {
 }
 
 impl RuntimeFilterPlacementConfig {
-    pub(crate) fn may_place_for_join(&self, kind: JoinKind) -> bool {
-        self.enabled
-            && [
-                PhysicalHashJoinBuildSide::Left,
-                PhysicalHashJoinBuildSide::Right,
-            ]
-            .into_iter()
-            .any(|side| rf_sides_for_join(kind, side).is_some())
+    pub(crate) fn may_place_for_join(
+        &self,
+        kind: JoinKind,
+        build_side: PhysicalHashJoinBuildSide,
+    ) -> bool {
+        self.enabled && rf_sides_for_join(kind, build_side).is_some()
     }
 
     pub(crate) fn from_session(s: &SessionOptimizerSettings) -> Self {
@@ -168,20 +166,16 @@ pub(crate) fn rf_sides_for_join(
     kind: JoinKind,
     build_side: PhysicalHashJoinBuildSide,
 ) -> Option<JoinRfSides> {
-    use PhysicalHashJoinBuildSide::{Left, Right};
     // Membership may filter the probe only when a miss cannot be an output
     // row. In particular, an outer join's preserved probe must remain intact.
-    match (kind, build_side) {
-        (JoinKind::Inner | JoinKind::RightOuter | JoinKind::LeftSemi, Right) => Some(JoinRfSides {
-            probe_child: 0,
-            build_child: 1,
-        }),
-        (JoinKind::Inner | JoinKind::RightSemi, Left) => Some(JoinRfSides {
-            probe_child: 1,
-            build_child: 0,
-        }),
-        _ => None,
-    }
+    let build = build_side.physical();
+    let probe = build.opposite();
+    kind.physical()
+        .key_filter_reaches_side(probe)
+        .then(|| JoinRfSides {
+            probe_child: probe.input_ordinal() as usize,
+            build_child: build.input_ordinal() as usize,
+        })
 }
 
 fn collect_typed_expr_column_ids(expr: &TypedExpr, out: &mut Vec<ColumnId>) {

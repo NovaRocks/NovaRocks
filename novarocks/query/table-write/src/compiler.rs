@@ -162,7 +162,7 @@ pub async fn prepare_query_as_iceberg_write_with_write_session_async(
                 )
             })
             .await?;
-        complete_write(
+        let assembly = complete_write(
             state,
             &cpu,
             connector_source,
@@ -178,7 +178,9 @@ pub async fn prepare_query_as_iceberg_write_with_write_session_async(
             write_session,
             capacity,
         )
-        .await
+        .await?;
+        assembly.show_plan(state, connector_context).await;
+        Ok(assembly)
     };
     execution
         .cancellation()
@@ -232,6 +234,26 @@ impl PreparedDmlWriteAssembly {
             query_options,
             write_session,
         })
+    }
+
+    /// Let the statement detail describe this plan if its submitter can see
+    /// every name in it.
+    pub(crate) fn show_plan(
+        &self,
+        state: &domain::DmlExecutionKernel,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> impl Future<Output = ()> + Send + use<> {
+        let policy = state.connector_control_host().access_control();
+        let display = self.template.plan_display().cloned();
+        let context = context.clone();
+        async move {
+            novarocks_query::preparation::access_checks::show_plan(
+                &context,
+                policy,
+                display.as_ref(),
+            )
+            .await;
+        }
     }
 
     /// Consume the same completed write through the closed internal consumer.

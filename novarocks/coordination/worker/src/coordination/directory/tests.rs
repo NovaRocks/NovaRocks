@@ -101,6 +101,7 @@ fn header(identity: NodeExecutionRef) -> NodeMessage {
             Arc::new(Body),
         ),
         OperationIdentity::Background,
+        novarocks_execution_types::testkit::node_execution_timing(),
     );
     NodeMessage::Request(request(op, 0, RequestKind::Header(header)))
 }
@@ -114,6 +115,7 @@ fn abort(identity: NodeExecutionRef) -> Box<NodeRequest> {
             op,
             identity,
             AbortCause::QueryFailed,
+            novarocks_execution_types::testkit::protocol_retention(),
         )),
     )
 }

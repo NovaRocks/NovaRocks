@@ -87,6 +87,7 @@ fn test_runtime_state_with_partitioning_buffer(partitioning_buffer_bytes: usize)
                 max_drivers_per_task: i32::MAX,
                 driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                 exchange_send_buffer_bytes: 1024,
+                cpu_timers: Default::default(),
                 partitioning_buffer_bytes,
                 local_exchange_buffer_bytes: 1024,
                 runtime_filter_scan_wait_time_ms_override: None,

@@ -156,11 +156,71 @@ impl RoleOAuth2 {
             .await
     }
 
+    /// Standalone file credential providers construct a fresh catalog
+    /// session directly. Neither a cached USER grant nor a table object
+    /// session participates in the choice.
+    async fn file_token(
+        &self,
+        owner: &RestAuthOwner,
+        context: &RequestContext,
+        auth: Option<&crate::loaded_table::EndpointAuth>,
+    ) -> Result<Token, BindingStepError> {
+        use crate::loaded_table::{EndpointAuthSource, EndpointAuthValue};
+        if owner.access.as_ref().is_some_and(|access| {
+            access.session() == crate::catalog_config::IcebergRestSession::User
+        }) && auth.is_none_or(|auth| auth.source == EndpointAuthSource::Catalog)
+        {
+            return Err(BindingFailure::TokenRejected.into());
+        }
+        let credential = match auth.map(|auth| &auth.value) {
+            Some(EndpointAuthValue::Token(token)) => {
+                return Token::new(
+                    token.clone(),
+                    ACCESS_TOKEN_TYPE.to_owned(),
+                    Instant::now(),
+                    None,
+                );
+            }
+            Some(EndpointAuthValue::Credential(value)) => {
+                IcebergOAuth2Credential::parse(value.expose_secret())
+            }
+            None => {
+                if let Some(token) = &self.policy.bearer {
+                    return Ok(token.clone());
+                }
+                self.policy
+                    .credential
+                    .clone()
+                    .ok_or(BindingFailure::TokenUnavailable)?
+            }
+        };
+        let config = owner
+            .effective
+            .get()
+            .map(|(_, config)| config)
+            .unwrap_or(&owner.persistent);
+        let mut headers = config.token_request_headers();
+        let form = Grant::ClientCredentials {
+            credential: &credential,
+            bootstrap_bearer: None,
+        }
+        .prepare(config, &mut headers)?;
+        let started = Instant::now();
+        let response = request_token(&owner.http, config, headers, form, context).await?;
+        Token::from_response(response, started)
+    }
+
     pub(super) async fn authorization(
         &self,
         owner: &RestAuthOwner,
         context: &RequestContext,
     ) -> Result<Token, AttemptFailure> {
+        if let Some(auth) = &context.standalone {
+            return self
+                .file_token(owner, context, auth.as_ref())
+                .await
+                .map_err(AttemptFailure::local);
+        }
         let parent = self.service(owner, context).await?;
         let Some((policy, config)) = owner.effective.get() else {
             return Ok(parent);
@@ -170,18 +230,32 @@ impl RoleOAuth2 {
         };
         if access.session() == crate::catalog_config::IcebergRestSession::User {
             let missing = || AttemptFailure::local(BindingFailure::InvalidServerConfig.into());
-            let original = context.connector().ok_or_else(missing)?;
-            let Some(identity) = original.access_identity() else {
-                // Only explicit background operations can use the service identity here.
-                return Ok(parent);
-            };
-            let session = original.statement_session().ok_or_else(missing)?;
-            let key = UserSession {
-                user: identity.user().clone(),
-                groups: identity.groups().to_vec(),
-                query: session.query_id().to_owned(),
-                source: session.source().map(str::to_owned),
-                definer: original.is_definer(),
+            let (key, version) = if let Some(user) = &context.credential_user {
+                (
+                    UserSession {
+                        user: user.user.clone().into(),
+                        groups: user.groups.clone(),
+                        query: user.query_id.clone(),
+                        source: user.source.clone(),
+                        definer: user.definer,
+                    },
+                    user.node_version.clone(),
+                )
+            } else {
+                let original = context.connector().ok_or_else(missing)?;
+                let Some(identity) = original.access_identity() else {
+                    // Only explicit background operations can use the service identity here.
+                    return Ok(parent);
+                };
+                let session = original.statement_session().ok_or_else(missing)?;
+                let key = UserSession {
+                    user: identity.user().clone(),
+                    groups: identity.groups().to_vec(),
+                    query: session.query_id().to_owned(),
+                    source: session.source().map(str::to_owned),
+                    definer: original.is_definer(),
+                };
+                (key, original.node_version().ok_or_else(missing)?.to_owned())
             };
             let child = self
                 .users
@@ -193,7 +267,7 @@ impl RoleOAuth2 {
                     ChildGrant::User {
                         session: key,
                         catalog: access.catalog_name().ok_or_else(missing)?.to_owned(),
-                        version: original.node_version().ok_or_else(missing)?.to_owned(),
+                        version,
                     },
                     parent,
                 )

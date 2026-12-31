@@ -538,6 +538,10 @@ impl PreparedDistributedAttemptTemplate {
         &self.distributed_template
     }
 
+    pub fn plan_display(&self) -> Option<&novarocks_sql::compiler::PlanDisplayDraft> {
+        self.distributed_template.plan_facts.plan_display()
+    }
+
     /// What the owner that places tasks reads about this plan.
     pub fn attempt_scheduling_facts(
         &self,

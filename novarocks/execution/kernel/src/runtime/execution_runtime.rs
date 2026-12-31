@@ -36,6 +36,7 @@ pub struct ExecutionRuntimeConfig {
     pub exchange_send_buffer_bytes: usize,
     /// Soft buffer budget apportioned among the destinations of an output.
     pub partitioning_buffer_bytes: usize,
+    pub cpu_timers: crate::runtime::task_measurements::TaskCpuTimers,
     pub local_exchange_buffer_bytes: usize,
     pub runtime_filter_scan_wait_time_ms_override: Option<i64>,
     pub runtime_filter_wait_timeout_ms_override: Option<i64>,
@@ -382,6 +383,7 @@ fn test_execution_config(driver_time_slice: Duration) -> ExecutionRuntimeConfig 
         max_drivers_per_task: i32::MAX,
         driver_time_slice,
         exchange_send_buffer_bytes: DEFAULT_EXCHANGE_SEND_BUFFER_BYTES,
+        cpu_timers: Default::default(),
         partitioning_buffer_bytes:
             crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
         local_exchange_buffer_bytes: 1024,
@@ -509,6 +511,7 @@ mod tests {
             max_drivers_per_task: i32::MAX,
             driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
             exchange_send_buffer_bytes: 1,
+            cpu_timers: Default::default(),
             partitioning_buffer_bytes:
                 crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
             local_exchange_buffer_bytes: 1,

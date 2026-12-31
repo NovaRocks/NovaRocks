@@ -120,7 +120,7 @@ async fn read(control: &QueryControlService, query: &ClientQueryRegistration) ->
     let base = "https://gateway/lake";
     (
         serde_json::to_value(QuerySummary::new(&query, base)).unwrap(),
-        serde_json::to_value(QueryDetail::new(&query, base)).unwrap(),
+        serde_json::to_value(QueryDetail::new(&query, base, None)).unwrap(),
     )
 }
 

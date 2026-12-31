@@ -168,6 +168,7 @@ message IcebergWriterHandle {
   optional IcebergMutationReadRecipe mutation_read = 7;
   optional IcebergCreationScope creation_scope = 8;
   optional bytes position_group_id = 9;
+  optional bytes credential_set_id = 11;
 }
 
 // BE -> FE: one staged connector artifact.

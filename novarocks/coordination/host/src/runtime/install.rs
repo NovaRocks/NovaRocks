@@ -81,7 +81,7 @@ impl<A: Bindings> LogicalRuntimeInstall for Installer<A> {
     fn install(
         &self,
         start: LogicalStart,
-        wait_caps: novarocks_execution_types::OperationWaitCaps,
+        config: crate::execution::LogicalExecutionSupervisorConfig,
         executors: LogicalExecutors,
     ) -> Result<InstalledRun, LogicalInstallRefusal> {
         start
@@ -94,7 +94,8 @@ impl<A: Bindings> LogicalRuntimeInstall for Installer<A> {
         executors.governance.observe_with(process.running.1.clone());
         let activation = start.first_attempt.activation;
         let slot = ActivationSlot::new(ActivationRequest {
-            wait_caps,
+            wait_caps: config.operation_wait_caps(),
+            task_info_update_interval: config.task_info_update_interval(),
             max_error_duration: start.budgets.remote_cleanup_timeout,
             statement_deadline: start.statement_deadline,
         });

@@ -23,6 +23,7 @@
 //! transport and execution-side installation.
 
 use novarocks_connector_types::CredentialAcquisitionOwnerId;
+use std::collections::HashSet;
 use std::num::NonZeroU8;
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,35 +31,74 @@ use std::time::Duration;
 use novarocks_secret::SecretValue;
 
 use super::{
-    CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind, StorageAccessDomainId,
-    StorageCredentialScopePrefix,
+    CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind, CredentialSetId,
+    StorageAccessDomainId, StorageCredentialScope,
 };
 
-/// Identity minted once by an existing process-local acquisition owner.
-/// It is neither an authorization grant nor an endpoint fault-domain key.
+/// Authority behind a selected credential. Only role-local authority can
+/// be re-established using an independently deployed worker identity.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum CredentialSource {
+    /// Each role can independently reconstruct equivalent authority.
+    RoleLocal,
+    /// The independent GET depends on a table response credential.
+    Table,
+    /// The independent GET depends on a prefix response credential.
+    Prefix,
+    /// The coordinator's session cannot be reconstructed on a worker.
+    CoordinatorOnly,
+}
+
+impl CredentialSource {
+    pub const fn is_role_local(self) -> bool {
+        matches!(self, Self::RoleLocal)
+    }
+}
+
+/// Public facts shared by consecutive scopes in one response. The ordinal
+/// belongs to the first scope and is independent of lease/transport order.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct CredentialSetBinding {
+    pub set_id: CredentialSetId,
+    pub ordinal: u64,
+    pub refresh_enabled: bool,
+    pub source: CredentialSource,
+}
+
+fn validate_scopes<'a>(
+    scopes: impl IntoIterator<Item = &'a StorageCredentialScope>,
+    ordinal: u64,
+) -> Result<(), ConnectorError> {
+    let mut seen = HashSet::new();
+    for (offset, scope) in scopes.into_iter().enumerate() {
+        if !seen.insert(scope) {
+            return Err(invalid("duplicate credential scope"));
+        }
+        if ordinal.checked_add(offset as u64).is_none() {
+            return Err(invalid("credential scope ordinal"));
+        }
+    }
+    if seen.is_empty() {
+        return Err(invalid("empty credential scope set"));
+    }
+    Ok(())
+}
+
 /// The original acquisition capability's non-secret, immutable cache key.
 /// The full scope is retained because the refresher validates the whole set.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct VendedS3InProcessAcquisitionIdentity {
     owner: CredentialAcquisitionOwnerId,
     renewal_path: Option<CredentialRenewalPath>,
-    prefixes: Arc<[StorageCredentialScopePrefix]>,
+    prefixes: Arc<[StorageCredentialScope]>,
 }
 impl VendedS3InProcessAcquisitionIdentity {
     pub fn try_new(
         owner: CredentialAcquisitionOwnerId,
         renewal_path: Option<CredentialRenewalPath>,
-        mut prefixes: Vec<StorageCredentialScopePrefix>,
+        prefixes: Vec<StorageCredentialScope>,
     ) -> Result<Self, ConnectorError> {
-        if prefixes.is_empty() || prefixes.len() > MAX_CREDENTIAL_LEASE_PREFIXES {
-            return Err(exhausted("in-process credential acquisition prefix set"));
-        }
-        prefixes.sort();
-        if prefixes.windows(2).any(|pair| pair[0] == pair[1]) {
-            return Err(invalid(
-                "duplicate in-process credential acquisition prefix",
-            ));
-        }
+        validate_scopes(&prefixes, 0)?;
         Ok(Self {
             owner,
             renewal_path,
@@ -68,7 +108,7 @@ impl VendedS3InProcessAcquisitionIdentity {
     pub fn renewal_path(&self) -> Option<&CredentialRenewalPath> {
         self.renewal_path.as_ref()
     }
-    pub fn prefixes(&self) -> &[StorageCredentialScopePrefix] {
+    pub fn prefixes(&self) -> &[StorageCredentialScope] {
         &self.prefixes
     }
 }
@@ -88,10 +128,7 @@ impl VendedS3InProcessAcquisition {
     }
 }
 
-pub const MAX_CREDENTIAL_LEASES_PER_QUERY: usize = 64;
-pub const MAX_CREDENTIAL_LEASE_PREFIXES: usize = 64;
-/// Bounded like every other wire string here: an address a server advertises
-/// is still input, and an unbounded one is a way to make a descriptor large.
+/// Limit for the advertised REST endpoint URL.
 pub const MAX_CREDENTIALS_ENDPOINT_BYTES: usize = 2 * 1024;
 /// Upper bound on the public routing headers one acquisition path carries.
 pub const MAX_CREDENTIAL_ROUTING_HEADERS: usize = 16;
@@ -137,8 +174,8 @@ pub enum CredentialLeaseProvider {
 /// Secret values move only into the query-attempt collector that owns
 /// confidential lifecycle installation.
 pub struct VendedS3CredentialLeaseEntry {
-    prefix: StorageCredentialScopePrefix,
-    not_after_unix_ms: u64,
+    prefix: StorageCredentialScope,
+    not_after_unix_ms: Option<i64>,
     access_key_id: SecretValue,
     secret_access_key: SecretValue,
     session_token: SecretValue,
@@ -146,15 +183,15 @@ pub struct VendedS3CredentialLeaseEntry {
 
 impl VendedS3CredentialLeaseEntry {
     pub fn try_new(
-        prefix: StorageCredentialScopePrefix,
-        not_after_unix_ms: u64,
+        prefix: StorageCredentialScope,
+        not_after_unix_ms: Option<i64>,
         access_key_id: SecretValue,
         secret_access_key: SecretValue,
         session_token: SecretValue,
     ) -> Result<Self, ConnectorError> {
-        if not_after_unix_ms == 0 {
-            return Err(invalid("vended S3 credential expiration"));
-        }
+        validate_secret_scalar(access_key_id.expose_secret())?;
+        validate_secret_scalar(secret_access_key.expose_secret())?;
+        validate_secret_scalar(session_token.expose_secret())?;
         Ok(Self {
             prefix,
             not_after_unix_ms,
@@ -164,11 +201,11 @@ impl VendedS3CredentialLeaseEntry {
         })
     }
 
-    pub fn prefix(&self) -> &StorageCredentialScopePrefix {
+    pub fn prefix(&self) -> &StorageCredentialScope {
         &self.prefix
     }
 
-    pub const fn not_after_unix_ms(&self) -> u64 {
+    pub const fn not_after_unix_ms(&self) -> Option<i64> {
         self.not_after_unix_ms
     }
 
@@ -177,8 +214,8 @@ impl VendedS3CredentialLeaseEntry {
     pub fn into_parts(
         self,
     ) -> (
-        StorageCredentialScopePrefix,
-        u64,
+        StorageCredentialScope,
+        Option<i64>,
         SecretValue,
         SecretValue,
         SecretValue,
@@ -200,6 +237,7 @@ impl VendedS3CredentialLeaseEntry {
 /// metadata-response adapter to an in-process query-attempt collector; it is
 /// never a table attribute, cache value, SQL plan field, or RPC wire value.
 pub struct VendedS3CredentialLeaseContribution {
+    binding: CredentialSetBinding,
     entries: Vec<VendedS3CredentialLeaseEntry>,
     deployment_catalog: Option<CatalogHandle>,
     /// What the provider observed about how this scope can be re-acquired.
@@ -217,25 +255,38 @@ pub struct VendedS3CredentialLeaseContribution {
 
 impl VendedS3CredentialLeaseContribution {
     pub fn try_new(
-        mut entries: Vec<VendedS3CredentialLeaseEntry>,
+        binding: CredentialSetBinding,
+        entries: Vec<VendedS3CredentialLeaseEntry>,
         renewal_path: Option<CredentialRenewalPath>,
     ) -> Result<Self, ConnectorError> {
-        if entries.is_empty() || entries.len() > MAX_CREDENTIAL_LEASE_PREFIXES {
-            return Err(exhausted("vended S3 credential entry set"));
-        }
-        entries.sort_by(|left, right| left.prefix.cmp(&right.prefix));
-        if entries
-            .windows(2)
-            .any(|pair| pair[0].prefix == pair[1].prefix)
-        {
-            return Err(invalid("duplicate vended S3 credential prefix"));
-        }
+        validate_scopes(entries.iter().map(|entry| &entry.prefix), binding.ordinal)?;
         Ok(Self {
+            binding,
             entries,
             deployment_catalog: None,
             renewal_path,
             refresher: None,
         })
+    }
+
+    pub const fn binding(&self) -> CredentialSetBinding {
+        self.binding
+    }
+
+    pub const fn set_id(&self) -> CredentialSetId {
+        self.binding.set_id
+    }
+
+    pub const fn ordinal(&self) -> u64 {
+        self.binding.ordinal
+    }
+
+    pub const fn refresh_enabled(&self) -> bool {
+        self.binding.refresh_enabled
+    }
+
+    pub const fn source(&self) -> CredentialSource {
+        self.binding.source
     }
 
     /// Mark a response authorized by the provider's installed role-local
@@ -303,6 +354,7 @@ impl VendedS3CredentialLeaseContribution {
         (self.entries, self.renewal_path)
     }
 
+    /// Read the binding before transferring ownership of the entries.
     /// Transfer both the confidential entries and the provider refresh source
     /// to the only query-attempt collector. Existing callers that do not own a
     /// refresher should use [`Self::into_parts`].
@@ -339,17 +391,8 @@ pub struct VendedS3CredentialLeaseRefresh {
 }
 
 impl VendedS3CredentialLeaseRefresh {
-    pub fn try_new(mut entries: Vec<VendedS3CredentialLeaseEntry>) -> Result<Self, ConnectorError> {
-        if entries.is_empty() || entries.len() > MAX_CREDENTIAL_LEASE_PREFIXES {
-            return Err(exhausted("refreshed vended S3 credential entry set"));
-        }
-        entries.sort_by(|left, right| left.prefix.cmp(&right.prefix));
-        if entries
-            .windows(2)
-            .any(|pair| pair[0].prefix == pair[1].prefix)
-        {
-            return Err(invalid("duplicate refreshed vended S3 credential prefix"));
-        }
+    pub fn try_new(entries: Vec<VendedS3CredentialLeaseEntry>) -> Result<Self, ConnectorError> {
+        validate_scopes(entries.iter().map(|entry| &entry.prefix), 0)?;
         Ok(Self { entries })
     }
 
@@ -516,7 +559,7 @@ pub struct CredentialLeaseSecretEnvelope {
     access_key_id: SecretValue,
     secret_access_key: SecretValue,
     session_token: SecretValue,
-    session_token_expires_at_unix_ms: u64,
+    session_token_expires_at_unix_ms: Option<i64>,
 }
 
 impl std::fmt::Debug for CredentialLeaseSecretEnvelope {
@@ -542,13 +585,13 @@ impl CredentialLeaseSecretEnvelope {
         access_key_id: SecretValue,
         secret_access_key: SecretValue,
         session_token: SecretValue,
-        session_token_expires_at_unix_ms: u64,
+        session_token_expires_at_unix_ms: Option<i64>,
     ) -> Result<Self, ConnectorError> {
         validate_secret_scalar(access_key_id.expose_secret())?;
         validate_secret_scalar(secret_access_key.expose_secret())?;
         validate_secret_scalar(session_token.expose_secret())?;
-        if epoch == 0 || session_token_expires_at_unix_ms == 0 {
-            return Err(invalid("credential lease epoch or expiration"));
+        if epoch == 0 {
+            return Err(invalid("credential lease epoch"));
         }
         Ok(Self {
             lease_id,
@@ -571,7 +614,7 @@ impl CredentialLeaseSecretEnvelope {
         access_key_id: String,
         secret_access_key: String,
         session_token: String,
-        session_token_expires_at_unix_ms: u64,
+        session_token_expires_at_unix_ms: Option<i64>,
     ) -> Result<Self, ConnectorError> {
         Self::try_new(
             lease_id,
@@ -591,7 +634,7 @@ impl CredentialLeaseSecretEnvelope {
         self.epoch
     }
 
-    pub const fn session_token_expires_at_unix_ms(&self) -> u64 {
+    pub const fn session_token_expires_at_unix_ms(&self) -> Option<i64> {
         self.session_token_expires_at_unix_ms
     }
 
@@ -648,9 +691,9 @@ pub struct CredentialLeaseDescriptor {
     epoch: u64,
     owner: CatalogHandle,
     provider: CredentialLeaseProvider,
-    prefixes: Vec<StorageCredentialScopePrefix>,
-    not_after_unix_ms: u64,
-    refresh_capable: bool,
+    binding: CredentialSetBinding,
+    prefixes: Vec<StorageCredentialScope>,
+    not_after_unix_ms: Option<i64>,
     /// How a consumer of this lease acquires for itself, when the server
     /// advertised a path at all.
     ///
@@ -744,8 +787,28 @@ impl std::fmt::Debug for CredentialRoutingHeader {
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub struct CredentialRoutingContext {
     session_policy: Option<Arc<CredentialSessionPolicy>>,
+    user: Option<Arc<CredentialUserContext>>,
     url: Arc<str>,
     headers: Arc<[CredentialRoutingHeader]>,
+}
+
+/// Non-secret USER snapshot for an independent credential request.
+#[derive(Clone, Eq, Hash, PartialEq)]
+pub struct CredentialUserContext {
+    pub user: String,
+    pub groups: Vec<String>,
+    pub definer: bool,
+    pub query_id: String,
+    pub source: Option<String>,
+    pub node_version: String,
+}
+
+impl std::fmt::Debug for CredentialUserContext {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CredentialUserContext")
+            .finish_non_exhaustive()
+    }
 }
 
 /// Public effective REST settings associated with a single authorized route.
@@ -762,7 +825,17 @@ pub struct CredentialSessionPolicy {
     pub resource: Option<String>,
     pub catalog_uri_override: Option<String>,
 }
+
 impl CredentialRoutingContext {
+    pub fn user(&self) -> Option<&CredentialUserContext> {
+        self.user.as_deref()
+    }
+
+    pub fn with_user(mut self, user: CredentialUserContext) -> Self {
+        self.user = Some(Arc::new(user));
+        self
+    }
+
     pub fn session_policy(&self) -> Option<&CredentialSessionPolicy> {
         self.session_policy.as_deref()
     }
@@ -808,6 +881,7 @@ impl CredentialRoutingContext {
         Ok(Self {
             url,
             session_policy: None,
+            user: None,
             headers: headers.into(),
         })
     }
@@ -906,33 +980,24 @@ impl CredentialLeaseDescriptor {
         epoch: u64,
         owner: CatalogHandle,
         provider: CredentialLeaseProvider,
-        mut prefixes: Vec<StorageCredentialScopePrefix>,
-        not_after_unix_ms: u64,
-        refresh_capable: bool,
+        binding: CredentialSetBinding,
+        prefixes: Vec<StorageCredentialScope>,
+        not_after_unix_ms: Option<i64>,
         renewal_path: Option<CredentialRenewalPath>,
         storage_access_domain_id: StorageAccessDomainId,
     ) -> Result<Self, ConnectorError> {
         if epoch == 0 {
             return Err(invalid("credential lease epoch"));
         }
-        if prefixes.is_empty() || prefixes.len() > MAX_CREDENTIAL_LEASE_PREFIXES {
-            return Err(exhausted("credential lease prefix set"));
-        }
-        prefixes.sort();
-        if prefixes.windows(2).any(|pair| pair[0] == pair[1]) {
-            return Err(invalid("duplicate credential lease prefix"));
-        }
-        if not_after_unix_ms == 0 {
-            return Err(invalid("credential lease expiration"));
-        }
+        validate_scopes(&prefixes, binding.ordinal)?;
         Ok(Self {
             lease_id,
             epoch,
             owner,
             provider,
+            binding,
             prefixes,
             not_after_unix_ms,
-            refresh_capable,
             renewal_path,
             storage_access_domain_id,
         })
@@ -940,9 +1005,8 @@ impl CredentialLeaseDescriptor {
 
     /// The advertised acquisition path for this scope, when there is one.
     ///
-    /// Its absence is meaningful rather than incidental: a catalog that
-    /// advertises no path offers no renewal, and a consumer holding such a
-    /// lease is the seeded-without-renewal shape (CAD-1 D11).
+    /// This path is needed for initial worker acquisition even when
+    /// subsequent refresh is disabled.
     pub fn renewal_path(&self) -> Option<&CredentialRenewalPath> {
         self.renewal_path.as_ref()
     }
@@ -972,16 +1036,32 @@ impl CredentialLeaseDescriptor {
         self.provider
     }
 
-    pub fn prefixes(&self) -> &[StorageCredentialScopePrefix] {
+    pub fn prefixes(&self) -> &[StorageCredentialScope] {
         &self.prefixes
     }
 
-    pub const fn not_after_unix_ms(&self) -> u64 {
+    pub const fn not_after_unix_ms(&self) -> Option<i64> {
         self.not_after_unix_ms
     }
 
-    pub const fn refresh_capable(&self) -> bool {
-        self.refresh_capable
+    pub const fn binding(&self) -> CredentialSetBinding {
+        self.binding
+    }
+
+    pub const fn set_id(&self) -> CredentialSetId {
+        self.binding.set_id
+    }
+
+    pub const fn ordinal(&self) -> u64 {
+        self.binding.ordinal
+    }
+
+    pub const fn refresh_enabled(&self) -> bool {
+        self.binding.refresh_enabled
+    }
+
+    pub const fn source(&self) -> CredentialSource {
+        self.binding.source
     }
 
     pub const fn storage_access_domain_id(&self) -> StorageAccessDomainId {
@@ -995,7 +1075,7 @@ impl CredentialLeaseDescriptor {
             && self.owner == other.owner
             && self.provider == other.provider
             && self.prefixes == other.prefixes
-            && self.refresh_capable == other.refresh_capable
+            && self.binding == other.binding
             && self.renewal_path == other.renewal_path
             && self.storage_access_domain_id == other.storage_access_domain_id
     }
@@ -1032,7 +1112,7 @@ mod tests {
         ConnectorVendedCredentialLeaseCollectionPort, ConnectorVendedCredentialLeaseSink,
         ConnectorVendedS3CredentialLeaseRefresher, CredentialLeaseDescriptor, CredentialLeaseId,
         CredentialLeaseProvider, CredentialRenewalPath, CredentialRoutingContext,
-        CredentialTableIdentity, MAX_CREDENTIAL_LEASE_PREFIXES,
+        CredentialSetBinding, CredentialSetId, CredentialSource, CredentialTableIdentity,
         MAX_CREDENTIAL_ROUTING_HEADER_BYTES, MAX_CREDENTIAL_ROUTING_HEADERS,
         MAX_CREDENTIALS_ENDPOINT_BYTES, VendedS3CredentialLeaseContribution,
         VendedS3CredentialLeaseEntry, VendedS3CredentialLeaseRefresh,
@@ -1042,7 +1122,7 @@ mod tests {
     use crate::connector::{
         CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
         CatalogName, CatalogProperties, CatalogVersion, ConnectorError, ConnectorName,
-        CredentialConsumerRole, StorageAccessDomainId, StorageCredentialScopePrefix,
+        CredentialConsumerRole, StorageAccessDomainId, StorageCredentialScope,
     };
     use novarocks_secret::SecretValue;
 
@@ -1053,8 +1133,17 @@ mod tests {
         )
     }
 
-    fn prefix(value: &str) -> StorageCredentialScopePrefix {
-        StorageCredentialScopePrefix::try_from_normalized(value).expect("prefix")
+    fn prefix(value: &str) -> StorageCredentialScope {
+        StorageCredentialScope::try_from_prefix(value).expect("prefix")
+    }
+
+    fn binding() -> CredentialSetBinding {
+        CredentialSetBinding {
+            set_id: CredentialSetId::from_bytes([4; 16]),
+            ordinal: 0,
+            refresh_enabled: true,
+            source: CredentialSource::RoleLocal,
+        }
     }
 
     struct ProviderLocalRefresher;
@@ -1076,18 +1165,15 @@ mod tests {
         }
     }
 
-    fn descriptor(
-        epoch: u64,
-        prefixes: Vec<StorageCredentialScopePrefix>,
-    ) -> CredentialLeaseDescriptor {
+    fn descriptor(epoch: u64, prefixes: Vec<StorageCredentialScope>) -> CredentialLeaseDescriptor {
         CredentialLeaseDescriptor::try_new(
             CredentialLeaseId::try_from_bytes([1; 16]).expect("lease"),
             epoch,
             owner(),
             CredentialLeaseProvider::S3,
+            binding(),
             prefixes,
-            10,
-            true,
+            Some(10),
             None,
             StorageAccessDomainId::from_bytes([9; 32]),
         )
@@ -1126,17 +1212,17 @@ mod tests {
     }
 
     #[test]
-    fn descriptor_canonicalizes_prefixes_and_refresh_scope_excludes_epoch_and_expiry() {
+    fn descriptor_preserves_prefixes_and_refresh_scope_excludes_epoch_and_expiry() {
         let first = descriptor(1, vec![prefix("s3://bucket/z"), prefix("s3://bucket/a")]);
-        assert_eq!(first.prefixes()[0].as_str(), "s3://bucket/a");
+        assert_eq!(first.prefixes()[0].prefix(), Some("s3://bucket/z"));
         let second = CredentialLeaseDescriptor::try_new(
             first.lease_id(),
             2,
             owner(),
             CredentialLeaseProvider::S3,
+            binding(),
             first.prefixes().to_vec(),
-            20,
-            true,
+            Some(20),
             None,
             StorageAccessDomainId::from_bytes([9; 32]),
         )
@@ -1168,10 +1254,11 @@ mod tests {
     #[test]
     fn a_connector_local_refresher_does_not_require_a_public_endpoint() {
         let contribution = VendedS3CredentialLeaseContribution::try_new(
+            binding(),
             vec![
                 VendedS3CredentialLeaseEntry::try_new(
                     prefix("s3://bucket/table"),
-                    10,
+                    Some(10),
                     SecretValue::new("access"),
                     SecretValue::new("secret"),
                     SecretValue::new("token"),
@@ -1189,55 +1276,6 @@ mod tests {
 
         assert!(contribution.refresh_endpoint().is_none());
         assert!(contribution.refresher().is_some());
-    }
-
-    #[test]
-    fn descriptor_rejects_empty_duplicate_and_overbound_prefix_sets() {
-        assert!(
-            CredentialLeaseDescriptor::try_new(
-                CredentialLeaseId::try_from_bytes([1; 16]).expect("lease"),
-                1,
-                owner(),
-                CredentialLeaseProvider::S3,
-                vec![],
-                10,
-                false,
-                None,
-                StorageAccessDomainId::from_bytes([9; 32]),
-            )
-            .is_err()
-        );
-        assert!(
-            CredentialLeaseDescriptor::try_new(
-                CredentialLeaseId::try_from_bytes([1; 16]).expect("lease"),
-                1,
-                owner(),
-                CredentialLeaseProvider::S3,
-                vec![prefix("s3://bucket/a"), prefix("s3://bucket/a")],
-                10,
-                false,
-                None,
-                StorageAccessDomainId::from_bytes([9; 32]),
-            )
-            .is_err()
-        );
-        let prefixes = (0..=MAX_CREDENTIAL_LEASE_PREFIXES)
-            .map(|index| prefix(&format!("s3://bucket/{index}")))
-            .collect();
-        assert!(
-            CredentialLeaseDescriptor::try_new(
-                CredentialLeaseId::try_from_bytes([1; 16]).expect("lease"),
-                1,
-                owner(),
-                CredentialLeaseProvider::S3,
-                prefixes,
-                10,
-                false,
-                None,
-                StorageAccessDomainId::from_bytes([9; 32]),
-            )
-            .is_err()
-        );
     }
 
     struct RecordingVendedSink {
@@ -1296,10 +1334,11 @@ mod tests {
             sink.clone(),
         );
         let contribution = VendedS3CredentialLeaseContribution::try_new(
+            binding(),
             vec![
                 VendedS3CredentialLeaseEntry::try_new(
                     prefix("s3://bucket/table"),
-                    100,
+                    Some(100),
                     SecretValue::new("access-canary"),
                     SecretValue::new("secret-canary"),
                     SecretValue::new("token-canary"),
@@ -1515,9 +1554,9 @@ mod tests {
             1,
             owner(),
             CredentialLeaseProvider::S3,
+            binding(),
             vec![prefix("s3://bucket/a")],
-            10,
-            true,
+            Some(10),
             Some(CredentialRenewalPath::CredentialsEndpoint {
                 routing: endpoint.clone(),
                 table: credential_table(),
@@ -1534,9 +1573,9 @@ mod tests {
             1,
             owner(),
             CredentialLeaseProvider::S3,
+            binding(),
             vec![prefix("s3://bucket/a")],
-            10,
-            true,
+            Some(10),
             Some(CredentialRenewalPath::LoadTableDelegation {
                 routing: endpoint,
                 table: CredentialTableIdentity::try_new(

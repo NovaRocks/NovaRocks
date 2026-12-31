@@ -200,7 +200,7 @@ pub mod count_handoff_tests {
             novarocks_cluster_types::testkit::coordinator_process_id(),
             LogicalExecutionSupervisorConfig::new(
                 std::time::Duration::from_secs(60),
-                novarocks_execution_types::OperationWaitCaps::DEFAULT,
+                novarocks_execution_types::OperationWaitCaps::DEFAULT, std::time::Duration::from_secs(3),
                 LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
             ),
         );

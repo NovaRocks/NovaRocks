@@ -146,7 +146,7 @@ fn join_op(
         scalars,
         op: PhysicalHashJoinOp {
             join_type,
-            build_side: crate::optimizer::operator::exact_hash_join_build_side(join_type)
+            build_side: crate::optimizer::operator::default_hash_join_build_side(join_type)
                 .expect("hash-join property fixture uses a legal join kind"),
             distribution,
             condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
@@ -333,28 +333,46 @@ fn hash_join_unknown_distribution_includes_shuffle_for_null_safe_keys() {
 }
 
 #[test]
-fn hash_join_unknown_right_outer_uses_shuffle_only() {
-    let op = join_op(
-        JoinKind::RightOuter,
-        vec![eq(col(10), col(20))],
-        JoinDistribution::Unknown,
-    );
-
-    assert_eq!(
-        op.build_side,
-        crate::optimizer::operator::HashJoinBuildSide::Left
-    );
-    let alternatives = op.derive_required_alternatives(&PhysicalPropertySet::any(), 2);
-    assert_eq!(alternatives.len(), 1);
-    assert_eq!(alternatives[0].kind, PropertyAlternativeKind::ShuffleJoin);
-    assert_eq!(
-        alternatives[0].child_props[0].distribution,
-        DistributionSpec::shuffle_join([ColumnId(10)])
-    );
-    assert_eq!(
-        alternatives[0].child_props[1].distribution,
-        DistributionSpec::shuffle_join([ColumnId(20)])
-    );
+fn only_the_unpreserved_build_of_a_join_can_be_broadcast() {
+    use crate::optimizer::operator::HashJoinBuildSide::{Left, Right};
+    let any = PhysicalPropertySet::any();
+    for (kind, copyable) in [
+        (JoinKind::LeftOuter, Some(Right)),
+        (JoinKind::LeftSemi, Some(Right)),
+        (JoinKind::LeftAnti, Some(Right)),
+        (JoinKind::RightOuter, Some(Left)),
+        (JoinKind::RightSemi, Some(Left)),
+        (JoinKind::RightAnti, Some(Left)),
+        (JoinKind::FullOuter, None),
+    ] {
+        for side in [Left, Right] {
+            let mut op = join_op(kind, vec![eq(col(10), col(20))], JoinDistribution::Unknown);
+            op.build_side = side;
+            let mut alternatives = op.derive_required_alternatives(&any, 2);
+            let shuffle = alternatives.pop().unwrap();
+            assert_eq!(shuffle.kind, PropertyAlternativeKind::ShuffleJoin);
+            // Both inputs keep the comparison order whichever one is built.
+            assert_eq!(
+                shuffle
+                    .child_props
+                    .iter()
+                    .map(|p| p.distribution.clone())
+                    .collect::<Vec<_>>(),
+                [10, 20].map(|id| DistributionSpec::shuffle_join([ColumnId(id)]))
+            );
+            let broadcast = alternatives.pop();
+            assert!(alternatives.is_empty());
+            assert_eq!(broadcast.is_some(), copyable == Some(side), "{kind:?}");
+            if let Some(broadcast) = broadcast {
+                assert_eq!(broadcast.kind, PropertyAlternativeKind::BroadcastJoin);
+                assert_eq!(
+                    broadcast.child_props[side.input_ordinal()],
+                    PhysicalPropertySet::broadcast()
+                );
+                assert_eq!(broadcast.child_props[side.probe_ordinal()], any);
+            }
+        }
+    }
 }
 
 #[test]
@@ -502,37 +520,32 @@ fn hash_join_shuffle_alignment_rejects_mixed_side_parent_keys() {
 }
 
 #[test]
-fn hash_join_right_outer_alternatives_are_shuffle_only() {
-    let op = join_op(
-        JoinKind::RightOuter,
-        vec![eq(col(10), col(20))],
-        JoinDistribution::Unknown,
-    );
-
-    let alternatives = op.derive_required_alternatives(&PhysicalPropertySet::any(), 2);
-    assert_eq!(alternatives.len(), 1);
-    assert_eq!(alternatives[0].kind, PropertyAlternativeKind::ShuffleJoin);
-}
-
-#[test]
 fn hash_join_right_outer_cast_key_does_not_emit_half_shuffle() {
-    let op = join_op(
-        JoinKind::RightOuter,
-        vec![eq(col(10), cast_col(20, arrow::datatypes::DataType::Int64))],
-        JoinDistribution::Unknown,
-    );
+    use crate::optimizer::operator::HashJoinBuildSide::{Left, Right};
+    for (side, broadcasts) in [(Left, true), (Right, false)] {
+        let mut op = join_op(
+            JoinKind::RightOuter,
+            vec![eq(col(10), cast_col(20, arrow::datatypes::DataType::Int64))],
+            JoinDistribution::Unknown,
+        );
+        op.build_side = side;
 
-    let alternatives = op.derive_required_alternatives(&PhysicalPropertySet::any(), 2);
-    assert_eq!(alternatives.len(), 1);
-    assert_eq!(alternatives[0].kind, PropertyAlternativeKind::SingletonJoin);
-    assert_eq!(
-        alternatives[0].child_props[0].distribution,
-        DistributionSpec::Gather
-    );
-    assert_eq!(
-        alternatives[0].child_props[1].distribution,
-        DistributionSpec::Gather
-    );
+        let mut alternatives = op.derive_required_alternatives(&PhysicalPropertySet::any(), 2);
+        let gathered = alternatives.pop().unwrap();
+        assert_eq!(gathered.kind, PropertyAlternativeKind::SingletonJoin);
+        assert_eq!(
+            gathered.child_props,
+            vec![PhysicalPropertySet::gather(), PhysicalPropertySet::gather()]
+        );
+        assert_eq!(
+            alternatives.iter().map(|alt| &alt.kind).collect::<Vec<_>>(),
+            if broadcasts {
+                vec![&PropertyAlternativeKind::BroadcastJoin]
+            } else {
+                vec![]
+            }
+        );
+    }
 }
 
 #[test]
@@ -596,29 +609,6 @@ fn hash_join_mixed_integer_key_uses_singleton_instead_of_shuffle() {
         singleton.child_props[1].distribution,
         DistributionSpec::Gather
     );
-}
-
-#[test]
-fn hash_join_right_semi_anti_and_full_alternatives_are_shuffle_only() {
-    for join_type in [
-        crate::analysis::JoinKind::RightSemi,
-        crate::analysis::JoinKind::RightAnti,
-        crate::analysis::JoinKind::FullOuter,
-    ] {
-        let op = join_op(
-            join_type,
-            vec![eq(col(10), col(20))],
-            JoinDistribution::Unknown,
-        );
-
-        let alternatives = op.derive_required_alternatives(&PhysicalPropertySet::any(), 2);
-        assert_eq!(alternatives.len(), 1, "join_type={join_type:?}");
-        assert_eq!(
-            alternatives[0].kind,
-            PropertyAlternativeKind::ShuffleJoin,
-            "join_type={join_type:?}"
-        );
-    }
 }
 
 #[test]
@@ -706,36 +696,27 @@ fn broadcast_with_type(jk: crate::analysis::JoinKind) -> TestHashJoinOp {
 }
 
 #[test]
-fn hash_join_broadcast_right_outer_returns_any() {
-    let op = broadcast_with_type(crate::analysis::JoinKind::RightOuter);
-    let left_out = PhysicalPropertySet {
-        distribution: DistributionSpec::shuffle_agg([ColumnId(10)]),
+fn right_kinds_inherit_the_visible_probe_only_over_a_broadcast_left_build() {
+    use crate::optimizer::operator::HashJoinBuildSide::{Left, Right};
+    let probe = PhysicalPropertySet {
+        distribution: DistributionSpec::shuffle_agg([ColumnId(20)]),
         ordering: OrderingSpec::Any,
     };
-    let out = op.derive_output(&[&left_out, &PhysicalPropertySet::gather()]);
-    assert_eq!(out.distribution, DistributionSpec::Any);
-}
-
-#[test]
-fn hash_join_broadcast_right_semi_returns_any() {
-    let op = broadcast_with_type(crate::analysis::JoinKind::RightSemi);
-    let left_out = PhysicalPropertySet {
-        distribution: DistributionSpec::shuffle_agg([ColumnId(10)]),
-        ordering: OrderingSpec::Any,
-    };
-    let out = op.derive_output(&[&left_out, &PhysicalPropertySet::gather()]);
-    assert_eq!(out.distribution, DistributionSpec::Any);
-}
-
-#[test]
-fn hash_join_broadcast_right_anti_returns_any() {
-    let op = broadcast_with_type(crate::analysis::JoinKind::RightAnti);
-    let left_out = PhysicalPropertySet {
-        distribution: DistributionSpec::shuffle_agg([ColumnId(10)]),
-        ordering: OrderingSpec::Any,
-    };
-    let out = op.derive_output(&[&left_out, &PhysicalPropertySet::gather()]);
-    assert_eq!(out.distribution, DistributionSpec::Any);
+    let any = PhysicalPropertySet::any();
+    for kind in [
+        JoinKind::RightOuter,
+        JoinKind::RightSemi,
+        JoinKind::RightAnti,
+    ] {
+        let mut op = broadcast_with_type(kind);
+        assert_eq!(op.build_side, Left);
+        let copy = PhysicalPropertySet::broadcast();
+        assert_eq!(op.derive_output(&[&copy, &probe]), probe, "{kind:?}");
+        // Nothing is promised when the probe itself proves nothing.
+        assert_eq!(op.derive_output(&[&copy, &any]), any, "{kind:?}");
+        op.build_side = Right;
+        assert_eq!(op.derive_output(&[&any, &copy]), any, "{kind:?}");
+    }
 }
 
 #[test]
@@ -812,15 +793,15 @@ fn hash_join_broadcast_required_does_not_push_gather() {
 }
 
 #[test]
-fn hash_join_broadcast_required_right_outer_returns_any_gather() {
+fn hash_join_broadcast_required_right_outer_gathers_its_left_build() {
     let op = broadcast_with_type(crate::analysis::JoinKind::RightOuter);
     let parent = PhysicalPropertySet {
         distribution: DistributionSpec::shuffle_agg([ColumnId(10)]),
         ordering: OrderingSpec::Any,
     };
     let reqs = op.derive_required(&parent, 2);
-    assert_eq!(reqs[0].distribution, DistributionSpec::Any);
-    assert_eq!(reqs[1].distribution, DistributionSpec::Gather);
+    assert_eq!(reqs[0].distribution, DistributionSpec::Gather);
+    assert_eq!(reqs[1].distribution, DistributionSpec::Any);
 }
 
 #[test]
@@ -986,9 +967,10 @@ fn right_outer_shuffle_output_retains_chosen_parent_aligned_composite_key_order(
         ordering: OrderingSpec::Any,
     };
     let alternatives = op.derive_required_alternatives(&parent, 2);
-    let [alternative] = alternatives.as_slice() else {
-        panic!("right outer keeps one original shuffle alternative")
+    let [broadcast, alternative] = alternatives.as_slice() else {
+        panic!("right outer broadcasts its left build or keeps the original shuffle")
     };
+    assert_eq!(broadcast.kind, PropertyAlternativeKind::BroadcastJoin);
     assert_eq!(alternative.kind, PropertyAlternativeKind::ShuffleJoin);
     assert_eq!(
         alternative.child_props[0].distribution,

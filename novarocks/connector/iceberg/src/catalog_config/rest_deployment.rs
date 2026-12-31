@@ -374,7 +374,6 @@ pub enum IcebergRestDeploymentPreflightError {
     InvalidOAuthServerUri,
     InvalidSession,
     InvalidSessionTimeout,
-    UserSessionWithVending,
     InvalidConfiguration,
 }
 
@@ -392,7 +391,7 @@ impl IcebergRestDeploymentPreflightError {
             Self::InvalidOAuthToken => "iceberg.rest-catalog.oauth2.token",
             Self::OAuthTokenWithScope => "iceberg.rest-catalog.oauth2.scope",
             Self::InvalidOAuthServerUri => "iceberg.rest-catalog.oauth2.server-uri",
-            Self::InvalidSession | Self::UserSessionWithVending => REST_SESSION,
+            Self::InvalidSession => REST_SESSION,
             Self::InvalidSessionTimeout => REST_SESSION_TIMEOUT,
         }
     }
@@ -419,9 +418,6 @@ impl fmt::Display for IcebergRestDeploymentPreflightError {
             Self::InvalidSessionTimeout => {
                 "Iceberg REST session timeout requires a nonnegative duration"
             }
-            Self::UserSessionWithVending => {
-                "Iceberg REST USER sessions do not yet support vended storage credentials"
-            }
             Self::InvalidConfiguration => "Invalid Iceberg REST catalog configuration",
         })
     }
@@ -439,9 +435,6 @@ pub fn prepare_role_rest_deployment_configuration(
 ) -> Result<PreparedIcebergRestDeployment, IcebergRestDeploymentPreflightError> {
     let session =
         rest_session(input.session.unwrap_or("NONE")).map_err(|_| Error::InvalidSession)?;
-    if session == IcebergRestSession::User && input.vended_credentials_enabled {
-        return Err(Error::UserSessionWithVending);
-    }
     let session_timeout_ms =
         session_timeout_ms(input.session_timeout.unwrap_or(DEFAULT_SESSION_TIMEOUT))
             .ok_or(Error::InvalidSessionTimeout)?;

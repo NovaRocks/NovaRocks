@@ -342,6 +342,7 @@ impl IcebergMetadata {
         crate::schema_capability::check_metadata_defaults(&metadata)?;
         let ident = table.identifier();
         let payload = IcebergTablePayload {
+            credential_set: context.credential_set_id().map(|id| *id.as_bytes()),
             namespace: ident.namespace.to_url_string(),
             table: ident.name.clone(),
             metadata_location: None,
@@ -2205,6 +2206,7 @@ pub(crate) fn build_table_metadata_with_domains(
         ),
     };
     let payload = IcebergTablePayload {
+        credential_set: loaded.credential_set_id().map(|id| *id.as_bytes()),
         namespace: request.table.namespace.to_string(),
         table: table_name.clone(),
         metadata_location: loaded.table.metadata_location().map(str::to_owned),
@@ -2772,6 +2774,9 @@ pub(crate) fn staged_target_metadata(
             ))
         })?;
     Ok(IcebergStagedTargetMetadata {
+        credential_set: payload
+            .credential_set
+            .map(novarocks_connector_types::CredentialSetId::from_bytes),
         namespace: payload.namespace,
         table: payload.table,
         metadata,
@@ -2783,6 +2788,7 @@ pub(crate) fn staged_target_metadata(
 /// A registered table is loaded from the catalog on every session; a staged one
 /// cannot be, so this is what a staged handle stands in for.
 pub(crate) struct IcebergStagedTargetMetadata {
+    pub credential_set: Option<novarocks_connector_types::CredentialSetId>,
     pub namespace: String,
     pub table: String,
     pub metadata: crate::iceberg::spec::TableMetadata,
@@ -2790,6 +2796,8 @@ pub(crate) struct IcebergStagedTargetMetadata {
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct IcebergTablePayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_set: Option<[u8; 16]>,
     pub namespace: String,
     pub table: String,
     /// Exact catalog metadata pointer captured with `table_info`. Staged and
@@ -4408,6 +4416,7 @@ mod plan_splits_pruning_tests {
         snapshot_id: i64,
     ) -> ConnectorTableHandle {
         let payload = IcebergTablePayload {
+            credential_set: None,
             namespace: "db".to_string(),
             table: "orders".to_string(),
             metadata_location: None,

@@ -1596,7 +1596,7 @@ fn refresh_request(
     };
     let metadata = original.metadata();
     let table = IcebergTablePayload {
-        namespace: original.identifier().namespace.to_url_string(),
+        credential_set:None,namespace: original.identifier().namespace.to_url_string(),
         table: original.identifier().name.clone(),
         metadata_location: original.metadata_location().map(str::to_owned),
         table_info: Some(crate::scan_model::IcebergTableInfo {

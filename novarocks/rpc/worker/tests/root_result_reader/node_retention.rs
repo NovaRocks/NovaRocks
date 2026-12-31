@@ -38,6 +38,7 @@ fn retire_empty_node_execution(fixture: &Fixture, ordinal: i64) {
                 Arc::new(Secret),
             ),
             novarocks_execution_types::OperationIdentity::Background,
+            novarocks_execution_types::testkit::node_execution_timing(),
         ),
         deadline(&fixture.control),
     ))
@@ -55,6 +56,7 @@ fn release_empty_node_execution(fixture: &Fixture, node_execution: NodeExecution
         ReleaseNodeExecution::new(
             novarocks_execution_types::testkit::task_operation_id(),
             node_execution,
+            novarocks_execution_types::testkit::protocol_retention(),
         ),
         deadline(&fixture.control),
     ))
@@ -102,9 +104,9 @@ fn three_thousand_compact_node_executions_expire_and_cold_shutdown_does_not_wait
     });
     assert_eq!(fixture.control.metrics_snapshot().active_tasks, 0);
     assert_eq!(fixture.control.metrics_snapshot().preparing_tasks, 0);
-    fixture
-        .clock
-        .advance(INFO_MAX_AGE + Duration::from_millis(1));
+    fixture.clock.advance(
+        novarocks_execution_types::testkit::protocol_retention().get() + Duration::from_millis(1),
+    );
     fixture
         .node
         .lock()
@@ -145,7 +147,7 @@ fn retained_owner_panic_forgets_the_original_node_execution_at_its_original_hori
     let fixture = Fixture::uninstalled(false, None);
     let node_execution = fixture.node_execution;
     let t0 = fixture.control.now();
-    let horizon = INFO_MAX_AGE;
+    let horizon = novarocks_execution_types::testkit::protocol_retention().get();
 
     let quiescent_census = |records| {
         let mut census = None;
@@ -194,7 +196,11 @@ fn retained_owner_panic_forgets_the_original_node_execution_at_its_original_hori
     assert_eq!(fixture.control.now(), t0.saturating_add(halfway));
     let operation = novarocks_execution_types::testkit::task_operation_id();
     let failed = await_original(fixture.control.release_selected(
-        ReleaseNodeExecution::new(operation, node_execution),
+        ReleaseNodeExecution::new(
+            operation,
+            node_execution,
+            novarocks_execution_types::testkit::protocol_retention(),
+        ),
         deadline(&fixture.control),
         true,
     ));

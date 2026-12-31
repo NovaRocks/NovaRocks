@@ -19,17 +19,21 @@ use super::*;
 use std::time::Duration;
 
 use crate::exec::chunk::Chunk;
+use crate::exec::operators::NoopSinkOperatorFactory;
 use crate::exec::pipeline::driver::{Driver, DriverState};
 use crate::exec::pipeline::driver_step::DriverStep;
 use crate::exec::pipeline::global_driver_executor::DriverGroupCompletion;
 use crate::exec::pipeline::input::{PreparedInput, RawInput};
 use crate::exec::pipeline::operator::{ExitReason, InputEncodingPolicy, Operator};
 use crate::exec::pipeline::operator_exit::{ExitWait, exit_waker, test_support::poll_driver_exit};
+use crate::exec::pipeline::operator_factory::OperatorFactory;
+use crate::exec::pipeline::pipeline::DriverFactory;
 use crate::exec::pipeline::shape::{
     SinkKernel, SinkStep, Source, SourceKernel, Transform, TransformStart,
 };
 use crate::exec::pipeline::step::{AdmissionNext, NextStep, StepResult, WaitFact, WaitReason};
 use crate::exec::pipeline::task_context::TaskContext;
+use crate::runtime::profile::CompiledOperatorProfile;
 use crate::runtime::runtime_state::RuntimeState;
 use std::sync::atomic::AtomicUsize;
 use std::task::{Context, Poll};
@@ -935,6 +939,153 @@ impl EarlyFinishHarness {
             .lock()
             .expect("global executor queue lock")
             .len()
+    }
+}
+
+/// Hands one prepared operator to a real pipeline, under its own plan node.
+struct PreparedOperator {
+    operator: Mutex<Option<Box<dyn Operator>>>,
+    identity: Arc<CompiledOperatorProfile>,
+    source: bool,
+}
+
+impl PreparedOperator {
+    fn factory(node: u32, label: &str, operator: Box<dyn Operator>) -> Box<dyn OperatorFactory> {
+        Box::new(Self {
+            operator: Mutex::new(Some(operator)),
+            identity: Arc::new(CompiledOperatorProfile {
+                sources: Box::from([novarocks_local_program::DiagnosticSourceNodeId::new(node)]),
+                label: label.to_owned(),
+            }),
+            source: label == "source",
+        })
+    }
+}
+
+impl OperatorFactory for PreparedOperator {
+    fn name(&self) -> &str {
+        &self.identity.label
+    }
+    fn compiled_operator_profile(&self) -> Option<&Arc<CompiledOperatorProfile>> {
+        Some(&self.identity)
+    }
+    fn create(&self, _: i32, _: i32) -> Box<dyn Operator> {
+        self.operator.lock().unwrap().take().expect("one driver")
+    }
+    fn is_source(&self) -> bool {
+        self.source
+    }
+    fn is_sink(&self) -> bool {
+        !self.source
+    }
+}
+
+struct WaitingSource {
+    reason: WaitReason,
+    observable: Arc<Observable>,
+}
+
+impl OperatorLifecycle for WaitingSource {
+    fn name(&self) -> &str {
+        "WAITING_SOURCE"
+    }
+}
+
+impl SourceKernel for WaitingSource {
+    fn poll_output(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+        Ok(StepResult::new(
+            None,
+            NextStep::Wait(WaitFact {
+                reason: self.reason,
+                observable: self.observable.clone(),
+                observed_generation: self.observable.generation(),
+                deadline: None,
+            }),
+            0,
+        ))
+    }
+}
+
+/// The wait ends with the event. The time its delivery takes afterwards
+/// belongs to no operator, and a page read is work of the source.
+#[test]
+fn a_wait_ends_when_its_event_happens_not_when_the_driver_is_rescheduled() {
+    const WAIT: Duration = Duration::from_millis(20);
+    for (reason, page) in [(WaitReason::Input, false), (WaitReason::PageRead, true)] {
+        let owner = crate::runtime::task_control::test_support::Owner::new_measured();
+        let control = Arc::new(crate::runtime::runtime_state::RuntimeErrorState::for_task(
+            Arc::new(owner.view(novarocks_execution_types::TaskFailurePhase::Execution)),
+        ));
+        let runtime = Arc::new(RuntimeState::new(None, None, None, None, control.clone()));
+        let key = Some((67_400, 65_540));
+        let ctx = Arc::new(TaskContext::new(None, runtime.clone(), key, None, None));
+        let event = Arc::new(Observable::new());
+        let source = Source::new(WaitingSource {
+            reason,
+            observable: event.clone(),
+        });
+        let mut driver = DriverFactory::new(
+            1,
+            vec![
+                PreparedOperator::factory(2, "source", Box::new(source)),
+                PreparedOperator::factory(
+                    3,
+                    "sink",
+                    NoopSinkOperatorFactory::default().create(1, 0),
+                ),
+            ],
+            1,
+        )
+        .instantiate_drivers(&ctx)
+        .unwrap()
+        .pop()
+        .unwrap();
+        let before = Instant::now();
+        let DriverState::Blocked(blocked) = driver.process(Duration::from_millis(10)) else {
+            panic!("the source waits");
+        };
+        let scheduler = Arc::new(EventScheduler::new());
+        let executor = Arc::new(ExecutorShared::new());
+        assert!(scheduler.shared.set(executor.clone()).is_ok());
+        let completion = DriverGroupCompletion::new(1, runtime.error_state());
+        let runner = DriverRunner::new(driver, completion, ctx, Duration::from_millis(10));
+        assert!(scheduler.add_blocked(runner, blocked).is_ok());
+
+        thread::sleep(WAIT);
+        event.notify_observers();
+        let longest = before.elapsed();
+        thread::sleep(WAIT * 3);
+        let queued = scheduler.reschedule_queue.lock().unwrap().queue.pop_front();
+        scheduler.try_schedule_key(queued.expect("the event queued a wake"));
+
+        let (rows, drivers) = control.execution_measurements().unwrap().details();
+        let [source, sink] = rows.as_slice() else {
+            panic!("two operators");
+        };
+        let times = |row: &novarocks_execution_types::OperatorStats| row.times().unwrap();
+        let (read, blocked) = (times(source).get_output.wall, times(source).blocked);
+        let (driver_ran, driver_blocked) = (drivers[0].scheduled, drivers[0].blocked);
+        let expected = WAIT..=longest;
+        if page {
+            assert!(expected.contains(&driver_ran) && read >= driver_ran);
+            assert_eq!((blocked, driver_blocked), (Duration::ZERO, Duration::ZERO));
+        } else {
+            assert!(expected.contains(&driver_blocked));
+            assert_eq!(blocked, driver_blocked);
+            assert_eq!(driver_ran, Duration::ZERO, "nothing ran on a worker");
+        }
+        assert_eq!(times(sink).blocked, Duration::ZERO);
+        let runner = executor.queue.lock().unwrap().pop_front();
+        let mut runner = runner.expect("rescheduled driver");
+        while step_exit(&mut runner).is_pending() {}
+        assert!(
+            control
+                .execution_measurements()
+                .unwrap()
+                .details()
+                .1
+                .is_empty()
+        );
     }
 }
 

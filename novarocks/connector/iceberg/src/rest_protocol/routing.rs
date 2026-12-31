@@ -134,7 +134,7 @@ pub(crate) fn route_for_lease(
 ) -> Result<CredentialRoutingContext, ConnectorError> {
     let headers = preflight_route(binding, admission)?;
     let url = match target {
-        RouteTarget::CredentialsEndpoint(endpoint) => endpoint.to_string(),
+        RouteTarget::CredentialsEndpoint(endpoint) => credential_url(binding, endpoint)?,
         RouteTarget::LoadTable(table) => {
             if let Some(property) = admission
                 .deployment_access
@@ -162,6 +162,20 @@ pub(crate) fn route_for_lease(
                 error.message()
             ))
         })
+}
+
+pub(crate) fn credential_url(
+    binding: &SessionBinding,
+    endpoint: &str,
+) -> Result<String, ConnectorError> {
+    if endpoint.starts_with("v1/") {
+        return canonical_route_url(&format!(
+            "{}/{}",
+            binding.uri().trim_end_matches('/'),
+            endpoint
+        ));
+    }
+    canonical_route_url(endpoint)
 }
 
 /// The address an execution node sends to, as the HTTP client will send it:

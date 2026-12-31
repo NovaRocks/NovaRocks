@@ -38,8 +38,8 @@ use crate::catalog_control::IcebergCatalogControlState;
 use crate::iceberg::{NamespaceIdent, TableIdent};
 use crate::loaded_table::{
     IcebergAttemptTableAccess, IcebergPhysicalTable, IcebergRestLoadTableVendedS3LeaseRefresher,
-    IcebergRestVendedS3LeaseRefresher, IcebergVendedCredentialLeaseSeed,
-    IcebergVendedS3RenewalCapability,
+    IcebergRestVendedS3LeaseRefresher, IcebergVendedCredentialLeaseSeed, IcebergVendedS3Credential,
+    IcebergVendedS3RenewalCapability, IcebergVendedSet,
 };
 use crate::read_snapshot::manifest_jobs::ManifestJobs;
 use crate::resources::IcebergMetadataResources;
@@ -1031,85 +1031,47 @@ impl IcebergMetadataContext {
         let target =
             crate::catalog::CatalogTableName::new(ident.namespace().to_url_string(), ident.name());
         let owner = Arc::clone(self.novarocks_catalog());
+        let binding = self
+            .resources
+            .planning_binding()
+            .for_request(request_context.clone());
+        let observation = Self::read_observation(
+            owner,
+            target,
+            Some(binding),
+            crate::catalog::SnapshotLoading::All,
+        );
         let loaded = self
             .resources
             .catalog_runtime()
-            .block_on(async move { owner.load_table(target).await })
-            .map_err(unavailable)?;
+            .block_on(observation)
+            .map_err(unavailable)?
+            .map_err(|error| classified_original_error(error.into()))?;
         ConnectorOperationControl::check_active(request_context)
             .map_err(|error| (error.kind(), error.to_string()))?;
-        let loaded = loaded.map_err(|error| {
-            (
-                error.kind(),
-                format!("reacquire Iceberg table {namespace}.{table}: {error}"),
-            )
-        })?;
-        let (materialization, access_delegation) = loaded.into_parts();
-        let seed = access_delegation.into_vended_lease_seed().ok_or_else(|| {
+        let (materialization, delegation) = loaded.into_parts();
+        let mut seed = delegation.into_vended_lease_seed().ok_or_else(|| {
             (
                 ConnectorErrorKind::Unsupported,
-                format!(
-                    "reacquire Iceberg table {namespace}.{table}: catalog did not return vended access delegation"
-                ),
+                "catalog did not return vended access delegation".to_string(),
             )
         })?;
-        let metadata_binding = self.resources.planning_binding().clone();
-        let observed = materialization
-            .materialize_for_request(metadata_binding)
-            .map_err(|error| (error.kind(), error.to_string()))?;
-        let contribution = match capability {
-            IcebergVendedS3RenewalCapability::CredentialsEndpoint(_) => {
-                let attempt_scope = frozen
-                    .validate_credentials_endpoint_attempt_acquisition(&observed, &seed)
-                    .map_err(|error| (error.kind(), error.to_string()))?;
-                let catalog = self
-                    .novarocks_catalog
-                    .vended_credential_refresh_catalog()
-                    .ok_or_else(|| {
-                        (
-                            ConnectorErrorKind::Unsupported,
-                            format!(
-                                "reacquire Iceberg table {namespace}.{table}: vended access has no REST catalog owner"
-                            ),
-                        )
-                    })?;
-                // The same routed path a fresh observation would announce: an
-                // execution node acquiring for itself must be told it (L15).
-                let announcement = self.vended_renewal_path(
-                    &seed.renewal_capability(),
-                    &ident,
-                    frozen.metadata().uuid(),
-                )?;
-                seed.into_vended_s3_credential_lease_contribution()
-                    .and_then(|contribution| {
-                        contribution.with_refresher(
-                            catalog.acquisition_owner(),
-                            Arc::new(IcebergRestVendedS3LeaseRefresher::new(
-                                catalog,
-                                self.resources.catalog_runtime().clone(),
-                                attempt_scope,
-                            )),
-                        )
-                    })
-                    .map(|contribution| contribution.with_renewal_path(announcement))
-                    .map_err(|error| (error.kind(), error.to_string()))?
-            }
-            IcebergVendedS3RenewalCapability::LoadTableDelegation(_) => {
-                frozen
-                    .validate_attempt_reacquisition(&observed, &seed)
-                    .map_err(|error| (error.kind(), error.to_string()))?;
-                self.vended_attempt_contribution(seed, ident, frozen.metadata().uuid())?
-            }
-        };
-        self.collect_vended_s3_credentials(collection, contribution)
-            .map_err(|error| {
-                (
-                    error.kind(),
-                    format!(
-                        "reacquire Iceberg table {namespace}.{table}: collect vended credentials: {error}"
-                    ),
-                )
-            })?;
+        frozen
+            .validate_observed_uuid(materialization.metadata().uuid())
+            .map_err(classified_original_error)?;
+        seed.reacquire(&capability)
+            .map_err(classified_original_error)?;
+        let routes = seed.freeze(capability.id);
+        self.offer_vended_set(
+            seed,
+            &routes,
+            &ident,
+            frozen.metadata().uuid(),
+            collection,
+            Some(request_context),
+        )
+        .map_err(classified_original_error)?;
+        let frozen = frozen.with_routes(routes);
         ConnectorOperationControl::check_active(request_context)
             .map_err(|error| (error.kind(), error.to_string()))?;
         let request_binding = self
@@ -1182,81 +1144,44 @@ impl IcebergMetadataContext {
         let target =
             crate::catalog::CatalogTableName::new(ident.namespace().to_url_string(), ident.name());
         let owner = Arc::clone(self.novarocks_catalog());
-        let loaded = owner.load_table(target).await;
+        let binding = self
+            .resources
+            .planning_binding()
+            .for_request(request_context.clone());
+        let observation = Self::read_observation(
+            owner,
+            target,
+            Some(binding),
+            crate::catalog::SnapshotLoading::All,
+        );
+        let loaded = observation
+            .await
+            .map_err(|error| classified_original_error(error.into()))?;
         ConnectorOperationControl::check_active(request_context)
             .map_err(|error| (error.kind(), error.to_string()))?;
-        let loaded = loaded.map_err(|error| {
-            (
-                error.kind(),
-                format!("reacquire Iceberg table {namespace}.{table}: {error}"),
-            )
-        })?;
-        let (materialization, access_delegation) = loaded.into_parts();
-        let seed = access_delegation.into_vended_lease_seed().ok_or_else(|| {
+        let (materialization, delegation) = loaded.into_parts();
+        let mut seed = delegation.into_vended_lease_seed().ok_or_else(|| {
             (
                 ConnectorErrorKind::Unsupported,
-                format!(
-                    "reacquire Iceberg table {namespace}.{table}: catalog did not return vended access delegation"
-                ),
+                "catalog did not return vended access delegation".to_string(),
             )
         })?;
-        let metadata_binding = self.resources.planning_binding().clone();
-        let observed = materialization
-            .materialize_for_request(metadata_binding)
-            .map_err(|error| (error.kind(), error.to_string()))?;
-        let contribution = match capability {
-            IcebergVendedS3RenewalCapability::CredentialsEndpoint(_) => {
-                let attempt_scope = frozen
-                    .validate_credentials_endpoint_attempt_acquisition(&observed, &seed)
-                    .map_err(|error| (error.kind(), error.to_string()))?;
-                let catalog = self
-                    .novarocks_catalog
-                    .vended_credential_refresh_catalog()
-                    .ok_or_else(|| {
-                        (
-                            ConnectorErrorKind::Unsupported,
-                            format!(
-                                "reacquire Iceberg table {namespace}.{table}: vended access has no REST catalog owner"
-                            ),
-                        )
-                    })?;
-                // The same routed path a fresh observation would announce: an
-                // execution node acquiring for itself must be told it (L15).
-                let announcement = self.vended_renewal_path(
-                    &seed.renewal_capability(),
-                    &ident,
-                    frozen.metadata().uuid(),
-                )?;
-                seed.into_vended_s3_credential_lease_contribution()
-                    .and_then(|contribution| {
-                        contribution.with_refresher(
-                            catalog.acquisition_owner(),
-                            Arc::new(IcebergRestVendedS3LeaseRefresher::new(
-                                catalog,
-                                self.resources.catalog_runtime().clone(),
-                                attempt_scope,
-                            )),
-                        )
-                    })
-                    .map(|contribution| contribution.with_renewal_path(announcement))
-                    .map_err(|error| (error.kind(), error.to_string()))?
-            }
-            IcebergVendedS3RenewalCapability::LoadTableDelegation(_) => {
-                frozen
-                    .validate_attempt_reacquisition(&observed, &seed)
-                    .map_err(|error| (error.kind(), error.to_string()))?;
-                self.vended_attempt_contribution(seed, ident, frozen.metadata().uuid())?
-            }
-        };
-        self.collect_vended_s3_credentials(collection, contribution)
-            .map_err(|error| {
-                (
-                    error.kind(),
-                    format!(
-                        "reacquire Iceberg table {namespace}.{table}: collect vended credentials: {error}"
-                    ),
-                )
-            })?;
+        frozen
+            .validate_observed_uuid(materialization.metadata().uuid())
+            .map_err(classified_original_error)?;
+        seed.reacquire(&capability)
+            .map_err(classified_original_error)?;
+        let routes = seed.freeze(capability.id);
+        self.offer_vended_set(
+            seed,
+            &routes,
+            &ident,
+            frozen.metadata().uuid(),
+            collection,
+            Some(request_context),
+        )
+        .map_err(classified_original_error)?;
+        let frozen = frozen.with_routes(routes);
         ConnectorOperationControl::check_active(request_context)
             .map_err(|error| (error.kind(), error.to_string()))?;
         let request_binding = self
@@ -1635,17 +1560,18 @@ impl IcebergMetadataContext {
                         .for_request(context.clone())
                 },
             );
-            let observed_table =
-                materialization.materialize_for_request(request_binding.clone())?;
-            seed.validate_table_access(&observed_table)?;
-            let attempt_access = seed.renewal_capability();
+            let attempt_access = seed.freeze(novarocks_connector_types::CredentialSetId::new());
+            let observed_table = materialization
+                .materialize_for_request(request_binding.with_credential_set(attempt_access.id))?;
             if let Some(collection) = credential_lease_collection {
-                let contribution = self.vended_original_attempt_contribution(
+                self.offer_vended_set(
                     seed,
-                    ident,
+                    &attempt_access,
+                    &ident,
                     observed_table.metadata().uuid(),
+                    collection,
+                    request_context,
                 )?;
-                self.collect_vended_s3_credentials(collection, contribution)?;
             } else if request_context
                 .is_some_and(|context| context.vended_credential_lease_sink().is_some())
             {
@@ -1692,17 +1618,30 @@ impl IcebergMetadataContext {
         collection.offer_vended_s3_credential_lease(contribution)
     }
 
-    /// The routed acquisition path for one vended observation (L15), or the
-    /// refusal that keeps a query an execution node could not serve from
-    /// being sent at all (L25).
-    pub(crate) fn vended_renewal_path(
+    pub(crate) fn offer_vended_set(
         &self,
-        renewal: &IcebergVendedS3RenewalCapability,
+        seed: IcebergVendedCredentialLeaseSeed,
+        set: &IcebergVendedSet,
         table: &TableIdent,
         expected_table_uuid: uuid::Uuid,
-    ) -> Result<CredentialRenewalPath, (ConnectorErrorKind, String)> {
-        self.vended_original_renewal_path(renewal, table, expected_table_uuid)
-            .map_err(classified_original_error)
+        collection: &ConnectorVendedCredentialLeaseCollectionPort,
+        request: Option<&ConnectorRequestContext>,
+    ) -> Result<(), ConnectorError> {
+        for (ordinal, (credential, route)) in
+            seed.credentials.into_iter().zip(&set.routes).enumerate()
+        {
+            let binding = credential.binding(set.id, ordinal as u64);
+            let contribution = self.vended_original_attempt_contribution(
+                credential,
+                binding,
+                route.clone(),
+                table.clone(),
+                expected_table_uuid,
+                request,
+            )?;
+            self.collect_vended_s3_credentials(collection, contribution)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn vended_original_renewal_path(
@@ -1753,30 +1692,15 @@ impl IcebergMetadataContext {
         }
     }
 
-    fn vended_attempt_contribution(
-        &self,
-        seed: IcebergVendedCredentialLeaseSeed,
-        table: TableIdent,
-        expected_table_uuid: uuid::Uuid,
-    ) -> Result<
-        novarocks_connector_api::connector::VendedS3CredentialLeaseContribution,
-        (ConnectorErrorKind, String),
-    > {
-        self.vended_original_attempt_contribution(seed, table, expected_table_uuid)
-            .map_err(classified_original_error)
-    }
-
     fn vended_original_attempt_contribution(
         &self,
-        seed: IcebergVendedCredentialLeaseSeed,
+        credential: IcebergVendedS3Credential,
+        mut binding: novarocks_connector_api::connector::CredentialSetBinding,
+        renewal: IcebergVendedS3RenewalCapability,
         table: TableIdent,
         expected_table_uuid: uuid::Uuid,
-    ) -> Result<
-        novarocks_connector_api::connector::VendedS3CredentialLeaseContribution,
-        ConnectorError,
-    > {
-        let renewal = seed.renewal_capability();
-        let contribution = seed.into_vended_s3_credential_lease_contribution()?;
+        request: Option<&ConnectorRequestContext>,
+    ) -> Result<VendedS3CredentialLeaseContribution, ConnectorError> {
         let catalog = self
             .novarocks_catalog
             .vended_credential_refresh_catalog()
@@ -1790,26 +1714,51 @@ impl IcebergMetadataContext {
         // observation. They are built together so a consumer that must acquire
         // for itself is told exactly the path this coordinator would have used
         // (CAD-1 D2), on this generation's one session (D15).
-        let announcement =
+        let mut announcement =
             self.vended_original_renewal_path(&renewal, &table, expected_table_uuid)?;
+        let user = catalog.renewal_user(request)?;
+        let auth = credential.endpoint_auth.clone();
+        if matches!(
+            &announcement,
+            CredentialRenewalPath::CredentialsEndpoint { .. }
+        ) {
+            use novarocks_connector_api::connector::CredentialSource;
+            if catalog.owner().is_anonymous() {
+                binding.source = CredentialSource::RoleLocal;
+            } else if user.is_some() && binding.source.is_role_local() {
+                binding.source = CredentialSource::CoordinatorOnly;
+            }
+        }
+        let contribution = VendedS3CredentialLeaseContribution::try_new(
+            binding,
+            vec![credential.into_entry()?],
+            None,
+        )?;
+        if let CredentialRenewalPath::LoadTableDelegation { routing, .. } = &mut announcement
+            && let Some(user) = user.clone()
+        {
+            *routing = routing.clone().with_user(user);
+        }
         let acquisition_owner = catalog.acquisition_owner();
         let refresher: Arc<dyn ConnectorVendedS3CredentialLeaseRefresher> = match renewal {
-            IcebergVendedS3RenewalCapability::CredentialsEndpoint(scope) => {
-                Arc::new(IcebergRestVendedS3LeaseRefresher::new(
+            IcebergVendedS3RenewalCapability::CredentialsEndpoint(scope) => Arc::new(
+                IcebergRestVendedS3LeaseRefresher::new(
                     catalog,
                     self.resources.catalog_runtime().clone(),
                     scope,
-                ))
-            }
-            IcebergVendedS3RenewalCapability::LoadTableDelegation(scope) => {
-                Arc::new(IcebergRestLoadTableVendedS3LeaseRefresher::new(
+                )
+                .with_auth(auth),
+            ),
+            IcebergVendedS3RenewalCapability::LoadTableDelegation(scope) => Arc::new(
+                IcebergRestLoadTableVendedS3LeaseRefresher::new(
                     catalog,
                     self.resources.catalog_runtime().clone(),
                     table,
                     expected_table_uuid,
                     scope,
-                ))
-            }
+                )
+                .with_user(user),
+            ),
         };
         contribution
             .with_refresher(acquisition_owner, refresher)

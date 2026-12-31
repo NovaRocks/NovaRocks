@@ -238,6 +238,7 @@ impl ExecutionNodeAcquisitionPath {
 /// rebuilt it on every renewal would also repeat its OAuth2 token exchange,
 /// turning one storage refresh into two remote round trips.
 pub(crate) struct ExecutionNodeCredentialsEndpointRefresher {
+    scope: novarocks_connector_types::StorageCredentialScope,
     catalog_name: String,
     authorization: RestAuthorization,
     runtime: IcebergCatalogRuntime,
@@ -316,8 +317,10 @@ impl ExecutionNodeCredentialsEndpointRefresher {
         principal: IcebergRestAuthMaterial,
         runtime: IcebergCatalogRuntime,
         path: ExecutionNodeAcquisitionPath,
+        scope: novarocks_connector_types::StorageCredentialScope,
     ) -> Self {
         Self {
+            scope,
             catalog_name,
             authorization: RestAuthorization::Legacy {
                 non_secret_properties,
@@ -333,8 +336,10 @@ impl ExecutionNodeCredentialsEndpointRefresher {
         deployment: Arc<IcebergExecutionRestAuthority>,
         runtime: IcebergCatalogRuntime,
         path: ExecutionNodeAcquisitionPath,
+        scope: novarocks_connector_types::StorageCredentialScope,
     ) -> Self {
         Self {
+            scope,
             catalog_name: deployment.handle().catalog_name().as_str().to_owned(),
             authorization: RestAuthorization::Deployment(deployment),
             runtime,
@@ -487,17 +492,12 @@ impl ExecutionNodeCredentialsEndpointRefresher {
                 ));
             }
         }
-        if !delegation.is_present() {
+        if delegation.is_empty() {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::PermissionDenied,
                 "credential acquisition returned static access delegation",
             ));
         }
-        // No prefix-scope equality check here, unlike the coordinator's
-        // refresher. That check exists to keep one admitted attempt's authority
-        // from being widened mid-flight; this node holds one authority per
-        // scope and `IcebergAuthorityMaterialSource` already refuses a response
-        // that does not cover the exact scope it owns (CAD-1 D7).
         let seed = match parse_rest_delegation(delegation)? {
             IcebergAccessDelegation::Vended(seed) => seed,
             IcebergAccessDelegation::Static => {
@@ -507,10 +507,13 @@ impl ExecutionNodeCredentialsEndpointRefresher {
                 ));
             }
         };
-        let (entries, _) = seed
-            .into_vended_s3_credential_lease_contribution()?
-            .into_parts();
-        VendedS3CredentialLeaseRefresh::try_new(entries)
+        let endpoint = match &self.path {
+            ExecutionNodeAcquisitionPath::LoadTableDelegation { .. } => None,
+            ExecutionNodeAcquisitionPath::CredentialsEndpoint { routing, .. } => {
+                Some(routing.url())
+            }
+        };
+        seed.refresh(&self.scope, endpoint)
     }
 }
 
@@ -644,6 +647,10 @@ mod tests {
             principal,
             IcebergCatalogRuntime::new(runtime.handle().clone()),
             path,
+            novarocks_connector_types::StorageCredentialScope::try_from_prefix(
+                "s3://warehouse/sales/orders",
+            )
+            .unwrap(),
         )
     }
 
@@ -737,11 +744,19 @@ mod tests {
             generation.clone(),
             runtime.clone(),
             endpoint_path(&server),
+            novarocks_connector_types::StorageCredentialScope::try_from_prefix(
+                "s3://warehouse/sales/orders",
+            )
+            .unwrap(),
         );
         let load_table = ExecutionNodeCredentialsEndpointRefresher::for_deployment(
             generation,
             runtime,
             load_table_path(&server, TABLE_UUID),
+            novarocks_connector_types::StorageCredentialScope::try_from_prefix(
+                "s3://warehouse/sales/orders",
+            )
+            .unwrap(),
         );
 
         let first = endpoint.refresh_vended_s3_credentials(policy(1)).unwrap();
@@ -847,6 +862,10 @@ mod tests {
                     generation.clone(),
                     runtime.clone(),
                     path,
+                    novarocks_connector_types::StorageCredentialScope::try_from_prefix(
+                        "s3://warehouse/sales/orders",
+                    )
+                    .unwrap(),
                 );
                 let result = refresher.refresh_vended_s3_credentials(policy(3));
                 if allow {
@@ -904,6 +923,10 @@ mod tests {
                 generation.clone(),
                 runtime.clone(),
                 path,
+                novarocks_connector_types::StorageCredentialScope::try_from_prefix(
+                    "s3://warehouse/sales/orders",
+                )
+                .unwrap(),
             );
             let failure = match refresher.refresh_vended_s3_credentials(policy(3)) {
                 Err(error) => error,
@@ -941,6 +964,10 @@ mod tests {
             generation,
             IcebergCatalogRuntime::new(runtime.handle().clone()),
             endpoint_path(&server),
+            novarocks_connector_types::StorageCredentialScope::try_from_prefix(
+                "s3://warehouse/sales/orders",
+            )
+            .unwrap(),
         );
         assert_eq!(
             refresher
@@ -957,7 +984,7 @@ mod tests {
         assert_eq!(failure.kind(), ConnectorErrorKind::PermissionDenied);
         assert!(failure.to_string().contains("HTTP 419"));
         assert!(!failure.retryable_before_progress());
-        assert_eq!(server.count("POST", "/idp/token"), 1);
+        assert_eq!(server.count("POST", "/idp/token"), 0);
         assert_eq!(server.count("GET", "/credentials"), 2);
     }
 
@@ -1110,6 +1137,10 @@ mod tests {
             bearer(),
             IcebergCatalogRuntime::new(runtime.handle().clone()),
             unreachable,
+            novarocks_connector_types::StorageCredentialScope::try_from_prefix(
+                "s3://warehouse/sales/orders",
+            )
+            .unwrap(),
         );
         let Err(error) = refresher.refresh_vended_s3_credentials(policy(1)) else {
             panic!("an unreachable catalog yields no material");

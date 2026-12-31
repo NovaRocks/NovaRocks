@@ -106,6 +106,7 @@ impl fmt::Debug for BoundHeader {
 /// from. Immutable for the generation once established.
 #[derive(Clone)]
 pub(crate) struct SessionBinding {
+    pub(crate) file_defaults: HashMap<String, String>,
     pub(crate) policy: Option<super::auth::SessionPolicy>,
     uri: String,
     prefix: Option<String>,
@@ -209,6 +210,13 @@ impl SessionBinding {
         Ok(Self {
             policy: None,
             uri,
+            file_defaults: merged
+                .iter()
+                .filter(|(key, _)| {
+                    key.starts_with("s3.") || key.starts_with("client.refresh-credentials-")
+                })
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
             prefix: merged.get(PROP_PREFIX).cloned(),
             deployment_uri: false,
             deployment_prefix: false,
@@ -722,6 +730,7 @@ mod tests {
     #[test]
     fn resource_paths_preserve_prefix_and_encode_raw_identifiers_once() {
         let binding = SessionBinding {
+            file_defaults: Default::default(),
             policy: None,
             uri: "http://catalog:8181/api/".to_string(),
             prefix: Some("ws/main".to_string()),

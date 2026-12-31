@@ -35,7 +35,7 @@ use super::{
     CatalogCreateIntent, CatalogNamespaceName, CatalogTableName, CatalogTablePage, NovaRocksCatalog,
 };
 use crate::catalog_runtime::RestAccessDelegationMode;
-use crate::loaded_table::{IcebergAccessDelegation, IcebergLoadedTable, parse_rest_delegation};
+use crate::loaded_table::{IcebergAccessDelegation, IcebergLoadedTable};
 use crate::rest_protocol::boundary::sanitize_upstream_error;
 use crate::rest_protocol::endpoints::RestEndpoints;
 use crate::rest_protocol::evidence::{AttributionExpectation, ExpectedSnapshot};
@@ -450,7 +450,8 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
                 crate::loaded_table::IcebergLoadedTableMaterialization::DeferredRest(Box::new(
                     frozen,
                 )),
-                parse_rest_delegation(delegation)
+                self.endpoints
+                    .parse_table_delegation(delegation)
                     .map_err(|_| invalid("REST staged delegation could not be decoded"))?,
             ),
         };
@@ -615,6 +616,16 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             );
         }
         if request.stage_create && self.endpoints.is_vended() {
+            // The worker cannot load an unpublished table in the reader's session.
+            // A standalone GET has no way to reproduce that session here.
+            if self.endpoints.uses_user_session() && !self.endpoints.owner().is_anonymous() {
+                return Err(super::publication_send::PreparationFailure(
+                    novarocks_connector_api::connector::ConnectorMutationFailure::new(
+                        novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
+                        "Staged REST writes cannot acquire USER storage credentials on a worker",
+                    ),
+                ));
+            }
             let binding = self.endpoints.established_binding().ok_or_else(|| {
                 ConnectorError::new(
                     ConnectorErrorKind::Internal,
@@ -1111,7 +1122,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
                 ))
             }
             RestAccessDelegationMode::Vended => {
-                let access_delegation = parse_rest_delegation(delegation)?;
+                let access_delegation = self.endpoints.parse_table_delegation(delegation)?;
                 Ok(IcebergLoadedTable::deferred_rest(frozen, access_delegation))
             }
         }
@@ -1157,7 +1168,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             }
             RestAccessDelegationMode::Vended => Ok(IcebergLoadedTable::deferred_rest(
                 frozen,
-                parse_rest_delegation(delegation)?,
+                self.endpoints.parse_table_delegation(delegation)?,
             )),
         }
     }

@@ -4,7 +4,7 @@ use crate::catalog::ResolvedAnalyzerTable;
 use crate::compiler::{
     CatalogLookupTarget, CatalogRelationFact, CatalogRelationNeed, ConnectorReadFact,
     ConnectorReadNeed, OptimizerWorkerCount, RelationPolicyFacts, RootDistributionRequirement,
-    ScanFilterDecision, SelectedPolicy, SqlCompileControl, SqlCompileError,
+    ScanFilterDecision, SelectedPolicy, SqlAnalyzedQuery, SqlCompileControl, SqlCompileError,
     SqlDmlCatalogPreparation, SqlInsertPolicy, SqlOptimizeRequest, SqlSessionContext,
     SqlStatementInput, SqlWriteAssignmentSite, SqlWriteAssignments, test_query,
 };
@@ -69,7 +69,10 @@ fn fact(
     CatalogRelationFact::resolved(need, table).unwrap()
 }
 
-fn prepare(sql: &str, filter: Option<&str>) -> (InsertIo, Box<[ConnectorReadNeed]>) {
+fn analyze(
+    sql: &str,
+    filter: Option<&str>,
+) -> (SqlAnalyzedQuery, DmlStatisticsSnapshot, SqlSessionContext) {
     let control = SqlCompileControl::unbounded();
     let session = SqlSessionContext {
         current_catalog: Some("lakehouse".into()),
@@ -133,13 +136,21 @@ fn prepare(sql: &str, filter: Option<&str>) -> (InsertIo, Box<[ConnectorReadNeed
             crate::constant::test_constant_policy(),
         )
         .unwrap();
-    let statistics = DmlStatisticsSnapshot::from_evidence(evidence);
+    (
+        analyzed,
+        DmlStatisticsSnapshot::from_evidence(evidence),
+        session,
+    )
+}
+
+fn prepare(sql: &str, filter: Option<&str>) -> (InsertIo, Box<[ConnectorReadNeed]>) {
+    let (analyzed, statistics, session) = analyze(sql, filter);
     begin_insert_io(
         SqlOptimizeRequest::new(
             analyzed,
             &statistics,
             OptimizerWorkerCount::UNKNOWN,
-            control,
+            SqlCompileControl::unbounded(),
         ),
         &session.optimizer_settings,
         PipelineDopRequest {
@@ -166,6 +177,23 @@ fn negotiate(needs: &[ConnectorReadNeed]) -> Vec<ConnectorReadFact> {
             ConnectorReadFact::negotiated(need, contract).unwrap()
         })
         .collect()
+}
+
+#[test]
+fn a_policy_on_the_insert_target_alone_marks_the_optimized_statement() {
+    for (filter, expected) in [(None, false), (Some("id < 19"), true)] {
+        let (analyzed, statistics, _) = analyze("SELECT id FROM orders", filter);
+        let optimized = crate::compiler::SqlCompiler::optimize(SqlOptimizeRequest::new(
+            analyzed,
+            &statistics,
+            OptimizerWorkerCount::UNKNOWN,
+            SqlCompileControl::unbounded(),
+        ))
+        .unwrap()
+        .into_optimized_output()
+        .unwrap();
+        assert_eq!(optimized.policy_applied, expected);
+    }
 }
 
 #[test]
