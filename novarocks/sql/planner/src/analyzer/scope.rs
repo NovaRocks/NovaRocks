@@ -498,20 +498,22 @@ impl AnalyzerScope {
         let resolved = self
             .resolve_value_type(qualifier, name)
             .map_err(|message| AnalyzeError::unknown_column(message, span))?;
-        self.record_reference(resolved.0, span);
+        self.record_reference(resolved.0, span, span);
         Ok(resolved)
     }
 
-    fn record_reference(&self, id: ColumnId, span: Span) {
+    fn record_reference(&self, id: ColumnId, reference_span: Span, column_span: Span) {
         if self.level(id) == 1
             && self
                 .first_parent_read
                 .get()
-                .is_none_or(|first| span.start() < first.start())
+                .is_none_or(|first| reference_span.start() < first.start())
         {
-            self.first_parent_read.set(Some(span));
+            self.first_parent_read.set(Some(reference_span));
         }
-        self.factory.borrow_mut().access.reference(id, span);
+        // A generated MERGE target column can carry a user-authored
+        // qualifier. Only the column token identifies the access origin.
+        self.factory.borrow_mut().access.reference(id, column_span);
     }
 
     pub(super) fn has_fields(&self) -> bool {
@@ -559,7 +561,7 @@ impl AnalyzerScope {
                         span,
                     ));
                 }
-                self.record_reference(binding.0, span);
+                self.record_reference(binding.0, span, parts[index].span);
                 (index, key.0.last().cloned(), key.1, binding.clone())
             } else if let Some(parameter) = self.lambda_parameter(&first.value) {
                 return Ok((0, parameter));
