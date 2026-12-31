@@ -36,6 +36,11 @@ pub enum ConnectorScanAdmission {
 pub enum ConnectorReadRelationVersion {
     Current,
     SnapshotId(i64),
+    /// Rows of one snapshot, read through one schema the metadata retains.
+    SnapshotInSchema {
+        snapshot_id: i64,
+        schema_id: i32,
+    },
     Reference,
 }
 
@@ -46,6 +51,9 @@ impl TryFrom<ConnectorReadRelationVersion> for crate::ConnectorReadMetadataVersi
         match value {
             ConnectorReadRelationVersion::Current => Ok(Self::Current),
             ConnectorReadRelationVersion::SnapshotId(id) => Self::try_new(Self::SnapshotId(id)),
+            ConnectorReadRelationVersion::SnapshotInSchema { .. } => Err(invalid(
+                "connector metadata request cannot select a table schema",
+            )),
             ConnectorReadRelationVersion::Reference => Err(invalid(
                 "connector metadata request cannot preserve a reference without its name",
             )),

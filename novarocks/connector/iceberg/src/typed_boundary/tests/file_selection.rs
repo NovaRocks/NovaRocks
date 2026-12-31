@@ -97,6 +97,48 @@ fn ordinary_table_selects_files_in_one_manifest_before_range_expansion() {
     source.close().unwrap();
 }
 
+/// ANALYZE fixes a snapshot and a schema when it selects columns. The table is
+/// loaded again before the scan opens, possibly with more columns by then.
+#[test]
+fn a_snapshot_read_in_a_schema_ignores_later_schema_changes() {
+    use crate::fixtures::statistics::{linear, schema, table_metadata};
+    let columns = [
+        (1, "id", PrimitiveType::Int),
+        (2, "added", PrimitiveType::Int),
+        (3, "later", PrimitiveType::Int),
+    ];
+    let evolved = |changes: usize| {
+        let schemas = (0..=changes)
+            .map(|last| schema(&columns[..=last]))
+            .collect::<Vec<_>>();
+        table_metadata("file:///schema-pin", &schemas, &linear(1), Vec::new())
+    };
+    let name = SchemaTableName::try_new("db", "t").unwrap();
+    let read = |metadata: &TableMetadata, version| {
+        let handle = table_handle_for_version(&name, metadata, version, None).unwrap();
+        assert_eq!(handle.snapshot_id(), Some(1));
+        let schema = handle.parse_table_schema().unwrap();
+        let fields = schema.as_struct().fields().iter();
+        fields.map(|field| field.id).collect::<Vec<_>>()
+    };
+    let selected = ConnectorReadRelationVersion::SnapshotInSchema {
+        snapshot_id: 1,
+        schema_id: 1,
+    };
+    for changes in [1, 2] {
+        let metadata = evolved(changes);
+        assert_eq!(read(&metadata, selected), [1, 2]);
+        let time_travel = ConnectorReadRelationVersion::SnapshotId(1);
+        assert_eq!(read(&metadata, time_travel), [1]);
+    }
+    assert_eq!(
+        read(&evolved(2), ConnectorReadRelationVersion::Current),
+        [1, 2, 3]
+    );
+    let missing = table_handle_for_version(&name, &evolved(0), selected, None).unwrap_err();
+    assert_eq!(missing.kind(), ConnectorErrorKind::NotFound);
+}
+
 mod mv_target_selection {
     use super::*;
     use bytes::Bytes;

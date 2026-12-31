@@ -3981,7 +3981,8 @@ fn pin_snapshot(
             }
             Ok(metadata.current_snapshot_id())
         }
-        ConnectorReadRelationVersion::SnapshotId(snapshot_id) => {
+        ConnectorReadRelationVersion::SnapshotId(snapshot_id)
+        | ConnectorReadRelationVersion::SnapshotInSchema { snapshot_id, .. } => {
             if reference.is_some() {
                 return Err(invalid(
                     "iceberg snapshot-id read must not also name a reference",
@@ -4039,6 +4040,12 @@ fn table_handle_for_version(
         // make metadata-only add/rename evolution readable without a new
         // snapshot.
         ConnectorReadRelationVersion::Current => metadata.current_schema().clone(),
+        // The schema the statement resolved, which a later schema change does
+        // not move. Metadata retains every schema the table ever had.
+        ConnectorReadRelationVersion::SnapshotInSchema { schema_id, .. } => metadata
+            .schema_by_id(schema_id)
+            .cloned()
+            .ok_or_else(|| not_found(format!("iceberg schema {schema_id} does not exist")))?,
         ConnectorReadRelationVersion::SnapshotId(_) | ConnectorReadRelationVersion::Reference => {
             projection_schema_for_pinned_snapshot(
                 metadata,
