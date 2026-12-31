@@ -63,11 +63,15 @@ impl Scenario for RestHandoff {
         let rules = root.join("handoff.json");
         std::fs::write(
             &rules,
-            serde_json::to_vec(&serde_json::json!({"tables":[
-                {"user":"registration_reader","catalog":"lake","privileges":["SELECT"]},
-                {"user":"registration_writer","catalog":"lake","privileges":["SELECT","INSERT"]},
-                {"privileges":["SELECT","GRANT_SELECT","INSERT","DELETE","UPDATE","OWNERSHIP"]}
-            ]}))?,
+            serde_json::to_vec(&serde_json::json!({
+                "system_information":[{"user":"novarocks-test","allow":["read"]}],
+                "procedures":[{"catalog":"lake","schema":"system","privileges":["EXECUTE"]}],
+                "tables":[
+                    {"user":"registration_reader","catalog":"lake","privileges":["SELECT"]},
+                    {"user":"registration_writer","catalog":"lake","privileges":["SELECT","INSERT"]},
+                    {"privileges":["SELECT","GRANT_SELECT","INSERT","DELETE","UPDATE","OWNERSHIP"]}
+                ]
+            }))?,
         )?;
         let properties = root.join("handoff.properties");
         std::fs::write(
