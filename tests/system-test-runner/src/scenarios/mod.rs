@@ -34,6 +34,7 @@ mod glue_native_publication;
 mod hive_hms;
 mod hive_hms_failover;
 mod hive_hms_protocol;
+mod hive_storage_roles;
 mod iceberg_cache_affinity;
 mod iceberg_complex_defaults;
 mod iceberg_delete_applicability;
@@ -187,6 +188,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<aws_hms::AwsHmsRead>::default());
     scenarios.push(Box::<hive_hms_failover::HiveHmsFailover>::default());
     scenarios.push(Box::<hive_hms_protocol::HiveHmsProtocol>::default());
+    scenarios.push(Box::new(hive_storage_roles::HiveStorageRoles));
     scenarios.push(Box::<aws_storage::AwsStorageIdentity>::default());
     scenarios.push(Box::<glue_native_lifecycle::GlueNativeLifecycle>::default());
     scenarios.push(Box::<glue_native_handoff::GlueNativeHandoff>::default());
