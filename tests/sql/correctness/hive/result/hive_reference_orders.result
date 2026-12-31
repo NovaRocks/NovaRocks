@@ -1,0 +1,57 @@
+-- query 1
+-- types	bigint	varchar
+amount	note
+3	NULL
+3	NULL
+8	"NULL"
+
+-- query 2
+-- types	date	bigint	bigint
+ds	user_id	amount
+2025-12-31	1	7
+2026-01-01	1	10
+2026-01-01	2	25
+
+-- query 3
+-- types	date	bigint
+ds	total
+2026-01-01	35
+
+-- query 4
+-- types	bigint
+total
+7
+
+-- query 5
+-- types	bigint
+total
+42
+
+-- query 6
+-- types	bigint	varchar
+amount	note
+30	named
+80	NULL
+
+-- query 7
+-- types	date	bigint	bigint
+ds	user_id	amount
+2025-12-31	1	70
+2026-01-01	1	100
+2026-01-01	2	250
+2026-01-01	3	50
+
+-- query 8
+-- types	date	bigint
+ds	total
+2026-01-01	400
+
+-- query 9
+-- types	bigint
+total
+70
+
+-- query 10
+-- types	bigint
+total
+470
