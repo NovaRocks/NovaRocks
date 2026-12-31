@@ -753,6 +753,7 @@ Iceberg insert, update, merge, and write-side value adaptation
 - `system-scenario:connector/distributed-writer-row-level` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 - `system-scenario:connector/distributed-writer-row-level-small-slots` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 - `system-scenario:connector/iceberg-complex-defaults` · [definition](../system-test-runner/src/scenarios/iceberg_complex_defaults.rs)
+- `system-scenario:connector/rest-table-handoff` · [definition](../system-test-runner/src/scenarios/rest_handoff.rs)
 - `system-scenario:oauth/table-storage-credentials` · [definition](../system-test-runner/src/scenarios/oauth/table_storage.rs)
 
 ### `iceberg.interop`
