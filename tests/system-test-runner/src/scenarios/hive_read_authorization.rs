@@ -138,6 +138,7 @@ impl Scenario for Authorization {
             &system,
             serde_json::to_vec(&json!({
                 "system_information":[{"allow":["read"]}],
+                "schemas":[],
                 "tables":[
                     {"user":"empty","catalog":"warehouse","table":"items","privileges":["SELECT"],"filter":"user_id = 1"},
                     {"user":"filtered","catalog":"warehouse","table":"items","privileges":["SELECT"],"filter":"amount > 0"},

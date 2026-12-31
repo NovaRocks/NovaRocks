@@ -27,6 +27,18 @@ S3 = {"s3.region": "us-east-1"}
 
 
 def profiles():
+    for role in ("coordinator", "worker"):
+        yield {
+            "id": f"hive-{role}-file",
+            "domain": "catalog",
+            "role": role,
+            "selectors": {
+                "connector.name": "hive",
+                "fs.s3.enabled": "false",
+                "hive.security": "FILE",
+            },
+            "properties": {**HMS, "security.config-file": "/etc/hosts"},
+        }
     for role, s3, named in product(("coordinator", "worker"), (False, True), (False, True)):
         yield {
             "id": f"hive-{role}-{'s3' if s3 else 'plain'}-{'named' if named else 'default'}",
@@ -64,6 +76,9 @@ def declarations():
     binding(hive + "SortingFileWriterConfig", HIVE_ROOT + "HiveModule", prefix="hive")
     binding(hive + "crypto.ParquetEncryptionConfig", HIVE_ROOT + "crypto/ParquetEncryptionModule", build=True)
     binding(hive + "security.SecurityConfig", HIVE_ROOT + "security/HiveSecurityModule", build=True)
+    binding("io.trino.plugin.base.security.FileBasedAccessControlConfig",
+            "lib/trino-plugin-toolkit/src/main/java/io/trino/plugin/base/security/FileBasedAccessControlModule",
+            scope="file")
     metastore = HIVE_ROOT + "metastore/"
     binding(hive + "metastore.MetastoreTypeConfig", metastore + "HiveMetastoreModule", build=True)
     for config in ("CachingHiveMetastoreConfig", "ImpersonationCachingConfig"):
@@ -84,6 +99,7 @@ def declarations():
         "registered_bindings": bindings,
         "scopes": {
             "catalog": {"domain": "catalog"},
+            "file": {"domain": "catalog", "selectors": {"hive.security": "FILE"}},
             "s3": {"domain": "catalog", "selectors": {"fs.s3.enabled": "true"}},
         },
         "defaults": {
@@ -108,6 +124,10 @@ def checks(sessions, keys):
     for key in (*HMS, *NAMED, *S3, "hive.parquet.use-column-names"):
         if not by_key.get(key, {}).get("profiles"):
             raise ValueError(f"No Hive registration for {key}")
+    file_profiles = {profile["id"] for profile in profiles() if profile["selectors"].get("hive.security") == "FILE"}
+    for name in ("security.config-file", "security.json-pointer", "security.refresh-period"):
+        if set(by_key[name]["profiles"]) != file_profiles:
+            raise ValueError(f"Unexpected Hive file access scope for {name}")
     expected_s3 = {profile["id"] for profile in profiles() if profile["selectors"]["fs.s3.enabled"] == "true"}
     if set(by_key["s3.region"]["profiles"]) != expected_s3:
         raise ValueError("Unexpected S3 region scope")
