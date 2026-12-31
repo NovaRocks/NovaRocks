@@ -659,3 +659,41 @@ fn saved_view_sidecar_refuses_a_wrong_scope_and_a_conflicting_observation() {
         matches!(error, SqlCompileError::InvalidRequest(message) if message.contains("catalog qualification changed during one statement"))
     );
 }
+
+#[test]
+fn possible_redirection_keeps_the_quoted_name_until_the_metadata_fact_arrives() {
+    let CatalogQualification::Ready { binding, .. } = ready("iceberg", "lake", 7) else {
+        unreachable!()
+    };
+    for (catalog, sql) in [
+        (
+            "shop",
+            r#"SELECT snapshot_id FROM shop.sales."orders$snapshots""#,
+        ),
+        (
+            "caller",
+            r#"SELECT snapshot_id FROM sales."orders$snapshots""#,
+        ),
+        ("caller", r#"SELECT snapshot_id FROM "orders$snapshots""#),
+    ] {
+        let mut qualifications = observations(catalog, ready("hive", catalog, 1));
+        qualifications.defer_metadata(instance(catalog));
+        let mut state = state(query(sql), qualifications).unwrap();
+        let need = only_need(&state);
+        assert_eq!(need.relation().table, "orders$snapshots");
+        assert!(matches!(need.target(), CatalogLookupTarget::Table { .. }));
+        let selected = need.at_catalog(&binding, "iceberg").unwrap();
+        let fact = snapshots_fact(&selected);
+        state
+            .accept_facts(vec![fact].into(), &SqlCompileControl::unbounded())
+            .unwrap();
+        let catalog = state.completed_catalog().unwrap();
+        let (analyzed, _, _) =
+            crate::analyzer::analyze(sql_catalog![Identity], state.query(), &catalog, "caller_db")
+                .unwrap();
+        assert_eq!(
+            analyzed.output_columns[0].value_type,
+            FunctionValueType::new(DataType::Int64, true)
+        );
+    }
+}

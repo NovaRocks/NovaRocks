@@ -1223,7 +1223,13 @@ impl<'a> CatalogNeedCollector<'a> {
                 )),
             );
         }
-        let relation = match self.resolve_name_parts(view.parts()) {
+        let deferred = self.qualifications.and_then(|catalogs| {
+            catalogs.deferred_name(name, self.current_catalog, self.current_database)
+        });
+        let relation = match deferred
+            .map(Ok)
+            .unwrap_or_else(|| self.resolve_name_parts(view.parts()))
+        {
             Ok(relation) => relation,
             Err(SqlCompileError::Compilation(_)) if self.defer_semantic_refusals => {
                 return self.collect_table_decorations(version, scope);
@@ -1759,31 +1765,22 @@ impl FactBackedCatalog {
         ) else {
             // Deferred names were collected as whole table names. A literal
             // dollar sign in an ordinary HMS name never grants metadata access.
-            let (authored, prefix) = name.parts.split_last()?;
-            if !authored.quoted {
-                return None;
-            }
-            let (_, suffix) = authored.value.rsplit_once('$')?;
-            let kind = SqlMetadataTableKind::parse(suffix).ok()?;
-            let (catalog, schema) = match prefix {
-                [] => (catalog, database),
-                [schema] => (catalog, schema.value.as_str()),
-                [catalog, schema] => (Some(catalog.value.as_str()), schema.value.as_str()),
-                _ => return None,
-            };
-            let CatalogEntry::Resolved(table) = self
-                .entry_selected_in_context(
-                    catalog,
-                    schema,
-                    &authored.value,
-                    CatalogLookupTarget::Table {
-                        mode: self.lookup_mode,
-                    },
-                    None,
-                    subject,
-                )
-                .ok()?
-            else {
+            let relation = self.qualifications.deferred_name(
+                name,
+                catalog.or(self.current_catalog.as_deref()),
+                database,
+            )?;
+            let kind = SqlMetadataTableKind::parse(relation.table.split_once('$')?.1).ok()?;
+            let mut key = CatalogFactKey::new(
+                relation,
+                CatalogLookupTarget::Table {
+                    mode: self.lookup_mode,
+                },
+            );
+            key.subject = self.lookup_subject(subject);
+            key.definition_context = subject.is_some() || !self.root_local_view_shadow;
+            key.local_view_shadow = !key.definition_context && name.parts.len() < 3;
+            let CatalogEntry::Resolved(table) = self.entries.get(&key)? else {
                 return None;
             };
             let ScanSource::Sql(source) = &table.planner.source;

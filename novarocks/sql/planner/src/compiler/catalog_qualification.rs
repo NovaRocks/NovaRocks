@@ -96,6 +96,30 @@ impl CatalogQualifications {
         self.entries.iter()
     }
 
+    /// Only the quoted form in a catalog that can redirect may bypass
+    /// ordinary identifier grammar. Preserve the suffix in the lookup key.
+    pub(super) fn deferred_name(
+        &self,
+        name: &ObjectName,
+        catalog: Option<&str>,
+        database: &str,
+    ) -> Option<TableIdentity> {
+        let (namespace, instance, authored) = quoted_catalog(name, catalog, database)?;
+        if !self.deferred.contains(&instance) {
+            return None;
+        }
+        let (base, suffix) = authored.value.split_once('$')?;
+        let table = normalize_identifier(base).ok()?;
+        if !table.eq_ignore_ascii_case(base) || MetadataTableKind::parse(suffix).is_err() {
+            return None;
+        }
+        Some(TableIdentity::new(
+            &namespace.catalog,
+            &namespace.namespace,
+            &authored.value.to_ascii_lowercase(),
+        ))
+    }
+
     /// The caller owns complete-name CTE precedence.
     pub(super) fn classify<'a>(
         &self,
