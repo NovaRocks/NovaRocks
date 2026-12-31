@@ -29,6 +29,12 @@ pub(crate) use novarocks_connector_api::connector::CredentialSessionPolicy as Se
 
 impl RestAuthOwner {
     pub(crate) fn client_parameters(&self, merged: &mut HashMap<String, Option<String>>) {
+        if let Some(access) = &self.access {
+            merged.insert(
+                "rest.client.max-retries".to_owned(),
+                Some(access.client.max_retries.to_string()),
+            );
+        }
         let Some(access) = &self.access else { return };
         merged.insert(
             TIMEOUT.to_owned(),
@@ -76,6 +82,23 @@ impl RestAuthOwner {
     }
 
     pub(crate) fn establish_policy(
+        &self,
+        merged: &HashMap<String, String>,
+        uri: &str,
+    ) -> Result<(), BindingFailure> {
+        let retries = merged
+            .get("rest.client.max-retries")
+            .map_or("5", String::as_str)
+            .parse::<i32>()
+            .ok()
+            .filter(|v| *v > 0)
+            .ok_or(BindingFailure::InvalidServerConfig)?;
+        self.establish_credentials(merged, uri)?;
+        self.effective_retries.get_or_init(|| retries as u32);
+        Ok(())
+    }
+
+    fn establish_credentials(
         &self,
         merged: &HashMap<String, String>,
         uri: &str,

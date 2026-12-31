@@ -86,7 +86,7 @@ impl IcebergExecutionRestAuthority {
             uri.clone(),
         )]))
         .map_err(invalid)?;
-        let http = RestHttpClient::new()
+        let http = RestHttpClient::configured(access.client)
             .map_err(|error| ConnectorError::new(ConnectorErrorKind::Internal, error))?;
         let owner =
             RestAuthOwner::for_deployment(access, persistent, http, None).map_err(invalid)?;

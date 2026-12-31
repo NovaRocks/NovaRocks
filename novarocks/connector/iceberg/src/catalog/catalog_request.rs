@@ -506,7 +506,11 @@ impl CatalogPublicationRequest {
                 (
                     CatalogOperation::DropTable,
                     table.into(),
-                    MutationRoute::DropTable(ident),
+                    if purge {
+                        MutationRoute::PurgeTable(ident)
+                    } else {
+                        MutationRoute::DropTable(ident)
+                    },
                     AttributionExpectation::drop_table(),
                     Vec::new(),
                 )

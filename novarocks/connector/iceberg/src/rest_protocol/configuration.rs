@@ -168,11 +168,11 @@ pub(crate) async fn establish_in(
         .await
         .map_err(BindingStepError::from)?;
     let (stage, body) = owner
-        .http()
-        .send_once(
-            Ok(RestRequest::new(Method::GET, url.to_string(), headers)),
+        .send_catalog(
+            RestRequest::new(Method::GET, url.to_string(), headers),
             &[200],
             context,
+            None,
         )
         .await
         .map_err(|original| {

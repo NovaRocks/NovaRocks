@@ -281,6 +281,7 @@ enum Credential {
 
 /// The auth owner of one role.
 pub(crate) struct RestAuthOwner {
+    effective_retries: std::sync::OnceLock<u32>,
     credential: Credential,
     access: Option<IcebergRestDeploymentAccess>,
     effective: std::sync::OnceLock<(SessionPolicy, Arc<PersistentRestConfig>)>,
@@ -359,6 +360,7 @@ impl RestAuthOwner {
         Ok(Arc::new(Self {
             credential,
             access: Some(access.clone()),
+            effective_retries: Default::default(),
             effective: Default::default(),
             persistent: Arc::new(persistent),
             http,
@@ -404,6 +406,7 @@ impl RestAuthOwner {
         Ok(Self {
             credential,
             access: None,
+            effective_retries: Default::default(),
             effective: Default::default(),
             persistent: Arc::new(persistent),
             http,
@@ -421,6 +424,15 @@ impl RestAuthOwner {
         matches!(self.credential, Credential::Anonymous)
     }
 
+    pub(crate) fn client_settings(&self) -> crate::catalog_config::RestClientSettings {
+        self.access.as_ref().map(|a| a.client).unwrap_or_default()
+    }
+    pub(crate) fn max_retries(&self) -> u32 {
+        self.effective_retries
+            .get()
+            .copied()
+            .unwrap_or_else(|| self.client_settings().max_retries)
+    }
     pub(crate) fn http(&self) -> &RestHttpClient {
         &self.http
     }

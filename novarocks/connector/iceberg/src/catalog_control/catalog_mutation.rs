@@ -173,6 +173,7 @@ impl ConnectorCatalogMutation for IcebergMetadata {
         validate_request(self, request)?;
         use ConnectorCatalogMutationOperation as Operation;
         match &request.operation {
+            Operation::UnregisterTable { .. } if is_rest(self) => {}
             Operation::RenameTable { .. }
             | Operation::RegisterTable { .. }
             | Operation::UnregisterTable { .. }
@@ -1369,20 +1370,14 @@ fn execute_create_table(
     }
 }
 
-/// Drop a table from the catalog, and hand its objects to collection only if
-/// the drop is proven committed.
-///
-/// The `data_disposition` argument used to be ignored outright, so `Purge` and
-/// `Retain` were indistinguishable and neither reclaimed anything. It is now
-/// what decides whether the dropped table's objects become eligible for
-/// collection at all.
-///
-/// The ordering is the point. Exact object identity is captured before the
-/// catalog request, because it is unreadable afterwards; the drop then returns
-/// a three-state outcome; and only `KnownCommitted` produces the witness that
-/// a cleanup request needs. A drop whose response was lost enqueues nothing and
-/// deletes nothing — those objects leak, and identity-aware collection reclaims
-/// them later by re-proving they are dead.
+fn is_rest(connector: &IcebergMetadata) -> bool {
+    connector.runtime().control_state().configuration().kind
+        == crate::catalog_config::IcebergCatalogKind::Rest
+}
+
+/// Capture the original table before deleting the name. REST delegates
+/// purge to the service. Only a confirmed catalog change on a backend
+/// with client-owned cleanup can enqueue the captured files.
 fn execute_drop_table(
     connector: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
@@ -1538,6 +1533,7 @@ fn execute_drop_table(
             .control_state()
             .invalidate_table_cache(&table.namespace, &table.table);
         if *data_disposition == ConnectorDropTableDataDisposition::Purge
+            && !is_rest(connector)
             && let Some(cleanup) = witness.as_ref().and_then(|witness| {
                 crate::catalog_control::drop_cleanup::PostCommitCleanupRequest::from_journal_drop(
                     canonical, &captured, witness,
@@ -5061,7 +5057,11 @@ mod tests {
         ] {
             let server = TestServer::start(
                 Script::new()
-                    .on("GET", "/v1/config", Reply::config(&[], &[], None))
+                    .on(
+                        "GET",
+                        "/v1/config",
+                        Reply::config(&[], &[("rest.client.max-retries", "1")], None),
+                    )
                     .on(
                         "GET",
                         "/v1/namespaces/db",
@@ -6650,14 +6650,13 @@ mod tests {
     }
 
     #[test]
-    fn drop_journal_only_hands_captured_identity_to_purge_after_applied() {
+    fn rest_drop_delegates_purge_and_never_schedules_local_cleanup() {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
         for purge in [false, true] {
             for code in [200, 204, 409, 401, 403, 419, 404, 408, 429, 503] {
                 let metadata = test_metadata(HashMap::new());
-                let uuid = metadata.uuid().to_string();
                 let server = TestServer::start(Script::new()
-                .on("GET", "/v1/config", Reply::config(&[], &[], None))
+                .on("GET", "/v1/config", Reply::config(&[], &[("rest.client.max-retries","1")], None))
                 .on("GET", "/v1/namespaces/atomic/tables/events", Reply::json(200, &serde_json::json!({"metadata-location":"memory://warehouse/managed/mv/metadata/old.json", "metadata":metadata})))
                 .on("DELETE", "/v1/namespaces/atomic/tables/events", Reply::status(code)));
                 let (_executor, connector) = variant_definition_connector(&server.url());
@@ -6673,12 +6672,13 @@ mod tests {
                         },
                     ) => (),
                     (
-                        409 | 401 | 403 | 419,
+                        409 | 401 | 403 | 419 | 429,
                         ExternalMutationOutcome::KnownUncommitted { failure, .. },
                     ) => assert_eq!(
                         failure.kind(),
                         match code {
                             409 => ConnectorMutationFailureKind::Conflict,
+                            429 => ConnectorMutationFailureKind::ResourceExhausted,
                             401 | 419 => ConnectorMutationFailureKind::Unauthenticated,
                             _ => ConnectorMutationFailureKind::PermissionDenied,
                         }
@@ -6696,29 +6696,18 @@ mod tests {
                     }
                     (_, other) => panic!("unexpected drop {code}: {other:?}"),
                 }
-                assert_eq!(
-                    server
-                        .requests_to("DELETE", "/v1/namespaces/atomic/tables/events")
-                        .len(),
-                    1
-                );
-                let captured = connector.runtime().drop_cleanup().take_eligible(i64::MAX);
-                assert_eq!(
-                    captured.len(),
-                    usize::from(purge && matches!(code, 200 | 204))
-                );
-                if let Some(captured) = captured.first() {
-                    assert_eq!(captured.table_uuid.as_ref(), uuid);
-                    assert_eq!(
-                        captured.table_location.as_ref(),
-                        "memory://warehouse/managed/mv"
-                    );
-                    assert_eq!(
-                        captured.metadata_location.as_deref(),
-                        Some("memory://warehouse/managed/mv/metadata/old.json")
-                    );
-                    assert!(captured.created_at_ms > 0);
+                let deletes = server.requests_to("DELETE", "/v1/namespaces/atomic/tables/events");
+                assert_eq!(deletes.len(), if code == 429 { 2 } else { 1 });
+                for request in deletes {
+                    assert_eq!(request.query(), purge.then_some("purgeRequested=true"));
                 }
+                assert!(
+                    connector
+                        .runtime()
+                        .drop_cleanup()
+                        .take_eligible(i64::MAX)
+                        .is_empty()
+                );
             }
         }
     }
@@ -6909,7 +6898,11 @@ mod tests {
             let write = current.clone();
             let server = TestServer::start(
                 Script::new()
-                    .on("GET", "/v1/config", Reply::config(&[], &[], None))
+                    .on(
+                        "GET",
+                        "/v1/config",
+                        Reply::config(&[], &[("rest.client.max-retries", "1")], None),
+                    )
                     .on_fn("GET", PATH, move |_, _| {
                         let current = read.lock().unwrap();
                         if let Some(after) = current.as_ref() {
@@ -7052,7 +7045,12 @@ mod tests {
                         })
                         .unwrap();
                     assert_original_unknown(outcome, &original);
-                    assert_eq!(server.count("GET", PATH), reads + 1, "{kind}/{observed}");
+                    let attempts = if observed == "failure" { 2 } else { 1 };
+                    assert_eq!(
+                        server.count("GET", PATH),
+                        reads + attempts,
+                        "{kind}/{observed}"
+                    );
                     assert_eq!(server.count("POST", PATH), 1, "{kind}/{observed}");
                     assert_eq!(journal.entry_descriptor(entry).unwrap(), descriptor);
                     assert_original_unknown(journal.catalog_entry_outcome(entry), &original);
@@ -11390,7 +11388,7 @@ mod tests {
     }
 
     #[test]
-    fn async_rest_drop_uses_one_send_and_only_applied_authorizes_purge() {
+    fn async_rest_drop_requests_purge_once_without_local_cleanup() {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
         use novarocks_connector_api::connector::ConnectorCatalogMutationReceiving;
         for code in [204, 503] {
@@ -11446,9 +11444,17 @@ mod tests {
             drop(observed);
             assert!(!receiving.foreign_exit_unproven());
             assert_eq!(server.requests_to("DELETE", path).len(), 1);
-            assert_eq!(server.requests_to("DELETE", path)[0].target, path);
-            let requests = connector.runtime().drop_cleanup().take_eligible(i64::MAX);
-            assert_eq!(requests.len(), usize::from(code == 204));
+            assert_eq!(
+                server.requests_to("DELETE", path)[0].target,
+                format!("{path}?purgeRequested=true")
+            );
+            assert!(
+                connector
+                    .runtime()
+                    .drop_cleanup()
+                    .take_eligible(i64::MAX)
+                    .is_empty()
+            );
         }
     }
 

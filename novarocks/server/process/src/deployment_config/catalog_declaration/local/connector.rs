@@ -78,6 +78,9 @@ impl IcebergRoleInputs {
         })
         .map_err(|error| self.connector_error(error.property_key(), error))?;
         self.apply_settings(&mut prepared.catalog)?;
+        prepared
+            .configure_client(|key| self.value(key))
+            .map_err(|(key, reason)| self.connector_error(key, reason))?;
         Ok(Some(prepared))
     }
 

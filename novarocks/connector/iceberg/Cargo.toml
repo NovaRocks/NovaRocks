@@ -54,6 +54,7 @@ crc32fast = "1"
 flate2.workspace = true
 futures.workspace = true
 hashbrown.workspace = true
+httpdate.workspace = true
 ordered-float = "4"
 parquet = { workspace = true, features = ["arrow", "arrow_canonical_extension_types", "variant_experimental"] }
 prost.workspace = true

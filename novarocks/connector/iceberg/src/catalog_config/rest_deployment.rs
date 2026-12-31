@@ -188,6 +188,7 @@ pub struct IcebergRestDeploymentAccess {
     catalog_name: Option<Arc<str>>,
     session: IcebergRestSession,
     session_timeout_ms: u64,
+    pub(crate) client: RestClientSettings,
     deployed_origin: Option<NetworkServiceOrigin>,
     uri_private: bool,
     prefix_private: bool,
@@ -195,6 +196,88 @@ pub struct IcebergRestDeploymentAccess {
     allowed_credential_origins: IcebergRestCredentialOrigins,
     vended_credentials_enabled: bool,
     oauth2: Option<IcebergOAuth2Deployment>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RestClientSettings {
+    pub nested: bool,
+    pub insensitive: bool,
+    pub ttl: std::time::Duration,
+    pub mappings: usize,
+    pub cache_lists: bool,
+    pub list_weight: usize,
+    pub assigned: bool,
+    pub connection: Option<std::time::Duration>,
+    pub socket: Option<std::time::Duration>,
+    pub max_retries: u32,
+}
+impl Default for RestClientSettings {
+    fn default() -> Self {
+        Self {
+            nested: false,
+            insensitive: false,
+            ttl: std::time::Duration::from_secs(60),
+            mappings: 10_000,
+            cache_lists: true,
+            list_weight: 10_000,
+            assigned: false,
+            connection: None,
+            socket: None,
+            max_retries: 5,
+        }
+    }
+}
+impl PreparedIcebergRestDeployment {
+    pub fn configure_client<'a>(
+        &mut self,
+        value: impl Fn(&'static str) -> Option<&'a str>,
+    ) -> Result<(), (&'static str, &'static str)> {
+        use super::declarations::*;
+        use std::time::Duration;
+        let flag = |key, default| {
+            value(key).map_or(Ok(default), |v| {
+                novarocks_config_value::parse_boolean(v)
+                    .map_err(|_| (key, "requires true or false"))
+            })
+        };
+        let count = |key, default| {
+            value(key).map_or(Ok(default), |v| {
+                v.parse::<i32>()
+                    .ok()
+                    .filter(|n| *n >= 1)
+                    .ok_or((key, "requires a positive integer"))
+            })
+        };
+        let duration = |key| {
+            value(key)
+                .map(|v| {
+                    session_timeout_ms(v)
+                        .map(Duration::from_millis)
+                        .ok_or((key, "requires a non-negative duration"))
+                })
+                .transpose()
+        };
+        if self.access.vended_credentials_enabled && self.catalog.register_table_enabled {
+            return Err((
+                super::REGISTER_TABLE_ENABLED,
+                "cannot be enabled with REST vended credentials",
+            ));
+        }
+        let defaults = RestClientSettings::default();
+        self.access.client = RestClientSettings {
+            nested: flag(REST_NESTED, defaults.nested)?,
+            insensitive: flag(REST_MATCH, defaults.insensitive)?,
+            ttl: duration(REST_CACHE_TTL)?.unwrap_or(defaults.ttl),
+            mappings: count(REST_CACHE_MAX, defaults.mappings as i32)? as usize,
+            cache_lists: flag(REST_LIST_CACHE, defaults.cache_lists)?,
+            list_weight: count(REST_LIST_MAX, defaults.list_weight as i32)? as usize,
+            assigned: flag(REST_ASSIGNED, defaults.assigned)?,
+            connection: duration(REST_CONNECT)?,
+            socket: duration(REST_SOCKET)?,
+            max_retries: count(REST_RETRIES, defaults.max_retries as i32)? as u32,
+        };
+        Ok(())
+    }
 }
 
 impl IcebergRestDeploymentAccess {
@@ -431,6 +514,7 @@ pub fn prepare_role_rest_deployment_configuration(
             catalog_name: None,
             session,
             session_timeout_ms,
+            client: RestClientSettings::default(),
             deployed_origin,
             uri_private,
             prefix_private,

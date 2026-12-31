@@ -123,6 +123,11 @@ impl CatalogHandoff {
         self.issued.load(Ordering::Acquire)
     }
 
+    /// Close this send permit but retain the original publication for a retry.
+    pub(crate) fn observe_attempt(&self, disposition: LakePublicationDisposition) {
+        self.operation.observe(Some(disposition), false, false);
+    }
+
     pub(crate) fn observe(&self, disposition: Option<LakePublicationDisposition>) {
         self.operation.observe(
             disposition,

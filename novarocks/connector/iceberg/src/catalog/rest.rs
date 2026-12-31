@@ -327,7 +327,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         explicit: Option<String>,
         context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<Option<String>, ConnectorError> {
-        if explicit.is_some() {
+        if explicit.is_some() || self.endpoints.owner().client_settings().assigned {
             return Ok(explicit);
         }
         let namespace = super::delegate::namespace_ident(&CatalogNamespaceName::new(Arc::clone(
@@ -1457,7 +1457,7 @@ mod tests {
                                 .unwrap_or_default()
                                 .to_string();
                             let (status, body) = if target.starts_with("/v1/config") {
-                                (200, r#"{"defaults":{},"overrides":{}}"#.to_string())
+                                (200, r#"{"defaults":{},"overrides":{"rest.client.max-retries":"1"}}"#.to_string())
                             } else {
                                 thread_targets
                                     .lock()
@@ -2216,7 +2216,11 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(error.kind(), ConnectorErrorKind::Unavailable);
-            assert_eq!(server.list_requests(), ["/v1/namespaces/db/tables/t"]);
+            let attempts = if status == 500 { 2 } else { 1 };
+            assert_eq!(
+                server.list_requests(),
+                vec!["/v1/namespaces/db/tables/t"; attempts]
+            );
         }
     }
 }
@@ -2484,8 +2488,52 @@ mod evidence_tests {
             );
             let deletes = server.requests_to("DELETE", "/v1/namespaces/db/tables/t");
             assert_eq!(deletes.len(), 1);
-            assert_eq!(deletes[0].query(), None, "purgeRequested is never sent");
+            assert_eq!(deletes[0].query(), None, "unregister must retain files");
         }
+    }
+
+    #[tokio::test]
+    async fn lost_unkeyed_purge_never_deletes_the_new_table_at_the_same_name() {
+        const PATH: &str = "/v1/namespaces/db/tables/t";
+        let before = Uuid::from_u128(17);
+        let replacement = Uuid::from_u128(18);
+        let current = Arc::new(std::sync::Mutex::new(Some(before)));
+        let state = current.clone();
+        let server = TestServer::start(
+            Script::new()
+                .on("GET", "/v1/config", Reply::config(&[], &[], None))
+                .on_fn("DELETE", PATH, move |_, _| {
+                    let mut current = state.lock().unwrap();
+                    if current.take() == Some(before) {
+                        *current = Some(replacement);
+                        Reply::CloseAfterRequest
+                    } else {
+                        Reply::status(204)
+                    }
+                }),
+        );
+        let (outcome, _) = publish_catalog_request(
+            owner(&server).await,
+            crate::catalog::catalog_request::CatalogPublicationRequest::DropTable {
+                table: CatalogTableName::new("db", "t"),
+                no_op_if_missing: false,
+                purge: true,
+                capture: Some(crate::catalog::CatalogDropTableReceipt {
+                    table_uuid: Some(before.to_string().into()),
+                    table_location: Some("s3://warehouse/old".into()),
+                    metadata_location: Some("s3://warehouse/old/metadata/v1.json".into()),
+                    last_updated_ms: 1,
+                }),
+            },
+        )
+        .await;
+        assert!(matches!(outcome, CatalogOutcome::CommitUnknown { .. }));
+        assert!(!outcome.permits_cleanup());
+        assert_eq!(*current.lock().unwrap(), Some(replacement));
+        let sent = server.requests_to("DELETE", PATH);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].query(), Some("purgeRequested=true"));
+        assert!(sent[0].header("idempotency-key").is_none());
     }
 
     #[tokio::test]

@@ -51,6 +51,11 @@ use crate::rest_protocol::minimal_view::{BackendAcquisitionSink, CredentialsSink
 use crate::rest_protocol::view_metadata::{self, ViewMetadata, ViewObjectKind};
 use novarocks_connector_types::ConnectorViewCapabilities;
 
+const LIST_NAMESPACES: &str = "GET /v1/{prefix}/namespaces";
+const LOAD_NAMESPACE: &str = "GET /v1/{prefix}/namespaces/{namespace}";
+const LIST_TABLES: &str = "GET /v1/{prefix}/namespaces/{namespace}/tables";
+const LOAD_TABLE: &str = "GET /v1/{prefix}/namespaces/{namespace}/tables/{table}";
+
 pub(crate) const LIST_VIEWS: &str = "GET /v1/{prefix}/namespaces/{namespace}/views";
 pub(crate) const LOAD_VIEW: &str = "GET /v1/{prefix}/namespaces/{namespace}/views/{view}";
 pub(crate) const HEAD_VIEW: &str = "HEAD /v1/{prefix}/namespaces/{namespace}/views/{view}";
@@ -384,6 +389,7 @@ impl RestEndpoints {
     ) -> Result<ListNamespaceResponse, ConnectorError> {
         const OPERATION: &str = "list namespaces";
         let binding = self.binding_in(context).await?;
+        binding.require_endpoint(LIST_NAMESPACES)?;
         let url = page_url(binding.namespaces_url(), page_token, page_size, OPERATION)?;
         match self
             .get_in(OPERATION, &binding, url, &[200], context)
@@ -404,6 +410,7 @@ impl RestEndpoints {
     ) -> Result<ListNamespaceResponse, ConnectorError> {
         const OPERATION: &str = "list MV inventory namespaces";
         let binding = self.binding_in(context).await?;
+        binding.require_endpoint(LIST_NAMESPACES)?;
         let url = listing_url(binding.namespaces_url(), mode, page_size, OPERATION)?;
         let url = if let Some(parent) = parent {
             SessionBinding::validate_namespace(parent)?;
@@ -431,6 +438,7 @@ impl RestEndpoints {
     ) -> Result<ListTablesResponse, ConnectorError> {
         const OPERATION: &str = "list tables";
         let binding = self.binding_in(context).await?;
+        binding.require_endpoint(LIST_TABLES)?;
         let url = page_url(
             binding.tables_url(namespace)?,
             page_token,
@@ -510,6 +518,7 @@ impl RestEndpoints {
         let operation = if tables { "list tables" } else { "list views" };
         let binding = self.binding_in(context).await?;
         let collection = if tables {
+            binding.require_endpoint(LIST_TABLES)?;
             binding.tables_url(namespace)?
         } else {
             self.require_view_endpoint(&binding, LIST_VIEWS)?;
@@ -573,6 +582,7 @@ impl RestEndpoints {
         let binding = self.binding_in(context).await?;
         let (operation, collection) = match relation {
             InventoryRelation::Table => {
+                binding.require_endpoint(LIST_TABLES)?;
                 ("list MV inventory tables", binding.tables_url(namespace)?)
             }
             InventoryRelation::View => {
@@ -600,6 +610,7 @@ impl RestEndpoints {
         context: &RequestContext,
     ) -> Result<(FrozenLoadTable, RestDelegation), TableLoadError> {
         const OPERATION: &str = "load table";
+        binding.require_endpoint(LOAD_TABLE)?;
         if delegated {
             self.authorize_credential_destination(&url)?;
         }
@@ -619,11 +630,11 @@ impl RestEndpoints {
         })?;
         let (stage, body) = self
             .owner
-            .http()
-            .send_once(
-                Ok(RestRequest::new(Method::GET, url, headers)),
+            .send_catalog(
+                RestRequest::new(Method::GET, url, headers),
                 &[200],
                 context,
+                operation.as_deref(),
             )
             .await?;
         match (stage, body) {
@@ -774,6 +785,7 @@ impl RestEndpoints {
             self.send_in(OPERATION, &binding, Method::HEAD, url, &[200, 204], context)
                 .await?
         } else {
+            binding.require_endpoint(LOAD_NAMESPACE)?;
             self.get_in(OPERATION, &binding, url, &[200], context)
                 .await?
         };
@@ -803,6 +815,7 @@ impl RestEndpoints {
     ) -> Result<crate::iceberg::Namespace, ConnectorError> {
         const OPERATION: &str = "load namespace";
         let binding = self.binding_in(context).await?;
+        binding.require_endpoint(LOAD_NAMESPACE)?;
         match self
             .get_in(
                 OPERATION,
@@ -838,6 +851,7 @@ impl RestEndpoints {
         let (method, success): (Method, &[u16]) = if binding.table_head_advertised() {
             (Method::HEAD, &[200, 204])
         } else {
+            binding.require_endpoint(LOAD_TABLE)?;
             (Method::GET, &[200])
         };
         match self
@@ -983,6 +997,7 @@ impl RestEndpoints {
     ) -> Result<(Option<String>, RestDelegation), ConnectorError> {
         const OPERATION: &str = "acquire table credentials";
         let binding = self.binding_in(context).await.map_err(retryable)?;
+        binding.require_endpoint(LOAD_TABLE)?;
         let url = binding.table_url(table)?;
         self.authorize_credential_destination(&url)?;
         match self
@@ -1056,8 +1071,12 @@ impl RestEndpoints {
             })?;
         let (stage, body) = self
             .owner
-            .http()
-            .send_once(Ok(RestRequest::new(method, url, headers)), success, context)
+            .send_catalog(
+                RestRequest::new(method, url, headers),
+                success,
+                context,
+                None,
+            )
             .await?;
         match (stage, body) {
             (RestSendStage::Status { code, .. }, Some(body)) => Ok(Answer::Success { code, body }),
@@ -1163,15 +1182,11 @@ pub(crate) async fn acquire_routed_with_access(
             })
         })?;
     let (stage, body) = owner
-        .http()
-        .send_once(
-            Ok(RestRequest::new(
-                Method::GET,
-                routing.url().to_string(),
-                headers,
-            )),
+        .send_catalog(
+            RestRequest::new(Method::GET, routing.url().to_string(), headers),
             &[200],
             context,
+            None,
         )
         .await?;
     let body = match (stage, body) {
@@ -1846,9 +1861,9 @@ pub(in crate::rest_protocol) mod tests {
     #[tokio::test]
     async fn encoded_resource_paths_identify_distinct_objects_on_the_wire() {
         use super::{ConnectorListingMode, RequestContext};
-        const PLUS: &str = "/v1/namespaces/Sales%2B+%1FQ%252B/tables/a%2Bb";
-        const SPACE: &str = "/v1/namespaces/Sales%2B+%1FQ%252B/tables/a+b";
-        const VIEW: &str = "/v1/namespaces/Sales%2B+%1FQ%252B/views/MiX%23%3F%E9%9B%AA";
+        const PLUS: &str = "/v1/namespaces/Sales%2B%20%1FQ%252B/tables/a%2Bb";
+        const SPACE: &str = "/v1/namespaces/Sales%2B%20%1FQ%252B/tables/a%20b";
+        const VIEW: &str = "/v1/namespaces/Sales%2B%20%1FQ%252B/views/MiX%23%3F%E9%9B%AA";
         let namespace = NamespaceIdent::from_strs(["Sales+ ", "Q%2B"]).unwrap();
         let plus = TableIdent::new(namespace.clone(), "a+b".into());
         let space = TableIdent::new(namespace.clone(), "a b".into());
@@ -1865,7 +1880,13 @@ pub(in crate::rest_protocol) mod tests {
                     Reply::config(
                         &[],
                         &[],
-                        Some(&[TABLE_HEAD, super::HEAD_VIEW, super::LOAD_VIEW]),
+                        Some(&[
+                            TABLE_HEAD,
+                            super::HEAD_VIEW,
+                            super::LOAD_VIEW,
+                            super::LIST_NAMESPACES,
+                            super::LOAD_TABLE,
+                        ]),
                     ),
                 )
                 .on(
@@ -1928,7 +1949,11 @@ pub(in crate::rest_protocol) mod tests {
     async fn read_errors_distinguish_missing_denied_and_unavailable() {
         let server = TestServer::start(
             Script::new()
-                .on("GET", "/v1/config", Reply::config(&[], &[], None))
+                .on(
+                    "GET",
+                    "/v1/config",
+                    Reply::config(&[], &[("rest.client.max-retries", "1")], None),
+                )
                 .on("GET", "/v1/namespaces/db/views/v", Reply::status(404))
                 .on(
                     "GET",
@@ -1966,6 +1991,7 @@ pub(in crate::rest_protocol) mod tests {
             .expect_err("503");
         assert_eq!(unavailable.kind(), ConnectorErrorKind::Unavailable);
         assert!(!unavailable.retryable_before_progress());
+        assert_eq!(server.count("GET", "/v1/namespaces/db/tables/t"), 2);
         let moved = endpoints
             .load_table(&table("moved"), true)
             .await
