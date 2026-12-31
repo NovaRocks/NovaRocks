@@ -16,6 +16,7 @@
 // under the License.
 
 //! A prepared ordinary Hive input has no mutable case database or cleanup authority.
+// Design: ADR-0477 (docs/adr/ADR-0477-share-prepared-hive-inputs-with-read-only-sql-suites.md)
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::collections::BTreeMap;
