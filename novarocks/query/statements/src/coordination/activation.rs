@@ -117,11 +117,17 @@ impl<D: AttemptTransport, T: FilterReadPort> Activation<'_, D, T> {
             .as_ref()
             .is_some_and(RoundSplitAssignmentPlan::has_sources);
         let dynamic = self.feedback.as_ref().map(|_| issue());
-        let fragments = self
+        let origins = self
             .prepared
             .graph()
             .tasks()
-            .map(|task| (task.identity(), task.fragment_id()))
+            .map(
+                |task| novarocks_coordination::diagnostics::profile::TaskOrigin {
+                    task: task.identity(),
+                    fragment: task.fragment_id(),
+                    instance: task.instance_index(),
+                },
+            )
             .collect();
         let tasks = has_splits.then(|| {
             self.prepared
@@ -227,7 +233,7 @@ impl<D: AttemptTransport, T: FilterReadPort> Activation<'_, D, T> {
         let collection = wanted.then(|| {
             let (input, collector) = Collector::new(CollectorParts {
                 execution: activation.execution(),
-                tasks: fragments,
+                tasks: origins,
                 nodes: start
                     .plan
                     .headers

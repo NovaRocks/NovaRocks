@@ -859,7 +859,8 @@ fn decode_operator_stats(
     path: FieldPath,
 ) -> Result<OperatorStats, ProtocolError> {
     let operator = decode_safe_detail(&entry.operator, path.clone().field("operator"))?;
-    let mut stats = OperatorStats::new(entry.plan_node_id, operator);
+    let mut stats =
+        OperatorStats::new(entry.plan_node_id, operator).with_local_handoff(entry.local_handoff);
     match (entry.pipeline_id, entry.operator_id) {
         (Some(pipeline_id), Some(operator_id)) => {
             stats = stats.with_position(OperatorPosition {
@@ -971,6 +972,7 @@ fn encode_operator_stats(entry: &OperatorStats) -> novarocks::TaskOperatorStats 
             finish_wall_nanos: nanos(times.finish.wall),
             blocked_wall_nanos: nanos(times.blocked),
         }),
+        local_handoff: entry.local_handoff(),
     }
 }
 

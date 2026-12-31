@@ -21,7 +21,7 @@ use std::sync::Arc;
 use super::super::family_fixture::{
     cell, compile,
     constant_sources::{FragmentBuilder, Sources},
-    int64, int64_rows, package, run, values,
+    int64, int64_rows, package, pipeline_ends, run, run_measured, values,
 };
 use super::super::runtime_filter_fixture::{rebuild, with_kind};
 use super::assemble;
@@ -114,6 +114,16 @@ fn on_small_stack(f: impl FnOnce() + Send) {
             .join()
             .unwrap();
     });
+}
+
+#[test]
+fn each_branch_of_a_union_hands_its_rows_to_the_union_source() {
+    let (chunks, operators) = run_measured(&nested_union(1));
+    assert_eq!(chunks.iter().map(|chunk| chunk.len()).sum::<usize>(), 2);
+    assert_eq!(
+        pipeline_ends(&operators),
+        [(2, false, 2), (2, true, 1), (2, true, 1)]
+    );
 }
 
 #[test]

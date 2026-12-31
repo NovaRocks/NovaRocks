@@ -75,6 +75,71 @@ struct OperatorPeak {
     bytes: u64,
 }
 
+/// A Task under the name that the web UI and EXPLAIN share.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct PublicTask {
+    /// The public number of its fragment.
+    pub(crate) stage: u32,
+    pub(crate) instance: usize,
+}
+
+impl std::fmt::Display for PublicTask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A Task is started once, so its attempt is always the first.
+        write!(f, "Task {}.{}.0", self.stage, self.instance)
+    }
+}
+
+/// The rows each plan node produced in one Task. Absent when an operator is
+/// missing from the report. A pipeline then no longer shows its real end.
+type NodeRows = Option<BTreeMap<i32, Option<u64>>>;
+
+/// The last operator of a node in a pipeline holds what the node produced
+/// there. A pipeline that ends by handing its rows to another one has not
+/// finished its last node yet, so that node counts only where it continues.
+fn output_rows_by_node(info: &FinalTaskInfo) -> NodeRows {
+    if info.operator_stats_truncated() {
+        return None;
+    }
+    let mut pipelines = BTreeMap::<_, BTreeMap<_, _>>::new();
+    let mut alone = Vec::new();
+    for row in info.operator_stats() {
+        match row.position() {
+            Some(at) => {
+                pipelines
+                    .entry(at.pipeline_id)
+                    .or_default()
+                    .insert(at.operator_id, row);
+            }
+            // A row that names no place stands for itself. It reports rows
+            // only if it saw some.
+            None if row.output_rows().is_some() => alone.push(BTreeMap::from([(0, row)])),
+            None => {}
+        }
+    }
+    let mut rows = BTreeMap::new();
+    for operators in pipelines.into_values().chain(alone) {
+        let mut counted = HashSet::new();
+        if let Some((_, last)) = operators.last_key_value()
+            && last.local_handoff()
+        {
+            counted.insert(last.plan_node_id());
+        }
+        for row in operators.values().rev() {
+            if counted.insert(row.plan_node_id()) {
+                add_rows(&mut rows, row.plan_node_id(), row.output_rows());
+            }
+        }
+    }
+    Some(rows)
+}
+
+/// One unknown part leaves the whole sum unknown.
+fn add_rows(rows: &mut BTreeMap<i32, Option<u64>>, node: i32, part: Option<u64>) {
+    let sum = rows.entry(node).or_insert(Some(0));
+    *sum = sum.zip(part).and_then(|(sum, part)| sum.checked_add(part));
+}
+
 /// One runtime profile tree together with the fragment its facts belong to.
 ///
 /// The sealed FragmentId travels beside the tree. Plan node IDs are local to
@@ -93,6 +158,7 @@ pub struct FragmentProfileTree {
     // FinalTaskInfo carries unsigned peaks. Preserve their full range and
     // original node identity outside the signed diagnostic counter tree.
     operator_peaks: Vec<OperatorPeak>,
+    output_rows: NodeRows,
 }
 
 impl FragmentProfileTree {
@@ -102,6 +168,7 @@ impl FragmentProfileTree {
             fragment_id: Some(fragment_id),
             tree,
             operator_peaks: Vec::new(),
+            output_rows: Some(BTreeMap::new()),
         }
     }
 
@@ -111,6 +178,7 @@ impl FragmentProfileTree {
             fragment_id: None,
             tree,
             operator_peaks: Vec::new(),
+            output_rows: Some(BTreeMap::new()),
         }
     }
 
@@ -294,6 +362,7 @@ impl ProfileTerminalBuilder {
         &mut self,
         info: &FinalTaskInfo,
         fragment_id: FragmentId,
+        name: PublicTask,
     ) -> Result<(), DistributedQueryError> {
         // The collector already checked the requested actual-stop version.
         // Re-reading this exact final info cannot add another population.
@@ -303,12 +372,7 @@ impl ProfileTerminalBuilder {
         let inputs = self.inputs.entry(fragment_id).or_default();
         inputs.tasks += 1;
         inputs.truncated |= info.operator_stats_truncated();
-        let identity = info.key().identity();
-        let task = RuntimeProfile::new(format!(
-            "Task (stage={} task={})",
-            identity.stage_id(),
-            identity.task_id()
-        ));
+        let task = RuntimeProfile::new(name.to_string());
         if info.operator_stats_truncated() {
             // Recorded on the task rather than dropped: a missing operator and
             // an operator that did no work must not read the same way.
@@ -396,6 +460,7 @@ impl ProfileTerminalBuilder {
         }
         let mut profile = FragmentProfileTree::for_fragment(fragment_id, task.to_tree());
         profile.operator_peaks = operator_peaks;
+        profile.output_rows = output_rows_by_node(info);
         self.profiles.push(profile);
         Ok(())
     }
@@ -404,15 +469,11 @@ impl ProfileTerminalBuilder {
     /// row count or wall time is fabricated for this missing observation.
     pub(crate) fn apply_missing_task_information(
         &mut self,
-        identity: novarocks_execution_types::TaskIdentity,
         fragment_id: FragmentId,
+        name: PublicTask,
     ) {
         self.inputs.entry(fragment_id).or_default().tasks += 1;
-        let task = RuntimeProfile::new(format!(
-            "Task (stage={} task={})",
-            identity.stage_id(),
-            identity.task_id()
-        ));
+        let task = RuntimeProfile::new(name.to_string());
         task.child(COMMON_METRICS)
             .counter_set(FINAL_TASK_INFO_UNAVAILABLE, ProfileUnit::Unit, 1);
         self.profiles.push(FragmentProfileTree::for_fragment(
@@ -751,7 +812,8 @@ pub(crate) fn collect_scan_conjunct_apply_from_profile_trees(
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ActualMetrics {
-    pub(crate) output_rows: i64,
+    /// Absent when a report cannot tell what the node produced.
+    pub(crate) output_rows: Option<i64>,
     scan_source_rows: Option<i64>,
     pub(crate) total_time_ns: i64,
     pub(crate) cpu_time_ns: i64,
@@ -772,9 +834,9 @@ pub(crate) struct ActualMetrics {
 }
 
 impl ActualMetrics {
-    pub(crate) fn reported_output_rows(&self) -> i64 {
-        // Local exchanges can relay the output of the same scan node.
-        self.scan_source_rows.unwrap_or(self.output_rows)
+    pub(crate) fn reported_output_rows(&self) -> Option<i64> {
+        // A scan reports what its source read.
+        self.scan_source_rows.or(self.output_rows)
     }
 }
 
@@ -887,17 +949,37 @@ pub(crate) fn collect_merge_tasks(
 pub(crate) fn collect_per_fragment_actuals(
     profiles: &[FragmentProfileTree],
 ) -> HashMap<FragmentId, HashMap<i32, ActualMetrics>> {
-    let mut actuals = HashMap::new();
+    let mut actuals: HashMap<_, HashMap<i32, ActualMetrics>> = HashMap::new();
+    let mut output = HashMap::new();
     for profile in profiles {
         if let Some(fragment_id) = profile.fragment_id()
             && profile.has_runtime_statistics()
         {
+            let rows = output
+                .entry(fragment_id)
+                .or_insert(NodeRows::Some(BTreeMap::new()));
+            match (rows.as_mut(), &profile.output_rows) {
+                (Some(rows), Some(task)) => {
+                    for (&node, &part) in task {
+                        add_rows(rows, node, part);
+                    }
+                }
+                _ => *rows = None,
+            }
             let nodes = actuals.entry(fragment_id).or_default();
             collect_tree_rec(&profile.tree.root, nodes);
             for peak in &profile.operator_peaks {
                 if let Some(metrics) = nodes.get_mut(&peak.node) {
                     metrics.peak_mem_bytes = metrics.peak_mem_bytes.max(Some(peak.bytes));
                 }
+            }
+        }
+    }
+    for (fragment_id, rows) in output {
+        let nodes = actuals.get_mut(&fragment_id).expect("a collected fragment");
+        for (node, rows) in rows.into_iter().flatten() {
+            if let Some(metrics) = nodes.get_mut(&node) {
+                metrics.output_rows = rows.map(clamp_counter);
             }
         }
     }
@@ -1162,7 +1244,7 @@ fn collect_tree_rec(node: &ProfileNode, actuals: &mut HashMap<i32, ActualMetrics
                 actuals,
                 node_id,
                 ActualMetrics {
-                    output_rows: profile_counter(common, "PullRowNum"),
+                    output_rows: None,
                     scan_source_rows,
                     total_time_ns,
                     cpu_time_ns: profile_counter(common, TASK_OPERATOR_CPU_TIME),
@@ -1290,7 +1372,6 @@ fn merge_actual_metrics(
 ) {
     let metrics = sanitize_operator_total_time(metrics);
     let entry = actuals.entry(node_id).or_default();
-    entry.output_rows = entry.output_rows.saturating_add(metrics.output_rows);
     if let Some(rows) = metrics.scan_source_rows {
         entry.scan_source_rows = Some(entry.scan_source_rows.unwrap_or(0).saturating_add(rows));
     }

@@ -53,8 +53,7 @@ async fn settled_facts_publish_at_once_in_graph_order() {
     let graph: Vec<_> = run.tasks.iter().rev().copied().collect();
     let rows: Vec<_> = snapshot.tasks.iter().map(|(task, _)| *task).collect();
     assert_eq!(rows, graph);
-    let fragments: Vec<_> = graph.iter().map(|&task| (task, 7)).collect();
-    assert_eq!(snapshot.fragments.as_ref(), fragments);
+    assert_eq!(snapshot.origins.as_ref(), origins(&run.tasks));
     // The snapshot and the query details share one copy.
     for (task, row) in &snapshot.tasks {
         let ProfileTaskDiagnostic::Available(info) = row else {

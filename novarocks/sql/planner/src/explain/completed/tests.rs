@@ -1124,7 +1124,7 @@ fn analyze_profile_is_bound_to_plan_version_and_exact_node_key() {
     );
     let profile = exact_profile(
         &completed,
-        SqlExplainOperatorMetrics::new(1, 7, Some(8)).into(),
+        SqlExplainOperatorMetrics::new(Some(1), 7, Some(8)).into(),
         SqlExplainFragmentMetrics::new(7, 2).into(),
     );
     let rendered =
@@ -1165,7 +1165,7 @@ fn analyze_profile_requires_exact_fragment_and_operator_coverage() {
     );
     let mut missing_operator = exact_profile(
         &completed,
-        SqlExplainOperatorMetrics::new(1, 2, Some(3)).into(),
+        SqlExplainOperatorMetrics::new(Some(1), 2, Some(3)).into(),
         SqlExplainFragmentMetrics::new(4, 5).into(),
     );
     missing_operator
@@ -1180,7 +1180,7 @@ fn analyze_profile_requires_exact_fragment_and_operator_coverage() {
 
     let mut extra_fragment = exact_profile(
         &completed,
-        SqlExplainOperatorMetrics::new(1, 2, Some(3)).into(),
+        SqlExplainOperatorMetrics::new(Some(1), 2, Some(3)).into(),
         SqlExplainFragmentMetrics::new(4, 5).into(),
     );
     extra_fragment.fragments.insert(
@@ -1195,7 +1195,7 @@ fn analyze_profile_requires_exact_fragment_and_operator_coverage() {
 
     let mut missing_fragment = exact_profile(
         &completed,
-        SqlExplainOperatorMetrics::new(1, 2, Some(3)).into(),
+        SqlExplainOperatorMetrics::new(Some(1), 2, Some(3)).into(),
         SqlExplainFragmentMetrics::new(4, 5).into(),
     );
     missing_fragment
@@ -1210,7 +1210,7 @@ fn analyze_profile_requires_exact_fragment_and_operator_coverage() {
 
     let mut extra_operator = exact_profile(
         &completed,
-        SqlExplainOperatorMetrics::new(1, 2, Some(3)).into(),
+        SqlExplainOperatorMetrics::new(Some(1), 2, Some(3)).into(),
         SqlExplainFragmentMetrics::new(4, 5).into(),
     );
     let fragment = *completed
@@ -1221,7 +1221,7 @@ fn analyze_profile_requires_exact_fragment_and_operator_coverage() {
         .expect("fragment");
     extra_operator.operators.insert(
         SqlExplainNodeKey::new(fragment, NodeId::new(u32::MAX)),
-        SqlExplainOperatorMetrics::new(0, 0, Some(0)).into(),
+        SqlExplainOperatorMetrics::new(Some(0), 0, Some(0)).into(),
     );
     assert!(matches!(
         completed.render_explain_analyze_lines(&extra_operator),
@@ -1238,8 +1238,8 @@ fn analyze_profile_requires_exact_fragment_and_operator_coverage() {
         SqlCompletedExplainProfile::try_new(
             completed.plan().version(),
             vec![
-                (key, SqlExplainOperatorMetrics::new(0, 0, Some(0)).into()),
-                (key, SqlExplainOperatorMetrics::new(0, 0, Some(0)).into())
+                (key, SqlExplainOperatorMetrics::new(Some(0), 0, Some(0)).into()),
+                (key, SqlExplainOperatorMetrics::new(Some(0), 0, Some(0)).into())
             ],
             Vec::new()
         ),
@@ -1360,7 +1360,7 @@ fn an_ordered_limit_keeps_two_coverage_keys_and_one_merging_receiver() {
         source_key,
         SqlExplainOperatorMetrics::for_merge(vec![
             SqlExplainMergeTask {
-                scope: "Task (stage=2 task=1)".to_owned(),
+                scope: "Task 1.0.0".to_owned(),
                 received: Some(5),
                 merged: Some(4),
                 skipped: Some(2),
@@ -1370,7 +1370,7 @@ fn an_ordered_limit_keeps_two_coverage_keys_and_one_merging_receiver() {
                 ..Default::default()
             },
             SqlExplainMergeTask {
-                scope: "Task (stage=2 task=2)".to_owned(),
+                scope: "Task 1.1.0".to_owned(),
                 skipped: Some(0),
                 counters_truncated: true,
                 ..Default::default()
@@ -1387,7 +1387,7 @@ fn an_ordered_limit_keeps_two_coverage_keys_and_one_merging_receiver() {
     ));
     profile.operators.insert(
         SqlExplainNodeKey::new(edge.source.fragment, merge),
-        SqlExplainOperatorMetrics::new(8, 0, Some(0))
+        SqlExplainOperatorMetrics::new(Some(8), 0, Some(0))
             .with_lane_inputs(BTreeMap::from([(
                 format!("LOCAL_MERGE_SINK (id={})", merge.get()),
                 SqlExplainLaneInput::Complete {

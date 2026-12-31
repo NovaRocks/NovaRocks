@@ -711,7 +711,8 @@ fn prepare_pipeline_execution_from_graph(
         ctx.check_preparation()?;
         let factory = DriverFactory::new(pipeline.id, pipeline.factories, pipeline.dop)
             .with_work_pages(graph.work_pages)
-            .with_shape(graph.shape);
+            .with_shape(graph.shape)
+            .with_task_output(pipeline.id == graph.root_id);
         match schema_preparation.as_mut() {
             Some(observer) => {
                 factory.instantiate_into(&ctx, &mut ids, &mut all_drivers, Some(*observer))?

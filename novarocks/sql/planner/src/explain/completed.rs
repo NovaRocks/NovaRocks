@@ -324,7 +324,7 @@ pub struct SqlExplainOperatorMetrics {
     lane_inputs: BTreeMap<String, SqlExplainLaneInput>,
     bytes_read_from_cache: Option<u64>,
     bytes_read_externally: Option<u64>,
-    output_rows: i64,
+    output_rows: Option<i64>,
     total_time_ns: i64,
     cpu_time_ns: i64,
     peak_mem_bytes: Option<u64>,
@@ -366,7 +366,11 @@ impl SqlExplainOperatorMetrics {
         self
     }
 
-    pub const fn new(output_rows: i64, total_time_ns: i64, peak_mem_bytes: Option<u64>) -> Self {
+    pub const fn new(
+        output_rows: Option<i64>,
+        total_time_ns: i64,
+        peak_mem_bytes: Option<u64>,
+    ) -> Self {
         Self {
             merge_tasks: Vec::new(),
             lane_inputs: BTreeMap::new(),
@@ -2804,7 +2808,7 @@ fn render_operator_profile(
             if metrics.merge_tasks.is_empty() {
                 lines.push(format_args!(
             "{pad}  act={{rows={}, time={}ns, cpu={}ns, min={}ns, max={}ns, peak-mem={}, build-ht={}ns, search={}ns, out-build={}ns, out-probe={}ns, dict={{in_rows={}, kept_rows={}, hydrated_rows={}, in_cols={}, kept_cols={}, hydrated_cols={}, unsupported_cols={}}}}}",
-            metrics.output_rows,
+            MeasuredCount(metrics.output_rows, ""),
             metrics.total_time_ns,
             metrics.cpu_time_ns,
             metrics.total_time_min_ns,
@@ -2844,7 +2848,7 @@ fn render_operator_profile(
                 {
                     lines.push(format_args!(
                         "{pad}  local-merge: lanes={instances}, input-rows={sum}, output-rows={}",
-                        metrics.output_rows
+                        MeasuredCount(metrics.output_rows, "")
                     ))?;
                 }
             }

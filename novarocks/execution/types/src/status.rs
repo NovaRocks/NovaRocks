@@ -1192,6 +1192,8 @@ pub struct OperatorStats {
     plan_node_id: i32,
     operator: SafeDetail,
     position: Option<OperatorPosition>,
+    /// Ends a pipeline that hands its rows to another pipeline of its Task.
+    local_handoff: bool,
     input_bytes: Option<u64>,
     output_bytes: Option<u64>,
     instances: Option<u64>,
@@ -1223,6 +1225,7 @@ impl OperatorStats {
             plan_node_id,
             operator,
             position: None,
+            local_handoff: false,
             input_bytes: None,
             output_bytes: None,
             instances: None,
@@ -1243,6 +1246,17 @@ impl OperatorStats {
 
     pub const fn position(&self) -> Option<OperatorPosition> {
         self.position
+    }
+
+    pub const fn with_local_handoff(mut self, value: bool) -> Self {
+        self.local_handoff = value;
+        self
+    }
+
+    /// Whether the output only reaches another pipeline of the same Task. It
+    /// is then not yet the output of the plan node.
+    pub const fn local_handoff(&self) -> bool {
+        self.local_handoff
     }
 
     pub const fn with_input_bytes(mut self, value: u64) -> Self {

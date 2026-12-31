@@ -60,7 +60,7 @@ fn profile_diagnostics_cannot_replace_actual_operator_measurements() {
     reader.reader_opened();
     for (id, rows) in [(0, 2), (1, 7)] {
         task.register_driver(id, 4)
-            .add_operator(0, 2, "scan", "ScanSource", true)
+            .add_operator(0, 2, "scan", "ScanSource", false)
             .unwrap()
             .record_output(DataVolume { rows, bytes: 0 });
     }
@@ -168,7 +168,7 @@ fn operator_inventory_keeps_every_operator_and_reports_missing_metrics() {
     let driver = task.register_driver(0, 0);
     for node in (1..NODES).rev() {
         driver
-            .add_operator(node as usize, node, "scan", "scan", true)
+            .add_operator(node as usize, node, "scan", "scan", false)
             .unwrap();
     }
     let reader = task.receiver_measurement(0).unwrap();

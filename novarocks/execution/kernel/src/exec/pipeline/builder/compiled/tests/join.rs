@@ -24,7 +24,7 @@ fn join_of_set_operations_keeps_input_and_phase_order() {
     use super::super::family_fixture::{
         compile,
         constant_sources::{FragmentBuilder, Sources},
-        int64_rows, package, run,
+        int64_rows, package, pipeline_ends, run_measured,
     };
     use super::union::{binary, leaf};
     use novarocks_physical_plan::{
@@ -90,7 +90,26 @@ fn join_of_set_operations_keeps_input_and_phase_order() {
             join.get()
         );
     }
-    let mut rows = int64_rows(&run(&program));
+    let (chunks, operators) = run_measured(&program);
+    let mut rows = int64_rows(&chunks);
     rows.sort();
     assert_eq!(rows, [vec![Some(2), Some(7)], vec![Some(2), Some(8)]]);
+    // Only the probe pipeline delivers rows of the join. Its build side ends
+    // in a receiver of the join and hands over what it took.
+    assert_eq!(
+        pipeline_ends(&operators),
+        [
+            (2, true, 1),
+            (2, true, 1),
+            (4, true, 0),
+            (4, true, 1),
+            (4, true, 1),
+            (4, true, 2),
+            (7, true, 1),
+            (7, true, 1),
+            (8, false, 2),
+            (8, true, 0),
+            (8, true, 2),
+        ]
+    );
 }
