@@ -43,6 +43,7 @@ struct Catalog {
     reject_commit: bool,
     rejected_commits: usize,
     rejected: usize,
+    changed_identity: bool,
     version: usize,
 }
 
@@ -149,10 +150,10 @@ impl Catalog {
             let body = req.json().context("missing create")?;
             let name = body["name"].as_str().context("missing name")?;
             let staged = body["stage-create"] == true;
-            ensure!(staged == matches!(name, "staged" | "missing" | "empty"));
+            ensure!(staged == matches!(name, "staged" | "missing" | "empty" | "occupied"));
             ensure!(
                 req.authorization
-                    == if name == "orders" || name == "denied" {
+                    == if matches!(name, "orders" | "denied" | "swapped" | "incomplete") {
                         Authorization::User
                     } else {
                         Authorization::None
@@ -169,7 +170,17 @@ impl Catalog {
                 format!("s3://signed/ordinary/{name}")
             };
             let table = create_metadata(&body, root)?;
-            let answer = document(&table, self.version, name, staged, staged);
+            let mut answer = document(&table, self.version, name, staged, staged);
+            if name == "staged" {
+                // Both roles must independently use the endpoint on the unpublished table.
+                answer
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("storage-credentials");
+            }
+            if name == "incomplete" {
+                answer["config"] = json!({"s3.access-key-id":"incomplete"});
+            }
             let destination = if staged {
                 &mut self.staged
             } else {
@@ -181,7 +192,7 @@ impl Catalog {
         let name = req.table().context("missing table name")?;
         ensure!(
             req.authorization
-                == if name == "orders" || name == "denied" {
+                == if matches!(name, "orders" | "denied" | "swapped" | "incomplete") {
                     Authorization::User
                 } else {
                     Authorization::None
@@ -199,10 +210,13 @@ impl Catalog {
                 if name == "denied" {
                     return Ok(Reply::empty(403));
                 }
-                Ok(Reply::json(
-                    200,
-                    document(table, self.version, &name, false, true),
-                ))
+                let mut response = document(table, self.version, &name, false, true);
+                if name == "swapped" {
+                    self.changed_identity = true;
+                    response["metadata"]["table-uuid"] =
+                        json!("25d165dd-7202-4982-9c8c-4ad7c4ecbb0b");
+                }
+                Ok(Reply::json(200, response))
             }
             "POST" => {
                 ensure!(req.principal == FE && req.has_key);
@@ -299,7 +313,13 @@ impl Scenario for SignedVending {
         let mut config = LoopbackS3Config::for_access_key("file-orders");
         config.max_objects *= 8;
         let storage = LoopbackS3Fixture::start(config)?;
-        storage.allow_test_principals(&["file-orders", "file-daily", "file-staged", "file-empty"]);
+        storage.allow_test_principals(&[
+            "file-orders",
+            "file-daily",
+            "file-staged",
+            "file-empty",
+            "file-occupied",
+        ]);
         let mut launch = ScenarioLaunchConfig::default();
         for (env, id, secret) in [
             (&mut launch.child_environment.fe, "catalog-fe", "fe-secret"),
@@ -387,12 +407,38 @@ impl Scenario for SignedVending {
             Err(StatementFailure::Trino(_))
         ));
         f.catalog.lock().unwrap().reject_commit = false;
+        let attempted = f.storage.request_log();
+        let written: Vec<_> = attempted[before..]
+            .iter()
+            .filter(|r| r.path.contains("orders--table-s3") && r.method == "PUT" && r.status < 300)
+            .collect();
+        ensure!(!written.is_empty());
+        // Observe each known key from outside the client's authorization.
+        let retained = f.storage.object_snapshot_for_test();
+        for write in written {
+            ensure!(
+                retained
+                    .iter()
+                    .any(|object| write.path.trim_start_matches('/')
+                        == format!("{}/{}", object.bucket, object.key))
+            );
+        }
+        cx.action("refuse an occupied explicit location using only the new table grant");
+        let before = f.storage.request_log().len();
+        ensure!(matches!(
+            sql.execute("CREATE TABLE ordinary.sales.occupied (id bigint) WITH (location = 's3://signed/ordinary/orders')"),
+            Err(StatementFailure::Trino(_))
+        ));
+        let listed = f.storage.request_log();
         ensure!(
-            f.storage.request_log().iter().skip(before).any(|r| r
-                .path
-                .contains("orders--table-s3")
-                && r.method == "PUT"
-                && r.status < 300)
+            listed.len() > before
+                && listed[before..]
+                    .iter()
+                    .all(
+                        |request| request.credential_key_id.as_deref() == Some("file-occupied")
+                            && request.method == "GET"
+                            && request.status == 200
+                    )
         );
         cx.action("obtain a staged grant without loading an unpublished name");
         expect_update_count(
@@ -410,6 +456,17 @@ impl Scenario for SignedVending {
             sql.execute("CREATE TABLE source_lake.sales.denied (id bigint)"),
             Err(StatementFailure::Trino(_))
         ));
+        cx.action("refuse a changed UUID and never repair an incomplete initial grant");
+        let before = f.storage.request_count();
+        for name in ["swapped", "incomplete"] {
+            ensure!(matches!(
+                sql.execute(&format!(
+                    "CREATE TABLE source_lake.sales.{name} (id bigint)"
+                )),
+                Err(StatementFailure::Trino(_))
+            ));
+        }
+        ensure!(f.storage.request_count() == before);
         f.catalog.lock().unwrap().reject_worker = true;
         ensure!(matches!(
             sql.execute("SELECT total FROM target_lake.sales.daily"),
@@ -428,6 +485,17 @@ impl Scenario for SignedVending {
         sql.execute("DROP TABLE target_lake.sales.daily")?;
         let state = f.catalog.lock().unwrap();
         ensure!(state.rejected_commits == 1);
+        ensure!(state.changed_identity && state.tables["swapped"].current_snapshot().is_none());
+        ensure!(state.tables["incomplete"].current_snapshot().is_none());
+        ensure!(state.staged.contains_key("occupied"));
+        for principal in [FE, BE] {
+            ensure!(
+                state
+                    .requests
+                    .iter()
+                    .any(|(path, who)| path == "files/staged" && *who == principal)
+            );
+        }
         ensure!(state.tables["empty"].current_snapshot().is_some());
         ensure!(state.tables["denied"].current_snapshot().is_none());
         ensure!(state.staged.contains_key("missing") && state.rejected > 0);
