@@ -507,6 +507,17 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         self.endpoints.publication_generation.require(generation)?;
         request.validate_descriptor(&descriptor)?;
         let (route, expectation) = request.rest_protocol()?;
+        let namespace = match &request.target {
+            CatalogAdmissionTarget::Table(table) => &table.namespace,
+            CatalogAdmissionTarget::Namespace(name) => &name.namespace,
+        };
+        if namespace.contains('.') && !self.endpoints.owner().client_settings().nested {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::Unsupported,
+                "Nested Iceberg REST namespaces are disabled",
+            )
+            .into());
+        }
         self.admit_operation(&request.operation, &request.target)
             .map_err(|reason| {
                 super::publication_send::PreparationFailure(
@@ -532,7 +543,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
                 .run(
                     &preparation,
                     self.endpoints.namespace_exists_in(
-                        &super::delegate::namespace_ident(&namespace.clone())?,
+                        &names::namespace(&namespace.namespace)?,
                         &crate::rest_protocol::http::RequestContext::from_connector(&preparation),
                     ),
                 )
@@ -555,7 +566,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
                 .run(
                     &preparation,
                     self.endpoints.namespace_exists_in(
-                        &super::delegate::namespace_ident(&namespace)?,
+                        &names::namespace(&namespace.namespace)?,
                         &crate::rest_protocol::http::RequestContext::from_connector(&preparation),
                     ),
                 )

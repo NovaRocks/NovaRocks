@@ -173,11 +173,10 @@ impl ConnectorCatalogMutation for IcebergMetadata {
         validate_request(self, request)?;
         use ConnectorCatalogMutationOperation as Operation;
         match &request.operation {
-            Operation::UnregisterTable { .. } if is_rest(self) => {}
             Operation::RenameTable { .. }
             | Operation::RegisterTable { .. }
             | Operation::UnregisterTable { .. }
-                if self.runtime().novarocks_catalog().native_glue().is_none() =>
+                if !is_rest(self) && self.runtime().novarocks_catalog().native_glue().is_none() =>
             {
                 return Err(unsupported("This catalog does not support table handoff"));
             }

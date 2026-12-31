@@ -41,6 +41,8 @@ pub(crate) enum MutationRoute {
     ReplaceView(TableIdent),
     DropView(TableIdent),
     RenameView,
+    RenameTable(TableIdent),
+    RegisterTable(NamespaceIdent),
 }
 impl MutationRoute {
     fn endpoint(&self) -> &'static str {
@@ -50,6 +52,8 @@ impl MutationRoute {
             Self::ReplaceView(_) => endpoints::COMMIT_VIEW,
             Self::DropView(_) => endpoints::DROP_VIEW,
             Self::RenameView => endpoints::RENAME_VIEW,
+            Self::RenameTable(_) => "POST /v1/{prefix}/tables/rename",
+            Self::RegisterTable(_) => "POST /v1/{prefix}/namespaces/{namespace}/register",
             Self::CreateNamespace => "POST /v1/{prefix}/namespaces",
             Self::DropNamespace(_) => "DELETE /v1/{prefix}/namespaces/{namespace}",
             Self::CreateTable(_) => "POST /v1/{prefix}/namespaces/{namespace}/tables",
@@ -81,6 +85,10 @@ impl MutationRoute {
             Self::ReplaceView(view) => (Method::POST, binding.view_url(view)?, true),
             Self::DropView(view) => (Method::DELETE, binding.view_url(view)?, false),
             Self::RenameView => (Method::POST, binding.rename_view_url(), true),
+            Self::RenameTable(_) => (Method::POST, binding.rename_table_url(), true),
+            Self::RegisterTable(namespace) => {
+                (Method::POST, binding.register_table_url(namespace)?, true)
+            }
         })
     }
 }

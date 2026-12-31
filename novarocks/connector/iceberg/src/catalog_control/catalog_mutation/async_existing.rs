@@ -19,6 +19,8 @@
 
 #[path = "handoff.rs"]
 mod handoff;
+#[path = "rest_handoff.rs"]
+mod rest_handoff;
 
 use super::*;
 use crate::catalog::publication_send::PreparationFailure;
@@ -95,7 +97,11 @@ pub(super) fn execute_async<'a>(
             ConnectorCatalogMutationOperation::RegisterTable { .. }
             | ConnectorCatalogMutationOperation::UnregisterTable { .. }
             | ConnectorCatalogMutationOperation::RenameTable { .. } => {
-                handoff::execute(&original, receiving).await
+                if is_rest(&original.connector) {
+                    rest_handoff::execute(&original, receiving).await
+                } else {
+                    handoff::execute(&original, receiving).await
+                }
             }
             ConnectorCatalogMutationOperation::DropTable { .. } => {
                 drop_table(&original, receiving).await
@@ -708,10 +714,18 @@ async fn drop_table(
             async {
                 ensure_owner(connector, &table.catalog_name)?;
                 request.context.check_active()?;
-                // SQL names have already been resolved by the caller. CASCADE
-                // also supplies raw inventory names, which must never be folded.
-                let target =
-                    CatalogTableName::discovery(table.namespace.clone(), table.table.clone());
+                // Managed names are exact. Ordinary REST names may need discovery.
+                let target = if is_rest(connector) && managed.is_none() {
+                    rest_handoff::resolve(original, table).await?
+                } else {
+                    CatalogTableName::discovery(table.namespace.clone(), table.table.clone())
+                };
+                if matches!(
+                    request.operation,
+                    ConnectorCatalogMutationOperation::UnregisterTable { .. }
+                ) {
+                    rest_handoff::ordinary(&target)?;
+                }
                 let canonical = target.canonical();
                 let source = connector
                     .runtime()
