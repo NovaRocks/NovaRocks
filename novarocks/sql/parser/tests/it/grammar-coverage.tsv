@@ -588,14 +588,14 @@ alternative	primaryExpression	35	currentCatalog	0	VALUES CURRENT_CATALOG	support
 alternative	primaryExpression	36	currentSchema	0	VALUES CURRENT_SCHEMA	supported	accept	reviewed-grammar-path	none
 alternative	primaryExpression	37	currentPath	0	VALUES CURRENT_PATH	supported	accept	reviewed-grammar-path	none
 optional	primaryExpression	38		1	VALUES TRIM ( BOTH FROM ? )	supported	accept	reviewed-grammar-path	none
-optional	primaryExpression	38		2	VALUES TRIM ( ? FROM ? )	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	primaryExpression	38		2	VALUES TRIM ( ? FROM ? )	supported	accept	reviewed-grammar-path	none
 optional	primaryExpression	38		3	VALUES TRIM ( BOTH FROM ? )	supported	accept	reviewed-grammar-path	none
 alternative	primaryExpression	38	trim	0	VALUES TRIM ( ? )	supported	accept	reviewed-grammar-path	none
-alternative	primaryExpression	39	trim	0	VALUES TRIM ( ? , ? )	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	primaryExpression	39	trim	0	VALUES TRIM ( ? , ? )	supported	accept	reviewed-grammar-path	none
 optional	primaryExpression	40		1	VALUES SUBSTRING ( ? FROM ? FOR ? )	supported	accept	reviewed-grammar-path	none
 alternative	primaryExpression	40	substring	0	VALUES SUBSTRING ( ? FROM ? )	supported	accept	reviewed-grammar-path	none
-optional	primaryExpression	41		1	VALUES OVERLAY ( ? PLACING ? FROM ? FOR ? )	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	primaryExpression	41	overlay	0	VALUES OVERLAY ( ? PLACING ? FROM ? )	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	primaryExpression	41		1	VALUES OVERLAY ( ? PLACING ? FROM ? FOR ? )	supported	accept	reviewed-grammar-path	none
+alternative	primaryExpression	41	overlay	0	VALUES OVERLAY ( ? PLACING ? FROM ? )	supported	accept	reviewed-grammar-path	none
 optional	primaryExpression	42		1	VALUES NORMALIZE ( ? , NFC )	supported	accept	reviewed-grammar-path	none
 alternative	primaryExpression	42	normalize	0	VALUES NORMALIZE ( ? )	supported	accept	reviewed-grammar-path	none
 alternative	primaryExpression	43	extract	0	VALUES EXTRACT ( YEAR FROM ? )	supported	accept	reviewed-grammar-path	none
@@ -2187,7 +2187,7 @@ alternative	primaryExpression	32		g1.b1	VALUES LOCALTIME ( 1 )	supported	accept	
 alternative	primaryExpression	33		g1.b1	VALUES LOCALTIMESTAMP ( 1 )	supported	accept	reviewed-grammar-path	none
 alternative	primaryExpression	38		g1.b1	VALUES TRIM ( BOTH FROM ? )	supported	accept	reviewed-grammar-path	none
 alternative	primaryExpression	40		g1.b1	VALUES SUBSTRING ( ? FROM ? FOR ? )	supported	accept	reviewed-grammar-path	none
-alternative	primaryExpression	41		g1.b1	VALUES OVERLAY ( ? PLACING ? FROM ? FOR ? )	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	primaryExpression	41		g1.b1	VALUES OVERLAY ( ? PLACING ? FROM ? FOR ? )	supported	accept	reviewed-grammar-path	none
 alternative	primaryExpression	42		g1.b1	VALUES NORMALIZE ( ? , NFC )	supported	accept	reviewed-grammar-path	none
 alternative	primaryExpression	46		g1.b1.g1.b1	VALUES GROUPING ( x , x )	supported	accept	reviewed-grammar-path	none
 alternative	primaryExpression	46		g1.b1	VALUES GROUPING ( x )	supported	accept	reviewed-grammar-path	none

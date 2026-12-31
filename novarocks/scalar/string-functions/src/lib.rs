@@ -72,7 +72,11 @@ fn varchar(symbol: &'static str) -> TypeSpec {
 }
 
 fn fixed() -> TypeSpec {
-    TypeSpec::Character(CharacterKind::Char, CharacterWidth::Argument("x"))
+    fixed_width("x")
+}
+
+fn fixed_width(symbol: &'static str) -> TypeSpec {
+    TypeSpec::Character(CharacterKind::Char, CharacterWidth::Argument(symbol))
 }
 
 struct Profile {

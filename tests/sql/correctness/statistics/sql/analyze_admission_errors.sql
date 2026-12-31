@@ -203,71 +203,63 @@ SELECT ARRAY<INTEGER>[1];
 SELECT JSON_OBJECT('a', 1, 'b');
 
 -- query 50
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-SELECT TRIM(BOTH 'x' FROM 'xxokxx');
-
--- query 51
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-SELECT OVERLAY('abc' PLACING 'x' FROM 2);
-
--- query 52
 -- @non_trino=Trino refuses this with INVALID_FUNCTION_ARGUMENT.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT substring(a => 'x', b => 1);
 
--- query 53
+-- query 51
 -- @non_trino=Trino refuses this with INVALID_PROCESSING_MODE.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT FINAL count(*);
 
--- query 54
+-- query 52
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT format(7, 'x');
 
--- query 55
+-- query 53
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT overlay('abc' PLACING 'x' FROM '1');
 
--- query 56
+-- query 54
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT ltrim('abc', 1);
 
--- query 57
+-- query 55
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT char_length('abc');
 
--- query 58
+-- query 56
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT initcap('abc');
 
--- query 59
+-- query 57
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT lower(1);
 
--- query 60
+-- query 58
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT translate('abc', 'a');
 
--- query 61
+-- query 59
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT concat('abc', 1);
 
--- query 62
+-- query 60
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT reduce_agg(DISTINCT x, 0, (s, v) -> s + v, (a, b) -> a + b) FROM (VALUES 1, 1) t(x);
 
--- query 63
+-- query 61
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT merge(DISTINCT d) FROM (SELECT approx_set(1) AS d) t;
 
--- query 64
+-- query 62
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT merge(DISTINCT d) FROM (SELECT tdigest_agg(1e0) AS d) t;
 
--- query 65
+-- query 63
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT merge(DISTINCT d) FROM (SELECT qdigest_agg(1) AS d) t;
 
--- query 66
+-- query 64
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT merge_set_digest(DISTINCT d) FROM (SELECT make_set_digest(1) AS d) t;

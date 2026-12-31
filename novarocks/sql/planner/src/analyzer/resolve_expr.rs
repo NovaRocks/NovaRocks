@@ -1959,6 +1959,22 @@ impl<'a> super::AnalyzerContext<'a> {
                 span,
             );
         }
+        if name == "$overlay" {
+            let args = arguments
+                .iter()
+                .map(|argument| self.analyze_expr(argument, scope))
+                .collect::<Result<Vec<_>, _>>()?;
+            let function = novarocks_functions::FunctionId::try_new("builtin.scalar/$overlay/v1")
+                .expect("valid overlay function identity");
+            return self.bind_syntax_scalar(
+                name,
+                NodeShape::TrustedCall {
+                    function: &function,
+                },
+                args,
+                span,
+            );
+        }
         self.analyze_function_from_metadata(
             FunctionMetadata {
                 original: None,
@@ -3838,6 +3854,15 @@ impl<'a> super::AnalyzerContext<'a> {
                 self.expr_contains_aggregate(&node.trim_source)
                     || node
                         .trim_character
+                        .as_ref()
+                        .is_some_and(|value| self.expr_contains_aggregate(value))
+            }
+            ast::Expr::Overlay(node) => {
+                self.expr_contains_aggregate(&node.value)
+                    || self.expr_contains_aggregate(&node.replacement)
+                    || self.expr_contains_aggregate(&node.start)
+                    || node
+                        .length
                         .as_ref()
                         .is_some_and(|value| self.expr_contains_aggregate(value))
             }

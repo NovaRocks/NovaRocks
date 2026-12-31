@@ -1,0 +1,86 @@
+-- query 1
+-- types	varchar(6)	varchar	varchar(5)	varchar	varchar(0)	varchar	varchar(4)	varchar
+a	a_type	b	b_type	c	c_type	d	d_type
+ab	varchar(6)	xabcx	varchar(5)	""	varchar(0)	好你	varchar(4)
+
+-- query 2
+-- types	varchar(6)	varchar(6)	varchar(6)	varchar(6)	varchar(6)
+both_sides	leading_side	trailing_side	l	r
+ok	okxx	xxok	okxx	xxok
+
+-- query 3
+-- types	boolean	boolean	boolean	bigint
+both_sides	leading_side	trailing_side	spaces_stay
+true	true	true	4
+
+-- query 4
+-- types	varchar(5)	varchar	varchar(5)	varchar	varchar(4)	varchar	bigint
+a	a_type	b	b_type	c	c_type	leading_spaces_stay
+a	varchar(5)	xa	varchar(5)	a	varchar(4)	3
+
+-- query 5
+-- types	varchar(3)	varchar	varchar(0)	varchar	varchar(0)	varchar	varchar(4)	varchar
+a	a_type	b	b_type	c	c_type	d	d_type
+NULL	varchar(3)	NULL	varchar(0)	NULL	varchar(0)	NULL	varchar(4)
+
+-- query 6
+-- types	varchar(4)	varchar	varchar(5)	varchar	varchar(4)	varchar
+a	a_type	b	b_type	c	c_type
+axc	varchar(4)	你ab	varchar(5)	abcx	varchar(4)
+
+-- query 7
+-- types	varchar(4)	varchar	varchar(4)	varchar(4)	varchar(5)	varchar	varchar(6)	varchar
+a	a_type	b	c	d	d_type	e	e_type
+axbc	varchar(4)	axbc	xc	ax	varchar(5)	axc	varchar(6)
+
+-- query 9
+-- types	varchar(4)	varchar
+a	a_type
+NULL	varchar(4)
+
+-- query 10
+-- types	varchar(4)	varchar(4)	varchar(4)	varchar(4)
+a	b	c	d
+abcx	ax	axbc	abcx
+
+-- query 12
+-- types	varchar(1)	varchar(3)	varchar(4)	varchar(4)
+a	b	c	d
+NULL	NULL	NULL	NULL
+
+-- query 13
+-- types	varchar	varchar	varchar
+trim_type	unbounded	beyond_the_limit
+varchar	varchar	varchar
+
+-- query 16
+-- types	integer	varchar	varchar	varchar	varchar	varchar(6)
+id	b	l	r	constant_set	constant_source
+1	ab	abyx	xyab	ab	ab
+2	好	好你	你你好	你你好你	xyabyx
+3	aba	aba	aba	aba	xyabyx
+4	NULL	NULL	NULL	NULL	xyabyx
+5	NULL	NULL	NULL	aba	NULL
+6	NULL	NULL	NULL	NULL	NULL
+7	""	""	""	""	yaby
+
+-- query 17
+-- types	integer	varchar	varchar	varchar	varchar
+id	a	b	c	d
+1	xZZbyx	xZZabyx	x-abyx	aZZc
+2	你ab你	NULL	NULL	aabc
+3	aba	""	a-	bc
+4	NULL	NULL	NULL	xbc
+5	NULL	NULL	a-a	NULL
+6	NULL	NULL	NULL	NULL
+7	xxlong	xxlong	x-x	abclong
+
+-- query 18
+-- types	varchar
+a
+好
+
+-- query 19
+-- types	varchar
+a
+你ZZ好你

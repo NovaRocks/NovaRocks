@@ -654,58 +654,46 @@ fn format_implementation_is_hidden_and_requires_the_text_family() {
 }
 
 #[test]
-fn unavailable_string_diagnostics_are_distinct_and_never_installed() {
+fn trim_characters_and_overlay_select_their_own_overloads() {
     use novarocks_functions::{FunctionBindingError, FunctionKind};
 
-    let functions = installed(&[&Text]);
+    let functions = installed(&[&Text, &Conversion]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let columns = [column("x", 22, DataType::Utf8, false)];
     let type_text = |text| type_expression_text(text, &columns, &context, &HarnessControl);
-    let mut diagnostics = std::collections::BTreeSet::new();
-    for text in [
-        "TRIM('a' FROM x)",
-        "TRIM('a' FROM CAST(x AS CHAR(4)))",
-        "ltrim(x, 'a')",
-        "ltrim(CAST(x AS CHAR(4)), 'a')",
-        "rtrim(x, 'a')",
-        "TRIM(TRAILING 'a' FROM CAST(x AS CHAR(4)))",
-        "overlay(x PLACING 'xy' FROM 2)",
-        "overlay(x PLACING 'xy' FROM 2 FOR 1)",
+    let input = batch(&columns, vec![Arc::new(StringArray::from(vec!["abca"]))]);
+    for (text, expected) in [
+        ("TRIM('a' FROM x)", "bc"),
+        ("TRIM('a' FROM CAST(x AS CHAR(6)))", "bc"),
+        ("ltrim(x, 'a')", "bca"),
+        ("ltrim(CAST(x AS CHAR(4)), 'a')", "bca"),
+        ("rtrim(x, 'ca')", "ab"),
+        ("TRIM(TRAILING 'a' FROM CAST(x AS CHAR(4)))", "abc"),
+        ("trim(x, x)", ""),
+        ("overlay(x PLACING 'xy' FROM 2)", "axya"),
+        ("overlay(x PLACING 'xy' FROM 2 FOR 1)", "axyca"),
+        ("overlay(CAST(x AS CHAR(6)) PLACING 'xy' FROM 9)", "abcaxy"),
     ] {
-        let Err(TextError::Typing {
-            cause: TypingError::Binding(FunctionBindingError::UnavailableImplementation(id)),
-            ..
-        }) = type_text(text)
-        else {
-            panic!("expected unavailable overload for {text}");
-        };
-        assert!(diagnostics.insert(id), "{text}");
+        let result = evaluate(&compile(text, &columns, &context), &input);
+        assert!(result.batch.errors.is_empty(), "{text}");
+        assert_eq!(
+            result.batch.values.to_data(),
+            StringViewArray::from(vec![expected]).to_data(),
+            "{text}"
+        );
     }
     assert!(
         functions
             .metadata()
             .definition("$overlay", FunctionKind::Scalar)
-            .is_none()
+            .is_some()
     );
     assert!(
         functions
             .public_function_overloads()
-            .all(|entry| !diagnostics.contains(entry.overload_id))
+            .all(|entry| entry.name != "$overlay")
     );
-    for declaration in functions
-        .metadata()
-        .definitions()
-        .iter()
-        .filter_map(|entry| entry.binding_declaration())
-    {
-        assert!(
-            declaration
-                .overloads()
-                .iter()
-                .all(|entry| !diagnostics.contains(&entry.identity))
-        );
-    }
     for text in [
         "ltrim(x, 7)",
         "rtrim(x, x, x)",

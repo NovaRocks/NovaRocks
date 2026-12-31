@@ -35,7 +35,6 @@ use novarocks_scalar_types::{
 mod conversion;
 pub mod declaration;
 mod literal;
-mod route;
 #[doc(hidden)]
 pub mod syntax_constant;
 mod temporal;
@@ -1015,10 +1014,11 @@ fn type_catalog_call(
 ) -> Result<NodeTyping, TypingError> {
     let arguments = arguments(children, work)?;
     work.flush()?;
-    let binding = context
-        .catalog
-        .select_scalar(name, request(&arguments, expected_result), work.control())
-        .map_err(|error| route::selection_error(name, children, error))?;
+    let binding = context.catalog.select_scalar(
+        name,
+        request(&arguments, expected_result),
+        work.control(),
+    )?;
     type_selected_call(context, binding, expected_result, children, work)
 }
 
