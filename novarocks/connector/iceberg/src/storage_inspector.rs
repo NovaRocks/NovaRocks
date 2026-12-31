@@ -671,9 +671,9 @@ fn retained_source_projection(
             marker.validate_owner(owner)?;
             let facts =
                 marker.value::<IcebergObservedSourceReadFacts>(owner.catalog_name.as_str())?;
-            if facts.access.identifier().namespace().to_url_string()
+            if facts.access.sql_name().namespace().to_string()
                 != admitted.identity.namespace.as_ref()
-                || facts.access.identifier().name() != admitted.identity.table.as_ref()
+                || facts.access.sql_name().name() != admitted.identity.table.as_ref()
                 || facts.access.metadata() != table
             {
                 return Err(invalid(

@@ -819,6 +819,9 @@ pub struct IcebergPhysicalTable {
 /// FileIO, cancellation scope, storage resolver, or resource ledger.
 #[derive(Clone)]
 pub(crate) struct IcebergAttemptTableAccess {
+    // A resolved REST identifier may have different case and multiple levels.
+    // Keep the spelling admitted by SQL for frame comparisons only.
+    sql_name: Option<crate::iceberg::TableIdent>,
     pub(crate) glue: Option<Arc<crate::catalog::glue::GlueBaseline>>,
     identifier: crate::iceberg::TableIdent,
     metadata: crate::iceberg::spec::TableMetadataRef,
@@ -853,6 +856,7 @@ impl IcebergAttemptTableAccess {
 
     pub(crate) fn freeze(table: IcebergPhysicalTable) -> Self {
         Self {
+            sql_name: None,
             identifier: table.table.identifier().clone(),
             metadata: table.table.metadata_ref(),
             metadata_location: table.table.metadata_location().map(str::to_owned),
@@ -864,6 +868,18 @@ impl IcebergAttemptTableAccess {
 
     pub(crate) fn identifier(&self) -> &crate::iceberg::TableIdent {
         &self.identifier
+    }
+
+    pub(crate) fn bind_sql_name(mut self, namespace: &str, table: &str) -> Self {
+        let id = crate::iceberg::TableIdent::new(
+            crate::iceberg::NamespaceIdent::new(namespace.to_owned()),
+            table.to_owned(),
+        );
+        self.sql_name = (id != self.identifier).then_some(id);
+        self
+    }
+    pub(crate) fn sql_name(&self) -> &crate::iceberg::TableIdent {
+        self.sql_name.as_ref().unwrap_or(&self.identifier)
     }
 
     pub(crate) fn metadata_location(&self) -> Option<&str> {
@@ -1043,7 +1059,7 @@ impl IcebergPhysicalTableCache {
 
 fn cache_key(namespace_name: &str, table_name: &str) -> Result<(String, String), String> {
     Ok((
-        normalize_identifier(namespace_name)?,
+        novarocks_catalog_types::naming::normalize_namespace(namespace_name)?,
         normalize_identifier(table_name)?,
     ))
 }

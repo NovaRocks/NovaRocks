@@ -1119,7 +1119,19 @@ async fn prepare_rest_staged_table_async<R: Clone + Send + Sync + 'static>(
         partition_spec,
         sort_order,
     } = table;
-    let target = crate::catalog::CatalogTableName::new(namespace_name.clone(), table_name.clone());
+    let namespace_name = if let Some(rest) = owner.rest_view_endpoints() {
+        let context = crate::rest_protocol::http::RequestContext::from_connector(original);
+        let ns = crate::catalog::CatalogNamespaceName::new(namespace_name);
+        owner
+            .listing_admission()
+            .run(original, rest.resolve_namespace(&ns, &context))
+            .await?
+            .to_string()
+    } else {
+        namespace_name
+    };
+    let target =
+        crate::catalog::CatalogTableName::discovery(namespace_name.clone(), table_name.clone());
     let location = owner
         .resolve_create_table_location(&target, requested_location, original)
         .await
@@ -1912,7 +1924,7 @@ impl IcebergStagedCreateAdapter {
         let load = self
             .runtime
             .observe_table_classified_for_request_with_snapshots_async(
-                &ident.namespace.to_url_string(),
+                &ident.namespace.to_string(),
                 &ident.name,
                 &request.context,
                 crate::catalog::SnapshotLoading::All,
@@ -2565,11 +2577,7 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
         let ident = prepared.staged.table.identifier();
         let load = self
             .runtime
-            .observe_table_for_request(
-                &ident.namespace.to_url_string(),
-                &ident.name,
-                &request.context,
-            )
+            .observe_table_for_request(&ident.namespace.to_string(), &ident.name, &request.context)
             .map(|physical| physical.into_table());
         match load {
             Ok(table)
@@ -2723,7 +2731,7 @@ fn validate_publish_evidence(
                 .as_ref()
                 .map(StagedMetadataPath::as_str)
         || evidence.table_uuid != prepared.staged.table.metadata().uuid().to_string()
-        || evidence.namespace != ident.namespace.to_url_string()
+        || evidence.namespace != ident.namespace.to_string()
         || evidence.table != ident.name
     {
         return Err(invalid(
@@ -2870,7 +2878,7 @@ fn invalidate_prepared(runtime: &IcebergMetadataContext, prepared: &PreparedOper
     let ident = prepared.staged.table.identifier();
     runtime
         .control_state()
-        .invalidate_table_cache(&ident.namespace.to_url_string(), &ident.name);
+        .invalidate_table_cache(&ident.namespace.to_string(), &ident.name);
 }
 
 fn cleanup_failed(message: impl Into<Arc<str>>) -> ExternalMutationFinalization {

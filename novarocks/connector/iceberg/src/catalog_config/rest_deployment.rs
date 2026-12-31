@@ -675,6 +675,41 @@ mod tests {
     }
 
     #[test]
+    fn rest_client_applies_the_declared_limits_and_rejects_invalid_values() {
+        use crate::catalog_config::declarations::*;
+        let mut prepared =
+            prepare_role_rest_deployment_configuration(input(ClusterRole::Coordinator)).unwrap();
+        prepared
+            .configure_client(|key| match key {
+                REST_NESTED | REST_MATCH | REST_ASSIGNED => Some("true"),
+                REST_CACHE_TTL | REST_SOCKET => Some("0ms"),
+                REST_LIST_CACHE => Some("false"),
+                REST_CONNECT => Some("1500ms"),
+                REST_RETRIES => Some("1"),
+                _ => None,
+            })
+            .unwrap();
+        let client = prepared.access.client;
+        assert!(client.insensitive && client.nested && client.assigned && !client.cache_lists);
+        assert_eq!(client.max_retries, 1);
+        assert!(client.ttl.is_zero());
+        assert_eq!(client.socket, Some(std::time::Duration::ZERO));
+        assert_eq!(
+            client.connection,
+            Some(std::time::Duration::from_millis(1500))
+        );
+        for key in [REST_CACHE_MAX, REST_LIST_MAX, REST_RETRIES] {
+            assert_eq!(
+                prepared
+                    .configure_client(|k| (k == key).then_some("0"))
+                    .unwrap_err()
+                    .0,
+                key
+            );
+        }
+    }
+
+    #[test]
     fn only_the_role_that_uses_rest_requires_its_endpoint() {
         for (role, vending) in [
             (ClusterRole::Coordinator, false),

@@ -752,6 +752,9 @@ async fn drop_table(
                         if *policy == DropPolicy::NoOpIfMissing {
                             return Ok(None);
                         }
+                        if matches!(request.operation, ConnectorCatalogMutationOperation::UnregisterTable{..}){
+                         return Err(ConnectorError::from_domain(ConnectorErrorKind::NotFound,novarocks_failure_types::connector_reason::CatalogDdlFailure::RelationNotFound(format!("Table '{target}' does not exist"))).into());
+                        }
                         return Err(not_found("Iceberg table does not exist").into());
                     }
                     let binding = connector

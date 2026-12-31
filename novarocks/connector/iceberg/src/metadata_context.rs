@@ -985,7 +985,7 @@ impl IcebergMetadataContext {
         let table = normalize_identifier(table).map_err(invalid_request)?;
         let ident = TableIdent::from_strs([namespace.as_str(), table.as_str()])
             .map_err(|error| invalid_request(format!("build Iceberg table identity: {error}")))?;
-        if access.identifier() != &ident {
+        if access.sql_name() != &ident {
             return Err((
                 ConnectorErrorKind::InvalidRequest,
                 format!(
@@ -1028,8 +1028,10 @@ impl IcebergMetadataContext {
                     ),
                 )
             })?;
-        let target =
-            crate::catalog::CatalogTableName::new(ident.namespace().to_url_string(), ident.name());
+        let target = crate::catalog::CatalogTableName::discovery(
+            access.identifier().namespace().to_string(),
+            access.identifier().name(),
+        );
         let owner = Arc::clone(self.novarocks_catalog());
         let binding = self
             .resources
@@ -1065,7 +1067,7 @@ impl IcebergMetadataContext {
         self.offer_vended_set(
             seed,
             &routes,
-            &ident,
+            frozen.identifier(),
             frozen.metadata().uuid(),
             collection,
             Some(request_context),
@@ -1098,7 +1100,7 @@ impl IcebergMetadataContext {
         let table = normalize_identifier(table).map_err(invalid_request)?;
         let ident = TableIdent::from_strs([namespace.as_str(), table.as_str()])
             .map_err(|error| invalid_request(format!("build Iceberg table identity: {error}")))?;
-        if access.identifier() != &ident {
+        if access.sql_name() != &ident {
             return Err((
                 ConnectorErrorKind::InvalidRequest,
                 format!(
@@ -1141,8 +1143,10 @@ impl IcebergMetadataContext {
                     ),
                 )
             })?;
-        let target =
-            crate::catalog::CatalogTableName::new(ident.namespace().to_url_string(), ident.name());
+        let target = crate::catalog::CatalogTableName::discovery(
+            access.identifier().namespace().to_string(),
+            access.identifier().name(),
+        );
         let owner = Arc::clone(self.novarocks_catalog());
         let binding = self
             .resources
@@ -1175,7 +1179,7 @@ impl IcebergMetadataContext {
         self.offer_vended_set(
             seed,
             &routes,
-            &ident,
+            frozen.identifier(),
             frozen.metadata().uuid(),
             collection,
             Some(request_context),
@@ -1453,7 +1457,6 @@ impl IcebergMetadataContext {
             ))
             .map_err(|message| ConnectorError::new(ConnectorErrorKind::Unavailable, message))??;
         self.materialize_original_observation(
-            ident,
             loaded,
             (namespace, table),
             credential_lease_collection,
@@ -1510,7 +1513,6 @@ impl IcebergMetadataContext {
         });
         let loaded = Self::read_observation(owner, target, read_binding, snapshots).await?;
         self.materialize_original_observation(
-            ident,
             loaded,
             (namespace, table),
             credential_lease_collection,
@@ -1541,7 +1543,6 @@ impl IcebergMetadataContext {
 
     fn materialize_original_observation(
         &self,
-        ident: TableIdent,
         loaded: crate::loaded_table::IcebergLoadedTable,
         target: (&str, &str),
         credential_lease_collection: Option<&ConnectorVendedCredentialLeaseCollectionPort>,
@@ -1567,7 +1568,7 @@ impl IcebergMetadataContext {
                 self.offer_vended_set(
                     seed,
                     &attempt_access,
-                    &ident,
+                    observed_table.identifier(),
                     observed_table.metadata().uuid(),
                     collection,
                     request_context,

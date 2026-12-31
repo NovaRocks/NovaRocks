@@ -55,9 +55,9 @@ impl IcebergMetadata {
         let observation =
             facts.value::<IcebergObservedSourceReadFacts>(self.descriptor.catalog_name.as_str())?;
         if !matches!(observation.projection, TableMetadataProjection::Current)
-            || observation.access.identifier().namespace().to_url_string()
+            || observation.access.sql_name().namespace().to_string()
                 != original.identity.namespace.as_ref()
-            || observation.access.identifier().name() != original.identity.table.as_ref()
+            || observation.access.sql_name().name() != original.identity.table.as_ref()
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -168,8 +168,8 @@ impl crate::metadata_context::IcebergMetadataContext {
         let loaded = self
             .novarocks_catalog()
             .load_table_for_read_with_snapshots(
-                CatalogTableName::new(
-                    access.identifier().namespace().to_url_string(),
+                CatalogTableName::discovery(
+                    access.identifier().namespace().to_string(),
                     access.identifier().name(),
                 ),
                 binding,

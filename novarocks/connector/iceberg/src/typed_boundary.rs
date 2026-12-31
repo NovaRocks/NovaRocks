@@ -361,8 +361,8 @@ impl IcebergTypedBoundary {
             || name.is_some_and(|name| {
                 name.schema_name() != payload.namespace || name.table_name() != payload.table
             })
-            || original.access.identifier().namespace().to_url_string() != payload.namespace
-            || original.access.identifier().name() != payload.table
+            || original.access.sql_name().namespace().to_string() != payload.namespace
+            || original.access.sql_name().name() != payload.table
         {
             return Err(invalid(
                 "frozen write target does not name its original base table",

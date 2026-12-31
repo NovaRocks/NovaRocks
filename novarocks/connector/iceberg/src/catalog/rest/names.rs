@@ -177,7 +177,7 @@ impl RestEndpoints {
         let mut state = self.names.0.lock().unwrap();
         if Arc::ptr_eq(&generation, &state.generation) && !settings.ttl.is_zero() {
             if settings.cache_lists {
-                let weight = names.len().max(1);
+                let weight = names.len().saturating_add(1);
                 state
                     .lists
                     .insert(scope, names, at, weight, settings.list_weight);

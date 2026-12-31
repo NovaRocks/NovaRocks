@@ -16,6 +16,7 @@
 // under the License.
 
 use super::*;
+use crate::iceberg::NamespaceIdent;
 
 fn load_delete_target(
     connector: &IcebergMetadata,
