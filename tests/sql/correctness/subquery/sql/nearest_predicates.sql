@@ -257,3 +257,13 @@ SELECT t.k, q.k FROM (VALUES (1,nan()),(2,0e0)) t(k,x) LEFT JOIN NEAREST (FROM (
 
 -- query 42
 WITH SESSION rewrite_filtering_semi_join_to_inner_join = false SELECT t.k, q.k FROM (VALUES (1,nan()),(2,0e0)) t(k,x) LEFT JOIN NEAREST (FROM (VALUES (1,nan()),(2,0e0)) q(k,x) WHERE q.x IN (SELECT nan()) OR q.k=2 MATCH q.k<=t.k) ON TRUE ORDER BY 1;
+
+-- query 43
+-- The first field decides eligibility. Padding also makes the hidden EXISTS
+-- result in the second field nullable before the ROW is built for ordering.
+SELECT t.k, q.k
+FROM (VALUES 0) t(k)
+LEFT JOIN NEAREST (
+    FROM (VALUES 1,2) q(k)
+    MATCH ROW(q.k, EXISTS (SELECT 1)) <= ROW(t.k, TRUE)
+) ON TRUE;

@@ -190,3 +190,25 @@ fn nearest_marks_follow_the_actual_filter_consumer_and_session() {
         }
     }
 }
+
+#[test]
+fn nearest_row_ordering_binds_nullable_fields_after_a_left_join() {
+    for candidate in [
+        "FROM (SELECT 1 AS k) q MATCH ROW(q.k, 1) <= ROW(t.k, 1)",
+        "FROM (VALUES 1,2) q(k) MATCH ROW(q.k, EXISTS (SELECT 1)) <= ROW(t.k, TRUE)",
+    ] {
+        let sql =
+            format!("SELECT t.k, q.k FROM (VALUES 0) t(k) LEFT JOIN NEAREST ({candidate}) ON TRUE");
+        let compiled = sql_source_with_declared_fields_in(
+            installed![
+                Aggregate, Numeric, Value, Conversion, Window, Collection, System
+            ],
+            &sql,
+            &[],
+        );
+        let fields = &compiled.plan().result_port().unwrap().fields;
+        assert_eq!(fields.len(), 2);
+        assert_eq!(fields[1].ty.data_type(), &DataType::Int32);
+        assert!(fields[1].ty.nullable());
+    }
+}
