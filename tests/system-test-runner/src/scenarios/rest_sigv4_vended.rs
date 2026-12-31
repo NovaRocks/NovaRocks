@@ -108,7 +108,7 @@ impl Catalog {
             };
             return Ok(Reply::json(
                 200,
-                json!({"overrides":{"prefix":prefix},"idempotency-key-lifetime":"PT1H"}),
+                json!({"defaults":{},"overrides":{"prefix":prefix},"idempotency-key-lifetime":"PT1H"}),
             ));
         }
         if let Some(name) = path.strip_prefix("files/") {
