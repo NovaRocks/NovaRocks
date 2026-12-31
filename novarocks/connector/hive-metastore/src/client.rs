@@ -40,6 +40,18 @@ impl Client {
         })
     }
 
+    /// Workers check the shared catalog contract without loading coordinator TLS files.
+    pub fn validate_public_properties<'a>(
+        get: impl Fn(&str) -> Option<&'a str>,
+    ) -> std::result::Result<(), ConfigurationError> {
+        Settings::parse_for_role(get, false).map(|_| ())
+    }
+
+    /// Routes available for planning. Each attempt still admits its selected endpoint.
+    pub fn origins(&self) -> impl Iterator<Item = &ThriftServiceOrigin> {
+        self.settings.endpoints.iter().map(|e| &e.origin)
+    }
+
     /// Observe connection attempts and the first bytes accepted for each RPC.
     /// The observer runs synchronously and must not block.
     pub fn with_observer(mut self, observe: impl Fn(Observation) + Send + Sync + 'static) -> Self {

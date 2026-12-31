@@ -104,13 +104,28 @@ fn session() -> Result<String> {
     )
     .map_err(anyhow::Error::msg)?
     .session_defaults();
+    let mut hive_identity = identity.clone();
+    hive_identity.connector_name = ConnectorName::parse(novarocks_hive::CONNECTOR_NAME)?;
+    let hive_config = novarocks_hive::properties::Config::parse(
+        &std::collections::BTreeMap::from([(
+            "hive.metastore.uri".into(),
+            "thrift://metastore.invalid:9083".into(),
+        )]),
+        true,
+    )?;
+    let hive = registry.bind_catalog_with_defaults(
+        "lake",
+        hive_identity,
+        &hive_config.session_defaults(),
+    )?;
     let iceberg = registry.bind_catalog_with_defaults("lake", identity, &defaults)?;
     let mut output = String::from(
         "# Session 属性索引\n\n[配置说明](README.md) · 由 `tools/ci/docs-reference.sh write` 生成。\n\n\
          公开基准值来自默认配置。部署和执行节点可以决定实际默认值，— 表示没有可公开的固定值。\
-         不列隐藏属性或用户会话覆盖。Iceberg 属性需加实际 Catalog 名，例如 `lake.incremental_refresh_enabled`。\n",
+         不列隐藏属性或用户会话覆盖。Hive 和 Iceberg 属性需加实际 Catalog 名，例如 `lake.incremental_refresh_enabled`。\n",
     );
     properties(&mut output, "系统", registry.system_declarations())?;
+    properties(&mut output, "Hive", hive.declarations())?;
     properties(&mut output, "Iceberg", iceberg.declarations())?;
     Ok(output)
 }

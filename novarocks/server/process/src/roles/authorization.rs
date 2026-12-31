@@ -151,13 +151,14 @@ impl RuleServices {
             role.config.require_prepared_catalogs()?
         {
             for entry in entries.values() {
-                let PreparedRoleCatalog::Iceberg(iceberg) = entry else {
-                    continue;
+                let policy = match entry {
+                    PreparedRoleCatalog::Iceberg(iceberg) => iceberg
+                        .access_control
+                        .as_ref()
+                        .context("Missing coordinator Iceberg access control declaration")?,
+                    PreparedRoleCatalog::Hive { configuration, .. } => &configuration.policy,
+                    _ => continue,
                 };
-                let policy = iceberg
-                    .access_control
-                    .as_ref()
-                    .context("Missing coordinator Iceberg access control declaration")?;
                 let loaded = policy
                     .load(reader.clone())
                     .await
@@ -165,10 +166,10 @@ impl RuleServices {
                     .with_context(|| {
                         format!(
                             "Load coordinator access control for catalog {}",
-                            iceberg.handle.catalog_name().as_str()
+                            entry.handle().catalog_name().as_str()
                         )
                     })?;
-                catalogs.insert(iceberg.handle.clone(), loaded);
+                catalogs.insert(entry.handle().clone(), loaded);
             }
         }
         Ok((role, CoordinatorPolicies { systems, catalogs }))

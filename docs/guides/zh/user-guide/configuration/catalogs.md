@@ -21,6 +21,26 @@ under the License.
 
 [配置文件和 Session 属性](README.md) · [部署集群](../deployment/README.md) · [数据源](../connectors/README.md)
 
+## 部署只读 Hive 目录
+
+在协调器和各 Worker 的 `etc/catalog/shop.properties` 放置相同的公开定义。下面的目录使用 HMS 的默认命名空间。
+
+```properties
+connector.name=hive
+hive.metastore.uri=thrift://metastore.example:9083
+```
+
+如需选择另一套同名库表，在所有角色加上 `hive.metastore.thrift.catalog-name=sales_east`。如需固定 HMS 身份，可在协调器设置 `hive.metastore.username=${ENV:HMS_USER}`。它只影响协调器发送的 `set_ugi`。SQL 用户仍分别受系统访问规则约束。每个目录可以独立设置 [HMS 连接和目录权限](connector-keys.md#hive-目录)。
+
+```sql
+SHOW SCHEMAS FROM shop;
+SHOW TABLES FROM shop.sales;
+SHOW COLUMNS FROM shop.sales.orders;
+SHOW SESSION LIKE 'shop.timestamp_precision';
+```
+
+本阶段只开放名称和基础列定义。能列出 Iceberg 表、视图或事务表不表示能通过 Hive 访问其内容。普通表也暂不开放扫描和写入。要读取 Iceberg 数据，请按下节配置 Iceberg Connector。
+
 ## 选择 Iceberg Catalog 类型
 
 遇到 `iceberg.catalog.type` 报错时，先核对定义的位置和类型。静态角色文件与开发用 SQL 对 Hive Metastore 使用不同的拼写。

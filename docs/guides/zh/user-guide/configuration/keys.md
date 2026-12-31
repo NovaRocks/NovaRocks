@@ -15,6 +15,9 @@
 | [`fs.hadoop.enabled`](../storage/properties.md#fshadoopenabled) | coordinator, worker | supported |
 | [`fs.local.enabled`](../storage/properties.md#fslocalenabled) | coordinator, worker | supported |
 | [`fs.s3.enabled`](../storage/properties.md#fss3enabled) | coordinator, worker | supported |
+| [`hive.metastore`](connector-keys.md#hivemetastore) | coordinator, worker | supported |
+| [`hive.metastore-timeout`](connector-keys.md#hivemetastore-timeout) | coordinator, worker | mapped |
+| [`hive.metastore.authentication.type`](connector-keys.md#hivemetastoreauthenticationtype) | coordinator, worker | supported |
 | [`hive.metastore.authentication.type`](connector-keys.md#hivemetastoreauthenticationtype) | coordinator | supported |
 | [`hive.metastore.glue.aws-access-key`](connector-keys.md#hivemetastoreglueaws-access-key) | coordinator | supported |
 | [`hive.metastore.glue.aws-secret-key`](connector-keys.md#hivemetastoreglueaws-secret-key) | coordinator | supported |
@@ -31,7 +34,25 @@
 | [`hive.metastore.glue.sts.endpoint`](connector-keys.md#hivemetastoregluestsendpoint) | coordinator | supported |
 | [`hive.metastore.glue.sts.region`](connector-keys.md#hivemetastoregluestsregion) | coordinator | supported |
 | [`hive.metastore.glue.use-web-identity-token-credentials-provider`](connector-keys.md#hivemetastoreglueuse-web-identity-token-credentials-provider) | coordinator | supported |
+| [`hive.metastore.impersonation-enabled`](connector-keys.md#hivemetastoreimpersonation-enabled) | coordinator, worker | mapped |
+| [`hive.metastore.thrift.catalog-name`](connector-keys.md#hivemetastorethriftcatalog-name) | coordinator, worker | supported |
+| [`hive.metastore.thrift.client.backoff-scale-factor`](connector-keys.md#hivemetastorethriftclientbackoff-scale-factor) | coordinator, worker | supported |
+| [`hive.metastore.thrift.client.connect-timeout`](connector-keys.md#hivemetastorethriftclientconnect-timeout) | coordinator, worker | supported |
+| [`hive.metastore.thrift.client.max-backoff-delay`](connector-keys.md#hivemetastorethriftclientmax-backoff-delay) | coordinator, worker | supported |
+| [`hive.metastore.thrift.client.max-retries`](connector-keys.md#hivemetastorethriftclientmax-retries) | coordinator, worker | supported |
+| [`hive.metastore.thrift.client.max-retry-time`](connector-keys.md#hivemetastorethriftclientmax-retry-time) | coordinator, worker | supported |
+| [`hive.metastore.thrift.client.min-backoff-delay`](connector-keys.md#hivemetastorethriftclientmin-backoff-delay) | coordinator, worker | supported |
+| [`hive.metastore.thrift.client.read-timeout`](connector-keys.md#hivemetastorethriftclientread-timeout) | coordinator, worker | supported |
+| [`hive.metastore.thrift.client.ssl.enabled`](connector-keys.md#hivemetastorethriftclientsslenabled) | coordinator, worker | supported |
+| [`hive.metastore.thrift.client.ssl.key`](connector-keys.md#hivemetastorethriftclientsslkey) | coordinator | supported |
+| [`hive.metastore.thrift.client.ssl.key-password`](connector-keys.md#hivemetastorethriftclientsslkey-password) | coordinator | supported |
+| [`hive.metastore.thrift.client.ssl.trust-certificate`](connector-keys.md#hivemetastorethriftclientssltrust-certificate) | coordinator | supported |
+| [`hive.metastore.thrift.impersonation.enabled`](connector-keys.md#hivemetastorethriftimpersonationenabled) | coordinator, worker | supported |
+| [`hive.metastore.uri`](connector-keys.md#hivemetastoreuri) | coordinator, worker | required |
 | [`hive.metastore.uri`](connector-keys.md#hivemetastoreuri) | coordinator | required |
+| [`hive.metastore.username`](connector-keys.md#hivemetastoreusername) | coordinator | supported |
+| [`hive.security`](connector-keys.md#hivesecurity) | coordinator, worker | supported |
+| [`hive.timestamp-precision`](connector-keys.md#hivetimestamp-precision) | coordinator, worker | supported |
 | [`iceberg.add-files-procedure.enabled`](connector-keys.md#icebergadd-files-procedureenabled) | coordinator | supported |
 | [`iceberg.catalog.type`](connector-keys.md#icebergcatalogtype) | coordinator, worker | required |
 | [`iceberg.compression-codec`](connector-keys.md#icebergcompression-codec) | coordinator | supported |

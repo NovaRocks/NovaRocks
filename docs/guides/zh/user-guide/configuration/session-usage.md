@@ -574,3 +574,11 @@ SHOW SESSION LIKE 'lake.incremental_refresh_enabled';
 `boolean`，公开基准为 `true`，来源为部署 `iceberg.sorted-writing-enabled`。关闭后，新数据文件按无序写出，表上的 [`sorted_by`](../connectors/iceberg/table-properties.md#sorted_by) 定义保持不变。
 
 `SET SESSION lake.sorted_writing_enabled = false` · `RESET SESSION lake.sorted_writing_enabled`
+
+## Hive 目录
+
+### `timestamp_precision`
+
+<!-- doc:session Hive -->
+
+用 `SET SESSION shop.timestamp_precision = 'MICROSECONDS'` 可把 shop 的普通时间戳列展示为 `timestamp(6)`。默认 `MILLISECONDS` 对应 `timestamp(3)`，`NANOSECONDS` 对应 `timestamp(9)`。语句的 `WITH SESSION` 可以覆盖本次请求，`RESET SESSION shop.timestamp_precision` 将后续请求恢复到 shop 的部署值。时间戳分区键始终为 `timestamp(3)`。

@@ -193,6 +193,7 @@ Catalog and schema enumeration, metadata visibility, and inspection
 - `system-scenario:catalog/real-rest-listing` · [definition](../system-test-runner/src/scenarios/listing_real_rest.rs)
 - `system-scenario:catalog/sdk-listing` · [definition](../system-test-runner/src/scenarios/listing.rs)
 - `system-scenario:catalog/sdk-listing-cancellation` · [definition](../system-test-runner/src/scenarios/listing.rs)
+- `system-scenario:connector/hive-catalog-discovery` · [definition](../system-test-runner/src/scenarios/hive_catalog_discovery.rs)
 
 **System secondary**
 

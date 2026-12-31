@@ -58,6 +58,13 @@ pub(crate) struct Settings {
 
 impl Settings {
     pub fn parse<'a>(get: impl Fn(&str) -> Option<&'a str>) -> Result<Self, ConfigurationError> {
+        Self::parse_for_role(get, true)
+    }
+
+    pub(crate) fn parse_for_role<'a>(
+        get: impl Fn(&str) -> Option<&'a str>,
+        coordinator: bool,
+    ) -> Result<Self, ConfigurationError> {
         let invalid_uri =
             ConfigurationError::new(URI, "expected a list of thrift://host:port endpoints");
         let endpoints = parse_list(get(URI).ok_or(invalid_uri)?)
@@ -112,7 +119,12 @@ impl Settings {
         })?;
         Ok(Self {
             endpoints,
-            tls: crate::tls::prepare(&get)?,
+            tls: if coordinator {
+                crate::tls::prepare(&get)?
+            } else {
+                crate::tls::enabled(&get)?;
+                None
+            },
             user: get("hive.metastore.username")
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned),

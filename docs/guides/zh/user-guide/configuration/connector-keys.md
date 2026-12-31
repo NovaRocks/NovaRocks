@@ -31,7 +31,7 @@ under the License.
 
 <!-- doc:config catalog/*.properties -->
 
-公共 Catalog 在此选择 Iceberg。保留的 Paimon 配置使用下方专属文件，不能仅替换这一行。
+公共 Catalog 可选择 `iceberg`、`hive` 或 `mysql`。保留的 Paimon 配置使用下方专属文件，不能仅替换这一行。
 
 `catalog/*.properties` · FE、BE · 连接器名字，字面量 · 选用此模式时必填。示例为 `connector.name=iceberg`。
 
@@ -167,7 +167,7 @@ Iceberg 目录安全模式。两角色保留相同声明，只有 FE 加载实�
 
 <!-- doc:config catalog/*.properties -->
 
-HMS 认证模式，不能在此配置 Kerberos。通过只读表查询验证服务身份。
+Iceberg 和 Hive 的 HMS 认证模式都只实现 NONE。Hive 的 BE 也校验该选择。
 
 `catalog/*.properties` · FE · 仅 NONE · 默认值为 `NONE`。示例为 `hive.metastore.authentication.type=NONE`。
 
@@ -175,9 +175,9 @@ HMS 认证模式，不能在此配置 Kerberos。通过只读表查询验证服�
 
 <!-- doc:config catalog/*.properties -->
 
-HMS 的服务端点，不能换成文件地址或多个端点。能列举名称后再查 Iceberg 表定义。
+Iceberg 使用单个 Thrift 地址。Hive 必须配置一个或多个逗号分隔的 Thrift 地址，按目录保留顺序。FE 负责连接，BE 也要声明相同的 Hive 地址。
 
-`catalog/*.properties` · FE · 一个 Thrift URI · 选用此模式时必填。示例为 `hive.metastore.uri=thrift://metastore.example:9083`。
+`catalog/*.properties` · FE 访问，Hive 的 BE 校验 · Thrift URI · 选用此模式时必填。示例为 `hive.metastore.uri=thrift://metastore.example:9083`。
 
 ### `hms.warehouse`
 
@@ -866,3 +866,121 @@ MySQL 每个写入阶段的并行任务上限，默认 8，目录可设为 1 到
 <!-- doc:config novarocks/catalog/*.properties -->
 
 可选的远端查询注释模板。可引用 `$QUERY_ID`、`$SOURCE`、`$USER` 和 `$TRACE_TOKEN`。例如 `query.comment-format=id=$QUERY_ID`。
+
+## Hive 目录
+
+下列键用于 `connector.name=hive`。公开选择须在 FE 和 BE 一致，只有 FE 连接 HMS。
+
+### `hive.metastore`
+
+<!-- doc:config catalog/*.properties -->
+
+只支持默认值 `THRIFT`。选择 FILE 或 GLUE 会在安装时失败。
+
+### `hive.metastore.thrift.catalog-name`
+
+<!-- doc:config catalog/*.properties -->
+
+指定 HMS 内的目录名。省略时由 HMS 选择默认目录。它独立于文件名决定的 SQL 目录名。
+
+### `hive.metastore.username`
+
+<!-- doc:config catalog/*.properties -->
+
+仅 FE 使用。配置非空用户名后，连接在业务请求前以此名发送 `set_ugi`，组列表为空。用户模拟不生效。
+
+### `hive.metastore.thrift.impersonation.enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+只接受默认值 `false`。显式开启会拒绝安装。
+
+### `hive.metastore.impersonation-enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+旧写法，对应 `hive.metastore.thrift.impersonation.enabled`。两种写法不能同时出现。
+
+### `hive.metastore.thrift.client.connect-timeout`
+
+<!-- doc:config catalog/*.properties -->
+
+连接超时，默认 `10s`。按毫秒舍入，零关闭该计时器，语句截止时间仍有效。
+
+### `hive.metastore.thrift.client.read-timeout`
+
+<!-- doc:config catalog/*.properties -->
+
+单次套接字读取超时，默认 `10s`。毫秒舍入和零的含义与连接超时相同。
+
+### `hive.metastore-timeout`
+
+<!-- doc:config catalog/*.properties -->
+
+旧写法，一次设置连接与读取两个超时。不能和任一新键并用。
+
+### `hive.metastore.thrift.client.max-retries`
+
+<!-- doc:config catalog/*.properties -->
+
+方法的额外重试次数，非负整数，默认 `9`。设置为零仍允许首个业务请求前尝试其他已配置的地址。
+
+### `hive.metastore.thrift.client.min-backoff-delay`
+
+<!-- doc:config catalog/*.properties -->
+
+方法重试的初始延迟，默认 `1s`。
+
+### `hive.metastore.thrift.client.max-backoff-delay`
+
+<!-- doc:config catalog/*.properties -->
+
+方法重试的延迟上限，默认 `2s`。
+
+### `hive.metastore.thrift.client.backoff-scale-factor`
+
+<!-- doc:config catalog/*.properties -->
+
+连续重试的延迟倍数，默认 `2`。
+
+### `hive.metastore.thrift.client.max-retry-time`
+
+<!-- doc:config catalog/*.properties -->
+
+单个方法的重试时长，默认 `30s`，仍受原语句截止时间约束。
+
+### `hive.metastore.thrift.client.ssl.enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+是否使用 TLS 并校验 HMS 主机名，默认 `false`。开启时在 FE 提供 PEM 信任证书。
+
+### `hive.metastore.thrift.client.ssl.trust-certificate`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 读取的 PEM 信任证书文件路径。BE 无需安装证书。
+
+### `hive.metastore.thrift.client.ssl.key`
+
+<!-- doc:config catalog/*.properties -->
+
+可选的客户端 PEM 文件路径。文件包含私钥和证书链，仅由 FE 加载。
+
+### `hive.metastore.thrift.client.ssl.key-password`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 打开加密 PEM 私钥的口令。使用本机环境引用提供。
+
+### `hive.security`
+
+<!-- doc:config catalog/*.properties -->
+
+目录权限默认 `allow-all`，也可选择 `read-only`。系统权限始终有效，两者都不开放 Hive 写能力。其他模式在安装时拒绝。
+
+### `hive.timestamp-precision`
+
+<!-- doc:config catalog/*.properties -->
+
+普通时间戳列的精度。默认 `MILLISECONDS`，还可选 `MICROSECONDS` 或 `NANOSECONDS`。分区时间戳固定使用毫秒。

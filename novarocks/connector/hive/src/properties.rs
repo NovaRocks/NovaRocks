@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Properties of a single installed Hive catalog.
+// Design: ADR-0484 (docs/adr/ADR-0484-bind-hive-discovery-to-the-installed-catalog.md)
+use anyhow::{Result, ensure};
+use novarocks_access_control_rules::ConnectorPolicy;
+use novarocks_config_declaration::{
+    CatalogDeclarationSet, CatalogPropertyDeclaration, Component, DefaultPolicy, Policy,
+    ValueSyntax,
+};
+use novarocks_hive_metastore::Client;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+const OWNER: Component = Component {
+    name: env!("CARGO_PKG_NAME"),
+    issue: None,
+};
+const fn property(
+    key: &'static str,
+    default: DefaultPolicy,
+    sensitive: bool,
+    description: &'static str,
+) -> CatalogPropertyDeclaration {
+    CatalogPropertyDeclaration {
+        key,
+        catalog_kinds: &["hive"],
+        policy: Policy::Supported(ValueSyntax::Text),
+        default,
+        sensitive,
+        owner: OWNER,
+        recovery: None,
+        description,
+    }
+}
+
+pub const PRECISION: &str = "hive.timestamp-precision";
+pub const SESSION_PRECISION: &str = "timestamp_precision";
+pub const PRECISIONS: &[&str] = &["MILLISECONDS", "MICROSECONDS", "NANOSECONDS"];
+const CONNECT: &str = "hive.metastore.thrift.client.connect-timeout";
+const READ: &str = "hive.metastore.thrift.client.read-timeout";
+const IMPERSONATION: &str = "hive.metastore.thrift.impersonation.enabled";
+const SECURITY: &str = "hive.security";
+const TLS: &str = "hive.metastore.thrift.client.ssl.enabled";
+
+use DefaultPolicy::{Required, Trino, Unavailable};
+const TIMEOUT_ALIAS: &str = "hive.metastore-timeout";
+const IMPERSONATION_ALIAS: &str = "hive.metastore.impersonation-enabled";
+const fn alias(key: &'static str, setting: &'static str) -> CatalogPropertyDeclaration {
+    CatalogPropertyDeclaration {
+        policy: Policy::Mapped {
+            syntax: ValueSyntax::Text,
+            setting,
+        },
+        ..property(key, Unavailable, false, setting)
+    }
+}
+pub fn targets(key: &str) -> Option<&'static [&'static str]> {
+    match key {
+        TIMEOUT_ALIAS => Some(&[CONNECT, READ]),
+        IMPERSONATION_ALIAS => Some(&[IMPERSONATION]),
+        _ => None,
+    }
+}
+pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
+    connector: crate::CONNECTOR_NAME,
+    owner: OWNER,
+    properties: &[
+        property(
+            "hive.metastore",
+            Trino("THRIFT"),
+            false,
+            "Only the Thrift metastore is supported",
+        ),
+        alias(
+            TIMEOUT_ALIAS,
+            "Sets both HMS connection and socket read timeouts",
+        ),
+        alias(
+            IMPERSONATION_ALIAS,
+            "Alias of hive.metastore.thrift.impersonation.enabled",
+        ),
+        property(
+            "hive.metastore.uri",
+            Required,
+            false,
+            "Ordered Thrift endpoints",
+        ),
+        property(
+            "hive.metastore.thrift.catalog-name",
+            Unavailable,
+            false,
+            "Named HMS catalog",
+        ),
+        property(
+            "hive.metastore.authentication.type",
+            Trino("NONE"),
+            false,
+            "Only NONE authentication",
+        ),
+        property(
+            "hive.metastore.username",
+            Unavailable,
+            true,
+            "Fixed coordinator HMS user for set_ugi",
+        ),
+        property(
+            IMPERSONATION,
+            Trino("false"),
+            false,
+            "User impersonation must be disabled",
+        ),
+        property(CONNECT, Trino("10s"), false, "HMS connection timeout"),
+        property(READ, Trino("10s"), false, "HMS socket read timeout"),
+        property(
+            "hive.metastore.thrift.client.max-retries",
+            Trino("9"),
+            false,
+            "HMS method retries",
+        ),
+        property(
+            "hive.metastore.thrift.client.min-backoff-delay",
+            Trino("1s"),
+            false,
+            "Initial HMS retry delay",
+        ),
+        property(
+            "hive.metastore.thrift.client.max-backoff-delay",
+            Trino("2s"),
+            false,
+            "Maximum HMS retry delay",
+        ),
+        property(
+            "hive.metastore.thrift.client.backoff-scale-factor",
+            Trino("2"),
+            false,
+            "HMS retry delay multiplier",
+        ),
+        property(
+            "hive.metastore.thrift.client.max-retry-time",
+            Trino("30s"),
+            false,
+            "HMS retry time",
+        ),
+        property(TLS, Trino("false"), false, "Verify the HMS server over TLS"),
+        property(
+            "hive.metastore.thrift.client.ssl.trust-certificate",
+            Unavailable,
+            true,
+            "Coordinator PEM trust bundle",
+        ),
+        property(
+            "hive.metastore.thrift.client.ssl.key",
+            Unavailable,
+            true,
+            "Coordinator PEM client key and certificate chain",
+        ),
+        property(
+            "hive.metastore.thrift.client.ssl.key-password",
+            Unavailable,
+            true,
+            "Encrypted PEM key password",
+        ),
+        property(
+            SECURITY,
+            Trino("allow-all"),
+            false,
+            "Hive catalog policy, allow-all or read-only",
+        ),
+        property(
+            PRECISION,
+            Trino("MILLISECONDS"),
+            false,
+            "Timestamp precision for data columns",
+        ),
+    ],
+};
+
+pub fn precision(value: &str) -> Option<&'static str> {
+    PRECISIONS
+        .iter()
+        .copied()
+        .find(|unit| unit.eq_ignore_ascii_case(value))
+}
+
+pub struct Config {
+    pub policy: ConnectorPolicy,
+    pub(crate) precision: &'static str,
+    pub(crate) client: Option<Arc<Client>>,
+}
+impl Config {
+    pub fn session_defaults(&self) -> novarocks_connector_api::connector::ConnectorSessionDefaults {
+        use novarocks_connector_api::connector::{
+            ConnectorSessionDefault::Public, ConnectorSessionDefaultValue::Enum,
+        };
+        BTreeMap::from([(SESSION_PRECISION, Public(Enum(self.precision)))])
+    }
+
+    pub fn parse(values: &BTreeMap<String, String>, coordinator: bool) -> Result<Self> {
+        let get = |key: &str| values.get(key).map(String::as_str);
+        ensure!(
+            get("hive.metastore")
+                .unwrap_or("THRIFT")
+                .eq_ignore_ascii_case("THRIFT"),
+            "Only the Thrift hive.metastore is supported"
+        );
+        let policy = match get(SECURITY)
+            .unwrap_or("allow-all")
+            .to_ascii_lowercase()
+            .replace('_', "-")
+            .as_str()
+        {
+            "allow-all" => ConnectorPolicy::AllowAll,
+            "read-only" => ConnectorPolicy::ReadOnly,
+            _ => anyhow::bail!("Unsupported hive.security mode"),
+        };
+        let precision = precision(get(PRECISION).unwrap_or("MILLISECONDS"))
+            .ok_or_else(|| anyhow::anyhow!("Invalid hive.timestamp-precision"))?;
+        ensure!(
+            matches!(
+                novarocks_config_value::parse_boolean(get(IMPERSONATION).unwrap_or("false")),
+                Ok(false)
+            ),
+            "{IMPERSONATION} must be false"
+        );
+        let client = if coordinator {
+            Some(Arc::new(Client::from_properties(get)?))
+        } else {
+            Client::validate_public_properties(get)?;
+            None
+        };
+        Ok(Self {
+            policy,
+            precision,
+            client,
+        })
+    }
+}
