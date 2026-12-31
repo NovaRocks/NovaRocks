@@ -9,8 +9,8 @@
 | [`compression_codec`](table-properties.md#compression_codec) | 公开 | `VARCHAR` | `NULL` |
 | [`data_location`](table-properties.md#data_location) | 公开 | `VARCHAR` | `NULL` |
 | [`delete_after_commit_enabled`](table-properties.md#delete_after_commit_enabled) | 公开 | `BOOLEAN` | `NULL` |
-| [`format_version`](table-properties.md#format_version) | 公开 | `INTEGER` | `2` |
 | [`format`](table-properties.md#format) | 公开 | `VARCHAR` | `'PARQUET'` |
+| [`format_version`](table-properties.md#format_version) | 公开 | `INTEGER` | `2` |
 | [`gc_enabled`](table-properties.md#gc_enabled) | 公开 | `BOOLEAN` | `NULL` |
 | [`location`](table-properties.md#location) | 公开 | `VARCHAR` | `NULL` |
 | [`maintenance_enabled`](table-properties.md#maintenance_enabled) | 公开 | `BOOLEAN` | `NULL` |
