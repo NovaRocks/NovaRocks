@@ -121,7 +121,11 @@ fn every_definition_of_a_recursive_with_names_its_columns() {
         ),
     ] {
         let error = preanalyze(parse_query(sql)).expect_err(sql);
-        assert_eq!(error.kind(), AnalyzeErrorKind::MissingColumnAliases, "{sql}");
+        assert_eq!(
+            error.kind(),
+            AnalyzeErrorKind::MissingColumnAliases,
+            "{sql}"
+        );
         assert_eq!(
             error.message(),
             "missing column aliases in recursive WITH query",
@@ -133,6 +137,45 @@ fn every_definition_of_a_recursive_with_names_its_columns() {
     for sql in [
         "WITH RECURSIVE a(x) AS (SELECT 1) SELECT x FROM a",
         "WITH a AS (SELECT 1 AS x) SELECT x FROM a",
+    ] {
+        assert!(preanalyze(parse_query(sql)).is_ok(), "{sql}");
+    }
+}
+
+#[test]
+fn a_recursive_union_by_name_is_refused_before_catalog_lookup() {
+    for (sql, operator) in [
+        (
+            "WITH RECURSIVE n(x) AS (SELECT 1 AS x UNION ALL CORRESPONDING SELECT x + 1 AS x FROM n WHERE x < 3) SELECT x FROM n",
+            "UNION ALL CORRESPONDING",
+        ),
+        (
+            "WITH RECURSIVE n(x) AS (SELECT 1 AS x UNION CORRESPONDING SELECT x FROM n UNION ALL SELECT 2) SELECT x FROM n",
+            "UNION CORRESPONDING",
+        ),
+        (
+            "WITH RECURSIVE n(x) AS (SELECT 1 AS x INTERSECT CORRESPONDING SELECT x FROM n) SELECT x FROM n",
+            "INTERSECT CORRESPONDING",
+        ),
+    ] {
+        let error = preanalyze(parse_query(sql)).expect_err(sql);
+        assert_eq!(
+            error.kind(),
+            AnalyzeErrorKind::UnsupportedQueryShape,
+            "{sql}"
+        );
+        assert_eq!(
+            error.message(),
+            "CORRESPONDING is not supported in a recursive CTE",
+            "{sql}"
+        );
+        let span = error.span().expect("the position of the operator");
+        assert_eq!(&sql[span.start()..span.end()], operator, "{sql}");
+    }
+    for sql in [
+        // Neither definition reads itself through the operation.
+        "WITH RECURSIVE n(x) AS (SELECT 1 AS x UNION ALL CORRESPONDING SELECT 2 AS x) SELECT x FROM n",
+        "WITH RECURSIVE n(x) AS (SELECT 1 AS x UNION ALL CORRESPONDING SELECT 2 AS x UNION ALL SELECT x + 1 FROM n WHERE x < 3) SELECT x FROM n",
     ] {
         assert!(preanalyze(parse_query(sql)).is_ok(), "{sql}");
     }

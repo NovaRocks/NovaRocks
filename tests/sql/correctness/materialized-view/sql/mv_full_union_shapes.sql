@@ -176,7 +176,85 @@ SELECT region, total FROM union_join_of_aggregate_${uuid0} ORDER BY region, tota
 SELECT region, c FROM union_duplicate_base_mv_${uuid0} ORDER BY region, c;
 
 -- query 24
+-- @skip_result_check=true
+-- The two sides list the same columns in opposite order. id and amount have the
+-- same type, so a pairing by position would only show in the values.
+INSERT INTO t1 VALUES (10, 'left', 100);
+INSERT INTO t2 VALUES (20, 'right', 200);
+CREATE MATERIALIZED VIEW union_by_name_mv_${uuid0} AS
+SELECT id, region, amount FROM t1
+UNION ALL CORRESPONDING
+SELECT amount, region, id FROM t2;
+CREATE MATERIALIZED VIEW union_by_name_aggregate_mv_${uuid0} AS
+SELECT region, COUNT(*) AS c, SUM(amount) AS s
+FROM (
+    SELECT id, region, amount FROM t1
+    UNION ALL CORRESPONDING
+    SELECT amount, region, id FROM t2
+) AS u
+GROUP BY region;
+CREATE VIEW union_by_name_view_${uuid0} AS
+SELECT id, region, amount FROM t1
+UNION ALL CORRESPONDING
+SELECT amount, region, id FROM t2;
+CREATE MATERIALIZED VIEW union_by_name_over_view_mv_${uuid0} AS
+SELECT id, region, amount FROM union_by_name_view_${uuid0};
+REFRESH MATERIALIZED VIEW union_by_name_mv_${uuid0};
+REFRESH MATERIALIZED VIEW union_by_name_aggregate_mv_${uuid0};
+REFRESH MATERIALIZED VIEW union_by_name_over_view_mv_${uuid0};
+
+-- query 25
+SELECT id, region, amount FROM union_by_name_mv_${uuid0} ORDER BY id, region, amount;
+
+-- query 26
+SELECT region, c, s FROM union_by_name_aggregate_mv_${uuid0} ORDER BY region;
+
+-- query 27
+SELECT id, region, amount FROM union_by_name_over_view_mv_${uuid0} ORDER BY id, region, amount;
+
+-- query 28
+-- @skip_result_check=true
+INSERT INTO t1 VALUES (11, 'left', 110);
+INSERT INTO t2 VALUES (21, 'right', 210);
+
+-- query 29
+-- @skip_result_check=true
+-- @result_contains=MV refresh: FullReplace
+-- @result_contains=Reason: UnsupportedShape
+EXPLAIN REFRESH MATERIALIZED VIEW union_by_name_mv_${uuid0};
+
+-- query 30
+-- @skip_result_check=true
+-- @result_contains=MV refresh: FullReplace
+EXPLAIN REFRESH MATERIALIZED VIEW union_by_name_aggregate_mv_${uuid0};
+
+-- query 31
+-- @skip_result_check=true
+-- @result_contains=MV refresh: FullReplace
+-- @result_contains=Reason: UnsupportedShape
+EXPLAIN REFRESH MATERIALIZED VIEW union_by_name_over_view_mv_${uuid0};
+
+-- query 32
+-- @skip_result_check=true
+REFRESH MATERIALIZED VIEW union_by_name_mv_${uuid0};
+REFRESH MATERIALIZED VIEW union_by_name_aggregate_mv_${uuid0};
+REFRESH MATERIALIZED VIEW union_by_name_over_view_mv_${uuid0};
+
+-- query 33
+SELECT id, region, amount FROM union_by_name_mv_${uuid0} ORDER BY id, region, amount;
+
+-- query 34
+SELECT region, c, s FROM union_by_name_aggregate_mv_${uuid0} ORDER BY region;
+
+-- query 35
+SELECT id, region, amount FROM union_by_name_over_view_mv_${uuid0} ORDER BY id, region, amount;
+
+-- query 36
 -- @cleanup=true
+DROP MATERIALIZED VIEW IF EXISTS union_by_name_over_view_mv_${uuid0};
+DROP VIEW IF EXISTS union_by_name_view_${uuid0};
+DROP MATERIALIZED VIEW IF EXISTS union_by_name_aggregate_mv_${uuid0};
+DROP MATERIALIZED VIEW IF EXISTS union_by_name_mv_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS union_distinct_mv_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS union_mixed_mv_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS union_incompatible_agg_mv_${uuid0};

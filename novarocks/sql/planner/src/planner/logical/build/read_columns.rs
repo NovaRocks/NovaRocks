@@ -157,6 +157,7 @@ impl<'a> Reads<'a> {
             QueryBody::SetOperation(ResolvedSetOp {
                 kind,
                 all,
+                corresponding: _,
                 right_recursion_probe_depth,
                 left,
                 right,

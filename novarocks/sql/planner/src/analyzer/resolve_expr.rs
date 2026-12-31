@@ -108,11 +108,26 @@ impl ScalarSite {
     }
 }
 
+fn boolean_connective(
+    left: TypedExpr,
+    op: crate::common::BooleanOp,
+    right: TypedExpr,
+) -> TypedExpr {
+    TypedExpr {
+        value_type: novarocks_scalar_types::FunctionValueType::new(
+            DataType::Boolean,
+            left.value_type.nullable() || right.value_type.nullable(),
+        ),
+        kind: ExprKind::BooleanConnective {
+            left: novarocks_sql_parser::ast::AstBox::new(left),
+            op,
+            right: novarocks_sql_parser::ast::AstBox::new(right),
+        },
+    }
+}
+
 pub(crate) fn unsupported_predicate_reason(node: &ast::PredicatedExpr) -> Option<&'static str> {
     match &node.predicate {
-        ast::Predicate::Between(p) if p.symmetry.is_some() => {
-            Some("explicit BETWEEN symmetry is not supported")
-        }
         ast::Predicate::In(p) => match &p.value_list {
             ast::Expr::InList(list) if !list.values.is_empty() => None,
             ast::Expr::Subquery(_) => None,
@@ -1219,63 +1234,80 @@ impl<'a> super::AnalyzerContext<'a> {
         let common = self.require_common_trino_type(&common, &high_typed.value_type, span)?;
         self.require_orderable_comparison(&common, span)?;
         let cast = |operand: TypedExpr| self.coerce_common_value(operand, &common, span);
-        let expr_typed = cast(expr_typed)?;
-        let low_typed = cast(low_typed)?;
-        let high_typed = cast(high_typed)?;
-        let direct = matches!(
-            expr_typed.kind,
-            ExprKind::ColumnRef { .. } | ExprKind::Literal(_) | ExprKind::Constant(_)
-        );
-        let (probe, binding) = if direct {
-            (expr_typed.clone(), None)
-        } else {
-            let binding = self
-                .factory
-                .borrow_mut()
-                .create_local_binding()
-                .ok_or_else(|| AnalyzeError::internal("lexical binding identities exhausted"))?;
-            (
-                TypedExpr {
-                    kind: ExprKind::LocalValue(binding),
-                    value_type: expr_typed.value_type.clone(),
-                },
-                Some(binding),
-            )
+        let mut shared = Vec::new();
+        let probe = self.share_operand(cast(expr_typed)?, &mut shared)?;
+        let mut low = cast(low_typed)?;
+        let mut high = cast(high_typed)?;
+        let symmetric = predicate.symmetry == Some(ast::BetweenSymmetry::Symmetric);
+        if symmetric {
+            low = self.share_operand(low, &mut shared)?;
+            high = self.share_operand(high, &mut shared)?;
+        }
+        let within = |low: (&TypedExpr, Span), high: (&TypedExpr, Span)| {
+            let compare = novarocks_scalar_types::OperatorFunction::LessThanOrEqual;
+            let left =
+                self.analyze_binary_operator(compare, low.0.clone(), probe.clone(), low.1)?;
+            let right =
+                self.analyze_binary_operator(compare, probe.clone(), high.0.clone(), high.1)?;
+            Ok::<_, AnalyzeError>(boolean_connective(
+                left,
+                crate::common::BooleanOp::ExpandedConjunction,
+                right,
+            ))
         };
-        let compare = novarocks_scalar_types::OperatorFunction::LessThanOrEqual;
-        let left =
-            self.analyze_binary_operator(compare, low_typed, probe.clone(), predicate.min.span())?;
-        let right =
-            self.analyze_binary_operator(compare, probe, high_typed, predicate.max.span())?;
-        let value_type = novarocks_scalar_types::FunctionValueType::new(
-            DataType::Boolean,
-            left.value_type.nullable() || right.value_type.nullable(),
-        );
-        let conjunction = TypedExpr {
-            kind: ExprKind::BooleanConnective {
-                left: novarocks_sql_parser::ast::AstBox::new(left),
-                right: novarocks_sql_parser::ast::AstBox::new(right),
-                op: crate::common::BooleanOp::ExpandedConjunction,
-            },
-            value_type: value_type.clone(),
-        };
-        let result = match binding {
-            Some(binding) => TypedExpr {
-                value_type,
+        let low = (&low, predicate.min.span());
+        let high = (&high, predicate.max.span());
+        let mut result = within(low, high)?;
+        if symmetric {
+            // The bounds may come in either order. LEAST and GREATEST cannot
+            // choose it, because they return NULL when one bound is NULL.
+            let reversed = within(high, low)?;
+            result = boolean_connective(result, crate::common::BooleanOp::Or, reversed);
+        }
+        for (binding, initializer) in shared.into_iter().rev() {
+            result = TypedExpr {
+                value_type: result.value_type.clone(),
                 kind: ExprKind::Let {
                     binding,
-                    initializer: novarocks_sql_parser::ast::AstBox::new(expr_typed),
-                    body: novarocks_sql_parser::ast::AstBox::new(conjunction),
+                    initializer: novarocks_sql_parser::ast::AstBox::new(initializer),
+                    body: novarocks_sql_parser::ast::AstBox::new(result),
                 },
-            },
-            None => conjunction,
-        };
+            };
+        }
         if predicate.negated {
             self.analyze_boolean_not(result, span)
         } else {
             Ok(result)
         }
     }
+
+    /// Returns a form of the operand that several comparisons can read while
+    /// the operand is still computed once. The caller binds what is added to
+    /// `shared` around those comparisons, in the same order.
+    fn share_operand(
+        &self,
+        operand: TypedExpr,
+        shared: &mut Vec<(crate::analysis::LocalBindingId, TypedExpr)>,
+    ) -> Result<TypedExpr, AnalyzeError> {
+        if matches!(
+            operand.kind,
+            ExprKind::ColumnRef { .. } | ExprKind::Literal(_) | ExprKind::Constant(_)
+        ) {
+            return Ok(operand);
+        }
+        let binding = self
+            .factory
+            .borrow_mut()
+            .create_local_binding()
+            .ok_or_else(|| AnalyzeError::internal("lexical binding identities exhausted"))?;
+        let reference = TypedExpr {
+            kind: ExprKind::LocalValue(binding),
+            value_type: operand.value_type.clone(),
+        };
+        shared.push((binding, operand));
+        Ok(reference)
+    }
+
     fn analyze_like_predicate(
         &self,
         value: &ast::Expr,

@@ -1552,44 +1552,51 @@ impl<'a> AnalyzerContext<'a> {
                     return Ok((resolved.body, cols));
                 }
                 // A parenthesized query has its own suffix and CTE scope.
-                // Retain that query under an ordinary subquery relation;
-                // passthrough projection reuses its fields and ColumnIds.
-                let mut projection = Vec::with_capacity(cols.len());
-                for column in &cols {
-                    self.check_control()?;
-                    projection.push(crate::analysis::AnalyzedProjectItem {
-                        expr: TypedExpr {
-                            kind: ExprKind::ColumnRef {
-                                column_id: column.column_id,
-                                qualifier: None,
-                                column: column.name.clone(),
-                            },
-                            value_type: column.value_type.clone(),
-                        },
-                        output_name: column.name.clone(),
-                        output_column_id: column.column_id,
-                    });
-                }
-                Ok((
-                    QueryBody::Select(ResolvedSelect {
-                        from: Some(Relation::Subquery {
-                            query: novarocks_sql_parser::ast::AstBox::new(resolved),
-                            alias: String::new(),
-                            output_columns: cols.clone(),
-                        }),
-                        filter: None,
-                        group_by: vec![],
-                        having: None,
-                        projection,
-                        has_aggregation: false,
-                        distinct: false,
-                        repeat: None,
-                        subqueries: (vec![]).into(),
-                    }),
-                    cols,
-                ))
+                // Retain that query under an ordinary subquery relation.
+                Ok((self.pass_through_columns(resolved, &cols)?, cols))
             }
         }
+    }
+
+    /// Reads some output columns of a finished query. The projection reuses
+    /// their fields and ColumnIds.
+    fn pass_through_columns(
+        &self,
+        query: ResolvedQuery,
+        columns: &[OutputColumn],
+    ) -> Result<QueryBody, AnalyzeError> {
+        let mut projection = Vec::with_capacity(columns.len());
+        for column in columns {
+            self.check_control()?;
+            projection.push(crate::analysis::AnalyzedProjectItem {
+                expr: TypedExpr {
+                    kind: ExprKind::ColumnRef {
+                        column_id: column.column_id,
+                        qualifier: None,
+                        column: column.name.clone(),
+                    },
+                    value_type: column.value_type.clone(),
+                },
+                output_name: column.name.clone(),
+                output_column_id: column.column_id,
+            });
+        }
+        let output_columns = query.output_columns.clone();
+        Ok(QueryBody::Select(ResolvedSelect {
+            from: Some(Relation::Subquery {
+                query: novarocks_sql_parser::ast::AstBox::new(query),
+                alias: String::new(),
+                output_columns,
+            }),
+            filter: None,
+            group_by: vec![],
+            having: None,
+            projection,
+            has_aggregation: false,
+            distinct: false,
+            repeat: None,
+            subqueries: (vec![]).into(),
+        }))
     }
 
     /// Lower ordered syntax inputs into the existing pairwise semantic IR.
@@ -1602,10 +1609,12 @@ impl<'a> AnalyzerContext<'a> {
         let mut leftmost = set_expr;
         while let ast::SetExpr::SetOperation(operation) = leftmost {
             self.check_control()?;
-            if operation.corresponding.is_some() {
+            if let Some(corresponding) = &operation.corresponding
+                && !corresponding.columns.is_empty()
+            {
                 return Err(AnalyzeError::unsupported_expression(
-                    "CORRESPONDING set operations are not supported",
-                    operation.span,
+                    "CORRESPONDING with columns is unsupported",
+                    corresponding.span,
                 ));
             }
             let Some(first) = operation.inputs.first() else {
@@ -1627,24 +1636,125 @@ impl<'a> AnalyzerContext<'a> {
             }
             for right in operation.inputs.iter().skip(1).rev() {
                 self.check_control()?;
-                operations.push((
-                    operation.operator,
-                    operation.distinct,
-                    right,
-                    operation.span,
-                ));
+                operations.push((operation, right));
             }
             leftmost = first;
         }
         operations.reverse();
         let mut left_query = self.analyze_set_operand(leftmost)?;
-        for (operator, distinct, right, span) in operations {
+        for (operation, right) in operations {
             self.check_control()?;
-            let right_query = self.analyze_set_operand(right)?;
-            left_query =
-                self.combine_set_operands(left_query, right_query, operator, distinct, span)?;
+            let mut right_query = self.analyze_set_operand(right)?;
+            let mut span = operation.span;
+            if let Some(corresponding) = &operation.corresponding {
+                span = corresponding.span;
+                (left_query, right_query) =
+                    self.align_corresponding_operands(left_query, right_query, span)?;
+            }
+            left_query = self.combine_set_operands(
+                left_query,
+                right_query,
+                operation.operator,
+                operation.distinct,
+                span,
+            )?;
+            if operation.corresponding.is_some() {
+                let QueryBody::SetOperation(output) = &mut left_query.body else {
+                    unreachable!("combined operands have a set operation parent")
+                };
+                output.corresponding = true;
+            }
         }
         Ok((left_query.body, left_query.output_columns))
+    }
+
+    /// Keeps the columns that both sides name, in the order of the left side.
+    fn align_corresponding_operands(
+        &self,
+        left: ResolvedQuery,
+        right: ResolvedQuery,
+        span: novarocks_sql_parser::Span,
+    ) -> Result<(ResolvedQuery, ResolvedQuery), AnalyzeError> {
+        let (left_columns, right_columns): (Vec<OutputColumn>, Vec<OutputColumn>) = {
+            let left_names = self.corresponding_names(&left.output_columns, span)?;
+            let right_names = self
+                .corresponding_names(&right.output_columns, span)?
+                .into_iter()
+                .collect::<std::collections::HashMap<_, _>>();
+            left_names
+                .into_iter()
+                .filter_map(|(name, column)| {
+                    let matching = *right_names.get(&name)?;
+                    Some((column.clone(), matching.clone()))
+                })
+                .unzip()
+        };
+        if left_columns.is_empty() {
+            return Err(AnalyzeError::mismatched_column_aliases(
+                "No corresponding columns",
+                span,
+            ));
+        }
+        Ok((
+            self.keep_columns(left, left_columns)?,
+            self.keep_columns(right, right_columns)?,
+        ))
+    }
+
+    /// The lowercase name of every visible column. Trino checks both sides in
+    /// full, so an unnamed or repeated column is refused without a match.
+    fn corresponding_names<'c>(
+        &self,
+        columns: &'c [OutputColumn],
+        span: novarocks_sql_parser::Span,
+    ) -> Result<Vec<(String, &'c OutputColumn)>, AnalyzeError> {
+        let mut seen = std::collections::HashSet::new();
+        let mut names = Vec::with_capacity(columns.len());
+        for column in columns.iter().filter(|column| !column.is_internal) {
+            self.check_control()?;
+            let Some(name) = &column.field_name else {
+                return Err(AnalyzeError::missing_column_name(
+                    "Anonymous columns are not allowed in set operations with CORRESPONDING",
+                    span,
+                ));
+            };
+            let name = name.to_lowercase();
+            if !seen.insert(name.clone()) {
+                return Err(AnalyzeError::ambiguous_name(
+                    format!(
+                        "Duplicate columns found when using CORRESPONDING in set operations: {name}"
+                    ),
+                    span,
+                ));
+            }
+            names.push((name, column));
+        }
+        Ok(names)
+    }
+
+    fn keep_columns(
+        &self,
+        query: ResolvedQuery,
+        columns: Vec<OutputColumn>,
+    ) -> Result<ResolvedQuery, AnalyzeError> {
+        let unchanged = columns.len() == query.output_columns.len()
+            && columns
+                .iter()
+                .zip(&query.output_columns)
+                .all(|(kept, column)| kept.column_id == column.column_id);
+        if unchanged {
+            return Ok(query);
+        }
+        Ok(ResolvedQuery {
+            body: self.pass_through_columns(query, &columns)?,
+            order_by: vec![],
+            redundant_order_by: false,
+            limit: None,
+            with_ties: false,
+            offset: None,
+            output_columns: columns,
+            local_cte_ids: vec![],
+        })
     }
 
     fn combine_set_operands(
@@ -1677,11 +1787,9 @@ impl<'a> AnalyzerContext<'a> {
             .map_err(AnalyzeError::control)?;
         for (ordinal, (lc, rc)) in left_cols.iter().zip(right_cols).enumerate() {
             self.check_control()?;
-            let value_type = helpers::assignment_common_value_type(
-                &lc.value_type,
-                &rc.value_type,
-                self.control,
-            )?;
+            let value_type =
+                helpers::assignment_common_value_type(&lc.value_type, &rc.value_type, self.control)
+                    .map_err(|error| error.at_type_mismatch(span))?;
             if let Some(leaf) = value_type.value_type().non_comparable_leaf()
                 && (operator != ast::SetOperator::Union || distinct)
             {
@@ -1732,6 +1840,7 @@ impl<'a> AnalyzerContext<'a> {
             body: QueryBody::SetOperation(ResolvedSetOp {
                 kind,
                 all,
+                corresponding: false,
                 right_recursion_probe_depth: None,
                 left: novarocks_sql_parser::ast::AstBox::new(left_query),
                 right: novarocks_sql_parser::ast::AstBox::new(right_query),

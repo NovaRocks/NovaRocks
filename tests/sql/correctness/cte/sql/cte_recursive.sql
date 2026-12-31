@@ -36,6 +36,7 @@
 -- 14. Non-recursive CTE with RECURSIVE keyword (no UNION) → returns result normally.
 -- 15. Mixed: non-recursive const CTE + recursive manager_chain CTE.
 -- 16. Every definition in a WITH RECURSIVE list needs column names.
+-- 17. A recursive reference inside a CORRESPONDING operation is rejected.
 
 -- query 1
 -- @skip_result_check=true
@@ -348,3 +349,42 @@ WITH RECURSIVE one(n) AS (SELECT 1), two AS (SELECT 2 AS n) SELECT n FROM one;
 -- The missing names are reported before the tables of the definition.
 -- @expect_trino_error=MISSING_COLUMN_ALIASES,USER_ERROR
 SELECT (WITH RECURSIVE one AS (SELECT n FROM ${case_db}.missing_table) SELECT n FROM one);
+
+-- query 24
+-- @non_trino=Trino ignores CORRESPONDING here and pairs the columns by position.
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+WITH RECURSIVE numbers(n) AS (
+    SELECT 1 AS n
+    UNION ALL CORRESPONDING
+    SELECT n + 1 AS n FROM numbers WHERE n < 3
+)
+SELECT n FROM numbers;
+
+-- query 25
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.numbers (n INTEGER);
+INSERT INTO ${case_db}.numbers VALUES 100;
+
+-- query 26
+-- A table with the name of the definition does not take the place of the recursive reference.
+-- @non_trino=Trino ignores CORRESPONDING here and pairs the columns by position.
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+WITH RECURSIVE numbers(n) AS (
+    SELECT 1 AS n
+    UNION ALL CORRESPONDING
+    SELECT n + 1 AS n FROM numbers WHERE n < 3
+)
+SELECT n FROM numbers;
+
+-- query 27
+-- The definition does not read itself.
+WITH RECURSIVE pairs(a, b) AS (
+    SELECT 1 AS a, 2 AS b
+    UNION ALL CORRESPONDING
+    SELECT 3 AS b, 4 AS a
+)
+SELECT a, b FROM pairs ORDER BY a;
+
+-- query 28
+-- @skip_result_check=true
+DROP TABLE ${case_db}.numbers;

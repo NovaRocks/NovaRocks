@@ -361,26 +361,6 @@ fn parenthesized_query_retains_each_suffix_and_original_output_identity() {
 }
 
 #[test]
-fn corresponding_set_operations_are_rejected_before_operand_analysis() {
-    for columns in [vec![], vec![novarocks_sql_parser::build::ident("x", false)]] {
-        let mut query = parse_query("SELECT 1 AS x UNION ALL SELECT 2 AS x").unwrap();
-        let ast::SetExpr::SetOperation(operation) = query.body.as_mut() else {
-            panic!("UNION")
-        };
-        operation.corresponding = Some(ast::Corresponding {
-            columns,
-            span: operation.span,
-        });
-        let error = analyze(sql_catalog![Identity], &query, &TestCatalog, "default").unwrap_err();
-        assert_eq!(
-            error.kind(),
-            crate::analyze_error::AnalyzeErrorKind::UnsupportedExpression
-        );
-        assert!(error.to_string().contains("CORRESPONDING"));
-    }
-}
-
-#[test]
 fn table_column_lists_remain_relation_local_in_order_by_rebuild() {
     let query =
         parse_query("SELECT l.x FROM t1 AS l(x,y,z) JOIN t2 AS r(a,b,c) ON l.x=r.a ORDER BY r.a")

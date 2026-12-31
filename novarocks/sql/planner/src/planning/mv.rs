@@ -2090,7 +2090,10 @@ fn first_union_branch_resolved_query(
 ) -> Result<&crate::analysis::ResolvedQuery, String> {
     match &resolved.body {
         crate::analysis::QueryBody::SetOperation(set_op) => {
-            if set_op.kind != crate::analysis::SetOpKind::Union || !set_op.all {
+            if set_op.kind != crate::analysis::SetOpKind::Union
+                || !set_op.all
+                || set_op.corresponding
+            {
                 return Err(
                     "aggregate MV first branch requires UNION ALL set operations".to_string(),
                 );
@@ -3412,6 +3415,12 @@ fn expr_contains_aggregate_function(functions: &dyn SqlFunctionCatalog, expr: &E
         Expr::Trim(node) => {
             contains(&node.trim_source) || node.trim_character.as_ref().is_some_and(contains)
         }
+        Expr::Overlay(node) => {
+            contains(&node.value)
+                || contains(&node.replacement)
+                || contains(&node.start)
+                || node.length.as_ref().is_some_and(contains)
+        }
         Expr::Extract(node) => contains(&node.expression),
         Expr::If(node) => {
             contains(&node.condition)
@@ -4220,6 +4229,17 @@ mod tests {
         );
         assert_eq!(a.group_keys.len(), 1);
         assert_eq!(a.aggregates.len(), 1);
+    }
+
+    #[test]
+    fn rejects_aggregate_over_union_all_fan_in_by_name() {
+        assert_rejects_with(
+            sql_catalog![Aggregate],
+            "select k, sum(v) as s from ( \
+                select k, v from ice.ns.t1 union all corresponding select v, k from ice.ns.t2 \
+             ) u group by k",
+            "CORRESPONDING",
+        );
     }
 
     #[test]
@@ -6081,6 +6101,11 @@ fn group_row_id_names(identity: &TargetIdentity) -> &[String] {
 pub(super) fn validate_mv_union_all(set_op: &ResolvedSetOp) -> Result<(), &'static str> {
     if set_op.kind != SetOpKind::Union || !set_op.all {
         return Err("Iceberg IMV refresh contract only supports UNION ALL set operations");
+    }
+    // Incremental refresh splits the written branches and matches their
+    // columns by position.
+    if set_op.corresponding {
+        return Err("Iceberg IMV refresh contract does not support UNION ALL CORRESPONDING");
     }
     Ok(())
 }

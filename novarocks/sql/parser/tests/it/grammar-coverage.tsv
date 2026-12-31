@@ -269,10 +269,10 @@ alternative	rowCount	1		0	TABLE x LIMIT 1	supported	accept	reviewed-grammar-path
 alternative	rowCount	2		0	TABLE x LIMIT ?	supported	accept	reviewed-grammar-path	none
 alternative	queryTerm	1	queryTermDefault	0	TABLE x	supported	accept	reviewed-grammar-path	none
 optional	queryTerm	2		1	TABLE x INTERSECT ALL TABLE x	supported	accept	reviewed-grammar-path	none
-optional	queryTerm	2		2	TABLE x INTERSECT CORRESPONDING TABLE x	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	queryTerm	2		2	TABLE x INTERSECT CORRESPONDING TABLE x	supported	accept	reviewed-grammar-path	none
 alternative	queryTerm	2	setOperation	0	TABLE x INTERSECT TABLE x	supported	accept	reviewed-grammar-path	none
 optional	queryTerm	3		1	TABLE x UNION ALL TABLE x	supported	accept	reviewed-grammar-path	none
-optional	queryTerm	3		2	TABLE x UNION CORRESPONDING TABLE x	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	queryTerm	3		2	TABLE x UNION CORRESPONDING TABLE x	supported	accept	reviewed-grammar-path	none
 alternative	queryTerm	3	setOperation	0	TABLE x UNION TABLE x	supported	accept	reviewed-grammar-path	none
 alternative	queryPrimary	1	queryPrimaryDefault	0	SELECT *	supported	accept	reviewed-grammar-path	none
 alternative	queryPrimary	2	table	0	TABLE x	supported	accept	reviewed-grammar-path	none
@@ -280,7 +280,7 @@ optional	queryPrimary	3		1	VALUES ? , ?	supported	accept	reviewed-grammar-path	n
 alternative	queryPrimary	3	inlineTable	0	VALUES ?	supported	accept	reviewed-grammar-path	none
 alternative	queryPrimary	4	subquery	0	( TABLE x )	supported	accept	reviewed-grammar-path	none
 optional	corresponding	1		1	TABLE x UNION CORRESPONDING BY ( x ) TABLE x	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	corresponding	1		0	TABLE x UNION CORRESPONDING TABLE x	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	corresponding	1		0	TABLE x UNION CORRESPONDING TABLE x	supported	accept	reviewed-grammar-path	none
 optional	sortItem	1		1	TABLE x ORDER BY ? ASC	supported	accept	reviewed-grammar-path	none
 optional	sortItem	1		2	TABLE x ORDER BY ? NULLS LAST	supported	accept	reviewed-grammar-path	none
 alternative	sortItem	1		0	TABLE x ORDER BY ?	supported	accept	reviewed-grammar-path	none

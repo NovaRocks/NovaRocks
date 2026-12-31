@@ -18,6 +18,7 @@
 //! Catalog-independent query admission. Recursive definitions stay in their
 //! original syntax until the statement analyzer binds the effective depth.
 
+use novarocks_sql_parser::Span;
 use novarocks_sql_parser::ast;
 use novarocks_sql_parser::ast::{
     Expr, Ident, LiteralKind, Query, SelectItem, SetExpr, SetOperator, Visit,
@@ -264,6 +265,15 @@ pub(super) fn recursive_cte_definition(
     };
     let body = cte.query.body.as_ref();
     let name = &cte.name.value;
+    // Trino ignores the word in a recursive definition and pairs the columns
+    // by position. Without this refusal the self reference would be looked up
+    // as an ordinary table.
+    if let Some(span) = corresponding_over_reference(body, name) {
+        return Err(AnalyzeError::unsupported_query_shape(
+            "CORRESPONDING is not supported in a recursive CTE",
+            span,
+        ));
+    }
     let Some(UnionChain {
         distinct,
         mut operands,
@@ -309,6 +319,25 @@ pub(super) fn recursive_cte_definition(
         references: visitor.references.expect("recursive sites were requested"),
         distinct,
     }))
+}
+
+/// The CORRESPONDING of a set operation in this body whose inputs name the
+/// table. A parenthesized query is an ordinary query of its own.
+fn corresponding_over_reference(body: &SetExpr, name: &str) -> Option<Span> {
+    let mut pending = vec![body];
+    while let Some(expr) = pending.pop() {
+        let SetExpr::SetOperation(operation) = expr else {
+            continue;
+        };
+        match &operation.corresponding {
+            Some(corresponding) if set_expr_references_table(expr, name) => {
+                return Some(corresponding.span);
+            }
+            Some(_) => {}
+            None => pending.extend(operation.inputs.iter().rev()),
+        }
+    }
+    None
 }
 
 struct UnionChain<'a> {

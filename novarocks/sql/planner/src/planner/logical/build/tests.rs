@@ -3703,6 +3703,9 @@ fn an_unread_subquery_is_not_planned() {
         "SELECT count(*) FROM (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1) q",
         "SELECT a FROM (SELECT a, b FROM (SELECT k1, (SELECT k2 FROM t2) FROM t1) q(a, b)) r",
         "SELECT k1 FROM (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1 UNION ALL SELECT k1, k2 FROM t1) q",
+        "SELECT k1 FROM (SELECT k1, k2 AS s FROM t1 UNION ALL CORRESPONDING SELECT (SELECT k2 FROM t2) AS s, k1 FROM t1) q",
+        // A column that only one side names takes no part in the operation.
+        "SELECT k1 FROM (SELECT k1, k2 FROM t1 UNION CORRESPONDING SELECT (SELECT k2 FROM t2) AS s, k1 FROM t1) q",
         "WITH q AS (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1) SELECT a.k1 FROM q a JOIN q b ON a.k1 = b.k1",
         "WITH q AS (SELECT (SELECT k2 FROM t2) AS s) SELECT k1 FROM t1",
         "SELECT q.k1 FROM (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1) q CROSS JOIN LATERAL (SELECT q.s AS x) l",
@@ -3758,6 +3761,8 @@ fn a_read_subquery_is_planned_at_every_consumer() {
         "SELECT k1 FROM (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1 EXCEPT SELECT k1, k2 FROM t1) q".into(),
         "SELECT k1 FROM (SELECT k1, k2 FROM t1 EXCEPT ALL SELECT k1, (SELECT k2 FROM t2) FROM t1) q".into(),
         "WITH RECURSIVE r(n, s) AS (SELECT k1, (SELECT k2 FROM t2) FROM t1 UNION ALL SELECT n, s FROM r WHERE n < 0) SELECT n FROM r".into(),
+        "SELECT s FROM (SELECT k1, k2 AS s FROM t1 UNION ALL CORRESPONDING SELECT (SELECT k2 FROM t2) AS s, k1 FROM t1) q".into(),
+        "SELECT k1 FROM (SELECT k1, k2 AS s FROM t1 UNION CORRESPONDING SELECT (SELECT k2 FROM t2) AS s, k1 FROM t1) q".into(),
         // One reference of a WITH query reads the column.
         "WITH q AS (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1) SELECT a.k1, b.s FROM q a JOIN q b ON a.k1 = b.k1".into(),
         "WITH q AS (SELECT k1, (SELECT k2 FROM t2) AS s FROM t1), r AS (SELECT k1, s FROM q) SELECT s FROM r".into(),

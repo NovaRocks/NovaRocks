@@ -37,7 +37,16 @@ ORDER BY x NULLS LAST;
 | 7 | true | false | true |
 | NULL | true | false | NULL |
 
-`BETWEEN` 包含上下两个端点。连续的日期区间常写 `d >= start_date AND d < next_start`，避免重复计算交界处。当前版本有一处限制，纯常量 `SELECT 4 BETWEEN 4 AND 7` 会返回 `GENERIC_INTERNAL_ERROR`。同一判断写成 `SELECT 4 >= 4 AND 4 <= 7` 得到 true。
+`BETWEEN` 包含上下两个端点。连续的日期区间常写 `d >= start_date AND d < next_start`，避免重复计算交界处。下界大于上界时，没有值满足条件。
+
+两个端点谁大谁小不确定时，写 `BETWEEN SYMMETRIC`。
+
+```sql
+SELECT 5 BETWEEN 9 AND 1, 5 BETWEEN SYMMETRIC 9 AND 1,
+       5 BETWEEN SYMMETRIC NULL AND 3;
+```
+
+结果依次为 false、true、NULL。`x BETWEEN SYMMETRIC a AND b` 相当于 `x BETWEEN a AND b OR x BETWEEN b AND a`，三个操作数各计算一次。第三项不知道另一个端点够不够大，所以是 NULL。`BETWEEN ASYMMETRIC` 与不写相同。
 
 普通比较 `9 = NULL`、`9 <> NULL` 都是 NULL。需要把两个空值看成相同时，用 `IS NOT DISTINCT FROM`。两个 NULL 互相比较时它返回 true。用作连接条件前注意两边的多行 NULL 也会互相匹配。
 

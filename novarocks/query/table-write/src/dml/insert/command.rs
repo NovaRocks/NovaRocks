@@ -126,7 +126,10 @@ fn literal_body(body: &ast::SetExpr) -> bool {
             let query = &subquery.query;
             literal_query(query)
         }
-        ast::SetExpr::SetOperation(operation) => operation.inputs.iter().all(literal_body),
+        // Literal shaping assigns each branch by position.
+        ast::SetExpr::SetOperation(operation) => {
+            operation.corresponding.is_none() && operation.inputs.iter().all(literal_body)
+        }
     }
 }
 
@@ -253,7 +256,9 @@ fn admission_literal_query(query: &ast::Query) -> bool {
                 let query = &subquery.query;
                 admission_literal_query(query)
             }
-            ast::SetExpr::SetOperation(operation) => operation.inputs.iter().all(body_is_literal),
+            ast::SetExpr::SetOperation(operation) => {
+                operation.corresponding.is_none() && operation.inputs.iter().all(body_is_literal)
+            }
         }
     }
     body_is_literal(&query.body)
@@ -273,9 +278,6 @@ fn validate_literal_set_operations(body: &ast::SetExpr) -> Result<(), String> {
                     "INSERT SELECT UNION requires UNION ALL (UNION/UNION DISTINCT unsupported)"
                         .to_string(),
                 );
-            }
-            if operation.corresponding.is_some() {
-                return Err("INSERT SELECT CORRESPONDING is unsupported".to_string());
             }
             for input in &operation.inputs {
                 validate_literal_set_operations(input)?;
@@ -378,21 +380,6 @@ mod tests {
                 .unwrap_err()
                 .contains("requires UNION ALL")
         );
-        let mut source = convert("INSERT INTO t SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3")
-            .unwrap()
-            .source;
-        let ast::SetExpr::SetOperation(operation) = source.body.as_mut() else {
-            panic!("set operation");
-        };
-        operation.corresponding = Some(ast::Corresponding {
-            columns: Vec::new(),
-            span: operation.span,
-        });
-        assert!(
-            validate_literal_set_operations(&source.body)
-                .unwrap_err()
-                .contains("CORRESPONDING is unsupported")
-        );
         assert!(convert("INSERT INTO t SELECT id FROM src UNION SELECT id FROM other").is_ok());
         assert!(
             convert(
@@ -400,6 +387,20 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn corresponding_constants_take_the_ordinary_query_path() {
+        for sql in [
+            "INSERT INTO t SELECT 1 AS a UNION ALL CORRESPONDING SELECT 2 AS a",
+            "INSERT INTO t SELECT 1 AS a UNION CORRESPONDING SELECT 2 AS a",
+            "INSERT INTO t SELECT 1 AS a UNION ALL CORRESPONDING SELECT 2 AS a UNION ALL SELECT 3",
+            "INSERT INTO t (SELECT 1 AS a UNION ALL CORRESPONDING SELECT 2 AS a)",
+        ] {
+            let command = convert(sql).unwrap();
+            assert!(!admission_literal_query(&command.source), "{sql}");
+            assert!(!literal_query(&command.source), "{sql}");
+        }
     }
 
     #[test]
