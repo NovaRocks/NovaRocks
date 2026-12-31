@@ -2,3 +2,9 @@
 -- types	integer	integer
 k	s
 2	30
+
+-- query 12
+-- types	integer
+k
+1
+2
