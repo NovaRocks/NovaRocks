@@ -250,27 +250,34 @@ impl StatisticsReadService {
         let access = self.target_resolver.statement_access(context)?;
         let planning = self.target_resolver.planning_pin(&target)?;
         let project_error = application::StatisticsApplicationError::from_connector_error;
-        let (statistics_session, profile) = if let Some(profile) = planning
-            .binding()
-            .metadata()
+        let metadata = planning.binding().metadata();
+        let (statistics_session, io) = if let Some(profile) = metadata
             .statement_estimate_profile()
             .map_err(project_error)?
         {
-            (None, profile)
+            let bytes = std::mem::size_of::<StatisticsReadAction>() as u64;
+            (
+                None,
+                MetadataIoAdmission::new(capacity.scope().clone(), profile, bytes).map_err(fail)?,
+            )
         } else {
             if planning.binding().statistics().is_none() {
                 return Err(project_error(unsupported_relation(
                     "tables without statistics",
                 )));
             }
-            let session = planning.derive_statistics_lease().map_err(project_error)?;
-            let profile = session.collection_io_profile().map_err(project_error)?;
-            (Some(session), profile)
+            // A stored summary is a metadata read. A collection profile can
+            // require write access even before the first redirection probe.
+            let dependencies = metadata
+                .read_planning_initial_dependencies()
+                .map_err(project_error)?;
+            let io = MetadataIoAdmission::for_original_source(capacity.scope(), dependencies)
+                .map_err(fail)?;
+            (
+                Some(planning.derive_statistics_lease().map_err(project_error)?),
+                io,
+            )
         };
-        // The same action's inline declaration is responsibility only.
-        let metadata = std::mem::size_of::<StatisticsReadAction>() as u64;
-        let io =
-            MetadataIoAdmission::new(capacity.scope().clone(), profile, metadata).map_err(fail)?;
         let context = context.clone().with_io_admission(io.clone());
         let route = self.planning.as_ref().map(|services| {
             let services = services.clone();

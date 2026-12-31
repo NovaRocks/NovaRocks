@@ -196,6 +196,16 @@ impl Scenario for Redirection {
                 stats.iter().any(|row| row[0] == "amount"),
                 "missing target statistics for {name}: {stats:?}"
             );
+            let direct = if name == "warehouse.sales.refunds" {
+                "accounting.sales.refunds"
+            } else {
+                "warehouse.sales.items"
+            };
+            let expected = query(&actor, &format!("SHOW STATS FOR {direct}"))?.1;
+            ensure!(
+                stats == expected,
+                "{name}: expected {expected:?}, got {stats:?}"
+            );
             let plan = query(&actor, &format!("EXPLAIN SELECT amount FROM {name}"))?.1;
             ensure!(!plan.is_empty());
         }
