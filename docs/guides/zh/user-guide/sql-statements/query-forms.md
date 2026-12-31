@@ -291,7 +291,7 @@ WITH RECURSIVE t(n) AS (
 SELECT n FROM t ORDER BY n;
 ```
 
-起始行是 1，接着产生 2、3，条件不再满足时停止。明确写出列名、起点和终止条件。展开深度受[会话属性](../configuration/session.md) `max_recursion_depth` 限制，避免用不受约束的递归生成序列。
+起始行是 1，接着产生 2、3，条件不再满足时停止。`t(n)` 中的列名不能省略，否则返回 `MISSING_COLUMN_ALIASES`。明确写出起点和终止条件。展开深度受[会话属性](../configuration/session.md) `max_recursion_depth` 限制，避免用不受约束的递归生成序列。
 
 ```sql
 SELECT * FROM (VALUES 1, 2, 3) t(x)

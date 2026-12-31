@@ -109,3 +109,50 @@ NULL
 3
 2
 1
+
+-- query 34
+-- types	integer	integer
+a	a
+3	3
+2	2
+1	1
+NULL	NULL
+
+-- query 35
+-- types	integer	integer
+a	a
+3	3
+2	2
+1	1
+NULL	NULL
+
+-- query 36
+-- types	integer	integer	integer
+a	a	v
+2	2	1
+NULL	NULL	2
+3	3	4
+1	1	5
+
+-- query 37
+-- types	integer	integer	bigint	array(integer)
+k	k	r	l
+1	1	1	[1,1]
+2	2	2	[2]
+3	3	3	[3]
+
+-- query 38
+-- types	integer	integer
+a	a
+3	3
+2	2
+1	1
+NULL	NULL
+
+-- query 39
+-- types	integer	integer
+a	a
+3	3
+2	2
+1	1
+NULL	NULL

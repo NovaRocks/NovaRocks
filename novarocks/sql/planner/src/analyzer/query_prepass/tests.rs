@@ -18,7 +18,7 @@
 //! Exercise the query prepass before normal name and type resolution.
 
 use super::*;
-use novarocks_sql_parser::ast::SyntaxEq;
+use novarocks_sql_parser::{Span, ast::SyntaxEq};
 
 fn parse_query(sql: &str) -> Query {
     novarocks_sql_parser::parser::parse_query(sql).expect("typed query should parse")
@@ -83,7 +83,7 @@ fn inline_functions_are_rejected_in_every_query_scope_before_catalog_discovery()
 #[test]
 fn preserves_original_recursive_body_before_catalog_lookup() {
     let query = parse_query(
-        "WITH RECURSIVE n AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM n) SELECT x FROM n",
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n",
     );
     let prepared = preanalyze(query.clone()).expect("recursive CTE shape should be admitted");
     assert!(query.syntax_eq(&prepared));
@@ -94,9 +94,54 @@ fn preserves_original_recursive_body_before_catalog_lookup() {
 }
 
 #[test]
+fn every_definition_of_a_recursive_with_names_its_columns() {
+    let position = |sql: &str, name: &str| sql.find(name).expect("the definition is in the text");
+    for (sql, name) in [
+        (
+            "WITH RECURSIVE n AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM n) SELECT x FROM n",
+            "n AS",
+        ),
+        // One without a reference to itself, or without any UNION, needs them too.
+        (
+            "WITH RECURSIVE a AS (SELECT 1 AS x) SELECT x FROM a",
+            "a AS",
+        ),
+        (
+            "WITH RECURSIVE a(x) AS (SELECT 1), b AS (SELECT 2 AS y) SELECT x FROM a",
+            "b AS",
+        ),
+        (
+            "SELECT (WITH RECURSIVE a AS (SELECT * FROM missing) SELECT x FROM a)",
+            "a AS",
+        ),
+        // The missing names are reported before the shape of the definition.
+        (
+            "WITH RECURSIVE n AS (SELECT * FROM n UNION ALL SELECT 1) SELECT * FROM n",
+            "n AS",
+        ),
+    ] {
+        let error = preanalyze(parse_query(sql)).expect_err(sql);
+        assert_eq!(error.kind(), AnalyzeErrorKind::MissingColumnAliases, "{sql}");
+        assert_eq!(
+            error.message(),
+            "missing column aliases in recursive WITH query",
+            "{sql}"
+        );
+        let start = position(sql, name);
+        assert_eq!(error.span(), Some(Span::new(start, start + 1)), "{sql}");
+    }
+    for sql in [
+        "WITH RECURSIVE a(x) AS (SELECT 1) SELECT x FROM a",
+        "WITH a AS (SELECT 1 AS x) SELECT x FROM a",
+    ] {
+        assert!(preanalyze(parse_query(sql)).is_ok(), "{sql}");
+    }
+}
+
+#[test]
 fn recursive_anchor_self_reference_fails_before_catalog_lookup() {
     let query =
-        parse_query("WITH RECURSIVE n AS (SELECT * FROM n UNION ALL SELECT 1) SELECT * FROM n");
+        parse_query("WITH RECURSIVE n(x) AS (SELECT * FROM n UNION ALL SELECT 1) SELECT * FROM n");
     let error = preanalyze(query).expect_err("recursive anchor must be rejected");
     assert_eq!(error.message(), "unknown table: n");
 }
@@ -104,7 +149,7 @@ fn recursive_anchor_self_reference_fails_before_catalog_lookup() {
 #[test]
 fn recursive_anchor_nested_predicate_self_reference_fails_before_catalog_lookup() {
     let query = parse_query(
-        "WITH RECURSIVE n AS (SELECT 1 WHERE 1 IN (SELECT 1 FROM n) UNION ALL SELECT 2) SELECT * FROM n",
+        "WITH RECURSIVE n(x) AS (SELECT 1 WHERE 1 IN (SELECT 1 FROM n) UNION ALL SELECT 2) SELECT * FROM n",
     );
     let error = preanalyze(query).expect_err("recursive nested predicate must be rejected");
     assert_eq!(error.message(), "unknown table: n");
@@ -113,7 +158,7 @@ fn recursive_anchor_nested_predicate_self_reference_fails_before_catalog_lookup(
 #[test]
 fn recursive_anchor_nested_with_cte_body_self_reference_fails_before_catalog_lookup() {
     let query = parse_query(
-        "WITH RECURSIVE n AS (SELECT 1 WHERE EXISTS (WITH x AS (SELECT * FROM n) SELECT 1 FROM x) UNION ALL SELECT 2) SELECT * FROM n",
+        "WITH RECURSIVE n(x) AS (SELECT 1 WHERE EXISTS (WITH x AS (SELECT * FROM n) SELECT 1 FROM x) UNION ALL SELECT 2) SELECT * FROM n",
     );
     let error = preanalyze(query).expect_err("recursive nested CTE body must be rejected");
     assert_eq!(error.message(), "unknown table: n");
@@ -122,7 +167,7 @@ fn recursive_anchor_nested_with_cte_body_self_reference_fails_before_catalog_loo
 #[test]
 fn recursive_anchor_nested_same_name_with_shadows_outer_cte() {
     let query = parse_query(
-        "WITH RECURSIVE n AS (SELECT 1 WHERE EXISTS (WITH n AS (SELECT 1) SELECT 1 FROM n) UNION ALL SELECT 2) SELECT * FROM n",
+        "WITH RECURSIVE n(x) AS (SELECT 1 WHERE EXISTS (WITH n AS (SELECT 1) SELECT 1 FROM n) UNION ALL SELECT 2) SELECT * FROM n",
     );
     assert!(preanalyze(query).is_ok());
 }
@@ -130,7 +175,7 @@ fn recursive_anchor_nested_same_name_with_shadows_outer_cte() {
 #[test]
 fn recognizes_outer_reference_before_nested_same_name_cte() {
     let query = parse_query(
-        "WITH RECURSIVE n AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM n WHERE EXISTS (WITH x AS (SELECT * FROM n), n AS (SELECT 1) SELECT 1 FROM x)) SELECT x FROM n",
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE EXISTS (WITH x AS (SELECT * FROM n), n AS (SELECT 1) SELECT 1 FROM x)) SELECT x FROM n",
     );
     let query = preanalyze(query).expect("recursive CTE should be admitted");
     let with = query.with.expect("WITH must remain");
@@ -143,7 +188,7 @@ fn recognizes_outer_reference_before_nested_same_name_cte() {
 #[test]
 fn recognizes_recursive_reference_inside_predicate_subquery() {
     let query = parse_query(
-        "WITH RECURSIVE n AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM n WHERE EXISTS (SELECT 1 FROM n)) SELECT x FROM n",
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE EXISTS (SELECT 1 FROM n)) SELECT x FROM n",
     );
     let query = preanalyze(query).expect("recursive CTE should be admitted");
     let with = query.with.expect("WITH must remain");
@@ -156,7 +201,7 @@ fn recognizes_recursive_reference_inside_predicate_subquery() {
 #[test]
 fn preserves_recursive_syntax_inside_expression_subquery() {
     let query = parse_query(
-        "SELECT EXISTS (WITH RECURSIVE n AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM n) SELECT x FROM n)",
+        "SELECT EXISTS (WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n)",
     );
     let query = preanalyze(query).expect("recursive expression subquery should be admitted");
     let SetExpr::Select(select) = query.body.as_ref() else {

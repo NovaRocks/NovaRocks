@@ -35,6 +35,7 @@
 -- 13. Error case: recursive reference in non-recursive anchor → error.
 -- 14. Non-recursive CTE with RECURSIVE keyword (no UNION) → returns result normally.
 -- 15. Mixed: non-recursive const CTE + recursive manager_chain CTE.
+-- 16. Every definition in a WITH RECURSIVE list needs column names.
 
 -- query 1
 -- @skip_result_check=true
@@ -75,8 +76,8 @@ ROW(25, 'Yolanda', 14, 'Junior Engineer');
 -- query 2
 -- @order_sensitive=true
 -- Basic recursive CTE: org hierarchy with path, ordered by employee_id
-WITH RECURSIVE org_hierarchy AS (
-    SELECT employee_id, name, manager_id, title, cast(1 as bigint) AS "level", CAST(name AS varchar) AS path
+WITH RECURSIVE org_hierarchy(employee_id, name, manager_id, title, "level", path) AS (
+    SELECT employee_id, name, manager_id, title, cast(1 as bigint), CAST(name AS varchar)
     FROM ${case_db}.employees
     WHERE manager_id IS NULL
     UNION ALL
@@ -107,8 +108,8 @@ ORDER BY emp_id;
 -- query 4
 -- @order_sensitive=true
 -- The final recursive application is empty after the sequence reaches ten.
-WITH RECURSIVE numbers AS (
-    SELECT cast(1 as bigint) AS n, cast(1 as bigint) AS square, cast(1 as bigint) AS cc
+WITH RECURSIVE numbers(n, square, cc) AS (
+    SELECT cast(1 as bigint), cast(1 as bigint), cast(1 as bigint)
     UNION ALL
     SELECT n + 1, (n + 1) * (n + 1), (n + 1) * (n + 1) * (n + 1)
     FROM numbers
@@ -122,13 +123,13 @@ ORDER BY n;
 -- @order_sensitive=true
 -- The two recursive CTEs converge independently.
 WITH RECURSIVE
-cte1 AS (
-    SELECT cast(1 as bigint) AS n
+cte1(n) AS (
+    SELECT cast(1 as bigint)
     UNION ALL
     SELECT n + 1 FROM cte1 WHERE n < 5
 ),
-cte2 AS (
-    SELECT cast(10 as bigint) AS n
+cte2(n) AS (
+    SELECT cast(10 as bigint)
     UNION ALL
     SELECT n + 1 FROM cte2 WHERE n < 15
 )
@@ -140,7 +141,7 @@ ORDER BY source, n;
 -- query 6
 -- @order_sensitive=true
 -- Recursive CTE with JOIN in outer query: direct subordinates of Bob (emp_id=2)
-WITH RECURSIVE subordinates AS (
+WITH RECURSIVE subordinates(employee_id, name, manager_id, title) AS (
     SELECT employee_id, name, manager_id, title
     FROM ${case_db}.employees
     WHERE employee_id = 2
@@ -157,8 +158,8 @@ ORDER BY s.employee_id;
 -- query 7
 -- @order_sensitive=true
 -- Aggregation over recursive CTE: employee count per org level
-WITH RECURSIVE org_hierarchy AS (
-    SELECT employee_id, name, manager_id, title, cast(1 as bigint) AS "level"
+WITH RECURSIVE org_hierarchy(employee_id, name, manager_id, title, "level") AS (
+    SELECT employee_id, name, manager_id, title, cast(1 as bigint)
     FROM ${case_db}.employees
     WHERE manager_id IS NULL
     UNION ALL
@@ -174,8 +175,8 @@ ORDER BY "level";
 -- query 8
 -- @order_sensitive=true
 -- Recursive CTE with WHERE in recursive part limiting depth to 3
-WITH RECURSIVE parent_cte AS (
-    SELECT employee_id, name, manager_id, cast(1 as bigint) AS "level"
+WITH RECURSIVE parent_cte(employee_id, name, manager_id, "level") AS (
+    SELECT employee_id, name, manager_id, cast(1 as bigint)
     FROM ${case_db}.employees
     WHERE manager_id IS NULL
     UNION ALL
@@ -192,8 +193,8 @@ ORDER BY employee_id;
 -- Recursive CTE with mixed UNION ALL + UNION is rejected by the parser; it
 -- must not reach catalog lookup.
 -- @expect_error=unsupported recursive CTE shape: mixed UNION quantifiers
-WITH RECURSIVE numbers AS (
-    SELECT cast(1 as bigint) AS n, cast(1 as bigint) AS category
+WITH RECURSIVE numbers(n, category) AS (
+    SELECT cast(1 as bigint), cast(1 as bigint)
     UNION ALL
     SELECT n + 1, 1 FROM numbers WHERE n < 5
     UNION
@@ -205,8 +206,8 @@ ORDER BY n, category;
 
 -- query 10
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-WITH SESSION max_recursion_depth = 2 WITH RECURSIVE numbers AS (
-    SELECT cast(1 as bigint) AS n, cast(1 as bigint) AS category
+WITH SESSION max_recursion_depth = 2 WITH RECURSIVE numbers(n, category) AS (
+    SELECT cast(1 as bigint), cast(1 as bigint)
     UNION
     SELECT n + 1, 1 FROM numbers WHERE n < 5
     UNION
@@ -247,8 +248,8 @@ ORDER BY n;
 -- query 13
 -- @order_sensitive=true
 -- Manager chain: upward walk from employee_id=10 (Judy) to CEO
-WITH RECURSIVE manager_chain AS (
-    SELECT employee_id, name, manager_id, title, cast(0 as bigint) AS steps
+WITH RECURSIVE manager_chain(employee_id, name, manager_id, title, steps) AS (
+    SELECT employee_id, name, manager_id, title, cast(0 as bigint)
     FROM ${case_db}.employees
     WHERE employee_id = 10
     UNION ALL
@@ -264,7 +265,7 @@ ORDER BY steps;
 -- Error case: a recursive reference in the non-recursive anchor is rejected
 -- by parser/rewrite admission, before any metadata lookup.
 -- @expect_error=unknown table: invalid_cte
-WITH RECURSIVE invalid_cte AS (
+WITH RECURSIVE invalid_cte(employee_id, name) AS (
     SELECT employee_id, name FROM ${case_db}.employees WHERE employee_id IN (SELECT employee_id FROM invalid_cte)
     UNION ALL
     SELECT employee_id, name FROM ${case_db}.employees WHERE manager_id = 1
@@ -275,7 +276,7 @@ SELECT  * FROM invalid_cte;
 -- @order_sensitive=true
 -- CTE with RECURSIVE keyword but no UNION ALL → behaves as regular non-recursive CTE
 -- Result: single row for employee_id=1 (Alicia)
-WITH RECURSIVE invalid_cte AS (
+WITH RECURSIVE invalid_cte(employee_id, name) AS (
     SELECT employee_id, name FROM ${case_db}.employees WHERE employee_id = 1
 )
 SELECT  * FROM invalid_cte;
@@ -283,11 +284,11 @@ SELECT  * FROM invalid_cte;
 -- query 16
 -- @order_sensitive=true
 -- Mixed: non-recursive const_cte + recursive manager_chain; both reference const_cte in outer query
-WITH RECURSIVE const_cte as (
-    SELECT cast(10 as bigint) AS id
+WITH RECURSIVE const_cte(id) AS (
+    SELECT cast(10 as bigint)
 ),
-manager_chain AS (
-    SELECT employee_id, name, manager_id, title, cast(0 as bigint) AS steps
+manager_chain(employee_id, name, manager_id, title, steps) AS (
+    SELECT employee_id, name, manager_id, title, cast(0 as bigint)
     FROM ${case_db}.employees, const_cte
     WHERE employee_id = const_cte.id
     UNION ALL
@@ -324,3 +325,26 @@ WITH SESSION max_recursion_depth = 2 WITH RECURSIVE numbers(n) AS (
     SELECT n + 1 FROM numbers
 )
 SELECT n FROM numbers OFFSET 1 LIMIT 0;
+
+-- query 20
+-- @expect_trino_error=MISSING_COLUMN_ALIASES,USER_ERROR
+WITH RECURSIVE numbers AS (
+    SELECT 1 AS n
+    UNION ALL
+    SELECT n + 1 FROM numbers WHERE n < 3
+)
+SELECT n FROM numbers;
+
+-- query 21
+-- A definition that does not read itself needs them too.
+-- @expect_trino_error=MISSING_COLUMN_ALIASES,USER_ERROR
+WITH RECURSIVE one AS (SELECT 1 AS n) SELECT n FROM one;
+
+-- query 22
+-- @expect_trino_error=MISSING_COLUMN_ALIASES,USER_ERROR
+WITH RECURSIVE one(n) AS (SELECT 1), two AS (SELECT 2 AS n) SELECT n FROM one;
+
+-- query 23
+-- The missing names are reported before the tables of the definition.
+-- @expect_trino_error=MISSING_COLUMN_ALIASES,USER_ERROR
+SELECT (WITH RECURSIVE one AS (SELECT n FROM ${case_db}.missing_table) SELECT n FROM one);
