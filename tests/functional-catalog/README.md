@@ -224,12 +224,17 @@ Task placement against installed or advertised catalog definitions
 
 Connector metadata planning, admission, and scan preparation
 
+**SQL primary**
+
+- `sql-case:hive/hive_flat_orders`
+
 **System primary**
 
 - `system-scenario:catalog-planning/direct-and-proxied-connector-rows` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
 - `system-scenario:catalog-planning/independent-progress-during-held-read` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
 - `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
 - `system-scenario:catalog/connector-read-queued-progress` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:connector/hive-parquet-scan` · [definition](../system-test-runner/src/scenarios/hive_parquet_scan.rs)
 
 **System secondary**
 
@@ -1649,6 +1654,7 @@ Object-store access and object read, write, and delete behavior
 
 **System secondary**
 
+- `system-scenario:connector/hive-parquet-scan` · [definition](../system-test-runner/src/scenarios/hive_parquet_scan.rs)
 - `system-scenario:connector/iceberg-file-generation` · [definition](../system-test-runner/src/scenarios/iceberg_file_generation.rs)
 - `system-scenario:oauth/table-storage-credentials` · [definition](../system-test-runner/src/scenarios/oauth/table_storage.rs)
 
@@ -2337,6 +2343,10 @@ Data-split placement and scan producer execution across pipelines
 - `system-scenario:scan/multi-split-dop` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:scan/producer-readiness` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/scan_readiness.rs)
 
+**System secondary**
+
+- `system-scenario:connector/hive-parquet-scan` · [definition](../system-test-runner/src/scenarios/hive_parquet_scan.rs)
+
 ### `set-operation`
 
 UNION, INTERSECT, and EXCEPT alignment, duplicates, and null behavior
@@ -2751,7 +2761,7 @@ Compatibility with Trino clients and independent Trino oracles
 
 **SQL primary**
 
-- `sql-case:hive/hive_reference_orders` (paused: Establish the Trino 484 reference before NovaRocks supports Hive reads.)
+- `sql-case:hive/hive_reference_orders` (paused: The reference also reads partitioned ORC and Parquet files.)
 
 **System primary**
 

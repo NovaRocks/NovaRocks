@@ -39,7 +39,28 @@ SHOW COLUMNS FROM shop.sales.orders;
 SHOW SESSION LIKE 'shop.timestamp_precision';
 ```
 
-本阶段只开放名称和基础列定义。能列出 Iceberg 表、视图或事务表不表示能通过 Hive 访问其内容。普通表也暂不开放扫描和写入。要读取 Iceberg 数据，请按下节配置 Iceberg Connector。
+只配置 HMS 可以查询名称和列定义。读取普通非分区 Parquet 表还要在各角色的同一份目录定义中启用存储。例如在使用路径式访问的 S3 兼容服务上追加以下配置。
+
+```properties
+fs.s3.enabled=true
+s3.endpoint=https://objects.example
+s3.region=us-east-1
+s3.path-style-access=true
+s3.aws-access-key=${ENV:SHOP_ACCESS_KEY}
+s3.aws-secret-key=${ENV:SHOP_SECRET_KEY}
+```
+
+协调器需要列举表目录的权限，各 Worker 需要读取对象的权限。分别在本机提供环境变量，密钥可以不同。公开的端点、区域和目录定义需要一致。其他认证方式和扩展文件见[对象存储属性](../storage/properties.md)。
+
+以包含 `amount BIGINT`、`note STRING` 的外表为例，下面的查询读取两个列，返回备注为空的所有金额，保留重复值。
+
+```sql
+SELECT amount FROM shop.sales.flat_orders WHERE note IS NULL ORDER BY amount;
+```
+
+当前只读取普通、非分区、非分桶的 Parquet 表，数据列限 Hive BIGINT 和 STRING，按名称匹配文件中的同型列。目录顶层的可见非空文件都会参与读取，不要求扩展名。跳过以点或下划线开头的文件、零字节对象和下层目录。可见文件损坏会使查询失败。没有可读文件时 `count(*)` 返回零，列举失败则报错。
+
+列出表名不代表可以扫描事务表、视图或其他格式的表。Hive 目录不开放写入。读取 Iceberg 表请按下节配置 Iceberg Connector。
 
 ## 选择 Iceberg Catalog 类型
 

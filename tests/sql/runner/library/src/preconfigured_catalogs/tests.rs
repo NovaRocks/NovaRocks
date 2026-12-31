@@ -193,7 +193,8 @@ fn hive_roles_bind_host_endpoints_and_keep_credentials_out_of_catalogs() {
         for alias in crate::hive_input::CATALOGS {
             let contents =
                 fs::read_to_string(root.join(format!("catalog/{alias}.properties"))).unwrap();
-            assert!(contents.contains("localhost:28004") && contents.contains("localhost:28005"));
+            assert!(contents.contains(r"hive.metastore.uri=thrift\://localhost\:28005"));
+            assert!(contents.contains(r"s3.endpoint=http\://localhost\:28004"));
             assert_eq!(
                 contents.contains("hive.metastore.thrift.catalog-name"),
                 alias == "hive_named"

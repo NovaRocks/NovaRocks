@@ -1384,7 +1384,16 @@ mod tests {
         let catalog = manifest
             .compose_pure_program_catalog()
             .expect("pure connector program catalogue");
-        assert_eq!(catalog.connector_count(), 2);
+        assert_eq!(catalog.connector_count(), 3);
+        let hive = manifest
+            .builders
+            .iter()
+            .find(|builder| builder.connector_name.as_str() == "hive")
+            .unwrap();
+        let ports = hive.pure.expect("Hive pure ports");
+        assert!(ports.read && !ports.write && !ports.write_layout);
+        assert!(hive.read_io_geometry.is_some());
+        assert!(hive.write_io_geometry.is_none());
         let mysql = manifest
             .builders
             .iter()
