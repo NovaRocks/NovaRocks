@@ -1433,13 +1433,17 @@ impl TreeContext<'_> {
             }
             NodeKind::Sort { order_by, mode } => {
                 let partitions = match mode {
-                    novarocks_physical_plan::SortMode::Global => &[][..],
+                    novarocks_physical_plan::SortMode::Global
+                    | novarocks_physical_plan::SortMode::Lanes => &[][..],
                     novarocks_physical_plan::SortMode::Analytic { partition_by, .. }
                     | novarocks_physical_plan::SortMode::PartitionTopN { partition_by, .. } => {
                         partition_by.as_ref()
                     }
                 };
                 let suffix = text(|f| {
+                    if *mode == novarocks_physical_plan::SortMode::Lanes {
+                        f.write_str(" scope=Lane")?;
+                    }
                     if let novarocks_physical_plan::SortMode::Analytic { known_prefix, .. } = mode {
                         write!(
                             f,

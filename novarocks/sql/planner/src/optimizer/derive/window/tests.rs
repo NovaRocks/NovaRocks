@@ -274,3 +274,52 @@ fn window_requests_colocation_and_keeps_its_own_ordering_keys() {
     assert!(!op.window_exprs[0].order_by[0].asc);
     assert!(!op.window_exprs[0].order_by[0].nulls_first);
 }
+
+fn sort_item(column: ColumnId, name: &str) -> SortItem {
+    SortItem {
+        expr: test_col(column, name),
+        asc: true,
+        nulls_first: false,
+    }
+}
+
+#[test]
+fn an_unpartitioned_window_orders_one_stream_and_keeps_its_order() {
+    let mut scalars = ScalarArena::new();
+    let mut call = test_window("w", ColumnId::new_for_test(1201), vec![]);
+    call.order_by = vec![sort_item(ColumnId(2), "b")];
+    let mut op = window_op(&mut scalars, vec![call]);
+    op.planning.shared_order = vec![crate::optimizer::property::SortKey {
+        column: ColumnId(3),
+        asc: false,
+        nulls_first: true,
+    }];
+    let required = op
+        .derive_required(&scalars, &PhysicalPropertySet::any(), 1)
+        .remove(0);
+    assert_eq!(required.distribution, DistributionSpec::Gather);
+    let OrderingSpec::Required(keys) = &required.ordering else {
+        panic!("the window needs an order");
+    };
+    assert_eq!(
+        keys.iter().map(|key| key.column).collect::<Vec<_>>(),
+        [ColumnId(2), ColumnId(3)]
+    );
+    assert_eq!(op.derive_output(&scalars, &[&required]), required);
+}
+
+#[test]
+fn a_partitioned_window_leaves_its_order_to_the_local_planner() {
+    let mut scalars = ScalarArena::new();
+    let mut call = test_window(
+        "w",
+        ColumnId::new_for_test(1202),
+        vec![test_col(ColumnId(1), "a")],
+    );
+    call.order_by = vec![sort_item(ColumnId(2), "b")];
+    let op = window_op(&mut scalars, vec![call]);
+    let required = op
+        .derive_required(&scalars, &PhysicalPropertySet::any(), 1)
+        .remove(0);
+    assert_eq!(required.ordering, OrderingSpec::Any);
+}

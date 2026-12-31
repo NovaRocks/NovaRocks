@@ -357,7 +357,7 @@ fn hash_probe_after_topn_freezes_at_the_producing_join_input() {
         let fragment = &plan.fragments()[&consumer.endpoint.fragment];
         let join = &fragment.nodes()[&consumer.endpoint.node];
         let probe = &fragment.nodes()[&join.inputs[0]];
-        assert!(matches!(probe.kind, NodeKind::TopN { .. }));
+        assert!(matches!(probe.kind, NodeKind::Limit { .. }));
         assert_runtime_filter_attachments_match_endpoints(&plan);
     }
 }

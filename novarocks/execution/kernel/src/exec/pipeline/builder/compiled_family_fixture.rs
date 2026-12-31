@@ -391,12 +391,21 @@ pub(crate) fn package_with_sink_and_names(
     names: Option<&[&str]>,
 ) -> Arc<FragmentPackage> {
     seal_no_call_units(&mut builder);
+    // Routing rows to lanes by key is frozen only for a parallel Task.
+    let routed = builder.construction_nodes().any(|(_, node)| {
+        matches!(
+            node.kind,
+            novarocks_physical_plan::NodeKind::LocalExchange(
+                novarocks_physical_plan::LocalExchange::HashToLanes(_)
+            )
+        )
+    });
     let fragment = builder
         .finish_definition(
             root,
             sink,
             PipelineDopDomain {
-                min: 1,
+                min: if routed { 2 } else { 1 },
                 max: max_dop,
                 requires_power_of_two: false,
             },

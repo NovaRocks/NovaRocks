@@ -148,6 +148,7 @@ pub(super) fn opt_expr_to_plan(expr: &OptExpr, arena: &ScalarArena) -> LogicalPl
                 offset: None,
                 partition_limit: op.partition_limit,
                 topn_type: op.topn_type,
+                distributed: false,
             })
         }
 

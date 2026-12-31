@@ -41,7 +41,9 @@ impl DeriveOutput for SortOp {
         };
         PhysicalPropertySet {
             distribution,
-            ordering: if self.analytic_partition_exprs.is_empty() {
+            ordering: if partition_distribution(scalars, &self.analytic_partition_exprs)
+                == DistributionSpec::Gather
+            {
                 ordering_from_scalar_sort_keys(scalars, &self.items)
             } else {
                 // Per-lane ranking cannot satisfy global ORDER BY.

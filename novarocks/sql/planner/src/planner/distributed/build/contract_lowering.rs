@@ -8313,22 +8313,226 @@ impl<'a> ContractLoweringVisitor<'a> {
             .map(|value| non_negative_row_count("Sort offset", value))
             .transpose()?
             .unwrap_or(0);
-        let child = self.lower_node(&plan.children[0])?;
+        if !partitioned {
+            return self.lower_global_sort(plan, sort, offset);
+        }
         // A sort that partitions runs where the rows already are -- the
-        // planner shuffled them by the partition keys -- while a global sort
-        // needs the one stream it orders.
-        let child = if partitioned {
-            child
-        } else {
-            self.ensure_singleton(child, &plan.output_columns)?
+        // planner shuffled them by the partition keys.
+        let child = self.lower_node(&plan.children[0])?;
+        self.append_sort(child, sort, SortMode::Global, 0, offset)
+    }
+
+    /// Orders one complete relation. The lanes of every producing instance sort
+    /// their own rows, each instance merges its lanes, and an ordered gather
+    /// merges the instances. A relation that already stands in one ordered
+    /// stream is only completed, never spread again.
+    ///
+    // Design: ADR-0475 (docs/adr/ADR-0475-merge-ordered-lanes-inside-each-task.md)
+    fn lower_global_sort(
+        &mut self,
+        plan: &PhysicalPlanNode,
+        sort: &crate::planner::payload::PlanSortNode,
+        offset: u64,
+    ) -> Result<LoweredNode, ContractLoweringError> {
+        let input = &plan.children[0];
+        let (mut source, destination) = self.lower_ordered_input(input)?;
+        let elsewhere = destination.is_some();
+        let singleton = is_singleton(&source);
+        if singleton && !elsewhere {
+            let prefix = self.ordered_prefix(&source, &sort.items)?;
+            if prefix == sort.items.len() {
+                return self.append_offset(source, offset);
+            }
+            if prefix > 0 {
+                let prefix = checked_ordinal("Sort prefix", prefix)?;
+                return self.append_sort(source, sort, SortMode::Global, prefix, offset);
+            }
+        }
+        let crosses = !singleton || elsewhere;
+        // An ordered edge has one exclusive reader that may stop early.
+        let parallel = sort.distributed
+            && source.properties.row_multiplicity == RowMultiplicity::SingleCopy
+            && (!crosses || self.can_send_in_order(&source));
+        if !parallel {
+            if crosses {
+                self.enter_destination(destination)?;
+                source =
+                    self.append_exchange(source, &plan.output_columns, ExchangeLayout::Gather)?;
+            }
+            return self.append_sort(source, sort, SortMode::Global, 0, offset);
+        }
+        source = self.widen_to_lanes(source, &input.stats)?;
+        source = self.append_sort(source, sort, SortMode::Lanes, 0, 0)?;
+        self.annotate_window_input(&source, &plan.stats, None)?;
+        source = self.merge_lanes(source, None, &plan.stats)?;
+        if crosses {
+            self.enter_destination(destination)?;
+            source =
+                self.append_exchange(source, &plan.output_columns, ExchangeLayout::OrderedGather)?;
+        }
+        self.append_offset(source, offset)
+    }
+
+    /// Lowers the input of a node that may order it in a fragment of its own.
+    /// The second value names the fragment that waits for that input.
+    fn lower_ordered_input(
+        &mut self,
+        input: &PhysicalPlanNode,
+    ) -> Result<(LoweredNode, Option<FragmentId>), ContractLoweringError> {
+        // An already populated destination may own another join/set input.
+        // In that case the sender cannot close this fragment under its sibling.
+        let destination = self.current_fragment;
+        let has_other_input = self.fragment_mut().construction_nodes().next().is_some();
+        let separate = has_other_input && !self.is_singleton_source(input)?;
+        if separate {
+            self.current_fragment = self.allocate_fragment()?;
+        }
+        let source = self.lower_node(input)?;
+        Ok((source, separate.then_some(destination)))
+    }
+
+    fn enter_destination(
+        &mut self,
+        destination: Option<FragmentId>,
+    ) -> Result<(), ContractLoweringError> {
+        self.current_fragment = match destination {
+            Some(destination) => destination,
+            None => self.allocate_fragment()?,
         };
-        self.append_sort(child, sort, 0, offset)
+        Ok(())
+    }
+
+    /// Whether lowering `plan` leaves one instance in the fragment that reads
+    /// it, so a sibling input can stay in the same fragment.
+    fn is_singleton_source(
+        &mut self,
+        plan: &PhysicalPlanNode,
+    ) -> Result<bool, ContractLoweringError> {
+        let mut node = plan;
+        loop {
+            self.work.step()?;
+            match &node.kind {
+                PhysicalPlanKind::Redistribute(exchange) => {
+                    return Ok(matches!(exchange.mode, RedistributeMode::Gather));
+                }
+                PhysicalPlanKind::Sort(sort) if sort.analytic_partition_by.is_empty() => {
+                    return Ok(true);
+                }
+                PhysicalPlanKind::TopN(topn) if topn.phase == SqlTopNPhase::Final => {
+                    return Ok(true);
+                }
+                _ => {}
+            }
+            let [child] = node.children.as_slice() else {
+                return self.is_set_op_singleton_source(node);
+            };
+            node = child;
+        }
+    }
+
+    fn can_send_in_order(&self, source: &LoweredNode) -> bool {
+        self.relational_delivery() == novarocks_physical_plan::DeliveryRequirement::DemandDriven
+            && !self.completions.contains_key(&source.fragment)
+    }
+
+    /// The number of leading keys that the one stream of `source` already
+    /// satisfies.
+    fn ordered_prefix(
+        &mut self,
+        source: &LoweredNode,
+        items: &[crate::analysis::SortItem],
+    ) -> Result<usize, ContractLoweringError> {
+        if source.properties.local != novarocks_physical_plan::LocalLayout::Single {
+            return Ok(0);
+        }
+        let mut prefix = 0;
+        for (actual, item) in source.properties.ordering.iter().zip(items) {
+            self.work.step()?;
+            let value = identity_column_ref(&item.expr).and_then(|id| source.columns.get(&id));
+            if value != Some(&actual.value)
+                || (actual.direction == SortDirection::Ascending) != item.asc
+                || (actual.null_ordering == NullOrdering::First) != item.nulls_first
+            {
+                break;
+            }
+            prefix += 1;
+        }
+        Ok(prefix)
+    }
+
+    /// Hands whole batches of one stream to every lane of the Task. An input
+    /// that already runs on several lanes stays where it is.
+    fn widen_to_lanes(
+        &mut self,
+        source: LoweredNode,
+        stats: &crate::planner::physical::PhysicalPlanStats,
+    ) -> Result<LoweredNode, ContractLoweringError> {
+        if source.properties.local != novarocks_physical_plan::LocalLayout::Single {
+            return Ok(source);
+        }
+        self.append_local_exchange(
+            source,
+            novarocks_physical_plan::LocalExchange::BatchesToLanes,
+            stats,
+            None,
+        )
+    }
+
+    /// Merges ordered lanes into the one ordered stream of this instance.
+    fn merge_lanes(
+        &mut self,
+        source: LoweredNode,
+        limit: Option<std::num::NonZeroU64>,
+        stats: &crate::planner::physical::PhysicalPlanStats,
+    ) -> Result<LoweredNode, ContractLoweringError> {
+        if source.properties.local == novarocks_physical_plan::LocalLayout::Single {
+            return Ok(source);
+        }
+        let keys = source.properties.ordering.clone();
+        self.append_local_exchange(
+            source,
+            novarocks_physical_plan::LocalExchange::MergeLanes { keys, limit },
+            stats,
+            None,
+        )
+    }
+
+    fn append_local_exchange(
+        &mut self,
+        mut source: LoweredNode,
+        action: novarocks_physical_plan::LocalExchange,
+        stats: &crate::planner::physical::PhysicalPlanStats,
+        cost: Option<&crate::planner::physical::PlannerCostEstimate>,
+    ) -> Result<LoweredNode, ContractLoweringError> {
+        let node = self.fragment_mut().reserve_node_id()?;
+        self.fragment_mut()
+            .add_local_exchange(node, source.node, action)?;
+        source.node = node;
+        source.properties = self
+            .fragment_mut()
+            .node_output_properties(node)
+            .expect("inserted local exchange")
+            .clone();
+        self.annotate_window_input(&source, stats, cost)?;
+        Ok(source)
+    }
+
+    fn append_offset(
+        &mut self,
+        source: LoweredNode,
+        offset: u64,
+    ) -> Result<LoweredNode, ContractLoweringError> {
+        if offset == 0 {
+            return Ok(source);
+        }
+        self.append_limit(source, None, offset, LimitPhase::Single)
     }
 
     fn append_sort(
         &mut self,
         child: LoweredNode,
         sort: &crate::planner::payload::PlanSortNode,
+        unpartitioned: SortMode,
         known_prefix: u32,
         offset: u64,
     ) -> Result<LoweredNode, ContractLoweringError> {
@@ -8349,7 +8553,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             .expressions;
         let partitioned = count != 0 || known_prefix != 0;
         let mode = match (partitioned, sort.partition_limit) {
-            (false, _) => SortMode::Global,
+            (false, _) => unpartitioned,
             (true, None) => SortMode::Analytic {
                 partition_by,
                 known_prefix,
@@ -8382,11 +8586,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             properties,
             display_names: child.display_names,
         };
-        if offset == 0 {
-            Ok(sorted)
-        } else {
-            self.append_limit(sorted, None, offset, LimitPhase::Single)
-        }
+        self.append_offset(sorted, offset)
     }
 
     fn lower_topn(
@@ -8451,12 +8651,14 @@ impl<'a> ContractLoweringVisitor<'a> {
                     ContractTopNPhase::Partial,
                 );
             }
-            return self.append_local_topn(
+            // A derived reduction only has to keep every row that the request
+            // above it can still return.
+            return self.append_candidates(
                 child,
-                &plan.output_columns,
                 &topn.items,
                 window,
-                ContractTopNPhase::Partial,
+                topn.allow_split,
+                &plan.children[0].stats,
             );
         }
 
@@ -8497,87 +8699,73 @@ impl<'a> ContractLoweringVisitor<'a> {
             } else {
                 self.annotate_node(input, &source)?;
             }
-            return self.append_local_topn(
-                source,
-                &plan.output_columns,
-                &topn.items,
-                window,
-                ContractTopNPhase::Single,
-            );
+            return self.select_from_singleton(source, topn, window, prefix, plan);
         }
 
-        // An already populated destination may own another join/set input.
-        // In that case the sender cannot close this fragment under its sibling.
-        let destination = self.current_fragment;
-        let has_other_input = self.fragment_mut().construction_nodes().next().is_some();
-        let separate = has_other_input && !self.is_set_op_singleton_source(input)?;
-        if separate {
-            self.current_fragment = self.allocate_fragment()?;
-        }
         let outer = self.pending_topn.replace(false);
-        let source = self.lower_node(input);
+        let lowered = self.lower_ordered_input(input);
         let grouped = std::mem::replace(&mut self.pending_topn, outer) == Some(true);
-        let mut source = source?;
+        let (mut source, destination) = lowered?;
         if topn.is_split != sender.is_some() {
             return Err(ContractLoweringError::UnsupportedTopNShape {
                 detail: "a split final TopN requires its direct sending partial",
             });
         }
-        let singleton = source.properties.distribution == Distribution::Singleton
-            && source.properties.row_multiplicity == RowMultiplicity::SingleCopy;
-        // A row-count limit cannot decide where the boundary peer group ends.
-        let eligible = !topn.with_ties
-            && topn.allow_split
-            && !singleton
-            && source.properties.row_multiplicity == RowMultiplicity::SingleCopy
-            && self.relational_delivery()
-                == novarocks_physical_plan::DeliveryRequirement::DemandDriven
-            && !self.completions.contains_key(&source.fragment);
-        let merge = eligible && limit > 0;
+        let singleton = is_singleton(&source);
         let filter_parent = matches!(&input.kind,
             PhysicalPlanKind::HashAggregate(aggregate) if !aggregate.topn_runtime_filter_builds.is_empty());
-        let keep_sender = merge || (sender.is_some() && (!singleton || filter_parent));
-        let mut projection = None;
-        if keep_sender {
-            projection = self.topn_sender_projection(&plan.output_columns, &topn.items)?;
-            if let Some(keys) = &projection {
-                source = self.append_project(source, &keys.items, &keys.columns)?;
-                self.annotate_output_display_names(&source);
+        if singleton && destination.is_none() && !filter_parent {
+            if let Some(sender) = sender {
+                self.record_runtime_filter_probes(sender, &source)?;
             }
+            if let Some(gather) = gather {
+                // A superseded gather does not charge a second transfer.
+                self.record_runtime_filter_probes(gather, &source)?;
+            }
+            return if grouped {
+                self.append_topn(source, &topn.items, window, ContractTopNPhase::Final)
+            } else {
+                self.select_from_singleton(source, topn, window, prefix, plan)
+            };
         }
-        let (columns, items) = match &projection {
-            Some(keys) => (&keys.columns, &keys.order),
-            None => (&plan.output_columns, &topn.items),
-        };
+
+        // A row-count limit cannot decide where the boundary peer group ends.
+        let crosses = !singleton || destination.is_some();
+        let eligible = !topn.with_ties
+            && topn.allow_split
+            && source.properties.row_multiplicity == RowMultiplicity::SingleCopy
+            && self.can_send_in_order(&source);
+        let merge = eligible && limit > 0;
+        let keep_sender = merge || sender.is_some();
         if keep_sender {
-            source = self.append_topn(
+            source = self.append_candidates(
                 source,
-                items,
+                &topn.items,
                 TopNWindow {
                     limit: prefix,
                     offset: 0,
                     ..window
                 },
-                ContractTopNPhase::Partial,
+                merge,
+                &input.stats,
             )?;
             if let Some(sender) = sender {
                 self.finish_lower_node(sender, &source)?;
-            }
-        } else if let Some(sender) = sender {
-            self.record_runtime_filter_probes(sender, &source)?;
-        }
-        if !singleton || separate {
-            self.current_fragment = if separate {
-                destination
             } else {
-                self.allocate_fragment()?
-            };
+                self.annotate_window_input(&source, &plan.stats, None)?;
+            }
+        }
+        if merge {
+            source = self.merge_lanes(source, std::num::NonZeroU64::new(prefix), &plan.stats)?;
+        }
+        if crosses {
+            self.enter_destination(destination)?;
             let layout = if merge {
                 ExchangeLayout::OrderedGather
             } else {
                 ExchangeLayout::Gather
             };
-            source = self.append_exchange(source, columns, layout)?;
+            source = self.append_exchange(source, &plan.output_columns, layout)?;
         }
         if let Some(gather) = gather {
             if merge || singleton {
@@ -8588,30 +8776,115 @@ impl<'a> ContractLoweringVisitor<'a> {
             }
         }
 
-        let result = if eligible {
-            let phase = if merge {
+        if eligible {
+            let phase = if merge && crosses {
                 LimitPhase::OrderedFinal
             } else {
                 LimitPhase::Single
             };
-            self.append_limit(source, Some(limit), offset, phase)?
-        } else {
-            let phase = if grouped || keep_sender {
-                ContractTopNPhase::Final
-            } else {
-                ContractTopNPhase::Single
-            };
-            self.append_local_topn(source, columns, items, window, phase)?
-        };
-        if let Some(keys) = projection {
-            self.append_project(
-                result,
-                &keys.items[..plan.output_columns.len()],
-                &plan.output_columns,
-            )
-        } else {
-            Ok(result)
+            return self.append_limit(source, Some(limit), offset, phase);
         }
+        let phase = if grouped || keep_sender {
+            ContractTopNPhase::Final
+        } else {
+            ContractTopNPhase::Single
+        };
+        self.append_topn(source, &topn.items, window, phase)
+    }
+
+    /// Selects the final rows of a request whose input stands on one instance.
+    fn select_from_singleton(
+        &mut self,
+        source: LoweredNode,
+        topn: &crate::planner::physical::PhysicalTopNNode,
+        window: TopNWindow,
+        prefix: u64,
+        plan: &PhysicalPlanNode,
+    ) -> Result<LoweredNode, ContractLoweringError> {
+        // A limit may stop its input early, and it cannot find the end of the
+        // boundary peer group.
+        let bounded = !window.with_ties
+            && self.relational_delivery()
+                == novarocks_physical_plan::DeliveryRequirement::DemandDriven;
+        if bounded && self.ordered_prefix(&source, &topn.items)? == topn.items.len() {
+            return self.append_limit(
+                source,
+                Some(window.limit),
+                window.offset,
+                LimitPhase::Single,
+            );
+        }
+        let one_lane = source.properties.local == novarocks_physical_plan::LocalLayout::Single;
+        if !bounded
+            || !topn.allow_split
+            || window.limit == 0
+            || (one_lane && self.reads_complete_groups(&source))
+        {
+            return self.append_topn(source, &topn.items, window, ContractTopNPhase::Single);
+        }
+        let candidates = TopNWindow {
+            limit: prefix,
+            offset: 0,
+            ..window
+        };
+        let source = self.append_candidates(
+            source,
+            &topn.items,
+            candidates,
+            true,
+            &plan.children[0].stats,
+        )?;
+        self.annotate_window_input(&source, &plan.stats, None)?;
+        let source = self.merge_lanes(source, std::num::NonZeroU64::new(prefix), &plan.stats)?;
+        self.append_limit(
+            source,
+            Some(window.limit),
+            window.offset,
+            LimitPhase::Single,
+        )
+    }
+
+    /// Reduces each lane to the rows that a later selection can still return.
+    fn append_candidates(
+        &mut self,
+        mut source: LoweredNode,
+        items: &[crate::analysis::SortItem],
+        window: TopNWindow,
+        parallel: bool,
+        stats: &crate::planner::physical::PhysicalPlanStats,
+    ) -> Result<LoweredNode, ContractLoweringError> {
+        if window.with_ties {
+            // Peers of the boundary row stay on one lane, as they did before
+            // lanes could select on their own.
+            if source.properties.local != novarocks_physical_plan::LocalLayout::Single {
+                source = self.append_local_exchange(
+                    source,
+                    novarocks_physical_plan::LocalExchange::Gather,
+                    stats,
+                    None,
+                )?;
+            }
+        } else if parallel && window.limit > 0 && !self.reads_complete_groups(&source) {
+            source = self.widen_to_lanes(source, stats)?;
+        }
+        self.append_topn(source, items, window, ContractTopNPhase::Partial)
+    }
+
+    /// A threshold filter connects a complete aggregation to the TopN that
+    /// reads it directly, so nothing may stand between them.
+    fn reads_complete_groups(&self, source: &LoweredNode) -> bool {
+        self.fragments
+            .get(&source.fragment)
+            .and_then(|fragment| fragment.construction_node(source.node))
+            .is_some_and(|node| {
+                matches!(
+                    node.kind,
+                    NodeKind::Aggregate {
+                        grouping: AggregateGrouping::Complete,
+                        ..
+                    }
+                )
+            })
     }
 
     fn check_topn_sender(
@@ -8650,90 +8923,6 @@ impl<'a> ContractLoweringVisitor<'a> {
             }
         }
         Ok(())
-    }
-
-    // Computed keys need a typed slot from the original evaluation point
-    // through the merge. Give each occurrence its own slot, even if two
-    // volatile calls have the same syntax. A direct alias already has one.
-    fn topn_sender_projection(
-        &mut self,
-        output: &[OutputColumn],
-        order: &[crate::analysis::SortItem],
-    ) -> Result<Option<TopNSenderProjection>, ContractLoweringError> {
-        if order
-            .iter()
-            .all(|key| identity_column_ref(&key.expr).is_some())
-        {
-            return Ok(None);
-        }
-        let reference = |column: &OutputColumn| TypedExpr {
-            kind: ExprKind::ColumnRef {
-                column_id: column.column_id,
-                column: column.name.clone(),
-                qualifier: None,
-            },
-            value_type: column.value_type.clone(),
-        };
-        let mut columns = output.to_vec();
-        let mut items = Vec::with_capacity(output.len() + order.len());
-        let mut last = 0;
-        for column in output {
-            self.work.step()?;
-            last = last.max(column.column_id.0);
-            items.push(crate::analysis::ProjectItem {
-                expr: reference(column),
-                output_column_id: column.column_id,
-                output_name: column.name.clone(),
-            });
-        }
-        let mut order = order.to_vec();
-        for key in &mut order {
-            self.work.step()?;
-            if identity_column_ref(&key.expr).is_some() {
-                continue;
-            }
-            // These column identities are private to this projection and
-            // its receiving projection. Only ValueIds cross the stream.
-            last = last
-                .checked_add(1)
-                .ok_or(ContractLoweringError::IdentitySpaceExhausted("TopN column"))?;
-            let hidden = OutputColumn {
-                column_id: ColumnId(last),
-                name: format!("__topn_key_{last}"),
-                value_type: key.expr.value_type.clone(),
-                is_internal: true,
-            };
-            items.push(crate::analysis::ProjectItem {
-                expr: std::mem::replace(&mut key.expr, reference(&hidden)),
-                output_column_id: hidden.column_id,
-                output_name: hidden.name.clone(),
-            });
-            columns.push(hidden);
-        }
-        Ok(Some(TopNSenderProjection {
-            columns,
-            items,
-            order,
-        }))
-    }
-
-    /// A TopN outside an ordered exchange owns its computed keys only
-    /// until this operation has finished.
-    fn append_local_topn(
-        &mut self,
-        child: LoweredNode,
-        columns: &[OutputColumn],
-        items: &[crate::analysis::SortItem],
-        window: TopNWindow,
-        phase: ContractTopNPhase,
-    ) -> Result<LoweredNode, ContractLoweringError> {
-        let Some(keys) = self.topn_sender_projection(columns, items)? else {
-            return self.append_topn(child, items, window, phase);
-        };
-        let input = self.append_project(child, &keys.items, &keys.columns)?;
-        self.annotate_output_display_names(&input);
-        let result = self.append_topn(input, &keys.order, window, phase)?;
-        self.append_project(result, &keys.items[..columns.len()], columns)
     }
 
     fn append_topn(
@@ -10092,19 +10281,11 @@ impl<'a> ContractLoweringVisitor<'a> {
                         .collect::<Result<_, _>>()?,
                 ),
             };
-            let node = self.fragment_mut().reserve_node_id()?;
-            self.fragment_mut()
-                .add_local_exchange(node, child.node, action)?;
-            child.node = node;
-            child.properties = self
-                .fragment_mut()
-                .node_output_properties(node)
-                .expect("inserted local exchange")
-                .clone();
-            self.annotate_window_input(&child, stats, local.exchange_cost.as_ref())?;
+            child =
+                self.append_local_exchange(child, action, stats, local.exchange_cost.as_ref())?;
         }
         if let Some(sort) = &local.sort {
-            child = self.append_sort(child, &sort.sort, sort.known_prefix, 0)?;
+            child = self.append_sort(child, &sort.sort, SortMode::Global, sort.known_prefix, 0)?;
             self.annotate_window_input(&child, stats, Some(&sort.cost))?;
         }
         Ok(child)
@@ -11390,6 +11571,11 @@ struct LoweringLambdaScope {
     parameter_types: Vec<ValueType>,
 }
 
+fn is_singleton(node: &LoweredNode) -> bool {
+    node.properties.distribution == Distribution::Singleton
+        && node.properties.row_multiplicity == RowMultiplicity::SingleCopy
+}
+
 struct LoweredNode {
     fragment: FragmentId,
     node: NodeId,
@@ -11483,12 +11669,6 @@ struct TopNWindow {
     limit: u64,
     offset: u64,
     with_ties: bool,
-}
-
-struct TopNSenderProjection {
-    columns: Vec<OutputColumn>,
-    items: Vec<crate::analysis::ProjectItem>,
-    order: Vec<crate::analysis::SortItem>,
 }
 
 struct LoweredOrdering {

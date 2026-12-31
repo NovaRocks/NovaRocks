@@ -49,18 +49,20 @@ use novarocks_test_trino_client::TrinoError;
 use serde_json::{Value, json};
 use std::{path::Path, time::Instant};
 
-// Eight separate 8 MiB writes. The low trial must stream the same input,
-// yet cannot hold even its full uncompressed payload. Confirm both controls
+// 48 separate 8 MiB writes. The low limit equals the uncompressed payload: a
+// sort that retains every row also needs its input buffers and cannot fit. The
+// same input must still stream, and its scan and exchange buffers can reach
+// about 290 MiB on one Worker with four local drivers. Confirm both controls
 // on the target before attributing a rejection to the original sort task.
-const ROWS: usize = 16_384;
+const ROWS: usize = 98_304;
 const WIDTH: usize = 4096;
-const LOW: usize = ROWS * WIDTH * 3 / 4;
-const HIGH: usize = ROWS * WIDTH * 8;
+const LOW: usize = ROWS * WIDTH;
+const HIGH: usize = ROWS * WIDTH * 3;
 const TABLE: &str = "ord_mem.fixture.samples";
 fn query(limit: usize, ordered: bool) -> String {
     let suffix = if ordered { " ORDER BY payload" } else { "" };
     format!(
-        "WITH SESSION task_concurrency = 1, query_max_memory_per_node = '{limit}B' SELECT payload FROM {TABLE}{suffix}"
+        "WITH SESSION task_concurrency = 1, distributed_sort = false, query_max_memory_per_node = '{limit}B' SELECT payload FROM {TABLE}{suffix}"
     )
 }
 
@@ -259,6 +261,13 @@ fn run_trial(
             assert_query_memory_per_node_error(&error)?;
             assert_query_memory_per_node_terminal(&terminal, LOW as u64)?;
             check_limit_message(&terminal, &error)?;
+            // The limit covers every Task of the Worker, so a scan beside the
+            // sort can ask for the last bytes.
+            ensure!(
+                error.message.contains("Top Consumers: {SortOperator="),
+                "the sort did not hold most of the exhausted limit: {}",
+                error.message
+            );
         } else {
             assert_healthy_terminal(&terminal)?;
         }
@@ -350,11 +359,8 @@ fn held_segments(
             );
             if let Some(task) = failed {
                 ensure!(
-                    task.worker_process_id() == process
-                        && task.query_execution_id() == bound
-                        && prepared["stage"] == task.stage_id().to_string()
-                        && prepared["task"] == task.task_id().to_string(),
-                    "failure originated outside the retaining sort Task"
+                    task.worker_process_id() == process && task.query_execution_id() == bound,
+                    "failure originated outside the Worker that retains the sort"
                 );
             }
             return Ok(json!({"worker":worker,"prepared":prepared,"held":held}));

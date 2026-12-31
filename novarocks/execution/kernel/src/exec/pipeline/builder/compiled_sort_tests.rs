@@ -230,6 +230,7 @@ fn compiled_single_topn_returns_the_exact_offset_window() {
                 limit,
                 offset,
                 with_ties: false,
+                per_lane: false,
             },
         ..
     } = program.graph().nodes()[1].kind()
@@ -406,6 +407,7 @@ fn partial_topn_runs_as_its_instance_prefix() {
                 limit,
                 offset,
                 with_ties: false,
+                per_lane: true,
             },
         ..
     } = program.graph().nodes()[1].kind()

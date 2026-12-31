@@ -262,6 +262,7 @@ fn project_drops_incomplete_hash_keys_and_keeps_the_ordering_prefix() {
             output_columns: vec![first.clone(), second.clone()],
             partition_limit: None,
             topn_type: None,
+            distributed: false,
         }),
         children: vec![values(
             vec![first.clone(), second.clone()],

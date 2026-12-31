@@ -100,6 +100,7 @@
 | [`catalog.store`](node-keys.md#catalogstore) | coordinator | supported |
 | [`coordinator`](node-keys.md#coordinator) | coordinator, worker | supported |
 | [`discovery.uri`](node-keys.md#discoveryuri) | coordinator, worker | supported |
+| [`distributed-sort`](query-keys.md#distributed-sort) | coordinator, worker | supported |
 | [`driver.max-page-partitioning-buffer-size`](query-keys.md#drivermax-page-partitioning-buffer-size) | worker | supported |
 | [`enable-dynamic-filtering`](query-keys.md#enable-dynamic-filtering) | coordinator | supported |
 | [`event-listener.config-files`](http-keys.md#event-listenerconfig-files) | coordinator | supported |

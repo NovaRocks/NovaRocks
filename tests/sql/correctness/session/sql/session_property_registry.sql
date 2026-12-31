@@ -468,3 +468,38 @@ RESET SESSION skip_redundant_sort;
 -- @skip_result_check=true
 -- @result_contains=skip_redundant_sort	true	true	boolean
 SHOW SESSION LIKE 'skip!_redundant!_sort' ESCAPE '!';
+
+-- query 107
+-- @skip_result_check=true
+-- @result_contains=distributed_sort	true	true	boolean
+SHOW SESSION LIKE 'distributed!_sort' ESCAPE '!';
+
+-- query 108
+SET SESSION distributed_sort = false;
+
+-- query 109
+-- @skip_result_check=true
+-- @result_contains=distributed_sort	false	true	boolean
+SHOW SESSION LIKE 'distributed!_sort' ESCAPE '!';
+
+-- query 110
+-- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
+SET SESSION distributed_sort = 1;
+
+-- query 111
+-- The statement value ends with its statement.
+WITH SESSION distributed_sort = true SELECT 111;
+
+-- query 112
+-- @skip_result_check=true
+-- @result_contains=distributed_sort	false	true	boolean
+SHOW SESSION LIKE 'distributed!_sort' ESCAPE '!';
+
+-- query 113
+-- @expect_update_count=NULL
+RESET SESSION distributed_sort;
+
+-- query 114
+-- @skip_result_check=true
+-- @result_contains=distributed_sort	true	true	boolean
+SHOW SESSION LIKE 'distributed!_sort' ESCAPE '!';

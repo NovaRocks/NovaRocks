@@ -40,9 +40,17 @@ fn is_gather(
         && partitioning.routing_only.is_empty()
 }
 
+/// The one ordered stream of this instance must come from operators that
+/// absorbed all of their input. A merge of lanes reads and writes at once, so
+/// the blocking operator is the one below it.
 fn blocking_producer(fragment: &Fragment, keys: &[crate::OrderingKey]) -> bool {
     use crate::wait_graph::{InputConsumption, input_consumption};
     let mut id = fragment.root();
+    if !fragment.nodes().get(&id).is_some_and(|root| {
+        root.output_properties.order_scope() == Some(crate::OrderScope::InstanceStream)
+    }) {
+        return false;
+    }
     // A malformed fragment may contain a cycle before graph validation.
     for _ in 0..fragment.nodes().len() {
         let Some(node) = fragment.nodes().get(&id) else {
@@ -52,7 +60,11 @@ fn blocking_producer(fragment: &Fragment, keys: &[crate::OrderingKey]) -> bool {
             return false;
         }
         match (&node.kind, node.inputs.as_ref()) {
-            (NodeKind::Project { .. }, [input]) => id = *input,
+            (
+                NodeKind::Project { .. }
+                | NodeKind::LocalExchange(crate::LocalExchange::MergeLanes { .. }),
+                [input],
+            ) => id = *input,
             (
                 NodeKind::Sort { .. }
                 | NodeKind::TopN {
