@@ -63,6 +63,7 @@ fn deployment(endpoint: Option<&str>) -> IcebergS3Deployment {
         role: ClusterRole::Coordinator,
         enabled: true,
         vended: true,
+        rest_signing: false,
         endpoint,
         region: None,
         path_style_access: Some(true),
