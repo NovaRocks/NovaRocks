@@ -5,7 +5,9 @@ use super::{
     mv_uea7::{install_role_local_catalogs, require_preconfigured_catalog},
     rest_sigv4::{commit_metadata, create_metadata},
 };
-use crate::actors::sql::{SqlSession, expect_update_count, integer_column};
+use crate::actors::sql::{
+    SqlSession, StatementFailure, expect_error, expect_update_count, integer_column,
+};
 use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
 };
@@ -38,6 +40,8 @@ struct Catalog {
     requests: Vec<(String, Principal)>,
     updates: Vec<(String, bool)>,
     reject_worker: bool,
+    reject_commit: bool,
+    rejected_commits: usize,
     rejected: usize,
     version: usize,
 }
@@ -209,15 +213,26 @@ impl Catalog {
                     .iter()
                     .any(|update| update["action"] == "set-statistics");
                 if prefix == "buckets" {
-                    ensure!(!statistics)
+                    ensure!(!statistics);
+                    if self.reject_commit {
+                        self.rejected_commits += 1;
+                        return Ok(Reply::empty(403));
+                    }
                 }
+                let lose_reply =
+                    name == "daily" && !self.updates.iter().any(|(target, _)| target == &name);
                 self.updates.push((name.clone(), statistics));
                 let table = commit_metadata(meta, &body, staged)?;
                 self.version += 1;
                 let response = document(&table, self.version, &name, false, true);
                 self.staged.remove(&name);
                 self.tables.insert(name, table);
-                Ok(Reply::json(200, response).applied())
+                let reply = Reply::json(200, response).applied();
+                Ok(if lose_reply {
+                    reply.lose_reply()
+                } else {
+                    reply
+                })
             }
             "DELETE" => {
                 ensure!(
@@ -352,36 +367,60 @@ impl Scenario for SignedVending {
             &sql.execute("INSERT INTO target_lake.sales.daily VALUES (3, 50)")?,
             1,
         )?;
-        ensure!(sql.execute("ANALYZE target_lake.sales.daily").is_err());
+        ensure!(f.service.events().iter().filter(|e| e.replayed).count() == 1);
+        expect_error(
+            &sql.execute("ANALYZE target_lake.sales.daily").unwrap_err(),
+            13,
+            "NOT_SUPPORTED",
+        )?;
+        cx.action("reject publication after a file write without deleting table-bucket objects");
+        let before = f.storage.request_log().len();
+        f.catalog.lock().unwrap().reject_commit = true;
+        ensure!(matches!(
+            sql.execute("INSERT INTO target_lake.sales.daily VALUES (4, 60)"),
+            Err(StatementFailure::Trino(_))
+        ));
+        f.catalog.lock().unwrap().reject_commit = false;
+        ensure!(
+            f.storage.request_log().iter().skip(before).any(|r| r
+                .path
+                .contains("orders--table-s3")
+                && r.method == "PUT"
+                && r.status < 300)
+        );
         cx.action("obtain a staged grant without loading an unpublished name");
         expect_update_count(
             &sql.execute("CREATE TABLE ordinary.sales.staged AS SELECT BIGINT '7' AS id")?,
             1,
         )?;
         sql.execute("CREATE TABLE ordinary.sales.empty (id bigint)")?;
-        ensure!(
-            sql.execute("CREATE TABLE ordinary.sales.missing AS SELECT 8 AS id")
-                .is_err()
-        );
+        ensure!(matches!(
+            sql.execute("CREATE TABLE ordinary.sales.missing AS SELECT 8 AS id"),
+            Err(StatementFailure::Trino(_))
+        ));
         cx.action("keep a visible table after refusal and stop worker I/O after grant denial");
-        ensure!(
-            sql.execute("CREATE TABLE source_lake.sales.denied (id bigint)")
-                .is_err()
-        );
+        ensure!(matches!(
+            sql.execute("CREATE TABLE source_lake.sales.denied (id bigint)"),
+            Err(StatementFailure::Trino(_))
+        ));
         f.catalog.lock().unwrap().reject_worker = true;
-        ensure!(
-            sql.execute("SELECT total FROM target_lake.sales.daily")
-                .is_err()
-        );
+        ensure!(matches!(
+            sql.execute("SELECT total FROM target_lake.sales.daily"),
+            Err(StatementFailure::Trino(_))
+        ));
         f.catalog.lock().unwrap().reject_worker = false;
         ensure!(
             integer_column(
                 &sql.execute("SELECT total FROM target_lake.sales.daily ORDER BY order_day")?
             )? == [30, 40, 50]
         );
-        ensure!(sql.execute("DROP TABLE ordinary.sales.staged").is_err());
+        ensure!(matches!(
+            sql.execute("DROP TABLE ordinary.sales.staged"),
+            Err(StatementFailure::Trino(_))
+        ));
         sql.execute("DROP TABLE target_lake.sales.daily")?;
         let state = f.catalog.lock().unwrap();
+        ensure!(state.rejected_commits == 1);
         ensure!(state.tables["empty"].current_snapshot().is_some());
         ensure!(state.tables["denied"].current_snapshot().is_none());
         ensure!(state.staged.contains_key("missing") && state.rejected > 0);
