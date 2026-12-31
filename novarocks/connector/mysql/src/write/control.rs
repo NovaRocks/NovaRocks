@@ -540,6 +540,20 @@ mod tests {
         }
     }
     #[test]
+    fn write_codecs_belong_to_each_installed_catalog() {
+        for name in ["shop", "routines"] {
+            let codec = codec::Codec(adapter(&CatalogHandle::new(
+                CatalogName::parse(name).unwrap(),
+                CatalogVersion::from_bytes([1; 32]),
+            )));
+            assert_eq!(ConnectorWriteHandleWireEncoder::owner(&codec), name);
+            assert_eq!(ConnectorWriteHandleWireDecoder::owner(&codec), name);
+            assert_eq!(ConnectorWriteFragmentWireEncoder::owner(&codec), name);
+            assert_eq!(ConnectorWriteFragmentWireDecoder::owner(&codec), name);
+            assert_eq!(codec.0.binding().connector_name().as_str(), "mysql");
+        }
+    }
+    #[test]
     fn only_confirmed_sink_ids_reach_import() {
         let adapter = adapter(&CatalogHandle::new(
             CatalogName::parse("shop").unwrap(),
