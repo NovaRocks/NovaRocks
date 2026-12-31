@@ -10,7 +10,7 @@ PLAN FRAGMENT 0
     Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
-  STAGE PLACEMENT: follow-sources([1])
+  STAGE PLACEMENT: follow-sources([2])
   DRIVER DOMAIN: auto
   PARTITION: HASH_PARTITIONED (k)
   STREAM DATA SINK

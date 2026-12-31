@@ -27,8 +27,8 @@ k
 Explain String
 RUNTIME FILTER GRAPH
   dynamic filter channel 1
-    producer binding 1, fragment = 0, node = 4, expr = (k)
-    consumer binding 1, fragment = 0, node = 4, expr = (k), activation = NonBlockingLive(Batch)
+    producer binding 1, fragment = 1, node = 4, expr = (k)
+    consumer binding 1, fragment = 1, node = 4, expr = (k), activation = NonBlockingLive(Batch)
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
@@ -38,7 +38,7 @@ PLAN FRAGMENT 0
     Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
-  STAGE PLACEMENT: follow-sources([1])
+  STAGE PLACEMENT: follow-sources([2])
   DRIVER DOMAIN: auto
   PARTITION: RANDOM
   STREAM DATA SINK
@@ -82,7 +82,7 @@ PLAN FRAGMENT 2
        min-max stats
 PLAN FRAGMENT 3
   OUTPUT EXPRS: *
-  STAGE PLACEMENT: follow-sources([1])
+  STAGE PLACEMENT: follow-sources([2])
   DRIVER DOMAIN: auto
   PARTITION: RANDOM
   STREAM DATA SINK
