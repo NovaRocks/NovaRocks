@@ -15,13 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! `ApplyToWindow` — ports StarRocks `ScalarApply2AnalyticRule` ("WinMagic").
-//!
-//! Rewrites `Filter( ... lhs op APPLY_OUT ... )` over a decorrelated correlated
-//! scalar-aggregate `Apply` into a `Window` (analytic) over the OUTER relation,
-//! discarding the subquery subtree. Runs BEFORE `ScalarApplyToJoin`; on any
-//! precondition failure returns `Unchanged` so `ScalarApplyToJoin` produces the
-//! M1 join form. Never errors (the join form is always a valid fallback).
+//! Replace a keyed scalar aggregate and its left join with an analytic
+//! aggregate when every partition has exactly the same input rows.
 
 use crate::compiler::SqlCompileError;
 use std::collections::{HashMap, HashSet};
@@ -31,11 +26,10 @@ use super::win_magic_util::{
     TableIdentity, collect_scan_column_map, collect_table_ids, expr_phys_eq,
 };
 use crate::column_id::ColumnId;
-use crate::common::ApplyKind;
 use crate::common::{JoinKind, OutputColumn};
 use crate::optimizer::hash_join_key::safe_key_operand;
 use crate::optimizer::operator::{
-    ApplyOp, LogicalAggregateOp, Operator, ScalarAggregateSpec, SortOp, WindowOp,
+    LogicalAggregateOp, Operator, ScalarAggregateSpec, SortOp, WindowOp,
 };
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::pattern::{OpKind, Pattern};
@@ -52,12 +46,12 @@ const WHITELIST: &[&str] = &["avg", "min", "max"];
 
 pub(crate) struct ApplyToWindow;
 
-/// Everything Task 3's transform needs, validated by `check_preconditions`.
+/// Everything the window transform needs, validated by `check_preconditions`.
 #[allow(dead_code)]
 pub(super) struct WinMagicMatch {
     /// All conjuncts of the matched WHERE Filter (already AND-split).
     pub outer_conjuncts: Vec<ScalarId>,
-    /// The single outer conjunct that references `APPLY_OUT`.
+    /// The single outer conjunct that references `the scalar result`.
     pub subquery_conjunct: ScalarId,
     /// Whether any original conjunct after the subquery conjunct moves before it.
     pub moves_suffix: bool,
@@ -82,14 +76,14 @@ impl LogicalRewriteRule for ApplyToWindow {
         Pattern::Op {
             kind: OpKind::Filter,
             children: vec![Pattern::Op {
-                kind: OpKind::Apply,
+                kind: OpKind::Project,
                 children: vec![Pattern::MultiLeaf],
             }],
         }
     }
 
     fn matches(&self, expr: &OptExpr, _ctx: &RewriteContext) -> bool {
-        matches_apply_fields(apply_payload_after_pattern_gate(expr))
+        keyed_join(expr.unary_input()).is_some()
     }
 
     fn apply(
@@ -106,21 +100,20 @@ impl LogicalRewriteRule for ApplyToWindow {
     }
 }
 
-fn matches_apply_fields(apply: &ApplyOp) -> bool {
-    apply.kind == ApplyKind::Scalar
-        && !apply.need_check_max_rows
-        && !apply.correlation_conjuncts.is_empty()
-}
-
-fn apply_payload_after_pattern_gate(expr: &OptExpr) -> &ApplyOp {
-    let apply_expr = expr
-        .children
-        .first()
-        .expect("ApplyToWindow::matches requires Filter(Apply) pattern pre-gate");
-    let Operator::LogicalApply(apply) = &apply_expr.op else {
-        unreachable!("ApplyToWindow::matches requires Filter(Apply) pattern pre-gate");
+fn keyed_join(mut input: &OptExpr) -> Option<&OptExpr> {
+    while let Operator::LogicalProject(_) = &input.op {
+        input = input.unary_input();
+    }
+    let Operator::LogicalJoin(join) = &input.op else {
+        return None;
     };
-    apply
+    if join.join_type != JoinKind::LeftOuter || join.condition.is_none() {
+        return None;
+    }
+    let Operator::LogicalAggregate(aggregate) = &input.right().op else {
+        return None;
+    };
+    (!aggregate.group_by.is_empty()).then_some(input)
 }
 
 fn apply_plan_inner(
@@ -128,31 +121,118 @@ fn apply_plan_inner(
     ctx: &mut RewriteContext,
     arena: &mut ScalarArena,
 ) -> Result<Option<OptExpr>, SqlCompileError> {
-    let Some(m) = ({
-        let Operator::LogicalFilter(f) = &plan.op else {
-            return Ok(None);
-        };
-        let apply = plan.unary_input();
-        let Operator::LogicalApply(a) = &apply.op else {
-            return Ok(None);
-        };
-        check_preconditions_opt(f.predicate, a, apply.left(), apply.right(), arena)
-    }) else {
+    let Operator::LogicalFilter(filter) = &plan.op else {
         return Ok(None);
     };
-
-    let mut filter_children = plan.children;
-    let apply_expr = filter_children.remove(0);
-    let OptExpr {
-        op,
-        mut children,
-        required_output_columns: _,
-    } = apply_expr;
-    let Operator::LogicalApply(a) = op else {
-        unreachable!()
+    let input = plan.unary_input();
+    let Some(joined) = keyed_join(input) else {
+        return Ok(None);
     };
-    let apply_right = children.remove(1);
-    let outer_subtree = children.remove(0);
+    let Operator::LogicalJoin(join) = &joined.op else {
+        return Ok(None);
+    };
+    let outer_subtree = joined.left().clone();
+    let apply_right = joined.right().clone();
+    let Operator::LogicalAggregate(group) = &apply_right.op else {
+        return Ok(None);
+    };
+    let Operator::LogicalProject(keys) = &apply_right.unary_input().op else {
+        return Ok(None);
+    };
+    let outer_ids = super::super::utils::collect_output_ids_opt(&outer_subtree);
+    let mut correlation = scalar_utils::split_and(arena, join.condition.expect("keyed join"));
+    if correlation.len() != group.group_by.len() {
+        return Ok(None);
+    }
+    let mut remaining = group.group_by.clone();
+    for equality in &mut correlation {
+        let Some((_, inner)) = scalar_utils::orient_eq(arena, *equality, &outer_ids) else {
+            return Ok(None);
+        };
+        let Some(id) = scalar_utils::is_column_ref(arena, inner) else {
+            return Ok(None);
+        };
+        let Some(index) = remaining
+            .iter()
+            .position(|k| scalar_utils::is_column_ref(arena, *k) == Some(id))
+        else {
+            return Ok(None);
+        };
+        remaining.swap_remove(index);
+        let Some(definition) = keys.items.iter().find(|item| item.output_column_id == id) else {
+            return Ok(None);
+        };
+        if scalar_utils::is_column_ref(arena, definition.expr).is_none() {
+            return Ok(None);
+        }
+        *equality = scalar_utils::replace_column_ref(
+            arena,
+            *equality,
+            id,
+            definition.expr,
+            &ctx.control_view(),
+        )?;
+    }
+    // Every outer symbol must still be a pass-through. Compose the single
+    // computed output back to its aggregate input, including arithmetic.
+    let Operator::LogicalProject(top) = &input.op else {
+        return Ok(None);
+    };
+    let mut outputs = top
+        .items
+        .iter()
+        .filter(|item| !outer_ids.contains(&item.output_column_id));
+    let Some(output) = outputs.next() else {
+        return Ok(None);
+    };
+    if outputs.next().is_some() {
+        return Ok(None);
+    }
+    let output_id = output.output_column_id;
+    let mut value = output.expr;
+    let mut current = input;
+    while let Operator::LogicalProject(project) = &current.op {
+        if project.items.iter().any(|item| {
+            outer_ids.contains(&item.output_column_id)
+                && scalar_utils::is_column_ref(arena, item.expr) != Some(item.output_column_id)
+        }) {
+            return Ok(None);
+        }
+        if !std::ptr::eq(current, input) {
+            let Some(mapped) = scalar_utils::remap_column_refs(
+                arena,
+                value,
+                &mut |_, id| {
+                    Ok(project
+                        .items
+                        .iter()
+                        .find(|item| item.output_column_id == id)
+                        .map(|item| Some(item.expr)))
+                },
+                &ctx.control_view(),
+            )?
+            else {
+                return Ok(None);
+            };
+            value = mapped;
+        }
+        current = current.unary_input();
+    }
+    let Some(m) = check_preconditions_opt(
+        filter.predicate,
+        output_id,
+        &correlation,
+        &outer_subtree,
+        &apply_right,
+        arena,
+    ) else {
+        return Ok(None);
+    };
+    if scalar_utils::collect_column_ids(arena, value)
+        != HashSet::from([m.inner_agg_output.column_id])
+    {
+        return Ok(None);
+    }
 
     // --- 1. Remap the inner aggregate's args to the outer instance of the same physical column. ---
     let outer_map = collect_scan_column_map(&outer_subtree);
@@ -267,13 +347,13 @@ fn apply_plan_inner(
         vec![sorted],
     );
 
-    // --- 6. after-window Filter = subquery comparison with APPLY_OUT replaced by the value expr. ---
-    let value_expr = build_value_expr(
-        &apply_right,
-        a.inner_output_column_id,
-        m.inner_agg_output.column_id,
-        &win_output,
+    // --- 6. after-window Filter = subquery comparison with the scalar result replaced by the value expr. ---
+    let win_ref = scalar_utils::column_ref(arena, &win_output, &ctx.control_view())?;
+    let value_expr = scalar_utils::replace_column_ref(
         arena,
+        value,
+        m.inner_agg_output.column_id,
+        win_ref,
         &ctx.control_view(),
     )?;
     // Guard 2: value_expr must not reference the inner agg output or any inner-scan column.
@@ -286,13 +366,13 @@ fn apply_plan_inner(
     let after_pred = scalar_utils::replace_column_ref(
         arena,
         m.subquery_conjunct,
-        a.output_column.column_id,
+        output_id,
         value_expr,
         &ctx.control_view(),
     )?;
-    // Guard 3: APPLY_OUT must be gone from after_pred — it has been fully replaced.
-    if scalar_utils::collect_column_ids(arena, after_pred).contains(&a.output_column.column_id) {
-        return Ok(None); // APPLY_OUT survived (comparison used an unhandled node)
+    // Guard 3: the scalar result must be gone from after_pred — it has been fully replaced.
+    if scalar_utils::collect_column_ids(arena, after_pred).contains(&output_id) {
+        return Ok(None); // the scalar result survived (comparison used an unhandled node)
     }
     // A moved suffix can otherwise suppress an error in the original predicate
     // or in its scalar projection, which is visible only after replacement.
@@ -340,60 +420,14 @@ fn remap_inner_to_outer(
     )
 }
 
-/// Build the "value expression" that replaces `APPLY_OUT` in the after-window
-/// filter predicate.
-///
-/// Post-`PushDownApplyAggFilter`, `apply_right` has at most ONE leading `Project`
-/// that computes the arithmetic on top of the aggregate result (e.g. `0.2 * avg`).
-/// If such a Project item with `output_column_id == inner_output_col_id` exists,
-/// clone that item's expression and substitute the aggregate output column with
-/// `WIN_ID`. If there is no leading Project (bare aggregate, `inner_output_col_id
-/// == agg_out_col_id`), return a bare `ColumnRef(WIN_ID)`.
-fn build_value_expr(
-    apply_right: &OptExpr,
-    inner_output_col_id: ColumnId,
-    agg_out_col_id: ColumnId,
-    win_output: &OutputColumn,
-    arena: &mut ScalarArena,
-    control: &dyn novarocks_scalar_types::PureCompileControl,
-) -> Result<ScalarId, SqlCompileError> {
-    let win_ref = scalar_utils::column_ref(arena, win_output, control)?;
-    // Peel exactly one optional leading Project (single-leading-Project assumption:
-    // PushDownApplyAggFilter inserts at most one Project above the Aggregate).
-    if let Operator::LogicalProject(proj) = &apply_right.op {
-        // Look for the Project item whose output id matches inner_output_col_id.
-        for item in &proj.items {
-            if item.output_column_id == inner_output_col_id {
-                // Replace the aggregate output column reference with win_id.
-                return scalar_utils::replace_column_ref(
-                    arena,
-                    item.expr,
-                    agg_out_col_id,
-                    win_ref,
-                    control,
-                );
-            }
-        }
-        // No matching item found in the Project (unusual shape) → safe fallback.
-    }
-    // No leading Project OR no matching item: inner_output_col_id IS the aggregate
-    // output column (bare agg case, e.g. q2 min/max with no arithmetic).
-    Ok(win_ref)
-}
-
 fn check_preconditions_opt(
     where_pred: ScalarId,
-    a: &ApplyOp,
+    output_id: ColumnId,
+    correlation: &[ScalarId],
     apply_left: &OptExpr,
     apply_right: &OptExpr,
     arena: &ScalarArena,
 ) -> Option<WinMagicMatch> {
-    if matches!(
-        arena.node(a.subquery_expr),
-        crate::optimizer::scalar::ScalarNode::FunctionCall { .. }
-    ) {
-        return None;
-    }
     // (0) Inner: peel optional leading Project, require a vector Aggregate with a
     // single non-DISTINCT whitelisted aggregate.
     let agg = peel_to_aggregate(apply_right)?;
@@ -440,10 +474,10 @@ fn check_preconditions_opt(
 
     // (3) Partition-by keys = outer side of each correlation conjunct. Verify each
     // outer side is a ColumnRef of `correlated_outer_table`.
-    let corr_ids: HashSet<ColumnId> = a.correlation_column_ids.iter().copied().collect();
+    let corr_ids: HashSet<ColumnId> = super::super::utils::collect_output_ids_opt(apply_left);
     let col_map = collect_scan_column_map(apply_left);
     let mut partition_by = Vec::new();
-    for conj in &a.correlation_conjuncts {
+    for conj in correlation {
         let (outer_side, inner_side) = scalar_utils::orient_eq(arena, *conj, &corr_ids)?;
         // Correlated equality and PARTITION BY must identify the same rows.
         // Ordinary floating equality and grouping disagree on NaN.
@@ -474,7 +508,7 @@ fn check_preconditions_opt(
     collect_filter_conjuncts(apply_left, arena, &mut outer_conjuncts);
 
     // 4a. Each correlation conjunct must have a phys-identical twin among outer conjuncts.
-    let mut unmatched_corr = a.correlation_conjuncts.clone();
+    let mut unmatched_corr = correlation.to_vec();
     unmatched_corr.retain(|cc| {
         if let Some(pos) = outer_conjuncts
             .iter()
@@ -490,8 +524,8 @@ fn check_preconditions_opt(
         return None;
     }
 
-    // 4b. Exactly the subquery-comparison conjunct references APPLY_OUT; remove it.
-    let apply_out = a.output_column.column_id;
+    // 4b. Exactly the subquery-comparison conjunct references the scalar result; remove it.
+    let apply_out = output_id;
     let sub_pos = outer_conjuncts
         .iter()
         .position(|oc| scalar_utils::collect_column_ids(arena, *oc).contains(&apply_out))?;
@@ -571,7 +605,7 @@ fn peel_to_aggregate(plan: &OptExpr) -> Option<&LogicalAggregateOp> {
 /// Aggregate that becomes the window. Another one below it changes which rows
 /// that aggregate reads, and nothing on the outer side repeats it.
 ///
-/// Any other node (Limit, Sort, Window, Union, Apply, …) returns `false`.
+/// Any other node (Limit, Sort, Window, Union, …) returns `false`.
 fn operator_whitelist_ok(plan: &OptExpr, is_subquery: bool) -> bool {
     match &plan.op {
         Operator::LogicalScan(_) => true,

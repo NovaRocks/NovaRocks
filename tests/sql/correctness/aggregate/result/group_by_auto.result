@@ -93,3 +93,9 @@ same
 -- types	integer	bigint
 a	n
 1	2
+
+-- query 25
+-- types	integer	integer	bigint
+a	one	s
+-1	1	10
+1	1	20

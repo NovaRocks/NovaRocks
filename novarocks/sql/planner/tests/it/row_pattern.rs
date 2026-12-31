@@ -734,3 +734,23 @@ fn a_subquery_becomes_a_column_of_the_input() {
     let error = rejection(correlated);
     assert_eq!(error.kind(), Kind::UnsupportedExpression, "{error}");
 }
+
+#[test]
+fn quantified_pattern_operands_read_the_input_but_the_right_query_cannot() {
+    let plan = plan(
+        "SELECT * FROM t MATCH_RECOGNIZE (PARTITION BY a ORDER BY b
+         MEASURES b = ANY (SELECT a FROM t) AS found
+         PATTERN (A) DEFINE A AS true)",
+    );
+    let [spec] = patterns(&plan)[..] else {
+        panic!("one row pattern");
+    };
+    assert_eq!(spec.measures.len(), 1);
+    assert!(spec.measures[0].source.input().is_some());
+
+    let error = rejection(
+        "SELECT * FROM (VALUES 1) t(x) MATCH_RECOGNIZE (
+         MEASURES 1 > ALL (SELECT x) AS s PATTERN (A) DEFINE A AS true)",
+    );
+    assert_eq!(error.kind(), Kind::UnsupportedExpression, "{error}");
+}

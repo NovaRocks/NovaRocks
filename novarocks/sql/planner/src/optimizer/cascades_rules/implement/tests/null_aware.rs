@@ -142,6 +142,9 @@ fn authored(
         join_type: JoinKind::NullAwareLeftAnti,
         condition: Some(predicate),
         naa_author: Some(NaaAuthorFacts {
+            update_target: false,
+            canonical_json: false,
+            member_relation: novarocks_scalar_types::KeyRelation::Equal,
             comparison,
             eligibility,
         }),
@@ -170,6 +173,7 @@ fn scope_and_value_keep_distinct_roles_and_equality_modes() {
         let op = authored(&mut arena, c, Some(e));
         let condition = admit(&mut arena, &op).unwrap();
         let novarocks_physical_plan::HashJoinCondition::NullAwareEqual {
+            member_relation: _,
             value_equal_keys,
             scope_keys,
             eligibility,
@@ -263,7 +267,7 @@ fn later_scope_key_does_not_change_nullable_value_comparison() {
 }
 
 #[test]
-fn comparison_must_remain_the_original_guard_prefix() {
+fn author_distinguishes_comparison_from_eligibility_in_either_order() {
     let mut arena = ScalarArena::new();
     let c = comparison(&mut arena);
     let e = scope(&mut arena, false, false);
@@ -277,7 +281,9 @@ fn comparison_must_remain_the_original_guard_prefix() {
     );
     let mut op = authored(&mut arena, c, Some(e));
     op.condition = Some(predicate);
-    assert!(admit(&mut arena, &op).is_none());
+    let admitted = admit(&mut arena, &op).unwrap();
+    assert_eq!(admitted.keys().len(), 1);
+    assert_eq!(admitted.partition_keys().len(), 1);
 }
 
 #[test]
@@ -364,7 +370,7 @@ fn orientable_fallible_equality_is_neither_a_value_nor_a_scope_key() {
 }
 
 #[test]
-fn left_mark_accepts_only_one_unguarded_value_comparison() {
+fn left_mark_keeps_scope_and_multiple_value_comparisons_distinct() {
     let mut arena = ScalarArena::new();
     let [left, right] = [1, 2].map(|id| {
         intern(
@@ -384,6 +390,7 @@ fn left_mark_accepts_only_one_unguarded_value_comparison() {
     );
     let s = scope(&mut arena, true, false);
     let mark = JoinKind::LeftMark {
+        nullable: true,
         mark: ColumnId::new_for_test(7),
     };
     let mut op = authored(&mut arena, c, None);
@@ -391,7 +398,9 @@ fn left_mark_accepts_only_one_unguarded_value_comparison() {
     assert_eq!(admit(&mut arena, &op).unwrap().keys().len(), 1);
     let mut scoped = authored(&mut arena, c, Some(s));
     scoped.join_type = mark;
-    assert!(admit(&mut arena, &scoped).is_none());
+    let condition = admit(&mut arena, &scoped).unwrap();
+    assert_eq!(condition.keys().len(), 1);
+    assert_eq!(condition.partition_keys().len(), 1);
     let both = binary(
         &mut arena,
         c,
@@ -403,5 +412,7 @@ fn left_mark_accepts_only_one_unguarded_value_comparison() {
     let mut multi = authored(&mut arena, both, None);
     assert_eq!(admit(&mut arena, &multi).unwrap().keys().len(), 2);
     multi.join_type = mark;
-    assert!(admit(&mut arena, &multi).is_none());
+    let condition = admit(&mut arena, &multi).unwrap();
+    assert_eq!(condition.keys().len(), 2);
+    assert!(condition.partition_keys().is_empty());
 }

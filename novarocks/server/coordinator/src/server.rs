@@ -1975,10 +1975,14 @@ pub(crate) mod tests {
         use novarocks_scalar_types::OperatorFunction;
 
         // MERGE guards each assignment by comparing the selected WHEN ordinal.
-        // One named function lets a statement refer to it.
+        // Independent membership also binds identity. Only cardinality is named in SQL.
         let functions = scalar_subset(
             &bundle_metadata(&[&Value, &Collection]),
-            &[OperatorFunction::Equal.catalog_name(), "cardinality"],
+            &[
+                OperatorFunction::Equal.catalog_name(),
+                OperatorFunction::Identical.catalog_name(),
+                "cardinality",
+            ],
         );
         let policy = crate::application::test_constant_policy();
         let properties = SessionPropertyRegistry::with_catalog_factories(vec![Arc::new(

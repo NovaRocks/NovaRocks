@@ -278,7 +278,7 @@ ORDER BY region;
 
 判断以整个输出表达式为准。`SELECT a, a + sum(b)` 可以执行，因为 a 自己也是输出。只写 `SELECT a + sum(b)` 时没有以 a 分组，会报 `EXPRESSION_NOT_AGGREGATE`。HAVING 和 ORDER BY 也只能引用这些分组键或聚合。需要按未输出的列分组时，写明普通 GROUP BY。
 
-输出中的常量和 `*` 展开的列都会成为分组键。`random()` 这类函数每写一次就是一个独立的键。标量子查询不能作为分组键，AUTO 也不能与其他分组元素一起写，两种情况都返回 `NOT_SUPPORTED`。
+输出中的常量和 `*` 展开的列都会成为分组键。`random()` 这类函数每写一次就是一个独立的键。含子查询的非聚合输出也会成为分组键，按序号引用时复用同一项。AUTO 与其他分组元素一起写时返回 `NOT_SUPPORTED`。
 
 ## 控制递归与分页
 

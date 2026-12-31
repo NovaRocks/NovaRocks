@@ -1558,17 +1558,24 @@ fn aggregate_extrema_complete_source_binding_stale_domains_and_metadata_refuse()
                     .is_err()
             );
         }
+        let map = DataType::Map(
+            Arc::new(Field::new(
+                "entries",
+                DataType::Struct(
+                    vec![
+                        Field::new("key", DataType::Int64, false),
+                        Field::new("value", DataType::Int64, true),
+                    ]
+                    .into(),
+                ),
+                false,
+            )),
+            false,
+        );
         for ty in [
             FunctionValueType::new(DataType::FixedSizeBinary(16), true),
-            FunctionValueType::from_legacy_declared_projection(
-                DataType::List(Arc::new(
-                    Field::new("item", DataType::Int64, true).with_metadata(
-                        std::collections::HashMap::<String, String>::from([(
-                            "opaque".into(),
-                            "source".into(),
-                        )]),
-                    ),
-                )),
+            FunctionValueType::new(
+                DataType::List(Arc::new(Field::new("item", map, true))),
                 true,
             ),
         ] {
@@ -2006,5 +2013,129 @@ fn installed_extrema_dispatch_counts_actual_heap_and_refuses_a_foreign_private_s
             assert_eq!(*control.trace.lock().unwrap(), trace[..=at]);
             assert_eq!(kernel.retained_bytes(&state), 0);
         }
+    }
+}
+
+/// Feed each incoming batch independently so no source array survives by
+/// courtesy of the caller until the result is built.
+fn composite_stage(
+    fixture: &Fixture,
+    phase: AggregateKernelPhase,
+    batches: impl IntoIterator<Item = ArrayRef>,
+) -> ArrayRef {
+    let ctrl = RuntimeControl::default();
+    let prepared = fixture.prepare(phase, &CompileControl::default()).unwrap();
+    let PreparedPureKernel::Aggregate(handle) = prepared.prepared() else {
+        panic!("expected an aggregate kernel");
+    };
+    let host = Arc::new(novarocks_functions::testkit::CountingAllocator::new(
+        usize::MAX,
+    ));
+    let mut storage = Storage([MaybeUninit::uninit(); size_of::<InstalledExtremaState>()]);
+    let mut states = [handle
+        .initialize_in_with_allocator(&mut storage.0, Some(host.clone()), &ctrl)
+        .unwrap()];
+    assert_eq!(
+        handle.memory_policy(),
+        AggregateStateMemoryPolicy::AllocationTracked
+    );
+    for batch in batches {
+        let selection = Selection::all(batch.len());
+        let groups = vec![0; batch.len()];
+        let value = EvaluatedArgument::Column(&batch);
+        if phase.consumes_logical_arguments() {
+            let args = [value];
+            let input = SelectedAggregateUpdateInput::try_new(
+                handle.contract(),
+                selection,
+                &args,
+                &[],
+                &ctrl,
+            )
+            .unwrap();
+            handle
+                .prepare_update_batch(&mut states, &groups, input, &ctrl)
+                .unwrap()
+                .run(&ctrl)
+                .unwrap();
+        } else {
+            let input =
+                SelectedAggregateMergeInput::try_new(handle.contract(), selection, value, &ctrl)
+                    .unwrap();
+            handle
+                .prepare_merge_batch(&mut states, &groups, input, &ctrl)
+                .unwrap()
+                .run(&ctrl)
+                .unwrap();
+        }
+        assert_eq!(host.outstanding(), states[0].retained_heap_bytes());
+        if batch.null_count() < batch.len() {
+            assert!(host.outstanding() > 0);
+        }
+    }
+    let output = handle.emit(&states, &[0], 1, &ctrl).unwrap();
+    assert_aggregate(handle.contract(), &output);
+    drop(states);
+    assert_eq!(host.outstanding(), 0);
+    output
+}
+
+#[test]
+fn aggregate_extrema_keeps_one_real_row_across_batches_and_merge_orders() {
+    use AggregateKernelPhase::{Final, Intermediate, Partial, Single};
+    let row = |first: i64, second: Option<i64>| -> ArrayRef {
+        Arc::new(StructArray::from(vec![
+            (
+                Arc::new(Field::new("a", DataType::Int64, false)),
+                Arc::new(Int64Array::from(vec![first])) as ArrayRef,
+            ),
+            (
+                Arc::new(Field::new("b", DataType::Int64, true)),
+                Arc::new(Int64Array::from(vec![second])) as ArrayRef,
+            ),
+        ]))
+    };
+    let source = FunctionValueType::new(row(100, Some(1)).data_type().clone(), true);
+    let fixture = Fixture::new("max", source.clone(), DecimalOverflowPolicy::ReportError);
+    let check = |output: ArrayRef| {
+        assert_eq!(output.as_ref(), row(100, Some(1)).as_ref());
+    };
+    let null = arrow_array::new_null_array(source.data_type(), 1);
+    for reverse in [false, true] {
+        let mut batches = [row(100, Some(1)), row(99, Some(2))];
+        if reverse {
+            batches.reverse();
+        }
+        check(composite_stage(&fixture, Single, batches.clone()));
+        let parts = batches.map(|batch| composite_stage(&fixture, Partial, [batch]));
+        check(composite_stage(&fixture, Final, parts.clone()));
+        let intermediate = composite_stage(&fixture, Intermediate, parts);
+        let empty = composite_stage(&fixture, Partial, [null.clone()]);
+        assert!(empty.is_null(0));
+        check(composite_stage(&fixture, Final, [empty, intermediate]));
+    }
+    check(composite_stage(
+        &fixture,
+        Single,
+        [row(100, None), row(100, Some(1)), null],
+    ));
+}
+
+#[test]
+fn aggregate_extrema_arrays_compare_nested_unordered_values_by_direction() {
+    use arrow_array::types::Float64Type;
+    let values = |last| -> ArrayRef {
+        Arc::new(ListArray::from_iter_primitive::<Float64Type, _, _>([Some(
+            [Some(1.0), last],
+        )]))
+    };
+    let source = FunctionValueType::new(values(None).data_type().clone(), false);
+    for name in ["min", "max"] {
+        let fixture = Fixture::new(name, source.clone(), DecimalOverflowPolicy::ReportError);
+        let batches = [values(None), values(Some(f64::NAN)), values(Some(2.0))];
+        let parts =
+            batches.map(|batch| composite_stage(&fixture, AggregateKernelPhase::Partial, [batch]));
+        let output = composite_stage(&fixture, AggregateKernelPhase::Final, parts);
+        assert_eq!(output.as_ref(), values(Some(2.0)).as_ref());
     }
 }

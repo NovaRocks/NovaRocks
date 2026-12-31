@@ -15,29 +15,27 @@
 // specific language governing permissions and limitations
 // under the License.
 
-/// Roles authored where NOT IN is decorrelated. These are references to the
-/// original comparison C and eligibility E, evaluated as C AND coalesce(E,
-/// false). An optimizer must map them with the canonical predicate; it cannot
-/// recover their roles by inspecting arbitrary equality conjuncts later.
+/// A membership comparison and its candidate scope. The optimizer must
+/// preserve the chosen relation even when the scope simplifies away.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct NaaAuthorFacts<E> {
+    pub update_target: bool,
+    /// A canonical JSON probe must retain its original evaluation domain.
+    pub canonical_json: bool,
+    pub member_relation: novarocks_scalar_types::KeyRelation,
     pub comparison: E,
     pub eligibility: Option<E>,
 }
 
 impl<E> NaaAuthorFacts<E> {
-    pub(crate) fn map<T>(self, mut map: impl FnMut(E) -> T) -> NaaAuthorFacts<T> {
-        NaaAuthorFacts {
-            comparison: map(self.comparison),
-            eligibility: self.eligibility.map(map),
-        }
-    }
-
     pub(crate) fn try_map<T, F>(
         self,
         mut map: impl FnMut(E) -> Result<T, F>,
     ) -> Result<NaaAuthorFacts<T>, F> {
         Ok(NaaAuthorFacts {
+            update_target: self.update_target,
+            canonical_json: self.canonical_json,
+            member_relation: self.member_relation,
             comparison: map(self.comparison)?,
             eligibility: self.eligibility.map(map).transpose()?,
         })

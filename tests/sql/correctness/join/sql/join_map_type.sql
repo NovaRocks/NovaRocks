@@ -122,7 +122,7 @@ ORDER BY t.pk;
 -- ========== FE error: cross-type MAP comparison ==========
 
 -- query 14
--- @expect_error=does not support binary predicate operation
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT t.map0, s.map5
 FROM ${case_db}.map_test t CROSS JOIN ${case_db}.map_test s WHERE s.map0 = t.map5
 ORDER BY t.pk;
@@ -130,7 +130,7 @@ ORDER BY t.pk;
 -- ========== FE error: non-equality comparison on MAP ==========
 
 -- query 15
--- @expect_error=does not support binary predicate operation
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT t.map0, s.map0
 FROM ${case_db}.map_test t JOIN ${case_db}.map_test s ON s.map0 < t.map0
 ORDER BY t.pk;
@@ -210,7 +210,6 @@ ORDER BY t.pk;
 -- ========== IN / NOT IN as expression (boolean output) ==========
 
 -- query 25
--- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 -- Stable aliases and row identities make UNKNOWN observable in the snapshot.
 SELECT pk, map0 IN (SELECT map0 FROM ${case_db}.map_test s) AS membership FROM ${case_db}.map_test ORDER BY pk;
 
@@ -218,7 +217,6 @@ SELECT pk, map0 IN (SELECT map0 FROM ${case_db}.map_test s) AS membership FROM $
 SELECT pk, map5 IN (SELECT map5 FROM ${case_db}.map_test s) AS membership FROM ${case_db}.map_test ORDER BY pk;
 
 -- query 27
--- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 SELECT pk, map0 NOT IN (SELECT map0 FROM ${case_db}.map_test s) AS membership FROM ${case_db}.map_test ORDER BY pk;
 
 -- query 28

@@ -18,7 +18,23 @@
 //! Check how the internal aggregate layout identifies COUNT results.
 
 use super::*;
-use crate::optimizer::operator::{AggregateOutputLayout, LogicalAggregateOp};
+use crate::common::JoinKind;
+fn join(
+    left: OptExpr,
+    right: OptExpr,
+    join_type: JoinKind,
+    condition: Option<ScalarId>,
+) -> OptExpr {
+    OptExpr::new(
+        Operator::LogicalJoin(crate::optimizer::operator::LogicalJoinOp {
+            output_columns: None,
+            naa_author: None,
+            join_type,
+            condition,
+        }),
+        vec![left, right],
+    )
+}
 
 fn output_column(column_id: ColumnId, name: &str) -> OutputColumn {
     OutputColumn {
@@ -28,40 +44,6 @@ fn output_column(column_id: ColumnId, name: &str) -> OutputColumn {
 
         is_internal: false,
     }
-}
-
-#[test]
-fn is_count_aggregate_result_uses_layout_when_group_key_is_hidden() {
-    let mut arena = ScalarArena::new();
-    let group_id = ColumnId::new_for_test(1);
-    let count_id = ColumnId::new_for_test(2);
-    let group = arena.intern(
-        ScalarNode::ColumnRef(group_id),
-        novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-    );
-    let aggregate = OptExpr::new(
-        Operator::LogicalAggregate(LogicalAggregateOp::single(
-            vec![group],
-            vec![ScalarAggregateSpec {
-                output_column_id: count_id,
-                name: "count".to_string(),
-                distinct: false,
-                source: crate::binding::AggregateArgumentSource::uncertified(
-                    vec![],
-                    vec![],
-                    crate::functions::test_resolved_aggregate("count", &[], false),
-                ),
-            }],
-            AggregateOutputLayout::new(
-                vec![output_column(group_id, "k")],
-                vec![output_column(count_id, "count(1)")],
-            ),
-            vec![output_column(count_id, "count(1)")],
-        )),
-        vec![],
-    );
-
-    assert!(is_count_aggregate_result(&aggregate, &arena, count_id));
 }
 
 #[test]

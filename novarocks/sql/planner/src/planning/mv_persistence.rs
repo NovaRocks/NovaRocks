@@ -290,7 +290,6 @@ pub enum SqlMvQueryPathStep {
     JoinLeft,
     JoinRight,
     ScalarSubquery(u32),
-    PredicateSubquery(u32),
     Cte(u32),
 }
 
@@ -303,8 +302,6 @@ pub enum SqlMvUseLocation {
     OrderBy(u32),
     JoinCondition,
     ScalarProbe(u32),
-    RelationMarkPredicate(u32),
-    PredicateProbe(u32),
     UnnestArgument(u32),
     ValuesItem(u32),
 }
@@ -1315,8 +1312,7 @@ fn aggregate_partition_isolation(
         || select.repeat.is_some()
         || select.distinct
         || select.having.is_some()
-        || !select.apply_specs.is_empty()
-        || !select.predicate_apply_specs.is_empty()
+        || !select.subqueries.is_empty()
         || !query.local_cte_ids.is_empty()
         || query.limit.is_some()
         || query.offset.is_some()
@@ -1395,8 +1391,7 @@ fn replacement_sources(
                     && !select.distinct
                     && select.group_by.is_empty()
                     && select.having.is_none()
-                    && select.apply_specs.is_empty()
-                    && select.predicate_apply_specs.is_empty()
+                    && select.subqueries.is_empty()
                     && select
                         .projection
                         .iter()
@@ -1483,12 +1478,7 @@ fn query_relation_occurrence_ids(
                 Some(relation) => relation_occurrence_ids(relation, builder)?,
                 None => Vec::new(),
             };
-            for inner in select
-                .apply_specs
-                .iter()
-                .map(|spec| &spec.inner)
-                .chain(select.predicate_apply_specs.iter().map(|spec| &spec.inner))
-            {
+            for inner in select.subqueries.iter().map(|spec| &spec.inner) {
                 ids.extend(query_relation_occurrence_ids(inner, builder)?);
             }
             Ok(ids)
@@ -1659,7 +1649,7 @@ fn register_applies(
     select: &crate::analysis::ResolvedSelect,
     builder: &mut ProjectionBuilder,
 ) -> Result<(), AnalyzeError> {
-    for spec in &select.apply_specs {
+    for spec in &select.subqueries {
         let lineages = register_query(&spec.inner, builder)?;
         let mut fields = lineages
             .iter()
@@ -1669,45 +1659,11 @@ fn register_applies(
             .into_iter()
             .map(|lineage| lineage.sources)
             .collect::<Vec<_>>();
-        if let Some(probe) = &spec.mark_probe {
+        if let Some(probe) = spec.probe() {
             let lineage = expression_lineage(probe, builder)?;
             fields.extend(lineage.fields.iter().cloned());
             sources.push(Arc::clone(&lineage.sources));
-            if let Some(mark) = &spec.relation_mark {
-                bind_column_lineage(mark.probe_column.column_id, lineage, builder)?;
-            }
         }
-        if let Some(mark) = &spec.relation_mark {
-            let predicate = expression_lineage(&mark.predicate, builder)?;
-            fields.extend(predicate.fields);
-            sources.push(predicate.sources);
-        }
-        bind_column_lineage(
-            spec.output_column.column_id,
-            ColumnLineage {
-                fields,
-                sources: Arc::new(SqlMvFieldSources::Arguments(sources.into())),
-                passthrough: false,
-            },
-            builder,
-        )?;
-    }
-    for spec in &select.predicate_apply_specs {
-        let lineages = register_query(&spec.inner, builder)?;
-        let mut fields = lineages
-            .iter()
-            .flat_map(|lineage| lineage.fields.iter().cloned())
-            .collect::<FieldUses>();
-        let mut sources = lineages
-            .into_iter()
-            .map(|lineage| lineage.sources)
-            .collect::<Vec<_>>();
-        if let Some(probe) = &spec.in_lhs {
-            let lineage = expression_lineage(probe, builder)?;
-            fields.extend(lineage.fields);
-            sources.push(lineage.sources);
-        }
-        builder.referenced_fields.extend(fields.iter().cloned());
         bind_column_lineage(
             spec.output_column.column_id,
             ColumnLineage {
@@ -2043,35 +1999,19 @@ fn collect_query_field_uses(
             if let Some(having) = &select.having {
                 use_expression(having, Location::Having)?;
             }
-            for (index, spec) in select.apply_specs.iter().enumerate() {
+            for (index, spec) in select.subqueries.iter().enumerate() {
                 let index = position(index)?;
-                if let Some(probe) = &spec.mark_probe {
+                if let Some(probe) = spec.probe() {
                     use_expression(probe, Location::ScalarProbe(index))?;
-                }
-                if let Some(mark) = &spec.relation_mark {
-                    use_expression(&mark.predicate, Location::RelationMarkPredicate(index))?;
-                }
-            }
-            for (index, spec) in select.predicate_apply_specs.iter().enumerate() {
-                if let Some(probe) = &spec.in_lhs {
-                    use_expression(probe, Location::PredicateProbe(position(index)?))?;
                 }
             }
             if let Some(relation) = &select.from {
                 collect_relation_field_uses(relation, &child_path(Step::From), builder, uses)?;
             }
-            for (index, spec) in select.apply_specs.iter().enumerate() {
+            for (index, spec) in select.subqueries.iter().enumerate() {
                 collect_query_field_uses(
                     &spec.inner,
                     &child_path(Step::ScalarSubquery(position(index)?)),
-                    builder,
-                    uses,
-                )?;
-            }
-            for (index, spec) in select.predicate_apply_specs.iter().enumerate() {
-                collect_query_field_uses(
-                    &spec.inner,
-                    &child_path(Step::PredicateSubquery(position(index)?)),
                     builder,
                     uses,
                 )?;
@@ -2174,12 +2114,7 @@ fn collect_query_semantics(
                 collect_expression_references(expression, builder)?;
                 collect_aggregates(expression, branch_ordinal, None, builder)?;
             }
-            for inner in select
-                .apply_specs
-                .iter()
-                .map(|spec| &spec.inner)
-                .chain(select.predicate_apply_specs.iter().map(|spec| &spec.inner))
-            {
+            for inner in select.subqueries.iter().map(|spec| &spec.inner) {
                 collect_query_semantics(inner, branch_occurrences, false, builder)?;
             }
             if let Some(relation) = &select.from {
@@ -3725,7 +3660,7 @@ mod tests {
     /// during refresh has to be the same relation, or the refresh reads one
     /// table's pin against another table's rows.
     #[test]
-    fn relation_mark_lineage_tracks_the_user_expression_and_comparison_inputs() {
+    fn membership_records_the_probe_once_and_traces_the_right_output() {
         use SqlMvUseLocation as Location;
         let proof = facts(
             "SELECT CASE WHEN amount > 0 THEN ARRAY[id] IN (SELECT ARRAY[id] FROM east) ELSE false END AS matched FROM orders WHERE id > 0",
@@ -3735,7 +3670,6 @@ mod tests {
             Location::Output(0),
             Location::Filter,
             Location::ScalarProbe(0),
-            Location::RelationMarkPredicate(0),
         ] {
             assert!(
                 uses.iter()
@@ -3747,7 +3681,7 @@ mod tests {
             |item| item.query_path == [SqlMvQueryPathStep::ScalarSubquery(0)]
                 && item.location == Location::Output(0)
         ));
-        assert_eq!(uses.len(), 5);
+        assert_eq!(uses.len(), 4);
     }
 
     #[test]

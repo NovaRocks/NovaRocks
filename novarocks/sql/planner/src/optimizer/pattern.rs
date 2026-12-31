@@ -49,7 +49,6 @@ pub(crate) enum OpKind {
     CTEProduce,
     CTEConsume,
     AssertOneRow,
-    Apply,
 }
 
 /// Structural match pattern. `Op` matches operator KIND only (not fields).
@@ -84,7 +83,6 @@ pub(crate) fn op_kind(op: &Operator) -> Option<OpKind> {
         Operator::LogicalCTEProduce(_) => Some(OpKind::CTEProduce),
         Operator::LogicalCTEConsume(_) => Some(OpKind::CTEConsume),
         Operator::LogicalAssertOneRow(_) => Some(OpKind::AssertOneRow),
-        Operator::LogicalApply(_) => Some(OpKind::Apply),
         Operator::LogicalJoin(_) => Some(OpKind::Join),
         Operator::LogicalLimit(_) => Some(OpKind::Limit),
         Operator::LogicalSort(_) => Some(OpKind::Sort),

@@ -18,7 +18,7 @@
 //! Builds logical plans from analyzed queries.
 
 mod aggregate;
-mod lateral;
+mod decorrelation;
 mod output;
 mod query;
 mod relation;
@@ -31,4 +31,4 @@ pub(crate) use output::plan_output_columns;
 pub(crate) use query::plan_query;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

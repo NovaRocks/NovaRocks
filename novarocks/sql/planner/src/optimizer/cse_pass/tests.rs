@@ -2141,9 +2141,13 @@ fn mark_join_releases_temporary_probe_columns_after_the_condition() {
     let second = lt(&mut arena, common, upper);
     let condition = and(&mut arena, first, second);
     let mark = ColumnId(301);
-    let kind = JoinKind::LeftMark { mark };
+    let kind = JoinKind::LeftMark {
+        mark,
+        nullable: false,
+    };
     let mut node = values_node(vec![output_column(101, "a"), kind.mark_output().unwrap()]);
     node.op = Operator::PhysicalNestLoopJoin(PhysicalNestLoopJoinOp {
+        member: None,
         join_type: kind,
         condition: Some(condition),
     });
@@ -2188,6 +2192,7 @@ fn rewrite_join_factors_left_only_condition_expr_to_left_child() {
     let right = values_node(vec![output_column(201, "right_b")]);
     let mut node = OptimizedOperatorNode {
         op: Operator::PhysicalNestLoopJoin(PhysicalNestLoopJoinOp {
+            member: None,
             join_type: JoinKind::Inner,
             condition: Some(condition),
         }),
@@ -2337,6 +2342,7 @@ fn rewrite_join_does_not_factor_cross_input_condition_expr() {
     let right = values_node(vec![output_column(201, "right_b")]);
     let mut node = OptimizedOperatorNode {
         op: Operator::PhysicalNestLoopJoin(PhysicalNestLoopJoinOp {
+            member: None,
             join_type: JoinKind::Inner,
             condition: Some(condition),
         }),
@@ -2380,6 +2386,7 @@ fn rewrite_join_does_not_factor_ambiguous_side_expr() {
     let right = values_node(vec![output_column(101, "shared_right")]);
     let mut node = OptimizedOperatorNode {
         op: Operator::PhysicalNestLoopJoin(PhysicalNestLoopJoinOp {
+            member: None,
             join_type: JoinKind::Inner,
             condition: Some(condition),
         }),
@@ -2455,6 +2462,7 @@ fn rewrite_join_does_not_misclassify_lambda_capture_as_single_side() {
     let right = values_node(vec![output_column(201, "right_b")]);
     let mut node = OptimizedOperatorNode {
         op: Operator::PhysicalNestLoopJoin(PhysicalNestLoopJoinOp {
+            member: None,
             join_type: JoinKind::Inner,
             condition: Some(condition),
         }),

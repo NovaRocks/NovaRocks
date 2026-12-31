@@ -197,7 +197,14 @@ fn joins_pass_on_only_the_filters_of_their_preserved_inputs() {
         (LeftSemi, true, false),
         (LeftAnti, true, false),
         (NullAwareLeftAnti, true, false),
-        (LeftMark { mark: id(9) }, true, false),
+        (
+            LeftMark {
+                nullable: true,
+                mark: id(9),
+            },
+            true,
+            false,
+        ),
         (RightSemi, false, true),
         (RightAnti, false, true),
     ] {

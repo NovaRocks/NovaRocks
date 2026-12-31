@@ -227,6 +227,13 @@ impl Context<'_> {
                 ..
             } => {
                 desc.put("criteria", self.equalities(condition.keys())?);
+                if let novarocks_physical_plan::HashJoinCondition::NullAwareEqual {
+                    member_relation,
+                    ..
+                } = condition
+                {
+                    desc.put("memberRelation", member_name(*member_relation));
+                }
                 if let Some(scope) = condition.scope_keys() {
                     desc.put("scope", self.equalities(scope)?);
                 }
@@ -259,9 +266,15 @@ impl Context<'_> {
             }
             NodeKind::NestLoopJoin {
                 distribution,
+                member,
                 predicate,
                 ..
             } => {
+                if let Some(member) = member {
+                    desc.put("memberRelation", member_name(member.member_relation));
+                    desc.put("probe", self.expression(member.probe)?);
+                    desc.put("build", self.expression(member.build)?);
+                }
                 if let Some(predicate) = predicate {
                     desc.put("criteria", self.expression(*predicate)?);
                 }
@@ -403,5 +416,12 @@ impl Context<'_> {
             | NodeKind::PersistentGroupingHash { .. } => {}
         }
         Ok(())
+    }
+}
+
+fn member_name(relation: novarocks_scalar_types::KeyRelation) -> &'static str {
+    match relation {
+        novarocks_scalar_types::KeyRelation::Equal => "EQUAL",
+        novarocks_scalar_types::KeyRelation::Identical => "IDENTICAL",
     }
 }

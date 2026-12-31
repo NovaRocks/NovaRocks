@@ -507,6 +507,7 @@ fn joins_pass_on_equalities_of_the_rows_they_keep() {
                 condition,
             }),
             Operator::PhysicalNestLoopJoin(crate::optimizer::operator::PhysicalNestLoopJoinOp {
+                member: None,
                 join_type: kind,
                 condition,
             }),

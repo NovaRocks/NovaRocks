@@ -261,10 +261,8 @@ fn count_windows_keep_distinct_separate_from_input_order() {
 }
 
 #[test]
-fn row_extrema_admit_the_window_carrier_only_with_over() {
+fn row_extrema_compile_as_both_windows_and_ordinary_aggregates() {
     use novarocks_local_program::ProgramNodeKind;
-    use novarocks_sql::analyze_error::AnalyzeErrorKind;
-    use novarocks_sql::compiler::{SqlCompileError, SqlCompileProgressError};
     use novarocks_sql_testkit::{
         sql_source_with_folding_in, try_sql_source_with_declared_fields_in,
     };
@@ -290,20 +288,12 @@ fn row_extrema_admit_the_window_carrier_only_with_over() {
     assert_eq!(calls, 2);
 
     for name in ["min", "max"] {
-        let failure = try_sql_source_with_declared_fields_in(
+        let source = try_sql_source_with_declared_fields_in(
             crate::fixtures::product_functions(),
             &format!("SELECT {name}(r) {input}"),
             &[Field::new("k", DataType::Int64, false)],
         )
-        .unwrap_err();
-        let SqlCompileProgressError::Compile(SqlCompileError::Analyze(error)) = failure else {
-            panic!("expected ordinary aggregate carrier refusal: {failure:?}")
-        };
-        assert_eq!(error.kind(), AnalyzeErrorKind::UnavailableImplementation);
-        assert!(
-            error
-                .message()
-                .contains(&format!("builtin.aggregate/{name}/"))
-        );
+        .unwrap();
+        assert!(!crate::programs::programs_with_checked_catalogue(&source, &catalog).is_empty());
     }
 }

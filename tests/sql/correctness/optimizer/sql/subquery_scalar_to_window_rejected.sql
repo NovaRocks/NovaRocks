@@ -17,7 +17,7 @@
 
 -- Test Objective: ApplyToWindow is NOT applied to shapes that violate its
 -- preconditions. Each sub-case asserts @explain_not_contains=WINDOW [ and
--- verifies the result rows are correct (ScalarApplyToJoin fallback is sound).
+-- verifies the result rows are correct.
 --
 -- Rejection guards:
 --   1. Self-join: outer has two instances of the subquery's table.

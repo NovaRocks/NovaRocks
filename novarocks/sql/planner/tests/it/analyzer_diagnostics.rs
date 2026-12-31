@@ -118,12 +118,6 @@ fn auto_grouping_reports_the_output_or_clause_that_breaks_it() {
             "grouping(a)",
         ),
         (
-            "a, (SELECT 1), sum(b)",
-            "",
-            AnalyzeErrorKind::UnsupportedQueryShape,
-            "(SELECT 1)",
-        ),
-        (
             "sum(b) + (SELECT max(x) FROM (VALUES 1) u(x) WHERE x = a)",
             "",
             AnalyzeErrorKind::ExpressionNotAggregate,
@@ -131,7 +125,7 @@ fn auto_grouping_reports_the_output_or_clause_that_breaks_it() {
         ),
     ] {
         let sql = format!("SELECT {select} {input} GROUP BY AUTO{tail}");
-        let error = rejection(&sql, &[&Aggregate, &Numeric, &Value, &Window]);
+        let error = rejection(&sql, &[&Aggregate, &Numeric, &Value, &Window, &System]);
         assert_eq!(error.kind(), kind, "{sql}: {error}");
         if !named.is_empty() {
             let start = if tail.is_empty() {
@@ -447,7 +441,7 @@ fn named_arguments_and_processing_modes_refuse_before_ordinary_lookup() {
 }
 
 #[test]
-fn composite_in_refuses_nullable_correlated_not_in_before_anti_selection() {
+fn nullable_correlated_array_not_in_binds_both_operands() {
     let query = parse_query(
         "SELECT a FROM (VALUES (1,2)) t(a,b)
              WHERE ARRAY[a, CAST(NULL AS INTEGER)] NOT IN (
@@ -456,13 +450,11 @@ fn composite_in_refuses_nullable_correlated_not_in_before_anti_selection() {
     )
     .unwrap();
     let catalog = PlannerMemoryCatalog::default();
-    let error = analysis_error(
+    analyze_query(
         query,
-        &catalog,
-        &bundle_metadata(&[&Collection, &Value]),
+        &SqlPlannerTableSnapshot::new(&catalog),
+        &bundle_metadata(&[&Collection, &Value, &Aggregate, &Window, &Text]),
         SqlCompileControl::unbounded(),
-    );
-    assert!(error.to_string().contains(
-        "Composite membership in this subquery shape requires an independent single-column comparison"
-    ));
+    )
+    .unwrap();
 }

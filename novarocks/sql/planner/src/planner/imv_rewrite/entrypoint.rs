@@ -457,23 +457,6 @@ fn collect_plan_column_ids(plan: &LogicalPlanNode, max_id: &mut u32) {
         LogicalPlanKind::CTEConsume(consume) => {
             collect_output_columns(&consume.output_columns, max_id)
         }
-        LogicalPlanKind::Apply(apply) => {
-            collect_expr_column_ids(&apply.subquery_expr, max_id);
-            collect_output_column(&apply.output_column, max_id);
-            collect_column_id(apply.inner_output_column_id, max_id);
-            for column_id in &apply.correlation_column_ids {
-                collect_column_id(*column_id, max_id);
-            }
-            for expr in &apply.correlation_conjuncts {
-                collect_expr_column_ids(expr, max_id);
-            }
-            if let Some(predicate) = &apply.residual_predicate {
-                collect_expr_column_ids(predicate, max_id);
-            }
-            for column_id in &apply.uncorrelated_outer_predicate_columns {
-                collect_column_id(*column_id, max_id);
-            }
-        }
         LogicalPlanKind::PersistentGroupingHash(hash) => {
             collect_output_columns(&hash.output_columns, max_id);
             for &key in &hash.key_columns {

@@ -1230,6 +1230,10 @@ pub(super) struct ExplainedPlan {
 }
 
 impl ExplainedPlan {
+    pub(super) fn declaration() -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+    }
+
     fn new(physical_tree: String, contract: String) -> Result<Self> {
         ensure!(
             physical_tree
@@ -1394,6 +1398,16 @@ impl ExplainedPlan {
             "group source hash key did not originate from the exact canonical JSON function"
         );
         Ok(())
+    }
+
+    pub(super) fn join_distribution(&self) -> Result<&'static str> {
+        ["PARTITIONED", "BROADCAST", "SINGLETON"]
+            .into_iter()
+            .find(|kind| {
+                let label = format!("HASH JOIN ({kind},");
+                self.contract.contains(&label) && self.physical_tree.contains(&label)
+            })
+            .context("missing physical join distribution")
     }
 
     pub(super) fn require_contract_text(&self, text: &str) -> Result<()> {

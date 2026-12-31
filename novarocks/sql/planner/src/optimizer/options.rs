@@ -149,6 +149,9 @@ pub struct SessionOptimizerSettings {
     /// offers static predicates to a connector; it never changes residual
     /// predicate evaluation.
     pub enable_connector_static_predicate_pushdown: Option<bool>,
+    /// Whether an eligible filtering IN can use ordinary equality.
+    /// This affects comparison semantics independently of optional rewrite rules.
+    pub rewrite_filtering_semi_join_to_inner_join: Option<bool>,
     pub join_distribution_type: Option<JoinDistributionType>,
     /// `None` means the default (`AUTOMATIC`).
     pub join_reordering_strategy: Option<JoinReorderingStrategy>,
@@ -169,6 +172,7 @@ pub struct SessionOptimizerSettings {
 }
 
 impl SessionOptimizerSettings {
+    pub const DEFAULT_REWRITE_FILTERING_SEMI_JOIN: bool = true;
     pub const DEFAULT_JOIN_MAX_BROADCAST_TABLE_SIZE_BYTES: u64 = 100 << 20;
     pub const DEFAULT_MAX_REORDERED_JOINS: usize = 8;
     /// Trino 484's domain. At most 63 inputs keep one join set in a `u64`.
@@ -191,6 +195,9 @@ impl SessionOptimizerSettings {
             rf_probe_min_bytes: Some(original.rf_probe_min_bytes),
             rf_probe_min_selectivity: Some(original.rf_probe_min_selectivity),
             allow_cross_exchange_rf: Some(original.allow_cross_exchange_rf),
+            rewrite_filtering_semi_join_to_inner_join: Some(
+                empty.rewrite_filtering_semi_join_enabled(),
+            ),
             join_distribution_type: Some(original.cost_options.join_distribution_type),
             join_reordering_strategy: Some(original.join_reordering_strategy),
             max_reordered_joins: Some(original.max_reordered_joins),
@@ -225,6 +232,11 @@ impl SessionOptimizerSettings {
 
     pub(crate) fn redundant_sort_skipped(&self) -> bool {
         self.skip_redundant_sort.unwrap_or(true)
+    }
+
+    pub(crate) fn rewrite_filtering_semi_join_enabled(&self) -> bool {
+        self.rewrite_filtering_semi_join_to_inner_join
+            .unwrap_or(Self::DEFAULT_REWRITE_FILTERING_SEMI_JOIN)
     }
 
     pub(crate) fn global_runtime_filter_enabled(&self) -> bool {

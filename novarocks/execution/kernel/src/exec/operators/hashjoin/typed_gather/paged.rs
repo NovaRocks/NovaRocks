@@ -237,12 +237,8 @@ impl PagedJoinGather {
                     build.slots().get(index)
                 }
                 Column::Mark => {
-                    if target.data_type() != &arrow::datatypes::DataType::Boolean
-                        || !target.nullable()
-                    {
-                        return Err(
-                            gather_contract("left mark output must be nullable Boolean").into()
-                        );
+                    if target.data_type() != &arrow::datatypes::DataType::Boolean {
+                        return Err(gather_contract("left mark output must be Boolean").into());
                     }
                     columns.push(column);
                     continue;
@@ -509,19 +505,21 @@ impl PagedJoinGather {
                         &mut request,
                         &mut opaque,
                     );
-                    // The finite three-value source has the same Boolean
-                    // buffers and validity geometry as a nullable source.
+                    // EXISTS uses two values and never selects a null slot.
+                    let choices = 2 + usize::from(target.nullable());
                     selected_copy::preflight_null_construction(
                         target.typed_binding().layout(),
-                        3,
+                        choices,
                         &mut creation,
                         control,
                     )
                     .map_err(copy_error)?;
-                    let mut builder = arrow::array::BooleanBuilder::with_capacity(3);
+                    let mut builder = arrow::array::BooleanBuilder::with_capacity(choices);
                     builder.append_value(false);
-                    builder.append_null();
                     builder.append_value(true);
+                    if target.nullable() {
+                        builder.append_null();
+                    }
                     sources.push(Arc::new(builder.finish()) as ArrayRef);
                 }
                 Column::Probe(column) => {
@@ -565,6 +563,7 @@ impl PagedJoinGather {
                 sources.push(null_source(target, owner, control)?);
             }
             let mark_choices;
+            let mark_rows;
             let rows = match column {
                 Column::Probe(_) => probe_side,
                 Column::Build(_) => build_side,
@@ -578,15 +577,16 @@ impl PagedJoinGather {
                                 0,
                                 match marks[ordinal] {
                                     Some(false) => 0,
-                                    None => 1,
-                                    Some(true) => 2,
+                                    Some(true) => 1,
+                                    None => 2,
                                 },
                             ))
                         },
                         owner,
                         control,
                     )?;
-                    check_rows(&mark_choices, &[3], control)?
+                    mark_rows = [2 + usize::from(target.nullable())];
+                    check_rows(&mark_choices, &mark_rows, control)?
                 }
             };
             let array = copy_column(&sources, rows, target, owner, control, gather_kernel)?;

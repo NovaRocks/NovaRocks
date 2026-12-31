@@ -1211,6 +1211,8 @@ pub(crate) fn apply_query_settings(
     let size = public_declaration("join-max-broadcast-table-size");
     let configured_distribution = input.take_public(distribution)?;
     let configured_size = input.take_public(size)?;
+    let rewrite = public_declaration("optimizer.rewrite-filtering-semi-join-to-inner-join");
+    let configured_rewrite = input.take_public(rewrite)?;
     let reordering = public_declaration("optimizer.join-reordering-strategy");
     let reordered_joins = public_declaration("optimizer.max-reordered-joins");
     let configured_reordering = input.take_public(reordering)?;
@@ -1508,6 +1510,20 @@ pub(crate) fn apply_query_settings(
         public_record(input, size.key, &value, value.as_str(), size.description);
     } else {
         public_default(input, size.key, "100MB", size.description);
+    }
+    if let Some(value) = configured_rewrite {
+        let enabled = parse_boolean(value.as_str())
+            .map_err(|_| invalid(input, &value, "Expected true or false"))?;
+        baseline =
+            baseline.with_rewrite_filtering_semi_join(enabled, take_visibility(Some(&value)));
+        public_record(input, rewrite.key, &value, enabled, rewrite.description);
+    } else {
+        public_default(
+            input,
+            rewrite.key,
+            novarocks_sql::compiler::SessionOptimizerSettings::DEFAULT_REWRITE_FILTERING_SEMI_JOIN,
+            rewrite.description,
+        );
     }
     if let Some(value) = configured_reordering {
         let strategy = value

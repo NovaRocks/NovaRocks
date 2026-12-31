@@ -122,6 +122,7 @@ pub(super) enum Family {
 pub(super) struct Spec {
     pub(super) family: Family,
     pub(super) kind: JoinKind,
+    pub(super) exists: bool,
     /// `left.x < right.y`.
     pub(super) residual: bool,
     /// Publish a reordered subset of the join output.
@@ -136,6 +137,7 @@ impl Spec {
                 null_safe: false,
             },
             kind,
+            exists: false,
             residual,
             permuted: false,
         }
@@ -144,6 +146,7 @@ impl Spec {
         Self {
             family: Family::NestLoop,
             kind,
+            exists: false,
             residual,
             permuted: false,
         }
@@ -257,16 +260,6 @@ pub(super) fn oracle(spec: Spec, left: &[Row], right: &[Row]) -> Rows {
                 // NOT IN: a row survives only when no build row can equal it.
                 let keep = if right.is_empty() {
                     true
-                } else if matches!(spec.family, Family::NestLoop) {
-                    // The complete NL predicate is TRUE/UNKNOWN for a
-                    // suppressing pair; it has no inferred eligibility role.
-                    !right.iter().any(|r| {
-                        !spec.residual
-                            || match (l.1, r.1) {
-                                (Some(x), Some(y)) => x < y,
-                                _ => true,
-                            }
-                    })
                 } else if !spec.residual {
                     l.0.is_some() && right.iter().all(|r| r.0.is_some() && r.0 != l.0)
                 } else if l.0.is_none() {
@@ -368,6 +361,15 @@ fn add_join(
         }),
         Family::NestLoop => None,
     };
+    let membership =
+        matches!(spec.kind, JoinKind::NullAwareLeftAnti | JoinKind::LeftMark) && !spec.exists;
+    let nested_member = (membership && matches!(spec.family, Family::NestLoop)).then(|| {
+        novarocks_physical_plan::NestLoopMember {
+            probe: value_root(builder, join, int64(true), l[0], RootScope::Port(0)),
+            build: value_root(builder, join, int64(true), r[0], RootScope::Port(1)),
+            member_relation: novarocks_scalar_types::KeyRelation::Equal,
+        }
+    });
     let residual = spec.residual.then(|| {
         let x = builder
             .unit(join)
@@ -389,58 +391,13 @@ fn add_join(
             [x, y],
         )
     });
-    let nested_predicate = if matches!(spec.family, Family::NestLoop)
-        && spec.kind == JoinKind::NullAwareLeftAnti
-        && residual.is_none()
-    {
-        // The existing unconditional NOT IN oracle now has an explicit
-        // complete comparison, rather than a missing predicate default.
-        Some(builder.constant(
-            join,
-            FunctionValueType::new(DataType::Boolean, false),
-            crate::exec::operators::family_fixture::constant_sources::boolean(true),
-        ))
-    } else {
-        residual
-    };
-    let residual = if matches!(spec.family, Family::Hash { .. }) {
-        residual.map(|definition| {
-            builder
-                .unit(join)
-                .unwrap()
-                .root(
-                    definition,
-                    if spec.kind == JoinKind::NullAwareLeftAnti {
-                        EvaluationDemand::Value
-                    } else {
-                        EvaluationDemand::TruthOnly
-                    },
-                    RootScope::AllPorts,
-                )
-                .unwrap()
-        })
-    } else {
-        None
-    };
-    let nested_predicate = if matches!(spec.family, Family::NestLoop) {
-        nested_predicate.map(|definition| {
-            builder
-                .unit(join)
-                .unwrap()
-                .root(
-                    definition,
-                    if matches!(spec.kind, JoinKind::NullAwareLeftAnti | JoinKind::LeftMark) {
-                        EvaluationDemand::Value
-                    } else {
-                        EvaluationDemand::TruthOnly
-                    },
-                    RootScope::AllPorts,
-                )
-                .unwrap()
-        })
-    } else {
-        None
-    };
+    let residual = residual.map(|definition| {
+        builder
+            .unit(join)
+            .unwrap()
+            .root(definition, EvaluationDemand::TruthOnly, RootScope::AllPorts)
+            .unwrap()
+    });
     let mut extend = |of: ValueId| {
         builder
             .add_value(int64(true), ValueOrigin::NullExtended { node: join, of })
@@ -462,7 +419,7 @@ fn add_join(
         (JoinKind::LeftMark, false) => {
             let mark = builder
                 .add_value(
-                    FunctionValueType::new(DataType::Boolean, true),
+                    FunctionValueType::new(DataType::Boolean, !spec.exists),
                     ValueOrigin::JoinMark { node: join },
                 )
                 .unwrap();
@@ -507,8 +464,9 @@ fn add_join(
                 Placement::Partitioned => JoinDistribution::Partitioned,
             },
             null_extended,
-            condition: if spec.kind == JoinKind::NullAwareLeftAnti {
+            condition: if membership {
                 novarocks_physical_plan::HashJoinCondition::NullAwareEqual {
+                    member_relation: novarocks_scalar_types::KeyRelation::Equal,
                     value_equal_keys: Box::from([key.unwrap()]),
                     scope_keys: Box::default(),
                     eligibility: residual,
@@ -527,7 +485,8 @@ fn add_join(
                 Placement::Broadcast => NestLoopJoinDistribution::BroadcastRight,
                 Placement::Partitioned => panic!("a nested-loop join is never partitioned"),
             },
-            predicate: nested_predicate,
+            predicate: residual,
+            member: nested_member,
             null_extended,
         },
     };
@@ -750,7 +709,7 @@ fn single_plan_with_predicate(
     let mut port = result_port(SINGLE, join, &output);
     if spec.kind == JoinKind::LeftMark {
         let mark = port.fields.last_mut().unwrap();
-        mark.ty = FunctionValueType::new(DataType::Boolean, true);
+        mark.ty = FunctionValueType::new(DataType::Boolean, !spec.exists);
         mark.domain = crate::test_result_domain::result_value_domain(&mark.ty);
     }
     plan.set_result_port(port).unwrap();
@@ -3170,6 +3129,26 @@ fn authored_naa_plan(
     eligibility: NaaEligibilityFixture,
     pipeline_dop: u32,
 ) -> PhysicalPlan {
+    authored_member_plan(
+        left,
+        right,
+        value_columns,
+        scope_columns,
+        eligibility,
+        pipeline_dop,
+        JoinKind::NullAwareLeftAnti,
+    )
+}
+
+fn authored_member_plan(
+    left: &[Row],
+    right: &[Row],
+    value_columns: &[(usize, bool)],
+    scope_columns: &[(usize, bool)],
+    eligibility: NaaEligibilityFixture,
+    pipeline_dop: u32,
+    kind: JoinKind,
+) -> PhysicalPlan {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
 
     let mut builder =
@@ -3249,9 +3228,20 @@ fn authored_naa_plan(
         builder
             .unit(join)
             .unwrap()
-            .root(definition, EvaluationDemand::Value, RootScope::AllPorts)
+            .root(definition, EvaluationDemand::TruthOnly, RootScope::AllPorts)
             .unwrap()
     });
+    let mut output = l;
+    if kind == JoinKind::LeftMark {
+        output.push(
+            builder
+                .add_value(
+                    FunctionValueType::new(DataType::Boolean, true),
+                    ValueOrigin::JoinMark { node: join },
+                )
+                .unwrap(),
+        );
+    }
     let required =
         [left_node, right_node].map(|node| builder.node_output_properties(node).unwrap().clone());
     builder
@@ -3259,14 +3249,15 @@ fn authored_naa_plan(
             join,
             [left_node, right_node],
             Box::from(required),
-            l.clone().into_boxed_slice(),
+            output.clone().into_boxed_slice(),
             Distribution::Singleton,
             NodeKind::HashJoin {
-                kind: JoinKind::NullAwareLeftAnti,
+                kind,
                 build_side: JoinSide::Right,
                 distribution: JoinDistribution::Singleton,
                 null_extended: Box::default(),
                 condition: novarocks_physical_plan::HashJoinCondition::NullAwareEqual {
+                    member_relation: novarocks_scalar_types::KeyRelation::Equal,
                     value_equal_keys,
                     scope_keys,
                     eligibility,
@@ -3291,7 +3282,13 @@ fn authored_naa_plan(
         plan = plan.with_semantic_parameters(SemanticParameters::default());
     }
     plan.add_fragment(fragment).unwrap();
-    plan.set_result_port(result_port(SINGLE, join, &l)).unwrap();
+    let mut port = result_port(SINGLE, join, &output);
+    if kind == JoinKind::LeftMark {
+        let field = port.fields.last_mut().unwrap();
+        field.ty = FunctionValueType::new(DataType::Boolean, true);
+        field.domain = crate::test_result_domain::result_value_domain(&field.ty);
+    }
+    plan.set_result_port(port).unwrap();
     plan.finish_observed(&FixtureControl).unwrap()
 }
 fn run_authored_naa(plan: &PhysicalPlan, dop: usize) -> Rows {
@@ -3334,6 +3331,7 @@ fn b3_production_right_full_and_both_orientations_match_physical_occurrence_orac
                         null_safe,
                     },
                     kind,
+                    exists: false,
                     residual,
                     permuted: false,
                 };
@@ -3511,68 +3509,161 @@ fn b3_naa_required_eligibility_error_keeps_sparse_original_pair_row_after_earlie
     );
 }
 
-/// JSON values deliberately use different object member order, SQL NULL and
-/// the JSON value `null`. Expected marks follow SQL ANY's three-valued table.
-#[test]
-fn nested_loop_left_mark_reduces_across_pair_pages_and_preserves_probe_occurrences() {
+fn run_marks(plan: &PhysicalPlan) -> Vec<Option<bool>> {
     use arrow::array::BooleanArray;
+    let mut packages = packages(plan);
+    let program = compile(packages.remove(&SINGLE).unwrap(), 1, true);
+    let output = ResultSinkBuffer::new();
+    try_run(
+        &program,
+        result_sink(&program, SINGLE_FINST, &output),
+        ExchangeBindings::default(),
+        SINGLE_FINST,
+    )
+    .unwrap();
+    output
+        .take_chunks()
+        .iter()
+        .flat_map(|chunk| {
+            chunk.columns()[2]
+                .as_any()
+                .downcast_ref::<BooleanArray>()
+                .unwrap()
+                .iter()
+        })
+        .collect()
+}
 
+#[test]
+fn scoped_marks_share_only_qualified_nulls_and_use_the_declared_scope_equality() {
+    let left = [
+        (Some(1), Some(4)),
+        (Some(2), Some(4)),
+        (None, Some(5)),
+        (None, Some(6)),
+        (Some(7), None),
+    ];
+    let right = [(Some(1), Some(4)), (None, Some(5)), (Some(7), None)];
+    for safe in [false, true] {
+        for eligibility in [
+            NaaEligibilityFixture::None,
+            NaaEligibilityFixture::True,
+            NaaEligibilityFixture::Unknown,
+        ] {
+            let plan = authored_member_plan(
+                &left,
+                &right,
+                &[(0, false)],
+                &[(1, safe)],
+                eligibility,
+                1,
+                JoinKind::LeftMark,
+            );
+            let expected = if matches!(eligibility, NaaEligibilityFixture::Unknown) {
+                [Some(false); 5]
+            } else {
+                [Some(true), Some(false), None, Some(false), Some(safe)]
+            };
+            assert_eq!(run_marks(&plan), expected);
+        }
+    }
+}
+
+#[test]
+fn both_member_joins_reduce_across_pair_pages_and_preserve_probe_occurrences() {
     let lhs = [
         (Some(1), Some(10)),
         (Some(2), Some(20)),
         (Some(3), None),
         (Some(1), Some(10)),
+        (None, Some(1)),
+        (None, Some(40)),
     ];
     let false_only = vec![(Some(1), Some(8)); 530];
-    let mut unknown_then_true = vec![(Some(1), None)];
+    let mut unknown_then_true = vec![(None, Some(25)), (Some(2), None)];
     unknown_then_true.extend_from_slice(&false_only);
     unknown_then_true.push((Some(1), Some(12)));
     for (rhs, expected) in [
-        (vec![], [Some(false); 4]),
-        (false_only, [Some(false), Some(false), None, Some(false)]),
-        (unknown_then_true, [Some(true), None, None, Some(true)]),
+        (vec![], [Some(false); 6]),
+        (
+            false_only,
+            [
+                Some(false),
+                Some(false),
+                Some(false),
+                Some(false),
+                None,
+                Some(false),
+            ],
+        ),
+        (
+            unknown_then_true,
+            [Some(true), None, Some(false), Some(true), None, Some(false)],
+        ),
     ] {
-        let spec = Spec::nested(JoinKind::LeftMark, true);
-        let mut packages = packages(&single_plan(spec, &lhs, &rhs));
-        let program = compile(packages.remove(&SINGLE).unwrap(), 1, true);
-        assert!(matches!(
-            join_kind(&program),
-            ProgramNodeKind::NestedLoopJoin {
-                join_type: NestedLoopJoinType::LeftMark,
-                ..
-            }
-        ));
-        let output = ResultSinkBuffer::new();
-        try_run(
-            &program,
-            result_sink(&program, SINGLE_FINST, &output),
-            ExchangeBindings::default(),
-            SINGLE_FINST,
-        )
-        .unwrap();
-        let actual = output
-            .take_chunks()
-            .iter()
-            .flat_map(|chunk| {
-                chunk.columns()[2]
-                    .as_any()
-                    .downcast_ref::<BooleanArray>()
-                    .unwrap()
-                    .iter()
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(actual, expected, "{} RHS physical rows", rhs.len());
+        for spec in [
+            Spec::nested(JoinKind::LeftMark, true),
+            Spec::hash(JoinKind::LeftMark, true),
+        ] {
+            assert_eq!(
+                run_marks(&single_plan(spec, &lhs, &rhs)),
+                expected,
+                "{spec:?}, {} RHS rows",
+                rhs.len()
+            );
+            let anti = Spec {
+                kind: JoinKind::NullAwareLeftAnti,
+                ..spec
+            };
+            assert_eq!(run_single(anti, &lhs, &rhs), oracle(anti, &lhs, &rhs));
+        }
     }
 }
 
 #[test]
-fn nested_loop_left_mark_preserves_a_late_required_error_after_true() {
-    let mut rhs = vec![(None, Some(0)); 530];
-    rhs.push((None, Some(1)));
-    let spec = Spec::nested(JoinKind::LeftMark, true);
+fn exists_ignores_unknown_qualification_and_always_returns_a_non_null_mark() {
+    let lhs = [(Some(1), Some(1)), (Some(2), None), (None, Some(4))];
+    let rhs = [(Some(1), None), (Some(1), Some(2))];
+    for spec in [
+        Spec::nested(JoinKind::LeftMark, true),
+        Spec::hash(JoinKind::LeftMark, true),
+    ] {
+        let exists = Spec {
+            exists: true,
+            ..spec
+        };
+        assert_eq!(
+            run_marks(&single_plan(exists, &lhs, &rhs)),
+            [Some(true), Some(false), Some(false)]
+        );
+        assert_eq!(run_marks(&single_plan(exists, &lhs, &[])), [Some(false); 3]);
+        let unfiltered = Spec {
+            residual: false,
+            ..exists
+        };
+        let expected = match spec.family {
+            Family::Hash { .. } => [Some(true), Some(false), Some(false)],
+            Family::NestLoop => [Some(true); 3],
+        };
+        assert_eq!(run_marks(&single_plan(unfiltered, &lhs, &rhs)), expected);
+    }
+}
+
+#[test]
+fn member_joins_preserve_a_late_required_error_after_true() {
+    for kind in [JoinKind::LeftMark, JoinKind::NullAwareLeftAnti] {
+        for spec in [Spec::nested(kind, true), Spec::hash(kind, true)] {
+            assert_late_required_member_error(spec);
+        }
+    }
+}
+
+fn assert_late_required_member_error(spec: Spec) {
+    let mut rhs = vec![(Some(1), Some(0)); 530];
+    rhs.push((Some(1), Some(1)));
     let plan = single_plan_with_predicate(
         spec,
-        &[(None, Some(10))],
+        &[(Some(1), Some(10))],
         &rhs,
         1,
         true,
@@ -3723,6 +3814,7 @@ fn hash_left_mark_preserves_probe_occurrences_and_reuses_null_aware_key_facts() 
                     distribution: JoinDistribution::Singleton,
                     build_side: JoinSide::Right,
                     condition: novarocks_physical_plan::HashJoinCondition::NullAwareEqual {
+                        member_relation: novarocks_scalar_types::KeyRelation::Identical,
                         value_equal_keys: Box::from([JoinKey {
                             left: probe,
                             right: build,

@@ -452,7 +452,7 @@ pub(crate) fn paged_fixture_rows(
         build_state::ProjectionDomains,
     };
     let work = work(owner, tracker, control);
-    let domains = ProjectionDomains::PayloadOnly;
+    let domains = ProjectionDomains::NestedLoop { member: None };
     let mut writer = InputRunWriter::new(
         &domains,
         B3RunId::from_input_slot(0, 1).unwrap(),
@@ -460,7 +460,7 @@ pub(crate) fn paged_fixture_rows(
         &work,
     )
     .unwrap();
-    writer.push_payload(source, &work).unwrap();
+    writer.push_payload(source, None, &work).unwrap();
     let receipt = writer.seal(&work).unwrap();
     let (inputs, _lease) = collect(vec![receipt], &work);
     BuildRows::from_inputs(inputs, &domains, &work).unwrap().0

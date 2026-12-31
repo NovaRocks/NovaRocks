@@ -29,7 +29,7 @@ use crate::{
     exec::{
         hash_table::key_index::{
             BulkMatch, BulkPresenceBatch, BulkProbeBatch, BulkWork, IndexPurpose, KeyInput,
-            NullPolicy, PreparedKeyBatch,
+            KeySpec, NullPolicy, PreparedKeyBatch,
         },
         pipeline::driver_step::StepWork,
     },
@@ -44,7 +44,7 @@ pub(crate) struct NaaCandidateStore {
     full: Arc<IndexedBuild>,
     values: Range<usize>,
     mode: NaaValueMode,
-    eligibility: bool,
+    pair_check: bool,
 }
 enum FullMatches {
     Presence(BulkPresenceBatch),
@@ -58,7 +58,7 @@ pub(crate) struct NaaProbePage {
     _storage: ValueTypeStorageLifetime,
 }
 pub(crate) enum NaaRowStart {
-    Decided { suppressed: bool },
+    Decided(Option<bool>),
     Candidates(NaaCandidates),
 }
 /// The two ranges are disjoint: exact non-NULL value rows, then ordinary-NULL
@@ -104,7 +104,8 @@ impl NaaCandidateStore {
                 "NAA requires its original published projections",
             ));
         };
-        let purpose = if eligibility {
+        let pair_check = eligibility || full.view.spec().confirm_member().is_some();
+        let purpose = if pair_check {
             IndexPurpose::KeyIds
         } else {
             IndexPurpose::PresenceOnly
@@ -112,8 +113,8 @@ impl NaaCandidateStore {
         if values.start >= values.end
             || values.end != full.view.spec().types().len()
             || full.view.purpose() != purpose
-            || (eligibility && full.groups.is_none())
-            || (eligibility && *value_mode != NaaValueMode::General)
+            || (pair_check && full.groups.is_none())
+            || (pair_check && *value_mode != NaaValueMode::General)
             || matches!(value_mode, NaaValueMode::SingleNullable { value } if *value >= values.len())
         {
             return Err(build_contract(
@@ -134,7 +135,7 @@ impl NaaCandidateStore {
             full: full.clone(),
             values,
             mode: *value_mode,
-            eligibility,
+            pair_check,
         })
     }
     pub(crate) fn full_spec(&self) -> &crate::exec::hash_table::key_index::KeySpec {
@@ -158,7 +159,7 @@ impl NaaCandidateStore {
             work.allocator.clone(),
             &checkpoint,
         )?;
-        let full = if self.eligibility {
+        let full = if self.pair_check {
             FullMatches::Rows(
                 self.full
                     .view
@@ -223,43 +224,6 @@ impl NaaCandidateStore {
             _storage: work.owner.storage_lifetime(),
         })
     }
-    /// One-key mark truth reuses the original presence lookup and NULL facts.
-    /// No candidate rows are scanned and no required predicate is skipped:
-    /// the frozen mark condition has no scopes or eligibility expression.
-    pub(crate) fn mark_truth(
-        &self,
-        probe: &NaaProbePage,
-        row: usize,
-    ) -> ExecutionResult<Option<bool>> {
-        if self.eligibility || self.group.is_some() || self.values.len() != 1 {
-            return Err(build_contract(
-                "mark truth requires one unscoped NULL-aware key",
-            ));
-        }
-        let FullMatches::Presence(present) = &probe.full else {
-            return Err(build_contract(
-                "mark truth requires its original presence index",
-            ));
-        };
-        let probe_null = *probe
-            .ordinary_nulls
-            .get(row)
-            .ok_or_else(|| build_contract("mark probe row is outside its admitted page"))?;
-        let exact = *present
-            .present()
-            .get(row)
-            .ok_or_else(|| build_contract("mark lookup row is outside its admitted page"))?
-            != 0;
-        Ok(if self.rows.len() == 0 {
-            Some(false)
-        } else if !probe_null && exact {
-            Some(true)
-        } else if probe_null || self.rows.ordinary_null_count()? != 0 {
-            None
-        } else {
-            Some(false)
-        })
-    }
     pub(crate) fn start(&self, probe: &NaaProbePage, row: usize) -> ExecutionResult<NaaRowStart> {
         let null = *probe
             .ordinary_nulls
@@ -269,13 +233,11 @@ impl NaaCandidateStore {
             FullMatches::Presence(present) => present.present()[row] != 0,
             FullMatches::Rows(matches) => matches!(matches.matches()[row], BulkMatch::Found(_)),
         };
-        if !self.eligibility && !null && exact_match {
-            return Ok(NaaRowStart::Decided { suppressed: true });
+        if !self.pair_check && !null && exact_match {
+            return Ok(NaaRowStart::Decided(Some(true)));
         }
         if self.mode == NaaValueMode::AllNonNull {
-            return Ok(NaaRowStart::Decided {
-                suppressed: exact_match,
-            });
+            return Ok(NaaRowStart::Decided(Some(exact_match)));
         }
         let (all, nulls) = match (&self.group, &probe.group) {
             (None, None) => (None, None),
@@ -297,7 +259,7 @@ impl NaaCandidateStore {
                     ),
                 ),
                 BulkMatch::Miss | BulkMatch::Unmatchable => {
-                    return Ok(NaaRowStart::Decided { suppressed: false });
+                    return Ok(NaaRowStart::Decided(Some(false)));
                 }
             },
             _ => {
@@ -312,13 +274,14 @@ impl NaaCandidateStore {
             None => self.rows.ordinary_null_count()?,
         };
         if matches!(self.mode, NaaValueMode::SingleNullable { .. }) {
-            return Ok(NaaRowStart::Decided {
-                suppressed: if null {
-                    physical_count != 0
-                } else {
-                    exact_match || null_count != 0
-                },
-            });
+            // A non-null exact hit returned above. A NULL probe needs
+            // evidence of a real row in this scope, even when it has no key.
+            let unknown = if null {
+                physical_count != 0
+            } else {
+                null_count != 0
+            };
+            return Ok(NaaRowStart::Decided((!unknown).then_some(false)));
         }
         let exact = if null {
             0..0
@@ -361,11 +324,29 @@ impl NaaCandidateStore {
         };
         Ok(NaaRowStart::Candidates(NaaCandidates { exact, remainder }))
     }
+    pub(super) fn members<'a>(&'a self, probe: &'a NaaProbePage) -> MemberPage<'a> {
+        MemberPage {
+            rows: &self.rows,
+            spec: self.full_spec(),
+            input: &probe.full_input,
+            values: self.values.clone(),
+        }
+    }
+}
+
+/// Hash and nested-loop joins compare the same retained values. Only the
+/// source of the candidate row numbers differs.
+pub(super) struct MemberPage<'a> {
+    pub(super) rows: &'a BuildRows,
+    pub(super) spec: &'a KeySpec,
+    pub(super) input: &'a KeyInput,
+    pub(super) values: Range<usize>,
+}
+impl MemberPage<'_> {
     /// Group only pair-selection metadata by physical page. Original K/V
     /// performs each batch comparison over the retained evaluated arrays.
     pub(crate) fn compare_pairs(
         &self,
-        probe: &NaaProbePage,
         probe_rows: &[usize],
         build_rows: &[BuildRowId],
         output: &mut [Option<bool>],
@@ -378,8 +359,8 @@ impl NaaCandidateStore {
         }
         let checkpoint = || work.control.checkpoint(0).map_err(Into::into);
         let left = PreparedKeyBatch::from_captured(
-            self.full_spec(),
-            &probe.full_input,
+            self.spec,
+            self.input,
             work.allocator.clone(),
             &checkpoint,
         )?;
@@ -420,7 +401,7 @@ impl NaaCandidateStore {
             right_rows.clear();
             compared.clear();
             for &position in &order[start..end] {
-                left_rows.push(probe.full_input.row(probe_rows[position])?);
+                left_rows.push(self.input.row(probe_rows[position])?);
                 right_rows.push(values.source_row(addresses[position].row_in_page())?);
                 compared.push(None);
             }

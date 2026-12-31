@@ -16,7 +16,7 @@
 // under the License.
 
 //! One installed E input. A hash input evaluates its original roots once per
-//! page and captures in the shared original domains. NL appends payload only.
+//! page and captures in the shared original domains. NL stores member values without an index.
 //! Both seal their own physical pages on real input EOS.
 //! No index/CSR construction runs on this input's finish continuation.
 
@@ -538,10 +538,40 @@ impl SinkKernel for JoinInputSinkOperator {
                         &work,
                     )?);
                 }
+                let member = if let super::super::build_state::ProjectionDomains::NestedLoop {
+                    member: Some(spec),
+                } = &frame.domains
+                {
+                    let ProgramNodeKind::NestedLoopJoin {
+                        member: Some(member),
+                        ..
+                    } = self.declaration.program.graph().nodes()[self.declaration.node().index()]
+                        .kind()
+                    else {
+                        return Err(build_contract("nested-loop member has no build expression"));
+                    };
+                    instances(
+                        &mut self.values,
+                        &self.declaration.program,
+                        &[member.build],
+                        &self.control,
+                    )?;
+                    let instance = &mut self.values.as_mut().expect("build member instance")[0];
+                    let value = evaluate_rows(
+                        instance,
+                        member.build,
+                        &chunk_evaluation_batch(&chunk, &self.control),
+                        novarocks_functions::Selection::all(chunk.len()),
+                        &self.control,
+                    )?;
+                    Some((spec, value))
+                } else {
+                    None
+                };
                 self.writer
                     .as_mut()
                     .expect("actual payload E writer")
-                    .push_payload(&chunk, &work)?;
+                    .push_payload(&chunk, member, &work)?;
                 return Ok(());
             }
             let plan = self.declaration.hash_plan()?;

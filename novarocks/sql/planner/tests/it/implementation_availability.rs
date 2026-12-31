@@ -192,26 +192,20 @@ fn distinct_admission_follows_the_value_type_not_its_expression() {
 }
 
 #[test]
-fn row_min_is_rejected_by_the_exact_selected_profile_during_analysis() {
-    use novarocks_sql::{
-        analyze_error::AnalyzeErrorKind,
-        compiler::{SqlCompileError, SqlCompileProgressError},
-    };
-    use novarocks_sql_testkit::try_sql_source_with_declared_fields_in;
-
+fn row_min_publishes_a_nullable_row_with_the_original_field_type() {
     let fields = [Field::new("k", DataType::Int64, false)];
-    let error = try_sql_source_with_declared_fields_in(
+    let compiled = novarocks_sql_testkit::sql_source_with_declared_fields_in(
         installed![Collection, Aggregate],
         "SELECT min(ROW(k)) FROM t",
         &fields,
-    )
-    .unwrap_err();
-    let SqlCompileProgressError::Compile(SqlCompileError::Analyze(error)) = error else {
-        panic!("expected a typed exact ROW MIN refusal in FE: {error:?}");
+    );
+    let result = &compiled.plan().result_port().unwrap().fields[0].ty;
+    assert!(result.nullable());
+    let DataType::Struct(fields) = result.data_type() else {
+        panic!("expected a ROW")
     };
-    assert_eq!(error.kind(), AnalyzeErrorKind::UnavailableImplementation);
-    assert!(error.message().contains("builtin.aggregate/min"), "{error}");
-    assert!(error.span().is_some());
+    assert_eq!(fields.len(), 1);
+    assert_eq!(fields[0].data_type(), &DataType::Int64);
 }
 
 #[test]

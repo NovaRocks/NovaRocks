@@ -27,9 +27,10 @@ pub enum JoinKind {
     LeftAnti,
     RightAnti,
     NullAwareLeftAnti,
-    /// Preserves each probe row and produces its SQL three-valued mark.
+    /// Preserves each probe row and adds its membership or existence result.
     LeftMark {
         mark: crate::column_id::ColumnId,
+        nullable: bool,
     },
 }
 
@@ -220,7 +221,7 @@ impl BooleanOp {
 
 impl JoinKind {
     pub(crate) fn mark_output(self) -> Option<crate::common::OutputColumn> {
-        let Self::LeftMark { mark } = self else {
+        let Self::LeftMark { mark, nullable } = self else {
             return None;
         };
         Some(crate::common::OutputColumn {
@@ -228,7 +229,7 @@ impl JoinKind {
             name: format!("__in_mark_{}", mark.0),
             value_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Boolean,
-                true,
+                nullable,
             ),
             is_internal: true,
         })

@@ -275,12 +275,13 @@ fn ordinary_hash_join_keys_keep_each_side_and_residual_truth_scope() {
     );
 }
 #[test]
-fn naa_value_keys_scope_keys_and_eligibility_keep_separate_order_and_value_demand() {
+fn membership_and_scope_use_values_but_eligibility_only_needs_truth() {
     use EvaluationDemand::*;
     use RootScope::*;
     check(
         hash(
             HashJoinCondition::NullAwareEqual {
+                member_relation: novarocks_scalar_types::KeyRelation::Equal,
                 value_equal_keys: Box::new([JoinKey {
                     left: r(9),
                     right: r(2),
@@ -303,34 +304,52 @@ fn naa_value_keys_scope_keys_and_eligibility_keep_separate_order_and_value_deman
             (2, Value, Port(1)),
             (7, Value, Port(0)),
             (3, Value, Port(1)),
-            (5, Value, AllPorts),
+            (5, TruthOnly, AllPorts),
         ],
     );
 }
 #[test]
-fn nested_loop_predicate_keeps_original_join_kind_demand_and_optional_absence() {
+fn nested_loop_members_read_separate_ports_and_eligibility_reads_both() {
     use EvaluationDemand::*;
     use RootScope::*;
-    for (kind, demand) in [
-        (JoinKind::Inner, TruthOnly),
-        (JoinKind::LeftOuter, TruthOnly),
-        (JoinKind::NullAwareLeftAnti, Value),
-        (JoinKind::LeftMark, Value),
-    ] {
+    for kind in [JoinKind::LeftMark, JoinKind::NullAwareLeftAnti] {
         check(
             NodeKind::NestLoopJoin {
+                member: Some(crate::NestLoopMember {
+                    probe: r(7),
+                    build: r(2),
+                    member_relation: novarocks_scalar_types::KeyRelation::Identical,
+                }),
                 kind,
                 distribution: NestLoopJoinDistribution::Singleton,
                 predicate: Some(r(3)),
                 null_extended: Box::default(),
             },
             2,
-            &[(3, demand, AllPorts)],
+            &[
+                (7, Value, Port(0)),
+                (2, Value, Port(1)),
+                (3, TruthOnly, AllPorts),
+            ],
+        );
+    }
+    for kind in [JoinKind::Inner, JoinKind::LeftOuter, JoinKind::LeftMark] {
+        check(
+            NodeKind::NestLoopJoin {
+                member: None,
+                kind,
+                distribution: NestLoopJoinDistribution::Singleton,
+                predicate: Some(r(3)),
+                null_extended: Box::default(),
+            },
+            2,
+            &[(3, TruthOnly, AllPorts)],
         );
     }
     check(
         NodeKind::NestLoopJoin {
-            kind: JoinKind::Inner,
+            member: None,
+            kind: JoinKind::LeftMark,
             distribution: NestLoopJoinDistribution::Singleton,
             predicate: None,
             null_extended: Box::default(),

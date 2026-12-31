@@ -157,6 +157,7 @@ fn json_in_subquery_authors_a_null_aware_hash_mark_with_canonical_keys() {
                 assert!(mark.ty.nullable());
                 assert_eq!(mark.ty.data_type(), &arrow::datatypes::DataType::Boolean);
                 let novarocks_physical_plan::HashJoinCondition::NullAwareEqual {
+                    member_relation: novarocks_scalar_types::KeyRelation::Identical,
                     value_equal_keys,
                     scope_keys,
                     eligibility,

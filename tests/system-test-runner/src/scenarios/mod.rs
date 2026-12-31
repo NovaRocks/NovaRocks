@@ -14,6 +14,7 @@ mod connector;
 mod connector_mysql_actors;
 mod control_rpc_progress;
 mod coordinator_lifecycle;
+mod correlated_membership;
 mod declarations;
 mod direct_execution_controls;
 mod distributed_writer;
@@ -43,6 +44,7 @@ mod iceberg_progressive_discovery;
 mod iceberg_range_reads;
 #[cfg(unix)]
 mod independent_root_target;
+mod join_observation;
 mod json_membership;
 mod listing;
 mod listing_real_rest;
@@ -148,6 +150,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.extend(query_lifecycle::scenarios());
     scenarios.push(Box::<write_after_worker_exit::WriteAfterWorkerExit>::default());
     scenarios.extend(json_membership::scenarios());
+    scenarios.push(Box::<correlated_membership::CorrelatedMembership>::default());
     scenarios.extend(query_concurrency::scenarios());
     scenarios.push(Box::<global_order::GlobalOrder>::default());
     scenarios.push(Box::<ordered_memory::OrderedMemory>::default());

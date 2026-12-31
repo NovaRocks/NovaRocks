@@ -30,7 +30,7 @@ use crate::{
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
 use arrow::{array::ArrayRef, datatypes::DataType};
-use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{FunctionValueType, KeyRelation, ValueTypeStorageLifetime};
 use novarocks_value_arrays::{
     ByteLayout, ValueViolation,
     batch::{OwnedPreparedBytes, PreparedBytes},
@@ -142,7 +142,17 @@ impl ComplexKeyMode {
     }
 }
 
+#[derive(Clone, Copy)]
+enum KeyUse {
+    Ordinary,
+    Grouping,
+    Membership { start: usize, relation: KeyRelation },
+}
+
 struct SpecData {
+    /// When equality is narrower than identity, the hash lookup is only a
+    /// candidate search. Confirm the complete non-null member at the pair.
+    confirm_member: Option<usize>,
     types: Vec<FunctionValueType>,
     nulls: Vec<NullPolicy>,
     equalities: Vec<KeyEquality>,
@@ -171,7 +181,7 @@ impl KeySpec {
             types,
             nulls.len(),
             |i| KeyEquality::SqlGrouping(nulls[i]),
-            false,
+            KeyUse::Ordinary,
             owner,
             checkpoint,
         )
@@ -188,7 +198,7 @@ impl KeySpec {
             types,
             types.len(),
             |_| KeyEquality::SqlGrouping(NullPolicy::Equal),
-            true,
+            KeyUse::Grouping,
             owner,
             checkpoint,
         )
@@ -204,16 +214,38 @@ impl KeySpec {
             types,
             equalities.len(),
             |i| equalities[i],
-            false,
+            KeyUse::Ordinary,
             owner,
             checkpoint,
         )
     }
+    pub(crate) fn for_membership(
+        types: &[FunctionValueType],
+        equalities: &[KeyEquality],
+        start: usize,
+        relation: KeyRelation,
+        owner: &dyn InputConstructionOwner,
+        checkpoint: &dyn Fn() -> ExecutionResult<()>,
+    ) -> ExecutionResult<Self> {
+        Self::build(
+            types,
+            equalities.len(),
+            |i| equalities[i],
+            KeyUse::Membership { start, relation },
+            owner,
+            checkpoint,
+        )
+    }
+
+    pub(crate) fn confirm_member(&self) -> Option<usize> {
+        self.0.confirm_member
+    }
+
     fn build(
         types: &[FunctionValueType],
         count: usize,
         equality: impl Fn(usize) -> KeyEquality,
-        unordered_maps: bool,
+        usage: KeyUse,
         owner: &dyn InputConstructionOwner,
         checkpoint: &dyn Fn() -> ExecutionResult<()>,
     ) -> ExecutionResult<Self> {
@@ -225,6 +257,8 @@ impl KeySpec {
         let mut copied_nulls = vector(owner, count)?;
         let mut equalities = vector(owner, count)?;
         let mut complex_modes = vector(owner, count)?;
+        let grouping = matches!(usage, KeyUse::Grouping);
+        let mut confirm_member = None;
         let mut canonical = false;
         for (i, ty) in types.iter().enumerate() {
             checkpoint_at(i, checkpoint)?;
@@ -241,10 +275,24 @@ impl KeySpec {
             }
             copied_nulls.push(policy.null_policy());
             equalities.push(policy);
+            let member = matches!(usage, KeyUse::Membership { start, .. } if i >= start);
+            if let KeyUse::Membership {
+                start,
+                relation: KeyRelation::Equal,
+            } = usage
+                && start == i
+                && i + 1 == count
+                && policy.null_policy() == NullPolicy::Unmatchable
+                && (ty.value_type().child_count() > 0
+                    || matches!(ty.data_type(), DataType::Float32 | DataType::Float64)
+                    || ty.logical_type() == novarocks_scalar_types::ValueLogicalType::Number)
+            {
+                confirm_member = Some(i);
+            }
             let mode = ComplexKeyMode::from_declaration(
                 ty.value_type(),
-                unordered_maps,
-                unordered_maps || matches!(policy, KeyEquality::Variant(_)),
+                grouping || member,
+                grouping || matches!(policy, KeyEquality::Variant(_)),
                 checkpoint,
             )?;
             if matches!(policy, KeyEquality::Variant(_)) && mode != ComplexKeyMode::Variant {
@@ -271,7 +319,8 @@ impl KeySpec {
                 nulls: copied_nulls,
                 equalities,
                 complex_modes,
-                independent_variant_groups: unordered_maps,
+                independent_variant_groups: grouping,
+                confirm_member,
                 strategy,
                 _storage: owner.storage_lifetime(),
             },

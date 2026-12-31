@@ -366,6 +366,10 @@ mod tests {
                     &node.kind,
                     NodeKind::HashJoin {
                         kind: novarocks_physical_plan::JoinKind::LeftMark,
+                        condition: novarocks_physical_plan::HashJoinCondition::NullAwareEqual {
+                            member_relation: novarocks_scalar_types::KeyRelation::Identical,
+                            ..
+                        },
                         ..
                     }
                 )
@@ -882,6 +886,14 @@ mod tests {
         novarocks_physical_plan::FragmentId,
         novarocks_local_program::LocalProgram,
     > {
+        compiled_with_settings(sql, functions, SessionOptimizerSettings::default())
+    }
+
+    fn compiled_with_settings(
+        sql: &str,
+        functions: Arc<PureEngineFunctionCatalog>,
+        settings: SessionOptimizerSettings,
+    ) -> BTreeMap<FragmentId, novarocks_local_program::LocalProgram> {
         use novarocks_connector_api::PureConnectorProgramCatalog;
         use novarocks_local_compiler::{
             LocalCompileOptions, compile_fragment, validate_fragment_connectors,
@@ -891,7 +903,10 @@ mod tests {
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
         use std::num::NonZeroUsize;
 
-        let (_, packages) = frozen_packages(sql, functions.clone());
+        let (_, packages) = frozen_packages_with_request(
+            sql,
+            request_with_settings(sql, functions.clone(), settings),
+        );
         let control = SqlCompileControl::unbounded();
         let model = FragmentDecodeResourceModel::try_new(&control).expect("decode model");
         let connectors =
@@ -920,6 +935,60 @@ mod tests {
                 (*id, program)
             })
             .collect()
+    }
+
+    #[test]
+    fn independent_membership_keeps_identical_through_both_local_algorithms() {
+        use novarocks_local_program::{
+            JoinType, NestedLoopJoinType, ProgramJoinCondition, ProgramNodeKind,
+        };
+        use novarocks_scalar_types::KeyRelation;
+
+        let sql = "SELECT x IN (SELECT y FROM (VALUES DOUBLE 'NaN', CAST(NULL AS DOUBLE)) r(y)) \
+            FROM (VALUES DOUBLE 'NaN', DOUBLE '1') l(x)";
+        for hash in [true, false] {
+            let mut settings = SessionOptimizerSettings::default();
+            if !hash {
+                settings.disabled_rules.push("JoinToHashJoin".into());
+            }
+            let programs = compiled_with_settings(sql, installed(&[&Value]), settings);
+            let mut found = false;
+            for program in programs.values() {
+                for node in program.graph().nodes() {
+                    match node.kind() {
+                        ProgramNodeKind::Join {
+                            join_type: JoinType::LeftMark,
+                            condition:
+                                ProgramJoinCondition::NullAwareEqual {
+                                    member_relation,
+                                    value_equal_keys,
+                                    scope_keys,
+                                    eligibility,
+                                },
+                            ..
+                        } => {
+                            assert!(hash);
+                            assert_eq!(*member_relation, KeyRelation::Identical);
+                            assert_eq!(value_equal_keys.len(), 1);
+                            assert!(scope_keys.is_empty() && eligibility.is_none());
+                        }
+                        ProgramNodeKind::NestedLoopJoin {
+                            join_type: NestedLoopJoinType::LeftMark,
+                            member: Some(member),
+                            join_conjunct: None,
+                            ..
+                        } => {
+                            assert!(!hash);
+                            assert_eq!(member.member_relation, KeyRelation::Identical);
+                        }
+                        _ => continue,
+                    }
+                    assert!(!found);
+                    found = true;
+                }
+            }
+            assert!(found);
+        }
     }
 
     // The NULL-list refusal occurred after freezing, in the independent
@@ -1856,7 +1925,7 @@ mod tests {
     }
 
     #[test]
-    fn floating_membership_preserves_grouping_while_join_on_keeps_ieee_equality() {
+    fn floating_positive_filters_use_equality_and_anti_membership_preserves_identity() {
         use novarocks_physical_plan::JoinKind;
         use novarocks_scalar_types::JoinKeyMatch;
 
@@ -1865,7 +1934,7 @@ mod tests {
         let has_key = |sql: &str, kind, relation| {
             let (plan, encoded) = encode_with(
                 &format!("{source} {sql}"),
-                installed(&[&Value]),
+                installed(&[&Value, &Text]),
                 &compiled_carrier(),
             );
             encoded.unwrap_or_else(|error| panic!("{sql}: {error}"));
@@ -1893,7 +1962,7 @@ mod tests {
         has_key(
             "SELECT x FROM l WHERE x IN (SELECT y FROM r)",
             JoinKind::LeftSemi,
-            JoinKeyMatch::Grouping,
+            JoinKeyMatch::IeeeFloat,
         );
         has_key(
             "SELECT x FROM l WHERE x NOT IN (SELECT y FROM r)",

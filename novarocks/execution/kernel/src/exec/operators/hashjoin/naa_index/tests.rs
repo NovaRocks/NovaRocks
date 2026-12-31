@@ -125,6 +125,25 @@ fn build_in_runs(
         unreachable!()
     };
     *value_mode = mode;
+    let pages = runs
+        .iter()
+        .map(|rows| {
+            // Empty physical pages are real input, not missing receipts.
+            std::iter::once(arrays(&[], types.len()))
+                .chain(rows.chunks(37).map(|page| arrays(page, types.len())))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    (publish(domains, &pages, scope, types, work), group_columns)
+}
+
+fn publish(
+    domains: ProjectionDomains,
+    runs: &[Vec<Vec<ArrayRef>>],
+    scope: usize,
+    types: &[FunctionValueType],
+    work: &BulkWork<'_>,
+) -> Arc<FinalizedBuild> {
     let frame = JoinBuildFrame::new(
         domains,
         FinalizeOptions {
@@ -140,7 +159,7 @@ fn build_in_runs(
         work,
     )
     .unwrap();
-    for (slot, rows) in runs.iter().copied().enumerate() {
+    for (slot, rows) in runs.iter().enumerate() {
         let mut writer = InputRunWriter::new(
             &frame.domains,
             B3RunId::from_input_slot(slot, runs.len()).unwrap(),
@@ -148,30 +167,10 @@ fn build_in_runs(
             work,
         )
         .unwrap();
-        // Empty physical pages are real E input, rather than missing receipts.
-        let empty = arrays(&[], types.len());
-        writer
-            .push_evaluated(
-                &source(0),
-                EvaluatedJoinKeyPage::Naa {
-                    scope: EvaluatedKeyProjection {
-                        arrays: &empty[..scope],
-                        bindings: &types[..scope],
-                    },
-                    values: EvaluatedKeyProjection {
-                        arrays: &empty[scope..],
-                        bindings: &types[scope..],
-                    },
-                },
-                &mut ValueConversionContext::default(),
-                work,
-            )
-            .unwrap();
-        for page in rows.chunks(37) {
-            let columns = arrays(page, types.len());
+        for columns in rows {
             writer
                 .push_evaluated(
-                    &source(page.len()),
+                    &source(columns[0].len()),
                     EvaluatedJoinKeyPage::Naa {
                         scope: EvaluatedKeyProjection {
                             arrays: &columns[..scope],
@@ -210,17 +209,15 @@ fn build_in_runs(
         }
     }
     assert!(finished, "actual original K/CSR publication");
-    (
-        frame
-            .completion
-            .published()
-            .unwrap()
-            .unwrap()
-            .artifact
-            .clone(),
-        group_columns,
-    )
+    frame
+        .completion
+        .published()
+        .unwrap()
+        .unwrap()
+        .artifact
+        .clone()
 }
+
 fn capture(
     spec: &crate::exec::hash_table::key_index::KeySpec,
     columns: &[ArrayRef],
@@ -386,7 +383,7 @@ fn general_candidate_matrix_matches_independent_three_value_oracle_without_cross
                                 && eligible(b)
                         });
                         let actual = match store.start(&page, i).unwrap() {
-                            NaaRowStart::Decided { suppressed } => suppressed,
+                            NaaRowStart::Decided(value) => value != Some(false),
                             NaaRowStart::Candidates(cursor) => {
                                 let rows = candidates(&store, cursor, &work);
                                 assert_eq!(
@@ -399,8 +396,8 @@ fn general_candidate_matrix_matches_independent_three_value_oracle_without_cross
                                 assert!(rows.iter().all(|r| in_scope(&build_rows[r.index()])));
                                 let mut compared = vec![None; rows.len()];
                                 store
+                                    .members(&page)
                                     .compare_pairs(
-                                        &page,
                                         &vec![i; rows.len()],
                                         &rows,
                                         &mut compared,
@@ -484,7 +481,8 @@ fn nullable_probe_scans_complete_unscoped_domain_across_actual_k_partitions() {
         assert_eq!(rows.len(), build_rows.len());
         let mut compared = vec![None; rows.len()];
         store
-            .compare_pairs(&page, &vec![i; rows.len()], &rows, &mut compared, &work)
+            .members(&page)
+            .compare_pairs(&vec![i; rows.len()], &rows, &mut compared, &work)
             .unwrap();
         assert_eq!(compared.iter().any(|c| *c != Some(false)), i == 0);
         assert_eq!(
@@ -533,10 +531,10 @@ fn signed_linear_modes_use_membership_and_group_summaries_without_duplicate_scan
                 let expected = rows
                     .iter()
                     .any(|right| truth(left, right, &policies) != Some(false));
-                let NaaRowStart::Decided { suppressed } = store.start(&page, i).unwrap() else {
+                let NaaRowStart::Decided(value) = store.start(&page, i).unwrap() else {
                     panic!("linear mode must not create a duplicate-group cursor");
                 };
-                assert_eq!(suppressed, expected);
+                assert_eq!(value != Some(false), expected);
             }
         }
     }
@@ -653,7 +651,10 @@ fn single_key_mark_truth_preserves_true_unknown_false_and_empty_build() {
             } else {
                 Some(false)
             };
-            assert_eq!(store.mark_truth(&page, row).unwrap(), expected);
+            let NaaRowStart::Decided(value) = store.start(&page, row).unwrap() else {
+                panic!("unscoped membership should use a presence lookup");
+            };
+            assert_eq!(value, expected);
         }
     }
 }
@@ -699,10 +700,206 @@ fn retained_key_observation_disappears_when_original_writer_latches_failure() {
         )
         .unwrap();
     assert_eq!(writer.retained_key_rows(), Some(2));
-    assert!(writer.push_payload(&source(1), &work).is_err());
+    assert!(writer.push_payload(&source(1), None, &work).is_err());
     assert_eq!(
         writer.retained_key_rows(),
         None,
         "historical rows cannot witness destroyed pages"
     );
+}
+
+/// Exercise both the presence-only path and confirmation of equal hash keys
+/// through the original page capture. A nested unknown never blocks NOT IN.
+fn complete_member_truth(
+    probe: ArrayRef,
+    build: ArrayRef,
+    relation: novarocks_scalar_types::KeyRelation,
+) -> Option<bool> {
+    use crate::exec::hash_table::key_index::{BulkDomain, KeyEquality};
+    let (owner, tracker) = fixture();
+    let work = work(owner.as_ref(), &tracker, &Control);
+    let types = [FunctionValueType::new(probe.data_type().clone(), true)];
+    let spec = KeySpec::for_membership(
+        &types,
+        &[KeyEquality::SqlGrouping(NullPolicy::Unmatchable)],
+        0,
+        relation,
+        work.owner,
+        &|| Ok(()),
+    )
+    .unwrap();
+    let verify = spec.confirm_member().is_some();
+    let domains = ProjectionDomains::Naa {
+        full: BulkDomain::new(&spec, work.owner, work.control).unwrap(),
+        full_purpose: if verify {
+            IndexPurpose::KeyIds
+        } else {
+            IndexPurpose::PresenceOnly
+        },
+        value_mode: if verify {
+            NaaValueMode::General
+        } else {
+            NaaValueMode::SingleNullable { value: 0 }
+        },
+        group: None,
+        group_full_components: Vec::new(),
+        value_components: 0..1,
+        _storage: work.owner.storage_lifetime(),
+    };
+    let data = publish(domains, &[vec![vec![build]]], 0, &types, &work);
+    let store = NaaCandidateStore::new(&data, 0..1, false).unwrap();
+    let input = capture(&spec, &[probe], &types, &work);
+    let page = store.prepare_probe(input, None, &work).unwrap();
+    member_truth(&store, &page, 0, &work)
+}
+
+fn member_truth(
+    store: &NaaCandidateStore,
+    page: &NaaProbePage,
+    row: usize,
+    work: &BulkWork<'_>,
+) -> Option<bool> {
+    match store.start(page, row).unwrap() {
+        NaaRowStart::Decided(value) => value,
+        NaaRowStart::Candidates(cursor) => {
+            let rows = candidates(store, cursor, work);
+            let mut comparison = vec![None; rows.len()];
+            store
+                .members(page)
+                .compare_pairs(&vec![row; rows.len()], &rows, &mut comparison, work)
+                .unwrap();
+            if comparison.contains(&Some(true)) {
+                Some(true)
+            } else if comparison.contains(&None) {
+                None
+            } else {
+                Some(false)
+            }
+        }
+    }
+}
+
+#[test]
+fn member_identity_and_ordinary_equality_distinguish_nested_and_root_nulls_and_nan() {
+    use arrow::array::{Float64Array, StructArray};
+    use arrow::datatypes::Field;
+    use arrow_buffer::NullBuffer;
+    use novarocks_scalar_types::KeyRelation::{Equal, Identical};
+    let row = |valid: Vec<bool>| -> ArrayRef {
+        let n = valid.len();
+        Arc::new(
+            StructArray::try_new(
+                vec![
+                    Field::new("x", DataType::Int32, false),
+                    Field::new("y", DataType::Int32, true),
+                ]
+                .into(),
+                vec![
+                    Arc::new(Int32Array::from(vec![1; n])),
+                    Arc::new(Int32Array::from(vec![None; n])),
+                ],
+                Some(NullBuffer::from(valid)),
+            )
+            .unwrap(),
+        )
+    };
+    let nan = |with_null| -> ArrayRef {
+        let mut values = vec![Some(f64::NAN)];
+        if with_null {
+            values.push(None);
+        }
+        Arc::new(Float64Array::from(values))
+    };
+    for (one, with_null) in [
+        (row(vec![true]), row(vec![true, false])),
+        (nan(false), nan(true)),
+    ] {
+        assert_eq!(
+            complete_member_truth(one.clone(), one.clone(), Equal),
+            Some(false)
+        );
+        assert_eq!(
+            complete_member_truth(one.clone(), one.clone(), Identical),
+            Some(true)
+        );
+        assert_eq!(
+            complete_member_truth(one.clone(), with_null.clone(), Equal),
+            None
+        );
+        assert_eq!(complete_member_truth(one, with_null, Identical), Some(true));
+    }
+    let float = |f| Arc::new(Float64Array::from(vec![f])) as ArrayRef;
+    for relation in [Equal, Identical] {
+        assert_eq!(
+            complete_member_truth(float(0.0), float(-0.0), relation),
+            Some(true)
+        );
+    }
+}
+
+#[test]
+fn member_map_membership_ignores_entry_order() {
+    use arrow::array::{Int32Builder, MapBuilder};
+    use novarocks_scalar_types::KeyRelation::{Equal, Identical};
+    let map = |keys: [i32; 2]| -> ArrayRef {
+        let mut builder = MapBuilder::new(None, Int32Builder::new(), Int32Builder::new());
+        for k in keys {
+            builder.keys().append_value(k);
+            builder.values().append_value(k + 10);
+        }
+        builder.append(true).unwrap();
+        Arc::new(builder.finish())
+    };
+    for relation in [Equal, Identical] {
+        assert_eq!(
+            complete_member_truth(map([1, 2]), map([2, 1]), relation),
+            Some(true)
+        );
+        assert_eq!(
+            complete_member_truth(map([1, 2]), map([3, 1]), relation),
+            Some(false)
+        );
+    }
+}
+
+#[test]
+fn membership_keeps_both_scope_keys_and_their_own_null_policies() {
+    let right = [
+        vec![Some(1), None, Some(8)],
+        vec![Some(1), Some(3), None],
+        vec![Some(2), None, None],
+        vec![None, Some(3), Some(8)],
+    ];
+    let left = [
+        vec![Some(1), None, Some(8)],
+        vec![Some(1), None, Some(9)],
+        vec![Some(1), Some(3), Some(8)],
+        vec![None, Some(3), Some(8)],
+        vec![Some(2), None, None],
+        vec![Some(2), Some(3), None],
+    ];
+    let expected = [
+        Some(true),
+        Some(false),
+        None,
+        Some(false),
+        None,
+        Some(false),
+    ];
+    let types = vec![FunctionValueType::new(DataType::Int32, true); 3];
+    let policies = [
+        NullPolicy::Unmatchable,
+        NullPolicy::Equal,
+        NullPolicy::Unmatchable,
+    ];
+    for eligibility in [false, true] {
+        let (owner, tracker) = fixture();
+        let work = work(owner.as_ref(), &tracker, &Control);
+        let (data, group) = build(&right, 2, &types, &policies, eligibility, true, &work);
+        let store = NaaCandidateStore::new(&data, 2..3, eligibility).unwrap();
+        let page = probe(&store, &left, &types, &group, &work);
+        for (row, value) in expected.into_iter().enumerate() {
+            assert_eq!(member_truth(&store, &page, row, &work), value);
+        }
+    }
 }

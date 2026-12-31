@@ -42,7 +42,7 @@ fn inspect_with_reader(
     let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
     let catalog = captured(&query, filters, masks, also_protect_reader, None)?;
     let (query, _, mut factory) = analyze(
-        sql_catalog![Identity, Value, Aggregate, Numeric, Collection],
+        sql_catalog![Identity, Value, Aggregate, Numeric, Collection, Window],
         &query,
         catalog.provider(),
         "db",
@@ -138,7 +138,7 @@ fn mv_policy_tracks_hidden_file_uses_on_the_bound_raw_input() {
             catalog.provider(),
             "db",
             CheckSubject::Statement,
-            sql_catalog![Identity, Value, Aggregate, Numeric, Collection],
+            sql_catalog![Identity, Value, Aggregate, Numeric, Collection, Window],
             crate::constant::test_constant_policy(),
             &SqlCompileControl::unbounded(),
         )
@@ -384,7 +384,7 @@ fn distributed_display_requires_independent_bound_reader_predicates() {
         let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
         let catalog = captured(&query, &["k1 = 5"], &[], true, None).unwrap();
         let (_, _, mut factory) = analyze(
-            sql_catalog![Identity, Value, Aggregate, Numeric, Collection],
+            sql_catalog![Identity, Value, Aggregate, Numeric, Collection, Window],
             &query,
             catalog.provider(),
             "db",
@@ -415,7 +415,7 @@ fn references_include_other_tables_of_a_policy_but_none_of_its_functions() {
     )
     .unwrap();
     let (_, _, factory) = analyze(
-        sql_catalog![Identity, Value, Aggregate, Numeric, Collection],
+        sql_catalog![Identity, Value, Aggregate, Numeric, Collection, Window],
         &query,
         catalog.provider(),
         "db",

@@ -474,6 +474,7 @@ fn expression(
         ExprKind::SubqueryPlaceholder { id, kind, .. } => {
             // This is an intermediate source address, not an expression key.
             out.append(match kind {
+                query_ir::SubqueryKind::Quantified { .. } => "QUANTIFIED SUBQUERY ",
                 query_ir::SubqueryKind::Scalar => "SCALAR SUBQUERY ",
                 query_ir::SubqueryKind::Exists { negated: false } => "EXISTS SUBQUERY ",
                 query_ir::SubqueryKind::Exists { negated: true } => "NOT EXISTS SUBQUERY ",

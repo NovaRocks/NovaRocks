@@ -517,3 +517,58 @@ fn with_invalid_container_marker(field: Field, has_marker: bool) -> Field {
         field
     }
 }
+
+#[test]
+fn membership_unifies_rows_by_position_even_under_arrays_and_maps() {
+    use novarocks_scalar_types::{
+        FunctionValueType, JoinKeyMatch, PartitionHashAlgorithm, ValueTypeStorageLifetime,
+        trino_common_type_with_construction,
+    };
+    let domain = |first, second, names: [&str; 2]| {
+        let row = DataType::Struct(
+            vec![
+                Field::new(names[0], first, false),
+                Field::new(names[1], second, true),
+            ]
+            .into(),
+        );
+        FunctionValueType::new(
+            map(
+                Field::new("key", DataType::Int64, false),
+                Field::new("value", list(Field::new("item", row, true)), true),
+                false,
+                false,
+            ),
+            false,
+        )
+    };
+    let common = |left: &FunctionValueType, right: &FunctionValueType| {
+        trino_common_type_with_construction::<std::convert::Infallible>(
+            left,
+            right,
+            ValueTypeStorageLifetime::pure(),
+            None,
+        )
+        .unwrap()
+    };
+    let left = domain(DataType::Int32, DataType::Null, ["x", "y"]);
+    let right = domain(DataType::Int64, DataType::Boolean, ["y", "x"]);
+    let result = common(&left, &right).unwrap();
+    let children = fields(item(map_fields(result.data_type())[1].data_type()).data_type());
+    assert_eq!(children[0].data_type(), &DataType::Int64);
+    assert_eq!(children[1].data_type(), &DataType::Boolean);
+    assert!(children[1].is_nullable());
+    assert!(JoinKeyMatch::Grouping.supports_hash_mark(&result));
+    assert_eq!(
+        PartitionHashAlgorithm::for_grouping_value_types([&result]),
+        PartitionHashAlgorithm::ExchangeV2
+    );
+    assert_eq!(common(&result, &result).unwrap(), result);
+    assert!(
+        common(
+            &left,
+            &domain(DataType::Boolean, DataType::Int64, ["y", "x"])
+        )
+        .is_none()
+    );
+}

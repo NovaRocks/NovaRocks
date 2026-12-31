@@ -26,13 +26,6 @@ pub enum SqlTopNType {
     DenseRank,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ApplyKind {
-    Scalar,
-    Exists { negated: bool },
-    In { negated: bool },
-}
-
 #[cfg(test)]
 mod tests {
     use super::SqlTopNType;

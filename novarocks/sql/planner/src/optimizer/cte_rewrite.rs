@@ -314,11 +314,6 @@ fn opt_expr_output_columns(
         Operator::LogicalCTEAnchor(_) => opt_expr_output_columns(expr.child(1), scalars, work),
         Operator::LogicalCTEProduce(node) => clone_columns(&node.output_columns, work),
         Operator::LogicalCTEConsume(node) => clone_columns(&node.output_columns, work),
-        Operator::LogicalApply(node) => {
-            let mut columns = opt_expr_output_columns(expr.left(), scalars, work)?;
-            columns.push(work.opaque(|| node.output_column.clone())?);
-            Ok(columns)
-        }
         Operator::LogicalImvDelta(_) | Operator::LogicalImvVersion(_) => {
             Err(SqlCompileError::Compilation(
                 "imv marker leaked into non-IMV planner output adaptation".to_string(),

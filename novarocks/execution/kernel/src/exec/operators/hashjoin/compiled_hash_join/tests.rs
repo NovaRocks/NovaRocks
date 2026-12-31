@@ -743,6 +743,7 @@ fn right_outer_program(finalizers: usize) -> Arc<LocalProgram> {
             output.into_boxed_slice(),
             distribution,
             NodeKind::NestLoopJoin {
+                member: None,
                 kind: JoinKind::RightOuter,
                 distribution: NestLoopJoinDistribution::Singleton,
                 predicate: None,

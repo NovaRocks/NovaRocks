@@ -146,6 +146,19 @@ SELECT * FROM (VALUES 1) t(x) CROSS JOIN UNNEST(ARRAY[x,2]) AS u(k) ORDER BY k;
 
 依次得到 (1,NULL)、(2,2)、(NULL,3)，单列 1、2，以及 (1,1)、(1,2)。[UNNEST](../functions/collections.md#按位置展开和保留空订单) 可直接接收数组表达式。单独执行 `SELECT x FROM UNNEST(ARRAY[1,2]) AS u(x) ORDER BY x` 得到 1 和 2。引用左表时把展开写在 JOIN 右侧。
 
+### 在 ON 中使用子查询
+
+内连接可以在候选行对上检查子查询。外连接中的每个子查询连同它的比较值只能依赖一侧输入，不同条件可以各读一侧。
+
+```sql
+SELECT x, y
+FROM (VALUES 1,2) t(x) LEFT JOIN (VALUES 1,2) u(y)
+ON x IN (VALUES 1,1) AND y IN (VALUES 2)
+ORDER BY x;
+```
+
+结果为 (1,2) 和 (2,NULL)。候选中的两个 1 只决定一次命中，未命中时左行仍保留。如果把 ON 改成 `x+y IN (VALUES 2)`，单个成员判断需要两侧输入，返回 `NOT_SUPPORTED`。JSON 成员判断仍限于支持的投影和过滤位置。
+
 ### LATERAL 子查询
 
 `LATERAL (子查询)` 能读取 FROM 中排在它前面的关系，每个左行各得到自己的一组右行。

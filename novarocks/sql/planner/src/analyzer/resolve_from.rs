@@ -155,7 +155,7 @@ impl<'a> super::AnalyzerContext<'a> {
         let (right_rel, right_scope) = self.analyze_from_with_outer(&join.right, siblings)?;
         let (mut join_kind, constraint) = parse_join_operator(join.kind, join.criteria.as_ref());
         let lateral = lateral_query(&join.right)
-            .map(|query| self.bind_lateral(query.span))
+            .map(|query| self.bind_decorrelation(query.span, &current_scope, &[]))
             .transpose()?;
         if super::json_table::occurrence(&join.right).is_some() {
             join_kind = self.check_json_table_join(join, &right_rel, &current_scope)?;
@@ -164,7 +164,8 @@ impl<'a> super::AnalyzerContext<'a> {
         }
 
         let mut using = Vec::new();
-        let condition = match constraint {
+        let first = self.collected_subqueries.borrow().len();
+        let mut condition = match constraint {
             Some(ast::JoinCriteria::On(on)) => {
                 // Build a merged scope for analyzing the ON condition
                 let mut merged = self.new_scope();
@@ -308,6 +309,16 @@ impl<'a> super::AnalyzerContext<'a> {
             None => None,
         };
 
+        let subqueries = self.bind_occurrences(first, condition.iter_mut())?;
+        if let Some(item) = subqueries
+            .iter()
+            .find(|s| super::subquery::is_json_member(s))
+        {
+            return Err(AnalyzeError::unsupported_query_shape(
+                "JSON IN subquery is not supported in JOIN ON",
+                item.origin,
+            ));
+        }
         if matches!(join_kind, JoinKind::Inner)
             && let Some(predicate) = &condition
         {
@@ -318,6 +329,7 @@ impl<'a> super::AnalyzerContext<'a> {
         }
         let current_scope = AnalyzerScope::join(current_scope, right_scope, join_kind, &using);
         let current_rel = Relation::Join(novarocks_sql_parser::ast::AstBox::new(JoinRelation {
+            subqueries: subqueries.into(),
             naa_author: None,
             left: current_rel,
             right: right_rel,
@@ -330,7 +342,79 @@ impl<'a> super::AnalyzerContext<'a> {
         Ok((current_rel, current_scope))
     }
 
-    fn bind_lateral(&self, span: novarocks_sql_parser::Span) -> Result<Lateral, AnalyzeError> {
+    /// Internal calls used by both expression subqueries and LATERAL.
+    /// Only a scalar request can need an assertion over its right outputs.
+    pub(super) fn bind_decorrelation(
+        &self,
+        span: novarocks_sql_parser::Span,
+        left: &AnalyzerScope,
+        scalar_columns: &[OutputColumn],
+    ) -> Result<Lateral, AnalyzeError> {
+        use novarocks_functions::FunctionArgument;
+        use novarocks_scalar_types::FunctionValueType;
+
+        let finalizer = self.binding_finalizer();
+        let mut any_value = std::collections::HashMap::new();
+        let fixed = left
+            .iter_columns()
+            .map(|(_, _, _, ty, _)| ty)
+            .filter(|ty| !Lateral::can_group(ty));
+        for ty in fixed.chain(scalar_columns.iter().map(|field| &field.value_type)) {
+            // A right output can be null-extended before the per-row count.
+            for ty in [
+                ty.clone(),
+                ty.with_nullable(true).expect("valid nullable root"),
+            ] {
+                if any_value.contains_key(&ty) {
+                    continue;
+                }
+                let selected = self
+                    .function_catalog
+                    .resolve_aggregate_binding_trusted(
+                        "any_value",
+                        1,
+                        &[FunctionArgument::Value {
+                            value_type: ty.clone(),
+                            constant: None,
+                        }],
+                        self.control,
+                    )
+                    .map_err(AnalyzeError::function_binding)?;
+                any_value.insert(ty, finalizer.finish(selected, "any_value", span)?);
+            }
+        }
+        let scalar = if scalar_columns.is_empty() {
+            None
+        } else {
+            let selected = crate::functions::resolve_sql_aggregate_binding(
+                self.function_catalog,
+                "count",
+                &[TypedExpr {
+                    kind: ExprKind::Literal(LiteralValue::Int(1)),
+                    value_type: FunctionValueType::new(DataType::Int64, false),
+                }],
+                &[],
+                true,
+                self.constant_policy,
+                self.control,
+            )
+            .map_err(AnalyzeError::function_binding)?;
+            let count = finalizer.finish(selected, "count", span)?;
+            let selected = crate::functions::bind_assertion(
+                self.function_catalog,
+                crate::functions::ASSERT_SCALAR_SUBQUERY_ID,
+                &[FunctionArgument::Value {
+                    value_type: FunctionValueType::new(DataType::Boolean, false),
+                    constant: None,
+                }],
+                self.control,
+            )
+            .map_err(AnalyzeError::function_binding)?;
+            Some(ScalarCardinality {
+                count,
+                assertion: finalizer.finish(selected, "assert_scalar_subquery", span)?,
+            })
+        };
         // The key only separates rows, so the definition of a view that uses
         // LATERAL does not become volatile. This binding records no effects.
         let key = super::expression_typing::type_scalar_call_with_catalog(
@@ -371,6 +455,8 @@ impl<'a> super::AnalyzerContext<'a> {
             span,
         )?;
         Ok(Lateral {
+            any_value,
+            scalar,
             row_number: window("row_number")?,
             rank: window("rank")?,
             at_most: at_most.binding,
@@ -1280,12 +1366,12 @@ impl<'a> super::AnalyzerContext<'a> {
                 &empty
             }
         };
-        let mut input_applies = Vec::new();
+        let mut input_subqueries = Vec::new();
 
         let mut args = Vec::with_capacity(expressions.len());
         for (idx, expr) in expressions.iter().enumerate() {
             self.check_control()?;
-            let typed = self.bind_unnest_argument(expr, input_scope, &mut input_applies)?;
+            let typed = self.bind_unnest_argument(expr, input_scope, &mut input_subqueries)?;
             if !matches!(
                 &typed.value_type.data_type(),
                 DataType::List(_) | DataType::Map(_, _)
@@ -1374,7 +1460,7 @@ impl<'a> super::AnalyzerContext<'a> {
         }
         Ok((
             Relation::Unnest(UnnestRelation {
-                input_applies: input_applies.into(),
+                input_subqueries: input_subqueries.into(),
                 ordinality,
                 args,
                 binding,

@@ -1,12 +1,12 @@
 -- query 1
 -- types	boolean	boolean
-unknown_mark	false_mark
-NULL	false
+nested_mark	false_mark
+false	false
 
 -- query 2
 -- types	boolean	boolean
-unknown_mark	true_mark
-NULL	true
+nested_mark	true_mark
+true	true
 
 -- query 3
 -- types	boolean	boolean
@@ -19,7 +19,7 @@ id	mark
 1	true
 2	true
 3	false
-4	NULL
+4	true
 
 -- query 7
 -- types	integer

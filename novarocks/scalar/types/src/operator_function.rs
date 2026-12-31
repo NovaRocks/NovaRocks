@@ -36,7 +36,6 @@ pub enum OperatorFunction {
     Divide,
     Modulo,
     Equal,
-    SubqueryFloatEqual,
     NotEqual,
     LessThan,
     LessThanOrEqual,
@@ -47,7 +46,7 @@ pub enum OperatorFunction {
 }
 
 impl OperatorFunction {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 19] = [
         Self::Negation,
         Self::BooleanNot,
         Self::Like,
@@ -58,7 +57,6 @@ impl OperatorFunction {
         Self::Divide,
         Self::Modulo,
         Self::Equal,
-        Self::SubqueryFloatEqual,
         Self::NotEqual,
         Self::LessThan,
         Self::LessThanOrEqual,
@@ -84,7 +82,6 @@ impl OperatorFunction {
             Self::Divide => "__operator_divide",
             Self::Modulo => "__operator_modulo",
             Self::Equal => "__operator_equal",
-            Self::SubqueryFloatEqual => "__subquery_float_equal",
             Self::NotEqual => "__operator_not_equal",
             Self::LessThan => "__operator_less_than",
             Self::LessThanOrEqual => "__operator_less_than_or_equal",
@@ -109,7 +106,6 @@ impl OperatorFunction {
             Self::Divide => "builtin.scalar/__operator_divide/v1",
             Self::Modulo => "builtin.scalar/__operator_modulo/v1",
             Self::Equal => "builtin.scalar/__operator_equal/v1",
-            Self::SubqueryFloatEqual => "builtin.scalar/__subquery_float_equal/v1",
             Self::NotEqual => "builtin.scalar/__operator_not_equal/v1",
             Self::LessThan => "builtin.scalar/__operator_less_than/v1",
             Self::LessThanOrEqual => "builtin.scalar/__operator_less_than_or_equal/v1",
@@ -127,7 +123,6 @@ pub enum ComparisonDomain {
     Equality,
     Identity,
     Ordering,
-    FloatEquality,
 }
 
 impl ComparisonDomain {
@@ -146,7 +141,6 @@ impl ComparisonDomain {
             Self::Equality => pair!("comparable<T>"),
             Self::Identity => pair!("identical<T>"),
             Self::Ordering => pair!("orderable<T>"),
-            Self::FloatEquality => pair!("floating<T>"),
         }
     }
 
@@ -168,7 +162,6 @@ impl OperatorFunction {
             | Self::LessThanOrEqual
             | Self::GreaterThan
             | Self::GreaterThanOrEqual => ComparisonDomain::Ordering,
-            Self::SubqueryFloatEqual => ComparisonDomain::FloatEquality,
             _ => return None,
         })
     }
@@ -185,8 +178,8 @@ impl OperatorFunction {
         let operator = Self::from_function_id(function)?;
         let domain = operator.comparison_domain()?;
         let [
-            FunctionArgumentType::Value(left),
-            FunctionArgumentType::Value(right),
+            FunctionArgumentType::Value(_),
+            FunctionArgumentType::Value(_),
         ] = arguments
         else {
             return None;
@@ -197,11 +190,6 @@ impl OperatorFunction {
                 ValueKind::Scalar(DataType::Boolean)
             )
             || (operator.is_null_safe_comparison() && result.nullable())
-            || (domain == ComparisonDomain::FloatEquality
-                && (!matches!(
-                    left.value_type().kind(),
-                    ValueKind::Scalar(DataType::Float32 | DataType::Float64)
-                ) || left.data_type() != right.data_type()))
         {
             return None;
         }
@@ -268,7 +256,7 @@ impl OperatorFunction {
             Self::Multiply => "*",
             Self::Divide => "/",
             Self::Modulo => "%",
-            Self::Equal | Self::SubqueryFloatEqual => "=",
+            Self::Equal => "=",
             Self::NotEqual => "<>",
             Self::LessThan => "<",
             Self::LessThanOrEqual => "<=",
@@ -299,7 +287,7 @@ mod tests {
     fn comparison_readers_require_the_original_declaration_and_operand_shape() {
         use super::*;
         use FunctionArgumentType::Value;
-        use OperatorFunction::{Equal, Identical, SubqueryFloatEqual};
+        use OperatorFunction::{Equal, Identical};
         let argument = Value(FunctionValueType::new(DataType::Float64, true));
         let pair = [argument.clone(), argument.clone()];
         let nullable = FunctionValueType::new(DataType::Boolean, true);
@@ -318,11 +306,7 @@ mod tests {
             )
         };
         let scalar = FunctionKind::Scalar;
-        for (op, result) in [
-            (Equal, &nullable),
-            (Identical, &required),
-            (SubqueryFloatEqual, &nullable),
-        ] {
+        for (op, result) in [(Equal, &nullable), (Identical, &required)] {
             assert_eq!(recognize(op, scalar, op, &pair, result), Some(op));
             assert_eq!(
                 recognize(op, FunctionKind::Aggregate, op, &pair, result),
@@ -339,7 +323,7 @@ mod tests {
                 ),
                 None
             );
-            for other in [Equal, Identical, SubqueryFloatEqual] {
+            for other in [Equal, Identical] {
                 if op != other {
                     assert_eq!(recognize(op, scalar, other, &pair, result), None);
                 }
@@ -347,20 +331,6 @@ mod tests {
         }
         assert_eq!(
             recognize(Identical, scalar, Identical, &pair, &nullable),
-            None
-        );
-        let mixed = [
-            argument,
-            Value(FunctionValueType::new(DataType::Float32, true)),
-        ];
-        assert_eq!(
-            recognize(
-                SubqueryFloatEqual,
-                scalar,
-                SubqueryFloatEqual,
-                &mixed,
-                &nullable
-            ),
             None
         );
     }

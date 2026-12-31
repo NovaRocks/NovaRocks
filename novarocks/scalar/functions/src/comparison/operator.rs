@@ -24,7 +24,7 @@ use novarocks_value_arrays::decode::PreparedTemporalArray;
 use novarocks_value_arrays::hash_eq::BoundKeyPair;
 
 /// A selected SQL predicate. Ordinary floating operators obey IEEE comparison,
-/// while identity and the floating subquery predicate additionally equate NaNs.
+/// while identity additionally equates NaNs.
 #[derive(Debug, Clone)]
 pub struct PreparedOperatorComparison {
     operator: OperatorFunction,
@@ -35,6 +35,12 @@ pub struct PreparedOperatorComparison {
 enum Recipe {
     Ordinary(PreparedComparisonRecipe),
     Composite(PreparedCompositeComparisonRecipe),
+    Ordering {
+        order: ExtremaOrder,
+        operands: [FunctionValueType; 2],
+        comparison: ComparisonOperator,
+        nullable: bool,
+    },
 }
 
 impl PreparedOperatorComparison {
@@ -48,7 +54,7 @@ impl PreparedOperatorComparison {
         if operator.is_null_safe_comparison() {
             return Ok(false);
         }
-        if operator.comparison().is_none() && operator != OperatorFunction::SubqueryFloatEqual {
+        if operator.comparison().is_none() {
             return Err(FunctionBindingError::NoMatchingOverload);
         }
         for operand in operands {
@@ -66,6 +72,37 @@ impl PreparedOperatorComparison {
         operands: [&FunctionValueType; 2],
         control: &dyn PureCompileControl,
     ) -> Result<Self, FunctionBindingError> {
+        if let Some(comparison) = operator.comparison().filter(|op| op.is_ordering())
+            && operands
+                .into_iter()
+                .any(PreparedCompositeComparisonRecipe::is_composite)
+        {
+            let mut work =
+                CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
+                    .map_err(FunctionBindingError::Control)?;
+            let [left, right] = operands;
+            if !left
+                .same_physical_binding_ignoring_root_nullability_observed(right, || work.step())
+                .map_err(FunctionBindingError::Control)?
+            {
+                return Err(FunctionBindingError::NoMatchingOverload);
+            }
+            let source = if right.nullable() { right } else { left };
+            let order = ExtremaOrder::prepare_orderable(source, || work.step())
+                .map_err(FunctionBindingError::Control)?
+                .ok_or(FunctionBindingError::NoMatchingOverload)?;
+            let nullable = Self::result_nullable_observed(operator, operands, &mut work)?;
+            work.finish().map_err(FunctionBindingError::Control)?;
+            return Ok(Self {
+                operator,
+                recipe: Recipe::Ordering {
+                    order,
+                    operands: operands.map(Clone::clone),
+                    comparison,
+                    nullable,
+                },
+            });
+        }
         let recipe = match composite_comparison_recipe(operator, operands, control)? {
             Some(recipe) => Recipe::Composite(recipe),
             None => Recipe::Ordinary(comparison_recipe(operator, operands, control)?),
@@ -76,6 +113,7 @@ impl PreparedOperatorComparison {
     pub fn nullable_result(&self) -> bool {
         !self.operator.is_null_safe_comparison()
             && match &self.recipe {
+                Recipe::Ordering { nullable, .. } => *nullable,
                 Recipe::Ordinary(recipe) => recipe.nullable_result(),
                 Recipe::Composite(recipe) => recipe.nullable_result(),
             }
@@ -112,9 +150,35 @@ impl PreparedOperatorComparison {
                 }
                 Pair::Composite(recipe, recipe.bind_pair(arguments, &mut work)?)
             }
+            Recipe::Ordering { operands, .. } => {
+                for (argument, expected) in arguments.into_iter().zip(operands) {
+                    if let Some(constant) = argument.constant_value()
+                        && !constant
+                            .value_type()
+                            .same_physical_binding_ignoring_root_nullability_observed(
+                                expected,
+                                || work.step(),
+                            )?
+                    {
+                        return Err(invalid(
+                            "ordered comparison constant differs from its frozen type",
+                        ));
+                    }
+                    if !arrow_data_types_exact_observed(
+                        argument.array().data_type(),
+                        expected.data_type(),
+                        || work.step(),
+                    )? {
+                        return Err(invalid(
+                            "ordered comparison carrier differs from its frozen type",
+                        ));
+                    }
+                }
+                Pair::Ordinary
+            }
             Recipe::Ordinary(recipe) => {
-                for (argument, expected) in arguments.into_iter().zip([&recipe.left, &recipe.right])
-                {
+                let operands = [&recipe.left, &recipe.right];
+                for (argument, expected) in arguments.into_iter().zip(operands) {
                     if let Some(constant) = argument.constant_value()
                         && !constant
                             .value_type()
@@ -201,6 +265,28 @@ impl BoundOperatorComparison<'_> {
                 }
                 other => other,
             }
+        } else if let Recipe::Ordering {
+            order,
+            comparison,
+            operands,
+            ..
+        } = &self.prepared.recipe
+        {
+            let left = left.array().as_ref();
+            let right = right.array().as_ref();
+            if (left.is_null(l) && !operands[0].nullable())
+                || (right.is_null(r) && !operands[1].nullable())
+            {
+                return Err(invalid(
+                    "non-null comparison argument contains a selected NULL",
+                ));
+            }
+            CompositeComparisonResult::Value(order.predicate(
+                (left, l),
+                (right, r),
+                *comparison,
+                &mut work,
+            )?)
         } else {
             CompositeComparisonResult::Value(self.compare_ordinary(l, r, &mut work)?)
         };
@@ -274,7 +360,7 @@ fn compare_float<T: Copy + PartialOrd>(
     right: T,
     is_nan: impl Fn(T) -> bool,
 ) -> bool {
-    if operator.is_null_safe_comparison() || operator == OperatorFunction::SubqueryFloatEqual {
+    if operator.is_null_safe_comparison() {
         left == right || (is_nan(left) && is_nan(right))
     } else {
         ieee_float_comparison(comparison, left, right)
@@ -299,14 +385,7 @@ pub(crate) fn comparison_recipe(
     [left, right]: [&FunctionValueType; 2],
     control: &dyn PureCompileControl,
 ) -> Result<PreparedComparisonRecipe, FunctionBindingError> {
-    let comparison = if operator == OperatorFunction::SubqueryFloatEqual {
-        if left.data_type() != right.data_type()
-            || !matches!(left.data_type(), DataType::Float32 | DataType::Float64)
-        {
-            return Err(FunctionBindingError::NoMatchingOverload);
-        }
-        ComparisonOperator::Eq
-    } else if operator.is_null_safe_comparison() {
+    let comparison = if operator.is_null_safe_comparison() {
         use DataType::*;
         if left.value_type().temporal().is_none()
             && left.logical_type() != ValueLogicalType::IpAddress
@@ -321,6 +400,8 @@ pub(crate) fn comparison_recipe(
                     | Float64
                     | Utf8
                     | Utf8View
+                    | Binary
+                    | BinaryView
                     | Date32
                     | Timestamp(_, None)
                     | Decimal128(..)

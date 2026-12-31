@@ -124,8 +124,8 @@ SELECT o.k, u.n FROM ${case_db}.t_orders o LEFT JOIN LATERAL (SELECT count(*) AS
 SELECT o.k, u.* FROM ${case_db}.t_orders o CROSS JOIN LATERAL (SELECT v, count(*) AS n FROM ${case_db}.t_lines d WHERE d.k < o.k GROUP BY v) u ORDER BY 1, 2;
 
 -- query 29
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-SELECT o.k, u.n FROM ${case_db}.t_orders o LEFT JOIN LATERAL (SELECT count(*) AS n FROM ${case_db}.t_lines d WHERE d.k < o.k GROUP BY v) u ON TRUE;
+-- @non_trino=Trino 484 rejects this correlated LATERAL. Each repeated order at key 1 gets one padding row. Key 2 sees two groups and key 4 sees four.
+SELECT o.k, u.n FROM ${case_db}.t_orders o LEFT JOIN LATERAL (SELECT count(*) AS n FROM ${case_db}.t_lines d WHERE d.k < o.k GROUP BY v) u ON TRUE ORDER BY 1, 2;
 
 -- query 30
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR

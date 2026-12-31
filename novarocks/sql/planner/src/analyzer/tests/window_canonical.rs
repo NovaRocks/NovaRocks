@@ -1439,7 +1439,7 @@ fn named_window_subqueries_only_reach_apply_when_the_definition_is_used() {
         let QueryBody::Select(select) = query.body else {
             panic!("select")
         };
-        assert_eq!(select.apply_specs.len(), expected, "{sql}");
+        assert_eq!(select.subqueries.len(), expected, "{sql}");
         assert!(matches!(
             select.from,
             Some(crate::analysis::Relation::Scan(_))

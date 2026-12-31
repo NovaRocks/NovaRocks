@@ -193,6 +193,13 @@ pub(super) fn compare_value_pairs(
     if components.is_empty() {
         return checkpoint();
     }
+    if let Some(column) = left.spec.confirm_member()
+        && components == (column..column + 1)
+    {
+        return compare_ordinary_member(
+            left, left_rows, right, right_rows, column, output, checkpoint,
+        );
+    }
     let mut values = vector(owner, output.len())?;
     let mut fixed = vector(owner, output.len())?;
     for i in 0..output.len() {
@@ -271,7 +278,9 @@ pub(super) fn compare_value_pairs(
                             let ap = physical_row(am, ar)?;
                             let bp = physical_row(bm, br)?;
                             *result = if nulls == NullPolicy::Unmatchable
-                                && (a.is_null(ap) || b.is_null(bp))
+                                && (a.data_type() == &DataType::Null
+                                    || a.is_null(ap)
+                                    || b.is_null(bp))
                             {
                                 None
                             } else {
@@ -534,4 +543,56 @@ pub(super) fn compare_fixed_pairs(
         }
         _ => Err(invariant(ValueViolation::Carrier)),
     }
+}
+
+/// Equal never treats an unknown nested field as a top-level NULL.
+/// Preserve the value author's MAP key error and allocator attribution.
+fn compare_ordinary_member(
+    left: &PreparedKeyBatch<'_>,
+    left_rows: &[usize],
+    right: &PreparedKeyBatch<'_>,
+    right_rows: &[usize],
+    column: usize,
+    output: &mut [Option<bool>],
+    checkpoint: &dyn Fn() -> ExecutionResult<()>,
+) -> ExecutionResult<()> {
+    use novarocks_scalar_types::{KeyComparison, KeyRelation};
+    use novarocks_value_arrays::hash_eq::{KeyPreparationFailure, KeyRows, PreparedKeyOperations};
+    let mut work = |_| checkpoint();
+    let prepare = |ty: &novarocks_scalar_types::FunctionValueType| {
+        PreparedKeyOperations::prepare_observed(ty, KeyRelation::Equal, &mut |_| checkpoint())
+            .map_err(|failure| match failure {
+                KeyPreparationFailure::Caller(error) => error,
+                KeyPreparationFailure::Unsupported(_) => invariant(ValueViolation::Carrier),
+            })
+    };
+    let ops = prepare(&left.input.bindings()[column])?;
+    let other = prepare(&right.input.bindings()[column])?;
+    let a = &left.input.arrays()[column];
+    let b = &right.input.arrays()[column];
+    let lhs = ops
+        .bind_observed(a, KeyRows::Selected(left.input.selected()), &mut work)
+        .map_err(original)?;
+    let rhs = other
+        .bind_observed(b, KeyRows::Selected(right.input.selected()), &mut work)
+        .map_err(original)?;
+    for ((&l, &r), slot) in left_rows.iter().zip(right_rows).zip(output) {
+        checkpoint()?;
+        if a.is_null(l) || b.is_null(r) {
+            *slot = None;
+            continue;
+        }
+        *slot = match super::with_key_work(left, || {
+            ops.compare_in_observed(&lhs, &rhs, (l, r), &left.allocator, &mut work)
+        })? {
+            KeyComparison::True => Some(true),
+            KeyComparison::Unknown | KeyComparison::False => Some(false),
+            KeyComparison::Indeterminate => {
+                return Err(ExecutionFailure::from_domain(
+                    novarocks_functions::map_lookup_core::LookupRowFailure::Indeterminate,
+                ));
+            }
+        };
+    }
+    Ok(())
 }

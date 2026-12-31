@@ -6,6 +6,8 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0473
+    scope: "Decision 3 on floating point subquery membership. Arithmetic and ordinary joins remain unchanged."
   - id: ADR-0328
     scope: "Decision 4 on keeping binary arithmetic for internal wide integers. The numeric, comparison and wire contracts remain in force."
 date: 2026-11-21

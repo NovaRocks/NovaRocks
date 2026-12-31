@@ -63,8 +63,16 @@ pub(super) struct AnalyzerScope {
     ambiguous_qualified: HashSet<(String, String)>,
     lambda_frames: RefCell<Vec<Vec<LambdaParam>>>,
     next_lambda_slot: Rc<Cell<i32>>,
-    /// Set inside DEFINE and MEASURES, where a name reads a matched row.
-    pattern: Option<Rc<PatternScope>>,
+    pattern: PatternContext,
+}
+
+#[derive(Clone)]
+enum PatternContext {
+    Outside,
+    /// DEFINE and MEASURES read matched rows.
+    Match(Rc<PatternScope>),
+    /// A subquery operand reads input names but its query cannot correlate.
+    Input,
 }
 
 #[derive(Clone, Copy)]
@@ -86,27 +94,34 @@ impl AnalyzerScope {
             ambiguous_qualified: HashSet::new(),
             lambda_frames: RefCell::default(),
             next_lambda_slot: Rc::default(),
-            pattern: None,
+            pattern: PatternContext::Outside,
         }
     }
 
     pub(super) fn inside_pattern(&self, pattern: Rc<PatternScope>) -> Self {
         Self {
-            pattern: Some(pattern),
+            pattern: PatternContext::Match(pattern),
             ..self.clone()
         }
     }
 
     /// The names of the pattern's input, for what a match does not decide.
-    pub(super) fn outside_pattern(&self) -> Self {
+    pub(super) fn pattern_input(&self) -> Self {
         Self {
-            pattern: None,
+            pattern: PatternContext::Input,
             ..self.clone()
         }
     }
 
     pub(super) fn pattern(&self) -> Option<&PatternScope> {
-        self.pattern.as_deref()
+        match &self.pattern {
+            PatternContext::Match(pattern) => Some(pattern),
+            PatternContext::Outside | PatternContext::Input => None,
+        }
+    }
+
+    pub(super) fn is_pattern_input(&self) -> bool {
+        matches!(self.pattern, PatternContext::Input)
     }
 
     pub(super) fn inside_lambda(&self) -> bool {
@@ -175,44 +190,6 @@ impl AnalyzerScope {
             .pop()
             .expect("active lambda");
         Ok((frame, body?))
-    }
-
-    /// Return a reference to the shared ColumnRefFactory.
-    pub(super) fn factory(&self) -> &Rc<RefCell<ColumnRefFactory>> {
-        &self.factory
-    }
-
-    /// Return the primary qualifier that exposes `name` with `column_id`.
-    ///
-    /// `ordered` keeps the relation's visible primary bindings in a stable
-    /// left-to-right order, so prefer it over the secondary qualified map
-    /// entries that aliases may add for compatibility.
-    pub(super) fn qualifier_for_binding(&self, name: &str, column_id: ColumnId) -> Option<String> {
-        let name_lower = name.to_lowercase();
-        for (qualifier, col_name, id, _, _) in &self.ordered {
-            if col_name.to_lowercase() == name_lower && *id == column_id {
-                return qualifier.clone();
-            }
-        }
-
-        let mut qualifiers: Vec<String> = self
-            .qualified
-            .iter()
-            .filter_map(|((qualifier, col_name), (id, _))| {
-                if col_name == &name_lower && *id == column_id {
-                    Some(qualifier.clone())
-                } else {
-                    None
-                }
-            })
-            .collect();
-        qualifiers.sort();
-        qualifiers.dedup();
-        if qualifiers.len() == 1 {
-            qualifiers.pop()
-        } else {
-            None
-        }
     }
 
     /// Register all columns from a table (or subquery output).

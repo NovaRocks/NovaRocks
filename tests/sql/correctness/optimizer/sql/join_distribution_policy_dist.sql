@@ -56,7 +56,7 @@ SELECT a.k, a.v FROM ${case_db}.a a
 WHERE NOT EXISTS (SELECT 1 FROM ${case_db}.b b WHERE b.k = a.k)
 ORDER BY a.v;
 
--- @explain_contains=HASH JOIN (BROADCAST, LEFT OUTER
+-- @explain_contains=HASH JOIN (BROADCAST, NULL AWARE LEFT MARK
 SELECT a.k, a.v FROM ${case_db}.a a
 WHERE a.k IN (SELECT b.k FROM ${case_db}.b b) OR a.v = 20
 ORDER BY a.v;
@@ -98,13 +98,13 @@ SELECT a.k, a.v FROM ${case_db}.a a
 WHERE NOT EXISTS (SELECT 1 FROM ${case_db}.b b WHERE b.k = a.k)
 ORDER BY a.v;
 
--- Mark joins have no partitioned implementation. The zero limit leaves singleton.
--- @explain_contains=HASH JOIN (PARTITIONED, LEFT OUTER
+-- An independent mark requires the complete build at the receiver.
+-- @explain_contains=HASH JOIN (SINGLETON, NULL AWARE LEFT MARK
 SELECT a.k, a.v FROM ${case_db}.a a
 WHERE a.k IN (SELECT b.k FROM ${case_db}.b b) OR a.v = 20
 ORDER BY a.v;
 
--- @explain_contains=HASH JOIN (BROADCAST, NULL AWARE LEFT ANTI
+-- @explain_contains=HASH JOIN (SINGLETON, NULL AWARE LEFT ANTI
 SELECT a.k, a.v FROM ${case_db}.a a
 WHERE a.k NOT IN (SELECT b.k FROM ${case_db}.b b WHERE b.k IS NOT NULL)
 ORDER BY a.v;
@@ -154,8 +154,7 @@ SELECT a.k AS ak, a.v, b.k AS bk, b.w
 FROM ${case_db}.a a INNER JOIN ${case_db}.b b ON a.k = b.k
 ORDER BY a.v NULLS LAST, b.w NULLS LAST;
 
--- Scalar IN under OR uses an outer join with null markers. JSON membership
--- exercises the dedicated mark join with the same values and null cases.
+-- JSON membership uses the same complete build as other independent marks.
 SET SESSION join_max_broadcast_table_size = '0B';
 SET SESSION join_distribution_type = 'BROADCAST';
 -- @explain_contains=HASH JOIN (BROADCAST, NULL AWARE LEFT MARK
@@ -169,6 +168,17 @@ SET SESSION join_distribution_type = 'PARTITIONED';
 SELECT a.k, a.v FROM ${case_db}.a a
 WHERE json_parse(CAST(a.k AS VARCHAR)) IN
     (SELECT json_parse(CAST(b.k AS VARCHAR)) FROM ${case_db}.b b) OR a.v = 20
+ORDER BY a.v;
+
+-- Only the correlation key partitions the two inputs. The compared
+-- values can differ from the key and NULLs belong to their own scope.
+-- @explain_contains=HASH JOIN (PARTITIONED, NULL AWARE LEFT MARK
+SELECT a.v, a.v IN (SELECT b.w FROM ${case_db}.b b WHERE b.k=a.k) AS hit
+FROM ${case_db}.a a ORDER BY a.v;
+
+-- @explain_contains=HASH JOIN (PARTITIONED, NULL AWARE LEFT ANTI
+SELECT a.v FROM ${case_db}.a a
+WHERE a.v NOT IN (SELECT b.w FROM ${case_db}.b b WHERE b.k=a.k)
 ORDER BY a.v;
 
 -- Either input of these joins can be built. Only the matching one can be
