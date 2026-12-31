@@ -3,6 +3,7 @@
 //! Build a role-local rustls client once, before any socket is opened.
 //! The shared HMS contract accepts PEM stores only.
 
+// Design: ADR-0482 (docs/adr/ADR-0482-separate-hive-metastore-connection-failover-from-read-retries.md)
 use crate::settings::ConfigurationError;
 use rustls::{
     ClientConfig, RootCertStore,

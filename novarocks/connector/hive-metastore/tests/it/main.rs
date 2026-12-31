@@ -662,4 +662,5 @@ async fn partial_names_preserve_empty_wildcards_and_distinguish_missing_tables()
 
 mod admission;
 mod failover;
+mod retry;
 mod tls;

@@ -3,6 +3,7 @@
 //! Decode the shared metastore properties from a role-local catalog.
 //! Do not retain the source map or echo property values in diagnostics.
 
+// Design: ADR-0482 (docs/adr/ADR-0482-separate-hive-metastore-connection-failover-from-read-retries.md)
 use crate::endpoints::Endpoint;
 use novarocks_config_value::{parse_duration, parse_list};
 use std::{fmt, sync::Arc, time::Duration};

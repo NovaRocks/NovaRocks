@@ -12,7 +12,7 @@ related: [ADR-0169, ADR-0292, ADR-0480]
 code-anchors:
   - "novarocks/connector/hive-metastore/idl/generate.py"
   - "novarocks/connector/hive-metastore/src/client.rs (Client)"
-  - "novarocks/connector/hive-metastore/src/transport.rs (send)"
+  - "novarocks/connector/hive-metastore/src/transport.rs (on_endpoint)"
   - "novarocks/connector/hive-metastore/src/namespace.rs (partition_values)"
   - "tests/system-test-runner/src/scenarios/hive_hms_protocol.rs (HiveHmsProtocol)"
 ---

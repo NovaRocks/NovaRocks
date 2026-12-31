@@ -2,6 +2,7 @@
 
 //! One failure history per configured URI, local to an installed catalog.
 
+// Design: ADR-0482 (docs/adr/ADR-0482-separate-hive-metastore-connection-failover-from-read-retries.md)
 use novarocks_resource_api::ThriftServiceOrigin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

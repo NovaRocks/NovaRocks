@@ -9,6 +9,7 @@ mod endpoints;
 mod error;
 mod namespace;
 mod response;
+mod retry;
 mod settings;
 mod statistics;
 mod tls;

@@ -4,6 +4,7 @@
 //! owns its connection. Dropping that request interrupts even a blocked read.
 
 // Design: ADR-0481 (docs/adr/ADR-0481-bind-read-only-hive-metastore-calls-to-the-selected-catalog.md)
+// Design: ADR-0482 (docs/adr/ADR-0482-separate-hive-metastore-connection-failover-from-read-retries.md)
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 use novarocks_resource_api::{SharedDependency, ThriftServiceOrigin};
 use std::io::{self, BufReader, BufWriter, Read, Write};
@@ -197,7 +198,7 @@ pub(crate) async fn round<T: Send + 'static>(
     method: Method,
     round: u32,
     observe: Option<&Observer>,
-    call: impl FnOnce(&mut dyn TMetastoreSyncClient) -> thrift::Result<T> + Clone + Send + 'static,
+    call: &(impl FnOnce(&mut dyn TMetastoreSyncClient) -> thrift::Result<T> + Clone + Send + 'static),
 ) -> Result<(ThriftServiceOrigin, T)> {
     let mut last = None;
     for target in candidates(&settings.endpoints) {
@@ -208,7 +209,7 @@ pub(crate) async fn round<T: Send + 'static>(
             method,
             observe: observe.cloned(),
         };
-        let work = on_endpoint(ctx, settings, attempt, &call);
+        let work = on_endpoint(ctx, settings, attempt, call);
         let result = controlled(ctx, endpoint, method, work).await;
         match result {
             Ok(value) => {
@@ -318,4 +319,32 @@ async fn on_endpoint<T: Send + 'static>(
     });
     work.await
         .map_err(|e| MetastoreError::new(endpoint, method, ErrorKind::Worker, e))?
+}
+
+// Use the private timeout adapter to model a dial that never becomes ready.
+// A real unroutable address may fail immediately depending on the host.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::time::Instant;
+
+    #[tokio::test(start_paused = true)]
+    async fn default_connection_and_read_timeouts_apply_separately() {
+        let settings =
+            Settings::parse(|k| (k == "hive.metastore.uri").then_some("thrift://hms:9083"))
+                .unwrap();
+        for limit in [settings.connect, settings.read] {
+            let start = Instant::now();
+            let error = timed::<()>(limit, std::future::pending())
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+            assert_eq!(start.elapsed(), Duration::from_secs(10));
+        }
+        let slow = async {
+            tokio::time::sleep(Duration::from_secs(11)).await;
+            Ok(())
+        };
+        timed(None, slow).await.unwrap();
+    }
 }

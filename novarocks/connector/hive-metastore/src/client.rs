@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Design: ADR-0481 (docs/adr/ADR-0481-bind-read-only-hive-metastore-calls-to-the-selected-catalog.md)
+// Design: ADR-0482 (docs/adr/ADR-0482-separate-hive-metastore-connection-failover-from-read-retries.md)
 use crate::namespace::{database, partition_values};
 use crate::response::{Database, Field, Partition, Table, TableSummary};
+use crate::retry::Budget;
 use crate::statistics::{self, ColumnStatistics, PartitionStatistics, Statistics};
 use crate::wire::generated as rpc;
 use crate::{ErrorKind, MetastoreError, Method, Result, transport};
@@ -84,7 +86,38 @@ impl Client {
         + Send
         + 'static,
     ) -> Result<(ThriftServiceOrigin, T)> {
-        transport::round(ctx, &self.settings, method, 1, self.observe.as_ref(), call).await
+        self.send_in(ctx, &mut Budget::new(), method, call).await
+    }
+
+    async fn send_in<T: Send + 'static>(
+        &self,
+        ctx: &ConnectorRequestContext,
+        budget: &mut Budget,
+        method: Method,
+        call: impl FnOnce(&mut dyn rpc::TMetastoreSyncClient) -> thrift::Result<T>
+        + Clone
+        + Send
+        + 'static,
+    ) -> Result<(ThriftServiceOrigin, T)> {
+        loop {
+            match transport::round(
+                ctx,
+                &self.settings,
+                method,
+                budget.round,
+                self.observe.as_ref(),
+                &call,
+            )
+            .await
+            {
+                Ok(reply) => return Ok(reply),
+                Err(error) => {
+                    budget
+                        .after_failure(ctx, &self.settings.retry, error)
+                        .await?
+                }
+            }
+        }
     }
 
     pub async fn databases(&self, ctx: &ConnectorRequestContext) -> Result<Vec<String>> {
@@ -148,6 +181,7 @@ impl Client {
     }
 
     pub async fn table(&self, ctx: &ConnectorRequestContext, db: &str, name: &str) -> Reply<Table> {
+        let mut budget = Budget::new();
         if !self.legacy_table.load(Ordering::Relaxed) {
             let method = Method::GetTableRequest;
             let request = rpc::GetTableRequest::new(
@@ -157,7 +191,7 @@ impl Client {
                 self.settings.catalog.clone(),
             );
             let reply = self
-                .send(ctx, method, move |c| c.get_table_req(request))
+                .send_in(ctx, &mut budget, method, move |c| c.get_table_req(request))
                 .await;
             match optional(reply) {
                 Err(e) if e.method == method && e.kind == ErrorKind::UnknownMethod => {
@@ -173,7 +207,9 @@ impl Client {
         let method = Method::GetTable;
         let (database, table) = (self.qualified(db), name.to_owned());
         let reply = self
-            .send(ctx, method, move |c| c.get_table(database, table))
+            .send_in(ctx, &mut budget, method, move |c| {
+                c.get_table(database, table)
+            })
             .await;
         optional(reply)?
             .map(|(origin, r)| self.decode_table(&origin, method, db, name, r))
