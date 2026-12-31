@@ -428,22 +428,6 @@ SELECT count(*) FROM (VALUES nan()) t(x) WHERE x IN (VALUES nan());
 
 `SET SESSION novarocks_global_runtime_filter_probe_min_size = 51200` · `RESET SESSION novarocks_global_runtime_filter_probe_min_size`
 
-### `novarocks_global_runtime_filter_wait_timeout`
-
-<!-- doc:session 系统 -->
-
-`integer`，非负毫秒数。没有固定公开值，来源为内置。全局运行时过滤器等待时间。未覆盖时由执行设置决定，检查等待与扫描启动的关系。
-
-`SET SESSION novarocks_global_runtime_filter_wait_timeout = 500` · `RESET SESSION novarocks_global_runtime_filter_wait_timeout`
-
-### `novarocks_runtime_filter_scan_wait_time`
-
-<!-- doc:session 系统 -->
-
-`bigint`，非负毫秒数。没有固定公开值，来源为内置。扫描侧等待运行时过滤器的时间，另核对 worker 部署覆盖。观察延迟与减少的扫描量。
-
-`SET SESSION novarocks_runtime_filter_scan_wait_time = 100` · `RESET SESSION novarocks_runtime_filter_scan_wait_time`
-
 ## Iceberg 目录属性
 
 ### `expire_snapshots_min_retention`
@@ -461,6 +445,16 @@ SELECT count(*) FROM (VALUES nan()) t(x) WHERE x IN (VALUES nan());
 `varchar`，非负时长文本。公开基准为 `7.00d`，来源为部署 `iceberg.remove-orphan-files.min-retention。孤儿文件清理的最低保留期。不要为了通过检查降低保留期，先核对长写入与共享路径。
 
 `SET SESSION lake.remove_orphan_files_min_retention = '14d'` · `RESET SESSION lake.remove_orphan_files_min_retention`
+
+### `dynamic_filtering_wait_timeout`
+
+<!-- doc:session Iceberg -->
+
+`varchar`，内容是带单位的时长。公开基准为 `1.00s`，来源为部署 [`iceberg.dynamic-filtering.wait-timeout`](connector-keys.md#icebergdynamic-filteringwait-timeout)。决定本目录的扫描在分派首批数据前最多等动态过滤多久。
+
+构建侧完成得稍晚、而过滤能跳过大量文件时，可以调大。查询很短、等待占了大部分耗时时，设为 `0s`。实际等了多久看 [EXPLAIN ANALYZE](../sql-statements/explain-analyze.md#扫描等了什么) 的 `dynamicFilters`。
+
+`SET SESSION lake.dynamic_filtering_wait_timeout = '5s'` · `RESET SESSION lake.dynamic_filtering_wait_timeout`
 
 ### `incremental_refresh_enabled`
 

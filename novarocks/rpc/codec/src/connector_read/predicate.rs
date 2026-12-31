@@ -8,10 +8,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use novarocks_connector_types::{
-    Bound, ConnectorExpression, ConnectorFunctionName, ConnectorValueType, Domain, Range,
-    TupleDomain, ValueSet,
-};
+use novarocks_connector_types::{Bound, ConnectorValueType, Domain, Range, TupleDomain, ValueSet};
 use novarocks_connector_types::{ConnectorCodecCategory, ConnectorEncodedPayload};
 use novarocks_proto::connector_read as dto;
 use prost::Message;
@@ -20,8 +17,8 @@ use crate::{FieldPath, ProtocolError};
 
 use super::value::{decode_value, decode_value_type, encode_value, encode_value_type};
 use super::{
-    MAX_EXPRESSION_DEPTH, MAX_EXPRESSION_NODES, MAX_NAME_BYTES, MAX_TUPLE_DOMAIN_COLUMNS,
-    MAX_VALUE_SET_RANGES, bounded_text, inconsistent, invalid, invalid_enum, missing, out_of_range,
+    MAX_TUPLE_DOMAIN_COLUMNS, MAX_VALUE_SET_RANGES, inconsistent, invalid, invalid_enum, missing,
+    out_of_range,
 };
 
 /// A structurally validated column handle.
@@ -297,182 +294,6 @@ pub fn encode_tuple_domain(domain: &TupleDomain<ValidatedColumnHandle>) -> dto::
     }
 }
 
-/// Decode a residual expression, enforcing node-count and depth bounds.
-pub fn decode_connector_expression(
-    raw: &dto::ConnectorExpression,
-    path: FieldPath,
-) -> Result<ConnectorExpression, ProtocolError> {
-    let mut nodes = 0_usize;
-    decode_expression_node(raw, path, 1, &mut nodes)
-}
-
-fn decode_expression_node(
-    raw: &dto::ConnectorExpression,
-    path: FieldPath,
-    depth: usize,
-    nodes: &mut usize,
-) -> Result<ConnectorExpression, ProtocolError> {
-    if depth > MAX_EXPRESSION_DEPTH {
-        return Err(out_of_range(
-            path,
-            "expression depth exceeds the hard limit",
-        ));
-    }
-    *nodes += 1;
-    if *nodes > MAX_EXPRESSION_NODES {
-        return Err(out_of_range(
-            path,
-            "expression node count exceeds the hard limit",
-        ));
-    }
-    let node = raw
-        .node
-        .as_ref()
-        .ok_or_else(|| missing(path.clone(), "expression node must be present"))?;
-    match node {
-        dto::connector_expression::Node::Constant(constant) => {
-            let value_type = constant.value_type.as_ref().ok_or_else(|| {
-                missing(
-                    path.clone().field("constant").field("value_type"),
-                    "constant requires its exact type",
-                )
-            })?;
-            let value_type = decode_value_type(
-                value_type,
-                path.clone().field("constant").field("value_type"),
-            )?;
-            let value = match constant.value.as_ref() {
-                None => None,
-                Some(value) => Some(decode_value(
-                    value,
-                    value_type,
-                    path.field("constant").field("value"),
-                )?),
-            };
-            Ok(ConnectorExpression::Constant { value, value_type })
-        }
-        dto::connector_expression::Node::Variable(variable) => {
-            bounded_text(
-                &variable.name,
-                MAX_NAME_BYTES,
-                path.clone().field("variable").field("name"),
-                false,
-            )?;
-            let value_type = variable.value_type.as_ref().ok_or_else(|| {
-                missing(
-                    path.clone().field("variable").field("value_type"),
-                    "variable requires its exact type",
-                )
-            })?;
-            let value_type =
-                decode_value_type(value_type, path.field("variable").field("value_type"))?;
-            Ok(ConnectorExpression::Variable {
-                name: Arc::from(variable.name.as_str()),
-                value_type,
-            })
-        }
-        dto::connector_expression::Node::FieldDereference(dereference) => {
-            let target = dereference.target.as_ref().ok_or_else(|| {
-                missing(
-                    path.clone().field("field_dereference").field("target"),
-                    "field dereference requires a target",
-                )
-            })?;
-            let value_type = dereference.value_type.as_ref().ok_or_else(|| {
-                missing(
-                    path.clone().field("field_dereference").field("value_type"),
-                    "field dereference requires its exact type",
-                )
-            })?;
-            let value_type = decode_value_type(
-                value_type,
-                path.clone().field("field_dereference").field("value_type"),
-            )?;
-            let target = decode_expression_node(
-                target,
-                path.field("field_dereference").field("target"),
-                depth + 1,
-                nodes,
-            )?;
-            Ok(ConnectorExpression::FieldDereference {
-                target: Box::new(target),
-                field_index: dereference.field_index,
-                value_type,
-            })
-        }
-        dto::connector_expression::Node::Call(call) => {
-            let function =
-                ConnectorFunctionName::try_new(&call.function_name).map_err(|error| {
-                    invalid(
-                        path.clone().field("call").field("function_name"),
-                        error.message().to_owned(),
-                    )
-                })?;
-            let value_type = call.value_type.as_ref().ok_or_else(|| {
-                missing(
-                    path.clone().field("call").field("value_type"),
-                    "call requires its exact type",
-                )
-            })?;
-            let value_type =
-                decode_value_type(value_type, path.clone().field("call").field("value_type"))?;
-            let mut arguments = Vec::with_capacity(call.arguments.len());
-            for (index, argument) in call.arguments.iter().enumerate() {
-                arguments.push(decode_expression_node(
-                    argument,
-                    path.clone().field("call").field("arguments").index(index),
-                    depth + 1,
-                    nodes,
-                )?);
-            }
-            Ok(ConnectorExpression::Call {
-                function,
-                value_type,
-                arguments,
-            })
-        }
-    }
-}
-
-/// Encode a residual expression as its unique generated representation.
-pub fn encode_connector_expression(expression: &ConnectorExpression) -> dto::ConnectorExpression {
-    let node = match expression {
-        ConnectorExpression::Constant { value, value_type } => {
-            dto::connector_expression::Node::Constant(dto::ConstantExpression {
-                value_type: Some(encode_value_type(*value_type)),
-                value: value.as_ref().map(encode_value),
-            })
-        }
-        ConnectorExpression::Variable { name, value_type } => {
-            dto::connector_expression::Node::Variable(dto::VariableExpression {
-                name: name.to_string(),
-                value_type: Some(encode_value_type(*value_type)),
-            })
-        }
-        ConnectorExpression::FieldDereference {
-            target,
-            field_index,
-            value_type,
-        } => dto::connector_expression::Node::FieldDereference(Box::new(
-            dto::FieldDereferenceExpression {
-                target: Some(Box::new(encode_connector_expression(target))),
-                field_index: *field_index,
-                value_type: Some(encode_value_type(*value_type)),
-            },
-        )),
-        ConnectorExpression::Call {
-            function,
-            value_type,
-            arguments,
-        } => dto::connector_expression::Node::Call(dto::CallExpression {
-            function_name: function.as_str().to_owned(),
-            value_type: Some(encode_value_type(*value_type)),
-            arguments: arguments.iter().map(encode_connector_expression).collect(),
-        }),
-    };
-    dto::ConnectorExpression { node: Some(node) }
-}
-
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
@@ -626,42 +447,6 @@ mod tests {
                 .expect_err("stray value")
                 .kind(),
             &crate::ProtocolErrorKind::InconsistentFields
-        );
-    }
-
-    #[test]
-    fn expressions_round_trip_and_bound_their_depth() {
-        let expression = ConnectorExpression::Call {
-            function: ConnectorFunctionName::try_new("$like").expect("name"),
-            value_type: ConnectorValueType::Boolean,
-            arguments: vec![ConnectorExpression::Variable {
-                name: Arc::from("v0"),
-                value_type: ConnectorValueType::Varchar,
-            }],
-        };
-        let encoded = encode_connector_expression(&expression);
-        assert_eq!(
-            decode_connector_expression(&encoded, FieldPath::root("expression")).expect("valid"),
-            expression
-        );
-
-        let mut deep = ConnectorExpression::Constant {
-            value: Some(ConnectorValue::BigInt(1)),
-            value_type: ConnectorValueType::BigInt,
-        };
-        for _ in 0..MAX_EXPRESSION_DEPTH {
-            deep = ConnectorExpression::Call {
-                function: ConnectorFunctionName::try_new("$negate").expect("name"),
-                value_type: ConnectorValueType::BigInt,
-                arguments: vec![deep],
-            };
-        }
-        let encoded_deep = encode_connector_expression(&deep);
-        assert_eq!(
-            decode_connector_expression(&encoded_deep, FieldPath::root("expression"))
-                .expect_err("too deep")
-                .kind(),
-            &crate::ProtocolErrorKind::OutOfRange
         );
     }
 }

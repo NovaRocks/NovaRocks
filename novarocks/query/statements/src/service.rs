@@ -141,8 +141,6 @@ pub fn query_options_from_session_settings(settings: &SessionExecutionSettings) 
         task_concurrency: settings.task_concurrency(),
         max_drivers_per_task: settings.max_drivers_per_task(),
         coordinator_task_concurrency: settings.coordinator_task_concurrency(),
-        runtime_filter_scan_wait_time_ms: settings.runtime_filter_scan_wait_time_ms(),
-        runtime_filter_wait_timeout_ms: settings.runtime_filter_wait_timeout_ms(),
         ..Default::default()
     }
 }

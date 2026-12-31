@@ -230,6 +230,7 @@ impl<D: AttemptTransport, T: FilterReadPort> Activation<'_, D, T> {
             .then(oneshot::channel)
             .unzip();
         let wanted = statement.is_some() || self.profile.is_some() || rollup.is_some();
+        let filter_clock = self.clock.clone();
         let collection = wanted.then(|| {
             let (input, collector) = Collector::new(CollectorParts {
                 execution: activation.execution(),
@@ -266,6 +267,7 @@ impl<D: AttemptTransport, T: FilterReadPort> Activation<'_, D, T> {
                 reference,
                 self.rpc,
                 feedback,
+                filter_clock,
                 #[cfg(novarocks_dev_controls)]
                 self.filter_observer,
             )

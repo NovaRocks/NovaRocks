@@ -30,8 +30,7 @@ use novarocks_rpc_codec::domain::MAX_DYNAMIC_FILTER_ENCODED_BYTES;
 use novarocks_coordination::runtime_filter::{
     DeploymentError,
     facts::{
-        RuntimeFilterArtifactCapability as Capability, RuntimeFilterConsumerActivation,
-        RuntimeFilterLateApplyGranularity, RuntimeFilterLogicalDomainFacts,
+        RuntimeFilterArtifactCapability as Capability, RuntimeFilterLogicalDomainFacts,
         RuntimeFilterNullSemantics, RuntimeFilterPolicyFacts, RuntimeFilterProducerWait,
         feedback_connector_type,
     },
@@ -320,7 +319,7 @@ fn compile_feedback_declaration(
         .values()
         .filter(|channel| channel.membership_schema_digest.is_some())
         .count();
-    'channel: for (&channel_id, channel) in channels {
+    for (&channel_id, channel) in channels {
         let bindings = &bindings[&channel_id];
         let required_scope_scans = bindings
             .iter()
@@ -368,17 +367,16 @@ fn compile_feedback_declaration(
         let mut scan_bindings = Vec::new();
         let mut wait_bindings = Vec::new();
         for &binding in bindings {
-            // Only scalar feedback domains are representable. Required scope
-            // independently participates in wait eligibility, including temporal keys.
-            if let BindingRole::Consumer {
-                feedback_scan_type: Some(value_type),
-                ..
-            } = &binding.role
-                && value_type.value_type().temporal().is_none()
-            {
-                let Some(connector_type) = feedback_connector_type(value_type) else {
-                    continue 'channel;
-                };
+            // A column without a feedback form leaves the other scans alone.
+            // Required scope takes part in wait eligibility on its own.
+            let feedback = match &binding.role {
+                BindingRole::Consumer {
+                    feedback_scan_type: Some(value_type),
+                    ..
+                } => feedback_connector_type(value_type).map(|ty| (value_type, ty)),
+                _ => None,
+            };
+            if let Some((value_type, connector_type)) = feedback {
                 scan_bindings.push(CoordinatorRuntimeFilterFeedbackScanBinding {
                     connector_type,
                     null_safe: channel.null_safe,
@@ -570,12 +568,7 @@ fn core_channel(
         let binding = bindings
             .get(binding_id)
             .expect("role bindings come from sealed bindings");
-        let BindingRole::Consumer {
-            capabilities,
-            activation,
-            ..
-        } = &binding.role
-        else {
+        let BindingRole::Consumer { capabilities, .. } = &binding.role else {
             return Err(compilation_error(
                 "runtime filter role graph consumer is not a consumer binding",
             ));
@@ -597,7 +590,6 @@ fn core_channel(
         let profile = artifact_profile(channel, capabilities)?;
         consumers.push(filter::RuntimeFilterConsumerDeployment {
             binding_id: *binding_id,
-            activation: Some(activation_wire(*activation)),
             capabilities: capabilities.iter().copied().map(capability_wire).collect(),
             artifact_profile: Some(profile),
             route_edge_ids: route_ids.clone(),
@@ -810,35 +802,6 @@ fn routing_edge(
     })
 }
 
-fn activation_wire(
-    value: RuntimeFilterConsumerActivation,
-) -> plan::RuntimeFilterConsumerActivation {
-    use plan::runtime_filter_consumer_activation::Kind;
-    let kind = match value {
-        RuntimeFilterConsumerActivation::BlockingSnapshot => Kind::BlockingSnapshot(true),
-        RuntimeFilterConsumerActivation::NonBlockingLive(granularity) => {
-            Kind::NonBlockingLive(match granularity {
-                RuntimeFilterLateApplyGranularity::Row => {
-                    plan::RuntimeFilterLateApplyGranularity::Row as i32
-                }
-                RuntimeFilterLateApplyGranularity::Batch => {
-                    plan::RuntimeFilterLateApplyGranularity::Batch as i32
-                }
-                RuntimeFilterLateApplyGranularity::RowGroup => {
-                    plan::RuntimeFilterLateApplyGranularity::RowGroup as i32
-                }
-                RuntimeFilterLateApplyGranularity::Split => {
-                    plan::RuntimeFilterLateApplyGranularity::Split as i32
-                }
-                RuntimeFilterLateApplyGranularity::File => {
-                    plan::RuntimeFilterLateApplyGranularity::File as i32
-                }
-            })
-        }
-    };
-    plan::RuntimeFilterConsumerActivation { kind: Some(kind) }
-}
-
 fn artifact_profile(
     channel: &ChannelSpec,
     capabilities: &BTreeSet<Capability>,
@@ -1004,7 +967,6 @@ mod tests {
             } else {
                 BindingRole::Consumer {
                     capabilities: BTreeSet::from([Capability::Membership]),
-                    activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
                     feedback_scan_type: Some(novarocks_physical_plan::ValueType::new(
                         arrow::datatypes::DataType::Int64,
                         false,
@@ -1141,7 +1103,7 @@ mod tests {
     }
 
     #[test]
-    fn temporal_scan_wait_is_checked_only_for_required_scope() {
+    fn temporal_scans_report_feedback_beside_a_scan_that_cannot() {
         use novarocks_scalar_types::{
             FunctionValueType, TemporalPrecision, TemporalType, ValueKind, ValueLayout,
             ValueTypeRef, ValueTypeStorageLifetime,
@@ -1163,15 +1125,29 @@ mod tests {
             )
             .unwrap(),
         );
-        scan.feedback_wait = None;
+        // No feedback form exists for this column, so nothing sealed its wait.
+        let mut other = binding(7, 11, false);
+        let BindingRole::Consumer {
+            feedback_scan_type, ..
+        } = &mut other.role
+        else {
+            unreachable!()
+        };
+        *feedback_scan_type = Some(novarocks_physical_plan::ValueType::new(
+            arrow::datatypes::DataType::Binary,
+            false,
+        ));
+        other.feedback_wait = None;
         let task_key = UniqueId::new(5, 7);
         let instances = Instances::from([
             ((7, 7, 1), BTreeSet::from([task_key])),
             ((7, 10, 1), BTreeSet::from([UniqueId::new(5, 10)])),
+            ((7, 11, 1), BTreeSet::from([UniqueId::new(5, 11)])),
         ]);
         let compile = |channel: ChannelSpec, scan| {
             let channels = BTreeMap::from([(7, channel)]);
-            let bindings = BTreeMap::from([(7, binding(7, 7, true)), (10, scan)]);
+            let bindings =
+                BTreeMap::from([(7, binding(7, 7, true)), (10, scan), (11, other.clone())]);
             let grouped = bindings_by_channel(&bindings);
             let roles = build_roles(
                 channels
@@ -1180,17 +1156,23 @@ mod tests {
                 &grouped,
                 &instances,
             )?;
+            assert!(roles[&7].feedback_bounds);
             compile_feedback_declaration(&channels, &grouped, &roles, &topology(1))
         };
+        let feedback = compile(broadcast_channel(7), scan.clone()).unwrap();
+        let [declared] = &feedback.declaration.channels().collect::<Vec<_>>()[..] else {
+            panic!("one channel")
+        };
+        let [reported] = &declared.scan_bindings[..] else {
+            panic!("only the temporal scan reports")
+        };
+        assert_eq!(reported.binding_id, 10);
         assert_eq!(
-            compile(broadcast_channel(7), scan.clone())
-                .unwrap()
-                .declaration
-                .channels()
-                .len(),
-            0
+            reported.connector_type,
+            novarocks_connector_types::ConnectorValueType::Temporal(timestamp)
         );
 
+        scan.feedback_wait = None;
         scan.required_scope = true;
         let mut channel = broadcast_channel(7);
         channel.producer_wait = RuntimeFilterProducerWait::AllTasks;
@@ -1204,7 +1186,6 @@ mod tests {
         scan.feedback_wait = Some(CoordinatorRuntimeFilterFeedbackWaitEligibility::Eligible);
         let feedback = compile(channel, scan).unwrap();
         let declared = feedback.declaration.channels().next().unwrap();
-        assert!(declared.scan_bindings.is_empty());
         assert_eq!(
             declared.required_scope_scans,
             BTreeSet::from([ScanNodeKey::new(10, 1)])
@@ -1973,8 +1954,7 @@ mod tests {
             edges(&roles[&BROADCAST_FILTER]),
             [(5, 1, 1), (6, 1, 2), (7, 2, 1), (8, 2, 2)]
         );
-        // The broadcast filter only reaches a join probe key, so only the
-        // partitioned filter's scan learns its domain through the FE.
+        // Each filter's scan learns its domain through the FE.
         let feedback =
             compile_feedback_declaration(&channels, &grouped, &roles, &topology).unwrap();
         assert_eq!(
@@ -1983,13 +1963,22 @@ mod tests {
                 .channels()
                 .map(|channel| (channel.channel_id, publisher(channel)))
                 .collect::<Vec<_>>(),
-            [(
-                PARTITIONED_FILTER,
+            [
                 (
-                    CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator,
-                    1
+                    PARTITIONED_FILTER,
+                    (
+                        CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator,
+                        1
+                    )
+                ),
+                (
+                    BROADCAST_FILTER,
+                    (
+                        CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource,
+                        1
+                    )
                 )
-            )]
+            ]
         );
     }
 

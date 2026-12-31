@@ -219,32 +219,6 @@ pub(super) fn system_declarations(
         }
     );
     declaration!(
-        "novarocks_runtime_filter_scan_wait_time",
-        Bigint,
-        execution.runtime_filter_scan_wait_time_ms().map(V::Bigint),
-        "Runtime filter scan wait in milliseconds",
-        NonNegative,
-        |state, value| {
-            state
-                .execution_settings
-                .set_runtime_filter_scan_wait_time_ms(*value)
-                .map_err(SessionPropertyError::SettingProjection)?;
-        }
-    );
-    declaration!(
-        "novarocks_global_runtime_filter_wait_timeout",
-        Integer,
-        execution.runtime_filter_wait_timeout_ms().map(V::Integer),
-        "Global runtime filter wait in milliseconds",
-        NonNegative,
-        |state, value| {
-            state
-                .execution_settings
-                .set_runtime_filter_wait_timeout_ms(*value)
-                .map_err(SessionPropertyError::SettingProjection)?;
-        }
-    );
-    declaration!(
         "novarocks_disable_optimizer_rules",
         Varchar,
         Some(V::Varchar(optimizer.disabled_rules.join(","))),

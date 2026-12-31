@@ -338,8 +338,6 @@ pub struct SessionExecutionSettings {
     task_concurrency: Option<i32>,
     max_drivers_per_task: Option<i32>,
     coordinator_task_concurrency: Option<i32>,
-    runtime_filter_scan_wait_time_ms: Option<i64>,
-    runtime_filter_wait_timeout_ms: Option<i32>,
 }
 
 impl SessionExecutionSettings {
@@ -394,44 +392,12 @@ impl SessionExecutionSettings {
     pub const fn coordinator_task_concurrency(&self) -> Option<i32> {
         self.coordinator_task_concurrency
     }
-
-    pub const fn runtime_filter_scan_wait_time_ms(&self) -> Option<i64> {
-        self.runtime_filter_scan_wait_time_ms
-    }
-
-    pub fn set_runtime_filter_scan_wait_time_ms(
-        &mut self,
-        value: i64,
-    ) -> Result<(), SessionSettingError> {
-        if value < 0 {
-            return Err(SessionSettingError::NegativeRuntimeFilterScanWaitTime);
-        }
-        self.runtime_filter_scan_wait_time_ms = Some(value);
-        Ok(())
-    }
-
-    pub const fn runtime_filter_wait_timeout_ms(&self) -> Option<i32> {
-        self.runtime_filter_wait_timeout_ms
-    }
-
-    pub fn set_runtime_filter_wait_timeout_ms(
-        &mut self,
-        value: i32,
-    ) -> Result<(), SessionSettingError> {
-        if value < 0 {
-            return Err(SessionSettingError::NegativeRuntimeFilterWaitTimeout);
-        }
-        self.runtime_filter_wait_timeout_ms = Some(value);
-        Ok(())
-    }
 }
 
 /// A closed validation failure for one SQL-session setting.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SessionSettingError {
     NegativeQueryMemoryLimit,
-    NegativeRuntimeFilterScanWaitTime,
-    NegativeRuntimeFilterWaitTimeout,
 }
 
 impl fmt::Display for SessionSettingError {
@@ -439,12 +405,6 @@ impl fmt::Display for SessionSettingError {
         match self {
             Self::NegativeQueryMemoryLimit => {
                 formatter.write_str("query_max_memory_per_node must be non-negative")
-            }
-            Self::NegativeRuntimeFilterScanWaitTime => {
-                formatter.write_str("runtime_filter_scan_wait_time must be non-negative")
-            }
-            Self::NegativeRuntimeFilterWaitTimeout => {
-                formatter.write_str("global_runtime_filter_wait_timeout must be non-negative")
             }
         }
     }
@@ -454,7 +414,7 @@ impl std::error::Error for SessionSettingError {}
 
 #[cfg(test)]
 mod tests {
-    use super::{SessionExecutionSettings, SessionSettingError, SessionSqlState};
+    use super::{SessionExecutionSettings, SessionSqlState};
     use novarocks_catalog_types::naming::DEFAULT_DATABASE;
     use std::time::Duration;
     #[test]
@@ -475,26 +435,9 @@ mod tests {
         settings.set_query_max_run_time(Duration::from_secs(17));
         settings.task_concurrency = Some(4);
         settings.max_drivers_per_task = Some(3);
-        settings
-            .set_runtime_filter_scan_wait_time_ms(0)
-            .expect("zero is valid");
 
         assert_eq!(settings.query_max_run_time(), Some(Duration::from_secs(17)));
         assert_eq!(settings.task_concurrency(), Some(4));
         assert_eq!(settings.max_drivers_per_task(), Some(3));
-        assert_eq!(settings.runtime_filter_scan_wait_time_ms(), Some(0));
-    }
-
-    #[test]
-    fn rejects_negative_runtime_filter_settings() {
-        let mut settings = SessionExecutionSettings::default();
-        assert_eq!(
-            settings.set_runtime_filter_scan_wait_time_ms(-1),
-            Err(SessionSettingError::NegativeRuntimeFilterScanWaitTime)
-        );
-        assert_eq!(
-            settings.set_runtime_filter_wait_timeout_ms(-1),
-            Err(SessionSettingError::NegativeRuntimeFilterWaitTimeout)
-        );
     }
 }

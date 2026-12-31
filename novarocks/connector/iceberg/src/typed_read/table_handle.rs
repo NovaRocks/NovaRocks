@@ -23,6 +23,7 @@
 //! deliberately absent: anything a worker cannot act on would only invite a
 //! second resolution path on the far side of the wire.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -39,11 +40,12 @@ use novarocks_connector_types::{
 };
 use novarocks_rpc_codec::connector_read::{MAX_JSON_BYTES, MAX_PATH_BYTES};
 
-use crate::iceberg::spec::{PartitionSpec, Schema, Transform, Type};
+use crate::iceberg::spec::{FormatVersion, PartitionSpec, Schema, StructType, Transform, Type};
 use crate::read_snapshot::PreparedReadManifestList;
 
 use super::column_handle::{
-    ColumnIdentityCategory, IcebergColumnHandle, decode_tuple_domain, encode_tuple_domain, invalid,
+    ColumnIdentityCategory, IcebergColumnHandle, corrupt, decode_tuple_domain, encode_tuple_domain,
+    invalid,
 };
 
 pub(crate) fn validate_name_mapping_carrier(mapping: &str) -> Result<(), ConnectorError> {
@@ -511,7 +513,6 @@ impl IcebergTableHandle {
         }
         self.mutation_partition_type_json = json.map(Arc::from);
         if let Some(schema) = self.mutation_metadata()? {
-            use crate::iceberg::spec::FormatVersion;
             let version = match self.format_version {
                 2 => FormatVersion::V2,
                 3 => FormatVersion::V3,
@@ -672,6 +673,14 @@ impl IcebergTableHandle {
 
     pub const fn format_version(&self) -> i32 {
         self.format_version
+    }
+
+    pub(crate) const fn table_format(&self) -> FormatVersion {
+        match self.format_version {
+            1 => FormatVersion::V1,
+            2 => FormatVersion::V2,
+            _ => FormatVersion::V3,
+        }
     }
 
     pub(crate) fn with_rewritten_target(
@@ -853,6 +862,21 @@ impl IcebergTableHandle {
         parse_partition_spec(spec_json)
     }
 
+    /// A partition spec with its partition type resolved for `domain`.
+    pub(crate) fn resolve_partition_spec(
+        &self,
+        domain: &crate::delete_semantics::ReadDomain,
+        spec_id: i32,
+    ) -> Result<(PartitionSpec, StructType), ConnectorError> {
+        // An unknown spec is reported by its id.
+        let spec = self.parse_partition_spec(spec_id)?;
+        let partition_type = domain
+            .endpoint()
+            .partition_type(spec_id)
+            .map_err(|error| corrupt(error.to_string()))?;
+        Ok((spec, partition_type))
+    }
+
     /// The predicate a worker or split source must still satisfy on top of
     /// what planning already proved.
     pub fn effective_predicate(&self) -> Result<TupleDomain<IcebergColumnHandle>, ConnectorError> {
@@ -868,26 +892,6 @@ impl IcebergTableHandle {
         offered: &TupleDomain<IcebergColumnHandle>,
         schema: Option<&Schema>,
     ) -> Result<TupleDomain<IcebergColumnHandle>, ConnectorError> {
-        self.effective_predicate()?
-            .intersect(&self.physical_pruning_domains(offered, schema)?)
-    }
-
-    /// Restate SQL temporal domains in the values this table stores. A domain
-    /// without such a form is dropped, so it restricts nothing.
-    pub(crate) fn physical_pruning_domains(
-        &self,
-        offered: &TupleDomain<IcebergColumnHandle>,
-        schema: Option<&Schema>,
-    ) -> Result<TupleDomain<IcebergColumnHandle>, ConnectorError> {
-        let Some(domains) = offered.domains() else {
-            return Ok(TupleDomain::none());
-        };
-        if !domains
-            .values()
-            .any(|domain| matches!(domain.value_type(), ConnectorValueType::Temporal(_)))
-        {
-            return Ok(offered.clone());
-        }
         let parsed;
         let schema = match schema {
             Some(schema) => schema,
@@ -896,18 +900,8 @@ impl IcebergTableHandle {
                 &parsed
             }
         };
-        let domains = domains
-            .iter()
-            .filter_map(|(column, domain)| {
-                if matches!(domain.value_type(), ConnectorValueType::Temporal(_)) {
-                    project_temporal_domain(schema, column, domain)
-                } else {
-                    Some(domain.clone())
-                }
-                .map(|domain| (column.clone(), domain))
-            })
-            .collect();
-        TupleDomain::with_column_domains(domains)
+        self.effective_predicate()?
+            .intersect(physical_domains(offered, schema)?.as_ref())
     }
 
     /// Accept domains proved by every partition spec used in the snapshot.
@@ -1237,6 +1231,34 @@ impl ConnectorTableHandle for IcebergTableHandle {
 fn is_pushable(column: &IcebergColumnHandle) -> bool {
     column.is_base_column()
         && column.base_column_identity().category() == ColumnIdentityCategory::Primitive
+}
+
+/// Restate SQL temporal domains in the values the table stores. A domain
+/// without such a form is dropped, so it restricts nothing.
+pub(crate) fn physical_domains<'a>(
+    offered: &'a TupleDomain<IcebergColumnHandle>,
+    schema: &Schema,
+) -> Result<Cow<'a, TupleDomain<IcebergColumnHandle>>, ConnectorError> {
+    let is_temporal =
+        |domain: &Domain| matches!(domain.value_type(), ConnectorValueType::Temporal(_));
+    let Some(domains) = offered
+        .domains()
+        .filter(|domains| domains.values().any(is_temporal))
+    else {
+        return Ok(Cow::Borrowed(offered));
+    };
+    let domains = domains
+        .iter()
+        .filter_map(|(column, domain)| {
+            if is_temporal(domain) {
+                project_temporal_domain(schema, column, domain)
+            } else {
+                Some(domain.clone())
+            }
+            .map(|domain| (column.clone(), domain))
+        })
+        .collect();
+    TupleDomain::with_column_domains(domains).map(Cow::Owned)
 }
 
 fn project_temporal_domain(

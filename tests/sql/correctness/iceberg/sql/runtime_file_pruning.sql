@@ -76,20 +76,16 @@ SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 0.0;
 
 -- query 11
 -- @skip_result_check=true
-SET SESSION novarocks_runtime_filter_scan_wait_time = 10000;
+SET SESSION ice_rest.dynamic_filtering_wait_timeout = '20s';
 
 -- query 12
--- @skip_result_check=true
-SET SESSION novarocks_global_runtime_filter_wait_timeout = 10000;
-
--- query 13
 SELECT p.k1, p.payload
 FROM ice_rest.runtime_prune_db_${uuid0}.probe_${uuid0} p
 JOIN ice_rest.runtime_prune_db_${uuid0}.build_${uuid0} b
   ON p.k1 = b.k1
 ORDER BY p.k1;
 
--- query 14
+-- query 13
 -- @skip_result_check=true
 -- @result_contains=Profile: tasks=
 -- @result_not_contains=RuntimeFilterDormancy:
@@ -103,14 +99,77 @@ JOIN ice_rest.runtime_prune_db_${uuid0}.build_${uuid0} b
   ON p.k1 = b.k1
 ORDER BY p.k1;
 
+-- query 14
+-- One INSERT covers every bucket, so the manifest has nothing to prune. The key
+-- range of each file also spans both build keys. Only the bucket of a file
+-- tells that it cannot match.
+-- @skip_result_check=true
+CREATE TABLE ice_rest.runtime_prune_db_${uuid0}.buckets (k1 INT, payload VARCHAR) WITH (partitioning = ARRAY['bucket(k1, 8)']);
+
 -- query 15
 -- @skip_result_check=true
-DROP TABLE ice_rest.runtime_prune_db_${uuid0}.probe_${uuid0} ;
+INSERT INTO ice_rest.runtime_prune_db_${uuid0}.buckets
+SELECT n, concat('row-', CAST(n AS VARCHAR)) FROM TABLE(sequence(1, 64)) AS t (n);
 
 -- query 16
 -- @skip_result_check=true
-DROP TABLE ice_rest.runtime_prune_db_${uuid0}.build_${uuid0} ;
+CREATE TABLE ice_rest.runtime_prune_db_${uuid0}.bucket_keys (k1 INT);
 
 -- query 17
+-- @skip_result_check=true
+INSERT INTO ice_rest.runtime_prune_db_${uuid0}.bucket_keys VALUES 30, 37;
+
+-- query 18
+-- @skip_result_check=true
+ANALYZE ice_rest.runtime_prune_db_${uuid0}.buckets;
+
+-- query 19
+-- @skip_result_check=true
+ANALYZE ice_rest.runtime_prune_db_${uuid0}.bucket_keys;
+
+-- query 20
+-- The transform gives the expected number of files on its own.
+SELECT count(DISTINCT "$path") AS files,
+       count(DISTINCT IF(ice_rest.system.bucket(k1, 8) IN (ice_rest.system.bucket(30, 8), ice_rest.system.bucket(37, 8)), "$path")) AS matching
+FROM ice_rest.runtime_prune_db_${uuid0}.buckets;
+
+-- query 21
+SELECT p.k1, p.payload
+FROM ice_rest.runtime_prune_db_${uuid0}.buckets p JOIN ice_rest.runtime_prune_db_${uuid0}.bucket_keys b ON p.k1 = b.k1
+ORDER BY p.k1;
+
+-- query 22
+-- The build side opens the third file.
+-- @skip_result_check=true
+-- @result_contains=ConnectorWholeFilesPruned=6
+-- @result_contains=ConnectorPageSourcesOpened=3
+EXPLAIN ANALYZE
+SELECT p.k1, p.payload
+FROM ice_rest.runtime_prune_db_${uuid0}.buckets p JOIN ice_rest.runtime_prune_db_${uuid0}.bucket_keys b ON p.k1 = b.k1
+ORDER BY p.k1;
+
+-- query 23
+WITH SESSION enable_dynamic_filtering = false
+SELECT p.k1, p.payload
+FROM ice_rest.runtime_prune_db_${uuid0}.buckets p JOIN ice_rest.runtime_prune_db_${uuid0}.bucket_keys b ON p.k1 = b.k1
+ORDER BY p.k1;
+
+-- query 24
+-- @skip_result_check=true
+DROP TABLE ice_rest.runtime_prune_db_${uuid0}.buckets;
+
+-- query 25
+-- @skip_result_check=true
+DROP TABLE ice_rest.runtime_prune_db_${uuid0}.bucket_keys;
+
+-- query 26
+-- @skip_result_check=true
+DROP TABLE ice_rest.runtime_prune_db_${uuid0}.probe_${uuid0} ;
+
+-- query 27
+-- @skip_result_check=true
+DROP TABLE ice_rest.runtime_prune_db_${uuid0}.build_${uuid0} ;
+
+-- query 28
 -- @skip_result_check=true
 DROP SCHEMA ice_rest.runtime_prune_db_${uuid0};

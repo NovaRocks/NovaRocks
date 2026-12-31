@@ -280,7 +280,7 @@ async fn verify_opening(end: End, nodes: &[i32]) {
         splits.encoder(),
     );
     let plan = layout
-        .plan(vec![ordinary], Duration::MAX, &data_runtime)
+        .plan(vec![ordinary], &data_runtime)
         .with_deferred_sources(deferred);
     let mut bench = Bench::new(layout, data_runtime, plan);
     let first = ScanNodeKey::new(1, nodes[0]);
@@ -295,9 +295,10 @@ async fn verify_opening(end: End, nodes: &[i32]) {
     bench.install_all();
 
     let report = report(execution, end);
+    let at = || novarocks_coordination_types::MonotonicInstant::ORIGIN;
     assert!(
         feedback
-            .admit_task_feedback_from(&report, wrong_task)
+            .admit_task_feedback_from(&report, wrong_task, at)
             .is_err()
     );
     // Unopened scans hold back neither the ordinary one nor its seal.
@@ -322,7 +323,7 @@ async fn verify_opening(end: End, nodes: &[i32]) {
         cancel();
         bench.cancel();
     }
-    let admitted = feedback.admit_task_feedback_from(&report, producer);
+    let admitted = feedback.admit_task_feedback_from(&report, producer, at);
     if end == End::Unavailable {
         let refused = admitted.unwrap_err().to_string();
         assert!(refused.contains("reported unavailable"), "{refused}");
@@ -332,7 +333,7 @@ async fn verify_opening(end: End, nodes: &[i32]) {
     } else {
         assert_eq!(admitted, Ok(RuntimeFilterFeedbackAdmission::Applied));
     }
-    bench.answer(&feedback);
+    bench.answer();
 
     let pump = |io: &MetadataIoAdmission| {
         let mut cx = Context::from_waker(std::task::Waker::noop());
@@ -365,9 +366,9 @@ async fn verify_opening(end: End, nodes: &[i32]) {
         bench.until(ordinary_is_sealed).await;
     }
     if end == End::FilterDuringOpen {
-        // The clock stands still, so a missed answer would never expire.
+        // The clock stands still, so a missed report would never expire.
         admit_empty_filter(&feedback, execution, process);
-        bench.answer(&feedback);
+        bench.answer();
     }
     if end.stops_first_open() {
         let (first, second) = (&probes[&first], &probes[&second.unwrap()]);

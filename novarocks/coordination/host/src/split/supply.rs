@@ -28,7 +28,13 @@ use novarocks_attempt::split_delivery::{SplitDeliverySettlement, TaskSplitSnapsh
 use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
 use novarocks_coordination_types::MonotonicInstant;
 use novarocks_execution_types::{QueryExecutionId, TaskIdentity};
-use std::{collections::BTreeMap, fmt::Display, sync::Arc, task::Waker, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Display,
+    sync::Arc,
+    task::Waker,
+    time::Duration,
+};
 use tokio::sync::oneshot;
 
 /// Counted by the split assignment, apart from the core's actions.
@@ -58,13 +64,18 @@ pub enum ScopePresence {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InitialSplitFeedbackWait {
     Pending,
-    Ready,
+    /// Every filter worth waiting for ended, the last one at this time.
+    Ready {
+        at: MonotonicInstant,
+    },
+    /// The build of each filter needs this scan first.
     IneligibleCycle,
+    /// No filter of this scan reports here.
+    NoFilter,
 }
 
 pub struct ScanAnswer {
     pub scan: ScanNodeKey,
-    pub wait: InitialSplitFeedbackWait,
     pub presence: Option<Result<ScopePresence, SplitAssignmentSchedulerError>>,
 }
 
@@ -126,7 +137,10 @@ pub trait SourceJobs: Send + Sized + 'static {
     type Refusal: Display + Send + 'static;
     fn retire_opened(source: Self::Opened) -> Self::Retired;
     fn retire_deferred(source: Self::Deferred) -> Self::Retired;
-    fn first_wait(source: &Self::Opened, cap: Option<Duration>) -> Duration;
+    /// Zero when the first batch has nothing to wait for.
+    fn first_wait(source: &Self::Opened) -> Duration;
+    /// Runs on the writer, so it must not block or decode a filter.
+    fn filters(source: &Self::Opened) -> InitialSplitFeedbackWait;
     #[cfg(novarocks_dev_controls)]
     fn observe_first_wait(source: &Self::Opened, outcome: &'static str);
     fn open(
@@ -159,13 +173,8 @@ pub trait SourceLaunch<P: SourceJobs> {
 
 pub enum BoundSource<P: SourceJobs> {
     Opened(P::Opened),
-    Deferred(P::Deferred),
-}
-pub struct InitialScan<P: SourceJobs> {
-    pub source: BoundSource<P>,
-    pub inquiry: P::Inquiry,
-    pub feedback: InitialSplitFeedbackWait,
-    pub unfiltered: bool,
+    /// Opens only once its scan is known to have something to read.
+    Deferred(P::Deferred, P::Inquiry),
 }
 pub type ProfileCallback = Box<dyn FnOnce(Option<SplitSourceProfile>) + Send>;
 const STOPPED: &str = "the split assignment stopped";
@@ -202,23 +211,15 @@ enum SourceState<P: SourceJobs> {
     Done,
 }
 
-/// Whether the first batch still waits for dynamic filters.
-struct FirstWait<I> {
-    unfiltered: bool,
-    inquiry: I,
-    feedback: InitialSplitFeedbackWait,
-    /// Unknown until the scan has reported whether it has rows.
-    presence_pending: bool,
-    over: bool,
-}
-
 pub struct SplitSupply<P: SourceJobs> {
     execution: QueryExecutionId,
     scheduler: SplitAssignmentScheduler,
     targets: BTreeMap<TaskIdentity, AssignmentTarget>,
     sources: BTreeMap<ScanNodeKey, SourceState<P>>,
-    waits: BTreeMap<ScanNodeKey, FirstWait<P::Inquiry>>,
-    wait_cap: Option<Duration>,
+    /// Scans that have not reported yet whether they have rows.
+    unreported: BTreeMap<ScanNodeKey, P::Inquiry>,
+    /// Scans whose first batch no longer waits for dynamic filters.
+    released: BTreeSet<ScanNodeKey>,
     phase: Phase,
     stop: SplitAssignmentStop,
     /// Something happened that placement or sending may react to.
@@ -241,29 +242,20 @@ impl<P: SourceJobs> SplitSupply<P> {
         execution: QueryExecutionId,
         scheduler: SplitAssignmentScheduler,
         targets: BTreeMap<TaskIdentity, AssignmentTarget>,
-        scans: BTreeMap<ScanNodeKey, InitialScan<P>>,
-        wait_cap: Option<Duration>,
+        scans: BTreeMap<ScanNodeKey, BoundSource<P>>,
         blocking_io: P,
         published: Option<ProfileCallback>,
     ) -> Self {
-        let mut waits = BTreeMap::new();
+        let mut unreported = BTreeMap::new();
         let sources = scans
             .into_iter()
-            .map(|(scan, initial)| {
-                let presence_pending = matches!(&initial.source, BoundSource::Deferred(_));
-                waits.insert(
-                    scan,
-                    FirstWait {
-                        inquiry: initial.inquiry,
-                        feedback: initial.feedback,
-                        unfiltered: initial.unfiltered,
-                        presence_pending,
-                        over: false,
-                    },
-                );
-                let state = match initial.source {
+            .map(|(scan, source)| {
+                let state = match source {
                     BoundSource::Opened(source) => SourceState::Idle(source),
-                    BoundSource::Deferred(source) => SourceState::Deferred(source),
+                    BoundSource::Deferred(source, inquiry) => {
+                        unreported.insert(scan, inquiry);
+                        SourceState::Deferred(source)
+                    }
                 };
                 (scan, state)
             })
@@ -273,8 +265,8 @@ impl<P: SourceJobs> SplitSupply<P> {
             scheduler,
             targets,
             sources,
-            waits,
-            wait_cap,
+            unreported,
+            released: BTreeSet::new(),
             blocking_io,
             phase: Phase::Dormant,
             stop: SplitAssignmentStop::default(),
@@ -339,34 +331,17 @@ impl<P: SourceJobs> SplitSupply<P> {
         self.scheduler.adopt(target, progress)
     }
 
-    /// Everything a feedback admission can still resolve, including scans
-    /// whose source is not open yet.
+    /// The scans a feedback admission can still open or skip.
     pub fn open_inquiries(&self) -> Vec<P::Inquiry> {
-        self.waits
-            .values()
-            .filter(|wait| {
-                wait.presence_pending
-                    || (!wait.over && wait.feedback == InitialSplitFeedbackWait::Pending)
-            })
-            .map(|wait| wait.inquiry.clone())
-            .collect()
+        self.unreported.values().cloned().collect()
     }
 
     pub fn answer(&mut self, answers: Vec<ScanAnswer>) -> SchedulerResult {
         if self.phase == Phase::Stopped {
             return Ok(());
         }
-        for ScanAnswer {
-            scan,
-            wait,
-            presence,
-        } in answers
-        {
-            let first = self.waits.get_mut(&scan).expect("an inquired scan");
-            if first.feedback == InitialSplitFeedbackWait::Pending {
-                first.feedback = wait;
-            }
-            if !first.presence_pending {
+        for ScanAnswer { scan, presence } in answers {
+            if !self.unreported.contains_key(&scan) {
                 continue;
             }
             let presence = match presence {
@@ -374,7 +349,7 @@ impl<P: SourceJobs> SplitSupply<P> {
                 Some(Err(cause)) => return Err(cause),
                 Some(Ok(presence)) => presence,
             };
-            first.presence_pending = false;
+            self.unreported.remove(&scan);
             if presence == ScopePresence::Empty {
                 let state = self.sources.get_mut(&scan).expect("a deferred scan");
                 retire(
@@ -398,8 +373,8 @@ impl<P: SourceJobs> SplitSupply<P> {
         self.sources
             .iter()
             .filter_map(|(scan, state)| match state {
-                SourceState::Idle(source) if !self.waits[scan].over => {
-                    Some(since.saturating_add(P::first_wait(source, self.wait_cap)))
+                SourceState::Idle(source) if !self.released.contains(scan) => {
+                    Some(since.saturating_add(P::first_wait(source)))
                 }
                 _ => None,
             })
@@ -591,35 +566,34 @@ impl<P: SourceJobs> SplitSupply<P> {
         (!self.discarded.is_empty()).then(|| std::mem::take(&mut self.discarded))
     }
 
-    /// The first batch waits for useful filters, but no longer than asked.
+    /// The first batch waits until every useful filter ended, but no longer
+    /// than asked. An outcome accepted at the deadline came too late to be
+    /// waited for. Its domain still applies to the batch.
     fn first_wait_over(&mut self, scan: ScanNodeKey, now: MonotonicInstant) -> bool {
         let Phase::Running { since } = self.phase else {
             return false;
         };
-        let wait = self.waits.get_mut(&scan).expect("every source has a wait");
-        if wait.over {
+        if self.released.contains(&scan) {
             return true;
         }
         let Some(SourceState::Idle(source)) = self.sources.get(&scan) else {
             return false;
         };
-        let limit = P::first_wait(source, self.wait_cap);
-        let expired = now.has_reached(since.saturating_add(limit));
-        wait.over =
-            expired || wait.unfiltered || wait.feedback != InitialSplitFeedbackWait::Pending;
-        #[cfg(novarocks_dev_controls)]
-        if wait.over && !limit.is_zero() && !wait.unfiltered {
-            P::observe_first_wait(
-                source,
-                match wait.feedback {
-                    _ if expired => "deadline_elapsed",
-                    InitialSplitFeedbackWait::Ready => "ready",
-                    InitialSplitFeedbackWait::IneligibleCycle => "cycle_skip",
-                    InitialSplitFeedbackWait::Pending => unreachable!("the wait is still on"),
-                },
-            );
+        let limit = P::first_wait(source);
+        if !limit.is_zero() {
+            let deadline = since.saturating_add(limit);
+            let _outcome = match P::filters(source) {
+                InitialSplitFeedbackWait::Ready { at } if at < deadline => "ready",
+                InitialSplitFeedbackWait::IneligibleCycle => "cycle_skip",
+                InitialSplitFeedbackWait::NoFilter => "no_filter",
+                _ if now.has_reached(deadline) => "deadline_elapsed",
+                _ => return false,
+            };
+            #[cfg(novarocks_dev_controls)]
+            P::observe_first_wait(source, _outcome);
         }
-        wait.over
+        self.released.insert(scan);
+        true
     }
 
     /// Starts at most one job for every source that can move.
@@ -653,7 +627,7 @@ impl<P: SourceJobs> SplitSupply<P> {
             return;
         }
         let ready = match &self.sources[&scan] {
-            SourceState::Deferred(_) => !self.waits[&scan].presence_pending,
+            SourceState::Deferred(_) => !self.unreported.contains_key(&scan),
             SourceState::Idle(_) => {
                 self.first_wait_over(scan, now) && self.scheduler.can_fetch(scan)
             }

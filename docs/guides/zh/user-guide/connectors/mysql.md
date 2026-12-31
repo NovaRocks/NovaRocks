@@ -122,7 +122,7 @@ SELECT count(*) FROM shop.sales.orders WHERE status_id = 1;
 
 `SHOW STATS FOR shop.shop.orders` 按当前身份读取估计。未知值显示 NULL，估计零行的表仍会正常执行扫描。默认只在左右输入和结果大小都已知且满足[传输量条件](../configuration/connector-keys.md#experimentaljoin-pushdownautomaticmax-join-to-tables-ratio)时合并同目录连接。`SET SESSION shop.join_pushdown_strategy = 'EAGER'` 跳过收益判断。`SET SESSION shop.join_pushdown_enabled = false` 关闭连接合并，保留动态过滤。
 
-动态过滤默认最多等 20 秒。FE 显式配置的上限可以缩短等待。取首批时再次查看已就绪的条件，之后不重发查询。详见[目录设置](../configuration/connector-keys.md#dynamic-filteringwait-timeout)。
+动态过滤默认最多等 20 秒，只为能写进远端查询的列等待。取首批时再次查看已就绪的条件，之后不重发查询。详见[目录设置](../configuration/connector-keys.md#dynamic-filteringwait-timeout)。
 
 ## 连接与身份
 

@@ -214,7 +214,7 @@ pub(super) const SPOOLING: &[StandardProperty] = &[
 pub(super) const ICEBERG: &[StandardProperty] = &[
     property!("bucket_execution_enabled", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Enable bucket-aware execution: use physical bucketing information to optimize queries"),
     property!("collect_extended_statistics_on_write", Kind::Boolean, false, Domain::Any, Effect::Applied, "Collect extended statistics during writes"),
-    property!("dynamic_filtering_wait_timeout", Kind::Duration, false, Domain::Any, Effect::Tuning, "Duration to wait for completion of dynamic filters during split generation"),
+    property!("dynamic_filtering_wait_timeout", Kind::Duration, false, Domain::Any, Effect::Applied, "Duration to wait for completion of dynamic filters during split generation"),
     property!("expire_snapshots_min_retention", Kind::Duration, false, Domain::Any, Effect::Applied, "Minimal retention period for expire_snapshot procedure"),
     property!("hive_catalog_name", Kind::Varchar, true, Domain::Any, Effect::QuerySemantics, "Catalog to redirect to when a Hive table is referenced"),
     property!("idle_writer_min_file_size", Kind::DataSize, false, Domain::Any, Effect::Tuning, "Minimum data written by a single partition writer before it can be consider as 'idle' and could be closed by the engine"),

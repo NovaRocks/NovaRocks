@@ -85,3 +85,59 @@ fn prepared_to_selects_files_from_its_original_manifest_after_append() {
         }
     });
 }
+
+#[test]
+fn prepared_files_request_the_effective_dynamic_filter_wait() {
+    use novarocks_connector_types::ConnectorValue;
+    use std::time::Duration;
+
+    let (executor, _warehouse, connector) = connector();
+    executor.block_on(async {
+        let fixture = file_metrics_fixture(&connector).await;
+        let adapter = fixture.adapter();
+        let table = fixture.table(ConnectorReadSourceProjection::To);
+        let IcebergRuntimeRelation::Table(handle) = adapter.table(&table).unwrap() else {
+            panic!("expected To table")
+        };
+        for (wait, selection, expected) in [
+            (None, Selection::Dynamic, Duration::from_secs(1)),
+            (Some("20s"), Selection::Dynamic, Duration::from_secs(20)),
+            (Some("0s"), Selection::Dynamic, Duration::ZERO),
+            (Some("20s"), Selection::Extremes, Duration::ZERO),
+        ] {
+            let session = fixture
+                .session
+                .clone()
+                .try_with_properties(
+                    wait.into_iter()
+                        .map(|text| {
+                            (
+                                "dynamic_filtering_wait_timeout".into(),
+                                ConnectorValue::Varchar(text.into()),
+                            )
+                        })
+                        .collect(),
+                )
+                .unwrap();
+            let (request, _) = selection.request(&adapter, session, handle, fixture.to);
+            let request = request.with_source_preparation(ConnectorReadSplitPreparation::new(
+                fixture.cpu.clone(),
+                fixture.original.clone(),
+            ));
+            let mut owner = None;
+            let source = fixture
+                .read
+                .splits()
+                .get_splits(request, &mut owner)
+                .await
+                .unwrap();
+            assert!(owner.is_some(), "the original preparation opened the files");
+            assert_eq!(
+                source.dynamic_filter_targets().wait,
+                expected,
+                "{wait:?} {selection:?}"
+            );
+            fixture.close_source(source, owner, &fixture.cpu).await;
+        }
+    });
+}

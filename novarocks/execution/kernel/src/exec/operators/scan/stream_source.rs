@@ -37,7 +37,6 @@ use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
-use std::time::Duration;
 
 use crate::exec::pipeline::driver_step::ConnectorTurnObservation;
 use futures::future::BoxFuture;
@@ -49,8 +48,8 @@ use super::output_filter::{
     record_rows_read, scan_limit_decision,
 };
 use crate::exec::node::scan::{ScanOp, ScanOutputStream, ScanStreamSource};
-use crate::exec::operators::runtime_filter::{CompiledRuntimeFilterConsumers, RuntimeFilterGate};
-use crate::exec::pipeline::operator::{Operator, forward_observable};
+use crate::exec::operators::runtime_filter::CompiledRuntimeFilterConsumers;
+use crate::exec::pipeline::operator::Operator;
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::schedule::observer::Observable;
 use crate::exec::pipeline::shape::{Source, SourceKernel};
@@ -79,14 +78,6 @@ fn scan_source_name(node_id: Option<i32>, op: &dyn ScanOp) -> String {
         name
     );
     format!("{name} (plan_node_id=-1)")
-}
-
-/// Scan runtime-filter waits: the scan-specific timeout, else the general one.
-fn scan_runtime_filter_wait_timeout(state: &RuntimeState) -> Duration {
-    state
-        .runtime_filter_scan_wait_timeout()
-        .or_else(|| state.runtime_filter_wait_timeout())
-        .unwrap_or(Duration::from_secs(1))
 }
 
 /// The waker of a scan stream: it only notifies the scan's source
@@ -165,10 +156,9 @@ impl StreamScanSourceOperatorFactory {
     /// Build the source of a compiled Scan (local-compiler output). It owns
     /// no legacy expression arena and no conjunct: a compiled residual runs
     /// as a compiled filter after the source, and a compiled scan has no
-    /// scan-level limit. Its blocking membership `runtime_filters`, if any,
-    /// gate the first read and filter every chunk by their compiled key
-    /// roots; every other chunk the stream delivers is handed downstream as
-    /// read.
+    /// scan-level limit. Its membership `runtime_filters`, if any, filter
+    /// every chunk read after they are published by their compiled key roots;
+    /// every other chunk the stream delivers is handed downstream as read.
     pub(crate) fn new_compiled(
         display_id: i32,
         op: Arc<dyn ScanOp>,
@@ -193,11 +183,6 @@ impl OperatorFactory for StreamScanSourceOperatorFactory {
 
     fn create(&self, _dop: i32, driver_id: i32) -> Box<dyn Operator> {
         let readiness = SourceReadiness::new();
-        // A scan held at its runtime-filter gate waits on the same stable
-        // source observable as a scan waiting for its stream.
-        if let Some(blocking) = self.filter.blocking() {
-            forward_observable(&blocking.gate_observable(), &readiness.observable());
-        }
         Box::new(Source::new(StreamScanSourceOperator {
             slot: driver_id as usize,
             name: self.name.clone(),
@@ -231,8 +216,7 @@ impl OperatorFactory for StreamScanSourceOperatorFactory {
 }
 
 enum StreamStage {
-    /// Not handed over yet: claimed right before the first poll, once the
-    /// runtime-filter gate is open.
+    /// Not handed over yet: claimed right before the first poll.
     Unclaimed,
     Open(ScanOutputStream),
     /// Delivery ended: end of stream, an error, the scan LIMIT, or a stop.
@@ -415,10 +399,6 @@ impl OperatorLifecycle for StreamScanSourceOperator {
         // partial preparation cleanup must not mint a separate health latch.
         self.runtime_error = Some(state.error_state());
         self.filter.bind_runtime_state(state)?;
-        if let Some(consumers) = self.filter.blocking() {
-            consumers.bind(state)?;
-            consumers.set_wait_timeout(scan_runtime_filter_wait_timeout(state));
-        };
         Ok(())
     }
 
@@ -475,24 +455,6 @@ impl SourceKernel for StreamScanSourceOperator {
     ) -> ExecutionResult<StepResult> {
         if matches!(self.stage, StreamStage::Ended) {
             return Ok(StepResult::new(None, NextStep::Finished, 0));
-        }
-        // The gate's wait starts where the scan would read its first page.
-        let gate_generation = self.readiness.generation();
-        if let Some(consumers) = self.filter.blocking()
-            && !matches!(consumers.poll_gate(), RuntimeFilterGate::Open)
-            // A sibling may have opened the shared gate after our poll.
-            && let Some(deadline) = consumers.gate_deadline()
-        {
-            return Ok(StepResult::new(
-                None,
-                NextStep::Wait(WaitFact {
-                    reason: WaitReason::Dependency,
-                    observable: self.readiness.observable(),
-                    observed_generation: gate_generation,
-                    deadline: Some(deadline),
-                }),
-                0,
-            ));
         }
         if matches!(self.stage, StreamStage::Unclaimed) {
             let profile = self

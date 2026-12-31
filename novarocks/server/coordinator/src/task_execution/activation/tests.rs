@@ -48,7 +48,6 @@ fn plan(source: ScriptedSource, data: &CoordinatorDataRuntime) -> RoundSplitAssi
     RoundSplitAssignmentPlan::new(
         Default::default(),
         vec![source],
-        Duration::ZERO,
         data.connector_blocking_io().clone(),
     )
 }

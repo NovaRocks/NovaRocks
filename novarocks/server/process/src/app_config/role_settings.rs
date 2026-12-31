@@ -598,9 +598,6 @@ pub(crate) fn apply_runtime_and_state(
         "task-operation-update-wait-cap-ms" => task_operation_update_wait_cap_ms: "Milliseconds",
         "optimizer-query-mem-limit-bytes" => optimizer_query_mem_limit_bytes: "Bytes",
     });
-    optional_settings!("novarocks.runtime.", runtime, Coordinator, {
-        "connector-split-initial-dynamic-filter-wait-cap-ms" => connector_split_initial_dynamic_filter_wait_cap_ms: "Milliseconds",
-    });
     settings!("novarocks.runtime.", runtime, Worker, {
         "exchange-transport-timeout-ms" => exchange_transport_timeout_ms: "Milliseconds",
         "catalog-bind-max-failed" => catalog_bind_max_failed: "Count",
@@ -646,10 +643,6 @@ pub(crate) fn apply_runtime_and_state(
     settings!("novarocks.server.", config.server, Coordinator, {
         "coordinator-drain-timeout-ms" => coordinator_drain_timeout_ms: "Milliseconds",
         "coordinator-cleanup-timeout-ms" => coordinator_cleanup_timeout_ms: "Milliseconds",
-    });
-    optional_settings!("novarocks.runtime.", runtime, Worker, {
-        "runtime-filter-scan-wait-time-ms-override" => runtime_filter_scan_wait_time_ms_override: "Milliseconds",
-        "runtime-filter-wait-timeout-ms-override" => runtime_filter_wait_timeout_ms_override: "Milliseconds",
     });
     optional_settings!("novarocks.cluster.", config.cluster, Coordinator, {
         "heartbeat-interval-ms" => heartbeat_interval_ms: "Milliseconds",

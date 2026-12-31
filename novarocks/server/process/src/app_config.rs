@@ -325,9 +325,6 @@ pub struct RuntimeConfig {
     /// Only the coordinator uses these settings to place splits.
     pub cache_preferred_hosts_count: usize,
     pub optimized_local_scheduling: bool,
-    /// Maximum time a connector split source may wait for its first usable
-    /// runtime-filter feedback domain. Zero disables this optimization wait.
-    pub connector_split_initial_dynamic_filter_wait_cap_ms: Option<u64>,
     pub local_exchange_buffer_bytes: usize,
     pub io_coalesce_read_enable: bool,
     pub io_coalesce_read_max_buffer_size: u64,
@@ -366,8 +363,6 @@ pub struct RuntimeConfig {
     pub profile_report_interval: i64,
     pub table_schema_service_max_retries: usize,
     pub table_schema_service_cache_capacity: u64,
-    pub runtime_filter_scan_wait_time_ms_override: Option<i64>,
-    pub runtime_filter_wait_timeout_ms_override: Option<i64>,
     pub object_storage: ObjectStorageConfig,
     pub memory: RuntimeMemoryConfig,
     pub path_rewrite: PathRewriteConfig,
@@ -959,7 +954,6 @@ impl Default for RuntimeConfig {
             coordinator_workload: CoordinatorWorkloadRuntimeConfig::default(),
             cache_preferred_hosts_count: 2,
             optimized_local_scheduling: true,
-            connector_split_initial_dynamic_filter_wait_cap_ms: None,
             local_exchange_buffer_bytes: default_local_exchange_buffer_bytes(),
             io_coalesce_read_enable: default_io_coalesce_read_enable(),
             io_coalesce_read_max_buffer_size: default_io_coalesce_read_max_buffer_size(),
@@ -985,8 +979,6 @@ impl Default for RuntimeConfig {
             profile_report_interval: default_profile_report_interval(),
             table_schema_service_max_retries: default_table_schema_service_max_retries(),
             table_schema_service_cache_capacity: default_table_schema_service_cache_capacity(),
-            runtime_filter_scan_wait_time_ms_override: None,
-            runtime_filter_wait_timeout_ms_override: None,
             object_storage: ObjectStorageConfig::default(),
             path_rewrite: PathRewriteConfig::default(),
             execution_services: ExecutionServicesConfig::default(),

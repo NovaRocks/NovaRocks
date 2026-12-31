@@ -211,31 +211,50 @@ fn completed_renderer_preserves_hash_join_shape_tokens() {
     assert!(rendered.contains("change-stream-writer=none"), "{rendered}");
     assert!(rendered.contains("writer-result=none"), "{rendered}");
     assert!(rendered.contains("SINK stream edge=edge"), "{rendered}");
-    assert!(!completed.plan().runtime_filters().is_empty(), "{rendered}");
-    assert!(rendered.contains("RUNTIME FILTER GRAPH"), "{rendered}");
-    assert!(
-        rendered.contains("producer binding fragment="),
-        "{rendered}"
-    );
-    assert!(
-        rendered.contains("consumer binding fragment="),
-        "{rendered}"
-    );
+    // Neither side reads a table, so no scan could take a filter.
+    assert!(completed.plan().runtime_filters().is_empty(), "{rendered}");
+}
 
-    let tree = novarocks_sql::compiler::render_completed_plan_tree(
-        completed.plan(),
+#[test]
+fn a_filter_shows_its_channel_and_both_ends() {
+    let compiled =
+        compile_table_source("SELECT t.x FROM t JOIN TABLE(sequence(1, 10)) AS u(y) ON t.x = u.y");
+    let plan = compiled.plan();
+    let control = SqlCompileControl::unbounded();
+    let rendered = novarocks_sql::compiler::render_completed_plan(
+        plan,
+        &[],
         ExplainLevel::Verbose,
-        &SqlCompileControl::unbounded(),
+        None,
+        ExplainRenderBudget::default(),
+        &control,
     )
-    .expect("operator tree");
-    for filter in completed.plan().runtime_filters().values() {
-        assert!(tree.contains(&format!("  dynamic filter channel {}", filter.id.get())));
-        assert!(tree.iter().any(|line| {
-            line.starts_with(&format!("    producer binding {},", filter.id.get()))
-        }));
-        assert!(tree.iter().any(|line| {
-            line.starts_with(&format!("    consumer binding {},", filter.id.get()))
-        }));
+    .expect("completed explain")
+    .join("\n");
+    assert_eq!(plan.runtime_filters().len(), 1, "{rendered}");
+    for text in [
+        "RUNTIME FILTER GRAPH",
+        "producer binding fragment=",
+        "consumer binding fragment=",
+    ] {
+        assert!(rendered.contains(text), "{rendered}");
+    }
+
+    let tree =
+        novarocks_sql::compiler::render_completed_plan_tree(plan, ExplainLevel::Verbose, &control)
+            .expect("operator tree");
+    for filter in plan.runtime_filters().values() {
+        let id = filter.id.get();
+        for start in [
+            format!("  dynamic filter channel {id}"),
+            format!("    producer binding {id},"),
+            format!("    consumer binding {id},"),
+        ] {
+            assert!(
+                tree.iter().any(|line| line.starts_with(&start)),
+                "{start}: {tree:?}"
+            );
+        }
     }
 }
 

@@ -28,7 +28,7 @@ use novarocks_coordination::split::{ScanNodeKey, assignment_targets};
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::preparation::artifact::FragmentId;
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
@@ -318,14 +318,12 @@ struct ProductionInitializationState {
     deferred_scopes: BTreeMap<ScanNodeKey, DeferredScopeBinding>,
     #[cfg(novarocks_dev_controls)]
     split_open: Option<(ScanNodeKey, Arc<crate::split_open::SplitOpenGrant>)>,
-    session: Option<novarocks_connector_api::connector::read_stack::ConnectorSession>,
     connector_context: ConnectorRequestContext,
     metadata_preparation: Option<Weak<crate::io_admission::MetadataIoAdmission>>,
     cancellation: crate::cancellation::deadlines::CancellationView,
     runtime: tokio::runtime::Handle,
     feedback: Arc<RuntimeFilterFeedbackState>,
     sources: OpenRoundSplitSources,
-    initial_dynamic_filter_wait_cap: Option<Duration>,
     blocking_io: ConnectorBlockingIoSupervisor,
     credential_lease_source: RoundCredentialLeaseSource,
 }
@@ -336,7 +334,6 @@ struct ProductionSourceRecipe {
     deferred_scope: Option<DeferredScopeBinding>,
     #[cfg(novarocks_dev_controls)]
     split_open: Option<Arc<crate::split_open::SplitOpenGrant>>,
-    session: novarocks_connector_api::connector::read_stack::ConnectorSession,
     connector_context: ConnectorRequestContext,
     metadata_preparation: Option<Weak<crate::io_admission::MetadataIoAdmission>>,
     cancellation: crate::cancellation::deadlines::CancellationView,
@@ -385,16 +382,8 @@ impl DeferredRoundSplitSource {
         self.original.responsibility.as_ref()
     }
 
-    pub fn feedback(&self) -> &RuntimeFilterFeedbackState {
-        &self.recipe().feedback
-    }
-
     pub fn inquiry(&self) -> ScanInquiry {
-        ScanInquiry::new(
-            self.binding.scan(),
-            self.recipe().source.dynamic_filters(),
-            Some(self.binding.observer()),
-        )
+        ScanInquiry::new(self.binding.scan(), self.binding.observer())
     }
 
     fn recipe(&self) -> &ProductionSourceRecipe {
@@ -718,7 +707,6 @@ impl ProductionSourceOpening {
             self.poisoned = true;
             self.open_started = true;
             let future = recipe.source.begin_split_open(
-                &recipe.session,
                 self.capabilities.as_ref().unwrap(),
                 self.preparation.clone(),
                 &mut self.open_owner,
@@ -776,12 +764,6 @@ impl SerialAttemptInitialization for ProductionInitializationState {
     fn next_source_recipe(
         &mut self,
     ) -> Result<Option<AttemptSourceRecipe<Self::Recipe>>, DistributedQueryError> {
-        if self.session.is_none() {
-            self.session = Some(
-                crate::preparation::request::connector_session(&self.connector_context)
-                    .map_err(failed)?,
-            );
-        }
         let Some(&(fragment_id, plan_node_id)) = self.scan_keys.get(self.next_scan) else {
             return Ok(None);
         };
@@ -814,7 +796,6 @@ impl SerialAttemptInitialization for ProductionInitializationState {
                     .split_open
                     .take_if(|(scan, _)| *scan == ScanNodeKey::new(fragment_id, plan_node_id))
                     .map(|(_, grant)| grant),
-                session: self.session.as_ref().unwrap().clone(),
                 // Every source belongs to this same admitted attempt. Preserve
                 // its request scope so connector-private capability caches can
                 // coalesce repeated frozen-table access without crossing an
@@ -957,13 +938,8 @@ impl SerialAttemptInitialization for ProductionInitializationState {
         // teardown becomes their sole close owner.
         let (sources, deferred) = self.sources.take_sources();
         let split_assignment_plan = (!self.scan_keys.is_empty()).then(|| {
-            RoundSplitAssignmentPlan::new(
-                targets,
-                sources,
-                self.initial_dynamic_filter_wait_cap,
-                self.blocking_io.clone(),
-            )
-            .with_deferred_sources(deferred)
+            RoundSplitAssignmentPlan::new(targets, sources, self.blocking_io.clone())
+                .with_deferred_sources(deferred)
         });
         *ready = Some(AttemptReady {
             execution_id: self.execution_id,
@@ -1061,7 +1037,6 @@ impl AttemptInitializing {
         artifacts: PreparedDistributedQuery,
         schedule: ValidatedFragmentSchedule,
         feedback: Arc<RuntimeFilterFeedbackState>,
-        initial_dynamic_filter_wait_cap: Option<Duration>,
         connector_context: ConnectorRequestContext,
         runtime: tokio::runtime::Handle,
         blocking_io: ConnectorBlockingIoSupervisor,
@@ -1097,13 +1072,11 @@ impl AttemptInitializing {
                     deferred_scopes: BTreeMap::new(),
                     #[cfg(novarocks_dev_controls)]
                     split_open: None,
-                    session: None,
                     connector_context,
                     metadata_preparation,
                     cancellation,
                     runtime,
                     feedback,
-                    initial_dynamic_filter_wait_cap,
                     blocking_io,
                     credential_lease_source: credential_lease_source
                         .take()
@@ -1128,7 +1101,6 @@ impl AttemptInitializing {
         artifacts: PreparedDistributedQuery,
         schedule: ValidatedFragmentSchedule,
         feedback: Arc<RuntimeFilterFeedbackState>,
-        initial_dynamic_filter_wait_cap: Option<Duration>,
         connector_context: ConnectorRequestContext,
         cancellation: crate::cancellation::deadlines::CancellationView,
         runtime: tokio::runtime::Handle,
@@ -1150,7 +1122,6 @@ impl AttemptInitializing {
             artifacts,
             schedule,
             feedback,
-            initial_dynamic_filter_wait_cap,
             connector_context,
             runtime,
             blocking_io,

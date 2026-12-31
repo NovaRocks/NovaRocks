@@ -23,6 +23,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Debug;
+use std::time::Duration;
 
 use novarocks_connector_types::ConnectorValue;
 use novarocks_connector_types::TupleDomain;
@@ -96,6 +97,24 @@ impl<C: Ord + Clone + Debug> DynamicFilterSnapshot<C> {
 
     pub const fn is_complete(&self) -> bool {
         self.complete
+    }
+}
+
+/// The requested columns a split source can prune by, and how long its first
+/// batch may wait for their filters.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DynamicFilterTargets<C: Ord> {
+    pub columns: BTreeSet<C>,
+    pub wait: Duration,
+}
+
+impl<C: Ord> DynamicFilterTargets<C> {
+    /// Filters never change what this source enumerates.
+    pub const fn none() -> Self {
+        Self {
+            columns: BTreeSet::new(),
+            wait: Duration::ZERO,
+        }
     }
 }
 

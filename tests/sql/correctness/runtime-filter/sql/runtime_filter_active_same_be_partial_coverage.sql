@@ -19,7 +19,8 @@
 -- Test Objective:
 -- 1. Force a partitioned hash join whose producer fragment has multiple
 --    participants and shares at least one BE with a distinct consumer fragment.
--- 2. Prove the native runtime-filter service actively prunes the shared probe path.
+-- 2. Prove the filter reaches the shared probe path. The rows it removes depend on
+--    when each scan batch reads the published set, so only delivery is asserted.
 -- 3. Keep the result identical with runtime-filter placement disabled and enabled.
 --    The exact local-shard missing-key counterexample is covered by the paired
 --    deterministic pipeline fixture; this case supplies the actual 1FE+3BE topology.
@@ -74,6 +75,10 @@ SET SESSION novarocks_disable_optimizer_rules = '';
 -- @explain_contains=HASH_PARTITIONED (b.k)
 -- @explain_contains=producer binding
 -- @explain_contains=consumer binding
+-- @expect_runtime_filter_available=available
+-- @expect_runtime_filter_detail=completed-channel
+-- @expect_runtime_filter_detail=accepted-producer
+-- @expect_runtime_filter_detail=delivered-consumer
 SELECT 'partial_coverage' AS scenario, COUNT(*) AS row_count, COALESCE(SUM(p.id), 0) AS id_sum
 FROM ${case_db}.rf_active_partial_probe p
 JOIN ${case_db}.rf_active_partial_build b ON p.k = b.k
@@ -81,7 +86,7 @@ WHERE b.flag = 'Y';
 
 -- @skip_result_check=true
 -- @normalize_explain_timing=true
--- @result_contains=RuntimeFilterApply: input_rows=6000 output_rows=20
+-- @result_contains=dynamic filter channel
 -- @result_contains=Profile: tasks=
 -- @result_contains=HASH JOIN (PARTITIONED
 EXPLAIN ANALYZE

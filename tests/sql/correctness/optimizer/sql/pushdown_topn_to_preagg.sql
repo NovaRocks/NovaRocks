@@ -38,7 +38,7 @@ SET SESSION novarocks_disable_optimizer_rules = '';
 -- @result_contains=HASH AGGREGATE (GLOBAL, group by: [city])
 -- @result_contains=HASH AGGREGATE (LOCAL, group by: [city])
 -- @result_not_contains=domain = OrderedBound
--- @result_not_contains=activation = NonBlockingLive(Batch)
+-- @result_not_contains=top-N ordered bound channel
 -- @skip_trino=NovaRocks physical plan and optimizer rules.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT city, SUM(sales)
@@ -60,7 +60,8 @@ SET SESSION novarocks_disable_optimizer_rules = 'PushDownTopNToPreAgg';
 -- @result_contains=LOCAL TOP-N
 -- @result_contains=HASH AGGREGATE (GLOBAL, group by: [city])
 -- @result_contains=domain = OrderedBound(key=Int32 ASC NULLS LAST, inclusive=true)
--- @result_contains=activation = NonBlockingLive(Batch)
+-- @result_contains=top-N ordered bound channel
+-- @result_contains=consumer binding
 -- @skip_trino=NovaRocks physical plan and optimizer rules.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT city, SUM(sales)

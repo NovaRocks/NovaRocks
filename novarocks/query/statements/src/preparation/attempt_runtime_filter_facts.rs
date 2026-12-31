@@ -32,12 +32,6 @@ use novarocks_plan_codec::{PhysicalEncodeError, runtime_filter_comparator_digest
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 use novarocks_coordination::runtime_filter::facts::*;
-#[cfg(test)]
-#[derive(Clone, Debug)]
-pub enum AttemptRuntimeFilterConsumerTarget {
-    DirectInput { input_ordinal: u32 },
-    SourceBoundary,
-}
 
 /// One plan's runtime filters, as the attempt that deploys them reads them.
 #[derive(Clone, Debug, Default)]
@@ -97,8 +91,7 @@ impl AttemptRuntimeFilterFacts {
                             })?;
                             Some(&value.ty)
                         }
-                        novarocks_physical_plan::RuntimeFilterConsumerTarget::JoinProbeKey
-                        | novarocks_physical_plan::RuntimeFilterConsumerTarget::RequiredScopeScan => {
+                        novarocks_physical_plan::RuntimeFilterConsumerTarget::RequiredScopeScan => {
                             None
                         }
                     };
@@ -290,12 +283,6 @@ fn validate_consumer_target(
     };
 
     match &consumer.target {
-        PhysicalConsumerTarget::JoinProbeKey => match consumer.apply_point {
-            PhysicalApplyPoint::NodeInput { .. } => Ok(()),
-            PhysicalApplyPoint::NodeOutput | PhysicalApplyPoint::ScanSource => {
-                Err("a join probe runtime filter applies to a named join input".to_string())
-            }
-        },
         PhysicalConsumerTarget::RequiredScopeScan => {
             if scan_type.is_some() || consumer.apply_point != PhysicalApplyPoint::ScanSource {
                 return Err(
@@ -316,55 +303,12 @@ fn validate_consumer_target(
     }
 }
 
-#[cfg(test)]
-fn consumer_target_facts(
-    consumer: &novarocks_physical_plan::RuntimeFilterConsumer,
-) -> AttemptRuntimeFilterConsumerTarget {
-    use novarocks_physical_plan::{
-        RuntimeFilterApplyPoint as PhysicalApplyPoint,
-        RuntimeFilterConsumerTarget as PhysicalConsumerTarget,
-    };
-
-    match &consumer.target {
-        PhysicalConsumerTarget::JoinProbeKey => match consumer.apply_point {
-            PhysicalApplyPoint::NodeInput { input_ordinal } => {
-                AttemptRuntimeFilterConsumerTarget::DirectInput { input_ordinal }
-            }
-            PhysicalApplyPoint::NodeOutput | PhysicalApplyPoint::ScanSource => {
-                unreachable!("consumer target validation requires a named join input")
-            }
-        },
-        PhysicalConsumerTarget::ScanField
-        | PhysicalConsumerTarget::ContentDemandScan
-        | PhysicalConsumerTarget::AggregateTopNScan
-        | PhysicalConsumerTarget::RequiredScopeScan => {
-            AttemptRuntimeFilterConsumerTarget::SourceBoundary
-        }
-    }
-}
-
 fn completed_consumer_role(
     consumer: &novarocks_physical_plan::RuntimeFilterConsumer,
     scan_type: Option<&novarocks_physical_plan::ValueType>,
 ) -> Result<RuntimeFilterBindingRoleFacts, String> {
-    use novarocks_physical_plan::{
-        LateApplyGranularity, RuntimeFilterArtifactCapability as PhysicalCapability,
-        RuntimeFilterConsumerActivation as PhysicalActivation,
-    };
+    use novarocks_physical_plan::RuntimeFilterArtifactCapability as PhysicalCapability;
 
-    let activation = match consumer.activation {
-        PhysicalActivation::BlockingSnapshot => RuntimeFilterConsumerActivation::BlockingSnapshot,
-        PhysicalActivation::NonBlockingLive { late_apply }
-        | PhysicalActivation::StartUnfilteredThenApplyComplete { late_apply } => {
-            RuntimeFilterConsumerActivation::NonBlockingLive(match late_apply {
-                LateApplyGranularity::Row => RuntimeFilterLateApplyGranularity::Row,
-                LateApplyGranularity::Batch => RuntimeFilterLateApplyGranularity::Batch,
-                LateApplyGranularity::RowGroup => RuntimeFilterLateApplyGranularity::RowGroup,
-                LateApplyGranularity::Split => RuntimeFilterLateApplyGranularity::Split,
-                LateApplyGranularity::File => RuntimeFilterLateApplyGranularity::File,
-            })
-        }
-    };
     validate_consumer_target(consumer, scan_type)?;
 
     Ok(RuntimeFilterBindingRoleFacts::Consumer {
@@ -377,8 +321,6 @@ fn completed_consumer_role(
                 PhysicalCapability::EmptyDomain => RuntimeFilterArtifactCapability::EmptyDomain,
             })
             .collect(),
-        activation,
-
         feedback_scan_type: scan_type.cloned(),
     })
 }
@@ -411,9 +353,10 @@ fn seal_split_feedback_waits_observed(
             binding.feedback_wait = Some(CoordinatorRuntimeFilterFeedbackWaitEligibility::Eligible);
             continue;
         }
+        // A scan whose column has no feedback form keeps no other scan waiting.
         if matches!(&binding.role, RuntimeFilterBindingRoleFacts::Consumer {
             feedback_scan_type: Some(ty), ..
-        } if ty.value_type().temporal().is_none())
+        } if feedback_connector_type(ty).is_some())
         {
             by_filter
                 .entry(RuntimeFilterId::new(binding.channel_id))
@@ -426,20 +369,6 @@ fn seal_split_feedback_waits_observed(
         work.step()?;
         let filter = &plan.runtime_filters()[&id];
         if !matches!(filter.domain, RuntimeFilterDomain::Membership { .. }) {
-            continue;
-        }
-        let mut supported = true;
-        for binding in &scans {
-            work.step()?;
-            if matches!(&binding.role, RuntimeFilterBindingRoleFacts::Consumer {
-                feedback_scan_type: Some(ty), ..
-            } if feedback_connector_type(ty).is_none())
-            {
-                supported = false;
-                break;
-            }
-        }
-        if !supported {
             continue;
         }
         // The placement may further narrow publisher eligibility. At seal
@@ -517,43 +446,12 @@ mod tests {
             }
         );
         assert!(!feedback_supports_bounds(large));
-        assert_eq!(
-            feedback_connector_type(&typed(ValueLogicalType::Uuid)),
-            None
-        );
+        // The feedback orders these bytes as a signed number. UUID does not.
+        let uuid = feedback_connector_type(&typed(ValueLogicalType::Uuid)).unwrap();
+        assert_eq!(uuid, ConnectorValueType::Uuid);
+        assert!(!feedback_supports_bounds(uuid));
         assert!(!feedback_supports_bounds(ConnectorValueType::Boolean));
         assert!(feedback_supports_bounds(ConnectorValueType::Integer));
-    }
-
-    /// A probe-side consumer applies to one named join input. Applying it
-    /// anywhere else would filter rows the join never compares.
-    #[test]
-    fn a_join_probe_consumer_deploys_the_input_it_applies_to() {
-        let consumer = RuntimeFilterConsumer {
-            endpoint: RuntimeFilterEndpoint {
-                fragment: PhysicalFragmentId::new(1),
-                node: NodeId::new(7),
-                values: Box::from([ValueId::new(2)]),
-            },
-            apply_point: PhysicalApplyPoint::NodeInput { input_ordinal: 0 },
-            capabilities: Box::from([
-                novarocks_physical_plan::RuntimeFilterArtifactCapability::Membership,
-            ]),
-            activation: novarocks_physical_plan::RuntimeFilterConsumerActivation::BlockingSnapshot,
-            target: novarocks_physical_plan::RuntimeFilterConsumerTarget::JoinProbeKey,
-        };
-        let role = completed_consumer_role(&consumer, None).expect("a probe key names its input");
-        let RuntimeFilterBindingRoleFacts::Consumer {
-            feedback_scan_type, ..
-        } = role
-        else {
-            panic!("a consumer binding has a consumer role");
-        };
-        assert!(matches!(
-            consumer_target_facts(&consumer),
-            AttemptRuntimeFilterConsumerTarget::DirectInput { input_ordinal: 0 }
-        ));
-        assert!(feedback_scan_type.is_none());
     }
 
     #[test]
@@ -568,7 +466,6 @@ mod tests {
             capabilities: Box::from([
                 novarocks_physical_plan::RuntimeFilterArtifactCapability::Membership,
             ]),
-            activation: novarocks_physical_plan::RuntimeFilterConsumerActivation::BlockingSnapshot,
             target: novarocks_physical_plan::RuntimeFilterConsumerTarget::ScanField,
         };
         let ty = novarocks_physical_plan::ValueType::new(DataType::Int32, true);
@@ -579,10 +476,6 @@ mod tests {
         else {
             panic!("a consumer binding has a consumer role");
         };
-        assert!(matches!(
-            consumer_target_facts(&consumer),
-            AttemptRuntimeFilterConsumerTarget::SourceBoundary
-        ));
         assert_eq!(feedback_scan_type, Some(ty));
     }
 

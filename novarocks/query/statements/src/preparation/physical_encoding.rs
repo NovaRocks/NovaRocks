@@ -1032,6 +1032,7 @@ pub fn completed_plan_scan_facts(
                 dynamic_filters,
                 constraint: encoding.offered_constraint.clone(),
                 split_samples: encoding.split_samples.clone(),
+                session: encoding.session.clone(),
             });
         }
     }

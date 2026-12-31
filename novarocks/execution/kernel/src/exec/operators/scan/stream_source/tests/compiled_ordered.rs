@@ -587,65 +587,49 @@ fn compiled_ordered_source_query_failure_keeps_the_first_cause_and_closes_real_o
 
 #[test]
 fn compiled_ordered_source_bind_refusal_never_claims_a_stream_and_refunds_its_prefix() {
-    for resource in [false, true] {
-        let consumer = Consumer::new(if resource { Bind::Live } else { Bind::Blocking });
-        let mut source = SourceCase::new(consumer, None);
-        let before = source.consumer.tracker.current();
-        if resource {
-            source
-                .consumer
-                .tracker
-                .reject_above(before.checked_add(1).unwrap());
-        } else {
-            source.consumer.tracker.reject_above(64 << 20);
-        }
-        let error = source
+    let mut source = SourceCase::new(Consumer::new(Bind::Live), None);
+    let before = source.consumer.tracker.current();
+    source
+        .consumer
+        .tracker
+        .reject_above(before.checked_add(1).unwrap());
+    let error = source
+        .operator
+        .bind_runtime_state(&source.consumer.state)
+        .unwrap_err();
+    assert_eq!(
+        error.cause(),
+        &ExecutionFailureCause::Kernel(KernelFailure::ResourceExhausted)
+    );
+    assert!(source.consumer.session.requests.lock().unwrap().is_empty());
+    assert_eq!(source.consumer.tracker.current(), before);
+    source
+        .consumer
+        .state
+        .error_state()
+        .set_error(KernelFailure::DeadlineExceeded);
+    assert_eq!(
+        source
             .operator
             .bind_runtime_state(&source.consumer.state)
-            .unwrap_err();
-        if resource {
-            assert_eq!(
-                error.cause(),
-                &ExecutionFailureCause::Kernel(KernelFailure::ResourceExhausted)
-            );
-            assert!(source.consumer.session.requests.lock().unwrap().is_empty());
-        } else {
-            contract_error(
-                &error,
-                "compiled ordered Scan received a non-live subscription",
-            );
-        }
-        if resource {
-            assert_eq!(source.consumer.tracker.current(), before);
-        }
-        source
-            .consumer
-            .state
-            .error_state()
-            .set_error(KernelFailure::DeadlineExceeded);
-        assert_eq!(
-            source
-                .operator
-                .bind_runtime_state(&source.consumer.state)
-                .unwrap_err()
-                .cause(),
-            error.cause()
-        );
-        assert_eq!(source.source.claims.load(Ordering::SeqCst), 0);
-        assert_eq!(source.source.pages.polls.load(Ordering::SeqCst), 0);
-        assert!(source.consumer.effects.0.lock().unwrap().is_empty());
-        source.end_demand();
-        assert!(source.operator.is_finished());
-        assert!(source.poll_exit().is_ready());
-        assert_eq!(
-            source.source.pages.closes.load(Ordering::SeqCst),
-            0,
-            "no stream existed to close"
-        );
-        let tracker = source.consumer.tracker.clone();
-        drop(source);
-        assert_eq!(tracker.current(), 0);
-    }
+            .unwrap_err()
+            .cause(),
+        error.cause()
+    );
+    assert_eq!(source.source.claims.load(Ordering::SeqCst), 0);
+    assert_eq!(source.source.pages.polls.load(Ordering::SeqCst), 0);
+    assert!(source.consumer.effects.0.lock().unwrap().is_empty());
+    source.end_demand();
+    assert!(source.operator.is_finished());
+    assert!(source.poll_exit().is_ready());
+    assert_eq!(
+        source.source.pages.closes.load(Ordering::SeqCst),
+        0,
+        "no stream existed to close"
+    );
+    let tracker = source.consumer.tracker.clone();
+    drop(source);
+    assert_eq!(tracker.current(), 0);
 }
 
 fn second_column_above_seven(

@@ -165,27 +165,26 @@ pub(super) fn verify_retry(
 }
 
 #[derive(Debug)]
-struct Held {
-    index: usize,
-    execution: String,
-    channel: u32,
+pub(super) struct Held {
+    pub(super) index: usize,
+    pub(super) execution: String,
+    pub(super) channel: u32,
     source: u32,
     publisher: bool,
     tail: bool,
 }
-fn held(
+pub(super) fn held(
     context: &mut ScenarioContext,
     selected: &SelectedStatement,
-    case: Case,
+    action: &'static str,
 ) -> Result<Vec<Held>> {
     let mut found = Vec::new();
     for index in 0..REQUIRED_BACKENDS {
         // ManagedProcess concatenates independently growing stdout and
         // stderr snapshots. Identify the query from its original grant.
-        let evidence =
-            context
-                .handle()
-                .native_fault_evidence(index, case.action(), &selected.token)?;
+        let evidence = context
+            .handle()
+            .native_fault_evidence(index, action, &selected.token)?;
         if !evidence.hit {
             continue;
         }
@@ -200,7 +199,7 @@ fn held(
                 && marker_value(l, "execution_id=").ok() == Some(id.as_str())
         }) {
             ensure!(
-                marker_value(line, "action=")? == case.action(),
+                marker_value(line, "action=")? == action,
                 "unexpected handoff {line}"
             );
             found.push(Held {
@@ -270,6 +269,18 @@ fn run(context: &mut ScenarioContext, selected: &SelectedStatement, case: Case) 
         "SET SESSION enable_dynamic_filtering = true",
         deadline,
     )?;
+    if case == Case::ExactFirst {
+        // Longer than the hold, so the probe scan starts only after the
+        // designated copy, which is released last.
+        rf_execute(
+            &mut client,
+            format!(
+                "SET SESSION {}.dynamic_filtering_wait_timeout = '60s'",
+                pruning_tables().catalog
+            ),
+            deadline,
+        )?;
+    }
     let sql = &selected.sql;
     let plan = text_rows(rf_execute(
         &mut client,
@@ -310,7 +321,7 @@ fn run(context: &mut ScenarioContext, selected: &SelectedStatement, case: Case) 
         let phase = (|| {
             ready.recv_timeout(context.remaining("receive membership query id")?)?;
             let producers = loop {
-                let states = held(context, selected, case)?;
+                let states = held(context, selected, case.action())?;
                 if states.len() >= if case.broadcast() { 3 } else { 2 } {
                     break states;
                 }
@@ -479,15 +490,19 @@ fn run(context: &mut ScenarioContext, selected: &SelectedStatement, case: Case) 
                     "non-restrictive replica sent a remote terminal"
                 );
             }
+            // Only `ExactFirst` delivers the remote copy before the scan
+            // starts. In the others the batches may be read ahead of it.
             let consumers = &details(index)?.consumers;
             ensure!(
                 consumers.iter().any(|c| c.channel_id == channel
-                    && c.latest_applied_logical_version.is_some()
-                    && c.input_rows > c.output_rows
-                    && c.output_rows > 0),
-                "held receiver did not exclude 230: {consumers:?}"
+                    && c.latest_delivered_logical_version.is_some()
+                    && (case != Case::ExactFirst
+                        || (c.latest_applied_logical_version.is_some()
+                            && c.input_rows > c.output_rows
+                            && c.output_rows > 0))),
+                "held receiver did not take the remote filter: {consumers:?}"
             );
-            context.action(format!("{case:?} receiver {index} applied {consumers:?}"));
+            context.action(format!("{case:?} receiver {index} took {consumers:?}"));
         } else if case == Case::Loss || case == Case::FailedTask {
             let applied = participants
                 .iter()

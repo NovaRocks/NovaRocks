@@ -163,8 +163,11 @@ impl supply::SourceJobs for ConnectorBlockingIoSupervisor {
     fn retire_deferred(source: Self::Deferred) -> RetiredSource {
         RetiredSource::Unopened(source)
     }
-    fn first_wait(source: &OwnedSource, cap: Option<Duration>) -> Duration {
-        source.first_wait(cap)
+    fn first_wait(source: &OwnedSource) -> Duration {
+        source.first_wait()
+    }
+    fn filters(source: &OwnedSource) -> supply::InitialSplitFeedbackWait {
+        source.filters()
     }
     #[cfg(novarocks_dev_controls)]
     fn observe_first_wait(source: &OwnedSource, outcome: &'static str) {

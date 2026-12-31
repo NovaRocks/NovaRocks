@@ -116,12 +116,7 @@ fn metadata_never_materializes_fixed_or_dynamic_defaults_into_inputs() {
             .iter()
             .all(|row| row.name != "decimal_overflow_to_double")
     );
-    for name in [
-        "novarocks_runtime_filter_scan_wait_time",
-        "novarocks_global_runtime_filter_wait_timeout",
-        "task_concurrency",
-        "max_drivers_per_task",
-    ] {
+    for name in ["task_concurrency", "max_drivers_per_task"] {
         let entry = metadata.iter().find(|row| row.name == name).unwrap();
         assert_eq!(entry.default, None, "{name}");
         assert_eq!(entry.value, None, "{name}");
@@ -153,7 +148,7 @@ fn strict_header_values_reject_incomplete_numbers_and_overflow() {
     for value in ["9223372036854775808", "1_000", "2ms", " 2"] {
         assert!(
             registry
-                .prepare_system_header("novarocks_runtime_filter_scan_wait_time", value)
+                .prepare_system_header("novarocks_global_runtime_filter_build_max_size", value)
                 .is_err(),
             "{value}"
         );
@@ -172,7 +167,7 @@ fn strict_header_values_reject_incomplete_numbers_and_overflow() {
     assert_eq!(
         registry
             .prepare_system_header(
-                "novarocks_runtime_filter_scan_wait_time",
+                "novarocks_global_runtime_filter_build_max_size",
                 "9007199254740993"
             )
             .unwrap()
@@ -1997,7 +1992,7 @@ fn checked_sql_constants_read_selected_ordinal_and_retain_complete_source() {
             SessionPropertyValue::Integer(4),
         ),
         (
-            "novarocks_runtime_filter_scan_wait_time",
+            "novarocks_global_runtime_filter_build_max_size",
             Arc::new(Int64Array::from(vec![99, 9_007_199_254_740_993, 88])),
             SessionPropertyValue::Bigint(9_007_199_254_740_993),
         ),
@@ -2060,7 +2055,7 @@ fn checked_sql_constants_read_selected_ordinal_and_retain_complete_source() {
     );
     assert!(matches!(
         registry.prepare_sql_constant(
-            "novarocks_runtime_filter_scan_wait_time",
+            "novarocks_global_runtime_filter_build_max_size",
             &pool.value(1).unwrap(),
             &ConstantControl(None)
         ),

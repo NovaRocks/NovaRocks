@@ -153,7 +153,6 @@ impl Layout {
     pub(crate) fn plan(
         &self,
         sources: Vec<OwnedSource>,
-        wait_cap: Duration,
         data: &CoordinatorDataRuntime,
     ) -> RoundSplitAssignmentPlan {
         let mut worker_index = 0;
@@ -173,12 +172,7 @@ impl Layout {
                 targets.insert(self.scan(stage, *node), stage_targets.clone());
             }
         }
-        RoundSplitAssignmentPlan::new(
-            targets,
-            sources,
-            wait_cap,
-            data.connector_blocking_io().clone(),
-        )
+        RoundSplitAssignmentPlan::new(targets, sources, data.connector_blocking_io().clone())
     }
 }
 
@@ -237,23 +231,13 @@ impl Bench {
         splits: &Splits,
         sources: Vec<(usize, i32, ScriptedSource)>,
     ) -> Self {
-        Self::open_capped(stages, splits, sources, Duration::MAX)
-    }
-
-    pub(super) fn open_capped(
-        stages: &[StageLayout<'_>],
-        splits: &Splits,
-        sources: Vec<(usize, i32, ScriptedSource)>,
-        wait_cap: Duration,
-    ) -> Self {
-        Self::open_layout(Layout::new(stages), splits, sources, wait_cap)
+        Self::open_layout(Layout::new(stages), splits, sources)
     }
 
     pub(super) fn open_layout(
         layout: Layout,
         splits: &Splits,
         sources: Vec<(usize, i32, ScriptedSource)>,
-        wait_cap: Duration,
     ) -> Self {
         let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let sources = sources
@@ -267,7 +251,7 @@ impl Bench {
                 )
             })
             .collect();
-        let plan = layout.plan(sources, wait_cap, &data);
+        let plan = layout.plan(sources, &data);
         Self::new(layout, data, plan)
     }
 
@@ -664,15 +648,9 @@ impl Bench {
     }
 
     /// The job that admitted a feedback reports what it resolved.
-    pub(crate) fn answer(
-        &mut self,
-        feedback: &novarocks_query::filter::feedback::RuntimeFilterFeedbackState,
-    ) {
+    pub(crate) fn answer(&mut self) {
         let inquiries = self.splits.open_inquiries();
-        let answers = inquiries
-            .iter()
-            .map(|asked| asked.answer(feedback))
-            .collect();
+        let answers = inquiries.iter().map(|asked| asked.answer()).collect();
         self.turn(|turn| turn.answer(answers)).unwrap();
     }
 

@@ -2250,9 +2250,8 @@ fn render_runtime_filter(
             )
         ))?;
         lines.push(format_args!(
-            "      target = {}, activation = {}, capabilities=[{}]",
+            "      target = {}, capabilities=[{}]",
             runtime_filter_consumer_target(&consumer.target),
-            runtime_filter_activation(consumer.activation),
             joined(
                 &consumer.capabilities,
                 ",",
@@ -2349,9 +2348,6 @@ struct RuntimeFilterConsumerTargetDisplay<'a>(
 impl fmt::Display for RuntimeFilterConsumerTargetDisplay<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
-            novarocks_physical_plan::RuntimeFilterConsumerTarget::JoinProbeKey => {
-                formatter.write_str("JoinProbeKey")
-            }
             novarocks_physical_plan::RuntimeFilterConsumerTarget::RequiredScopeScan => {
                 formatter.write_str("RequiredScopeScan")
             }
@@ -2374,25 +2370,6 @@ fn runtime_filter_consumer_target(
     RuntimeFilterConsumerTargetDisplay(target)
 }
 
-fn runtime_filter_activation(
-    activation: novarocks_physical_plan::RuntimeFilterConsumerActivation,
-) -> String {
-    match activation {
-        novarocks_physical_plan::RuntimeFilterConsumerActivation::BlockingSnapshot => {
-            "BlockingSnapshot".to_string()
-        }
-        novarocks_physical_plan::RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
-            late_apply,
-        } => format!(
-            "StartUnfilteredThenApplyComplete({})",
-            late_apply_granularity(late_apply)
-        ),
-        novarocks_physical_plan::RuntimeFilterConsumerActivation::NonBlockingLive {
-            late_apply,
-        } => format!("NonBlockingLive({})", late_apply_granularity(late_apply)),
-    }
-}
-
 fn runtime_filter_apply_point(point: novarocks_physical_plan::RuntimeFilterApplyPoint) -> String {
     match point {
         novarocks_physical_plan::RuntimeFilterApplyPoint::NodeInput { input_ordinal } => {
@@ -2410,18 +2387,6 @@ fn runtime_filter_capability(
         novarocks_physical_plan::RuntimeFilterArtifactCapability::Membership => "membership",
         novarocks_physical_plan::RuntimeFilterArtifactCapability::OrderedRange => "ordered-range",
         novarocks_physical_plan::RuntimeFilterArtifactCapability::EmptyDomain => "empty-domain",
-    }
-}
-
-fn late_apply_granularity(
-    granularity: novarocks_physical_plan::LateApplyGranularity,
-) -> &'static str {
-    match granularity {
-        novarocks_physical_plan::LateApplyGranularity::Row => "row",
-        novarocks_physical_plan::LateApplyGranularity::Batch => "batch",
-        novarocks_physical_plan::LateApplyGranularity::RowGroup => "row-group",
-        novarocks_physical_plan::LateApplyGranularity::Split => "split",
-        novarocks_physical_plan::LateApplyGranularity::File => "file",
     }
 }
 

@@ -47,8 +47,6 @@ fn exchange_json_requires_the_original_runtime_and_reports_its_exact_limits() {
                 partitioning_buffer_bytes: novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
                 cpu_timers: Default::default(),
                 local_exchange_buffer_bytes: 4096,
-                runtime_filter_scan_wait_time_ms_override: None,
-                runtime_filter_wait_timeout_ms_override: None,
                 sink_io_worker_threads: 1,
                 sink_io_max_blocking_threads: 1,
             },

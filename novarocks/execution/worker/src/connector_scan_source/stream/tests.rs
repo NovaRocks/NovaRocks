@@ -166,7 +166,6 @@ fn claim_box_memory_and_original_stop_refuse_before_the_constructor_runs() {
 
 #[test]
 fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
-    use crate::connector_scan_filter::ConnectorScanLiveDynamicFilterFactory;
     use crate::connector_scan_source::ConnectorScanSource;
     use crate::{ConnectorReadDescriptor, ScanStreamHost};
     use arrow::array::{
@@ -196,9 +195,6 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
     use novarocks_execution::exec::chunk::ChunkSlotSchema;
     use novarocks_execution::exec::node::scan::ScanSource;
     use novarocks_execution::exec::pipeline::driver_step::ConnectorTurnControl;
-    use novarocks_execution::runtime_filter::{
-        RuntimeFilterConsumerContract, RuntimeFilterContractViolation, RuntimeFilterSessionRef,
-    };
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_local_program::SlotId;
     use novarocks_resource_api::stop::StopSource;
@@ -239,17 +235,6 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
             &self.binding
         }
         fn transaction(&self) {}
-    }
-
-    struct NoLiveFilter;
-    impl ConnectorScanLiveDynamicFilterFactory for NoLiveFilter {
-        fn build(
-            &self,
-            _: Option<&RuntimeFilterSessionRef>,
-            _: &BTreeMap<u32, RuntimeFilterConsumerContract>,
-        ) -> Result<Arc<ConnectorReadDynamicFilter>, RuntimeFilterContractViolation> {
-            panic!("a scan without runtime-filter contracts must not request a live filter")
-        }
     }
 
     #[cfg(novarocks_dev_controls)]
@@ -549,8 +534,6 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
             NODE,
             output_schema.slot_ids().to_vec(),
             output_schema,
-            Arc::new(|| Ok(None)),
-            Arc::new(NoLiveFilter),
             #[cfg(novarocks_dev_controls)]
             Some(first_chunks.clone()),
             stream_host.clone(),

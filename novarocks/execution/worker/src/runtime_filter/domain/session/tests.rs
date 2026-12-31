@@ -26,8 +26,8 @@ use std::thread;
 use std::time::Duration;
 
 use novarocks_execution::runtime_filter::{
-    LogicalVersion, RuntimeFilterChannelId, RuntimeFilterConsumerContract,
-    RuntimeFilterLateApplyGranularity, RuntimeFilterSubscriptionRequest,
+    LivePollOutcome, LogicalVersion, RuntimeFilterChannelId, RuntimeFilterConsumerContract,
+    RuntimeFilterSubscriptionRequest,
 };
 
 use super::*;
@@ -55,26 +55,23 @@ fn channel() -> (BackendChannelInstall, WorkerRuntimeFilterFixture) {
         None,
     )
     .unwrap();
-    let blocking = BackendConsumerInstall::new(
-        RuntimeFilterConsumerContract::membership_blocking(
+    let first = BackendConsumerInstall::new(
+        RuntimeFilterConsumerContract::new(
             RuntimeFilterBindingId::new(70),
             RuntimeFilterChannelId::new(11),
             schema.clone(),
-        )
-        .unwrap(),
+        ),
         profile.clone(),
         [BackendRouteEdgeId::new(101)],
         [instance(51)],
     )
     .unwrap();
-    let live = BackendConsumerInstall::new(
-        RuntimeFilterConsumerContract::membership_live(
+    let second = BackendConsumerInstall::new(
+        RuntimeFilterConsumerContract::new(
             RuntimeFilterBindingId::new(71),
             RuntimeFilterChannelId::new(11),
-            RuntimeFilterLateApplyGranularity::Row,
             schema.clone(),
-        )
-        .unwrap(),
+        ),
         profile,
         [BackendRouteEdgeId::new(102)],
         [instance(53)],
@@ -85,7 +82,7 @@ fn channel() -> (BackendChannelInstall, WorkerRuntimeFilterFixture) {
         schema,
         1024,
         Some(producer),
-        [blocking, live],
+        [first, second],
         [],
     )
     .unwrap();
@@ -112,12 +109,11 @@ fn consumer_only_channel_installs_and_accepts_remote_publication() {
     let fixture = WorkerRuntimeFilterFixture::membership();
     let schema = fixture.producer_contract().contract().clone();
     let consumer = BackendConsumerInstall::new(
-        RuntimeFilterConsumerContract::membership_blocking(
+        RuntimeFilterConsumerContract::new(
             RuntimeFilterBindingId::new(70),
             RuntimeFilterChannelId::new(11),
             schema.clone(),
-        )
-        .unwrap(),
+        ),
         ConsumerArtifactProfile::new(BTreeSet::from([ArtifactKind::ValueSet]), None).unwrap(),
         [BackendRouteEdgeId::new(101)],
         [instance(51)],
@@ -138,16 +134,14 @@ fn consumer_only_channel_installs_and_accepts_remote_publication() {
         Arc::new(CollectingWorkerRuntimeFilterEventObserver::default()),
     )
     .expect("consumer-only channel is a valid remote artifact endpoint");
-    let binding = RuntimeFilterConsumerContract::membership_blocking(
+    let binding = RuntimeFilterConsumerContract::new(
         RuntimeFilterBindingId::new(70),
         RuntimeFilterChannelId::new(11),
         schema,
-    )
-    .unwrap();
-    let RuntimeFilterBindOutcome::Bound(RuntimeFilterSubscriptionPin::Blocking(subscription_pin)) =
-        session
-            .subscribe(instance(51), RuntimeFilterSubscriptionRequest::new(binding))
-            .unwrap()
+    );
+    let RuntimeFilterBindOutcome::Bound(subscription) = session
+        .subscribe(instance(51), RuntimeFilterSubscriptionRequest::new(binding))
+        .unwrap()
     else {
         panic!("installed consumer-only binding must subscribe")
     };
@@ -156,7 +150,7 @@ fn consumer_only_channel_installs_and_accepts_remote_publication() {
             .publish_materialized(
                 RuntimeFilterBindingId::new(binding_id),
                 BackendRouteEdgeId::new(edge_id),
-                SnapshotAcquireOutcome::Unavailable(UnavailableReason::ProducerFailed),
+                BackendConsumerDelivery::Unavailable(UnavailableReason::ProducerFailed),
                 None,
             )
             .unwrap_err();
@@ -164,21 +158,28 @@ fn consumer_only_channel_installs_and_accepts_remote_publication() {
             error.kind(),
             RuntimeFilterContractViolationKind::UnauthorizedBinding
         );
-        assert!(subscription_pin.try_outcome().is_none());
+        assert!(matches!(
+            subscription.poll_after(None),
+            LivePollOutcome::Idle {
+                latest_version: None,
+                terminal: None,
+            }
+        ));
     }
     session
         .publish_materialized(
             RuntimeFilterBindingId::new(70),
             BackendRouteEdgeId::new(101),
-            SnapshotAcquireOutcome::Unavailable(UnavailableReason::ProducerFailed),
+            BackendConsumerDelivery::Unavailable(UnavailableReason::ProducerFailed),
             None,
         )
         .unwrap();
     assert!(matches!(
-        subscription_pin.try_outcome(),
-        Some(SnapshotAcquireOutcome::Unavailable(
-            UnavailableReason::ProducerFailed
-        ))
+        subscription.poll_after(None),
+        LivePollOutcome::Idle {
+            latest_version: None,
+            terminal: Some(LiveTerminal::Unavailable(UnavailableReason::ProducerFailed)),
+        }
     ));
 }
 
@@ -187,12 +188,11 @@ fn consumer_subscription_rejects_an_uninstalled_binding_at_bind_time() {
     let fixture = WorkerRuntimeFilterFixture::membership();
     let schema = fixture.producer_contract().contract().clone();
     let consumer = BackendConsumerInstall::new(
-        RuntimeFilterConsumerContract::membership_blocking(
+        RuntimeFilterConsumerContract::new(
             RuntimeFilterBindingId::new(70),
             RuntimeFilterChannelId::new(11),
             schema.clone(),
-        )
-        .unwrap(),
+        ),
         ConsumerArtifactProfile::new(BTreeSet::from([ArtifactKind::ValueSet]), None).unwrap(),
         [BackendRouteEdgeId::new(101)],
         [instance(51)],
@@ -215,14 +215,11 @@ fn consumer_subscription_rejects_an_uninstalled_binding_at_bind_time() {
     .unwrap();
     let error = match session.subscribe(
         instance(51),
-        RuntimeFilterSubscriptionRequest::new(
-            RuntimeFilterConsumerContract::membership_blocking(
-                RuntimeFilterBindingId::new(71),
-                RuntimeFilterChannelId::new(11),
-                schema,
-            )
-            .unwrap(),
-        ),
+        RuntimeFilterSubscriptionRequest::new(RuntimeFilterConsumerContract::new(
+            RuntimeFilterBindingId::new(71),
+            RuntimeFilterChannelId::new(11),
+            schema,
+        )),
     ) {
         Ok(_) => panic!("uninstalled binding must fail before execution starts"),
         Err(error) => error,
@@ -236,12 +233,11 @@ fn consumer_subscription_rejects_an_uninstalled_binding_at_bind_time() {
 #[test]
 fn consumer_subscription_rejects_an_unexpected_fragment_instance() {
     let (session, _) = session();
-    let binding = RuntimeFilterConsumerContract::membership_blocking(
+    let binding = RuntimeFilterConsumerContract::new(
         RuntimeFilterBindingId::new(70),
         RuntimeFilterChannelId::new(11),
         session.channel().execution_contract().clone(),
-    )
-    .unwrap();
+    );
 
     let error =
         match session.subscribe(instance(52), RuntimeFilterSubscriptionRequest::new(binding)) {
@@ -710,13 +706,11 @@ fn owned_complete_once_session(
     let producer =
         BackendProducerInstall::new(fixture.producer_contract(), [instance(37)], 1024).unwrap();
     let consumer = BackendConsumerInstall::new(
-        RuntimeFilterConsumerContract::membership_live(
+        RuntimeFilterConsumerContract::new(
             RuntimeFilterBindingId::new(71),
             RuntimeFilterChannelId::new(11),
-            RuntimeFilterLateApplyGranularity::Batch,
             schema.clone(),
-        )
-        .unwrap(),
+        ),
         profile.clone(),
         [route],
         [instance(53)],
@@ -776,7 +770,7 @@ fn complete_once_final_artifact_or_resource_unavailable_agrees_locally_and_remot
     };
     use novarocks_connector_types::ConnectorScalarValue::Int64;
     use novarocks_execution::runtime_filter::{
-        LivePollOutcome, MembershipBatchQuery, MembershipValuesRef, RuntimeFilterQuery,
+        MembershipBatchQuery, MembershipValuesRef, RuntimeFilterQuery,
     };
 
     for budget in [128, 4096] {
@@ -788,23 +782,18 @@ fn complete_once_final_artifact_or_resource_unavailable_agrees_locally_and_remot
         let (session, fixture, deliveries) =
             owned_complete_once_session(budget, profile.clone(), None, true);
         let contract = fixture.producer_contract().contract().clone();
-        let RuntimeFilterBindOutcome::Bound(RuntimeFilterSubscriptionPin::Live(subscription)) =
-            session
-                .subscribe(
-                    instance(53),
-                    RuntimeFilterSubscriptionRequest::new(
-                        RuntimeFilterConsumerContract::membership_live(
-                            RuntimeFilterBindingId::new(71),
-                            RuntimeFilterChannelId::new(11),
-                            RuntimeFilterLateApplyGranularity::Batch,
-                            contract.clone(),
-                        )
-                        .unwrap(),
-                    ),
-                )
-                .unwrap()
+        let RuntimeFilterBindOutcome::Bound(subscription) = session
+            .subscribe(
+                instance(53),
+                RuntimeFilterSubscriptionRequest::new(RuntimeFilterConsumerContract::new(
+                    RuntimeFilterBindingId::new(71),
+                    RuntimeFilterChannelId::new(11),
+                    contract.clone(),
+                )),
+            )
+            .unwrap()
         else {
-            panic!("installed live consumer must bind")
+            panic!("installed consumer must bind")
         };
         let RuntimeFilterExecutionContract::Membership(schema) = contract else {
             panic!("membership fixture must declare a membership schema")
@@ -933,9 +922,7 @@ fn complete_once_final_artifact_or_resource_unavailable_agrees_locally_and_remot
 
 #[test]
 fn live_consumers_share_an_index_until_the_last_reader_of_a_version_exits() {
-    use novarocks_execution::runtime_filter::{
-        LivePollOutcome, MembershipValuesRef, RuntimeFilterQuery,
-    };
+    use novarocks_execution::runtime_filter::{MembershipValuesRef, RuntimeFilterQuery};
     use novarocks_execution_types::filter_domain::{MembershipValues, ValueDomainDelta};
 
     let profile = ConsumerArtifactProfile::new(
@@ -945,20 +932,17 @@ fn live_consumers_share_an_index_until_the_last_reader_of_a_version_exits() {
     .unwrap();
     let (session, fixture, _) = owned_complete_once_session(4096, profile, None, true);
     let subscribe = || {
-        let contract = RuntimeFilterConsumerContract::membership_live(
+        let contract = RuntimeFilterConsumerContract::new(
             RuntimeFilterBindingId::new(71),
             RuntimeFilterChannelId::new(11),
-            RuntimeFilterLateApplyGranularity::Batch,
             fixture.producer_contract().contract().clone(),
-        )
-        .unwrap();
-        let RuntimeFilterBindOutcome::Bound(RuntimeFilterSubscriptionPin::Live(subscription)) =
-            session
-                .subscribe(
-                    instance(53),
-                    RuntimeFilterSubscriptionRequest::new(contract),
-                )
-                .unwrap()
+        );
+        let RuntimeFilterBindOutcome::Bound(subscription) = session
+            .subscribe(
+                instance(53),
+                RuntimeFilterSubscriptionRequest::new(contract),
+            )
+            .unwrap()
         else {
             panic!("installed consumer must bind")
         };
@@ -1334,21 +1318,19 @@ fn a_partition_outside_its_task_or_already_closed_is_refused() {
 #[test]
 fn producer_without_materialization_ownership_does_not_publish_local_snapshot() {
     let (session, fixture) = session();
-    let consumer_contract = RuntimeFilterConsumerContract::membership_blocking(
+    let consumer_contract = RuntimeFilterConsumerContract::new(
         RuntimeFilterBindingId::new(70),
         RuntimeFilterChannelId::new(11),
         session.channel().execution_contract().clone(),
-    )
-    .unwrap();
-    let RuntimeFilterBindOutcome::Bound(RuntimeFilterSubscriptionPin::Blocking(subscription)) =
-        session
-            .subscribe(
-                instance(51),
-                RuntimeFilterSubscriptionRequest::new(consumer_contract),
-            )
-            .unwrap()
+    );
+    let RuntimeFilterBindOutcome::Bound(subscription) = session
+        .subscribe(
+            instance(51),
+            RuntimeFilterSubscriptionRequest::new(consumer_contract),
+        )
+        .unwrap()
     else {
-        panic!("installed blocking consumer must bind")
+        panic!("installed consumer must bind")
     };
 
     for producer_instance in [instance(37), instance(41), instance(43)] {
@@ -1374,41 +1356,57 @@ fn producer_without_materialization_ownership_does_not_publish_local_snapshot() 
     }
 
     assert!(
-        subscription.try_outcome().is_none(),
+        matches!(
+            subscription.poll_after(None),
+            LivePollOutcome::Idle {
+                latest_version: None,
+                terminal: None,
+            }
+        ),
         "no snapshot is published while a producer route stays open"
     );
 }
 
 #[test]
-fn multiple_consumer_bindings_resolve_their_own_blocking_and_live_slots() {
+fn multiple_consumer_bindings_resolve_their_own_slots() {
     let (session, _) = session();
-    let blocking = RuntimeFilterConsumerContract::membership_blocking(
-        RuntimeFilterBindingId::new(70),
-        RuntimeFilterChannelId::new(11),
-        session.channel().execution_contract().clone(),
-    )
-    .unwrap();
-    let live = RuntimeFilterConsumerContract::membership_live(
-        RuntimeFilterBindingId::new(71),
-        RuntimeFilterChannelId::new(11),
-        RuntimeFilterLateApplyGranularity::Row,
-        session.channel().execution_contract().clone(),
-    )
-    .unwrap();
+    let [first, second] = [(70, instance(51)), (71, instance(53))].map(|(binding, task)| {
+        let contract = RuntimeFilterConsumerContract::new(
+            RuntimeFilterBindingId::new(binding),
+            RuntimeFilterChannelId::new(11),
+            session.channel().execution_contract().clone(),
+        );
+        let RuntimeFilterBindOutcome::Bound(subscription) = session
+            .subscribe(task, RuntimeFilterSubscriptionRequest::new(contract))
+            .unwrap()
+        else {
+            panic!("installed consumer must bind")
+        };
+        subscription
+    });
+    session
+        .publish_materialized(
+            RuntimeFilterBindingId::new(70),
+            BackendRouteEdgeId::new(101),
+            BackendConsumerDelivery::Unavailable(UnavailableReason::RouteUnavailable),
+            None,
+        )
+        .unwrap();
     assert!(matches!(
-        session
-            .subscribe(
-                instance(51),
-                RuntimeFilterSubscriptionRequest::new(blocking)
-            )
-            .unwrap(),
-        RuntimeFilterBindOutcome::Bound(RuntimeFilterSubscriptionPin::Blocking(_))
+        first.poll_after(None),
+        LivePollOutcome::Idle {
+            latest_version: None,
+            terminal: Some(LiveTerminal::Unavailable(
+                UnavailableReason::RouteUnavailable
+            )),
+        }
     ));
     assert!(matches!(
-        session
-            .subscribe(instance(53), RuntimeFilterSubscriptionRequest::new(live))
-            .unwrap(),
-        RuntimeFilterBindOutcome::Bound(RuntimeFilterSubscriptionPin::Live(_))
+        second.poll_after(None),
+        LivePollOutcome::Idle {
+            latest_version: None,
+            terminal: None,
+        }
     ));
 }
 
@@ -1430,22 +1428,20 @@ fn producer_failure_fail_opens_every_consumer_binding() {
             producer
         };
         let producer = open(instance(37));
-        let blocking = RuntimeFilterConsumerContract::membership_blocking(
-            RuntimeFilterBindingId::new(70),
-            RuntimeFilterChannelId::new(11),
-            session.channel().execution_contract().clone(),
-        )
-        .unwrap();
-        let RuntimeFilterBindOutcome::Bound(RuntimeFilterSubscriptionPin::Blocking(subscription)) =
-            session
-                .subscribe(
-                    instance(51),
-                    RuntimeFilterSubscriptionRequest::new(blocking),
-                )
+        let subscriptions = [(70, instance(51)), (71, instance(53))].map(|(binding, task)| {
+            let contract = RuntimeFilterConsumerContract::new(
+                RuntimeFilterBindingId::new(binding),
+                RuntimeFilterChannelId::new(11),
+                session.channel().execution_contract().clone(),
+            );
+            let RuntimeFilterBindOutcome::Bound(subscription) = session
+                .subscribe(task, RuntimeFilterSubscriptionRequest::new(contract))
                 .unwrap()
-        else {
-            panic!("installed blocking consumer must bind")
-        };
+            else {
+                panic!("installed consumer must bind")
+            };
+            subscription
+        });
         if another_task_closed {
             assert_eq!(
                 open(instance(41))
@@ -1457,11 +1453,14 @@ fn producer_failure_fail_opens_every_consumer_binding() {
         producer
             .fail(RuntimeFilterProducerFailure::ExecutionFailed)
             .unwrap();
-        assert!(matches!(
-            subscription.try_outcome(),
-            Some(SnapshotAcquireOutcome::Unavailable(
-                UnavailableReason::ProducerFailed
-            ))
-        ));
+        for subscription in subscriptions {
+            assert!(matches!(
+                subscription.poll_after(None),
+                LivePollOutcome::Idle {
+                    latest_version: None,
+                    terminal: Some(LiveTerminal::Unavailable(UnavailableReason::ProducerFailed)),
+                }
+            ));
+        }
     }
 }

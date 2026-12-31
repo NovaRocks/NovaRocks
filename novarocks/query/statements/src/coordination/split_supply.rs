@@ -25,7 +25,7 @@ use novarocks_coordination::diagnostics::profile::{
 };
 use novarocks_coordination::split::{
     SplitAffinityPolicy, SplitAssignmentScheduler, SplitDestination,
-    supply::{self, BoundSource, InitialScan, ProfileCallback},
+    supply::{self, BoundSource, ProfileCallback},
 };
 use novarocks_execution_types::QueryExecutionId;
 use std::collections::BTreeMap;
@@ -53,31 +53,10 @@ pub fn prepare(
 
     let scans = opened
         .into_iter()
-        .map(|source| {
-            let inquiry = source.inquiry();
-            let feedback = inquiry.wait(source.feedback());
-            (
-                inquiry.scan(),
-                InitialScan {
-                    feedback,
-                    unfiltered: inquiry.is_unfiltered(),
-                    inquiry,
-                    source: BoundSource::Opened(source),
-                },
-            )
-        })
+        .map(|source| (source.scan(), BoundSource::Opened(source)))
         .chain(deferred.into_iter().map(|(scan, source)| {
             let inquiry = source.inquiry();
-            let feedback = inquiry.wait(source.feedback());
-            (
-                scan,
-                InitialScan {
-                    feedback,
-                    unfiltered: inquiry.is_unfiltered(),
-                    inquiry,
-                    source: BoundSource::Deferred(source),
-                },
-            )
+            (scan, BoundSource::Deferred(source, inquiry))
         }))
         .collect();
     let by_task = novarocks_coordination::split::task_targets(&targets, &tasks);
@@ -110,7 +89,6 @@ pub fn prepare(
         scheduler,
         by_task,
         scans,
-        plan.first_wait_cap(),
         runtime.source_jobs(),
         published,
     )

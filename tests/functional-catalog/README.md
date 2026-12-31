@@ -2211,6 +2211,7 @@ Runtime filter generation, delivery, and safe application
 - `sql-case:runtime-filter/runtime_filter_semi_join_exists`
 - `sql-case:runtime-filter/runtime_filter_three_table_chain`
 - `sql-case:runtime-filter/runtime_filter_topn_planner_generated`
+- `sql-case:runtime-filter/runtime_filter_typed_keys`
 
 **System primary**
 
@@ -2220,6 +2221,7 @@ Runtime filter generation, delivery, and safe application
 - `system-scenario:runtime-filter/feedback-unavailable` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
 - `system-scenario:runtime-filter/final-node-execution-diagnostics` · [definition](../system-test-runner/src/scenarios/runtime_filter/final_node_execution.rs)
 - `system-scenario:runtime-filter/foreign-attempt-rejection` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
+- `system-scenario:runtime-filter/late-filter` · [definition](../system-test-runner/src/scenarios/runtime_filter/late_filter.rs)
 - `system-scenario:runtime-filter/partitioned-feedback-pruning` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
 
 **System secondary**
