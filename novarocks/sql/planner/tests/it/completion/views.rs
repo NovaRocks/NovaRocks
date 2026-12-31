@@ -438,7 +438,7 @@ fn schema_only_continuation_rejects_an_empty_round_without_outstanding_needs() {
 #[test]
 fn exact_selection_requests_deduplicate_aliases_without_merging_current_or_other_requests() {
     let source = SqlCapturedCatalogPreparation::try_new(
-        query("SELECT a.x FROM ice.db.orders a JOIN ice.db.orders FOR VERSION AS OF 10 b ON 1=1 JOIN ice.db.orders FOR VERSION AS OF 20 c ON 1=1 JOIN ice.db.orders FOR VERSION AS OF 'backup' d ON 1=1 JOIN ice.db.orders FOR TIMESTAMP AS OF 1000 e ON 1=1 JOIN ice.db.orders FOR VERSION AS OF 10 f ON 1=1"),
+        query("SELECT a.x FROM ice.db.orders a JOIN ice.db.orders FOR VERSION AS OF 10 b ON 1=1 JOIN ice.db.orders FOR VERSION AS OF 20 c ON 1=1 JOIN ice.db.orders FOR VERSION AS OF 'backup' d ON 1=1 JOIN ice.db.orders FOR TIMESTAMP AS OF TIMESTAMP '1970-01-01 00:00:01 UTC' e ON 1=1 JOIN ice.db.orders FOR VERSION AS OF 10 f ON 1=1"),
         Some("ice"), "db", SqlCompileControl::unbounded(),
     ).unwrap();
     assert_eq!(source.needs().len(), 5);
@@ -479,7 +479,7 @@ fn invalid_saved_selection_is_diagnosed_before_unrequested_fact_lookup() {
             .downcast_ref::<novarocks_sql::analyze_error::AnalyzeError>()
             .unwrap()
             .kind(),
-        novarocks_sql::analyze_error::AnalyzeErrorKind::InvalidLiteral
+        novarocks_sql::analyze_error::AnalyzeErrorKind::TypeMismatch
     );
 }
 

@@ -173,5 +173,5 @@ NovaRocks 与 Trino 使用双引号包住整个 metadata 表名，例如
 SELECT * FROM "orders$partitions" FOR VERSION AS OF 1234567890;
 
 -- 按时间戳访问 metadata table 同样会被拒绝
-SELECT * FROM "orders$refs" FOR TIMESTAMP AS OF '2026-05-01 00:00:00';
+SELECT * FROM "orders$refs" FOR TIMESTAMP AS OF TIMESTAMP '2026-05-01 00:00:00 UTC';
 ```

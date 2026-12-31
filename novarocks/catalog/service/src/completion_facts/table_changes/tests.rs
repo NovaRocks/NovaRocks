@@ -83,6 +83,7 @@ async fn reused_description_still_checks_every_endpoint_name_for_each_caller() {
                 branch: None,
                 columns: [
                     "id",
+                    "phone",
                     "_change_type",
                     "_change_version_id",
                     "_change_timestamp",
@@ -102,11 +103,16 @@ async fn reused_description_still_checks_every_endpoint_name_for_each_caller() {
         },
     );
     policy.decide(|subject, call| {
-        if subject.user().as_ref() == "limited"
-            && let Call::Catalog(_, CatalogAction::SelectFromColumns { columns, .. }) = call
-            && columns.contains("_change_timestamp")
-        {
-            return Err(AccessError::Denied("Cannot read event timestamp".into()));
+        if let Call::Catalog(_, CatalogAction::SelectFromColumns { columns, .. }) = call {
+            match subject.user().as_ref() {
+                "limited" if columns.contains("_change_timestamp") => {
+                    return Err(AccessError::Denied("Cannot read event timestamp".into()));
+                }
+                "loader" if columns.contains("phone") => {
+                    return Err(AccessError::Denied("Cannot read unprojected phone".into()));
+                }
+                _ => {}
+            }
         }
         Ok(())
     });
@@ -114,7 +120,7 @@ async fn reused_description_still_checks_every_endpoint_name_for_each_caller() {
     let mut arguments = 0;
     let mut observations = 0;
     let mut cached = None;
-    for user in ["reader", "limited"] {
+    for user in ["reader", "limited", "loader"] {
         let access = access(&policy, user);
         let result = authorize_description(true, &stop, &access, "ice", span, async {
             let fact = cached.get_or_insert_with(|| {

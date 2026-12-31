@@ -83,6 +83,28 @@ impl RequiredConstantInterpreter {
         Arc::clone(&self.functions)
     }
 
+    pub fn evaluate_timestamp(
+        &self,
+        need: novarocks_sql::compiler::CatalogRelationNeed,
+        root: &StatementContext,
+        window: &ResultWindowAlias,
+        control: &novarocks_sql::compiler::SqlCompileControl,
+    ) -> Result<
+        novarocks_sql::compiler::CatalogRelationNeed,
+        novarocks_sql::compiler::SqlCompileError,
+    > {
+        use novarocks_sql::compiler::{SqlCompileError, SqlConstantEvaluationError as E};
+        let prepared = need.prepare_timestamp(self.sealed_functions(), self.policy, control)?;
+        let value = self
+            .evaluate(prepared, root, window)
+            .map_err(|error| match error {
+                E::Control(error) => SqlCompileError::from(error),
+                E::Constant(error) => SqlCompileError::from(error),
+                E::Source(error) | E::Outer(error) => SqlCompileError::CompilationSource(error),
+            })?;
+        need.with_timestamp(&value, control)
+    }
+
     pub fn evaluate(
         &self,
         prepared: PreparedRequiredConstant,

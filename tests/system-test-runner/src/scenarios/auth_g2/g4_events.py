@@ -17,7 +17,7 @@
 
 """Event authorization covers all endpoint names. The function returns original values."""
 from client import check
-from g4_common import EAST, apply, orders, rule, run_each
+from g4_common import EAST, apply, orders, rule, run_each, unchanged
 
 
 def events(p, c):
@@ -29,11 +29,31 @@ def events(p, c):
             f"BIGINT '{start}',BIGINT '{end}'))")
     sql = f"SELECT * FROM {call} ORDER BY id"
     rights = [dict(catalog="lake", schema="system", function="table_changes", privileges=["EXECUTE"])]
-    apply(p, rule(), functions=[])
+    target = f"lake.{p.schema}.loaded"
+    admin = c.as_user("admin")
+    admin.sql(f"CREATE TABLE {target} (n bigint)")
+    load = f"INSERT INTO {target} SELECT count(*) FROM {call}"
+    define = f"CREATE TABLE lake.{p.schema}.definition AS SELECT id FROM {call} WITH NO DATA"
+    apply(p, rule(), rule("loaded"), rule("definition"), functions=[])
     c.denied(sql)
-    apply(p, rule(denied=["_change_ordinal"]), functions=rights)
-    c.denied(f"SELECT id FROM {call}")
-    apply(p, rule(where=EAST, masks={"phone": "'****'"}), functions=rights)
+    with unchanged(p, "loaded"):
+        c.denied(load)
+        c.denied(define)
+    for hidden in ["phone", "_change_ordinal"]:
+        apply(p, rule(denied=[hidden]), rule("loaded"), rule("definition"), functions=rights)
+        with unchanged(p, "loaded"):
+            c.denied(f"SELECT id FROM {call}")
+            c.denied(load)
+            c.denied(define)
+    apply(p, rule(), rule("loaded", rights=["SELECT"]), functions=rights)
+    with unchanged(p, "loaded"):
+        c.denied(load)
+    apply(p, rule(where=EAST, masks={"phone": "'****'"}),
+          rule("loaded"), rule("definition"), functions=rights)
+    c.sql(load)
+    admin.expect(f"SELECT n FROM {target}", [[2]])
+    c.sql(define)
+    admin.expect(f"SELECT count(*) FROM lake.{p.schema}.definition", [[0]])
     rows = c.sql(sql)
     check([r[:4] for r in rows] == [[4, "east", 40, "4444"], [5, "west", 50, "5555"]],
           "events did not preserve the complete change bag")

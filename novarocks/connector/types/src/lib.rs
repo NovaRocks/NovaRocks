@@ -210,5 +210,5 @@ pub use mv_storage_mapping::{
 mod read_reference_facts;
 pub use read_reference_facts::{
     ConnectorReadNamedReference, ConnectorReadReferenceFacts, ConnectorReadReferenceKind,
-    ConnectorReadSnapshotLogEntry,
+    ConnectorReadSnapshotLogEntry, snapshot_at_time,
 };

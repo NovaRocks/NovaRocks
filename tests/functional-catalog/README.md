@@ -750,6 +750,7 @@ Iceberg insert, update, merge, and write-side value adaptation
 - `system-scenario:auth-g4/policy-mutations` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:connector/distributed-writer-row-level` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 - `system-scenario:connector/distributed-writer-row-level-small-slots` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
+- `system-scenario:connector/iceberg-complex-defaults` · [definition](../system-test-runner/src/scenarios/iceberg_complex_defaults.rs)
 - `system-scenario:oauth/table-storage-credentials` · [definition](../system-test-runner/src/scenarios/oauth/table_storage.rs)
 
 ### `iceberg.interop`
@@ -2587,6 +2588,8 @@ Table function binding, output rows, and use as a relation
 
 **System secondary**
 
+- `system-scenario:catalog-publication/atomic-replacement` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
+- `system-scenario:connector/iceberg-complex-defaults` · [definition](../system-test-runner/src/scenarios/iceberg_complex_defaults.rs)
 - `system-scenario:connector/static-catalog-placement` · [definition](../system-test-runner/src/scenarios/static_catalog_placement.rs)
 - `system-scenario:iceberg/multi-file-range-reads` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)
 

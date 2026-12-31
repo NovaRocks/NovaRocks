@@ -205,7 +205,7 @@ fn selected_fact_requires_the_same_sql_request_and_actual_historical_selector() 
     .unwrap();
     for sql in [
         "SELECT x FROM ice.db.orders FOR VERSION AS OF 'backup'",
-        "SELECT x FROM ice.db.orders FOR TIMESTAMP AS OF 1000",
+        "SELECT x FROM ice.db.orders FOR TIMESTAMP AS OF TIMESTAMP '1970-01-01 00:00:01 UTC'",
     ] {
         let source = SqlCapturedCatalogPreparation::try_new(
             query(sql),
