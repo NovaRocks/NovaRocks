@@ -23,6 +23,7 @@
 -- query 1
 -- @skip_result_check=true
 CREATE SCHEMA IF NOT EXISTS ice_rest_add_files.${case_db};
+CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_names_${uuid0} (info ROW(city BIGINT)) WITH (format_version = 2);
 CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_old_${uuid0} (id BIGINT, details ROW(flag INTEGER, note VARCHAR, obsolete VARCHAR)) WITH (format_version = 2);
 CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_registered_${uuid0} (id BIGINT, details ROW(flag INTEGER, note VARCHAR, obsolete VARCHAR)) WITH (format_version = 2);
 CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_required_add_${uuid0} (id BIGINT, details ROW(flag INTEGER, note VARCHAR, obsolete VARCHAR)) WITH (format_version = 2);
@@ -45,6 +46,8 @@ table() { target="rwm17c_$1_${uuid0}"; shift; python3 "$fixtures/iceberg_table.p
 store() { python3 "$fixtures/object_store.py" "$@"; }
 store copy "$(table old location)/data/" "$root/registered.parquet" "$root/required-add.parquet"
 store put --base64 "$fixtures/iceberg-add-files/mixed-field-id.parquet.b64" "$root/mixed-add.parquet"
+store put --base64 "$fixtures/iceberg-add-files/names-nested.parquet.b64" "$root/nested.parquet"
+store put --base64 "$fixtures/iceberg-add-files/names-dotted.parquet.b64" "$root/dotted.parquet"
 for name in old registered; do
   table "$name" move-first details.note
   table "$name" drop-column details.obsolete
@@ -80,6 +83,20 @@ SELECT details FROM ice_rest_add_files.${case_db}.rwm17c_required_read_${uuid0};
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_mixed_add_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-nested-${uuid0}/mixed-add.parquet', format => 'PARQUET');
 
 -- query 9
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_names_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-nested-${uuid0}/dotted.parquet', format => 'PARQUET');
+
+-- query 10
+ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_names_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-nested-${uuid0}/nested.parquet', format => 'PARQUET');
+
+-- query 11
+SELECT info, info.city AS city FROM ice_rest_add_files.${case_db}.rwm17c_names_${uuid0} ORDER BY city NULLS LAST;
+
+-- query 12
+SELECT info.city AS city FROM ice_rest_add_files.${case_db}.rwm17c_names_${uuid0} WHERE info.city = 7;
+
+-- query 13
+DROP TABLE ice_rest_add_files.${case_db}.rwm17c_names_${uuid0};
 DROP TABLE ice_rest_add_files.${case_db}.rwm17c_old_${uuid0};
 DROP TABLE ice_rest_add_files.${case_db}.rwm17c_registered_${uuid0};
 DROP TABLE ice_rest_add_files.${case_db}.rwm17c_required_add_${uuid0};
