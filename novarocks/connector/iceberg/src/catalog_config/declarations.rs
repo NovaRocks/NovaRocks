@@ -538,6 +538,9 @@ const RULES: &[Rule] = rules! {
     "iceberg.delete-after-commit-enabled", ALL, Supported(Boolean), Unavailable, Role(Fe),
         "Default cleanup of old metadata after commit"
         => canonicalize(Canonicalization::Boolean);
+    "iceberg.hive-catalog-name", HMS, Supported(Text), Unavailable, Role(Fe),
+        "Catalog for non-Iceberg tables in Hive Metastore"
+        => requires_hive();
     "hive.metastore.uri", HMS, Supported(NonEmptyText), Required, Role(Fe),
         "Ordered Hive Metastore Thrift endpoints"
         => requires_hive();

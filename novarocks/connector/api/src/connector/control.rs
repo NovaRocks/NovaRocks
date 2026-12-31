@@ -40,6 +40,8 @@ type CatalogHandleInstaller = dyn Fn(&CatalogHandle) -> Result<(), ConnectorErro
 /// Values already parsed by the Connector that owns this catalog generation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConnectorSessionDefaultValue {
+    /// Presence declares a possible catalog hop even with no configured default.
+    RedirectCatalog(Option<String>),
     SchemaNames(Vec<String>),
     Enum(&'static str),
     Boolean(bool),

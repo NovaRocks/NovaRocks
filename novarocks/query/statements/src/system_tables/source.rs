@@ -221,6 +221,14 @@ pub trait StatementSystemTableSource: Send + Sync {
     ) -> Result<Option<novarocks_connector_types::ConnectorCurrentView>, SystemTableError> {
         Ok(None)
     }
+    async fn redirected_catalog(
+        &self,
+        _catalog: &str,
+        _schema: &str,
+        _table: &str,
+    ) -> Result<Option<String>, novarocks_sql::compiler::SqlCompileError> {
+        Ok(None)
+    }
     async fn discover_relation(
         &self,
         catalog: &str,

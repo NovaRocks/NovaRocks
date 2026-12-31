@@ -40,10 +40,16 @@ pub enum CatalogQualification {
 /// A catalog reported absent or unavailable cannot be observed again by a saved view.
 #[derive(Clone, Debug, Default)]
 pub struct CatalogQualifications {
+    deferred: std::collections::BTreeSet<CatalogName>,
     entries: BTreeMap<CatalogName, CatalogQualification>,
 }
 
 impl CatalogQualifications {
+    /// The last catalog decides whether a quoted name is a metadata relation.
+    pub fn defer_metadata(&mut self, name: CatalogName) {
+        self.deferred.insert(name);
+    }
+
     pub fn observation(
         &self,
         selected_catalog_name: &CatalogName,
@@ -79,6 +85,7 @@ impl CatalogQualifications {
     }
 
     pub(super) fn merge(&mut self, other: &Self) -> Result<(), super::SqlCompileError> {
+        self.deferred.extend(other.deferred.iter().cloned());
         for (selected_catalog_name, observation) in &other.entries {
             self.record(selected_catalog_name.clone(), observation.clone())?;
         }
@@ -102,7 +109,7 @@ impl CatalogQualifications {
         else {
             return None;
         };
-        if connector.as_str() != "iceberg" {
+        if connector.as_str() != "iceberg" || self.deferred.contains(&selected_catalog_name) {
             return None;
         }
         let (base, suffix) = authored.value.split_once('$')?;

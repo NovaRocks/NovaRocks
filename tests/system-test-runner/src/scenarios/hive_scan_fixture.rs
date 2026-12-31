@@ -109,6 +109,23 @@ impl Fixture {
             launch,
         ))
     }
+    pub(super) fn put_amounts(&self, path: &str, amounts: &[i64]) -> Result<()> {
+        use arrow_array::{ArrayRef, Int64Array, RecordBatch};
+        use novarocks_cluster_harness::loopback_s3::LoopbackS3Object;
+        use parquet::arrow::ArrowWriter;
+
+        let rows = RecordBatch::try_from_iter([(
+            "amount",
+            Arc::new(Int64Array::from(amounts.to_vec())) as ArrayRef,
+        )])?;
+        let mut w = ArrowWriter::try_new(Vec::new(), rows.schema(), None)?;
+        w.write(&rows)?;
+        self.storage.replace_object_for_test(LoopbackS3Object {
+            bucket: "current".into(),
+            key: path.into(),
+            bytes: w.into_inner()?,
+        })
+    }
     pub(super) fn install(&self, replies: Vec<Reply>) {
         *self.calls.lock().unwrap() = Calls {
             replies,

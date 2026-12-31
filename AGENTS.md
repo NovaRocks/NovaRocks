@@ -57,6 +57,7 @@ Its production runtime is the NovaRocks FE/BE role model:
 - **Sealed external connectors**
   - Server sealed manifest 注册 Hive、Iceberg、MySQL 和 Paimon。Iceberg 保持既有读写能力。
   - Iceberg 的 HMS 目录与 Hive 共用只读协议，各自安装客户端。Iceberg 在 `catalog/hive.rs` 判型并在 `catalog/pointer.rs` 沿原请求打开元数据，见 ADR-0487。
+  - 读表时由 Hive 与 Iceberg HMS 各自决定下一跳，默认关闭。FE 在 `novarocks/catalog/service/src/query_materializer/redirection.rs` 按语句解析。保留完整来源名，终点解释后缀、版本和访问列。见 ADR-0488。
   - Hive 静态目录由 FE 按本地 HMS 配置发现库、表和列。固定 HMS 身份不改变 SQL 用户权限。普通 Parquet 表由 FE 列举顶层文件，BE 以本地身份按范围读，行组归属取首个物理列块的有效起点。分区按 HMS 原名取详情，按各自的真实位置与格式读取，日期、整数或字符串分区值按实际行数补入。当前文件数据列限 BIGINT 和 STRING，不开放写入。见 `novarocks/connector/hive/src/{discovery,columns,read}.rs`、`read/{partition,splits,pages}.rs` 和 ADR-0484 至 ADR-0486。
   - Iceberg REST 由 `novarocks/connector/iceberg/src/catalog/rest/names.rs` 按身份解析远端名称。
     `catalog_control/catalog_mutation/rest_handoff.rs` 准备原生改名和注册，注销与普通删表共用删除路径，仅后者请求服务清理。

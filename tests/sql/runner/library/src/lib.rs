@@ -7355,7 +7355,11 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 )?;
                 subprocess_environment.insert("NOVA_SQL_RUN_ID".into(), run_id.clone());
                 let reference_catalogs = reference_catalogs(&cli, &selected_sources, &batch.cases);
-                let batch_hive = hive_input.as_ref().filter(|_| variant.hive);
+                let prepared_hive = hive_input
+                    .as_ref()
+                    .filter(|_| variant.hive)
+                    .map(|input| input.for_batch(variant.hive_iceberg));
+                let batch_hive = prepared_hive.as_ref();
                 if let Some(input) = batch_hive {
                     input.bind_schema(&mut runner_config);
                 }
@@ -8159,6 +8163,17 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         catalogs.require_serving(&fixture_conn, role_probe_deadline)?;
                     }
                     if !cli.dry_run && needs_target {
+                        if let Some(input) = target_hive.filter(|input| input.mixed.is_some()) {
+                            let client = novarocks_test_trino_client::TrinoClient::new(
+                                novarocks_test_trino_client::ClientConfig {
+                                    host: fixture_conn.host.clone(),
+                                    port: fixture_conn.port.parse()?,
+                                    user: fixture_conn.user.clone(),
+                                    source: "novarocks-sql-test".into(),
+                                },
+                            )?;
+                            input.check_pairs(&client, hive_input::Side::Target)?;
+                        }
                         cleanups.push(EngineCleanup {
                             engine: execution_plan::Engine::NovaRocks,
                             connection: fixture_conn.clone(),
@@ -8222,8 +8237,10 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             catalogs: reference_catalogs
                                 .into_iter()
                                 .filter(|name| {
-                                    batch_hive.is_none()
-                                        || !hive_input::CATALOGS.contains(&name.as_str())
+                                    batch_hive.is_none_or(|input| {
+                                        !hive_input::aliases(input.mixed)
+                                            .any(|alias| alias == name.as_str())
+                                    })
                                 })
                                 .collect(),
                         });

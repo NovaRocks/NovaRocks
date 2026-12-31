@@ -230,7 +230,78 @@ impl Catalog {
     }
 }
 
+#[test]
+fn redirect_probe_cuts_only_the_last_nonleading_marker() {
+    assert_eq!(probe_name("$partitions"), "$partitions");
+    assert_eq!(probe_name("a$b$snapshots"), "a$b");
+    assert_eq!(probe_name("orders"), "orders");
+}
+
+fn probe_name(name: &str) -> &str {
+    match name.rsplit_once('$') {
+        Some((base, _)) if !base.is_empty() => base,
+        _ => name,
+    }
+}
+
 impl ConnectorMetadata for Catalog {
+    fn redirect_table<'a>(
+        &'a self,
+        table: &'a ConnectorTableIdentity,
+        context: &'a ConnectorRequestContext,
+        session: Option<&'a read_stack::ConnectorSession>,
+    ) -> BoxFuture<'a, Result<Option<String>>> {
+        Box::pin(async move {
+            if matches!(table.namespace.as_ref(), "sys" | "information_schema") {
+                return Ok(None);
+            }
+            let target = match session
+                .and_then(|s| s.property(crate::properties::SESSION_ICEBERG_CATALOG))
+            {
+                Some(ConnectorValue::Varchar(name)) => name.as_ref(),
+                None => match self.iceberg_catalog.as_deref() {
+                    Some(name) => name,
+                    None => return Ok(None),
+                },
+                Some(_) => {
+                    return Err(Error::new(
+                        Kind::InvalidRequest,
+                        "Expected an Iceberg catalog name",
+                    ));
+                }
+            };
+            let Some(base) = self
+                .client
+                .table(context, &table.namespace, probe_name(&table.table))
+                .await?
+            else {
+                return Ok(None);
+            };
+            if matches!(
+                base.table_type.as_deref(),
+                Some("VIRTUAL_VIEW" | "MATERIALIZED_VIEW")
+            ) {
+                return Ok(None);
+            }
+            let iceberg = base
+                .parameters
+                .as_ref()
+                .and_then(|p| p.get("table_type"))
+                .is_some_and(|v| v.eq_ignore_ascii_case("iceberg"));
+            Ok(iceberg.then(|| target.to_owned()))
+        })
+    }
+
+    // SHOW STATS still needs the actual column set when HMS supplies no
+    // statistics. Absent estimates remain unknown.
+    fn statement_estimate_profile(&self) -> Result<Option<ConnectorMetadataMaintenanceIoProfile>> {
+        ConnectorMetadataMaintenanceIoProfile::from_geometry(
+            crate::read_io_geometry()?,
+            self.read_planning_initial_dependencies()?,
+        )
+        .map(Some)
+    }
+
     fn read_planning_initial_dependencies(&self) -> Result<Vec<SharedDependency>> {
         Ok(self
             .client

@@ -123,6 +123,14 @@ impl ConnectorOriginalResultScopeCheck for ReadOriginalCheck {
             .map_err(|e| ScopeFailure::new(Class::Admission, e))
     }
 }
+type Redirection = futures::future::BoxFuture<
+    'static,
+    Result<
+        Option<novarocks_connector_api::connector::ConnectorControlPlanningPin>,
+        QueryServiceError,
+    >,
+>;
+
 struct StatisticsReadAction {
     is_mv: IsMv,
     access: novarocks_access_control::StatementAccess,
@@ -131,7 +139,9 @@ struct StatisticsReadAction {
     io: Arc<MetadataIoAdmission>,
     origin: ResultWindowAlias,
     scope: novarocks_query::cancellation::deadlines::StatementContext,
-    // This exact generation is kept from pure target resolution through close.
+    // Pin the terminal generation before creating a statistics reader.
+    route: Option<Redirection>,
+    redirected: bool,
     planning: Option<novarocks_connector_api::connector::ConnectorControlPlanningPin>,
     statistics_session: Option<ConnectorStatisticsSession>,
     target: application::StatisticsTableTarget,
@@ -262,6 +272,14 @@ impl StatisticsReadService {
         let io =
             MetadataIoAdmission::new(capacity.scope().clone(), profile, metadata).map_err(fail)?;
         let context = context.clone().with_io_admission(io.clone());
+        let route = self.planning.as_ref().map(|services| {
+            let services = services.clone();
+            let context = context.clone();
+            let source = planning.clone();
+            let target = target.clone();
+            Box::pin(async move { services.redirected_pin(context, source, target).await })
+                as Redirection
+        });
         Ok(Box::new(StatisticsReadAction {
             is_mv: self.is_mv,
             access,
@@ -273,6 +291,8 @@ impl StatisticsReadService {
             io,
             origin,
             scope: capacity.scope().clone(),
+            route,
+            redirected: false,
             planning: Some(planning),
             statistics_session,
             target,
@@ -300,6 +320,7 @@ impl StatisticsReadAction {
         let pin = self.planning.as_ref().unwrap().clone();
         let context = self.context.as_ref().unwrap().clone();
         let target = self.target.clone();
+        let redirected = self.redirected;
         let access = self.access.clone();
         let projection = self.projection.clone();
         let receiver = self.receiver.clone();
@@ -322,7 +343,7 @@ impl StatisticsReadAction {
                         request,
                     )
                     .await
-                    .map_err(|e| target_error(e, &target))?;
+                    .map_err(|e| target_error(e, &target, redirected))?;
                 let fields = metadata.schema().fields();
                 let check_policies = target.check_show_stats(&access, fields).await?;
                 let names = application::sql_visible_columns(fields)
@@ -413,6 +434,7 @@ impl StatisticsReadAction {
         let source = self.source.as_ref().unwrap().clone();
         let planning = self.planning.as_ref().unwrap().clone();
         let target = self.target.clone();
+        let redirected = self.redirected;
         let context = self.context.as_ref().unwrap().clone();
         let receiver = self.receiver.clone();
         let is_mv = self.is_mv;
@@ -422,7 +444,7 @@ impl StatisticsReadAction {
         self.future = Some(Box::pin(async move {
             let result = async {
                 let fields = source.clone().prepare(metadata.clone()).await
-                    .map_err(|error| target_error(error, &target))?;
+                    .map_err(|error| target_error(error, &target,redirected))?;
                 let mut check_policies = false;
                 if let Some(fields) = fields {
                     check_policies = tokio::select! {
@@ -435,10 +457,10 @@ impl StatisticsReadAction {
                     let enabled = novarocks_query::preparation::statistics::statistics_enabled(planning.binding(), &context)
                         .map_err(connector_error)?;
                     source.clone().read(enabled, cpu.clone(), metadata).await
-                        .map_err(|error| target_error(error, &target))?;
+                        .map_err(|error| target_error(error, &target,redirected))?;
                 }
                 let result = read_summary(is_mv,source, cpu, planning.clone(), target.clone(), context.clone()).await
-                    .map_err(|error| target_error(error, &target))?;
+                    .map_err(|error| target_error(error, &target,redirected))?;
                 if !check_policies {
                     return Ok(DisplayStatistics::from_read(result.summary,result.binding.metadata.schema().fields()));
                 }
@@ -460,6 +482,31 @@ impl StatisticsReadAction {
     }
     fn poll_read(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), QueryServiceError>> {
         self.wake.0.register(cx.waker());
+        if let Some(route) = self.route.as_mut() {
+            let target = std::task::ready!(route.as_mut().poll(cx));
+            self.route = None;
+            if let Some(pin) = target? {
+                self.target.catalog = pin.binding().descriptor().catalog_name.as_str().to_owned();
+                self.redirected = true;
+                self.statistics_session = if pin
+                    .binding()
+                    .metadata()
+                    .statement_estimate_profile()
+                    .map_err(connector_error)?
+                    .is_some()
+                {
+                    None
+                } else {
+                    if pin.binding().statistics().is_none() {
+                        return Poll::Ready(Err(connector_error(unsupported_relation(
+                            "tables without statistics",
+                        ))));
+                    }
+                    Some(pin.derive_statistics_lease().map_err(connector_error)?)
+                };
+                self.planning = Some(pin);
+            }
+        }
         if self.future.is_none() && !self.read_finished {
             self.start()?;
         }
@@ -582,6 +629,8 @@ impl GovernedStatementAction for StatisticsReadAction {
                 io: self.io.clone(),
                 origin: self.origin.clone(),
                 scope: self.scope.clone(),
+                route: self.route.take(),
+                redirected: self.redirected,
                 planning: self.planning.take(),
                 statistics_session: self.statistics_session.take(),
                 target: std::mem::replace(
@@ -646,11 +695,18 @@ impl GovernedStatementResidual for StatisticsReadResidual {
         if let Some(failure) = original.health_failure.as_ref() {
             return Poll::Ready(Err(failure.clone()));
         }
-        if original.future.is_some()
+        if !original.started {
+            original.route = None;
+        }
+        if (original.future.is_some() || original.route.is_some())
             && !original.closed
             && let Err(error) = original.io.poll_continuing(cx)
         {
             original.io_failure.get_or_insert(error);
+        }
+        if let Some(route) = original.route.as_mut() {
+            let _ = std::task::ready!(route.as_mut().poll(cx));
+            original.route = None;
         }
         if let Some(future) = original.future.as_mut() {
             let result = std::task::ready!(future.as_mut().poll(cx));
@@ -734,8 +790,17 @@ fn reject_system_relation(
 fn target_error(
     error: ConnectorError,
     target: &application::StatisticsTableTarget,
+    redirected: bool,
 ) -> QueryServiceError {
     if error.kind() == ConnectorErrorKind::NotFound {
+        if redirected {
+            return planning::compile_error(
+                novarocks_sql::analyze_error::AnalyzeError::table_redirection(
+                    "Target table does not exist for redirected table",
+                )
+                .into(),
+            );
+        }
         let user = novarocks_sql::analyze_error::AnalyzeError::unknown_table(
             format!(
                 "Table '{}.{}.{}' does not exist",

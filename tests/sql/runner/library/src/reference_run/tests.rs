@@ -589,3 +589,26 @@ fn mysql_reference_config_keeps_the_template_and_rest_catalogs_separate() {
         "-Xmx1G\n"
     );
 }
+
+#[test]
+fn reciprocal_and_direct_pairs_use_isolated_hms_batches() {
+    let mut case = CaseRequirements::default();
+    case.conditions.hive_prepared_input = Some(true);
+    let batch = |mode| {
+        let mut case = case.clone();
+        case.conditions.hive_iceberg = Some(mode);
+        assert!(!case.requires_rest());
+        assert_eq!(
+            catalog_needs(&case),
+            CatalogNeeds {
+                needed: names(&["hive", "iceberg", "hive_named", "iceberg_named"]),
+                unprovided: BTreeSet::new()
+            }
+        );
+        crate::run_variant::offline_fixture_label(&case)
+    };
+    assert_ne!(
+        batch(crate::hive_input::Mixed::Direct),
+        batch(crate::hive_input::Mixed::Both)
+    );
+}

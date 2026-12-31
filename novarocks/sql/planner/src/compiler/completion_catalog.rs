@@ -1654,6 +1654,9 @@ impl CatalogFactKey {
         key
     }
     fn from_fact(fact: &CatalogRelationFact) -> Self {
+        if let Some(origin) = &fact.origin {
+            return Self::from_need(origin);
+        }
         let mut key = Self::new(fact.relation().clone(), fact.target());
         key.local_view_shadow = fact.allows_local_view_shadow();
         key.subject = fact.subject().clone();
@@ -1742,6 +1745,81 @@ impl CatalogCompletionState {
 }
 
 impl FactBackedCatalog {
+    fn quoted_metadata(
+        &self,
+        subject: Option<&super::CheckSubject>,
+        name: &ast::ObjectName,
+        catalog: Option<&str>,
+        database: &str,
+    ) -> Option<crate::catalog::QuotedMetadataTable> {
+        let Some(found) = self.qualifications.classify(
+            name,
+            catalog.or(self.current_catalog.as_deref()),
+            database,
+        ) else {
+            // Deferred names were collected as whole table names. A literal
+            // dollar sign in an ordinary HMS name never grants metadata access.
+            let (authored, prefix) = name.parts.split_last()?;
+            if !authored.quoted {
+                return None;
+            }
+            let (_, suffix) = authored.value.rsplit_once('$')?;
+            let kind = SqlMetadataTableKind::parse(suffix).ok()?;
+            let (catalog, schema) = match prefix {
+                [] => (catalog, database),
+                [schema] => (catalog, schema.value.as_str()),
+                [catalog, schema] => (Some(catalog.value.as_str()), schema.value.as_str()),
+                _ => return None,
+            };
+            let CatalogEntry::Resolved(table) = self
+                .entry_selected_in_context(
+                    catalog,
+                    schema,
+                    &authored.value,
+                    CatalogLookupTarget::Table {
+                        mode: self.lookup_mode,
+                    },
+                    None,
+                    subject,
+                )
+                .ok()?
+            else {
+                return None;
+            };
+            let ScanSource::Sql(source) = &table.planner.source;
+            if !matches!(source.kind, SqlScanKind::Metadata { kind: actual, .. } if actual == kind.connector_kind())
+            {
+                return None;
+            }
+            return Some(crate::catalog::QuotedMetadataTable {
+                relation: table.catalog.identity.clone(),
+                kind,
+                resolved: Ok(table.as_ref().clone()),
+            });
+        };
+        let mut key = CatalogFactKey::new(
+            found.relation.clone(),
+            CatalogLookupTarget::IcebergMetadata {
+                kind: found.kind.connector_kind(),
+            },
+        );
+        key.subject = self.lookup_subject(subject);
+        key.quoted_metadata_binding = Some(found.binding.clone());
+        let resolved = match self.entries.get(&key) {
+            Some(CatalogEntry::Resolved(table)) => Ok(table.as_ref().clone()),
+            Some(CatalogEntry::Missing { reason, .. }) => Err(reason.to_string()),
+            _ => Err(format!(
+                "metadata facts missing for `{}`",
+                found.authored.value
+            )),
+        };
+        Some(crate::catalog::QuotedMetadataTable {
+            relation: found.relation,
+            kind: found.kind,
+            resolved,
+        })
+    }
+
     /// Preserve analyzed schemas, selectors and policy sites while switching
     /// the execution copy to the prepared snapshots of its original bindings.
     pub(super) fn bind_mv_definition_reads(
@@ -1859,14 +1937,7 @@ impl FactBackedCatalog {
                     fact.id().get()
                 ))
             })?;
-            if fact.relation() != need.relation()
-                || fact.target() != need.target()
-                || fact.allows_local_view_shadow() != need.allows_local_view_shadow()
-                || fact.subject() != need.subject()
-                || fact.is_definition_context() != need.is_definition_context()
-                || fact.period_key() != need.period_key()
-                || fact.quoted_metadata_binding() != need.quoted_metadata_binding()
-            {
+            if CatalogFactKey::from_fact(fact) != CatalogFactKey::from_need(need) {
                 return Err(SqlCompileError::Compilation(format!(
                     "catalog completion fact {} does not match its exact request",
                     fact.id().get()
@@ -2360,7 +2431,7 @@ impl PlannerTableProvider for FactBackedCatalog {
         catalog: Option<&str>,
         database: &str,
     ) -> Option<crate::catalog::QuotedMetadataTable> {
-        self.resolve_definition_quoted_iceberg_metadata(&self.root_subject, name, catalog, database)
+        self.quoted_metadata(None, name, catalog, database)
     }
 
     fn resolve_definition_quoted_iceberg_metadata(
@@ -2370,32 +2441,7 @@ impl PlannerTableProvider for FactBackedCatalog {
         catalog: Option<&str>,
         database: &str,
     ) -> Option<crate::catalog::QuotedMetadataTable> {
-        let found = self.qualifications.classify(
-            name,
-            catalog.or(self.current_catalog.as_deref()),
-            database,
-        )?;
-        let mut key = CatalogFactKey::new(
-            found.relation.clone(),
-            CatalogLookupTarget::IcebergMetadata {
-                kind: found.kind.connector_kind(),
-            },
-        );
-        key.subject = self.lookup_subject(Some(subject));
-        key.quoted_metadata_binding = Some(found.binding.clone());
-        let resolved = match self.entries.get(&key) {
-            Some(CatalogEntry::Resolved(table)) => Ok(table.as_ref().clone()),
-            Some(CatalogEntry::Missing { reason, .. }) => Err(reason.to_string()),
-            _ => Err(format!(
-                "metadata facts missing for `{}`",
-                found.authored.value
-            )),
-        };
-        Some(crate::catalog::QuotedMetadataTable {
-            relation: found.relation,
-            kind: found.kind,
-            resolved,
-        })
+        self.quoted_metadata(Some(subject), name, catalog, database)
     }
 
     fn iceberg_metadata_provider(&self) -> Option<&dyn IcebergMetadataTableProvider> {

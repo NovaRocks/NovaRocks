@@ -30,6 +30,7 @@ fn missing_table_has_a_sql_owned_identity_and_keeps_the_original_cause() {
     let error = target_error(
         ConnectorError::new(ConnectorErrorKind::NotFound, "raw missing table"),
         &target("ice", "db"),
+        false,
     );
     assert_eq!(
         error.user_error().unwrap().code().as_str(),

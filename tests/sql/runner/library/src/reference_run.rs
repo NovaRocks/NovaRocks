@@ -123,12 +123,14 @@ pub(crate) fn catalog_needs(requirements: &CaseRequirements) -> CatalogNeeds {
     needed.extend(reference_catalog(conditions.default_catalog.as_deref()).map(str::to_owned));
     let hive = conditions.hive_prepared_input == Some(true);
     if hive {
-        needed.extend(crate::hive_input::CATALOGS.map(str::to_owned));
+        needed.extend(crate::hive_input::aliases(conditions.hive_iceberg).map(str::to_owned));
     }
     let unprovided = needed
         .iter()
         .filter(|name| {
-            let provided_by_hive = hive && crate::hive_input::CATALOGS.contains(&name.as_str());
+            let provided_by_hive = hive
+                && crate::hive_input::aliases(conditions.hive_iceberg)
+                    .any(|alias| alias == name.as_str());
             !provided_by_hive
                 && !requirements
                     .catalogs()
@@ -330,7 +332,7 @@ impl ReferenceRun {
                 );
             }
         }
-        Ok(())
+        input.check_pairs(&client, crate::hive_input::Side::Reference)
     }
 
     /// The target's logical session on this server. `logical.db` must already

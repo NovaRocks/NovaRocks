@@ -49,6 +49,7 @@ use novarocks_sql::planning::catalog::{
     IcebergMetadataTableProvider, PlannerTableProvider, ResolvedAnalyzerTable,
 };
 
+pub(crate) mod redirection;
 mod relation;
 pub use relation::catalog_fact_from;
 mod system;
@@ -69,6 +70,60 @@ fn metadata_pin_error(error: CatalogReadFenceError) -> CatalogResolutionError {
         CatalogReadFenceError::Catalog(error) => catalog_application_resolution_error(error),
         CatalogReadFenceError::Connector(error) => CatalogResolutionError::from_connector(error),
     }
+}
+
+/// SHOW STATS holds an initial pin before starting governed I/O. Use that
+/// generation for the first lookup and return only a verified terminal pin.
+pub async fn redirected_statistics_pin(
+    catalogs: &dyn crate::CatalogApplicationPort,
+    controls: &dyn ConnectorControlResolver,
+    context: &ConnectorRequestContext,
+    initial: &ConnectorControlPlanningPin,
+    source: &novarocks_catalog_types::naming::TableIdentity,
+) -> Result<Option<ConnectorControlPlanningPin>, novarocks_sql::compiler::SqlCompileError> {
+    use novarocks_sql::compiler::{CheckSubject, SqlCompileError};
+    let bindings =
+        BindingScope::<StatementCatalog, ()>::try_new().map_err(SqlCompileError::Compilation)?;
+    let name = &initial.binding().descriptor().catalog_name;
+    let facts =
+        bindings.observe_catalog_qualifications(std::slice::from_ref(name), Some(catalogs))?;
+    let Some(novarocks_sql::compiler::CatalogQualification::Ready { binding, .. }) =
+        facts.observation(name)
+    else {
+        return Err(SqlCompileError::Compilation(
+            "statistics catalog changed before lookup".into(),
+        ));
+    };
+    bindings
+        .catalog
+        .qualified_catalog_read(binding)
+        .map_err(CatalogResolutionError::into_compile)?
+        .verify_pin(initial)
+        .map_err(catalog_application_resolution_error)
+        .map_err(CatalogResolutionError::into_compile)?;
+    let Some(target) = redirection::resolve(
+        &bindings,
+        catalogs,
+        controls,
+        context,
+        &CheckSubject::Statement,
+        source,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    if target.binding.catalog_name == *name {
+        return Ok(None);
+    }
+    bindings
+        .catalog
+        .qualified_catalog_read(&target.binding)
+        .map_err(CatalogResolutionError::into_compile)?
+        .acquire_for_read(|runtime| bindings.bind_catalog(runtime), catalogs, controls)
+        .map(Some)
+        .map_err(metadata_pin_error)
+        .map_err(CatalogResolutionError::into_compile)
 }
 
 pub use crate::query_bindings::connector_query_binding_from_materialization;

@@ -153,6 +153,7 @@ enum Code {
     CatalogNotFound,
     SchemaNotFound,
     SchemaNotEmpty,
+    TableRedirection,
     TableNotFound,
     SchemaAlreadyExists,
     TableAlreadyExists,
@@ -290,6 +291,7 @@ impl Code {
             CatalogNotFound => (44, "CATALOG_NOT_FOUND", "USER_ERROR"),
             SchemaNotFound => (45, "SCHEMA_NOT_FOUND", "USER_ERROR"),
             SchemaNotEmpty => (34, "SCHEMA_NOT_EMPTY", "USER_ERROR"),
+            TableRedirection => (104, "TABLE_REDIRECTION_ERROR", "USER_ERROR"),
             TableNotFound => (46, "TABLE_NOT_FOUND", "USER_ERROR"),
             SchemaAlreadyExists => (49, "SCHEMA_ALREADY_EXISTS", "USER_ERROR"),
             TableAlreadyExists => (50, "TABLE_ALREADY_EXISTS", "USER_ERROR"),
@@ -1260,6 +1262,7 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.analyze.unknown_schema"
         | "sql.analyze.table_reference_schema_not_found"
         | "sql.admit.show_schema_not_found" => SchemaNotFound,
+        "sql.analyze.table_redirection" => TableRedirection,
         "sql.analyze.unknown_table"
         | "sql.analyze.table_reference_not_found"
         | "sql.admit.show_table_not_found" => TableNotFound,

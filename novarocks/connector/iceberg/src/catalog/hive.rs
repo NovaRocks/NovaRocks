@@ -55,7 +55,7 @@ fn context(binding: &IcebergReadBinding) -> Result<&ConnectorRequestContext, Con
     binding.request_context().ok_or_else(unbound)
 }
 
-fn relation(table: &Table) -> ListedRelationKind {
+pub(crate) fn relation(table: &Table) -> ListedRelationKind {
     match table.table_type.as_deref() {
         Some("VIRTUAL_VIEW") => ListedRelationKind::View,
         Some("MATERIALIZED_VIEW") => ListedRelationKind::MaterializedView,

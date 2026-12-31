@@ -379,7 +379,57 @@ impl IcebergMetadata {
     }
 }
 
+fn hms_probe_name(name: &str) -> &str {
+    name.rsplit_once('$').map_or(name, |(base, _)| base)
+}
+
+#[test]
+fn hms_probe_includes_an_empty_base_before_a_leading_marker() {
+    assert_eq!(hms_probe_name("$partitions"), "");
+    assert_eq!(hms_probe_name("a$b$partitions"), "a$b");
+    assert_eq!(hms_probe_name("refunds"), "refunds");
+}
+
 impl ConnectorMetadata for IcebergMetadata {
+    fn redirect_table<'a>(
+        &'a self,
+        table: &'a novarocks_connector_types::ConnectorTableIdentity,
+        context: &'a novarocks_connector_api::connector::ConnectorRequestContext,
+        session: Option<&'a novarocks_connector_api::connector::read_stack::ConnectorSession>,
+    ) -> futures::future::BoxFuture<'a, Result<Option<String>, ConnectorError>> {
+        Box::pin(async move {
+            use novarocks_connector_types::ConnectorValue;
+            let config = self.runtime.control_state().configuration();
+            let Some(client) = &config.hms else {
+                return Ok(None);
+            };
+            if matches!(table.namespace.as_ref(), "sys" | "information_schema") {
+                return Ok(None);
+            }
+            let target = match session.and_then(|s| s.property("hive_catalog_name")) {
+                Some(ConnectorValue::Varchar(name)) => name.as_ref(),
+                None => match config.session.hive_catalog.as_deref() {
+                    Some(name) => name,
+                    None => return Ok(None),
+                },
+                Some(_) => {
+                    return Err(ConnectorError::new(
+                        ConnectorErrorKind::InvalidRequest,
+                        "Expected a Hive catalog name",
+                    ));
+                }
+            };
+            self.ensure_owner(&table.catalog_name)?;
+            let name = hms_probe_name(&table.table);
+            let Some(record) = client.table(context, &table.namespace, name).await? else {
+                return Ok(None);
+            };
+            Ok((crate::catalog::hive::relation(&record)
+                == novarocks_connector_api::connector::ListedRelationKind::ForeignTable)
+                .then(|| target.to_owned()))
+        })
+    }
+
     fn prepare_table_drop(
         &self,
         request: ConnectorTableRequest,

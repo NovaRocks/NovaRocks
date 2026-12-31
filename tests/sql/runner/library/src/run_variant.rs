@@ -33,6 +33,7 @@ pub(crate) struct FixtureVariant {
     pub rest: RestFixture,
     pub storage: Option<FixtureStorageKind>,
     pub mysql: Option<u8>,
+    pub hive_iceberg: Option<crate::hive_input::Mixed>,
     pub hive: bool,
     pub prepared_dataset: Option<PreparedDatasetRequirement>,
     pub publication_proxy: bool,
@@ -60,6 +61,7 @@ impl FixtureVariant {
             rest,
             storage,
             mysql: None,
+            hive_iceberg: requirements.conditions.hive_iceberg,
             hive: requirements.conditions.hive_prepared_input == Some(true),
             prepared_dataset: requirements.conditions.prepared_dataset.clone(),
             publication_proxy: requirements.publication_proxy,
@@ -86,7 +88,11 @@ impl FixtureVariant {
             if !label.is_empty() {
                 label.push('+');
             }
-            label.push_str("hive");
+            label.push_str(match self.hive_iceberg {
+                None => "hive",
+                Some(crate::hive_input::Mixed::Direct) => "hive-direct",
+                Some(crate::hive_input::Mixed::Both) => "hive-both",
+            });
         }
         if let Some(line) = self.mysql {
             if !label.is_empty() {

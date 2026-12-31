@@ -146,6 +146,7 @@ sql.analyze.numeric_out_of_range	Analyze	Active
 sql.analyze.operator_not_found	Analyze	Active
 sql.analyze.permission_denied	Analyze	Active
 sql.analyze.table_has_no_columns	Analyze	Active
+sql.analyze.table_redirection	Analyze	Active
 sql.analyze.table_reference_catalog_not_found	Analyze	Active
 sql.analyze.table_reference_not_found	Analyze	Active
 sql.analyze.table_reference_schema_not_found	Analyze	Active

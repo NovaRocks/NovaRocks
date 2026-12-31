@@ -13,15 +13,8 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, ensure};
-use arrow_array::{ArrayRef, Int64Array, RecordBatch};
-use novarocks_cluster_harness::loopback_s3::LoopbackS3Object;
-use parquet::arrow::ArrowWriter;
 use serde_json::{Value, json};
-use std::{
-    fs,
-    path::Path,
-    sync::{Arc, Mutex},
-};
+use std::{fs, path::Path, sync::Mutex};
 
 #[derive(Default)]
 pub(super) struct HivePartitionAccess(Mutex<Option<Fixture>>);
@@ -62,19 +55,7 @@ impl Scenario for HivePartitionAccess {
             cx.deadline(),
             &cx.scenario_root().join("reader"),
         )?;
-        let put = |path: &str, amounts: &[i64]| -> Result<()> {
-            let rows = RecordBatch::try_from_iter([(
-                "amount",
-                Arc::new(Int64Array::from(amounts.to_vec())) as ArrayRef,
-            )])?;
-            let mut w = ArrowWriter::try_new(Vec::new(), rows.schema(), None)?;
-            w.write(&rows)?;
-            f.storage.replace_object_for_test(LoopbackS3Object {
-                bucket: "current".into(),
-                key: path.into(),
-                bytes: w.into_inner()?,
-            })
-        };
+        let put = |path: &str, amounts: &[i64]| f.put_amounts(path, amounts);
         let reject = |sql: &str| -> Result<Value> {
             let pages = actor.execute(sql)?;
             let last = pages.last().context("missing terminal page")?;
