@@ -116,6 +116,20 @@ RESET SESSION hide_inaccessible_columns;
 
 `SET SESSION skip_redundant_sort = false` · `RESET SESSION skip_redundant_sort`
 
+### `optimize_top_n_ranking`
+
+<!-- doc:session 系统 -->
+
+`boolean`，默认 `true`。对带 `ORDER BY` 且能确定排名上界的窗口，允许在排序时提前截取候选。关闭后仍执行窗口和原有筛选。[NEAREST](../sql-statements/join.md#用-nearest-查成交时的最新报价) 仍为每条左行取最近的一条。没有窗口排序的行号上界优化不受该属性影响。
+
+用 `SHOW SESSION LIKE 'optimize_top_n_ranking'` 查看当前值和默认值。执行 `SET SESSION optimize_top_n_ranking = false` 后，可在单句开头用 `WITH SESSION optimize_top_n_ranking = true` 覆盖。执行 `RESET SESSION optimize_top_n_ranking` 恢复部署默认值。
+
+### `optimizer.optimize-top-n-ranking`
+
+<!-- doc:config config.properties -->
+
+在 FE 的 `config.properties` 中设置 [`optimize_top_n_ranking`](#optimize_top_n_ranking) 的默认值，默认 `true`，修改后重启 FE。也接受 Trino 的旧拼写 `optimizer.optimize-top-n-row-number`。Worker 校验该项，规划由 FE 完成。
+
 ### `distributed_sort`
 
 <!-- doc:session 系统 -->

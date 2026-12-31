@@ -18,6 +18,8 @@
 //! Bind NEAREST while the two input scopes and original syntax are available.
 //! The right input is independent. Only WHERE and MATCH see the left input.
 
+// Design: ADR-0476 (docs/adr/ADR-0476-rank-nearest-candidates-by-left-occurrence.md)
+
 use super::AnalyzerContext;
 use super::resolve_expr::ScalarSite;
 use super::resolve_from::{RelationAlias, is_true_literal};

@@ -18,6 +18,8 @@
 //! Rank eligible pairs by the original candidate expression. The partition
 //! identifies a left occurrence even if a join broadcasts that input.
 
+// Design: ADR-0476 (docs/adr/ADR-0476-rank-nearest-candidates-by-left-occurrence.md)
+
 use std::collections::HashMap;
 
 use novarocks_scalar_types::PureCompileControl;

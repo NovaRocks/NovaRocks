@@ -32,7 +32,7 @@ under the License.
 | `UNNEST(m)`，m 是 MAP | 用 `UNNEST(m) AS u(k,v)` 依次取得键和值 | [和数组混用](../functions/collections.md#unnest)时，每个 MAP 占两列，一个条目只占一个位置。短 MAP 的键和值一起补 NULL。需要按键排序时写 ORDER BY |
 | `UNNEST(a,b) WITH ORDINALITY` | 独立或关联调用都按最长输入展开，短输入补 NULL，末列为[从 1 开始的 BIGINT 序号](results.md#窗口与数组序号) | 每个父行重新编号。数组中的 NULL 有位置。LEFT JOIN 为零长度输入保留的行没有位置，序号为 NULL |
 | `CROSS JOIN LATERAL (SELECT t.x AS y)` | 投影、过滤和连接中的左列引用可直接使用，也支持 [LEFT JOIN LATERAL](../sql-statements/join.md#lateral-子查询) | 聚合、DISTINCT、ORDER BY 和 LIMIT 可用，部分 LEFT JOIN 形状除外。读取左列的子查询含窗口函数或集合运算时报 `NOT_SUPPORTED`。先排名，再用普通 JOIN 连接 |
-| `NEAREST` | 不支持。可以先按匹配条件连接候选，再按左行唯一标识分区，按离边界最近的方向排序取 `row_number() = 1` | 保留无匹配行时用 LEFT JOIN，候选条件放在 ON 中。并列时需要业务认可的决胜规则。重复左行缺少唯一标识时不要按业务键合并 |
+| [NEAREST](../sql-statements/join.md#用-nearest-查成交时的最新报价) | 在逗号连接、CROSS、INNER 或 LEFT 的右侧使用，按指定方向为每条左行选择一条完整记录 | 过滤条件写进内部 WHERE。INNER、LEFT 使用 ON TRUE。并列时不保证选择同一条记录 |
 | `row_expression.* AS (a,b)` | 可直接[展开 ROW](../sql-statements/select.md#把-row-展开成列)，每个顶层字段占一列 | 核对别名大小写、字段位置和空父值。要求小写时写 `AS ("a","b")` |
 
 旧查询和存储视图若依赖多段限定名只取最后一段，请显式改用真实别名。例如 `SELECT fake.t.* FROM (VALUES 7) t(x)` 现在报 `TABLE_NOT_FOUND`。写成 `SELECT t.* FROM (VALUES 7) t(x)` 仍返回 7。引号内的点属于名称本身。同一层中 `p.t.*` 既能指向关系又能指向 ROW 列时，给关系换一个明确的别名消除歧义。
@@ -40,6 +40,10 @@ under the License.
 标量子查询返回多行时报 `SUBQUERY_MULTIPLE_ROWS`（28），请检查相关条件和匹配记录。展开后 ORDER BY 或 GROUP BY 序号越界时报 `INVALID_COLUMN_REFERENCE`（63）。使用[隐藏不可访问列](../configuration/session-usage.md#隐藏不可访问列)时，星号的别名数量和序号按实际可见列计算。
 
 按名称排除输入列用 [TABLE(exclude_columns(...))](../functions/table.md#用哪种方式改变行数)。它改变列集合，不会合并重复的订单。
+
+NEAREST 的 WHERE 和 MATCH 可以使用独立子查询。例如 `q.price IN (SELECT 100)` 读取报价作为探测值。子查询体引用成交列时报 `UNSUPPORTED_SUBQUERY`，引用当前报价列时报 `NOT_SUPPORTED`。Trino 484 可执行部分后一类查询，例如 `q.price = (SELECT q.price)`。迁移时可把这种单值比较改写成等价的普通谓词，注意保留 NULL 语义。LEFT 不支持一次 IN 探测同时读成交和报价，INNER 可以在配对后判断。
+
+比较 CHAR 和 VARCHAR 时按默认规则将 CHAR 转为 VARCHAR。不会把较短的 VARCHAR 补空格到 CHAR 的长度。旧会话属性 `legacy_varchar_to_char_coercion` 和部署项 `deprecated.legacy-varchar-to-char-coercion` 均不支持。
 
 ## ANY、SOME 和 ALL
 
