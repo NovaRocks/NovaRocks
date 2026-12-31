@@ -12,6 +12,7 @@ doctest = false
 
 [dependencies]
 novarocks-connector-api.workspace = true
+novarocks-connector-types.workspace = true
 novarocks-resource-api.workspace = true
 thrift = "=0.25.0"
 tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "time"] }

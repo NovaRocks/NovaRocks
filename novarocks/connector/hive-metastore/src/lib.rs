@@ -3,3 +3,20 @@
 //! Read-only access to a selected Hive Metastore. Table formats own interpretation.
 
 mod wire;
+
+mod client;
+mod error;
+mod namespace;
+mod response;
+mod statistics;
+mod transport;
+
+pub use client::Client;
+pub use error::{ErrorKind, MetastoreError, Method, Result};
+pub use namespace::partition_values;
+pub use response::{
+    Database, Field, Parameters, Partition, Serde, Skew, SortColumn, Storage, Table, TableSummary,
+};
+pub use statistics::{
+    Bounds, Column, ColumnStatistics, Decimal, PartitionStatistics, Statistics, Values,
+};

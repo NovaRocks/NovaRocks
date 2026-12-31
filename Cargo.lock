@@ -4680,6 +4680,7 @@ name = "novarocks-hive-metastore"
 version = "0.1.0"
 dependencies = [
  "novarocks-connector-api",
+ "novarocks-connector-types",
  "novarocks-resource-api",
  "thrift",
  "tokio",
