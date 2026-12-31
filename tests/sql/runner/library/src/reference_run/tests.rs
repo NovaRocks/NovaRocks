@@ -136,6 +136,7 @@ esac
             Some(Path::new("/fixture/env.sh")),
             &image(Some("sha256:bound")),
             None,
+            None,
         )
     }
 
@@ -456,6 +457,26 @@ fn catalog_needs_follow_the_effective_conditions() {
 }
 
 #[test]
+fn ordinary_hive_has_no_implicit_rest_requirement() {
+    let mut case = CaseRequirements::default();
+    case.conditions.hive_prepared_input = Some(true);
+    assert!(!case.requires_rest());
+    assert_eq!(
+        catalog_needs(&case),
+        CatalogNeeds {
+            needed: names(&["hive", "hive_named"]),
+            unprovided: BTreeSet::new(),
+        }
+    );
+    case.conditions.catalogs = Some(vec![CatalogPurpose::RestAddFiles]);
+    assert!(case.requires_rest());
+    assert_eq!(
+        catalog_needs(&case).needed,
+        names(&["hive", "hive_named", "ice_rest_add_files"])
+    );
+}
+
+#[test]
 fn provided_catalogs_are_exactly_the_configured_ones() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -494,7 +515,7 @@ fn mysql_reference_config_keeps_the_template_and_rest_catalogs_separate() {
     };
     for rest in [false, true] {
         let output = root.path().join(if rest { "both" } else { "mysql" });
-        create_config(&source, &output, rest, &catalog).unwrap();
+        create_config(&source, &output, rest, Some(&catalog), None).unwrap();
         assert_eq!(output.join("catalog/ice_rest.properties").exists(), rest);
         assert!(output.join("catalog/mysql.properties").exists());
         assert!(

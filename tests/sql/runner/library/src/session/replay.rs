@@ -43,7 +43,7 @@ impl Effect {
         parse_statement(statement).map_or(Self::ChangesState, |parsed| Self::of_parsed(&parsed))
     }
 
-    fn of_parsed(statement: &TrinoStatement) -> Self {
+    pub(crate) fn of_parsed(statement: &TrinoStatement) -> Self {
         use TrinoStatement::*;
         match statement {
             Query(_) | ShowGrants(_) | ShowRoles(_) | ShowRoleGrants(_) | ShowTables(_)

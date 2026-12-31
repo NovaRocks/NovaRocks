@@ -93,6 +93,8 @@ pub struct CaseConditions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub case_input: Option<CaseInputRecipe>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub hive_prepared_input: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub spark: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference_inputs: Option<Vec<ReferenceInput>>,
@@ -206,6 +208,7 @@ impl CaseConditions {
             rest_isolation,
             prepared_dataset,
             case_input,
+            hive_prepared_input,
             spark,
             reference_inputs,
             env_inputs,
@@ -242,7 +245,7 @@ impl CaseRequirements {
         let c = &self.conditions;
         // Existing cases, including those without preconfigured catalogs, use
         // the shared REST environment unless they request an isolated one.
-        self.catalogs().is_empty()
+        (self.catalogs().is_empty() && c.hive_prepared_input != Some(true))
             || self.catalogs().iter().any(|purpose| !purpose.is_mysql())
             || c.rest_isolation.is_some()
             || c.prepared_dataset.is_some()
@@ -309,6 +312,12 @@ impl CaseRequirements {
                     && c.reference_inputs.as_ref().is_none_or(Vec::is_empty)),
             "case_input and reference_inputs require explicit_only"
         );
+        if c.hive_prepared_input == Some(true) {
+            ensure!(
+                self.explicit_only() && c.case_input.is_none() && c.auto_case_db != Some(true),
+                "hive_prepared_input requires explicit_only, no case_input and no automatic case database"
+            );
+        }
         let catalogs = self.catalogs();
         ensure!(
             catalogs.iter().collect::<BTreeSet<_>>().len() == catalogs.len(),
