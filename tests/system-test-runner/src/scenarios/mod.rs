@@ -67,6 +67,7 @@ mod query_concurrency;
 mod query_lifecycle;
 mod query_output;
 mod query_tool;
+mod rest_sigv4;
 mod result_delivery;
 mod result_delivery_closing;
 mod result_delivery_concurrency;
@@ -183,6 +184,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<glue_native_lifecycle::GlueNativeLifecycle>::default());
     scenarios.push(Box::<glue_native_handoff::GlueNativeHandoff>::default());
     scenarios.push(Box::<glue_native_publication::GlueNativePublication>::default());
+    scenarios.push(Box::<rest_sigv4::SignedCatalog>::default());
     scenarios.push(Box::<glue_native_maintenance::GlueNativeMaintenance>::default());
     scenarios.push(Box::<iceberg_complex_defaults::IcebergComplexDefaults>::default());
     scenarios.extend(iceberg_delete_warm::scenarios());

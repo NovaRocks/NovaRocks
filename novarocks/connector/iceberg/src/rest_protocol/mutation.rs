@@ -333,7 +333,7 @@ impl RestEndpoints {
         .await
     }
 
-    /// Drop a table. `purgeRequested` is never sent.
+    /// Send the catalog-only DELETE used by unregister.
     #[cfg(test)]
     pub(crate) async fn drop_table(&self, table: &TableIdent) -> MutationOutcome {
         self.mutate::<()>(
@@ -421,18 +421,28 @@ impl RestEndpoints {
             Some(body) => request.with_json_body(body),
             None => Ok(request),
         };
-        let (stage, body) = self
+        let request = match request {
+            Ok(request) => request,
+            Err(cause) => return not_written(cause, expect),
+        };
+        let (stage, body) = match self
             .owner()
-            .http()
-            .send_once(
+            .send_catalog(
                 request,
                 expect.endpoint().success_statuses(),
-                // The legacy migration path retains a finite request phase.
-                // Prepared publication consumes the journal's evidence grant.
                 &RequestContext::for_read(),
+                None,
             )
             .await
-            .expect("the legacy read context has no original MIO admission source");
+        {
+            Ok(result) => result,
+            Err(_) => {
+                return not_written(
+                    NotWrittenCause::Binding(super::evidence::BindingFailure::TokenUnavailable),
+                    expect,
+                );
+            }
+        };
         let (read, document) = match (expect.endpoint().response_shape(), body) {
             (Some(shape), Some(body)) => read_view(shape, expect, body, keep_document, None).await,
             // A drop's success body must be empty (L24); its bytes are only
@@ -667,7 +677,7 @@ mod tests {
             409 => Expected::Rejected(Kind::Conflict),
             401 | 419 => Expected::Rejected(Kind::Unauthenticated),
             403 => Expected::Rejected(Kind::PermissionDenied),
-            413 => Expected::Rejected(Kind::ResourceExhausted),
+            413 | 429 => Expected::Rejected(Kind::ResourceExhausted),
             _ => Expected::Unknown,
         }
     }
@@ -1053,7 +1063,11 @@ mod tests {
                 "config failure",
                 Script::new()
                     .on("POST", "/v1/oauth/tokens", Reply::token("tok"))
-                    .on("GET", "/v1/config", Reply::status(500)),
+                    .on_sequence(
+                        "GET",
+                        "/v1/config",
+                        vec![Reply::status(500), Reply::status(501)],
+                    ),
                 Expected::NotSent(Kind::Unavailable),
             ),
             (
@@ -1086,6 +1100,9 @@ mod tests {
             .await
             .unwrap();
             let outcome = send(&endpoints, Endpoint::TableCommit).await;
+            if label == "config failure" {
+                assert_eq!(server.count("GET", "/v1/config"), 2);
+            }
             assert_eq!(observed(&outcome.evidence), expected, "{label}");
             assert_eq!(
                 server.count("POST", "/v1/namespaces/db/tables/t"),

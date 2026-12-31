@@ -741,7 +741,7 @@ pub(crate) fn classify(
                 },
                 401 | 419 => rejected(ConnectorMutationFailureKind::Unauthenticated),
                 403 => rejected(ConnectorMutationFailureKind::PermissionDenied),
-                413 => rejected(ConnectorMutationFailureKind::ResourceExhausted),
+                413 | 429 => rejected(ConnectorMutationFailureKind::ResourceExhausted),
                 400 | 404 => unknown(
                     expect,
                     UnknownReason::PostPublishPossible,
@@ -1586,7 +1586,7 @@ mod tests {
     #[test]
     fn every_other_status_is_unknown() {
         let others = [
-            500, 501, 502, 503, 504, 505, 408, 415, 429, 201, 202, 301, 302, 303, 307, 308,
+            500, 501, 502, 503, 504, 505, 408, 415, 201, 202, 301, 302, 303, 307, 308,
         ];
         for endpoint in E::ALL {
             let expect = expectation(endpoint);

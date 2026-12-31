@@ -31,6 +31,7 @@ under the License.
 |---|---|---|
 | CREATE OR REPLACE TABLE、CREATE OR REPLACE TABLE AS SELECT | 已有 V2、V3 表在原位置替换，保留 UUID。缺表时需要 REST 支持暂存创建 | [自读替换](../sql-statements/create-table-as.md#用查询替换已有表)会形成新快照根。切换前记录旧快照，安排下游重新建立基线 |
 | LIKE 与显式列混排、多个 LIKE、INCLUDING PROPERTIES | 按顺序展开。至多从一个同目录来源继承公开属性 | [复制列](../sql-statements/create-table.md#示例)不复制数据。核对位置、默认值和目标版本 |
+| REST 普通 CTAS | 无预定位置且由服务选址时先建表再写入 | 装载中断可能留下可见空表。先检查[表身份和快照](../connectors/iceberg/lifecycle.md#rest-建表与删除)，再决定恢复方式 |
 | CTAS 目标列别名列表、WITH NO DATA | 按位置重命名，支持只建结构 | [CTAS](../sql-statements/create-table-as.md) 仍检查来源权限。空追加也有快照，检查真实写入计数 |
 | IF NOT EXISTS | 发现同名表时可能直接结束 | 不能验证同名表就是本批创建，也不能替代首次失败后的核对 |
 

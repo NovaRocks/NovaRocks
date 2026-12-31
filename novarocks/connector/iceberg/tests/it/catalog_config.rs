@@ -321,8 +321,8 @@ fn catalog_cache_defaults_apply_to_both_static_profiles_and_only_select_memory_o
         );
     }
     for kind in [IcebergCatalogKind::Rest, IcebergCatalogKind::Hive] {
-        let digest =
-            digest_defaults(Some(kind), false, false).collect::<std::collections::BTreeMap<_, _>>();
+        let digest = digest_defaults(Some(kind), false, Default::default())
+            .collect::<std::collections::BTreeMap<_, _>>();
         let flags = IcebergCacheConfig::parse(|key| digest.get(key).copied()).unwrap();
         assert_eq!(flags, defaults);
         for (key, literal) in [

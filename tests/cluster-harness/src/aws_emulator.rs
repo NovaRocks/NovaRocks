@@ -375,6 +375,43 @@ impl AwsEmulator {
         Ok(())
     }
 
+    /// Record REST discovery independently from Native Glue. Unsupported
+    /// operations are a service observation, never a Native fallback.
+    pub fn probe_glue_rest(&mut self, root: &Path) -> Result<()> {
+        let bytes = self.probe(
+            "GetCallerIdentity",
+            Method::POST,
+            "/",
+            b"Action=GetCallerIdentity&Version=2011-06-15".to_vec(),
+        )?;
+        let account = std::str::from_utf8(&bytes)?
+            .split_once("<Account>")
+            .and_then(|(_, xml)| xml.split_once("</Account>"))
+            .map(|(id, _)| id)
+            .filter(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()))
+            .context("Missing emulator account")?;
+        let target = format!("/iceberg/v1/config?warehouse={account}");
+        let response = self
+            .observer
+            .send("glue", Method::GET, &target, vec![], None)?;
+        let status = response.status().as_u16();
+        let config = serde_json::from_slice::<Value>(&response.bytes()?).ok();
+        let endpoints = config
+            .as_ref()
+            .and_then(|body| body.get("endpoints"))
+            .and_then(Value::as_array)
+            .map(Vec::len);
+        fs::write(
+            root.join("rest-discovery.json"),
+            serde_json::to_vec_pretty(&json!({
+                "operation":"GET /iceberg/v1/config","status":status,"region":REGION,
+                "configuration":config.as_ref().is_some_and(|v|v.get("defaults").is_some() || v.get("overrides").is_some()),
+                "endpoint_count":endpoints
+            }))?,
+        )?;
+        Ok(())
+    }
+
     /// Called after the scenario has settled its writes. Report leftovers, then
     /// destroy all in-memory state, even on a failed observation.
     pub fn finish(mut self) -> Result<()> {

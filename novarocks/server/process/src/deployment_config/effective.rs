@@ -1022,7 +1022,7 @@ struct MatrixRow {
 fn iceberg_matrix_roles(key: &str) -> super::Roles {
     use novarocks_iceberg::catalog_config::{
         IcebergCatalogKind,
-        declarations::{Profile, RoleUse, role_use},
+        declarations::{Profile, RestSecurity, RoleUse, role_use},
     };
 
     use super::Roles;
@@ -1035,14 +1035,18 @@ fn iceberg_matrix_roles(key: &str) -> super::Roles {
         IcebergCatalogKind::Rest,
     ] {
         for s3_enabled in [false, true] {
-            for oauth2 in [false, true] {
+            for security in [
+                RestSecurity::None,
+                RestSecurity::OAuth2,
+                RestSecurity::SigV4,
+            ] {
                 for vended in [false, true] {
                     match role_use(
                         key,
                         Profile {
                             kind,
                             s3_enabled,
-                            oauth2,
+                            security,
                             vended,
                         },
                     ) {

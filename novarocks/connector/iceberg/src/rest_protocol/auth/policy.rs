@@ -21,6 +21,7 @@
 use super::*;
 
 pub(super) const TIMEOUT: &str = "auth.session-timeout-ms";
+const MAX_RETRIES: &str = "rest.client.max-retries";
 const REFRESH: &str = "token-refresh-enabled";
 const EXCHANGE: &str = "token-exchange-enabled";
 const EXPIRES: &str = "token-expires-in-ms";
@@ -30,6 +31,7 @@ pub(crate) use novarocks_connector_api::connector::CredentialSessionPolicy as Se
 impl RestAuthOwner {
     pub(crate) fn client_parameters(&self, merged: &mut HashMap<String, Option<String>>) {
         let Some(access) = &self.access else { return };
+        merged.insert(MAX_RETRIES.to_owned(), Some(access.max_retries.to_string()));
         merged.insert(
             TIMEOUT.to_owned(),
             Some(access.session_timeout_ms().to_string()),
@@ -80,20 +82,50 @@ impl RestAuthOwner {
         merged: &HashMap<String, String>,
         uri: &str,
     ) -> Result<(), BindingFailure> {
-        let Some(access) = &self.access else {
-            return Ok(());
-        };
-        let Some(deployment) = access.oauth2() else {
-            return Ok(());
-        };
-        let persistent = &self.persistent;
+        // Discovery uses the original client. The final client uses the merged
+        // value (including a possible deletion by the server).
+        let retries = merged
+            .get(MAX_RETRIES)
+            .map_or("5", String::as_str)
+            .parse::<i32>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or(BindingFailure::InvalidServerConfig)? as u32;
+        if self.has_deployed_oauth() {
+            self.establish_session(merged, uri)?;
+        }
+        self.effective_retries.get_or_init(|| retries);
+        Ok(())
+    }
+
+    fn token_endpoint(&self, uri: &str) -> Result<reqwest::Url, BindingFailure> {
         let invalid = BindingFailure::InvalidServerConfig;
-        let endpoint = deployment.server_uri_for(uri).map_err(|_| invalid)?;
-        if endpoint.as_str() != persistent.token_endpoint
+        let access = self.access.as_ref().ok_or(invalid)?;
+        let endpoint = match access.oauth2() {
+            Some(deployment) => deployment.server_uri_for(uri).map_err(|_| invalid)?,
+            None if access.signing.is_some() => {
+                // The nested client never accepts a server-chosen token endpoint.
+                let base = uri.trim_end_matches('/');
+                reqwest::Url::parse(&format!("{base}/v1/oauth/tokens")).map_err(|_| invalid)?
+            }
+            None => return Err(invalid),
+        };
+        if endpoint.as_str() != self.persistent.token_endpoint
             && !access.allows_credential_request(&endpoint)
         {
             return Err(invalid);
         }
+        Ok(endpoint)
+    }
+
+    fn establish_session(
+        &self,
+        merged: &HashMap<String, String>,
+        uri: &str,
+    ) -> Result<(), BindingFailure> {
+        let persistent = &self.persistent;
+        let invalid = BindingFailure::InvalidServerConfig;
+        let endpoint = self.token_endpoint(uri)?;
         if let Some(supplied) = merged.get(PROP_OAUTH2_SERVER_URI) {
             let resolved = if supplied.starts_with("http://") || supplied.starts_with("https://") {
                 supplied.clone()
@@ -138,22 +170,14 @@ impl RestAuthOwner {
         policy: SessionPolicy,
         uri: &str,
     ) -> Result<(), BindingFailure> {
-        let Some(access) = &self.access else {
-            return Err(BindingFailure::InvalidServerConfig);
-        };
-        let Some(deployment) = access.oauth2() else {
-            return Ok(());
-        };
-        let mut config = (*self.persistent).clone();
-        let endpoint = deployment
-            .server_uri_for(uri)
-            .map_err(|_| BindingFailure::InvalidServerConfig)?;
-        if endpoint.as_str() != config.token_endpoint
-            && !access.allows_credential_request(&endpoint)
-        {
+        if self.access.is_none() {
             return Err(BindingFailure::InvalidServerConfig);
         }
-        config.token_endpoint = endpoint.to_string();
+        if !self.has_deployed_oauth() {
+            return Ok(());
+        }
+        let mut config = (*self.persistent).clone();
+        config.token_endpoint = self.token_endpoint(uri)?.to_string();
         if let Some(scope) = &policy.scope {
             config.scope = SecretValue::new(scope.as_str());
         }

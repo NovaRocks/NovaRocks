@@ -87,6 +87,11 @@ pub(super) fn execute_async<'a>(
             ConnectorCatalogMutationOperation::CreateTable { .. } => {
                 create_table(&original, receiving).await
             }
+            ConnectorCatalogMutationOperation::UnregisterTable { .. }
+                if is_rest(&original.connector) =>
+            {
+                drop_table(&original, receiving).await
+            }
             ConnectorCatalogMutationOperation::RegisterTable { .. }
             | ConnectorCatalogMutationOperation::UnregisterTable { .. }
             | ConnectorCatalogMutationOperation::RenameTable { .. } => {
@@ -676,14 +681,20 @@ async fn drop_table(
     use crate::catalog::catalog_request::{CatalogPublicationRequest, CatalogResponseDocument};
     let connector = &original.connector;
     let request = &original.request;
-    let ConnectorCatalogMutationOperation::DropTable {
-        table,
-        policy,
-        data_disposition,
-        managed,
-    } = &request.operation
-    else {
-        unreachable!()
+    let (table, policy, data_disposition, managed) = match &request.operation {
+        ConnectorCatalogMutationOperation::DropTable {
+            table,
+            policy,
+            data_disposition,
+            managed,
+        } => (table, policy, data_disposition, managed.as_ref()),
+        ConnectorCatalogMutationOperation::UnregisterTable { table } => (
+            table,
+            &DropPolicy::FailIfMissing,
+            &ConnectorDropTableDataDisposition::Retain,
+            None,
+        ),
+        _ => unreachable!(),
     };
     let seed = match receipt(connector, request.operation_id, request.operation.kind()) {
         Ok(seed) => seed,
@@ -739,7 +750,7 @@ async fn drop_table(
 
                     match loaded {
                         Ok(loaded) => {
-                            validate_managed_drop_current(managed.as_ref(), &loaded)?;
+                            validate_managed_drop_current(managed, &loaded)?;
                             let OriginalTable::Catalog(loaded) =
                                 original.retain_table(OriginalTable::Catalog(loaded))
                             else {
@@ -858,6 +869,7 @@ async fn drop_table(
                 .and_then(|scope| original.journal.applied_drop_witness(entry, scope))
         });
         if *data_disposition == ConnectorDropTableDataDisposition::Purge
+            && !is_rest(connector)
             && let Some(cleanup) = witness.as_ref().and_then(|witness| {
                 crate::catalog_control::drop_cleanup::PostCommitCleanupRequest::from_journal_drop(
                     canonical, &captured, witness,

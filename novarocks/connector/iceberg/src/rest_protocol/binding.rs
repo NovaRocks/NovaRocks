@@ -283,7 +283,7 @@ impl SessionBinding {
                 .iter()
                 .any(|endpoint| endpoint == "HEAD /v1/{prefix}/namespaces/{namespace}")
         });
-        self.endpoints = endpoints;
+        self.endpoints = endpoints.filter(|items| !items.is_empty());
         self.idempotency = idempotency;
         Ok(())
     }
@@ -305,6 +305,19 @@ impl SessionBinding {
 
     pub(crate) fn warehouse(&self) -> Option<&str> {
         self.warehouse.as_deref()
+    }
+
+    pub(crate) fn require_endpoint(&self, endpoint: &'static str) -> Result<(), ConnectorError> {
+        if self
+            .advertised_endpoints()
+            .is_some_and(|set| !set.iter().any(|item| item == endpoint))
+        {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::Unsupported,
+                format!("Iceberg REST endpoint is not advertised: {endpoint}"),
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn advertised_endpoints(&self) -> Option<&[String]> {
@@ -383,7 +396,10 @@ impl SessionBinding {
             if i != 0 {
                 url.push_str("%1F");
             }
-            url.extend(url::form_urlencoded::byte_serialize(level.as_bytes()));
+            url.extend(
+                url::form_urlencoded::byte_serialize(level.as_bytes())
+                    .map(|part| if part == "+" { "%20" } else { part }),
+            );
         }
         Ok(url)
     }
@@ -400,7 +416,10 @@ impl SessionBinding {
         if let Some(name) = name {
             Self::validate_name(name)?;
             url.push('/');
-            url.extend(url::form_urlencoded::byte_serialize(name.as_bytes()));
+            url.extend(
+                url::form_urlencoded::byte_serialize(name.as_bytes())
+                    .map(|part| if part == "+" { "%20" } else { part }),
+            );
         }
         Ok(url)
     }
@@ -474,7 +493,14 @@ pub(crate) fn is_authentication_header(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     matches!(
         name.as_str(),
-        "authorization" | "proxy-authorization" | "cookie" | "set-cookie"
+        "authorization"
+            | "original-authorization"
+            | "host"
+            | "x-amz-date"
+            | "x-amz-content-sha256"
+            | "proxy-authorization"
+            | "cookie"
+            | "set-cookie"
     ) || ["token", "secret", "password", "credential", "access_key"]
         .iter()
         .any(|marker| name.contains(marker))
@@ -583,7 +609,7 @@ mod tests {
                             ("prefix", "pfx"),
                             ("header.x-project", "server-project"),
                         ],
-                        Some(&[TABLE_HEAD]),
+                        Some(&[TABLE_HEAD, "GET /v1/{prefix}/namespaces/{namespace}"]),
                     )
                 })
                 .on("GET", "/alt/v1/pfx/namespaces/a%1Fb", Reply::status(404))
@@ -740,7 +766,7 @@ mod tests {
         );
         for (raw, encoded) in [
             ("a+b", "a%2Bb"),
-            ("a b", "a+b"),
+            ("a b", "a%20b"),
             ("a%2B", "a%252B"),
             ("MiX/雪#?~", "MiX%2F%E9%9B%AA%23%3F%7E"),
         ] {

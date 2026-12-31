@@ -71,13 +71,28 @@ impl RoleOAuth2 {
             refresh_enabled: deployment.token_refresh_enabled(),
             exchange_enabled: deployment.token_exchange_enabled(),
         };
-        Ok(Self {
+        Ok(Self::with_policy(policy))
+    }
+
+    /// A SigV4 catalog has an AWS identity but no OAuth service credential.
+    /// User and object exchanges still use the same session manager.
+    pub(super) fn delegated() -> Self {
+        Self::with_policy(RoleOAuth2Policy {
+            bearer: None,
+            credential: None,
+            refresh_enabled: true,
+            exchange_enabled: true,
+        })
+    }
+
+    fn with_policy(policy: RoleOAuth2Policy) -> Self {
+        Self {
             generation: uuid::Uuid::now_v7(),
             users: Default::default(),
             direct_started: Instant::now(),
             policy,
             token: AttemptCell::default(),
-        })
+        }
     }
 
     pub(super) async fn service(
@@ -204,20 +219,32 @@ impl RoleOAuth2 {
         .await
     }
 
+    pub(super) async fn parent(
+        &self,
+        owner: &RestAuthOwner,
+        context: &RequestContext,
+    ) -> Result<Option<Token>, AttemptFailure> {
+        if self.policy.credential.is_none() && self.policy.bearer.is_none() {
+            return Ok(None);
+        }
+        self.service(owner, context).await.map(Some)
+    }
+
     pub(super) async fn authorization(
         &self,
         owner: &RestAuthOwner,
         context: &RequestContext,
-    ) -> Result<Token, AttemptFailure> {
+    ) -> Result<Option<Token>, AttemptFailure> {
         if let Some(auth) = &context.standalone {
             return self
                 .file_token(owner, context, auth.as_ref())
                 .await
+                .map(Some)
                 .map_err(AttemptFailure::local);
         }
         let (Some((policy, config)), Some(access)) = (owner.effective.get(), owner.access.as_ref())
         else {
-            return self.service(owner, context).await;
+            return self.parent(owner, context).await;
         };
         if access.session() == crate::catalog_config::IcebergRestSession::User {
             let missing = || AttemptFailure::local(BindingFailure::InvalidServerConfig.into());
@@ -236,7 +263,7 @@ impl RoleOAuth2 {
                 let original = context.connector().ok_or_else(missing)?;
                 let Some(identity) = original.access_identity() else {
                     // Only explicit background operations can use the service identity here.
-                    return self.service(owner, context).await;
+                    return self.parent(owner, context).await;
                 };
                 let session = original.statement_session().ok_or_else(missing)?;
                 let key = UserSession {
@@ -249,7 +276,7 @@ impl RoleOAuth2 {
                 (key, original.node_version().ok_or_else(missing)?.to_owned())
             };
             let timeout = Duration::from_millis(policy.timeout_ms);
-            let (child, grant) = match context.catalog_credentials() {
+            let (child, grant) = match owner.explicit_grant(context) {
                 Some(input) => {
                     let grant = ChildGrant::explicit(input)
                         .map_err(|cause| AttemptFailure::local(update_credentials(cause.step)))?;
@@ -269,15 +296,16 @@ impl RoleOAuth2 {
             };
             // A usable explicit grant is independent of the service token.
             let parent = if child.needs_parent(&grant) {
-                Some(self.service(owner, context).await?)
+                self.parent(owner, context).await?
             } else {
                 None
             };
             return child
                 .authorize(owner, context, grant, parent)
                 .await
+                .map(Some)
                 .map_err(|failure| {
-                    if context.catalog_credentials().is_some()
+                    if owner.uses_explicit_grant(context)
                         && (failure.step == BindingFailure::TokenRejected
                             || failure.original.as_ref().is_some_and(|error| {
                                 error.kind() == ConnectorErrorKind::PermissionDenied
@@ -292,15 +320,17 @@ impl RoleOAuth2 {
                     }
                 });
         }
-        let parent = self.service(owner, context).await?;
+        let Some(parent) = self.parent(owner, context).await? else {
+            return Ok(None);
+        };
         if self.policy.credential.is_none() || parent.shareable(Instant::now()) {
-            return Ok(parent);
+            return Ok(Some(parent));
         }
         if let Some(token) = &self.policy.bearer {
             if token.is_expired(Instant::now()) {
                 return Err(AttemptFailure::local(token_expired()));
             }
-            return Ok(token.clone());
+            return Ok(Some(token.clone()));
         }
         let credential = self
             .policy
@@ -313,6 +343,7 @@ impl RoleOAuth2 {
         }
         .request(config, &owner.http, context)
         .await
+        .map(Some)
         .map_err(AttemptFailure::local)
     }
 }

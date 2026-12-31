@@ -36,6 +36,7 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, Header
 
 pub(crate) mod oauth2;
 mod policy;
+mod sigv4;
 use crate::catalog_config::IcebergRestDeploymentAccess;
 pub(crate) use policy::SessionPolicy;
 
@@ -245,7 +246,7 @@ async fn request_token(
     let request = RestRequest::new(Method::POST, persistent.token_endpoint.clone(), headers)
         .with_form_body(form);
     let (stage, body) = http
-        .send_once(Ok(request), &[200], context)
+        .send_once(Ok(request), &[200], &context.for_authentication())
         .await
         .map_err(|original| {
             BindingStepError::from_original(BindingFailure::TokenUnavailable, original)
@@ -283,6 +284,7 @@ enum Credential {
 pub(crate) struct RestAuthOwner {
     credential: Credential,
     access: Option<IcebergRestDeploymentAccess>,
+    effective_retries: std::sync::OnceLock<u32>,
     effective: std::sync::OnceLock<(SessionPolicy, Arc<PersistentRestConfig>)>,
     persistent: Arc<PersistentRestConfig>,
     http: RestHttpClient,
@@ -342,6 +344,9 @@ impl RestAuthOwner {
         let role = access.role();
         persistent.vended = access.vended_credentials_enabled();
         let credential = match access.oauth2() {
+            None if access.signing.is_some() => {
+                Credential::Deployment(Box::new(RoleOAuth2::delegated()))
+            }
             None => Credential::Anonymous,
             Some(deployment) => {
                 persistent.token_endpoint = deployment
@@ -360,6 +365,7 @@ impl RestAuthOwner {
             credential,
             access: Some(access.clone()),
             effective: Default::default(),
+            effective_retries: Default::default(),
             persistent: Arc::new(persistent),
             http,
             token: AttemptCell::default(),
@@ -405,6 +411,7 @@ impl RestAuthOwner {
             credential,
             access: None,
             effective: Default::default(),
+            effective_retries: Default::default(),
             persistent: Arc::new(persistent),
             http,
             token: AttemptCell::default(),
@@ -414,15 +421,44 @@ impl RestAuthOwner {
     }
 
     pub(crate) fn uses_explicit_grant(&self, context: &RequestContext) -> bool {
-        self.has_deployed_oauth()
-            && context.catalog_credentials().is_some()
-            && self.access.as_ref().is_some_and(|access| {
-                access.session() == crate::catalog_config::IcebergRestSession::User
-            })
+        self.explicit_grant(context).is_some()
+    }
+
+    fn explicit_grant<'a>(
+        &self,
+        context: &'a RequestContext,
+    ) -> Option<&'a novarocks_connector_types::CatalogCredentials> {
+        let access = self.access.as_ref()?;
+        // Only the deployed OAuth2 catalog accepts client-supplied grants.
+        // A signed catalog delegates the generated USER subject instead.
+        if access.oauth2().is_some()
+            && access.session() == crate::catalog_config::IcebergRestSession::User
+        {
+            context.catalog_credentials()
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn max_retries(&self) -> u32 {
+        self.effective_retries
+            .get()
+            .copied()
+            .unwrap_or_else(|| self.access.as_ref().map_or(5, |access| access.max_retries))
     }
 
     pub(crate) fn has_deployed_oauth(&self) -> bool {
         matches!(self.credential, Credential::Deployment(_))
+    }
+
+    fn permits_absent_actor(&self, context: &RequestContext) -> bool {
+        self.access.as_ref().is_some_and(|access| {
+            access.signing.is_some()
+                && (access.session() == crate::catalog_config::IcebergRestSession::None
+                    || context
+                        .connector()
+                        .is_some_and(|request| request.access_identity().is_none()))
+        })
     }
 
     pub(crate) fn is_anonymous(&self) -> bool {
@@ -468,7 +504,9 @@ impl RestAuthOwner {
             Credential::Anonymous => return Ok(None),
             Credential::Bearer(value) => return Ok(Some(value.clone())),
             Credential::Deployment(oauth2) => {
-                let token = oauth2.authorization(self, context).await?;
+                let Some(token) = oauth2.authorization(self, context).await? else {
+                    return Ok(None);
+                };
                 if self.effective.get().is_some() {
                     context.record_actor(token.clone());
                 }
@@ -514,7 +552,9 @@ impl RestAuthOwner {
             policy::delegation(headers, access.vended_credentials_enabled());
         }
         let value = match &self.credential {
-            Credential::Deployment(role) => Some(role.service(self, context).await?.header),
+            Credential::Deployment(role) => {
+                role.parent(self, context).await?.map(|token| token.header)
+            }
             Credential::Anonymous => None,
             _ => self.authorization_in(context).await?,
         };

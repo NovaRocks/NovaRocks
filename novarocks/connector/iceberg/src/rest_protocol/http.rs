@@ -22,6 +22,10 @@
 //! interprets a status code. Header values, bodies of non-success responses
 //! and transport error texts never leave it.
 
+mod retry;
+pub(crate) use retry::RetryAuthorization;
+#[cfg(test)]
+mod retry_tests;
 use std::fmt;
 use std::time::Duration;
 
@@ -115,6 +119,20 @@ impl RestHttpClient {
             Ok(request) => request,
             Err(cause) => return Ok((RestSendStage::NotWritten(cause), None)),
         };
+        self.execute_attempt(request, success_statuses, context, context, &mut None, None)
+            .await
+    }
+
+    async fn execute_attempt(
+        &self,
+        request: reqwest::Request,
+        success_statuses: &[u16],
+        context: &RequestContext,
+        authorization: &RequestContext,
+        retry_after: &mut Option<Duration>,
+        replay: Option<(Instant, Duration)>,
+    ) -> Result<(RestSendStage, Option<ResponseBody>), novarocks_connector_types::ConnectorError>
+    {
         // The route is the exact prepared request, before credentials/wire
         // send. The same original receipt continues in the raw body.
         let io = match &context.original {
@@ -131,24 +149,37 @@ impl RestHttpClient {
         };
         // Only a prepared business mutation competes here. Authentication,
         // catalog reads and post-send evidence use the same transport.
+        use novarocks_connector_api::connector::ConnectorOperationControl;
+        #[cfg(novarocks_dev_controls)]
+        if let Some(hold) = context
+            .mutation
+            .as_ref()
+            .and_then(|handoff| handoff.hold.as_ref())
+        {
+            hold.wait(novarocks_dev_controls::HOLD_REST_HANDOFF)
+                .await
+                .map_err(|message| {
+                    novarocks_connector_types::ConnectorError::new(
+                        novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
+                        message,
+                    )
+                })?;
+        }
+        if let Some(actor) = authorization.connector() {
+            actor.check_active()?;
+        }
         if let Some(handoff) = &context.mutation {
-            use novarocks_connector_api::connector::ConnectorOperationControl;
-            #[cfg(novarocks_dev_controls)]
-            if let Some(hold) = &handoff.hold {
-                hold.wait(novarocks_dev_controls::HOLD_REST_HANDOFF)
-                    .await
-                    .map_err(|message| {
-                        novarocks_connector_types::ConnectorError::new(
-                            novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
-                            message,
-                        )
-                    })?;
-            }
             context
                 .original
                 .as_ref()
                 .expect("prepared mutation has its original control")
                 .check_active()?;
+            if replay.is_some_and(|(start, window)| start.elapsed() >= window) {
+                return Err(novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::DeadlineExceeded,
+                    "REST replay window elapsed",
+                ));
+            }
             handoff.authorize()?;
         }
         let executed = match context.deadline {
@@ -168,6 +199,11 @@ impl RestHttpClient {
         Ok(match executed {
             Ok(response) => {
                 let code = response.status().as_u16();
+                *retry_after = response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| retry::parse_delay(value, std::time::SystemTime::now()));
                 let header_names = response.headers().keys().cloned().collect();
                 let body = success_statuses.contains(&code).then(|| ResponseBody {
                     response,
@@ -228,6 +264,7 @@ fn closed_by_peer(error: &reqwest::Error) -> bool {
 
 /// One prepared REST request: method, absolute URL, complete headers and an
 /// optional buffered body.
+#[derive(Clone)]
 pub(crate) struct RestRequest {
     method: Method,
     url: String,
@@ -318,7 +355,7 @@ pub(crate) struct RequestContext {
     catalog_credentials: Option<novarocks_connector_types::CatalogCredentials>,
     pub(crate) credential_user: Option<novarocks_connector_api::connector::CredentialUserContext>,
     pub(crate) standalone: Option<Option<crate::loaded_table::EndpointAuth>>,
-    actor: std::sync::Arc<std::sync::OnceLock<super::auth::oauth2::Token>>,
+    actor: std::sync::Arc<std::sync::Mutex<Option<super::auth::oauth2::Token>>>,
     mutation: Option<CatalogHandoff>,
     deadline: Option<Instant>,
     original: Option<novarocks_connector_api::connector::ConnectorRequestContext>,
@@ -367,11 +404,21 @@ impl RequestContext {
         self.credential_user = user;
         self
     }
+
+    pub(crate) fn for_authentication(&self) -> Self {
+        Self {
+            mutation: None,
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn record_actor(&self, actor: super::auth::oauth2::Token) {
-        let _ = self.actor.set(actor);
+        // A retry may renew the USER token. Object binding needs the actor
+        // of the attempt that actually returned the table.
+        *self.actor.lock().unwrap() = Some(actor);
     }
     pub(crate) fn actor(&self) -> Option<super::auth::oauth2::Token> {
-        self.actor.get().cloned()
+        self.actor.lock().unwrap().clone()
     }
 
     pub(crate) fn connector(
@@ -1027,6 +1074,76 @@ mod original_admission_tests {
             ),
         )
     }
+    #[tokio::test]
+    async fn cancellation_during_io_admission_prevents_a_read_send() {
+        let server = TestServer::start(Script::new().on("GET", "/read", Reply::status(200)));
+        let port = Port::new(None, false);
+        let stop = StopSource::new();
+        let original = ConnectorRequestContext::try_new(
+            std::time::Instant::now() + Duration::from_secs(10),
+            stop.view(),
+            novarocks_connector_types::testkit::statement_operation_identity(),
+        )
+        .unwrap()
+        .with_io_admission(port.clone());
+        let context = RequestContext::from_connector(&original);
+        let client = test_client(Duration::from_secs(1));
+        let request = RestRequest::new(
+            Method::GET,
+            format!("{}/read", server.url()),
+            HeaderMap::new(),
+        );
+        let mut send = std::pin::pin!(client.send_once(Ok(request), &[200], &context));
+        assert!(futures::poll!(&mut send).is_pending());
+        assert_eq!(port.seen.lock().unwrap().len(), 1);
+        stop.request_stop();
+        port.release();
+        assert!(matches!(send.await, Err(error) if error.kind() == ConnectorErrorKind::Cancelled));
+        assert!(server.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn replay_window_is_checked_after_waiting_for_io_admission() {
+        use crate::catalog::publication_send::test_authority::Gate;
+        let server = TestServer::start(Script::new().on("POST", "/commit", Reply::status(200)));
+        let gate = Arc::new(Gate::default());
+        let port = Port::new(None, false);
+        let client = test_client(Duration::from_secs(1));
+        let original = port
+            .context()
+            .original
+            .unwrap()
+            .with_statement_publication(Some(gate.clone()));
+        let handoff = CatalogHandoff::open(&original, [1; 16]).unwrap();
+        let context = RequestContext::for_mutation(&original, handoff.clone());
+        let request = client
+            .inner
+            .post(format!("{}/commit", server.url()))
+            .build()
+            .unwrap();
+        let mut delay = None;
+        tokio::time::pause();
+        let mut send = std::pin::pin!(client.execute_attempt(
+            request,
+            &[200],
+            &context,
+            &context,
+            &mut delay,
+            Some((Instant::now(), Duration::from_secs(1))),
+        ));
+        assert!(futures::poll!(&mut send).is_pending());
+        assert_eq!(port.seen.lock().unwrap().len(), 1);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        port.release();
+        assert!(matches!(
+            send.await,
+            Err(error) if error.kind() == ConnectorErrorKind::DeadlineExceeded
+        ));
+        assert!(!handoff.issued());
+        assert_eq!(gate.counts(), (1, 0));
+        assert!(server.requests().is_empty());
+    }
+
     #[tokio::test]
     async fn publication_cut_at_last_admission_blocks_only_the_business_request() {
         use crate::catalog::publication_send::test_authority::Gate;

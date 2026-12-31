@@ -25,6 +25,17 @@ Set these catalog properties in `catalog/<name>.properties` on each role.
 Both `iceberg.rest-catalog.security` and `iceberg.rest-catalog.session` default to
 `NONE`. SQL session properties cannot override them.
 
+## Signing catalog requests
+
+Set `iceberg.rest-catalog.security=SIGV4` and `s3.region` on each role.
+For Glue, set `iceberg.rest-catalog.signing-name=glue` explicitly. The default
+service name is `execute-api`. Configure role-local storage credentials.
+Use `USER` only with a service that supports user token exchange.
+The signed catalog request preserves delegated authorization in
+`Original-Authorization`. The retry limit defaults to five additional attempts.
+With `iceberg.rest-catalog.server-assigned-table-location-enabled=true`,
+a CTAS without a predetermined location can leave an empty table if loading fails.
+
 ## Per-user catalog access
 
 Add these settings to a REST catalog with static storage credentials.

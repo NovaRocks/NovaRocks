@@ -34,6 +34,7 @@
 | [`hive.metastore.uri`](connector-keys.md#hivemetastoreuri) | coordinator | required |
 | [`iceberg.add-files-procedure.enabled`](connector-keys.md#icebergadd-files-procedureenabled) | coordinator | supported |
 | [`iceberg.catalog.type`](connector-keys.md#icebergcatalogtype) | coordinator, worker | required |
+| [`iceberg.compression-codec`](connector-keys.md#icebergcompression-codec) | coordinator | supported |
 | [`iceberg.delete-after-commit-enabled`](connector-keys.md#icebergdelete-after-commit-enabled) | coordinator | supported |
 | [`iceberg.expire-snapshots.min-retention`](connector-keys.md#icebergexpire-snapshotsmin-retention) | coordinator | supported |
 | [`iceberg.extended-statistics.collect-on-write`](connector-keys.md#icebergextended-statisticscollect-on-write) | coordinator | supported |
@@ -46,10 +47,14 @@
 | [`iceberg.max-previous-versions`](connector-keys.md#icebergmax-previous-versions) | coordinator | supported |
 | [`iceberg.metadata-cache.enabled`](../storage/properties.md#icebergmetadata-cacheenabled) | coordinator, worker | supported |
 | [`iceberg.metadata.parallelism`](connector-keys.md#icebergmetadataparallelism) | coordinator | supported |
+| [`iceberg.object-store-layout.enabled`](connector-keys.md#icebergobject-store-layoutenabled) | coordinator | supported |
 | [`iceberg.planning-threads`](connector-keys.md#icebergplanning-threads) | coordinator | supported |
+| [`iceberg.query-partition-filter-required`](connector-keys.md#icebergquery-partition-filter-required) | coordinator | supported |
+| [`iceberg.query-partition-filter-required-schemas`](connector-keys.md#icebergquery-partition-filter-required-schemas) | coordinator | supported |
 | [`iceberg.register-table-procedure.enabled`](catalogs.md#icebergregister-table-procedureenabled) | coordinator | supported |
 | [`iceberg.remove-orphan-files.min-retention`](connector-keys.md#icebergremove-orphan-filesmin-retention) | coordinator | supported |
 | [`iceberg.rest-catalog.http-headers`](connector-keys.md#icebergrest-cataloghttp-headers) | coordinator | supported |
+| [`iceberg.rest-catalog.max-retries`](connector-keys.md#icebergrest-catalogmax-retries) | coordinator, worker | supported |
 | [`iceberg.rest-catalog.oauth2.credential`](connector-keys.md#icebergrest-catalogoauth2credential) | coordinator, worker | supported |
 | [`iceberg.rest-catalog.oauth2.scope`](connector-keys.md#icebergrest-catalogoauth2scope) | coordinator, worker | supported |
 | [`iceberg.rest-catalog.oauth2.server-uri`](connector-keys.md#icebergrest-catalogoauth2server-uri) | coordinator, worker | supported |
@@ -58,13 +63,16 @@
 | [`iceberg.rest-catalog.oauth2.token-refresh-enabled`](connector-keys.md#icebergrest-catalogoauth2token-refresh-enabled) | coordinator, worker | supported |
 | [`iceberg.rest-catalog.prefix`](connector-keys.md#icebergrest-catalogprefix) | coordinator | supported |
 | [`iceberg.rest-catalog.security`](connector-keys.md#icebergrest-catalogsecurity) | coordinator, worker | supported |
+| [`iceberg.rest-catalog.server-assigned-table-location-enabled`](connector-keys.md#icebergrest-catalogserver-assigned-table-location-enabled) | coordinator | supported |
 | [`iceberg.rest-catalog.session`](connector-keys.md#icebergrest-catalogsession) | coordinator, worker | supported |
 | [`iceberg.rest-catalog.session-timeout`](connector-keys.md#icebergrest-catalogsession-timeout) | coordinator, worker | supported |
+| [`iceberg.rest-catalog.signing-name`](connector-keys.md#icebergrest-catalogsigning-name) | coordinator, worker | supported |
 | [`iceberg.rest-catalog.uri`](connector-keys.md#icebergrest-cataloguri) | coordinator, worker | required |
 | [`iceberg.rest-catalog.vended-credentials-enabled`](connector-keys.md#icebergrest-catalogvended-credentials-enabled) | coordinator, worker | supported |
 | [`iceberg.rest-catalog.view-endpoints-enabled`](connector-keys.md#icebergrest-catalogview-endpoints-enabled) | coordinator, worker | supported |
 | [`iceberg.rest-catalog.warehouse`](connector-keys.md#icebergrest-catalogwarehouse) | coordinator | mapped |
 | [`iceberg.security`](connector-keys.md#icebergsecurity) | coordinator, worker | supported |
+| [`iceberg.sorted-writing-enabled`](connector-keys.md#icebergsorted-writing-enabled) | coordinator | supported |
 | [`iceberg.split-manager-threads`](connector-keys.md#icebergsplit-manager-threads) | coordinator | supported |
 | [`iceberg.table-statistics-enabled`](connector-keys.md#icebergtable-statistics-enabled) | coordinator | supported |
 | [`iceberg.target-max-file-size`](connector-keys.md#icebergtarget-max-file-size) | coordinator | supported |
