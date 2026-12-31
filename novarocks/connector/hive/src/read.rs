@@ -46,7 +46,7 @@ fn unsupported() -> Error {
 pub(crate) struct Runtime {
     pub(crate) binding: ConnectorReadBinding,
     pub(crate) catalog: Option<Arc<Catalog>>,
-    pub(crate) storage: Option<Arc<RoleStorage>>,
+    pub(crate) listing: Option<Arc<Listing>>,
     pub(crate) request: Option<ConnectorRequestContext>,
 }
 
@@ -448,10 +448,15 @@ impl TypedConnectorReadMetadata for Runtime {
     }
 }
 
+pub(crate) struct Listing {
+    pub(crate) storage: Arc<RoleStorage>,
+    pub(crate) runtime: tokio::runtime::Handle,
+}
+
 #[derive(Clone)]
 pub(crate) struct Planning(
     pub(crate) Arc<ReadRuntimeAdapter<Runtime>>,
-    pub(crate) Arc<RoleStorage>,
+    pub(crate) Arc<Listing>,
 );
 impl ConnectorReadAttemptAccessSealer for Planning {
     fn seal(
@@ -472,7 +477,7 @@ impl ConnectorReadAttemptAccessReacquirer for Planning {
             let runtime = Runtime {
                 binding: self.0.binding().clone(),
                 catalog: None,
-                storage: Some(self.1.clone()),
+                listing: Some(self.1.clone()),
                 request: Some(attempt.request().clone()),
             };
             Ok(ConnectorReadAttemptRuntime::new(Arc::new(

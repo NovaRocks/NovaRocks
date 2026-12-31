@@ -619,6 +619,7 @@ fn hive_factory(
     scan_io: Option<&ScanIoServices>,
 ) -> anyhow::Result<novarocks_hive::role::Factory> {
     let mut factory = novarocks_hive::role::Factory {
+        listing_runtime: scan_io.is_none().then(|| input.runtime.clone()),
         reader_options: file_reader_options(input.config),
         range_service: scan_io.map(ScanIoServices::range_service),
         ..Default::default()

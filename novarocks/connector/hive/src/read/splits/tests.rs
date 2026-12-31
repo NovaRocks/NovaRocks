@@ -31,3 +31,32 @@ fn split_ranges_are_contiguous_and_share_the_tail() {
     assert_eq!(length(120 * mb), 120 * mb);
     assert_eq!(length(120 * mb + 1), 60 * mb);
 }
+
+#[test]
+fn listing_uses_the_coordinator_reactor_on_a_plain_connector_thread() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_time()
+        .build()
+        .unwrap();
+    let handle = runtime.handle().clone();
+    let expected = handle.id();
+    let files = futures::stream::once(async move {
+        assert_eq!(tokio::runtime::Handle::current().id(), expected);
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        Err(novarocks_fs::FileError::invalid("test listing failed"))
+    });
+    let mut source = Source {
+        runtime: handle,
+        id: [0; 16],
+        root: "s3://bucket/sales/".into(),
+        files: Some(Box::pin(files)),
+        file: None,
+        stop: FileCancellation::new(),
+        failure: None,
+    };
+    assert!(tokio::runtime::Handle::try_current().is_err());
+    let result = futures::executor::block_on(futures::future::poll_fn(|cx| source.poll(cx, 1)));
+    assert!(result.is_err());
+    assert!(tokio::runtime::Handle::try_current().is_err());
+}

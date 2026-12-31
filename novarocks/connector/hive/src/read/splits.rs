@@ -56,6 +56,7 @@ impl Split {
 }
 
 struct Source {
+    runtime: tokio::runtime::Handle,
     id: Id,
     root: String,
     files: Option<FsListStream>,
@@ -93,7 +94,13 @@ impl Source {
                 }
                 continue;
             }
-            match stream.as_mut().poll_next(cx) {
+            // The split scheduler polls on a connector thread. Object listing
+            // needs the owning FE reactor for both HTTP and request deadlines.
+            let next = {
+                let _entered = self.runtime.enter();
+                stream.as_mut().poll_next(cx)
+            };
+            match next {
                 Poll::Ready(Some(result)) => {
                     let (path, size, is_dir) = result?.into_parts();
                     if !is_dir && size > 0 && visible(&self.root, &path) {
@@ -155,16 +162,24 @@ impl TypedConnectorSplitManager for Runtime {
         _: &'a Constraint<Key>,
     ) -> BoxFuture<'a, Result<Box<dyn TypedConnectorSplitSource<Self>>, Error>> {
         Box::pin(async move {
-            let storage = self
-                .storage
-                .as_ref()
-                .ok_or_else(|| unavailable("Hive requires an enabled filesystem"))?;
+            let listing = self.listing.as_ref().ok_or_else(invalid)?;
             let request = self.request.as_ref().ok_or_else(invalid)?;
             let stop = FileCancellation::from_connector_request(request);
-            let files = storage
-                .list(request, &table.directory, false, &stop)
-                .await?;
+            let files = {
+                let mut open = std::pin::pin!(listing.storage.list(
+                    request,
+                    &table.directory,
+                    false,
+                    &stop
+                ));
+                futures::future::poll_fn(|cx| {
+                    let _entered = listing.runtime.enter();
+                    open.as_mut().poll(cx)
+                })
+                .await?
+            };
             Ok(Box::new(Source {
+                runtime: listing.runtime.clone(),
                 id: table.id,
                 root: prefix(&table.directory),
                 files: Some(files),

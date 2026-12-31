@@ -60,7 +60,7 @@ fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
                 ConnectorName::parse(crate::CONNECTOR_NAME).unwrap(),
             ),
             catalog: None,
-            storage: None,
+            listing: None,
             request: None,
         }))
     };

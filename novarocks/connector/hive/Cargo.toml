@@ -19,6 +19,7 @@ novarocks-storage-deployment.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
+tokio = { workspace = true, features = ["rt"] }
 arrow-schema.workspace = true
 futures.workspace = true
 novarocks-access-control.workspace = true
@@ -37,7 +38,7 @@ uuid = { workspace = true, features = ["v7"] }
 tempfile.workspace = true
 parquet = { workspace = true, features = ["arrow"] }
 bytes.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

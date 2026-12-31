@@ -5,7 +5,7 @@
 use crate::{
     CONNECTOR_NAME,
     properties::Config,
-    read::{Planning, Runtime, codec::Codec, pages},
+    read::{Listing, Planning, Runtime, codec::Codec, pages},
 };
 use futures::future::BoxFuture;
 use novarocks_access_control::ConnectorAccessControl;
@@ -75,6 +75,7 @@ pub(crate) struct Catalog {
 #[derive(Clone, Default)]
 pub struct Factory {
     pub storage: BTreeMap<CatalogHandle, Arc<RoleStorage>>,
+    pub listing_runtime: Option<tokio::runtime::Handle>,
     pub reader_options: novarocks_fs::FileReaderOptions,
     pub range_service: Option<Arc<FileRangeService>>,
     pub catalogs: BTreeMap<CatalogHandle, Arc<Config>>,
@@ -108,7 +109,7 @@ impl ConnectorExecutionRoleBindingFactory for Factory {
             let adapter = ReadRuntimeAdapter::new(Arc::new(Runtime {
                 binding: ConnectorReadBinding::new(handle.clone(), connector_name()),
                 catalog: None,
-                storage: None,
+                listing: None,
                 request: None,
             }));
             let service = self
@@ -183,23 +184,32 @@ impl ConnectorCatalogControlFactory for Factory {
                     .clone()
                     .ok_or_else(|| invalid_definition("Missing Hive metastore client"))?,
             });
-            let read = this.storage.get(properties_ref.handle()).map(|storage| {
+            let read = if let Some(storage) = this.storage.get(properties_ref.handle()) {
+                let listing = Arc::new(Listing {
+                    storage: storage.clone(),
+                    runtime: this
+                        .listing_runtime
+                        .clone()
+                        .ok_or_else(|| invalid_definition("Missing Hive listing runtime"))?,
+                });
                 let adapter = Arc::new(ReadRuntimeAdapter::new(Arc::new(Runtime {
                     binding: ConnectorReadBinding::new(
                         properties_ref.handle().clone(),
                         connector_name(),
                     ),
                     catalog: Some(catalog.clone()),
-                    storage: None,
+                    listing: None,
                     request: None,
                 })));
-                ConnectorControlReadBinding::new(
+                Some(ConnectorControlReadBinding::new(
                     adapter.clone(),
                     adapter.clone(),
-                    Some(Arc::new(Planning(adapter.clone(), storage.clone()))),
+                    Some(Arc::new(Planning(adapter.clone(), listing))),
                     Arc::new(Codec((*adapter).clone())),
-                )
-            });
+                ))
+            } else {
+                None
+            };
             let control = ConnectorControlBinding::try_new(
                 descriptor,
                 incarnation,
