@@ -73,6 +73,8 @@ SELECT current_user, current_groups();
 
 FE 在每个启用的主监听上提供 Trino SQL、管理读取、探针和 worker 公告。BE 只提供本角色的管理读取与公共信息。各角色独立安装配置。缺省 HTTP 端口 8080，HTTPS 缺省关闭，启用后端口缺省 8443。端口 0 表示由操作系统分配，READY 只列出实际绑定的 `http_port`、`https_port`。连接客户端时使用 FE 的实际主监听端口。
 
+网页可[单独启用 JWT](web-ui-jwt.md)，也可与 SQL 共用验证器。
+
 ### 选择客户端入口
 
 以下是四套独立的 `config.properties` 配置。主 HTTP 缺省开启，主 HTTPS 缺省关闭。启用 HTTPS 时还要配置信任和[证书](cluster-tls.md#准备公开证书)。从四机模板切换时，表中“省略”指删除对应键。如果关闭 FE 的 HTTPS，须同步改用受信实验网的 HTTP 公告、`h2c` RPC、部署共享秘密并取消内部 HTTPS 要求。隔离自报入口与业务网络，防止其他客户端自报特权账号。
@@ -253,7 +255,7 @@ http-server.authentication.oauth2.user-mapping.pattern=^([^@]+)@example[.]com$
 
 [CLI](../clients/cli.md#通过浏览器登录) 和 [JDBC](../clients/jdbc.md#在-jdbc-中启用浏览器登录) 复用上述 FE 客户端。在提供方启用授权码流程和 Client Secret Basic，精确登记浏览器可达的 HTTPS 回调。直连示例为 `https://sql.example.com/oauth2/callback`。若边缘声明前缀 `/lake`，登记 `https://sql.example.com/lake/oauth2/callback`。边缘接收根路径 `/v1/statement` 与带前缀的握手请求，转发时去掉前缀并设置可信的协议、主机、端口和 `X-Forwarded-Prefix`。只让受信代理设置这些头。公开地址和连接安全判定冲突时，握手返回 400。让登录与轮询回到原 FE，重启后重新登录。
 
-`scopes` 含 `openid` 时 FE 验证 ID token。发现开关独立生效。NovaRocks 将临时 `__Secure-Trino-Nonce` Cookie 的路径设为公开回调路径，Trino 484 使用固定的根路径回调。同一路径一次仅有一个 nonce，同一浏览器同时发起两次登录可能需要重试。登录页独立于[网页界面](../administration/web-ui.md#选择登录方式)，成功后回到原客户端核对查询。代理和应用日志应省略握手地址、回调参数、Cookie 和令牌。
+`scopes` 含 `openid` 时 FE 验证 ID token。发现开关独立生效。NovaRocks 将临时 `__Secure-Trino-Nonce` Cookie 的路径设为公开回调路径，Trino 484 使用固定的根路径回调。同一路径一次仅有一个 nonce，同一浏览器同时发起两次登录可能需要重试。同时启用[网页 OAuth2](web-ui-oauth2.md) 时，客户端登录还会建立网页会话。成功后回到原客户端核对查询。代理和应用日志应省略握手地址、回调参数、Cookie 和令牌。
 
 `challenge-timeout` 默认 `15m`，最小 `1ms`。驱动默认只等两分钟。可设置 `domain-hint` 提示提供方选择账号。`state-key` 缺省时 FE 随机生成密钥。详见[配置说明](../configuration/http-keys.md#http-serverauthenticationoauth2state-key)。
 
@@ -318,7 +320,7 @@ ACCEPT 也可写作 `true`。限制所有直连来源，清除外来的 `Forward
 
 ### 网页界面的身份
 
-FE 安装[网页界面](../administration/web-ui.md)后，浏览器使用单独的会话，不能用来提交 SQL。登录名经过同一份用户映射，会话只保存映射后的名字。每次查看或终止查询都以这个名字作为主体和用户检查一次 `SetUser`，再检查查询规则。使用 `principals` 规则时，要允许映射后的名字代表它自己，否则登录成功后仍会得到 403。
+FE 安装[网页界面](../administration/web-ui.md)后，浏览器使用单独的会话，不能用来提交 SQL。[OAuth2](web-ui-oauth2.md) 和 [JWT](web-ui-jwt.md) 在 HTTPS 上以原主体和映射用户检查查询权限。表单登录经过用户映射，会话只保存映射后的名字。每次查看或终止查询都以这个名字作为主体和用户检查一次 `SetUser`，再检查查询规则。使用 `principals` 规则时，要允许映射后的名字代表它自己，否则登录成功后仍会得到 403。
 
 ## 启动与请求故障
 

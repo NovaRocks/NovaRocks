@@ -28,7 +28,9 @@ use crate::{
     mapping::UserMapping,
 };
 pub(crate) use callback::BrowserLogin;
+pub use callback::OAuth2CookieIssuer;
 use http::HeaderValue;
+pub use refresh::OAuth2UiAccess;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -52,7 +54,7 @@ struct Endpoints {
     authorization: Url,
     token: Url,
     keys: AccessKeys,
-    _end_session: Option<Url>,
+    end_session: Option<Url>,
 }
 
 enum Verifier {
@@ -192,7 +194,7 @@ impl Provider {
                     authorization,
                     token,
                     keys: AccessKeys::new(jwks),
-                    _end_session: end_session,
+                    end_session,
                 })
             })
             .await

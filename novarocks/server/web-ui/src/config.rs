@@ -20,7 +20,7 @@
 use crate::{AssetTable, session::Sessions};
 use axum::http::HeaderMap;
 use novarocks_access_control::AccessSubject;
-use novarocks_http_access::{WebUiViewer, WebUiViewers};
+use novarocks_http_access::WebUiViewer;
 use novarocks_http_security::UiSessionKey;
 use novarocks_secret::SecretValue;
 use std::{
@@ -28,14 +28,17 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-/// Which credentials the login page submits.
+/// Authentication modes that use Trino’s form frontend.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FormKind {
     Insecure,
     Password,
+    /// Verify a Bearer token on HTTPS. Only HTTP can submit a username.
+    Jwt,
 }
 
 pub(crate) enum LoginMode {
+    OAuth2,
     Fixed(String),
     Form {
         kind: FormKind,
@@ -76,6 +79,21 @@ impl PreparedWebUi {
         }
     }
 
+    pub fn oauth2(assets: Arc<AssetTable>) -> Self {
+        Self {
+            assets,
+            mode: LoginMode::OAuth2,
+        }
+    }
+
+    pub fn uses_oauth2(&self) -> bool {
+        matches!(self.mode, LoginMode::OAuth2)
+    }
+
+    pub fn oauth2_cookies(&self) -> Option<novarocks_http_security::OAuth2CookieIssuer> {
+        self.uses_oauth2().then_some(crate::session::oauth2::issue)
+    }
+
     pub fn requires_password_sources(&self) -> bool {
         matches!(
             self.mode,
@@ -85,15 +103,24 @@ impl PreparedWebUi {
             }
         )
     }
-}
 
-impl WebUiViewers for PreparedWebUi {
-    fn viewer(&self, headers: &HeaderMap) -> Option<WebUiViewer> {
-        match &self.mode {
-            LoginMode::Fixed(user) => Some(WebUiViewer(user.clone())),
-            LoginMode::Form { sessions, .. } => {
-                sessions.viewer(headers, SystemTime::now()).map(WebUiViewer)
+    pub fn requires_jwt(&self) -> bool {
+        matches!(
+            self.mode,
+            LoginMode::Form {
+                kind: FormKind::Jwt,
+                ..
             }
+        )
+    }
+
+    pub(crate) fn local_viewer(&self, headers: &HeaderMap) -> Option<WebUiViewer> {
+        match &self.mode {
+            LoginMode::OAuth2 => None,
+            LoginMode::Fixed(user) => Some(WebUiViewer::local(user.clone())),
+            LoginMode::Form { sessions, .. } => sessions
+                .viewer(headers, SystemTime::now())
+                .map(WebUiViewer::local),
         }
     }
 }

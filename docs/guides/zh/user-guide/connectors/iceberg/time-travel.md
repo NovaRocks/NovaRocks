@@ -39,17 +39,34 @@ SELECT name, type, snapshot_id FROM lake.demo_shop."sales$refs" ORDER BY name;
 
 ## 按编号、时间或名字查
 
-下面是三种独立的写法。第一条把数字换成第一批的完整快照 ID，第二条把字符串换成第一批成为当前版本的 UTC 时间。不要把 64 位 ID 经过浮点数或电子表格再复制。
+下面是三种独立的写法。第一条把数字换成第一批的完整快照 ID，第二条把示例时间换成第一批成为当前版本的 UTC 时间。不要把 64 位 ID 经过浮点数或电子表格再复制。
 
 ```sql
 SELECT count(*), sum(amount) FROM lake.demo_shop.sales FOR VERSION AS OF 1234567890123;
-SELECT count(*), sum(amount) FROM lake.demo_shop.sales FOR TIMESTAMP AS OF '2026-05-01T12:34:56Z';
+SELECT count(*), sum(amount) FROM lake.demo_shop.sales FOR TIMESTAMP AS OF TIMESTAMP '2026-05-01 12:34:56.000 UTC';
 SELECT count(*), sum(amount) FROM lake.demo_shop.sales FOR VERSION AS OF 'main';
 ```
 
 - 编号是数字字面量。使用第一批的编号得到 2 和 300。旧快照按该版本的列定义读取，不能用后来才增加的列筛选。
-- 时间可以写成 UTC 字符串、RFC 3339 字符串或 Unix 毫秒整数。选择历史中不晚于指定时间的最近一项。指定时间早于第一项时查询失败。若客户端只显示整秒，请保留毫秒或直接改用快照 ID。当前不接受 `CURRENT_TIMESTAMP - INTERVAL '1' HOUR` 这类计算表达式，先在客户端求出时间字面量。
+- 时间取主分支切换历史中不晚于指定时刻的最大时间。同一毫秒切换多次时，取日志中最先出现的那次。指定时间早于第一项会失败。要区分同毫秒内的不同快照，请直接使用快照 ID。
 - 引用名使用字符串字面量。没有其他操作时，main 返回 3 和 600。后续提交可以推进分支。复核固定结果时记录实际编号，或在维护策略允许时创建标签。
+
+## 用哪个时区
+
+`DATE` 取会话时区当天开始的时刻。没有时区的 `TIMESTAMP` 也使用会话时区，遇到夏令时跳过的时间就按跳过的时长后移，重复的时间取较早的那个时刻。带时区的值按自身表示的时刻查询。
+
+例如主分支在 2023 年 12 月 31 日的 15:59 和 16:01 UTC 切换了两次。下面第一条查询取 15:59 的快照。把会话改成 UTC 后，同一天的零点已经在两次切换之后。第二条查询无论在哪个会话都取 15:59 的快照。这里假定之后没有新的切换。
+
+```sql
+SET TIME ZONE 'Asia/Shanghai';
+SELECT * FROM lake.demo_shop.sales FOR TIMESTAMP AS OF DATE '2024-01-01';
+SELECT * FROM lake.demo_shop.sales FOR TIMESTAMP AS OF TIMESTAMP '2023-12-31 16:00:00 UTC';
+SET TIME ZONE LOCAL;
+```
+
+也可以用 `FOR TIMESTAMP AS OF (CURRENT_TIMESTAMP - INTERVAL '1' HOUR)` 或通过 PREPARE 传入带类型的参数。每个时间表达式都必须能在不读表中行的情况下求值。NULL、等于语句开始时间的值以及未来时间都会失败。判断是否在过去时保留原精度，选择日志记录时再向下取到毫秒。
+
+裸字符串和 Unix 毫秒整数会报 `TYPE_MISMATCH`。将字符串改写为带日期或时间类型的字面量。例如 Unix 毫秒值 `1704067200000` 可以写成 `TIMESTAMP '2024-01-01 00:00:00 UTC'`。快照 ID 仍用 `FOR VERSION AS OF`，带引号的数字按引用名查找。
 
 ## 对照两个引用
 

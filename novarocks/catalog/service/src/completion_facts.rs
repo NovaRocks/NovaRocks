@@ -315,6 +315,50 @@ impl<V: CatalogViews> CatalogFactPort for CoordinatorCatalogFacts<V> {
                 }
                 ,needs,&self.scope.query_local_overlays).await;
         }
+        let evaluated;
+        let needs = if needs.iter().any(CatalogRelationNeed::needs_timestamp) {
+            let inputs = self.scope.planning.as_ref().ok_or_else(|| {
+                SqlCompileError::InvalidRequest(
+                    "Temporal pointers require original planning inputs".into(),
+                )
+            })?;
+            let cpu = inputs.cpu.as_ref().ok_or_else(|| {
+                SqlCompileError::InvalidRequest(
+                    "Temporal pointers require the original planning CPU".into(),
+                )
+            })?;
+            let control = inputs.control.clone();
+            let interpreter = Arc::clone(&self.owners.required_constants);
+            let capacity = self.scope.access.capacity().try_clone().map_err(
+                novarocks_query::preparation::required_constant_eval::work_error_to_compile,
+            )?;
+            let requests = needs.to_vec();
+            evaluated = cpu
+                .evaluate_with(
+                    move || {
+                        use novarocks_query::preparation::required_constant_eval::work_error_to_compile;
+                        let window = capacity.try_window_alias().map_err(work_error_to_compile)?;
+                        requests
+                            .into_iter()
+                            .map(|need| {
+                                if need.needs_timestamp() {
+                                    interpreter.evaluate_timestamp(need, capacity.scope(), &window, &control)
+                                } else {
+                                    Ok(need)
+                                }
+                            })
+                            .collect::<Result<Vec<_>, _>>()
+                    },
+                    SqlCompileError::CompilationSource,
+                )
+                .await
+                .map_err(|health| {
+                    SqlCompileError::Compilation(format!("Temporal pointer planning failed: {health:?}"))
+                })??;
+            evaluated.as_slice()
+        } else {
+            needs
+        };
         let mut facts = V::resolve_relations(self, needs).await?;
         if let novarocks_connector_types::OperationIdentity::Statement(subject) =
             self.scope.access.connector_context().identity()

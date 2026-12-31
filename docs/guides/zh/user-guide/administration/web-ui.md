@@ -64,15 +64,17 @@ bin/launcher run --etc-dir /etc/novarocks/coordinator --print-config
 |---|---|---|
 | `FORM` | 用户名和密码 | FE 配置了[密码验证源](../security/README.md)，浏览器经 HTTPS 访问 |
 | `INSECURE` | 只填用户名 | 适合没有 SQL 认证的试用环境 |
+| `JWT` | [代理逐请求提供令牌](../security/web-ui-jwt.md) | 有效 HTTPS，共用 FE 的 JWT 验证配置 |
+| `OAUTH2` | [提供方授权](../security/web-ui-oauth2.md) | 公开 HTTPS，共用 FE 的 OAuth2 配置 |
 | `FIXED` | 不登录，所有人使用 `web-ui.user` 指定的身份 | 适合大屏等只读场合，权限按该用户判断 |
 
-不设置时，SQL 认证列表里有 PASSWORD 就用 `FORM`，第一项是 INSECURE 时用 `INSECURE`。第一项是 JWT 或 OAUTH2 时，网页无法沿用，预检会要求显式选择一种方式或关闭网页。
+不设置时，SQL 认证列表里有 PASSWORD 就用 `FORM`，第一项是 INSECURE 时用 `INSECURE`。第一项是 JWT 时用 `JWT`。没有 PASSWORD 且首项是 OAUTH2 时用 `OAUTH2`。
 
 SQL 只接受 JWT 时，也可以单独让网页使用密码。设置 `web-ui.authentication.type=FORM`，再配置密码验证源。SQL 仍不接受这份密码。
 
-会话默认 24 小时，用 `web-ui.session-timeout` 调整。FE 重启后需要重新登录。设置 `web-ui.shared-secret` 可以让会话跨过重启，这个值应按[秘密引用](../configuration/README.md)提供。界面关闭时，其余 `web-ui.*` 键保留也不起作用。
+表单会话默认 24 小时，用 `web-ui.session-timeout` 调整。FE 重启后需要重新登录。设置 `web-ui.shared-secret` 可以让会话跨过重启，这个值应按[秘密引用](../configuration/README.md)提供。界面关闭时，其余 `web-ui.*` 键保留也不起作用。
 
-登录名先按 SQL 的用户映射换成 NovaRocks 用户，会话只保存映射后的名字。页眉在登录后先显示输入的名字，刷新后显示映射后的名字。之后每次查看和终止都用映射后的名字检查，因此授权文件里的 `principals` 规则要允许这个名字代表它自己。
+表单登录名先按 SQL 的用户映射换成 NovaRocks 用户，会话只保存映射后的名字。页眉在登录后先显示输入的名字，刷新后显示映射后的名字。之后每次查看和终止都用映射后的名字检查，因此授权文件里的 `principals` 规则要允许这个名字代表它自己。
 
 ## 谁能看到什么
 

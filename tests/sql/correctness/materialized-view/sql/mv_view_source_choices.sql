@@ -24,7 +24,7 @@ SELECT c.id, b.id AS from_branch, t.id AS from_tag, f.id AS from_time
 FROM ${case_db}.noncurrent_probe_source c
 CROSS JOIN ${case_db}.noncurrent_probe_source FOR VERSION AS OF 'pinned' b
 CROSS JOIN ${case_db}.noncurrent_probe_source FOR VERSION AS OF 'saved' t
-CROSS JOIN ${case_db}.noncurrent_probe_source FOR TIMESTAMP AS OF '2999-12-31 00:00:00' f;
+CROSS JOIN ${case_db}.noncurrent_probe_source FOR TIMESTAMP AS OF (CURRENT_TIMESTAMP - INTERVAL '0.001' SECOND) f;
 REFRESH MATERIALIZED VIEW ${case_db}.choice_mv;
 
 -- query 3

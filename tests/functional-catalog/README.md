@@ -353,10 +353,12 @@ Coordinator start, drain, shutdown, and in-flight control
 - `system-scenario:coordinator-lifecycle/forced-drain` · [definition](../system-test-runner/src/scenarios/coordinator_lifecycle.rs)
 - `system-scenario:coordinator-lifecycle/graceful-drain` · [definition](../system-test-runner/src/scenarios/coordinator_lifecycle.rs)
 - `system-scenario:coordinator-lifecycle/management-response-drain` · [definition](../system-test-runner/src/scenarios/coordinator_lifecycle/management_response_drain.rs)
+- `system-scenario:oauth/gateway-cutover` · [definition](../system-test-runner/src/scenarios/oauth/gateway_cutover.rs)
 - `system-scenario:trino-protocol/drain` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 
 **System secondary**
 
+- `system-scenario:oauth/migration-edge-ui` · [definition](../system-test-runner/src/scenarios/oauth/migration_edge_ui.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 
 ### `cte`
@@ -748,6 +750,7 @@ Iceberg insert, update, merge, and write-side value adaptation
 - `system-scenario:auth-g4/policy-mutations` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:connector/distributed-writer-row-level` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 - `system-scenario:connector/distributed-writer-row-level-small-slots` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
+- `system-scenario:connector/iceberg-complex-defaults` · [definition](../system-test-runner/src/scenarios/iceberg_complex_defaults.rs)
 - `system-scenario:oauth/table-storage-credentials` · [definition](../system-test-runner/src/scenarios/oauth/table_storage.rs)
 
 ### `iceberg.interop`
@@ -1015,6 +1018,7 @@ Iceberg REST catalog integration and request behavior
 - `system-scenario:connector/vended-credential-refresh` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/vended-credential-targeted-deadline` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/vended-credential-unreachable` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:oauth/explicit-catalog-credentials` · [definition](../system-test-runner/src/scenarios/oauth/explicit_catalog_credentials.rs)
 - `system-scenario:oauth/rest-user-sessions` · [definition](../system-test-runner/src/scenarios/oauth/rest_user_sessions.rs)
 - `system-scenario:oauth/table-storage-credentials` · [definition](../system-test-runner/src/scenarios/oauth/table_storage.rs)
 
@@ -1030,6 +1034,7 @@ Iceberg REST catalog integration and request behavior
 - `system-scenario:mv/refresh-snapshot-expiration` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
 - `system-scenario:mv/refresh-snapshot-expiration-disabled` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
 - `system-scenario:mv/rewrite-index-external-changes` · [definition](../system-test-runner/src/scenarios/mv_recovery/reconciliation/external.rs)
+- `system-scenario:oauth/migration-sql-catalog` · [definition](../system-test-runner/src/scenarios/oauth/migration_sql_catalog.rs)
 - `system-scenario:rpc-trust/vended-credential-transport-parity` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
 - `system-scenario:rpc-trust/vended-credential-transport-parity-automatic` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
 - `system-scenario:rpc-trust/vended-credential-transport-parity-pem` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
@@ -2057,6 +2062,8 @@ Native role settings, directories, and startup readiness
 - `system-scenario:oauth/external-authentication` · [definition](../system-test-runner/src/scenarios/oauth/external_authentication.rs)
 - `system-scenario:oauth/refresh` · [definition](../system-test-runner/src/scenarios/oauth/refresh.rs)
 - `system-scenario:oauth/rest-user-sessions` · [definition](../system-test-runner/src/scenarios/oauth/rest_user_sessions.rs)
+- `system-scenario:oauth/web-ui-jwt` · [definition](../system-test-runner/src/scenarios/oauth/web_ui_jwt.rs)
+- `system-scenario:oauth/web-ui-oauth2` · [definition](../system-test-runner/src/scenarios/oauth/web_ui_oauth2.rs)
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/resource-group-quotas` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_quotas.rs)
@@ -2440,6 +2447,7 @@ SQL session configuration and property semantics
 - `system-scenario:connector/static-page-index-defaults` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
 - `system-scenario:execution-failure/heterogeneous-query-memory-limits-per-node` · [definition](../system-test-runner/src/scenarios/execution_failure/heterogeneous.rs)
+- `system-scenario:oauth/migration-sql-catalog` · [definition](../system-test-runner/src/scenarios/oauth/migration_sql_catalog.rs)
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
 - `system-scenario:query-output/single-statement-and-effects` · [definition](../system-test-runner/src/scenarios/query_output.rs)
 - `system-scenario:trino-protocol/session-effects` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
@@ -2582,6 +2590,8 @@ Table function binding, output rows, and use as a relation
 
 **System secondary**
 
+- `system-scenario:catalog-publication/atomic-replacement` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
+- `system-scenario:connector/iceberg-complex-defaults` · [definition](../system-test-runner/src/scenarios/iceberg_complex_defaults.rs)
 - `system-scenario:connector/static-catalog-placement` · [definition](../system-test-runner/src/scenarios/static_catalog_placement.rs)
 - `system-scenario:iceberg/multi-file-range-reads` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)
 
@@ -2692,6 +2702,9 @@ SQL client session, statement completion, and query control
 **System secondary**
 
 - `system-scenario:auth-g2/query-visibility` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:oauth/explicit-catalog-credentials` · [definition](../system-test-runner/src/scenarios/oauth/explicit_catalog_credentials.rs)
+- `system-scenario:oauth/migration-edge-ui` · [definition](../system-test-runner/src/scenarios/oauth/migration_edge_ui.rs)
+- `system-scenario:oauth/migration-sql-catalog` · [definition](../system-test-runner/src/scenarios/oauth/migration_sql_catalog.rs)
 - `system-scenario:oauth/refresh` · [definition](../system-test-runner/src/scenarios/oauth/refresh.rs)
 - `system-scenario:oauth/session-authorization` · [definition](../system-test-runner/src/scenarios/oauth/session_authorization.rs)
 
@@ -2701,6 +2714,8 @@ Compatibility with Trino clients and independent Trino oracles
 
 **System primary**
 
+- `system-scenario:oauth/migration-edge-ui` · [definition](../system-test-runner/src/scenarios/oauth/migration_edge_ui.rs)
+- `system-scenario:oauth/migration-sql-catalog` · [definition](../system-test-runner/src/scenarios/oauth/migration_sql_catalog.rs)
 - `system-scenario:trino-interop/encoding-conformance` · [definition](../system-test-runner/src/scenarios/trino_interop.rs)
 - `system-scenario:trino-interop/iceberg-view-roundtrip` · [definition](../system-test-runner/src/scenarios/trino_interop.rs)
 - `system-scenario:trino-interop/jdbc-probe` · [definition](../system-test-runner/src/scenarios/trino_interop.rs)
@@ -2719,11 +2734,15 @@ Compatibility with Trino clients and independent Trino oracles
 - `system-scenario:auth-g4/policy-events` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:oauth/access-tokens` · [definition](../system-test-runner/src/scenarios/oauth/access_tokens.rs)
+- `system-scenario:oauth/explicit-catalog-credentials` · [definition](../system-test-runner/src/scenarios/oauth/explicit_catalog_credentials.rs)
 - `system-scenario:oauth/external-authentication` · [definition](../system-test-runner/src/scenarios/oauth/external_authentication.rs)
+- `system-scenario:oauth/gateway-cutover` · [definition](../system-test-runner/src/scenarios/oauth/gateway_cutover.rs)
 - `system-scenario:oauth/refresh` · [definition](../system-test-runner/src/scenarios/oauth/refresh.rs)
 - `system-scenario:oauth/rest-user-sessions` · [definition](../system-test-runner/src/scenarios/oauth/rest_user_sessions.rs)
 - `system-scenario:oauth/session-authorization` · [definition](../system-test-runner/src/scenarios/oauth/session_authorization.rs)
 - `system-scenario:oauth/table-storage-credentials` · [definition](../system-test-runner/src/scenarios/oauth/table_storage.rs)
+- `system-scenario:oauth/web-ui-jwt` · [definition](../system-test-runner/src/scenarios/oauth/web_ui_jwt.rs)
+- `system-scenario:oauth/web-ui-oauth2` · [definition](../system-test-runner/src/scenarios/oauth/web_ui_oauth2.rs)
 
 ### `trino.protocol`
 
@@ -2736,6 +2755,8 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:auth-g5/proxy` · [definition](../system-test-runner/src/scenarios/auth_g5/proxy.rs)
 - `system-scenario:oauth/access-tokens` · [definition](../system-test-runner/src/scenarios/oauth/access_tokens.rs)
 - `system-scenario:oauth/refresh` · [definition](../system-test-runner/src/scenarios/oauth/refresh.rs)
+- `system-scenario:oauth/web-ui-jwt` · [definition](../system-test-runner/src/scenarios/oauth/web_ui_jwt.rs)
+- `system-scenario:oauth/web-ui-oauth2` · [definition](../system-test-runner/src/scenarios/oauth/web_ui_oauth2.rs)
 - `system-scenario:query-output/single-statement-and-effects` · [definition](../system-test-runner/src/scenarios/query_output.rs)
 - `system-scenario:trino-protocol/command-completion-shape` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/ddl-update-type` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
@@ -2760,7 +2781,11 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:execution-failure/pool-arbitration` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_arbitration.rs)
 - `system-scenario:execution-failure/pool-drain` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_drain.rs)
 - `system-scenario:execution-failure/process-memory` · [definition](../system-test-runner/src/scenarios/execution_failure/process_memory.rs)
+- `system-scenario:oauth/explicit-catalog-credentials` · [definition](../system-test-runner/src/scenarios/oauth/explicit_catalog_credentials.rs)
 - `system-scenario:oauth/external-authentication` · [definition](../system-test-runner/src/scenarios/oauth/external_authentication.rs)
+- `system-scenario:oauth/gateway-cutover` · [definition](../system-test-runner/src/scenarios/oauth/gateway_cutover.rs)
+- `system-scenario:oauth/migration-edge-ui` · [definition](../system-test-runner/src/scenarios/oauth/migration_edge_ui.rs)
+- `system-scenario:oauth/migration-sql-catalog` · [definition](../system-test-runner/src/scenarios/oauth/migration_sql_catalog.rs)
 - `system-scenario:oauth/session-authorization` · [definition](../system-test-runner/src/scenarios/oauth/session_authorization.rs)
 - `system-scenario:query-cancel/client-abandonment` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)

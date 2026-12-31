@@ -21,7 +21,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use novarocks_functions::ConstantValue;
-use novarocks_scalar_types::{CompilePhase, PureCompileControl, TemporalValue, ValueKind};
+use novarocks_scalar_types::{CompilePhase, PureCompileControl, ValueKind};
 use novarocks_sql_parser::{
     Span,
     ast::{self, Fold, Visit},
@@ -30,7 +30,7 @@ use novarocks_sql_parser::{
 use super::{RequiredConstantInput, RequiredConstantTarget, SqlCompileControl, SqlCompileError};
 use crate::analyze_error::AnalyzeError;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SqlPreparedParameters {
     positions: Box<[Span]>,
     arguments: Option<Box<[ast::Expr]>>,
@@ -278,15 +278,6 @@ impl PreparedContextNeed<'_> {
             return Ok(long(count));
         }
         let value_type = value.value_type().value_type();
-        if self.kind == ContextKind::Timestamp && value_type.temporal().is_some() {
-            match value.temporal_observed(phase, control)? {
-                Some(TemporalValue::Timestamp(value)) => return Ok(long(value.floor_millis())),
-                Some(TemporalValue::TimestampWithTimeZone { instant, .. }) => {
-                    return Ok(long(instant.floor_millis()));
-                }
-                _ => {}
-            }
-        }
         if matches!(
             value_type.kind(),
             ValueKind::String | ValueKind::BoundedCharacter(_)
@@ -357,7 +348,12 @@ impl Visit for ContextPlaces<'_> {
         if let Ok(expression) = crate::planning::catalog::query_period_end(node) {
             let kind = match node.range_type {
                 ast::QueryPeriodRangeType::Version => ContextKind::Version,
-                ast::QueryPeriodRangeType::Timestamp => ContextKind::Timestamp,
+                // Evaluate the original typed expression with its bindings at catalog
+                // selection. Substituting epoch milliseconds loses precision and the zone.
+                ast::QueryPeriodRangeType::Timestamp if self.parameters.is_description() => {
+                    ContextKind::Timestamp
+                }
+                ast::QueryPeriodRangeType::Timestamp => return,
             };
             self.visit_contextual_expression(expression, kind);
         }

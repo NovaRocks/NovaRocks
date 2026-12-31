@@ -23,6 +23,47 @@ under the License.
 
 原来能从一个查询连接多个 Catalog，迁移时要逐个核实 **Connector、目录服务、文件访问、表操作**。以下源端范围对照 Trino 484 的[数据源目录](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector.md)、[Iceberg](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/iceberg.md)和[存储说明](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/object-storage.md)。每一步都要用实际使用者和实际参与的节点复查。
 
+## A4 分清目录请求代表谁
+
+从现有 Iceberg REST 表开始。在每个 FE 和 BE 的 `catalog/lake.properties` 中使用相同公开设置。调整地址、区域和各角色本机的秘密。这个例子要求目录接受服务账号为原用户交换授权，支持原表委派，并能为每个角色签发文件凭据。
+
+```properties
+connector.name=iceberg
+iceberg.catalog.type=rest
+iceberg.rest-catalog.uri=https://catalog.example
+iceberg.rest-catalog.security=OAUTH2
+iceberg.rest-catalog.session=USER
+iceberg.rest-catalog.oauth2.credential=${ENV:LAKE_REST_CREDENTIAL}
+iceberg.rest-catalog.vended-credentials-enabled=true
+fs.s3.enabled=true
+s3.region=us-east-1
+```
+
+1. [REST 认证](../connectors/iceberg/catalog.md#rest-认证)与 SQL 登录分开。`security` 和 `session` 默认均为 `NONE`。只有 `session=USER` 不会启用 OAuth2。先保持 `security=OAUTH2`，将 `session` 改为 `NONE`。用共享账号读取 [A3](governance.md) 的订单，两次列表都应包含 `east_notes`。
+2. 恢复 `USER`。令目录只允许 Alice 列出 `east_notes`，切到 reporter 后该表消失。让 SQL 允许 Bob 读已预热的订单，目录拒绝。查目录请求实际用户和拒绝记录，不能只看空列表。`iceberg.rest-catalog.session-timeout` 为非负时长，默认 `1h`，`0ms` 关闭后续复用。另验令牌到期。按 `/v1/config` 的 defaults、客户端设置、overrides 依次核对有效值。
+3. 再用本地存储身份，检验[连接属性](clients.md)。`USER` 与 `OAUTH2` 同开时，客户端显式 `token` 优先于 `credential`，再按 ID token、access token 类型和生成的用户断言选择，选中后拒绝即停止。`NONE` 会话忽略这组输入。同一句中的多个目录可能消费同名键。直读与 DEFINER 视图顺序互换后仍要分别获准，即使同名，定义者也不继承读者的显式凭据。
+4. 撤销旧定义的交换授权，替换视图应在发布前失败。首次创建的回包若交换失败，目录可能已有新视图。用独立获准账号查定义再决定下一步。REST 物化视图单独核对 NovaRocks，不能从 484 普通视图推断。
+
+## A5 按实际文件和角色核对授权
+
+[目录签发](../connectors/iceberg/catalog.md#每次表访问如何取得文件凭据)默认关闭。开启后确认目录客户端发送 `X-Iceberg-Access-Delegation: vended-credentials`，包括令牌请求。仅 FE 读取 `/v1/config`。让多台 BE 实际读同前缀的两张表，在目录和存储端核对角色、表、读者、路径和授权结果。改变读取顺序与到期时间，拒绝其中一项，不能借另一张表的授权。
+
+- 已发布表无独立端点时，按原表重取并核对 UUID。独立 `client.refresh-credentials-endpoint` 使用另外的 GET。OAuth2 下目录、表和前缀属性逐键覆盖，合并后的 `token` 优先于非空 `credential`。不把客户端额外凭据当作该 GET 的属性。关闭 `client.refresh-credentials-enabled`（默认 `true`）仍需首次取权。
+- 区分三种失败。BE 必须拿到客户端私密材料或其私密派生物才可取权时，该组合不支持。仅 FE 持有必需的表令牌时，先调整角色部署。实际 GET 被拒时查端点权限。未选中的合法键不影响其他路径。长作业须能续得原范围授权，禁止改用更宽的服务账号。
+- `s3://` 与 `s3a://` 按原文分别匹配。去掉末尾斜杠比较，按原前缀 UTF-16 长度取最长，等长取先出现者。无匹配才用表根。484 可用的 `s3n://` 文件访问在 NovaRocks 被拒，单有未命中的该前缀不妨碍其他文件。启用委派时普通空表 CREATE 不支持，暂存 CTAS 需要独立端点。
+
+### 单独复核写入
+
+给 `etl` 读取全部原值和插入权限，在各端独立的两行副本上执行一次。预期仅增加一行，最终三行，103 的金额为 40。
+
+```sql
+SELECT order_id, region, amount FROM lake.sales.orders ORDER BY order_id;
+INSERT INTO lake.sales.orders VALUES (103, 'east', 40);
+SELECT order_id, region, amount FROM lake.sales.orders ORDER BY order_id;
+```
+
+用干净副本分别演练认证拒绝、目录拒绝提交和提交应答丢失。先查登记，再查实际提交请求、目标表 UUID、引用与独立读回。区分当时未知和事后确认。结果未知时暂停重试和清理，保留两端对象及原授权配置，按[原提交证据](../connectors/iceberg/lake-publication.md#不确定提交)对账。
+
 ## 第一关，能否读到原数据
 
 | 现有工作负载 | NovaRocks 的可用范围 | 迁移前要做的事 |
@@ -54,7 +95,7 @@ under the License.
 
 ## 第三关，能否复现历史查询和审计
 
-- **FOR TIMESTAMP AS OF**。Trino 支持 DATE 和带时区的 TIMESTAMP 等写法。目标用 RFC 3339 字符串、UTC 的 `'YYYY-MM-DD HH:MM:SS'` 或 Unix 毫秒整数。原条件若是维也纳当地 2022-03-23 零点，先按当地时区转换，写成 `FOR TIMESTAMP AS OF '2022-03-22T23:00:00Z'`。不直接传日期运算表达式。沿[快照和引用](../connectors/iceberg/time-travel.md)核对实际 ID。
+- **FOR TIMESTAMP AS OF**。保留 Trino 的带类型表达式。维也纳当地 2022-03-23 零点可写为 `TIMESTAMP '2022-03-23 00:00:00 Europe/Vienna'`。用 DATE 或无时区时间时请核对会话时区。按[快照和引用](../connectors/iceberg/time-travel.md)检查实际选中的 ID。
 - **历史元数据**。从[元数据表](../connectors/iceberg/metadata-tables.md)读取 `$metadata_log_entries`、`$all_manifests` 和 `$all_entries`。前者受元数据日志保留范围限制，后两者只覆盖保留的快照。同一清单可被多个快照引用。
 - **Catalog 清单**。从 `lake.system.iceberg_tables` 获取当前用户可见的表名。逐表核验类型、UUID 和位置。[列清单缺行](../connectors/iceberg/catalog.md#列清单缺少表时)可能来自定义加载失败，不能直接判定表不存在。
 
@@ -62,7 +103,7 @@ under the License.
 
 [Trino 484 的 table_changes](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/iceberg.md#limitations)也有删除文件限制。目标按[窗口内每个非 replace 快照](../connectors/iceberg/table-changes.md)检查删除清单。即使清单从更早的提交继承，已没有存活删除文件，也可能被拒绝。只看最后一次 append 或 `$files` 当前计数会漏判。
 
-原作业若直接从 `table_changes` 建表或插入，要把[读取和保存批次](../connectors/iceberg/order-updates.md#冻结来源批次并更新)分开核对。能查出事件不代表能在写语句里调用这个函数。
+原作业可以直接从 `table_changes` 建表、追加或合并。先核对[批次的事件和重复次数](../connectors/iceberg/order-updates.md#冻结来源批次并更新)，再比较目标快照、行数及事件时间。
 
 例如[继承删除清单的用例](../../../../../novarocks/connector/iceberg/src/typed_read/table_changes_split_source/tests.rs)中，快照 12 带有快照 5 的删除清单，新增和存活文件数均为 0，窗口仍被拒绝。排查时请目录管理员按快照逐份核对清单类型与来源。
 

@@ -388,6 +388,11 @@ pub(crate) async fn capture_catalog_with_source_history(
         ),
     }
     .map_err(MvApplicationError::from_compile)?;
+    if let Some(time) = io.statement_time {
+        preparation.bind_period_context(
+            &novarocks_sql::sql_mode::SqlSemanticSettings::default().with_statement_time(time),
+        );
+    }
     let access = input.ports.connector_control_host().access_control();
     let caller = (purpose != CapturePurpose::Generated)
         .then(|| novarocks_catalog::completion_facts::caller_access(&input.context, access.clone()))
@@ -426,6 +431,13 @@ pub(crate) async fn capture_catalog_with_source_history(
         }
         let mut facts = Vec::with_capacity(preparation.needs().len());
         for need in preparation.needs() {
+            let evaluated;
+            let need = if need.needs_timestamp() {
+                evaluated = io.evaluate_timestamp(need.clone(), &input)?;
+                &evaluated
+            } else {
+                need
+            };
             let fact = if matches!(
                 need.target(),
                 novarocks_sql::compiler::CatalogLookupTarget::Table { .. }

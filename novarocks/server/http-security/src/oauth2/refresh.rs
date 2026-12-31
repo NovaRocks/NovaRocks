@@ -23,8 +23,17 @@ use super::{
     results::Outcome,
     session::{Grant, has_session_type},
 };
+use novarocks_http_access::WebUiViewer;
 use novarocks_secret::SecretValue;
 use std::time::SystemTime;
+
+/// A new credential goes back to the browser before any business action.
+pub enum OAuth2UiAccess {
+    Viewer(WebUiViewer),
+    Renewed(SecretValue, SystemTime),
+    Denied,
+    Login,
+}
 
 pub(crate) struct Renewal(String);
 
@@ -37,12 +46,72 @@ pub(crate) enum Inspection {
 impl Provider {
     /// Each consumer issues independently, even if they share the same grant.
     pub(super) async fn deliver(&self, grant: &Grant) -> Option<SecretValue> {
+        self.issue(grant).await.map(|(secret, _)| secret)
+    }
+
+    pub(super) async fn issue(&self, grant: &Grant) -> Option<(SecretValue, SystemTime)> {
         let Some(codec) = &self.active.get()?.session else {
-            return Some(SecretValue::new(grant.access.clone()));
+            return Some((SecretValue::new(grant.access.clone()), grant.expires));
         };
         let claims = self.access_claims(&grant.access).await?;
         let principal = claims.get(&self.settings.principal_field)?.as_str()?;
-        codec.issue(grant, principal, SystemTime::now())
+        let now = SystemTime::now();
+        Some((codec.issue(grant, principal, now)?, codec.expires(now)?))
+    }
+
+    /// UI cookies are issued in exactly the configured mode. Unlike the SQL
+    /// bearer path, a refresh-enabled browser cannot supply a raw access token.
+    pub(super) async fn ui_access(&self, token: &str, now: SystemTime) -> OAuth2UiAccess {
+        use OAuth2UiAccess::{Denied, Login, Renewed, Viewer};
+        let Some(active) = self.active.get() else {
+            return Login;
+        };
+        let grant = match &active.session {
+            Some(codec) => match codec.open(token, now) {
+                Some(grant) => Some(grant),
+                None => return Login,
+            },
+            None => None,
+        };
+        if grant.as_ref().is_none_or(|g| now < g.expires)
+            && let Some(claims) = self
+                .access_claims(grant.as_ref().map_or(token, |g| &g.access))
+                .await
+        {
+            let Some(principal) = claims
+                .get(&self.settings.principal_field)
+                .and_then(|p| p.as_str())
+                .filter(|p| !p.is_empty())
+            else {
+                return Denied;
+            };
+            return self.mapping.apply(principal).map_or(Denied, |user| {
+                Viewer(WebUiViewer {
+                    principal: principal.into(),
+                    user,
+                })
+            });
+        }
+        let Some(refresh) = grant.and_then(|g| g.refresh) else {
+            return Login;
+        };
+        match self.refresh_grant(&refresh).await {
+            Ok(grant) => match self.issue(&grant).await {
+                Some((token, expires)) => Renewed(token, expires),
+                None => {
+                    tracing::warn!("OAuth2 UI session issuance failed after refresh");
+                    Login
+                }
+            },
+            Err(ExchangeFailure::Rejected) => {
+                tracing::warn!("OAuth2 UI refresh rejected");
+                Login
+            }
+            Err(ExchangeFailure::Unavailable) => {
+                tracing::warn!("OAuth2 UI refresh unavailable");
+                Login
+            }
+        }
     }
 
     pub(crate) async fn inspect(&self, token: &str, now: SystemTime) -> Inspection {
