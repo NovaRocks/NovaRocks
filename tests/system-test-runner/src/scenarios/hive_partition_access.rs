@@ -148,10 +148,9 @@ impl Scenario for HivePartitionAccess {
                     ],
                 ),
             ]);
-            record(
-                "requires ORC",
-                Some(reject("SELECT sum(amount) FROM shop.sales.items")?),
-            );
+            let error = reject("SELECT sum(amount) FROM shop.sales.items")?;
+            ensure!(error["errorName"] == "NOT_SUPPORTED");
+            record("requires ORC", Some(error));
             ensure!(
                 f.observed()
                     .iter()
@@ -163,7 +162,14 @@ impl Scenario for HivePartitionAccess {
                 details(&[NEW], &[]),
             ]);
             let n = f.storage.request_count();
-            record("dropped partition", Some(reject(TODAY)?));
+            let error = reject(TODAY)?;
+            ensure!(
+                error["errorName"] == "REMOTE_TASK_ERROR"
+                    && error["message"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("HIVE_PARTITION_DROPPED_DURING_QUERY"))
+            );
+            record("dropped partition", Some(error));
             ensure!(
                 f.storage.request_count() == n
                     && f.observed().iter().any(|s| s == "details ds=2026-01-01")
@@ -196,7 +202,9 @@ impl Scenario for HivePartitionAccess {
             narrow("s3a://current/run-17");
             f.storage
                 .remove_before_get_for_test("current", "run-17/part")?;
-            record("missing file", Some(reject(TODAY)?));
+            let error = reject(TODAY)?;
+            ensure!(error["errorName"] == "REMOTE_TASK_ERROR");
+            record("missing file", Some(error));
             ensure!(
                 f.storage
                     .request_log()
@@ -231,10 +239,9 @@ impl Scenario for HivePartitionAccess {
                 names(&["p="]),
                 details(&["p="], &[part("", "s3://current/a", true)]),
             ]);
-            record(
-                "empty integer",
-                Some(reject("SELECT p FROM shop.sales.items")?),
-            );
+            let error = reject("SELECT p FROM shop.sales.items")?;
+            ensure!(error["errorName"] == "GENERIC_USER_ERROR");
+            record("empty integer", Some(error));
             ensure!(f.observed().iter().any(|s| s == "details p="));
             let null = "__HIVE_DEFAULT_PARTITION__";
             let keys = ["p=__HIVE_DEFAULT_PARTITION__", "p=x%2Fy%3Dz%25雪"];

@@ -194,7 +194,7 @@ impl OwnedSource {
                 .poll_next_batch(&mut Context::from_waker(waker), SPLIT_BATCH_SIZE, &filter)
                 .map(|batch| {
                     let batch = batch.map_err(|error| {
-                        // The statement keeps only a fact and a fixed text.
+                        // Only details explicitly marked public may reach the client.
                         tracing::warn!(
                             execution = ?self.feedback.execution_id(),
                             %scan,
@@ -205,7 +205,9 @@ impl OwnedSource {
                             scan,
                             fact: error.failure_fact(),
                             detail: SafeDetail::truncating(
-                                "enumerating the connector split source failed",
+                                error
+                                    .public_failure_detail()
+                                    .unwrap_or("enumerating the connector split source failed"),
                             ),
                         }
                     })?;
