@@ -137,7 +137,7 @@
 
 | 属性 | 类型 | 支持情况 | 公开基准值 | 来源 | 说明 |
 |---|---|---|---|---|---|
-| [`timestamp_precision`](session-usage.md#timestamp_precision) | varchar | 生效 | `MILLISECONDS` | 部署 `hive.timestamp-precision` | Precision for timestamp columns in Hive tables |
+| [`timestamp_precision`](session-usage.md#timestamp_precision) | varchar | 生效 | `MILLISECONDS` | 部署 `hive.timestamp-precision` | Precision for timestamp columns in Hive tables. Possible values: [MILLISECONDS, MICROSECONDS, NANOSECONDS] |
 
 ## Iceberg
 

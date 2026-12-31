@@ -912,6 +912,12 @@ mod tests {
             mysql.lookup("decimal_mapping").unwrap().default_value(),
             Some(&SessionPropertyValue::Varchar("MAP_TO_NUMBER".into()))
         );
+        let hive_inventory: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../tools/trino-config-inventory/hive/trino_484_reference.json"
+        )))
+        .unwrap();
+        let reference = &hive_inventory["sessions"]["timestamp_precision"];
         for (catalog, default) in [("warehouse", "MILLISECONDS"), ("precise", "NANOSECONDS")] {
             use novarocks_connector_api::connector::{
                 ConnectorSessionDefault::Public, ConnectorSessionDefaultValue::Enum,
@@ -927,6 +933,18 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(hive.declarations().count(), 1);
+            let property = hive.lookup("timestamp_precision").unwrap();
+            assert_eq!(reference["hidden"], property.hidden());
+            assert_eq!(reference["description"], property.description());
+            assert_eq!(reference["sql_type"], property.value_type().sql_name());
+            for (value, valid) in reference["samples"].as_object().unwrap() {
+                assert_eq!(
+                    *valid,
+                    hive.prepare_header(catalog, "timestamp_precision", value)
+                        .is_ok(),
+                    "{value}"
+                );
+            }
             assert_eq!(
                 hive.lookup("timestamp_precision").unwrap().default_value(),
                 Some(&SessionPropertyValue::Varchar(default.into()))
@@ -1422,7 +1440,7 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
                 SESSION_PRECISION,
                 T::Varchar,
                 Some(V::Varchar((*default).into())),
-                "Precision for timestamp columns in Hive tables",
+                "Precision for timestamp columns in Hive tables. Possible values: [MILLISECONDS, MICROSECONDS, NANOSECONDS]",
                 false,
                 |value| match value {
                     V::Varchar(text) if precision(text).is_some() => Ok(()),

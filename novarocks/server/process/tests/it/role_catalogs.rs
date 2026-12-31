@@ -383,3 +383,59 @@ fn cache_manager_zero_ttl_disk_satisfies_both_roles_without_affecting_catalog_id
     }
     assert_eq!(manifests[0].root(), manifests[1].root());
 }
+
+#[test]
+fn a_static_hive_directory_can_be_prepared_without_contacting_the_metastore() {
+    let temp = tempfile::tempdir().unwrap();
+    for role in ["fe", "be"] {
+        let etc = temp.path().join(role);
+        let data = temp.path().join(format!("data-{role}"));
+        write_role(&etc, &data, role, "", "");
+        let directory = etc.join("catalog");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("shop.properties"),"connector.name=hive\nhive.metastore=thrift\nhive.metastore.uri=thrift://hms.invalid:9083\nhive.metastore.thrift.catalog-name=warehouse\nhive.timestamp-precision=MICROSECONDS\n").unwrap();
+        if role == "fe" {
+            assert_eq!(coordinator_catalog_names(&etc), ["shop"])
+        } else {
+            resolve_role(role, &etc).unwrap();
+        }
+        assert!(!data.exists());
+    }
+}
+
+#[test]
+fn hive_declarations_match_their_own_484_profiles_and_aliases() {
+    use novarocks_hive::properties::{DECLARATIONS, targets};
+    let inventory: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../tools/trino-config-inventory/hive/trino_484_reference.json"
+    )))
+    .unwrap();
+    let keys = inventory["keys"].as_array().unwrap();
+    for declared in DECLARATIONS.properties {
+        let matches: Vec<_> = keys
+            .iter()
+            .filter(|k| k["spelling"] == declared.key)
+            .collect();
+        assert!(!matches.is_empty(), "{}", declared.key);
+        for key in &matches {
+            assert!(declared.sensitive || key["sensitive"] == false);
+            for role in ["hive-coordinator-", "hive-worker-"] {
+                assert!(
+                    key["profiles"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|id| id.as_str().unwrap().starts_with(role))
+                );
+            }
+        }
+        let mut actual = matches
+            .iter()
+            .map(|k| k["canonical"].as_str().unwrap_or(declared.key))
+            .collect::<Vec<_>>();
+        actual.sort_unstable();
+        let single = [declared.key];
+        assert_eq!(actual, targets(declared.key).unwrap_or(&single));
+    }
+}

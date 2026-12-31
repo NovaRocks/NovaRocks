@@ -2,14 +2,18 @@
 
 //! A binary peer checks the installed catalog at the actual HMS boundary.
 //! Reply fields come from the HMS IDL, independently of the generated client.
-use super::*;
+use super::super::{CatalogName, ClusterRole, PreparedCatalogDeployment, PreparedRoleCatalog};
+use super::{missing, prepare_plugins_and_catalogs, role_directory, write};
 use novarocks_catalog::connector::schema_creation::load_coordinator_table_async;
+use novarocks_connector_api::connector::read_stack::ConnectorSession;
 use novarocks_connector_api::connector::{
     ConnectorCatalogControlFactory, ConnectorControlRoleBindingFactory, ConnectorRequestContext,
     ConnectorTableRequest, ConnectorTableResolution, MaterializationContext,
 };
+use novarocks_connector_types::ConnectorValue;
 use novarocks_connector_types::{ConnectorIdentity, ConnectorTableIdentity, OperationIdentity};
 use novarocks_resource_api::stop::StopSource;
+use novarocks_scalar_types::{TemporalPrecision, TemporalType, ValueKind};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -68,12 +72,12 @@ async fn serve(peer: &TcpListener, service: &str, catalog: &str, name: &str) {
         field(1, name),
         field(2, "sales"),
         vec![12, 0, 7, 15, 0, 1, 12, 0, 0, 0, 1],
-        field(1, "amount"),
-        field(2, "bigint"),
+        field(1, "created"),
+        field(2, "timestamp"),
         vec![0, 0],
         vec![15, 0, 8, 12, 0, 0, 0, 1],
         field(1, "ds"),
-        field(2, "date"),
+        field(2, "timestamp"),
         vec![0],
         field(12, "EXTERNAL_TABLE"),
         field(17, catalog),
@@ -148,6 +152,31 @@ async fn installed_hive_catalog_keeps_service_identity_separate_from_sql_callers
                 ),
             )
             .unwrap();
+            let expected_runtime = installed.control().control_runtime_id();
+            let expected_epoch = installed.control().incarnation();
+            let session = ConnectorSession::try_new(
+                "hive-discovery",
+                user,
+                "UTC",
+                "en-US",
+                std::time::SystemTime::now(),
+            )
+            .unwrap();
+            let context = context.with_statement_session(
+                session,
+                Arc::new(move |key, runtime| {
+                    assert_eq!(key.incarnation, expected_epoch);
+                    assert_eq!(runtime, expected_runtime);
+                    if user == "bob" {
+                        std::collections::BTreeMap::from([(
+                            "timestamp_precision".into(),
+                            ConnectorValue::Varchar("NANOSECONDS".into()),
+                        )])
+                    } else {
+                        Default::default()
+                    }
+                }),
+            );
             let request = ConnectorTableRequest {
                 table: ConnectorTableIdentity {
                     catalog_name: shop.clone(),
@@ -167,7 +196,18 @@ async fn installed_hive_catalog_keeps_service_identity_separate_from_sql_callers
             .unwrap();
             if name == "orders" {
                 let table = result.unwrap();
-                assert_eq!(table.schema().field(0).name(), "amount");
+                assert_eq!(table.schema().field(0).name(), "created");
+                let bindings = table.execution_schema().bindings();
+                let timestamp = |digits| {
+                    ValueKind::Temporal(TemporalType::Timestamp(
+                        TemporalPrecision::new(digits).unwrap(),
+                    ))
+                };
+                assert_eq!(
+                    bindings[0].value_type().kind(),
+                    &timestamp(if user == "bob" { 9 } else { 3 })
+                );
+                assert_eq!(bindings[1].value_type().kind(), &timestamp(3));
                 assert_eq!(table.schema().field(1).name(), "ds");
             } else {
                 assert!(
