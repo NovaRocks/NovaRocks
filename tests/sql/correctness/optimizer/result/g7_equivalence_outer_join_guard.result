@@ -1,0 +1,6 @@
+-- query 8
+-- types	bigint	bigint
+lk	rk
+10	10
+20	NULL
+NULL	NULL

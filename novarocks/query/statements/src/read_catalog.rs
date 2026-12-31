@@ -195,7 +195,7 @@ pub struct StatementFactScope<B: ?Sized> {
     pub access: CompilationAccess<B>,
     pub system_table_sources: SystemTableSourcePolicy,
     pub read_purpose: ConnectorReadRelationPurpose,
-    pub statement_start: Option<novarocks_scalar_types::StatementStartUtc>,
+    pub statement_time: Option<novarocks_scalar_types::StatementTimeEnvironment>,
     pub planning: Option<StatementPlanningInputs>,
     #[cfg(novarocks_dev_controls)]
     pub statistics_requests: Option<Arc<std::sync::atomic::AtomicUsize>>,
@@ -229,7 +229,7 @@ impl<B: ?Sized> StatementFactScope<B> {
         mut self,
         time: Option<novarocks_scalar_types::StatementTimeEnvironment>,
     ) -> Self {
-        self.statement_start = time.map(|environment| environment.start);
+        self.statement_time = time;
         self
     }
 
@@ -256,7 +256,7 @@ impl<B: ?Sized> StatementFactScope<B> {
         Self {
             access,
             read_purpose: ConnectorReadRelationPurpose::FullObservation,
-            statement_start: None,
+            statement_time: None,
             system_table_sources: SystemTableSourcePolicy::Query,
             planning: None,
             #[cfg(novarocks_dev_controls)]
@@ -348,7 +348,7 @@ impl<B: ?Sized> Clone for StatementFactScope<B> {
             access: self.access.clone(),
             system_table_sources: self.system_table_sources,
             read_purpose: self.read_purpose,
-            statement_start: self.statement_start,
+            statement_time: self.statement_time,
             planning: self.planning.clone(),
             #[cfg(novarocks_dev_controls)]
             statistics_requests: self.statistics_requests.clone(),
@@ -436,7 +436,7 @@ impl ReadScope {
             access: self.access.into_original(bindings),
             system_table_sources: self.system_table_sources,
             read_purpose: self.read_purpose,
-            statement_start: self.statement_start,
+            statement_time: self.statement_time,
             planning: self.planning,
             #[cfg(novarocks_dev_controls)]
             statistics_requests: self.statistics_requests,

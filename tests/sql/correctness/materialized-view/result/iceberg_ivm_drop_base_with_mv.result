@@ -5,21 +5,21 @@ id	region	amount
 2	west	20
 
 -- query 10
--- types	varchar	bigint
+-- types	varchar	decimal(38, 0)
 region	s
 east	1800
 north	1800
 west	1800
 
 -- query 13
--- types	varchar	bigint
+-- types	varchar	decimal(38, 0)
 region	s
 east	41800
 north	41800
 west	41800
 
 -- query 15
--- types	varchar	bigint
+-- types	varchar	decimal(38, 0)
 region	s
 east	41800
 north	41800

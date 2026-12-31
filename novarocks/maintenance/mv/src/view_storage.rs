@@ -46,7 +46,7 @@ pub struct StorageReader<'a> {
         &'a novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter,
     pub materialized_views: &'a crate::rewrite_index::RewriteIndex,
     pub planning: Option<&'a novarocks_sql::compiler::SqlCompileControl>,
-    pub statement_start: Option<novarocks_scalar_types::StatementStartUtc>,
+    pub statement_time: Option<novarocks_scalar_types::StatementTimeEnvironment>,
 }
 
 use crate::rewrite_index::RewriteHit;
@@ -547,11 +547,25 @@ impl<'r> StorageReader<'r> {
                     .bindings()
                     .observe_catalog_qualifications(names, self.relations.application)
             })?;
+        if let Some(time) = self.statement_time {
+            preparation.bind_period_context(
+                &novarocks_sql::sql_mode::SqlSemanticSettings::default().with_statement_time(time),
+            );
+        }
         let in_definition = |error| definition_failure(definition, error);
         while !preparation.needs().is_empty() {
             let mut facts = Vec::with_capacity(preparation.needs().len());
             let mut bound_source_missing = false;
             for need in preparation.needs() {
+                let evaluated;
+                let need = if need.needs_timestamp() {
+                    evaluated = self
+                        .evaluate_timestamp(need.clone(), &control)
+                        .map_err(in_definition)?;
+                    &evaluated
+                } else {
+                    need
+                };
                 let fact = materializer
                     .resolve_relation_fact_with_coverage(need, false, false)
                     .await?;
@@ -619,6 +633,19 @@ impl<'r> StorageReader<'r> {
         .await
     }
 
+    fn evaluate_timestamp(
+        &self,
+        need: CatalogRelationNeed,
+        control: &SqlCompileControl,
+    ) -> Result<CatalogRelationNeed, SqlCompileError> {
+        let capacity = self.relations.access.capacity();
+        let window = capacity
+            .try_window_alias()
+            .map_err(novarocks_query::preparation::required_constant_eval::work_error_to_compile)?;
+        self.required_constants
+            .evaluate_timestamp(need, capacity.scope(), &window, control)
+    }
+
     fn apply_named_policy(
         &self,
         view: &TableIdentity,
@@ -653,14 +680,14 @@ impl<'r> StorageReader<'r> {
     }
 
     fn statement_start_duration(&self) -> Result<Duration, SqlCompileError> {
-        let start = self.statement_start.ok_or_else(|| {
+        let time = self.statement_time.ok_or_else(|| {
             SqlCompileError::InvalidRequest(
                 "MV staleness requires the original statement time".into(),
             )
         })?;
-        let seconds = u64::try_from(start.seconds()).map_err(|_| {
+        let seconds = u64::try_from(time.start.seconds()).map_err(|_| {
             SqlCompileError::InvalidRequest("MV statement start precedes the Unix epoch".into())
         })?;
-        Ok(Duration::new(seconds, start.nanos()))
+        Ok(Duration::new(seconds, time.start.nanos()))
     }
 }

@@ -116,19 +116,20 @@ fn finish(details: &Details, task: TaskIdentity, operators: Vec<OperatorStats>) 
 async fn the_root_comes_first_and_both_plans_have_one_shape() {
     let (details, _) = graph();
     let stages = shown(&details).await.unwrap();
-    let query = stages["outputStageId"]
+    let (query, output) = stages["outputStageId"]
         .as_str()
         .unwrap()
-        .strip_suffix(".0")
+        .rsplit_once('.')
         .unwrap();
     let [root, leaf] = stages["stages"].as_array().unwrap().as_slice() else {
         panic!("two stages: {stages}")
     };
     assert_eq!(root["stageId"], stages["outputStageId"]);
-    assert_eq!(root["plan"]["id"], "0");
+    assert_eq!(root["plan"]["id"], output);
     assert_eq!(root["coordinatorOnly"], false);
     assert_eq!(root["plan"]["root"]["@type"], "output");
     let number = leaf["plan"]["id"].as_str().unwrap();
+    assert_ne!(number, output);
     assert_eq!(leaf["stageId"], format!("{query}.{number}"));
     for (stage, tasks) in [(root, 1), (leaf, 2)] {
         let text = stage["plan"]["jsonRepresentation"].as_str().unwrap();
@@ -321,13 +322,18 @@ async fn a_replaced_or_unretained_output_is_not_shown_again() {
     let [a, _] = workers();
     let writer = details.writer();
     OutputGraph::register(writer, details.window(), QueryId::new(7, 1), &[a]);
-    assert!(shown(&details).await.is_some());
+    let first = shown(&details).await.unwrap();
 
     // A replacement continues the numbers, and nothing falls back to the
     // stages of the output before it.
     OutputGraph::register(writer, details.window(), QueryId::new(7, 2), &workers());
     let stages = shown(&details).await.unwrap();
-    assert_ne!(stages["stages"][0]["plan"]["id"], "0");
+    let number = |stages: &Value, stage: usize| {
+        let id = stages["stages"][stage]["plan"]["id"].as_str().unwrap();
+        id.parse::<u32>().unwrap()
+    };
+    let last = number(&first, 0).max(number(&first, 1));
+    assert!(number(&stages, 0) > last && number(&stages, 1) > last);
 
     writer.note_unobserved_attempt(Some(1));
     assert!(details.output().1.is_none());

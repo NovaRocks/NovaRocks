@@ -555,6 +555,22 @@ pub(super) fn require_detail_error(query: &QueryDetails, page: &Value) -> Result
     Ok(detail)
 }
 
+/// Reads the detail of a returned query once its final statistics settled.
+/// They are collected after the last page, so an earlier read can miss them.
+pub(super) fn await_settled_detail(
+    context: &ScenarioContext,
+    query: &QueryDetails,
+) -> Result<Value> {
+    loop {
+        context.remaining("observe settled query detail")?;
+        let detail = query.read(None)?.assert_success()?;
+        if detail["nova"]["observation"]["state"] == "settled" {
+            return Ok(detail);
+        }
+        thread::sleep(POLL);
+    }
+}
+
 pub(super) fn query_detail_tasks(detail: &Value) -> impl Iterator<Item = &Value> {
     detail["nova"]["executions"]
         .as_array()

@@ -19,8 +19,9 @@
 -- A new result generation reuses T. Its live schema and files change together on first refresh.
 
 -- query 1
+-- Use an exact decimal input for reversible SUM. Checked BIGINT partial sums keep no state table.
 -- @skip_result_check=true
-CREATE TABLE state_transition_source (id BIGINT NOT NULL, grp VARCHAR NOT NULL, v BIGINT NOT NULL)
+CREATE TABLE state_transition_source (id BIGINT NOT NULL, grp VARCHAR NOT NULL, v DECIMAL(20,0) NOT NULL)
 WITH (format_version = 3);
 INSERT INTO state_transition_source VALUES ROW(1, 'west', 10), ROW(2, 'west', 20), ROW(3, 'east', 30);
 CREATE MATERIALIZED VIEW state_transition_mv AS

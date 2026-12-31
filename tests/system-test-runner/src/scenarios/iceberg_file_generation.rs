@@ -4,7 +4,9 @@
 use super::connector::{self, connector_control_plan as controls};
 use super::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST};
 use super::mv_uea7::{require_preconfigured_catalog, role_local_rest_catalog};
-use super::trino_protocol::{query_detail_tasks, query_observation::with_original_query};
+use super::trino_protocol::{
+    await_settled_detail, query_detail_tasks, query_observation::with_original_query,
+};
 use crate::actors::sql::{SqlSession, integer_column, single_integer};
 use crate::actors::trino_protocol::TrinoClient;
 use crate::scenario::{
@@ -371,7 +373,7 @@ impl Generation {
                 rows == [serde_json::json!([expected])],
                 "incorrect file sum: {rows:?}"
             );
-            let info = query.details.read(None)?.assert_success()?;
+            let info = await_settled_detail(context, &query.details)?;
             let process = context.handle().worker_process_id(0)?.to_string();
             let mut cached = 0;
             let mut external = 0;

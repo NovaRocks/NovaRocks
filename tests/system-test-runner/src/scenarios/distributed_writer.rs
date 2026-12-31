@@ -65,6 +65,7 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::mv_uea7_documents::{commit_updates, load_metadata};
 use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use super::static_catalog_placement::StaticRestCatalogs;
 use super::writer_statement_actor;
@@ -2283,20 +2284,39 @@ impl Scenario for DistributedStatisticsDataflow {
         }
 
         let empty = format!("{CATALOG}.{DATABASE}.{EMPTY}");
-        context.action("verify that empty-table ANALYZE leaves REST publication unchanged");
+        context.action("collect zero distinct values for the snapshot of a created table");
         control
             .execute(format!("CREATE TABLE {empty} (v BIGINT)"))
             .context("create empty statistics table")?;
-        let empty_before = warehouse.table_metadata_location(DATABASE, EMPTY)?;
         control
             .execute(format!("ANALYZE {empty}"))
             .context("analyze empty statistics table")?;
-        let empty_after = load_rest_metadata(&warehouse, DATABASE, EMPTY)?;
+        let analyzed = load_rest_metadata(&warehouse, DATABASE, EMPTY)?;
+        assert_current_theta_metadata(&analyzed.table, 0.0, "empty-table ANALYZE")?;
         anyhow::ensure!(
-            empty_after.location == empty_before
-                && empty_after.table.current_snapshot().is_none()
-                && empty_after.table.statistics_iter().next().is_none(),
-            "ANALYZE published metadata or Puffin statistics for {empty}"
+            analyzed.table.snapshots().count() == 1,
+            "ANALYZE added a snapshot to {empty}"
+        );
+
+        context.action("verify that ANALYZE without a snapshot leaves REST publication unchanged");
+        let rest = warehouse.uri();
+        let created = load_metadata(context, rest, DATABASE, EMPTY)?;
+        commit_updates(
+            context,
+            rest,
+            DATABASE,
+            EMPTY,
+            &created,
+            vec![serde_json::json!({"action": "remove-snapshot-ref", "ref-name": "main"})],
+            "remove-empty-main",
+        )?;
+        let empty_before = warehouse.table_metadata_location(DATABASE, EMPTY)?;
+        control
+            .execute(format!("ANALYZE {empty}"))
+            .context("analyze a table without a snapshot")?;
+        anyhow::ensure!(
+            warehouse.table_metadata_location(DATABASE, EMPTY)? == empty_before,
+            "ANALYZE published metadata for {empty} without a snapshot"
         );
 
         const WIDE_SOURCE: &str = "statistics_wide_source";

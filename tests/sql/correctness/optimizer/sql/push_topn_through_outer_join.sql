@@ -25,8 +25,8 @@
 -- prunes it from its output. Projecting above the final TopN handles only
 -- five rows with the same three-column width at Gather. Both TopNs stay
 -- above the join. Query 11 retains two hash exchanges and 1004 estimated
--- join rows. Only r.payload stays qualified after null extension. The
--- preserved right probe receives no runtime filter.
+-- join rows. Only r.payload stays qualified after null extension. The join
+-- builds its small preserved right side, whose keys filter the left probe.
 -- Query 10 pushes a left TopN. Queries 13 and 15 keep both TopNs above
 -- the join because the rule is disabled or the sort key can be null-extended.
 
