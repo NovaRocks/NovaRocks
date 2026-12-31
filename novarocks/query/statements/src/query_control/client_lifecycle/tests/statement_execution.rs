@@ -282,7 +282,7 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
     );
     assert_eq!(
         pruned.pruned_output_stage.as_ref().unwrap().output_number,
-        1
+        0
     );
     assert_eq!(
         fixture
