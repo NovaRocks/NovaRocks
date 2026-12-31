@@ -55,7 +55,7 @@ Hadoop catalog 曾使用固定版本文件及 hint 做发现，依赖存储服�
    按名删除没有版本条件。用户须避开同名并发修改。仅在 DeleteTable 明确成功后执行必要收尾，按原观察清理引用和适用的表目录。失答后即使查无此名也不重新删除或清理文件。文件清理失败保留已删除的目录效果。REST 继续由服务端执行 purge。
 3. 受管产物使用分配后的独占物理键、普通对象写与原操作清理。创建归属按准确对象和固定读回取证。本地私有文件安装保留 inode 边界。 [ADR-0301](ADR-0301-iceberg-managed-files-own-exclusive-object-keys.md)
 4. Hadoop 固定版本文件与 hint 退出目录发现。维护继续核对当前表身份、准确元数据指针、日志与可达引用，并按原保留期逐批删除。
-5. ADD FILES 要求嵌入式 Parquet field ID，缺失时准备阶段拒绝，外部目录收到零提交。已登记文件的名称映射读取沿原读取作者。
+5. ADD FILES 要求完整的嵌入式 Parquet 字段 ID。缺失时在准备阶段拒绝整批，保留源文件，不提交映射或快照。历史文件仍按已发布的映射读取。并发改绑的实测结果及恢复条件见 [ADR-0246](ADR-0246-iceberg-add-files-uses-read-binding-and-atomic-registration.md)。
 
 ## 接受的妥协
 

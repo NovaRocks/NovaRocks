@@ -419,6 +419,14 @@ fn registration_rejects_missing_parquet_field_ids_before_rest_commit() {
         None,
     );
     let original = std::fs::read(&source).unwrap();
+    // In a directory import, the valid file sorts before the ID-less one.
+    let valid = external_file(
+        &directory.path().join("complete.parquet"),
+        vec![Some(8)],
+        Some(1),
+        None,
+    );
+    let valid_bytes = std::fs::read(&valid).unwrap();
     for mapping in [None, Some(r#"[{"field-id":1,"names":["value"]}]"#)] {
         let properties = mapping
             .into_iter()
@@ -437,28 +445,31 @@ fn registration_rejects_missing_parquet_field_ids_before_rest_commit() {
         );
         let before = read_table(&connector);
         let budget = Budget::new(8 * 1024 * 1024);
-        let result = execute(&connector, format!("file://{}", source.display()), &budget);
-        let ExternalMutationOutcome::KnownUncommitted {
-            failure,
-            cleanup: ExternalMutationFinalization::Complete,
-        } = result
-        else {
-            panic!("ADD FILES missing field ID must reject during preparation: {result:?}");
-        };
-        assert_eq!(failure.kind(), ConnectorMutationFailureKind::Unsupported);
-        assert!(failure.connector_source().unwrap().message().contains(
-            "ADD FILES without Parquet field IDs requires an Iceberg catalog with atomic metadata version comparison and installation"
-        ));
-        assert!(
-            warehouse
-                .requests_to("POST", "/v1/namespaces/db/tables/t")
-                .is_empty()
-        );
-        let after = read_table(&connector);
-        assert_eq!(after.metadata_location(), before.metadata_location());
-        assert_eq!(after.metadata(), before.metadata());
-        assert_eq!(std::fs::read(&source).unwrap(), original);
-        assert_eq!(budget.held.load(Ordering::SeqCst), 0);
+        for input in [source.as_path(), directory.path()] {
+            let result = execute(&connector, format!("file://{}", input.display()), &budget);
+            let ExternalMutationOutcome::KnownUncommitted {
+                failure,
+                cleanup: ExternalMutationFinalization::Complete,
+            } = result
+            else {
+                panic!("ADD FILES missing field ID must reject during preparation: {result:?}");
+            };
+            assert_eq!(failure.kind(), ConnectorMutationFailureKind::Unsupported);
+            assert!(failure.connector_source().unwrap().message().contains(
+                "Use Parquet files with embedded Iceberg field IDs matching the target table"
+            ));
+            assert!(
+                warehouse
+                    .requests_to("POST", "/v1/namespaces/db/tables/t")
+                    .is_empty()
+            );
+            let after = read_table(&connector);
+            assert_eq!(after.metadata_location(), before.metadata_location());
+            assert_eq!(after.metadata(), before.metadata());
+            assert_eq!(std::fs::read(&source).unwrap(), original);
+            assert_eq!(std::fs::read(&valid).unwrap(), valid_bytes);
+            assert_eq!(budget.held.load(Ordering::SeqCst), 0);
+        }
     }
 }
 

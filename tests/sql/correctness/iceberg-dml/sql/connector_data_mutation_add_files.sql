@@ -44,7 +44,7 @@ store copy "$(table rwm17c_source_${uuid0} location)/data/" \
   "$root/include/top.parquet" "$root/include/nested/more.parquet" \
   "$root/skip/top.parquet" "$root/skip/nested/more.parquet" \
   "$root/fail/top.parquet" "$root/fail/nested/more.parquet" \
-  "$root/mixed/z/nested.parquet" "$root/v1/top.parquet" \
+  "$root/identity/01-embedded.parquet" "$root/mixed/z/nested.parquet" "$root/v1/top.parquet" \
   "$root/foreign/top.parquet" "$root/incompatible/top.parquet" "$root/missing-column/top.parquet"
 store copy "$(table rwm17c_null_source_${uuid0} location)/data/" "$root/nullable/top.parquet"
 store copy "$(table rwm17c_date_source_${uuid0} location)/data/" "$root/date/top.parquet"
@@ -56,7 +56,7 @@ store put "$invalid" \
   "$root/flat/_SUCCESS" "$root/include/_temporary/hidden.bin" "$root/include/.dot" \
   "$root/include/nested/_temporary/hidden" "$root/empty/_SUCCESS" \
   "$root/bad/top.parquet" "$root/mixed/a.bad"
-store put --base64 "$fixtures/iceberg-add-files/no-field-id.parquet.b64" "$root/no-id/part.parquet"
+store put --base64 "$fixtures/iceberg-add-files/no-field-id.parquet.b64" "$root/no-id/part.parquet" "$root/identity/02-unmapped.parquet"
 table rwm17c_main_${uuid0} create id long note string --property format-version=2 \
   --property 'schema.name-mapping.default=[{"field-id":1,"names":["id","old_id"]},{"field-id":2,"names":["note","old_note"]}]'
 
@@ -251,6 +251,14 @@ SELECT renamed, note, fee FROM ice_rest_add_files.${case_db}.rwm17c_main_${uuid0
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_foreign_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/foreign', format => 'PARQUET');
 
 -- query 45
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_bad_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/identity', format => 'PARQUET');
+
+-- query 46
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_main_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/identity', format => 'PARQUET');
+
+-- query 47
 -- @result_contains=MAPPING_EVOLUTION_OK
 shell: python3 - '${iceberg_rest_uri}/v1/namespaces/${case_db}/tables' '${uuid0}' <<'PYTHON'
 import json
@@ -261,7 +269,11 @@ def metadata(name):
     with urlopen(f"{sys.argv[1]}/rwm17c_{name}_{sys.argv[2]}", timeout=15) as response:
         return json.load(response)["metadata"]
 
+fresh = metadata("bad")
+assert len(fresh["snapshots"]) == 1
+assert "schema.name-mapping.default" not in fresh["properties"]
 main = metadata("main")
+assert main["snapshots"][0]["summary"]["total-data-files"] == "1"
 mapping = json.loads(main["properties"]["schema.name-mapping.default"])
 assert {f["field-id"]: set(f["names"]) for f in mapping} == {
     1: {"id", "old_id", "renamed"}, 2: {"note", "old_note"}, 3: {"fee"}}
@@ -271,7 +283,7 @@ assert creation["summary"]["total-data-files"] == creation["summary"]["total-rec
 print("MAPPING_EVOLUTION_OK")
 PYTHON
 
--- query 46
+-- query 48
 -- After ID 2 is assigned and retired, the original file must still be available.
 -- @skip_result_check=true
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_foreign_${uuid0} ADD COLUMN note VARCHAR;
@@ -279,32 +291,35 @@ ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_foreign_${uuid0} DROP COLUMN no
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_foreign_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/foreign', format => 'PARQUET');
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_foreign_${uuid0} ADD COLUMN fee VARCHAR;
 
--- query 47
+-- query 49
 SELECT id, fee FROM ice_rest_add_files.${case_db}.rwm17c_foreign_${uuid0} ORDER BY id;
 
--- query 48
+-- query 50
 -- @skip_trino=Trino 484 path-based add_files does not check the physical DATE against the timestamp target before publication.
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_timestamp_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/date', format => 'PARQUET');
 
--- query 49
+-- query 51
 SELECT (SELECT count(*) FROM ice_rest_add_files.${case_db}."rwm17c_timestamp_${uuid0}$snapshots") AS snapshots,
        (SELECT count(*) FROM ice_rest_add_files.${case_db}."rwm17c_timestamp_${uuid0}$files") AS files,
        (SELECT count(*) FROM ice_rest_add_files.${case_db}.rwm17c_timestamp_${uuid0}) AS rows_seen;
 
--- query 50
+-- query 52
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_long_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/int', format => 'PARQUET');
 
--- query 51
+-- query 53
 SELECT v FROM ice_rest_add_files.${case_db}.rwm17c_long_${uuid0};
 
--- query 52
--- @result_contains=DATE_SOURCE_RETAINED
+-- query 54
+-- @result_contains=REGISTRATION_SOURCES_RETAINED
 shell: set -eu
-python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/object_store.py" present '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/date/top.parquet'
-echo DATE_SOURCE_RETAINED
+root='${iceberg_test_warehouse}/rwm17c-rest-${uuid0}'
+python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/object_store.py" present \
+  "$root/date/top.parquet" "$root/no-id/part.parquet" \
+  "$root/identity/01-embedded.parquet" "$root/identity/02-unmapped.parquet"
+echo REGISTRATION_SOURCES_RETAINED
 
--- query 53
+-- query 55
 DROP TABLE ice_rest_add_files.${case_db}.rwm17c_timestamp_${uuid0};
 DROP TABLE ice_rest_add_files.${case_db}.rwm17c_long_${uuid0};
 DROP TABLE ice_rest_add_files.${case_db}.rwm17c_foreign_${uuid0};

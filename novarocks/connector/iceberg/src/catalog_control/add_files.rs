@@ -159,7 +159,7 @@ impl RegistrationPreparation<'_> {
             let coverage = original_field_id_coverage(footer.schema()).map_err(identity_error)?;
             if coverage == FileFieldIdCoverage::None {
                 return Err(unsupported_scan_carrier(
-                    "ADD FILES without Parquet field IDs requires an Iceberg catalog with atomic metadata version comparison and installation",
+                    "ADD FILES cannot verify the name mapping at commit for Parquet files without field IDs. Use Parquet files with embedded Iceberg field IDs matching the target table.",
                 ));
             }
             crate::schema_mapping::check_registration_ids(footer.schema(), source.last_column_id())
