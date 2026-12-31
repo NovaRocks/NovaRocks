@@ -284,8 +284,9 @@ fn mutation_scan_keeps_only_source_references_and_explicit_target_uses() {
     };
     table.name.span = SYNTHETIC;
     select.projection[0] = build::qualified_wildcard(vec![build::ident("t", false)]).unwrap();
+    // MERGE reuses the original target alias on an internal column.
     select.projection[1] = build::item(
-        build::column(build::ident("t", false), build::ident("_file", false)),
+        build::column(target.alias.clone(), build::ident("_file", false)),
         None,
     );
     let (_, _, mut factory) = analyze_with_write_assignments_and_sql_semantics(
