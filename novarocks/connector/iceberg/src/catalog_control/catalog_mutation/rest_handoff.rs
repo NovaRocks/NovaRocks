@@ -31,6 +31,40 @@ pub(super) fn ordinary(table: &CatalogTableName) -> Result<(), ConnectorError> {
     }
     Ok(())
 }
+// Resolve the parent before listing tables. With case matching enabled
+// a listing on a missing parent would obscure the schema diagnostic.
+pub(super) async fn require_namespace(
+    original: &Original,
+    table: &ConnectorTableIdentity,
+) -> Result<(), ConnectorError> {
+    let runtime = original.connector.runtime();
+    let binding = runtime
+        .resources()
+        .planning_binding()
+        .for_request(original.request.context.clone());
+    if !runtime
+        .novarocks_catalog()
+        .namespace_exists_for_read(CatalogNamespaceName::new(table.namespace.clone()), binding)
+        .await?
+    {
+        return Err(ConnectorError::from_domain(
+            ConnectorErrorKind::NotFound,
+            CatalogDdlFailure::SchemaNotFound(format!(
+                "Schema '{}' does not exist",
+                table.namespace
+            )),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn missing(table: &CatalogTableName) -> ConnectorError {
+    ConnectorError::from_domain(
+        ConnectorErrorKind::NotFound,
+        CatalogDdlFailure::RelationNotFound(format!("Table '{table}' does not exist")),
+    )
+}
+
 pub(super) async fn resolve(
     original: &Original,
     table: &ConnectorTableIdentity,
@@ -79,10 +113,7 @@ async fn prepare(
                 if *if_exists {
                     return Ok(None);
                 }
-                return Err(ConnectorError::from_domain(
-                    ConnectorErrorKind::NotFound,
-                    CatalogDdlFailure::RelationNotFound(format!("Table '{source}' does not exist")),
-                ));
+                return Err(missing(&source));
             }
             // A broken catalog entry is not a transferable Iceberg table.
             let loaded = catalog
@@ -94,23 +125,9 @@ async fn prepare(
         Operation::RegisterTable { table, .. } => (None, table),
         _ => unreachable!("REST rename or register"),
     };
+    require_namespace(original, target).await?;
     let destination = resolve(original, target).await?;
     ordinary(&destination)?;
-    if !catalog
-        .namespace_exists_for_read(
-            crate::catalog::CatalogNamespaceName::discovery(destination.namespace.clone()),
-            binding.clone(),
-        )
-        .await?
-    {
-        return Err(ConnectorError::from_domain(
-            ConnectorErrorKind::NotFound,
-            CatalogDdlFailure::SchemaNotFound(format!(
-                "Schema '{}' does not exist",
-                destination.namespace
-            )),
-        ));
-    }
     let rest = catalog.rest_view_endpoints().expect("REST handoff");
     if catalog
         .table_exists_for_read(destination.clone(), binding.clone())

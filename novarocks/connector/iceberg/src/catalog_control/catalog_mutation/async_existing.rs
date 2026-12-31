@@ -714,12 +714,12 @@ async fn drop_table(
             async {
                 ensure_owner(connector, &table.catalog_name)?;
                 request.context.check_active()?;
-                if matches!(request.operation, ConnectorCatalogMutationOperation::UnregisterTable{..}){
-                    let catalog=connector.runtime().novarocks_catalog();
-                    let binding=connector.runtime().resources().planning_binding().for_request(request.context.clone());
-                    if !catalog.namespace_exists_for_read(CatalogNamespaceName::new(table.namespace.clone()),binding).await? {
-                        return Err(ConnectorError::from_domain(ConnectorErrorKind::NotFound,novarocks_failure_types::connector_reason::CatalogDdlFailure::SchemaNotFound(format!("Schema '{}' does not exist",table.namespace))).into());
-                    }
+                let unregister = matches!(
+                    request.operation,
+                    ConnectorCatalogMutationOperation::UnregisterTable { .. }
+                );
+                if unregister {
+                    rest_handoff::require_namespace(original, table).await?;
                 }
                 // Managed names are exact. Ordinary REST names may need discovery.
                 let target = if is_rest(connector) && managed.is_none() {
@@ -727,10 +727,7 @@ async fn drop_table(
                 } else {
                     CatalogTableName::discovery(table.namespace.clone(), table.table.clone())
                 };
-                if matches!(
-                    request.operation,
-                    ConnectorCatalogMutationOperation::UnregisterTable { .. }
-                ) {
+                if unregister {
                     rest_handoff::ordinary(&target)?;
                 }
                 let canonical = target.canonical();
@@ -759,8 +756,8 @@ async fn drop_table(
                         if *policy == DropPolicy::NoOpIfMissing {
                             return Ok(None);
                         }
-                        if matches!(request.operation, ConnectorCatalogMutationOperation::UnregisterTable{..}){
-                         return Err(ConnectorError::from_domain(ConnectorErrorKind::NotFound,novarocks_failure_types::connector_reason::CatalogDdlFailure::RelationNotFound(format!("Table '{target}' does not exist"))).into());
+                        if unregister {
+                            return Err(rest_handoff::missing(&target).into());
                         }
                         return Err(not_found("Iceberg table does not exist").into());
                     }
