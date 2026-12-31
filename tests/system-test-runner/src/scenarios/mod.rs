@@ -36,6 +36,8 @@ mod hive_hms;
 mod hive_hms_failover;
 mod hive_hms_protocol;
 mod hive_parquet_scan;
+mod hive_partition_access;
+mod hive_scan_fixture;
 mod hive_storage_roles;
 mod iceberg_cache_affinity;
 mod iceberg_complex_defaults;
@@ -192,6 +194,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<hive_hms_failover::HiveHmsFailover>::default());
     scenarios.push(Box::<hive_hms_protocol::HiveHmsProtocol>::default());
     scenarios.push(Box::<hive_parquet_scan::HiveParquetScan>::default());
+    scenarios.push(Box::<hive_partition_access::HivePartitionAccess>::default());
     scenarios.push(Box::new(hive_storage_roles::HiveStorageRoles));
     scenarios.push(Box::<aws_storage::AwsStorageIdentity>::default());
     scenarios.push(Box::<glue_native_lifecycle::GlueNativeLifecycle>::default());

@@ -161,33 +161,45 @@ impl Plan {
         filter: &'a Constraint<Key>,
     ) -> BoxStream<'a, Result<Selected, Error>> {
         Box::pin(async_stream::try_stream! {
-            if filter.summary().is_none(){return;}
+            if filter.summary().is_none() {
+                return;
+            }
             stop.check()?;
-            let names=listing.client.partition_names(request,&self.schema,&self.table,None).await.map_err(service)?
-                .ok_or_else(||Error::new(Kind::NotFound,"Hive table disappeared while listing partitions"))?;
-            let mut names=names.into_iter();
-            let projected=table.columns.iter().filter(|c|matches!(c.ty, PhysicalType::Partition(_))).map(|c|c.ordinal).collect();
+            let names = listing.client
+                .partition_names(request, &self.schema, &self.table, None)
+                .await.map_err(service)?
+                .ok_or_else(|| Error::new(Kind::NotFound, "Hive table disappeared while listing partitions"))?;
+            let mut names = names.into_iter();
+            let projected = table.columns.iter()
+                .filter(|c| matches!(c.ty, PhysicalType::Partition(_)))
+                .map(|c| c.ordinal)
+                .collect();
             // HiveConfig and HiveSplitManager.partitionExponentially in Trino 484.
-            let mut size=10;
-            loop{
-                let mut batch=Vec::with_capacity(size);
-                for name in names.by_ref(){
+            let mut size = 10;
+            loop {
+                let mut batch = Vec::with_capacity(size);
+                for name in names.by_ref() {
                     stop.check()?;
-                    if self.matches(&name,table.id,filter)?{
+                    if self.matches(&name, table.id, filter)? {
                         batch.push(name);
-                        if batch.len()==size{break;}
+                        if batch.len() == size {
+                            break;
+                        }
                     }
                 }
-                if batch.is_empty(){break;}
+                if batch.is_empty() {
+                    break;
+                }
                 stop.check()?;
-                let mut details=listing.client.partitions_by_names(request,&self.schema,&self.table,&batch)
+                let mut details = listing.client
+                    .partitions_by_names(request, &self.schema, &self.table, &batch)
                     .await.map_err(service)?.ok_or_else(dropped)?;
                 for name in batch {
                     stop.check()?;
-                    let part=details.remove(&name).flatten().ok_or_else(dropped)?;
-                    yield self.select(name,part,&projected)?;
+                    let part = details.remove(&name).flatten().ok_or_else(dropped)?;
+                    yield self.select(name, part, &projected)?;
                 }
-                size=(size*2).min(100);
+                size = (size * 2).min(100);
             }
         })
     }

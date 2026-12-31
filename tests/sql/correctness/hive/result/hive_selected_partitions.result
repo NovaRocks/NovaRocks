@@ -1,0 +1,35 @@
+-- query 1
+-- types	date	bigint	bigint
+ds	user_id	amount
+2026-01-01	1	10
+2026-01-01	2	25
+
+-- query 2
+-- types	date	bigint
+ds	total
+2026-01-01	35
+
+-- query 3
+-- types	date
+ds
+2026-01-01
+2026-01-01
+
+-- query 4
+-- types	date	bigint	bigint
+ds	user_id	amount
+2026-01-01	1	100
+2026-01-01	2	250
+2026-01-01	3	50
+
+-- query 5
+-- types	date	bigint
+ds	total
+2026-01-01	400
+
+-- query 6
+-- types	date
+ds
+2026-01-01
+2026-01-01
+2026-01-01

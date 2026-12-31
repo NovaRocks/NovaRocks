@@ -171,6 +171,7 @@ impl LoopbackS3Fixture {
             authorized: Mutex::new(vec![config.access_key_id.clone()]),
             config,
             objects: Mutex::new(BTreeMap::new()),
+            remove_before_get: Mutex::new(None),
             requests: Mutex::new(Vec::new()),
             accepted_requests: AtomicU64::new(0),
             active_connections: AtomicUsize::new(0),
@@ -249,6 +250,18 @@ impl LoopbackS3Fixture {
         Ok(())
     }
 
+    /// Keep the object visible in LIST and simulate an external deletion
+    /// when a reader opens that exact key, without relying on a timing race.
+    pub fn remove_before_get_for_test(&self, bucket: &str, key: &str) -> Result<()> {
+        let id = object_id(bucket, key);
+        ensure!(
+            self.state.objects.lock().unwrap().contains_key(&id),
+            "missing object before scheduled deletion"
+        );
+        *self.state.remove_before_get.lock().unwrap() = Some(id);
+        Ok(())
+    }
+
     pub fn replace_object_for_test(&self, object: LoopbackS3Object) -> Result<()> {
         ensure!(
             !object.bucket.trim().is_empty() && !object.key.trim().is_empty(),
@@ -294,6 +307,7 @@ struct SharedState {
     authorized: Mutex<Vec<String>>,
     config: LoopbackS3Config,
     objects: Mutex<BTreeMap<String, StoredObject>>,
+    remove_before_get: Mutex<Option<String>>,
     requests: Mutex<Vec<LoopbackS3Request>>,
     accepted_requests: AtomicU64,
     active_connections: AtomicUsize,
@@ -867,11 +881,19 @@ fn get_response(
     key: &str,
     request: &ParsedRequest,
 ) -> Result<Response> {
-    let objects = state
+    let mut objects = state
         .objects
         .lock()
         .expect("loopback S3 fixture object lock poisoned");
-    let Some(object) = objects.get(&object_id(bucket, key)) else {
+    let id = object_id(bucket, key);
+    {
+        let mut remove = state.remove_before_get.lock().unwrap();
+        if remove.as_ref() == Some(&id) {
+            objects.remove(&id);
+            *remove = None;
+        }
+    }
+    let Some(object) = objects.get(&id) else {
         return Ok(empty_response(404));
     };
     let total_length = object.bytes.len();

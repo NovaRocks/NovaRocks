@@ -162,27 +162,32 @@ fn files(
     stop: FileCancellation,
 ) -> BoxStream<'static, Result<File, Error>> {
     Box::pin(async_stream::try_stream! {
-        let mut partitions=table.partitions.as_ref().map(|p|p.load(&listing,&request,&stop,&table,&filter));
+        let mut partitions = table.partitions.as_ref()
+            .map(|p| p.load(&listing, &request, &stop, &table, &filter));
         loop {
             stop.check()?;
-            let selected=if let Some(parts)=&mut partitions {
-                let Some(part)=parts.next().await else {break;};
+            let selected = if let Some(parts) = &mut partitions {
+                let Some(part) = parts.next().await else { break };
                 Some(part?)
-            }else{None};
-            let directory=match &selected{
-                Some(p)=>p.directory.as_str(),
-                None=>table.directory.as_deref().ok_or_else(invalid)?,
+            } else {
+                None
             };
-            let root=prefix(directory);
-            let mut entries=listing.storage.list(&request,directory,false,&stop).await?;
-            while let Some(entry)=entries.next().await{
+            let directory = match &selected {
+                Some(p) => p.directory.as_str(),
+                None => table.directory.as_deref().ok_or_else(invalid)?,
+            };
+            let root = prefix(directory);
+            let mut entries = listing.storage.list(&request, directory, false, &stop).await?;
+            while let Some(entry) = entries.next().await {
                 stop.check()?;
-                let (path,size,is_dir)=entry?.into_parts();
-                if !is_dir && size>0 && visible(&root,&path){
-                    yield File{path,size,start:0,partition:selected.clone()};
+                let (path, size, is_dir) = entry?.into_parts();
+                if !is_dir && size > 0 && visible(&root, &path) {
+                    yield File { path, size, start: 0, partition: selected.clone() };
                 }
             }
-            if partitions.is_none(){break;}
+            if partitions.is_none() {
+                break;
+            }
         }
     })
 }

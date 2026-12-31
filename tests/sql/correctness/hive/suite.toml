@@ -30,3 +30,6 @@ engine_scope = { engines = ["trino"], reason = "The reference also reads partiti
 
 [case_functions.hive_flat_orders]
 primary = "catalog.planning"
+
+[case_functions.hive_selected_partitions]
+primary = "catalog.planning"
