@@ -16,22 +16,27 @@
 -- under the License.
 
 -- Test Objective:
--- Predicates must NEVER move across the equality of a non-INNER join.
--- For a LEFT OUTER JOIN, propagating `l.lk = 10` to the right (nullable) side
--- as `r.rk = 10` would silently drop the null-extended rows that
--- LEFT JOIN preserves.
--- This golden locks in the plan for the LEFT OUTER form so any future change
--- that accidentally relaxes the join-kind guard will produce a diff.
+-- An ON predicate of an outer join must never filter the preserved input.
+-- `l.lk = 10` stays in the LEFT OUTER JOIN, so every left row is returned.
+-- The equality may still derive `r.rk = 10` for the right input, because the
+-- right rows it discards could not match any left row.
 DROP TABLE IF EXISTS ${case_db}.g7_outer_l;
 DROP TABLE IF EXISTS ${case_db}.g7_outer_r;
 CREATE TABLE ${case_db}.g7_outer_l (lk BIGINT, payload BIGINT);
 CREATE TABLE ${case_db}.g7_outer_r (rk BIGINT, payload BIGINT);
+INSERT INTO ${case_db}.g7_outer_l VALUES ROW(10, 1), ROW(20, 2), ROW(NULL, 3);
+INSERT INTO ${case_db}.g7_outer_r VALUES ROW(10, 1), ROW(20, 2), ROW(NULL, 3);
 -- @skip_result_check=true
 -- @result_contains=LEFT OUTER, eq: [l.lk = r.rk]
 -- @result_contains=other: l.lk = 10
--- @result_not_contains=r.rk = 10
+-- @result_contains=predicates: r.rk = 10
 -- @result_not_contains=predicates: l.lk = 10
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.lk, r.rk
 FROM ${case_db}.g7_outer_l l
 LEFT JOIN ${case_db}.g7_outer_r r ON l.lk = r.rk AND l.lk = 10;
+
+SELECT l.lk, r.rk
+FROM ${case_db}.g7_outer_l l
+LEFT JOIN ${case_db}.g7_outer_r r ON l.lk = r.rk AND l.lk = 10
+ORDER BY l.lk NULLS LAST;

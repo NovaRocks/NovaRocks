@@ -44,9 +44,10 @@ fn eligible(stage: &RestSendStage, read: bool, keyed: bool) -> bool {
 
 type Response = (RestSendStage, Option<ResponseBody>);
 
-pub(crate) enum RetryAuth<'a> {
+/// Discovery borrows a caller's budget but must never acquire its USER grant.
+pub(crate) enum RetryAuthorization<'a> {
     Bootstrap,
-    Catalog(Option<&'a ObjectSession>),
+    Operation(Option<&'a ObjectSession>),
 }
 
 impl RestAuthOwner {
@@ -62,7 +63,7 @@ impl RestAuthOwner {
             success,
             context,
             context,
-            RetryAuth::Catalog(object),
+            RetryAuthorization::Operation(object),
             None,
         )
         .await
@@ -74,7 +75,7 @@ impl RestAuthOwner {
         success: &[u16],
         context: &RequestContext,
         authorization: &RequestContext,
-        auth: RetryAuth<'_>,
+        scope: RetryAuthorization<'_>,
         lifetime: Option<Duration>,
     ) -> Result<Response, ConnectorError> {
         let read = matches!(request.method, Method::GET | Method::HEAD);
@@ -103,19 +104,19 @@ impl RestAuthOwner {
                     if retry != 0 {
                         let headers = wire.headers_mut();
                         headers.remove(reqwest::header::AUTHORIZATION);
-                        match auth {
-                            RetryAuth::Bootstrap => {
+                        match scope {
+                            RetryAuthorization::Bootstrap => {
                                 self.authorize_bootstrap(headers, authorization).await?
                             }
-                            RetryAuth::Catalog(Some(session)) => {
+                            RetryAuthorization::Operation(Some(session)) => {
                                 session.authorize(self, authorization, headers).await?
                             }
-                            RetryAuth::Catalog(None) => {
+                            RetryAuthorization::Operation(None) => {
                                 self.authorize_in(headers, authorization).await?
                             }
                         }
                     }
-                    Ok::<_, crate::rest_protocol::attempt::AttemptFailure>(())
+                    self.sign_request(&mut wire).await
                 };
                 bounded(authorization, context, async {
                     prepare.await.map_err(|failure| {
@@ -128,16 +129,13 @@ impl RestAuthOwner {
                     })
                 })
                 .await?;
-                if retry != 0 && !valid() {
-                    return Err(ConnectorError::new(
-                        ConnectorErrorKind::DeadlineExceeded,
-                        "REST replay window elapsed",
-                    ));
-                }
+                let replay = lifetime
+                    .filter(|_| retry != 0)
+                    .map(|window| (start, window));
                 // After the handoff the evidence phase, rather than caller
                 // cancellation, determines how long we can collect a result.
                 self.http()
-                    .execute_attempt(wire, success, context, authorization, &mut delay)
+                    .execute_attempt(wire, success, context, authorization, &mut delay, replay)
                     .await
             }
             .await;

@@ -2592,6 +2592,7 @@ mod deployment_tests {
             role,
             enabled: true,
             vended: false,
+            rest_signing: false,
             endpoint: Some(endpoint),
             region: Some("local-signing-region"),
             path_style_access: Some(true),

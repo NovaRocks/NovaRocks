@@ -4047,6 +4047,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "base64 0.22.1",
  "bytes",
  "h2",
  "hmac 0.12.1",
@@ -4749,6 +4750,7 @@ dependencies = [
  "async-trait",
  "aws-credential-types",
  "aws-sdk-glue",
+ "aws-sigv4",
  "base64 0.22.1",
  "bytes",
  "crc32fast",

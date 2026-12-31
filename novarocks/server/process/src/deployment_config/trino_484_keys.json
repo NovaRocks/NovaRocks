@@ -57,6 +57,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -1569,6 +1571,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -1610,6 +1614,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -1651,6 +1657,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -1692,6 +1700,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -1733,6 +1743,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -1774,6 +1786,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -1815,6 +1829,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -1856,6 +1872,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -1897,6 +1915,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -1938,6 +1958,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -1979,6 +2001,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -2020,6 +2044,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -2061,6 +2087,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -2090,7 +2118,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setApplicationId",
@@ -2119,7 +2149,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setAuthType",
@@ -2148,7 +2180,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setAwsAccessKey",
@@ -2177,7 +2211,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": true,
       "setter": "setAwsSecretKey",
@@ -2206,7 +2242,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setCannedAcl",
@@ -2235,7 +2273,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setChecksumAlgorithm",
@@ -2264,7 +2304,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setChunkedEncodingEnabled",
@@ -2293,7 +2335,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setConnectionMaxIdleTime",
@@ -2322,7 +2366,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setConnectionTtl",
@@ -2351,7 +2397,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setCrossRegionAccessEnabled",
@@ -2380,7 +2428,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setEndpoint",
@@ -2409,7 +2459,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": null,
@@ -2438,7 +2490,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setExpectContinueEnabled",
@@ -2467,7 +2521,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setExternalId",
@@ -2496,7 +2552,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setHttpProxy",
@@ -2525,7 +2583,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setNonProxyHosts",
@@ -2554,7 +2614,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": true,
       "setter": "setHttpProxyPassword",
@@ -2583,7 +2645,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setHttpProxyPreemptiveBasicProxyAuth",
@@ -2612,7 +2676,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setHttpProxySecure",
@@ -2641,7 +2707,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setHttpProxyUsername",
@@ -2670,7 +2738,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setIamRole",
@@ -2699,7 +2769,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setMaxConnections",
@@ -2728,7 +2800,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setMaxErrorRetries",
@@ -2757,7 +2831,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setPathStyleAccess",
@@ -2786,7 +2862,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setRegion",
@@ -2815,7 +2893,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setRequesterPays",
@@ -2844,7 +2924,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setRetryMode",
@@ -2873,7 +2955,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setRoleSessionName",
@@ -2902,7 +2986,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setSignerType",
@@ -2931,7 +3017,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setSocketConnectTimeout",
@@ -2960,7 +3048,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setSocketTimeout",
@@ -2989,7 +3079,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setSocketTimeout",
@@ -3018,7 +3110,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": true,
       "setter": "setSseCustomerKey",
@@ -3047,7 +3141,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setSseKmsKeyId",
@@ -3076,7 +3172,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setSseType",
@@ -3105,7 +3203,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setStorageClass",
@@ -3134,7 +3234,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setStreamingPartSize",
@@ -3163,7 +3265,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setStsEndpoint",
@@ -3192,7 +3296,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setStsRegion",
@@ -3221,7 +3327,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setTcpKeepAlive",
@@ -3250,7 +3358,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": null,
@@ -3279,7 +3389,9 @@
         "iceberg-rest-oauth2-s3-coordinator",
         "iceberg-rest-oauth2-s3-worker",
         "iceberg-rest-s3-coordinator",
-        "iceberg-rest-s3-worker"
+        "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
       ],
       "sensitive": false,
       "setter": "setEnabled",
@@ -3639,6 +3751,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -3755,6 +3869,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -3796,6 +3912,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -5162,6 +5280,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -5203,6 +5323,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -5244,6 +5366,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -5285,6 +5409,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -5326,6 +5452,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -5367,6 +5495,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -5408,6 +5538,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -5449,6 +5581,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -5490,6 +5624,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -5531,6 +5667,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -5572,6 +5710,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -5613,6 +5753,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -5654,6 +5796,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -5695,6 +5839,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -5736,6 +5882,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -5777,6 +5925,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -5818,6 +5968,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -5859,6 +6011,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -5900,6 +6054,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -5941,6 +6097,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -5982,6 +6140,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -6023,6 +6183,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -6064,6 +6226,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -6105,6 +6269,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -6146,6 +6312,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -6187,6 +6355,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -6228,6 +6398,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -6269,6 +6441,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -6310,6 +6484,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -6351,6 +6527,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -6392,6 +6570,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -6433,6 +6613,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -6474,6 +6656,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -6515,6 +6699,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -6556,6 +6742,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -6597,6 +6785,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -6638,6 +6828,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -6679,6 +6871,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -6720,6 +6914,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -6761,6 +6957,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -6802,6 +7000,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -6843,6 +7043,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -6884,6 +7086,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -6925,6 +7129,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -6966,6 +7172,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7007,6 +7215,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7048,6 +7258,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7089,6 +7301,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7130,6 +7344,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7171,6 +7387,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7212,6 +7430,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7253,6 +7473,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7294,6 +7516,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7335,6 +7559,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7376,6 +7602,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7417,6 +7645,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7458,6 +7688,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7499,6 +7731,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7540,6 +7774,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7581,6 +7817,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7622,6 +7860,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7663,6 +7903,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7704,6 +7946,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7745,6 +7989,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7786,6 +8032,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7827,6 +8075,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7868,6 +8118,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7909,6 +8161,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7950,6 +8204,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -7991,6 +8247,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -8032,6 +8290,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -8073,6 +8333,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -8114,6 +8376,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -8155,6 +8419,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -8196,6 +8462,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -8237,6 +8505,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -8278,6 +8548,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -8319,6 +8591,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -8360,6 +8634,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -8401,6 +8677,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -8442,6 +8720,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -8483,6 +8763,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -8524,6 +8806,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -8565,6 +8849,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -8606,6 +8892,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -8647,6 +8935,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -8688,6 +8978,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -8729,6 +9021,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -8770,6 +9064,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -8811,6 +9107,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -8852,6 +9150,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -8893,6 +9193,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -8934,6 +9236,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -8975,6 +9279,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9016,6 +9322,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9057,6 +9365,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9098,6 +9408,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9139,6 +9451,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9180,6 +9494,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9221,6 +9537,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9262,6 +9580,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9303,6 +9623,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9344,6 +9666,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9385,6 +9709,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9426,6 +9752,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9467,6 +9795,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9508,6 +9838,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9549,6 +9881,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9590,6 +9924,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9631,6 +9967,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9672,6 +10010,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9755,6 +10095,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9788,6 +10130,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9821,6 +10165,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9854,6 +10200,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9887,6 +10235,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9920,6 +10270,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9953,6 +10305,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -9986,14 +10340,16 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
       "setter": "setMaxRetries",
       "source": "https://github.com/trinodb/trino/blob/e2d50bb733e193607c44be84ad80ce2430ba1d01/plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/catalog/rest/IcebergRestCatalogConfig.java#L217",
       "spelling": "iceberg.rest-catalog.max-retries",
-      "trino_default": null,
-      "trino_default_source": null
+      "trino_default": "5",
+      "trino_default_source": "https://github.com/trinodb/trino/blob/e2d50bb733e193607c44be84ad80ce2430ba1d01/plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/catalog/rest/IcebergRestCatalogConfig.java#L72"
     },
     {
       "binding_class": "io.trino.plugin.iceberg.catalog.rest.IcebergRestCatalogConfig",
@@ -10019,6 +10375,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -10052,6 +10410,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -10085,6 +10445,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -10118,6 +10480,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -10151,6 +10515,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -10184,14 +10550,16 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
       "setter": "setServerAssignedTableLocationEnabled",
       "source": "https://github.com/trinodb/trino/blob/e2d50bb733e193607c44be84ad80ce2430ba1d01/plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/catalog/rest/IcebergRestCatalogConfig.java#L271",
       "spelling": "iceberg.rest-catalog.server-assigned-table-location-enabled",
-      "trino_default": null,
-      "trino_default_source": null
+      "trino_default": "false",
+      "trino_default_source": "https://github.com/trinodb/trino/blob/e2d50bb733e193607c44be84ad80ce2430ba1d01/plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/catalog/rest/IcebergRestCatalogConfig.java#L76"
     },
     {
       "binding_class": "io.trino.plugin.iceberg.catalog.rest.IcebergRestCatalogConfig",
@@ -10217,6 +10585,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -10250,6 +10620,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -10283,6 +10655,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -10316,6 +10690,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -10349,6 +10725,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -10382,6 +10760,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -10415,6 +10795,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -10448,6 +10830,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -10481,6 +10865,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -10489,6 +10875,31 @@
       "spelling": "iceberg.rest-catalog.warehouse",
       "trino_default": null,
       "trino_default_source": null
+    },
+    {
+      "binding_class": "io.trino.plugin.iceberg.catalog.rest.IcebergRestCatalogSigV4Config",
+      "binding_source": "https://github.com/trinodb/trino/blob/e2d50bb733e193607c44be84ad80ce2430ba1d01/plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/catalog/rest/SigV4SecurityModule.java#L27",
+      "canonical": "iceberg.rest-catalog.signing-name",
+      "deprecated": false,
+      "description": "AWS SigV4 signing service name",
+      "domain": "catalog",
+      "guice_key": "Key[type=io.trino.plugin.iceberg.catalog.rest.IcebergRestCatalogSigV4Config, annotation=[none]]",
+      "kind": "canonical",
+      "legacy_setter": null,
+      "other_binding_sources": [
+        "https://github.com/trinodb/trino/blob/e2d50bb733e193607c44be84ad80ce2430ba1d01/plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/catalog/rest/IcebergRestCatalogModule.java#L43"
+      ],
+      "prefix": "",
+      "profiles": [
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker"
+      ],
+      "sensitive": false,
+      "setter": "setSigningName",
+      "source": "https://github.com/trinodb/trino/blob/e2d50bb733e193607c44be84ad80ce2430ba1d01/plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/catalog/rest/IcebergRestCatalogSigV4Config.java#L33",
+      "spelling": "iceberg.rest-catalog.signing-name",
+      "trino_default": "execute-api",
+      "trino_default_source": "https://github.com/trinodb/trino/blob/e2d50bb733e193607c44be84ad80ce2430ba1d01/plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/catalog/rest/IcebergRestCatalogSigV4Config.java#L23"
     },
     {
       "binding_class": "io.trino.plugin.iceberg.catalog.rest.OAuth2SecurityConfig",
@@ -10684,6 +11095,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -10725,6 +11138,8 @@
         "iceberg-rest-oauth2-worker",
         "iceberg-rest-s3-coordinator",
         "iceberg-rest-s3-worker",
+        "iceberg-rest-sigv4-s3-coordinator",
+        "iceberg-rest-sigv4-s3-worker",
         "iceberg-rest-worker"
       ],
       "sensitive": false,
@@ -52454,6 +52869,28 @@
       "selectors": {
         "fs.s3.enabled": "true",
         "iceberg.catalog.type": "rest"
+      }
+    },
+    {
+      "complete": true,
+      "domain": "catalog",
+      "id": "iceberg-rest-sigv4-s3-coordinator",
+      "role": "coordinator",
+      "selectors": {
+        "fs.s3.enabled": "true",
+        "iceberg.catalog.type": "rest",
+        "iceberg.rest-catalog.security": "SIGV4"
+      }
+    },
+    {
+      "complete": true,
+      "domain": "catalog",
+      "id": "iceberg-rest-sigv4-s3-worker",
+      "role": "worker",
+      "selectors": {
+        "fs.s3.enabled": "true",
+        "iceberg.catalog.type": "rest",
+        "iceberg.rest-catalog.security": "SIGV4"
       }
     },
     {

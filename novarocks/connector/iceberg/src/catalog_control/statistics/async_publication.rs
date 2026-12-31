@@ -290,10 +290,7 @@ impl StatisticsPublicationSource {
                     .operation
                     .cleanup_in(crate::commit::model::CleanupScope::EntireOperation, current)
                     .await;
-                uncommitted_disposed = matches!(
-                    &cleanup,
-                    crate::commit::model::IcebergCleanupReport::Complete { .. }
-                );
+                uncommitted_disposed = cleanup.locally_settled();
                 let finalization = match previous {
                     ExternalMutationFinalization::Complete => cleanup.finalization(),
                     failed => failed.clone(),

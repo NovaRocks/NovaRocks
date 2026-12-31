@@ -173,6 +173,7 @@ impl ConnectorCatalogMutation for IcebergMetadata {
         validate_request(self, request)?;
         use ConnectorCatalogMutationOperation as Operation;
         match &request.operation {
+            Operation::UnregisterTable { .. } if is_rest(self) => {}
             Operation::RenameTable { .. }
             | Operation::RegisterTable { .. }
             | Operation::UnregisterTable { .. }

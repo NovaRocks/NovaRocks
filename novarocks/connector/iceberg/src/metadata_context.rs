@@ -1720,7 +1720,10 @@ impl IcebergMetadataContext {
         let user = catalog.renewal_user(request)?;
         // The same original reader is needed for a synchronous refresh and
         // for a new async attempt. Only the coordinator can retain this grant.
-        let credentials = if user.is_some() && catalog.owner().has_deployed_oauth() {
+        let credentials = if user.is_some()
+            && catalog.owner().has_deployed_oauth()
+            && !catalog.owner().is_signed()
+        {
             request
                 .and_then(ConnectorRequestContext::catalog_credentials)
                 .cloned()

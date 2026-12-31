@@ -266,7 +266,9 @@ impl SourceFixture {
         check: impl FnOnce(ReadCatalog, Arc<crate::bindings::QueryTableBindingStore>) -> F,
     ) {
         use crate::bindings::QueryTableBindingStore;
-        use novarocks_scalar_types::StatementStartUtc;
+        use novarocks_scalar_types::{
+            StatementStartUtc, StatementTimeEnvironment, TemporalLocale, TimeZoneKey,
+        };
         let (_control, _root, capacity, _handle) =
             novarocks_query::internal_result_cpu::admitted_internal_fixture();
         let bindings = Arc::new(QueryTableBindingStore::try_new().unwrap());
@@ -289,11 +291,15 @@ impl SourceFixture {
             capacity.clone(),
         )
         .unwrap();
-        let start = StatementStartUtc::try_new(
-            i64::try_from(start.as_secs()).unwrap(),
-            start.subsec_nanos(),
-        )
-        .unwrap();
+        let time = StatementTimeEnvironment {
+            start: StatementStartUtc::try_new(
+                i64::try_from(start.as_secs()).unwrap(),
+                start.subsec_nanos(),
+            )
+            .unwrap(),
+            zone: TimeZoneKey::UTC,
+            locale: TemporalLocale::English,
+        };
         let (constants, functions) =
             novarocks_query::preparation::required_constant_eval::test_constant_functions(&[
                 &crate::test_functions::Value,
@@ -307,7 +313,7 @@ impl SourceFixture {
             ReadCatalog {
                 access,
                 views,
-                start,
+                time,
                 index,
                 constants,
                 control: self.control_host(),
@@ -2865,7 +2871,7 @@ pub(crate) struct ReadCatalog {
         novarocks_query::preparation::CompilationAccess<crate::bindings::QueryTableBindingStore>,
     views:
         Result<novarocks_query::view::LocalViewSnapshot, novarocks_sql::compiler::SqlCompileError>,
-    start: novarocks_scalar_types::StatementStartUtc,
+    time: novarocks_scalar_types::StatementTimeEnvironment,
     index: crate::rewrite_index::RewriteIndex,
     constants: novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter,
     control: Arc<novarocks_catalog::ConnectorControlHost>,
@@ -2894,7 +2900,7 @@ impl ReadCatalog {
             required_constants: &self.constants,
             materialized_views: &self.index,
             planning: None,
-            statement_start: Some(self.start),
+            statement_time: Some(self.time),
         }
     }
 }

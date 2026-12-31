@@ -1014,6 +1014,8 @@ Iceberg REST catalog integration and request behavior
 **System primary**
 
 - `system-scenario:auth-g1/connector-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
+- `system-scenario:connector/rest-sigv4` · [definition](../system-test-runner/src/scenarios/rest_sigv4.rs)
+- `system-scenario:connector/rest-sigv4-vended` · [definition](../system-test-runner/src/scenarios/rest_sigv4_vended.rs)
 - `system-scenario:connector/rest-table-handoff` · [definition](../system-test-runner/src/scenarios/rest_handoff.rs)
 - `system-scenario:connector/role-local-rest-identity` · [definition](../system-test-runner/src/scenarios/role_local_rest_identity.rs)
 - `system-scenario:connector/vended-credential-late-close` · [definition](../system-test-runner/src/scenarios/connector.rs)

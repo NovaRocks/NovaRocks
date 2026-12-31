@@ -115,7 +115,7 @@ impl Scenario for Roundtrip {
             cx,
             &mut conn,
             "SELECT k1,v2 FROM choices ORDER BY k1",
-            &[(1, 36), (2, 30), (3, 36), (4, 36), (5, 36)],
+            &[(1, 36), (2, 30), (3, 36), (4, 36), (5, 30)],
             "read reopened selections",
         )?;
         for (name, freshness) in [
@@ -329,12 +329,27 @@ impl Lake<'_> {
         for name in ["dev", "saved"] {
             ensure!(base["refs"][name]["snapshot-id"] == first);
         }
+        // A definition may only name a fixed past time, so this input keeps the
+        // snapshot that was current when the table was filled.
+        let filled = base["snapshots"]
+            .as_array()
+            .context("no snapshots")?
+            .iter()
+            .find(|snapshot| snapshot["snapshot-id"] == first)
+            .and_then(|snapshot| snapshot["timestamp-ms"].as_i64())
+            .context("the first snapshot has no commit time")?;
+        let filled = mv_text_lines(&conn.execute(format!(
+            "SELECT CAST(from_unixtime({filled} / 1e3, 'UTC') AS varchar)"
+        ))?)?;
+        let [(filled,)] = filled.as_slice() else {
+            anyhow::bail!("one commit time: {filled:?}");
+        };
         let body = [
             "".into(),
             format!("FOR VERSION AS OF {first}"),
             "FOR VERSION AS OF 'dev'".into(),
             "FOR VERSION AS OF 'saved'".into(),
-            "FOR TIMESTAMP AS OF '2999-12-31 00:00:00'".into(),
+            format!("FOR TIMESTAMP AS OF TIMESTAMP '{filled}'"),
         ]
         .iter()
         .enumerate()
@@ -379,7 +394,7 @@ impl Lake<'_> {
                 doc["refs"]["dev"]["snapshot-id"] == branch
                     && doc["refs"]["saved"]["snapshot-id"] == tag
             );
-            let inputs = [main, first, branch, tag, main];
+            let inputs = [main, first, branch, tag, first];
             let sources = inputs
                 .into_iter()
                 .zip([Some("main"), None, Some("dev"), None, None])

@@ -38,6 +38,11 @@ pub enum IcebergCleanupReport {
     Complete {
         deleted: usize,
     },
+    /// Local I/O has exited. Only the service can reclaim these candidates.
+    /// The service's policy and the objects' subsequent existence are unknown.
+    TableBucketRetained {
+        objects: Vec<ObjectIdentity>,
+    },
     Partial {
         deleted: usize,
         remaining: Vec<RemainingArtifact>,
@@ -51,6 +56,13 @@ pub enum IcebergCleanupReport {
 }
 
 impl IcebergCleanupReport {
+    pub(crate) fn locally_settled(&self) -> bool {
+        matches!(
+            self,
+            Self::Complete { .. } | Self::TableBucketRetained { .. }
+        )
+    }
+
     /// Cleanup-only diagnostic projection. A KnownCommitted caller must keep
     /// this separate from necessary business finalization; exact remaining
     /// identities stay in this report on the original publication journal.
@@ -61,7 +73,9 @@ impl IcebergCleanupReport {
             ConnectorMutationFailureKind, ExternalMutationFinalization,
         };
         match self {
-            Self::Complete { .. } => ExternalMutationFinalization::Complete,
+            Self::Complete { .. } | Self::TableBucketRetained { .. } => {
+                ExternalMutationFinalization::Complete
+            }
             Self::Partial { deleted, remaining } => {
                 ExternalMutationFinalization::Failed(ConnectorMutationFailure::new(
                     ConnectorMutationFailureKind::Unavailable,

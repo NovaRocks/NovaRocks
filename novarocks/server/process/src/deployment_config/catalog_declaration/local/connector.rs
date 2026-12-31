@@ -51,7 +51,7 @@ impl IcebergRoleInputs {
                     value: input.value,
                     private_ranges: self.private_ranges(REST_HTTP_HEADERS),
                 });
-        let authentication = if self.oauth2 {
+        let authentication = if self.uses_oauth2() {
             IcebergRestDeploymentAuthentication::OAuth2(IcebergOAuth2DeploymentInput {
                 credential: self.value("iceberg.rest-catalog.oauth2.credential"),
                 token: self.value("iceberg.rest-catalog.oauth2.token"),
@@ -77,9 +77,13 @@ impl IcebergRoleInputs {
             authentication,
         })
         .map_err(|error| self.connector_error(error.property_key(), error))?;
+        prepared
+            .access
+            .configure_client(self.security, |key| self.value(key))
+            .map_err(|(key, reason)| self.connector_error(key, reason))?;
         self.apply_settings(&mut prepared.catalog)?;
         prepared
-            .configure_client(|key| self.value(key))
+            .configure_names_and_timeouts(|key| self.value(key))
             .map_err(|(key, reason)| self.connector_error(key, reason))?;
         Ok(Some(prepared))
     }

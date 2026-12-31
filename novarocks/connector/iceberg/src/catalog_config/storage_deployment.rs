@@ -31,6 +31,7 @@ pub struct IcebergS3DeploymentInput<'a> {
     pub role: ClusterRole,
     pub enabled: bool,
     pub vended: bool,
+    pub rest_signing: bool,
     pub endpoint: Option<&'a str>,
     pub region: Option<&'a str>,
     pub protocol: Option<&'a str>,
@@ -293,8 +294,11 @@ pub fn prepare_s3_deployment(
     {
         return Err(Error::new(key, "conflicts with the S3 authentication mode"));
     }
+    // The REST signer consumes the AWS pair and optional role independently.
+    // Neither is an object-store identity when the catalog vends file grants.
+    let signing_only = input.rest_signing && input.vended;
     if auth != "DEFAULT"
-        && (input.vended
+        && ((input.vended && (!input.rest_signing || auth != "IAM_ROLE"))
             || input.credential_source.is_some()
             || protocol == ObjectStoreProtocol::Oss)
     {
@@ -304,7 +308,12 @@ pub fn prepare_s3_deployment(
         ));
     }
 
-    let authority = match (input.vended, input.credential_source, first_static) {
+    let file_static = if signing_only {
+        input.session_token.map(|_| TOKEN)
+    } else {
+        first_static
+    };
+    let authority = match (input.vended, input.credential_source, file_static) {
         (true, Some(_), _) | (true, None, Some(_)) => {
             return Err(Error::new(
                 VENDING,

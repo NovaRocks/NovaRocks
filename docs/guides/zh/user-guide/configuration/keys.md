@@ -73,6 +73,7 @@
 | [`iceberg.rest-catalog.server-assigned-table-location-enabled`](connector-keys.md#icebergrest-catalogserver-assigned-table-location-enabled) | coordinator | supported |
 | [`iceberg.rest-catalog.session`](connector-keys.md#icebergrest-catalogsession) | coordinator, worker | supported |
 | [`iceberg.rest-catalog.session-timeout`](connector-keys.md#icebergrest-catalogsession-timeout) | coordinator, worker | supported |
+| [`iceberg.rest-catalog.signing-name`](connector-keys.md#icebergrest-catalogsigning-name) | coordinator, worker | supported |
 | [`iceberg.rest-catalog.socket-timeout`](connector-keys.md#icebergrest-catalogsocket-timeout) | coordinator, worker | supported |
 | [`iceberg.rest-catalog.uri`](connector-keys.md#icebergrest-cataloguri) | coordinator, worker | required |
 | [`iceberg.rest-catalog.vended-credentials-enabled`](connector-keys.md#icebergrest-catalogvended-credentials-enabled) | coordinator, worker | supported |

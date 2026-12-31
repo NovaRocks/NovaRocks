@@ -361,6 +361,11 @@ impl StatementStatisticsAction {
                 input.execution.test_statement_nomination(),
             )
             .map_err(service_error)?;
+        let context = novarocks_query::preparation::request::context_for_planning_pin(
+            &input.planning,
+            context,
+        )
+        .map_err(service_error)?;
         let capacity = self.io.root_capacity().map_err(scope_failure)?;
         let execution = input
             .execution

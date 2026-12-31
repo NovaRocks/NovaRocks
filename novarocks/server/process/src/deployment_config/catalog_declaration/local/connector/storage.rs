@@ -33,6 +33,7 @@ impl IcebergRoleInputs {
             role: self.role,
             enabled: self.s3_enabled,
             vended: self.vended,
+            rest_signing: self.security == super::super::RestSecurity::SigV4,
             endpoint: self.value("s3.endpoint"),
             region: self.value("s3.region"),
             protocol: self.value("s3.storage-protocol"),
@@ -65,6 +66,49 @@ mod tests {
     use crate::deployment_config::{
         CatalogFiles, DeclarationRegistry, prepare_iceberg_catalog_definition,
     };
+
+    #[test]
+    fn signed_vending_keeps_the_catalog_key_out_of_both_file_clients() {
+        let root = tempfile::tempdir().unwrap();
+        let properties = root.path().join("lake.properties");
+        fs::write(
+            &properties,
+            concat!(
+                "connector.name=iceberg\n",
+                "iceberg.catalog.type=REST\n",
+                "iceberg.rest-catalog.uri=https://rest.example\n",
+                "iceberg.rest-catalog.security=SIGV4\n",
+                "iceberg.rest-catalog.signing-name=glue\n",
+                "iceberg.rest-catalog.vended-credentials-enabled=true\n",
+                "fs.s3.enabled=true\ns3.region=us-east-1\n",
+                "s3.aws-access-key=catalog-key\ns3.aws-secret-key=catalog-secret\n",
+            ),
+        )
+        .unwrap();
+        let registry = DeclarationRegistry::trino_484().unwrap();
+        let declaration = prepare_iceberg_catalog_definition(
+            registry,
+            CatalogName::try_from_canonical("lake").unwrap(),
+            &CatalogFiles::Trino {
+                properties,
+                extension: None,
+            },
+        )
+        .unwrap();
+        for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
+            let local = declaration
+                .resolve_role_inputs(registry, role, None, |_| unreachable!())
+                .unwrap();
+            let rest = local.prepare_rest().unwrap().unwrap();
+            assert!(rest.access.vended_credentials_enabled());
+            let storage = local.prepare_storage().unwrap().unwrap();
+            assert!(matches!(
+                storage.authority(),
+                IcebergS3DeploymentAuthority::Vended
+            ));
+            assert_eq!(storage.region(), Some("us-east-1"));
+        }
+    }
 
     #[test]
     fn passes_the_frozen_scopes_to_each_local_connector() {

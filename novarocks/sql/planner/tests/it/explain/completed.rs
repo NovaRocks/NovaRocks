@@ -759,9 +759,14 @@ fn estimates_say_which_values_rest_on_a_missing_row_count() {
             "SELECT t.x FROM t JOIN TABLE(sequence(1, 10)) AS u(y) ON t.x = u.y",
             ("join", "{rows: ? (?), cpu: ?, memory: 840B, network: 0B}"),
         ),
-        // An outer join keeps its written build side.
+        // An outer join can also build its small preserved side.
         (
             "SELECT t.x FROM TABLE(sequence(1, 10)) AS u(y) LEFT JOIN t ON t.x = u.y",
+            ("join", "{rows: ? (?), cpu: ?, memory: 280B, network: 0B}"),
+        ),
+        // Neither input of this join has a known size.
+        (
+            "SELECT t.x FROM t JOIN t AS s ON t.x = s.x",
             ("join", "{rows: ? (?), cpu: ?, memory: ?, network: 0B}"),
         ),
     ] {

@@ -75,7 +75,7 @@ RESET SESSION lake.collect_extended_statistics_on_write;
 
 [对象存储](../storage/README.md)的端点、地域和访问权限需要按角色配置。找不到 Catalog 时，先检查文件名、启用状态和预检输出。找不到匹配的计算节点时，再对照各角色的文件及重启记录。能列库但读文件失败时，检查 BE 到存储的路径和权限。见[完整接入与错误对照](../getting-started/first-iceberg-table.md)。
 
-使用 [S3 身份配置](../storage/properties.md#s3auth-type) 时，FE 和 BE 均从本机解析文件凭据。REST 目录的 OAuth2 令牌仅用于目录访问。启用目录下发的文件凭据后，各角色仍在本机确定 S3 端点、区域和寻址方式。HMS 保留只读限制。
+使用 [S3 身份配置](../storage/properties.md#s3auth-type) 时，FE 和 BE 均从本机解析文件凭据。REST 目录的 OAuth2 令牌仅用于目录访问。选择 [SigV4](../connectors/iceberg/catalog.md#使用-sigv4-访问-glue-rest) 时各角色独立解析 AWS 身份。签名服务和区域由本机目录配置决定。`SIGV4` 可与 `iceberg.rest-catalog.vended-credentials-enabled=true` 同用。此时即使本机 AWS 身份具有对象权限，也不能代替原表的文件凭据。启用目录下发的文件凭据后，各角色仍在本机确定 S3 端点、区域和寻址方式。HMS 保留只读限制。
 
 ## 开发动态目录
 

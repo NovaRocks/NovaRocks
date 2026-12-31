@@ -623,6 +623,19 @@ impl Storage for IcebergFsStorage {
     }
 
     async fn delete(&self, path: &str) -> Result<()> {
+        // An SDK writer may request deletion of an empty output on close.
+        if self
+            .creation
+            .as_ref()
+            .map(|c| &c.journal)
+            .or(self.staged_paths.as_ref())
+            .is_some_and(|journal| journal.table_bucket())
+        {
+            return Err(Error::new(
+                ErrorKind::FeatureUnsupported,
+                "S3 Tables does not support client object deletion",
+            ));
+        }
         #[cfg(test)]
         note_test_storage_request("delete", path);
         if let Some(creation) = &self.creation {

@@ -196,6 +196,9 @@ pub struct IcebergRestDeploymentAccess {
     allowed_credential_origins: IcebergRestCredentialOrigins,
     vended_credentials_enabled: bool,
     oauth2: Option<IcebergOAuth2Deployment>,
+    pub(crate) signing: Option<std::sync::Arc<super::RestSigning>>,
+    pub(crate) max_retries: u32,
+    pub(crate) server_location: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -206,10 +209,8 @@ pub(crate) struct RestClientSettings {
     pub mappings: usize,
     pub cache_lists: bool,
     pub list_weight: usize,
-    pub assigned: bool,
     pub connection: Option<std::time::Duration>,
     pub socket: Option<std::time::Duration>,
-    pub max_retries: u32,
 }
 impl Default for RestClientSettings {
     fn default() -> Self {
@@ -220,15 +221,13 @@ impl Default for RestClientSettings {
             mappings: 10_000,
             cache_lists: true,
             list_weight: 10_000,
-            assigned: false,
             connection: None,
             socket: None,
-            max_retries: 5,
         }
     }
 }
 impl PreparedIcebergRestDeployment {
-    pub fn configure_client<'a>(
+    pub fn configure_names_and_timeouts<'a>(
         &mut self,
         value: impl Fn(&'static str) -> Option<&'a str>,
     ) -> Result<(), (&'static str, &'static str)> {
@@ -271,10 +270,8 @@ impl PreparedIcebergRestDeployment {
             mappings: count(REST_CACHE_MAX, defaults.mappings as i32)? as usize,
             cache_lists: flag(REST_LIST_CACHE, defaults.cache_lists)?,
             list_weight: count(REST_LIST_MAX, defaults.list_weight as i32)? as usize,
-            assigned: flag(REST_ASSIGNED, defaults.assigned)?,
             connection: duration(REST_CONNECT)?,
             socket: duration(REST_SOCKET)?,
-            max_retries: count(REST_RETRIES, defaults.max_retries as i32)? as u32,
         };
         Ok(())
     }
@@ -515,6 +512,9 @@ pub fn prepare_role_rest_deployment_configuration(
             allowed_credential_origins: input.allowed_credential_origins,
             vended_credentials_enabled: input.vended_credentials_enabled,
             oauth2,
+            signing: None,
+            max_retries: 5,
+            server_location: false,
         },
     })
 }
@@ -674,34 +674,87 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn rest_signing_uses_catalog_inputs_without_projecting_private_material() {
+        use crate::catalog_config::declarations::{
+            REST_MAX_RETRIES, REST_SERVER_LOCATION, RestSecurity,
+        };
+        let mut deployment =
+            prepare_role_rest_deployment_configuration(input(ClusterRole::Coordinator)).unwrap();
+        let access = &mut deployment.access;
+        assert!(
+            access
+                .configure_client(RestSecurity::SigV4, |_| None)
+                .is_err()
+        );
+        access
+            .configure_client(RestSecurity::SigV4, |key| match key {
+                "s3.region" => Some("us-east-1"),
+                "s3.aws-access-key" => Some("rest-catalog-id"),
+                "s3.aws-secret-key" => Some("rest-secret-canary"),
+                _ => None,
+            })
+            .unwrap();
+        let signing = access.signing.as_ref().unwrap();
+        assert_eq!(signing.name, "execute-api");
+        assert_eq!(signing.region, "us-east-1");
+        let credentials = signing.identity().await.credentials().await.unwrap();
+        assert_eq!(credentials.access_key_id(), "rest-catalog-id");
+        assert_eq!(access.max_retries, 5);
+        assert!(!access.server_location);
+        let rendered = format!("{deployment:?}");
+        assert!(!rendered.contains("rest-secret-canary"));
+        assert!(!rendered.contains("rest-catalog-id"));
+        let mut access =
+            prepare_role_rest_deployment_configuration(input(ClusterRole::Coordinator))
+                .unwrap()
+                .access;
+        for invalid in ["0", "-1", "2147483648", "1.5"] {
+            assert!(
+                access
+                    .configure_client(RestSecurity::None, |key| (key == REST_MAX_RETRIES)
+                        .then_some(invalid))
+                    .is_err()
+            );
+        }
+        access
+            .configure_client(RestSecurity::None, |key| match key {
+                REST_MAX_RETRIES => Some("1"),
+                REST_SERVER_LOCATION => Some("true"),
+                _ => None,
+            })
+            .unwrap();
+        assert!(access.signing.is_none());
+        assert_eq!(access.max_retries, 1);
+        assert!(access.server_location);
+    }
+
     #[test]
     fn rest_client_applies_the_declared_limits_and_rejects_invalid_values() {
         use crate::catalog_config::declarations::*;
         let mut prepared =
             prepare_role_rest_deployment_configuration(input(ClusterRole::Coordinator)).unwrap();
         prepared
-            .configure_client(|key| match key {
-                REST_NESTED | REST_MATCH | REST_ASSIGNED => Some("true"),
+            .configure_names_and_timeouts(|key| match key {
+                REST_NESTED | REST_MATCH => Some("true"),
                 REST_CACHE_TTL | REST_SOCKET => Some("0ms"),
                 REST_LIST_CACHE => Some("false"),
                 REST_CONNECT => Some("1500ms"),
-                REST_RETRIES => Some("1"),
                 _ => None,
             })
             .unwrap();
         let client = prepared.access.client;
-        assert!(client.insensitive && client.nested && client.assigned && !client.cache_lists);
-        assert_eq!(client.max_retries, 1);
+        assert!(client.insensitive && client.nested && !client.cache_lists);
         assert!(client.ttl.is_zero());
         assert_eq!(client.socket, Some(std::time::Duration::ZERO));
         assert_eq!(
             client.connection,
             Some(std::time::Duration::from_millis(1500))
         );
-        for key in [REST_CACHE_MAX, REST_LIST_MAX, REST_RETRIES] {
+        for key in [REST_CACHE_MAX, REST_LIST_MAX] {
             assert_eq!(
                 prepared
-                    .configure_client(|k| (k == key).then_some("0"))
+                    .configure_names_and_timeouts(|k| (k == key).then_some("0"))
                     .unwrap_err()
                     .0,
                 key
