@@ -739,7 +739,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   `operators/row_gather.rs` 按物理列组页，与 Join 共用取列。见 [ADR-0420](docs/adr/ADR-0420-merge-stable-segments-and-gather-ordered-pages.md)。
   全局有序由各路先排，`operators/local_ordered_merge.rs` 在 Task 内按键合成一条流，再由有序 Exchange 跨 Task 归并。
   分发与归并由 SQL 的 `contract_lowering.rs::lower_global_sort` 写进计划，会话属性 `distributed_sort` 和 `use_partial_topn`
-  分别控制全排和取前若干行，见 [ADR-0472](docs/adr/ADR-0472-merge-ordered-lanes-inside-each-task.md)。
+  分别控制全排和取前若干行，见 [ADR-0475](docs/adr/ADR-0475-merge-ordered-lanes-inside-each-task.md)。
 
 - `novarocks/execution/kernel/src/exec/chunk/{mod.rs,chunk_impl.rs}`
   `Chunk`（Arrow `RecordBatch` 包装）及 slot metadata mapping。

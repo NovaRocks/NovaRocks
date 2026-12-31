@@ -8327,7 +8327,7 @@ impl<'a> ContractLoweringVisitor<'a> {
     /// merges the instances. A relation that already stands in one ordered
     /// stream is only completed, never spread again.
     ///
-    // Design: ADR-0472 (docs/adr/ADR-0472-merge-ordered-lanes-inside-each-task.md)
+    // Design: ADR-0475 (docs/adr/ADR-0475-merge-ordered-lanes-inside-each-task.md)
     fn lower_global_sort(
         &mut self,
         plan: &PhysicalPlanNode,

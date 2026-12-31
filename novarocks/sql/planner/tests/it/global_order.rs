@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 //! Where the plan creates one global order, and which node merges it.
-// Design: ADR-0472 (docs/adr/ADR-0472-merge-ordered-lanes-inside-each-task.md)
+// Design: ADR-0475 (docs/adr/ADR-0475-merge-ordered-lanes-inside-each-task.md)
 use arrow::datatypes::{DataType, Field};
 use novarocks_physical_plan::{
     Fragment, LimitPhase, LocalExchange, NodeId, NodeKind, PhysicalPlan, SortMode, TopNPhase,

@@ -1,5 +1,5 @@
 ---
-id: ADR-0472
+id: ADR-0475
 title: "Merge ordered lanes inside each task before any ordered exchange"
 domain: [sql-compiler, pipeline-execution]
 status: active

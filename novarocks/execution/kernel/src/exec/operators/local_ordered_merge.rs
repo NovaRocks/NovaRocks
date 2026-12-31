@@ -443,7 +443,7 @@ fn resume() -> StepResult {
     StepResult::new(None, NextStep::Runnable, 0)
 }
 
-// Design: ADR-0472 (docs/adr/ADR-0472-merge-ordered-lanes-inside-each-task.md)
+// Design: ADR-0475 (docs/adr/ADR-0475-merge-ordered-lanes-inside-each-task.md)
 impl State {
     /// Only a lane without a head can make intake useful. A queued successor
     /// of a held batch cannot move the merge past another lane's gap.
