@@ -679,11 +679,16 @@ impl ScalarEmission<'_, '_> {
         let logical_count = captured.request().logical_argument_count;
         // An outer join may already have widened the emitted inputs before
         // the first selection, including individual fields of a ROW key.
-        let result_constraint = super::scalar_nullability::current_constraint(
-            captured.binding(),
-            &operational,
-            self.work,
-        )?;
+        let result_constraint = match captured.binding().result_constraint_origin() {
+            crate::binding::SqlResultConstraintOrigin::RowConstructor => {
+                super::scalar_nullability::current_constraint(
+                    captured.binding(),
+                    &operational,
+                    self.work,
+                )?
+            }
+            _ => captured.binding().result_constraint().cloned(),
+        };
         let selected = select_canonical_for_lifecycle(
             self.functions,
             self.control,

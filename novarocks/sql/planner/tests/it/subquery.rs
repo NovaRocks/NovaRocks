@@ -197,6 +197,7 @@ fn nearest_marks_follow_the_actual_filter_consumer_and_session() {
 fn nearest_row_ordering_binds_nullable_fields_after_a_left_join() {
     for candidate in [
         "FROM (SELECT 1 AS k) q MATCH ROW(q.k, 1) <= ROW(t.k, 1)",
+        "FROM (SELECT 1 AS k) q MATCH ROW(q.k + 1, 1) <= ROW(t.k, 1)",
         "FROM (VALUES 1,2) q(k) MATCH ROW(q.k, EXISTS (SELECT 1)) <= ROW(t.k, TRUE)",
     ] {
         let sql =

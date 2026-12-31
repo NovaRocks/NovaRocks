@@ -5388,7 +5388,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                     // admits what the source value admits even where the
                     // statement was analyzed to expect less.
                     let sent = self.value_declared_type_in(source.fragment, *source_value)?;
-                    let ty = published_value_type(&value_type(column), &sent);
+                    let ty = self.projected_value_type(value_type(column), sent)?;
                     let imported = self.fragment_mut().add_value(
                         ty,
                         ValueOrigin::ExchangeImport {
@@ -8132,10 +8132,8 @@ impl<'a> ContractLoweringVisitor<'a> {
                     .copied()
                     .ok_or(ContractLoweringError::UnknownColumnReference(column_id))?,
                 None => {
-                    let ty = published_value_type(
-                        &value_type(column),
-                        &self.expression_value_type(node, expression)?,
-                    );
+                    let actual = self.expression_value_type(node, expression)?;
+                    let ty = self.projected_value_type(value_type(column), actual)?;
                     self.fragment_mut().add_value(
                         ty,
                         ValueOrigin::Expr {
@@ -11427,6 +11425,31 @@ impl<'a> ContractLoweringVisitor<'a> {
         kind: ContractExprKind,
     ) -> Result<ExprId, ContractLoweringError> {
         self.scalar_emission(owner).add_scoped_expression(ty, kind)
+    }
+
+    /// A ROW built above a null-extending join has the field nullability
+    /// of its actual arguments. Both projection and exchange publish that
+    /// layout, preserving the declared names, domains and root allowance.
+    fn projected_value_type(
+        &mut self,
+        declared: ValueType,
+        actual: ValueType,
+    ) -> Result<ValueType, ContractLoweringError> {
+        if !matches!(declared.data_type(), DataType::Struct(_)) {
+            return Ok(published_value_type(&declared, &actual));
+        }
+        if !declared.same_physical_binding_ignoring_nullability_observed(&actual, || {
+            self.work.step().map_err(ContractLoweringError::from)
+        })? {
+            return Err(ContractLoweringError::ExpressionTypeMismatch {
+                context: "Projected ROW".into(),
+                expected: declared,
+                actual,
+            });
+        }
+        Ok(actual
+            .with_nullable(declared.nullable() || actual.nullable())
+            .expect("validated projected ROW root NULL contract"))
     }
 
     /// The type one already-defined value declares.
