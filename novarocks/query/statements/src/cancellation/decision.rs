@@ -141,10 +141,10 @@ pub struct StatementDecision {
     // its duration on the same cancellation view after preparation.
     pub(crate) fixed_timeout_ms: Option<u64>,
     pub(super) requester: StatementContext,
-    /// Fixed with the effective session of this statement.
     // The effective connector origin and overrides outlive planning. Each
     // attempt binds them to its own deadline, I/O admission and lease sink.
     connector_session: OnceLock<Arc<crate::sql::session::registry::SessionPropertyInputs>>,
+    /// Fixed with the effective session of this statement.
     pub(super) planning_limit: OnceLock<PlanningTimeLimit>,
     timeout: Duration,
     pub(crate) place: Arc<StatementPlace>,
