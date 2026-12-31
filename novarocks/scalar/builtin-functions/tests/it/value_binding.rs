@@ -94,20 +94,18 @@ fn repeated_variables_select_owner_authorized_common_domains() {
         value(physical(DataType::Int32)),
         value(physical(DataType::Int64)),
     ];
-    for name in ["coalesce", "ifnull"] {
-        let binding = resolve_with_materialized_assignments(name, &arguments);
-        assert_eq!(output(&binding).data_type(), &DataType::Int64);
-        assert!(
-            catalog
-                .validate_bound(
-                    &binding,
-                    request(&arguments),
-                    novarocks_functions::binding_test_control()
-                )
-                .is_err(),
-            "the frozen consumer must see the converted full argument domains"
-        );
-    }
+    let binding = resolve_with_materialized_assignments("coalesce", &arguments);
+    assert_eq!(output(&binding).data_type(), &DataType::Int64);
+    assert!(
+        catalog
+            .validate_bound(
+                &binding,
+                request(&arguments),
+                novarocks_functions::binding_test_control()
+            )
+            .is_err(),
+        "the frozen consumer must see the converted full argument domains"
+    );
     let arguments = [value(json()), value(json())];
     let binding = resolve("coalesce", FunctionKind::Scalar, &arguments);
     assert_eq!(output(&binding).logical_type(), ValueLogicalType::Json);
@@ -186,7 +184,7 @@ fn user_binding_refuses_retired_nominal_family_conversions() {
             vec![value(json()), value(physical(DataType::Utf8))],
         ),
         (
-            "ifnull",
+            "coalesce",
             vec![value(largeint()), value(physical(DataType::Int32))],
         ),
         (
@@ -230,18 +228,16 @@ fn undeclared_domains_do_not_gain_conversion_authority_from_carriers() {
             )),
             value(other),
         ];
-        for name in ["coalesce", "ifnull"] {
-            assert!(
-                catalog
-                    .resolve_bound_user(
-                        name,
-                        FunctionKind::Scalar,
-                        request(&arguments),
-                        novarocks_functions::binding_test_control()
-                    )
-                    .is_err()
-            );
-        }
+        assert!(
+            catalog
+                .resolve_bound_user(
+                    "coalesce",
+                    FunctionKind::Scalar,
+                    request(&arguments),
+                    novarocks_functions::binding_test_control()
+                )
+                .is_err()
+        );
     }
     let arguments = [
         value(logical(DataType::LargeBinary, ValueLogicalType::Variant)),

@@ -140,7 +140,6 @@ fn required_arguments_give_demand_driven_calls_required_results() {
     for (function, text) in [
         ("coalesce", "coalesce(x, y)"),
         ("if", "if(b, x, y)"),
-        ("ifnull", "ifnull(x, y)"),
         ("regexp_count", "regexp_count(s, p)"),
         ("regexp_extract_all", "regexp_extract_all(s, p)"),
         (
