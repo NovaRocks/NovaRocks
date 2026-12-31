@@ -173,6 +173,7 @@ fn assert_each_key_has_one_writer(algorithm: PartitionHashAlgorithm) {
     assert_eq!(input.routing, CompiledExchangeRouting::Hash { algorithm });
 
     let fixture = Fixture::new();
+    let measured = fixture.measured_state(WRITER_FINST);
     let bindings = fixture.receivers(&insert.writer, WRITER_FINST, |_| vec![SOURCE_FINST]);
     let sink = fixture
         .sink(
@@ -203,6 +204,18 @@ fn assert_each_key_has_one_writer(algorithm: PartitionHashAlgorithm) {
     let recorded = Arc::new(Mutex::new(Recorded::default()));
     run_insert_in(&fixture, &insert, bindings, WRITERS as i32, &recorded)
         .expect("the compiled insert runs");
+    let control = measured.error_state();
+    let (operators, _) = control
+        .execution_measurements()
+        .unwrap()
+        .operator_snapshot();
+    // The local exchange before the writers hands every row over. What the
+    // writers pass on is theirs, and one stream sink delivers it.
+    let ends = family_fixture::pipeline_ends(&operators);
+    assert_eq!(
+        ends,
+        [(1, false, 2 * WRITERS as u64), (1, true, 2 * KEYS as u64)]
+    );
 
     let recorded = recorded.lock().unwrap();
     let mut rows = Vec::new();

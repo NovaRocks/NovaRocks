@@ -573,7 +573,7 @@ fn analyze_profile_preserves_unavailable_and_legacy_metric_dimensions() {
     for (peak, expected) in [(Some(0), "peak-mem=0B,"), (None, "peak-mem=unavailable,")] {
         let profile = exact_profile(
             &completed,
-            SqlExplainOperatorMetrics::new(11, 12, peak).into(),
+            SqlExplainOperatorMetrics::new(Some(11), 12, peak).into(),
             SqlExplainFragmentMetrics::new(27, 28).into(),
         );
         let rendered = completed
@@ -583,7 +583,7 @@ fn analyze_profile_preserves_unavailable_and_legacy_metric_dimensions() {
         assert!(rendered.contains(expected), "{rendered}");
     }
 
-    let metrics = SqlExplainOperatorMetrics::new(11, 12, Some(13))
+    let metrics = SqlExplainOperatorMetrics::new(Some(11), 12, Some(13))
         .with_cpu_time(6)
         .with_time_range(14, 15)
         .with_hash_join_times(16, 17, 18, 19)
@@ -682,7 +682,8 @@ fn scan_bytes_are_scoped_to_verbose_analyze_scan_nodes() {
         .unwrap()
         .join("\n")
     };
-    let metrics = SqlExplainOperatorMetrics::new(11, 12, None).with_scan_bytes(Some(0), Some(4096));
+    let metrics =
+        SqlExplainOperatorMetrics::new(Some(11), 12, None).with_scan_bytes(Some(0), Some(4096));
     let ordinary = render(false, metrics.clone().into());
     assert!(!ordinary.contains("bytesRead"), "{ordinary}");
     let verbose = render(true, metrics.into());
@@ -692,7 +693,7 @@ fn scan_bytes_are_scoped_to_verbose_analyze_scan_nodes() {
         "{verbose}"
     );
     assert!(verbose.contains("bytesReadFromCache=0B, bytesReadExternally=4096B"));
-    let partial = SqlExplainOperatorMetrics::new(1, 2, None).with_scan_bytes(None, Some(7));
+    let partial = SqlExplainOperatorMetrics::new(Some(1), 2, None).with_scan_bytes(None, Some(7));
     let partial = render(true, partial.into());
     assert!(partial.contains("bytesReadFromCache=unavailable, bytesReadExternally=7B"));
     let missing = render(

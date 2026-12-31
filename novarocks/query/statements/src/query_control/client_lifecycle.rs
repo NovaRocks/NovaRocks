@@ -39,7 +39,7 @@ pub use execution_detail::*;
 mod execution_info;
 use execution_info::StatementExecutionInfo;
 pub use execution_info::{
-    StatementExecutionError, StatementExecutionSnapshot, StatementExecutionWriter,
+    RefusedStages, StatementExecutionError, StatementExecutionSnapshot, StatementExecutionWriter,
     StatementMemoryStatistics, StatementOutputStageGraph, StatementStagePlan,
     StatementStageSnapshot, StatementStageState, StatementTaskAcceptance, StatementTaskObservation,
 };

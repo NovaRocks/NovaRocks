@@ -39,7 +39,8 @@ use novarocks_physical_plan::{
     ConnectorReadOccurrenceId, Distribution, FragmentId, FragmentSink, NodeId, NodeKind,
     PhysicalPlan, WriteTargetOrdinal,
 };
-use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, CompilePhase};
+use novarocks_sql::compiler::{FragmentNumbers, SqlCompileError};
 
 pub mod catalog_requirements;
 mod statement_detail;
@@ -656,6 +657,7 @@ pub fn encode_static_packages(
         // A plan that writes states which targets its root delivers, because
         // that is what the commit is taken over; a read plan says none.
         completed_plan_write_root_facts(plan, !written.is_empty())?,
+        FragmentNumbers::new(plan, control).map_err(numbering_error)?,
     )
     .with_detail_nodes(Some(StatementDetailNodes {
         nodes: statement_detail::project(plan, encodings).unwrap_or_default(),
@@ -668,6 +670,17 @@ pub fn encode_static_packages(
         topology,
         plan_facts,
     })
+}
+
+fn numbering_error(error: SqlCompileError) -> novarocks_plan_codec::PhysicalEncodeError {
+    use novarocks_plan_codec::PhysicalEncodeError::{Control, Invalid};
+    match error {
+        SqlCompileError::Cancelled => Control(CompileControlError::Cancelled),
+        SqlCompileError::DeadlineExceeded => Control(CompileControlError::DeadlineExceeded),
+        SqlCompileError::ResourceExhausted => Control(CompileControlError::ResourceExhausted),
+        SqlCompileError::CompilationSource(cause) => Control(CompileControlError::Source(cause)),
+        error => Invalid(error.to_string()),
+    }
 }
 
 /// How one completed plan's fragments relate to each other.

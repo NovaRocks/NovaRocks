@@ -217,17 +217,6 @@ pub(super) fn duration(time: Duration) -> String {
     DurationValue::succinct(time).canonical_text()
 }
 
-/// The page subtracts two readings of these. Rounding to two decimals of the
-/// largest unit would hide what happened in between.
-fn exact_millis(nanos: u64) -> String {
-    let (millis, rest) = (nanos / 1_000_000, nanos % 1_000_000);
-    if rest == 0 {
-        return format!("{millis}ms");
-    }
-    let fraction = format!("{rest:06}");
-    format!("{millis}.{}ms", fraction.trim_end_matches('0'))
-}
-
 /// Airlift's JSON form, which keeps the exact count.
 pub(super) struct Bytes64(pub(super) u64);
 
@@ -620,9 +609,11 @@ impl<'a> QueryDetail<'a> {
                 execution_start_time: row.started.map(timestamp),
                 last_heartbeat: row.last_heartbeat.map(timestamp),
                 planning_cpu_time: duration(Duration::from_nanos(usage.query.planning_cpu_nanos)),
-                total_cpu_time: exact_millis(usage.work.cpu_time_nanos),
-                total_scheduled_time: exact_millis(usage.query.scheduled_nanos),
-                physical_input_read_time: exact_millis(usage.query.physical_input_read_nanos),
+                total_cpu_time: duration(Duration::from_nanos(usage.work.cpu_time_nanos)),
+                total_scheduled_time: duration(Duration::from_nanos(usage.query.scheduled_nanos)),
+                physical_input_read_time: duration(Duration::from_nanos(
+                    usage.query.physical_input_read_nanos,
+                )),
                 physical_input_positions: usage.query.physical_input_rows,
                 internal_network_input_positions: usage.query.network_input_rows,
                 processed_input_data_size: Bytes64(usage.query.scanned_bytes),

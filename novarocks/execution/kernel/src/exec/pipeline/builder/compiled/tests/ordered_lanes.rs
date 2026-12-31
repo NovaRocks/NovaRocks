@@ -17,7 +17,10 @@
 
 //! Run frozen lane sorts and ordered merges through real drivers.
 use super::super::{
-    family_fixture::{cell, compile, constant_sources, int64, int64_rows, package, run, values},
+    family_fixture::{
+        cell, compile, constant_sources, int64, int64_rows, package, pipeline_ends, run,
+        run_measured, values,
+    },
     sort_tests::{A_ASC_NULLS_LAST, A_DESC_NULLS_FIRST, Key, sort_expr},
 };
 use novarocks_expression_types::{ExprKind, RootScope};
@@ -112,6 +115,16 @@ fn every_width_and_spread_returns_the_whole_sorted_input() {
             assert_eq!(ids, (0..16).collect::<Vec<_>>());
         }
     }
+}
+
+#[test]
+fn lanes_and_their_merge_are_handoffs_before_the_task_output() {
+    let program = program(&rows(), false, A_ASC_NULLS_LAST, None, 4);
+    let (_, operators) = run_measured(&program);
+    assert_eq!(
+        pipeline_ends(&operators),
+        [(1, true, 16), (3, false, 16), (3, true, 16)]
+    );
 }
 
 #[test]

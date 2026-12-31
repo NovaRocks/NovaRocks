@@ -25,7 +25,9 @@ use novarocks_physical_plan::{
     ValueOrigin,
 };
 
-use super::super::family_fixture::{cell, compile, int64, int64_rows, package, run, values};
+use super::super::family_fixture::{
+    cell, compile, int64, int64_rows, package, pipeline_ends, run, run_measured, values,
+};
 use std::collections::BTreeSet;
 
 fn program(
@@ -95,6 +97,24 @@ fn execute(kind: SetOperationKind, branches: &[Vec<Option<i64>>], dop: usize) ->
         .collect::<Vec<_>>();
     rows.sort();
     rows
+}
+
+#[test]
+fn a_distinct_set_reports_its_rows_only_from_the_pipelines_that_export_them() {
+    let branches = [vec![Some(1), Some(1), Some(2)], vec![Some(2), Some(3)]];
+    let (_, operators) = run_measured(&program(SetOperationKind::Intersect, &branches, 1));
+    // Two inputs, the finalizer and an idle tail feed the one source that
+    // publishes the common key.
+    assert_eq!(
+        pipeline_ends(&operators),
+        [
+            (2, false, 1),
+            (2, true, 0),
+            (2, true, 1),
+            (2, true, 2),
+            (2, true, 3)
+        ]
+    );
 }
 
 fn oracle(kind: SetOperationKind, branches: &[Vec<Option<i64>>]) -> Vec<Option<i64>> {

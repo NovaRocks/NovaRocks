@@ -242,6 +242,31 @@ impl Browser {
         self.send(Method::GET, path, None)
     }
 
+    /// Read one body both ways. Returns the plain body and its gzip size.
+    fn compressed(&self, path: &str) -> Result<(Vec<u8>, usize)> {
+        let mut request = self
+            .client
+            .get(format!("{}{path}", self.origin))
+            .header("accept-encoding", "gzip");
+        if let Some(cookie) = &self.cookie {
+            request = request.header("cookie", cookie);
+        }
+        let response = request.send().map_err(reqwest::Error::without_url)?;
+        ensure!(
+            response.status() == 200
+                && response
+                    .headers()
+                    .get("content-encoding")
+                    .is_some_and(|coding| coding == "gzip"),
+            "{path} was not compressed: {:?}",
+            response.headers()
+        );
+        let sent = response.bytes().map_err(reqwest::Error::without_url)?;
+        let mut body = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&sent[..]), &mut body)?;
+        Ok((body, sent.len()))
+    }
+
     fn expect(&self, path: &str, status: u16) -> Result<Reply> {
         let reply = self.get(path)?;
         ensure!(

@@ -21,7 +21,7 @@ use super::*;
 use crate::task_execution::{
     send::tests::action,
     statement::tests::fixtures::{with_retained_attempt, with_statement, with_statement_owner},
-    tests::{start, unstarted_chain_graph, unstarted_multicast_graph},
+    tests::{chain_numbers, start, unstarted_chain_graph, unstarted_multicast_graph},
 };
 use novarocks_attempt::publication::{ProtocolPublication, ProtocolTaskChange};
 use novarocks_coordination::PlanSeal;
@@ -31,6 +31,9 @@ use novarocks_execution_types::{
     TaskStatusVersion, TaskStopVersion, root_result::RootResultEnd,
 };
 use novarocks_physical_plan::PlanVersionId;
+use novarocks_query::{
+    preparation::manifest_projection::UnobservedAttempt, query_control::RefusedStages,
+};
 
 fn fixture() -> (
     Publications,
@@ -286,7 +289,11 @@ fn unobserved_attempt_is_recorded_only_when_started() {
             root.query_execution_id(),
             writer,
         );
-        *record.unobserved_mut() = Some((writer.clone(), Some(0)));
+        *record.unobserved_mut() = Some(UnobservedAttempt {
+            writer: writer.clone(),
+            execution: root.query_execution_id(),
+            stages: RefusedStages::Output([root.stage_id()].into()),
+        });
         record.attempt_started();
         record.attempt_started();
         assert!(record.unobserved_mut().is_none());
@@ -432,7 +439,8 @@ fn usage_without_details_keeps_missing_values_until_the_original_stop() {
 fn saturation_keeps_the_shared_stage_slots_monotonic_and_the_batch_atomic() {
     let graph = unstarted_multicast_graph();
     let (mut record, mut receiver, root, plan) = fixture_for(&graph);
-    let stages = novarocks_query::preparation::statement_plan::statement_stages(&graph);
+    let stages =
+        novarocks_query::preparation::statement_plan::statement_stages(&graph, &chain_numbers());
     let [a, b] = *stages.iter().find(|stage| stage.table_scan).unwrap().tasks else {
         panic!("two Tasks in the shared leaf stage");
     };
@@ -503,7 +511,8 @@ fn saturation_keeps_the_shared_stage_slots_monotonic_and_the_batch_atomic() {
 fn saturating_stops_reach_details_and_close_the_original_slots() {
     let graph = unstarted_multicast_graph();
     let (mut record, _, root, _) = fixture_for(&graph);
-    let stages = novarocks_query::preparation::statement_plan::statement_stages(&graph);
+    let stages =
+        novarocks_query::preparation::statement_plan::statement_stages(&graph, &chain_numbers());
     let [a, b] = *stages.iter().find(|stage| stage.table_scan).unwrap().tasks else {
         panic!("two Tasks in the shared leaf stage");
     };

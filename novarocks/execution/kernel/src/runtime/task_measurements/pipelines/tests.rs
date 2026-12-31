@@ -31,11 +31,11 @@ fn run(wall: u64, cpu: u64) -> OperatorTime {
 }
 
 fn source(driver: &DriverMeasurement) -> Arc<OperatorInstanceMeasurement> {
-    driver.add_operator(0, 3, "scan", "scan", true).unwrap()
+    driver.add_operator(0, 3, "scan", "scan", false).unwrap()
 }
 
 fn sink(driver: &DriverMeasurement) -> Arc<OperatorInstanceMeasurement> {
-    driver.add_operator(1, 4, "sink", "sink", false).unwrap()
+    driver.add_operator(1, 4, "sink", "sink", true).unwrap()
 }
 
 fn times(row: &OperatorStats) -> OperatorTimes {
@@ -139,6 +139,7 @@ fn a_leaving_driver_moves_its_share_once_and_keeps_only_totals() {
         assert_eq!(times(&rows[0]).execution(), run(7, 2));
         assert_eq!(rows[0].input_rows(), Some(10));
         assert_eq!(rows[0].output_bytes(), Some(80));
+        assert!(!rows[0].local_handoff());
     };
     expect(2);
     task.retire_driver(&work[0]);
@@ -147,6 +148,31 @@ fn a_leaving_driver_moves_its_share_once_and_keeps_only_totals() {
     expect(1);
     task.retire_driver(&work[1]);
     expect(0);
+}
+
+#[test]
+fn every_driver_of_a_handoff_reports_it_until_only_totals_remain() {
+    let task = TaskExecutionMeasurements::default();
+    let volume = DataVolume { rows: 5, bytes: 40 };
+    let drivers = [0, 1].map(|id| {
+        let driver = task.register_driver(id, 4);
+        let sink = sink(&driver);
+        sink.record_input(volume);
+        sink.record_output(volume);
+        driver
+    });
+    for driver in &drivers {
+        let (rows, live) = task.details();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].local_handoff());
+        assert_eq!(rows[0].output_rows(), Some(10));
+        assert!(
+            live.iter()
+                .all(|driver| driver.operators[0].local_handoff())
+        );
+        task.retire_driver(driver);
+    }
+    assert!(task.details().0[0].local_handoff());
 }
 
 #[test]

@@ -3,15 +3,15 @@
 Explain String
 RUNTIME FILTER GRAPH
   dynamic filter channel 1
-    producer binding 1, fragment = 0, node = 6, expr = (b.k)
-    consumer binding 1, fragment = 1, node = 11, expr = (a.k), activation = BlockingSnapshot
+    producer binding 1, fragment = 1, node = 6, expr = (b.k)
+    consumer binding 1, fragment = 2, node = 11, expr = (a.k), activation = BlockingSnapshot
   dynamic filter channel 2
-    producer binding 2, fragment = 0, node = 5, expr = (d.id)
-    consumer binding 2, fragment = 1, node = 11, expr = (a.d_id), activation = BlockingSnapshot
+    producer binding 2, fragment = 1, node = 5, expr = (d.id)
+    consumer binding 2, fragment = 2, node = 11, expr = (a.d_id), activation = BlockingSnapshot
   dynamic filter channel 3
-    producer binding 3, fragment = 0, node = 4, expr = (c.k)
-    consumer binding 3, fragment = 1, node = 11, expr = (a.k), activation = BlockingSnapshot
-    consumer binding 3, fragment = 2, node = 12, expr = (b.k), activation = BlockingSnapshot
+    producer binding 3, fragment = 1, node = 4, expr = (c.k)
+    consumer binding 3, fragment = 2, node = 11, expr = (a.k), activation = BlockingSnapshot
+    consumer binding 3, fragment = 3, node = 12, expr = (b.k), activation = BlockingSnapshot
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
@@ -21,7 +21,7 @@ PLAN FRAGMENT 0
     Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
-  STAGE PLACEMENT: follow-sources([1,2,4])
+  STAGE PLACEMENT: follow-sources([2,3,5])
   DRIVER DOMAIN: auto
   PARTITION: HASH_PARTITIONED (a.k)
   STREAM DATA SINK
@@ -125,15 +125,15 @@ k	v	name	v
 Explain String
 RUNTIME FILTER GRAPH
   dynamic filter channel 1
-    producer binding 1, fragment = 0, node = 6, expr = (b.k)
-    consumer binding 1, fragment = 1, node = 11, expr = (a.k), activation = BlockingSnapshot
+    producer binding 1, fragment = 1, node = 6, expr = (b.k)
+    consumer binding 1, fragment = 2, node = 11, expr = (a.k), activation = BlockingSnapshot
   dynamic filter channel 2
-    producer binding 2, fragment = 0, node = 5, expr = (d.id)
-    consumer binding 2, fragment = 1, node = 11, expr = (a.d_id), activation = BlockingSnapshot
+    producer binding 2, fragment = 1, node = 5, expr = (d.id)
+    consumer binding 2, fragment = 2, node = 11, expr = (a.d_id), activation = BlockingSnapshot
   dynamic filter channel 3
-    producer binding 3, fragment = 0, node = 4, expr = (c.k)
-    consumer binding 3, fragment = 1, node = 11, expr = (a.k), activation = BlockingSnapshot
-    consumer binding 3, fragment = 2, node = 12, expr = (b.k), activation = BlockingSnapshot
+    producer binding 3, fragment = 1, node = 4, expr = (c.k)
+    consumer binding 3, fragment = 2, node = 11, expr = (a.k), activation = BlockingSnapshot
+    consumer binding 3, fragment = 3, node = 12, expr = (b.k), activation = BlockingSnapshot
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
@@ -143,7 +143,7 @@ PLAN FRAGMENT 0
     Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
-  STAGE PLACEMENT: follow-sources([1,2,4])
+  STAGE PLACEMENT: follow-sources([2,3,5])
   DRIVER DOMAIN: auto
   PARTITION: HASH_PARTITIONED (a.k)
   STREAM DATA SINK

@@ -564,6 +564,69 @@ pub(crate) fn run(program: &Arc<LocalProgram>) -> Vec<Chunk> {
     try_run(program).unwrap_or_else(|error| panic!("compiled program runs: {error}"))
 }
 
+/// The rows of the program with the operator readings of the Task that ran it.
+pub(crate) fn run_measured(
+    program: &Arc<LocalProgram>,
+) -> (Vec<Chunk>, Vec<novarocks_execution_types::OperatorStats>) {
+    use crate::runtime::runtime_state::RuntimeErrorState;
+    let owner = crate::runtime::task_control::test_support::Owner::new_measured();
+    let view = || owner.view(novarocks_execution_types::TaskFailurePhase::Execution);
+    let state = RuntimeState::new(
+        None,
+        None,
+        None,
+        Some(crate::runtime::execution_runtime::test_execution_runtime()),
+        Arc::new(RuntimeErrorState::for_task(Arc::new(view()))),
+    )
+    .with_test_query_memory();
+    let output = ResultSinkBuffer::new();
+    prepare_compiled_program_pipeline_execution(
+        Arc::clone(program),
+        Box::new(ResultSinkFactory::new(output.clone())),
+        ExchangeBindings::default(),
+        None,
+        i32::try_from(program.graph().profile().pipeline_dop().get()).unwrap(),
+        Arc::new(state),
+        Arc::new(NoopTaskEventSink),
+    )
+    .unwrap()
+    .start()
+    .join()
+    .unwrap();
+    let (rows, truncated) = view().execution_measurements().unwrap().operator_snapshot();
+    assert!(!truncated);
+    (output.take_chunks(), rows)
+}
+
+/// The last measured operator of every pipeline as its plan node, whether it
+/// only feeds another pipeline, and its output rows. Sorted by plan node.
+pub(crate) fn pipeline_ends(
+    rows: &[novarocks_execution_types::OperatorStats],
+) -> Vec<(i32, bool, u64)> {
+    let mut pipelines = BTreeMap::<_, BTreeMap<_, _>>::new();
+    for row in rows {
+        let position = row.position().expect("a measured operator has a place");
+        pipelines
+            .entry(position.pipeline_id)
+            .or_default()
+            .insert(position.operator_id, row);
+    }
+    let mut ends = pipelines
+        .into_values()
+        .map(|mut operators| {
+            let (_, last) = operators.pop_last().unwrap();
+            assert!(operators.values().all(|row| !row.local_handoff()));
+            (
+                last.plan_node_id(),
+                last.local_handoff(),
+                last.output_rows().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    ends.sort_unstable();
+    ends
+}
+
 /// Every output row as nullable Int64 cells, in emission order.
 pub(crate) fn int64_rows(chunks: &[Chunk]) -> Vec<Vec<Option<i64>>> {
     let mut rows = Vec::new();

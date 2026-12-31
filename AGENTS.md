@@ -231,7 +231,8 @@ SQL client
   `novarocks/server/coordinator/src/server/web_ui/node.rs` 在打开节点页时用 `GetNodeStatus` 读取一次，内存池取现有样本并按查询权限过滤，见 [ADR-0466](docs/adr/ADR-0466-read-node-details-on-demand-and-name-process-memory-as-heap.md)。
   `web_ui/stage.rs` 用同一次读数投影当前输出图，计划图在获准读取时才由 `novarocks/sql/planner/src/explain/distributed_json/display.rs` 渲染。
   `web_ui/task.rs` 核对查询权限与节点后，用 `GetTaskInfo` 向原 Worker 进程读一次。Worker 在 `novarocks/coordination/worker/src/coordination/task_info.rs`
-  按 `task.info.max-age` 单独保留公开明细。公开阶段号、流水线号与两种保留期见 [ADR-0471](docs/adr/ADR-0471-read-task-details-from-the-original-worker-and-split-diagnostic-periods.md)。
+  按 `task.info.max-age` 单独保留公开明细。流水线号与两种保留期见 [ADR-0471](docs/adr/ADR-0471-read-task-details-from-the-original-worker-and-split-diagnostic-periods.md)。
+  公开阶段号从计划的根片段起编，根为 0，由 `novarocks/sql/planner/src/explain/distributed_json/identity.rs::FragmentNumbers` 给出，见 [ADR-0476](docs/adr/ADR-0476-number-public-stages-from-the-root-of-the-plan.md)。
   安装根有 `web-ui/` 时 FE 启用界面，`infoUri` 随之指向页面，原生详情始终在 `/v1/query/{id}`。见 [ADR-0432](docs/adr/ADR-0432-serve-the-trino-web-ui-from-the-coordinator.md)。
 
 - `novarocks/server/http-security/src/auth.rs` 的 `RoleAuthentication` 认证请求并从 `GroupSource` 取组。

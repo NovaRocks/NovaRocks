@@ -167,13 +167,14 @@ pub struct DisplayNode {
     pub local: Option<NodeId>,
     pub kind: DisplayNodeKind,
     pub name: &'static str,
-    /// Holds remote fragment numbers before the statement's stage offset.
     pub(super) descriptor: Map<String, Value>,
     pub(super) outputs: Vec<Value>,
     pub(super) details: Vec<String>,
     pub(super) estimate: Option<Value>,
     pub table: Option<String>,
-    pub remote_sources: Vec<FragmentId>,
+    /// The public numbers of the fragments read, before the statement's stage
+    /// offset. They join the descriptor when it is rendered.
+    pub remote_sources: Vec<u32>,
     /// In physical input order.
     pub children: Vec<DisplayChild>,
     /// The description is withheld or has no public form.
@@ -187,7 +188,7 @@ impl DisplayNode {
             local: self.local,
             kind: self.kind,
             name: self.name,
-            descriptor: structural_descriptor(self.table.as_deref(), &self.remote_sources),
+            descriptor: structural_descriptor(self.table.as_deref()),
             outputs: Vec::new(),
             details: Vec::new(),
             estimate: None,
@@ -210,7 +211,7 @@ impl DisplayNode {
                 .sum::<usize>()
             + self.estimate.as_ref().map_or(0, value_bytes)
             + self.table.as_ref().map_or(0, String::len)
-            + self.remote_sources.len() * size_of::<FragmentId>()
+            + self.remote_sources.len() * size_of::<u32>()
             + self.children.len() * size_of::<DisplayChild>()
     }
 }
@@ -231,23 +232,18 @@ fn value_bytes(value: &Value) -> usize {
         }
 }
 
-pub(super) fn source_fragments(sources: &[FragmentId], stage_base: u32) -> Option<String> {
+pub(super) fn source_fragments(sources: &[u32], stage_base: u32) -> Option<String> {
     let ids = sources
         .iter()
-        .map(|id| Some(stage_base.checked_add(id.get())?.to_string()))
+        .map(|id| Some(stage_base.checked_add(*id)?.to_string()))
         .collect::<Option<Vec<_>>>()?;
     Some(format!("[{}]", ids.join(", ")))
 }
 
-fn structural_descriptor(table: Option<&str>, sources: &[FragmentId]) -> Map<String, Value> {
+fn structural_descriptor(table: Option<&str>) -> Map<String, Value> {
     let mut description = Description::default();
     if let Some(table) = table {
         description.put("table", table);
-    }
-    if !sources.is_empty()
-        && let Some(ids) = source_fragments(sources, 0)
-    {
-        description.put("sourceFragmentIds", ids);
     }
     description.descriptor
 }
@@ -304,7 +300,9 @@ impl DisplayFragment {
             let (kind, name) = structure(plan, node, table.is_some())?;
             let mut remote_sources = Vec::new();
             if let NodeKind::ExchangeSource { edge, .. } = &node.kind {
-                remote_sources.push(bound_edge(plan, edge)?.source.fragment);
+                let source = bound_edge(plan, edge)?.source.fragment;
+                let number = index.numbers().get(source);
+                remote_sources.push(number.ok_or_else(|| invalid("Unknown EXPLAIN fragment"))?);
             }
             let children = node
                 .inputs
@@ -320,7 +318,7 @@ impl DisplayFragment {
             let description = describe(fragment, Some(node))?;
             let structure_only = description.is_none();
             let description = description.unwrap_or_else(|| Description {
-                descriptor: structural_descriptor(table.as_deref(), &remote_sources),
+                descriptor: structural_descriptor(table.as_deref()),
                 ..Description::default()
             });
             nodes.push(DisplayNode {
@@ -453,7 +451,7 @@ impl Serialize for DisplayTree<'_> {
                 .node
                 .remote_sources
                 .iter()
-                .map(|id| self.stage_base.saturating_add(id.get()).to_string())
+                .map(|id| self.stage_base.saturating_add(*id).to_string())
                 .collect();
             tree.serialize_entry("sourceFragmentIds", &ids)?;
         }

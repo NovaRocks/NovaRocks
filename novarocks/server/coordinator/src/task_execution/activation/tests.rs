@@ -181,6 +181,7 @@ fn declining_detail_retention_preserves_the_original_usage_binding() {
     let inputs = ManifestAttemptInputs {
         plan: PlanSeal::Version(PlanVersionId::try_new([192; 16]).unwrap()),
         graph,
+        fragment_numbers: crate::task_execution::tests::chain_numbers(),
         transport: novarocks_coordinator_rpc::pricing::transport_limits(
             novarocks_rpc_codec::TransportBudget::DEFAULT,
         ),

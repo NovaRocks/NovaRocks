@@ -16,6 +16,7 @@
 // under the License.
 
 pub(super) mod completed;
+mod numbering;
 
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use novarocks_sql::compiler::{

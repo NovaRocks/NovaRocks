@@ -18,11 +18,15 @@
 use crate::support::*;
 use axum::{
     Router,
+    body::{Body, Bytes, to_bytes},
     http::{Method, StatusCode, header},
+    response::IntoResponse,
     routing::get,
 };
+use flate2::read::GzDecoder;
 use novarocks_http_access::AccessLevel;
 use novarocks_web_ui::FormKind;
+use std::io::Read;
 
 const HTTPS: (&str, &str) = ("x-forwarded-proto", "https");
 
@@ -140,6 +144,8 @@ async fn login_and_business_groups_answer_their_own_errors_without_caching() {
         ),
         (Method::GET, "/ui/api/cluster", StatusCode::UNAUTHORIZED),
         (Method::GET, "/ui/api/unknown", StatusCode::NOT_FOUND),
+        (Method::GET, "/ui/api/unknown/deeper", StatusCode::NOT_FOUND),
+        (Method::GET, "/ui/api/", StatusCode::NOT_FOUND),
         (
             Method::POST,
             "/ui/api/cluster",
@@ -164,4 +170,138 @@ async fn login_and_business_groups_answer_their_own_errors_without_caching() {
     assert_eq!(absent.status, StatusCode::NOT_FOUND);
     assert_eq!(empty.get("/v1/status", &[]).await.body, "sql");
     empty.stop().await;
+}
+
+/// What a client may send, and whether that accepts gzip.
+const ACCEPTED: [(&[&str], bool); 12] = [
+    (&[], false),
+    (&["identity"], false),
+    (&["br, deflate"], false),
+    (&["gzip"], true),
+    (&["br, GZip;q=0.5"], true),
+    (&["gzip;q=0"], false),
+    (&["gzip; Q=0.000"], false),
+    (&["gzip;q=unknown"], false),
+    (&["*"], true),
+    (&["*;q=0"], false),
+    (&["*, gzip;q=0"], false),
+    (&["br;q=1.0", "*;q=0", "gzip"], true),
+];
+
+fn decoded(body: &[u8]) -> Vec<u8> {
+    let mut plain = Vec::new();
+    GzDecoder::new(body).read_to_end(&mut plain).unwrap();
+    plain
+}
+
+/// Digits that never repeat a long run, over several compression steps.
+fn long_json() -> String {
+    let numbers: Vec<_> = (0..40_000_u64)
+        .map(|n| n.wrapping_mul(7_919_u64.pow(3)))
+        .collect();
+    serde_json::to_string(&numbers).unwrap()
+}
+
+fn json(body: Body) -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "application/json")], body)
+}
+
+fn business(access: novarocks_http_access::HttpAccess) -> Router {
+    let mut routes = Router::new();
+    for (path, handler) in [
+        ("/long", get(async || json(Body::from(long_json())))),
+        (
+            "/blocks",
+            get(async || {
+                let text = Bytes::from(long_json());
+                let blocks: Vec<_> = (0..text.len())
+                    .step_by(30_011)
+                    .map(|at| Ok::<_, std::io::Error>(text.slice(at..text.len().min(at + 30_011))))
+                    .collect();
+                json(Body::from_stream(futures::stream::iter(blocks)))
+            }),
+        ),
+        (
+            "/broken",
+            get(async || {
+                let blocks = [Ok("[1,"), Err(std::io::Error::other("the reader stopped"))];
+                json(Body::from_stream(futures::stream::iter(blocks)))
+            }),
+        ),
+        ("/text", get(async || "text ".repeat(1_000))),
+    ] {
+        routes = access.route(routes, path, AccessLevel::Public, handler);
+    }
+    routes
+}
+
+#[tokio::test]
+async fn files_and_json_are_compressed_for_clients_that_accept_it() {
+    let ui = Ui::with(
+        authentication(),
+        form(FormKind::Insecure, "key"),
+        None,
+        business,
+    );
+    let long = long_json();
+    for (path, plain) in [
+        ("/ui/assets/app.css", STYLE),
+        ("/ui/api/long", long.as_bytes()),
+        ("/ui/api/blocks", long.as_bytes()),
+    ] {
+        for (accepted, gzip) in ACCEPTED {
+            let headers: Vec<_> = accepted
+                .iter()
+                .map(|value| ("accept-encoding", *value))
+                .collect();
+            let full = ui.get(path, &headers).await;
+            let head = ui.send(Method::HEAD, path, &headers, "").await;
+            assert_eq!(full.status, StatusCode::OK);
+            assert_eq!(full.headers, head.headers, "{path} {accepted:?}");
+            assert!(head.body.is_empty());
+            assert_eq!(full.header(header::VARY), Some("accept-encoding"));
+            assert_eq!(
+                full.header(header::CONTENT_ENCODING),
+                gzip.then_some("gzip"),
+                "{path} {accepted:?}"
+            );
+            if gzip {
+                assert!(full.body.len() < plain.len());
+                assert!(decoded(&full.body) == plain, "{path}");
+            } else {
+                assert!(full.body == plain, "{path}");
+            }
+            if let Some(length) = full.header(header::CONTENT_LENGTH) {
+                assert_eq!(length, full.body.len().to_string());
+            }
+        }
+    }
+    ui.stop().await;
+}
+
+#[tokio::test]
+async fn other_answers_keep_one_form_and_a_broken_one_stays_broken() {
+    let ui = Ui::with(
+        authentication(),
+        form(FormKind::Insecure, "key"),
+        None,
+        business,
+    );
+    let gzip = [("accept-encoding", "gzip")];
+    // The entry page is too short to gain anything.
+    for path in [
+        "/ui/",
+        "/ui/auth/info",
+        "/ui/api/text",
+        "/ui/api/unknown",
+        "/ui/assets/missing.js",
+        "/v1/status",
+    ] {
+        let answer = ui.get(path, &gzip).await;
+        assert_eq!(answer.header(header::CONTENT_ENCODING), None, "{path}");
+    }
+    let broken = ui.respond(Method::GET, "/ui/api/broken", &gzip, "").await;
+    assert_eq!(broken.status(), StatusCode::OK);
+    assert!(to_bytes(broken.into_body(), usize::MAX).await.is_err());
+    ui.stop().await;
 }

@@ -389,7 +389,7 @@ fn follow_sources_preserves_explicit_width_across_disjoint_catalog_sets() {
     assert!(
         error
             .message()
-            .contains("Fragment 2 requires 2 backend(s), but 1 match")
+            .contains("A fragment requires 2 backend(s), but 1 match")
     );
     assert!(error.message().contains("Required catalogs: [\"beta\"]"));
     assert!(error.message().contains(&process(0).to_string()));

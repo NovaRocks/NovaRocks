@@ -74,3 +74,57 @@ SELECT k, v FROM ${case_db}.explain_analyze_actuals_l;
 -- @result_contains=mergedRows=2, skippedRows=1, rows=1
 -- @result_contains=peak-mem=
 EXPLAIN ANALYZE SELECT k FROM ${case_db}.explain_analyze_actuals_l ORDER BY k OFFSET 1 LIMIT 1;
+
+-- A node reports the rows that it hands to the next node. Rows that move
+-- between its threads do not count again. 120 rows fall into four groups of
+-- 30. The key 0 occurs twice on the other side, and the key 9 has no partner.
+DROP TABLE IF EXISTS ${case_db}.explain_analyze_actuals_n;
+DROP TABLE IF EXISTS ${case_db}.explain_analyze_actuals_d;
+CREATE TABLE ${case_db}.explain_analyze_actuals_n (n BIGINT, g BIGINT);
+CREATE TABLE ${case_db}.explain_analyze_actuals_d (g BIGINT, name VARCHAR);
+INSERT INTO ${case_db}.explain_analyze_actuals_n
+SELECT sequential_number, sequential_number % 4 FROM TABLE(sequence(1, 120));
+INSERT INTO ${case_db}.explain_analyze_actuals_d
+VALUES ROW(0, 'a'), ROW(0, 'b'), ROW(1, 'c'), ROW(9, 'd');
+
+-- @skip_trino=NovaRocks per-node actual rows.
+-- @skip_result_check=true
+-- @result_contains=act={rows=120,
+-- @result_contains=act={rows=4,
+EXPLAIN ANALYZE WITH SESSION task_concurrency = 4
+SELECT g, count(*) FROM ${case_db}.explain_analyze_actuals_n GROUP BY g;
+
+-- 30 * 2 + 30 rows find a partner.
+-- @skip_trino=NovaRocks per-node actual rows.
+-- @skip_result_check=true
+-- @result_contains=HASH JOIN (BROADCAST, INNER)
+-- @result_contains=act={rows=90,
+EXPLAIN ANALYZE WITH SESSION task_concurrency = 4
+SELECT f.n, d.name FROM ${case_db}.explain_analyze_actuals_n f
+JOIN ${case_db}.explain_analyze_actuals_d d ON f.g = d.g;
+
+-- The other 60 rows stay, and the unmatched key 9 adds one.
+-- @skip_trino=NovaRocks per-node actual rows.
+-- @skip_result_check=true
+-- @result_contains=act={rows=151,
+EXPLAIN ANALYZE WITH SESSION task_concurrency = 4
+SELECT f.n, d.name FROM ${case_db}.explain_analyze_actuals_n f
+FULL JOIN ${case_db}.explain_analyze_actuals_d d ON f.g = d.g;
+
+-- @skip_trino=NovaRocks per-node actual rows.
+-- @skip_result_check=true
+-- @result_contains=act={rows=120,
+-- @result_contains=skippedRows=0, rows=7
+EXPLAIN ANALYZE WITH SESSION task_concurrency = 4
+SELECT n FROM ${case_db}.explain_analyze_actuals_n ORDER BY n LIMIT 7;
+
+-- @skip_trino=NovaRocks per-node actual rows.
+-- @skip_result_check=true
+-- @result_contains=UNION
+-- @result_contains=act={rows=124,
+EXPLAIN ANALYZE WITH SESSION task_concurrency = 4
+SELECT g, count(*) FROM (
+    SELECT g FROM ${case_db}.explain_analyze_actuals_n
+    UNION ALL
+    SELECT g FROM ${case_db}.explain_analyze_actuals_d
+) u GROUP BY g;

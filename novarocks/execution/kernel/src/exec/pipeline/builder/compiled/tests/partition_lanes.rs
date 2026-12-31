@@ -17,7 +17,7 @@
 
 //! Run the frozen distribution, sort and analytic program through real drivers.
 use super::super::{
-    family_fixture::{int64_rows, run},
+    family_fixture::{int64_rows, pipeline_ends, run, run_measured},
     window_fixture::{Arg, Call, Key, LaneLayout, Shape, compile, installed_catalog, lane_package},
 };
 use novarocks_local_program::ProgramNodeKind;
@@ -69,7 +69,15 @@ fn a_single_source_routes_stably_and_counts_full_keys_per_lane() {
                     .any(|f| f.name().starts_with("LOCAL_EXCHANGE_SINK"))
         }));
         assert!(super::assemble(&program, Default::default(), 1).is_err());
-        let actual = int64_rows(&run(&program));
+        let (chunks, operators) = run_measured(&program);
+        // The lanes gather for the one root sink. That gather belongs to no
+        // plan node, so the counter itself stays the visible end of its lanes.
+        let counted = if limit.is_some() { 5 } else { 6 };
+        assert_eq!(
+            pipeline_ends(&operators),
+            [(2, false, counted), (4, true, 6)]
+        );
+        let actual = int64_rows(&chunks);
         let expected = rows
             .iter()
             .zip([1, 1, 2, 2, 3, 1])

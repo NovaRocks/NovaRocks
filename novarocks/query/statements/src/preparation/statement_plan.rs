@@ -18,9 +18,14 @@
 //! Project a frozen Task graph for statement details.
 use novarocks_coordination::graph::TaskGraph;
 use novarocks_execution_types::{PlanNodeId, StageId, TaskIdentity};
+use novarocks_physical_plan::FragmentId;
+use novarocks_sql::compiler::FragmentNumbers;
 use std::collections::BTreeMap;
 
-pub fn statement_stages(graph: &TaskGraph) -> Vec<crate::query_control::StatementStagePlan> {
+pub fn statement_stages(
+    graph: &TaskGraph,
+    numbers: &FragmentNumbers,
+) -> Vec<crate::query_control::StatementStagePlan> {
     use crate::query_control::StatementStagePlan;
 
     #[derive(Default)]
@@ -54,6 +59,7 @@ pub fn statement_stages(graph: &TaskGraph) -> Vec<crate::query_control::Statemen
             StatementStagePlan {
                 stage,
                 fragment: plan.fragment,
+                number: numbers[FragmentId::new(plan.fragment)],
                 tasks: plan.tasks.into_values().collect(),
                 upstream: plan.upstream.into_boxed_slice(),
                 table_scan: plan.table_scan,

@@ -137,10 +137,8 @@ fn real_ports_keep_aliases_and_resolve_each_exchange_from_its_own_edge() {
         let node = &fragment.nodes()[&edge.destination.node];
         let remote = describe(fragment, node, &symbols, &facts, &control).unwrap();
         assert_eq!(structure(plan, node, false).unwrap().1, "RemoteSource");
-        assert_eq!(
-            remote.descriptor["sourceFragmentIds"],
-            format!("[{}]", edge.source.fragment.get())
-        );
+        // The renderer adds the public number of the source.
+        assert_eq!(remote.descriptor.get("sourceFragmentIds"), None);
         let send = symbols
             .outputs(edge.source.fragment, &edge.source.projection)
             .unwrap();

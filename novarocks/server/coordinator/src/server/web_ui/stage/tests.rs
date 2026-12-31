@@ -19,11 +19,11 @@ use super::*;
 use crate::fixtures::statement::{Details, OutputGraph};
 use novarocks_coordination_types::CounterObservation;
 use novarocks_execution_types::{
-    FinalTaskInfo, FinalTaskInfoKey, OperatorPosition, OperatorTime, OperatorTimes, QueryId,
-    RuntimeEndpoint, SafeDetail, TaskFinalCounters, TaskIdentity, TaskOutputFacts,
-    TaskResourceFacts, TaskStatusVersion, TaskStopVersion,
+    AttemptId, FinalTaskInfo, FinalTaskInfoKey, OperatorPosition, OperatorTime, OperatorTimes,
+    QueryExecutionId, QueryId, RuntimeEndpoint, SafeDetail, StageId, TaskFinalCounters,
+    TaskIdentity, TaskOutputFacts, TaskResourceFacts, TaskStatusVersion, TaskStopVersion,
 };
-use novarocks_query::query_control::StatementTaskObservation;
+use novarocks_query::query_control::{RefusedStages, StatementTaskObservation};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -264,6 +264,63 @@ async fn reported_work_is_added_once_and_keeps_its_units() {
 }
 
 #[tokio::test]
+async fn output_is_buffered_only_while_its_task_and_statement_run() {
+    let (details, graph) = graph();
+    let report = |version, state| {
+        status(graph.leaves[0], version, state)
+            .with_installed()
+            .with_diagnostics(TaskDiagnostics {
+                buffered_bytes: Some(512),
+                ..Default::default()
+            })
+    };
+    let observe = |status: &TaskStatus| {
+        details
+            .writer()
+            .observe_tasks(vec![StatementTaskObservation {
+                identity: status.identity(),
+                acceptance: None,
+                status: Some(Arc::new(status.clone())),
+            }])
+            .unwrap();
+    };
+    // The stage, its Task row and the Task's own page.
+    let shown = async |status: &TaskStatus, ended: bool| {
+        let (mut query, output) = details.output();
+        query.observation.end = ended.then(SystemTime::now);
+        let output = output.unwrap();
+        let stages = serde_json::to_value(project(&query, &output).await.unwrap()).unwrap();
+        let stage = &stages["stages"][1];
+        let info = TaskInfo {
+            status: status.clone(),
+            operators: Default::default(),
+            drivers: Default::default(),
+        };
+        let leaf = output.stages.iter().find(|stage| stage.id != output.root);
+        let leaf = leaf.unwrap();
+        let page = Output::new(&query, &output)
+            .unwrap()
+            .detailed_task(leaf, &leaf.tasks[0], &info)
+            .unwrap();
+        let page = serde_json::to_value(page).unwrap();
+        [
+            stage["stageStats"]["totalBufferedBytes"].clone(),
+            stage["tasks"][0]["outputBuffers"]["totalBufferedBytes"].clone(),
+            page["outputBuffers"]["totalBufferedBytes"].clone(),
+        ]
+    };
+
+    let running = report(2, TaskState::Running);
+    observe(&running);
+    assert_eq!(shown(&running, false).await, [512, 512, 512]);
+    // The worker never said how this Task ended.
+    assert_eq!(shown(&running, true).await, [0, 0, 0]);
+    let finished = report(3, TaskState::Finished);
+    observe(&finished);
+    assert_eq!(shown(&finished, false).await, [0, 0, 0]);
+}
+
+#[tokio::test]
 async fn one_position_is_added_over_tasks_and_a_contradiction_removes_every_sum() {
     let (details, graph) = graph();
     finish(
@@ -335,6 +392,10 @@ async fn a_replaced_or_unretained_output_is_not_shown_again() {
     let last = number(&first, 0).max(number(&first, 1));
     assert!(number(&stages, 0) > last && number(&stages, 1) > last);
 
-    writer.note_unobserved_attempt(Some(1));
+    let execution = QueryExecutionId::new(QueryId::new(7, 3), AttemptId::new(1).unwrap()).unwrap();
+    writer.note_unobserved_attempt(
+        execution,
+        RefusedStages::Output([StageId::new(1).unwrap()].into()),
+    );
     assert!(details.output().1.is_none());
 }

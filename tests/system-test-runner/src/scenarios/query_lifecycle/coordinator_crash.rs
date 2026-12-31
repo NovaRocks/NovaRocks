@@ -17,8 +17,11 @@
 
 use super::super::exchange_flow::{QueryJob, explain_partitioned_join_streams, settings};
 use super::super::mv_uea7::install_role_local_catalogs;
+use super::super::native_stages::NativeStages;
 use super::super::paimon::scan_statement_actor::combine;
+use super::super::trino_protocol::query_observation::with_original_query;
 use super::*;
+use crate::actors::trino_protocol::TrinoClient;
 use crate::scenario::ScenarioFeatures;
 use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
 use crate::scenarios::declarations::DOCKER_ENVIRONMENT;
@@ -126,7 +129,10 @@ impl CoordinatorCrash {
         retain(context, "resources-idle.json", &idle)?;
         self.prepare_data(context)?;
         let join_streams = if self.retained_build {
-            Some(explain_partitioned_join_streams(context, self.sql())?)
+            let [build, probe] = explain_partitioned_join_streams(context, self.sql())?;
+            let stages = planned_stages(context, self.sql())?;
+            await_resource_convergence(context, &idle)?;
+            Some([stages.stream(&build)?, stages.stream(&probe)?])
         } else {
             None
         };
@@ -530,6 +536,32 @@ impl ReadyWitness {
     fn evidence(&self) -> Value {
         json!({"execution_id": self.execution, "subscriptions": self.subscriptions, "join": self.join})
     }
+}
+
+/// Run the plan of the selected join once and stop it. The hold must exist
+/// before the selected query starts, and equal plans get equal native stages.
+fn planned_stages(context: &ScenarioContext, sql: &str) -> Result<NativeStages> {
+    let root = context.scenario_root().join("planned-stages");
+    let actor = TrinoClient::new(
+        context.trino_port(),
+        context.sql_user(),
+        context.deadline(),
+        &root,
+    )?;
+    // The properties of `settings(true, _)` that shape the plan.
+    let sql = format!(
+        "WITH SESSION join_distribution_type = 'PARTITIONED', \
+         enable_dynamic_filtering = false, distributed_sort = false {sql}"
+    );
+    with_original_query(&actor, &sql, |query| {
+        query.get(&actor)?.assert_success()?;
+        let stages = NativeStages::read(context, &query.details)?;
+        query.cancel(&actor)?;
+        while query.open {
+            query.get(&actor)?;
+        }
+        Ok(stages)
+    })
 }
 
 fn witness_readiness(

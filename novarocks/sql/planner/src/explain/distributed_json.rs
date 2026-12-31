@@ -25,7 +25,7 @@ pub use display::{
     DisplayChild, DisplayChildRole, DisplayFragment, DisplayNode, DisplayNodeKind, DisplayTree,
     PlanDisplay, PlanDisplayDraft,
 };
-pub use identity::{DisplayIndex, DisplaySource};
+pub use identity::{DisplayIndex, DisplaySource, FragmentNumbers};
 
 pub(crate) mod facts;
 mod fragment;

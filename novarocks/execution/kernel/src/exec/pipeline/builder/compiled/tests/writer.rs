@@ -888,6 +888,32 @@ fn run_insert_in(
 }
 
 #[test]
+fn the_stream_sink_of_a_writer_task_delivers_its_output() {
+    let rows = [(Some(1), "a"), (Some(2), "b")];
+    for dop in [1, 2] {
+        let insert = insert(&rows, dop);
+        let fixture = Fixture::new();
+        let state = fixture.measured_state(WRITER_FINST);
+        run_insert_in(
+            &fixture,
+            &insert,
+            ExchangeBindings::default(),
+            i32::try_from(dop).unwrap(),
+            &Arc::default(),
+        )
+        .unwrap();
+        let control = state.error_state();
+        let (operators, _) = control
+            .execution_measurements()
+            .unwrap()
+            .operator_snapshot();
+        let ends = family_fixture::pipeline_ends(&operators);
+        // The writer passes on one summary and one staged fragment.
+        assert_eq!(ends, [(root_of(&insert.writer).index() as i32, false, 2)]);
+    }
+}
+
+#[test]
 fn compiled_insert_values_writes_pages_and_publishes_the_root_relation() {
     let rows = [(Some(1), "a"), (Some(2), "b")];
     let insert = insert(&rows, 1);

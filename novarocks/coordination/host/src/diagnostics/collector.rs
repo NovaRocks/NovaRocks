@@ -69,7 +69,7 @@ pub enum CollectorInput {
 pub struct CollectorParts {
     pub execution: QueryExecutionId,
     /// Every Task in graph order.
-    pub tasks: Box<[(TaskIdentity, u32)]>,
+    pub tasks: Box<[TaskOrigin]>,
     /// The node executions that carry a runtime filter.
     pub nodes: Box<[NodeExecutionRef]>,
     pub transport: Arc<dyn TaskResultTransport>,
@@ -101,7 +101,7 @@ enum Row<T> {
 
 struct TaskRow {
     task: TaskIdentity,
-    fragment: u32,
+    origin: TaskOrigin,
     /// False once the Task is known never to have been taken by a Worker.
     taken: bool,
     stop: Option<FinalTaskInfoKey>,
@@ -174,9 +174,9 @@ impl Collector {
         let tasks: Box<[_]> = parts
             .tasks
             .into_iter()
-            .map(|(task, fragment)| TaskRow {
-                task,
-                fragment,
+            .map(|origin| TaskRow {
+                task: origin.task,
+                origin,
                 taken: true,
                 stop: None,
                 state: Row::Waiting,
@@ -684,11 +684,7 @@ impl Collector {
             ),
             split: self.split,
             tasks,
-            fragments: self
-                .tasks
-                .iter()
-                .map(|row| (row.task, row.fragment))
-                .collect(),
+            origins: self.tasks.iter().map(|row| row.origin).collect(),
         })));
         self.release_content();
     }

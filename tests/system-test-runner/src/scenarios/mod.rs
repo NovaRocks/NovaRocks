@@ -57,6 +57,7 @@ mod mv_uea7_storage;
 mod mysql_metadata;
 mod mysql_reads;
 mod mysql_writes;
+mod native_stages;
 mod oauth;
 mod observation_records;
 mod ordered_memory;

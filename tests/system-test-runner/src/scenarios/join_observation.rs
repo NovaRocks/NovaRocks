@@ -415,11 +415,12 @@ impl Observed {
     }
 
     fn edge(&self, edge: &ExplainedReceiver) -> impl Iterator<Item = &Handoff> {
-        let (identity, source, node) = (edge.edge, edge.source_fragment, edge.node);
-        self.handoffs.iter().filter(move |handoff| {
-            (handoff.edge, handoff.source_fragment, handoff.receiver_node)
-                == (identity, source, node)
-        })
+        // An edge ID names one edge of the whole plan. Logs number fragments
+        // differently from EXPLAIN.
+        let edge = (edge.edge, edge.node);
+        self.handoffs
+            .iter()
+            .filter(move |handoff| (handoff.edge, handoff.receiver_node) == edge)
     }
 
     /// Both inputs contain a single known key for this observation.
