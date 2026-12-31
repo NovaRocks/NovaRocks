@@ -36,6 +36,7 @@ fn descriptors_are_the_frozen_analyze_contract() {
             "sql.analyze.invalid_plan",
             "sql.analyze.invalid_column_reference",
             "sql.analyze.unsupported_subquery",
+            "sql.analyze.table_redirection",
             "sql.analyze.unknown_table",
             "sql.analyze.unknown_catalog",
             "sql.analyze.unknown_schema",

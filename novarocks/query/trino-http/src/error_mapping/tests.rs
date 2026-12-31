@@ -222,6 +222,7 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "sql.analyze.unknown_schema"
         | "sql.analyze.table_reference_schema_not_found"
         | "sql.admit.show_schema_not_found" => "SCHEMA_NOT_FOUND",
+        "sql.analyze.table_redirection" => "TABLE_REDIRECTION_ERROR",
         "sql.analyze.unknown_table"
         | "sql.analyze.table_reference_not_found"
         | "sql.admit.show_table_not_found" => "TABLE_NOT_FOUND",

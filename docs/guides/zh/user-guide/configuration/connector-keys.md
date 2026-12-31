@@ -171,6 +171,18 @@ Iceberg 和 Hive 的 HMS 认证模式都只实现 NONE。Hive 的 BE 也校验�
 
 `catalog/*.properties` · FE · 仅 NONE · 默认值为 `NONE`。示例为 `hive.metastore.authentication.type=NONE`。
 
+### `hive.iceberg-catalog-name`
+
+<!-- doc:config catalog/*.properties -->
+
+Hive 目录遇到 Iceberg 表时转交的 NovaRocks 目录名。默认不转发。各角色声明相同的值，例如 `hive.iceberg-catalog-name=hms`。会话可用 `iceberg_catalog_name` 覆盖本方向的选择。
+
+### `iceberg.hive-catalog-name`
+
+<!-- doc:config catalog/*.properties -->
+
+Iceberg 的 HMS 目录遇到普通 Hive 表时转交的 NovaRocks 目录名。协调器读取，默认不转发。例如 `iceberg.hive-catalog-name=shop`。会话可用 `hive_catalog_name` 覆盖。两端如何配对见[表重定向](../connectors/iceberg/catalog.md#在两个目录之间重定向读表请求)。
+
 ### `hive.metastore.uri`
 
 <!-- doc:config catalog/*.properties -->

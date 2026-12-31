@@ -87,6 +87,7 @@ impl Scenario for Redirection {
         fs::write(
             &rules,
             serde_json::to_vec(&json!({
+                "system_information":[{"allow":["read"]}],
                 "tables":[
                     {"user":"orders_only","catalog":"accounting","privileges":[]},
                     {"user":"refunds_only","catalog":"warehouse","privileges":[]},
