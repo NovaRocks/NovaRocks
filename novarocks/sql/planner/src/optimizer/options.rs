@@ -116,6 +116,9 @@ pub struct SessionOptimizerSettings {
     pub disabled_rules: Vec<String>,
     /// Trino's hidden switch. An absent override enables partial TopN.
     pub use_partial_topn: Option<bool>,
+    /// Trino's switch for query ordering that no reader can observe. An absent
+    /// value skips the redundant sort.
+    pub skip_redundant_sort: Option<bool>,
     /// Session override for common-subexpression reuse (None = default true).
     pub enable_common_subexpr_reuse: Option<bool>,
     /// Session override for the RF build-side maximum size gate (bytes).
@@ -175,6 +178,7 @@ impl SessionOptimizerSettings {
         let empty = Self::default();
         Self {
             use_partial_topn: Some(true),
+            skip_redundant_sort: Some(empty.redundant_sort_skipped()),
             enable_common_subexpr_reuse: Some(
                 original.is_enabled(crate::optimizer::cse_pass::CSE_RULE),
             ),
@@ -209,6 +213,10 @@ impl SessionOptimizerSettings {
 
     pub fn set_enable_ukfk_opt(&mut self, enabled: bool) {
         self.enable_ukfk_opt = enabled;
+    }
+
+    pub(crate) fn redundant_sort_skipped(&self) -> bool {
+        self.skip_redundant_sort.unwrap_or(true)
     }
 
     pub(crate) fn global_runtime_filter_enabled(&self) -> bool {

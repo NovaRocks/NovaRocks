@@ -104,6 +104,7 @@ impl From<WriteMutation> for IcebergMvUserMutation {
             WriteMutation::Delete => Self::Delete,
             WriteMutation::Merge => Self::Merge,
             WriteMutation::Truncate => Self::Truncate,
+            WriteMutation::ReplaceTable => Self::AlterTable,
         }
     }
 }
@@ -158,9 +159,8 @@ impl novarocks_catalog::protection::TableProtection for PrivateTableProtection {
         pin: &ConnectorControlPlanningPin,
         target: &ResolvedTableTarget,
         context: ConnectorRequestContext,
-    ) -> Result<(), String> {
+    ) -> Result<(), IcebergMvMutationGuardError> {
         check_iceberg_mv_table_mutation(pin, target, IcebergMvUserMutation::AlterTable, context)
-            .map_err(|e| e.to_string())
     }
     fn check_prepared_drop(
         &self,

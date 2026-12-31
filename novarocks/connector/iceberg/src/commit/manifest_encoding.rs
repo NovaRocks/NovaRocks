@@ -364,7 +364,11 @@ fn project_partition(
     Some(Struct::from_iter(projected))
 }
 
-fn can_promote(version: FormatVersion, source: &PrimitiveType, target: &PrimitiveType) -> bool {
+pub(super) fn can_promote(
+    version: FormatVersion,
+    source: &PrimitiveType,
+    target: &PrimitiveType,
+) -> bool {
     source == target || legal_partition_type_join(version, source, target).as_ref() == Some(target)
 }
 

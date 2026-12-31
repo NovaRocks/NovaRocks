@@ -29,16 +29,16 @@ under the License.
 
 | 旧脚本 | 当前处理 | 核对方法 |
 |---|---|---|
-| CREATE OR REPLACE TABLE、CREATE OR REPLACE TABLE AS SELECT | 两种形式都拒绝。可用独立新表装载和对账 | 不能保证原子替换。若上下游不能协同切换，不删原表 |
-| LIKE 与显式列混排、多个 LIKE、INCLUDING PROPERTIES | 只接受单一 LIKE，可省略属性子句或写 EXCLUDING PROPERTIES | [复制两列](../sql-statements/create-table.md#示例)后行数为 0。逐项核实 NOT NULL、默认值、属性、版本、位置和历史，不能假定与原表相同 |
-| CTAS 目标列别名列表、WITH NO DATA | 这两种形式都不接受。在 SELECT 内用 AS 指定列名。只建空表时显式写列或单一 LIKE | [CTAS](../sql-statements/create-table-as.md)会物化结果。零行 CTAS 仍可能留下已发布的空快照。查目标 UUID、行数和快照再决定是否继续 |
+| CREATE OR REPLACE TABLE、CREATE OR REPLACE TABLE AS SELECT | 已有 V2、V3 表在原位置替换，保留 UUID。缺表时需要 REST 支持暂存创建 | [自读替换](../sql-statements/create-table-as.md#用查询替换已有表)会形成新快照根。切换前记录旧快照，安排下游重新建立基线 |
+| LIKE 与显式列混排、多个 LIKE、INCLUDING PROPERTIES | 按顺序展开。至多从一个同目录来源继承公开属性 | [复制列](../sql-statements/create-table.md#示例)不复制数据。核对位置、默认值和目标版本 |
+| CTAS 目标列别名列表、WITH NO DATA | 按位置重命名，支持只建结构 | [CTAS](../sql-statements/create-table-as.md) 仍检查来源权限。空追加也有快照，检查真实写入计数 |
 | IF NOT EXISTS | 发现同名表时可能直接结束 | 不能验证同名表就是本批创建，也不能替代首次失败后的核对 |
 
 按[先复制定义，再复制行](cutover.md#先复制定义再复制行)演练。预期复制定义后 0 行，写入后两行，其中一笔金额为 NULL。保留 INSERT 前的状态作为中途失败对照。若第二步失败，已建的空表仍可见。不要按表存在判断复制完成。
 
 ## 改表、改视图与注释
 
-- [ALTER TABLE](../sql-statements/alter-table.md#选择动作) 支持无条件改列名。表改名 `RENAME TO` 仅适用于[原生 Glue 基表](../connectors/iceberg/lifecycle.md#交接-glue-基表)。拒绝列操作的表级 `IF EXISTS`、`ADD COLUMN IF NOT EXISTS`、`RENAME COLUMN IF EXISTS` 和 `DROP COLUMN IF EXISTS`。重放前按实际表 UUID 和字段 ID 核实，不能单看名称。
+- [ALTER TABLE](../sql-statements/alter-table.md#选择动作) 支持列操作的表级条件、增列的 IF NOT EXISTS 以及改名、删列的 IF EXISTS。表改名 `RENAME TO` 仅适用于[原生 Glue 基表](../connectors/iceberg/lifecycle.md#交接-glue-基表)。重放前按实际表 UUID 和字段 ID 核实。
 - Trino [ALTER VIEW](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/alter-view.md) 的 RENAME TO、REFRESH 在目标不可用。普通视图支持的[转让所有者](../sql-statements/alter-view.md)不会重命名或刷新定义。不能换成 REFRESH MATERIALIZED VIEW。重建定义会涉及所有者、受托权限与消费者，需逐一确认。
 - [COMMENT ON](../sql-statements/comment-on.md) 拒绝普通 VIEW。普通表和列可写文本，不能用 IS NULL 清除。物化视图及其输出列可清除。分别读回公开定义和注释。
 

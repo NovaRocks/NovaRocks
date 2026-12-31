@@ -17,6 +17,7 @@
 
 //! HTTP syntax is checked at submission; session semantics are checked at dispatch.
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header::InvalidHeaderValue};
+use novarocks_connector_types::ExtraCredentials;
 use novarocks_query::{
     query_control::{ClientQuerySubmission, ClientQueryText},
     session::StatementSelectionInputs,
@@ -86,6 +87,7 @@ pub(crate) enum StatementBody {
 
 pub(crate) struct ParsedStatementRequest {
     pub(crate) access: novarocks_access_control::StatementAccess,
+    extra_credentials: ExtraCredentials,
     sql: Option<ClientQueryText>,
     identity: std::sync::Arc<novarocks_query::identity::StatementIdentity>,
     catalog: Option<String>,
@@ -296,9 +298,8 @@ impl ParsedStatementRequest {
         if !matches!(original_roles, None | Some("" | "NONE")) && unsupported.is_none() {
             unsupported = Some("Only NONE is supported for X-Trino-Original-Roles".into());
         }
-        for name in ["x-trino-role", "x-trino-extra-credential", "x-trino-path"] {
-            // These features have no semantic owner in TRC-1. They are retained
-            // as a dispatch error without parsing or retaining credential data.
+        let extra_credentials = parse_extra_credentials(headers, identity.secure)?;
+        for name in ["x-trino-role", "x-trino-path"] {
             for value in headers.get_all(name) {
                 let value = value
                     .to_str()
@@ -324,6 +325,7 @@ impl ParsedStatementRequest {
             .map_err(|error| RequestRejection::malformed(error.to_string()))?;
         Ok(Self {
             prepared,
+            extra_credentials,
             client_address: None,
             sql: sql.map(ClientQueryText::new),
             access: novarocks_access_control::StatementAccess {
@@ -385,6 +387,10 @@ impl ParsedStatementRequest {
     pub fn supports_session_authorization(&self) -> bool {
         self.session_authorization
     }
+    /// Only the first claim transfers the original POST credentials to the statement.
+    pub fn take_extra_credentials(&mut self) -> ExtraCredentials {
+        std::mem::take(&mut self.extra_credentials)
+    }
     /// Registration has already observed the original source and tags.
     pub fn take_selection_inputs(&mut self) -> StatementSelectionInputs {
         StatementSelectionInputs {
@@ -424,6 +430,42 @@ impl ParsedStatementRequest {
     }
 }
 
+/// Trino 484 splits before decoding and applies the last value for each
+/// literal key. The authentication layer already resolved the trusted origin.
+fn parse_extra_credentials(
+    headers: &HeaderMap,
+    secure: bool,
+) -> Result<ExtraCredentials, RequestRejection> {
+    let invalid = || RequestRejection::malformed("Invalid X-Trino-Extra-Credential header");
+    let mut fields = ExtraCredentials::default();
+    for header in headers.get_all("x-trino-extra-credential") {
+        let text = header.to_str().map_err(|_| invalid())?;
+        for pair in text.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if !secure {
+                return Err(RequestRejection::malformed(
+                    "X-Trino-Extra-Credential requires HTTPS",
+                ));
+            }
+            let (key, raw) = pair.split_once('=').ok_or_else(invalid)?;
+            let key = key.trim();
+            if raw.contains('=') {
+                return Err(invalid());
+            }
+            if key.starts_with("internal$") {
+                return Err(RequestRejection::malformed(
+                    "Reserved X-Trino-Extra-Credential name",
+                ));
+            }
+            let bytes = decode_form_bytes(raw.trim()).ok_or_else(|| {
+                RequestRejection::malformed("Invalid X-Trino-Extra-Credential URL encoding")
+            })?;
+            // Java URLDecoder uses UTF-8 replacement for malformed byte sequences.
+            fields.insert(key.to_owned(), String::from_utf8_lossy(&bytes).into_owned());
+        }
+    }
+    Ok(fields)
+}
+
 fn first<'a>(
     headers: &'a HeaderMap,
     name: &'static str,
@@ -460,6 +502,9 @@ fn trim_empty(value: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 pub(crate) fn decode_form_value(value: &str) -> Option<String> {
+    String::from_utf8(decode_form_bytes(value)?).ok()
+}
+fn decode_form_bytes(value: &str) -> Option<Vec<u8>> {
     fn hex(byte: u8) -> Option<u8> {
         match byte {
             b'0'..=b'9' => Some(byte - b'0'),
@@ -482,7 +527,7 @@ pub(crate) fn decode_form_value(value: &str) -> Option<String> {
         }
         index += 1;
     }
-    String::from_utf8(decoded).ok()
+    Some(decoded)
 }
 pub(crate) fn valid_form_value(value: &str) -> bool {
     let mut bytes = value.bytes();

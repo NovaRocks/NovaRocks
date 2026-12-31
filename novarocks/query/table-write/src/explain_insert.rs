@@ -45,7 +45,8 @@ use novarocks_query::{
     session_error::QueryServiceError,
 };
 use novarocks_sql::compiler::{
-    IoFacts, RootDistributionRequirement, SqlCompileIntent, SqlOptimizeRequest, SqlSessionContext,
+    IoFacts, RootDistributionRequirement, SqlCompileIntent, SqlOptimizeRequest, SqlQueryRootUse,
+    SqlSessionContext,
 };
 use std::sync::Arc;
 
@@ -152,14 +153,17 @@ async fn bind(
             execution,
             &prepared.bindings,
             prefix,
-            SqlSessionContext {
-                sql_semantics: execution.sql_semantics().clone(),
-                current_catalog: session.current_catalog().map(str::to_owned),
-                current_database: session.current_database().to_owned(),
-                optimizer_settings: execution.optimizer_settings().clone(),
-            },
-            SqlCompileIntent::IcebergWrite {
-                root_distribution: RootDistributionRequirement::Any,
+            crate::execution::planning_cpu::WriteSourceCompilation {
+                session: SqlSessionContext {
+                    sql_semantics: execution.sql_semantics().clone(),
+                    current_catalog: session.current_catalog().map(str::to_owned),
+                    current_database: session.current_database().to_owned(),
+                    optimizer_settings: execution.optimizer_settings().clone(),
+                },
+                intent: SqlCompileIntent::IcebergWrite {
+                    root_distribution: RootDistributionRequirement::Any,
+                },
+                root_use: SqlQueryRootUse::WriteSource,
             },
             true,
             move |_| Ok((prepared.query, ())),

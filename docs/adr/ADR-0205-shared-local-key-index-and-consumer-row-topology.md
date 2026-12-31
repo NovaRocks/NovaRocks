@@ -5,6 +5,7 @@ domain: [join-execution, pipeline-execution]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by: [ADR-0469]
 partially-supersedes: [ADR-0004]
 date: 2026-10-29
 related:

@@ -26,7 +26,6 @@ CREATE TABLE ${case_db}.rwm12_empty_rows_source (id BIGINT) WITH (format_version
 INSERT INTO ${case_db}.rwm12_empty_rows_source VALUES ROW(3);
 
 -- query 2
--- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snapshots FROM ${case_db}."rwm12_empty_rows$snapshots";
 
 -- query 3
@@ -41,7 +40,6 @@ USING ${case_db}.rwm12_empty_rows_source AS s ON t.id = s.id
 WHEN MATCHED THEN DELETE;
 
 -- query 6
--- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snapshots FROM ${case_db}."rwm12_empty_rows$snapshots";
 
 -- query 7

@@ -22,7 +22,6 @@ use super::{
 };
 use crate::exec::{
     chunk::output_batch::OutputExtent,
-    hash_table::key_index::BulkMatch,
     operators::{
         output_batch::BatchedOutput, row_gather::PageGather, sort::creation::SortCreation,
     },
@@ -416,18 +415,14 @@ impl SetOpTailOperator {
                 break true;
             }
             let segment = rows.segment(self.position..end)?;
-            for (offset, key) in segment.keys.iter().enumerate() {
+            for (row, key) in segment.rows() {
                 if ctx.step_work().take(limit, 1) == 0 {
                     break 'page false;
                 }
                 self.position += 1;
-                let BulkMatch::Found(key) = *key else {
-                    return Err(contract("set operation left row has no key"));
-                };
                 if !data.delivers(key, control)? {
                     continue;
                 }
-                let row = segment.first + offset;
                 if !self.gather.push(segment.page, row, policy, control)? {
                     self.delivered = Some((segment.page.clone(), row));
                     break 'page true;

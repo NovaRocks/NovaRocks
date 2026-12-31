@@ -507,13 +507,17 @@ fn tag_row_pattern(
     let child_needed = parent_needed.as_ref().map(|needed| {
         let mut child = needed.clone();
         for measure in &spec.measures {
-            if child.remove(&measure.output) {
-                child.insert(measure.source);
+            if needed.contains(&measure.output) {
+                child.extend(measure.source.input());
             }
         }
-        let used = spec.used_reads(demand.arena);
-        let reads = spec.reads.iter().filter(|read| used.contains(&read.output));
-        child.extend(reads.map(|read| read.source));
+        for output in spec.measure_columns() {
+            child.remove(&output);
+        }
+        let used = spec.used_columns(demand.arena, Some(needed));
+        let reads = spec.rows.iter().chain(&spec.reads);
+        let reads = reads.filter(|read| used.contains(&read.output));
+        child.extend(reads.filter_map(|read| read.source.input()));
         let keys = spec.order_by.iter().map(|key| key.expr);
         for key in spec.partition_by.iter().copied().chain(keys) {
             child.extend(collect_column_ids(demand.arena, key));

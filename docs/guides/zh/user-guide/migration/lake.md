@@ -30,7 +30,7 @@ under the License.
 | Hive、MySQL、PostgreSQL、Delta Lake、Hudi、Kafka | 没有这些同名直连 Connector | 依赖源端事务、实时流或跨源实时 JOIN 时，保留原路径。允许离线复制才考虑导出到 Iceberg，另核对增量、时区和新鲜度 |
 | Paimon | 可保留配置，[目录操作与读取暂停](../connectors/paimon.md) | 不把配置预检成功当成可查 |
 | Iceberg 的 Hive Metastore（HMS） | [可读已有 Iceberg 表](../connectors/iceberg/catalog.md#hive-metastore)，不提供 Hive 表读取，也不接受 DDL、写入与维护 | 列举名称后再点名读表和业务列。依赖 HMS 提交时停止写入迁移 |
-| Iceberg REST、AWS Glue | [REST](../connectors/iceberg/catalog.md) 可读写，CTAS 需暂存创建。[原生 Glue](../connectors/iceberg/catalog.md#aws-glue) 支持 Iceberg 基表读写、维护和非原子改名 | 由目录方确认服务兼容性、表 UUID 和存储位置。更换 URI 不会迁移已有表和历史 |
+| Iceberg REST、AWS Glue | [REST](../connectors/iceberg/catalog.md) 可读写，普通新建未确定位置时由服务先建表再装载。缺表替换需要暂存创建。[原生 Glue](../connectors/iceberg/catalog.md#aws-glue) 支持 Iceberg 基表读写、维护和非原子改名 | 由目录方确认服务兼容性、表 UUID 和存储位置。更换 URI 不会迁移已有表和历史 |
 | 跨源查询 | 每份输入都要有受支持的 Catalog、列和权限 | 先分别按键计数、核对 NULL 和重复行，再连接。只导出一侧时先确定两侧业务截止点 |
 | Parquet、ORC、Avro | Iceberg 支持 Parquet 和[已有 ORC 数据文件的查询](../connectors/iceberg/README.md#查询已有-orc-文件)。不写出 ORC，也不读写 Avro 数据文件 | 查历史分区的实际文件格式和删除文件。新写入改格式不改变旧文件。不能转换并对账时暂缓切换 |
 | S3、MinIO、OSS | [S3 和原生 OSS](../storage/README.md) 要核对协议、端点、寻址方式和凭据，OSS 另设扩展 | 分别在 FE 和各 BE 核对读、写和清理权限，勿输出签名 URL |
@@ -67,3 +67,5 @@ under the License.
 例如[继承删除清单的用例](../../../../../novarocks/connector/iceberg/src/typed_read/table_changes_split_source/tests.rs)中，快照 12 带有快照 5 的删除清单，新增和存活文件数均为 0，窗口仍被拒绝。排查时请目录管理员按快照逐份核对清单类型与来源。
 
 在[订单更新演练](../connectors/iceberg/order-updates.md)中，用报表用户先读一次纯追加窗口，再读一次局部 MERGE 产生删除向量的窗口。两次写入都能提交，但第二次后基表可见新值并不保证下游可续读。拒绝时保留下游原位点和文件，暂停依赖此链路的作业切换。若改为全量重建，先明确一致截止点、重复事件的处理和旧批对账。不能直接把下游位点跳到新快照。
+
+`CREATE OR REPLACE TABLE` 也会中断原来的快照祖先链。即使 UUID 和位置没变，替换后的根也没有父快照。记录新根，在同一截止点完成全量对账，再从新基线恢复增量读取。

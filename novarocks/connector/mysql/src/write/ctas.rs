@@ -49,6 +49,7 @@ fn create_statements(
     }
     columns.push(ConnectorColumnDefinition {
         name: stage.id.clone().into(),
+        comment: None,
         data_type: ConnectorDataType::BigInt,
         nullable: true,
         default: None,
@@ -218,7 +219,7 @@ impl Control {
             stage::Command::Stage,
         )
         .await;
-        self.catalog.invalidate();
+        self.catalog.invalidate(&r.context);
         Ok(match outcome {
             // The sealed write supplies the row count. RENAME reports DDL counts.
             Ok(_) => Published::Applied {
@@ -469,6 +470,7 @@ mod tests {
         let mut stage = Stage::new("db".into(), "report".into(), vec!["x".into()], &[]);
         let columns = vec![ConnectorColumnDefinition {
             name: "x".into(),
+            comment: None,
             data_type: ConnectorDataType::BigInt,
             nullable: false,
             default: None,

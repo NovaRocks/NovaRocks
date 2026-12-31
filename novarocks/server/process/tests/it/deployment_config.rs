@@ -705,6 +705,20 @@ fn split_preferences_validate_the_role_and_value_even_when_disabled() {
 }
 
 #[test]
+fn retry_policy_only_allows_none_on_the_coordinator() {
+    let fe = Directory::role("fe");
+    fe.config("fe", "retry-policy=NONE\n");
+    assert!(matches!(
+        fe.prepare_launch(true).unwrap(),
+        ResolvedServerLaunch::Fe(_)
+    ));
+    for value in ["QUERY", "TASK"] {
+        fe.config("fe", &format!("retry-policy={value}\n"));
+        fe.refuses("fe", DiagnosticKind::InvalidValue, Some("retry-policy"));
+    }
+}
+
+#[test]
 fn join_defaults_are_coordinator_settings_and_validate_at_the_source() {
     let fe = Directory::role("fe");
     let be = Directory::role("be");
@@ -757,6 +771,27 @@ fn join_defaults_are_coordinator_settings_and_validate_at_the_source() {
                     .line,
                 Some(4)
             );
+        }
+    }
+}
+
+#[test]
+fn both_roles_validate_the_redundant_sort_switch() {
+    const KEY: &str = "optimizer.skip-redundant-sort";
+    for role in ["fe", "be"] {
+        let fixture = Directory::role(role);
+        for settings in ["", "true", "FALSE"] {
+            let line = match settings {
+                "" => String::new(),
+                value => format!("{KEY}={value}\n"),
+            };
+            fixture.config(role, &line);
+            fixture.prepare(role).unwrap();
+        }
+        for value in ["1", "yes", ""] {
+            fixture.config(role, &format!("{KEY}={value}\n"));
+            let error = fixture.refuses(role, DiagnosticKind::InvalidValue, Some(KEY));
+            assert!(error.source.path.ends_with("config.properties"));
         }
     }
 }

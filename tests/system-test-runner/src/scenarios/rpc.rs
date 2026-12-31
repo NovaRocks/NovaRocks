@@ -87,6 +87,7 @@ pub(super) fn raw_creation_header(
         }
     };
     proto::NodeExecutionCreationHeader {
+        query_credentials: vec![],
         envelope: Some(raw_operation_envelope(15_000)),
         identity: Some(proto::node_execution_creation_header::Identity::Background(
             proto::NodeExecutionBackgroundIdentity {},

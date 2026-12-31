@@ -646,6 +646,9 @@ pub fn pending_creation_header(wait: MaxWait, value: PendingCreationHeader<'_>) 
         message(9, catalog.encoded_len())?,
         message(3, filter.encoded_len())?,
         message(4, credential(value.initial_credential)?)?,
+        stored_credential(value.initial_credential.material().as_ref())
+            .ok_or(WireSizeError::NotCodecProduced)?
+            .query_wire_len(),
         message(13, envelope_wait(wait)?)?,
         message(6, options.encoded_len())?,
         // Presence is fixed before quoting. fixed64 keeps the same space

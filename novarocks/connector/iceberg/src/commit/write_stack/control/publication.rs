@@ -630,6 +630,7 @@ impl<'a> WriteRecipe<'a> {
             WriteSessionCommitProtocol::Append => (
                 Vec::new(),
                 CommitProtocol::Append {
+                    schema: Arc::clone(self.source.current_schema()),
                     output_spec_id: self.writer.default_spec_id,
                 },
             ),
@@ -915,7 +916,7 @@ impl Preparer for WriteStatisticsPreparer {
 pub(super) enum WritePublicationVerdict {
     KnownCommitted {
         effect: ExternalMutationEffect,
-        receipt: ConnectorWriteReceipt,
+        receipt: Box<ConnectorWriteReceipt>,
         finalization: ExternalMutationFinalization,
         cleanup: novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState,
     },
@@ -938,7 +939,7 @@ impl WritePublicationVerdict {
                 cleanup,
             } => Self::KnownCommitted {
                 effect,
-                receipt,
+                receipt: Box::new(receipt),
                 finalization,
                 cleanup:
                     novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState::Observed(
@@ -958,7 +959,7 @@ impl WritePublicationVerdict {
     ) -> novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion {
         match self {
             Self::KnownCommitted { effect, receipt, finalization, cleanup } => {
-                let mut canonical = novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::from_committed_frontier(effect, receipt, finalization);
+                let mut canonical = novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::from_committed_frontier(effect, *receipt, finalization);
                 let novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { cleanup: original, .. } = &mut canonical else { unreachable!() };
                 *original = cleanup;
                 canonical
@@ -1318,7 +1319,7 @@ impl IcebergWriteSessionControl {
                     finalization,
                 } => WritePublicationVerdict::KnownCommitted {
                     effect,
-                    receipt,
+                    receipt: Box::new(receipt),
                     finalization,
                     cleanup:
                         novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState::Pending,
@@ -1348,7 +1349,7 @@ impl IcebergWriteSessionControl {
         let WritePublicationVerdict::KnownCommitted {
             cleanup,
             effect,
-            receipt,
+            mut receipt,
             mut finalization,
         } = outcome
         else {
@@ -1364,50 +1365,46 @@ impl IcebergWriteSessionControl {
                     CatalogOutcome::KnownCommitted { receipt, .. } => receipt.snapshot_id,
                     _ => None,
                 });
-        let enriched = match snapshot_id {
-            Some(snapshot_id) => {
-                let rows = match receive_existing_finalization_context(
-                    handle,
-                    &journal,
-                    journal
+        if let Some(snapshot_id) = snapshot_id {
+            let rows = match receive_existing_finalization_context(
+                handle,
+                &journal,
+                journal
+                    .current_entry()
+                    .expect("committed write has a publication entry"),
+                context,
+                self.runtime.novarocks_catalog().evidence_policy(),
+            ) {
+                Ok(finalization_context) => {
+                    let _finalizing = journal
                         .current_entry()
-                        .expect("committed write has a publication entry"),
-                    context,
-                    self.runtime.novarocks_catalog().evidence_policy(),
-                ) {
-                    Ok(finalization_context) => {
-                        let _finalizing = journal
-                            .current_entry()
-                            .and_then(|entry| journal.finalization_activity(entry));
-                        match self
-                            .publication_row_count_async(handle, snapshot_id, &finalization_context)
-                            .await
-                        {
-                            Ok(rows) => rows,
-                            Err(error) => {
-                                finalization =
-                                    add_finalization_failure(finalization, error.message());
-                                None
-                            }
+                        .and_then(|entry| journal.finalization_activity(entry));
+                    match self
+                        .publication_row_count_async(handle, snapshot_id, &finalization_context)
+                        .await
+                    {
+                        Ok(rows) => rows,
+                        Err(error) => {
+                            finalization = add_finalization_failure(finalization, error.message());
+                            None
                         }
                     }
-                    Err(error) => {
-                        finalization = add_finalization_failure(finalization, error.message());
-                        None
-                    }
-                };
-                let (enriched, projection) = committed_write_receipt(
-                    snapshot_id,
-                    rows,
-                    handle.repartition().map(|r| r.committed().clone()),
-                    Some(output_facts),
-                    finalization,
-                );
-                finalization = projection;
-                enriched
-            }
-            None => receipt,
-        };
+                }
+                Err(error) => {
+                    finalization = add_finalization_failure(finalization, error.message());
+                    None
+                }
+            };
+            let (enriched, projection) = committed_write_receipt(
+                snapshot_id,
+                rows,
+                handle.repartition().map(|r| r.committed().clone()),
+                Some(output_facts),
+                finalization,
+            );
+            finalization = projection;
+            *receipt = enriched;
+        }
         if let Some(entry) = journal.current_entry() {
             journal.record_entry_finalization(entry, finalization.clone());
         }
@@ -1415,7 +1412,7 @@ impl IcebergWriteSessionControl {
             outcome: WritePublicationVerdict::KnownCommitted {
                 cleanup,
                 effect,
-                receipt: enriched,
+                receipt,
                 finalization,
             },
             cleanup: Some((operation, journal)),

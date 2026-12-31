@@ -39,6 +39,24 @@ impl SessionCatalogPropertyPort for NoCatalog {
 }
 
 #[test]
+fn retry_policy_only_admits_none() {
+    let registry = registry();
+    for value in ["NONE", "none"] {
+        assert!(
+            registry
+                .prepare_system_header("retry_policy", value)
+                .is_ok()
+        );
+    }
+    for value in ["TASK", "QUERY"] {
+        assert!(matches!(
+            registry.prepare_system_header("retry_policy", value),
+            Err(SessionPropertyError::UnsupportedValue { .. })
+        ));
+    }
+}
+
+#[test]
 fn header_preserves_original_text_and_projects_explicit_settings() {
     let registry = registry();
     let raw = Vec::from([
@@ -581,6 +599,122 @@ fn partial_topn_is_hidden_applied_and_statement_local() {
         assert_eq!(state.optimizer_settings.use_partial_topn, Some(false));
     }
     assert!(original.optimizer_settings.use_partial_topn.unwrap_or(true));
+}
+
+#[test]
+fn skip_redundant_sort_is_visible_and_restores_its_deployment_default() {
+    use crate::session_effects::SessionEffects;
+    use SessionPropertyDefaultVisibility::{Private, Public};
+    const NAME: &str = "skip_redundant_sort";
+    let shown = |registry: &SessionPropertyRegistry, state: &SessionSqlState| {
+        let row = registry
+            .visible_metadata(state.property_inputs(), &[])
+            .unwrap()
+            .into_iter()
+            .find(|row| row.name == NAME)
+            .unwrap();
+        (row.value, row.default)
+    };
+    let defaults = registry();
+    let state = defaults.new_session_sql_state();
+    assert_eq!(state.optimizer_settings.skip_redundant_sort, Some(true));
+    assert_eq!(
+        shown(&defaults, &state),
+        (Some("true".into()), Some("true".into()))
+    );
+
+    for (visibility, default) in [(Public, Some("false".to_owned())), (Private, None)] {
+        let baseline = SessionPropertyBaseline::trino_defaults()
+            .unwrap()
+            .with_skip_redundant_sort(false, visibility);
+        let registry = SessionPropertyRegistry::with_configured_baseline(vec![], baseline).unwrap();
+        let property = registry
+            .lookup_system(NAME, SessionPropertyOrigin::Header)
+            .unwrap();
+        assert_eq!(property.support(), SessionPropertySupport::Applied);
+        assert!(!property.hidden());
+        assert_eq!(
+            property.default_source(),
+            SessionPropertyDefaultSource::Deployment("optimizer.skip-redundant-sort")
+        );
+        let original = registry.new_session_sql_state();
+        assert_eq!(original.optimizer_settings.skip_redundant_sort, Some(false));
+        assert_eq!(shown(&registry, &original).1, default);
+
+        for (entry, state) in assign_through_every_entry(
+            &registry,
+            &original,
+            NAME,
+            &SessionPropertyValue::Boolean(true),
+        ) {
+            let state = state.unwrap();
+            assert_eq!(
+                state.optimizer_settings.skip_redundant_sort,
+                Some(true),
+                "{entry}"
+            );
+            assert_eq!(
+                shown(&registry, &state),
+                (Some("true".into()), default.clone()),
+                "{entry}"
+            );
+            let [_, _, (_, statement)] = assign_through_every_entry(
+                &registry,
+                &state,
+                NAME,
+                &SessionPropertyValue::Boolean(false),
+            );
+            assert_eq!(
+                statement.unwrap().optimizer_settings.skip_redundant_sort,
+                Some(false)
+            );
+            assert_eq!(state.optimizer_settings.skip_redundant_sort, Some(true));
+        }
+
+        let catalogs = NoCatalog {
+            calls: AtomicUsize::new(0),
+        };
+        // One invalid value rejects the whole batch.
+        assert!(
+            registry
+                .prepare_header_inputs(
+                    &[
+                        (NAME.into(), "true".into()),
+                        ("cost_estimation_worker_count".into(), "0".into()),
+                    ],
+                    &catalogs,
+                )
+                .is_err()
+        );
+        for invalid in ["1", "yes", ""] {
+            assert!(
+                matches!(
+                    registry.prepare_system_header(NAME, invalid),
+                    Err(SessionPropertyError::InvalidValue { .. })
+                ),
+                "{invalid}"
+            );
+        }
+
+        let mut state = registry.new_session_sql_state();
+        for (name, value) in [(NAME, "true"), ("use_partial_topn", "false")] {
+            state
+                .apply_session_property_text(&registry, name, value)
+                .unwrap();
+        }
+        let parsed = novarocks_sql_parser::parser::parse_query(
+            "WITH SESSION skip_redundant_sort = 1 SELECT 1",
+        )
+        .unwrap();
+        let property = registry
+            .resolve_sql_property(&parsed.session_properties[0].name, &catalogs)
+            .unwrap();
+        state
+            .apply_effects(&SessionEffects::reset_property(property))
+            .unwrap();
+        assert_eq!(state.optimizer_settings.skip_redundant_sort, Some(false));
+        assert_eq!(state.optimizer_settings.use_partial_topn, Some(false));
+    }
 }
 
 #[test]

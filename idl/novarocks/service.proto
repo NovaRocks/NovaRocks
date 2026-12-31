@@ -828,6 +828,15 @@ message NodeExecutionStatementIdentity {
 // Background work must be explicit. An absent identity is invalid.
 message NodeExecutionBackgroundIdentity {}
 
+// Confidential fields selected for one assigned catalog on this worker.
+// A present empty string overrides the role-local value. Only creation may
+// deliver these fields, over an authenticated and encrypted channel.
+message QueryLoginOverride {
+  novarocks.catalog.CatalogHandle owner = 1;
+  optional string user = 2;
+  optional string password = 3;
+}
+
 // Create one query context and install its shared facts atomically. This is
 // the only message that may create one.
 //
@@ -854,6 +863,7 @@ message NodeExecutionCreationHeader {
     NodeExecutionStatementIdentity statement = 11;
     NodeExecutionBackgroundIdentity background = 12;
   }
+  repeated QueryLoginOverride query_credentials = 14;  // sorted by owner, unique
 }
 
 // Advance one shared domain of an existing query context. It cannot create

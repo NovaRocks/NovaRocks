@@ -37,6 +37,12 @@ use std::num::NonZeroUsize;
 struct ClosedPreparationFacts(Arc<NodeExecutionResources>);
 
 impl TaskNodeExecutionFacts for ClosedPreparationFacts {
+    fn query_credentials(
+        &self,
+        _execution: QueryExecutionId,
+    ) -> Result<novarocks_connector_types::QueryCredentials, HostRejection> {
+        Ok(Default::default())
+    }
     fn node_execution_resources(
         &self,
         execution: QueryExecutionId,

@@ -115,8 +115,13 @@ pub const REGISTER_TABLE_DISABLED: FailureReason =
 pub const DDL_SCHEMA_NOT_FOUND: FailureReason =
     FailureReason::new(domain::CONNECTOR, NonZeroU16::new(75).unwrap());
 
+/// REST table creation could not load the namespace for location selection.
+pub const ICEBERG_CREATE_NAMESPACE_NOT_FOUND: FailureReason =
+    FailureReason::new(domain::CONNECTOR, NonZeroU16::new(76).unwrap());
+
 #[derive(Debug)]
 pub enum CatalogDdlFailure {
+    IcebergCreateNamespaceNotFound(String),
     SchemaNotFound(String),
     RelationNotFound(String),
     RelationAlreadyExists(String),
@@ -134,7 +139,8 @@ pub enum CatalogDdlFailure {
 impl std::fmt::Display for CatalogDdlFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let detail = match self {
-            Self::SchemaNotFound(detail)
+            Self::IcebergCreateNamespaceNotFound(detail)
+            | Self::SchemaNotFound(detail)
             | Self::RelationNotFound(detail)
             | Self::RelationAlreadyExists(detail)
             | Self::CatalogNotFound(detail)
@@ -154,6 +160,7 @@ impl std::error::Error for CatalogDdlFailure {}
 impl FailureProjection for CatalogDdlFailure {
     fn failure_fact(&self) -> FailureFact {
         let reason = match self {
+            Self::IcebergCreateNamespaceNotFound(_) => ICEBERG_CREATE_NAMESPACE_NOT_FOUND,
             Self::SchemaNotFound(_) => DDL_SCHEMA_NOT_FOUND,
             Self::RelationNotFound(_) => DDL_RELATION_NOT_FOUND,
             Self::RelationAlreadyExists(_) => DDL_RELATION_ALREADY_EXISTS,

@@ -42,7 +42,14 @@ fn optimized_with_settings(sql: &str, settings: &SessionOptimizerSettings) -> Pl
     let (resolved, registry, mut factory) =
         crate::analyzer::analyze(catalog, &query, &crate::testkit::EmptyCatalog, "default")
             .unwrap();
-    let logical = crate::planner::plan_query(resolved, registry, &mut factory, control).unwrap();
+    let logical = crate::planner::plan_query(
+        resolved,
+        registry,
+        &Default::default(),
+        &mut factory,
+        control,
+    )
+    .unwrap();
     let mut arena = ScalarArena::with_test_catalog(catalog);
     let plan = try_to_optimizer_expr(&logical, &mut arena, control).unwrap();
     optimize(

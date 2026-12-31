@@ -32,7 +32,7 @@ use novarocks_connector_types::{
 use novarocks_functions::ResolvedAggregateSignature;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, RowPattern,
-    RowPatternLabel, RowPatternRead, RowPatternSkip,
+    RowPatternFold, RowPatternLabel, RowPatternOutput, RowPatternRead, RowPatternSkip,
 };
 
 use crate::{
@@ -477,7 +477,7 @@ pub struct StaticWindowFunction {
 }
 
 /// Row pattern recognition over one ordered, colocated input. The output is
-/// the whole input row followed by the measure reads.
+/// the whole input row followed by the measure reads and the calls of measures.
 #[derive(Clone, Debug)]
 pub struct LocalRowPattern {
     pub partition_by: Box<[SlotId]>,
@@ -485,11 +485,35 @@ pub struct LocalRowPattern {
     pub labels: Box<[Box<str>]>,
     pub pattern: RowPattern,
     pub skip: RowPatternSkip,
-    /// The complete input of the conditions, one slot per read.
+    pub output: RowPatternOutput,
+    /// The complete input of the calls, one slot per read of a matched row.
+    pub rows_layout: StaticLayout,
+    pub rows: Box<[RowPatternRead<SlotId, SlotId>]>,
+    /// The complete input of the conditions, one slot per read and then one
+    /// per call of a condition.
     pub reads_layout: StaticLayout,
     pub reads: Box<[RowPatternRead<SlotId, SlotId>]>,
     pub definitions: Box<[(RowPatternLabel, ProgramRootRef)]>,
     pub measures: Box<[RowPatternRead<SlotId, SlotId>]>,
+    pub calls: Box<[LocalRowPatternCall]>,
+}
+
+/// One aggregate over rows of a match.
+#[derive(Clone, Debug)]
+pub struct LocalRowPatternCall {
+    pub call: StaticAggregateCall,
+    pub fold: RowPatternFold,
+    pub output: SlotId,
+}
+
+impl LocalRowPattern {
+    /// The output slots of the calls of the conditions, or of the measures.
+    fn call_outputs(&self, of_conditions: bool) -> impl Iterator<Item = SlotId> + '_ {
+        self.calls
+            .iter()
+            .filter(move |call| call.fold.extent.is_condition() == of_conditions)
+            .map(|call| call.output)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -644,7 +668,7 @@ pub enum TableFunctionOutputSlot {
     Result { index: usize },
 }
 
-/// Slots of the keys, both read lists and the output around the input row.
+/// Slots of the keys, every read list and the output around the input row.
 fn validate_row_pattern(
     input: &StaticLayout,
     spec: &LocalRowPattern,
@@ -656,39 +680,45 @@ fn validate_row_pattern(
         .iter()
         .copied()
         .chain(spec.order_by.iter().map(|key| key.slot));
-    let sources = spec
-        .reads
-        .iter()
-        .chain(&spec.measures)
-        .map(|read| read.source);
+    let reads = || spec.rows.iter().chain(&spec.reads).chain(&spec.measures);
+    let sources = reads().filter_map(|read| read.source.input());
     for slot in keys.chain(sources) {
         work.step()?;
         if input.value_binding(slot).is_none() {
             return Err(LocalProgramError::LayoutMismatch.into());
         }
     }
+    let outputs = |reads: &[RowPatternRead<SlotId, SlotId>]| -> Vec<SlotId> {
+        reads.iter().map(|read| read.output).collect()
+    };
+    let mut conditions = outputs(&spec.reads);
+    conditions.extend(spec.call_outputs(true));
+    let mut measures = input.slots().to_vec();
+    measures.extend(outputs(&spec.measures));
+    measures.extend(spec.call_outputs(false));
     let ports = [
-        (&spec.reads_layout, &spec.reads, 0),
-        (&node.output_layout, &spec.measures, input.slots().len()),
+        (&spec.rows_layout, outputs(&spec.rows)),
+        (&spec.reads_layout, conditions),
+        (&node.output_layout, measures),
     ];
-    for (layout, reads, start) in ports {
-        let slots = layout.slots();
-        if slots.len() != start + reads.len()
-            || slots[..start] != input.slots()[..start]
-            || !slots[start..]
-                .iter()
-                .eq(reads.iter().map(|read| &read.output))
-        {
+    for (layout, slots) in ports {
+        if layout.slots() != slots {
             return Err(LocalProgramError::LayoutMismatch.into());
         }
         work.step()?;
     }
     let known = |label: &RowPatternLabel| label.index() < spec.labels.len();
-    let mut navigations = spec.reads.iter().chain(&spec.measures);
+    let folded = |call: &LocalRowPatternCall| {
+        !call.call.name.is_empty()
+            && !call.call.input_is_intermediate
+            && call.call.filter_root.is_none()
+            && call.fold.labels.iter().all(known)
+    };
     if !spec.pattern.labels().all(|label| known(&label))
         || !spec.skip.labels().iter().all(known)
         || !spec.definitions.iter().all(|(label, _)| known(label))
-        || !navigations.all(|read| read.navigation.labels.iter().all(known))
+        || !reads().all(|read| read.navigation.labels.iter().all(known))
+        || !spec.calls.iter().all(folded)
     {
         return Err(LocalProgramError::InvalidNodeShape.into());
     }
@@ -1204,6 +1234,11 @@ impl ProgramNodeKind {
                 }
             }
             Self::RowPattern { spec, .. } => {
+                for call in &spec.calls {
+                    for id in &call.call.inputs {
+                        visit(Some(*id), Value)?;
+                    }
+                }
                 for (_, condition) in &spec.definitions {
                     visit(Some(*condition), TruthOnly)?;
                 }

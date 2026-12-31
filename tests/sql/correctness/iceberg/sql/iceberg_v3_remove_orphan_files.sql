@@ -55,7 +55,7 @@ ALTER TABLE ice_rest.${case_db}.orphan_gc_disabled EXECUTE remove_orphan_files(r
 -- query 7
 -- @iceberg_orphan_fixture=ice_rest.${case_db}.orphan_gc_disabled
 -- @iceberg_orphan_fixture_absent=true
--- Protect two data files, two manifests, two manifest lists, four metadata
+-- Protect two data files, two manifests, three manifest lists, four metadata
 -- JSON files, and two Puffin statistics files. Scan those plus one orphan.
 -- The fixture is installed before the step. The session statement completes
 -- before EXECUTE freezes its cutoff. The strict equal-time boundary is
@@ -72,7 +72,13 @@ SELECT id, v FROM ice_rest.${case_db}.orphan_gc_disabled FOR VERSION AS OF 'befo
 
 -- query 10
 -- @skip_result_check=true
-CREATE TABLE ice_rest.${case_db}.empty_v2 (id INT) WITH (format_version = 2);
+-- Pin the location so the REST catalog stages one metadata JSON file
+-- and the empty creation snapshot has one manifest list and no manifests.
+CREATE TABLE ice_rest.${case_db}.empty_v2 (id INT)
+WITH (
+    format_version = 2,
+    location = '${iceberg_rest_warehouse}/${case_db}/empty_v2'
+);
 
 -- query 11
 ALTER TABLE ice_rest.${case_db}.empty_v2 EXECUTE remove_orphan_files(retention_threshold => '0s');

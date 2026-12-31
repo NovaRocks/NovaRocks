@@ -335,8 +335,23 @@ impl SqlCapturedCatalogPreparation {
         session: &super::SqlSessionContext,
         functions: &dyn super::SqlFunctionCatalog,
         policy: super::ConstantValidation,
+        aliases: Option<&[String]>,
     ) -> Result<super::SqlPreparedDescription, SqlCompileError> {
-        self.describe_inner(parameters, session, functions, policy, None, None, true)
+        let span = self.catalog.query().span;
+        let mut described =
+            self.describe_inner(parameters, session, functions, policy, None, None, true)?;
+        let names = crate::analysis::schema::ctas_names(
+            described
+                .columns
+                .iter()
+                .map(|column| column.name.as_deref()),
+            aliases,
+            Some(span),
+        )?;
+        for (column, name) in described.columns.iter_mut().zip(names) {
+            column.name = Some(name);
+        }
+        Ok(described)
     }
 
     fn describe_inner(
@@ -441,6 +456,7 @@ impl SqlCapturedCatalogPreparation {
                 None,
                 Some(&relation_arguments),
                 crate::analyzer::QueryAnalysisPurpose::ViewDefinition,
+                super::SqlQueryRootUse::Result,
             )
             .map_err(SqlCompileError::from)?;
         let names = crate::analysis::schema::validate_definition_column_names(

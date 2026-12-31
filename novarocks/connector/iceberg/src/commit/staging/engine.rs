@@ -233,7 +233,11 @@ impl StagingState {
                 &updates[self.initialization_len..],
             )
         };
-        if intent.protocol().is_mv() && normalize::is_frozen_layout(&change.updates) {
+        if matches!(
+            intent.protocol(),
+            crate::commit::model::CommitProtocol::ReplaceTable
+        ) || (intent.protocol().is_mv() && normalize::is_frozen_layout(&change.updates))
+        {
             // These explicit IDs were allocated together on the exact
             // original schema/spec/sort base. Replaying a partial layout can
             // make an old default partition or sort invalid mid-stage.

@@ -135,7 +135,6 @@ fn build_in_runs(
                 tails: 0,
             },
             handoff: None,
-            live_slots: NonZeroUsize::MIN,
             match_bits: false,
         },
         work,

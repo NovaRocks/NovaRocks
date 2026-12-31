@@ -318,6 +318,7 @@ impl AnalyzerContext<'_> {
                     predicate_apply_specs: (Vec::new()).into(),
                 }),
                 order_by: Vec::new(),
+                redundant_order_by: false,
                 limit: None,
                 with_ties: false,
                 offset: None,
@@ -465,7 +466,8 @@ impl AnalyzerContext<'_> {
             cte_registry: std::cell::RefCell::new(self.cte_registry.borrow().clone()),
             enclosing: None,
         };
-        let result = child.analyze_query(query);
+        // A view keeps the order of its own definition root.
+        let result = child.analyze_query_layer(query, super::QueryLayer::ResultRoot);
         // CTE identities and counters remain globally unique. Caller CTE
         // visibility and correlation are absent from this body.
         self.absorb_semantic_scope(&child);

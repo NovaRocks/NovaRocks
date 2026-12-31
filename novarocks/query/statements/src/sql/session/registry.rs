@@ -510,6 +510,10 @@ impl ValidatedSessionProperty {
 
 // Design: ADR-0222 (docs/adr/ADR-0222-session-property-declarations-and-required-constant-evaluation.md)
 pub struct SessionPropertyRegistry {
+    pub(crate) credential_names: BTreeMap<
+        novarocks_connector_types::CatalogHandle,
+        novarocks_connector_types::CredentialNames,
+    >,
     forced_time_zone: Option<novarocks_scalar_types::TimeZoneKey>,
     system: BTreeMap<String, Arc<PropertyDeclaration>>,
     catalog_sources: BTreeMap<String, CatalogPropertySources>,
@@ -521,6 +525,18 @@ struct CatalogPropertySources {
     application: BTreeMap<String, Arc<PropertyDeclaration>>,
 }
 impl SessionPropertyRegistry {
+    /// Only key names live in the static declaration registry.
+    pub fn with_credential_names(
+        mut self,
+        names: BTreeMap<
+            novarocks_connector_types::CatalogHandle,
+            novarocks_connector_types::CredentialNames,
+        >,
+    ) -> Self {
+        self.credential_names = names;
+        self
+    }
+
     pub fn new() -> Result<Self, SessionPropertyError> {
         Self::with_catalog_factories(Vec::new())
     }
@@ -567,6 +583,7 @@ impl SessionPropertyRegistry {
         }
         Ok(Self {
             system,
+            credential_names: BTreeMap::new(),
             catalog_sources,
             baseline: None,
             forced_time_zone: None,

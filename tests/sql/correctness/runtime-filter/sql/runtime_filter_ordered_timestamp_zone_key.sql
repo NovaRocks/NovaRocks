@@ -20,11 +20,11 @@
 -- 1. The ordered filter on the Iceberg metadata scan uses its declared
 --    zoned timestamp key.
 -- 2. Returning only the group count keeps the oracle independent of timestamps.
--- One INSERT commits exactly one append snapshot. Both queries therefore return
--- one, and neither exposes generated snapshot IDs or wall-clock timestamps.
+-- CTAS commits a single snapshot, so two commits cannot share a timestamp.
+-- Both queries return one without exposing IDs or wall-clock timestamps.
 DROP TABLE IF EXISTS ${case_db}.rf_ordered_timestamp_zone;
-CREATE TABLE ${case_db}.rf_ordered_timestamp_zone (k INT) WITH (format_version = 3);
-INSERT INTO ${case_db}.rf_ordered_timestamp_zone VALUES ROW(1), ROW(2);
+CREATE TABLE ${case_db}.rf_ordered_timestamp_zone (k) WITH (format_version = 3)
+AS SELECT k FROM (VALUES (1), (2)) AS rows_to_scan(k);
 
 SET SESSION novarocks_disable_optimizer_rules = 'PushDownTopNToPreAgg';
 SET SESSION enable_dynamic_filtering = true;

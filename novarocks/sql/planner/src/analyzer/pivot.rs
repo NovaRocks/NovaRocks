@@ -590,6 +590,37 @@ fn both(left: TypedExpr, right: TypedExpr) -> TypedExpr {
     }
 }
 
+pub(super) fn plain_select(from: Relation, projection: Vec<ProjectItem>) -> ResolvedSelect {
+    ResolvedSelect {
+        from: Some(from),
+        filter: None,
+        group_by: Vec::new(),
+        having: None,
+        projection,
+        has_aggregation: false,
+        distinct: false,
+        repeat: None,
+        apply_specs: Vec::new().into(),
+        predicate_apply_specs: Vec::new().into(),
+    }
+}
+
+/// A column of the input as a column of the output.
+pub(super) fn passed_through(column: &OutputColumn) -> ProjectItem {
+    ProjectItem {
+        expr: TypedExpr {
+            kind: ExprKind::ColumnRef {
+                column_id: column.column_id,
+                qualifier: None,
+                column: column.name.clone(),
+            },
+            value_type: column.value_type.clone(),
+        },
+        output_name: column.name.clone(),
+        output_column_id: column.column_id,
+    }
+}
+
 pub(super) fn resolved_query(
     select: ResolvedSelect,
     output_columns: Vec<OutputColumn>,
@@ -597,6 +628,7 @@ pub(super) fn resolved_query(
     ResolvedQuery {
         body: QueryBody::Select(select),
         order_by: Vec::new(),
+        redundant_order_by: false,
         limit: None,
         with_ties: false,
         offset: None,

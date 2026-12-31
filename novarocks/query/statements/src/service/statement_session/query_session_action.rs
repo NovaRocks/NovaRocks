@@ -119,6 +119,7 @@ impl CoordinatorQuerySession {
                 .await
         }
         .map_err(crate::session_outcome::governed_statement_begin_error)?;
+        self.bind_query_credentials(&statement);
         let planning_cpu = self
             .service
             .query_compiler

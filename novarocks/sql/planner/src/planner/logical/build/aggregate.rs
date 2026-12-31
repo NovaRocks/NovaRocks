@@ -1018,7 +1018,8 @@ fn rewrite_expr_children_with<E>(
     })
 }
 
-fn aggregate_call_matches(
+/// Whether `expression` is the same computation as `call`.
+pub(crate) fn aggregate_call_matches(
     call: &AggregateCall,
     expression: &TypedExpr,
     control: &dyn PureCompileControl,

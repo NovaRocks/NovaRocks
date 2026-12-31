@@ -168,7 +168,7 @@ impl RegistrationPreparation<'_> {
             let _leaf_retention = self
                 .byte_author
                 .reserve_owned_bytes(vector_bytes::<ResolvedParquetLeaf>(columns)?)?;
-            let _bound_retention = self
+            let bound_retention = self
                 .byte_author
                 .reserve_owned_bytes(vector_bytes::<i32>(columns)?)?;
             let mut bound_leaf_ids = Vec::with_capacity(columns);
@@ -191,6 +191,10 @@ impl RegistrationPreparation<'_> {
                 candidate,
                 &footer,
                 &resolved,
+                crate::commit::RegisteredColumns {
+                    leaf_ids: bound_leaf_ids,
+                    _retention: bound_retention,
+                },
                 schema,
                 source.default_partition_spec_id(),
                 self.byte_author,

@@ -15,44 +15,42 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Lower one checked row pattern node. The navigated reads form their own
-//! layout, which is the only input its conditions see.
+//! Lower one checked row pattern node. The values that it reads itself form two
+//! layouts, which are the only inputs of its aggregates and its conditions.
 
 use crate::{
-    FragmentCreationError, assert_rows::reserve_vec, expressions::RootMap,
+    FragmentCreationError, aggregate::lower_call, assert_rows::reserve_vec, expressions::RootMap,
     lowering::FragmentCompileError, typed_layout,
 };
 use novarocks_local_program::{
-    LocalRowPattern, ProgramNodeId, ProgramNodeKind, SlotId, StaticLayout, StreamOrderingKey,
+    LocalRowPattern, LocalRowPatternCall, ProgramNodeId, ProgramNodeKind, SlotId, StaticLayout,
+    StreamOrderingKey,
 };
 use novarocks_physical_plan::{
     Fragment, FragmentPackage, NullOrdering, PhysicalNode, ResultPort, RowPatternSpec,
     SortDirection, ValueId,
 };
-use novarocks_scalar_types::{CompileCheckpoints, RowPatternRead, ValueSchemaCreation};
+use novarocks_scalar_types::{
+    CompileCheckpoints, RowPatternRead, RowPatternSource, ValueSchemaCreation,
+};
 
-/// The condition port: one nullable channel per read, in read order.
-pub(crate) fn reads_layout<H>(
+/// Both ports of the expression unit, with one nullable channel per value.
+pub(crate) fn port_layouts<H>(
     fragment: &Fragment,
     node: &PhysicalNode,
     spec: &RowPatternSpec,
-    slots: &[SlotId],
+    [rows, reads]: &[std::sync::Arc<[SlotId]>; 2],
     work: &mut CompileCheckpoints<'_>,
     creation: &mut ValueSchemaCreation<'_, H>,
-) -> Result<StaticLayout, FragmentCreationError<H>> {
-    let mut values = Vec::new();
-    reserve_vec(&mut values, spec.reads.len(), work)?;
-    values.extend(spec.reads.iter().map(|read| read.output));
-    layout(
-        fragment,
-        node,
-        "local_pattern_read",
-        None,
-        &values,
-        slots,
-        work,
-        creation,
-    )
+) -> Result<[StaticLayout; 2], FragmentCreationError<H>> {
+    let mut port = |ordinal, prefix, slots| {
+        let values = spec.port_values(ordinal);
+        layout(fragment, node, prefix, None, &values, slots, work, creation)
+    };
+    Ok([
+        port(0, "local_pattern_row", rows)?,
+        port(1, "local_pattern_read", reads)?,
+    ])
 }
 
 fn layout<H>(
@@ -127,16 +125,17 @@ impl Input<'_> {
         outputs: &[SlotId],
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Box<[RowPatternRead<SlotId, SlotId>]>, FragmentCompileError> {
-        if reads.len() != outputs.len() {
-            return Err(FragmentCompileError::Invalid(
-                "row pattern read channels differ",
-            ));
-        }
         let mut lowered = Vec::new();
         reserve_vec(&mut lowered, reads.len(), work)?;
         for (read, output) in reads.iter().zip(outputs) {
             lowered.push(RowPatternRead {
-                source: self.slot(read.source, work)?,
+                source: match read.source {
+                    RowPatternSource::Input(input) => {
+                        RowPatternSource::Input(self.slot(input, work)?)
+                    }
+                    RowPatternSource::Classifier => RowPatternSource::Classifier,
+                    RowPatternSource::MatchNumber => RowPatternSource::MatchNumber,
+                },
                 navigation: read.navigation.clone(),
                 output: *output,
             });
@@ -145,13 +144,13 @@ impl Input<'_> {
     }
 }
 
-/// `slots` is the planned output: the input slots, then one per measure.
+/// `slots` is the planned output: the input slots, then one per measure value.
 pub(crate) fn lower<H>(
     package: &FragmentPackage,
     node: &PhysicalNode,
     spec: &RowPatternSpec,
     input: Input<'_>,
-    reads_layout: StaticLayout,
+    [rows_layout, reads_layout]: [StaticLayout; 2],
     expressions: &RootMap,
     slots: &[SlotId],
     work: &mut CompileCheckpoints<'_>,
@@ -185,16 +184,45 @@ pub(crate) fn lower<H>(
         .ok_or(FragmentCompileError::Invalid(
             "row pattern output width differs",
         ))?;
+    let absent = || FragmentCompileError::Invalid("row pattern channels differ");
+    let (reads, attempt_calls) = reads_layout
+        .slots()
+        .split_at_checked(spec.reads.len())
+        .ok_or_else(absent)?;
+    let (measures, measure_calls) = measures
+        .split_at_checked(spec.measures.len())
+        .ok_or_else(absent)?;
+    // Each kind of call has its outputs in call order.
+    let mut attempt_calls = attempt_calls.iter();
+    let mut measure_calls = measure_calls.iter();
+    let mut calls = Vec::new();
+    reserve_vec(&mut calls, spec.calls.len(), work)?;
+    for (call, fold) in spec.calls.iter().zip(&spec.folds) {
+        let outputs = if fold.extent.is_condition() {
+            &mut attempt_calls
+        } else {
+            &mut measure_calls
+        };
+        calls.push(LocalRowPatternCall {
+            call: lower_call(call, expressions, work, creation)?,
+            fold: fold.clone(),
+            output: *outputs.next().ok_or_else(absent)?,
+        });
+    }
     let program = LocalRowPattern {
         partition_by: partition_by.into_boxed_slice(),
         order_by: order_by.into_boxed_slice(),
         labels: spec.labels.clone(),
         pattern: spec.pattern.clone(),
         skip: spec.skip.clone(),
-        reads: input.reads(&spec.reads, reads_layout.slots(), work)?,
+        output: spec.output,
+        rows: input.reads(&spec.rows, rows_layout.slots(), work)?,
+        rows_layout,
+        reads: input.reads(&spec.reads, reads, work)?,
         reads_layout,
         definitions: definitions.into_boxed_slice(),
         measures: input.reads(&spec.measures, measures, work)?,
+        calls: calls.into_boxed_slice(),
     };
     // The result labels apply when the matches are the result.
     let result = package

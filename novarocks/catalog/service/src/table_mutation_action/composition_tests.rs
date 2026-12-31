@@ -94,7 +94,7 @@ impl crate::protection::TableProtection for OriginalAlterProtection {
         _: &ConnectorControlPlanningPin,
         _: &ResolvedTableTarget,
         _: ConnectorRequestContext,
-    ) -> Result<(), String> {
+    ) -> Result<(), crate::protection::StorageGuardError> {
         unreachable!("SET must use the original governed planning pin")
     }
     fn check_drop(
@@ -390,6 +390,7 @@ impl Fixture {
             panic!("real CREATE TABLE input");
         };
         let input = TrinoTablePropertyCpuInput {
+            replacement: None,
             source: Arc::from(ddl),
             syntax: TrinoTablePropertySyntax::Create(statement),
             binding,
@@ -408,7 +409,13 @@ impl Fixture {
             (TrinoTablePropertyOutput::Mutation(prepared), None) => prepared,
             (TrinoTablePropertyOutput::Like(table), Some(columns)) => tokio::time::timeout(
                 Duration::from_secs(10),
-                source.evaluate(move || table.finish(columns)),
+                source.evaluate(move || {
+                    let output = table.append(columns, Vec::new())?;
+                    let TrinoTablePropertyOutput::Mutation(prepared) = output else {
+                        panic!("Test requires exactly one source");
+                    };
+                    Ok::<_, novarocks_query::session_error::QueryServiceError>(prepared)
+                }),
             )
             .await
             .unwrap()
@@ -484,6 +491,7 @@ impl Fixture {
                 &novarocks_functions::testkit::TextIdentity,
             ]);
         let input = TrinoTablePropertyCpuInput {
+            replacement: None,
             source: Arc::from(sql),
             syntax: TrinoTablePropertySyntax::Set(properties),
             binding: CatalogTablePropertyBinding::try_new(table, pin).unwrap(),
@@ -815,12 +823,14 @@ async fn guarded_set_properties_uses_the_original_retained_generation_and_metada
             .execute_operation(
                 novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 ConnectorCatalogMutationOperation::CreateTable {
+                    replacement: None,
                     table: ConnectorTableIdentity {
                         catalog_name: selected_catalog_name.clone(),
                         namespace: Arc::from("atomic"),
                         table: Arc::from("events"),
                     },
                     columns: vec![ConnectorColumnDefinition {
+                        comment: None,
                         name: Arc::from("id"),
                         data_type: ConnectorDataType::BigInt,
                         nullable: false,
@@ -849,6 +859,10 @@ async fn guarded_set_properties_uses_the_original_retained_generation_and_metada
         ));
     });
     let (previous, original_metadata) = fixture.catalog.load_table("atomic", "events").await;
+    let initial_commits = fixture
+        .catalog
+        .requests_to("POST", "/v1/namespaces/atomic/tables/events")
+        .len();
     let (mut action, operation_id) = fixture.set_properties_action().await;
     fixture.retire_current();
     assert!(matches!(
@@ -874,7 +888,7 @@ async fn guarded_set_properties_uses_the_original_retained_generation_and_metada
             .catalog
             .requests_to("POST", "/v1/namespaces/atomic/tables/events")
             .len(),
-        1
+        initial_commits + 1
     );
     assert_eq!(
         m.properties().get("gc.enabled").map(String::as_str),

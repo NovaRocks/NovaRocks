@@ -255,26 +255,23 @@ fn distinct_selection_preserves_logical_arity_and_ordered_channels() {
             &control,
         )
     };
-    let one = select("count", 1).unwrap();
-    let ordered = finish_sql_aggregate(catalog, one, true, false, &args, &control).unwrap();
-    assert_eq!(ordered.aggregate_semantics(), Some(DistinctCount));
+    let count = select("count", 1).unwrap();
+    assert_eq!(count.aggregate_semantics(), Some(DistinctCount));
+    assert_eq!(count.logical_argument_count, 1);
+    // COUNT ignores input order, so analysis never sends it an order channel.
+    let unordered =
+        finish_sql_aggregate(catalog, count, true, false, &args[..1], &control).unwrap();
+    assert_eq!(unordered.selected.argument_types.len(), 1);
+    assert!(unordered.selected.aggregate.is_some());
+
+    let array = select("array_agg", 1).unwrap();
+    let ordered =
+        finish_sql_aggregate(catalog, array.clone(), true, false, &args, &control).unwrap();
     assert_eq!(ordered.logical_argument_count, 1);
     assert_eq!(ordered.selected.argument_types.len(), 2);
     assert!(ordered.selected.aggregate.is_none());
-    let pair = finish_sql_aggregate(
-        catalog,
-        select("count", 2).unwrap(),
-        true,
-        false,
-        &args,
-        &control,
-    )
-    .unwrap();
-    assert_eq!(pair.logical_argument_count, 2);
-    assert_eq!(pair.selected.argument_types.len(), 2);
-    assert!(pair.selected.aggregate.is_some());
-    assert_eq!(ordered.function_id, pair.function_id);
-    assert_eq!(ordered.selected.overload, pair.selected.overload);
+    assert_eq!(ordered.function_id, array.function_id);
+    assert_eq!(ordered.selected.overload, array.selected.overload);
     assert_eq!(
         select("sum", 1).unwrap().aggregate_semantics(),
         Some(DistinctSum)
@@ -283,10 +280,12 @@ fn distinct_selection_preserves_logical_arity_and_ordered_channels() {
         select("avg", 1).unwrap().aggregate_semantics(),
         Some(DistinctAverage)
     );
-    assert!(matches!(
-        select("sum", 2),
-        Err(FunctionBindingError::NoMatchingOverload)
-    ));
+    for name in ["count", "sum"] {
+        assert!(matches!(
+            select(name, 2),
+            Err(FunctionBindingError::NoMatchingOverload)
+        ));
+    }
 }
 
 #[test]

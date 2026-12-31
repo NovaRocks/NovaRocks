@@ -339,6 +339,28 @@ impl MySqlBatch {
         Ok(())
     }
 
+    /// Change only the isolated account created by grant_order_id_only.
+    pub fn rotate_limited_login(&self) -> Result<&'static str> {
+        let password = "nr_fixture_rotated";
+        self.client.execute(
+            "root",
+            "shop",
+            &format!("ALTER USER 'novarocks_limited'@'%' IDENTIFIED BY '{password}';"),
+            Instant::now() + self.client.timeout,
+        )?;
+        Ok(password)
+    }
+
+    pub fn revoke_limited_order_id(&self) -> Result<()> {
+        self.client.execute(
+            "root",
+            "shop",
+            "REVOKE SELECT (order_id) ON shop.orders FROM 'novarocks_limited'@'%';",
+            Instant::now() + self.client.timeout,
+        )?;
+        Ok(())
+    }
+
     pub fn close(mut self) -> Result<()> {
         self.resources.close()
     }

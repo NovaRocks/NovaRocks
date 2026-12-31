@@ -335,6 +335,7 @@ impl ConnectorResourceLedger for WorkerConnectorResourceLedger {
 /// role-local session. Bundling this keeps decode from accumulating authority.
 #[derive(Clone)]
 pub struct ConnectorScanRuntime {
+    query_credentials: novarocks_connector_types::QueryCredentials,
     execution_id: QueryExecutionId,
     catalog_read_execution: CatalogReadExecutionResolver,
     catalog_write_execution: CatalogWriteExecutionResolver,
@@ -487,6 +488,7 @@ impl ConnectorScanRuntime {
             runtime_filter,
             read_context,
             storage_resolver,
+            query_credentials: Default::default(),
             connector_resource_ledger,
             stream_host,
         }
@@ -524,6 +526,27 @@ impl ConnectorScanRuntime {
 
     pub fn runtime_filter(&self) -> RuntimeFilterSessionResolver {
         Arc::clone(&self.runtime_filter)
+    }
+
+    pub(crate) fn with_query_credentials(
+        mut self,
+        credentials: novarocks_connector_types::QueryCredentials,
+    ) -> Self {
+        self.query_credentials = credentials;
+        self
+    }
+
+    /// A provider receives only the override of its validated binding.
+    pub(crate) fn credentials_for(
+        &self,
+        handle: &novarocks_connector_types::CatalogHandle,
+    ) -> novarocks_connector_types::QueryCredentials {
+        match self.query_credentials.get(handle) {
+            Some(fields) => novarocks_connector_types::QueryCredentials::new(
+                [(handle.clone(), fields.clone())].into(),
+            ),
+            None => Default::default(),
+        }
     }
 
     pub fn storage_resolver(&self) -> Arc<dyn ConnectorStorageResolver> {

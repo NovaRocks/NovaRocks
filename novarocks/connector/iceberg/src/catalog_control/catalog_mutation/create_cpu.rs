@@ -59,6 +59,7 @@ impl Work {
             comment,
             properties,
             policy,
+            ..
         } = &original.request.operation
         else {
             self.output = Some(Err(internal("CREATE CPU original operation differs")));

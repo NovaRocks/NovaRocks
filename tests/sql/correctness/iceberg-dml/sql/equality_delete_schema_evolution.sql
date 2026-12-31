@@ -32,7 +32,6 @@ INSERT INTO orders_eq_evo VALUES
   ROW(3, 30);
 
 -- query 2
--- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snapshot_count_before_equality_delete
   FROM ice_rest.eq_delete_schema_evolution_${uuid0}."orders_eq_evo$snapshots";
 
@@ -46,7 +45,6 @@ ALTER TABLE orders_eq_evo EXECUTE add_equality_delete(columns => ARRAY['amount']
 DELETE FROM orders_eq_evo WHERE amount = 20;
 
 -- query 5
--- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snapshot_count_after_equality_delete
   FROM ice_rest.eq_delete_schema_evolution_${uuid0}."orders_eq_evo$snapshots";
 

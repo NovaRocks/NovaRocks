@@ -3206,7 +3206,13 @@ fn build_candidate(
         definition.select_query.span,
     )?;
     let analyzed_outputs = resolved.output_columns.clone();
-    let mv_logical = crate::planner::plan_query(resolved, ctes, &mut returned, control)?;
+    let mv_logical = crate::planner::plan_query(
+        resolved,
+        ctes,
+        &normalization.settings,
+        &mut returned,
+        control,
+    )?;
     let root_columns = crate::planner::plan_output_columns(&mv_logical)?;
     super::root_output::RootOutputSemantics::bind_analyzed(
         &analyzed_outputs,
@@ -3803,6 +3809,7 @@ mod tests {
         let logical = crate::planner::plan_query(
             resolved,
             ctes,
+            &Default::default(),
             &mut factory,
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -4073,8 +4080,14 @@ mod tests {
                     &control,
                 )
                 .unwrap();
-                let logical =
-                    crate::planner::plan_query(resolved, ctes, &mut factory, &control).unwrap();
+                let logical = crate::planner::plan_query(
+                    resolved,
+                    ctes,
+                    &Default::default(),
+                    &mut factory,
+                    &control,
+                )
+                .unwrap();
                 let mut normalization = test_candidate_normalization();
                 if !fold {
                     normalization
@@ -4526,7 +4539,14 @@ mod tests {
                 &control,
             )
             .unwrap();
-            let logical = crate::planner::plan_query(query, ctes, &mut factory, &control).unwrap();
+            let logical = crate::planner::plan_query(
+                query,
+                ctes,
+                &Default::default(),
+                &mut factory,
+                &control,
+            )
+            .unwrap();
             let analysis = analyze_candidates(
                 &index,
                 &catalog,

@@ -26,6 +26,7 @@ use novarocks_scalar_types::{CharacterKind, CharacterType, TemporalPrecision, Te
 fn column(name: &str, data_type: Data, nullable: bool) -> Column {
     Column {
         name: name.into(),
+        comment: None,
         data_type,
         nullable,
         default: None,
@@ -65,6 +66,13 @@ fn mysql_ddl_keeps_key_order_and_escapes_remote_names_and_comments() {
     );
     assert!(create_table_sql("s", "t", &columns, &key("amount", "part"), None).is_err());
     assert!(create_table_sql("s", "t", &columns, &key("part", "missing"), None).is_err());
+}
+
+#[test]
+fn mysql_ddl_rejects_comments_from_copied_columns() {
+    let mut copied = column("source", Data::Int, true);
+    copied.comment = Some("copied".into());
+    assert!(create_table_sql("s", "t", &[copied], &[], None).is_err());
 }
 
 #[test]

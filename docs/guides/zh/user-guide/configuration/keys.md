@@ -179,6 +179,7 @@
 | [`node.ip`](node-keys.md#nodeip) | coordinator, worker | supported |
 | [`optimizer.join-reordering-strategy`](session-usage.md#optimizerjoin-reordering-strategy) | coordinator | supported |
 | [`optimizer.max-reordered-joins`](session-usage.md#optimizermax-reordered-joins) | coordinator | supported |
+| [`optimizer.skip-redundant-sort`](query-keys.md#optimizerskip-redundant-sort) | coordinator, worker | supported |
 | [`password-authenticator.config-files`](http-keys.md#password-authenticatorconfig-files) | coordinator, worker | supported |
 | [`plugin.config-dir`](node-keys.md#pluginconfig-dir) | coordinator, worker | supported |
 | [`query-manager.required-workers`](query-keys.md#query-managerrequired-workers) | coordinator | supported |
@@ -197,6 +198,7 @@
 | [`query.min-expire-age`](query-keys.md#querymin-expire-age) | coordinator | supported |
 | [`query.remote-task.max-error-duration`](query-keys.md#queryremote-taskmax-error-duration) | coordinator | supported |
 | [`query.reported-rule-stats-limit`](query-keys.md#queryreported-rule-stats-limit) | coordinator | supported |
+| [`retry-policy`](query-keys.md#retry-policy) | coordinator | supported |
 | [`shutdown.grace-period`](query-keys.md#shutdowngrace-period) | coordinator, worker | supported |
 | [`sink.max-buffer-size`](query-keys.md#sinkmax-buffer-size) | worker | supported |
 | [`sql.forced-session-time-zone`](query-keys.md#sqlforced-session-time-zone) | coordinator | supported |
@@ -346,9 +348,11 @@
 | [`dynamic-filtering.wait-timeout`](connector-keys.md#dynamic-filteringwait-timeout) | coordinator, worker | supported |
 | [`experimental.join-pushdown.automatic.max-join-to-tables-ratio`](connector-keys.md#experimentaljoin-pushdownautomaticmax-join-to-tables-ratio) | coordinator, worker | supported |
 | [`experimental.join-pushdown.automatic.max-table-size`](connector-keys.md#experimentaljoin-pushdownautomaticmax-table-size) | coordinator, worker | supported |
+| [`insert.non-transactional-insert.enabled`](connector-keys.md#insertnon-transactional-insertenabled) | coordinator, worker | supported |
 | [`jdbc-types-mapped-to-varchar`](connector-keys.md#jdbc-types-mapped-to-varchar) | coordinator, worker | supported |
 | [`join-pushdown.enabled`](connector-keys.md#join-pushdownenabled) | coordinator, worker | supported |
 | [`join-pushdown.strategy`](connector-keys.md#join-pushdownstrategy) | coordinator, worker | supported |
+| [`merge.non-transactional-merge.enabled`](connector-keys.md#mergenon-transactional-mergeenabled) | coordinator, worker | supported |
 | [`metadata.cache-maximum-size`](connector-keys.md#metadatacache-maximum-size) | coordinator, worker | supported |
 | [`metadata.cache-missing`](connector-keys.md#metadatacache-missing) | coordinator, worker | supported |
 | [`metadata.cache-ttl`](connector-keys.md#metadatacache-ttl) | coordinator, worker | supported |
@@ -358,10 +362,12 @@
 | [`mysql.connection-timeout`](connector-keys.md#mysqlconnection-timeout) | coordinator, worker | supported |
 | [`mysql.jdbc.use-information-schema`](connector-keys.md#mysqljdbcuse-information-schema) | coordinator, worker | supported |
 | [`paimon.catalog.type`](connector-keys.md#paimoncatalogtype) | coordinator, worker | required |
+| [`password-credential-name`](connector-keys.md#password-credential-name) | coordinator, worker | supported |
 | [`query.comment-format`](connector-keys.md#querycomment-format) | coordinator, worker | supported |
 | [`statistics.enabled`](connector-keys.md#statisticsenabled) | coordinator, worker | supported |
 | [`topn-pushdown.enabled`](connector-keys.md#topn-pushdownenabled) | coordinator, worker | supported |
 | [`unsupported-type-handling`](connector-keys.md#unsupported-type-handling) | coordinator, worker | supported |
+| [`user-credential-name`](connector-keys.md#user-credential-name) | coordinator, worker | supported |
 | [`warehouse`](connector-keys.md#warehouse) | coordinator, worker | required |
 | [`write.batch-size`](connector-keys.md#writebatch-size) | coordinator, worker | supported |
 | [`write.parallelism`](connector-keys.md#writeparallelism) | coordinator, worker | supported |

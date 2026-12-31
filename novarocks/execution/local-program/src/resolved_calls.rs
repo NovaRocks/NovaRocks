@@ -323,12 +323,19 @@ impl ProgramResolvedCalls {
                 Ok(())
             };
             match node.kind() {
-                ProgramNodeKind::Aggregate {
-                    functions,
-                    need_finalize,
-                    ..
-                } => {
-                    for (ordinal, function) in functions.iter().enumerate() {
+                ProgramNodeKind::Aggregate { .. } | ProgramNodeKind::RowPattern { .. } => {
+                    let (functions, finalize): (Vec<_>, bool) = match node.kind() {
+                        ProgramNodeKind::RowPattern { spec, .. } => {
+                            (spec.calls.iter().map(|call| &call.call).collect(), true)
+                        }
+                        ProgramNodeKind::Aggregate {
+                            functions,
+                            need_finalize,
+                            ..
+                        } => (functions.iter().collect(), *need_finalize),
+                        _ => unreachable!("the node was matched above"),
+                    };
+                    for (ordinal, function) in functions.into_iter().enumerate() {
                         let call = u32::try_from(ordinal)
                             .map_err(|_| CompileControlError::ResourceExhausted)?;
                         attach(
@@ -348,7 +355,7 @@ impl ProgramResolvedCalls {
                                         call,
                                     },
                                     function,
-                                    *need_finalize,
+                                    finalize,
                                     token,
                                     work,
                                 )

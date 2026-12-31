@@ -692,6 +692,8 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Public catalog names omitted from the static batch";
     Server, "sql.forced-session-time-zone", Fe, Supported(NonEmptyText), Unavailable,
         "Forced time zone for SQL sessions";
+    Server, "retry-policy", Fe, Supported(Enum(&["NONE"])), Trino("NONE"),
+        "Only NONE is supported for statement execution";
     Server, "query.client.timeout", Fe, Supported(Duration), Trino("5m"),
         "Idle Trino statement client timeout";
     Server, "query.remote-task.max-error-duration", Fe, Supported(Duration), Trino("1m"),
@@ -744,6 +746,8 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Default distribution for eligible joins";
     Server, "join-max-broadcast-table-size", Fe, Supported(DataSize), Trino("100MB"),
         "Maximum estimated table size for automatic broadcast joins";
+    Server, "optimizer.skip-redundant-sort", Both, Supported(Boolean), Trino("true"),
+        "Skip query ordering that no result or row count can observe";
     Server, "optimizer.join-reordering-strategy", Fe, Supported(Enum(&["NONE", "ELIMINATE_CROSS_JOINS", "AUTOMATIC"])), Trino("AUTOMATIC"),
         "Default strategy for reordering joins";
     Server, "optimizer.max-reordered-joins", Fe, Supported(Text), Trino("8"),

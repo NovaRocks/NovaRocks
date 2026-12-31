@@ -99,22 +99,29 @@ pub(super) struct RestTarget {
 
 impl RestTarget {
     fn new(on_commit: impl Fn(&RecordedRequest, usize) -> bool + Send + Sync + 'static) -> Self {
-        Self::with_source(on_commit, None, None)
+        Self::with_source(
+            move |request, index, _| on_commit(request, index),
+            None,
+            None,
+        )
     }
 
     pub(super) fn with_s3(source: novarocks_fs::ObjectStoreConfig) -> Self {
-        Self::with_source(|_, _| false, Some(source), None)
+        Self::with_source(|_, _, _| false, Some(source), None)
     }
 
     pub(super) fn with_s3_spawner(
         source: novarocks_fs::ObjectStoreConfig,
         spawner: Arc<dyn novarocks_fs::FileIoSpawner>,
     ) -> Self {
-        Self::with_source(|_, _| false, Some(source), Some(spawner))
+        Self::with_source(|_, _, _| false, Some(source), Some(spawner))
     }
 
     fn with_source(
-        on_commit: impl Fn(&RecordedRequest, usize) -> bool + Send + Sync + 'static,
+        on_commit: impl Fn(&RecordedRequest, usize, &Mutex<CatalogState>) -> bool
+        + Send
+        + Sync
+        + 'static,
         source: Option<novarocks_fs::ObjectStoreConfig>,
         spawner: Option<Arc<dyn novarocks_fs::FileIoSpawner>>,
     ) -> Self {
@@ -176,7 +183,7 @@ impl RestTarget {
                     }
                 })
                 .on_fn("POST", TABLE_ROUTE, move |request, index| {
-                    let lose_response = on_commit(request, index);
+                    let lose_response = on_commit(request, index, &commits);
                     let incoming = serde_json::from_slice(&request.body).unwrap();
                     let mut state = commits.lock().unwrap();
                     if lose_response {
@@ -349,6 +356,99 @@ fn rest_concurrent_registration_rechecks_paths_and_reuses_added_manifests() {
             assert!(state.requests[2].requirements.iter().any(|req|
                 matches!(req, TableRequirement::RefSnapshotIdMatch { r#ref, snapshot_id: Some(_) } if r#ref == "main")
             ));
+        }
+        assert_eq!(budget.held.load(Ordering::SeqCst), 0);
+    }
+}
+
+// Install a competing schema-only commit between the first prepare and POST.
+// The cached duplicate check stays valid, but file bindings may have changed.
+#[test]
+fn registration_rechecks_the_entire_batch_after_a_schema_only_conflict() {
+    for compatible in [true, false] {
+        let target = RestTarget::with_source(
+            move |_, index, catalog| {
+                if index == 0 {
+                    let mut state = catalog.lock().unwrap();
+                    let original = &state.metadata;
+                    let mut fields = original.current_schema().as_struct().fields().to_vec();
+                    if compatible {
+                        fields.push(Arc::new(NestedField::optional(
+                            2,
+                            "extra",
+                            Type::Primitive(PrimitiveType::Long),
+                        )));
+                    } else {
+                        fields[0] = Arc::new(NestedField::optional(
+                            1,
+                            "value",
+                            Type::Primitive(PrimitiveType::String),
+                        ));
+                    }
+                    let schema = Schema::builder().with_fields(fields).build().unwrap();
+                    let next = original
+                        .clone()
+                        .into_builder(Some(state.location()))
+                        .add_current_schema(schema)
+                        .unwrap()
+                        .build()
+                        .unwrap()
+                        .metadata;
+                    assert_eq!(next.uuid(), original.uuid());
+                    assert_eq!(
+                        next.default_partition_spec_id(),
+                        original.default_partition_spec_id()
+                    );
+                    assert_eq!(next.current_snapshot_id(), None);
+                    state.metadata = next;
+                    state.revision += 1;
+                }
+                false
+            },
+            None,
+            None,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let paths = [5, 9].map(|v| {
+            external_file(
+                &dir.path().join(format!("{v}.parquet")),
+                vec![Some(v)],
+                Some(1),
+                None,
+            )
+        });
+        let bytes = paths
+            .iter()
+            .map(|path| std::fs::metadata(path).unwrap().len())
+            .sum();
+        let budget = Budget::new(8 * 1024 * 1024);
+        let outcome = execute(
+            &target.connector,
+            format!("file://{}", dir.path().display()),
+            &budget,
+        );
+        let state = target.state.lock().unwrap();
+        assert!(paths.iter().all(|path| path.exists()));
+        let schema_id = state.metadata.current_schema_id();
+        assert!(state.requests[0].requirements.iter().any(|req|
+            matches!(req, TableRequirement::CurrentSchemaIdMatch { current_schema_id } if *current_schema_id != schema_id)));
+        if compatible {
+            assert_committed(outcome, 2, 2, bytes);
+            assert_eq!(state.requests.len(), 2);
+            assert!(state.requests[1].requirements.contains(
+                &TableRequirement::CurrentSchemaIdMatch {
+                    current_schema_id: schema_id,
+                }
+            ));
+            assert!(state.metadata.current_snapshot_id().is_some());
+        } else {
+            assert_failure(
+                outcome,
+                connector_reason::ICEBERG_COMMIT_ERROR,
+                "Failed to add files: Iceberg append field 1 is incompatible with the current schema",
+            );
+            assert_eq!(state.requests.len(), 1);
+            assert_eq!(state.metadata.current_snapshot_id(), None);
         }
         assert_eq!(budget.held.load(Ordering::SeqCst), 0);
     }

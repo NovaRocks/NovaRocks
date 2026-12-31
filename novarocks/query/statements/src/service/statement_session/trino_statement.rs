@@ -241,6 +241,7 @@ impl CoordinatorQuerySession {
             )
             .await
             .map_err(crate::session_outcome::governed_statement_begin_error)?;
+        self.bind_query_credentials(&statement);
         Ok((statement, state, deadline))
     }
 

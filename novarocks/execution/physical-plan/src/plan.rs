@@ -536,7 +536,7 @@ pub enum JoinKind {
     LeftMark,
 }
 
-// Design: ADR-0469 (docs/adr/ADR-0469-build-either-side-of-preserving-joins.md)
+// Design: ADR-0471 (docs/adr/ADR-0471-build-either-side-of-preserving-joins.md)
 impl JoinKind {
     /// Whether a filter on this join's equality key may be pushed into that
     /// side.
@@ -1267,6 +1267,8 @@ impl NodeKind {
                     },
                 ..
             } => Some((group_by, calls)),
+            // The rows of one call are one group without a key.
+            Self::RowPattern(spec) => Some((&[], &spec.calls)),
             _ => None,
         }
     }
@@ -1337,6 +1339,9 @@ impl NodeKind {
                 }
             }
             Self::RowPattern(spec) => {
+                for call in &spec.calls {
+                    output.extend(call.arguments.iter().copied());
+                }
                 output.extend(spec.definitions.iter().map(|(_, root)| *root));
             }
             Self::Values { rows } => {

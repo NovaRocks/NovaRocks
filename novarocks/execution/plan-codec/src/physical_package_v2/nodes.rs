@@ -250,7 +250,6 @@ pub(super) fn prepare_node_encode_in<'node, 'namespace, 'loan, 'source, 'control
         | p::NodeKind::GenerateSeries { .. }
         | p::NodeKind::PositionShard(_)
         | p::NodeKind::ContentApply(_)
-        | p::NodeKind::RowPattern(_)
         | p::NodeKind::PersistentGroupingHash { .. }
         | p::NodeKind::WriteLayoutKey { .. } => {
             PreparedNodeEncode::Simple(prepare_simple_node_encode_in(
@@ -311,7 +310,7 @@ pub(super) fn prepare_node_encode_in<'node, 'namespace, 'loan, 'source, 'control
             )?)
         }
 
-        p::NodeKind::Aggregate { .. } => {
+        p::NodeKind::Aggregate { .. } | p::NodeKind::RowPattern(_) => {
             PreparedNodeEncode::Aggregate(prepare_aggregate_node_encode_in(
                 input,
                 context.values,
@@ -415,7 +414,6 @@ pub(super) fn prepare_node_decode_in<'node, 'namespace, 'loan, 'wire, 'control>(
         | Some(wire::physical_node::Kind::GenerateSeries(_))
         | Some(wire::physical_node::Kind::PositionShard(_))
         | Some(wire::physical_node::Kind::ContentApply(_))
-        | Some(wire::physical_node::Kind::RowPattern(_))
         | Some(wire::physical_node::Kind::WriteLayoutKey(_))
         | Some(wire::physical_node::Kind::PersistentGroupingHash(_)) => {
             PreparedNodeDecode::Simple(prepare_simple_node_decode_in(
@@ -477,7 +475,8 @@ pub(super) fn prepare_node_decode_in<'node, 'namespace, 'loan, 'wire, 'control>(
             )?)
         }
 
-        Some(wire::physical_node::Kind::Aggregate(_)) => {
+        Some(wire::physical_node::Kind::Aggregate(_))
+        | Some(wire::physical_node::Kind::RowPattern(_)) => {
             PreparedNodeDecode::Aggregate(prepare_aggregate_node_decode_in(
                 input,
                 context.expressions,

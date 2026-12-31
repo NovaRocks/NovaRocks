@@ -19,14 +19,14 @@
 //! No per-input-row group array or coordinator traversal of the row domain.
 
 use super::{
-    build_pages::{BuildRows, ProjectionKind},
+    build_pages::{BuildRows, ProjectionKind, checkpoint},
     build_state::build_contract,
     csr_slots::{CsrSlots, CsrSlotsInit, SlotsClaim, SlotsFreeze, SlotsObligation},
     join_completion::{arithmetic, funded_shared, funded_vec},
 };
 use crate::{
     exec::{
-        hash_table::key_index::{BulkAssignments, BulkKey, BulkMatch, BulkWork, IndexView},
+        hash_table::key_index::{BulkAssignments, BulkKey, BulkWork, IndexView, PagePairs},
         phased_work::{PhasedRangeWork, RangeObligation},
         pipeline::driver_step::{GrowthGate, PendingGrowth, WorkPages},
     },
@@ -320,6 +320,9 @@ impl CsrBuilder {
         let cause = self.ranges.latch(cause);
         self.changed.notify_observers();
         cause
+    }
+    fn pairs(&self, obligation: &CsrRangeObligation) -> ExecutionResult<PagePairs<'_>> {
+        self.source.assignments.range(obligation.range().start)
     }
     fn state(&self) -> ExecutionResult<std::sync::MutexGuard<'_, State>> {
         self.state.lock().map_err(|p| {
@@ -637,79 +640,55 @@ impl CsrObligation {
                 CsrProgress::Progressed
             });
         }
-        let chunk = self
-            .owner
-            .source
-            .assignments
-            .range(self.obligation.range().start)?;
-        let end = self
-            .cursor
-            .saturating_add(pages.rows())
-            .min(chunk.matches().len());
-        while self.cursor < end {
-            work.control.checkpoint(1)?;
-            match chunk.matches()[self.cursor] {
-                BulkMatch::Miss => {
-                    return Err(build_contract(
-                        "K build assignment missed its own original index",
-                    ));
-                }
-                BulkMatch::Unmatchable => {}
-                BulkMatch::Found(key) => {
-                    let address = if self.owner.source.ordinary_nulls_only
-                        || self.stage == CsrStage::Scatter
-                    {
-                        Some(self.owner.source.rows.address_for_assignment(
-                            self.owner.source.projection,
-                            chunk.page(),
-                            chunk.start() + self.cursor,
-                        )?)
-                    } else {
-                        None
-                    };
-                    if self.owner.source.ordinary_nulls_only
-                        && !self
-                            .owner
-                            .source
-                            .rows
-                            .has_ordinary_value_null(address.expect("original selected address"))?
-                    {
-                        self.cursor += 1;
-                        continue;
-                    }
-                    let cell = layout.cell(key)?;
-                    if self.stage == CsrStage::Count {
-                        layout
-                            .count(&self.cells, cell)?
-                            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-                            .map_err(|_| arithmetic())?;
-                    } else {
-                        let (bases, rows) = self.scatter.as_ref().expect("original scatter lease");
-                        let cursor = layout.cursor(&self.cells, cell)?;
-                        let count = layout.count(&self.cells, cell)?.load(Ordering::Relaxed);
-                        let ordinal = cursor
-                            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                                (n < count).then(|| n + 1)
-                            })
-                            .map_err(|_| {
-                                build_contract("CSR scatter exceeded its counted class")
-                            })?;
-                        let start = bases.values[cell / layout.width]
-                            .checked_add(layout.offset(&self.cells, cell)?.load(Ordering::Relaxed))
-                            .ok_or_else(arithmetic)?;
-                        let row = self
-                            .owner
-                            .source
-                            .rows
-                            .row_id(address.expect("original scatter address"))?;
-                        rows.at(start.checked_add(ordinal).ok_or_else(arithmetic)?)?
-                            .store(row.index(), Ordering::Relaxed);
-                    }
-                }
-            }
+        let source = &self.owner.source;
+        let pairs = self.owner.pairs(&self.obligation)?;
+        // Counting every key needs no physical row.
+        let rows = if source.ordinary_nulls_only || self.stage == CsrStage::Scatter {
+            Some(source.rows.page_rows(
+                source.projection,
+                pairs.page(),
+                pairs.start() + pairs.length(),
+            )?)
+        } else {
+            None
+        };
+        let nulls = match &rows {
+            Some(rows) if source.ordinary_nulls_only => Some(rows.ordinary_nulls()?),
+            _ => None,
+        };
+        for (occurrence, key) in pairs.pairs(self.cursor).take(pages.rows()) {
+            checkpoint(self.cursor, work)?;
             self.cursor += 1;
+            if nulls.is_some_and(|nulls| nulls.binary_search(&occurrence).is_err()) {
+                continue;
+            }
+            let cell = layout.cell(key)?;
+            let Some((bases, slots)) = &self.scatter else {
+                layout
+                    .count(&self.cells, cell)?
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                    .map_err(|_| arithmetic())?;
+                continue;
+            };
+            let count = layout.count(&self.cells, cell)?.load(Ordering::Relaxed);
+            let ordinal = layout
+                .cursor(&self.cells, cell)?
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                    (n < count).then(|| n + 1)
+                })
+                .map_err(|_| build_contract("CSR scatter exceeded its counted class"))?;
+            let start = bases.values[cell / layout.width]
+                .checked_add(layout.offset(&self.cells, cell)?.load(Ordering::Relaxed))
+                .ok_or_else(arithmetic)?;
+            let row = rows
+                .as_ref()
+                .expect("scatter located its page")
+                .row(occurrence);
+            slots
+                .at(start.checked_add(ordinal).ok_or_else(arithmetic)?)?
+                .store(row, Ordering::Relaxed);
         }
-        Ok(if self.cursor == chunk.matches().len() {
+        Ok(if self.cursor == pairs.len() {
             CsrProgress::Done
         } else {
             CsrProgress::Progressed
@@ -738,12 +717,7 @@ impl CsrObligation {
             let expected = if self.stage == CsrStage::Prefix {
                 self.obligation.range().end
             } else {
-                self.owner
-                    .source
-                    .assignments
-                    .range(self.obligation.range().start)?
-                    .matches()
-                    .len()
+                self.owner.pairs(&self.obligation)?.len()
             };
             if self.cursor != expected {
                 return Err(build_contract(

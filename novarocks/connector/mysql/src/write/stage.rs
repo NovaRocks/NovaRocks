@@ -99,7 +99,7 @@ pub(super) async fn send(
     let run = async {
         let endpoint = c
             .config
-            .endpoint()
+            .endpoint_for(ctx.login_override(&c.handle))
             .map_err(|_| Failure::NotExecuted(crate::Stage::Connect))?;
         let connection = if c.config.timeout.is_zero() {
             endpoint.write().await
@@ -162,7 +162,7 @@ pub(crate) async fn create(
     sql: &str,
 ) -> std::result::Result<(), Failure> {
     let outcome = send(c, sql, vec![], ctx, None, Command::Stage).await;
-    c.invalidate();
+    c.invalidate(ctx);
     outcome.map(|_| ())
 }
 pub(super) fn evidence(
@@ -318,7 +318,7 @@ impl Stage {
             Command::Cleanup,
         )
         .await;
-        c.invalidate();
+        c.invalidate(ctx);
         tracing::info!(object, outcome=?result,"MySQL cleanup");
         result
             .map(|_| ())

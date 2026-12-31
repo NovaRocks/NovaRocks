@@ -41,7 +41,7 @@ use novarocks_value_arrays::{
     },
     hash_eq::NullHash,
 };
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 use xxhash_rust::xxh3::Xxh3;
 
 struct PolicyData {
@@ -134,6 +134,13 @@ impl LocalHashBatch {
         self.hashes
             .get(occurrence)
             .copied()
+            .ok_or_else(|| invariant(ValueViolation::Bounds))
+    }
+    /// Hashes and match states of one occurrence range, for a batch reader.
+    pub(super) fn states(&self, range: Range<usize>) -> ExecutionResult<(&[u64], &[u8])> {
+        self.hashes
+            .get(range.clone())
+            .zip(self.validity.get(range))
             .ok_or_else(|| invariant(ValueViolation::Bounds))
     }
     pub(crate) fn participates(&self, occurrence: usize) -> ExecutionResult<bool> {

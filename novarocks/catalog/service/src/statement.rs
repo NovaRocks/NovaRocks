@@ -112,6 +112,11 @@ pub fn lower_semantic_create_table_columns(
         .iter()
         .map(|column| {
             Ok(TableColumnDef {
+                comment: match &column.comment {
+                    Some(CommandLiteral::String(value)) => Some(value.clone()),
+                    Some(_) => return Err("Expected a string column comment".into()),
+                    None => None,
+                },
                 name: column.name.clone(),
                 nullable: column.nullable.unwrap_or(true),
                 default: lower_semantic_default_literal(
@@ -168,6 +173,7 @@ fn mutation_catalog_name(catalog: &str) -> Result<CatalogName, String> {
 
 pub fn connector_column(column: &TableColumnDef) -> Result<ConnectorColumnDefinition, String> {
     Ok(ConnectorColumnDefinition {
+        comment: column.comment.as_deref().map(Arc::from),
         name: Arc::from(column.name.as_str()),
         data_type: connector_data_type(&column.data_type)?,
         nullable: column.nullable,
@@ -759,6 +765,8 @@ fn drop_table_view_hint(
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AlterIcebergSchemaStmt {
+    pub(crate) if_table_exists: bool,
+    pub(crate) column_condition: novarocks_connector_types::ColumnCondition,
     pub(crate) table: ObjectName,
     pub(crate) change: IcebergSchemaChange,
 }

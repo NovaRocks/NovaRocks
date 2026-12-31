@@ -679,6 +679,51 @@ fn node_execution_refuses_unavailable_static_catalogs_before_connector_setup() {
         local.catalog_name().clone(),
         CatalogVersion::from_bytes([8; 32]),
     );
+    // A valid local definition does not grant a different catalog generation
+    // any right to install overrides, even with otherwise empty S3 material.
+    let identity = node_execution(3);
+    let instance = fixture
+        .host
+        .clone()
+        .create_instance(identity, novarocks_worker::FilterSenders::for_test())
+        .unwrap();
+    let assigned: Arc<dyn CodecOwnedContent> = Arc::new(WireContent::new(
+        MANAGED_CATALOG_DOMAIN_TAG,
+        NodeExecutionCatalogAssignment::Static(vec![local.clone()]).into_proto(),
+    ));
+    let login = novarocks_connector_types::LoginOverride {
+        user: Some("reader".into()),
+        password: None,
+    };
+    let material = WireCredential::decode(&[], FieldPath::root("credential"))
+        .unwrap()
+        .with_query_credentials(novarocks_connector_types::QueryCredentials::new(
+            [(wrong_version.clone(), login)].into(),
+        ));
+    let update = CredentialUpdate::new(
+        CredentialDomainId::new(1),
+        CredentialEpoch::FIRST,
+        Arc::new(material),
+    );
+    let rejected = instance
+        .install_facts(
+            SharedFactsRequest::new(
+                identity,
+                &assigned,
+                &filter_payload(no_contribution()),
+                &query_options_payload(),
+                &update,
+                &crate::connector_scan_test_support::test_support::operation_identity(),
+            ),
+            &Active,
+        )
+        .unwrap_err();
+    assert!(matches!(
+        crate::execution_test_support::find_source::<super::CatalogAuthorityFailure>(&rejected),
+        Some(super::CatalogAuthorityFailure::CredentialOwner)
+    ));
+    drop(instance.release());
+
     let cases = [
         (
             1,

@@ -358,6 +358,16 @@ where
                 for (_, condition) in &mut pattern.spec.definitions {
                     changed |= self.fold_slot(condition)?;
                 }
+                for (call, _) in &mut pattern.spec.aggregates {
+                    admit_parent(self.ctx,
+                        call.source.binding(),
+                        aggregate_lifecycle(call.source.binding()),
+                        self.work.control(),
+                    )?;
+                    changed |= call
+                        .source
+                        .rewrite_channels(|arguments, _| self.fold_slots(arguments))?;
+                }
                 changed
             }
             Operator::LogicalValues(values) | Operator::PhysicalValues(values) => {
@@ -457,7 +467,7 @@ pub(super) fn operator_has_scalars(op: &Operator) -> bool {
             !window.window_exprs.is_empty()
         }
         Operator::LogicalRowPattern(pattern) | Operator::PhysicalRowPattern(pattern) => {
-            !pattern.spec.definitions.is_empty()
+            !pattern.spec.definitions.is_empty() || !pattern.spec.aggregates.is_empty()
         }
         Operator::LogicalValues(values) | Operator::PhysicalValues(values) => {
             values.rows.iter().any(|row| !row.is_empty())

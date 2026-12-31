@@ -30,8 +30,9 @@ use novarocks_connector_api::connector::{
     ConnectorCatalogMutationReceipt as Receipt, ConnectorCatalogMutationReceiving,
     ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest as Request,
     ConnectorMutationFailure as Rejection, ConnectorMutationFailureKind as Reason,
-    ExternalMutationEffect as Effect, ExternalMutationEvidence as Evidence,
-    ExternalMutationFinalization::Complete, ExternalMutationOutcome,
+    ConnectorRequestContext, ExternalMutationEffect as Effect,
+    ExternalMutationEvidence as Evidence, ExternalMutationFinalization::Complete,
+    ExternalMutationOutcome,
 };
 use novarocks_connector_types::{
     CatalogConnectorBinding, ConnectorError as Error, ConnectorErrorKind as Kind,
@@ -132,9 +133,11 @@ async fn prepare_sql(lookup: &Lookup<'_>, op: &Op) -> Result<Option<String>, Rej
             Op::DropTable { table, .. } => {
                 Ok(format!("DROP TABLE {}", table_name(lookup, table).await?))
             }
-            Op::AlterSchema { table, changes } => {
-                sql::alter_sql(&table_name(lookup, table).await?, changes)
-            }
+            Op::AlterSchema {
+                table,
+                changes,
+                column_condition: novarocks_connector_types::ColumnCondition::Unconditional,
+            } => sql::alter_sql(&table_name(lookup, table).await?, changes),
             Op::AlterProperties { table, changes, .. } => {
                 let comment = match changes.as_slice() {
                     [ConnectorPropertyChange::Set { key, value }] if key.as_ref() == "comment" => {
@@ -249,10 +252,10 @@ fn committed(effect: Effect, receipt: Receipt) -> Outcome {
     }
 }
 
-struct Invalidate<'a>(&'a Catalog);
+struct Invalidate<'a>(&'a Catalog, &'a ConnectorRequestContext);
 impl Drop for Invalidate<'_> {
     fn drop(&mut self) {
-        self.0.invalidate();
+        self.0.invalidate(self.1);
     }
 }
 
@@ -287,7 +290,7 @@ impl Mutation {
             }
             Err(e) => return Ok(rejected(e)),
         };
-        let _invalidate = Invalidate(&self.catalog);
+        let _invalidate = Invalidate(&self.catalog, &r.context);
         match crate::write::execute_ddl(&self.catalog, &r.context, &sql).await {
             Ok(_) => Ok(committed(Effect::Applied, receipt)),
             Err(error @ (Failure::OutcomeUnknown | Failure::UnexpectedCommandResult)) => {

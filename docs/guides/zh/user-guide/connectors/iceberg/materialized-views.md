@@ -58,14 +58,16 @@ iceberg.rest.view-storage-table.enabled=true
 | 合并同类数据 | `UNION ALL` 连接结构一致的明细分支，或合并分组键和聚合方式相容的分支。相同行保留多份 | 去重的 UNION、不同类分支混合、分组聚合结果再作连接输入都可能使定义无法创建。不能靠去掉去重要求改变业务口径 |
 | 复用上游视图 | 先物化订单明细，再按地区创建下游汇总。查询 `system.runtime.materialized_view_states.upstream_materialized_views` 检查依赖 | 展开普通视图时还会检查展开后的表达式。刷新下游不会自动触发上游刷新，按本次选定的基表输入计算，并检查[逐层授权](../../security/access.md#刷新经过多层视图时) |
 
-**属性和查询分开检查。** 建表式的存储属性写在 `AS` 前。作为定义的查询不接受 CTE（含递归 WITH）、内联函数、ORDER BY、LIMIT、OFFSET、FETCH 或命名 WINDOW。把排序和分页放在使用视图的查询中。也不要以 VALUES、TABLE 查询体、LATERAL、JSON_TABLE、UNNEST 或其他表函数直接定义物化视图。别名或嵌套一层子查询无法解除这些约束。
+**属性和查询分开检查。** 建表式的存储属性写在 `AS` 前。作为定义的查询不接受 CTE（含递归 WITH）、内联函数或命名 WINDOW。也不要以 VALUES、TABLE 查询体、LATERAL、JSON_TABLE、UNNEST 或其他表函数直接定义物化视图。别名或嵌套一层子查询无法解除这些约束。
 
-例如，隔离 Schema 已有下例的 orders 表时，下面的语句应因 ORDER BY 被拒。可改用下节的明细定义，在读取时再排序。如果排序参与了取前几名，删除排序和行数限制会改变保存的集合，需要先确认是否可以保存全部候选行。
+定义可以写 `ORDER BY`、`LIMIT`、`OFFSET` 和 `FETCH`。这样的定义每次刷新都重算整个结果。例如只保存金额最高的两条订单。
 
 ```sql
-CREATE MATERIALIZED VIEW bad_order AS
-SELECT order_key, amount FROM orders ORDER BY amount DESC;
+CREATE MATERIALIZED VIEW top_orders AS
+SELECT order_key, amount FROM orders ORDER BY amount DESC, order_key LIMIT 2;
 ```
+
+排序在这里决定保存哪两行。读取 `top_orders` 时仍要写 `ORDER BY`，物化视图与普通表一样不保存行的次序。定义最外层只写 `ORDER BY` 时，刷新会执行这次排序，读者得不到好处，通常应该删掉。
 
 ## 创建与刷新
 

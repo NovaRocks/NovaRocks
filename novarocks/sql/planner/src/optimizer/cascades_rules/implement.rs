@@ -693,7 +693,7 @@ impl Rule for JoinToHashJoin {
         let Some(mut hash) = choose_hash_join(op, &expr.children, memo, control)? else {
             return Ok(vec![]);
         };
-        // Design: ADR-0469 (docs/adr/ADR-0469-build-either-side-of-preserving-joins.md)
+        // Design: ADR-0471 (docs/adr/ADR-0471-build-either-side-of-preserving-joins.md)
         // Judge the complete condition before any key moves below the join.
         // Either side meets the same pairs, so an error may surface in both.
         let preserved_build =

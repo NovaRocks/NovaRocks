@@ -16,7 +16,7 @@
 -- under the License.
 
 -- @order_sensitive=true
--- A no-WHERE DELETE commits on main, including the first snapshot of an empty table.
+-- A no-WHERE DELETE commits on main, including an empty table with only its creation snapshot.
 
 -- query 1
 -- @skip_result_check=true
@@ -89,7 +89,6 @@ SELECT id FROM ${case_db}.rwm18_delete_all ORDER BY id;
 CREATE TABLE ${case_db}.rwm18_delete_all_empty (id BIGINT) WITH (format_version = 3);
 
 -- query 15
--- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snapshots FROM ${case_db}."rwm18_delete_all_empty$snapshots";
 
 -- query 16
@@ -99,7 +98,6 @@ SELECT count(*) AS snapshots FROM ${case_db}."rwm18_delete_all_empty$snapshots";
 DELETE FROM ${case_db}.rwm18_delete_all_empty;
 
 -- query 17
--- @non_trino=Trino also writes an empty snapshot when it creates the table.
 SELECT count(*) AS snapshots FROM ${case_db}."rwm18_delete_all_empty$snapshots";
 
 -- query 18

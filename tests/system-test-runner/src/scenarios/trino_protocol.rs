@@ -261,6 +261,7 @@ impl Scenario for TrinoProtocol {
                     ("query.max-run-time", "45000ms"),
                     ("max-recursion-depth", "3"),
                     ("enable-dynamic-filtering", "false"),
+                    ("optimizer.skip-redundant-sort", "false"),
                 ] {
                     overlay.set(RoleTarget::Fe, RoleFile::Config, key, value);
                 }
@@ -1458,6 +1459,7 @@ fn configured_session_defaults(actor: &TrinoClient) -> Result<()> {
         ("query_max_run_time", "45000.00ms", "2s", "'2s'"),
         ("max_recursion_depth", "3", "2", "2"),
         ("enable_dynamic_filtering", "false", "true", "true"),
+        ("skip_redundant_sort", "false", "true", "true"),
     ] {
         require_session_property(&configured, name, default, default)?;
         let set = success(&configured, &format!("SET SESSION {name} = {sql_value}"))?;
@@ -1469,6 +1471,7 @@ fn configured_session_defaults(actor: &TrinoClient) -> Result<()> {
         configured.apply_effects(terminal(&reset)?)?;
         require_session_property(&configured, name, default, default)?;
     }
+    require_redundant_sort_follows_the_statement(actor)?;
     let timeout = (131075, "EXCEEDED_TIME_LIMIT", "INSUFFICIENT_RESOURCES");
     failed_query(
         &actor.with_session(&[("x-trino-session", "query_max_run_time=0s")]),
@@ -1481,6 +1484,44 @@ fn configured_session_defaults(actor: &TrinoClient) -> Result<()> {
         timeout,
     )?;
     require_session_property(actor, "query_max_run_time", "45000.00ms", "45000.00ms")
+}
+
+/// The deployment keeps orders that no reader observes. The plan shows which
+/// value a statement used.
+fn require_redundant_sort_follows_the_statement(deployment: &TrinoClient) -> Result<()> {
+    let sorts = |client: &TrinoClient, with: &str| -> Result<bool> {
+        let pages = success(
+            client,
+            &format!(
+                "EXPLAIN {with} SELECT x FROM (SELECT x FROM (VALUES 3, 1, 2) v(x) ORDER BY x) t"
+            ),
+        )?;
+        let mut found = false;
+        for page in &pages {
+            found |= page.assert_success()?["data"]
+                .to_string()
+                .contains("SORT BY");
+        }
+        Ok(found)
+    };
+    ensure!(
+        sorts(deployment, "")?,
+        "the deployment value keeps the order"
+    );
+    let mut client = deployment.clone();
+    let set = success(&client, "SET SESSION skip_redundant_sort = true")?;
+    client.apply_effects(terminal(&set)?)?;
+    ensure!(!sorts(&client, "")?, "the session value skips the order");
+    ensure!(
+        sorts(&client, "WITH SESSION skip_redundant_sort = false")?,
+        "the statement value keeps the order"
+    );
+    ensure!(!sorts(&client, "")?, "the next statement reads the session");
+    ensure!(sorts(deployment, "")?, "another client is not affected");
+    let reset = success(&client, "RESET SESSION skip_redundant_sort")?;
+    client.apply_effects(terminal(&reset)?)?;
+    ensure!(sorts(&client, "")?, "RESET restores the deployment value");
+    Ok(())
 }
 
 pub(super) fn require_session_property(
@@ -2736,7 +2777,6 @@ fn refusals(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
     for (name, value) in [
         ("x-trino-transaction-id", "123"),
         ("x-trino-role", "system=ALL"),
-        ("x-trino-extra-credential", "key=value"),
         ("x-trino-path", "catalog.schema"),
     ] {
         failed_query(
@@ -2745,6 +2785,14 @@ fn refusals(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
             (13, "NOT_SUPPORTED", "USER_ERROR"),
         )?;
     }
+    ensure!(
+        actor
+            .with_session(&[("x-trino-extra-credential", "key=value")])
+            .submit("SELECT 1")?
+            .status
+            == 400,
+        "cleartext extra credentials reached statement registration"
+    );
     let invalid = actor
         .with_session(&[("x-trino-prepared-statement", "p=SELECT+%29")])
         .submit("SELECT 1")?;

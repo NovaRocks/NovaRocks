@@ -53,6 +53,33 @@ pub(crate) fn evolve(
     Ok(result)
 }
 
+/// Overlay every current path while retaining aliases for old snapshots.
+/// The caller checks the single final mapping against all retained files.
+pub(crate) fn replace(mapping: &NameMapping, schema: &Schema) -> Result<NameMapping, String> {
+    fn merge<'a>(
+        field: &'a MappedField,
+        path: &mut Vec<&'a MappedField>,
+        fields: &mut Vec<MappedField>,
+    ) -> Result<(), String> {
+        path.push(field);
+        edit(fields, path, false)?;
+        for child in field.fields() {
+            merge(child, path, fields)?;
+        }
+        path.pop();
+        Ok(())
+    }
+    let canonical = name_mapping_from_schema(schema);
+    let mut fields = mapping.fields().to_vec();
+    let mut path = Vec::new();
+    for field in canonical.fields() {
+        merge(field, &mut path, &mut fields)?;
+    }
+    let result = NameMapping::new(fields);
+    super::validate_name_mapping_json(&serde_json::to_value(&result).map_err(|e| e.to_string())?)?;
+    Ok(result)
+}
+
 fn find<'a>(
     fields: impl Iterator<Item = &'a MappedField>,
     id: i32,

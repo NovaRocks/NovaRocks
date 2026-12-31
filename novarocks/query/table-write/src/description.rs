@@ -28,6 +28,9 @@ use novarocks_query::{
 };
 use std::sync::Arc;
 impl CtasSource for CtasDescriptionTarget {
+    fn column_aliases(&self) -> Option<&[String]> {
+        self.aliases.as_deref()
+    }
     fn validate_source(
         &self,
         columns: &[novarocks_sql::compiler::SqlDescribedColumn],

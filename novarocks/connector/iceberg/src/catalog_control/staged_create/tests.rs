@@ -188,7 +188,7 @@ fn prepared_operation_at(runtime: &IcebergMetadataContext, location: &str) -> Pr
         publication_id,
         handle_digest: [7u8; 32],
         staged: StagedTableCreate {
-            source: StageSource::Rest,
+            base: CreateBase::Staged(StageSource::Rest),
             table,
             initialization_updates: Vec::new(),
             publication_updates: Vec::new(),
@@ -393,6 +393,7 @@ fn stateless_mv_output_declaration_preserves_nested_required_fields() {
     use crate::iceberg::spec::Type;
 
     let columns = [ConnectorColumnDefinition {
+        comment: None,
         name: "payload".into(),
         data_type: ConnectorDataType::Struct(vec![
             ConnectorStructField {
@@ -485,12 +486,14 @@ fn aggregate_state_exact_binary_width_is_private_to_its_staged_schema() {
 
     let columns = [
         ConnectorColumnDefinition {
+            comment: None,
             name: "sum_state".into(),
             data_type: ConnectorDataType::Binary,
             nullable: false,
             default: None,
         },
         ConnectorColumnDefinition {
+            comment: None,
             name: "group_items".into(),
             data_type: ConnectorDataType::Array(Box::new(ConnectorDataType::Binary)),
             nullable: true,
@@ -547,6 +550,7 @@ fn schema_nesting_refuses_sync_and_async_ctas_before_any_request() {
         }]);
     }
     let columns = vec![ConnectorColumnDefinition {
+        comment: None,
         name: "deep".into(),
         data_type,
         nullable: true,
@@ -638,6 +642,7 @@ fn json_columns_and_shredding_properties_refuse_ctas_before_any_request() {
     ] {
         let mut request = stage_http_request(&adapter, context());
         request.columns = vec![ConnectorColumnDefinition {
+            comment: None,
             name: Arc::from("payload"),
             data_type,
             nullable: true,
@@ -740,6 +745,7 @@ pub(super) fn stage_http_request(
                 table: Arc::from("t"),
             },
             vec![ConnectorColumnDefinition {
+                comment: None,
                 name: Arc::from("id"),
                 data_type: novarocks_connector_types::ConnectorDataType::BigInt,
                 nullable: false,
@@ -768,7 +774,7 @@ fn rest_stage_same_name_preserves_the_typed_failure_for_both_policies() {
                 "/v1/namespaces/db",
                 Reply::json(
                     200,
-                    &serde_json::json!({"namespace": ["db"], "properties": {}}),
+                    &serde_json::json!({"namespace": ["db"], "properties":{"location":"s3://warehouse/db"}}),
                 ),
             )
             .on("POST", "/v1/namespaces/db/tables", Reply::status(409)),
@@ -817,7 +823,7 @@ fn an_attributed_stage_with_unusable_full_metadata_preserves_applied_and_refuses
                 "/v1/namespaces/db",
                 Reply::json(
                     200,
-                    &serde_json::json!({"namespace":["db"],"properties":{}}),
+                    &serde_json::json!({"namespace":["db"],"properties":{"location":"s3://warehouse/db"}}),
                 ),
             )
             .on(
@@ -1023,7 +1029,7 @@ fn an_undeclared_routing_header_refuses_a_vended_ctas_before_staging() {
                 "/v1/namespaces/db",
                 Reply::json(
                     200,
-                    &serde_json::json!({"namespace": ["db"], "properties": {}}),
+                    &serde_json::json!({"namespace": ["db"], "properties":{"location":"s3://warehouse/db"}}),
                 ),
             ),
     );
@@ -1240,9 +1246,9 @@ fn ordinary_typed_ctas_retains_evaluated_values_and_real_output_partition_ids() 
 }
 
 #[test]
-fn ordinary_ctas_binds_narrow_integers_to_target_field_ids() {
+fn ordinary_ctas_widens_narrow_integers_without_nominal_declarations() {
     use crate::rest_protocol::test_server::{Script, TestServer};
-    use crate::scalar_integer_domain::{ScalarIntegerDomain, declarations};
+    use crate::scalar_integer_domain::declarations;
     use novarocks_connector_types::ConnectorDataType;
 
     let server = TestServer::start(Script::new());
@@ -1260,6 +1266,7 @@ fn ordinary_ctas_binds_narrow_integers_to_target_field_ids() {
         ("tiny", ConnectorDataType::TinyInt),
     ] {
         request.columns.push(ConnectorColumnDefinition {
+            comment: None,
             name: name.into(),
             data_type,
             nullable: true,
@@ -1268,15 +1275,19 @@ fn ordinary_ctas_binds_narrow_integers_to_target_field_ids() {
     }
 
     let table = prepare_typed_staged_table(&request, "s3://warehouse/base").unwrap();
-    let id = |name| table.schema.field_by_name(name).unwrap().id;
+    for name in ["small", "tiny"] {
+        assert_eq!(
+            table
+                .schema
+                .field_by_name(name)
+                .unwrap()
+                .field_type
+                .as_ref(),
+            &crate::iceberg::spec::Type::Primitive(crate::iceberg::spec::PrimitiveType::Int)
+        );
+    }
     let properties = table.properties.into_iter().collect();
-    assert_eq!(
-        declarations(&table.schema, &properties).unwrap(),
-        BTreeMap::from([
-            (id("small"), ScalarIntegerDomain::Int16),
-            (id("tiny"), ScalarIntegerDomain::Int8),
-        ])
-    );
+    assert!(declarations(&table.schema, &properties).unwrap().is_empty());
     assert!(server.requests().is_empty());
 }
 
@@ -2309,4 +2320,39 @@ fn native_glue_ctas_prepares_without_publishing_or_touching_a_foreign_table() {
             "AWSGlue.GetTable"
         ]
     );
+}
+
+#[test]
+fn nested_ctas_targets_use_the_storage_version_for_all_temporal_leaves() {
+    use novarocks_connector_types::ConnectorDataType as Data;
+    use novarocks_scalar_types::{
+        CharacterKind, CharacterType, TemporalPrecision as P, TemporalType as T,
+    };
+    for (version, precision) in [
+        (FormatVersion::V2, P::MICROSECONDS),
+        (FormatVersion::V3, P::NANOSECONDS),
+    ] {
+        let mut values = Data::Map(
+            Box::new(Data::SmallInt),
+            Box::new(Data::Array(Box::new(Data::Temporal(
+                T::TimestampWithTimeZone(P::NANOSECONDS),
+            )))),
+        );
+        super::coerce_ctas_type(&mut values, version);
+        assert_eq!(
+            values,
+            Data::Map(
+                Box::new(Data::Int),
+                Box::new(Data::Array(Box::new(Data::Temporal(
+                    T::TimestampWithTimeZone(precision)
+                ))))
+            )
+        );
+        let mut time = Data::Temporal(T::Time(P::NANOSECONDS));
+        super::coerce_ctas_type(&mut time, version);
+        assert_eq!(time, Data::Temporal(T::Time(P::MICROSECONDS)));
+        let mut text = Data::BoundedCharacter(CharacterType::new(CharacterKind::Char, 3).unwrap());
+        super::coerce_ctas_type(&mut text, version);
+        assert_eq!(text, Data::String);
+    }
 }

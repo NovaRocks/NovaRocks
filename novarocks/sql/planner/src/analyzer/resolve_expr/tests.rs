@@ -2916,6 +2916,7 @@ fn signed_unary_plus_keeps_column_ids_and_anonymous_frozen_output_names() {
             let plan = crate::planner::plan_query(
                 resolved,
                 ctes,
+                &Default::default(),
                 &mut factory,
                 &crate::compiler::SqlCompileControl::unbounded(),
             )

@@ -17,7 +17,7 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- The first snapshot remains in history without a branch or tag. Current
+-- The first data snapshot remains in history without a branch or tag. Current
 -- and historical reads have different schemas, and CTAS writes the old one.
 
 -- query 1
@@ -27,7 +27,7 @@ CREATE TABLE ice_rest.history_schema_${uuid0}.history_${uuid0} (id BIGINT, value
 INSERT INTO ice_rest.history_schema_${uuid0}.history_${uuid0} VALUES (1, 10);
 
 -- query 2
--- The queries below name the first snapshot by this ID.
+-- The queries below name the first data snapshot by this ID.
 -- @result_contains=ICEBERG_TABLE_CHANGED
 shell: set -eu
 python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' 'history_schema_${uuid0}' 'history_${uuid0}' set-snapshot-id 42

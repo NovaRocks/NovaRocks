@@ -83,6 +83,7 @@ struct EffectSnapshot {
 
 #[derive(Default)]
 struct State {
+    query_credentials: novarocks_connector_types::QueryCredentials,
     failure: Option<FirstFailure>,
     earlier_cut: Option<Instant>,
     next: u64,
@@ -204,6 +205,26 @@ impl StatementDecision {
             rules: StatementRuleSummaries::default(),
             rule_totals,
         })
+    }
+
+    pub(crate) fn bind_query_credentials(
+        &self,
+        credentials: novarocks_connector_types::QueryCredentials,
+    ) {
+        let mut state = self.state.lock().unwrap();
+        if state.frozen.is_none() {
+            state.query_credentials = credentials;
+        }
+    }
+
+    pub(crate) fn query_credentials(
+        &self,
+    ) -> Result<novarocks_connector_types::QueryCredentials, &'static str> {
+        let state = self.state.lock().unwrap();
+        if state.frozen.is_some() {
+            return Err("Statement has already settled");
+        }
+        Ok(state.query_credentials.clone())
     }
 
     pub(crate) fn describe_in(
@@ -586,6 +607,9 @@ impl StatementDecision {
         let facts = snapshot.facts;
         state.failure = Some(first.clone());
         state.settled_at = Some(Instant::now());
+        // Existing operations retain their own finalization context. A result
+        // page or a replay of a terminal decision cannot acquire a new one.
+        state.query_credentials = Default::default();
         state.frozen = Some(snapshot);
         Some(StatementCut { first, facts })
     }
@@ -687,6 +711,7 @@ impl StatementDecision {
         let first = state.first(&self.view);
         state.failure = first.clone();
         state.settled_at = Some(Instant::now());
+        state.query_credentials = Default::default();
         state.frozen = Some(snapshot);
         Some((first, facts))
     }

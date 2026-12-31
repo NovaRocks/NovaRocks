@@ -110,7 +110,7 @@
 | `retry_max_delay` | varchar | 不支持 | — | 内置 | Maximum delay before initiating a retry attempt. Delay increases exponentially for each subsequent attempt starting from 'retry_initial_delay'. Unsupported: this Trino execution or retry mode is unavailable |
 | `rewrite_filtering_semi_join_to_inner_join` | boolean | 无执行效果 | — | 内置 | Rewrite semi join in filtering context to inner join. Accepted without execution effect |
 | `scale_writers` | boolean | 无执行效果 | — | 内置 | Scale out writers based on throughput (use minimum necessary). Accepted without execution effect |
-| `skip_redundant_sort` | boolean | 无执行效果 | — | 内置 | Skip redundant sort operations. Accepted without execution effect |
+| [`skip_redundant_sort`](session-usage.md#skip_redundant_sort) | boolean | 生效 | `true` | 部署 `optimizer.skip-redundant-sort` | Skip redundant sort operations |
 | `spatial_join` | boolean | 无执行效果 | — | 内置 | Use spatial index for spatial join when possible. Accepted without execution effect |
 | `spatial_partitioning_table_name` | varchar | 无执行效果 | — | 内置 | Name of the table containing spatial partitioning scheme. Accepted without execution effect |
 | `spill_enabled` | boolean | 不支持 | — | 内置 | Enable spilling. Unsupported: this Trino execution or retry mode is unavailable |

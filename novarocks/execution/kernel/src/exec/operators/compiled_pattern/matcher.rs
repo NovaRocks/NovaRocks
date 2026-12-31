@@ -23,9 +23,10 @@
 //! label. The caller then tests those labels against the next row and hands
 //! the answers to `accept`.
 //!
-//! Two threads at one step have the same future when they agree on their
-//! counters and on every matched row that a later condition can read. The less
-//! preferred one is dropped. This also ends loops that take no row.
+//! Two threads at one step count as having the same future when they agree on
+//! their counters and on what later conditions read from the match so far. The
+//! less preferred one is dropped. This also ends loops that take no row. What
+//! is compared follows Trino, see `Compared`.
 
 use std::collections::VecDeque;
 use std::hash::BuildHasher;
@@ -34,12 +35,17 @@ use std::ops::Range;
 use hashbrown::HashTable;
 use hashbrown::hash_map::DefaultHashBuilder;
 use novarocks_functions::{EvaluationCheckpoints, KernelFailure};
-use novarocks_scalar_types::{RowPattern, RowPatternLabel, RowPatternTerm};
+use novarocks_scalar_types::{
+    RowPattern, RowPatternLabel, RowPatternNavigation, RowPatternSource, RowPatternTerm,
+};
 
 /// Targets are relative to their own instruction, so finished code can move.
 #[derive(Clone, Debug)]
 enum Instruction {
-    Label(RowPatternLabel),
+    Label {
+        label: RowPatternLabel,
+        excluded: bool,
+    },
     PartitionStart,
     PartitionEnd,
     Jump(isize),
@@ -69,22 +75,176 @@ const WORD: usize = usize::BITS as usize;
 
 pub(super) struct Program {
     instructions: Vec<Instruction>,
-    /// Counters of one thread. The tracked rows follow them in its state.
+    /// Counters of one thread. The tracked facts follow them in its state.
     counters: usize,
-    /// By tracked read, the labels whose latest row it selects.
-    tracked: Vec<Box<[RowPatternLabel]>>,
-    /// By instruction, the tracked reads that a later condition uses.
+    tracked: Vec<Tracked>,
+    compared: Vec<Compared>,
+    /// By instruction, the comparisons that a later condition calls for.
     relevant: Vec<Box<[usize]>>,
     /// Whether a step without a row depends on the end of the partition.
     needs_end: bool,
 }
 
-/// Reads of the conditions, resolved against the match.
+type Labels = Box<[RowPatternLabel]>;
+
+/// One fact that every thread keeps about its own match. No label stands for
+/// all of them. The fact is absent until a row supplies it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Tracked {
+    /// The first row with one of these labels.
+    First(Labels),
+    /// The latest one.
+    Last(Labels),
+    /// All of them. Two threads hold the same `Selected` if and only if they
+    /// selected the same rows, and gave them the same names if `named`.
+    Rows { labels: Labels, named: bool },
+    /// The row that this many others of a selection precede.
+    Nth { rows: usize, skipped: usize },
+}
+
+/// Where a thread finds a row.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Place {
+    /// Passes over this many rows from the first one on.
+    FromFirst(usize),
+    /// Passes over this many rows from the latest one back.
+    FromLast(usize),
+    /// A tracked row.
+    Tracked(usize),
+    /// Passes over this many rows of a tracked selection from its latest back.
+    Selected(usize, usize),
+}
+
+/// What two threads must agree on. Reads that count from the latest row can
+/// move with later rows, so every row they can still reach is compared.
+///
+/// Trino compares the names a read reaches now, and takes two absent ones for
+/// equal. A name that `PREV` reaches only after another row is therefore not
+/// compared, although it can differ. The results depend on it, so this does
+/// the same.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Compared {
+    /// A tracked fact as it is.
+    Fact(usize),
+    /// Rows from this place on.
+    Rows(Place),
+    /// The names at `shift` rows from this place and those after it.
+    Names {
+        place: Place,
+        latest: bool,
+        shift: isize,
+    },
+}
+
+/// What the conditions read from the match so far.
 pub(super) struct Dependencies {
-    /// The labels whose latest row a read selects.
-    pub tracked: Vec<Box<[RowPatternLabel]>>,
-    /// By label, ordinals of the tracked reads in its condition.
-    pub conditions: Vec<Vec<usize>>,
+    tracked: Vec<Tracked>,
+    compared: Vec<Compared>,
+    /// By label, ordinals of the comparisons for its condition.
+    conditions: Vec<Vec<usize>>,
+}
+
+fn ordinal<T: PartialEq>(values: &mut Vec<T>, wanted: T) -> usize {
+    let known = values.iter().position(|known| *known == wanted);
+    known.unwrap_or_else(|| {
+        values.push(wanted);
+        values.len() - 1
+    })
+}
+
+impl Dependencies {
+    pub(super) fn new(labels: usize) -> Self {
+        Self {
+            tracked: Vec::new(),
+            compared: Vec::new(),
+            conditions: vec![Vec::new(); labels],
+        }
+    }
+
+    fn compare(&mut self, condition: RowPatternLabel, wanted: Compared) {
+        let compared = ordinal(&mut self.compared, wanted);
+        ordinal(&mut self.conditions[condition.index()], compared);
+    }
+
+    fn place(&mut self, navigation: &RowPatternNavigation) -> Place {
+        let labels = &navigation.labels;
+        let skipped = navigation.skipped as usize;
+        match (labels.is_empty(), navigation.from_first) {
+            (true, true) => return Place::FromFirst(skipped),
+            (true, false) => return Place::FromLast(skipped),
+            _ => {}
+        }
+        if skipped == 0 {
+            let labels = labels.clone();
+            let wanted = match navigation.from_first {
+                true => Tracked::First(labels),
+                false => Tracked::Last(labels),
+            };
+            return Place::Tracked(ordinal(&mut self.tracked, wanted));
+        }
+        let rows = self.rows(labels, false);
+        match navigation.from_first {
+            true => Place::Tracked(ordinal(&mut self.tracked, Tracked::Nth { rows, skipped })),
+            false => Place::Selected(rows, skipped),
+        }
+    }
+
+    fn rows(&mut self, labels: &[RowPatternLabel], named: bool) -> usize {
+        let labels = labels.into();
+        ordinal(&mut self.tracked, Tracked::Rows { labels, named })
+    }
+
+    /// Declares one read of a condition, and tells where its row is. The row
+    /// being tested already has the label of the condition.
+    pub(super) fn read<Input>(
+        &mut self,
+        condition: RowPatternLabel,
+        source: &RowPatternSource<Input>,
+        navigation: &RowPatternNavigation,
+    ) -> Place {
+        let latest = !navigation.from_first;
+        let tested = latest
+            && navigation.skipped == 0
+            && (navigation.labels.is_empty() || navigation.labels.contains(&condition));
+        let current = Place::FromLast(0);
+        match source {
+            RowPatternSource::MatchNumber => current,
+            RowPatternSource::Input(_) if tested => current,
+            RowPatternSource::Input(_) => {
+                let place = self.place(navigation);
+                match place {
+                    // Every thread has as many rows.
+                    Place::FromFirst(_) | Place::FromLast(_) => {}
+                    Place::Tracked(fact) => self.compare(condition, Compared::Fact(fact)),
+                    Place::Selected(..) => self.compare(condition, Compared::Rows(place)),
+                }
+                place
+            }
+            RowPatternSource::Classifier => {
+                let place = self.place(navigation);
+                let wanted = Compared::Names {
+                    place,
+                    latest,
+                    shift: navigation.shift as isize,
+                };
+                self.compare(condition, wanted);
+                if tested { current } else { place }
+            }
+        }
+    }
+
+    /// Declares that a condition reads all rows with these labels, and tells
+    /// which fact holds them. `named` rows also show their names.
+    pub(super) fn select(
+        &mut self,
+        condition: RowPatternLabel,
+        labels: &[RowPatternLabel],
+        named: bool,
+    ) -> usize {
+        let rows = self.rows(labels, named);
+        self.compare(condition, Compared::Fact(rows));
+        rows
+    }
 }
 
 struct Compiler {
@@ -186,9 +346,12 @@ impl Program {
         let mut operands = Vec::<Vec<Instruction>>::new();
         for term in pattern.terms() {
             let start = operands.len() - term.operands() as usize;
-            let items = operands.split_off(start);
+            let mut items = operands.split_off(start);
             operands.push(match term {
-                RowPatternTerm::Label(label) => vec![Instruction::Label(*label)],
+                RowPatternTerm::Label(label) => vec![Instruction::Label {
+                    label: *label,
+                    excluded: false,
+                }],
                 RowPatternTerm::Empty => Vec::new(),
                 RowPatternTerm::PartitionStart => vec![Instruction::PartitionStart],
                 RowPatternTerm::PartitionEnd => vec![Instruction::PartitionEnd],
@@ -196,7 +359,16 @@ impl Program {
                 RowPatternTerm::Alternation(_) => Compiler::alternation(items),
                 RowPatternTerm::Permutation(_) => compiler.permutation(items),
                 RowPatternTerm::Quantified(quantifier) => {
-                    compiler.quantified(items.into_iter().next().unwrap_or_default(), *quantifier)
+                    compiler.quantified(items.pop().unwrap_or_default(), *quantifier)
+                }
+                RowPatternTerm::Excluded => {
+                    let mut item = items.pop().unwrap_or_default();
+                    for instruction in &mut item {
+                        if let Instruction::Label { excluded, .. } = instruction {
+                            *excluded = true;
+                        }
+                    }
+                    item
                 }
             });
         }
@@ -210,6 +382,7 @@ impl Program {
             instructions,
             counters: compiler.counters,
             tracked: dependencies.tracked,
+            compared: dependencies.compared,
             needs_end,
         }
     }
@@ -223,9 +396,9 @@ impl Program {
     }
 }
 
-/// The reads that a condition can still use from each instruction on.
+/// The comparisons that a condition can still need from each instruction on.
 fn relevant(instructions: &[Instruction], dependencies: &Dependencies) -> Vec<Box<[usize]>> {
-    let reads = dependencies.tracked.len();
+    let reads = dependencies.compared.len();
     let mut known = vec![vec![false; reads]; instructions.len()];
     if reads == 0 {
         return vec![Box::default(); instructions.len()];
@@ -243,7 +416,7 @@ fn relevant(instructions: &[Instruction], dependencies: &Dependencies) -> Vec<Bo
                     items.iter().chain([done]).map(|it| next(*it)).collect()
                 }
                 Instruction::Match => Vec::new(),
-                Instruction::Label(_)
+                Instruction::Label { .. }
                 | Instruction::PartitionStart
                 | Instruction::PartitionEnd
                 | Instruction::Count(_) => vec![index + 1],
@@ -255,7 +428,7 @@ fn relevant(instructions: &[Instruction], dependencies: &Dependencies) -> Vec<Bo
                     *read |= later;
                 }
             }
-            if let Instruction::Label(label) = &instructions[index] {
+            if let Instruction::Label { label, .. } = &instructions[index] {
                 for read in &dependencies.conditions[label.index()] {
                     reach[*read] = true;
                 }
@@ -270,11 +443,13 @@ fn relevant(instructions: &[Instruction], dependencies: &Dependencies) -> Vec<Bo
         .collect()
 }
 
-/// Consecutive rows with one label. The run ends where the next one starts.
+/// Consecutive rows with one label that are all returned or all excluded. The
+/// run ends where the next one starts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Run {
     pub start: usize,
     pub label: RowPatternLabel,
+    pub excluded: bool,
 }
 
 /// The labels of the rows of one match, from its first row on.
@@ -301,10 +476,136 @@ impl Match {
         }
         None
     }
+
+    pub(super) fn label(&self, row: usize) -> Option<RowPatternLabel> {
+        let run = self.runs.partition_point(|run| run.start <= row);
+        (row < self.length).then(|| self.runs[run - 1].label)
+    }
 }
 
-/// No run, or a tracked read without a row.
-const ABSENT: usize = usize::MAX;
+/// The rows of one match that have some labels, in their order.
+pub(super) struct Ranking {
+    /// Selected rows before each selected run, and the first row of the run.
+    /// Unused when every row is selected.
+    runs: Option<Vec<(usize, usize)>>,
+    count: usize,
+}
+
+impl Ranking {
+    pub(super) fn new(matched: &Match, labels: &[RowPatternLabel]) -> Self {
+        if labels.is_empty() {
+            return Self {
+                runs: None,
+                count: matched.length,
+            };
+        }
+        let ends = matched.runs.iter().skip(1).map(|run| run.start);
+        let ends = ends.chain([matched.length]);
+        let mut runs = Vec::new();
+        let mut count = 0;
+        for (run, end) in matched.runs.iter().zip(ends) {
+            if labels.contains(&run.label) {
+                runs.push((count, run.start));
+                count += end - run.start;
+            }
+        }
+        Self {
+            runs: Some(runs),
+            count,
+        }
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.count
+    }
+
+    /// The number of selected rows up to this one.
+    pub(super) fn count_to(&self, row: usize) -> usize {
+        let Some(runs) = &self.runs else {
+            return self.count.min(row + 1);
+        };
+        let next = runs.partition_point(|(_, start)| *start <= row);
+        let after = runs.get(next).map_or(self.count, |(before, _)| *before);
+        let Some((before, start)) = next.checked_sub(1).map(|run| runs[run]) else {
+            return 0;
+        };
+        after.min(before + row + 1 - start)
+    }
+
+    /// The row that this many selected rows precede.
+    pub(super) fn row(&self, before: usize) -> Option<usize> {
+        if before >= self.count {
+            return None;
+        }
+        let Some(runs) = &self.runs else {
+            return Some(before);
+        };
+        let run = runs.partition_point(|(count, _)| *count <= before) - 1;
+        let (count, start) = runs[run];
+        Some(start + before - count)
+    }
+}
+
+/// No run, or an absent fact.
+pub(super) const ABSENT: usize = usize::MAX;
+/// Ends a list of compared values.
+const END: usize = usize::MAX - 1;
+
+/// The latest row of a selection, linked to the ones before it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Selected {
+    pub before: usize,
+    pub row: usize,
+    /// Rows of the selection up to this one.
+    pub count: usize,
+    /// Only told apart for a `named` selection.
+    pub label: RowPatternLabel,
+    named: bool,
+}
+
+/// Selections that grow row by row.
+#[derive(Default)]
+struct Selections {
+    selected: Vec<Selected>,
+    /// The first one that ends at the next row.
+    latest: usize,
+}
+
+impl Selections {
+    fn count(&self, selection: usize) -> usize {
+        self.selected.get(selection).map_or(0, |it| it.count)
+    }
+
+    /// Threads that extend one selection by one row share the result.
+    fn push(&mut self, before: usize, row: usize, label: RowPatternLabel, named: bool) -> usize {
+        let count = self.count(before) + 1;
+        let wanted = Selected {
+            before,
+            row,
+            count,
+            label,
+            named,
+        };
+        let latest = &self.selected[self.latest..];
+        let known = latest.iter().position(|it| match named {
+            true => *it == wanted,
+            false => !it.named && it.before == before,
+        });
+        match known {
+            Some(known) => self.latest + known,
+            None => {
+                self.selected.push(wanted);
+                self.selected.len() - 1
+            }
+        }
+    }
+
+    /// The rows of a selection from its latest one back.
+    fn rows(&self, selection: usize) -> impl Iterator<Item = usize> + '_ {
+        let latest = self.selected.get(selection);
+        std::iter::successors(latest, |it| self.selected.get(it.before)).map(|it| it.row)
+    }
+}
 
 /// Threads in order of preference. Their states lie next to each other.
 #[derive(Default)]
@@ -375,6 +676,7 @@ pub(super) struct Matcher {
     seen: Seen,
     /// Runs of every thread, linked to the run before them.
     runs: Vec<(usize, Run)>,
+    selections: Selections,
     /// The preferred match so far, as its latest run and its length.
     found: Option<(usize, usize)>,
     length: usize,
@@ -389,6 +691,8 @@ impl Matcher {
         self.advanced.states.resize(program.width(), ABSENT);
         self.waiting.clear();
         self.runs.clear();
+        self.selections.selected.clear();
+        self.selections.latest = 0;
         self.found = None;
         self.length = 0;
         self.expanded = false;
@@ -432,13 +736,15 @@ impl Matcher {
                 let bottom = self.stack.heads.len() * width;
                 state.clear();
                 state.extend(self.stack.states.drain(bottom..));
-                let key = self.seen.keys.len();
-                self.seen.keys.push(index);
-                self.seen.keys.extend(&state[..program.counters]);
-                let relevant = program.relevant[index].iter();
-                self.seen
-                    .keys
-                    .extend(relevant.map(|read| state[program.counters + read]));
+                let mut keys = std::mem::take(&mut self.seen.keys);
+                let key = keys.len();
+                keys.push(index);
+                let (counters, facts) = state.split_at(program.counters);
+                keys.extend(counters);
+                for compared in &program.relevant[index] {
+                    self.compare(&program.compared[*compared], run, facts, &mut keys);
+                }
+                self.seen.keys = keys;
                 if !self.seen.admit(key) {
                     continue;
                 }
@@ -449,13 +755,9 @@ impl Matcher {
                         self.found = Some((run, self.length));
                         return Ok(());
                     }
-                    Instruction::Label(label) => {
-                        let rows = &mut state[program.counters..];
-                        for (row, labels) in rows.iter_mut().zip(&program.tracked) {
-                            if labels.contains(label) {
-                                *row = self.length;
-                            }
-                        }
+                    Instruction::Label { label, .. } => {
+                        let facts = &mut state[program.counters..];
+                        self.track(&program.tracked, *label, facts);
                         self.waiting.push((index, run), &state);
                     }
                     Instruction::PartitionStart if at_start && self.length == 0 => {
@@ -532,16 +834,157 @@ impl Matcher {
             .heads
             .iter()
             .map(|(index, _)| match program.instructions[*index] {
-                Instruction::Label(label) => label,
+                Instruction::Label { label, .. } => label,
                 _ => unreachable!("a waiting thread stands at a label"),
             })
     }
 
-    /// The row that a tracked read of a waiting thread selects. The next row
-    /// already carries the label of the thread.
-    pub(super) fn tracked(&self, program: &Program, thread: usize, read: usize) -> Option<usize> {
-        let row = self.waiting.state(thread, program.width())[program.counters + read];
-        (row != ABSENT).then_some(row)
+    /// Adds the next row to the facts of one thread.
+    fn track(&mut self, tracked: &[Tracked], label: RowPatternLabel, facts: &mut [usize]) {
+        let row = self.length;
+        let takes = |labels: &Labels| labels.is_empty() || labels.contains(&label);
+        for (fact, tracked) in tracked.iter().enumerate() {
+            facts[fact] = match tracked {
+                Tracked::First(labels) if facts[fact] == ABSENT && takes(labels) => row,
+                Tracked::Last(labels) if takes(labels) => row,
+                Tracked::Rows { labels, named } if takes(labels) => {
+                    self.selections.push(facts[fact], row, label, *named)
+                }
+                // The selection was updated before.
+                Tracked::Nth { rows, skipped }
+                    if facts[fact] == ABSENT
+                        && self.selections.count(facts[*rows]) == skipped + 1 =>
+                {
+                    row
+                }
+                _ => continue,
+            };
+        }
+    }
+
+    /// Rows at a place and, if it counts from the latest row, those after it.
+    /// They come from the latest one back.
+    fn visit(&self, place: Place, facts: &[usize], rows: usize, mut visit: impl FnMut(usize)) {
+        match place {
+            Place::FromFirst(skipped) => (skipped..rows).take(1).for_each(visit),
+            Place::FromLast(skipped) => {
+                let first = rows.saturating_sub(skipped.saturating_add(1));
+                (first..rows).rev().for_each(visit);
+            }
+            Place::Tracked(fact) if facts[fact] == ABSENT => {}
+            Place::Tracked(fact) => visit(facts[fact]),
+            Place::Selected(fact, skipped) => {
+                let selected = self.selections.rows(facts[fact]);
+                selected.take(skipped.saturating_add(1)).for_each(visit);
+            }
+        }
+    }
+
+    /// The label of a matched row. `run` is the latest run of the thread.
+    fn label_at(&self, mut run: usize, row: usize) -> Option<RowPatternLabel> {
+        if row >= self.length {
+            return None;
+        }
+        while let Some((before, current)) = self.runs.get(run) {
+            if current.start <= row {
+                return Some(current.label);
+            }
+            run = *before;
+        }
+        None
+    }
+
+    /// Adds what one comparison sees of a thread before the next row.
+    fn compare(&self, compared: &Compared, run: usize, facts: &[usize], keys: &mut Vec<usize>) {
+        match compared {
+            Compared::Fact(fact) => keys.push(facts[*fact]),
+            Compared::Rows(place) => {
+                self.visit(*place, facts, self.length, |row| keys.push(row));
+                keys.push(END);
+            }
+            Compared::Names {
+                place,
+                latest,
+                shift,
+            } => {
+                let name = |row: Option<usize>| {
+                    let label = row.and_then(|row| self.label_at(run, row));
+                    label.map_or(ABSENT, RowPatternLabel::index)
+                };
+                let start = keys.len();
+                let mut last = None;
+                self.visit(*place, facts, self.length, |row| {
+                    last.get_or_insert(row);
+                    keys.push(name(row.checked_add_signed(*shift)));
+                });
+                end_list(keys, start);
+                // Rows between the latest one and the one before it that the
+                // read reaches.
+                if *latest && *shift < -1 {
+                    let start = keys.len();
+                    let rows = last.into_iter().flat_map(|last| (0..last).rev());
+                    let rows = rows.take(shift.unsigned_abs() - 1);
+                    keys.extend(rows.map(|row| name(Some(row))));
+                    end_list(keys, start);
+                }
+            }
+        }
+    }
+
+    /// The facts of a waiting thread and its label. Its next row already
+    /// counts.
+    fn tested(&self, program: &Program, thread: usize) -> (&[usize], RowPatternLabel) {
+        let state = self.waiting.state(thread, program.width());
+        let (index, _) = self.waiting.heads[thread];
+        let Instruction::Label { label, .. } = program.instructions[index] else {
+            unreachable!("a waiting thread stands at a label");
+        };
+        (&state[program.counters..], label)
+    }
+
+    /// The matched row that a waiting thread has at a place.
+    pub(super) fn row(&self, program: &Program, thread: usize, place: Place) -> Option<usize> {
+        let (facts, _) = self.tested(program, thread);
+        let rows = self.length + 1;
+        match place {
+            Place::FromFirst(skipped) => (skipped < rows).then_some(skipped),
+            Place::FromLast(skipped) => rows.checked_sub(skipped + 1),
+            Place::Tracked(fact) => (facts[fact] != ABSENT).then_some(facts[fact]),
+            Place::Selected(fact, skipped) => self.selections.rows(facts[fact]).nth(skipped),
+        }
+    }
+
+    /// The label that a waiting thread gives to a row.
+    pub(super) fn label(
+        &self,
+        program: &Program,
+        thread: usize,
+        row: usize,
+    ) -> Option<RowPatternLabel> {
+        if row == self.length {
+            return Some(self.tested(program, thread).1);
+        }
+        self.label_at(self.waiting.heads[thread].1, row)
+    }
+
+    /// The selection that a waiting thread holds, or `ABSENT`.
+    pub(super) fn selection(&self, program: &Program, thread: usize, fact: usize) -> usize {
+        self.tested(program, thread).0[fact]
+    }
+
+    /// The selections of every thread that took the latest row.
+    pub(super) fn held<'a>(
+        &'a self,
+        program: &'a Program,
+        fact: usize,
+    ) -> impl Iterator<Item = usize> + 'a {
+        let states = self.advanced.states.chunks(program.width());
+        states.map(move |state| state[program.counters + fact])
+    }
+
+    /// The latest row of a selection. `None` for an empty one.
+    pub(super) fn selected(&self, selection: usize) -> Option<&Selected> {
+        self.selections.selected.get(selection)
     }
 
     /// Keeps the waiting threads that accept the next row.
@@ -550,13 +993,18 @@ impl Matcher {
         self.advanced.clear();
         for (thread, _) in accepted.iter().enumerate().filter(|(_, it)| **it) {
             let (index, mut run) = self.waiting.heads[thread];
-            let Instruction::Label(label) = program.instructions[index] else {
+            let Instruction::Label { label, excluded } = program.instructions[index] else {
                 unreachable!("a waiting thread stands at a label");
             };
+            let next = Run {
+                start: self.length,
+                label,
+                excluded,
+            };
             // A run needs no end, so threads can share it while it grows.
-            if self.runs.get(run).is_none_or(|(_, run)| run.label != label) {
-                let start = self.length;
-                self.runs.push((run, Run { start, label }));
+            let grows = |run: &Run| (run.label, run.excluded) == (label, excluded);
+            if !self.runs.get(run).is_some_and(|(_, run)| grows(run)) {
+                self.runs.push((run, next));
                 run = self.runs.len() - 1;
             }
             let state = self.waiting.state(thread, width);
@@ -564,6 +1012,7 @@ impl Matcher {
         }
         self.waiting.clear();
         self.length += 1;
+        self.selections.latest = self.selections.selected.len();
         self.expanded = false;
     }
 
@@ -580,6 +1029,14 @@ impl Matcher {
             length,
         })
     }
+}
+
+/// Drops the absent values at the end of a list, so that lists that differ only
+/// in their number are equal.
+fn end_list(keys: &mut Vec<usize>, start: usize) {
+    let absent = keys[start..].iter().rev().take_while(|it| **it == ABSENT);
+    keys.truncate(keys.len() - absent.count());
+    keys.push(END);
 }
 
 #[cfg(test)]

@@ -329,6 +329,9 @@ impl PreparedAggregateKernel for BasicKernel {
     fn retained_bytes(&self, _: &BasicState) -> usize {
         0
     }
+    fn fork_state(&self, state: &BasicState) -> Option<BasicState> {
+        Some(*state)
+    }
     fn create_state(&self, c: &dyn KernelEvaluationControl) -> Result<BasicState, KernelFailure> {
         observed(c, |w| {
             w.step()?;

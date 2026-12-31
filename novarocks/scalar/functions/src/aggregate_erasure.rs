@@ -339,6 +339,23 @@ impl AggregateStateSlot<'_> {
     pub fn memory_policy(&self) -> AggregateStateMemoryPolicy {
         self.owner.policy()
     }
+    /// A second state with the same rows, if its kernel can make one.
+    ///
+    /// # Safety
+    /// `target` is exclusive storage of this state's layout. It stays stable
+    /// until the returned slot is dropped.
+    pub(crate) unsafe fn fork_into(
+        &self,
+        target: NonNull<u8>,
+    ) -> Option<AggregateStateSlot<'static>> {
+        // SAFETY: this slot owns an initialized state of its owner.
+        unsafe { self.owner.fork(self.pointer, target) }.then(|| AggregateStateSlot {
+            pointer: target,
+            owner: Arc::clone(&self.owner),
+            _storage: PhantomData,
+            _not_sync: PhantomData,
+        })
+    }
     /// Exact O(1) owner-reported heap for reconciliation, including on failure.
     /// This fact does not authorize allocation or prove physical coverage.
     pub fn retained_heap_bytes(&self) -> usize {
@@ -456,6 +473,12 @@ pub(crate) trait ErasedAggregateOps: Send + Sync + fmt::Debug {
         allocator: Option<Arc<dyn crate::AggregateStateAllocator>>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<(), KernelFailure>;
+    /// Writes a second state to `target`. `false` leaves it uninitialized.
+    ///
+    /// # Safety
+    /// `source` is an initialized state of this owner. `target` is exclusive,
+    /// aligned storage for another one.
+    unsafe fn fork(&self, source: NonNull<u8>, target: NonNull<u8>) -> bool;
     unsafe fn destroy(&self, pointer: NonNull<u8>);
     unsafe fn retained_heap(&self, pointer: NonNull<u8>) -> usize;
     fn prepare_update<'frame, 'storage: 'frame>(
@@ -589,6 +612,18 @@ impl<K: PreparedAggregateKernel> ErasedAggregateOps for TypedOps<K> {
             pointer.cast::<K::State>().as_ptr().write(state);
         }
         Ok(())
+    }
+    unsafe fn fork(&self, source: NonNull<u8>, target: NonNull<u8>) -> bool {
+        // SAFETY: the caller proves the source's type and initialization.
+        let state = self
+            .kernel
+            .fork_state(unsafe { source.cast::<K::State>().as_ref() });
+        let Some(state) = state else {
+            return false;
+        };
+        // SAFETY: the caller supplies storage of this exact layout.
+        unsafe { target.cast::<K::State>().as_ptr().write(state) };
+        true
     }
     unsafe fn destroy(&self, pointer: NonNull<u8>) {
         // SAFETY: this thunk is retained by the unique initialized slot.

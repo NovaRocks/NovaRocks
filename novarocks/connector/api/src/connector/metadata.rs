@@ -301,6 +301,17 @@ pub struct ConnectorNamespaceRequest {
     pub context: ConnectorRequestContext,
 }
 
+/// The original target of CREATE OR REPLACE. An absent name authorizes
+/// creation only. An existing version authorizes replacement only.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ConnectorReplacementTarget {
+    Absent,
+    Existing {
+        uuid: uuid::Uuid,
+        snapshot_id: Option<i64>,
+    },
+}
+
 #[derive(Clone)]
 pub struct ConnectorTableRequest {
     pub table: ConnectorTableIdentity,
@@ -1002,6 +1013,31 @@ pub trait ConnectorMetadata: Send + Sync {
     }
 
     fn table_exists(&self, request: ConnectorTableRequest) -> Result<bool, ConnectorError>;
+
+    /// Recover the version of an already admitted current read. This must
+    /// use the source's original observation, never a catalog reload.
+    fn replacement_source(
+        &self,
+        _source: &ConnectorTableMetadata,
+        _context: &ConnectorRequestContext,
+    ) -> Result<ConnectorReplacementTarget, ConnectorError> {
+        Err(ConnectorError::new(
+            super::ConnectorErrorKind::Unsupported,
+            "Connector does not support reading its own replacement target",
+        ))
+    }
+
+    fn replacement_target(
+        &self,
+        _request: ConnectorTableRequest,
+    ) -> futures::future::BoxFuture<'_, Result<ConnectorReplacementTarget, ConnectorError>> {
+        Box::pin(async {
+            Err(ConnectorError::new(
+                super::ConnectorErrorKind::Unsupported,
+                "Connector does not support table replacement",
+            ))
+        })
+    }
 
     /// Await the connector's original existence probe without a joining bridge.
     fn table_exists_async(

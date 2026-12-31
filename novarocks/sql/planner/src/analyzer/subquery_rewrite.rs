@@ -29,7 +29,7 @@
 //! alternate rewrite path.
 
 use arrow::datatypes::DataType;
-use novarocks_scalar_types::ValueLogicalType;
+use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 use novarocks_sql_parser::ast;
 
 use crate::analysis::walk::{Visit, walk_expression};
@@ -38,6 +38,7 @@ use crate::analysis::{AnalyzedOutputField as OutputColumn, AnalyzedProjectItem a
 use crate::analyze_error::AnalyzeError;
 
 use super::AnalyzerContext;
+use super::pivot::{passed_through, plain_select, resolved_query};
 use super::scope::AnalyzerScope;
 
 /// Take the outer SELECT's FROM relation, or synthesize a single-row
@@ -162,12 +163,51 @@ fn value_form_marker_query(
             predicate_apply_specs: (Vec::new()).into(),
         }),
         order_by: Vec::new(),
+        redundant_order_by: false,
         limit: None,
         with_ties: false,
         offset: None,
         output_columns: vec![marker_output],
         local_cte_ids: Vec::new(),
     }
+}
+
+/// The distinct rows of `source` with a column that an outer join leaves
+/// NULL where nothing matched. The source stays whole: it can be any query,
+/// and its own limit comes before the DISTINCT.
+fn matching_rows(
+    source: ResolvedQuery,
+    source_alias: String,
+    match_id: crate::column_id::ColumnId,
+    match_name: String,
+) -> ResolvedQuery {
+    let columns = source.output_columns.clone();
+    let mut projection = columns.iter().map(passed_through).collect::<Vec<_>>();
+    projection.push(ProjectItem {
+        expr: TypedExpr {
+            kind: ExprKind::Literal(LiteralValue::Int(1)),
+            value_type: FunctionValueType::new(DataType::Int32, false),
+        },
+        output_name: match_name.clone(),
+        output_column_id: match_id,
+    });
+    let mut output_columns = columns.clone();
+    output_columns.push(OutputColumn {
+        aliased: false,
+        field_name: Some(match_name.clone()),
+        column_id: match_id,
+        name: match_name,
+        value_type: FunctionValueType::new(DataType::Int32, true),
+        is_internal: false,
+    });
+    let from = Relation::Subquery {
+        query: ast::AstBox::new(source),
+        alias: source_alias,
+        output_columns: columns,
+    };
+    let mut select = plain_select(from, projection);
+    select.distinct = true;
+    resolved_query(select, output_columns)
 }
 
 fn value_form_nonempty_marker_query(
@@ -221,6 +261,16 @@ fn value_form_null_marker_query(
 // ---------------------------------------------------------------------------
 
 impl<'a> AnalyzerContext<'a> {
+    /// Whether a subquery reads columns of the query around it.
+    pub(super) fn is_correlated(
+        &self,
+        subquery: &ast::Query,
+        scope: &AnalyzerScope,
+    ) -> Result<bool, AnalyzeError> {
+        let (query, inner) = self.inspect_subquery(subquery, scope)?;
+        Ok(json_query_references_outer_scope(&query, &inner, scope))
+    }
+
     /// Route subquery placeholders in a ResolvedSelect.
     /// This must be called after `analyze_select` has finished and the
     /// subquery placeholders have been collected.
@@ -1159,54 +1209,21 @@ impl<'a> AnalyzerContext<'a> {
         let match_col = format!("__match_{}", sq_info.id);
         let source_sub = resolved_sub.clone();
 
-        // Augment the subquery: DISTINCT + match-indicator column. After the
-        // LEFT OUTER JOIN, this column is NULL for non-matching outer rows
-        // and non-NULL for matches.
-        //
-        // Use a constant `1` as the indicator value rather than a ColumnRef
-        // to the user-visible subquery output column. The original output
-        // column may be a derived expression (e.g. `max(v12) - 501`) whose
-        // codegen-side display name lives in the post-Project scope only;
-        // a ColumnRef to that name fails to resolve when the second project
-        // item compiles in the same Project's input scope ("Column
-        // '(max(v12)) - 501' cannot be resolved"). A literal sidesteps the
-        // lookup entirely and produces the same boolean indicator semantics.
-        let mut modified_sub = resolved_sub;
-        let indicator_dtype = DataType::Int32;
+        let match_type = FunctionValueType::new(DataType::Int32, true);
         let match_col_id = self.alloc_column_id(
             Some(sq_alias.clone()),
             match_col.clone(),
-            novarocks_scalar_types::FunctionValueType::new(indicator_dtype.clone(), true),
+            match_type.clone(),
         );
-        if let QueryBody::Select(ref mut sel) = modified_sub.body {
-            sel.distinct = true;
-            sel.projection.push(ProjectItem {
-                expr: TypedExpr {
-                    kind: ExprKind::Literal(LiteralValue::Int(1)),
-                    value_type: novarocks_scalar_types::FunctionValueType::new(
-                        indicator_dtype.clone(),
-                        false,
-                    ),
-                },
-                output_name: match_col.clone(),
-                output_column_id: match_col_id,
-            });
-        }
-        modified_sub.output_columns.push(OutputColumn {
-            aliased: false,
-            field_name: Some(match_col.clone()),
-            column_id: match_col_id,
-            name: match_col.clone(),
-            value_type: novarocks_scalar_types::FunctionValueType::new(
-                indicator_dtype.clone(),
-                true,
-            ),
-
-            is_internal: false,
-        });
-        let output_columns = modified_sub.output_columns.clone();
+        let matching = matching_rows(
+            resolved_sub,
+            format!("__sq_on_src_{}", sq_info.id),
+            match_col_id,
+            match_col.clone(),
+        );
+        let output_columns = matching.output_columns.clone();
         let sub_rel = Relation::Subquery {
-            query: novarocks_sql_parser::ast::AstBox::new(modified_sub),
+            query: ast::AstBox::new(matching),
             alias: sq_alias.clone(),
             output_columns,
         };
@@ -1223,7 +1240,7 @@ impl<'a> AnalyzerContext<'a> {
             Some(&sq_alias),
             &match_col,
             match_col_id,
-            novarocks_scalar_types::FunctionValueType::new(indicator_dtype.clone(), true),
+            match_type.clone(),
         );
         let null_marker = if sub_col.value_type.nullable() {
             Some(self.build_value_form_marker_relation(
@@ -1283,7 +1300,7 @@ impl<'a> AnalyzerContext<'a> {
                     qualifier: Some(sq_alias),
                     column: match_col,
                 },
-                value_type: novarocks_scalar_types::FunctionValueType::new(indicator_dtype, true),
+                value_type: match_type,
             },
             true,
         );
@@ -2120,16 +2137,17 @@ impl<'a> AnalyzerContext<'a> {
             // non-matching rows become UNKNOWN when the build side contains
             // NULL, even if the probe side is non-NULL.
             let match_col_name = format!("__in_match_{}", sq_info.id);
+            let match_type = FunctionValueType::new(DataType::Int32, true);
             let in_match_col_id = self.alloc_column_id(
                 Some(sq_alias.clone()),
                 match_col_name.clone(),
-                super::helpers::with_nullability(sub_output_col.value_type.clone(), true),
+                match_type.clone(),
             );
             scope.add_column_with_id(
                 Some(&sq_alias),
                 &match_col_name,
                 in_match_col_id,
-                super::helpers::with_nullability(sub_output_col.value_type.clone(), true),
+                match_type.clone(),
             );
 
             let null_marker = if sub_output_col.value_type.nullable() {
@@ -2157,42 +2175,17 @@ impl<'a> AnalyzerContext<'a> {
                 None
             };
 
-            // Wrap the subquery to add a match-indicator column.
-            // Also mark as DISTINCT to prevent duplicate matches from
-            // multiplying left-side rows via the LEFT OUTER JOIN.
-            let mut modified_sub = resolved_sub;
-            if let QueryBody::Select(ref mut sel) = modified_sub.body {
-                sel.distinct = true;
-            }
-            modified_sub.output_columns.push(OutputColumn {
-                aliased: false,
-                field_name: Some(match_col_name.clone()),
-                column_id: in_match_col_id,
-                name: match_col_name.clone(),
-                value_type: (sub_output_col.value_type.clone())
-                    .with_nullable(true)
-                    .expect("valid value root nullability transform"),
-
-                is_internal: false,
-            });
-            if let QueryBody::Select(ref mut sel) = modified_sub.body {
-                sel.projection.push(ProjectItem {
-                    expr: TypedExpr {
-                        kind: ExprKind::ColumnRef {
-                            column_id: sub_output_col.column_id,
-                            qualifier: None,
-                            column: sub_output_col.name.clone(),
-                        },
-                        value_type: sub_output_col.value_type.clone(),
-                    },
-                    output_name: match_col_name.clone(),
-                    output_column_id: in_match_col_id,
-                });
-            }
-
-            let output_columns = modified_sub.output_columns.clone();
+            // DISTINCT keeps duplicate matches from multiplying the rows on
+            // the left of the outer join.
+            let matching = matching_rows(
+                resolved_sub,
+                format!("__sq_src_{}", sq_info.id),
+                in_match_col_id,
+                match_col_name.clone(),
+            );
+            let output_columns = matching.output_columns.clone();
             let sub_rel = Relation::Subquery {
-                query: novarocks_sql_parser::ast::AstBox::new(modified_sub),
+                query: ast::AstBox::new(matching),
                 alias: sq_alias.clone(),
                 output_columns,
             };
@@ -2245,9 +2238,7 @@ impl<'a> AnalyzerContext<'a> {
                         qualifier: None,
                         column: match_col_name,
                     },
-                    value_type: (sub_output_col.value_type.clone())
-                        .with_nullable(true)
-                        .expect("valid value root nullability transform"),
+                    value_type: match_type,
                 },
                 true,
             );
@@ -3100,6 +3091,8 @@ impl<'a> AnalyzerContext<'a> {
             _ => None,
         };
         let sorted = modifiers.order_by.is_some();
+        let redundant_order_by =
+            super::helpers::order_by_is_redundant(modifiers, super::QueryLayer::Nested);
         let result = ctx.with_grouping_scope(select, sorted, |ctx| match set_expr {
             ast::SetExpr::Select(s) => {
                 let (sel, cols, inner_scope) =
@@ -3120,6 +3113,7 @@ impl<'a> AnalyzerContext<'a> {
                     ResolvedQuery {
                         body,
                         order_by,
+                        redundant_order_by,
                         limit,
                         with_ties,
                         offset,
@@ -3141,6 +3135,7 @@ impl<'a> AnalyzerContext<'a> {
                     ResolvedQuery {
                         body,
                         order_by,
+                        redundant_order_by,
                         limit,
                         with_ties,
                         offset,

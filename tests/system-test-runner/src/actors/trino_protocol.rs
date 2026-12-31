@@ -39,6 +39,13 @@ use std::{
     time::Instant,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Evidence {
+    Response,
+    SuccessfulStatus,
+    Status,
+}
+
 #[derive(Clone)]
 pub(crate) struct TrinoClient {
     client: Client,
@@ -49,7 +56,7 @@ pub(crate) struct TrinoClient {
     session: Vec<(String, String)>,
     root: Arc<PathBuf>,
     sequence: Arc<AtomicU64>,
-    status_only_evidence: bool,
+    evidence: Evidence,
     web_ui_links: bool,
 }
 #[derive(Clone, Debug)]
@@ -528,7 +535,7 @@ impl TrinoClient {
             session: Vec::new(),
             root: Arc::new(root.to_owned()),
             sequence: Arc::new(AtomicU64::new(0)),
-            status_only_evidence: false,
+            evidence: Evidence::Response,
             web_ui_links: false,
         })
     }
@@ -554,7 +561,12 @@ impl TrinoClient {
         }
     }
     pub(crate) fn with_status_only_evidence(mut self) -> Self {
-        self.status_only_evidence = true;
+        self.evidence = Evidence::SuccessfulStatus;
+        self
+    }
+
+    pub(crate) fn with_private_responses(mut self) -> Self {
+        self.evidence = Evidence::Status;
         self
     }
     pub(crate) fn with_session(&self, headers: &[(&str, &str)]) -> Self {
@@ -724,6 +736,9 @@ impl TrinoClient {
         headers.insert("x-trino-user", HeaderValue::from_str(&self.user)?);
         headers.insert("accept-encoding", HeaderValue::from_static("identity"));
         for (name, value) in &self.session {
+            if name.eq_ignore_ascii_case("x-trino-extra-credential") && method != Method::POST {
+                continue;
+            }
             headers.append(
                 HeaderName::from_bytes(name.as_bytes())?,
                 HeaderValue::from_str(value)?,
@@ -837,7 +852,7 @@ impl TrinoClient {
         }
         let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
         let stem = format!("response-{sequence:06}");
-        if self.status_only_evidence {
+        if self.evidence != Evidence::Response {
             let page = response.json().ok();
             let query_id = page.as_ref().and_then(|value| value["id"].as_str());
             fs::write(
@@ -848,7 +863,9 @@ impl TrinoClient {
                     "status":response.status,
                 }))?,
             )?;
-            if let Some(page) = page {
+            if self.evidence == Evidence::SuccessfulStatus
+                && let Some(page) = page
+            {
                 ensure!(
                     page.get("error").is_none(),
                     "Trino observation query failed with code {}",
@@ -948,6 +965,25 @@ mod tests {
             serde_json::json!({"method":"GET","query_id":"original","status":200})
         );
         assert!(!root.path().join("response-000000.body").exists());
+        let rejected = RawResponse {
+            status: 200,
+            headers: HeaderMap::new(),
+            body: serde_json::to_vec(
+                &serde_json::json!({"id":"original","error":{"message":"private"}}),
+            )
+            .unwrap(),
+        };
+        assert!(actor.record("GET", uri, None, &rejected, false).is_err());
+        actor
+            .with_private_responses()
+            .record("GET", uri, None, &rejected, false)
+            .unwrap();
+        assert!(
+            !fs::read_to_string(root.path().join("response-000002.json"))
+                .unwrap()
+                .contains("private")
+        );
+        assert!(!root.path().join("response-000002.body").exists());
     }
 
     #[test]

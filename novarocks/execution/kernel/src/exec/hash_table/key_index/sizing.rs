@@ -42,18 +42,8 @@ fn hll_heap_bytes(current: usize) -> usize {
     current.saturating_sub(std::mem::size_of::<HllAccumulator>())
 }
 
-/// A private build/projection/partition name. Equal values do not authorize
-/// merging: independently created domains remain distinct actual instances.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum SizingDomainKind {
-    WholeInput,
-    Partition(usize),
-}
-
 struct Domain {
-    spec: KeySpec,
     policy: LocalHashPolicy,
-    kind: SizingDomainKind,
     _storage: ValueTypeStorageLifetime,
 }
 
@@ -67,7 +57,6 @@ impl SizingDomain {
     pub(super) fn new(
         spec: &KeySpec,
         policy: &LocalHashPolicy,
-        kind: SizingDomainKind,
         owner: &dyn InputConstructionOwner,
     ) -> ExecutionResult<Self> {
         if !policy.accepts(spec) {
@@ -76,24 +65,13 @@ impl SizingDomain {
         Ok(Self(shared(
             owner,
             Domain {
-                spec: spec.clone(),
                 policy: policy.clone(),
-                kind,
                 _storage: owner.storage_lifetime(),
             },
         )?))
     }
     pub(super) fn same_instance(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
-    }
-    pub(super) fn spec(&self) -> &KeySpec {
-        &self.0.spec
-    }
-    pub(super) fn policy(&self) -> &LocalHashPolicy {
-        &self.0.policy
-    }
-    pub(super) fn kind(&self) -> SizingDomainKind {
-        self.0.kind
     }
 }
 

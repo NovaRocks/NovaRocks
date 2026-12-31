@@ -157,7 +157,16 @@ fn finish(
             physical = page["stats"]["physicalInputBytes"].as_u64();
         }
     }
-    let info = query.details.read(None)?.assert_success()?;
+    // The terminal page can precede collection of the original Task profiles.
+    // A settled task without a summary must still fail the checks in reads().
+    let info = loop {
+        let info = query.details.read(None)?.assert_success()?;
+        if !query_detail_tasks(&info).any(|task| task["observation"]["state"] == "pending") {
+            break info;
+        }
+        let remaining = context.remaining("observe the original scan operator summaries")?;
+        std::thread::sleep(remaining.min(std::time::Duration::from_millis(25)));
+    };
     let source = reads(&info)?;
     let bytes = physical.context("missing physical input")?;
     ensure!(

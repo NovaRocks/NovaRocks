@@ -210,6 +210,7 @@ async fn cannot_reopen_from_a_table_name() {
         crate::config::tests::parse(&[("query.comment-format", "$QUERY_ID $SOURCE")]).unwrap(),
     );
     r.catalog = Some(Arc::new(Catalog::new(
+        r.binding.catalog_handle().clone(),
         key.clone(),
         ConnectorControlRuntimeId::from_bytes([1; 16]),
         config,

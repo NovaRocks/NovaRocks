@@ -129,7 +129,7 @@ pub(crate) fn validate_value(
             let read = match fragment.nodes().get(node).map(|owner| &owner.kind) {
                 Some(NodeKind::RowPattern(spec)) => usize::try_from(*ordinal)
                     .ok()
-                    .and_then(|ordinal| spec.reads.get(ordinal)),
+                    .and_then(|ordinal| spec.unit_reads().nth(ordinal)),
                 _ => None,
             };
             if read.is_none_or(|read| read.output != value.id) {
@@ -471,7 +471,7 @@ pub(crate) fn validate_node_output_closure(
             input_columns
                 .iter()
                 .copied()
-                .chain(spec.measures.iter().map(|read| read.output))
+                .chain(spec.measure_values())
                 .collect(),
         ),
         NodeKind::Repeat {
@@ -752,6 +752,7 @@ pub(crate) fn value_origin_allowed(
         ) => *owner == node.id,
         (
             NodeKind::Aggregate { .. }
+            | NodeKind::RowPattern(_)
             | NodeKind::TopN {
                 reduction: crate::TopNReduction::GroupedStates { .. },
                 ..

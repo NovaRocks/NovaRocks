@@ -239,6 +239,10 @@ impl NovaRocksCatalog for AdmittedCatalog {
     fn evidence_policy(&self) -> crate::catalog::publication::CatalogEvidencePolicy {
         self.inner.evidence_policy()
     }
+    fn creates_with_snapshot(&self) -> bool {
+        self.inner.creates_with_snapshot()
+    }
+
     fn freeze_create_publication(
         &self,
         request: crate::catalog::catalog_request::CatalogCreatePublicationRequest,

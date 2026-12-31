@@ -125,6 +125,31 @@ const NESTED_WINDOW: ErrorCodeDescriptor = ErrorCodeDescriptor {
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
+const INVALID_ROW_PATTERN: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_row_pattern"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const INVALID_PATTERN_RECOGNITION_FUNCTION: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_pattern_recognition_function"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const INVALID_PROCESSING_MODE: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_processing_mode"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const NESTED_AGGREGATION: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.nested_aggregation"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const INVALID_NAVIGATION_NESTING: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_navigation_nesting"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
 const INVALID_LABEL: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.invalid_label"),
     phase: ErrorPhase::Analyze,
@@ -399,6 +424,11 @@ pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     EXPRESSION_NOT_IN_DISTINCT,
     NESTED_WINDOW,
     INVALID_RANGE,
+    INVALID_ROW_PATTERN,
+    INVALID_PATTERN_RECOGNITION_FUNCTION,
+    INVALID_PROCESSING_MODE,
+    NESTED_AGGREGATION,
+    INVALID_NAVIGATION_NESTING,
     INVALID_LABEL,
     NESTED_ROW_PATTERN_RECOGNITION,
     TABLE_HAS_NO_COLUMNS,
@@ -464,6 +494,11 @@ pub enum AnalyzeErrorKind {
     ExpressionNotInDistinct,
     NestedWindow,
     InvalidRange,
+    InvalidRowPattern,
+    InvalidPatternRecognitionFunction,
+    InvalidProcessingMode,
+    NestedAggregation,
+    InvalidNavigationNesting,
     InvalidLabel,
     NestedRowPatternRecognition,
     TableHasNoColumns,
@@ -541,6 +576,11 @@ impl AnalyzeErrorKind {
             Self::ExpressionNotInDistinct => EXPRESSION_NOT_IN_DISTINCT,
             Self::NestedWindow => NESTED_WINDOW,
             Self::InvalidRange => INVALID_RANGE,
+            Self::InvalidRowPattern => INVALID_ROW_PATTERN,
+            Self::InvalidPatternRecognitionFunction => INVALID_PATTERN_RECOGNITION_FUNCTION,
+            Self::InvalidProcessingMode => INVALID_PROCESSING_MODE,
+            Self::NestedAggregation => NESTED_AGGREGATION,
+            Self::InvalidNavigationNesting => INVALID_NAVIGATION_NESTING,
             Self::InvalidLabel => INVALID_LABEL,
             Self::NestedRowPatternRecognition => NESTED_ROW_PATTERN_RECOGNITION,
             Self::TableHasNoColumns => TABLE_HAS_NO_COLUMNS,

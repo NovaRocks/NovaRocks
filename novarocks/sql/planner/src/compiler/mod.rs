@@ -1182,6 +1182,18 @@ pub enum SqlCompileIntent {
     ChangeStreamWrite,
 }
 
+/// Who reads the root rows of one separately compiled query. Only the statement
+/// that owns the query knows this. The compile intent does not: a materialized
+/// view refresh writes its result, yet its root is still the stored definition.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SqlQueryRootUse {
+    /// The root ORDER BY orders the rows that the query returns.
+    #[default]
+    Result,
+    /// INSERT and CTAS write the root rows. A table does not keep their order.
+    WriteSource,
+}
+
 /// A SQL-owned replacement for write-planning callbacks.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RootDistributionRequirement {
@@ -1384,6 +1396,7 @@ impl novarocks_scalar_types::PureCompileControl for SqlCompileControl {
 pub struct SqlAnalyzeRequest<'a> {
     pub(crate) write_assignments: Option<Arc<SqlWriteAssignments>>,
     analysis_purpose: QueryAnalysisPurpose,
+    root_use: SqlQueryRootUse,
     pub(crate) statement: SqlStatementInput,
     pub(crate) intent: SqlCompileIntent,
     pub(crate) session: SqlSessionContext,
@@ -1403,6 +1416,11 @@ pub struct SqlAnalyzeRequest<'a> {
 impl<'a> SqlAnalyzeRequest<'a> {
     pub(crate) fn with_analysis_purpose(mut self, purpose: QueryAnalysisPurpose) -> Self {
         self.analysis_purpose = purpose;
+        self
+    }
+
+    pub fn with_root_use(mut self, root_use: SqlQueryRootUse) -> Self {
+        self.root_use = root_use;
         self
     }
 
@@ -1449,6 +1467,7 @@ impl<'a> SqlAnalyzeRequest<'a> {
         Self {
             write_assignments: None,
             analysis_purpose,
+            root_use: SqlQueryRootUse::Result,
             statement,
             intent,
             session,
@@ -1488,6 +1507,7 @@ impl<'a> SqlAnalyzeRequest<'a> {
         Self {
             write_assignments: None,
             analysis_purpose: QueryAnalysisPurpose::Ordinary,
+            root_use: SqlQueryRootUse::Result,
             statement: SqlStatementInput::logical_plan(plan, factory, root_semantics),
             intent,
             session,
@@ -1868,8 +1888,31 @@ impl<'a> SqlOptimizeRequest<'a> {
         &self.control
     }
 
-    pub(crate) fn definition_column_names(&self) -> Result<Vec<String>, AnalyzeError> {
-        self.analyzed.root_semantics.definition_column_names()
+    pub(crate) fn prepare_ctas(
+        &mut self,
+        aliases: Option<&[String]>,
+        with_data: bool,
+    ) -> Result<Vec<String>, SqlCompileError> {
+        let analyzed = &mut self.analyzed;
+        let names = analyzed.root_semantics.definition_column_names(aliases)?;
+        if !with_data {
+            use crate::planner::logical::{LogicalPlanKind, LogicalPlanNode};
+            use crate::planner::payload::PlanValuesNode;
+            // The original plan has already been bound and authorized. Preserve
+            // its occurrence IDs and types, but optimize only the empty input.
+            let columns = crate::planner::plan_output_columns(&analyzed.logical_plan)?;
+            analyzed.logical_plan = LogicalPlanNode::new(
+                LogicalPlanKind::Values(PlanValuesNode {
+                    columns,
+                    rows: Vec::new(),
+                }),
+                Vec::new(),
+                None,
+            );
+            analyzed.mv_rewrite = mv_rewrite::SqlMvRewriteAnalysis::empty(analyzed.constant_policy);
+            analyzed.change_stream = Default::default();
+        }
+        Ok(names)
     }
 
     pub fn new(
@@ -2625,6 +2668,7 @@ impl SqlCompiler {
                             request.statement.prepared_parameters.as_deref(),
                             request.relation_arguments,
                             request.analysis_purpose,
+                            request.root_use,
                         )
                         .map_err(SqlCompileError::from)?;
                     request.check_control()?;
@@ -2693,8 +2737,13 @@ impl SqlCompiler {
             BoundBody::Query(input) => {
                 let (resolved, ctes, span) = *input;
                 let analyzed_fields = resolved.output_columns.clone();
-                let logical_plan =
-                    crate::planner::plan_query(resolved, ctes, &mut factory, &request.control)?;
+                let logical_plan = crate::planner::plan_query(
+                    resolved,
+                    ctes,
+                    &request.session.optimizer_settings,
+                    &mut factory,
+                    &request.control,
+                )?;
                 let root_semantics = root_output::RootOutputSemantics::bind_analyzed(
                     &analyzed_fields,
                     &crate::planner::plan_output_columns(&logical_plan)?,

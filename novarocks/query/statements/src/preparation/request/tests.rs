@@ -25,7 +25,8 @@ use novarocks_cluster_types::ClusterRole;
 use novarocks_sql::compiler::SessionOptimizerSettings;
 
 #[tokio::test]
-async fn registered_publication_follows_the_original_decision_across_stop_replacement() {
+async fn registered_publication_and_credentials_follow_the_original_decision_across_stop_replacement()
+ {
     use crate::cancellation::deadlines::StatementService;
     use crate::{
         api::StatementExternalEffectDisposition as Effect,
@@ -57,7 +58,27 @@ async fn registered_publication_follows_the_original_decision_across_stop_replac
         )
         .await
         .unwrap();
+    use novarocks_connector_types::{
+        CATALOG_VERSION_BYTES, CatalogHandle, CatalogName, CatalogVersion, ConnectorIdentity,
+        LoginOverride, QueryCredentials,
+    };
+    let catalog = CatalogHandle::new(
+        CatalogName::try_from_canonical("shop").unwrap(),
+        CatalogVersion::from_bytes([9; CATALOG_VERSION_BYTES]),
+    );
+    let login = LoginOverride {
+        user: Some("shop_reader".into()),
+        password: None,
+    };
+    owner
+        .decision()
+        .bind_query_credentials(QueryCredentials::new([(catalog.clone(), login)].into()));
     let context = super::connector_request_context_for_query(owner.query_cancellation()).unwrap();
+    let view = context
+        .clone()
+        .with_definer(ConnectorIdentity::new("view_owner", vec![]).unwrap());
+    assert!(view.is_definer());
+    assert!(view.login_override(&catalog).unwrap().user.as_deref() == Some("shop_reader"));
     let projected = context
         .for_existing_obligation(
             context.deadline(),
@@ -77,6 +98,9 @@ async fn registered_publication_follows_the_original_decision_across_stop_replac
     );
     operation.authorize().unwrap();
     let (_, frozen) = owner.decision().freeze().unwrap();
+    assert!(owner.decision().query_credentials().is_err());
+    assert!(super::connector_request_context_for_query(owner.query_cancellation()).is_err());
+    assert!(projected.login_override(&catalog).unwrap().user.as_deref() == Some("shop_reader"));
     assert_eq!(frozen.disposition, Some(Effect::CommitUnknown));
     assert!(frozen.confirmed_deletion);
     operation.observe(

@@ -106,6 +106,16 @@ RESET SESSION hide_inaccessible_columns;
 
 `SET SESSION max_recursion_depth = 6` · `RESET SESSION max_recursion_depth`
 
+### `skip_redundant_sort`
+
+<!-- doc:session 系统 -->
+
+`boolean`，true 或 false。公开基准为 `true`，来源为部署 `optimizer.skip-redundant-sort`。开启时，子查询、整条括号查询，以及 `INSERT` 和 `CREATE TABLE AS` 的源查询中，没有同层 `LIMIT`、`OFFSET` 或 `FETCH` 的 `ORDER BY` 不会执行。`UPDATE`、`DELETE`、`MERGE` 语句里的子查询和物化视图定义里的子查询同样适用。排序键引用的列仍要存在，也仍要有读取权限。
+
+设为 false 后这些排序会执行，但表里的行仍然没有顺序，读取时要自己写 `ORDER BY`。用 `EXPLAIN` 查看计划中是否还有 `SORT BY`。Trino 对这种写法会返回 `REDUNDANT_ORDER_BY` 警告，NovaRocks 暂不返回。
+
+`SET SESSION skip_redundant_sort = false` · `RESET SESSION skip_redundant_sort`
+
 ### `query_max_planning_time`
 
 <!-- doc:session 系统 -->

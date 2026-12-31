@@ -1,5 +1,5 @@
 ---
-id: ADR-0469
+id: ADR-0471
 title: "Build either side of preserving joins and settle a row at its first match"
 domain: [join-execution, sql-compiler]
 status: active

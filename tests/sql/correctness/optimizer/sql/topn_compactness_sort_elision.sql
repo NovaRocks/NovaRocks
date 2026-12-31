@@ -17,11 +17,13 @@
 
 -- Test Objective:
 -- Lock in redundant Sort elision under TopN and the rule-disable escape hatch.
+-- skip_redundant_sort drops the inner ORDER BY before this rule could see it, so
+-- the first two plans keep it.
 
 -- query 1
 -- @explain_contains=TOP-N
 -- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
-EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT id, score
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE', skip_redundant_sort = false SELECT id, score
 FROM (
     SELECT id, score
     FROM (
@@ -41,7 +43,7 @@ SET SESSION novarocks_disable_optimizer_rules = 'RemoveRedundantSortUnderTopN';
 -- query 3
 -- @explain_contains=SORT
 -- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
-EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT id, score
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE', skip_redundant_sort = false SELECT id, score
 FROM (
     SELECT id, score
     FROM (
@@ -55,5 +57,23 @@ ORDER BY score DESC, id ASC
 LIMIT 2;
 
 -- query 4
+-- By default the inner order is gone although the rule stays disabled.
+-- @explain_contains=TOP-N
+-- @explain_not_contains=SORT BY
+-- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' SELECT id, score
+FROM (
+    SELECT id, score
+    FROM (
+        SELECT 1 AS id, 10 AS score
+        UNION ALL SELECT 2 AS id, 20 AS score
+        UNION ALL SELECT 3 AS id, 30 AS score
+    ) t
+    ORDER BY score DESC, id ASC
+) sorted_t
+ORDER BY score DESC, id ASC
+LIMIT 2;
+
+-- query 5
 -- @skip_trino=NovaRocks physical plan and optimizer rules.
 SET SESSION novarocks_disable_optimizer_rules = '';

@@ -713,6 +713,13 @@ pub(crate) fn compose_coordinator_role_config(
                         "coordinator session defaults were not prepared by the role directory",
                     )?,
                 )?
+                .with_credential_names(
+                    crate::connector_manifest::mysql_factory(config)
+                        .0
+                        .iter()
+                        .map(|(handle, config)| (handle.clone(), config.credential_names.clone()))
+                        .collect(),
+                )
                 .with_forced_time_zone(trino_settings.forced_time_zone),
         ),
     )

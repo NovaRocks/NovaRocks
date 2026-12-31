@@ -286,7 +286,7 @@ impl ProbeDefinition {
                 | JoinType::RightAnti
         )
     }
-    // Design: ADR-0469 (docs/adr/ADR-0469-build-either-side-of-preserving-joins.md)
+    // Design: ADR-0471 (docs/adr/ADR-0471-build-either-side-of-preserving-joins.md)
     /// One match settles a probe row, so its later candidates are not compared.
     /// A null-aware row is settled this way only when its keys decide alone.
     fn stops_after_match(&self) -> bool {

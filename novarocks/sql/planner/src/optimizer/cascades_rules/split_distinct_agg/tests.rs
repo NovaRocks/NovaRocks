@@ -564,17 +564,23 @@ fn apply_skips_multi_arg_distinct() {
     let mut memo = Memo::new();
     let scan_group = scan_group(&mut memo);
     let resolved = crate::functions::test_resolved_aggregate(
-        "count",
-        &[DataType::Int64, DataType::Int64],
+        "regr_slope",
+        &[DataType::Float64, DataType::Float64],
         true,
     );
+    let arguments = ["y", "x"].map(|name| {
+        let mut argument = col(name);
+        argument.value_type =
+            novarocks_scalar_types::FunctionValueType::new(DataType::Float64, true);
+        argument
+    });
     let aggregate = AggregateCall {
-        name: "count".to_string(),
+        name: "regr_slope".to_string(),
         distinct: true,
-        result_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-        output_column_id: test_col_id("multi_distinct_count_a_b"),
+        result_type: crate::functions::aggregate_result_type(&resolved).clone(),
+        output_column_id: test_col_id("regr_slope_y_x"),
         source: crate::binding::AggregateArgumentSource::uncertified(
-            vec![col("a"), col("b")],
+            arguments.to_vec(),
             Vec::new(),
             resolved,
         ),

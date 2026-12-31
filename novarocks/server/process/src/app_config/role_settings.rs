@@ -1126,6 +1126,8 @@ pub(crate) fn apply_query_settings(
 
     // Bind the FE-only keys on both roles so workers reject them at their
     // source before resolving any deployment references.
+    let retry = public_declaration("retry-policy");
+    let requested_retry = input.take_public(retry)?;
     let distribution = public_declaration("join-distribution-type");
     let size = public_declaration("join-max-broadcast-table-size");
     let configured_distribution = input.take_public(distribution)?;
@@ -1135,11 +1137,37 @@ pub(crate) fn apply_query_settings(
     let configured_reordering = input.take_public(reordering)?;
     let configured_reordered_joins = input.take_public(reordered_joins)?;
     let concurrency = task::read_concurrency(input)?;
+    // Both roles validate this key. Only the coordinator plans with it.
+    let redundant_sort = public_declaration("optimizer.skip-redundant-sort");
+    let configured_redundant_sort = input.take_public(redundant_sort)?;
+    let skip_redundant_sort = if let Some(value) = &configured_redundant_sort {
+        let enabled = parse_boolean(value.as_str())
+            .map_err(|_| invalid(input, value, "Expected true or false"))?;
+        public_record(
+            input,
+            redundant_sort.key,
+            value,
+            enabled,
+            redundant_sort.description,
+        );
+        enabled
+    } else {
+        public_default(input, redundant_sort.key, true, redundant_sort.description);
+        true
+    };
     if input.role() == ClusterRole::Worker {
         config.runtime.task_concurrency = concurrency.map(|(value, _)| value);
         return Ok(None);
     }
 
+    if let Some(value) = requested_retry {
+        if !value.as_str().eq_ignore_ascii_case("NONE") {
+            return Err(invalid(input, &value, "Only retry-policy=NONE is supported").into());
+        }
+        public_record(input, retry.key, &value, "NONE", retry.description);
+    } else {
+        public_default(input, retry.key, "NONE", retry.description);
+    }
     let settings = &mut config.query_settings;
     let zone = match input.lookup_env("TZ") {
         Some(value) => value.into_string().ok(),
@@ -1373,7 +1401,11 @@ pub(crate) fn apply_query_settings(
                 max_worker_wait,
                 take_visibility(configured_worker_wait.as_ref()),
             )
-            .expect("a prepared worker wait is representable in milliseconds");
+            .expect("a prepared worker wait is representable in milliseconds")
+            .with_skip_redundant_sort(
+                skip_redundant_sort,
+                take_visibility(configured_redundant_sort.as_ref()),
+            );
 
     if let Some((value, visibility)) = concurrency {
         baseline = baseline.with_task_concurrency(value, visibility);

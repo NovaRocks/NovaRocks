@@ -2143,7 +2143,8 @@ fn ctas_keeps_constant_policy_across_move_handoffs() {
                 SqlCompileControl::unbounded(),
             )
         };
-        let source = super::compile_ctas_source(request(SqlCompileIntent::Query)).unwrap();
+        let source =
+            super::compile_ctas_source(request(SqlCompileIntent::Query), None, true).unwrap();
         assert_eq!(source.constant_policy, constant_policy);
         assert_eq!(source.output_columns().len(), 1);
     }
@@ -2152,7 +2153,11 @@ fn ctas_keeps_constant_policy_across_move_handoffs() {
 #[test]
 fn ctas_definition_uses_original_names_and_ordinal_error_priority() {
     use crate::compiler::*;
-    fn compile(sql: &str) -> Result<super::DmlCtasSourcePlan, SqlCompileError> {
+    fn compile_with(
+        sql: &str,
+        aliases: Option<&[String]>,
+        with_data: bool,
+    ) -> Result<super::DmlCtasSourcePlan, SqlCompileError> {
         let installation = installation![Identity];
 
         let memory = crate::planning::catalog::PlannerMemoryCatalog::default();
@@ -2175,14 +2180,36 @@ fn ctas_definition_uses_original_names_and_ordinal_error_priority() {
             SqlCompileControl::unbounded(),
         ))?
         .into_pending()?;
-        super::compile_ctas_source(SqlOptimizeRequest::new(
-            analyzed,
-            &DmlStatisticsSnapshot::empty(),
-            OptimizerWorkerCount::UNKNOWN,
-            SqlCompileControl::unbounded(),
-        ))
+        super::compile_ctas_source(
+            SqlOptimizeRequest::new(
+                analyzed,
+                &DmlStatisticsSnapshot::empty(),
+                OptimizerWorkerCount::UNKNOWN,
+                SqlCompileControl::unbounded(),
+            ),
+            aliases,
+            with_data,
+        )
     }
+    let compile = |sql: &str| compile_with(sql, None, true);
     use crate::analyze_error::AnalyzeErrorKind as K;
+    let aliases = ["one".into(), "two".into()];
+    for with_data in [true, false] {
+        let source = compile_with("SELECT 1, 2", Some(&aliases), with_data).unwrap();
+        let columns = source.output_columns();
+        assert_eq!(columns[0].name, "one");
+        assert_eq!(columns[1].name, "two");
+        assert_eq!(
+            columns[1].value_type.data_type(),
+            &arrow::datatypes::DataType::Int32
+        );
+        let SqlCompileError::Analyze(error) =
+            compile_with("SELECT 1", Some(&aliases), with_data).unwrap_err()
+        else {
+            panic!("Expected alias width error")
+        };
+        assert_eq!(error.kind(), K::MismatchedColumnAliases);
+    }
     for (sql, expected) in [
         ("SELECT 1", K::MissingColumnName),
         ("SELECT 1 AS a, 2 AS A, 3", K::DuplicateColumnName),
@@ -2246,12 +2273,16 @@ fn m07_ctas_source_keeps_exact_producer_domains_until_target_admission() {
         .unwrap()
         .into_pending()
         .unwrap();
-        let source = super::compile_ctas_source(SqlOptimizeRequest::new(
-            analyzed,
-            &DmlStatisticsSnapshot::empty(),
-            OptimizerWorkerCount::UNKNOWN,
-            control,
-        ))
+        let source = super::compile_ctas_source(
+            SqlOptimizeRequest::new(
+                analyzed,
+                &DmlStatisticsSnapshot::empty(),
+                OptimizerWorkerCount::UNKNOWN,
+                control,
+            ),
+            None,
+            true,
+        )
         .unwrap();
         let columns = source.output_columns();
         assert_eq!(columns.len(), 1, "{sql}");
@@ -2330,16 +2361,20 @@ fn m07_ctas_complete_private_declaration_survives_unmarked_multi_column_source()
         .unwrap()
         .into_pending()
         .unwrap();
-        let source = super::compile_ctas_source(SqlOptimizeRequest::new(
-            analyzed,
-            &DmlStatisticsSnapshot::from_evidence([super::DmlStatisticsEvidence::Missing {
-                binding: crate::binding::SqlTableBindingId::new_for_test(1),
-                label: "test_catalog.test_db.test_table".into(),
-                reason: "fixture has no published statistics".into(),
-            }]),
-            OptimizerWorkerCount::UNKNOWN,
-            control,
-        ))
+        let source = super::compile_ctas_source(
+            SqlOptimizeRequest::new(
+                analyzed,
+                &DmlStatisticsSnapshot::from_evidence([super::DmlStatisticsEvidence::Missing {
+                    binding: crate::binding::SqlTableBindingId::new_for_test(1),
+                    label: "test_catalog.test_db.test_table".into(),
+                    reason: "fixture has no published statistics".into(),
+                }]),
+                OptimizerWorkerCount::UNKNOWN,
+                control,
+            ),
+            None,
+            true,
+        )
         .unwrap();
         assert_eq!(source.output_columns().len(), 2);
         assert_eq!(

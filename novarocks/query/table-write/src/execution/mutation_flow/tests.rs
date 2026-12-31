@@ -18,6 +18,7 @@
 use super::*;
 mod merge_router_completion;
 mod selected_action;
+mod source_order;
 #[cfg(novarocks_dev_controls)]
 mod target_occurrence;
 

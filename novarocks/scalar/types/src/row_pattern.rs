@@ -55,6 +55,8 @@ pub enum RowPatternTerm {
     Permutation(u32),
     /// Repeats one operand.
     Quantified(RowPatternQuantifier),
+    /// Matches one operand. Its rows belong to the match but are not returned.
+    Excluded,
 }
 
 impl RowPatternTerm {
@@ -65,7 +67,7 @@ impl RowPatternTerm {
             Self::Concatenation(count) | Self::Alternation(count) | Self::Permutation(count) => {
                 count
             }
-            Self::Quantified(_) => 1,
+            Self::Quantified(_) | Self::Excluded => 1,
         }
     }
 }
@@ -77,6 +79,32 @@ pub struct RowPatternQuantifier {
     pub at_most: Option<u32>,
     /// Prefers another repetition over going on.
     pub greedy: bool,
+}
+
+/// The rows that the search returns.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RowPatternOutput {
+    /// The first row of every match. A match without rows returns the row that
+    /// it was found at.
+    OneRow,
+    /// Every matched row that the pattern does not exclude.
+    AllRows,
+    /// Also the row of a match without rows.
+    AllRowsShowEmpty,
+    /// Also every row that no match covers.
+    AllRowsWithUnmatched,
+}
+
+impl RowPatternOutput {
+    pub const fn is_one_row(self) -> bool {
+        matches!(self, Self::OneRow)
+    }
+    pub const fn shows_empty(self) -> bool {
+        !matches!(self, Self::AllRows)
+    }
+    pub const fn shows_unmatched(self) -> bool {
+        matches!(self, Self::AllRowsWithUnmatched)
+    }
 }
 
 /// Where the search continues after a match that has rows.
@@ -145,9 +173,9 @@ impl RowPattern {
                 RowPatternTerm::Empty
                 | RowPatternTerm::PartitionStart
                 | RowPatternTerm::PartitionEnd => 0,
-                RowPatternTerm::Concatenation(_) | RowPatternTerm::Permutation(_) => {
-                    rows.fold(0, u64::saturating_add)
-                }
+                RowPatternTerm::Concatenation(_)
+                | RowPatternTerm::Permutation(_)
+                | RowPatternTerm::Excluded => rows.fold(0, u64::saturating_add),
                 RowPatternTerm::Alternation(_) => rows.min().unwrap_or_default(),
                 RowPatternTerm::Quantified(quantifier) => rows
                     .fold(0, u64::saturating_add)
@@ -166,32 +194,107 @@ impl RowPattern {
     }
 }
 
-/// Selects one row among the rows matched so far, or none. The row being
-/// tested already carries its tentative label.
+/// Selects one row, or none. The search looks at the rows matched so far. The
+/// row being tested already carries its tentative label.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RowPatternNavigation {
     /// Ascending labels whose rows are considered. Empty means every row.
     pub labels: Box<[RowPatternLabel]>,
+    /// Counts from the first considered row on, not from the last one back.
+    pub from_first: bool,
+    /// Considered rows to pass over.
+    pub skipped: u32,
+    /// Considers the whole match, also the rows after the current one.
+    pub whole_match: bool,
+    /// Rows of the partition to move by from there, whatever their labels are.
+    pub shift: i32,
 }
 
 impl RowPatternNavigation {
     /// The last matched row, whatever its label is. While a condition runs it
     /// is the row being tested, so the read does not depend on the match.
     pub fn current() -> Self {
+        Self::latest(Box::default())
+    }
+
+    /// The last matched row with one of these labels.
+    pub fn latest(labels: Box<[RowPatternLabel]>) -> Self {
         Self {
-            labels: Box::default(),
+            labels,
+            from_first: false,
+            skipped: 0,
+            whole_match: false,
+            shift: 0,
         }
     }
 
     pub fn is_current(&self) -> bool {
         self.labels.is_empty()
+            && !self.from_first
+            && self.skipped == 0
+            && !self.whole_match
+            && self.shift == 0
     }
 }
 
-/// One navigated input value and the name that carries it.
+/// What a read takes from the row that it selects.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RowPatternSource<Input> {
+    Input(Input),
+    /// The name of the label that the row has.
+    Classifier,
+    /// The number of the match within its partition, which needs no row.
+    MatchNumber,
+}
+
+impl<Input> RowPatternSource<Input> {
+    pub fn input(self) -> Option<Input> {
+        match self {
+            Self::Input(input) => Some(input),
+            Self::Classifier | Self::MatchNumber => None,
+        }
+    }
+
+    /// The type of a value that no input column supplies. A row can lack it.
+    pub fn match_type(&self) -> Option<crate::FunctionValueType> {
+        let ty = match self {
+            Self::Input(_) => return None,
+            Self::Classifier => arrow_schema::DataType::Utf8,
+            Self::MatchNumber => arrow_schema::DataType::Int64,
+        };
+        Some(crate::FunctionValueType::new(ty, true))
+    }
+}
+
+/// One navigated value and the name that carries it.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RowPatternRead<Source, Output> {
-    pub source: Source,
+pub struct RowPatternRead<Input, Output> {
+    pub source: RowPatternSource<Input>,
     pub navigation: RowPatternNavigation,
     pub output: Output,
+}
+
+/// The rows of a match that one aggregate call takes in.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RowPatternFold {
+    /// Ascending labels whose rows are taken. Empty takes every row.
+    pub labels: Box<[RowPatternLabel]>,
+    pub extent: RowPatternExtent,
+}
+
+/// How much of a match an aggregate call sees, which follows from its place.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RowPatternExtent {
+    /// The rows matched so far, for a condition.
+    Attempt,
+    /// The rows up to the returned one, for a measure.
+    Running,
+    /// Every row of the match, for a measure.
+    Whole,
+}
+
+impl RowPatternExtent {
+    pub const fn is_condition(self) -> bool {
+        matches!(self, Self::Attempt)
+    }
 }

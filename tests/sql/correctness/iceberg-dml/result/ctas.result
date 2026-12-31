@@ -9,3 +9,40 @@ id	uname
 id
 1
 2
+
+-- query 8
+-- types	bigint
+n
+0
+
+-- query 12
+-- types	integer	timestamp(6) with time zone
+id	changed_at
+7	2026-05-01 16:00:00.123000 UTC
+NULL	NULL
+
+-- query 14
+-- types	integer	varchar
+a	b
+7	xy
+NULL	NULL
+
+-- query 16
+-- types	integer	varchar
+id	label
+2	bob
+
+-- query 18
+-- types	bigint
+n
+0
+
+-- query 20
+-- types	integer	varchar
+id	note
+42	NULL
+
+-- query 22
+-- types	bigint
+n
+0

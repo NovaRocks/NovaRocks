@@ -170,3 +170,6 @@ pub async fn check_plan_names(
     })
     .await
 }
+
+#[cfg(test)]
+mod tests;

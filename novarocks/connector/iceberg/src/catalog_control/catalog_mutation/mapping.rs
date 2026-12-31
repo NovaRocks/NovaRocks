@@ -146,7 +146,7 @@ fn read_error(error: crate::iceberg::Error) -> ConnectorError {
     ))
 }
 
-async fn check_history(
+pub(in crate::catalog_control) async fn check_history(
     table: &Table,
     before: &NameMapping,
     after: &NameMapping,

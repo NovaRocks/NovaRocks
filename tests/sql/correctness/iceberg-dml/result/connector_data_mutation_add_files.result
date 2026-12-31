@@ -80,7 +80,7 @@ id	fee
 -- query 49
 -- types	bigint	bigint	bigint
 snapshots	files	rows_seen
-0	0	0
+1	0	0
 
 -- query 50
 -- types	varchar	bigint

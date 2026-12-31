@@ -52,7 +52,9 @@ pub enum ProgramChannelLayoutRole {
     JoinLeft,
     JoinRight,
     JoinScope,
-    /// The navigated reads that row pattern conditions consume.
+    /// The values of one matched row that row pattern aggregates consume.
+    RowPatternRows,
+    /// The reads and aggregates that row pattern conditions consume.
     RowPatternReads,
 }
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -447,6 +449,25 @@ impl ChannelValidation<'_> {
     ) -> Result<&FunctionValueType, ProgramChannelTypeError> {
         crate::unit_refs::root_type(self.units, reference).ok_or(ProgramChannelTypeError::WrongKind)
     }
+    fn logical_arguments(
+        &self,
+        source: &crate::StaticAggregateCall,
+        contract: &AggregateCallContract,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<(), ProgramChannelTypeError> {
+        let expected = contract
+            .logical_argument_types()
+            .chain(contract.order_argument_types());
+        if source.inputs.len()
+            != contract.logical_argument_types().len() + contract.order_argument_types().len()
+        {
+            return Err(ProgramChannelTypeError::WrongShape);
+        }
+        for (id, expected) in source.inputs.iter().zip(expected) {
+            same_value(self.definition(*id)?, expected, true, work)?;
+        }
+        Ok(())
+    }
     fn aggregate(
         &self,
         site: ProgramCallSite,
@@ -591,18 +612,7 @@ impl ChannelValidation<'_> {
                             }
                         }
                         if contract.phase().consumes_logical_arguments() {
-                            let expected = contract
-                                .logical_argument_types()
-                                .chain(contract.order_argument_types());
-                            if source.inputs.len()
-                                != contract.logical_argument_types().len()
-                                    + contract.order_argument_types().len()
-                            {
-                                return Err(ProgramChannelTypeError::WrongShape);
-                            }
-                            for (id, expected) in source.inputs.iter().zip(expected) {
-                                same_value(self.definition(*id)?, expected, true, work)?;
-                            }
+                            self.logical_arguments(source, contract, work)?;
                         } else {
                             if source.inputs.len() != 1 {
                                 return Err(ProgramChannelTypeError::WrongShape);
@@ -731,7 +741,11 @@ impl ChannelValidation<'_> {
                     }
                 }
                 ProgramNodeKind::RowPattern { input, spec } => {
-                    let passed = node.output_layout().slots().len() - spec.measures.len();
+                    let of_measures =
+                        |call: &&crate::LocalRowPatternCall| !call.fold.extent.is_condition();
+                    let measured =
+                        spec.measures.len() + spec.calls.iter().filter(of_measures).count();
+                    let passed = node.output_layout().slots().len() - measured;
                     for ordinal in 0..passed {
                         same_value(
                             self.output(node_id, ordinal)?,
@@ -741,6 +755,7 @@ impl ChannelValidation<'_> {
                         )?;
                     }
                     for (role, reads) in [
+                        (Role::RowPatternRows, &spec.rows),
                         (Role::RowPatternReads, &spec.reads),
                         (Role::NodeOutput, &spec.measures),
                     ] {
@@ -751,13 +766,35 @@ impl ChannelValidation<'_> {
                             if !target.nullable() {
                                 return Err(ProgramChannelTypeError::TypeMismatch);
                             }
-                            same_value(
-                                self.actual_slot(*input, Role::NodeOutput, read.source)?,
-                                target,
-                                true,
-                                work,
-                            )?;
+                            let declared = read.source.match_type();
+                            let source = match (read.source.input(), &declared) {
+                                (Some(source), _) => {
+                                    self.actual_slot(*input, Role::NodeOutput, source)?
+                                }
+                                (None, Some(declared)) => declared,
+                                (None, None) => return Err(ProgramChannelTypeError::TypeMismatch),
+                            };
+                            same_value(source, target, true, work)?;
                         }
+                    }
+                    for (ordinal, call) in spec.calls.iter().enumerate() {
+                        work.step()?;
+                        let contract = self.aggregate(ProgramCallSite::Aggregate {
+                            node: node_id,
+                            call: ordinal_id(ordinal)?,
+                        })?;
+                        self.logical_arguments(&call.call, contract, work)?;
+                        let role = if call.fold.extent.is_condition() {
+                            Role::RowPatternReads
+                        } else {
+                            Role::NodeOutput
+                        };
+                        let target = self.actual_slot(node_id, role, call.output)?;
+                        // A row outside every match has no result.
+                        if !target.nullable() {
+                            return Err(ProgramChannelTypeError::TypeMismatch);
+                        }
+                        same_value(contract.final_type(), target, true, work)?;
                     }
                 }
                 ProgramNodeKind::TableWriter {
@@ -1148,6 +1185,7 @@ fn layout_for<'a>(
                 join_scope_layout, ..
             },
         ) => Some(join_scope_layout),
+        (Role::RowPatternRows, ProgramNodeKind::RowPattern { spec, .. }) => Some(&spec.rows_layout),
         (Role::RowPatternReads, ProgramNodeKind::RowPattern { spec, .. }) => {
             Some(&spec.reads_layout)
         }
@@ -1168,6 +1206,7 @@ fn visit_layouts<E>(
         Role::JoinLeft,
         Role::JoinRight,
         Role::JoinScope,
+        Role::RowPatternRows,
         Role::RowPatternReads,
     ] {
         if let Some(layout) = layout_for(kind, output, role) {

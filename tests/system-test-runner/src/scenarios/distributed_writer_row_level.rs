@@ -982,7 +982,7 @@ fn partition_replacement_after_spec_evolution(
     control.execute("SET SESSION task_concurrency = 1")?;
     let seed_result = control.execute(format!(
         "INSERT INTO {table} SELECT sequential_number,sequential_number,0 \
-             FROM TABLE(sequence(1,3)) ORDER BY sequential_number"
+             FROM TABLE(sequence(1,3))"
     ))?;
     assert_affected(
         &seed_result,

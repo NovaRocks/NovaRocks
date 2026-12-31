@@ -22,7 +22,7 @@
 use super::{
     KeyInput, KeySpec, LocalHashBatch, LocalHashPolicy, PreparedKeyBatch, hash_batch, invariant,
     reserve_push, shared,
-    sizing::{SizingDomain, SizingDomainKind, SizingPayload, SizingSketch},
+    sizing::{SizingDomain, SizingPayload, SizingSketch},
     statistics::BuildRangeStats,
     vector,
 };
@@ -86,7 +86,7 @@ impl BulkDomain {
     ) -> ExecutionResult<Self> {
         control.checkpoint(0)?;
         let policy = LocalHashPolicy::new(spec, owner)?;
-        let whole = SizingDomain::new(spec, &policy, SizingDomainKind::WholeInput, owner)?;
+        let whole = SizingDomain::new(spec, &policy, owner)?;
         let result = Self(shared(
             owner,
             Domain {

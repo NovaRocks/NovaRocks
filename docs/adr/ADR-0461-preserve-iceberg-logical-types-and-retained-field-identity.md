@@ -17,7 +17,7 @@ provenance:
   - "discussion: 2026-12-29 Trino 484 Iceberg type writes and schema evolution"
 code-anchors:
   - "novarocks/connector/iceberg/src/commit/data_writer/parquet.rs (DataParquetBuilder)"
-  - "novarocks/connector/iceberg/src/catalog_control/catalog_mutation/promotion.rs"
+  - "novarocks/connector/iceberg/src/schema_mapping/promotion.rs"
   - "novarocks/connector/iceberg/src/catalog_control/catalog_mutation/mapping.rs (stage)"
   - "novarocks/connector/iceberg/src/schema_mapping.rs (check_registration_ids)"
 ---

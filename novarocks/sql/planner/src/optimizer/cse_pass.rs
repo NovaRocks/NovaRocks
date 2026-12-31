@@ -96,7 +96,7 @@ fn max_existing_column_id(node: &OptimizedOperatorNode) -> u32 {
             .map(|(_, column_id)| column_id.0)
             .max()
             .unwrap_or(0),
-        // Condition reads never leave the operator.
+        // The conditions' columns never leave the operator.
         Operator::PhysicalRowPattern(pattern) => pattern
             .spec
             .created_columns()
