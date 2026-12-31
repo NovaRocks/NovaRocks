@@ -208,38 +208,8 @@ pub(crate) async fn round<T: Send + 'static>(
             method,
             observe: observe.cloned(),
         };
-        let result=controlled(ctx,endpoint,method,async {
-            attempt.record(method,Event::Candidate);
-            let permit=ctx.admit_selected_io(SharedDependency::Thrift(endpoint.clone())).await
-                .map_err(|e| MetastoreError::control(endpoint,method,e))?;
-            let socket=connect(settings,&attempt).await
-                .map_err(|e| MetastoreError::new(endpoint,method,ErrorKind::Connect,e))?;
-            let control=ctx.original_operation_control();
-            let stop=CancellationToken::new();
-            let _interrupt=stop.clone().drop_guard();
-            let user=settings.user.clone();
-            let timeout=settings.read;
-            let invoke=call.clone();
-            #[expect(clippy::disallowed_methods,reason="The original I/O permit stays with the blocking client until exit. Dropping the request interrupts its socket I/O.")]
-            let work=tokio::task::spawn_blocking(move || {
-                let _permit=permit;
-                let (read,write)=tokio::io::split(socket);
-                let input=BufReader::new(Input{stream:read,stop:stop.clone(),timeout});
-                let pending=Some(if user.is_some(){Method::SetUgi}else{method});
-                let output=BufWriter::new(Output{stream:write,stop:stop.clone(),attempt:attempt.clone(),pending});
-                let mut client=MetastoreSyncClient::new(TBinaryInputProtocol::new(input,true),TBinaryOutputProtocol::new(output,true));
-                let selected=&attempt.target.origin;
-                let check=|method|control.check_active().map_err(|e|MetastoreError::control(selected,method,e));
-                if let Some(name)=user {
-                    check(Method::SetUgi)?;
-                    client.set_ugi(name,vec![]).map_err(|e|MetastoreError::rpc(selected,Method::SetUgi,e))?;
-                    attempt.target.success();
-                }
-                check(method)?;
-                invoke(&mut client).map_err(|e|MetastoreError::rpc(selected,method,e))
-            });
-            work.await.map_err(|e| MetastoreError::new(endpoint,method,ErrorKind::Worker,e))?
-        }).await;
+        let work = on_endpoint(ctx, settings, attempt, &call);
+        let result = controlled(ctx, endpoint, method, work).await;
         match result {
             Ok(value) => {
                 target.success();
@@ -275,4 +245,77 @@ pub(crate) async fn round<T: Send + 'static>(
         }
     }
     Err(last.expect("an installation contains at least one metastore URI"))
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The blocking job retains the I/O permit until exit. Dropping the request interrupts the socket."
+)]
+async fn on_endpoint<T: Send + 'static>(
+    ctx: &ConnectorRequestContext,
+    settings: &Settings,
+    attempt: Attempt,
+    call: &(impl FnOnce(&mut dyn TMetastoreSyncClient) -> thrift::Result<T> + Clone + Send + 'static),
+) -> Result<T> {
+    let method = attempt.method;
+    let endpoint = &attempt.target.origin.clone();
+    attempt.record(method, Event::Candidate);
+    let permit = ctx
+        .admit_selected_io(SharedDependency::Thrift(endpoint.clone()))
+        .await
+        .map_err(|e| MetastoreError::control(endpoint, method, e))?;
+    let control = ctx.original_operation_control();
+    control
+        .check_active()
+        .map_err(|e| MetastoreError::control(endpoint, method, e))?;
+    let socket = connect(settings, &attempt)
+        .await
+        .map_err(|e| MetastoreError::new(endpoint, method, ErrorKind::Connect, e))?;
+
+    let stop = CancellationToken::new();
+    let _interrupt = stop.clone().drop_guard();
+    let user = settings.user.clone();
+    let timeout = settings.read;
+    let invoke = call.clone();
+    let work = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let (read, write) = tokio::io::split(socket);
+        let input = BufReader::new(Input {
+            stream: read,
+            stop: stop.clone(),
+            timeout,
+        });
+        let pending = Some(if user.is_some() {
+            Method::SetUgi
+        } else {
+            method
+        });
+        let output = BufWriter::new(Output {
+            stream: write,
+            stop: stop.clone(),
+            attempt: attempt.clone(),
+            pending,
+        });
+        let mut client = MetastoreSyncClient::new(
+            TBinaryInputProtocol::new(input, true),
+            TBinaryOutputProtocol::new(output, true),
+        );
+        let selected = &attempt.target.origin;
+        let check = |method| {
+            control
+                .check_active()
+                .map_err(|e| MetastoreError::control(selected, method, e))
+        };
+        if let Some(name) = user {
+            check(Method::SetUgi)?;
+            client
+                .set_ugi(name, vec![])
+                .map_err(|e| MetastoreError::rpc(selected, Method::SetUgi, e))?;
+            attempt.target.success();
+        }
+        check(method)?;
+        invoke(&mut client).map_err(|e| MetastoreError::rpc(selected, method, e))
+    });
+    work.await
+        .map_err(|e| MetastoreError::new(endpoint, method, ErrorKind::Worker, e))?
 }

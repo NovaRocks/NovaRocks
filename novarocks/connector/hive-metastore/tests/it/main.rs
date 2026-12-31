@@ -659,3 +659,7 @@ async fn partial_names_preserve_empty_wildcards_and_distinguish_missing_tables()
     };
     tokio::join!(reads, serve(&peer, script));
 }
+
+mod admission;
+mod failover;
+mod tls;
