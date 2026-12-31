@@ -4679,12 +4679,22 @@ dependencies = [
 name = "novarocks-hive-metastore"
 version = "0.1.0"
 dependencies = [
+ "novarocks-config-value",
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-resource-api",
+ "pem",
+ "pkcs8 0.11.0",
+ "rand 0.8.8",
+ "rcgen",
+ "rustls",
+ "rustls-native-certs",
+ "tempfile",
  "thrift",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
+ "url",
 ]
 
 [[package]]

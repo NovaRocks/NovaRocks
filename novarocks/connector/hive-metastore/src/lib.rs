@@ -5,9 +5,11 @@
 mod wire;
 
 mod client;
+mod endpoints;
 mod error;
 mod namespace;
 mod response;
+mod settings;
 mod statistics;
 mod transport;
 
