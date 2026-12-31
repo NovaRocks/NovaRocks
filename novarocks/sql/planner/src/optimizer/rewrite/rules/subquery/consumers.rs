@@ -148,12 +148,34 @@ fn masks(
     Ok(plan)
 }
 
-fn bare(arena: &ScalarArena, mut root: ScalarId, mark: ColumnId) -> Option<bool> {
+fn bare(
+    arena: &ScalarArena,
+    mut root: ScalarId,
+    mark: ColumnId,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<Option<bool>, SqlCompileError> {
     let mut positive = true;
     loop {
         match arena.node(root) {
             ScalarNode::Nested(child) => root = *child,
-            ScalarNode::ColumnRef(id) if *id == mark => return Some(positive),
+            ScalarNode::ColumnRef(id) if *id == mark => return Ok(Some(positive)),
+            // FALSE preserves all three truth values of its sibling. A
+            // genuine disjunction still consumes the mark as a value.
+            ScalarNode::BooleanConnective {
+                op: crate::common::BooleanOp::Or,
+                left,
+                right,
+            } => {
+                root = if scalar_expr::boolean_literal_value(arena, *left, control)? == Some(false)
+                {
+                    *right
+                } else if scalar_expr::boolean_literal_value(arena, *right, control)? == Some(false)
+                {
+                    *left
+                } else {
+                    return Ok(None);
+                };
+            }
             ScalarNode::FunctionCall { binding, args, .. }
                 if args.len() == 1
                     && OperatorFunction::from_function_id(&binding.function_id)
@@ -162,7 +184,7 @@ fn bare(arena: &ScalarArena, mut root: ScalarId, mark: ColumnId) -> Option<bool>
                 positive = !positive;
                 root = args[0];
             }
-            _ => return None,
+            _ => return Ok(None),
         }
     }
 }
@@ -195,14 +217,17 @@ fn consume(
         return Ok(plan);
     }
     let mut terms = scalar_expr::conjuncts(arena, filter.predicate);
-    let Some((index, positive)) = terms
-        .iter()
-        .enumerate()
-        .find_map(|(i, id)| bare(arena, *id, mark).map(|p| (i, p)))
-    else {
+    let control = ctx.control_view();
+    let mut consumer = None;
+    for (index, &term) in terms.iter().enumerate() {
+        if let Some(positive) = bare(arena, term, mark, &control)? {
+            consumer = Some((index, positive));
+            break;
+        }
+    }
+    let Some((index, positive)) = consumer else {
         return Ok(plan);
     };
-    let control = ctx.control_view();
     let mut input = plan.children.remove(0);
     let Operator::LogicalJoin(join) = &mut input.op else {
         unreachable!()

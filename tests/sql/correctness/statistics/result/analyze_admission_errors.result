@@ -8,6 +8,11 @@ _col0
 _col0
 NULL
 
+-- query 22
+-- types	boolean
+_col0
+true
+
 -- query 37
 -- types	varchar
 document

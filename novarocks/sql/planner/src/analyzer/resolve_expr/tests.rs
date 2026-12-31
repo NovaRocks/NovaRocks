@@ -5066,8 +5066,8 @@ fn nearest_keeps_the_authored_operand_and_the_direction_of_the_candidate() {
     use crate::common::binary_operator::typed_comparison;
     for (expression, op, ascending) in [
         ("q.k <= t.k", BinOp::Le, false),
-        ("t.k > q.k", BinOp::Gt, false),
-        ("q.k > t.k", BinOp::Gt, true),
+        ("t.k > q.k", BinOp::Lt, false),
+        ("q.k > t.k", BinOp::Lt, true),
         ("t.k <= q.k", BinOp::Le, true),
     ] {
         let sql = format!(
@@ -5101,6 +5101,16 @@ fn nearest_keeps_the_authored_operand_and_the_direction_of_the_candidate() {
         };
         assert!(field.value_type.nullable());
         assert_eq!(field.field_name.as_deref(), Some("price"));
+        // The comparison normalizes > to <. The coerced candidate must
+        // still refer to the field used by the uncoerced ranking key.
+        for (index, arg) in args.iter().enumerate() {
+            assert_eq!(
+                crate::analysis::any_expression(arg, &|node| {
+                    matches!(&node.kind, ExprKind::ColumnRef { column_id, .. } if *column_id == field.column_id)
+                }),
+                index == usize::from(ascending)
+            );
+        }
         assert!(
             matches!(&nearest.key.kind, ExprKind::ColumnRef { column_id, .. } if *column_id == field.column_id)
         );

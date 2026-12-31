@@ -392,6 +392,7 @@ SET SESSION optimize_top_n_ranking = 1;
 -- @result_contains=optimize_top_n_ranking	false	true	boolean
 SHOW SESSION LIKE 'optimize_top_n_ranking';
 
+-- @expect_update_count=NULL
 RESET SESSION optimize_top_n_ranking;
 
 -- @skip_result_check=true

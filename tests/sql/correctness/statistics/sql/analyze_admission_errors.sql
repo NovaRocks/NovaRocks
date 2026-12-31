@@ -94,7 +94,6 @@ SELECT 1 MATCH (SELECT 1);
 SELECT ROW(1, 2) OVERLAPS ROW(3, 4);
 
 -- query 22
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SELECT 1 = ALL (SELECT 1);
 
 -- query 23

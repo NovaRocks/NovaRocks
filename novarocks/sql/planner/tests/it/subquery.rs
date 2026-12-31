@@ -134,6 +134,7 @@ fn nearest_marks_follow_the_actual_filter_consumer_and_session() {
         for (join, predicate, filtering) in [
             ("LEFT JOIN", "q.x IN (SELECT x FROM r)", true),
             ("LEFT JOIN", "q.x IN (SELECT x FROM r) OR FALSE", true),
+            ("LEFT JOIN", "FALSE OR q.x IN (SELECT x FROM r)", true),
             ("JOIN", "q.x IN (SELECT x FROM r)", true),
             ("LEFT JOIN", "q.x IN (SELECT x FROM r) OR q.k=2", false),
             ("LEFT JOIN", "t.x IN (SELECT x FROM r)", false),
@@ -151,6 +152,7 @@ fn nearest_marks_follow_the_actual_filter_consumer_and_session() {
                 ],
                 Default::default(),
                 SessionOptimizerSettings {
+                    enable_materialized_view_rewrite: Some(false),
                     rewrite_filtering_semi_join_to_inner_join: Some(enabled),
                     ..Default::default()
                 },
