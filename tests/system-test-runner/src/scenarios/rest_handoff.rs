@@ -227,11 +227,12 @@ impl Scenario for RestHandoff {
         );
         let published = load()?;
         ensure!(published["metadata-location"] != before["metadata-location"]);
-        ensure!(
-            published["metadata"]["snapshots"]
+        let snapshot_count = |response: &serde_json::Value| {
+            response["metadata"]["snapshots"]
                 .as_array()
-                .is_some_and(|snapshots| snapshots.len() == 1)
-        );
+                .map_or(0, Vec::len)
+        };
+        ensure!(snapshot_count(&published) == snapshot_count(&before) + 1);
         let raw = published["metadata"]["properties"]["schema.name-mapping.default"]
             .as_str()
             .context("missing name mapping")?;
