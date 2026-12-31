@@ -523,3 +523,126 @@ async fn shortening_a_deadline_stops_the_original_read_without_legacy_replay() {
         (ErrorKind::Deadline, Method::GetTableRequest)
     );
 }
+
+#[tokio::test]
+async fn database_and_table_listings_keep_the_literal_database_and_catalog() {
+    let (client, peer) = fixture(Some("warehouse"), None).await;
+    let ctx = request(&StopSource::new());
+    let summary = |db| {
+        row([
+            string(1, db),
+            string(2, "orders"),
+            string(3, "EXTERNAL_TABLE"),
+        ])
+    };
+    let script = vec![
+        vec![call(
+            "get_database",
+            row([string(1, "@warehouse#sales")]),
+            field(
+                STRUCT,
+                0,
+                row([
+                    string(1, "sales"),
+                    string(3, "s3a://warehouse/sales"),
+                    string(8, "warehouse"),
+                ]),
+            ),
+        )],
+        vec![call(
+            "get_table_meta",
+            row([
+                string(1, "@warehouse#x*y"),
+                string(2, "*"),
+                field(LIST, 3, strings(&[])),
+            ]),
+            field(LIST, 0, list(STRUCT, vec![summary("xay"), summary("x|y")])),
+        )],
+        vec![call(
+            "get_fields",
+            row(target()),
+            field(
+                LIST,
+                0,
+                list(
+                    STRUCT,
+                    vec![row([string(1, "amount"), string(2, "bigint")])],
+                ),
+            ),
+        )],
+    ];
+    let reads = async {
+        let db = client.database(&ctx, "sales").await.unwrap().unwrap();
+        assert_eq!(db.location.as_deref(), Some("s3a://warehouse/sales"));
+        let tables = client.tables(&ctx, "x|y").await.unwrap();
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].database, "x|y");
+        assert_eq!(tables[0].catalog, None);
+        let fields = client
+            .fields(&ctx, "sales", "orders")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(fields[0].hive_type.as_deref(), Some("bigint"));
+    };
+    tokio::join!(reads, serve(&peer, script));
+}
+
+#[tokio::test]
+async fn partial_names_preserve_empty_wildcards_and_distinguish_missing_tables() {
+    let (client, peer) = fixture(Some("warehouse"), None).await;
+    let ctx = request(&StopSource::new());
+    let all = || {
+        let [db, table] = target();
+        row([db, table, field(6, 3, vec![255, 255])])
+    };
+    let [db, table] = target();
+    let script = vec![
+        vec![call(
+            "get_partition_names",
+            all(),
+            field(LIST, 0, strings(&["a=007/b=x"])),
+        )],
+        vec![call(
+            "get_partition_names_ps",
+            row([
+                db,
+                table,
+                field(LIST, 3, strings(&["007", ""])),
+                field(6, 4, vec![255, 255]),
+            ]),
+            field(LIST, 0, strings(&[])),
+        )],
+        vec![missing("get_partition_names", all(), 1)],
+    ];
+    let reads = async {
+        assert_eq!(
+            client
+                .partition_names(&ctx, "sales", "orders", None)
+                .await
+                .unwrap()
+                .unwrap(),
+            ["a=007/b=x"]
+        );
+        assert_eq!(
+            client
+                .partition_names(
+                    &ctx,
+                    "sales",
+                    "orders",
+                    Some(vec!["007".into(), String::new()])
+                )
+                .await
+                .unwrap(),
+            Some(vec![])
+        );
+        assert!(
+            client
+                .partition_names(&ctx, "sales", "orders", None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    };
+    tokio::join!(reads, serve(&peer, script));
+}

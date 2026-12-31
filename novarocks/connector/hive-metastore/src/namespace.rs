@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+// Design: ADR-0481 (docs/adr/ADR-0481-bind-read-only-hive-metastore-calls-to-the-selected-catalog.md)
 //! HMS catalog selection and partition identity are independent of SQL types.
 
 /// Trino 484 ThriftHiveMetastoreClient.prependCatalogToDbName. An absent

@@ -3,6 +3,7 @@
 //! Keep the generated synchronous client off the async executor. A request
 //! owns its connection. Dropping that request interrupts even a blocked read.
 
+// Design: ADR-0481 (docs/adr/ADR-0481-bind-read-only-hive-metastore-calls-to-the-selected-catalog.md)
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 use novarocks_resource_api::{SharedDependency, ThriftServiceOrigin};
 use std::io::{self, BufReader, BufWriter, Read, Write};

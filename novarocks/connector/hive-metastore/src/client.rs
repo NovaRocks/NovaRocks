@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+// Design: ADR-0481 (docs/adr/ADR-0481-bind-read-only-hive-metastore-calls-to-the-selected-catalog.md)
 use crate::namespace::{database, partition_values};
 use crate::response::{Database, Field, Partition, Table, TableSummary};
 use crate::statistics::{self, ColumnStatistics, PartitionStatistics, Statistics};
@@ -128,7 +129,11 @@ impl Client {
             .into_iter()
             .filter(|table| table.db_name.eq_ignore_ascii_case(db))
             .map(|table| {
-                self.check_catalog(method, table.cat_name.as_deref())?;
+                // Hive 3.1.3 filters by catalog in ObjectStore.getTableMeta,
+                // but leaves the optional catalog field unset on the summaries.
+                if table.cat_name.is_some() {
+                    self.check_catalog(method, table.cat_name.as_deref())?;
+                }
                 Ok(TableSummary::from(table))
             })
             .collect()
