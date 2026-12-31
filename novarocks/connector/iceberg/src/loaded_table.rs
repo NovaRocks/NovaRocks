@@ -494,6 +494,7 @@ impl ConnectorVendedS3CredentialLeaseRefresher for IcebergRestVendedS3LeaseRefre
 /// the UUID serves solely to verify the exact object identity. No metadata
 /// location or snapshot ever replaces the logical execution's frozen binding.
 pub(crate) struct IcebergRestLoadTableVendedS3LeaseRefresher {
+    credentials: Option<novarocks_connector_types::CatalogCredentials>,
     user: Option<novarocks_connector_api::connector::CredentialUserContext>,
     endpoints: Arc<crate::rest_protocol::endpoints::RestEndpoints>,
     runtime: crate::resources::IcebergCatalogRuntime,
@@ -503,11 +504,13 @@ pub(crate) struct IcebergRestLoadTableVendedS3LeaseRefresher {
 }
 
 impl IcebergRestLoadTableVendedS3LeaseRefresher {
-    pub(crate) fn with_user(
+    pub(crate) fn with_reader(
         mut self,
         user: Option<novarocks_connector_api::connector::CredentialUserContext>,
+        credentials: Option<novarocks_connector_types::CatalogCredentials>,
     ) -> Self {
         self.user = user;
+        self.credentials = credentials;
         self
     }
     pub(crate) fn new(
@@ -519,6 +522,7 @@ impl IcebergRestLoadTableVendedS3LeaseRefresher {
     ) -> Self {
         Self {
             user: None,
+            credentials: None,
             endpoints,
             runtime,
             table,
@@ -534,6 +538,7 @@ impl ConnectorVendedS3CredentialLeaseRefresher for IcebergRestLoadTableVendedS3L
         policy: VendedS3CredentialRefreshCallPolicy,
     ) -> Result<VendedS3CredentialLeaseRefresh, ConnectorError> {
         let user = self.user.clone();
+        let credentials = self.credentials.clone();
         let endpoints = Arc::clone(&self.endpoints);
         let table = self.table.clone();
         let (observed_uuid, delegation) = run_vended_renewal_with_policy(
@@ -544,7 +549,8 @@ impl ConnectorVendedS3CredentialLeaseRefresher for IcebergRestLoadTableVendedS3L
                 let endpoints = Arc::clone(&endpoints);
                 let table = table.clone();
                 let context = crate::rest_protocol::http::RequestContext::for_read()
-                    .for_table_credentials(user.clone());
+                    .for_table_credentials(user.clone())
+                    .with_catalog_credentials(credentials.clone());
                 async move { endpoints.load_table_credentials_in(&table, &context).await }
             },
         )?;
@@ -561,7 +567,8 @@ impl ConnectorVendedS3CredentialLeaseRefresher for IcebergRestLoadTableVendedS3L
             let endpoints = Arc::clone(&self.endpoints);
             let table = self.table.clone();
             let context = crate::rest_protocol::http::RequestContext::from_connector(&request)
-                .for_table_credentials(self.user.clone());
+                .for_table_credentials(self.user.clone())
+                .with_catalog_credentials(self.credentials.clone());
             let observed = run_vended_renewal_with_policy_async(
                 policy,
                 "Iceberg REST load-table credential refresh",

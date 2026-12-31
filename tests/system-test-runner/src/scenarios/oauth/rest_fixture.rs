@@ -49,6 +49,7 @@ type Fingerprint = [u8; 32];
 #[derive(Clone)]
 pub(in crate::scenarios) struct RestOptions {
     pub user: bool,
+    pub anonymous: bool,
     pub vended: bool,
     pub dual: bool,
     pub jwt_parent: bool,
@@ -62,6 +63,7 @@ impl Default for RestOptions {
     fn default() -> Self {
         Self {
             user: true,
+            anonymous: false,
             vended: false,
             dual: false,
             jwt_parent: false,
@@ -149,6 +151,7 @@ struct State {
     // Only fingerprints of issued grants and pending synthetic challenges
     // are needed to recognize a subsequent request.
     issued: BTreeMap<Fingerprint, Identity>,
+    explicit: BTreeMap<Fingerprint, (&'static str, &'static str)>,
     bootstrapped: BTreeSet<usize>,
     challenges: BTreeMap<Fingerprint, (Fingerprint, Identity)>,
     selected: BTreeMap<(usize, Option<String>, Object), usize>,
@@ -249,6 +252,25 @@ impl RestFixture {
 
     pub(super) fn events(&self) -> Vec<Event> {
         self.state().events.clone()
+    }
+
+    pub(super) fn register_explicit(&self, kind: &'static str, input: &str, label: &'static str) {
+        let mut state = self.state();
+        if kind == "token" {
+            state.issued.insert(
+                fingerprint(input),
+                Identity {
+                    role: 0,
+                    user: Some(label.into()),
+                    object: None,
+                    phase: "explicit",
+                    expires: None,
+                    generation: 0,
+                },
+            );
+        } else {
+            state.explicit.insert(fingerprint(input), (kind, label));
+        }
     }
 
     pub(super) fn deny_access(&self, user: &str, object: &str, deny: bool) {
@@ -444,7 +466,48 @@ impl Authority {
         event.resource = source("resource");
         let caller = bearer(headers).map(fingerprint);
         let parent = caller.and_then(|id| state.issued.get(&id)).cloned();
-        match field("grant_type")? {
+        // Attribute a synthetic client or typed subject only after checking
+        // both the submitted material and the actual authenticating parent.
+        let grant = field("grant_type")?;
+        let candidate = match grant {
+            "client_credentials" => Some((
+                "credential",
+                fingerprint(&format!(
+                    "{}:{}",
+                    field("client_id")?,
+                    field("client_secret")?
+                )),
+            )),
+            EXCHANGE => Some((
+                field("subject_token_type")?,
+                fingerprint(field("subject_token")?),
+            )),
+            _ => None,
+        };
+        if let Some((kind, key)) = candidate
+            && let Some(&(expected, label)) = state.explicit.get(&key)
+        {
+            let mut actor = parent?;
+            if !self.options.user
+                || kind != expected
+                || actor.phase != "parent"
+                || actor.role != 0
+                || !actor.active()
+                || actor.object.is_some()
+                || actor.user.is_some()
+                || (grant == EXCHANGE
+                    && (Some(fingerprint(field("actor_token")?)) != caller
+                        || field("actor_token_type")? != ACCESS))
+            {
+                return None;
+            }
+            actor.user = Some(label.to_owned());
+            actor.phase = "explicit";
+            event.operation = "explicit_grant";
+            actor.describe(event);
+            return Some(actor);
+        }
+        match grant {
             "client_credentials" => {
                 event.operation = "client_credentials";
                 let pair = format!("{}:{}", field("client_id")?, field("client_secret")?);
@@ -792,13 +855,31 @@ impl RestCatalogPolicy for Authority {
             return self.token_response(&mut state, event, headers, body);
         }
 
-        let principal = bearer(headers).map(fingerprint).and_then(|key| {
-            state
-                .issued
-                .get(&key)
-                .cloned()
-                .map(|identity| (key, identity))
-        });
+        let principal = if self.options.anonymous {
+            if headers.contains_key(AUTHORIZATION) {
+                None
+            } else {
+                Some((
+                    fingerprint("anonymous"),
+                    Identity {
+                        role: 0,
+                        user: None,
+                        object: None,
+                        phase: "anonymous",
+                        expires: None,
+                        generation: 0,
+                    },
+                ))
+            }
+        } else {
+            bearer(headers).map(fingerprint).and_then(|key| {
+                state
+                    .issued
+                    .get(&key)
+                    .cloned()
+                    .map(|identity| (key, identity))
+            })
+        };
         if let Some(storage) = &self.storage
             && (uri.path().starts_with(storage::PATH) || uri.path() == storage::TARGET)
         {

@@ -98,7 +98,14 @@ EOF
 cd /usr/lib/trino
 exec bin/launcher run --etc-dir /tmp/rest-484
 """
-    docker("run", "--name", name, "--pull=never", "--network", "host", "-d",
+    rules = root / "rules.json"
+    mounts = []
+    if rules.exists():
+        mounts = ["--mount", f"type=bind,src={rules},dst=/rules.json,readonly"]
+        entry = entry.replace("cd /usr/lib/trino", """
+printf 'access-control.name=file\\nsecurity.config-file=/rules.json\\n' > access-control.properties
+cd /usr/lib/trino""")
+    docker("run", *mounts, "--name", name, "--pull=never", "--network", "host", "-d",
            "--mount", f"type=bind,src={catalogs},dst=/inputs,readonly",
            "--entrypoint", "/bin/bash", image, "-ec", entry)
     for _ in range(120):
@@ -125,7 +132,7 @@ def stop():
         record.unlink()
 
 
-def sql(user, query, *, stock=False, denied=False, catalog=None):
+def sql(user, query, *, stock=False, denied=False, catalog=None, extra=None, markers=()):
     port = json.loads(record.read_text())["port"] if stock else nova
     headers = {"X-Trino-User": user, "X-Trino-Source": "rest-session-check"}
     if catalog:
@@ -141,10 +148,16 @@ def sql(user, query, *, stock=False, denied=False, catalog=None):
             tls = ssl.create_default_context(cafile=str(root / "ca.pem"))
             conn = http.client.HTTPSConnection("127.0.0.1", port, context=tls, timeout=40)
         try:
-            conn.request(method, path, body, headers)
+            sent = headers.copy()
+            if method == "POST" and extra is not None:
+                sent["X-Trino-Extra-Credential"] = extra
+            conn.request(method, path, body, sent)
             res = conn.getresponse()
             check(res.status == 200, "statement transport")
-            page = json.loads(res.read())
+            data = res.read()
+            for marker in markers:
+                check(marker.encode() not in data and marker not in str(res.headers), "private result")
+            page = json.loads(data)
         finally:
             conn.close()
         if page.get("error"):
@@ -278,7 +291,10 @@ def files():
                   stock=True) == expected, "484 file provider")
 
 
-if phase.startswith("files-"):
+if phase.startswith("explicit-"):
+    from explicit_catalog_credentials import probe
+    probe(root, phase.removeprefix("explicit-"), nova, sql, token, check)
+elif phase.startswith("files-"):
     files()
 elif phase in ("configure", "start", "stop", "seed"):
     globals()[phase]()

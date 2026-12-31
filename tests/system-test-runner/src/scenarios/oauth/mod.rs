@@ -16,6 +16,7 @@
 // under the License.
 
 //! Explicit OAuth interoperability scenarios.
+mod explicit_catalog_credentials;
 pub(super) mod rest_fixture;
 mod rest_user_sessions;
 mod table_storage;
@@ -32,6 +33,7 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(rest_user_sessions::RestUserSessions::<false>::default()),
         Box::new(rest_user_sessions::RestUserSessions::<true>::default()),
+        Box::new(rest_user_sessions::RestUserSessions::<false, true>::default()),
         Box::new(access_tokens::AccessTokens::default()),
         Box::new(external_authentication::ExternalAuthentication::default()),
         Box::new(refresh::Refresh::default()),

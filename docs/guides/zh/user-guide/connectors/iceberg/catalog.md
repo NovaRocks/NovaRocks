@@ -124,6 +124,25 @@ FE 根据当前查询、来源和连接器用户向授权服务申请令牌。�
 
 `iceberg.rest-catalog.oauth2.token-refresh-enabled` 与 `iceberg.rest-catalog.oauth2.token-exchange-enabled` 均默认 `true`。关闭后者会禁用续期时的交换，首次用户委派仍需成功。表和视图响应可以提供仅限当前操作的授权。读取旧视图定义时取权失败会停止替换。**创建成功后也可能收到 SQL 错误。** 如果空表或视图已经创建，随后授权失败，请先检查目录中的对象，避免重复提交。
 
+### 向 REST 目录提供额外凭据
+
+在 HTTPS 的首次语句 POST 中设置 `X-Trino-Extra-Credential`。例如，`token=<已编码的目录令牌>` 让目录按该令牌授权。多个字段用逗号分隔，只对值作 UTF-8 表单编码，原值的加号和等号分别写成 `%2B` 和 `%3D`。键区分大小写，同名取最后一个值，`internal$` 为保留前缀。非空项通过明文 HTTP 提交会收到 400。不要记录请求头或把真实凭据写入命令历史。
+
+CLI 的 `--extra-credential` 使用 `credential=<客户端ID>:<密钥>`，JDBC 的 `extraCredentials` 使用 `credential:<客户端ID>:<密钥>`。也可以只提供密钥。ID 与密钥按首个冒号分开，分别去除首尾空白。客户端属性用分号分组，键和值须非空且只含非空格的可打印 ASCII 字符。类型键含冒号，请用原生 HTTP 发送。
+
+使用 `USER` 和 `OAUTH2` 时按下表选择第一项。收到拒绝或无法续期时，请更新原凭据。目录不会改用下一项。
+
+| 键 | 接收方 |
+|---|---|
+| `token` | 目录直接使用 Bearer 令牌 |
+| `credential` | 令牌端点使用客户端凭据。首次申请继承目录父会话的认证头、scope 和已配置的 audience、resource |
+| `urn:ietf:params:oauth:token-type:id_token`、`urn:ietf:params:oauth:token-type:access_token` | 令牌端点按此顺序选一个作为交换主体 |
+| 未提供上述项 | 使用目录为当前读者生成的用户声明 |
+
+请勿传入 `urn:ietf:params:oauth:token-type:jwt`。它与 USER 自动生成的声明重名，即使另有 `token` 或使用 `security=NONE` 也会冲突。`session=NONE` 忽略上述输入。定义者视图读取基表时不继承调用者的输入，即使两人同名。
+
+**同一句访问的多个目录可能使用同一个键。** 默认目录不限制接收方，MySQL 也可能按同名配置读取登录字段。接收范围不同的作业请拆开连接和查询。若 Worker 必须用客户端目录凭据重新加载表才能取得文件授权，该访问不受支持。请配置各角色可独立使用的存储授权。
+
 ### Iceberg REST 和独立凭据服务
 
 在 FE 和参与查询的 BE 上分别配置 `catalog/lake.properties`。本例沿用[入门配置的 `secrets.toml`](../../getting-started/README.md#2-创建两个角色目录)，各进程从环境变量读取 bearer token，再向 REST 服务申请 S3 临时凭据。示例关闭了令牌刷新和交换，长期运行时请按服务端要求配置续期。

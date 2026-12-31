@@ -695,6 +695,15 @@ impl RestEndpoints {
                     self.runtime.clone(),
                 ))
             }
+            (
+                RestSendStage::Status {
+                    code: code @ (401 | 403 | 419),
+                    ..
+                },
+                _,
+            ) if operation.is_none() && self.owner.uses_explicit_grant(context) => {
+                Err(TableLoadError::Target(explicit_denial(OPERATION, code)))
+            }
             (stage, _) => Err(table_request_failure(stage)),
         }
     }
@@ -1136,6 +1145,13 @@ impl RestEndpoints {
             .await?;
         match (stage, body) {
             (RestSendStage::Status { code, .. }, Some(body)) => Ok(Answer::Success { code, body }),
+            (
+                RestSendStage::Status {
+                    code: code @ (401 | 403 | 419),
+                    ..
+                },
+                None,
+            ) if self.owner.uses_explicit_grant(context) => Err(explicit_denial(operation, code)),
             (RestSendStage::Status { code, .. }, None) => Ok(Answer::Status(code)),
             (RestSendStage::NotWritten(cause), _) => Err(unavailable(format!(
                 "Iceberg REST {operation} failed before the request was written ({cause:?})"
@@ -1461,6 +1477,14 @@ async fn scan_body<S: ViewSink>(
 enum InventoryRelation {
     Table,
     View,
+}
+
+fn explicit_denial(operation: &'static str, code: u16) -> ConnectorError {
+    ConnectorError::new(
+        ConnectorErrorKind::PermissionDenied,
+        format!("Iceberg REST {operation} was denied with HTTP {code}. Check permissions or update the supplied catalog credentials"),
+    )
+    .with_public_failure_detail()
 }
 
 fn status_error(operation: &'static str, code: u16) -> ConnectorError {

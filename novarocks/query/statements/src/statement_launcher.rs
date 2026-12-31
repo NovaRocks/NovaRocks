@@ -57,7 +57,7 @@ pub trait AttemptRuntime: Send + Sync + 'static {
 }
 
 pub struct AttemptLaunch<B> {
-    pub query_credentials: novarocks_connector_types::QueryCredentials,
+    pub(crate) query_credentials: crate::session::StatementCredentials,
     pub template: PreparedDistributedAttemptTemplate,
     pub identity: novarocks_connector_types::OperationIdentity,
     pub logical_binding: B,
