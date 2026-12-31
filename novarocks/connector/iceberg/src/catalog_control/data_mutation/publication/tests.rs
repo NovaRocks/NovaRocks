@@ -205,7 +205,7 @@ fn exercise_truncate(behavior: Behavior) {
         checked: checked.clone(),
         behavior,
     }));
-    let intent = freeze_intent(private, &operation, &marker).unwrap();
+    let intent = freeze_intent(table.identifier().clone(), private, &operation, &marker).unwrap();
     assert!(matches!(intent.protocol(), CommitProtocol::Truncate));
     assert_eq!(intent.start(), None);
     assert!(intent.dependencies().is_empty());
