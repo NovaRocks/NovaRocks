@@ -34,7 +34,7 @@ catalogs = ["ice_rest"]
 catalogs = ["ice_rest"]
 
 [case_conditions.function_call_visibility]
-default_catalog = "default_catalog"
+catalogs = ["ice_rest"]
 
 [case_conditions.function_cast]
 catalogs = ["ice_rest"]

@@ -348,8 +348,6 @@ fn legacy_json_text_bindings_keep_their_original_overloads_and_unavailable_imple
         ("get_json_double", 2),
         ("get_json_string", 2),
         ("get_json_object", 2),
-        ("json_query", 2),
-        ("json_exists", 2),
         ("json_length", 2),
         ("json_keys", 1),
     ] {
@@ -412,7 +410,7 @@ fn legacy_json_text_bindings_keep_their_original_overloads_and_unavailable_imple
     ];
     assert!(matches!(
         catalog.resolve_bound_user(
-            "json_query",
+            "get_json_string",
             FunctionKind::Scalar,
             request(&invalid_document),
             control,
@@ -424,10 +422,29 @@ fn legacy_json_text_bindings_keep_their_original_overloads_and_unavailable_imple
 #[test]
 fn json_producer_domains_follow_exact_registered_owners() {
     let catalog = builtin_engine_function_catalog();
+    let arguments = [value(json()), value(physical(DataType::Utf8))];
+    for name in ["json_exists", "json_query"] {
+        // SQL reaches these only as syntax, never by calling the name.
+        assert!(matches!(
+            catalog.resolve_bound_user(
+                name,
+                FunctionKind::Scalar,
+                request(&arguments),
+                novarocks_functions::binding_test_control()
+            ),
+            Err(FunctionBindingError::HiddenFunction)
+        ));
+    }
     {
         let name = "json_query";
-        let arguments = [value(json()), value(physical(DataType::Utf8))];
-        let binding = resolve(name, FunctionKind::Scalar, &arguments);
+        let binding = catalog
+            .resolve_bound_trusted(
+                name,
+                FunctionKind::Scalar,
+                request(&arguments),
+                novarocks_functions::binding_test_control(),
+            )
+            .unwrap();
         assert_eq!(
             output(&binding).logical_type(),
             ValueLogicalType::Json,

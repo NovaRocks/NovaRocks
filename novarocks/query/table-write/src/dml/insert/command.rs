@@ -16,7 +16,8 @@
 // under the License.
 
 use crate::execution::insert::InsertTargetName;
-use novarocks_sql_parser::{ast, printer};
+use novarocks_sql::function_name::lookup_name;
+use novarocks_sql_parser::ast;
 
 /// Coordinator command retaining the parser's complete source and numeric text.
 #[derive(Clone, Debug, PartialEq)]
@@ -67,10 +68,8 @@ pub fn is_literal_expr(expr: &ast::Expr) -> bool {
         ast::Expr::FunctionCall(function) => {
             plain_function(function)
                 && matches!(
-                    printer::print_object_name(&function.name)
-                        .to_ascii_lowercase()
-                        .as_str(),
-                    "array" | "map" | "row" | "json_parse"
+                    lookup_name(&function.name).as_deref(),
+                    Some("map" | "json_parse")
                 )
                 && function
                     .arguments
@@ -198,15 +197,13 @@ fn admission_literal_shape(expr: &ast::Expr) -> Option<LiteralShape> {
             .all(|field| admission_literal_shape(&field.expression).is_some())
             .then_some(Other),
         ast::Expr::FunctionCall(function) if plain_function(function) => {
-            let name = printer::print_object_name(&function.name).to_ascii_lowercase();
+            let name = lookup_name(&function.name)?;
             if name == "json_parse" {
                 return (function.arguments.len() == 1
                     && admission_literal_shape(&function.arguments[0].value) == Some(String))
                 .then_some(String);
             }
-            if !matches!(name.as_str(), "array" | "row" | "map")
-                || (name == "map" && !function.arguments.len().is_multiple_of(2))
-            {
+            if name != "map" || !function.arguments.len().is_multiple_of(2) {
                 return None;
             }
             function
@@ -332,6 +329,24 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    #[test]
+    fn a_quoted_or_qualified_function_keeps_its_literal_class() {
+        for (name, literal) in [
+            ("json_parse", true),
+            ("\"JSON_PARSE\"", true),
+            ("system.builtin.json_parse", true),
+            ("nope.builtin.json_parse", false),
+            ("\"abs\"", false),
+        ] {
+            let command = convert(&format!("INSERT INTO t VALUES ({name}('1'))")).unwrap();
+            let ast::SetExpr::Values(values) = command.source.body.as_ref() else {
+                panic!("VALUES");
+            };
+            let cells = ast::ValuesRowCells::new(&values.rows[0]);
+            assert_eq!(is_literal_expr(cells.get(0).unwrap()), literal, "{name}");
+        }
     }
 
     #[test]

@@ -679,12 +679,7 @@ fn first_subquery(expression: &ast::Expr) -> Option<Span> {
 
 fn first_grouping_operation(expression: &ast::Expr) -> Option<Span> {
     find(expression, |expr| {
-        stop_at(match expr {
-            ast::Expr::GroupingOperation(_) => true,
-            ast::Expr::FunctionCall(call) => matches!(call.name.parts.as_slice(),
-                [name] if name.value.eq_ignore_ascii_case("grouping")),
-            _ => false,
-        })
+        stop_at(matches!(expr, ast::Expr::GroupingOperation(_)))
     })
 }
 

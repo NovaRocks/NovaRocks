@@ -34,6 +34,7 @@ pub(crate) fn view_value_type(
 pub(crate) mod constant_expression;
 
 mod auto_grouping;
+pub mod function_name;
 pub(crate) mod functions;
 mod grouping_sets;
 mod helpers;
@@ -815,76 +816,11 @@ struct GroupingAnalysis {
 
 #[derive(Clone)]
 struct GroupingCall {
-    syntax: GroupingSyntax,
+    syntax: ast::GroupingOperation,
     name: String,
     columns: Vec<String>,
     typed_arguments: Vec<TypedExpr>,
     column_id: Option<ColumnId>,
-}
-
-#[derive(Clone)]
-enum GroupingSyntax {
-    Call(ast::AstBox<ast::FunctionCall>),
-    Operation(ast::GroupingOperation),
-}
-#[derive(Clone, Copy)]
-pub(super) enum GroupingSyntaxRef<'a> {
-    Call(&'a ast::FunctionCall),
-    Operation(&'a ast::GroupingOperation),
-}
-impl<'a> GroupingSyntaxRef<'a> {
-    fn len(self) -> usize {
-        match self {
-            Self::Call(call) => call.arguments.len(),
-            Self::Operation(node) => node.grouping_columns.len(),
-        }
-    }
-    fn span(self) -> novarocks_sql_parser::Span {
-        match self {
-            Self::Call(call) => call.span,
-            Self::Operation(node) => node.span,
-        }
-    }
-    fn arguments(self) -> Vec<&'a ast::Expr> {
-        match self {
-            Self::Call(call) => call.arguments.iter().map(|arg| &arg.value).collect(),
-            Self::Operation(node) => node.grouping_columns.iter().collect(),
-        }
-    }
-    fn grouping(self) -> bool {
-        match self {
-            Self::Call(call) => call.name.parts[0].value.eq_ignore_ascii_case("grouping"),
-            Self::Operation(_) => true,
-        }
-    }
-    fn owned(self) -> GroupingSyntax {
-        match self {
-            Self::Call(call) => GroupingSyntax::Call(ast::AstBox::new(call.clone())),
-            Self::Operation(node) => GroupingSyntax::Operation(node.clone()),
-        }
-    }
-}
-impl GroupingSyntax {
-    fn as_ref(&self) -> GroupingSyntaxRef<'_> {
-        match self {
-            Self::Call(call) => GroupingSyntaxRef::Call(call),
-            Self::Operation(node) => GroupingSyntaxRef::Operation(node),
-        }
-    }
-    fn matches(&self, input: GroupingSyntaxRef<'_>) -> bool {
-        match (self, input) {
-            (Self::Call(a), GroupingSyntaxRef::Call(b)) => a.as_ref() == b,
-            (Self::Operation(a), GroupingSyntaxRef::Operation(b)) => a == b,
-            _ => false,
-        }
-    }
-    fn matches_expression(&self, expr: &ast::Expr) -> bool {
-        match expr {
-            ast::Expr::FunctionCall(call) => self.matches(GroupingSyntaxRef::Call(call)),
-            ast::Expr::GroupingOperation(node) => self.matches(GroupingSyntaxRef::Operation(node)),
-            _ => false,
-        }
-    }
 }
 
 /// Whether the rows of one query layer reach the reader of the statement in
@@ -1059,52 +995,43 @@ impl<'a> AnalyzerContext<'a> {
         result
     }
 
-    fn analyze_grouping_function(
+    fn analyze_grouping_operation(
         &self,
-        function: &ast::FunctionCall,
-        scope: &AnalyzerScope,
-    ) -> Result<TypedExpr, AnalyzeError> {
-        self.analyze_grouping_input(GroupingSyntaxRef::Call(function), scope)
-    }
-    fn analyze_grouping_input(
-        &self,
-        input: GroupingSyntaxRef<'_>,
+        operation: &ast::GroupingOperation,
         scope: &AnalyzerScope,
     ) -> Result<TypedExpr, AnalyzeError> {
         use crate::analysis::LiteralValue;
         use novarocks_scalar_types::FunctionValueType;
-        let grouping = input.grouping();
-        let count = input.len();
+        let count = operation.grouping_columns.len();
         // Count occurrences, including duplicate arguments, before analyzing
         // an argument. This is Trino's GROUPING width/arity decision point.
-        if grouping && count > 63 {
+        if count > 63 {
             return Err(AnalyzeError::too_many_arguments(
                 "GROUPING supports at most 63 arguments",
-                input.span(),
+                operation.span,
             ));
         }
         if count == 0 {
             return Err(AnalyzeError::invalid_argument(
                 "GROUPING requires at least one argument",
-                input.span(),
+                operation.span,
             ));
         }
         let state = self.grouping_scope.borrow().clone().ok_or_else(|| {
-            AnalyzeError::invalid_argument("GROUPING requires a GROUP BY clause", input.span())
+            AnalyzeError::invalid_argument("GROUPING requires a GROUP BY clause", operation.span)
         })?;
         if !state.enabled.get() || (state.keys.is_empty() && !state.auto) {
             return Err(AnalyzeError::invalid_argument(
                 "GROUPING arguments must be grouping columns",
-                input.span(),
+                operation.span,
             ));
         }
-        let arguments = input.arguments();
         let mut typed_arguments = Vec::with_capacity(count);
-        for argument in &arguments {
+        for argument in &operation.grouping_columns {
             self.check_control()?;
             typed_arguments.push(self.analyze_expr(argument, scope)?);
         }
-        let public_type = if grouping && count <= 31 {
+        let public_type = if count <= 31 {
             DataType::Int32
         } else {
             DataType::Int64
@@ -1115,7 +1042,7 @@ impl<'a> AnalyzerContext<'a> {
             .calls
             .borrow()
             .iter()
-            .find(|call| call.syntax.matches(input))
+            .find(|call| call.syntax == *operation)
             .cloned();
         let call = if let Some(call) = existing {
             call
@@ -1131,7 +1058,7 @@ impl<'a> AnalyzerContext<'a> {
                 )
             });
             let call = GroupingCall {
-                syntax: input.owned(),
+                syntax: operation.clone(),
                 name,
                 columns: Vec::new(),
                 typed_arguments,
@@ -1163,7 +1090,7 @@ impl<'a> AnalyzerContext<'a> {
             mask,
             FunctionValueType::new(public_type, false),
             novarocks_scalar_types::TrinoCastMode::Explicit,
-            input.span(),
+            operation.span,
         )
     }
 
@@ -1188,7 +1115,7 @@ impl<'a> AnalyzerContext<'a> {
             for (argument, syntax) in call
                 .typed_arguments
                 .iter()
-                .zip(call.syntax.as_ref().arguments())
+                .zip(&call.syntax.grouping_columns)
             {
                 let mut matched = None;
                 for (index, key) in keys.iter().enumerate() {
@@ -2751,9 +2678,6 @@ fn contains_subquery_placeholder(expr: &TypedExpr) -> bool {
 
 fn is_grouping_call(expression: &ast::Expr) -> bool {
     matches!(expression, ast::Expr::GroupingOperation(_))
-        || matches!(expression, ast::Expr::FunctionCall(function)
-        if function.name.parts.len() == 1
-        && function.name.parts[0].value.eq_ignore_ascii_case("grouping"))
 }
 
 /// Comparing two typed expressions can only fail for the statement's own reasons.
@@ -2790,10 +2714,11 @@ impl ast::Fold for GroupingDisplayFolder<'_> {
         query
     }
     fn fold_expr(&mut self, expression: ast::Expr) -> ast::Expr {
-        if let Some(index) = self
-            .calls
-            .iter()
-            .position(|call| call.syntax.matches_expression(&expression))
+        if let ast::Expr::GroupingOperation(operation) = &expression
+            && let Some(index) = self
+                .calls
+                .iter()
+                .position(|call| call.syntax == **operation)
         {
             return ast::Expr::Literal(ast::Literal {
                 kind: ast::LiteralKind::Long {

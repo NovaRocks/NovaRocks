@@ -114,43 +114,20 @@ fn projection_values_real_envelopes_and_direct_capability_boundaries() {
 }
 
 #[test]
-fn dedicated_grouping_reuses_original_repeat_and_public_type_author() {
+fn grouping_operation_reads_its_mask_from_the_grouping_sets() {
     let query =
         parse_query("SELECT grouping(k), count(*) FROM (VALUES (1),(2)) t(k) GROUP BY ROLLUP(k)")
             .unwrap();
-    let mut legacy = query.clone();
-    let ast::SetExpr::Select(select) = legacy.body.as_mut() else {
-        panic!("select")
-    };
-    let ast::SelectItem::SingleColumn(column) = &mut select.projection[0] else {
-        panic!("column")
-    };
-    let ast::Expr::GroupingOperation(node) = &column.expression else {
-        panic!("dedicated grouping")
-    };
-    let name = novarocks_sql_parser::build::object_name(vec![novarocks_sql_parser::build::ident(
-        "grouping", false,
-    )])
-    .unwrap();
-    column.expression = novarocks_sql_parser::build::function(name, node.grouping_columns.to_vec());
-    let (original, _, _) =
-        super::analyze(sql_catalog![Aggregate], &legacy, &TestCatalog, "default").unwrap();
     let (actual, _, _) =
         super::analyze(sql_catalog![Aggregate], &query, &TestCatalog, "default").unwrap();
-    let QueryBody::Select(expected) = original.body else {
-        panic!("select")
-    };
     let QueryBody::Select(actual) = actual.body else {
         panic!("select")
     };
     assert_eq!(
-        actual.projection[0].expr.value_type,
-        expected.projection[0].expr.value_type
+        actual.projection[0].expr.value_type.data_type(),
+        &DataType::Int32
     );
     let actual = actual.repeat.unwrap();
-    let expected = expected.repeat.unwrap();
-    assert_eq!(actual.grouping_fn_args, expected.grouping_fn_args);
-    assert_eq!(actual.grouping_fn_arg_ids, expected.grouping_fn_arg_ids);
     assert_eq!(actual.all_rollup_columns, vec!["k"]);
     assert_eq!(
         actual.repeat_column_ref_list,
@@ -159,14 +136,6 @@ fn dedicated_grouping_reuses_original_repeat_and_public_type_author() {
     // The ordinal of the grouping set follows the authored call.
     assert_eq!(actual.grouping_fn_args.len(), 2);
     assert_eq!(actual.grouping_fn_args[0].1, vec!["k"]);
-    assert_eq!(actual.grouping_fn_ids, expected.grouping_fn_ids);
-    assert_eq!(
-        actual.repeat_column_ref_list,
-        expected.repeat_column_ref_list
-    );
-    assert_eq!(actual.repeat_column_ref_ids, expected.repeat_column_ref_ids);
-    assert_eq!(actual.all_rollup_columns, expected.all_rollup_columns);
-    assert_eq!(actual.all_rollup_column_ids, expected.all_rollup_column_ids);
 }
 
 #[test]

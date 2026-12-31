@@ -29,6 +29,7 @@ use novarocks_sql_parser::printer::print_object_name;
 use crate::analysis::*;
 use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
 
+use super::function_name::lookup_name;
 use super::functions::*;
 use super::helpers::expr_display_name;
 use super::scope::AnalyzerScope;
@@ -216,6 +217,14 @@ struct FunctionMetadata<'a> {
     null_treatment: Option<ast::NullTreatment>,
 }
 impl FunctionMetadata<'_> {
+    /// `lookup` stands in for syntax that has no written function name.
+    fn unknown_function(&self, lookup: &str) -> AnalyzeError {
+        let name = self
+            .original
+            .map_or_else(|| lookup.to_owned(), |call| print_object_name(&call.name));
+        AnalyzeError::unknown_function(format!("Unknown function: {name}"), self.span)
+    }
+
     fn is_plain_call(&self) -> bool {
         self.original.is_some_and(|call| call.filter.is_none())
             && !self.distinct
@@ -313,7 +322,7 @@ impl<'a> super::AnalyzerContext<'a> {
             .materialized_values
             .and_then(|source| source.constant_at(expr))
         {
-            Some(_) if matches!(expr, ast::Expr::FunctionCall(call) if self.function_catalog.session_scalar(&print_object_name(&call.name)).is_some()) =>
+            Some(_) if matches!(expr, ast::Expr::FunctionCall(call) if lookup_name(&call.name).is_some_and(|name| self.function_catalog.session_scalar(&name).is_some())) =>
             {
                 // A materialized scalar must never replace the current caller.
                 self.analyze_expr_impl(expr, scope)?
@@ -436,9 +445,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 })
             }
 
-            ast::Expr::GroupingOperation(node) => {
-                self.analyze_grouping_input(super::GroupingSyntaxRef::Operation(node), scope)
-            }
+            ast::Expr::GroupingOperation(node) => self.analyze_grouping_operation(node, scope),
             ast::Expr::IntervalValueExpression(node) => {
                 let left = self.analyze_expr(&node.left, scope)?;
                 let right = self.analyze_expr(&node.right, scope)?;
@@ -1961,7 +1968,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 window: None,
                 null_treatment: None,
             },
-            name.to_owned(),
+            Some(name.to_owned()),
             &arguments,
             scope,
         )
@@ -2107,16 +2114,13 @@ impl<'a> super::AnalyzerContext<'a> {
         if let Some(reason) = unsupported_call_facts(func) {
             return Err(AnalyzeError::unsupported_expression(reason, func.span));
         }
-        let original_name = match func.name.parts.as_slice() {
-            [name] if name.value.eq_ignore_ascii_case("normalize") => "normalize".to_owned(),
-            _ => print_object_name(&func.name).to_ascii_lowercase(),
-        };
+        let name = lookup_name(&func.name);
         if scope.inside_lambda()
             && (func.window.is_some()
-                || original_name == "grouping"
-                || self.function_catalog.contains_window(&original_name)
-                || is_aggregate_function(self.function_catalog, &original_name)
-                || analyzer_aggregate_alias(&original_name).is_some())
+                || self.is_aggregate_name(&func.name)
+                || name
+                    .as_deref()
+                    .is_some_and(|name| self.function_catalog.contains_window(name)))
         {
             return Err(AnalyzeError::at(
                 AnalyzeErrorKind::ExpressionNotScalar,
@@ -2131,8 +2135,6 @@ impl<'a> super::AnalyzerContext<'a> {
                 .access
                 .iceberg_bucket(catalog, func.span);
             self.analyze_iceberg_bucket(func, original_arguments, scope)?
-        } else if original_name == "grouping" {
-            self.analyze_grouping_function(func, scope)?
         } else {
             self.analyze_function_from_metadata(
                 FunctionMetadata {
@@ -2143,7 +2145,7 @@ impl<'a> super::AnalyzerContext<'a> {
                     window: func.window.as_ref(),
                     null_treatment: func.null_treatment,
                 },
-                original_name,
+                name,
                 original_arguments,
                 scope,
             )?
@@ -2164,11 +2166,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 }
             }
         }
-        // GROUPING is an operation over the grouping sets, not a routine.
-        if !matches!(func.name.parts.as_slice(), [name] if name.value.eq_ignore_ascii_case("grouping"))
-        {
-            self.factory.borrow_mut().access.function_reference(func);
-        }
+        self.factory.borrow_mut().access.function_reference(func);
         Ok(call)
     }
 
@@ -2251,9 +2249,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 let non_scalar = match expression {
                     ast::Expr::GroupingOperation(_) | ast::Expr::WindowOperation(_) => true,
                     ast::Expr::FunctionCall(call) => {
-                        call.window.is_some()
-                            || self.analyzer.is_aggregate_call(call)
-                            || print_object_name(&call.name).eq_ignore_ascii_case("grouping")
+                        call.window.is_some() || self.analyzer.is_aggregate_call(call)
                     }
                     _ => false,
                 };
@@ -2315,15 +2311,13 @@ impl<'a> super::AnalyzerContext<'a> {
     fn analyze_function_from_metadata(
         &self,
         func: FunctionMetadata<'_>,
-        original_name: String,
+        lookup: Option<String>,
         original_arguments: &[&ast::Expr],
         scope: &AnalyzerScope,
     ) -> Result<TypedExpr, AnalyzeError> {
-        if matches!(original_name.as_str(), "row" | "\"row\"") {
-            return Err(AnalyzeError::unknown_function(
-                format!("Unknown function: {original_name}"),
-                func.span,
-            ));
+        // The catalogue keeps the constructor of the ROW syntax under this name.
+        if lookup.as_deref() == Some("row") {
+            return Err(func.unknown_function("row"));
         }
         // Window diagnostics take precedence over argument and overload errors.
         let analyzed_window = match func.window {
@@ -2338,9 +2332,23 @@ impl<'a> super::AnalyzerContext<'a> {
             )),
             None => None,
         };
-        let name = analyzer_aggregate_alias(&original_name)
+        let Some(lookup) = lookup else {
+            // Design: ADR-0348 (docs/adr/ADR-0348-analyze-ordinary-arguments-before-reporting-unknown-functions.md)
+            for argument in original_arguments {
+                let ordinary = match argument {
+                    ast::Expr::Lambda(_) => false,
+                    ast::Expr::Identifier(ident) => ident.value != "*",
+                    _ => true,
+                };
+                if ordinary {
+                    self.analyze_expr(argument, scope)?;
+                }
+            }
+            return Err(func.unknown_function(""));
+        };
+        let name = analyzer_aggregate_alias(&lookup)
             .map(str::to_owned)
-            .unwrap_or(original_name);
+            .unwrap_or(lookup);
         if name == "map_concat" && original_arguments.len() < 2 {
             return Err(AnalyzeError::invalid_function_argument(
                 "There must be two or more concatenation arguments",
@@ -2420,10 +2428,7 @@ impl<'a> super::AnalyzerContext<'a> {
                             }
                         }
                     }
-                    return Err(AnalyzeError::unknown_function(
-                        format!("Unknown function: {name}"),
-                        func.span,
-                    ));
+                    return Err(func.unknown_function(&name));
                 }
             }
             let first = effective_arg_exprs
@@ -2744,10 +2749,7 @@ impl<'a> super::AnalyzerContext<'a> {
                                 func.span,
                             ));
                         }
-                        return Err(AnalyzeError::unknown_function(
-                            format!("Unknown function: {name}"),
-                            func.span,
-                        ));
+                        return Err(func.unknown_function(&name));
                     }
                     return Err(AnalyzeError::unsupported_expression(
                         format!("function {name} is not supported with OVER clause"),
@@ -2993,15 +2995,21 @@ impl<'a> super::AnalyzerContext<'a> {
         let bound = self
             .type_scalar_call_at_arguments(shape, args_typed, effective_arg_exprs, func.span)
             .map_err(|error| {
-                if error.kind() == AnalyzeErrorKind::UnknownFunction
-                    && self.function_catalog.name_diagnostic(&name).is_some()
-                {
-                    AnalyzeError::unsupported_expression(
+                if error.kind() != AnalyzeErrorKind::UnknownFunction {
+                    return error;
+                }
+                if self.function_catalog.name_diagnostic(&name).is_some() {
+                    return AnalyzeError::unsupported_expression(
                         format!("builtin function `{name}` has no admitted selected scalar implementation"),
                         func.span,
-                    )
-                } else {
-                    error
+                    );
+                }
+                match self
+                    .function_catalog
+                    .recognizes_scalar_name(&name, &arg_types, self.control)
+                {
+                    Ok(false) => func.unknown_function(&name),
+                    _ => error,
                 }
             })?;
         analyze_order(&name, false)?;
@@ -3193,11 +3201,11 @@ impl<'a> super::AnalyzerContext<'a> {
         distinct_columns: &[crate::column_id::ColumnId],
         ignores_order: bool,
     ) -> Result<Vec<SortItem>, AnalyzeError> {
-        let func_name = print_object_name(&func.name).to_ascii_lowercase();
-        let trino_order = matches!(func_name.trim_matches('"'), "listagg" | "array_agg");
+        let name = lookup_name(&func.name);
+        let trino_order = matches!(name.as_deref(), Some("listagg" | "array_agg"));
         let ordered_aggregate = matches!(
-            func_name.trim_matches('"'),
-            "multimap_agg" | "qdigest_agg" | "merge"
+            name.as_deref(),
+            Some("multimap_agg" | "qdigest_agg" | "merge")
         );
         // Only grouped DISTINCT requires ORDER BY expressions to occur in
         // the arguments. Windows include retained sort keys in row identity.
@@ -3788,9 +3796,10 @@ impl<'a> super::AnalyzerContext<'a> {
     }
 
     pub(super) fn is_aggregate_name(&self, name: &ast::ObjectName) -> bool {
-        let name = print_object_name(name).to_ascii_lowercase();
-        is_aggregate_function(self.function_catalog, &name)
-            || analyzer_aggregate_alias(&name).is_some()
+        lookup_name(name).is_some_and(|name| {
+            is_aggregate_function(self.function_catalog, &name)
+                || analyzer_aggregate_alias(&name).is_some()
+        })
     }
 
     /// Recursively check if an expression contains an aggregate function call.
@@ -4952,7 +4961,6 @@ pub(super) fn resolve_aggregate_function_call_with_order(
 fn analyzer_aggregate_alias(name: &str) -> Option<&'static str> {
     match name {
         "every" => Some("bool_and"),
-        "\"listagg\"" => Some("listagg"),
         _ => None,
     }
 }

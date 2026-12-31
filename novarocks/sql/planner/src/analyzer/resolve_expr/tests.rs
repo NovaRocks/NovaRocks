@@ -1208,6 +1208,97 @@ fn canonical_position_and_normalize_share_the_ordinary_catalogue_binding() {
     }
 }
 
+#[test]
+fn a_function_name_ignores_quotes_case_and_the_builtin_schema() {
+    let selected = |source: &str| {
+        let sql = format!("SELECT {source}");
+        let typed = analyze_projection_expr(sql_catalog![Aggregate, Numeric, Window], &sql)
+            .unwrap_or_else(|error| panic!("{sql}: {error}"));
+        match typed.kind {
+            ExprKind::FunctionCall { binding, .. } | ExprKind::WindowCall { binding, .. } => {
+                binding
+            }
+            ExprKind::AggregateCall { resolved, .. } => resolved,
+            other => panic!("{sql}: {other:?}"),
+        }
+    };
+    for (name, call) in [
+        ("abs", "(-1)"),
+        ("sum", "(1)"),
+        ("sum", "(DISTINCT 1) FILTER (WHERE true)"),
+        ("array_agg", "(1 ORDER BY 1)"),
+        ("count", "(*)"),
+        ("every", "(true)"),
+        ("rank", "() OVER (ORDER BY 1)"),
+        ("sum", "(1) OVER (ORDER BY 1)"),
+    ] {
+        let expected = selected(&format!("{name}{call}"));
+        let upper = name.to_ascii_uppercase();
+        for spelling in [
+            format!("\"{name}\""),
+            format!("\"{upper}\""),
+            format!("system.builtin.{name}"),
+            format!("\"System\".\"Builtin\".\"{upper}\""),
+        ] {
+            let actual = selected(&format!("{spelling}{call}"));
+            assert_eq!(actual.function_id, expected.function_id, "{spelling}{call}");
+            assert_eq!(actual.selected, expected.selected, "{spelling}{call}");
+        }
+    }
+}
+
+/// Kinds observed in Trino 484, except that Trino can call its `$` names.
+#[test]
+fn a_name_outside_the_builtin_functions_is_reported_as_written() {
+    use crate::analyze_error::AnalyzeErrorKind;
+
+    let rejection = |source: &str| {
+        let query = novarocks_sql_parser::parser::parse_query(source).unwrap();
+        analyze(
+            sql_catalog![Aggregate, Collection, Json, Numeric, Value],
+            &query,
+            &EmptyCatalog,
+            "default",
+        )
+        .unwrap_err()
+    };
+    for (name, arguments) in [
+        ("\"row\"", "(1, 2)"),
+        ("\"grouping\"", "(1)"),
+        ("\"extract\"", "(1)"),
+        ("\"system.builtin.abs\"", "(-1)"),
+        ("builtin.abs", "(-1)"),
+        ("nope.builtin.abs", "(-1)"),
+        ("system.nope.abs", "(-1)"),
+        ("system.builtin.if", "(true, 1, 2)"),
+        ("system.builtin.nullif", "(1, 2)"),
+        ("system.builtin.coalesce", "(1, 2)"),
+        ("system.builtin.try", "(1)"),
+        ("system.builtin.\"format\"", "('%s', 1)"),
+        ("\"$not\"", "(true)"),
+    ] {
+        let error = rejection(&format!("SELECT {name}{arguments}"));
+        assert_eq!(error.kind(), AnalyzeErrorKind::UnknownFunction, "{error}");
+        assert_eq!(error.message(), format!("Unknown function: {name}"));
+    }
+    for source in [
+        "SELECT \"json_exists\"('{}', 'lax $')",
+        "SELECT \"json_query\"('{}', 'lax $')",
+        "SELECT \"grouping\"(k) FROM (VALUES 1) t(k) GROUP BY ROLLUP (k)",
+        "SELECT transform(ARRAY[1], v -> \"grouping\"(v))",
+    ] {
+        let error = rejection(source);
+        assert_eq!(
+            error.kind(),
+            AnalyzeErrorKind::UnknownFunction,
+            "{source}: {error}"
+        );
+    }
+    // An argument is analyzed before the name is refused.
+    let error = rejection("SELECT nope.builtin.abs(missing)");
+    assert_eq!(error.kind(), AnalyzeErrorKind::UnknownColumn, "{error}");
+}
+
 use crate::compiler::SqlFunctionCatalog;
 use novarocks_functions::{
     FunctionArgument, FunctionBindingError, FunctionResolutionError, FunctionVolatility,

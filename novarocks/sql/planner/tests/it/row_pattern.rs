@@ -714,6 +714,32 @@ fn an_aggregate_reads_each_row_that_its_variables_select() {
     assert!(spec.reads.is_empty() && spec.measures.is_empty());
 }
 
+/// An aggregate is an ordinary function, so its name may take quotes.
+#[test]
+fn an_aggregate_name_ignores_quotes_and_the_builtin_schema() {
+    let folds = |count: &str, sum: &str| {
+        let plan = plan(&format!(
+            "SELECT * FROM t MATCH_RECOGNIZE (ORDER BY b
+             MEASURES {count}(A.*) AS n, FINAL {sum}(A.b) AS s
+             ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS {sum}(b) < 9)"
+        ));
+        let [spec] = patterns(&plan)[..] else {
+            panic!("one row pattern");
+        };
+        let folds = spec.folds.iter();
+        folds
+            .map(|fold| (fold.labels.to_vec(), fold.extent))
+            .collect::<Vec<_>>()
+    };
+    let expected = folds("count", "sum");
+    assert_eq!(expected.len(), 3);
+    assert_eq!(folds("\"Count\"", "\"SUM\""), expected);
+    assert_eq!(
+        folds("system.builtin.count", "system.builtin.sum"),
+        expected
+    );
+}
+
 /// The value of a subquery belongs to the input, so a match can navigate to it.
 #[test]
 fn a_subquery_becomes_a_column_of_the_input() {
