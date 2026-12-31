@@ -120,6 +120,7 @@ async fn installed_hive_catalog_keeps_service_identity_separate_from_sql_callers
         let PreparedRoleCatalog::Hive {
             configuration,
             handle,
+            ..
         } = &entries[&shop]
         else {
             panic!("Hive")
@@ -220,4 +221,113 @@ async fn installed_hive_catalog_keeps_service_identity_separate_from_sql_callers
             }
         }
     }
+}
+
+#[test]
+fn storage_is_role_local_and_independent_of_metastore_authentication() {
+    use novarocks_storage_deployment::S3DeploymentAuthority;
+    let dir = tempfile::tempdir().unwrap();
+    let prepare = |role, extra: &str| {
+        write(
+            dir.path(),
+            "role/catalog/shop.properties",
+            &format!("connector.name=hive\nhive.metastore.uri=thrift://hms:9083\n{extra}"),
+        );
+        let mut input = role_directory(dir.path(), role, "", true, move |key| match (role, key) {
+            (ClusterRole::Coordinator, "ACCESS") => Some("list-only".into()),
+            (ClusterRole::Worker, "ACCESS") => Some("read-only".into()),
+            (_, "SECRET") => Some("private-canary".into()),
+            _ => None,
+        })
+        .unwrap();
+        prepare_plugins_and_catalogs(&mut input)
+    };
+    let config = "fs.native-s3.enabled=true\ns3.endpoint=http://objects.invalid:9000\ns3.region=us-east-1\ns3.path-style-access=true\ns3.aws-access-key=${ENV:ACCESS}\ns3.aws-secret-key=${ENV:SECRET}\n";
+    let mut roots = Vec::new();
+    for (role, access) in [
+        (ClusterRole::Coordinator, "list-only"),
+        (ClusterRole::Worker, "read-only"),
+    ] {
+        let installed = prepare(role, config).unwrap();
+        roots.push(installed.manifest().unwrap().root().to_owned());
+        let PreparedCatalogDeployment::Static(entries) = installed else {
+            panic!("static")
+        };
+        let PreparedRoleCatalog::Hive {
+            storage: Some(storage),
+            ..
+        } = &entries[&CatalogName::parse("shop").unwrap()]
+        else {
+            panic!("storage")
+        };
+        assert_eq!(storage.role(), role);
+        let S3DeploymentAuthority::Static(material) = storage.authority() else {
+            panic!("static credentials")
+        };
+        assert!(material.access_key_id.expose_secret() == access);
+        for bad in [
+            "s3.aws-access-key=private-canary",
+            "fs.s3.enabled=true\ns3.aws-secret-key=private-canary",
+            "fs.s3.enabled=true\ns3.session-token=private-canary",
+            "fs.s3.enabled=true\nfs.native-s3.enabled=true",
+            "fs.s3.enabled=true\ns3.storage-protocol=oss",
+        ] {
+            let error = prepare(role, bad).err().expect("invalid storage property");
+            assert!(!format!("{error:#}").contains("private-canary"));
+        }
+    }
+    assert_eq!(roots[0], roots[1]);
+    let changed = prepare(
+        ClusterRole::Worker,
+        &config.replace("objects.invalid", "other.invalid"),
+    )
+    .unwrap();
+    assert_ne!(changed.manifest().unwrap().root(), roots[0]);
+}
+
+#[test]
+fn hive_extension_freezes_both_role_scopes_for_the_same_public_catalog() {
+    use novarocks_storage_deployment::S3DeploymentAuthority;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "role/catalog/shop.properties",
+        "connector.name=hive\nhive.metastore.uri=thrift://hms:9083\nfs.s3.enabled=true\ns3.region=cn-beijing\ns3.endpoint=https://oss-cn-beijing.aliyuncs.com\n",
+    );
+    write(
+        root,
+        "role/novarocks/catalog-extensions/shop.properties",
+        "s3.storage-protocol=oss\ns3.credential-source=aliyun-ecs-ram-role\ns3.role-name=reader\ns3.metadata.scope-prefixes-file=meta.json\ns3.data.scope-prefixes-file=data.json\n",
+    );
+    write(
+        root,
+        "role/novarocks/catalog-extensions/meta.json",
+        r#"["s3://warehouse/meta/"]"#,
+    );
+    let load = |role, prefix: &str| {
+        write(
+            root,
+            "role/novarocks/catalog-extensions/data.json",
+            &format!(r#"["s3://warehouse/{prefix}/"]"#),
+        );
+        let mut input = role_directory(root, role, "", true, missing).unwrap();
+        let installed = prepare_plugins_and_catalogs(&mut input).unwrap();
+        let manifest = installed.manifest().unwrap();
+        let PreparedCatalogDeployment::Static(entries) = installed else {
+            panic!("static")
+        };
+        let PreparedRoleCatalog::Hive {
+            storage: Some(storage),
+            ..
+        } = &entries[&CatalogName::parse("shop").unwrap()]
+        else {
+            panic!("storage")
+        };
+        assert!(matches!(storage.authority(), S3DeploymentAuthority::Ecs(_)));
+        manifest.root().to_owned()
+    };
+    let first = load(ClusterRole::Coordinator, "data");
+    assert_eq!(first, load(ClusterRole::Worker, "data"));
+    assert_ne!(first, load(ClusterRole::Coordinator, "changed"));
 }

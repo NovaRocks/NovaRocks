@@ -955,7 +955,7 @@ pub(crate) fn render_support_matrix() -> Result<String> {
             let is_hive = catalog.connector == novarocks_hive::CONNECTOR_NAME;
             let roles = if is_iceberg {
                 iceberg_matrix_roles(declaration.key)
-            } else if is_hive && declaration.sensitive {
+            } else if is_hive && declaration.key.starts_with("hive.") && declaration.sensitive {
                 Roles::Fe
             } else {
                 Roles::Both
@@ -967,6 +967,8 @@ pub(crate) fn render_support_matrix() -> Result<String> {
                     }
                     _ => "catalog/*.properties",
                 }
+            } else if is_hive && novarocks_hive::properties::extension(declaration.key) {
+                "novarocks/catalog-extensions/*.properties"
             } else if is_hive {
                 "catalog/*.properties"
             } else {

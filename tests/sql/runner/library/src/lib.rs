@@ -6541,6 +6541,13 @@ fn check_selected_run_inputs(
     let mut prepared_paths = BTreeMap::new();
     let mut references = BTreeMap::new();
     let mut hive_input = None;
+    let hive_target = members.iter().any(|(suite, case, _, req)| {
+        req.conditions.hive_prepared_input == Some(true) && on_target(suite, case)
+    });
+    let launch_hive_reference = cli.reference_url.is_none()
+        && members.iter().any(|(suite, case, _, req)| {
+            req.conditions.hive_prepared_input == Some(true) && on_reference(suite, case)
+        });
     let mut hms_input = None;
     let reference_base = config
         .path
@@ -6656,9 +6663,11 @@ fn check_selected_run_inputs(
                 Err(error) => record(Err(borrowed_error(error)), "Spark"),
             }
         }
-        if req.conditions.hive_prepared_input == Some(true) && on_reference(suite, case) {
+        if req.conditions.hive_prepared_input == Some(true)
+            && (on_target || on_reference(suite, case))
+        {
             match hive_input.get_or_insert_with(|| {
-                hive_input::PreparedInput::bind(config, cli.reference_url.is_none())
+                hive_input::PreparedInput::bind(config, launch_hive_reference, hive_target)
             }) {
                 Ok(input) => {
                     bound.insert("hive".into(), input.receipt.run_id.clone());
@@ -7491,24 +7500,30 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                                 novarocks_cluster_harness::mysql::MySqlSide::NovaRocks,
                             )
                         });
-                let fixture_catalogs = (fixture_endpoints.is_some() || target_mysql.is_some())
-                    .then(|| {
-                        preconfigured_catalogs::FixtureCatalogs::prepare(
-                            batch
-                                .catalogs
-                                .iter()
-                                .copied()
-                                .filter(|purpose| !purpose.is_mysql() || target_mysql.is_some())
-                                .collect(),
-                            fixture_endpoints,
-                            target_mysql.as_ref(),
-                            &runner_config,
-                            &namespace_catalogs,
-                            &dataset_bindings,
-                            prepare_external,
-                        )
-                    })
-                    .transpose()?;
+                let target_hive = batch_hive.filter(|_| needs_target);
+                let fixture_catalogs = (fixture_endpoints.is_some()
+                    || target_mysql.is_some()
+                    || target_hive.is_some())
+                .then(|| {
+                    preconfigured_catalogs::FixtureCatalogs::prepare(
+                        batch
+                            .catalogs
+                            .iter()
+                            .copied()
+                            .filter(|purpose| !purpose.is_mysql() || target_mysql.is_some())
+                            .collect(),
+                        preconfigured_catalogs::CatalogInputs {
+                            endpoints: fixture_endpoints,
+                            mysql: target_mysql.as_ref(),
+                            hive: target_hive,
+                        },
+                        &runner_config,
+                        &namespace_catalogs,
+                        &dataset_bindings,
+                        prepare_external,
+                    )
+                })
+                .transpose()?;
                 if let Some(directory) = prepare_external {
                     preconfigured_catalogs::prepare_external_fixture(
                         directory,

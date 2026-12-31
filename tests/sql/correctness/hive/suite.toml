@@ -19,8 +19,14 @@
 primary = "trino.interop"
 
 [conditions]
-engine_scope = { engines = ["trino"], reason = "Establish the Trino 484 reference before NovaRocks supports Hive reads." }
+engine_scope = { engines = ["novarocks", "trino"] }
 explicit_only = true
 heavy = { reason = "fixture", detail = "Requires a separate HMS and Hive files prepared by Spark on shared MinIO." }
 hive_prepared_input = true
 auto_case_db = false
+
+[case_conditions.hive_reference_orders]
+engine_scope = { engines = ["trino"], reason = "The reference also reads partitioned ORC and Parquet files." }
+
+[case_functions.hive_flat_orders]
+primary = "catalog.planning"

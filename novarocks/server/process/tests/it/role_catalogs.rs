@@ -413,6 +413,10 @@ fn hive_declarations_match_their_own_484_profiles_and_aliases() {
     .unwrap();
     let keys = inventory["keys"].as_array().unwrap();
     for declared in DECLARATIONS.properties {
+        if novarocks_hive::properties::extension(declared.key) {
+            assert!(!keys.iter().any(|k| k["spelling"] == declared.key));
+            continue;
+        }
         let matches: Vec<_> = keys
             .iter()
             .filter(|k| k["spelling"] == declared.key)

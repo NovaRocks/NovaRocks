@@ -414,6 +414,31 @@ pub struct FileMetricsSnapshot {
     pub partial_prefetch_copy_bytes: u64,
 }
 
+impl From<FileMetricsSnapshot>
+    for novarocks_connector_api::connector::read_stack::PageSourceFileMetrics
+{
+    fn from(metrics: FileMetricsSnapshot) -> Self {
+        Self {
+            bytes_read: metrics.bytes_read,
+            read_requests: metrics.read_requests,
+            rows_decoded: metrics.rows_decoded,
+            batches_delivered: metrics.batches_delivered,
+            io_time_ns: metrics.io_time_ns,
+            decode_time_ns: metrics.decode_time_ns,
+            row_groups_read: metrics.row_groups_read,
+            row_groups_pruned: metrics.row_groups_pruned,
+            orc_stripes_considered: metrics.orc_stripes_considered,
+            orc_stripes_pruned: metrics.orc_stripes_pruned,
+            orc_stripes_opened: metrics.orc_stripes_opened,
+            delayed_materialization_ranges: metrics.delayed_materialization_ranges,
+            page_index_attempts: metrics.page_index_attempts,
+            page_index_fallbacks: metrics.page_index_fallbacks,
+            page_index_rows_considered: metrics.page_index_rows_considered,
+            page_index_rows_pruned: metrics.page_index_rows_pruned,
+        }
+    }
+}
+
 pub trait FileBatchReader: Send {
     fn next_batch(&mut self) -> FileResult<Option<FileBatch>>;
 

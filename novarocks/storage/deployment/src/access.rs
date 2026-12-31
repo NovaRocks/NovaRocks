@@ -142,6 +142,31 @@ pub struct RoleStorage {
 }
 
 impl RoleStorage {
+    /// A worker reads through the range service for the exact admitted scan.
+    pub fn scan_context(
+        &self,
+        request: &ConnectorRequestContext,
+        service: &Arc<novarocks_fs::FileRangeService>,
+        turn: novarocks_fs::FileReadTurn,
+    ) -> FileResult<novarocks_fs::FileReadContext> {
+        let binding = request
+            .scan_binding()
+            .ok_or_else(|| FileError::invalid("Missing execution source for object scan"))?;
+        let scope = novarocks_fs::FileRangeScope::from_connector(&binding.range_scope());
+        Ok(novarocks_fs::FileReadContext {
+            turn: Some(turn),
+            cancellation: FileCancellation::from_connector_request(request),
+            deadline: Some(request.deadline()),
+            runtime: self.resources.file_runtime().clone(),
+            io_spawner: self.resources.file_io_spawner().clone(),
+            range: Some(service.bind(
+                scope,
+                binding.observation().clone(),
+                binding.delivery().clone(),
+            )),
+        })
+    }
+
     async fn resolve(
         &self,
         request: &ConnectorRequestContext,

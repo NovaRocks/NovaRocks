@@ -48,9 +48,7 @@ pub use catalog_declaration::{
     IcebergRoleInputs, PreparedIcebergDeclaration, prepare_iceberg_catalog_definition,
 };
 pub use catalog_files::CatalogFiles;
-pub use catalog_scope_files::{
-    ICEBERG_DATA_SCOPE_FILE, ICEBERG_METADATA_SCOPE_FILE, prepare_iceberg_ecs_scopes,
-};
+pub use catalog_scope_files::{DATA_SCOPE_FILE, METADATA_SCOPE_FILE, prepare_ecs_scopes};
 pub(crate) use declarations::{DISCOVERY_URI, declared, public_declaration, roles_include};
 pub use declarations::{
     DeclarationRegistry, DefaultPolicy, Policy, PropertyDeclaration, RegistryError, Roles,

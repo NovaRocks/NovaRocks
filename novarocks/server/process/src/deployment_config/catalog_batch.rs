@@ -25,6 +25,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 
+use super::{DATA_SCOPE_FILE, METADATA_SCOPE_FILE, prepare_ecs_scopes};
 use anyhow::{Context, Result, anyhow, bail};
 use novarocks_catalog::{
     CatalogDesiredStateEntry, CatalogDesiredStateSnapshot, CatalogDesiredStateSourceMode,
@@ -42,7 +43,9 @@ use novarocks_iceberg::catalog_config::{
 };
 use novarocks_paimon::role_binding::{PausedPaimonDeployment, prepare_paused_paimon_deployment};
 use novarocks_scalar_types::CanonicalFactWriter;
-use novarocks_storage_deployment::S3Deployment;
+use novarocks_storage_deployment::{
+    EcsStorageScopes, S3Deployment, S3DeploymentInput, prepare_s3_deployment,
+};
 use sha2::{Digest, Sha256};
 
 use super::catalog_declaration::{
@@ -119,6 +122,7 @@ impl PreparedCatalogDeployment {
 #[derive(Clone)]
 pub enum PreparedRoleCatalog {
     Hive {
+        storage: Option<Box<S3Deployment>>,
         handle: CatalogHandle,
         configuration: std::sync::Arc<novarocks_hive::properties::Config>,
     },
@@ -137,7 +141,8 @@ impl PreparedRoleCatalog {
     fn storage_mut(&mut self) -> Option<&mut S3Deployment> {
         match self {
             Self::Iceberg(iceberg) => iceberg.storage.as_mut(),
-            Self::Hive { .. } | Self::MySql { .. } | Self::PausedPaimon { .. } => None,
+            Self::Hive { storage, .. } => storage.as_deref_mut(),
+            Self::MySql { .. } | Self::PausedPaimon { .. } => None,
         }
     }
 
@@ -336,7 +341,11 @@ fn visible_catalog_error(
 }
 
 enum FrozenCatalog {
-    Hive(BTreeMap<String, String>, Vec<CatalogPropertyReport>),
+    Hive(
+        BTreeMap<String, String>,
+        Option<EcsStorageScopes>,
+        Vec<CatalogPropertyReport>,
+    ),
     MySql(
         CanonicalFactWriter,
         BTreeMap<String, String>,
@@ -385,8 +394,8 @@ fn prepare_static_catalogs(
             )
             .with_context(|| origin(name, files))?,
             FrozenCatalog::PausedPaimon(entry, rows) => (entry, rows),
-            FrozenCatalog::Hive(values, rows) => {
-                let entry = prepare_hive(registry, name, role, values, namespaces, lookup)
+            FrozenCatalog::Hive(values, scopes, rows) => {
+                let entry = prepare_hive(registry, name, role, values, scopes, namespaces, lookup)
                     .with_context(|| origin(name, files))?;
                 (entry, rows)
             }
@@ -442,16 +451,14 @@ fn freeze_catalog(
         .ok_or_else(|| anyhow!("requires literal connector.name"))?;
     match connector {
         "hive" => {
-            if !matches!(
-                files,
-                CatalogFiles::Trino {
-                    extension: None,
-                    ..
-                }
-            ) {
-                bail!("Hive requires a Trino-format catalog without an extension file")
-            }
-            freeze_hive(registry, name, properties, files.properties())
+            let CatalogFiles::Trino {
+                properties: file,
+                extension,
+            } = files
+            else {
+                bail!("Hive requires a Trino-format catalog")
+            };
+            freeze_hive(registry, name, properties, file, extension.as_deref())
         }
         "mysql" => {
             if matches!(
@@ -553,55 +560,83 @@ fn freeze_hive(
     name: CatalogName,
     mut properties: BTreeMap<String, RawProperty>,
     file: &Path,
+    extension: Option<&Path>,
 ) -> Result<FrozenCatalog> {
     properties.remove("connector.name");
     let mut values = BTreeMap::new();
     let mut reports = Vec::new();
-    for (spelling, property) in &properties {
-        let canonical = [spelling.as_str()];
-        let keys = novarocks_hive::properties::targets(spelling).unwrap_or(&canonical);
-        let value = std::str::from_utf8(&property.value)
-            .map_err(|_| anyhow!("Hive property {spelling} requires valid text"))?;
-        for &key in keys {
-            let declaration = registry.catalog_declaration("hive", key).ok_or_else(|| {
-                anyhow!(
-                    "Unsupported Hive property {spelling} at line {}",
+    let private = extension
+        .map(read_catalog_properties)
+        .transpose()?
+        .unwrap_or_default();
+    for (file, settings, is_extension) in [
+        (file, properties, false),
+        (extension.unwrap_or(file), private, true),
+    ] {
+        for (spelling, property) in &settings {
+            if novarocks_hive::properties::extension(spelling) != is_extension {
+                bail!(
+                    "Hive property {spelling} is in the wrong file at line {}",
                     property.line
-                )
-            })?;
-            if values.insert(key.to_owned(), value.to_owned()).is_some() {
-                bail!("Duplicate Hive property {key} at line {}", property.line)
+                );
             }
-            let shape = match References::scan(value).shape() {
-                super::references::ReferenceShape::Literal => ReferenceUse::Literal,
-                super::references::ReferenceShape::Whole => ReferenceUse::Whole,
-                super::references::ReferenceShape::Mixed => ReferenceUse::Mixed,
-            };
-            let sensitive = declaration.sensitive || shape != ReferenceUse::Literal;
-            reports.push(catalog_property_report(
-                registry,
-                CatalogObservation {
-                    catalog: name.as_str(),
-                    connector: "hive",
-                    key,
-                    source: Source {
-                        purpose: FilePurpose::Catalog,
-                        path: file.to_owned(),
-                        key: Some(spelling.clone()),
-                        line: Some(property.line),
+            let canonical = [spelling.as_str()];
+            let keys = novarocks_hive::properties::targets(spelling).unwrap_or(&canonical);
+            let value = std::str::from_utf8(&property.value)
+                .map_err(|_| anyhow!("Hive property {spelling} requires valid text"))?;
+            for &key in keys {
+                let declaration = registry.catalog_declaration("hive", key).ok_or_else(|| {
+                    anyhow!(
+                        "Unsupported Hive property {spelling} at line {}",
+                        property.line
+                    )
+                })?;
+                if values.insert(key.to_owned(), value.to_owned()).is_some() {
+                    bail!("Duplicate Hive property {key} at line {}", property.line)
+                }
+                let shape = match References::scan(value).shape() {
+                    super::references::ReferenceShape::Literal => ReferenceUse::Literal,
+                    super::references::ReferenceShape::Whole => ReferenceUse::Whole,
+                    super::references::ReferenceShape::Mixed => ReferenceUse::Mixed,
+                };
+                let sensitive = declaration.sensitive || shape != ReferenceUse::Literal;
+                reports.push(catalog_property_report(
+                    registry,
+                    CatalogObservation {
+                        catalog: name.as_str(),
+                        connector: "hive",
+                        key,
+                        source: Source {
+                            purpose: FilePurpose::Catalog,
+                            path: file.to_owned(),
+                            key: Some(spelling.clone()),
+                            line: Some(property.line),
+                        },
+                        runtime: if sensitive {
+                            RuntimeState::Redacted
+                        } else {
+                            RuntimeState::Effective(value.to_owned())
+                        },
+                        reference: Some(shape),
+                        sensitive,
                     },
-                    runtime: if sensitive {
-                        RuntimeState::Redacted
-                    } else {
-                        RuntimeState::Effective(value.to_owned())
-                    },
-                    reference: Some(shape),
-                    sensitive,
-                },
-            ));
+                ));
+            }
         }
     }
-    Ok(FrozenCatalog::Hive(values, reports))
+    let scopes = match (
+        values.remove(METADATA_SCOPE_FILE),
+        values.remove(DATA_SCOPE_FILE),
+    ) {
+        (None, None) => None,
+        (Some(meta), Some(data)) => Some(prepare_ecs_scopes(
+            extension.expect("extension properties"),
+            &meta,
+            &data,
+        )?),
+        _ => bail!("Hive ECS storage requires both metadata and data scope files"),
+    };
+    Ok(FrozenCatalog::Hive(values, scopes, reports))
 }
 
 fn prepare_hive(
@@ -609,6 +644,7 @@ fn prepare_hive(
     name: &CatalogName,
     role: ClusterRole,
     values: BTreeMap<String, String>,
+    scopes: Option<EcsStorageScopes>,
     namespaces: &EnvNamespaces,
     lookup: &mut impl FnMut(&str) -> Option<OsString>,
 ) -> Result<PreparedRoleCatalog> {
@@ -622,7 +658,7 @@ fn prepare_hive(
             .catalog_declaration("hive", &key)
             .expect("frozen declaration")
             .sensitive;
-        if local && !coordinator {
+        if local && key.starts_with("hive.") && !coordinator {
             continue;
         }
         let text = References::scan(&value)
@@ -635,12 +671,54 @@ fn prepare_hive(
         }
         resolved.insert(key, text);
     }
+    if let Some(scopes) = &scopes {
+        for scope in [&scopes.metadata, &scopes.data] {
+            fact.sequence(scope.prefixes().len());
+            for prefix in scope.prefixes() {
+                fact.text(prefix.as_str());
+            }
+        }
+    }
+    let get = |key: &str| resolved.get(key).map(String::as_str);
+    let boolean = |key: &str| {
+        get(key)
+            .map(|text| {
+                novarocks_config_value::parse_boolean(text)
+                    .map_err(|_| anyhow!("Invalid boolean for Hive property {key}"))
+            })
+            .transpose()
+    };
+    let storage = prepare_s3_deployment(S3DeploymentInput {
+        role,
+        enabled: boolean("fs.s3.enabled")?.unwrap_or(false),
+        vended: false,
+        rest_signing: false,
+        endpoint: get("s3.endpoint"),
+        region: get("s3.region"),
+        protocol: get("s3.storage-protocol"),
+        cross_region_access: boolean("s3.cross-region-access")?,
+        path_style_access: boolean("s3.path-style-access")?,
+        auth_type: get("s3.auth-type"),
+        iam_role: get("s3.iam-role"),
+        role_session_name: get("s3.role-session-name"),
+        external_id: get("s3.external-id"),
+        sts_endpoint: get("s3.sts.endpoint"),
+        sts_region: get("s3.sts.region"),
+        access_key: get("s3.aws-access-key"),
+        secret_key: get("s3.aws-secret-key"),
+        session_token: None,
+        credential_source: get("s3.credential-source"),
+        role_name: get("s3.role-name"),
+        ecs_scopes: scopes.as_ref(),
+    })?
+    .map(Box::new);
     let configuration = novarocks_hive::properties::Config::parse(&resolved, coordinator)?;
     let handle = CatalogHandle::new(
         name.clone(),
         CatalogVersion::from_bytes(Sha256::digest(fact.finish()).into()),
     );
     Ok(PreparedRoleCatalog::Hive {
+        storage,
         handle,
         configuration: std::sync::Arc::new(configuration),
     })

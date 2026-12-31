@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Observe private scan data before it is wrapped by the runtime adapter.
+use super::*;
+
+#[test]
+fn private_ranges_and_projection_are_bound_to_one_relation() {
+    let t = Table {
+        id: [5; 16],
+        directory: "s3a://warehouse/db/flat".into(),
+        columns: vec![FieldRead {
+            name: "amount".into(),
+            ordinal: 0,
+            ty: PhysicalType::Bigint,
+        }],
+        row_count: "$rows".into(),
+    };
+    let split = Split {
+        id: t.id,
+        path: "s3a://warehouse/db/flat/file".into(),
+        size: 77,
+        start: 0,
+        length: 77,
+    };
+    let read: Table = serde_json::from_slice(&serde_json::to_vec(&t).unwrap()).unwrap();
+    let mut part: Split = serde_json::from_slice(&serde_json::to_vec(&split).unwrap()).unwrap();
+    assert!(part.belongs_to(&read));
+    assert_eq!(read.keys(), [Key(t.id, Some(0))]);
+    part.path = "s3a://warehouse/db/flat2/file".into();
+    assert!(!part.belongs_to(&read));
+    part.path = split.path;
+    part.id = [4; 16];
+    assert!(!part.belongs_to(&read));
+}
+
+#[test]
+fn envelopes_reject_foreign_catalogs_and_inconsistent_ranges() {
+    use novarocks_connector_api::connector::{ConnectorReadWireDecoder, ConnectorReadWireEncoder};
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorName,
+        ConnectorReadRelationKind as Relation, ConnectorValueType,
+    };
+    struct Control;
+    impl novarocks_scalar_types::PureCompileControl for Control {
+        fn checkpoint(
+            &self,
+            _: novarocks_scalar_types::CompilePhase,
+            _: u32,
+        ) -> Result<(), novarocks_scalar_types::CompileControlError> {
+            Ok(())
+        }
+    }
+    let role = |v| {
+        ReadRuntimeAdapter::new(Arc::new(Runtime {
+            binding: ConnectorReadBinding::new(
+                CatalogHandle::new(
+                    CatalogName::parse("sales").unwrap(),
+                    CatalogVersion::from_bytes([v; 32]),
+                ),
+                ConnectorName::parse(crate::CONNECTOR_NAME).unwrap(),
+            ),
+            catalog: None,
+            storage: None,
+            request: None,
+        }))
+    };
+    let fe = role(1);
+    let be = role(1);
+    let encoder = codec::Codec(fe.clone());
+    let decoder = codec::Codec(be.clone());
+    let id = [2; 16];
+    let t = Table {
+        id,
+        directory: "s3://bucket/path".into(),
+        columns: ["a", "b"]
+            .into_iter()
+            .enumerate()
+            .map(|(ordinal, name)| FieldRead {
+                ordinal,
+                name: name.into(),
+                ty: PhysicalType::Bigint,
+            })
+            .collect(),
+        row_count: "$rows".into(),
+    };
+    let column =
+        |index| Assignment::try_new("slot", Key(id, index), ConnectorValueType::BigInt).unwrap();
+    for selected in [
+        t.project(&[column(Some(1)), column(Some(0))]).unwrap(),
+        t.project(&[column(None)]).unwrap(),
+    ] {
+        let keys = selected.keys();
+        let relation = ConnectorReadRelation::new(
+            Relation::Table,
+            fe.wrap_table(selected),
+            fe.wrap_transaction(()),
+        );
+        let wire = encoder.encode_relation_payload(&relation).unwrap();
+        let r = decoder.decode_relation_payload(&wire, &Control).unwrap();
+        assert_eq!(be.table(r.table()).unwrap().keys(), keys);
+        for key in keys {
+            let c = encoder
+                .encode_column_payload(&fe.wrap_column(key.clone()))
+                .unwrap();
+            assert_eq!(
+                be.column(&decoder.decode_column_payload(&c, &Control).unwrap())
+                    .unwrap(),
+                &key
+            );
+        }
+        assert!(
+            codec::Codec(role(2))
+                .decode_relation_payload(&wire, &Control)
+                .is_err()
+        );
+        assert!(
+            decoder
+                .decode_column_payload(wire.table(), &Control)
+                .is_err()
+        );
+    }
+    for (start, length, ok) in [
+        (0, 100, true),
+        (100, 1, true),
+        (99, 3, false),
+        (0, 0, false),
+        (u64::MAX, 4, false),
+    ] {
+        let s = fe.wrap_split(Split {
+            id,
+            path: "s3://bucket/path/part".into(),
+            size: 101,
+            start,
+            length,
+        });
+        let wire = encoder.encode_split_payload(&s).unwrap();
+        assert_eq!(
+            decoder
+                .decode_split_payload(&wire, s.facts(), &Control)
+                .is_ok(),
+            ok
+        );
+    }
+}

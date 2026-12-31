@@ -55,8 +55,20 @@ const fn alias(key: &'static str, setting: &'static str) -> CatalogPropertyDecla
         ..property(key, Unavailable, false, setting)
     }
 }
+/// These names belong to the NovaRocks role extension, never to Trino's catalog.
+pub fn extension(key: &str) -> bool {
+    matches!(
+        key,
+        "s3.credential-source"
+            | "s3.role-name"
+            | "s3.storage-protocol"
+            | "s3.metadata.scope-prefixes-file"
+            | "s3.data.scope-prefixes-file"
+    )
+}
 pub fn targets(key: &str) -> Option<&'static [&'static str]> {
     match key {
+        "fs.native-s3.enabled" => Some(&["fs.s3.enabled"]),
         TIMEOUT_ALIAS => Some(&[CONNECT, READ]),
         IMPERSONATION_ALIAS => Some(&[IMPERSONATION]),
         _ => None,
@@ -66,6 +78,90 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
     connector: crate::CONNECTOR_NAME,
     owner: OWNER,
     properties: &[
+        property(
+            "fs.s3.enabled",
+            Trino("false"),
+            false,
+            "Enable the S3 filesystem",
+        ),
+        alias("fs.native-s3.enabled", "Alias of fs.s3.enabled"),
+        property("s3.endpoint", Unavailable, false, "S3 service endpoint"),
+        property("s3.region", Unavailable, false, "S3 region"),
+        property(
+            "s3.auth-type",
+            Trino("DEFAULT"),
+            false,
+            "Authentication mode for S3",
+        ),
+        property(
+            "s3.cross-region-access",
+            Trino("false"),
+            false,
+            "Resolve bucket region for S3 requests",
+        ),
+        property(
+            "s3.path-style-access",
+            Trino("false"),
+            false,
+            "Use path-style S3 requests",
+        ),
+        property(
+            "s3.aws-access-key",
+            Unavailable,
+            true,
+            "Role-local S3 access key",
+        ),
+        property(
+            "s3.aws-secret-key",
+            Unavailable,
+            true,
+            "Role-local S3 secret key",
+        ),
+        property("s3.iam-role", Unavailable, false, "IAM role ARN"),
+        property(
+            "s3.external-id",
+            Unavailable,
+            true,
+            "Role-local external ID for AssumeRole",
+        ),
+        property(
+            "s3.role-session-name",
+            Trino("trino-filesystem"),
+            false,
+            "AssumeRole session name",
+        ),
+        property(
+            "s3.sts.endpoint",
+            Unavailable,
+            false,
+            "AssumeRole STS endpoint",
+        ),
+        property("s3.sts.region", Unavailable, false, "AssumeRole STS region"),
+        property(
+            "s3.storage-protocol",
+            DefaultPolicy::Fixed("s3"),
+            false,
+            "S3 or native OSS protocol",
+        ),
+        property(
+            "s3.credential-source",
+            Unavailable,
+            false,
+            "Use Aliyun ECS role credentials",
+        ),
+        property("s3.role-name", Unavailable, false, "ECS RAM role name"),
+        property(
+            "s3.metadata.scope-prefixes-file",
+            Unavailable,
+            false,
+            "ECS scope for Hive directory listing",
+        ),
+        property(
+            "s3.data.scope-prefixes-file",
+            Unavailable,
+            false,
+            "ECS scope for Hive file reads",
+        ),
         property(
             "hive.metastore",
             Trino("THRIFT"),

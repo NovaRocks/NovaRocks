@@ -12,6 +12,13 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
+arrow-array.workspace = true
+async-stream = "0.3.6"
+novarocks-fs.workspace = true
+novarocks-storage-deployment.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
 arrow-schema.workspace = true
 futures.workspace = true
 novarocks-access-control.workspace = true
@@ -25,6 +32,12 @@ novarocks-resource-api.workspace = true
 novarocks-hive-metastore.workspace = true
 novarocks-scalar-types.workspace = true
 uuid = { workspace = true, features = ["v7"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+parquet = { workspace = true, features = ["arrow"] }
+bytes.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

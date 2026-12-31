@@ -244,7 +244,7 @@ impl ParquetMetadataInspection {
         let groups = if dictionary_roots.is_empty() {
             Vec::new()
         } else {
-            row_groups_in_range(self.footer.metadata(), range)
+            row_groups_in_range(self.footer.metadata(), range)?
         };
         let decoder = representation::decoder_layout(
             &self.footer,
@@ -402,7 +402,7 @@ fn load_metadata(
         .with_page_index_policy(PageIndexPolicy::Skip)
         .parse_and_finish(chunk_reader)
         .map_err(|error| parquet_error(operation, error))?;
-    bind_footer(metadata, policy, operation)
+    bind_footer(metadata, chunk_reader.file_size(), policy, operation)
 }
 
 async fn load_metadata_async(
@@ -415,16 +415,76 @@ async fn load_metadata_async(
         .map_err(|error| parquet_error(operation, error))?
         .with_page_index_policy(PageIndexPolicy::Skip);
     let metadata = decode_metadata(&mut decoder, chunk_reader, context, operation).await?;
-    bind_footer(metadata, policy, operation)
+    bind_footer(metadata, chunk_reader.file_size(), policy, operation)
+}
+
+// The push decoder and range planner both use ColumnChunkMetaData::byte_range.
+// Remove unusable dictionary offsets before either can observe them. Keep the
+// ordinary path allocation-free and retain page indexes and all other facts.
+fn normalize_chunks(metadata: ParquetMetaData, size: u64) -> FileResult<ParquetMetaData> {
+    let mut changed = false;
+    for group in metadata.row_groups() {
+        for column in group.columns() {
+            let data = column.data_page_offset();
+            if data < 0
+                || column.compressed_size() < 0
+                || (group.num_rows() > 0 && (data == 0 || data as u64 >= size))
+            {
+                return Err(FileError::new(
+                    FileErrorKind::Corrupt,
+                    "Invalid Parquet column offset or length",
+                ));
+            }
+            changed |= invalid_dictionary(column);
+        }
+    }
+    if !changed {
+        return Ok(metadata);
+    }
+    let mut builder = metadata.into_builder();
+    let groups = builder
+        .take_row_groups()
+        .into_iter()
+        .map(|group| {
+            if !group.columns().iter().any(invalid_dictionary) {
+                return Ok(group);
+            }
+            let mut group = group.into_builder();
+            let columns = group
+                .take_columns()
+                .into_iter()
+                .map(|column| {
+                    if invalid_dictionary(&column) {
+                        column
+                            .into_builder()
+                            .set_dictionary_page_offset(None)
+                            .build()
+                    } else {
+                        Ok(column)
+                    }
+                })
+                .collect::<parquet::errors::Result<Vec<_>>>()?;
+            group.set_column_metadata(columns).build()
+        })
+        .collect::<parquet::errors::Result<Vec<_>>>()
+        .map_err(|e| parquet_error("normalize Parquet column offsets", e))?;
+    Ok(builder.set_row_groups(groups).build())
+}
+
+fn invalid_dictionary(column: &parquet::file::metadata::ColumnChunkMetaData) -> bool {
+    column
+        .dictionary_page_offset()
+        .is_some_and(|dict| dict <= 0 || dict >= column.data_page_offset())
 }
 
 fn bind_footer(
     metadata: ParquetMetaData,
+    size: u64,
     policy: ParquetInterpretationPolicy,
     operation: &'static str,
 ) -> FileResult<ArrowReaderMetadata> {
     ArrowReaderMetadata::try_new(
-        Arc::new(metadata),
+        Arc::new(normalize_chunks(metadata, size)?),
         policy
             .arrow_options()
             .with_page_index_policy(PageIndexPolicy::Skip),
@@ -1070,7 +1130,7 @@ impl ReaderOpen {
                             preserve_top_level_dictionary: true,
                         }
                     ) {
-                        row_groups_in_range(&metadata, request.range)
+                        row_groups_in_range(&metadata, request.range)?
                     } else {
                         Vec::new()
                     };
@@ -1144,6 +1204,11 @@ impl ParquetFooterRead {
             open,
             footer,
         })
+    }
+
+    /// The full schema before projection or decoder-specific byte layouts.
+    pub fn schema(&self) -> &SchemaRef {
+        self.footer.schema()
     }
 
     pub fn metadata(&self) -> &Arc<ParquetMetaData> {
@@ -1454,8 +1519,8 @@ fn select_row_groups(
         if explicit
             .as_ref()
             .is_some_and(|groups| !groups.contains(&ordinal))
-            || !row_group_in_range(row_group, range)
             || row_group.num_rows() == 0
+            || !row_group_in_range(row_group, range)?
         {
             continue;
         }
@@ -1480,36 +1545,38 @@ fn select_row_groups(
 }
 
 /// The row groups a byte range owns, before any predicate.
-fn row_groups_in_range(metadata: &ParquetMetaData, range: FileReadRange) -> Vec<usize> {
-    metadata
-        .row_groups()
-        .iter()
-        .enumerate()
-        .filter(|(_, row_group)| row_group_in_range(row_group, range))
-        .map(|(ordinal, _)| ordinal)
-        .collect()
+fn row_groups_in_range(metadata: &ParquetMetaData, range: FileReadRange) -> FileResult<Vec<usize>> {
+    let mut groups = Vec::new();
+    for (ordinal, group) in metadata.row_groups().iter().enumerate() {
+        if group.num_rows() != 0 && row_group_in_range(group, range)? {
+            groups.push(ordinal);
+        }
+    }
+    Ok(groups)
 }
 
-fn row_group_in_range(row_group: &RowGroupMetaData, range: FileReadRange) -> bool {
+fn row_group_in_range(group: &RowGroupMetaData, range: FileReadRange) -> FileResult<bool> {
     let FileReadRange::Bounded { offset, length } = range else {
-        return true;
+        return Ok(true);
     };
-    let end = offset.saturating_add(length);
-    row_group_start_offset(row_group).is_none_or(|start| start >= offset && start < end)
+    let start = row_group_start_offset(group)?;
+    Ok(start >= offset && start - offset < length)
 }
 
-fn row_group_start_offset(row_group: &RowGroupMetaData) -> Option<u64> {
-    row_group
-        .columns()
-        .first()
-        .map(|column| {
-            column
-                .dictionary_page_offset()
-                .unwrap_or_else(|| column.data_page_offset())
-                .min(column.data_page_offset())
-        })
-        .and_then(|offset| u64::try_from(offset).ok())
+fn row_group_start_offset(group: &RowGroupMetaData) -> FileResult<u64> {
+    let first = group.columns().first().ok_or_else(|| {
+        FileError::new(
+            FileErrorKind::Corrupt,
+            "Parquet row group has no physical column for split ownership",
+        )
+    })?;
+    // The original first leaf, independent of projection. Its dictionary was
+    // normalized when the footer was bound.
+    Ok(first.byte_range().0)
 }
+
+#[cfg(test)]
+mod split_tests;
 
 /// The row groups a decoder is given, with the rows it keeps of each.
 struct RowsToRead {
