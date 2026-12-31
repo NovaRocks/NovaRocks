@@ -305,10 +305,14 @@ pub(crate) fn prepare_role_catalogs(
         prepared.map_err(|error| visible_catalog_error(directory, path.as_ref(), error))?;
     if let PreparedCatalogDeployment::Static(entries) = &mut prepared {
         for entry in entries.values_mut() {
-            if let PreparedRoleCatalog::Iceberg(catalog) = entry
-                && let Some(novarocks_access_control_rules::ConnectorPolicy::File(config)) =
-                    &mut catalog.access_control
-            {
+            let policy = match entry {
+                PreparedRoleCatalog::Iceberg(catalog) => &mut catalog.access_control,
+                PreparedRoleCatalog::Hive { configuration, .. } => {
+                    &mut std::sync::Arc::make_mut(configuration).policy
+                }
+                _ => continue,
+            };
+            if let Some(novarocks_access_control_rules::ConnectorPolicy::File(config)) = policy {
                 config.resolve_local_path(|path| directory.loader_path(path));
             }
         }
@@ -658,6 +662,12 @@ fn prepare_hive(
             .catalog_declaration("hive", &key)
             .expect("frozen declaration")
             .sensitive;
+        if !coordinator && novarocks_hive::properties::FILE_SECURITY_KEYS.contains(&key.as_str()) {
+            // Validate the set of properties on both roles. Only the coordinator
+            // resolves rule inputs, which are absent from the shared manifest.
+            resolved.insert(key, value);
+            continue;
+        }
         if local && key.starts_with("hive.") && !coordinator {
             continue;
         }

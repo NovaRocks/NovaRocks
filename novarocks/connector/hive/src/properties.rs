@@ -3,7 +3,7 @@
 //! Properties of a single installed Hive catalog.
 // Design: ADR-0484 (docs/adr/ADR-0484-bind-hive-discovery-to-the-installed-catalog.md)
 use anyhow::{Result, ensure};
-use novarocks_access_control_rules::ConnectorPolicy;
+use novarocks_access_control_rules::{ConnectorPolicy, FileConfig};
 use novarocks_config_declaration::{
     CatalogDeclarationSet, CatalogPropertyDeclaration, Component, DefaultPolicy, Policy,
     ValueSyntax,
@@ -43,6 +43,10 @@ const CONNECT: &str = "hive.metastore.thrift.client.connect-timeout";
 const READ: &str = "hive.metastore.thrift.client.read-timeout";
 const IMPERSONATION: &str = "hive.metastore.thrift.impersonation.enabled";
 const SECURITY: &str = "hive.security";
+const RULES: &str = "security.config-file";
+const POINTER: &str = "security.json-pointer";
+const REFRESH: &str = "security.refresh-period";
+pub const FILE_SECURITY_KEYS: &[&str] = &[RULES, POINTER, REFRESH];
 const TLS: &str = "hive.metastore.thrift.client.ssl.enabled";
 
 use DefaultPolicy::{Required, Trino, Unavailable};
@@ -269,7 +273,25 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
             SECURITY,
             Trino("allow-all"),
             false,
-            "Hive catalog policy, allow-all or read-only",
+            "Hive catalog policy, allow-all, read-only, file or system",
+        ),
+        property(
+            RULES,
+            Unavailable,
+            true,
+            "Coordinator rule file or URL required in file mode",
+        ),
+        property(
+            POINTER,
+            Trino(""),
+            true,
+            "JSON pointer to the Hive catalog rules",
+        ),
+        property(
+            REFRESH,
+            Unavailable,
+            true,
+            "Refresh interval for the Hive catalog rules",
         ),
         property(
             PRECISION,
@@ -287,9 +309,10 @@ pub fn precision(value: &str) -> Option<&'static str> {
         .find(|unit| unit.eq_ignore_ascii_case(value))
 }
 
+#[derive(Clone)]
 pub struct Config {
     pub(crate) iceberg_catalog: Option<String>,
-    pub policy: ConnectorPolicy,
+    pub policy: Option<ConnectorPolicy>,
     pub(crate) precision: &'static str,
     pub(crate) client: Option<Arc<Client>>,
 }
@@ -316,14 +339,33 @@ impl Config {
                 .eq_ignore_ascii_case("THRIFT"),
             "Only the Thrift hive.metastore is supported"
         );
-        let policy = match get(SECURITY)
+        let mode = get(SECURITY)
             .unwrap_or("allow-all")
             .to_ascii_lowercase()
-            .replace('_', "-")
-            .as_str()
-        {
-            "allow-all" => ConnectorPolicy::AllowAll,
-            "read-only" => ConnectorPolicy::ReadOnly,
+            .replace('_', "-");
+        if mode != "file" {
+            for key in FILE_SECURITY_KEYS {
+                ensure!(get(key).is_none(), "{key} requires hive.security=file");
+            }
+        }
+        let policy = match mode.as_str() {
+            // In system mode only the system policies restrict the request.
+            // Our control binding always carries a connector policy, so use
+            // its identity operation after the mandatory system checks.
+            "allow-all" | "system" => coordinator.then_some(ConnectorPolicy::AllowAll),
+            "read-only" => coordinator.then_some(ConnectorPolicy::ReadOnly),
+            "file" => {
+                let rules = get(RULES).ok_or_else(|| {
+                    anyhow::anyhow!("hive.security=file requires security.config-file")
+                })?;
+                coordinator
+                    .then(|| {
+                        FileConfig::new(rules, get(POINTER), get(REFRESH))
+                            .map(ConnectorPolicy::File)
+                            .map_err(|error| anyhow::anyhow!("{}", error.reason))
+                    })
+                    .transpose()?
+            }
             _ => anyhow::bail!("Unsupported hive.security mode"),
         };
         let precision = precision(get(PRECISION).unwrap_or("MILLISECONDS"))

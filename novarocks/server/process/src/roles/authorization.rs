@@ -156,7 +156,10 @@ impl RuleServices {
                         .access_control
                         .as_ref()
                         .context("Missing coordinator Iceberg access control declaration")?,
-                    PreparedRoleCatalog::Hive { configuration, .. } => &configuration.policy,
+                    PreparedRoleCatalog::Hive { configuration, .. } => configuration
+                        .policy
+                        .as_ref()
+                        .context("Missing coordinator Hive access control declaration")?,
                     _ => continue,
                 };
                 let loaded = policy
