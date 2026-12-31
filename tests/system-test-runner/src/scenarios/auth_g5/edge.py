@@ -32,7 +32,7 @@ HOP = {"host", "connection", "keep-alive", "proxy-authorization", "proxy-authent
 
 
 @contextmanager
-def tls_edge(private, upstream_port, upstream_host="127.0.0.1", bind="127.0.0.1", web_ui=False):
+def tls_edge(private, upstream_port, upstream_host="127.0.0.1", bind="127.0.0.1", web_ui=False, policy=None):
     """With web_ui, the origin serves the whole UI at its root and the same
     coordinator below /lake. Only the prefixed requests carry the prefix."""
     class Edge(BaseHTTPRequestHandler):
@@ -41,6 +41,8 @@ def tls_edge(private, upstream_port, upstream_host="127.0.0.1", bind="127.0.0.1"
             pass
 
         def forward(self):
+            if policy is not None:
+                return policy.forward(self)
             prefixed = self.path.startswith("/lake/")
             path = self.path.removeprefix("/lake") if prefixed else self.path
             if not web_ui and not path.startswith("/v1/") and path != "/metrics":

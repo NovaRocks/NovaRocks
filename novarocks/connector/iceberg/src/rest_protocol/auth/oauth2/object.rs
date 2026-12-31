@@ -49,6 +49,7 @@ pub(crate) struct ObjectSession {
     grant: Option<ChildGrant>,
     child: sessions::ChildSession,
     actor: Token,
+    actor_credentials: Option<novarocks_connector_types::CatalogCredentials>,
 }
 
 impl ObjectSession {
@@ -63,9 +64,22 @@ impl ObjectSession {
         headers: &mut HeaderMap,
     ) -> Result<(), AttemptFailure> {
         let now = Instant::now();
+        // The table operation can outlive the request that acquired its
+        // actor. Renew through the original source even during finalization.
+        let original = self.actor_credentials.as_ref().map(|input| {
+            context
+                .clone()
+                .with_catalog_credentials(Some(input.clone()))
+        });
+        let context = original.as_ref().unwrap_or(context);
+        let client = self.grant.is_none()
+            && self
+                .actor_credentials
+                .as_ref()
+                .is_some_and(|input| input.get("credential").is_some());
         let refresh = owner
             .effective_policy()
-            .is_some_and(|policy| policy.refresh && policy.exchange);
+            .is_some_and(|policy| policy.refresh && (policy.exchange || client));
         let token = match &self.grant {
             Some(grant) => {
                 // An expired typed child may repeat its original exchange.
@@ -83,7 +97,7 @@ impl ObjectSession {
                     self.actor.clone()
                 };
                 self.child
-                    .authorize(owner, context, grant.clone(), actor)
+                    .authorize(owner, context, grant.clone(), Some(actor))
                     .await?
             }
             None if self.actor.reusable(now, refresh) => self.actor.clone(),
@@ -187,10 +201,20 @@ impl crate::rest_protocol::endpoints::RestEndpoints {
             }),
             None => None,
         };
+        let actor_credentials = context
+            .catalog_credentials()
+            .filter(|_| {
+                !matches!(grant, Some(ChildGrant::Direct(_)))
+                    && self.owner().access.as_ref().is_some_and(|access| {
+                        access.session() == crate::catalog_config::IcebergRestSession::User
+                    })
+            })
+            .cloned();
         let id = uuid::Uuid::now_v7();
         let session = Arc::new(ObjectSession {
             id: id.into_bytes(),
             actor,
+            actor_credentials,
             grant,
             child: sessions::ChildSession::new(id.to_string()),
         });

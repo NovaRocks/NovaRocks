@@ -22,6 +22,7 @@ mod access;
 mod assets;
 mod config;
 mod login;
+mod oauth2;
 mod routes;
 mod session;
 

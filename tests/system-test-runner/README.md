@@ -164,6 +164,28 @@ remove the generated runtime directory.
 
 `policy-rewrite`、`policy-nested` 和 `policy-state` 仅检查 NovaRocks。最后一项在状态表提交后中断原 FE，再用新 FE 核对原发布和状态快照，并反向切换刷新身份。只有这个成员申请对应的停点和后继启动。执行记录保留在各场景的私有目录中，沿用授权场景的角色退出、容器和湖数据清理。
 
+## Web UI 的 JWT 对照
+
+### OAuth2 迁移验收
+
+以下成员都在 `oauth/` 下，按需显式执行。每轮指定同一包的服务程序、三台 Worker、独立证据目录和相同的角色模板。逐项先带 `--check-run-inputs` 预检，再移除此参数执行。用已供应的 484 镜像、JDBC、私有 REST 和隔离数据，缺输入时保留缺测。参考端与候选端分开回调、临时身份、浏览器和可写副本。
+
+| 验收 | 成员 | 预期与取证 |
+|---|---|---|
+| A1、A2 | `access-tokens`、`external-authentication`、`refresh` | 无网页的安装根。核对端点、回调、仅轮询、实际登记与原查询链接 |
+| A3 | `session-authorization` | 连续切换和撤权。拒绝后仍用原连接检查用户与组 |
+| A4、A5 | `rest-user-sessions`、`explicit-catalog-credentials`、`table-storage-credentials` | 比较目录主体、原表提交、各角色实际取权与文件结果。REST 物化视图仅验本项目 |
+| A3～A5 | `migration-sql-catalog` | 相同订单，Alice 只读东区，reporter 读两行且金额均为空。被拒后保持 reporter，RESET 恢复 Alice。按 NONE 与 USER 的目录事件区分可见范围 |
+| A6 | `gateway-cutover` | 双活两套集群，分别切换首次重发与原查询。记录数据库关联和实际后端 |
+| A7 | `web-ui-jwt`、`web-ui-oauth2` | 使用原版 JAR，分开核对本人身份、查询权限、回调、重发和退出。JWT 另有长流程 |
+| A7 | `migration-edge-ui` | 复用上述浏览器、网关和数据库输入。固定一个后端，同一主机区分两类回调，按实际请求记录授权、刷新及重发顺序 |
+
+网页成员从 `NOVA_WEB_UI_JAR` 在各自私有安装根解包。保留服务程序与网页的摘要，和已核实的原版逐项比较。单独检查每项的 `scenario-evidence.json`、`scenario-teardown.json`、运行节点与清理。显式场景缺测时，不从默认检查推断迁移结论。严禁记录授权头、令牌、登录地址、Cookie、凭据或页面内容。
+
+`--only oauth/web-ui-oauth2` 复用下列 JWT 浏览器环境，另需已供应的 484 CLI、JDBC 和 JDK。先用相同参数执行 `--check-run-inputs`。显式场景验证单开与双开、分片、真实菜单和终止按钮、双向续期与退出。单次轮换以提供方实际接收顺序为准。只保留脱敏状态和计数，不采集浏览器配置、回调、头和 Cookie。
+
+`--only oauth/web-ui-jwt` 需要三台 Worker、私有 REST、已供应的 Trino 484 镜像、`NOVA_WEB_UI_JAR` 原版包、Python 3、OpenSSL、Chromium、匹配的 chromedriver 和 certutil。先以同一组输入执行 `--check-run-inputs`。默认 `NOVA_AUTH_G5_JWKS_SEQUENCE=initial`，核对页眉、用户切换、查询授权、明文入口、表单与密钥选择。再设置 `NOVA_AUTH_G5_JWKS_SEQUENCE=loss-and-removal` 和 `--timeout-secs 3600`，等待两次真实密钥刷新。仅保留阶段、样例用户、响应状态和版本，禁止收集原始请求与浏览器记录。两轮均属显式场景。
+
 ## OAuth2 作业登录的显式对照
 
 `--only oauth/access-tokens` 需要三台 Worker、私有 REST、Python 3、OpenSSL 和已供应的 Trino 484 镜像与 JDBC 驱动。先用同样的参数执行 `--check-run-inputs`。场景用独立的 IdP 和测试身份对照静态与发现配置、预置与作业令牌、挑战顺序及身份拒绝。检查终页、真实写入次数、进程退出和资源回收。该场景不在默认批次中。
@@ -171,6 +193,8 @@ remove the generated runtime directory.
 `--only oauth/external-authentication` 复用上述输入，另需 Chromium、匹配的 chromedriver 和 certutil。设置三台 Worker 和 `--timeout-secs 900`，先执行 `--check-run-inputs`。该显式场景隔离浏览器目录与证书，核对 CLI 和 JDBC 默认打开与 PRINT、回调前缀、Cookie、轮询、取消和 SQL 表效果。不要收集浏览器历史、截图、原始请求或驱动输出。
 
 `--only oauth/refresh` 复用上述浏览器、参考服务和三台 Worker 输入。先用 `--check-run-inputs` 预检。独立 IdP 控制访问期限、令牌轮换、拒绝与端点中断。CLI 与 JDBC 探针分别核对轮询、业务重发、查询登记及写入结果。JDBC 在隔离目录中使用共享缓存，随参考镜像内的 Java 运行 `RefreshProbe.java`。此显式场景不进入默认批次。
+
+`--only oauth/gateway-cutover` 是显式场景。先使用 `--check-run-inputs` 核对上述浏览器、Trino 484、JDBC、Gateway 23 和 PostgreSQL 输入。每套集群用三台 Worker 和独立的私有 REST。Linux 上的作业客户端容器通过宿主网络访问本轮 HTTPS 令牌端点。登录与查询使用不同的路由依据，分别检查握手关联、首次重发、原链接、排空采样和进程退出。参见[切流步骤](../../docs/guides/zh/user-guide/administration/disposable-frontend.md#oauth2-登录期间切流)。场景只使用已供应的镜像，报告不保存动态路径或凭据。
 
 `--only oauth/session-authorization` 使用 JWT、文件组与策略、独立的 REST 目录和三台 Worker。预检需 Python、OpenSSL、Docker、已绑定的 Trino 484 镜像和 JDBC 驱动。设置 `--timeout-secs 900` 并先执行 `--check-run-inputs`。场景在两端分别核对同一连接上的切换、拒绝、RESET、连续 SET、角色头、行列策略、视图和查询归属。客户端凭据只保留在私有目录。协议、授权或驱动变化时复跑。
 

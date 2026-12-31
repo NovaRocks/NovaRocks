@@ -413,6 +413,14 @@ impl RestAuthOwner {
         })
     }
 
+    pub(crate) fn uses_explicit_grant(&self, context: &RequestContext) -> bool {
+        self.has_deployed_oauth()
+            && context.catalog_credentials().is_some()
+            && self.access.as_ref().is_some_and(|access| {
+                access.session() == crate::catalog_config::IcebergRestSession::User
+            })
+    }
+
     pub(crate) fn has_deployed_oauth(&self) -> bool {
         matches!(self.credential, Credential::Deployment(_))
     }
@@ -439,6 +447,23 @@ impl RestAuthOwner {
         &self,
         context: &RequestContext,
     ) -> Result<Option<HeaderValue>, AttemptFailure> {
+        if self.access.as_ref().is_some_and(|access| {
+            access.session() == crate::catalog_config::IcebergRestSession::User
+        }) && context
+            .catalog_credentials()
+            .is_some_and(|input| input.get(oauth2::JWT_TYPE).is_some())
+        {
+            // Trino constructs the USER context before asking the auth
+            // manager to select a credential, including anonymous catalogs.
+            return Err(AttemptFailure::local(BindingStepError::from_original(
+                BindingFailure::TokenRejected,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
+                    "Iceberg REST extra credential conflicts with the generated USER JWT",
+                )
+                .with_public_failure_detail(),
+            )));
+        }
         let (client_id, client_secret) = match &self.credential {
             Credential::Anonymous => return Ok(None),
             Credential::Bearer(value) => return Ok(Some(value.clone())),
@@ -476,6 +501,27 @@ impl RestAuthOwner {
             })
             .await
             .map(Some)
+    }
+
+    /// Discovery is common to the generation. A statement that happens to
+    /// initialize it lends its I/O budget, never its USER credentials.
+    pub(crate) async fn authorize_bootstrap(
+        &self,
+        headers: &mut HeaderMap,
+        context: &RequestContext,
+    ) -> Result<(), AttemptFailure> {
+        if let Some(access) = &self.access {
+            policy::delegation(headers, access.vended_credentials_enabled());
+        }
+        let value = match &self.credential {
+            Credential::Deployment(role) => Some(role.service(self, context).await?.header),
+            Credential::Anonymous => None,
+            _ => self.authorization_in(context).await?,
+        };
+        if let Some(value) = value {
+            headers.insert(AUTHORIZATION, value);
+        }
+        Ok(())
     }
 
     /// Writes `Authorization` for a NovaRocks request of this role.

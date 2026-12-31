@@ -114,7 +114,9 @@ mod catalog_properties;
 pub use catalog_properties::*;
 
 mod query_credentials;
-pub use query_credentials::{CredentialNames, ExtraCredentials, LoginOverride, QueryCredentials};
+pub use query_credentials::{
+    CatalogCredentials, CredentialNames, ExtraCredentials, LoginOverride, QueryCredentials,
+};
 mod credential;
 pub use credential::*;
 
@@ -208,5 +210,5 @@ pub use mv_storage_mapping::{
 mod read_reference_facts;
 pub use read_reference_facts::{
     ConnectorReadNamedReference, ConnectorReadReferenceFacts, ConnectorReadReferenceKind,
-    ConnectorReadSnapshotLogEntry,
+    ConnectorReadSnapshotLogEntry, snapshot_at_time,
 };

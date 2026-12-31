@@ -176,6 +176,30 @@ pub struct StatementSelectionInputs {
     pub estimates: RequestEstimates,
 }
 
+// Design: ADR-0472 (docs/adr/ADR-0472-keep-explicit-iceberg-authorization-with-the-caller.md)
+/// Only the named login projection may be passed to worker activation.
+/// The REST input stays with the original statement and its coordinator work.
+#[derive(Clone, Default)]
+pub(crate) struct StatementCredentials {
+    pub(crate) logins: novarocks_connector_types::QueryCredentials,
+    pub(crate) catalog: Option<novarocks_connector_types::CatalogCredentials>,
+}
+
+impl StatementCredentials {
+    pub(crate) fn select(
+        extra: novarocks_connector_types::ExtraCredentials,
+        names: &std::collections::BTreeMap<
+            novarocks_connector_types::CatalogHandle,
+            novarocks_connector_types::CredentialNames,
+        >,
+    ) -> Self {
+        Self {
+            catalog: extra.catalog_credentials(),
+            logins: extra.select(names),
+        }
+    }
+}
+
 /// One client statement supplies its whole session, independent of a connection.
 pub struct StatementSessionRequest {
     pub(crate) extra_credentials: novarocks_connector_types::ExtraCredentials,

@@ -72,15 +72,14 @@ FROM TABLE(lake.system.table_changes('demo_sync','source_orders',BIGINT '101',BI
 GROUP BY id, amount, _change_type, _change_version_id, _change_ordinal;
 ```
 
-取完所有页，应只有一组 (7,70,insert,s1,0,2)。这个版本可独立查询 `table_changes`，直接把这段查询放在 CTAS 或 INSERT 的来源中会报 `FUNCTION_NOT_FOUND`。先由获授权的客户端保存并核对完整结果，再单独写入只有同步作业可读写的批次表。不要把原始明细暴露给报表账号。
-
-下面用这一组值示范。将 `96` 换成刚读出的 `source_snapshot`，核实是 s1。若行值、组数或次数与预期不符，到此停止。真实作业应传递本次实际读取的值，并保留每组的次数。
+取完所有页，应只有一组 (7,70,insert,s1,0,2)。核实批次表只允许同步作业读写。将下面的 101 和 96 换成同一组实际编号，直接保存聚合结果。已有同名表时先核对来源和内容，避免把上次留下的空表当成成功装载。
 
 ```sql
-CREATE TABLE lake.demo_sync.batch_a (
-  id BIGINT, amount BIGINT, kind VARCHAR, source_snapshot BIGINT, event_no BIGINT, copies BIGINT
-) WITH (format_version=3);
-INSERT INTO lake.demo_sync.batch_a VALUES (7,70,'insert',BIGINT '96',0,2);
+CREATE TABLE lake.demo_sync.batch_a WITH (format_version=3) AS
+SELECT id, amount, _change_type AS kind, _change_version_id AS source_snapshot,
+       _change_ordinal AS event_no, count(*) AS copies
+FROM TABLE(lake.system.table_changes('demo_sync','source_orders',BIGINT '101',BIGINT '96'))
+GROUP BY id, amount, _change_type, _change_version_id, _change_ordinal;
 SELECT * FROM lake.demo_sync.batch_a;
 SELECT id, count(*) FROM lake.demo_sync.target_orders GROUP BY id ORDER BY id;
 ```

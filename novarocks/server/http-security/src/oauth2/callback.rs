@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Browser and driver use different capabilities. Only the driver receives a token.
+//! One authorization code, with independent driver and browser delivery.
 // Design: ADR-0447 (docs/adr/ADR-0447-deliver-browser-login-results-on-the-original-coordinator.md)
 use super::{Provider, results::LoginResults};
 use crate::jwt::SignedClaimsKey;
@@ -63,6 +63,16 @@ fn valid_hash(key: &str) -> bool {
 
 fn public_base(origin: &PublicOrigin) -> Option<&str> {
     (origin.secure && origin.base.starts_with("https://")).then_some(&origin.base)
+}
+
+/// The UI owns cookie layout. The callback owns exchange, publication and errors.
+pub type OAuth2CookieIssuer =
+    fn(&HeaderMap, &str, Option<&str>, SystemTime) -> Option<Vec<HeaderValue>>;
+
+#[derive(Clone, Copy)]
+struct Destinations {
+    client: bool,
+    ui: Option<OAuth2CookieIssuer>,
 }
 
 pub(crate) struct BrowserLogin {
@@ -132,27 +142,61 @@ impl BrowserLogin {
         Ok(Some(header))
     }
 
-    pub(crate) fn routes(self: &Arc<Self>, access: HttpAccess) -> Router {
-        let router = access.route(
-            Router::new(),
-            "/oauth2/token/initiate/:key",
-            AccessLevel::Public,
-            get(initiate),
-        );
-        let router = access.route(router, CALLBACK, AccessLevel::Public, get(callback));
-        let router = access.route(
-            router,
-            "/oauth2/token/:id",
-            AccessLevel::Public,
-            get(token).delete(token),
-        );
+    pub(crate) fn routes(
+        self: &Arc<Self>,
+        access: HttpAccess,
+        client: bool,
+        ui: Option<OAuth2CookieIssuer>,
+    ) -> Router {
+        let mut router = access.route(Router::new(), CALLBACK, AccessLevel::Public, get(callback));
+        if client {
+            router = access.route(
+                router,
+                "/oauth2/token/initiate/:key",
+                AccessLevel::Public,
+                get(initiate),
+            );
+            router = access.route(
+                router,
+                "/oauth2/token/:id",
+                AccessLevel::Public,
+                get(token).delete(token),
+            );
+        }
         router
+            .layer(Extension(Destinations { client, ui }))
             .layer(axum::middleware::from_fn(protect))
             .with_state(self.clone())
     }
 
-    fn start(&self, key: String, base: &str) -> Option<Response> {
-        if !valid_hash(&key) {
+    pub(crate) fn ui_login(&self, origin: &PublicOrigin) -> Option<Response> {
+        self.start(None, public_base(origin)?)
+    }
+
+    pub(crate) async fn ui_access(&self, token: &str) -> super::OAuth2UiAccess {
+        tokio::select! {
+            biased;
+            _ = self.results.stop.cancelled() => super::OAuth2UiAccess::Login,
+            result = self.provider.ui_access(token, SystemTime::now()) => result,
+        }
+    }
+
+    pub(crate) fn ui_logout(&self, origin: &PublicOrigin, id: Option<&str>) -> Option<HeaderValue> {
+        let landing = format!("{}/ui/logout/logout.html", public_base(origin)?);
+        let Some(mut target) = self.provider.active.get()?.end_session.clone() else {
+            return sensitive(landing.as_bytes());
+        };
+        target
+            .query_pairs_mut()
+            .append_pair("post_logout_redirect_uri", &landing);
+        if let Some(id) = id {
+            target.query_pairs_mut().append_pair("id_token_hint", id);
+        }
+        sensitive(target.as_str().as_bytes())
+    }
+
+    fn start(&self, key: Option<String>, base: &str) -> Option<Response> {
+        if key.as_deref().is_some_and(|k| !valid_hash(k)) {
             return None;
         }
         let s = &self.provider.settings;
@@ -160,9 +204,13 @@ impl BrowserLogin {
             .duration_since(UNIX_EPOCH)
             .ok()?
             .checked_add(s.challenge_timeout)?;
-        let state = self
-            .state
-            .sign(json!({"aud":[AUDIENCE],"handler_state":key,"exp":expires.as_secs_f64()}));
+        let mut claims = json!({"aud":[AUDIENCE],"exp":expires.as_secs_f64()});
+        if let Some(key) = key {
+            claims["handler_state"] = key.into();
+        } else {
+            claims["ui"] = true.into();
+        }
+        let state = self.state.sign(claims);
         let mut url = self.provider.active.get()?.authorization.clone();
         let mut fields = url.query_pairs_mut();
         fields
@@ -197,17 +245,23 @@ impl BrowserLogin {
         query: Callback,
         headers: &HeaderMap,
         base: &str,
-    ) -> (StatusCode, &'static str) {
-        let Some(key) = self
+        destinations: Destinations,
+    ) -> Option<Response> {
+        let claims = self
             .state
-            .verify(&query.state, SystemTime::now(), AUDIENCE, "handler_state")
-            .filter(|v| valid_hash(v))
-        else {
-            return (StatusCode::BAD_REQUEST, FAILURE_PAGE);
+            .verified_claims(&query.state, SystemTime::now(), AUDIENCE)?;
+        let key = match (claims.get("handler_state"), claims.get("ui")) {
+            (Some(value), None) if destinations.client => {
+                Some(value.as_str().filter(|k| valid_hash(k))?)
+            }
+            (None, Some(serde_json::Value::Bool(true))) if destinations.ui.is_some() => None,
+            _ => return None,
         };
         if query.error.is_some() {
-            self.results.publish(&key, Err("Authorization was denied"));
-            return (StatusCode::OK, FAILURE_PAGE);
+            if let Some(key) = key {
+                self.results.publish(key, Err("Authorization was denied"));
+            }
+            return Some(Html(FAILURE_PAGE).into_response());
         }
         let exchange = async {
             let nonce = if self.provider.oidc() {
@@ -216,20 +270,48 @@ impl BrowserLogin {
                 None
             };
             let code = query.code.filter(|v| !v.is_empty())?;
-            let grant = self
-                .provider
+            self.provider
                 .redeem(&code, &format!("{base}{CALLBACK}"), nonce.as_deref())
-                .await?;
-            self.provider.deliver(&grant).await
+                .await
+        };
+        let deliver = async {
+            let authorization = exchange.await;
+            if let Some(key) = key {
+                let result = match &authorization {
+                    Some(auth) => self.provider.deliver(&auth.grant).await,
+                    None => None,
+                };
+                let success = result.is_some();
+                self.results.publish(key, result.ok_or(FAILED));
+                if !success {
+                    return None;
+                }
+            }
+            let auth = authorization?;
+            let mut response = if key.is_some() {
+                Html(SUCCESS_PAGE).into_response()
+            } else {
+                axum::response::Redirect::to(&format!("{base}/ui/")).into_response()
+            };
+            // Never amend an already published poll, even when the UI issuance fails.
+            if let Some(issue) = destinations.ui {
+                let (session, expires) = self.provider.issue(&auth.grant).await?;
+                let cookies = issue(
+                    headers,
+                    session.expose_secret(),
+                    auth.id.as_deref(),
+                    expires,
+                )?;
+                for cookie in cookies {
+                    response.headers_mut().append(header::SET_COOKIE, cookie);
+                }
+            }
+            Some(response)
         };
         tokio::select! {
             biased;
-            _=self.results.stop.cancelled()=>(StatusCode::SERVICE_UNAVAILABLE,FAILURE_PAGE),
-            result=exchange=>{
-                let success=result.is_some();
-                self.results.publish(&key,result.ok_or(FAILED));
-                if success {(StatusCode::OK,SUCCESS_PAGE)} else {(StatusCode::BAD_REQUEST,FAILURE_PAGE)}
-            }
+            _=self.results.stop.cancelled()=>Some((StatusCode::SERVICE_UNAVAILABLE,Html(FAILURE_PAGE)).into_response()),
+            result=deliver=>result,
         }
     }
 }
@@ -287,7 +369,7 @@ async fn initiate(
     Path(key): Path<String>,
 ) -> Response {
     login
-        .start(key, &origin.base)
+        .start(Some(key), &origin.base)
         .unwrap_or_else(|| StatusCode::BAD_REQUEST.into_response())
 }
 
@@ -301,18 +383,23 @@ struct Callback {
 async fn callback(
     State(login): State<Arc<BrowserLogin>>,
     Extension(origin): Extension<PublicOrigin>,
+    Extension(destinations): Extension<Destinations>,
     headers: HeaderMap,
     query: Result<Query<Callback>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
-    let (status, page) = match query {
-        Ok(Query(query)) => login.complete(query, &headers, &origin.base).await,
-        Err(_) => (StatusCode::BAD_REQUEST, FAILURE_PAGE),
-    };
-    let mut response = (status, Html(page)).into_response();
+    let mut response = match query {
+        Ok(Query(query)) => {
+            login
+                .complete(query, &headers, &origin.base, destinations)
+                .await
+        }
+        Err(_) => None,
+    }
+    .unwrap_or_else(|| (StatusCode::BAD_REQUEST, Html(FAILURE_PAGE)).into_response());
     if login.provider.oidc()
         && let Some(clear) = cookie(&origin.base, "", 0)
     {
-        response.headers_mut().insert(header::SET_COOKIE, clear);
+        response.headers_mut().append(header::SET_COOKIE, clear);
     }
     response
 }

@@ -27,7 +27,7 @@
 -- metadata independently shows the current spec and the retained S0.
 -- NovaRocks assigns S0's snapshot id at run time and the runner has no
 -- variable capture, so the numeric selector is reached through
--- FOR SYSTEM_TIME AS OF: S0 is the only snapshot-log entry, which resolves to
+-- FOR TIMESTAMP AS OF: S0 is the only snapshot-log entry, which resolves to
 -- the same SnapshotId(S0) selector the tag and a literal id produce.
 
 -- query 1
@@ -59,7 +59,7 @@ SELECT id, typeof(id) AS id_type FROM future_partition_source FOR VERSION AS OF 
 
 -- query 7
 -- Snapshot-log resolution of the same SnapshotId(S0) selector.
-SELECT * FROM future_partition_source FOR TIMESTAMP AS OF '2999-12-31 00:00:00';
+SELECT * FROM future_partition_source FOR TIMESTAMP AS OF (CURRENT_TIMESTAMP - INTERVAL '0.001' SECOND);
 
 -- query 8
 -- The Current relation reads S0 through the current schema.

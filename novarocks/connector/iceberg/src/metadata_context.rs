@@ -1712,6 +1712,15 @@ impl IcebergMetadataContext {
         let mut announcement =
             self.vended_original_renewal_path(&renewal, &table, expected_table_uuid)?;
         let user = catalog.renewal_user(request)?;
+        // The same original reader is needed for a synchronous refresh and
+        // for a new async attempt. Only the coordinator can retain this grant.
+        let credentials = if user.is_some() && catalog.owner().has_deployed_oauth() {
+            request
+                .and_then(ConnectorRequestContext::catalog_credentials)
+                .cloned()
+        } else {
+            None
+        };
         let auth = credential.endpoint_auth.clone();
         if matches!(
             &announcement,
@@ -1723,6 +1732,8 @@ impl IcebergMetadataContext {
             } else if user.is_some() && binding.source.is_role_local() {
                 binding.source = CredentialSource::CoordinatorOnly;
             }
+        } else if credentials.is_some() {
+            binding.source = novarocks_connector_api::connector::CredentialSource::CoordinatorOnly;
         }
         let contribution = VendedS3CredentialLeaseContribution::try_new(
             binding,
@@ -1730,6 +1741,7 @@ impl IcebergMetadataContext {
             None,
         )?;
         if let CredentialRenewalPath::LoadTableDelegation { routing, .. } = &mut announcement
+            && credentials.is_none()
             && let Some(user) = user.clone()
         {
             *routing = routing.clone().with_user(user);
@@ -1752,7 +1764,7 @@ impl IcebergMetadataContext {
                     expected_table_uuid,
                     scope,
                 )
-                .with_user(user),
+                .with_reader(user, credentials),
             ),
         };
         contribution
