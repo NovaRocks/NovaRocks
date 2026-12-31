@@ -161,6 +161,8 @@ impl NodeTask {
                         let mut snapshot = self.snapshot(task)?;
                         snapshot.counters = Some(counters);
                         self.tasks[&task].binding.commit(snapshot);
+                        let totals = self.core().final_task_info(task).cloned();
+                        self.services.task_info.stop(task, totals);
                         #[cfg(novarocks_dev_controls)]
                         publication::observe(
                             &self.services.execution.ports,
@@ -276,8 +278,12 @@ impl NodeTask {
                 input,
                 ingress,
                 bytes,
+                info_update_interval: self.route.published.header.timing.task_info_update_interval,
             },
         )?;
+        self.services
+            .task_info
+            .accept(task, binding.clone(), execution.statistics.clone());
         self.route
             .published
             .controls
@@ -353,6 +359,9 @@ impl NodeTask {
             self.cleanup_job(move || commit.finish())
         }
         if let Some(event) = event {
+            self.services
+                .task_info
+                .settle(task, self.services.clock.now());
             publication::observe(&self.services.execution.ports, event)
         }
         Ok(())

@@ -1582,6 +1582,46 @@ fn hash_join_costs_copies_and_only_exchanges_charge_transport() {
 }
 
 #[test]
+fn hash_table_memory_follows_the_build_side_and_its_copies() {
+    use PropertyAlternativeKind::{BroadcastJoin, ShuffleJoin};
+    // Eight payload bytes per row at a load factor of 0.75, and 16 of overhead.
+    let table = |rows: f64| rows * (8. / 0.75 + 16.);
+    let (large, small) = (stats(10_000_000., 8.), stats(1_000_000., 8.));
+    let own = stats(1_000_000., 8.);
+    let mut options = CostOptions::default();
+    options.apply_profile(ClusterResourceProfile {
+        effective_backend_count: 3.,
+        ..Default::default()
+    });
+    for (side, build_rows) in [
+        (HashJoinBuildSide::Left, 10_000_000.),
+        (HashJoinBuildSide::Right, 1_000_000.),
+    ] {
+        let mut op = hash_cost_op(false);
+        let Operator::PhysicalHashJoin(join) = &mut op else {
+            unreachable!()
+        };
+        join.join_type = JoinKind::LeftSemi;
+        join.build_side = side;
+        for (kind, copies) in [(ShuffleJoin, 1.), (BroadcastJoin, 3.)] {
+            let cost =
+                compute_cost_estimate(&join_input(&op, &own, &[&large, &small], &kind, &options));
+            let expected = copies * table(build_rows);
+            assert!(
+                (cost.memory_cost - expected).abs() < 1.,
+                "{side:?} {kind:?}: {} against {expected}",
+                cost.memory_cost
+            );
+            // Every row is hashed once, and each further copy hashes the build again.
+            assert_eq!(
+                cost.cpu_cost,
+                11_000_000. + (copies - 1.) * build_rows + 8_000_000.
+            );
+        }
+    }
+}
+
+#[test]
 fn q9_shape_broadcast_total_below_shuffle_total() {
     let mut options = CostOptions {
         memory_weight: 0.15,

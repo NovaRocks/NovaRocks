@@ -99,14 +99,13 @@ impl WorkerNodeRuntime {
             client_timeout,
             ..
         } = config.node_execution;
-        if client_timeout.is_zero() || info_max_age <= client_timeout {
+        if client_timeout.is_zero() {
             return Err(WorkerNodeStartRefusal(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "invalid Worker node timeouts",
+                "Worker client timeout must be positive",
             )));
         }
-        let core = ControlCore::new(config.backend, info_max_age, config.clock.now())
-            .expect("positive retention");
+        let core = ControlCore::new(config.backend, config.clock.now());
         let pool = Pool::start(config.preparation).map_err(WorkerNodeStartRefusal)?;
         let serving = Arc::new(WorkerDrainState::with_state(WorkerServingState::Starting));
         let directory = Directory::with_serving(serving.clone());
@@ -114,10 +113,13 @@ impl WorkerNodeRuntime {
         let (tx, rx) = mpsc::unbounded_channel();
         let (closed, ingress_closed) = watch::channel(false);
         let (inventory, initial) = watch::channel(core.inventory());
+        let wake: Arc<Notify> = Arc::default();
+        let task_info = Arc::new(TaskInfoIndex::new(info_max_age, wake.clone()));
         let front = Arc::new(Front {
             workers: config.preparation.workers(),
             requests: Default::default(),
             root_deliveries: Default::default(),
+            task_info: task_info.clone(),
             inventory: initial,
             backend: config.backend,
             clock: config.clock.clone(),
@@ -125,11 +127,10 @@ impl WorkerNodeRuntime {
             tx: tx.clone(),
             routes: Arc::new(directory.reader()),
             queue: pool.queue.clone(),
-            wake: Arc::default(),
+            wake: wake.clone(),
         });
         let ports = Arc::new(config.execution_ports);
         let clock = config.clock.clone();
-        let wake = front.wake.clone();
         ports
             .local_activity()
             .bind_node(move || clock.now(), move || wake.notify_one());
@@ -139,6 +140,7 @@ impl WorkerNodeRuntime {
             clock: config.clock,
             config: config.node_execution,
             projection: config.observation,
+            task_info,
             routes: Arc::new(directory.reader()),
             coordinator: config.coordination.jobs().clone(),
             ingress_closed,

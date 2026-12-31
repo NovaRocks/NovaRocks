@@ -78,6 +78,7 @@ impl JobProbe {
                     #[cfg(novarocks_dev_controls)]
                     binding: Arc::new(crate::coordination::publication::TaskReadBinding::new(task)),
                     bytes: 712,
+                    info_update_interval: std::time::Duration::from_secs(3),
                     descriptor: Arc::new(TaskDescriptor::new(
                         task,
                         novarocks_cluster_types::testkit::coordinator_process_id(),
@@ -130,6 +131,8 @@ impl JobProbe {
         loop {
             if let Some(message) = self.inbox.next_in_batch() {
                 return match message {
+                    // Samples come at any time and are no step of the job.
+                    NodeMessage::SnapshotReady { .. } => continue,
                     NodeMessage::Installed { .. } => JobEvent::Installed,
                     NodeMessage::ReadyToRun { .. } => JobEvent::ReadyToRun,
                     NodeMessage::Proposals { .. } => JobEvent::Proposals,

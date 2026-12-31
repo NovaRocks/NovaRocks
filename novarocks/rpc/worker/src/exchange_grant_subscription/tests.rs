@@ -1037,7 +1037,15 @@ impl crate::task_protocol::TaskExecutionIngress for UnusedIngress {
         &self,
         _: wire::GetFinalTaskInfoRequest,
         _: std::time::Instant,
+        _: usize,
     ) -> Result<wire::GetFinalTaskInfoResponse, Status> {
+        unreachable!()
+    }
+    fn get_task_info(
+        &self,
+        _: wire::GetTaskInfoRequest,
+        _: usize,
+    ) -> Result<wire::GetTaskInfoResponse, Status> {
         unreachable!()
     }
 }
@@ -1749,6 +1757,7 @@ fn configured_receiver(
                 driver_time_slice:
                     novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                 exchange_send_buffer_bytes: 1,
+                cpu_timers: Default::default(),
                 partitioning_buffer_bytes: novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
                 local_exchange_buffer_bytes: 1,
                 runtime_filter_scan_wait_time_ms_override: None,

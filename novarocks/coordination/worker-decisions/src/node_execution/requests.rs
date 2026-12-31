@@ -179,7 +179,7 @@ impl NodeExecutionCore {
             || (self.draining && matches!(command, Command::ReplayHeader { .. }))
         {
             match command {
-                Command::Abort { .. } | Command::Release | Command::ReplayHeader { .. } => {
+                Command::Abort { .. } | Command::Release { .. } | Command::ReplayHeader { .. } => {
                     NodeExecutionReplyBody::NodeExecution(
                         self.acknowledgement(OperationOutcome::Gone),
                     )
@@ -213,7 +213,7 @@ impl NodeExecutionCore {
                     } else if self.state != NodeExecutionState::Active {
                         verdict(self.unavailable())
                     } else if let Some(measured_bytes) = cost.preparation_bytes() {
-                        let record = TaskRecord::new(task, shape, must_drain);
+                        let record = TaskRecord::new(task, shape, must_drain, self.wall_now());
                         effects.push(Effect::Accept {
                             task,
                             payload,
@@ -281,7 +281,6 @@ impl NodeExecutionCore {
                     NodeExecutionReplyBody::NodeExecution(self.header_acknowledgement(outcome))
                 }
                 Command::GetFinalInfo { task, stop_version } => {
-                    self.expire_details();
                     let frozen = self
                         .tasks
                         .get(&task)
@@ -337,9 +336,12 @@ impl NodeExecutionCore {
                         verdict(OperationOutcome::Accepted)
                     }
                 }
-                Command::Release => self.close_request(NodeExecutionClose::Release, effects)?,
-                Command::Abort { cause } => self.close_request(
+                Command::Release { retention } => {
+                    self.close_request(NodeExecutionClose::Release, retention, effects)?
+                }
+                Command::Abort { cause, retention } => self.close_request(
                     NodeExecutionClose::Abort(NodeExecutionAbortOrigin::RequestOrPolicy { cause }),
+                    retention,
                     effects,
                 )?,
             }
@@ -366,10 +368,11 @@ impl NodeExecutionCore {
     fn close_request(
         &mut self,
         close: NodeExecutionClose,
+        retention: ProtocolRetention,
         effects: &mut Vec<Effect>,
     ) -> Result<NodeExecutionReplyBody, CoreError> {
         let outcome = if self.closing.is_none() {
-            self.begin_close(close, effects)?;
+            self.begin_close(close, retention, effects)?;
             OperationOutcome::Accepted
         } else {
             OperationOutcome::NodeExecutionTerminalReceipt

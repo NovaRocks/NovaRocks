@@ -101,7 +101,7 @@ pub trait LogicalRuntimeInstall: Send + Sync {
     fn install(
         &self,
         start: LogicalStart,
-        wait_caps: novarocks_execution_types::OperationWaitCaps,
+        config: super::supervisor::LogicalExecutionSupervisorConfig,
         executors: LogicalExecutors,
     ) -> Result<InstalledRun, LogicalInstallRefusal>;
 }

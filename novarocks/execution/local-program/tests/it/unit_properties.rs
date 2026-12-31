@@ -46,6 +46,14 @@ fn graph(
     condition: ProgramJoinCondition,
     filters: Vec<FilterProducerAtExpr>,
 ) -> Result<LocalProgramGraph, LocalProgramError> {
+    graph_with_filters(kind, condition, filters, vec![])
+}
+fn graph_with_filters(
+    kind: JoinType,
+    condition: ProgramJoinCondition,
+    filters: Vec<FilterProducerAtExpr>,
+    consumers: Vec<FilterConsumerAtJoinKey>,
+) -> Result<LocalProgramGraph, LocalProgramError> {
     let schema = Arc::new(Schema::new(vec![Field::new(
         "value",
         DataType::Int64,
@@ -70,7 +78,7 @@ fn graph(
             (2, EvaluationDemand::TruthOnly),
         ],
     )];
-    let requirements = if filters.is_empty() {
+    let requirements = if filters.is_empty() && consumers.is_empty() {
         vec![]
     } else {
         vec![BindingRequirement::RuntimeFilter {
@@ -107,7 +115,7 @@ fn graph(
                     output_sources: Arc::from([JoinOutputSource::Probe(0)]),
                     condition,
                     runtime_filters: filters,
-                    runtime_filter_consumers: vec![],
+                    runtime_filter_consumers: consumers,
                     runtime_filter_build_presence: None,
                 },
                 layout.clone(),
@@ -233,4 +241,42 @@ fn naa_runtime_filter_ordinals_name_value_keys_and_never_scope_keys() {
         .unwrap_err(),
         LocalProgramError::InvalidNodeShape
     );
+}
+#[test]
+fn a_probe_key_filter_needs_a_join_that_drops_unmatched_probe_rows() {
+    let refused = [JoinType::LeftOuter, JoinType::FullOuter, JoinType::LeftAnti];
+    let admitted = [
+        JoinType::Inner,
+        JoinType::LeftSemi,
+        JoinType::RightOuter,
+        JoinType::RightSemi,
+        JoinType::RightAnti,
+    ];
+    for kind in refused.into_iter().chain(admitted) {
+        let consumer = FilterConsumerAtJoinKey {
+            expr_id: r(0),
+            key_ordinal: 0,
+            consumer: StaticFilterConsumer::try_new(
+                7,
+                8,
+                FilterConsumerActivation::BlockingSnapshot,
+                StaticFilterContract::membership(
+                    &FunctionValueType::new(DataType::Int64, false),
+                    FilterNullSemantics::NeverMatches,
+                )
+                .unwrap(),
+            )
+            .unwrap(),
+        };
+        let condition = ProgramJoinCondition::Ordinary {
+            keys: vec![key(0, 1, false)],
+            residual_predicate: None,
+        };
+        let graph = graph_with_filters(kind, condition, vec![], vec![consumer]);
+        if admitted.contains(&kind) {
+            graph.unwrap_or_else(|error| panic!("{kind:?}: {error:?}"));
+        } else {
+            assert_eq!(graph.unwrap_err(), LocalProgramError::InvalidNodeShape);
+        }
+    }
 }

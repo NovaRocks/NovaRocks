@@ -151,3 +151,13 @@ k	v
 k	v
 1	10
 2	20
+
+-- query 51
+-- types	bigint	bigint
+missing	total
+10	255000
+
+-- query 54
+-- types	bigint	bigint
+missing	total
+10	255000

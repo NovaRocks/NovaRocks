@@ -385,6 +385,7 @@ impl Fixture {
                     Arc::new(Secret),
                 ),
                 novarocks_execution_types::OperationIdentity::Background,
+                novarocks_execution_types::testkit::node_execution_timing(),
             ),
             deadline(&control),
         ))
@@ -483,6 +484,7 @@ impl Fixture {
                 ReleaseNodeExecution::new(
                     novarocks_execution_types::testkit::task_operation_id(),
                     node_execution,
+                    novarocks_execution_types::testkit::protocol_retention(),
                 ),
                 deadline(&control),
             ))
@@ -879,6 +881,7 @@ mod root_observation_tests {
             ReleaseNodeExecution::new(
                 novarocks_execution_types::testkit::task_operation_id(),
                 fixture.node_execution,
+                novarocks_execution_types::testkit::protocol_retention(),
             ),
             deadline(&fixture.control),
         ))

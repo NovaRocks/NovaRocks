@@ -29,20 +29,20 @@ under the License.
 
 coordinator 将共享创建头随首次普通 Apply 发给本次实际使用的 worker。每个 Task 单独接管。
 收到 Release 或 Abort 确认表示该参与已封闭，不能据此判断所有工作都已退出。
-最终计数来自实际停止的 Task。运行时过滤器信息只在有需求、关闭已确认和计数齐备时按参与短读，暂时没有得到回答时会在期限内重试。
+最终计数来自实际停止的 Task。运行时过滤器信息只在有需求、关闭已确认和计数齐备时按参与短读。暂时没有得到回答时，读取会重试到清理期限为止，查询详情和 `EXPLAIN ANALYZE` 都是如此。
 原语句可以先归还许可。统计缺项不会按零填充，迟到的详情也不改写已发布的终页。
 
 在各角色的 `config.properties` 中按需设置以下时长。使用默认值时无需显式添加。
 
 | 角色 | 属性 | 默认值 | 起算条件 |
 |---|---|---|---|
-| coordinator | `query.remote-task.max-error-duration` | `1m` | 原操作首次可发，含等待连接和退避。状态订阅和结果读取各从本轮首次失败起算，清理从首次清理决定起另计同长窗口，`EXPLAIN ANALYZE` 等待最终统计也以这个窗口为限 |
-| worker | `task.client.timeout` | `2m` | 没有有效订阅时，从断流和最近有效访问两者较晚的时刻起算 |
-| worker | `task.info.max-age` | `5m` | 对应终态信息首次记入，重放和读取不续期 |
+| coordinator | `query.remote-task.max-error-duration` | `1m` | 原操作首次可发，含等待连接和退避。状态订阅和结果读取各从本轮首次失败起算，清理从首次清理决定起另计同长窗口，`EXPLAIN ANALYZE` 和查询详情等待最终统计也以这个窗口为限 |
+| worker | `task.client.timeout` | `2m` | 没有有效订阅时，从断流和最近有效访问两者较晚的时刻起算。最小为 `5s` |
+| worker | `task.info.max-age` | `5m` | Task 首次进入终态。只决定[网页弹窗](web-ui.md#打开一个-task)还能读多久，读取不续期，可以为 `0s` |
 
 部署时分别用 `bin/launcher run --etc-dir DIR --print-config` 检查两端。
 调整任一端时，建议让 `task.client.timeout` 明显大于 `query.remote-task.max-error-duration`，默认是两倍。
-两端的起算时刻不同，任一端都可能先放弃。保留期 `task.info.max-age` 必须长于 `task.client.timeout`。
+两端的起算时刻不同，任一端都可能先放弃。`task.info.max-age` 与它们没有大小要求。处理重发所需的记录由 worker 另行保留，不受这个值影响。
 单个进程只检查自己负责的属性。创建或单发头默认最多 15 秒，轻操作默认最多 5 秒，
 沿用 `novarocks.runtime.task-operation-{create,update}-wait-cap-ms`。重试不能延长原期限。
 
@@ -89,6 +89,29 @@ FE 日志记录 `NOVAROCKS_COORDINATOR_ROOT_READ_RECOVERED`，其中的 `failure
 单看 `QUEUED` 无法区分授权和排队。已有 `nova.queuedAt` 且尚无 `nova.dequeuedAt` 才表示仍在队中。
 再核对 `nova.grantedAt`、`nova.releasedAt`、`nova.releaseReason` 和结果字节。
 每次读取都重新取得准入快照，归还时间可能在稍后的历史详情中才出现。
+
+### 阶段编号和算子统计
+
+`stages` 中的编号就是计划片段号，根阶段是 `<查询 ID>.0`。SQL 分页响应的 `stats.rootStage.stageId` 和内存不足错误里的 `Stage N` 使用同一个号。以前的编号与此不同，按旧编号取值的脚本需要调整。OPTIMIZE 逐组执行时，下一组接着已用过的最大号编排，例如第一组是 0 和 2，第二组就是 3 和 5。
+
+内部编号没有变，从 `nova.stageId` 和 `nova.taskId` 读取。`nova.executions` 里的 `executionId` 也没有变，其中输出执行的 `edges` 与 `stages` 用同一套编号。
+
+每个 Task 的 `nova.operatorSummaries` 按算子位置逐行列出。同一个 `planNodeId` 和 `operatorKind` 可以有多行，按计划节点合计时要先相加。行数不再有固定上限，每行的附加计数仍最多 64 项，超出时标为 `truncated`。
+
+阶段或 Task 带有 `nova.observation` 时，`missing` 列出缺少的内容和原因。
+
+| `reason` | 含义 |
+|---|---|
+| `pending` | 还在等待，稍后再读 |
+| `lost` | 期限内没有得到回答 |
+| `truncated` | 内容被截断 |
+| `storageUnavailable` | FE 没有内存保留这部分 |
+| `unavailable` | worker 没有提供 |
+| `conflicting` | 同一阶段的几个 Task 在同一位置报告了不同的算子，阶段合计因此省略。各 Task 自己的行仍然可用 |
+
+`conflicting` 不是正常情况。先核对所有 worker 是否与 coordinator 同一版本，再保留这份详情报告问题。
+
+### 历史保留
 
 在 coordinator 的 `config.properties` 使用 `query.max-history` 和 `query.min-expire-age`，缺省分别为 `100` 和 `15m`。后台检查超过条数的已结束语句，可先裁剪已定稿阶段的重明细，等最早的超数记录达到最小年龄后再移除。未超出条数时，记录可以超过该年龄。
 

@@ -22,7 +22,8 @@ pub(super) use novarocks_execution_types::{
     OperationOutcome, TaskConclusion, TaskIdentity, TaskOutputFacts, TaskState, TerminationDetail,
 };
 use novarocks_execution_types::{
-    AttemptId, NodeExecutionRef, QueryExecutionId, QueryId, StageId, TaskId, TaskOperationId,
+    AttemptId, NodeExecutionRef, NodeExecutionTiming, ProtocolRetention, QueryExecutionId, QueryId,
+    StageId, TaskId, TaskOperationId, UnixMillis,
 };
 pub(super) use novarocks_worker_decisions::{
     creation::{AdmissionRefusal, CreationCost, PayloadId, RequestReplyTag},
@@ -154,6 +155,11 @@ pub(super) fn refusal() -> Box<DomainRefusal> {
     Box::new(DomainRefusal { outcome, failure })
 }
 
+pub(super) const ELECTED_WALL: UnixMillis = UnixMillis(1_000_000);
+pub(super) fn retention(seconds: u64) -> ProtocolRetention {
+    ProtocolRetention::new(Duration::from_secs(seconds)).unwrap()
+}
+
 pub(super) struct Model {
     pub core: NodeExecutionCore,
     pub now: MonotonicInstant,
@@ -169,11 +175,16 @@ impl Model {
                 payload: PayloadId(1),
                 semantics: semantics(),
                 elected_at: at(0),
+                elected_wall: ELECTED_WALL,
+                timing: NodeExecutionTiming {
+                    protocol_retention: retention(120),
+                    task_info_update_interval: Duration::from_secs(3),
+                },
             },
             NodeExecutionConfig {
                 client_timeout: Duration::from_secs(30),
                 metric_publish_interval: Duration::from_millis(100),
-                info_max_age: Duration::from_secs(120),
+                info_max_age: Duration::ZERO,
             },
         )
         .unwrap();
@@ -294,6 +305,12 @@ pub(super) fn cancel() -> Command {
 pub(super) fn abort() -> Command {
     Command::Abort {
         cause: AbortCause::QueryFailed,
+        retention: retention(120),
+    }
+}
+pub(super) fn release() -> Command {
+    Command::Release {
+        retention: retention(120),
     }
 }
 pub(super) fn propose(proposals: impl IntoIterator<Item = Proposal>) -> Input {

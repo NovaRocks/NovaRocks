@@ -20,7 +20,9 @@
 use crate::PreparedTaskInstallation;
 use crate::{HostRejection, TaskPreparationView};
 pub use novarocks_execution::runtime::task::handle::StartOutcome;
-use novarocks_execution::runtime::{task::ExecutionResult, task_control::TaskExecutionControl};
+use novarocks_execution::runtime::{
+    task::ExecutionResult, task_control::TaskExecutionControl, task_measurements::TaskCpuTimers,
+};
 use novarocks_execution_types::{
     TaskCreationInput, TaskDescriptor, TaskDomainApplication, TaskDomainUpdate, TaskOperationId,
     TerminationDetail,
@@ -64,6 +66,11 @@ pub trait PreparationRollback: Send {
 }
 
 pub trait TaskPreparer: Send + Sync {
+    /// The CPU clocks this Worker reads for its Tasks.
+    fn cpu_timers(&self) -> TaskCpuTimers {
+        TaskCpuTimers::default()
+    }
+
     fn prepare(
         self: Arc<Self>,
         work: PreparationWork,

@@ -389,6 +389,16 @@ impl MvWritePreparationCustody {
             .map_err(|error| F::Domain(contract_error(error)))?;
         self.retire_transferred()?;
         self.assembly_ready = true;
+        let display = self
+            .assembly
+            .as_ref()
+            .and_then(|plan| plan.plan_display().cloned());
+        novarocks_query::preparation::access_checks::show_plan(
+            &self.context,
+            self.owners.connector_control.access_control(),
+            display.as_ref(),
+        )
+        .await;
         Ok(())
     }
     /// Failure retains the same job, rejected access, session and raw health.

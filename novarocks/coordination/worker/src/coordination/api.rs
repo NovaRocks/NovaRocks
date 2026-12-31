@@ -31,8 +31,8 @@ use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::{
     AbortNodeExecution, AdvanceNodeExecutionDomain, CancelTask, CreateTask,
     FetchTaskDynamicFilters, GetFinalTaskInfo, NodeExecutionCreationHeader, NodeExecutionRef,
-    OperationOutcome, ReleaseNodeExecution, TaskCreationInput, TaskIdentity, TaskOperationId,
-    UpdateTask,
+    OperationOutcome, ReleaseNodeExecution, TaskCreationInput, TaskIdentity, TaskInfo,
+    TaskInfoUnavailable, TaskOperationId, UpdateTask,
 };
 use novarocks_worker_decisions::node_execution::{RequestResult, TaskControlRefusal};
 use std::fmt;
@@ -256,7 +256,7 @@ impl WorkerTaskControl {
             request.kind,
             RequestKind::Header(_)
                 | RequestKind::Create { .. }
-                | RequestKind::Release
+                | RequestKind::Release(_)
                 | RequestKind::Abort(_)
         ) {
             self.front
@@ -442,7 +442,7 @@ impl WorkerTaskControl {
             request.node_execution(),
             request.envelope().operation_id(),
             deadline,
-            RequestKind::Release,
+            RequestKind::Release(request),
         )
         .await
     }
@@ -564,6 +564,12 @@ impl WorkerTaskControl {
             },
         )
         .await
+    }
+    /// One observation of a Task for a person looking at it. It counts as no
+    /// coordinator contact and extends no deadline. The operators of a running
+    /// Task are read from its execution, so call this where a lock may wait.
+    pub fn task_info(&self, task: TaskIdentity) -> Result<TaskInfo, TaskInfoUnavailable> {
+        self.front.task_info.read(task, self.now())
     }
     pub async fn get_dynamic_filters(
         &self,

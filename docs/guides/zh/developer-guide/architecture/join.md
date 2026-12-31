@@ -71,6 +71,8 @@ grep -F "client_query_id=$QID" "$FE_LOG"
 
 本次 SELECT 的 `20261219_170055_00007_upckq` 对应 FE 两条身份日志。先核 `Trino statement logical query identity` 的 `query_id` 与 `nova.executions[].executionId` 同为 `be2c9bb4-0af9-f5b3-0000-000000000004`，再核 `Trino statement execution identity` 的 `attempt_id=1`。该次详情的 `attempts[].edges` 显示 stage .3 到 .2 的目标节点 1、.2 到 .1 的目标节点 0。任务全部 FINISHED。
 
+上面的编号来自当时的构建，`stageId` 用的是内部编号。现在 `stages` 和输出执行的 `attempts[].edges` 都用计划片段号，根为 `.0`。内部编号从 `.stages.stages[].nova.stageId` 读取。
+
 | 原请求 stage | Task → 节点 | 证据边界 |
 | --- | --- | --- |
 | .3 | 5 → be1，6 → be2，7 → be3 | 用 workerProcessId 与 process_id 相等关联，本次节点名均带 demo- 前缀 |

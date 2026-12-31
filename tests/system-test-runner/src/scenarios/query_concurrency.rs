@@ -78,6 +78,18 @@ const QUERY_TIMEOUT_SECONDS: u64 = 5;
 const QUEUED_TIMEOUT_SECONDS: u64 = QUERY_TIMEOUT_SECONDS / 2;
 const TERMINAL_TIMEOUT_SECONDS: u64 = 1;
 const REMOTE_CLEANUP_TIMEOUT_MS: u64 = 500;
+/// A worker accepts no shorter wait for its coordinator.
+const MIN_CLIENT_TIMEOUT_MS: u64 = 5_000;
+
+/// How long a worker waits here before it gives an execution up.
+const fn client_timeout_ms(cleanup_timeout_ms: u64) -> u64 {
+    let after_cleanup = cleanup_timeout_ms + 2_000;
+    if after_cleanup > MIN_CLIENT_TIMEOUT_MS {
+        after_cleanup
+    } else {
+        MIN_CLIENT_TIMEOUT_MS
+    }
+}
 // One bounded async runtime drives every client through its first GET and
 // continuation pages while preserving the original sixteen-worker bound.
 const CLIENT_RUNTIME_THREADS: usize = 16;
@@ -1119,7 +1131,7 @@ fn fault_launch_config(concurrency_limit: usize, cleanup_timeout_ms: u64) -> Sce
         RoleTarget::AllBe,
         RoleFile::Config,
         "task.client.timeout",
-        format!("{}ms", cleanup_timeout_ms + 2000),
+        format!("{}ms", client_timeout_ms(cleanup_timeout_ms)),
     );
     overlay.set(
         RoleTarget::AllBe,

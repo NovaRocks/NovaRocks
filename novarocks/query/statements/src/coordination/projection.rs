@@ -945,6 +945,7 @@ impl<D: ProjectionTransport> ManifestProjection<D> {
             price_header: self.runtime.data_runtime.price_header(),
             wait_caps: request.wait_caps,
             query_deadline,
+            timing: request.timing(),
             statement_detail_nodes,
             #[cfg(novarocks_dev_controls)]
             probe: None,
