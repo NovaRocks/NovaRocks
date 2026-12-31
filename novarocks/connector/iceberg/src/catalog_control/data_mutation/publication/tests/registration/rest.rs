@@ -43,6 +43,7 @@ struct CatalogState {
     requests: Vec<StandardCommit>,
     issued_unconfirmed: Option<StandardCommit>,
     fail_reads_after_commit: bool,
+    reject_next: bool,
 }
 
 impl CatalogState {
@@ -65,6 +66,13 @@ impl CatalogState {
     }
 
     fn commit(&mut self, incoming: StandardCommit) -> Reply {
+        if std::mem::take(&mut self.reject_next) {
+            self.requests.push(incoming);
+            return Reply::json(
+                409,
+                &json!({"error":{"message":"concurrent commit","type":"CommitFailedException","code":409}}),
+            );
+        }
         let result = incoming
             .requirements
             .iter()
@@ -159,6 +167,7 @@ impl RestTarget {
             requests: vec![],
             issued_unconfirmed: None,
             fail_reads_after_commit: false,
+            reject_next: false,
         }));
         let loads = Arc::clone(&state);
         let commits = Arc::clone(&state);
@@ -287,12 +296,7 @@ fn rest_concurrent_registration_rechecks_paths_and_reuses_added_manifests() {
             false
         });
         let source = tempfile::tempdir().unwrap();
-        let a = external_file(
-            &source.path().join("a.parquet"),
-            vec![Some(5)],
-            Some(1),
-            None,
-        );
+        let a = external_file(&source.path().join("a.parquet"), vec![Some(5)], None, None);
         let b = external_file(
             &source.path().join("b.parquet"),
             vec![Some(9)],
@@ -346,6 +350,7 @@ fn rest_concurrent_registration_rechecks_paths_and_reuses_added_manifests() {
         } else {
             assert_committed(first_commit, 1, 1, std::fs::metadata(a).unwrap().len());
             assert_eq!(files.len(), 2);
+            assert!(mapping_update(&state.requests[2]).is_none());
             let updated = manifest_list(&state.requests[2]);
             assert!(
                 updated
@@ -413,7 +418,7 @@ fn registration_rechecks_the_entire_batch_after_a_schema_only_conflict() {
             external_file(
                 &dir.path().join(format!("{v}.parquet")),
                 vec![Some(v)],
-                Some(1),
+                (v == 5).then_some(1),
                 None,
             )
         });
@@ -435,6 +440,16 @@ fn registration_rechecks_the_entire_batch_after_a_schema_only_conflict() {
         if compatible {
             assert_committed(outcome, 2, 2, bytes);
             assert_eq!(state.requests.len(), 2);
+            assert!(
+                !mapping_update(&state.requests[0])
+                    .unwrap()
+                    .contains("extra")
+            );
+            assert!(
+                mapping_update(&state.requests[1])
+                    .unwrap()
+                    .contains("extra")
+            );
             assert!(state.requests[1].requirements.contains(
                 &TableRequirement::CurrentSchemaIdMatch {
                     current_schema_id: schema_id,
@@ -454,50 +469,161 @@ fn registration_rechecks_the_entire_batch_after_a_schema_only_conflict() {
     }
 }
 
-#[test]
-fn rest_rejects_missing_ids_without_send_and_publishes_empty_append() {
-    let target = RestTarget::new(|_, _| false);
-    let dir = tempfile::tempdir().unwrap();
-    let path = external_file(&dir.path().join("legacy"), vec![Some(5)], None, None);
-    let budget = Budget::new(8 * 1024 * 1024);
-    let refused = execute(
-        &target.connector,
-        format!("file://{}", path.display()),
-        &budget,
-    );
-    assert!(
-        matches!(refused, ExternalMutationOutcome::KnownUncommitted { ref failure, .. }
-        if failure.kind() == ConnectorMutationFailureKind::Unsupported),
-        "{refused:?}"
-    );
-    assert!(target.server.requests_to("POST", TABLE_ROUTE).is_empty());
-    assert!(path.exists());
-    assert_eq!(budget.held.load(Ordering::SeqCst), 0);
+const MAPPING: &str = TableProperties::PROPERTY_DEFAULT_NAME_MAPPING;
 
-    let empty = tempfile::tempdir().unwrap();
-    assert_committed(
-        execute(
-            &target.connector,
-            format!("file://{}", empty.path().display()),
-            &budget,
-        ),
-        0,
-        0,
-        0,
-    );
-    let state = target.state.lock().unwrap();
-    let [published] = state.requests.as_slice() else {
-        panic!("expected exactly one append")
+fn mapping_update(commit: &StandardCommit) -> Option<&str> {
+    commit.updates.iter().find_map(|update| match update {
+        TableUpdate::SetProperties { updates } => updates.get(MAPPING).map(String::as_str),
+        _ => None,
+    })
+}
+
+#[test]
+fn rest_installs_a_mapping_with_the_first_append_only() {
+    for input in ["empty", "embedded", "mapped"] {
+        let target = RestTarget::new(|_, _| false);
+        let dir = tempfile::tempdir().unwrap();
+        let budget = Budget::new(8 * 1024 * 1024);
+        let bytes = if input == "empty" {
+            0
+        } else {
+            let path = external_file(
+                &dir.path().join("data.parquet"),
+                vec![Some(5)],
+                (input == "embedded").then_some(1),
+                None,
+            );
+            std::fs::metadata(path).unwrap().len()
+        };
+        let count = u32::from(bytes > 0);
+        assert_committed(
+            execute(
+                &target.connector,
+                format!("file://{}", dir.path().display()),
+                &budget,
+            ),
+            count,
+            u64::from(count),
+            bytes,
+        );
+        let empty = tempfile::tempdir().unwrap();
+        assert_committed(
+            execute(
+                &target.connector,
+                format!("file://{}", empty.path().display()),
+                &budget,
+            ),
+            0,
+            0,
+            0,
+        );
+        let state = target.state.lock().unwrap();
+        let [first, second] = state.requests.as_slice() else {
+            panic!("one request per append")
+        };
+        assert_existing_empty_main(first, state.metadata.uuid());
+        assert_eq!(
+            mapping_update(first),
+            Some(state.metadata.properties()[MAPPING].as_str())
+        );
+        assert!(mapping_update(second).is_none());
+        assert_eq!(manifest_list(first).entries().is_empty(), input == "empty");
+        for request in [first, second] {
+            assert!(
+                request
+                    .requirements
+                    .iter()
+                    .any(|r| matches!(r, TableRequirement::CurrentSchemaIdMatch { .. }))
+            );
+            assert!(
+                request
+                    .requirements
+                    .iter()
+                    .any(|r| matches!(r, TableRequirement::DefaultSpecIdMatch { .. }))
+            );
+            assert!(
+                request
+                    .updates
+                    .iter()
+                    .any(|u| matches!(u, TableUpdate::SetSnapshotRef { .. }))
+            );
+        }
+        assert_eq!(budget.held.load(Ordering::SeqCst), 0);
+    }
+}
+
+fn change_mapping(state: &mut CatalogState, mapping: Option<&str>) {
+    let update = match mapping {
+        Some(raw) => TableUpdate::SetProperties {
+            updates: HashMap::from([(MAPPING.into(), raw.to_owned())]),
+        },
+        None => TableUpdate::RemoveProperties {
+            removals: [MAPPING.to_owned()].into_iter().collect(),
+        },
     };
-    assert_existing_empty_main(published, state.metadata.uuid());
-    assert!(
-        published
-            .updates
-            .iter()
-            .all(|update| !matches!(update, TableUpdate::SetProperties { .. }))
-    );
-    assert!(manifest_list(published).entries().is_empty());
-    assert_eq!(budget.held.load(Ordering::SeqCst), 0);
+    let builder = state.metadata.clone().into_builder(Some(state.location()));
+    state.metadata = update.apply(builder).unwrap().build().unwrap().metadata;
+    state.revision += 1;
+}
+
+#[test]
+fn registration_rechecks_mapping_only_changes_even_when_main_and_schema_are_unchanged() {
+    let original = r#"[{"field-id":1,"names":["value"]}]"#;
+    let compatible = r#"[ {"field-id":1,"names":["VALUE","old"]}, {"names":["unused"]} ]"#;
+    let incompatible = r#"[{"field-id":1,"names":["old"]}]"#;
+    for (before, after, allowed) in [
+        (None, Some(compatible), true),
+        (Some(original), Some(compatible), true),
+        (None, Some(incompatible), false),
+        (Some(original), None, false),
+    ] {
+        let target = RestTarget::with_source(
+            move |_, index, catalog| {
+                if index == 0 {
+                    let mut state = catalog.lock().unwrap();
+                    change_mapping(&mut state, after);
+                    state.reject_next = true;
+                }
+                false
+            },
+            None,
+            None,
+        );
+        if before.is_some() {
+            change_mapping(&mut target.state.lock().unwrap(), before);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = external_file(&dir.path().join("data.parquet"), vec![Some(5)], None, None);
+        let budget = Budget::new(8 * 1024 * 1024);
+        let result = execute(
+            &target.connector,
+            format!("file://{}", path.display()),
+            &budget,
+        );
+        let state = target.state.lock().unwrap();
+        assert_eq!(
+            mapping_update(&state.requests[0]).is_some(),
+            before.is_none()
+        );
+        assert_eq!(
+            state.metadata.properties().get(MAPPING).map(String::as_str),
+            after
+        );
+        if allowed {
+            assert_committed(result, 1, 1, std::fs::metadata(path).unwrap().len());
+            assert_eq!(state.requests.len(), 2);
+            assert!(mapping_update(&state.requests[1]).is_none());
+        } else {
+            assert!(
+                matches!(result, ExternalMutationOutcome::KnownUncommitted { .. }),
+                "{result:?}"
+            );
+            assert_eq!(state.requests.len(), 1);
+            assert!(state.metadata.current_snapshot_id().is_none());
+            assert!(path.exists());
+        }
+        assert_eq!(budget.held.load(Ordering::SeqCst), 0);
+    }
 }
 
 #[test]

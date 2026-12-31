@@ -101,6 +101,12 @@ pub(crate) fn commit_failure(
 ) -> ConnectorMutationFailure {
     let prefix = match operation {
         CommitOperation::Legacy => return original,
+        // Registration projects validation, refusal and unknown outcomes
+        // through the original table procedure.
+        CommitOperation::RegisterFiles if !matches!(kind, CommitFailureKind::Contention { .. }) => {
+            return original;
+        }
+        CommitOperation::RegisterFiles => "Failed to add files: ",
         CommitOperation::Write => "Failed to commit the transaction during write: ",
         CommitOperation::Insert => "Failed to commit the transaction during insert: ",
         CommitOperation::CreateTable => "Failed to commit the transaction during create table: ",

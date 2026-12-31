@@ -159,11 +159,6 @@ impl RegistrationPreparation<'_> {
                 .map_err(|error| unsupported_scan_carrier(error.message()))?;
 
             let coverage = original_field_id_coverage(footer.schema()).map_err(identity_error)?;
-            if coverage == FileFieldIdCoverage::None {
-                return Err(unsupported_scan_carrier(
-                    "ADD FILES cannot verify the name mapping at commit for Parquet files without field IDs. Use Parquet files with embedded Iceberg field IDs matching the target table.",
-                ));
-            }
             let mapping = match coverage {
                 FileFieldIdCoverage::Complete => {
                     schema_mapping::check_registration_ids(

@@ -410,7 +410,7 @@ fn registration_publishes_real_footer_metrics_and_preserves_external_data() {
 }
 
 #[test]
-fn registration_rejects_missing_parquet_field_ids_before_rest_commit() {
+fn registration_accepts_mixed_files_and_reuses_published_aliases_verbatim() {
     let directory = tempfile::tempdir().unwrap();
     let source = external_file(
         &directory.path().join("without-id.parquet"),
@@ -418,58 +418,107 @@ fn registration_rejects_missing_parquet_field_ids_before_rest_commit() {
         None,
         None,
     );
-    let original = std::fs::read(&source).unwrap();
-    // In a directory import, the valid file sorts before the ID-less one.
     let valid = external_file(
         &directory.path().join("complete.parquet"),
         vec![Some(8)],
         Some(1),
         None,
     );
+    let original = std::fs::read(&source).unwrap();
     let valid_bytes = std::fs::read(&valid).unwrap();
-    for mapping in [None, Some(r#"[{"field-id":1,"names":["value"]}]"#)] {
+    let key = TableProperties::PROPERTY_DEFAULT_NAME_MAPPING;
+    for mapping in [
+        None,
+        Some(r#"[ {"field-id":1,"names":["VALUE","old"]}, {"names":["unused"]} ]"#),
+    ] {
         let properties = mapping
             .into_iter()
-            .map(|mapping| {
-                (
-                    TableProperties::PROPERTY_DEFAULT_NAME_MAPPING.into(),
-                    mapping.into(),
-                )
-            })
+            .map(|raw| (key.into(), raw.into()))
             .collect();
-        let (_runtime, warehouse, connector) = exact_connector_with_table(
+        let (runtime, warehouse, connector) = exact_connector_with_table(
             FormatVersion::V2,
             NestedField::optional(1, "value", Type::Primitive(PrimitiveType::Long)),
             properties,
             None,
         );
-        let before = read_table(&connector);
         let budget = Budget::new(8 * 1024 * 1024);
-        for input in [source.as_path(), directory.path()] {
-            let result = execute(&connector, format!("file://{}", input.display()), &budget);
-            let ExternalMutationOutcome::KnownUncommitted {
-                failure,
-                cleanup: ExternalMutationFinalization::Complete,
-            } = result
-            else {
-                panic!("ADD FILES missing field ID must reject during preparation: {result:?}");
-            };
-            assert_eq!(failure.kind(), ConnectorMutationFailureKind::Unsupported);
-            assert!(failure.connector_source().unwrap().message().contains(
-                "Use Parquet files with embedded Iceberg field IDs matching the target table"
-            ));
-            assert!(
-                warehouse
-                    .requests_to("POST", "/v1/namespaces/db/tables/t")
-                    .is_empty()
+        assert_committed(
+            execute(
+                &connector,
+                format!("file://{}", directory.path().display()),
+                &budget,
+            ),
+            2,
+            2,
+            (original.len() + valid_bytes.len()) as u64,
+        );
+        let table = read_table(&connector);
+        let raw = &table.metadata().properties()[key];
+        if let Some(expected) = mapping {
+            assert_eq!(raw, expected);
+        } else {
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(raw).unwrap(),
+                serde_json::json!([{"field-id":1,"names":["value"]}])
             );
-            let after = read_table(&connector);
-            assert_eq!(after.metadata_location(), before.metadata_location());
-            assert_eq!(after.metadata(), before.metadata());
-            assert_eq!(std::fs::read(&source).unwrap(), original);
-            assert_eq!(std::fs::read(&valid).unwrap(), valid_bytes);
-            assert_eq!(budget.held.load(Ordering::SeqCst), 0);
         }
+        let files = live_files(&runtime, &table);
+        assert_eq!(files.len(), 2);
+        let file = files
+            .iter()
+            .find(|file| file.file_path().ends_with("without-id.parquet"))
+            .unwrap();
+        assert_eq!(
+            file.lower_bounds()[&1],
+            crate::iceberg::spec::Datum::long(7)
+        );
+        assert_eq!(file.value_counts()[&1], 1);
+        assert_eq!(
+            warehouse
+                .requests_to("POST", "/v1/namespaces/db/tables/t")
+                .len(),
+            1
+        );
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        assert_eq!(std::fs::read(&valid).unwrap(), valid_bytes);
+        assert_eq!(budget.held.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
+fn registration_refuses_missing_current_alias_before_sending_any_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = external_file(&dir.path().join("data.parquet"), vec![Some(7)], None, None);
+    for raw in [
+        r#"[{"field-id":1,"names":["old"]}]"#,
+        r#"[{"field-id":1,"names":["value"]},{"names":["VALUE"]}]"#,
+    ] {
+        let (_runtime, warehouse, connector) = exact_connector_with_table(
+            FormatVersion::V2,
+            NestedField::optional(1, "value", Type::Primitive(PrimitiveType::Long)),
+            vec![(
+                TableProperties::PROPERTY_DEFAULT_NAME_MAPPING.into(),
+                raw.into(),
+            )],
+            None,
+        );
+        let budget = Budget::new(8 * 1024 * 1024);
+        let before = read_table(&connector);
+        let result = execute(&connector, format!("file://{}", path.display()), &budget);
+        assert!(
+            matches!(result, ExternalMutationOutcome::KnownUncommitted { .. }),
+            "{result:?}"
+        );
+        assert!(
+            warehouse
+                .requests_to("POST", "/v1/namespaces/db/tables/t")
+                .is_empty()
+        );
+        assert_eq!(
+            read_table(&connector).metadata_location(),
+            before.metadata_location()
+        );
+        assert_eq!(budget.held.load(Ordering::SeqCst), 0);
     }
 }
 
@@ -496,7 +545,7 @@ fn registration_accepts_an_empty_source_through_rest() {
     let empty = read_table(&connector);
     assert!(live_files(&runtime, &empty).is_empty());
     let property = TableProperties::PROPERTY_DEFAULT_NAME_MAPPING;
-    assert!(!empty.metadata().properties().contains_key(property));
+    assert!(empty.metadata().properties().contains_key(property));
 
     assert_eq!(budget.held.load(Ordering::SeqCst), 0);
 }

@@ -210,7 +210,7 @@ fn freeze_registration_intent(
             removed: vec![],
         },
         dependencies: vec![],
-        protocol: crate::commit::model::CommitProtocol::Legacy,
+        protocol: crate::commit::model::CommitProtocol::RegisterFiles,
         shape: RequestShape::SnapshotProducing,
         summary: marker_summary(marker)?,
         token: operation.token(),
