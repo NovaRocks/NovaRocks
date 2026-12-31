@@ -129,6 +129,12 @@ impl Catalog {
         }
         let (prefix, resource) = path.split_once('/').context("missing catalog prefix")?;
         ensure!(matches!(prefix, "ordinary" | "buckets"));
+        if resource == "namespaces" && req.method == "GET" {
+            return Ok(Reply::json(200, json!({"namespaces":[["sales"]]})));
+        }
+        if resource == "namespaces/sales/views" && req.method == "GET" {
+            return Ok(Reply::json(200, json!({"identifiers":[]})));
+        }
         if resource == "namespaces/sales" && req.method == "GET" {
             return Ok(Reply::json(
                 200,
