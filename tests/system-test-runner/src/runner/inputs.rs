@@ -366,7 +366,7 @@ mod tests {
     }
 
     #[test]
-    fn web_ui_scenarios_install_privately_and_one_needs_the_package() {
+    fn web_ui_scenarios_install_privately_and_declare_package_consumers() {
         let registry = crate::scenarios::all();
         let named = |wanted: &dyn Fn(&dyn crate::scenario::Scenario) -> bool| {
             let mut names: Vec<_> = registry
@@ -381,6 +381,7 @@ mod tests {
         assert_eq!(
             named(&|scenario| scenario.private_installation()),
             [
+                "oauth/web-ui-jwt",
                 "web-ui/authentication",
                 "web-ui/execution-diagnostics",
                 "web-ui/installation",
@@ -391,7 +392,7 @@ mod tests {
             let declared = scenario.declaration().env_inputs;
             declared.iter().any(|input| input.name == "NOVA_WEB_UI_JAR")
         });
-        assert_eq!(package, ["web-ui/installation"]);
+        assert_eq!(package, ["oauth/web-ui-jwt", "web-ui/installation"]);
     }
 
     #[test]

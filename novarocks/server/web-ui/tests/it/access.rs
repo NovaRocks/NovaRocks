@@ -48,7 +48,7 @@ fn business(access: HttpAccess) -> Router {
         Router::new(),
         "/summary",
         AccessLevel::WebUi,
-        get(|Extension(viewer): Extension<WebUiViewer>| async move { viewer.0 }),
+        get(|Extension(viewer): Extension<WebUiViewer>| async move { viewer.user }),
     );
     access.route(
         router,
@@ -141,5 +141,206 @@ async fn overlapping_viewers_keep_their_own_subjects() {
     });
     assert_eq!(first.body, "alice []");
     assert_eq!(second.body, "bob []");
+    ui.stop().await;
+}
+
+fn signed_viewer() -> (
+    novarocks_http_security::config::AuthenticationConfig,
+    String,
+    tempfile::TempDir,
+) {
+    use base64::{
+        Engine,
+        engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    };
+    use novarocks_http_security::config::{JwtConfig, JwtKeySource, Mapping};
+    use ring::hmac;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("key");
+    let bytes = [17; 32];
+    std::fs::write(&path, STANDARD.encode(bytes)).unwrap();
+    let mut config = authentication();
+    config.jwt = Some(JwtConfig {
+        key: JwtKeySource::Static(path),
+        mapping: Mapping::Pattern("([^@]+)@example[.]com".into()),
+        principal_field: "email".into(),
+        required_issuer: Some("provider".into()),
+        required_audience: Some("analytics".into()),
+    });
+    let input = format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256"}"#),
+        URL_SAFE_NO_PAD
+            .encode(br#"{"email":"alice@example.com","iss":"provider","aud":"analytics"}"#)
+    );
+    let signature = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, &bytes), input.as_bytes());
+    let bearer = format!("Bearer {input}.{}", URL_SAFE_NO_PAD.encode(signature));
+    (config, bearer, directory)
+}
+
+#[tokio::test]
+async fn secure_jwt_requests_ignore_form_and_sql_identities_and_use_current_groups() {
+    use axum::http::Method;
+    let (config, bearer, _keys) = signed_viewer();
+    let groups = Arc::new(Groups::default());
+    let ui = Ui::with(
+        config,
+        form(FormKind::Jwt, "key"),
+        Some(groups.clone()),
+        business,
+    );
+    let bob = session(&ui, "bob").await;
+    assert!(!bob.is_empty());
+    let https = ("x-forwarded-proto", "https");
+    let cookie = ("cookie", bob.as_str());
+    let jwt = ("authorization", bearer.as_str());
+    let headers = [
+        https,
+        cookie,
+        jwt,
+        ("x-trino-user", "bob"),
+        ("x-trino-original-user", "bob"),
+    ];
+    let info = "/ui/auth/info";
+    assert_eq!(ui.get(info, &[cookie, jwt]).await.json()["username"], "bob");
+    for path in [
+        "/ui/",
+        info,
+        "/ui/auth/logout",
+        "/ui/api/summary",
+        "/ui/api/queries",
+    ] {
+        for invalid in [
+            vec![https, cookie],
+            vec![https, ("authorization", "Bearer invalid")],
+            vec![https, jwt, jwt],
+            vec![https, ("x-trino-user", "bob")],
+        ] {
+            let response = ui.get(path, &invalid).await;
+            assert_eq!(response.status, StatusCode::UNAUTHORIZED, "{path}");
+            assert_eq!(
+                response.header(header::WWW_AUTHENTICATE),
+                Some(r#"Bearer realm="Trino", token_type="JWT""#)
+            );
+            assert_eq!(response.header(header::CACHE_CONTROL), Some("no-store"));
+            assert!(response.cookies().is_empty());
+        }
+    }
+    let oversized = "x".repeat(3 * 1024 * 1024);
+    for (input, expected) in [
+        (&[https][..], StatusCode::UNAUTHORIZED),
+        (&headers[..], StatusCode::FORBIDDEN),
+    ] {
+        let answer = ui
+            .send(Method::POST, "/ui/auth/login", input, &oversized)
+            .await;
+        assert_eq!(answer.status, expected);
+        assert!(answer.cookies().is_empty());
+    }
+    assert_eq!(ui.get("/ui/", &headers).await.body, INDEX);
+    assert_eq!(
+        ui.get(info, &headers).await.json(),
+        json!({
+            "authType":"form", "authenticated":true, "username":"alice", "passwordAllowed":false
+        })
+    );
+    assert_eq!(ui.get("/ui/api/summary", &headers).await.body, "alice");
+    assert_eq!(
+        ui.get("/ui/api/queries", &headers).await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert!(ui.policy.calls().is_empty());
+    *groups.0.lock().unwrap() = Some(vec!["analysts".into()]);
+    assert_eq!(
+        ui.get("/ui/api/queries", &headers).await.body,
+        r#"alice ["analysts"]"#
+    );
+    let calls = ui.policy.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        Call::System(SystemAction::SetUser {
+            principal: "alice@example.com".into(),
+            user: "alice".into()
+        })
+    );
+    ui.policy
+        .decide(|_, _| Err(AccessError::Denied("policy".into())));
+    assert_eq!(
+        ui.get("/ui/api/queries", &headers).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        ui.get("/ui/api/summary", &headers).await.status,
+        StatusCode::OK
+    );
+    let out = ui.get("/ui/auth/logout", &headers).await;
+    assert_eq!(out.status, StatusCode::NO_CONTENT);
+    assert!(
+        out.header(header::SET_COOKIE)
+            .unwrap()
+            .contains("Max-Age=0")
+    );
+    assert_eq!(
+        ui.get(info, &[https, jwt]).await.json()["username"],
+        "alice"
+    );
+    ui.stop().await;
+}
+
+#[tokio::test]
+async fn jwt_mode_preserves_public_routes_and_disabled_plaintext_login() {
+    let (mut config, bearer, _keys) = signed_viewer();
+    config.allow_insecure_http = false;
+    let ui = Ui::with(config, form(FormKind::Jwt, "key"), None, business);
+    let https = [("x-forwarded-proto", "https")];
+    assert_eq!(ui.get("/", &https).await.status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        ui.get("/ui/static/disabled.html", &https).await.body,
+        DISABLED
+    );
+    assert_eq!(
+        ui.get("/ui/api/unknown", &https).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        ui.get("/ui/auth/login", &https).await.status,
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+    let plain = [("authorization", bearer.as_str())];
+    assert_eq!(
+        ui.get("/ui/", &plain).await.header(header::LOCATION),
+        Some("http://node.test:8080/ui/static/disabled.html")
+    );
+    assert_eq!(
+        ui.get("/ui/api/summary", &plain)
+            .await
+            .header(header::WWW_AUTHENTICATE),
+        Some("Trino-Form-Login")
+    );
+    assert_eq!(
+        ui.login(&plain, json!({"username":"alice"})).await.status,
+        StatusCode::FORBIDDEN
+    );
+    ui.stop().await;
+}
+
+#[tokio::test]
+async fn unavailable_jwt_verification_does_not_start_a_form_session() {
+    let ui = Ui::with(authentication(), form(FormKind::Jwt, "key"), None, business);
+    let headers = [
+        ("x-forwarded-proto", "https"),
+        ("authorization", "Bearer token"),
+    ];
+    for response in [
+        ui.get("/ui/", &headers).await,
+        ui.get("/ui/auth/info", &headers).await,
+        ui.get("/ui/auth/logout", &headers).await,
+        ui.get("/ui/api/summary", &headers).await,
+        ui.login(&headers, json!({"username":"alice"})).await,
+    ] {
+        assert_eq!(response.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(response.cookies().is_empty());
+    }
     ui.stop().await;
 }

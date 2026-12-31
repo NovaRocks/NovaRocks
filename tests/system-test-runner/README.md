@@ -164,6 +164,10 @@ remove the generated runtime directory.
 
 `policy-rewrite`、`policy-nested` 和 `policy-state` 仅检查 NovaRocks。最后一项在状态表提交后中断原 FE，再用新 FE 核对原发布和状态快照，并反向切换刷新身份。只有这个成员申请对应的停点和后继启动。执行记录保留在各场景的私有目录中，沿用授权场景的角色退出、容器和湖数据清理。
 
+## Web UI 的 JWT 对照
+
+`--only oauth/web-ui-jwt` 需要三台 Worker、私有 REST、已供应的 Trino 484 镜像、`NOVA_WEB_UI_JAR` 原版包、Python 3、OpenSSL、Chromium、匹配的 chromedriver 和 certutil。先以同一组输入执行 `--check-run-inputs`。默认 `NOVA_AUTH_G5_JWKS_SEQUENCE=initial`，核对页眉、用户切换、查询授权、明文入口、表单与密钥选择。再设置 `NOVA_AUTH_G5_JWKS_SEQUENCE=loss-and-removal` 和 `--timeout-secs 3600`，等待两次真实密钥刷新。仅保留阶段、样例用户、响应状态和版本，禁止收集原始请求与浏览器记录。两轮均属显式场景。
+
 ## OAuth2 作业登录的显式对照
 
 `--only oauth/access-tokens` 需要三台 Worker、私有 REST、Python 3、OpenSSL 和已供应的 Trino 484 镜像与 JDBC 驱动。先用同样的参数执行 `--check-run-inputs`。场景用独立的 IdP 和测试身份对照静态与发现配置、预置与作业令牌、挑战顺序及身份拒绝。检查终页、真实写入次数、进程退出和资源回收。该场景不在默认批次中。

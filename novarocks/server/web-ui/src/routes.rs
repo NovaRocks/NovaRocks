@@ -29,7 +29,10 @@ use axum::{
     routing::get,
 };
 use novarocks_access_control::UserGroups;
-use novarocks_http_access::{AccessLevel, Authenticator, HttpAccess, PublicOrigin, WebUiViewers};
+use novarocks_http_access::{
+    AccessLevel, Authenticator, Challenges, HttpAccess, Method, PublicOrigin, WebUiViewer,
+    WebUiViewers, unauthorized,
+};
 use novarocks_http_security::RoleAuthentication;
 use std::sync::Arc;
 
@@ -55,7 +58,6 @@ pub fn ui_routes(
     groups: Arc<dyn UserGroups>,
     business: Router,
 ) -> Router {
-    let viewers: Arc<dyn WebUiViewers> = prepared.clone();
     let authorization = QueryAuthorization {
         groups,
         policy: authentication.access_control(),
@@ -64,6 +66,7 @@ pub fn ui_routes(
         prepared,
         authentication,
     };
+    let viewers: Arc<dyn WebUiViewers> = Arc::new(ui.clone());
     let auth = login_routes(access, ui.clone())
         .fallback(not_found)
         .layer(map_response(no_store));
@@ -118,9 +121,15 @@ async fn entry(
     Extension(origin): Extension<PublicOrigin>,
     headers: HeaderMap,
 ) -> Response {
+    if ui.uses_jwt(&origin) {
+        if let Err(response) = ui.jwt_viewer(&headers).await {
+            return no_store(response).await;
+        }
+        return with_cache_control(serve(&ui, AssetTable::ENTRY_PATH), "no-cache");
+    }
     let usable = matches!(ui.prepared.mode, LoginMode::Fixed(_))
         || ui.login_enabled(origin.secure)
-        || ui.prepared.viewer(&headers).is_some();
+        || ui.prepared.local_viewer(&headers).is_some();
     if !usable {
         return see_other(&origin, DISABLED_PATH);
     }
@@ -145,5 +154,41 @@ fn serve(ui: &WebUi, public_path: &str) -> Response {
         )
             .into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+impl WebUi {
+    pub(crate) fn uses_jwt(&self, origin: &PublicOrigin) -> bool {
+        origin.secure && self.prepared.requires_jwt()
+    }
+
+    pub(crate) async fn jwt_viewer(&self, headers: &HeaderMap) -> Result<WebUiViewer, Response> {
+        match self.authentication.jwt_viewer(headers).await {
+            Ok(Some(viewer)) => Ok(viewer),
+            Ok(None) => Err(unauthorized(Challenges::for_methods(&[Method::Jwt], None))),
+            Err(_) => Err(StatusCode::SERVICE_UNAVAILABLE.into_response()),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl WebUiViewers for WebUi {
+    async fn viewer(
+        &self,
+        origin: &PublicOrigin,
+        _method: &axum::http::Method,
+        _uri: &Uri,
+        headers: &HeaderMap,
+    ) -> Result<WebUiViewer, Response> {
+        if self.uses_jwt(origin) {
+            return self.jwt_viewer(headers).await;
+        }
+        self.prepared.local_viewer(headers).ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, "Trino-Form-Login")],
+            )
+                .into_response()
+        })
     }
 }

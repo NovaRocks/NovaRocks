@@ -151,7 +151,7 @@ fn a_faulty_installation_is_reported_unless_the_ui_is_off() {
                 deployment.ui().join(path).components().collect::<Vec<_>>()
             );
         }
-        // An unavailable default would otherwise reject the JWT-only list.
+        // An explicitly disabled UI never reads the damaged installation.
         let off = format!(
             "web-ui.enabled=false\n{TYPE}=FORM\n{PROXY}{METHODS}=JWT\nhttp-server.authentication.jwt.key-file=https://localhost/keys\n"
         );
@@ -170,6 +170,10 @@ fn the_explicit_type_precedes_the_sql_methods() {
         ("", "", "insecure", false),
         ("INSECURE,PASSWORD", "", "form", true),
         ("JWT,PASSWORD", "", "form", true),
+        ("PASSWORD,JWT", "", "form", true),
+        ("JWT,INSECURE", "", "jwt", false),
+        ("JWT", "", "jwt", false),
+        ("PASSWORD", "jWt", "jwt", false),
         ("JWT", "Form", "form", true),
         ("JWT", "insecure", "insecure", false),
         ("PASSWORD", "FIXED", "fixed", false),
@@ -178,7 +182,7 @@ fn the_explicit_type_precedes_the_sql_methods() {
         if !methods.is_empty() {
             settings.push_str(&format!("{METHODS}={methods}\n"));
         }
-        if methods.contains("JWT") {
+        if methods.contains("JWT") || selected == "jwt" {
             settings.push_str(jwt);
         }
         if !explicit.is_empty() {
@@ -195,17 +199,20 @@ fn the_explicit_type_precedes_the_sql_methods() {
         );
         let ui = policy.web_ui.unwrap();
         assert_eq!(ui.requires_password_sources(), password, "{settings}");
+        assert_eq!(ui.requires_jwt(), selected == "jwt");
         assert!(!format!("{report:?}").contains("private-viewer"));
         if selected != "fixed" {
             effective(&report, "web-ui.session-timeout", "86400000");
         }
     }
 
-    // The SQL list stays valid, so the diagnostic names only the UI type.
-    let failure = deployment.refuse(&format!("{PROXY}{METHODS}=JWT,INSECURE\n{jwt}"));
-    assert_eq!(failure.kind, DiagnosticKind::MissingValue);
-    assert_eq!(failure.source.key.as_deref(), Some(TYPE));
-    assert!(failure.to_string().contains(METHODS));
+    let settings = format!("web-ui.enabled=false\n{TYPE}=JWT\n{jwt}");
+    let failure = deployment.refuse(&settings);
+    assert_eq!(failure.kind, DiagnosticKind::WrongBinding);
+    assert_eq!(
+        failure.source.key.as_deref(),
+        Some("http-server.authentication.jwt.key-file")
+    );
 }
 
 #[test]
@@ -217,7 +224,11 @@ fn ui_settings_belong_to_their_login_and_keep_their_source() {
     let unsupported = DiagnosticKind::Unsupported(Impact::Security);
     for (settings, kind, key) in [
         (format!("{TYPE}=OAUTH2\n"), unsupported, TYPE),
-        (format!("{TYPE}=JWT\n"), unsupported, TYPE),
+        (
+            format!("{TYPE}=JWT\n"),
+            DiagnosticKind::MissingValue,
+            "http-server.authentication.jwt.key-file",
+        ),
         (format!("{TYPE}=private-type\n"), unsupported, TYPE),
         (
             format!("{TYPE}=FIXED\n"),

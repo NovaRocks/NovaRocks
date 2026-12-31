@@ -36,6 +36,7 @@ use novarocks_access_control::{
 };
 use novarocks_http_access::{
     AuthenticationError as Error, Authenticator, Challenges, IdentityUse, Method, RequestIdentity,
+    WebUiViewer,
 };
 use novarocks_secret::SecretValue;
 use ring::hmac;
@@ -479,6 +480,29 @@ impl RoleAuthentication {
         self.config.insecure_mapping.apply(user)
     }
 
+    /// Verify only the bearer credential selected by the secure web UI.
+    /// Groups and permissions are resolved by the operation using this viewer.
+    pub async fn jwt_viewer(&self, headers: &HeaderMap) -> Result<Option<WebUiViewer>, Error> {
+        let Ok(auth) = header(headers, "authorization", ()) else {
+            return Ok(None);
+        };
+        let Some(token) = credential(auth, "Bearer") else {
+            return Ok(None);
+        };
+        Ok(self
+            .jwt_identity(token)
+            .await?
+            .map(|(principal, user)| WebUiViewer { principal, user }))
+    }
+
+    async fn jwt_identity(&self, token: &str) -> Result<Option<(String, String)>, Error> {
+        let (jwt, mapping) = self.config.jwt.as_ref().ok_or(Error::Unavailable)?;
+        let Some(principal) = jwt.authenticate(token, &self.files).await? else {
+            return Ok(None);
+        };
+        Ok(mapping.apply(&principal).map(|user| (principal, user)))
+    }
+
     /// Try the password sources in order and return the mapped user of the
     /// first acceptance. Each entry point translates a failure on its own.
     pub async fn password_user(
@@ -687,17 +711,11 @@ impl RoleAuthentication {
         } else {
             Challenges::basic()
         });
-        let auth =
-            header(headers, "authorization", denied.clone())?.and_then(|v| v.split_once(' '));
-        let credential = |name: &str| {
-            auth.filter(|(scheme, _)| scheme.eq_ignore_ascii_case(name))
-                .map(|(_, value)| value.trim())
-        };
-        let basic = credential("Basic")
+        let auth = header(headers, "authorization", denied.clone())?;
+        let basic = credential(auth, "Basic")
             .map(|data| basic(data, denied.clone()))
             .transpose()?;
         for (index, &method) in methods.iter().enumerate() {
-            let jwt_principal;
             let (principal, mapped) = match method {
                 Method::Insecure => {
                     let principal = match &basic {
@@ -728,7 +746,7 @@ impl RoleAuthentication {
                     (user.as_str(), mapped)
                 }
                 Method::OAuth2 => {
-                    let Some(token) = credential("Bearer") else {
+                    let Some(token) = credential(auth, "Bearer") else {
                         continue;
                     };
                     let provider = config.oauth2.as_ref().ok_or(Error::Unavailable)?;
@@ -747,15 +765,15 @@ impl RoleAuthentication {
                         .await;
                 }
                 Method::Jwt => {
-                    let Some(token) = credential("Bearer") else {
+                    let Some(token) = credential(auth, "Bearer") else {
                         continue;
                     };
-                    let (jwt, mapping) = config.jwt.as_ref().ok_or(Error::Unavailable)?;
-                    let Some(user) = jwt.authenticate(token, &self.files).await? else {
+                    let Some((principal, mapped)) = self.jwt_identity(token).await? else {
                         continue;
                     };
-                    jwt_principal = user;
-                    (jwt_principal.as_str(), mapping.apply(&jwt_principal))
+                    return self
+                        .authorize(headers, secure, purpose, method, &principal, mapped)
+                        .await;
                 }
                 Method::FixedManagement => return Err(Error::Unavailable),
             };
@@ -769,7 +787,12 @@ impl RoleAuthentication {
     }
 }
 
-fn header<'a>(headers: &'a HeaderMap, key: &str, denied: Error) -> Result<Option<&'a str>, Error> {
+fn credential<'a>(auth: Option<&'a str>, scheme: &str) -> Option<&'a str> {
+    let (name, value) = auth?.split_once(' ')?;
+    name.eq_ignore_ascii_case(scheme).then(|| value.trim())
+}
+
+fn header<'a, E>(headers: &'a HeaderMap, key: &str, denied: E) -> Result<Option<&'a str>, E> {
     let mut values = headers.get_all(key).iter();
     let value = values.next();
     if values.next().is_some() {

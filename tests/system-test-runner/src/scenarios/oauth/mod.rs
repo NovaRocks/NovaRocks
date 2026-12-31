@@ -27,6 +27,7 @@ mod fixture;
 mod gateway_cutover;
 mod refresh;
 mod session_authorization;
+mod web_ui_jwt;
 
 use crate::scenario::Scenario;
 
@@ -40,5 +41,6 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(refresh::Refresh::default()),
         Box::new(gateway_cutover::GatewayCutover::default()),
         Box::new(session_authorization::SessionAuthorization::default()),
+        Box::new(web_ui_jwt::WebUiJwt::default()),
     ]
 }

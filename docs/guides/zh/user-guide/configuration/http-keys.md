@@ -842,9 +842,9 @@ default 拒绝冒充及系统信息写。allow-all 全放行。read-only 限制�
 
 <!-- doc:config config.properties -->
 
-网页的登录方式，与 SQL 的认证方法分别设置。SQL 首选 JWT 或 OAUTH2 且没有 PASSWORD 时必须填写。
+网页的登录方式，与 SQL 的认证方法分别设置。SQL 列表含 PASSWORD 时默认 FORM，否则首项是 JWT 时使用 [JWT](../security/web-ui-jwt.md)，首项是 INSECURE 时使用 INSECURE，首项是 OAUTH2 时须显式选择。
 
-`config.properties` · FE · FORM、INSECURE 或 FIXED · 省略时按 SQL 的认证列表推导。示例为 `web-ui.authentication.type=FORM`。
+`config.properties` · FE · FORM、INSECURE、JWT 或 FIXED · 省略时按 SQL 的认证列表推导。示例为 `web-ui.authentication.type=FORM`。
 
 ### `web-ui.user`
 
@@ -858,7 +858,7 @@ FIXED 模式下所有访问者使用的身份，权限按这个用户判断。�
 
 <!-- doc:config config.properties -->
 
-登录后会话的有效时长，到期需要重新登录。FIXED 模式不使用会话，设置它会报错。
+表单登录后会话的有效时长，到期需要重新登录。FIXED 模式不使用会话，设置它会报错。
 
 `config.properties` · FE · 时长 · 默认值为 `1d`。示例为 `web-ui.session-timeout=8h`。
 
