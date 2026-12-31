@@ -894,3 +894,58 @@ async fn standard_preparation_rewrites_a_retired_manifest_without_dropping_its_r
 
 mod statistics_carry_ledger;
 mod written_once;
+
+#[tokio::test]
+async fn table_bucket_retains_only_unreferenced_candidates_after_local_io_exits() {
+    let stop = StopSource::new();
+    let operation = operation(
+        "s3://owned--table-s3",
+        &stop,
+        OperationLimits::default(),
+        Instant::now() + Duration::from_secs(60),
+    );
+    let attempt = operation.begin_attempt().unwrap();
+    let superseded = attempt.allocate(ArtifactKind::Manifest).unwrap();
+    let published = attempt.allocate(ArtifactKind::Manifest).unwrap();
+    for object in [&superseded, &published] {
+        operation
+            .inner
+            .artifacts
+            .lock()
+            .unwrap()
+            .ledger
+            .confirm_written_for_test(object)
+            .unwrap();
+    }
+    let report = operation.cleanup_after_commit([&published]).await;
+    assert!(report.locally_settled());
+    assert_eq!(
+        report,
+        IcebergCleanupReport::TableBucketRetained {
+            objects: vec![superseded.clone()]
+        }
+    );
+    assert_eq!(operation.artifacts().unwrap()[0].object, superseded);
+}
+
+#[tokio::test]
+async fn table_bucket_cannot_settle_an_unconfirmed_upload() {
+    let stop = StopSource::new();
+    let operation = operation(
+        "s3://owned--table-s3",
+        &stop,
+        OperationLimits::default(),
+        Instant::now() + Duration::from_secs(60),
+    );
+    let attempt = operation.begin_attempt().unwrap();
+    let object = attempt.allocate(ArtifactKind::Manifest).unwrap();
+    operation
+        .inner
+        .exit_failures
+        .lock()
+        .unwrap()
+        .insert(object, StreamExitFailure::Unconfirmed);
+    let report = operation.cleanup(CleanupScope::EntireOperation).await;
+    assert!(!report.locally_settled());
+    assert!(matches!(report, IcebergCleanupReport::Withheld { .. }));
+}

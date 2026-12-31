@@ -313,3 +313,17 @@ async fn cleanup_projection_preserves_original_scope_capabilities_and_restrictio
     assert_eq!(projected.initiation(), original.initiation());
     assert_eq!(projected.identity(), original.identity());
 }
+
+#[tokio::test]
+async fn table_bucket_leaves_written_objects_in_the_original_journal() {
+    let stop = StopSource::new();
+    let work = request(Instant::now() + Duration::from_secs(60), &stop);
+    let (_directory, path, location, journal) = staged_file();
+    let journal = journal.for_table("s3://orders--table-s3");
+    let mut cleanup = UnsealedWriterCleanup::new(binding(None), work, &location);
+    cleanup.run(&journal).await.unwrap();
+    assert!(cleanup.phase.is_none());
+    assert!(path.exists());
+    assert_eq!(journal.last_owned().as_deref(), Some(location.as_str()));
+    assert_eq!(journal.retained_count(), 1);
+}
