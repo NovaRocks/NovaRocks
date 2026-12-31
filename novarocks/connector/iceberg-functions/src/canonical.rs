@@ -317,7 +317,7 @@ fn padded(bytes: &[u8]) -> [u8; 16] {
     output
 }
 
-fn minimal_twos_complement_start(bytes: &[u8; 16]) -> usize {
+pub fn minimal_twos_complement_start(bytes: &[u8; 16]) -> usize {
     let mut start = 0;
     while start < bytes.len() - 1 {
         let current = bytes[start];

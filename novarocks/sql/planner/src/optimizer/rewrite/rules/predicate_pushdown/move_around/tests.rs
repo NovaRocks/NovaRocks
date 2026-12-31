@@ -265,7 +265,7 @@ fn signed_bound_equality_is_not_rederived_from_its_opposite_side() {
 }
 
 #[test]
-fn skips_left_outer_nullable_side_derivation() {
+fn only_filters_the_non_preserved_input_of_an_outer_join() {
     let mut arena = ScalarArena::new();
     let left_scan = make_scan("l", &[("a", 1)]);
     let left_filter = make_filter(&mut arena, eq(col_expr("l", "a", 1), int_lit(5)), left_scan);
@@ -287,8 +287,19 @@ fn skips_left_outer_nullable_side_derivation() {
     );
 
     let mut ctx = make_ctx(arena);
-    let result = JoinPredicateMoveAround.apply(join, &mut ctx).unwrap();
-    assert!(matches!(result, RewriteResult::Unchanged));
+    let mut opposite = join.clone();
+    let Operator::LogicalJoin(op) = &mut opposite.op else {
+        unreachable!()
+    };
+    op.join_type = JoinKind::RightOuter;
+    let RewriteResult::Changed(out) = JoinPredicateMoveAround.apply(join, &mut ctx).unwrap() else {
+        panic!("left filter must restrict right matches");
+    };
+    assert_right_is_filter(&out);
+    assert!(matches!(
+        JoinPredicateMoveAround.apply(opposite, &mut ctx).unwrap(),
+        RewriteResult::Unchanged
+    ));
 }
 
 #[test]

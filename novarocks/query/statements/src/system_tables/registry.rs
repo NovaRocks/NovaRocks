@@ -35,6 +35,7 @@ use std::sync::Arc;
 pub enum SystemTableScope {
     System,
     CatalogInformationSchema,
+    Iceberg,
 }
 
 /// An unbound static description. Catalog information-schema registrations
@@ -87,6 +88,9 @@ impl SystemTableRegistry {
         };
         for registration in std::iter::once(materialized_views_registration())
             .chain(information_schema_registrations())
+            .chain(std::iter::once(
+                super::metadata_declarations::iceberg_tables_registration(),
+            ))
             .chain(jdbc_registrations())
             .chain(runtime_registrations())
         {
@@ -112,6 +116,11 @@ impl SystemTableRegistry {
             });
         }
         let scope_allowed = match registration.scope {
+            SystemTableScope::Iceberg => {
+                standard
+                    && registration.schema == "system"
+                    && registration.table == "iceberg_tables"
+            }
             SystemTableScope::System => {
                 matches!(registration.schema.as_str(), "metadata" | "runtime")
                     || standard && registration.schema == "jdbc"
@@ -156,6 +165,19 @@ impl SystemTableRegistry {
         }
         self.tables.insert(key, registration);
         Ok(())
+    }
+
+    /// Called only after admission of the original Iceberg catalog generation.
+    pub fn iceberg_tables(&self, catalog: &str) -> SystemTableLookup {
+        let Ok(catalog) = normalize_catalog_name(catalog) else {
+            return SystemTableLookup::UnknownSchema;
+        };
+        let registration = &self.tables[&(
+            SystemTableScope::Iceberg,
+            "system".into(),
+            "iceberg_tables".into(),
+        )];
+        SystemTableLookup::Declared(registration.bind(SystemTableBinding::Catalog(catalog)))
     }
 
     pub fn declare(

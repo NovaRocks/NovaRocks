@@ -410,6 +410,17 @@ pub trait TypedConnectorReadMetadata: TypedConnectorReadRuntime {
         ))
     }
 
+    fn validate_partition_filter(
+        &self,
+        _table: &Self::Table,
+        _columns: &[&Self::Column],
+    ) -> Result<(), ConnectorError> {
+        Err(ConnectorError::new(
+            crate::connector::ConnectorErrorKind::Unsupported,
+            "Connector does not support required partition filters",
+        ))
+    }
+
     fn get_column_bindings(
         &self,
         session: &ConnectorSession,
@@ -1225,6 +1236,19 @@ impl<P: TypedConnectorReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter
         self.connector
             .get_mv_target_partition_handle(session, name, selection)
             .map(|value| value.map(|table| self.wrap_table(table)))
+    }
+
+    fn validate_partition_filter(
+        &self,
+        table: &ConnectorReadTableHandle,
+        columns: &[&ConnectorReadColumnHandle],
+    ) -> Result<(), ConnectorError> {
+        let columns = columns
+            .iter()
+            .map(|c| self.column(c))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.connector
+            .validate_partition_filter(self.table(table)?, &columns)
     }
 
     fn get_column_bindings(

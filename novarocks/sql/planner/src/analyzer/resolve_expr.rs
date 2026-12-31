@@ -2083,7 +2083,14 @@ impl<'a> super::AnalyzerContext<'a> {
                 func.span,
             ));
         }
-        let mut call = if original_name == "grouping" {
+        let mut call = if let Some(catalog) = self.catalog.iceberg_bucket_catalog(&func.name, None)
+        {
+            self.factory
+                .borrow_mut()
+                .access
+                .iceberg_bucket(catalog, func.span);
+            self.analyze_iceberg_bucket(func, original_arguments, scope)?
+        } else if original_name == "grouping" {
             self.analyze_grouping_function(func, scope)?
         } else {
             self.analyze_function_from_metadata(
@@ -2122,6 +2129,51 @@ impl<'a> super::AnalyzerContext<'a> {
             self.factory.borrow_mut().access.function_reference(func);
         }
         Ok(call)
+    }
+
+    fn analyze_iceberg_bucket(
+        &self,
+        func: &ast::FunctionCall,
+        arguments: &[&ast::Expr],
+        scope: &AnalyzerScope,
+    ) -> Result<TypedExpr, AnalyzeError> {
+        use novarocks_scalar_types::FunctionValueType;
+        let mismatch =
+            || AnalyzeError::unknown_function("Expected system.bucket(value, integer)", func.span);
+        if func.window.is_some()
+            || func.distinct
+            || func.null_treatment.is_some()
+            || func.order_by.is_some()
+        {
+            return Err(mismatch());
+        }
+        let [value, buckets] = arguments else {
+            return Err(mismatch());
+        };
+        let mut value = self.analyze_expr(value, scope)?;
+        let buckets = self.analyze_expr(buckets, scope)?;
+        let integer = FunctionValueType::new(DataType::Int32, true);
+        if is_strict_null_value_type(&value.value_type) {
+            value = self.coerce_common_value(value, &integer, func.span)?;
+        }
+        if !matches!(
+            buckets.value_type.data_type(),
+            DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Null
+        ) {
+            return Err(mismatch());
+        }
+        let buckets = self.coerce_common_value(buckets, &integer, func.span)?;
+        let function =
+            novarocks_functions::FunctionId::try_new("builtin.scalar/__iceberg_bucket/v1")
+                .expect("Iceberg bucket function identity");
+        self.bind_syntax_scalar(
+            "__iceberg_bucket",
+            NodeShape::TrustedCall {
+                function: &function,
+            },
+            vec![value, buckets],
+            func.span,
+        )
     }
 
     fn analyze_aggregate_filter(

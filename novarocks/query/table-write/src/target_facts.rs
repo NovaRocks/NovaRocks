@@ -18,7 +18,7 @@
 use novarocks_catalog::ConnectorControlHost;
 use novarocks_connector_api::connector::ConnectorRequestContext;
 pub use novarocks_query::connector_read_facts::{
-    ConnectorReadError, probe_delete_filter, request_control_for,
+    ConnectorReadError, partition_filter_required, probe_delete_filter, request_control_for,
 };
 pub fn observe_delete_target(
     control: &ConnectorControlHost,

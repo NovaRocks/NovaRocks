@@ -117,6 +117,8 @@ fn metadata_value_struct_keeps_nested_identity_and_values() {
             &batch,
             None,
             &IcebergSplitFacts {
+                partition_path: None,
+                modified_micros: None,
                 path: "struct.parquet",
                 file_first_row_id: None,
                 data_sequence_number: None,
@@ -184,6 +186,8 @@ fn an_identity_partition_column_becomes_a_frozen_constant() {
 
     let batch = rows_without_stored_lineage(2);
     let facts = IcebergSplitFacts {
+        partition_path: None,
+        modified_micros: None,
         path: "s3://bucket/data/file.parquet",
         file_first_row_id: None,
         data_sequence_number: None,
@@ -298,6 +302,8 @@ fn a_missing_column_with_an_initial_default_materializes_it() {
     assert!(binding.root_projection().is_empty());
     let batch = rows_without_stored_lineage(1);
     let facts = IcebergSplitFacts {
+        partition_path: None,
+        modified_micros: None,
         path: "file.parquet",
         file_first_row_id: None,
         data_sequence_number: None,
@@ -341,6 +347,8 @@ fn a_missing_uuid_uses_the_initial_default_in_network_order() {
     assert!(binding.root_projection().is_empty());
     let batch = rows_without_stored_lineage(1);
     let facts = IcebergSplitFacts {
+        partition_path: None,
+        modified_micros: None,
         path: "file.parquet",
         file_first_row_id: None,
         data_sequence_number: None,
@@ -406,6 +414,8 @@ fn absent_zoned_defaults_preserve_frozen_field_values_at_both_levels() {
             &batch,
             None,
             &IcebergSplitFacts {
+                partition_path: None,
+                modified_micros: None,
                 path: "before-schema-change.parquet",
                 file_first_row_id: None,
                 data_sequence_number: None,
@@ -545,6 +555,8 @@ fn an_int_column_promotes_to_long_when_it_is_materialized() {
     )
     .expect("physical batch");
     let facts = IcebergSplitFacts {
+        partition_path: None,
+        modified_micros: None,
         path: "file.parquet",
         file_first_row_id: None,
         data_sequence_number: None,
@@ -598,6 +610,8 @@ fn a_nested_projection_dereferences_by_field_id_and_keeps_parent_nulls() {
     let batch = RecordBatch::try_new(Arc::clone(&file_schema), vec![Arc::new(detail)])
         .expect("physical batch");
     let facts = IcebergSplitFacts {
+        partition_path: None,
+        modified_micros: None,
         path: "file.parquet",
         file_first_row_id: None,
         data_sequence_number: None,
@@ -630,12 +644,15 @@ fn row_id_overflow_fails_closed_instead_of_wrapping() {
     let target = Field::new("_row_id", DataType::Int64, false);
     let positions = UInt64Array::from(vec![1_u64]);
     let facts = IcebergSplitFacts {
+        partition_path: None,
+        modified_micros: None,
         path: "file.parquet",
         file_first_row_id: Some(i64::MAX),
         data_sequence_number: Some(3),
     };
     let error = metadata_column(
         IcebergMetadataColumn::RowId,
+        1,
         &target,
         &rows_without_stored_lineage(1),
         Some(&positions),
@@ -651,6 +668,8 @@ fn row_id_overflow_fails_closed_instead_of_wrapping() {
 #[test]
 fn pre_v3_files_publish_nullable_lineage_without_row_positions() {
     let facts = IcebergSplitFacts {
+        partition_path: None,
+        modified_micros: None,
         path: "pre-v3.parquet",
         file_first_row_id: None,
         data_sequence_number: Some(3),
@@ -660,6 +679,7 @@ fn pre_v3_files_publish_nullable_lineage_without_row_positions() {
         let target = Field::new(metadata.column_name(), DataType::Int64, metadata.nullable());
         let array = metadata_column(
             metadata,
+            2,
             &target,
             &rows_without_stored_lineage(2),
             None,
@@ -687,6 +707,8 @@ fn pre_v3_files_publish_nullable_lineage_without_row_positions() {
 fn allocated_file_without_required_sequence_fails_closed() {
     let target = Field::new("_last_updated_sequence_number", DataType::Int64, true);
     let facts = IcebergSplitFacts {
+        partition_path: None,
+        modified_micros: None,
         path: "file.parquet",
         file_first_row_id: Some(100),
         data_sequence_number: None,
@@ -694,6 +716,7 @@ fn allocated_file_without_required_sequence_fails_closed() {
     assert!(
         metadata_column(
             IcebergMetadataColumn::LastUpdatedSequenceNumber,
+            1,
             &target,
             &rows_without_stored_lineage(1),
             None,
@@ -897,6 +920,8 @@ fn scalar_integer_binding_reads_one_physical_id_into_exact_logical_and_delete_oc
     ]));
     let batch = RecordBatch::try_new(physical_schema.clone(), vec![array.slice(1, 3)]).unwrap();
     let facts = IcebergSplitFacts {
+        partition_path: None,
+        modified_micros: None,
         path: "memory://tiny",
         file_first_row_id: None,
         data_sequence_number: None,
@@ -968,6 +993,8 @@ fn scalar_integer_initial_defaults_and_missing_nulls_have_exact_domains() {
                 &batch,
                 None,
                 &IcebergSplitFacts {
+                    partition_path: None,
+                    modified_micros: None,
                     path: "memory://default",
                     file_first_row_id: None,
                     data_sequence_number: None,
@@ -1059,6 +1086,8 @@ fn binary_targets_preserve_physical_buffers_nulls_and_repeated_occurrences() {
             &batch,
             None,
             &IcebergSplitFacts {
+                partition_path: None,
+                modified_micros: None,
                 path: "memory://binary",
                 file_first_row_id: None,
                 data_sequence_number: None,
@@ -1211,6 +1240,8 @@ async fn list_and_map_binary_sdk_file_preserves_nested_values_and_storage() {
     .unwrap();
     let batch = reader.build().unwrap().next().unwrap().unwrap();
     let facts = IcebergSplitFacts {
+        partition_path: None,
+        modified_micros: None,
         path,
         file_first_row_id: None,
         data_sequence_number: None,
@@ -1300,6 +1331,8 @@ fn fixed_defaults_keep_original_refusal_and_missing_nulls() {
         )
         .unwrap();
         let facts = IcebergSplitFacts {
+            partition_path: None,
+            modified_micros: None,
             path: "memory://fixed-default",
             file_first_row_id: None,
             data_sequence_number: None,
@@ -1351,6 +1384,8 @@ fn legacy_projection_uses_the_slots_returned_by_the_reader() {
     )
     .expect("physical batch");
     let facts = IcebergSplitFacts {
+        partition_path: None,
+        modified_micros: None,
         path: "legacy.parquet",
         file_first_row_id: None,
         data_sequence_number: None,
@@ -1437,6 +1472,8 @@ fn nested_reordering_and_defaults_preserve_the_original_parent_mask() {
     let binding =
         bind_scan_columns(empty_binding_request(&schema, &file_schema, &columns)).expect("binds");
     let facts = IcebergSplitFacts {
+        partition_path: None,
+        modified_micros: None,
         path: "evolved.parquet",
         file_first_row_id: None,
         data_sequence_number: None,
@@ -1520,6 +1557,8 @@ fn missing_required_list_member_only_fails_for_reachable_elements() {
     let binding =
         bind_scan_columns(empty_binding_request(&schema, &file_schema, &columns)).unwrap();
     let facts = IcebergSplitFacts {
+        partition_path: None,
+        modified_micros: None,
         path: "older-list.parquet",
         file_first_row_id: None,
         data_sequence_number: None,

@@ -27,6 +27,11 @@ def metadata(p, c):
         apply(p, rule(where=EAST, masks={"amount": "CAST(0 AS bigint)"}),
               rule("orders[$]files", file_filter, file_mask),
               rule("orders[$]partitions", parts_filter, parts_mask))
+    log = f'lake.{p.schema}."orders$metadata_log_entries"'
+    apply(p, rule(), rule("orders[$]metadata_log_entries", where="FALSE"))
+    c.expect(f"SELECT count(*) FROM {log}", [[0]])
+    apply(p, rule(), rule("orders[$]metadata_log_entries", masks={"file": "CAST('hidden' AS VARCHAR)"}))
+    c.expect(f"SELECT DISTINCT file FROM {log}", [["hidden"]])
     grants()
     c.expect(f"SELECT sum(record_count) FROM {files}", [[3]])
     c.expect(f"SELECT sum(record_count) FROM {partitions}", [[3]])

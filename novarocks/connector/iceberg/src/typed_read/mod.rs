@@ -119,9 +119,8 @@ pub use system_page_source::{
 };
 pub use system_table::{
     IcebergSystemTableReference, IcebergSystemTableReferenceParams, IcebergSystemTableType,
-    MAX_FILES_TABLE_MANIFESTS, SystemManifestSplit, SystemManifestSplitEnumerator,
-    SystemRelationSplit, SystemTableScan, TrinoManifestContent, TrinoManifestFile,
-    TrinoManifestFileParams,
+    SystemManifestSplit, SystemManifestSplitEnumerator, SystemRelationSplit, SystemTableScan,
+    TrinoManifestContent, TrinoManifestFile, TrinoManifestFileParams,
 };
 pub use table_handle::{
     HiveTransactionHandle, IcebergPinnedDataFileSet, IcebergTableHandle, IcebergTableHandleParams,

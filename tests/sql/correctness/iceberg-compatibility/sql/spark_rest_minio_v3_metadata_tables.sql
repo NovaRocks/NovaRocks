@@ -73,4 +73,21 @@ FROM ice_rest_add_files.${case_db}."spark_v3_meta_${uuid0}$entries"
 WHERE status = 1 AND sequence_number IS NOT NULL;
 
 -- query 7
+-- @result_contains=RETAINED_OK
+SELECT IF(count(DISTINCT reference_snapshot_id)=2 AND count(*)>count(DISTINCT path),
+          'RETAINED_OK','missing reused manifest')
+FROM ice_rest_add_files.${case_db}."spark_v3_meta_${uuid0}$all_manifests";
+
+-- query 8
+-- @result_contains=ENTRIES_OK
+SELECT IF(count(*)=3 AND sum(e.data_file.record_count)=3,'ENTRIES_OK','incorrect history')
+FROM ice_rest_add_files.${case_db}."spark_v3_meta_${uuid0}$all_entries" e;
+
+-- query 9
+-- @result_contains=LINEAGE_OK
+SELECT IF(count(DISTINCT "$row_id")=3 AND count(DISTINCT "$last_updated_sequence_number")=2,
+          'LINEAGE_OK','incorrect lineage')
+FROM ice_rest_add_files.${case_db}.spark_v3_meta_${uuid0};
+
+-- query 10
 DROP TABLE ice_rest_add_files.${case_db}.spark_v3_meta_${uuid0} ;

@@ -173,9 +173,12 @@ impl SessionPropertyRegistry {
         identity: CatalogPropertyIdentity,
         configuration: &[(String, String)],
     ) -> Result<CatalogPropertyMetadata, SessionPropertyError> {
-        self.bind_catalog_properties(catalog, identity, |factory, identity| {
-            factory.declarations(identity, configuration)
-        })
+        self.bind_catalog_properties(
+            catalog,
+            identity,
+            &Default::default(),
+            |factory, identity| factory.declarations(identity, configuration),
+        )
     }
 
     pub fn bind_catalog_with_defaults(
@@ -184,7 +187,7 @@ impl SessionPropertyRegistry {
         identity: CatalogPropertyIdentity,
         defaults: &ConnectorSessionDefaults,
     ) -> Result<CatalogPropertyMetadata, SessionPropertyError> {
-        self.bind_catalog_properties(catalog, identity, |factory, identity| {
+        self.bind_catalog_properties(catalog, identity, defaults, |factory, identity| {
             factory.declarations_from_defaults(identity, defaults)
         })
     }
@@ -193,6 +196,7 @@ impl SessionPropertyRegistry {
         &self,
         catalog: &str,
         identity: CatalogPropertyIdentity,
+        defaults: &ConnectorSessionDefaults,
         declare: impl FnOnce(
             &dyn CatalogPropertyDeclarationFactory,
             &CatalogPropertyIdentity,
@@ -222,7 +226,7 @@ impl SessionPropertyRegistry {
             insert_declaration(&mut declarations, Arc::clone(declaration))?;
         }
         if self.baseline.is_some() && identity.connector_name.as_str() == "iceberg" {
-            super::trino_484::append_iceberg_properties(&mut declarations)?;
+            super::trino_484::append_iceberg_properties(&mut declarations, defaults)?;
         }
         Ok(CatalogPropertyMetadata {
             catalog: catalog.to_owned(),

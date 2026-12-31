@@ -306,6 +306,11 @@ SQL client
   只有 `novarocks/query/statements/src/system_tables/metadata_provider.rs::emit_observed`
   在两份列清单中按单表加载或列解释失败省略整表。直接查看定义保留原诊断，见 [ADR-0351](docs/adr/ADR-0351-isolate-iceberg-base-table-failures-in-column-listings.md)。
 
+- Iceberg 元数据表的列和分区统计由 `novarocks/connector/iceberg/src/{typed_read/system_page_source,metadata_partitions_view}.rs` 提供。
+  查询的分区过滤要求见 `novarocks/query/statements/src/connector_read_facts/negotiation.rs` 和
+  `novarocks/connector/iceberg/src/typed_read/table_handle.rs`。每次扫描单独检查静态条件，
+  元数据 DELETE 仍按存活清单判断，见 [ADR-0472](docs/adr/ADR-0472-bind-iceberg-audit-reads-and-validate-each-scan.md)。
+
 - `novarocks/sql/parser/src/**`
   拥有 NovaRocks 唯一的 Trino SQL 词法、文法、带位置 AST 和 printer。
   生产语法采用 Trino 文法。AST、printer 与能力准入的分工见

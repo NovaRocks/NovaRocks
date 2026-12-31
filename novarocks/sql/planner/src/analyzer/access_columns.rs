@@ -679,6 +679,18 @@ impl AccessColumns {
         }
     }
 
+    pub(super) fn iceberg_bucket(&mut self, catalog: String, span: Span) {
+        self.push_read(AccessRecord {
+            context: self.context(),
+            span,
+            target: AccessTarget::Function {
+                catalog,
+                schema: "system".into(),
+                function: "bucket".into(),
+            },
+        });
+    }
+
     /// Direct calls have already been checked while acquiring the description.
     pub(super) fn catalog_function(&mut self, table: &ResolvedAnalyzerTable, call: Span) {
         if matches!(&table.planner.source, crate::planner::table::ScanSource::Sql(source) if matches!(source.kind,crate::planner::table::SqlScanKind::TableFunction))

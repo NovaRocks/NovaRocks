@@ -274,6 +274,7 @@ pub(crate) struct PreparedReadManifestList {
     snapshot_id: i64,
     entries: ManifestList,
     spec_ids: Vec<i32>,
+    data_spec_ids: Vec<i32>,
     owned_bytes: u64,
     _retention: Option<ConnectorPayloadRetentionGuard>,
     _backing: Option<ConnectorOwnedMetadata>,
@@ -400,7 +401,7 @@ impl PreparedReadManifestList {
             .map_err(|_| allocation_error())?
             .size();
             let backing = slots
-                .checked_mul(std::mem::size_of::<i32>())
+                .checked_mul(std::mem::size_of::<[i32; 2]>())
                 .and_then(|bytes| bytes.checked_add(metadata_identity.capacity()))
                 .and_then(|bytes| bytes.checked_add(header))
                 .ok_or_else(allocation_error)?;
@@ -422,6 +423,10 @@ impl PreparedReadManifestList {
             (None, 0)
         };
         let mut spec_ids = Vec::new();
+        let mut data_spec_ids = Vec::new();
+        data_spec_ids
+            .try_reserve_exact(slots)
+            .map_err(|_| allocation_error())?;
         spec_ids
             .try_reserve_exact(slots)
             .map_err(|_| allocation_error())?;
@@ -430,17 +435,33 @@ impl PreparedReadManifestList {
                 tokio::task::yield_now().await;
             }
             active()?;
-            if entry.content == ManifestContentType::Data
-                // A rewrite can keep a manifest containing only deleted
-                // entries. Missing summary counts still admit live files.
-                && (entry.has_added_files() || entry.has_existing_files())
-                && metadata
-                    .partition_spec_by_id(entry.partition_spec_id)
-                    .is_some()
+            if entry.content != ManifestContentType::Data {
+                continue;
+            }
+            if metadata
+                .partition_spec_by_id(entry.partition_spec_id)
+                .is_none()
+            {
+                return Err(read_snapshot_error(format!(
+                    "Missing Iceberg data manifest partition spec {}",
+                    entry.partition_spec_id
+                )));
+            }
+            // Ordinary scan filters cover every DATA manifest. Only the separate
+            // metadata DELETE proof may omit a deleted-only manifest.
+            if let Err(position) = data_spec_ids.binary_search(&entry.partition_spec_id) {
+                data_spec_ids.insert(position, entry.partition_spec_id);
+            }
+            // A rewrite can keep a manifest containing only deleted
+            // entries. Missing summary counts still admit live files.
+            if (entry.has_added_files() || entry.has_existing_files())
                 && let Err(position) = spec_ids.binary_search(&entry.partition_spec_id)
             {
                 spec_ids.insert(position, entry.partition_spec_id);
             }
+        }
+        if data_spec_ids.is_empty() {
+            data_spec_ids.push(metadata.default_partition_spec_id());
         }
         if spec_ids.is_empty() {
             spec_ids.push(metadata.default_partition_spec_id());
@@ -451,6 +472,7 @@ impl PreparedReadManifestList {
             snapshot_id,
             entries: list,
             spec_ids,
+            data_spec_ids,
             owned_bytes,
             _retention: retention,
             _backing: list_backing,
@@ -460,6 +482,10 @@ impl PreparedReadManifestList {
 
     pub(crate) const fn owned_bytes(&self) -> u64 {
         self.owned_bytes
+    }
+
+    pub(crate) fn data_spec_ids(&self) -> &[i32] {
+        &self.data_spec_ids
     }
 
     pub(crate) fn spec_ids(&self) -> &[i32] {
@@ -2689,6 +2715,7 @@ pub(crate) mod tests {
             let prepared = PreparedReadManifestList::prepare(&table, 77, None)
                 .await
                 .unwrap();
+            assert_eq!(prepared.data_spec_ids(), &[old_spec_id, current_spec_id]);
             if added.is_some() && existing.is_some() {
                 assert_eq!(prepared.spec_ids(), &[current_spec_id]);
             } else {

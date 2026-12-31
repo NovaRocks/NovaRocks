@@ -108,7 +108,7 @@ fn temporal_projection_preserves_identity_partition_type_and_metadata_time() {
     assert_eq!(
         timestamp.value_type().temporal(),
         Some(TemporalType::TimestampWithTimeZone(
-            TemporalPrecision::MICROSECONDS,
+            TemporalPrecision::new(3).unwrap(),
         ))
     );
     assert!(!timestamp.nullable());

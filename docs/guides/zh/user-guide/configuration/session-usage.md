@@ -520,17 +520,17 @@ RESET SESSION hide_inaccessible_columns;
 
 <!-- doc:session Iceberg -->
 
-`boolean`，只允许 false。公开基准为 `false`，来源为内置。true 返回 NOT_SUPPORTED。需在查询中显式给出分区谓词，不能靠此项强制所有查询过滤。
+`boolean`，公开基准为 `false`，来源为部署 `iceberg.query-partition-filter-required`。启用后逐次检查[分区表扫描](../connectors/iceberg/partitioning.md#要求分区过滤)。
 
-`SET SESSION lake.query_partition_filter_required = false` · `RESET SESSION lake.query_partition_filter_required`
+`SET SESSION lake.query_partition_filter_required = true` · `RESET SESSION lake.query_partition_filter_required`
 
 ### `query_partition_filter_required_schemas`
 
 <!-- doc:session Iceberg -->
 
-`array(varchar)`，只允许空数组。公开基准为 `[]`，来源为内置。非空范围返回 NOT_SUPPORTED。设置为空不会对任何 Schema 强制分区条件。
+`array(varchar)`，公开基准为 `[]`，来源为部署 `iceberg.query-partition-filter-required-schemas`。开启过滤要求时，空数组覆盖所有 Schema。非空数组只约束列出的 Schema。名称转为小写，不能含空字符串或 NULL。
 
-`SET SESSION lake.query_partition_filter_required_schemas = ARRAY[]` · `RESET SESSION lake.query_partition_filter_required_schemas`
+`SET SESSION lake.query_partition_filter_required_schemas = ARRAY['sales']` · `RESET SESSION lake.query_partition_filter_required_schemas`
 
 ## 同一个用户的不同连接
 

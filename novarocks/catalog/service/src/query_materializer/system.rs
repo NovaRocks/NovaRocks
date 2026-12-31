@@ -60,7 +60,17 @@ impl<M: Default + Send + Sync> CatalogServiceMaterializer<'_, M> {
                         Err(error) => return Err(error.into_compile()),
                     }
                 };
-            let declared = match registry.declare(&binding, &relation.namespace, &relation.table) {
+            let lookup = if relation.namespace == "system"
+                && relation.table == "iceberg_tables"
+                && observation
+                    .as_ref()
+                    .is_some_and(|catalog| catalog.connector_name.as_str() == "iceberg")
+            {
+                registry.iceberg_tables(&relation.catalog)
+            } else {
+                registry.declare(&binding, &relation.namespace, &relation.table)
+            };
+            let declared = match lookup {
                 SystemTableLookup::Declared(declaration) => Ok(declaration),
                 SystemTableLookup::UnknownSchema => Err(SystemTableLookupError::SchemaNotFound),
                 SystemTableLookup::UnknownTable => Err(SystemTableLookupError::TableNotFound),

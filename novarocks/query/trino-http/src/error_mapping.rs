@@ -930,6 +930,7 @@ fn service_error(
                 | Code::NoNodesAvailable
                 | Code::CatalogNotAvailable
         ) || input.is_insufficient_workers()
+            || is_partition_filter_rejection(input)
             || catalog_ddl_failure_code(input).is_some()
             || code.uses_iceberg_maintenance_detail()
             || is_legacy_interval_key_collision(input)
@@ -1075,6 +1076,7 @@ fn execution_message(input: &ExecutionFailureInput, code: Code) -> PublicMessage
         );
     }
     if commit_failure_code(input).is_some()
+        || is_partition_filter_rejection(input)
         || catalog_ddl_failure_code(input).is_some()
         || input.is_insufficient_workers()
         || code.uses_iceberg_maintenance_detail()
@@ -1089,6 +1091,14 @@ fn execution_message(input: &ExecutionFailureInput, code: Code) -> PublicMessage
         Some((limit, opening)) => PublicMessage::OpenPartitionLimit { limit, opening },
         None => PublicMessage::Execution(input),
     }
+}
+
+fn is_partition_filter_rejection(input: &ExecutionFailureInput) -> bool {
+    let fact = input.fact();
+    fact.class() == FailureClass::Data
+        && fact.reason() == novarocks_execution_types::failure::connector_reason::ICEBERG_PARTITION_FILTER_REQUIRED
+        && fact.evidence() == FailureEvidence::Originating
+        && matches!(input.site(), ExecutionFailureSite::Coordinator)
 }
 
 fn catalog_ddl_failure_code(input: &ExecutionFailureInput) -> Option<Code> {
@@ -1126,6 +1136,9 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
     }
     if let Some(code) = commit_failure_code(input) {
         return code;
+    }
+    if is_partition_filter_rejection(input) {
+        return Code::QueryRejected;
     }
     if let Some(code) = catalog_ddl_failure_code(input) {
         return code;

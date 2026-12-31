@@ -108,7 +108,7 @@ INSERT INTO events VALUES
  (2,TIMESTAMP '2024-03-01 00:00:00', TIMESTAMP '2024-02-29 16:00:00 UTC');
 SELECT id,cast(wall AS VARCHAR),cast(instant AS VARCHAR),
        CAST(instant AT TIME ZONE 'Asia/Shanghai' AS DATE),typeof(wall),typeof(instant) FROM events ORDER BY id;
-SELECT record_count FROM "events$partitions";
+SELECT * FROM "events$partitions";
 SELECT file_path,record_count FROM "events$files";
 SELECT id FROM events WHERE instant>=TIMESTAMP '2024-02-01 00:00:00 Asia/Shanghai'
  AND instant<TIMESTAMP '2024-03-01 00:00:00 Asia/Shanghai' ORDER BY id;
@@ -121,7 +121,7 @@ SELECT id FROM events WHERE instant>=TIMESTAMP '2024-02-01 00:00:00 UTC'
 | 1 | 15:59:59.999999 | 2 月 29 日 23:59:59.999999 | 入选 | 入选 |
 | 2 | 16:00:00.000000 | 3 月 1 日 00:00:00.000000 | 不入选 | 入选 |
 
-结果列分别为 timestamp(6)、timestamp(6) with time zone。两条记录在同一个分区，文件路径包含 `instant_day=2024-02-29`，分区记录数为 2。本例直接对 `"events$partitions"` 用 `SELECT *` 曾遇到 `GENERIC_INTERNAL_ERROR`，只投影计数并核对文件路径可完成检查。时间过滤仍按业务区间做左闭右开判断。恰好落在上界的第二笔留给三月，避免两次入账。
+结果列分别为 timestamp(6)、timestamp(6) with time zone。两条记录在同一个分区，文件路径包含 `instant_day=2024-02-29`，分区记录数为 2。展开分区统计的 `data.instant.min` 与 `data.instant.max`，可核对两笔交易各自的时刻。时间过滤仍按业务区间做左闭右开判断。恰好落在上界的第二笔留给三月，避免两次入账。
 
 记录结果后执行 `DROP TABLE events`。更高精度按[落表对照](../connectors/iceberg/data-types.md#微秒与纳秒)另验。
 

@@ -1207,6 +1207,8 @@ impl DataSplitRequest {
         let prepared_retained_capacity = self.prepared_retained_capacity();
         IcebergDataPageSource {
             table_version: admitted.table_version,
+            partition_path: None,
+            modified_micros: None,
             snapshot: self.snapshot,
             table_schema: admitted.table_schema,
             read_projection: self.read_projection,
@@ -1770,6 +1772,8 @@ struct PredicateCheck {
 
 /// The per-split reader state a page stream moves through its steps.
 pub struct IcebergDataPageSource {
+    partition_path: Option<String>,
+    modified_micros: Option<i64>,
     table_version: Option<FormatVersion>,
     output_projection: Option<super::output::OutputProjection>,
     pending_output: Option<super::output::OutputCursor>,
@@ -1842,6 +1846,7 @@ impl IcebergDataPageSource {
                 live,
             )
             .await?;
+        self.read_file_metadata(&file).await?;
         if self
             .snapshot
             .as_ref()
@@ -1854,6 +1859,62 @@ impl IcebergDataPageSource {
             .bound_footer(file.clone(), &self.context, self.parquet_policy)
             .await?;
         self.open_with_footer(file, footer)
+    }
+
+    async fn read_file_metadata(&mut self, file: &BoundFile) -> Result<(), ConnectorError> {
+        use super::delete_manager::DeleteDomainBindings;
+        use super::schema_binding::IcebergMetadataColumn;
+        let requested = |role: IcebergMetadataColumn| {
+            self.layout
+                .handles()
+                .iter()
+                .any(|column| column.base_field_id() == role.field_id())
+        };
+        if requested(IcebergMetadataColumn::PartitionPath) {
+            let snapshot = self
+                .snapshot
+                .as_ref()
+                .ok_or_else(|| invalid("Partition path requires an Iceberg data split"))?;
+            let (DeleteDomainBindings::Single(domain)
+            | DeleteDomainBindings::Window { to: domain, .. }) = &snapshot.domains;
+            let types = domain
+                .endpoint()
+                .partition_type(self.partition_spec.spec_id())
+                .map_err(|error| corrupt(format!("iceberg pinned partition type: {error}")))?;
+            let mut path = String::new();
+            for ((field, ty), value) in self
+                .partition_spec
+                .fields()
+                .iter()
+                .zip(types.fields())
+                .zip(self.partition_values.fields())
+            {
+                if !path.is_empty() {
+                    path.push('/');
+                }
+                let value = field
+                    .transform
+                    .to_human_string(&ty.field_type, value.as_ref());
+                path.push_str(
+                    &url::form_urlencoded::Serializer::new(String::new())
+                        .append_pair(&field.name, &value)
+                        .finish(),
+                );
+            }
+            self.partition_path = Some(path);
+        }
+        if requested(IcebergMetadataColumn::FileModifiedTime) {
+            let millis = file
+                .modification_time_ms(&self.context.bounded_cancellation())
+                .await
+                .map_err(map_file_error)?;
+            self.modified_micros = Some(
+                millis
+                    .checked_mul(1000)
+                    .ok_or_else(|| corrupt("File modification time exceeds timestamp range"))?,
+            );
+        }
+        Ok(())
     }
 
     fn file_size(&self) -> Result<u64, ConnectorError> {
@@ -2576,6 +2637,8 @@ impl IcebergDataPageSource {
 
         let facts = IcebergSplitFacts {
             path: self.file.path(),
+            partition_path: self.partition_path.as_deref(),
+            modified_micros: self.modified_micros,
             file_first_row_id: self
                 .snapshot
                 .as_ref()

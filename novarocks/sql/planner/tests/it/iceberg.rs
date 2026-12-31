@@ -87,7 +87,7 @@ fn snapshots_schema_freezes_columns_and_types() {
             "summary",
         ],
     );
-    let instant = TemporalType::TimestampWithTimeZone(TemporalPrecision::MICROSECONDS);
+    let instant = TemporalType::TimestampWithTimeZone(TemporalPrecision::new(3).unwrap());
     assert_eq!(columns[0].data_type, instant.carrier());
     assert_eq!(columns[0].logical_type, Some(SqlType::Temporal(instant)));
     assert_eq!(columns[1].data_type, DataType::Int64);
@@ -137,7 +137,7 @@ fn history_schema_freezes_columns_and_types() {
             "is_current_ancestor",
         ],
     );
-    let instant = TemporalType::TimestampWithTimeZone(TemporalPrecision::MICROSECONDS);
+    let instant = TemporalType::TimestampWithTimeZone(TemporalPrecision::new(3).unwrap());
     assert_eq!(columns[0].data_type, instant.carrier());
     assert_eq!(columns[0].logical_type, Some(SqlType::Temporal(instant)));
     assert_eq!(columns[1].data_type, DataType::Int64);

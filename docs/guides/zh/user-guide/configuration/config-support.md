@@ -219,8 +219,8 @@
 | `iceberg.parquet-footer-cache.type` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `iceberg.planning-threads` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Manifests read at a time for planning statistics, as a count or a multiple of the cores such as 2C |
 | `iceberg.projection-pushdown-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `iceberg.query-partition-filter-required` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `iceberg.query-partition-filter-required-schemas` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `iceberg.query-partition-filter-required` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Require a filter on partitioned table scans |
+| `iceberg.query-partition-filter-required-schemas` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Schemas requiring partition filters when enabled |
 | `iceberg.register-table-procedure.enabled` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Enable the register_table procedure |
 | `iceberg.remove-orphan-files.min-retention` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Minimum orphan file retention |
 | `iceberg.remove_orphan_files.min-retention` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |

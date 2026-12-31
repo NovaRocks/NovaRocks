@@ -175,6 +175,9 @@ pub const PARQUET_MAX_READ_BLOCK_SIZE: &str = "parquet.max-read-block-size";
 pub const PARQUET_USE_COLUMN_INDEX: &str = "parquet.use-column-index";
 pub const PARQUET_USE_COLUMN_INDEX_SESSION_PROPERTY: &str = "parquet_use_column_index";
 pub const TABLE_STATISTICS_ENABLED: &str = "iceberg.table-statistics-enabled";
+pub const QUERY_PARTITION_FILTER_REQUIRED: &str = "iceberg.query-partition-filter-required";
+pub const QUERY_PARTITION_FILTER_REQUIRED_SCHEMAS: &str =
+    "iceberg.query-partition-filter-required-schemas";
 pub const STATISTICS_ENABLED_SESSION_PROPERTY: &str = "statistics_enabled";
 pub const EXTENDED_STATISTICS_COLLECT_ON_WRITE: &str =
     "iceberg.extended-statistics.collect-on-write";
@@ -530,6 +533,8 @@ pub struct IcebergCatalogConfiguration {
 #[derive(Clone)]
 pub struct IcebergCatalogSessionConfig {
     pub statistics_enabled: bool,
+    pub query_partition_filter_required: bool,
+    pub query_partition_filter_required_schemas: Vec<String>,
     pub collect_extended_statistics_on_write: bool,
     pub incremental_refresh_enabled: bool,
     private_defaults: std::collections::BTreeSet<&'static str>,
@@ -539,6 +544,8 @@ impl Default for IcebergCatalogSessionConfig {
     fn default() -> Self {
         Self {
             statistics_enabled: true,
+            query_partition_filter_required: false,
+            query_partition_filter_required_schemas: Vec::new(),
             collect_extended_statistics_on_write: true,
             incremental_refresh_enabled: true,
             private_defaults: Default::default(),
@@ -547,17 +554,31 @@ impl Default for IcebergCatalogSessionConfig {
 }
 
 impl IcebergCatalogSessionConfig {
+    fn filter_schemas(text: &str) -> Vec<String> {
+        text.split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
     fn parse(properties: &HashMap<String, String>) -> Result<Self, String> {
-        let flag = |key| {
-            properties.get(key).map_or(Ok(true), |text| {
+        let flag = |key, default| {
+            properties.get(key).map_or(Ok(default), |text| {
                 novarocks_config_value::parse_boolean(text)
                     .map_err(|_| format!("{key} requires true or false"))
             })
         };
         Ok(Self {
-            statistics_enabled: flag(TABLE_STATISTICS_ENABLED)?,
-            collect_extended_statistics_on_write: flag(EXTENDED_STATISTICS_COLLECT_ON_WRITE)?,
-            incremental_refresh_enabled: flag(INCREMENTAL_REFRESH_ENABLED)?,
+            statistics_enabled: flag(TABLE_STATISTICS_ENABLED, true)?,
+            query_partition_filter_required: flag(QUERY_PARTITION_FILTER_REQUIRED, false)?,
+            query_partition_filter_required_schemas: properties
+                .get(QUERY_PARTITION_FILTER_REQUIRED_SCHEMAS)
+                .map(|v| Self::filter_schemas(v))
+                .unwrap_or_default(),
+            collect_extended_statistics_on_write: flag(EXTENDED_STATISTICS_COLLECT_ON_WRITE, true)?,
+            incremental_refresh_enabled: flag(INCREMENTAL_REFRESH_ENABLED, true)?,
             private_defaults: Default::default(),
         })
     }
@@ -604,6 +625,14 @@ impl IcebergCatalogConfiguration {
             project(
                 STATISTICS_ENABLED_SESSION_PROPERTY,
                 V::Boolean(self.session.statistics_enabled),
+            ),
+            project(
+                "query_partition_filter_required",
+                V::Boolean(self.session.query_partition_filter_required),
+            ),
+            project(
+                "query_partition_filter_required_schemas",
+                V::SchemaNames(self.session.query_partition_filter_required_schemas.clone()),
             ),
             project(
                 COLLECT_EXTENDED_STATISTICS_ON_WRITE_SESSION_PROPERTY,

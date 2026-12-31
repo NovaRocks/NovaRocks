@@ -23,6 +23,7 @@
 //! sketch operations.
 
 mod canonical;
+pub use canonical::minimal_twos_complement_start;
 mod theta;
 
 use arrow_schema::DataType;
