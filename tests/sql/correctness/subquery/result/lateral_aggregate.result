@@ -213,6 +213,18 @@ k	v	n
 4	9	1
 4	NULL	1
 
+-- query 29
+-- types	integer	bigint
+k	n
+1	NULL
+1	NULL
+2	1
+2	2
+4	1
+4	1
+4	1
+4	2
+
 -- query 32
 -- types	integer	bigint
 k	s

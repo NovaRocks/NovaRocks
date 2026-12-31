@@ -197,9 +197,8 @@ fn shared_puffin_vectors_keep_distinct_identity_and_digest() {
     assert_ne!(groups[0].group_digest_hex, changed[0].group_digest_hex);
 }
 
-#[test]
-fn shared_delete_file_has_one_canonical_owner() {
-    let delete = IcebergDeleteFileInfo {
+fn shared_equality() -> IcebergDeleteFileInfo {
+    IcebergDeleteFileInfo {
         record_count: Some(1),
         partition_data_json: Some(r#"{"version":1,"values":[]}"#.to_string()),
         path: "s3://bucket/shared-delete.parquet".to_string(),
@@ -214,7 +213,89 @@ fn shared_delete_file_has_one_canonical_owner() {
         referenced_data_file: None,
         equality_column_names: vec!["id".to_string()],
         equality_field_ids: vec![1],
+    }
+}
+
+pub(super) fn evolved_metadata() -> crate::iceberg::spec::TableMetadata {
+    use crate::iceberg::spec::{
+        FormatVersion, NestedField, PartitionSpec, PrimitiveType, Schema, SortOrder,
+        TableMetadataBuilder, Transform, Type, UnboundPartitionSpec,
     };
+    let schema = Schema::builder()
+        .with_fields(vec![
+            NestedField::optional(1, "id", Type::Primitive(PrimitiveType::Long)).into(),
+            NestedField::optional(2, "$path", Type::Primitive(PrimitiveType::String)).into(),
+        ])
+        .build()
+        .unwrap();
+    let identity = UnboundPartitionSpec::builder()
+        .add_partition_field(1, "id", Transform::Identity)
+        .unwrap()
+        .build();
+    TableMetadataBuilder::new(
+        schema,
+        PartitionSpec::unpartition_spec(),
+        SortOrder::unsorted_order(),
+        "s3://bucket/table".into(),
+        FormatVersion::V2,
+        Default::default(),
+    )
+    .unwrap()
+    .add_default_partition_spec(identity)
+    .unwrap()
+    .build()
+    .unwrap()
+    .metadata
+}
+
+#[test]
+fn optimize_keeps_global_deletes_and_removes_only_the_selected_vector_for_file_filters() {
+    let metadata = evolved_metadata();
+    let mut file = optimize_file("s3://bucket/data-1.parquet", 1000, 1, "a");
+    let mut local = shared_equality();
+    local.partition_spec_id = Some(1);
+    local.path = "s3://bucket/local.parquet".into();
+    let mut positions = local.clone();
+    positions.file_content = IcebergDeleteFileContent::Position;
+    positions.path = "s3://bucket/positions.parquet".into();
+    positions.equality_column_names.clear();
+    positions.equality_field_ids.clear();
+    let vector = dv("s3://bucket/shared.puffin");
+    let vector_id = delete_entry_identity(&vector).unwrap();
+    file.delete_files = vec![shared_equality(), local, positions, vector];
+    let groups = plan_optimize_groups(vec![file], 1, 100).unwrap();
+    let scoped = select_removals(
+        groups.clone(),
+        &selection::RewriteScope {
+            limited_partitions: true,
+            ..Default::default()
+        },
+        &metadata,
+    )
+    .unwrap();
+    assert_eq!(scoped[0].data_files[0].delete_files.len(), 4);
+    assert_eq!(scoped[0].owned_data_delete_files.len(), 3);
+    assert!(
+        !scoped[0]
+            .owned_data_delete_files
+            .contains(&delete_entry_identity(&shared_equality()).unwrap())
+    );
+    let selected = select_removals(
+        groups,
+        &selection::RewriteScope {
+            limited_files: true,
+            ..Default::default()
+        },
+        &metadata,
+    )
+    .unwrap();
+    assert_eq!(selected[0].owned_data_delete_files, [vector_id]);
+    assert_eq!(selected[0].data_files[0].delete_files.len(), 4);
+}
+
+#[test]
+fn shared_delete_file_has_one_canonical_owner() {
+    let delete = shared_equality();
     let mut a = IcebergDataFileInfo::for_test("s3://bucket/a.parquet", 10, 1);
     a.partition_key = Some("a".to_string());
     a.delete_files.push(delete.clone());
@@ -767,6 +848,7 @@ fn planning_refuses_hms_before_rewrite_artifacts() {
 #[test]
 fn frozen_rewrite_artifacts_accept_large_groups_and_many_cohorts() {
     let mut artifact = IcebergFrozenRewriteArtifactV1 {
+        sort_order: None,
         version: ARTIFACT_VERSION,
         operation_kind: novarocks_connector_api::connector::REWRITE_DATA_FILES_KIND.to_string(),
         namespace: "db".to_string(),

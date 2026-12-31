@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Sort one state-table partition page and keep its last key as the run boundary.
+//! Sort each partition page and retain its last key across write batches.
 
 use std::{alloc::Layout, cell::RefCell, cmp::Ordering, mem::size_of};
 
@@ -69,12 +69,69 @@ pub(super) struct SortedPage {
     _charge: PageCharge,
 }
 
-pub(super) struct AggregateStateFileSort {
-    ordinals: Vec<usize>,
+struct SortKey {
+    column: usize,
+    slots: Vec<usize>,
+    options: SortOptions,
+}
+
+impl SortKey {
+    fn values(&self, batch: &RecordBatch, work: &PageCharge) -> Result<ArrayRef, ConnectorError> {
+        let base = batch
+            .columns()
+            .get(self.column)
+            .ok_or_else(|| invalid("Missing Iceberg sort column"))?;
+        if self.slots.is_empty() {
+            return Ok(base.clone());
+        }
+        // Each ROW dereference may materialize an intersected validity bitmap.
+        work.reserve_table::<u8>(
+            batch
+                .num_rows()
+                .div_ceil(8)
+                .checked_mul(self.slots.len())
+                .ok_or_else(|| bound_error("Iceberg sort validity size overflow"))?,
+        )?;
+        crate::typed_read::schema_binding::dereference_struct_path(base, &self.slots)
+    }
+}
+
+pub(super) struct FileSort {
+    keys: Vec<SortKey>,
     resources: ConnectorExecutionResources,
 }
 
-impl AggregateStateFileSort {
+impl FileSort {
+    pub(super) fn from_layout(
+        schema: &Schema,
+        fields: &[crate::commit::file_layout::FileSortKey],
+        resources: ConnectorExecutionResources,
+    ) -> Result<Self, ConnectorError> {
+        let keys = fields
+            .iter()
+            .map(|field| {
+                let slots = crate::table_properties::layout::row_path(schema, field.field_id)
+                    .ok_or_else(|| invalid("Iceberg sort key is not a ROW leaf"))?;
+                if slots
+                    .iter()
+                    .copied()
+                    .ne(field.path.iter().map(|index| *index as usize))
+                {
+                    return Err(invalid("Iceberg sort field ID and writer path disagree"));
+                }
+                Ok(SortKey {
+                    column: slots[0],
+                    slots: slots[1..].to_vec(),
+                    options: SortOptions {
+                        descending: field.descending,
+                        nulls_first: field.nulls_first,
+                    },
+                })
+            })
+            .collect::<Result<_, ConnectorError>>()?;
+        Ok(Self { keys, resources })
+    }
+
     pub(super) fn try_new(
         schema: &Schema,
         field_ids: &[i32],
@@ -95,7 +152,14 @@ impl AggregateStateFileSort {
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
-            ordinals,
+            keys: ordinals
+                .into_iter()
+                .map(|column| SortKey {
+                    column,
+                    slots: Vec::new(),
+                    options: ORDER,
+                })
+                .collect(),
             resources,
         })
     }
@@ -103,19 +167,21 @@ impl AggregateStateFileSort {
     pub(super) fn order(&self, batch: &RecordBatch) -> Result<SortedPage, ConnectorError> {
         self.resources.checkpoint()?;
         u32::try_from(batch.num_rows())
-            .map_err(|_| bound_error("Iceberg state sort exceeds the Arrow permutation domain"))?;
+            .map_err(|_| bound_error("Iceberg file sort exceeds the Arrow permutation domain"))?;
         let work = PageCharge::new(&self.resources);
         let index_charge = PageCharge::new(&self.resources);
         let charge = PageCharge::new(&self.resources);
-        work.reserve_table::<SortColumn>(self.ordinals.len())?;
+        work.reserve_table::<SortColumn>(self.keys.len())?;
         let keys = self
-            .ordinals
+            .keys
             .iter()
-            .map(|ordinal| SortColumn {
-                values: batch.column(*ordinal).clone(),
-                options: Some(ORDER),
+            .map(|key| {
+                Ok(SortColumn {
+                    values: key.values(batch, &work)?,
+                    options: Some(key.options),
+                })
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, ConnectorError>>()?;
         work.creation(|scratch| {
             index_charge.creation(|retained| {
                 preflight_lexsort_structure_construction(
@@ -163,9 +229,10 @@ impl AggregateStateFileSort {
         page: &SortedPage,
         previous: &SortTail,
     ) -> Result<bool, ConnectorError> {
-        for (ordinal, prior) in self.ordinals.iter().zip(&previous.keys) {
-            let key = page.batch.column(*ordinal);
-            let compare = make_comparator(key.as_ref(), prior.as_ref(), ORDER)
+        let work = PageCharge::new(&self.resources);
+        for (field, prior) in self.keys.iter().zip(&previous.keys) {
+            let key = field.values(&page.batch, &work)?;
+            let compare = make_comparator(key.as_ref(), prior.as_ref(), field.options)
                 .map_err(|cause| invalid(cause.to_string()))?;
             match compare(0, 0) {
                 Ordering::Less => return Ok(true),
@@ -180,12 +247,12 @@ impl AggregateStateFileSort {
         let work = PageCharge::new(&self.resources);
         let charge = PageCharge::new(&self.resources);
         work.reserve_table::<u32>(1)?;
-        charge.reserve_table::<ArrayRef>(self.ordinals.len())?;
+        charge.reserve_table::<ArrayRef>(self.keys.len())?;
         let last = UInt32Array::from(vec![(page.batch.num_rows() - 1) as u32]);
         let keys = self
-            .ordinals
+            .keys
             .iter()
-            .map(|ordinal| charge.take(page.batch.column(*ordinal), &last))
+            .map(|key| charge.take(&key.values(&page.batch, &work)?, &last))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(SortTail {
             keys,
@@ -212,7 +279,7 @@ impl PageCharge {
     fn reserve_table<T>(&self, count: usize) -> Result<(), ConnectorError> {
         let bytes = size_of::<T>()
             .checked_mul(count)
-            .ok_or_else(|| bound_error("Iceberg state sort allocation size overflow"))?;
+            .ok_or_else(|| bound_error("Iceberg file sort allocation size overflow"))?;
         self.reserve(bytes)
     }
 

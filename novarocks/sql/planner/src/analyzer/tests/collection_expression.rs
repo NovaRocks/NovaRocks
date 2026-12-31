@@ -693,8 +693,7 @@ fn ordinary_array_common_does_not_coerce_numeric_or_json_values_to_text() {
 }
 
 #[test]
-fn multi_column_in_decomposes_only_anonymous_row_fields() {
-    use crate::analyze_error::AnalyzeErrorKind;
+fn multi_column_in_matches_anonymous_and_named_fields_by_position() {
     use novarocks_sql_parser::build;
 
     let control = SqlCompileControl::unbounded();
@@ -713,15 +712,10 @@ fn multi_column_in_decomposes_only_anonymous_row_fields() {
     let ast::Expr::Row(row) = &mut predicate.value else {
         panic!("positional row fixture");
     };
-    // A mixed-name ROW is one value, so it cannot match two output columns.
     row.fields[0].name = Some(build::ident("First", true));
-    let ctx = context(sql_catalog![Collection, Value], &control);
-    let error = ctx.analyze_query(&named).unwrap_err();
-    assert_eq!(error.kind(), AnalyzeErrorKind::InvalidQueryShape);
-    assert!(
-        error.message().contains("exactly one output column"),
-        "{error}"
-    );
+    context(sql_catalog![Collection, Value], &control)
+        .analyze_query(&named)
+        .expect("field names do not change the degree of an IN operand");
 }
 
 #[test]
@@ -1168,11 +1162,13 @@ fn collection_expression_two_collections_bind_before_the_lexical_body() {
 
 #[test]
 fn standalone_unnest_binds_subqueries_on_its_own_input() {
-    use crate::analysis::{ApplyClause, QueryBody, Relation};
+    use crate::analysis::{QueryBody, Relation};
     use crate::analyze_error::AnalyzeErrorKind;
     assert!(novarocks_sql_parser::parser::parse_query("SELECT * FROM UNNEST()").is_err());
     let control = SqlCompileControl::unbounded();
-    let authors = sql_catalog![Collection, Numeric, Value, Conversion];
+    let authors = sql_catalog![
+        Collection, Numeric, Value, Conversion, Aggregate, Window, System
+    ];
     let ctx = context(authors, &control);
     let result = ctx.analyze_query(&query(
         "SELECT * FROM UNNEST((SELECT ARRAY[7,8]), (SELECT ARRAY[1])) WITH ORDINALITY AS u(x,y,p)",
@@ -1181,15 +1177,19 @@ fn standalone_unnest_binds_subqueries_on_its_own_input() {
     let QueryBody::Select(select) = result.body else {
         panic!("select")
     };
-    assert!(select.apply_specs.is_empty());
+    assert!(select.subqueries.is_empty());
     let Some(Relation::Unnest(unnest)) = select.from else {
         panic!("unnest")
     };
-    assert_eq!(unnest.input_applies.len(), 2);
-    for (arg, spec) in unnest.args.iter().zip(unnest.input_applies.iter()) {
-        assert_eq!(spec.clause, ApplyClause::UnnestInput);
-        assert!(spec.need_check_max_rows && spec.output_column.is_internal);
-        assert!(spec.correlation_column_ids.is_empty());
+    assert_eq!(unnest.input_subqueries.len(), 2);
+    for (arg, spec) in unnest.args.iter().zip(unnest.input_subqueries.iter()) {
+        assert!(
+            matches!(
+                spec.operation,
+                crate::analysis::SubqueryOperation::Scalar { .. }
+            ) && spec.output_column.is_internal
+        );
+        assert!(spec.outer_columns.is_empty());
         assert!(
             matches!(&arg.kind, crate::analysis::ExprKind::ColumnRef {column_id,..}
             if *column_id == spec.output_column.column_id)
@@ -1221,16 +1221,21 @@ fn standalone_unnest_binds_subqueries_on_its_own_input() {
             "SELECT * FROM UNNEST((SELECT ARRAY[1], ARRAY[2]))",
             AnalyzeErrorKind::InvalidFunctionArgument,
         ),
-        (
-            "SELECT (SELECT x FROM UNNEST(t.a) u(x)) FROM (VALUES (ARRAY[1])) t(a)",
-            AnalyzeErrorKind::UnknownColumn,
-        ),
     ] {
         let error = context(authors, &control)
             .analyze_query(&query(sql))
             .unwrap_err();
         assert_eq!(error.kind(), kind, "{sql}: {error:?}");
     }
+    let correlated = context(authors, &control)
+        .analyze_query(&query(
+            "SELECT (SELECT x FROM UNNEST(t.a) u(x)) FROM (VALUES (ARRAY[1])) t(a)",
+        ))
+        .unwrap();
+    let QueryBody::Select(select) = correlated.body else {
+        panic!("select")
+    };
+    assert_eq!(select.subqueries[0].outer_columns.len(), 1);
 }
 
 #[test]

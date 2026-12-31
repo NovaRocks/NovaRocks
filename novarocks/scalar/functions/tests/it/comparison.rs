@@ -1883,9 +1883,9 @@ fn operator_candidate_nullability_matches_the_selected_predicate_without_prepari
         (Op::Equal, [&small, &large], true),
         (Op::NotEqual, [&small, &small], false),
         (Op::Equal, [&row, &row], true),
+        (Op::LessThan, [&row, &row], true),
         (Op::Identical, [&row, &row], false),
         (Op::Distinct, [&floating, &floating], false),
-        (Op::SubqueryFloatEqual, [&floating, &floating], true),
     ] {
         let mut work =
             CompileCheckpoints::try_new(&control, CompilePhase::FunctionSpecialization).unwrap();
@@ -1901,8 +1901,45 @@ fn operator_candidate_nullability_matches_the_selected_predicate_without_prepari
             expected
         );
     }
+    let map = composite_map([[Some(1)], [Some(2)]], [1, 2]);
+    let map = ty(map.data_type().clone(), true);
     assert!(matches!(
-        PreparedOperatorComparison::try_new(Op::LessThan, [&row, &row], &control),
+        PreparedOperatorComparison::try_new(Op::LessThan, [&map, &map], &control),
         Err(FunctionBindingError::NoMatchingOverload)
     ));
+}
+
+#[test]
+fn direction_extrema_order_ignores_nested_null_and_nan_when_a_finite_winner_exists() {
+    use novarocks_functions::{
+        aggregate_scalar::ExtremaDirection, kernel_input::EvaluationCheckpoints,
+    };
+    let rows = ListArray::from_iter_primitive::<Float64Type, _, _>([
+        Some([Some(1.0), None]),
+        Some([Some(1.0), Some(f64::NAN)]),
+        Some([Some(1.0), Some(2.0)]),
+    ]);
+    let ty = FunctionValueType::new(rows.data_type().clone(), false);
+    let order = ExtremaOrder::prepare_orderable(&ty, || Ok::<_, KernelFailure>(()))
+        .unwrap()
+        .unwrap();
+    let control = Control::default();
+    let mut work = EvaluationCheckpoints::new(&control);
+    for (direction, expected) in [
+        (ExtremaDirection::Minimum, Ordering::Greater),
+        (ExtremaDirection::Maximum, Ordering::Less),
+    ] {
+        for candidate in [0, 1] {
+            assert_eq!(
+                order
+                    .compare((&rows, candidate), (&rows, 2), direction, &mut work)
+                    .unwrap(),
+                expected
+            );
+        }
+    }
+    let map = composite_map([[Some(2)], [Some(1)]], [10, 11]);
+    let ty = FunctionValueType::new(map.data_type().clone(), false);
+    assert!(!ExtremaOrder::supports_orderable(&ty, || Ok::<_, KernelFailure>(())).unwrap());
+    work.finish().unwrap();
 }

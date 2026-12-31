@@ -103,7 +103,7 @@ SELECT p.id FROM json_mark_probe p WHERE (json_parse(p.txt), p.id) IN (
 );
 -- @expect_error=[sql.analyze.unsupported_query_shape]
 SELECT p.id FROM json_mark_probe p JOIN json_mark_rhs r ON json_parse(p.txt) IN (SELECT JSON '1');
--- An earlier predicate subquery still owns its selected rows after Apply collection.
+-- An earlier predicate subquery still owns its selected rows after binding.
 SELECT p.id FROM json_mark_probe p
 WHERE EXISTS (SELECT 1 FROM json_mark_rhs r WHERE r.txt = p.txt)
   AND json_parse(p.txt) IN (SELECT JSON '1');

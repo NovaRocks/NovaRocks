@@ -101,8 +101,7 @@ fn expanded_scan<'a>(
             || select.repeat.is_some()
             || !select.group_by.is_empty()
             || select.having.is_some()
-            || !select.apply_specs.is_empty()
-            || !select.predicate_apply_specs.is_empty()
+            || !select.subqueries.is_empty()
             || validate_projection_filter_exprs(select).is_err()
         {
             return None;

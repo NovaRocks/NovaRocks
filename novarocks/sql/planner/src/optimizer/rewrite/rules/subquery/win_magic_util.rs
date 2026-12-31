@@ -112,7 +112,6 @@ fn collect_table_ids_inner(plan: &OptExpr, out: &mut Vec<TableIdentity>) {
             | Operator::LogicalSort(_)
             | Operator::LogicalWindow(_)
             | Operator::LogicalAssertOneRow(_)
-            | Operator::LogicalApply(_)
     ) {
         for child in &plan.children {
             collect_table_ids_inner(child, out);
@@ -159,7 +158,6 @@ fn collect_scan_column_map_inner(
             | Operator::LogicalSort(_)
             | Operator::LogicalWindow(_)
             | Operator::LogicalAssertOneRow(_)
-            | Operator::LogicalApply(_)
     ) {
         for child in &plan.children {
             collect_scan_column_map_inner(child, map);

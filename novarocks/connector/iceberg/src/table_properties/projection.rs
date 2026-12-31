@@ -90,7 +90,11 @@ fn project_raw_table_property_inner(
         return Err(unsupported(canonical_name));
     }
     let changes = match canonical_name {
-        "format_version" | "partitioning" | "location" => {
+        "format_version"
+        | "partitioning"
+        | "location"
+        | "sorted_by"
+        | "parquet_bloom_filter_columns" => {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::Unsupported,
                 format!("Iceberg {canonical_name} requires its dedicated property setter"),
@@ -141,6 +145,8 @@ fn project_raw_table_property_inner(
 pub(super) fn raw_key(name: &str) -> Option<&'static str> {
     Some(match name {
         "format" => TableProperties::PROPERTY_DEFAULT_FILE_FORMAT,
+        "object_store_layout_enabled" => super::layout::OBJECT_LAYOUT,
+        "compression_codec" => super::layout::CODEC,
         "max_commit_retry" => TableProperties::PROPERTY_COMMIT_NUM_RETRIES,
         "max_previous_versions" => "write.metadata.previous-versions-max",
         "delete_after_commit_enabled" => "write.metadata.delete-after-commit.enabled",
@@ -170,6 +176,9 @@ fn raw_value(
 ) -> Result<String, ConnectorError> {
     match (name, value) {
         ("format", DdlPropertyValue::Varchar(format)) => normalize_declared_format(format),
+        ("compression_codec", DdlPropertyValue::Varchar(text)) => {
+            super::layout::codec(text).map(str::to_owned)
+        }
         ("max_commit_retry", DdlPropertyValue::Integer(value)) if *value >= 0 => {
             Ok(value.to_string())
         }
@@ -183,7 +192,10 @@ fn raw_value(
             Err(invalid("Iceberg max_previous_versions must be positive"))
         }
         (
-            "gc_enabled" | "maintenance_enabled" | "delete_after_commit_enabled",
+            "object_store_layout_enabled"
+            | "gc_enabled"
+            | "maintenance_enabled"
+            | "delete_after_commit_enabled",
             DdlPropertyValue::Boolean(value),
         ) => Ok(value.to_string()),
         ("data_location", DdlPropertyValue::Varchar(value)) => Ok(value.clone()),

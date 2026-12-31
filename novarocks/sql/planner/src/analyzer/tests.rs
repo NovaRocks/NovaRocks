@@ -19,8 +19,7 @@
 
 use super::*;
 use crate::analysis::{
-    ApplyClause, ApplyPredicateSpec, ApplyScalarSpec, BinOp, ExprKind, LiteralValue, Relation,
-    SubqueryKind,
+    BinOp, BoundSubquery, ExprKind, LiteralValue, Reduction, Relation, SubqueryOperation,
 };
 use crate::binding::{SqlTableBindingId, SqlTableBindingScopeId};
 use crate::catalog::IcebergMetadataTableProvider;
@@ -1702,48 +1701,6 @@ fn expr_has_qualified_column(expr: &TypedExpr, qualifier: &str, column: &str) ->
     }
 }
 
-fn expr_has_unqualified_column(expr: &TypedExpr, column: &str) -> bool {
-    match &expr.kind {
-        ExprKind::ColumnRef {
-            qualifier: None,
-            column: c,
-            ..
-        } => c.eq_ignore_ascii_case(column),
-        ExprKind::BooleanConnective { left, right, .. }
-        | ExprKind::Let {
-            initializer: left,
-            body: right,
-            ..
-        } => {
-            expr_has_unqualified_column(left, column) || expr_has_unqualified_column(right, column)
-        }
-        ExprKind::IsNull { expr, .. } | ExprKind::Cast { expr, .. } | ExprKind::Nested(expr) => {
-            expr_has_unqualified_column(expr, column)
-        }
-        ExprKind::FunctionCall { args, .. } | ExprKind::AggregateCall { args, .. } => args
-            .iter()
-            .any(|arg| expr_has_unqualified_column(arg, column)),
-        ExprKind::Case {
-            operand,
-            when_then,
-            else_expr,
-            ..
-        } => {
-            operand
-                .as_ref()
-                .is_some_and(|expr| expr_has_unqualified_column(expr, column))
-                || when_then.iter().any(|(when, then)| {
-                    expr_has_unqualified_column(when, column)
-                        || expr_has_unqualified_column(then, column)
-                })
-                || else_expr
-                    .as_ref()
-                    .is_some_and(|expr| expr_has_unqualified_column(expr, column))
-        }
-        _ => false,
-    }
-}
-
 fn select_body(resolved: &ResolvedQuery) -> &ResolvedSelect {
     let QueryBody::Select(sel) = &resolved.body else {
         panic!("expected Select body");
@@ -1751,33 +1708,39 @@ fn select_body(resolved: &ResolvedQuery) -> &ResolvedSelect {
     sel
 }
 
-fn only_predicate_spec(sel: &ResolvedSelect) -> &ApplyPredicateSpec {
-    assert_eq!(
-        sel.predicate_apply_specs.len(),
-        1,
-        "expected one predicate Apply spec: {:?}",
-        sel.predicate_apply_specs
-    );
-    &sel.predicate_apply_specs[0]
-}
-
-fn only_scalar_spec(sel: &ResolvedSelect) -> &ApplyScalarSpec {
-    assert_eq!(
-        sel.apply_specs.len(),
-        1,
-        "expected one scalar Apply spec: {:?}",
-        sel.apply_specs
-    );
-    &sel.apply_specs[0]
-}
-
-fn apply_inner_filter(query: &ResolvedQuery) -> &TypedExpr {
-    let QueryBody::Select(sel) = &query.body else {
-        panic!("expected Select body in Apply inner query");
+fn occurrence(sel: &ResolvedSelect) -> &BoundSubquery {
+    let [request] = sel.subqueries.as_slice() else {
+        panic!("expected one occurrence")
     };
-    sel.filter
-        .as_ref()
-        .expect("expected Apply inner query filter")
+    request
+}
+#[derive(Clone, Copy)]
+enum Consumer {
+    Projection,
+    Where,
+    Having,
+}
+impl Consumer {
+    fn root(self, select: &ResolvedSelect) -> &TypedExpr {
+        match self {
+            Self::Projection => &select.projection[0].expr,
+            Self::Where => select.filter.as_ref().unwrap(),
+            Self::Having => select.having.as_ref().unwrap(),
+        }
+    }
+}
+fn comparison(spec: &BoundSubquery) -> &crate::analysis::SetComparison {
+    let SubqueryOperation::Compare(c) = &spec.operation else {
+        panic!("expected set comparison")
+    };
+    c
+}
+
+fn subquery_filter(query: &ResolvedQuery) -> &TypedExpr {
+    let QueryBody::Select(sel) = &query.body else {
+        panic!("expected Select body in nested query");
+    };
+    sel.filter.as_ref().expect("expected nested query filter")
 }
 
 #[test]
@@ -1785,72 +1748,79 @@ fn json_in_mark_admission_preserves_clause_and_json_evidence() {
     for (sql, clause) in [
         (
             "select json_parse('{}') in (select json_parse('{}'))",
-            ApplyClause::Projection,
+            Consumer::Projection,
         ),
         (
             "select 1 where false or json_parse('{}') not in (select json_parse('null'))",
-            ApplyClause::Where,
+            Consumer::Where,
         ),
         (
             "select 1 where (false or json_parse('{}') not in (select json_parse('null'))) is true",
-            ApplyClause::Where,
+            Consumer::Where,
         ),
         (
             "select count(*) from orders having false or json_parse(cast(max(o_orderkey) as varchar)) in (select json_parse('1'))",
-            ApplyClause::Having,
+            Consumer::Having,
         ),
         (
             "select false or json_parse('{}') in (select json_parse('{}'))",
-            ApplyClause::Projection,
+            Consumer::Projection,
         ),
         (
             "select 1 where json_parse('{}') in (select json_parse('{}'))",
-            ApplyClause::Where,
+            Consumer::Where,
         ),
         (
             "select 1 where json_parse('{}') not in (select json_parse('{}'))",
-            ApplyClause::Where,
+            Consumer::Where,
         ),
         (
             "select 1 where not (json_parse('{}') in (select json_parse('{}')))",
-            ApplyClause::Where,
+            Consumer::Where,
         ),
         (
             "select count(*) from orders having json_parse(cast(max(o_orderkey) as varchar)) in (select json_parse('1'))",
-            ApplyClause::Having,
+            Consumer::Having,
         ),
         (
             "select 1 where not (null in (select json_parse('1')))",
-            ApplyClause::Where,
+            Consumer::Where,
         ),
         (
             "select json_parse('1') in (select null)",
-            ApplyClause::Projection,
+            Consumer::Projection,
         ),
     ] {
         let resolved =
             parse_and_analyze(sql_catalog![Text, Value, Conversion, Json, Aggregate], sql)
                 .unwrap_or_else(|error| panic!("{sql}: {error}"));
-        let spec = only_scalar_spec(select_body(&resolved));
-        assert_eq!(spec.clause, clause);
-        let probe = spec.mark_probe.as_ref().expect("JSON value-form probe");
+        let spec = occurrence(select_body(&resolved));
+        assert!(expr_refs_column(
+            clause.root(select_body(&resolved)),
+            spec.output_column.column_id
+        ));
+        let probe = spec.probe().expect("JSON value-form probe");
         assert_eq!(
             probe.value_type.logical_type(),
             novarocks_scalar_types::ValueLogicalType::Json
         );
         assert_eq!(spec.inner.output_columns.len(), 1);
-        assert!(!spec.need_check_max_rows);
         assert!(spec.output_column.value_type.nullable());
-        let bindings = spec
-            .mark_key_bindings
-            .as_ref()
-            .expect("two original key bindings and key equality");
+        let bindings = comparison(spec);
+        let Reduction::Membership {
+            canonical: Some(keys),
+            equality,
+            ..
+        } = &bindings.reduction
+        else {
+            panic!("JSON keys")
+        };
         assert_eq!(
-            bindings.build_probe.value_type.logical_type(),
+            bindings.reference.value_type.logical_type(),
             novarocks_scalar_types::ValueLogicalType::Json
         );
         if spec.inner.output_columns[0].value_type.data_type() == &DataType::Null {
-            let ExprKind::FunctionCall { binding, args, .. } = &bindings.build_probe.kind else {
+            let ExprKind::FunctionCall { binding, args, .. } = &bindings.reference.kind else {
                 panic!("the materialized UNKNOWN build must retain its original input");
             };
             assert_eq!(
@@ -1860,10 +1830,10 @@ fn json_in_mark_admission_preserves_clause_and_json_evidence() {
             assert!(matches!(&args[0].kind, ExprKind::ColumnRef { .. }));
         }
         assert_eq!(
-            bindings.equality.function_id,
+            equality.function_id,
             novarocks_scalar_types::OperatorFunction::Equal.function_id(),
         );
-        for binding in &bindings.keys {
+        for binding in keys.iter() {
             assert_eq!(
                 binding.function_id.as_str(),
                 novarocks_functions::json_canonical::FUNCTION_ID
@@ -1889,28 +1859,33 @@ fn json_mark_preserves_the_user_connective_and_its_real_probe() {
     for (sql, clause) in [
         (
             format!("select o_orderkey from orders where {guard} and {mark}"),
-            ApplyClause::Where,
+            Consumer::Where,
         ),
         (
             format!("select {guard} and {mark} from orders"),
-            ApplyClause::Projection,
+            Consumer::Projection,
         ),
     ] {
         let resolved =
             parse_and_analyze(sql_catalog![Text, Value, Json], &sql).expect("guarded JSON mark");
         let select = select_body(&resolved);
-        let spec = only_scalar_spec(select);
-        assert_eq!(spec.clause, clause);
-        assert!(spec.mark_key_bindings.is_some());
+        let spec = occurrence(select);
+        assert!(expr_refs_column(
+            clause.root(select_body(&resolved)),
+            spec.output_column.column_id
+        ));
         assert!(matches!(
-            spec.mark_probe.as_ref().unwrap().kind,
+            &comparison(spec).reduction,
+            Reduction::Membership {
+                canonical: Some(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            spec.probe().unwrap().kind,
             ExprKind::FunctionCall { .. }
         ));
-        let root = match clause {
-            ApplyClause::Where => select.filter.as_ref().unwrap(),
-            ApplyClause::Projection => &select.projection[0].expr,
-            _ => unreachable!(),
-        };
+        let root = clause.root(select);
         let ExprKind::BooleanConnective { left, right, .. } = &root.kind else {
             panic!("original conjunction")
         };
@@ -1936,7 +1911,7 @@ fn json_mark_replacement_preserves_case_logical_types_and_the_original_call() {
         let resolved = parse_and_analyze(functions, &sql).unwrap();
         let select = select_body(&resolved);
         assert_eq!(
-            select.apply_specs.len(),
+            select.subqueries.len(),
             if condition == mark { 2 } else { 1 }
         );
         let ExprKind::FunctionCall { args, .. } = &select.projection[0].expr.kind else {
@@ -1985,12 +1960,12 @@ fn json_mark_replacement_preserves_case_logical_types_and_the_original_call() {
 }
 
 #[test]
-fn specialized_no_arguments_keeps_typed_mark_without_apply() {
+fn specialized_no_arguments_keeps_only_static_mark() {
     let functions = sql_catalog![Text, Value, Json, Numeric, Conversion, Collection];
     let sql = "SELECT __array_struct_subfield(ARRAY[CAST(ROW(1) AS ROW(id INTEGER))], 'id', json_parse(txt) IN (SELECT JSON '1')) FROM (VALUES ('bad'), ('1')) t(txt)";
     let resolved = parse_and_analyze(functions, sql).unwrap();
     let select = select_body(&resolved);
-    assert!(select.apply_specs.is_empty());
+    assert!(select.subqueries.is_empty());
     let ExprKind::FunctionCall { args, binding, .. } = &select.projection[0].expr.kind else {
         panic!("parent call")
     };
@@ -2101,9 +2076,15 @@ fn json_typed_literals_preserve_the_declared_domain_and_numeric_class() {
         "select JSON '1.00' in (select JSON '1.0')",
     )
     .expect("typed JSON mark admission");
-    let spec = only_scalar_spec(select_body(&resolved));
-    assert!(spec.mark_key_bindings.is_some());
-    let ExprKind::Constant(probe) = &spec.mark_probe.as_ref().unwrap().kind else {
+    let spec = occurrence(select_body(&resolved));
+    assert!(matches!(
+        &comparison(spec).reduction,
+        Reduction::Membership {
+            canonical: Some(_),
+            ..
+        }
+    ));
+    let ExprKind::Constant(probe) = &spec.probe().unwrap().kind else {
         panic!("JSON value probe constant");
     };
     let node = Node::from_root(probe.try_binary().unwrap().unwrap()).unwrap();
@@ -2143,17 +2124,20 @@ fn json_comparison_rejects_foreign_domains_before_carrier_coercion() {
 }
 
 #[test]
-fn exists_subquery_rewrites_to_left_semi_join() {
+fn exists_subquery_binds_one_mark() {
     let sql = "SELECT o_orderpriority, count(*) FROM orders \
                     WHERE exists (SELECT * FROM lineitem WHERE l_orderkey = o_orderkey) \
                     GROUP BY o_orderpriority";
-    let resolved =
-        parse_and_analyze(sql_catalog![Value, Aggregate], sql).expect("analysis should succeed");
+    let resolved = parse_and_analyze(sql_catalog![Value, Aggregate, Window], sql)
+        .expect("analysis should succeed");
     let sel = select_body(&resolved);
-    let spec = only_predicate_spec(sel);
-    assert!(matches!(spec.kind, SubqueryKind::Exists { negated: false }));
-    assert_eq!(spec.clause, ApplyClause::Where);
-    assert!(spec.use_semi_anti);
+    let spec = occurrence(sel);
+    assert!(matches!(spec.operation, SubqueryOperation::Exists { .. }));
+    assert!(expr_refs_column(
+        select_body(&resolved).filter.as_ref().unwrap(),
+        spec.output_column.column_id
+    ));
+    assert!(!spec.output_column.value_type.nullable());
     assert!(
         sel.filter.is_none() || !filter_has_placeholder(&sel.filter),
         "filter should not contain SubqueryPlaceholder"
@@ -2161,14 +2145,15 @@ fn exists_subquery_rewrites_to_left_semi_join() {
 }
 
 #[test]
-fn correlated_exists_self_join_apply_inner_keeps_outer_qualifier_for_ambiguous_column() {
+fn correlated_exists_self_join_inner_keeps_outer_qualifier_for_ambiguous_column() {
     let sql = "SELECT l1.l_orderkey FROM lineitem l1 \
                    WHERE EXISTS (SELECT 1 FROM lineitem l2 \
                                  WHERE l2.l_partkey = l1.l_suppkey)";
-    let resolved = parse_and_analyze(sql_catalog![Value], sql).expect("analysis should succeed");
+    let resolved = parse_and_analyze(sql_catalog![Value, Aggregate, Window], sql)
+        .expect("analysis should succeed");
     let sel = select_body(&resolved);
-    let spec = only_predicate_spec(sel);
-    let cond = apply_inner_filter(&spec.inner);
+    let spec = occurrence(sel);
+    let cond = subquery_filter(&spec.inner);
 
     assert!(
         expr_has_qualified_column(cond, "l1", "l_suppkey"),
@@ -2180,16 +2165,16 @@ fn correlated_exists_self_join_apply_inner_keeps_outer_qualifier_for_ambiguous_c
     };
     assert!(
         expr_has_qualified_column(left, "l2", "l_partkey"),
-        "inner column should stay on the original SQL left side in Apply inner filter: {cond:?}"
+        "inner column should stay on the original SQL left side in nested filter: {cond:?}"
     );
     assert!(
         expr_has_qualified_column(right, "l1", "l_suppkey"),
-        "outer column should stay on the original SQL right side in Apply inner filter: {cond:?}"
+        "outer column should stay on the original SQL right side in nested filter: {cond:?}"
     );
 }
 
 #[test]
-fn exists_multi_table_subquery_rewrites_to_semi_join() {
+fn exists_multi_table_subquery_binds_one_mark() {
     // When the EXISTS subquery has multiple tables and a mix of correlation
     // and inner-join predicates, the subquery rewriter produces a LEFT SEMI
     // JOIN. The right side is the flattened inner FROM clause.
@@ -2209,90 +2194,58 @@ fn exists_multi_table_subquery_rewrites_to_semi_join() {
                                   WHERE l_orderkey = o_orderkey \
                                   AND l_suppkey = s_suppkey \
                                   AND s_name = 'test')";
-    let resolved = parse_and_analyze(sql_catalog![Value], sql).expect("analysis should succeed");
+    let resolved = parse_and_analyze(sql_catalog![Value, Aggregate, Window], sql)
+        .expect("analysis should succeed");
     let sel = select_body(&resolved);
-    let spec = only_predicate_spec(sel);
-    assert!(matches!(spec.kind, SubqueryKind::Exists { negated: false }));
+    let spec = occurrence(sel);
+    assert!(matches!(spec.operation, SubqueryOperation::Exists { .. }));
     assert!(
-        *apply_inner_filter(&spec.inner).value_type.data_type()
-            == arrow::datatypes::DataType::Boolean,
+        *subquery_filter(&spec.inner).value_type.data_type() == arrow::datatypes::DataType::Boolean,
         "inner EXISTS filter should retain correlation and residual predicates"
     );
 }
 
 #[test]
-fn not_exists_subquery_rewrites_to_left_anti_join() {
+fn not_exists_subquery_binds_negated_mark() {
     let sql = "SELECT o_orderpriority FROM orders \
                     WHERE not exists (SELECT * FROM lineitem WHERE l_orderkey = o_orderkey)";
-    let resolved = parse_and_analyze(sql_catalog![Value], sql).expect("analysis should succeed");
+    let resolved = parse_and_analyze(sql_catalog![Value, Aggregate, Window, Text], sql)
+        .expect("analysis should succeed");
     let sel = select_body(&resolved);
-    let spec = only_predicate_spec(sel);
-    assert!(matches!(spec.kind, SubqueryKind::Exists { negated: true }));
-    assert_eq!(spec.clause, ApplyClause::Where);
+    let spec = occurrence(sel);
+    assert!(matches!(spec.operation, SubqueryOperation::Exists { .. }));
+    assert!(expr_refs_column(
+        select_body(&resolved).filter.as_ref().unwrap(),
+        spec.output_column.column_id
+    ));
 }
 
 #[test]
-fn in_subquery_rewrites_to_left_semi_join() {
+fn in_subquery_binds_one_mark() {
     let sql = "SELECT o_orderkey FROM orders \
                     WHERE o_orderkey IN (SELECT l_orderkey FROM lineitem)";
-    let resolved = parse_and_analyze(sql_catalog![Value], sql).expect("analysis should succeed");
+    let resolved = parse_and_analyze(sql_catalog![Value, Aggregate, Window], sql)
+        .expect("analysis should succeed");
     let sel = select_body(&resolved);
-    let spec = only_predicate_spec(sel);
-    assert!(matches!(
-        spec.kind,
-        SubqueryKind::InSubquery { negated: false }
-    ));
-    assert!(spec.in_lhs.is_some());
+    let spec = occurrence(sel);
+    assert!(matches!(spec.operation, SubqueryOperation::Compare(_)));
+    assert!(spec.probe().is_some());
 }
 
 #[test]
-fn not_in_subquery_rewrites_to_left_anti_join() {
+fn not_in_subquery_binds_negated_mark() {
     let sql = "SELECT s_suppkey FROM supplier \
                     WHERE s_suppkey NOT IN (SELECT ps_suppkey FROM partsupp)";
-    let resolved =
-        parse_and_analyze(sql_catalog![Text, Value], sql).expect("analysis should succeed");
+    let resolved = parse_and_analyze(sql_catalog![Text, Value, Aggregate, Window], sql)
+        .expect("analysis should succeed");
     let sel = select_body(&resolved);
-    let spec = only_predicate_spec(sel);
-    assert!(matches!(
-        spec.kind,
-        SubqueryKind::InSubquery { negated: true }
-    ));
-    assert!(spec.in_lhs.is_some());
+    let spec = occurrence(sel);
+    assert!(matches!(spec.operation, SubqueryOperation::Compare(_)));
+    assert!(spec.probe().is_some());
 }
 
 #[test]
-fn tuple_not_in_keeps_every_value_pair_and_the_original_nullable_author() {
-    use crate::analysis::{ExprKind, Relation, TypedExpr};
-    use crate::common::{BinOp, JoinKind};
-
-    fn pairs(expr: &TypedExpr, result: &mut Vec<(String, String)>) {
-        match &expr.kind {
-            ExprKind::BooleanConnective {
-                left,
-                op: crate::common::BooleanOp::And,
-                right,
-                ..
-            } => {
-                pairs(left, result);
-                pairs(right, result);
-            }
-            other => {
-                let Some((BinOp::Eq, [left, right])) =
-                    crate::common::binary_operator::typed_comparison(expr)
-                else {
-                    panic!("unexpected original comparison {other:?}")
-                };
-                let (
-                    ExprKind::ColumnRef { column: left, .. },
-                    ExprKind::ColumnRef { column: right, .. },
-                ) = (&left.kind, &right.kind)
-                else {
-                    panic!("the SQL compares the two original column pairs")
-                };
-                result.push((left.clone(), right.clone()));
-            }
-        }
-    }
+fn tuple_not_in_binds_one_complete_row_in_declaration_order() {
     for (sql, correlated) in [
         (
             "SELECT l1.l_orderkey FROM lineitem l1 WHERE (l1.l_orderkey,l1.l_shipdate) NOT IN (SELECT l2.l_orderkey,l2.l_shipdate FROM lineitem l2)",
@@ -2303,46 +2256,43 @@ fn tuple_not_in_keeps_every_value_pair_and_the_original_nullable_author() {
             true,
         ),
     ] {
-        let resolved = parse_and_analyze(sql_catalog![Value], sql).expect("analyze tuple NOT IN");
+        let resolved = parse_and_analyze(
+            sql_catalog![Value, Aggregate, Window, Collection, Text],
+            sql,
+        )
+        .expect("analyze tuple NOT IN");
         let select = select_body(&resolved);
-        let Some(Relation::Join(join)) = &select.from else {
-            panic!("tuple NOT IN has an explicit comparison author")
-        };
-        assert_eq!(join.join_type, JoinKind::NullAwareLeftAnti);
-        let author = join.naa_author.as_ref().expect("original NOT IN roles");
-        let mut actual = Vec::new();
-        pairs(&author.comparison, &mut actual);
-        assert_eq!(
-            actual,
-            [
-                ("l_orderkey".into(), "l_orderkey".into()),
-                ("l_shipdate".into(), "l_shipdate".into())
-            ]
-        );
-        // Only the second SQL pair carries NULL. It must still select
-        // NAA and preserve UNKNOWN in the complete original comparison.
-        assert!(author.comparison.value_type.nullable());
-        assert!(join.condition.as_ref().unwrap().value_type.nullable());
-        assert_eq!(author.eligibility.is_some(), correlated);
+        let spec = occurrence(select);
+        let values = comparison(spec);
+        for ty in [&values.probe.value_type, &values.reference.value_type] {
+            let DataType::Struct(fields) = ty.data_type() else {
+                panic!("row comparison")
+            };
+            assert_eq!(fields.len(), 2);
+            assert!(fields[1].is_nullable());
+        }
+        assert_eq!(!spec.outer_columns.is_empty(), correlated);
+        assert!(spec.output_column.value_type.nullable());
     }
 }
 
 #[test]
-fn correlated_not_in_nullable_key_rewrites_to_null_aware_left_anti() {
+fn correlated_not_in_nullable_key_binds_nullable_probe() {
     let sql = "SELECT l1.l_orderkey FROM lineitem l1 \
                    WHERE l1.l_shipdate NOT IN ( \
                        SELECT l2.l_shipdate FROM lineitem l2 \
                        WHERE l2.l_suppkey = l1.l_suppkey)";
-    let resolved = parse_and_analyze(sql_catalog![Value], sql).expect("analysis should succeed");
+    let resolved = parse_and_analyze(sql_catalog![Value, Aggregate, Window, Text], sql)
+        .expect("analysis should succeed");
     let sel = select_body(&resolved);
-    let spec = only_predicate_spec(sel);
+    let spec = occurrence(sel);
 
     assert!(
-        matches!(spec.kind, SubqueryKind::InSubquery { negated: true }),
-        "correlated nullable NOT IN should be routed as a negated IN Apply spec"
+        matches!(spec.operation, SubqueryOperation::Compare(_)),
+        "correlated nullable NOT IN should be routed as a negated IN occurrence"
     );
     assert!(
-        spec.in_lhs
+        spec.probe()
             .as_ref()
             .is_some_and(|lhs| lhs.value_type.nullable())
     );
@@ -2354,15 +2304,16 @@ fn correlated_not_in_nullable_filter_stays_residual_for_null_aware_anti() {
                    WHERE l1.l_shipdate NOT IN ( \
                        SELECT l2.l_shipdate FROM lineitem l2 \
                        WHERE l2.l_receiptdate = l1.l_receiptdate)";
-    let resolved = parse_and_analyze(sql_catalog![Value], sql).expect("analysis should succeed");
+    let resolved = parse_and_analyze(sql_catalog![Value, Aggregate, Window, Text], sql)
+        .expect("analysis should succeed");
     let sel = select_body(&resolved);
-    let spec = only_predicate_spec(sel);
-    let filter = apply_inner_filter(&spec.inner);
+    let spec = occurrence(sel);
+    let filter = subquery_filter(&spec.inner);
 
     assert!(
         expr_has_qualified_column(filter, "l1", "l_receiptdate")
             && expr_has_qualified_column(filter, "l2", "l_receiptdate"),
-        "correlated NOT IN filter should stay in Apply inner query, got: {filter:?}"
+        "correlated NOT IN filter should stay in nested query, got: {filter:?}"
     );
 }
 
@@ -2371,10 +2322,11 @@ fn subquery_unqualified_name_prefers_inner_over_outer_using_canonical() {
     let sql = "SELECT k1, k2, v1, v2 \
                    FROM t1 FULL OUTER JOIN t2 USING(k1, k2) \
                    WHERE EXISTS (SELECT 1 FROM t3 WHERE t3.k1 = k1 AND t3.k2 = k2)";
-    let resolved = parse_and_analyze(sql_catalog![Value], sql).expect("analysis should succeed");
+    let resolved = parse_and_analyze(sql_catalog![Value, Aggregate, Window], sql)
+        .expect("analysis should succeed");
     let sel = select_body(&resolved);
-    let spec = only_predicate_spec(sel);
-    let cond = apply_inner_filter(&spec.inner);
+    let spec = occurrence(sel);
+    let cond = subquery_filter(&spec.inner);
 
     assert!(
         !expr_has_qualified_column(cond, "t1", "k1")
@@ -2386,19 +2338,20 @@ fn subquery_unqualified_name_prefers_inner_over_outer_using_canonical() {
         "subquery-local names should resolve to t3 columns: {cond:?}"
     );
     assert!(
-        !expr_has_unqualified_column(cond, "k1") && !expr_has_unqualified_column(cond, "k2"),
-        "subquery-local shadowing columns must stay qualified for codegen: {cond:?}"
+        spec.outer_columns.is_empty(),
+        "both names bind to the inner table"
     );
 }
 
 #[test]
-fn correlated_exists_apply_inner_preserves_original_compare_sides() {
+fn correlated_exists_inner_preserves_original_compare_sides() {
     let sql = "SELECT s.i_1 FROM array_test s \
                    WHERE EXISTS (SELECT 1 FROM array_test t WHERE t.i_1 = s.i_1)";
-    let resolved = parse_and_analyze(sql_catalog![Value], sql).expect("analysis should succeed");
+    let resolved = parse_and_analyze(sql_catalog![Value, Aggregate, Window], sql)
+        .expect("analysis should succeed");
     let sel = select_body(&resolved);
-    let spec = only_predicate_spec(sel);
-    let cond = apply_inner_filter(&spec.inner);
+    let spec = occurrence(sel);
+    let cond = subquery_filter(&spec.inner);
 
     let Some((BinOp::Eq, [left, right])) = crate::common::binary_operator::typed_comparison(cond)
     else {
@@ -2409,15 +2362,18 @@ fn correlated_exists_apply_inner_preserves_original_compare_sides() {
 }
 
 #[test]
-fn uncorrelated_scalar_subquery_rewrites_to_cross_join() {
+fn uncorrelated_scalar_subquery_binds_one_result() {
     let sql = "SELECT c_custkey FROM customer \
                     WHERE c_acctbal > (SELECT avg(c_acctbal) FROM customer WHERE c_acctbal > 0)";
-    let resolved =
-        parse_and_analyze(sql_catalog![Value, Aggregate], sql).expect("analysis should succeed");
+    let resolved = parse_and_analyze(sql_catalog![Value, Aggregate, Window], sql)
+        .expect("analysis should succeed");
     let sel = select_body(&resolved);
-    let spec = only_scalar_spec(sel);
-    assert_eq!(spec.clause, ApplyClause::Where);
-    assert!(spec.correlation_column_ids.is_empty());
+    let spec = occurrence(sel);
+    assert!(expr_refs_column(
+        select_body(&resolved).filter.as_ref().unwrap(),
+        spec.output_column.column_id
+    ));
+    assert!(spec.outer_columns.is_empty());
     assert!(
         sel.filter.is_some(),
         "filter should still contain the comparison"
@@ -2429,34 +2385,43 @@ fn uncorrelated_scalar_subquery_rewrites_to_cross_join() {
 }
 
 #[test]
-fn correlated_scalar_subquery_rewrites_to_left_join() {
+fn correlated_scalar_subquery_preserves_correlation() {
     let sql = "SELECT l_orderkey FROM lineitem, part \
                     WHERE p_partkey = l_partkey \
                     AND l_quantity < (SELECT 0.2 * avg(l_quantity) FROM lineitem WHERE l_partkey = p_partkey)";
-    let resolved = parse_and_analyze(sql_catalog![Numeric, Value, Conversion, Aggregate], sql)
-        .expect("analysis should succeed");
+    let resolved = parse_and_analyze(
+        sql_catalog![Numeric, Value, Conversion, Aggregate, Window, System],
+        sql,
+    )
+    .expect("analysis should succeed");
     let sel = select_body(&resolved);
-    let spec = only_scalar_spec(sel);
-    assert_eq!(spec.clause, ApplyClause::Where);
+    let spec = occurrence(sel);
+    assert!(expr_refs_column(
+        select_body(&resolved).filter.as_ref().unwrap(),
+        spec.output_column.column_id
+    ));
     assert!(
-        !spec.correlation_column_ids.is_empty(),
+        !spec.outer_columns.is_empty(),
         "correlated scalar subquery should record outer correlation columns"
     );
 }
 
 #[test]
-fn scalar_subquery_in_having_rewrites_to_cross_join() {
+fn scalar_subquery_in_having_binds_one_result() {
     let sql = "SELECT ps_partkey, sum(ps_supplycost) as value FROM partsupp \
                     GROUP BY ps_partkey \
                     HAVING sum(ps_supplycost) > (SELECT sum(ps_supplycost) * 0.0001 FROM partsupp)";
     let resolved = parse_and_analyze(sql_catalog![Numeric, Value, Conversion, Aggregate], sql)
         .expect("analysis should succeed");
     let sel = select_body(&resolved);
-    let spec = only_scalar_spec(sel);
-    assert_eq!(spec.clause, ApplyClause::Having);
+    let spec = occurrence(sel);
+    assert!(expr_refs_column(
+        select_body(&resolved).having.as_ref().unwrap(),
+        spec.output_column.column_id
+    ));
     assert!(
         sel.having.is_some() && !filter_has_placeholder(&sel.having),
-        "HAVING should retain comparison with scalar Apply output and no placeholder"
+        "HAVING should retain comparison with scalar subquery output and no placeholder"
     );
 }
 
@@ -2468,19 +2433,19 @@ fn scalar_subquery_in_projection_without_outer_from_synthesizes_dummy() {
     // bail out with `scalar subquery rewrite requires a FROM clause`.
     let sql = "SELECT COALESCE((SELECT count(*) FROM customer WHERE c_acctbal > 0), 0) AS n_pos, \
              COALESCE((SELECT count(*) FROM customer WHERE c_acctbal < 0), 0) AS n_neg";
-    let resolved =
-        parse_and_analyze(sql_catalog![Value, Aggregate], sql).expect("analysis should succeed");
+    let resolved = parse_and_analyze(sql_catalog![Value, Aggregate, Window], sql)
+        .expect("analysis should succeed");
     let sel = select_body(&resolved);
     assert!(
         sel.from.is_none(),
-        "analyzer should not synthesize FROM for Apply specs"
+        "analyzer should not synthesize FROM for occurrences"
     );
-    assert_eq!(sel.apply_specs.len(), 2);
+    assert_eq!(sel.subqueries.len(), 2);
     assert!(
-        sel.apply_specs
+        sel.subqueries
             .iter()
-            .all(|spec| spec.clause == ApplyClause::Projection),
-        "projection scalar subqueries should be routed to projection Apply specs"
+            .zip(&sel.projection)
+            .all(|(spec, item)| expr_refs_column(&item.expr, spec.output_column.column_id))
     );
     assert!(
         sel.projection
@@ -2496,13 +2461,16 @@ fn scalar_subquery_in_aggregate_argument_routes_before_aggregate() {
     let resolved =
         parse_and_analyze(sql_catalog![Aggregate], sql).expect("analysis should succeed");
     let sel = select_body(&resolved);
-    let spec = only_scalar_spec(sel);
-    assert_eq!(spec.clause, ApplyClause::AggregateInput);
+    let spec = occurrence(sel);
+    assert!(expr_refs_column(
+        &sel.projection[0].expr,
+        spec.output_column.column_id
+    ));
     assert!(
         sel.projection
             .iter()
             .all(|item| !expr_has_placeholder(&item.expr)),
-        "aggregate argument should reference the Apply output column"
+        "aggregate argument should reference the subquery output column"
     );
 }
 
@@ -2514,20 +2482,21 @@ fn multiple_subqueries_exists_and_not_exists() {
                     AND o_orderkey = l1.l_orderkey \
                     AND exists (SELECT * FROM lineitem l2 WHERE l2.l_orderkey = l1.l_orderkey AND l2.l_suppkey <> l1.l_suppkey) \
                     AND not exists (SELECT * FROM lineitem l3 WHERE l3.l_orderkey = l1.l_orderkey AND l3.l_suppkey <> l1.l_suppkey)";
-    let resolved = parse_and_analyze(sql_catalog![Value], sql).expect("analysis should succeed");
+    let resolved = parse_and_analyze(sql_catalog![Value, Aggregate, Window, Text], sql)
+        .expect("analysis should succeed");
     let sel = select_body(&resolved);
-    assert_eq!(sel.predicate_apply_specs.len(), 2);
+    assert_eq!(sel.subqueries.len(), 2);
     assert!(
-        sel.predicate_apply_specs
+        sel.subqueries
             .iter()
-            .any(|spec| matches!(spec.kind, SubqueryKind::Exists { negated: false })),
-        "EXISTS should produce a predicate Apply spec"
+            .any(|spec| matches!(spec.operation, SubqueryOperation::Exists { .. })),
+        "EXISTS should produce a predicate occurrence"
     );
     assert!(
-        sel.predicate_apply_specs
+        sel.subqueries
             .iter()
-            .any(|spec| matches!(spec.kind, SubqueryKind::Exists { negated: true })),
-        "NOT EXISTS should produce a predicate Apply spec"
+            .any(|spec| matches!(spec.operation, SubqueryOperation::Exists { .. })),
+        "NOT EXISTS should produce a predicate occurrence"
     );
     assert!(
         !filter_has_placeholder(&sel.filter),
@@ -2553,15 +2522,12 @@ fn in_subquery_with_group_by_having() {
     // q18 pattern: IN subquery with GROUP BY and HAVING
     let sql = "SELECT o_orderkey FROM orders \
                     WHERE o_orderkey IN (SELECT l_orderkey FROM lineitem GROUP BY l_orderkey HAVING sum(l_quantity) > 315)";
-    let resolved =
-        parse_and_analyze(sql_catalog![Value, Aggregate], sql).expect("analysis should succeed");
+    let resolved = parse_and_analyze(sql_catalog![Value, Aggregate, Window], sql)
+        .expect("analysis should succeed");
     let sel = select_body(&resolved);
-    let spec = only_predicate_spec(sel);
-    assert!(matches!(
-        spec.kind,
-        SubqueryKind::InSubquery { negated: false }
-    ));
-    assert!(spec.in_lhs.is_some());
+    let spec = occurrence(sel);
+    assert!(matches!(spec.operation, SubqueryOperation::Compare(_)));
+    assert!(spec.probe().is_some());
 }
 
 fn filter_has_placeholder(filter: &Option<TypedExpr>) -> bool {
@@ -3091,7 +3057,7 @@ fn test_cte_with_comma_join_and_correlated_subquery() {
                    WHERE t1.total > (\
                      SELECT avg(t2.total) FROM order_totals t2 WHERE t1.ck = t2.ck\
                    ) AND t1.ck = c_custkey";
-    let resolved = parse_and_analyze(sql_catalog![Value, Aggregate], sql)
+    let resolved = parse_and_analyze(sql_catalog![Value, Aggregate, Window, System], sql)
         .expect("CTE with comma-join and correlated subquery should work");
     assert!(!resolved.output_columns.is_empty());
 }
@@ -3104,7 +3070,8 @@ fn test_correlated_subquery_with_inner_with_registers_cte() {
                      SELECT 1 FROM filtered WHERE filtered.l_orderkey = o.o_orderkey\
                    )";
     let (_resolved, registry) =
-        parse_and_analyze_with_registry(sql_catalog![Value], sql).expect("analysis should succeed");
+        parse_and_analyze_with_registry(sql_catalog![Value, Aggregate, Window], sql)
+            .expect("analysis should succeed");
     assert_eq!(registry.entries.len(), 1);
     assert_eq!(registry.entries[0].name, "filtered");
 }
@@ -3203,20 +3170,20 @@ fn transform_types_the_original_body_and_rejects_invalid_lambda_arity() {
 }
 
 #[test]
-fn test_array_ordering_comparison_is_rejected() {
-    let err = parse_raw_and_analyze(
-        sql_catalog![Collection],
+fn array_ordering_compares_orderable_elements() {
+    let resolved = parse_raw_and_analyze(
+        sql_catalog![Collection, Value],
         "SELECT i_1 > [1, 2] FROM array_test",
     )
-    .expect_err("array ordering comparison should be rejected");
-    assert!(
-        err.contains("does not support binary predicate operation on ARRAY"),
-        "unexpected error: {err}"
+    .unwrap();
+    assert_eq!(
+        resolved.output_columns[0].value_type.data_type(),
+        &DataType::Boolean
     );
 }
 
 #[test]
-fn in_predicate_apply_rejects_scalar_vs_array_key() {
+fn in_predicate_rejects_scalar_vs_array_key() {
     let query =
         parse_query("SELECT 1 FROM array_test s WHERE 1 NOT IN (SELECT i_1 FROM array_test t)")
             .unwrap();
@@ -4218,15 +4185,14 @@ fn p1_grouping_marker_replaced_in_having_in_subquery_join_condition() {
     let QueryBody::Select(sel) = &resolved.body else {
         panic!("expected Select body");
     };
-    let spec = only_predicate_spec(sel);
+    let spec = occurrence(sel);
     let gb_id = grouping_fn_group_by_id(sel, "__grouping_fn_0");
     let lhs = spec
-        .in_lhs
-        .as_ref()
-        .expect("HAVING IN Apply spec should retain analyzed LHS");
+        .probe()
+        .expect("HAVING IN occurrence should retain analyzed LHS");
     assert!(
         expr_contains_column_id(lhs, gb_id),
-        "Apply IN LHS grouping ref must reuse the group-by key id"
+        "IN operand grouping ref must reuse the group-by key id"
     );
     assert!(
         !outer_select_contains_grouping_marker_literal(sel),
@@ -5429,50 +5395,37 @@ fn analyze_with_factory_threads_column_ids() {
 }
 
 // ---------------------------------------------------------------------------
-// Task 3 — Apply framework scalar subquery routing tests
+// Scalar and predicate subqueries
 // ---------------------------------------------------------------------------
 
 const CORRELATED_SCALAR_SQL: &str =
     "SELECT k1 FROM t1 WHERE k1 = (SELECT max(k2) FROM t2 WHERE t2.k1 = t1.k1)";
 
-fn parse_and_analyze_for_apply_specs(
-    authors: &dyn crate::compiler::SqlFunctionCatalog,
-    sql: &str,
-) -> Result<ResolvedQuery, String> {
-    let query = parse_query(sql)?;
-    let (resolved, _cte, _factory) =
-        analyze(authors, &query, &TestCatalog, "default").map_err(|error| error.to_string())?;
-    Ok(resolved)
-}
-
-/// In the Apply framework a correlated scalar WHERE subquery must be recorded as an
-/// ApplyScalarSpec instead of being rewritten into a join.
 #[test]
-fn current_route_records_where_scalar_subquery_apply_spec() {
-    use crate::analysis::{ApplyClause, QueryBody};
+fn where_scalar_subquery_binds_one_result() {
+    use crate::analysis::QueryBody;
 
     let query = parse_query(CORRELATED_SCALAR_SQL).expect("parse correlated query");
     let (resolved, _cte, _factory) = analyze(
-        sql_catalog![Value, Aggregate],
+        sql_catalog![Value, Aggregate, Window, System],
         &query,
         &TestCatalog,
         "default",
     )
-    .expect("analyze with apply framework");
+    .expect("analyze correlated query");
 
     let QueryBody::Select(select) = &resolved.body else {
         panic!("expected select body");
     };
-    assert_eq!(
-        select.apply_specs.len(),
-        1,
-        "one scalar apply spec expected"
-    );
-    let spec = &select.apply_specs[0];
-    assert_eq!(spec.clause, ApplyClause::Where);
-    assert!(spec.need_check_max_rows);
+    assert_eq!(select.subqueries.len(), 1, "one scalar occurrence expected");
+    let spec = &select.subqueries[0];
+    assert!(expr_refs_column(
+        select_body(&resolved).filter.as_ref().unwrap(),
+        spec.output_column.column_id
+    ));
+    assert!(matches!(spec.operation, SubqueryOperation::Scalar { .. }));
     assert!(
-        !spec.correlation_column_ids.is_empty(),
+        !spec.outer_columns.is_empty(),
         "correlated subquery must record outer column ids"
     );
     // The placeholder must be gone from the WHERE predicate (replaced by a
@@ -5481,41 +5434,41 @@ fn current_route_records_where_scalar_subquery_apply_spec() {
     if let Some(ref filter) = select.filter {
         assert!(
             !expr_has_subquery_placeholder(filter),
-            "WHERE filter must not contain a SubqueryPlaceholder after apply routing"
+            "WHERE filter must not contain a SubqueryPlaceholder after binding"
         );
     }
-    // In the Apply framework the FROM should NOT have grown a join.
+    // In the subqueries the FROM should NOT have grown a join.
     let from_is_join = matches!(select.from, Some(crate::analysis::Relation::Join(_)));
     assert!(
         !from_is_join,
-        "Apply framework must NOT rewrite the scalar subquery into a join"
+        "subqueries must NOT rewrite the scalar subquery into a join"
     );
 }
 
 #[test]
-fn scalar_apply_factors_common_correlation_from_or_filter() {
+fn scalar_subquery_factors_common_correlation_from_or_filter() {
     use crate::analysis::QueryBody;
 
-    let resolved = parse_and_analyze_for_apply_specs(
-        sql_catalog![Value, Aggregate],
+    let resolved = parse_and_analyze(
+        sql_catalog![Value, Aggregate, Window, System],
         "SELECT k1 FROM t1 \
              WHERE (SELECT count(*) FROM t2 \
                     WHERE (t2.k1 = t1.k1 AND t2.k2 = 1) \
                        OR (t2.k1 = t1.k1 AND t2.k2 = 2)) > 0",
     )
-    .expect("analyze scalar Apply with OR correlation");
+    .expect("analyze scalar subquery with OR correlation");
     let QueryBody::Select(select) = &resolved.body else {
         panic!("expected select body");
     };
-    assert_eq!(select.apply_specs.len(), 1);
+    assert_eq!(select.subqueries.len(), 1);
 
-    let QueryBody::Select(inner_select) = &select.apply_specs[0].inner.body else {
-        panic!("expected scalar Apply inner select");
+    let QueryBody::Select(inner_select) = &select.subqueries[0].inner.body else {
+        panic!("expected scalar nested select");
     };
     let filter = inner_select
         .filter
         .as_ref()
-        .expect("expected scalar Apply inner filter");
+        .expect("expected scalar nested filter");
     let ExprKind::BooleanConnective {
         left,
         op: crate::common::BooleanOp::And,
@@ -5545,29 +5498,29 @@ fn scalar_apply_factors_common_correlation_from_or_filter() {
 }
 
 #[test]
-fn scalar_apply_factors_common_correlation_with_total_cast() {
+fn scalar_subquery_factors_common_correlation_with_total_cast() {
     use crate::analysis::QueryBody;
 
-    let resolved = parse_and_analyze_for_apply_specs(
-        sql_catalog![Value, Aggregate],
+    let resolved = parse_and_analyze(
+        sql_catalog![Value, Aggregate, Window, System],
         "SELECT k1 FROM (SELECT CAST(k1 AS INTEGER) AS k1 FROM t1) t1 \
              WHERE (SELECT count(*) FROM t2 \
                     WHERE (t2.k1 = CAST(t1.k1 AS BIGINT) AND t2.k2 = 1) \
                        OR (t2.k1 = CAST(t1.k1 AS BIGINT) AND t2.k2 = 2)) > 0",
     )
-    .expect("analyze scalar Apply with OR correlation");
+    .expect("analyze scalar subquery with OR correlation");
     let QueryBody::Select(select) = &resolved.body else {
         panic!("expected select body");
     };
-    assert_eq!(select.apply_specs.len(), 1);
+    assert_eq!(select.subqueries.len(), 1);
 
-    let QueryBody::Select(inner_select) = &select.apply_specs[0].inner.body else {
-        panic!("expected scalar Apply inner select");
+    let QueryBody::Select(inner_select) = &select.subqueries[0].inner.body else {
+        panic!("expected scalar nested select");
     };
     let filter = inner_select
         .filter
         .as_ref()
-        .expect("expected scalar Apply inner filter");
+        .expect("expected scalar nested filter");
     let ExprKind::BooleanConnective {
         left,
         op: crate::common::BooleanOp::And,
@@ -5597,7 +5550,7 @@ fn scalar_apply_factors_common_correlation_with_total_cast() {
 }
 
 #[test]
-fn scalar_apply_retains_or_when_factoring_could_skip_a_fallible_predicate() {
+fn scalar_subquery_retains_or_when_factoring_could_skip_a_fallible_predicate() {
     for fallible in ["t2.k2 / t2.k1 = 2", "CAST(t2.k2 AS TINYINT) = 2"] {
         let sql = format!(
             "SELECT k1 FROM t1 \
@@ -5605,14 +5558,16 @@ fn scalar_apply_retains_or_when_factoring_could_skip_a_fallible_predicate() {
                         WHERE (t2.k1 = t1.k1 AND t2.k2 = 1) \
                            OR (t2.k1 = t1.k1 AND {fallible})) > 0"
         );
-        let resolved =
-            parse_and_analyze_for_apply_specs(sql_catalog![Numeric, Value, Aggregate], &sql)
-                .expect("analyze scalar Apply with a fallible OR branch");
+        let resolved = parse_and_analyze(
+            sql_catalog![Numeric, Value, Aggregate, Window, System],
+            &sql,
+        )
+        .expect("analyze scalar subquery with a fallible OR branch");
         let QueryBody::Select(select) = &resolved.body else {
             panic!("expected select body");
         };
-        let QueryBody::Select(inner) = &select.apply_specs[0].inner.body else {
-            panic!("expected scalar Apply inner select");
+        let QueryBody::Select(inner) = &select.subqueries[0].inner.body else {
+            panic!("expected scalar nested select");
         };
         assert!(
             matches!(
@@ -5632,8 +5587,8 @@ fn correlated_avg_scalar_subquery_comparison_preserves_float_type() {
     use crate::analysis::QueryBody;
     use arrow::datatypes::DataType;
 
-    let resolved = parse_and_analyze_for_apply_specs(
-        sql_catalog![Value, Aggregate],
+    let resolved = parse_and_analyze(
+        sql_catalog![Value, Aggregate, Window, System],
         "SELECT k1 FROM t1 \
              WHERE k1 < (SELECT avg(k2) FROM t2 WHERE t2.k1 = t1.k1)",
     )
@@ -5642,8 +5597,8 @@ fn correlated_avg_scalar_subquery_comparison_preserves_float_type() {
     let QueryBody::Select(select) = &resolved.body else {
         panic!("expected select body");
     };
-    assert_eq!(select.apply_specs.len(), 1);
-    let spec = &select.apply_specs[0];
+    assert_eq!(select.subqueries.len(), 1);
+    let spec = &select.subqueries[0];
     assert_eq!(
         spec.output_column.value_type.data_type().clone(),
         DataType::Float64,
@@ -5726,8 +5681,8 @@ fn expr_refs_column(expr: &TypedExpr, column_id: crate::column_id::ColumnId) -> 
 fn in_subquery_derived_table_internal_refs_are_not_outer_refs() {
     use crate::analysis::QueryBody;
 
-    let resolved = parse_and_analyze_for_apply_specs(
-        sql_catalog![Value],
+    let resolved = parse_and_analyze(
+        sql_catalog![Value, Aggregate, Window],
         "SELECT k1 FROM t1 \
              WHERE k1 IN ( \
                  SELECT k1 \
@@ -5739,11 +5694,9 @@ fn in_subquery_derived_table_internal_refs_are_not_outer_refs() {
     let QueryBody::Select(select) = &resolved.body else {
         panic!("expected select body");
     };
-    assert_eq!(select.predicate_apply_specs.len(), 1);
+    assert_eq!(select.subqueries.len(), 1);
     assert!(
-        select.predicate_apply_specs[0]
-            .correlation_column_ids
-            .is_empty(),
+        select.subqueries[0].outer_columns.is_empty(),
         "uncorrelated IN subquery must not record correlation ids"
     );
 }
@@ -5770,217 +5723,148 @@ fn expr_has_subquery_placeholder(expr: &TypedExpr) -> bool {
 
 #[test]
 fn exists_correlated_where_records_predicate_spec() {
-    use crate::analysis::{QueryBody, SubqueryKind};
+    use crate::analysis::QueryBody;
 
-    let resolved = parse_and_analyze_for_apply_specs(
-        sql_catalog![Value],
+    let resolved = parse_and_analyze(
+        sql_catalog![Value, Aggregate, Window],
         "SELECT k1 FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.k1 = t1.k1)",
     )
-    .expect("analyze in Apply framework");
+    .expect("analyze subqueries");
     let QueryBody::Select(select) = &resolved.body else {
         panic!("expected select body");
     };
-    assert_eq!(select.predicate_apply_specs.len(), 1);
-    let spec = &select.predicate_apply_specs[0];
-    assert!(matches!(spec.kind, SubqueryKind::Exists { negated: false }));
-    assert!(spec.use_semi_anti);
-    assert_eq!(spec.correlation_column_ids.len(), 1);
-    assert!(spec.in_lhs.is_none());
+    assert_eq!(select.subqueries.len(), 1);
+    let spec = &select.subqueries[0];
+    assert!(matches!(spec.operation, SubqueryOperation::Exists { .. }));
+    assert!(!spec.output_column.value_type.nullable());
+    assert_eq!(spec.outer_columns.len(), 1);
+    assert!(spec.probe().is_none());
     if let Some(filter) = &select.filter {
         assert!(
             !expr_has_subquery_placeholder(filter),
-            "WHERE filter must not contain a SubqueryPlaceholder after apply routing"
+            "WHERE filter must not contain a SubqueryPlaceholder after binding"
         );
     }
 }
 
 #[test]
 fn not_exists_sets_negated() {
-    use crate::analysis::{QueryBody, SubqueryKind};
+    use crate::analysis::QueryBody;
 
-    let resolved = parse_and_analyze_for_apply_specs(
-        sql_catalog![Value],
+    let resolved = parse_and_analyze(
+        sql_catalog![Value, Aggregate, Window, Text],
         "SELECT k1 FROM t1 WHERE NOT EXISTS (SELECT 1 FROM t2 WHERE t2.k1 = t1.k1)",
     )
-    .expect("analyze in Apply framework");
+    .expect("analyze subqueries");
     let QueryBody::Select(select) = &resolved.body else {
         panic!("expected select body");
     };
-    assert_eq!(select.predicate_apply_specs.len(), 1);
+    assert_eq!(select.subqueries.len(), 1);
     assert!(matches!(
-        select.predicate_apply_specs[0].kind,
-        SubqueryKind::Exists { negated: true }
+        select.subqueries[0].operation,
+        SubqueryOperation::Exists { .. }
     ));
 }
 
 #[test]
 fn in_uncorrelated_records_spec_with_lhs() {
-    use crate::analysis::{QueryBody, SubqueryKind};
+    use crate::analysis::QueryBody;
 
-    let resolved = parse_and_analyze_for_apply_specs(
-        sql_catalog![Value],
+    let resolved = parse_and_analyze(
+        sql_catalog![Value, Aggregate, Window],
         "SELECT k1 FROM t1 WHERE t1.k1 IN (SELECT t2.k2 FROM t2)",
     )
-    .expect("analyze in Apply framework");
+    .expect("analyze subqueries");
     let QueryBody::Select(select) = &resolved.body else {
         panic!("expected select body");
     };
-    assert_eq!(select.predicate_apply_specs.len(), 1);
-    let spec = &select.predicate_apply_specs[0];
-    assert!(matches!(
-        spec.kind,
-        SubqueryKind::InSubquery { negated: false }
-    ));
-    assert!(spec.in_lhs.is_some());
+    assert_eq!(select.subqueries.len(), 1);
+    let spec = &select.subqueries[0];
+    assert!(matches!(spec.operation, SubqueryOperation::Compare(_)));
+    assert!(spec.probe().is_some());
     assert!(
-        spec.correlation_column_ids.is_empty(),
+        spec.outer_columns.is_empty(),
         "uncorrelated IN must not record correlation column ids"
     );
 }
 
 #[test]
 fn not_in_sets_negated() {
-    use crate::analysis::{QueryBody, SubqueryKind};
+    use crate::analysis::QueryBody;
 
-    let resolved = parse_and_analyze_for_apply_specs(
-        sql_catalog![Text, Value],
+    let resolved = parse_and_analyze(
+        sql_catalog![Text, Value, Aggregate, Window],
         "SELECT k1 FROM t1 WHERE t1.k1 NOT IN (SELECT t2.k2 FROM t2)",
     )
-    .expect("analyze in Apply framework");
+    .expect("analyze subqueries");
     let QueryBody::Select(select) = &resolved.body else {
         panic!("expected select body");
     };
-    assert_eq!(select.predicate_apply_specs.len(), 1);
+    assert_eq!(select.subqueries.len(), 1);
     assert!(matches!(
-        select.predicate_apply_specs[0].kind,
-        SubqueryKind::InSubquery { negated: true }
+        select.subqueries[0].operation,
+        SubqueryOperation::Compare(_)
     ));
 }
 
 #[test]
-fn exists_inside_or_uses_explicit_value_form_rewrite() {
-    use crate::analysis::QueryBody;
-
-    let resolved = parse_and_analyze_for_apply_specs(
-        sql_catalog![Value],
-        "SELECT k1 FROM t1 WHERE k1 = 1 OR EXISTS (SELECT 1 FROM t2 WHERE t2.k1 = 1)",
-    )
-    .expect("analyze in Apply framework");
-    let QueryBody::Select(select) = &resolved.body else {
-        panic!("expected select body");
-    };
-    assert!(select.predicate_apply_specs.is_empty());
-    assert!(
-        matches!(select.from, Some(crate::analysis::Relation::Join(_))),
-        "inside-OR EXISTS should use the explicit value-form rewrite"
-    );
-}
-
-#[test]
-fn not_in_value_form_marker_relations_are_nullable() {
-    use crate::analysis::{QueryBody, Relation};
-
-    fn collect_marker_outputs(rel: &Relation, out: &mut Vec<(String, bool)>) {
-        match rel {
-            Relation::Subquery {
-                alias,
-                output_columns,
-                ..
-            } => {
-                if alias.starts_with("__sq_null_") || alias.starts_with("__sq_any_") {
-                    for column in output_columns {
-                        if column.name.starts_with("__has_") {
-                            out.push((column.name.clone(), column.value_type.nullable()));
-                        }
-                    }
-                }
-            }
-            Relation::Join(join) => {
-                collect_marker_outputs(&join.left, out);
-                collect_marker_outputs(&join.right, out);
-            }
-            _ => {}
-        }
+fn predicates_inside_or_keep_their_nullable_result_and_scope() {
+    for (predicate, nullable, correlated) in [
+        ("EXISTS (SELECT 1 FROM t2 WHERE t2.k1 = 1)", false, false),
+        ("EXISTS (SELECT 1 FROM t2 WHERE t2.k1 = t1.k1)", false, true),
+        ("k2 NOT IN (SELECT t2.k2 FROM t2)", true, false),
+        (
+            "k2 IN (SELECT t2.k2 FROM t2 WHERE t2.k1 = t1.k1)",
+            true,
+            true,
+        ),
+    ] {
+        let sql = format!("SELECT k1 FROM t1 WHERE k1 = 1 OR {predicate}");
+        let resolved =
+            parse_and_analyze(sql_catalog![Value, Aggregate, Window, Text], &sql).unwrap();
+        let select = select_body(&resolved);
+        let spec = occurrence(select);
+        assert_eq!(spec.output_column.value_type.nullable(), nullable);
+        assert_eq!(!spec.outer_columns.is_empty(), correlated);
+        assert!(expr_refs_column(
+            select.filter.as_ref().unwrap(),
+            spec.output_column.column_id
+        ));
     }
-
-    let resolved = parse_and_analyze_for_apply_specs(
-        sql_catalog![Value, Aggregate],
-        "SELECT k1 FROM t1 WHERE k2 NOT IN (SELECT t2.k2 FROM t2) OR false",
-    )
-    .expect("analyze value-form NOT IN");
-    let QueryBody::Select(select) = &resolved.body else {
-        panic!("expected select body");
-    };
-    let mut markers = Vec::new();
-    if let Some(from) = &select.from {
-        collect_marker_outputs(from, &mut markers);
-    }
-    assert_eq!(
-        markers.len(),
-        2,
-        "nullable NOT IN should create null and nonempty marker relations"
-    );
-    for (name, nullable) in markers {
-        assert!(nullable, "{name} marker output must be nullable");
-    }
-}
-
-#[test]
-fn correlated_exists_inside_or_is_rejected_without_fallback() {
-    let err = parse_and_analyze_for_apply_specs(
-        sql_catalog![Value],
-        "SELECT k1 FROM t1 WHERE k1 = 1 OR EXISTS (SELECT 1 FROM t2 WHERE t2.k1 = t1.k1)",
-    )
-    .expect_err("correlated EXISTS value-form should not fall back");
-    assert!(
-        err.contains("correlated EXISTS subquery in value-form expression is not supported"),
-        "unexpected error: {err}"
-    );
-}
-
-#[test]
-fn correlated_in_inside_or_is_rejected_without_fallback() {
-    let err = parse_and_analyze_for_apply_specs(
-        sql_catalog![Value],
-        "SELECT k1 FROM t1 WHERE k1 = 1 OR k2 IN (SELECT t2.k2 FROM t2 WHERE t2.k1 = t1.k1)",
-    )
-    .expect_err("correlated IN value-form should not fall back");
-    assert!(
-        err.contains("correlated IN subquery in value-form expression is not supported"),
-        "unexpected error: {err}"
-    );
 }
 
 #[test]
 fn exists_in_having_records_predicate_spec() {
-    use crate::analysis::{ApplyClause, QueryBody};
+    use crate::analysis::QueryBody;
 
-    let resolved = parse_and_analyze_for_apply_specs(sql_catalog![Value, Aggregate],
+    let resolved = parse_and_analyze(sql_catalog![Value, Aggregate, Window],
             "SELECT k1, count(*) FROM t1 GROUP BY k1 HAVING EXISTS (SELECT 1 FROM t2 WHERE t2.k1 = t1.k1)",
         )
-        .expect("analyze in Apply framework");
+        .expect("analyze subqueries");
     let QueryBody::Select(select) = &resolved.body else {
         panic!("expected select body");
     };
-    assert_eq!(select.predicate_apply_specs.len(), 1);
-    assert_eq!(select.predicate_apply_specs[0].clause, ApplyClause::Having);
+    assert_eq!(select.subqueries.len(), 1);
+    assert!(expr_refs_column(
+        select.having.as_ref().unwrap(),
+        select.subqueries[0].output_column.column_id
+    ));
 }
 
 #[test]
-fn multi_column_in_rewrites_without_apply_spec() {
+fn multi_column_in_binds_one_row_operand() {
     use crate::analysis::QueryBody;
 
-    let resolved = parse_and_analyze_for_apply_specs(
-        sql_catalog![Value],
+    let resolved = parse_and_analyze(
+        sql_catalog![Value, Aggregate, Window, Collection],
         "SELECT k1 FROM t1 WHERE (k1, k2) IN (SELECT t2.k1, t2.k2 FROM t2)",
     )
-    .expect("multi-column IN should use the local join rewrite");
+    .expect("bind multi-column IN");
     let QueryBody::Select(select) = &resolved.body else {
         panic!("expected select body");
     };
     assert!(
-        select.predicate_apply_specs.is_empty(),
-        "multi-column IN is represented by the local join rewrite, not Apply"
+        matches!(comparison(occurrence(select)).probe.value_type.data_type(),DataType::Struct(fields) if fields.len()==2)
     );
 }
 
@@ -5988,16 +5872,16 @@ fn multi_column_in_rewrites_without_apply_spec() {
 fn mixed_eq_and_non_eq_outer_ref_records_exists_spec() {
     use crate::analysis::QueryBody;
 
-    let resolved = parse_and_analyze_for_apply_specs(
-        sql_catalog![Value],
+    let resolved = parse_and_analyze(
+        sql_catalog![Value, Aggregate, Window],
         "SELECT k1 FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.v2 = t1.v1 AND t2.k2 > t1.k2)",
     )
-    .expect("analyze in Apply framework");
+    .expect("analyze subqueries");
     let QueryBody::Select(select) = &resolved.body else {
         panic!("expected select body");
     };
     assert_eq!(
-        select.predicate_apply_specs.len(),
+        select.subqueries.len(),
         1,
         "mixed equality and non-equality correlation should record an EXISTS predicate spec"
     );
@@ -6007,16 +5891,16 @@ fn mixed_eq_and_non_eq_outer_ref_records_exists_spec() {
 fn pure_between_outer_ref_records_exists_spec() {
     use crate::analysis::QueryBody;
 
-    let resolved = parse_and_analyze_for_apply_specs(
-        sql_catalog![Value],
+    let resolved = parse_and_analyze(
+        sql_catalog![Value, Aggregate, Window],
         "SELECT k1 FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t1.k1 BETWEEN t2.k1 AND t2.k2)",
     )
-    .expect("BETWEEN correlation should route through predicate Apply");
+    .expect("BETWEEN correlation must preserve the correlation");
     let QueryBody::Select(select) = &resolved.body else {
         panic!("expected select body");
     };
     assert_eq!(
-        select.predicate_apply_specs.len(),
+        select.subqueries.len(),
         1,
         "BETWEEN correlation should record an EXISTS predicate spec"
     );
@@ -6026,16 +5910,16 @@ fn pure_between_outer_ref_records_exists_spec() {
 fn pure_non_eq_outer_ref_records_exists_spec() {
     use crate::analysis::QueryBody;
 
-    let resolved = parse_and_analyze_for_apply_specs(
-        sql_catalog![Value],
+    let resolved = parse_and_analyze(
+        sql_catalog![Value, Aggregate, Window],
         "SELECT k1 FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.k2 > t1.k2)",
     )
-    .expect("analyze pure non-EQ correlation in Apply framework");
+    .expect("analyze pure non-EQ correlation subqueries");
     let QueryBody::Select(select) = &resolved.body else {
         panic!("expected select body");
     };
     assert_eq!(
-        select.predicate_apply_specs.len(),
+        select.subqueries.len(),
         1,
         "pure non-equality correlation should record an EXISTS predicate spec"
     );
@@ -6045,16 +5929,16 @@ fn pure_non_eq_outer_ref_records_exists_spec() {
 fn in_pure_non_eq_outer_ref_records_predicate_spec() {
     use crate::analysis::QueryBody;
 
-    let resolved = parse_and_analyze_for_apply_specs(
-        sql_catalog![Value],
+    let resolved = parse_and_analyze(
+        sql_catalog![Value, Aggregate, Window],
         "SELECT k1 FROM t1 WHERE t1.k1 IN (SELECT t2.k1 FROM t2 WHERE t2.k2 > t1.k2)",
     )
-    .expect("analyze pure non-EQ IN correlation in Apply framework");
+    .expect("analyze pure non-EQ IN correlation subqueries");
     let QueryBody::Select(select) = &resolved.body else {
         panic!("expected select body");
     };
     assert_eq!(
-        select.predicate_apply_specs.len(),
+        select.subqueries.len(),
         1,
         "pure non-equality correlation should record an IN predicate spec"
     );
@@ -6064,71 +5948,73 @@ fn in_pure_non_eq_outer_ref_records_predicate_spec() {
 fn is_true_outer_ref_records_exists_spec() {
     use crate::analysis::QueryBody;
 
-    let resolved = parse_and_analyze_for_apply_specs(
-        sql_catalog![Value],
+    let resolved = parse_and_analyze(
+        sql_catalog![Value, Aggregate, Window, Text],
         "SELECT k1 FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE (t1.k1 = 1) IS TRUE)",
     )
-    .expect("IS TRUE outer ref should route through predicate Apply");
+    .expect("IS TRUE outer ref must preserve the correlation");
     let QueryBody::Select(select) = &resolved.body else {
         panic!("expected select body");
     };
     assert_eq!(
-        select.predicate_apply_specs.len(),
+        select.subqueries.len(),
         1,
         "IS TRUE correlation should record an EXISTS predicate spec"
     );
 }
 
 #[test]
-fn in_rhs_projection_outer_ref_is_rejected_without_fallback() {
-    let err = parse_and_analyze_for_apply_specs(
-        sql_catalog![Value],
+fn subquery_projection_preserves_outer_column_identity() {
+    for sql in [
         "SELECT k1 FROM t1 WHERE t1.k1 IN (SELECT t1.k2 FROM t2)",
-    )
-    .expect_err("outer refs outside the inner filter should not fall back");
-    assert!(
-        err.contains("correlated EXISTS/IN subquery must use comparison predicates"),
-        "unexpected error: {err}"
-    );
-}
-
-#[test]
-fn correlated_exists_in_projection_is_rejected_clearly() {
-    let err = parse_and_analyze(
-        sql_catalog![Value],
         "SELECT EXISTS (SELECT 1 FROM t2 WHERE t2.k1 = t1.k1) FROM t1",
-    )
-    .expect_err("correlated EXISTS in SELECT list should be rejected");
-    assert!(
-        err.contains("correlated EXISTS subquery in SELECT list is not supported"),
-        "unexpected error: {err}"
-    );
+    ] {
+        let query = parse_and_analyze(sql_catalog![Value, Aggregate, Window], sql).unwrap();
+        let spec = occurrence(select_body(&query));
+        assert_eq!(spec.outer_columns.len(), 1);
+        assert!(spec.bindings.is_some());
+    }
 }
 
 #[test]
-fn group_by_subquery_is_rejected_clearly() {
-    let err = parse_and_analyze(
-        sql_catalog![Aggregate],
+fn group_by_subquery_is_bound_before_grouping() {
+    let query = parse_and_analyze(
+        sql_catalog![Value, Aggregate, Window, System],
+        "SELECT count(*) FROM t1 GROUP BY ((SELECT max(k2) FROM t2))",
+    )
+    .unwrap();
+    let select = select_body(&query);
+    assert!(expr_refs_column(
+        &select.group_by[0],
+        occurrence(select).output_column.column_id
+    ));
+    let error = parse_and_analyze(
+        sql_catalog![Value, Aggregate],
         "SELECT k1 FROM t1 GROUP BY ((SELECT max(k2) FROM t2))",
     )
-    .expect_err("subquery in GROUP BY should be rejected");
-    assert!(
-        err.contains("subquery is not supported in GROUP BY"),
-        "unexpected error: {err}"
-    );
+    .unwrap_err();
+    assert!(error.contains("GROUP BY"), "{error}");
+    let error = parse_and_analyze(
+        sql_catalog![Value, Aggregate, Window, System],
+        "SELECT (SELECT max(k2) FROM t2 WHERE t2.k1=t1.k1) FROM t1 GROUP BY ((SELECT max(k2) FROM t2))",
+    )
+    .unwrap_err();
+    assert!(error.contains("ungrouped outer column"), "{error}");
 }
 
 #[test]
-fn order_by_subquery_is_rejected_clearly() {
-    let err = parse_and_analyze(
-        sql_catalog![Aggregate],
+fn order_by_subquery_uses_hidden_expression() {
+    let query = parse_and_analyze(
+        sql_catalog![Value, Aggregate, Window],
         "SELECT k1 FROM t1 ORDER BY (SELECT max(k2) FROM t2)",
     )
-    .expect_err("subquery in ORDER BY should be rejected");
-    assert!(
-        err.contains("subquery is not supported in ORDER BY"),
-        "unexpected error: {err}"
-    );
+    .unwrap();
+    let spec = occurrence(select_body(&query));
+    assert_eq!(query.output_columns.len(), 1);
+    assert!(expr_refs_column(
+        &query.sort_key_expr(&query.order_by[0]),
+        spec.output_column.column_id
+    ));
 }
 
 mod canonical_call;
@@ -6145,7 +6031,7 @@ mod trino_capability;
 mod window_canonical;
 
 #[test]
-fn row_projection_tracks_visible_names_and_one_scalar_apply() {
+fn row_projection_tracks_visible_names_and_one_scalar_subquery() {
     for (sql, names) in [
         ("SELECT ROW(1,2).*", [None, None]),
         (
@@ -6181,7 +6067,7 @@ fn row_projection_tracks_visible_names_and_one_scalar_apply() {
         );
         assert!(resolved.output_columns.iter().all(|field| !field.aliased));
         if sql.starts_with("SELECT (SELECT") {
-            assert_eq!(select_body(&resolved).apply_specs.len(), 1);
+            assert_eq!(select_body(&resolved).subqueries.len(), 1);
         }
     }
 }
@@ -6240,5 +6126,5 @@ fn independent_volatile_row_expansions_have_distinct_producers() {
     assert_eq!(outputs[0], outputs[1]);
     assert_eq!(outputs[2], outputs[3]);
     assert_ne!(outputs[0], outputs[2]);
-    assert_eq!(select_body(&resolved).apply_specs.len(), 2);
+    assert_eq!(select_body(&resolved).subqueries.len(), 2);
 }

@@ -1,0 +1,60 @@
+-- query 2
+-- types	varchar	bigint
+metric_name	metric_value
+removed_statistics_count	0
+
+-- query 4
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+id	NULL	2.0	0.0	NULL	7	8
+NULL	NULL	NULL	NULL	3.0	NULL	NULL
+
+-- query 5
+-- types	varchar	bigint
+metric_name	metric_value
+removed_statistics_count	2
+
+-- query 6
+-- types	varchar	bigint
+metric_name	metric_value
+removed_statistics_count	0
+
+-- query 7
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+id	NULL	NULL	0.0	NULL	7	8
+NULL	NULL	NULL	NULL	3.0	NULL	NULL
+
+-- query 9
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+id	NULL	2.0	0.0	NULL	7	8
+NULL	NULL	NULL	NULL	3.0	NULL	NULL
+
+-- query 10
+-- types	varchar	bigint
+metric_name	metric_value
+removed_statistics_count	1
+
+-- query 13
+-- types	bigint
+versions
+3
+
+-- query 14
+-- types	varchar	varchar
+key	value
+write.metadata.delete-after-commit.enabled	true
+write.metadata.previous-versions-max	2
+
+-- query 18
+-- types	bigint
+versions
+3
+
+-- query 19
+-- types	bigint
+id
+7
+7
+8

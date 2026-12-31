@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! MIN/MAX for fixed-width and byte values, plus window-only ROW selection.
+//! MIN/MAX for fixed-width, byte and composite values, plus ROW window selection.
 
 pub(super) mod row;
 
@@ -23,7 +23,7 @@ use super::aggregate_extrema_dispatch::{ExtremaState, PreparedExtrema};
 use super::aggregate_extrema_utf8::BytesExtremaKernel;
 use super::aggregate_window_adapter::{InlineAggregateWindowKernel, TrackedWindowOwner};
 use super::{
-    aggregate_extrema::{ExtremaKernel, ExtremaOperation, supported_type},
+    aggregate_extrema::{CompositeExtrema, ExtremaKernel, ExtremaOperation, supported_type},
     registration::AggregateResolver,
 };
 use arrow_schema::DataType;
@@ -336,7 +336,9 @@ impl PureFunctionMetadataOwner for ExtremaOwner {
                 "MIN/MAX requires one logical argument".into(),
             ));
         }
-        let supported = supports_source(source);
+        let supported = supports_source(source)
+            || (PreparedCompositeComparisonRecipe::is_composite(source)
+                && ExtremaOrder::supports_orderable(source, || work.step())?);
         work.step()?;
         work.finish()?;
         if !supported {
@@ -577,6 +579,26 @@ impl ExtremaOwner {
             };
             if for_window && matches!(source.data_type(), DataType::Struct(_)) {
                 return row::selection(source, contract, self.operation, &mut work);
+            }
+            if !for_window && PreparedCompositeComparisonRecipe::is_composite(source) {
+                use super::aggregate_any_value::matches_nullable_source;
+                if contract.state_format() != &self.state_format
+                    || !matches_nullable_source(source, contract.final_type(), &mut work)?
+                    || !matches_nullable_source(source, contract.intermediate_type(), &mut work)?
+                {
+                    return Err(invalid(
+                        "composite MIN/MAX requires a nullable complete state",
+                    ));
+                }
+                let order = ExtremaOrder::prepare_orderable(source, || {
+                    work.step().map_err(compile_failure)
+                })?
+                .ok_or_else(|| invalid("MIN/MAX requires an orderable composite"))?;
+                return Ok(Arc::new(PreparedExtrema::Composite(CompositeExtrema {
+                    contract,
+                    operation: self.operation,
+                    order: Arc::new(order),
+                })));
             }
             let temporal = source.value_type().temporal();
             let variable_width = is_variable_width(source.data_type());

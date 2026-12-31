@@ -244,6 +244,10 @@ pub fn preparation_plan(
                 window_class: ResultWindowClass::Internal,
             },
             Some(Procedure::OptimizeManifests) => CommandPlan::local(RewriteManifests, ResultSet),
+            Some(Procedure::RollbackToSnapshot) => {
+                CommandPlan::local(RollbackToSnapshot, ResultSet)
+            }
+            Some(Procedure::DropExtendedStats) => CommandPlan::local(DropExtendedStats, ResultSet),
             Some(Procedure::ExpireSnapshots) => CommandPlan::local(ExpireSnapshots, ResultSet),
             Some(Procedure::RemoveOrphanFiles) => CommandPlan::local(RemoveOrphanFiles, ResultSet),
             Some(Procedure::AddFiles) => CommandPlan::local(AddFiles, ResultSet),
@@ -280,7 +284,7 @@ pub fn preparation_plan(
             }
         }
         Prep::Call(_) => CommandPlan::local(Call, UndeterminedCall),
-        Prep::CatalogCall(_) | Prep::KillQuery(_) => local(Call),
+        Prep::RollbackCall(_) | Prep::CatalogCall(_) | Prep::KillQuery(_) => local(Call),
         Prep::SetViewAuthorization(_) => local(SetViewAuthorization),
         Prep::SetMaterializedViewAuthorization(_) => local(SetMaterializedViewAuthorization),
         Prep::CreateView(_) => local(CreateView),

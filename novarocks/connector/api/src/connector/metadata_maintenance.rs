@@ -133,6 +133,8 @@ const RECEIPT_DOMAIN: &[u8] = b"novarocks.connector-metadata-maintenance.receipt
 
 pub const REWRITE_METADATA_LAYOUT_KIND: &str = "rewrite-metadata-layout";
 pub const EXPIRE_TABLE_VERSIONS_KIND: &str = "expire-table-versions";
+pub const SET_CURRENT_SNAPSHOT_KIND: &str = "set-current-snapshot";
+pub const REMOVE_TABLE_STATISTICS_KIND: &str = "remove-table-statistics";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ConnectorExpireSnapshotsExecute {
@@ -175,6 +177,13 @@ pub struct ConnectorRefreshSnapshotExpiryPolicy {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConnectorMetadataMaintenanceOperation {
+    SetCurrentSnapshot {
+        table: ConnectorTableHandle,
+        snapshot_id: i64,
+    },
+    RemoveTableStatistics {
+        table: ConnectorTableHandle,
+    },
     RewriteMetadataLayout {
         table: ConnectorTableHandle,
         mv_target: Option<ConnectorMvMaintenanceTarget>,
@@ -230,8 +239,17 @@ impl ConnectorMetadataMaintenanceOperation {
         Ok(value)
     }
 
-    pub fn with_mv_target(mut self, target: ConnectorMvMaintenanceTarget) -> Self {
+    pub fn try_with_mv_target(
+        mut self,
+        target: ConnectorMvMaintenanceTarget,
+    ) -> Result<Self, ConnectorError> {
         match &mut self {
+            Self::SetCurrentSnapshot { .. } | Self::RemoveTableStatistics { .. } => {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::InvalidRequest,
+                    "Snapshot recovery and statistics removal require an ordinary table",
+                ));
+            }
             Self::RewriteMetadataLayout { mv_target, .. }
             | Self::ExpireTableVersions {
                 purpose: ConnectorExpiryPurpose::Sql { mv_target, .. },
@@ -245,7 +263,7 @@ impl ConnectorMetadataMaintenanceOperation {
                 ..
             } => *current = target,
         }
-        self
+        Ok(self)
     }
 
     pub fn mv_target(&self) -> Option<&ConnectorMvMaintenanceTarget> {
@@ -259,21 +277,25 @@ impl ConnectorMetadataMaintenanceOperation {
                 purpose: ConnectorExpiryPurpose::Refresh { target, .. },
                 ..
             } => Some(target),
+            Self::SetCurrentSnapshot { .. } | Self::RemoveTableStatistics { .. } => None,
         }
     }
 
     pub const fn kind(&self) -> &'static str {
         match self {
             Self::RewriteMetadataLayout { .. } => REWRITE_METADATA_LAYOUT_KIND,
+            Self::SetCurrentSnapshot { .. } => SET_CURRENT_SNAPSHOT_KIND,
+            Self::RemoveTableStatistics { .. } => REMOVE_TABLE_STATISTICS_KIND,
             Self::ExpireTableVersions { .. } => EXPIRE_TABLE_VERSIONS_KIND,
         }
     }
 
     pub const fn table(&self) -> &ConnectorTableHandle {
         match self {
-            Self::RewriteMetadataLayout { table, .. } | Self::ExpireTableVersions { table, .. } => {
-                table
-            }
+            Self::SetCurrentSnapshot { table, .. }
+            | Self::RemoveTableStatistics { table }
+            | Self::RewriteMetadataLayout { table, .. }
+            | Self::ExpireTableVersions { table, .. } => table,
         }
     }
 
@@ -351,6 +373,8 @@ impl ConnectorMetadataMaintenanceOperation {
                 hash.update(max_snapshots_to_expire.to_be_bytes());
             }
             Self::RewriteMetadataLayout { .. } => hash.update([1]),
+            Self::SetCurrentSnapshot { snapshot_id, .. } => hash.update(snapshot_id.to_be_bytes()),
+            Self::RemoveTableStatistics { .. } => {}
         }
     }
 }
@@ -639,6 +663,7 @@ pub struct ConnectorManifestRewriteMetrics {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ConnectorMetadataMaintenanceReceiptSummary {
     pub affected_versions: u64,
+    pub removed_statistics_count: Option<u64>,
     pub rewritten_items: u64,
     pub added_items: u64,
     pub cleanup_succeeded: u64,
@@ -1252,7 +1277,10 @@ fn validate_payload(payload: &Bytes, kind: &str) -> Result<(), ConnectorError> {
 fn validate_kind(kind: &str) -> Result<(), ConnectorError> {
     if matches!(
         kind,
-        REWRITE_METADATA_LAYOUT_KIND | EXPIRE_TABLE_VERSIONS_KIND
+        REWRITE_METADATA_LAYOUT_KIND
+            | EXPIRE_TABLE_VERSIONS_KIND
+            | SET_CURRENT_SNAPSHOT_KIND
+            | REMOVE_TABLE_STATISTICS_KIND
     ) {
         Ok(())
     } else {

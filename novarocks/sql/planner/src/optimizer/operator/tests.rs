@@ -67,6 +67,14 @@ fn only_joins_with_one_preserved_side_offer_it_as_the_build() {
         (JoinKind::NullAwareLeftAnti, None),
         (
             JoinKind::LeftMark {
+                nullable: true,
+                mark: ColumnId::new_for_test(1),
+            },
+            None,
+        ),
+        (
+            JoinKind::LeftMark {
+                nullable: false,
                 mark: ColumnId::new_for_test(1),
             },
             None,

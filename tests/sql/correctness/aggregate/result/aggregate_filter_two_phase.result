@@ -145,3 +145,8 @@ v1	v2	v3	v4
 ["n","a","m","p"]	["m","p","a","n"]	["n","p","m","a"]	["a","p","m","n"]
 ["n","a","m","p"]	["m","p","a","n"]	["n","p","m","a"]	["a","p","m","n"]
 ["n","a","m","p"]	["m","p","a","n"]	["n","p","m","a"]	["a","p","m","n"]
+
+-- query 45
+-- types	integer	integer	integer	integer	integer	integer
+low_a	low_b	high_a	high_b	smallest	final_element
+95	6	100	1	95	1

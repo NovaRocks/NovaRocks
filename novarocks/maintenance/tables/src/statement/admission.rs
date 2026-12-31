@@ -23,6 +23,11 @@ pub struct ParsedMaintenanceStatement {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ParsedMaintenanceAction {
+    RollbackToSnapshot {
+        snapshot_id: i64,
+        command: bool,
+    },
+    DropExtendedStats,
     RewriteManifests {
         use_caching: Option<bool>,
         spec_id: Option<i32>,

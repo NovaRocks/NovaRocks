@@ -205,7 +205,7 @@ pub(super) fn collect(
         {
             visits.push((index, Visit::Statistics(Reason::SharedProducer)));
         }
-        if choices.mv_rewrite && matches!(node.kind, Kind::Aggregate(_) | Kind::Apply(_)) {
+        if choices.mv_rewrite && matches!(node.kind, Kind::Aggregate(_)) {
             visits.push((index, Visit::AggregateInput));
         }
         visits.extend(

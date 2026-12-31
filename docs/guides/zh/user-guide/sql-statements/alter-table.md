@@ -51,7 +51,7 @@ ALTER TABLE table_name EXECUTE procedure_name [ (arguments) ]
 
 ### EXECUTE 表过程
 
-`ALTER TABLE lake.demo_shop.sales EXECUTE optimize` 请求整理文件。参数和命名方式见[过程目录](../connectors/iceberg/README.md#表过程速查)。当前表过程均不接受 WHERE。例如 `ALTER TABLE lake.demo_shop.sales EXECUTE optimize WHERE id=1` 会被拒绝。去掉 WHERE 可能让其他分区也进入候选，未获准扩大范围时应停止。执行历史过期或删除孤立文件前检查其他引擎、并发写入与保留期。单独的 EXECUTE 使用预编译语句名。
+`ALTER TABLE lake.demo_shop.sales EXECUTE optimize` 请求整理文件。参数和命名方式见[过程目录](../connectors/iceberg/README.md#表过程速查)。普通表的 optimize 可以用 WHERE 选取完整分区或文件。例如以 id 做原值分区时，可以执行 `ALTER TABLE lake.demo_shop.sales EXECUTE optimize WHERE id=1`。仍需逐行判断时会拒绝执行。去掉 WHERE 可能让其他分区也进入候选，未获准扩大范围时应停止。执行历史过期或删除孤立文件前检查其他引擎、并发写入与保留期。单独的 EXECUTE 使用预编译语句名。
 
 ## 示例
 

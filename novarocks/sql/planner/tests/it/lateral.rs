@@ -18,6 +18,7 @@
 //! LATERAL queries become joins, and their left columns resolve by scope.
 
 use arrow::datatypes::{DataType, Field};
+use novarocks_expression_types::ExprKind;
 use novarocks_functions::testkit::bundle_metadata;
 use novarocks_physical_plan::{JoinKind, NodeKind, PartitionTopNType, SortMode};
 use novarocks_sql::analyze_error::{AnalyzeError, AnalyzeErrorKind};
@@ -144,7 +145,10 @@ fn only_a_lateral_query_after_the_relation_reads_it() {
 /// The joins of a plan and the key counts of its aggregates. Both stages of a
 /// split aggregate have the same keys.
 #[track_caller]
-fn aggregation(sql: &str) -> (Vec<(&'static str, JoinKind)>, Vec<usize>) {
+fn aggregation(
+    sql: &str,
+    expected_identities: usize,
+) -> (Vec<(&'static str, JoinKind)>, Vec<usize>) {
     let compiled = sql_source_with_declared_fields_in(
         installed![Aggregate, Numeric, Value, Conversion, Window],
         sql,
@@ -154,8 +158,18 @@ fn aggregation(sql: &str) -> (Vec<(&'static str, JoinKind)>, Vec<usize>) {
         ],
     );
     let (mut joins, mut keys) = (Vec::new(), Vec::new());
+    let mut identities = 0;
     for fragment in compiled.plan().fragments().values() {
         for node in fragment.nodes().values() {
+            identities += node
+                .expressions
+                .iter()
+                .flat_map(|unit| unit.definitions())
+                .filter(|definition| {
+                    matches!(&definition.kind, ExprKind::FunctionCall { function, .. }
+                        if function.function_id.as_str().starts_with("builtin.scalar/uuid/"))
+                })
+                .count();
             match &node.kind {
                 NodeKind::HashJoin { kind, .. } => joins.push(("hash", *kind)),
                 NodeKind::NestLoopJoin { kind, .. } => joins.push(("loop", *kind)),
@@ -164,42 +178,61 @@ fn aggregation(sql: &str) -> (Vec<(&'static str, JoinKind)>, Vec<usize>) {
             }
         }
     }
+    assert_eq!(identities, expected_identities, "{sql}");
     keys.dedup();
     (joins, keys)
 }
 
 #[test]
-fn a_lateral_aggregate_joins_once_and_groups_by_the_left_row() {
+fn a_lateral_aggregate_shares_the_right_group_only_for_equality_keys() {
     use JoinKind::{Inner, LeftOuter};
     let global = "(SELECT count(*) AS n FROM t r WHERE r.a = o.a) u";
     let grouped = "(SELECT r.b, count(*) AS n FROM t r WHERE r.a = o.a GROUP BY r.b) u";
-    for (sql, join, keys) in [
-        // The key of the left row, and the left columns that have a reader.
+    for (sql, join, keys, identities) in [
+        // An outer payload does not change the right grouping domain.
         (
             format!("SELECT u.n FROM t o, LATERAL {global}"),
             LeftOuter,
             1,
+            0,
         ),
         (
             format!("SELECT o.b, u.n FROM t o, LATERAL {global}"),
             LeftOuter,
+            1,
+            0,
+        ),
+        // The residual splits instances of one key. Carry the UUID and b.
+        (
+            "SELECT o.b, u.n FROM t o, LATERAL (SELECT count(*) AS n FROM t r
+                WHERE r.a = o.a AND r.b < o.b) u"
+                .to_owned(),
+            LeftOuter,
             2,
+            1,
         ),
         (
             format!("SELECT u.n FROM t o LEFT JOIN LATERAL {global} ON TRUE"),
             LeftOuter,
             1,
+            0,
         ),
-        (format!("SELECT u.n FROM t o, LATERAL {grouped}"), Inner, 2),
+        (
+            format!("SELECT u.n FROM t o, LATERAL {grouped}"),
+            Inner,
+            2,
+            0,
+        ),
         // Grouped before the join, by its own key and the correlated one.
         (
             format!("SELECT o.b, u.n FROM t o LEFT JOIN LATERAL {grouped} ON u.n > 1"),
             LeftOuter,
             2,
+            0,
         ),
     ] {
         assert_eq!(
-            aggregation(&sql),
+            aggregation(&sql, identities),
             (vec![("hash", join)], vec![keys]),
             "{sql}"
         );
@@ -261,5 +294,57 @@ fn a_lateral_limit_ranks_the_rows_of_one_left_row() {
         let on = if join == "LEFT" { " ON TRUE" } else { "" };
         let sql = format!("SELECT o.b, u.b FROM t o {join} JOIN LATERAL ({query} {limit}) u{on}");
         assert_eq!(partition_limits(&sql), plan, "{sql}");
+    }
+}
+
+#[test]
+fn a_lateral_aggregate_carries_opaque_left_columns_without_a_right_mask() {
+    use novarocks_physical_plan::ResultValueDomain;
+
+    let source = sql_source_with_declared_fields_in(
+        installed![
+            Aggregate, Numeric, Value, Conversion, Collection, Json, Digest, Text, Window
+        ],
+        "SELECT o.a, o.b, o.c, o.h, u.n FROM
+             (VALUES (1, ARRAY[JSON '1'], ROW(JSON '1'), map(ARRAY['k'], ARRAY[JSON '1']),
+                         CAST(X'00' AS HyperLogLog)),
+                     (2, NULL, NULL, NULL, NULL)) o(k,a,b,c,h)
+             CROSS JOIN LATERAL (SELECT count(*) AS n FROM t r WHERE r.x < o.k) u",
+        &[Field::new("x", DataType::Int32, true)],
+    );
+    let plan = source.plan();
+    let fields = &plan.result_port().unwrap().fields;
+    assert_eq!(fields.len(), 5);
+    assert!(matches!(fields[0].ty.data_type(), DataType::List(_)));
+    assert!(matches!(fields[1].ty.data_type(), DataType::Struct(_)));
+    assert!(matches!(fields[2].ty.data_type(), DataType::Map(_, _)));
+    assert_eq!(fields[3].domain, ResultValueDomain::HyperLogLog);
+    let mut carried = Vec::new();
+    for fragment in plan.fragments().values() {
+        for node in fragment.nodes().values() {
+            if let NodeKind::Aggregate {
+                calls, group_by, ..
+            } = &node.kind
+            {
+                for call in calls {
+                    if call.binding.phase.consumes_logical_arguments()
+                        && call.binding.function.function_id.as_str()
+                            == "builtin.aggregate/any_value/v1"
+                    {
+                        assert!(call.filter_root.is_none());
+                        assert_eq!(group_by.len(), 1);
+                        let argument = fragment
+                            .root_expression(node.id, call.arguments[0])
+                            .unwrap();
+                        carried.push(argument.ty.clone());
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(carried.len(), 4);
+    for field in &fields[..4] {
+        assert!(field.ty.nullable());
+        assert!(carried.contains(&field.ty));
     }
 }

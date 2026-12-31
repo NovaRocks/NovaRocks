@@ -93,13 +93,13 @@ fn left_mark_rejects_noncanonical_hash_condition_and_placement() {
             1 => *distribution = JoinDistribution::Partitioned,
             2 => *build_side = JoinSide::Left,
             3 => condition.keys_mut()[0].null_safe = true,
-            _ => *condition.scope_keys_mut().unwrap() = condition.keys().clone(),
+            _ => *condition.keys_mut() = Box::default(),
         }
         assert!(validate_fragment(&Fragment::from(parts), &FragmentCuts::default()).is_err());
     }
 }
 #[test]
-fn nested_loop_left_mark_requires_complete_predicate_and_singleton_inputs() {
+fn nested_loop_left_mark_requires_member_ports_and_singleton_inputs() {
     let fragment = mark_fragment(
         ValueType::new(DataType::Boolean, true),
         NodeId::new(3),
@@ -110,19 +110,20 @@ fn nested_loop_left_mark_requires_complete_predicate_and_singleton_inputs() {
     .unwrap();
     validate_fragment(&fragment, &FragmentCuts::default()).unwrap();
 
-    for change_predicate in [true, false] {
+    for change_port in [true, false] {
         let mut parts = fragment.clone().into_parts();
         let node = parts.nodes.get_mut(&NodeId::new(3)).unwrap();
         let NodeKind::NestLoopJoin {
-            predicate,
+            member,
             distribution,
             ..
         } = &mut node.kind
         else {
             unreachable!()
         };
-        if change_predicate {
-            *predicate = None;
+        if change_port {
+            let member = member.as_mut().unwrap();
+            std::mem::swap(&mut member.probe, &mut member.build);
         } else {
             *distribution = NestLoopJoinDistribution::BroadcastRight;
         }

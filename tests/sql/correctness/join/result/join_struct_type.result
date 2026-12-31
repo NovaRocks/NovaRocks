@@ -111,6 +111,13 @@ s3	s3
 ["3",{"3":"a33c"}]	["3",{"3":"a33c"}]
 NULL	NULL
 
+-- query 26
+-- types	row(c0 integer, c1 varchar)	row(c0 integer, c1 varchar)
+s0	s0
+[1,null]	[0,"ab"]
+[3,""]	[0,"ab"]
+[3,""]	[1,null]
+
 -- query 27
 -- types	row(c0 integer, c1 array(varchar))
 s2
@@ -121,10 +128,6 @@ s2
 NULL
 
 -- query 29
--- types	row(c0 integer, c1 row(c integer, b varchar))
-s5
-
--- query 32
 -- types	row(c0 integer, c1 row(c integer, b varchar))
 s5
 
@@ -175,3 +178,7 @@ pk	eq	ne	safe	nested_eq	nested_safe
 2	NULL	NULL	true	NULL	true
 3	true	false	true	NULL	true
 4	NULL	NULL	true	NULL	true
+
+-- query 39
+-- types	row(c0 integer, c1 row(c integer, b varchar))
+s5

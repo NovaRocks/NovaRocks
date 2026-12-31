@@ -262,7 +262,7 @@ impl AnalyzerContext<'_> {
             });
         }
         let mut select = plain_select(input, projection);
-        self.rewrite_subqueries(&mut select, &mut scope.clone())?;
+        self.rewrite_subqueries(&mut select, scope)?;
         let (relation, _) = self.derived_relation(resolved_query(select, columns), None)?;
         Ok(relation)
     }
@@ -495,42 +495,29 @@ impl AnalyzerContext<'_> {
         pattern: &PatternScope,
         scope: &AnalyzerScope,
     ) -> Result<Option<TypedExpr>, AnalyzeError> {
-        let subquery = match expr {
-            ast::Expr::Subquery(node) => &node.query,
-            ast::Expr::Exists(node) => match &node.subquery {
-                ast::Expr::Subquery(node) => &node.query,
-                _ => return Ok(None),
-            },
-            ast::Expr::Unary(node) if matches!(node.operator, ast::UnaryOperator::Not) => {
-                match node.expression.as_ref() {
-                    ast::Expr::Exists(node) => match &node.subquery {
-                        ast::Expr::Subquery(node) => &node.query,
-                        _ => return Ok(None),
-                    },
-                    _ => return Ok(None),
-                }
-            }
+        match expr {
+            ast::Expr::Subquery(_) | ast::Expr::Exists(_) => {}
+            ast::Expr::Unary(node)
+                if matches!(node.operator, ast::UnaryOperator::Not)
+                    && matches!(node.expression.as_ref(), ast::Expr::Exists(_)) => {}
             ast::Expr::Predicated(node) => match &node.predicate {
                 ast::Predicate::In(ast::InPredicate {
-                    value_list: ast::Expr::Subquery(list),
+                    value_list: ast::Expr::Subquery(_),
                     ..
-                }) => {
-                    self.check_subquery_operand(&node.value, pattern, scope)?;
-                    &list.query
+                }) => self.check_subquery_operand(&node.value, pattern, scope, "IN-PREDICATE")?,
+                ast::Predicate::QuantifiedComparison(_) => {
+                    self.check_subquery_operand(
+                        &node.value,
+                        pattern,
+                        scope,
+                        "Quantified comparison",
+                    )?;
                 }
                 _ => return Ok(None),
             },
             _ => return Ok(None),
-        };
-        let input = scope.outside_pattern();
-        let around = self.visible_to_relation(Some(&input));
-        let around = around.expect("the input is visible");
-        if self.is_correlated(subquery, &around)? {
-            return Err(AnalyzeError::unsupported_expression(
-                "Reference to a column from outer scope not allowed in this context",
-                subquery.span,
-            ));
         }
+        let input = scope.pattern_input();
         let value = self.analyze_expr(expr, &input)?;
         let name = SUBQUERY_NAME.to_owned();
         // The join that supplies the value decides whether it can be absent.
@@ -545,17 +532,18 @@ impl AnalyzerContext<'_> {
         )))
     }
 
-    /// The value before IN belongs to the row as well, so nothing in it can
+    /// The left operand belongs to the row as well, so nothing in it can
     /// depend on the match.
     fn check_subquery_operand(
         &self,
         value: &ast::Expr,
         pattern: &PatternScope,
         scope: &AnalyzerScope,
+        predicate: &str,
     ) -> Result<(), AnalyzeError> {
         let unsupported = |what: &str, span| {
             AnalyzeError::unsupported_expression(
-                format!("IN-PREDICATE with {what} is not yet supported"),
+                format!("{predicate} with {what} is not yet supported"),
                 span,
             )
         };

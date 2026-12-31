@@ -35,6 +35,8 @@ pub(crate) enum CommitOperation {
     Delete,
     OptimizeManifests,
     ExpireSnapshots,
+    RollbackToSnapshot,
+    DropExtendedStats,
     RefreshMaterializedView,
     AlterMaterializedViewProperties,
 }
@@ -53,12 +55,14 @@ impl CommitOperation {
             Self::Write
             | Self::Insert
             | Self::CreateTable
+            | Self::DropExtendedStats
             | Self::Optimize
             | Self::RefreshMaterializedView => CommitStyle::Transaction,
             Self::Truncate
             | Self::Delete
             | Self::OptimizeManifests
             | Self::ExpireSnapshots
+            | Self::RollbackToSnapshot
             | Self::AlterMaterializedViewProperties => CommitStyle::Update,
         }
     }

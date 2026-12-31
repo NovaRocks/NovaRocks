@@ -44,6 +44,7 @@ enum BuildDefinition {
         node: ProgramNodeId,
         build: novarocks_local_program::StaticLayout,
         match_bits: bool,
+        retain_payload: bool,
     },
 }
 impl CompiledJoinFrame {
@@ -75,6 +76,7 @@ impl CompiledJoinFrame {
             left_layout,
             right_layout,
             join_scope_layout,
+            join_conjunct,
             ..
         } = graph_node.kind()
         else {
@@ -86,6 +88,14 @@ impl CompiledJoinFrame {
         let definition = BuildDefinition::PayloadOnly {
             node,
             build: right_layout.clone(),
+            // Mark and null-aware anti only emit probe columns. Without a
+            // residual, retained members or the build count suffice.
+            retain_payload: join_conjunct.is_some()
+                || !matches!(
+                    join_type,
+                    novarocks_local_program::NestedLoopJoinType::LeftMark
+                        | novarocks_local_program::NestedLoopJoinType::NullAwareLeftAnti
+                ),
             match_bits: matches!(
                 join_type,
                 novarocks_local_program::NestedLoopJoinType::RightOuter
@@ -189,7 +199,7 @@ impl CompiledJoinFrame {
     pub(super) fn requires_payload(&self) -> bool {
         match &self.definition {
             BuildDefinition::Hash(plan) => plan.requirements.requires_row_payload(),
-            BuildDefinition::PayloadOnly { .. } => true,
+            BuildDefinition::PayloadOnly { retain_payload, .. } => *retain_payload,
         }
     }
     pub(super) fn hash_plan(&self) -> ExecutionResult<&CompiledHashJoinPlan> {
@@ -233,7 +243,30 @@ impl CompiledJoinFrame {
     }
     pub(super) fn domains(&self, work: &BulkWork<'_>) -> ExecutionResult<ProjectionDomains> {
         if self.payload_only() {
-            return Ok(ProjectionDomains::PayloadOnly);
+            let member = match self.program.graph().nodes()[self.node().index()].kind() {
+                ProgramNodeKind::NestedLoopJoin {
+                    member: Some(member),
+                    ..
+                } => {
+                    let ty = root_value_type(&self.program, member.build)?;
+                    let equality =
+                        if ty.logical_type() == novarocks_scalar_types::ValueLogicalType::Variant {
+                            KeyEquality::Variant(NullPolicy::Unmatchable)
+                        } else {
+                            KeyEquality::SqlGrouping(NullPolicy::Unmatchable)
+                        };
+                    Some(KeySpec::for_membership(
+                        &[ty],
+                        &[equality],
+                        0,
+                        member.member_relation,
+                        work.owner,
+                        &|| work.control.checkpoint(0).map_err(ExecutionFailure::from),
+                    )?)
+                }
+                _ => None,
+            };
+            return Ok(ProjectionDomains::NestedLoop { member });
         }
         let plan = self.hash_plan()?;
         let ProgramNodeKind::Join { condition, .. } =
@@ -264,7 +297,10 @@ impl CompiledJoinFrame {
             })?;
             BulkDomain::new(&spec, work.owner, work.control)
         };
-        if !condition.is_null_aware() {
+        let novarocks_local_program::ProgramJoinCondition::NullAwareEqual {
+            member_relation, ..
+        } = condition
+        else {
             let purpose = match plan.requirements.lookup {
                 LookupRequirement::Membership => IndexPurpose::PresenceOnly,
                 LookupRequirement::RowMatches => IndexPurpose::KeyIds,
@@ -282,7 +318,7 @@ impl CompiledJoinFrame {
                 keys: domain(&plan.build_key_bindings, &modes)?,
                 purpose,
             });
-        }
+        };
         let scope = condition.scope_keys();
         let values = condition.keys();
         let width = scope
@@ -304,11 +340,22 @@ impl CompiledJoinFrame {
             types.push(ty.clone());
             modes.push(mode(key));
         }
+        let spec = KeySpec::for_membership(
+            &types,
+            &modes,
+            scope.len(),
+            *member_relation,
+            work.owner,
+            &|| work.control.checkpoint(0).map_err(ExecutionFailure::from),
+        )?;
+        let pair_check =
+            condition.residual_predicate().is_some() || spec.confirm_member().is_some();
+        let full = BulkDomain::new(&spec, work.owner, work.control)?;
         let value_mode = NaaValueMode::from_signed_values(
             &plan.probe_key_bindings,
             &plan.build_key_bindings,
             &plan.eq_null_safe,
-            condition.residual_predicate().is_some(),
+            pair_check,
             work.control,
         )?;
         if let NaaValueMode::SingleNullable { value } = value_mode {
@@ -331,14 +378,13 @@ impl CompiledJoinFrame {
             }
             Some(domain(&group_types, &group_modes)?)
         };
-        let full = domain(&types, &modes)?;
         Ok(ProjectionDomains::Naa {
             value_mode,
             group,
             full,
             group_full_components: columns,
             value_components: scope.len()..width,
-            full_purpose: if condition.residual_predicate().is_some() {
+            full_purpose: if pair_check {
                 IndexPurpose::KeyIds
             } else {
                 IndexPurpose::PresenceOnly

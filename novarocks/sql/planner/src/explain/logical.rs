@@ -24,7 +24,6 @@ use arrow::datatypes::DataType;
 use super::completed::{ExplainRenderBudget, ExplainRenderOutput, RenderDiagnostic};
 use super::{ExplainLevel, PlanNodeExplainStage};
 use crate::analysis::{ExprKind, JoinKind, LiteralValue, ProjectItem, SortItem, TypedExpr};
-use crate::common::ApplyKind;
 use crate::common::negation::{
     NegatedOperand, typed_operand, typed_operand_has_lower_precedence, write_negation,
 };
@@ -189,7 +188,10 @@ fn visit(
         }
         LogicalPlanKind::Join(node) => {
             let kind = match node.join_type {
-                JoinKind::LeftMark { .. } => "NULL AWARE LEFT MARK JOIN",
+                JoinKind::LeftMark { nullable: true, .. } => "NULL AWARE LEFT MARK JOIN",
+                JoinKind::LeftMark {
+                    nullable: false, ..
+                } => "LEFT MARK JOIN",
                 JoinKind::Inner => "INNER JOIN",
                 JoinKind::LeftOuter => "LEFT OUTER JOIN",
                 JoinKind::RightOuter => "RIGHT OUTER JOIN",
@@ -267,21 +269,6 @@ fn visit(
         LogicalPlanKind::CTEConsume(node) => {
             line!("{pad}CTE_CONSUME(cte_id={})", node.cte_id);
             0
-        }
-        LogicalPlanKind::Apply(node) => {
-            let kind = match node.kind {
-                ApplyKind::Scalar => "SCALAR",
-                ApplyKind::Exists { negated: false } => "EXISTS",
-                ApplyKind::Exists { negated: true } => "NOT EXISTS",
-                ApplyKind::In { negated: false } => "IN",
-                ApplyKind::In { negated: true } => "NOT IN",
-            };
-            line!(
-                "{pad}APPLY ({kind}, correlated={}, use_semi_anti={})",
-                !node.correlation_column_ids.is_empty(),
-                node.use_semi_anti
-            );
-            2
         }
         LogicalPlanKind::PersistentGroupingHash(hash) => {
             line!(

@@ -17,7 +17,7 @@ specific language governing permissions and limitations
 under the License.
 -->
 
-# 误删后，在新表核对旧版本
+# 误删后，核对旧版本并恢复数据
 
 [Iceberg](README.md) · [历史查询](time-travel.md) · [分支和标签](branches-and-tags.md) · [提交状态未明](lake-publication.md#不确定提交)
 
@@ -93,7 +93,36 @@ SELECT name, type, snapshot_id FROM lake.demo_archive."sales$refs" ORDER BY name
 
 - **只查历史**不会移动引用。**复制**只保存所选的行和显式创建的定义。权限、列注释、旧快照和行标识等需分别确认。复制也不能把已升级的原表[恢复成旧格式](format-versions.md#版本升级)。
 - **切换**前核对恢复点以后合法的新增和更正，按业务顺序补齐并再次对账。使用实际读写身份验证新对象权限、视图依赖、写入和增量消费基线。旧表的消费位点不可直接套用。另行安排应用切换，保留旧表和回切条件，参见[迁移核对](../../migration/cutover.md)。
-- **原表回滚**没有对应的通用命令。当前也不能把 main 快进到此分支。不要用清空再插入、替换标签或删原表重建模拟原子回滚。
+- **原表回滚**会影响所有从 main 读取的用户。上面的演练只有 repair_test 被误删，main 上的数据正确，无需移动 main。
+
+## 在原表切换快照
+
+仅当希望整张表回到某个版本，且已核对其后所有合法变更时，才在可写 REST 基表上执行。先停止相关写入和清理，记下原 main、标签、保留参数及表 UUID。确认当前列与历史文件的字段 ID、类型、缺省值及名称映射兼容。先用业务身份核对历史行，再选择一次切换。操作不会恢复已过期的快照或丢失的数据文件。
+
+例如，表 orders 的旧根 A 有一行 `(id, amount) = (7, 120)`。替表生成了另一个根 B，当前定义为 `id, remark`，新列 remark 可空且没有默认值。下例把 A 的编号写成 302，操作前请换成实际编号。
+
+```sql
+SHOW CREATE TABLE lake.sales.orders;
+SELECT name, snapshot_id, min_snapshots_to_keep, max_snapshot_age_in_ms
+FROM lake.sales."orders$refs";
+SELECT snapshot_id, parent_id FROM lake.sales."orders$snapshots";
+SELECT id, amount FROM lake.sales.orders FOR VERSION AS OF 302;
+```
+
+两种[回滚入口](procedures.md#rollback_to_snapshot)任选其一。下面用表过程切回 A。
+
+```sql
+ALTER TABLE lake.sales.orders EXECUTE rollback_to_snapshot(snapshot_id => 302);
+SELECT id, remark FROM lake.sales.orders;
+SELECT id, amount FROM lake.sales.orders FOR VERSION AS OF 302;
+SELECT made_current_at, snapshot_id, is_current_ancestor
+FROM lake.sales."orders$history" ORDER BY made_current_at;
+SELECT * FROM lake.sales."orders$refs";
+```
+
+普通读使用当前定义，得到 `(7, NULL)`。历史读仍得到 `(7, 120)`。历史记录依次为 A、B、A，B 不在当前祖先链上，保留期间仍可按编号读取。再次指定 A 不增加切换记录。随后写入沿用当前定义，下一次追加以 A 为父快照。重新核对下游增量消费位置和物化视图依赖。
+
+同时改变 main 的保留参数而不改变快照号时，后提交的一方可能覆盖另一方的设置。请错开这两项操作，并在完成后重查 `$refs`。若提交失答，先查表 UUID、历史、引用及元数据日志。仅看当前指向 A 无法确认是谁提交的，切勿直接重放。
 
 ## 历史不足时停在哪里
 

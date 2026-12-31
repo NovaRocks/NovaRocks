@@ -31,8 +31,11 @@ use novarocks_sql_testkit::try_sql_source_with_declared_fields_in;
 use crate::fixtures::expression_sources;
 
 fn compile(sql: &str) -> Result<SqlAuthoredPhysicalPlan, SqlCompileProgressError> {
-    static INSTALLATION: LazyLock<Arc<PureEngineFunctionCatalog>> =
-        LazyLock::new(|| installed![Numeric, Value, Aggregate, Window, Collection, Conversion]);
+    static INSTALLATION: LazyLock<Arc<PureEngineFunctionCatalog>> = LazyLock::new(|| {
+        installed![
+            Numeric, Value, Aggregate, Window, Collection, Conversion, System
+        ]
+    });
     try_sql_source_with_declared_fields_in(
         Arc::clone(&INSTALLATION),
         sql,
@@ -261,19 +264,14 @@ fn select_distinct_sorts_only_by_its_items() {
 }
 
 #[test]
-fn a_subquery_sorts_only_when_it_repeats_a_select_item() {
+fn a_subquery_can_order_by_a_repeated_or_hidden_expression() {
     let item = "SELECT (SELECT max(s.v) FROM t s WHERE s.k = t.k) AS m FROM t ORDER BY ";
     plan(&format!("{item}(SELECT max(s.v) FROM t s WHERE s.k = t.k)"));
     for key in [
         "(SELECT max(u.v) FROM t u WHERE u.k = t.k)",
         "(SELECT min(s.v) FROM t s WHERE s.k = t.k)",
     ] {
-        let error = rejection(&format!("{item}{key}"));
-        assert_eq!(
-            error.kind(),
-            AnalyzeErrorKind::UnsupportedQueryShape,
-            "{key}: {error}"
-        );
+        plan(&format!("{item}{key}"));
     }
 }
 

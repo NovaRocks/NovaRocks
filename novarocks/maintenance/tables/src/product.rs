@@ -35,12 +35,7 @@ use crate::{
     MaintenanceTarget,
 };
 
-/// A connector-neutral rewrite intent.  SQL lowering remains outside this crate;
-/// this value is the product's execution decision after lowering.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum RewriteIntent {
-    Optimize { file_size_threshold_bytes: u64 },
-}
+pub use novarocks_connector_api::connector::ConnectorRewriteSelection as RewriteIntent;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RewritePlanFacts {
@@ -458,6 +453,8 @@ impl ActionTarget for MaintenanceActionRequest {
     fn target(&self) -> &MaintenanceTarget {
         match self {
             Self::RewriteManifests { target, .. }
+            | Self::RollbackToSnapshot { target, .. }
+            | Self::DropExtendedStats { target }
             | Self::ExpireSnapshots { target, .. }
             | Self::RemoveOrphanFiles { target, .. } => target,
         }
@@ -673,6 +670,7 @@ mod tests {
                 &target(),
                 RewriteIntent::Optimize {
                     file_size_threshold_bytes: 1,
+                    options: Default::default(),
                 },
             )
             .await
@@ -695,6 +693,7 @@ mod tests {
                 &target(),
                 RewriteIntent::Optimize {
                     file_size_threshold_bytes: 1,
+                    options: Default::default(),
                 },
             )
             .await
@@ -1132,6 +1131,7 @@ mod tests {
                     &target(),
                     RewriteIntent::Optimize {
                         file_size_threshold_bytes: 1,
+                        options: Default::default(),
                     },
                 )
                 .await;

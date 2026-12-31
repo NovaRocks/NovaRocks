@@ -17,7 +17,7 @@
 
 -- Test Objective: a correlated scalar-aggregate subquery in a WHERE comparison
 -- is rewritten to an analytic WINDOW over the outer relation (StarRocks WinMagic),
--- not a re-scan + LEFT OUTER JOIN. apply mode only.
+-- not a re-scan + LEFT OUTER JOIN.
 -- query 1
 DROP TABLE IF EXISTS ${case_db}.wm_line;
 -- query 2
@@ -38,9 +38,8 @@ ANALYZE ${case_db}.wm_part;
 
 -- query 10
 
--- Apply mode rewrites the scalar aggregate subquery to a window function.
+-- The keyed scalar aggregate rewrites to a window function.
 -- @explain_contains=WINDOW [
--- @explain_not_contains=APPLY
 SELECT sum(l_ext)
 FROM ${case_db}.wm_line, ${case_db}.wm_part
 WHERE p_partkey = l_partkey
@@ -48,7 +47,7 @@ WHERE p_partkey = l_partkey
   AND l_quantity < (SELECT 2 * avg(l_quantity) FROM ${case_db}.wm_line WHERE l_partkey = p_partkey);
 -- query 11
 
--- Correctness: apply-mode result rows (golden captures them; they must equal legacy).
+-- Check the sum across the eligible rows.
 SELECT sum(l_ext)
 FROM ${case_db}.wm_line, ${case_db}.wm_part
 WHERE p_partkey = l_partkey

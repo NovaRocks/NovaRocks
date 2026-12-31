@@ -1394,7 +1394,7 @@ impl TreeContext<'_> {
                     format_args!(
                         "HASH JOIN ({}, {}, eq: [{}])",
                         join_distribution_text(*distribution),
-                        join_kind_text(*kind),
+                        join_kind_text(*kind, condition.is_null_aware()),
                         equalities
                     ),
                 )?;
@@ -1403,6 +1403,13 @@ impl TreeContext<'_> {
                         "{pad}  other: {}",
                         self.expr(fragment, node.id, *residual)
                     ))?;
+                }
+                if let novarocks_physical_plan::HashJoinCondition::NullAwareEqual {
+                    member_relation,
+                    ..
+                } = condition
+                {
+                    out.push(format_args!("{pad}  membership: {member_relation:?}"))?;
                 }
                 if let Some(scope) = condition.scope_keys() {
                     let equalities = joined(scope, ", ", |key, f| {
@@ -1418,12 +1425,26 @@ impl TreeContext<'_> {
                 }
             }
             NodeKind::NestLoopJoin {
-                kind, predicate, ..
+                kind,
+                member,
+                predicate,
+                ..
             } => {
                 line(
                     out,
-                    format_args!("NEST LOOP JOIN ({})", join_kind_text(*kind)),
+                    format_args!(
+                        "NEST LOOP JOIN ({})",
+                        join_kind_text(*kind, member.is_some())
+                    ),
                 )?;
+                if let Some(member) = member {
+                    out.push(format_args!(
+                        "{pad}  membership: {:?}({}, {})",
+                        member.member_relation,
+                        self.expr(fragment, node.id, member.probe),
+                        self.expr(fragment, node.id, member.build)
+                    ))?;
+                }
                 if let Some(predicate) = predicate {
                     out.push(format_args!(
                         "{pad}  on: {}",
@@ -1851,7 +1872,7 @@ fn activation_text(
     })
 }
 
-fn join_kind_text(kind: novarocks_physical_plan::JoinKind) -> &'static str {
+fn join_kind_text(kind: novarocks_physical_plan::JoinKind, membership: bool) -> &'static str {
     use novarocks_physical_plan::JoinKind;
     match kind {
         JoinKind::Inner => "INNER",
@@ -1862,7 +1883,8 @@ fn join_kind_text(kind: novarocks_physical_plan::JoinKind) -> &'static str {
         JoinKind::RightSemi => "RIGHT SEMI",
         JoinKind::LeftAnti => "LEFT ANTI",
         JoinKind::RightAnti => "RIGHT ANTI",
-        JoinKind::LeftMark => "NULL AWARE LEFT MARK",
+        JoinKind::LeftMark if membership => "NULL AWARE LEFT MARK",
+        JoinKind::LeftMark => "LEFT MARK",
         JoinKind::NullAwareLeftAnti => "NULL AWARE LEFT ANTI",
         JoinKind::Cross => "CROSS",
     }

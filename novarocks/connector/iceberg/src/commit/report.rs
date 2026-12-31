@@ -313,6 +313,7 @@ mod tests {
             referenced_data_file: None,
             equality_ids: None,
             first_row_id: None,
+            sort_order_id: None,
             content_offset: None,
             content_size_in_bytes: None,
             cardinality: None,
@@ -386,6 +387,7 @@ mod tests {
             referenced_data_file: Some("file:///warehouse/t/data-1.parquet".to_string()),
             equality_ids: None,
             first_row_id: None,
+            sort_order_id: None,
             content_offset: Some(4),
             content_size_in_bytes: Some(12),
             cardinality: Some(i64::MAX as u64 + 1),
@@ -458,6 +460,7 @@ pub(crate) fn written_file_from_report(
         referenced_data_file: file.referenced_data_file,
         equality_ids: file.equality_ids,
         first_row_id,
+        sort_order_id: None,
         content_offset,
         content_size_in_bytes,
         cardinality: file

@@ -80,7 +80,7 @@ fn pages(
     source: &Chunk,
     work: &crate::exec::hash_table::key_index::BulkWork<'_>,
 ) -> Arc<BuildRows> {
-    let domains = ProjectionDomains::PayloadOnly;
+    let domains = ProjectionDomains::NestedLoop { member: None };
     let mut receipts = Vec::new();
     for slot in 0..2 {
         let mut writer = InputRunWriter::new(
@@ -97,7 +97,7 @@ fn pages(
                     source.chunk_schema_ref(),
                 )
                 .unwrap();
-                writer.push_payload(&page, work).unwrap();
+                writer.push_payload(&page, None, work).unwrap();
             }
         }
         receipts.push(writer.seal(work).unwrap());
@@ -407,7 +407,7 @@ fn paged_gather_uses_dictionary_values_across_different_codes_and_underlying_nul
         )
         .unwrap(),
     );
-    let domains = ProjectionDomains::PayloadOnly;
+    let domains = ProjectionDomains::NestedLoop { member: None };
     let mut receipts = Vec::new();
     for slot in 0..2 {
         let mut writer = InputRunWriter::new(
@@ -429,7 +429,7 @@ fn paged_gather_uses_dictionary_values_across_different_codes_and_underlying_nul
                 )
                 .unwrap();
                 assert_eq!(source.columns()[0].data_type(), &DataType::Utf8);
-                writer.push_payload(&source, &work).unwrap();
+                writer.push_payload(&source, None, &work).unwrap();
             }
         }
         receipts.push(writer.seal(&work).unwrap());
@@ -864,7 +864,7 @@ fn projected_pairs_resolve_only_selected_build_pages_and_size_each_occurrence() 
         soft_target_new_column_bytes: 32,
     };
     let expected_probe = Int64Array::from(vec![Some(10), Some(20), Some(30), None, Some(10)]);
-    let domains = ProjectionDomains::PayloadOnly;
+    let domains = ProjectionDomains::NestedLoop { member: None };
     let mut writer = InputRunWriter::new(
         &domains,
         B3RunId::from_input_slot(0, 1).unwrap(),

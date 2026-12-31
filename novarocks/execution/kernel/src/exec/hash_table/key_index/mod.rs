@@ -122,6 +122,7 @@ use crate::{
     exec::pipeline::operator::{ConstructionFailure, InputConstructionOwner},
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
+use novarocks_functions::allocation_failure::{AllocationOperationOwner, with_allocation_receipt};
 use novarocks_value_arrays::{ValueError, ValueFailure, ValueViolation};
 use std::alloc::Layout;
 
@@ -134,6 +135,28 @@ fn original<E: Into<ExecutionFailure>>(failure: ValueFailure<E>) -> ExecutionFai
         ValueFailure::Caller(error) => error.into(),
     }
 }
+fn with_key_work<T>(
+    input: &PreparedKeyBatch<'_>,
+    run: impl FnOnce() -> Result<T, ValueFailure<ExecutionFailure>>,
+) -> ExecutionResult<T> {
+    let (result, refusal) = with_allocation_receipt(
+        AllocationOperationOwner::of(input.allocator.0.as_ref()),
+        run,
+    );
+    result.map_err(|error| match error {
+        ValueFailure::Value(novarocks_value_arrays::ValueError::Allocator { source, .. }) => {
+            refusal
+                .unwrap_or_else(|| {
+                    input
+                        .allocator
+                        .allocation_error("reserve key comparison scratch", source)
+                })
+                .into()
+        }
+        other => original(other),
+    })
+}
+
 fn request<T>(owner: &dyn InputConstructionOwner, count: usize) -> ExecutionResult<()> {
     if count != 0 {
         owner.request(Layout::array::<T>(count).map_err(|_| {

@@ -63,6 +63,8 @@ pub enum StatementKind {
     Call,
     Optimize,
     RewriteManifests,
+    RollbackToSnapshot,
+    DropExtendedStats,
     ExpireSnapshots,
     RemoveOrphanFiles,
     CreateMaterializedView,
@@ -156,6 +158,8 @@ impl StatementKind {
             | Self::Call
             | Self::Optimize
             | Self::RewriteManifests
+            | Self::RollbackToSnapshot
+            | Self::DropExtendedStats
             | Self::ExpireSnapshots
             | Self::RemoveOrphanFiles
             | Self::CreateMaterializedView

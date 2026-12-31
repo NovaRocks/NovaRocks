@@ -92,12 +92,10 @@ SET SESSION task_concurrency = 1;
 
 -- multi-column NOT IN with large generated dataset (int pair)
 -- query 13
--- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 select count(*) from (SELECT * from (SELECT if (generate_series <= 1000, null, generate_series) x0 FROM TABLE(sequence(1, 8192)) AS generate_series(generate_series)) t where (x0, x0 + 1) not in ( select l3.l_orderkey, l3.l_orderkey + 1 from ${case_db}.lineitem l3 ) order by 1) t;
 
 -- multi-column NOT IN with large generated dataset (int + string pair)
 -- query 14
--- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 select count(*) from (SELECT * from (SELECT if (generate_series <= 1000, null, generate_series) x0 FROM TABLE(sequence(1, 8192)) AS generate_series(generate_series)) t where (x0, concat('l', CAST(x0 AS VARCHAR))) not in ( select l3.l_orderkey, concat('l', CAST(l_orderkey AS VARCHAR)) from ${case_db}.lineitem l3 ) order by 1) t;
 
 -- query 15

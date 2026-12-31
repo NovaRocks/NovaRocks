@@ -37,19 +37,6 @@ pub(crate) fn comparison_op(operator: OperatorFunction) -> BinOp {
     }
 }
 
-/// Subquery membership keys use grouping equality for floating-point
-/// values while retaining SQL NULL propagation.
-pub(crate) fn subquery_equality(left: &DataType, right: &DataType) -> OperatorFunction {
-    if [left, right]
-        .into_iter()
-        .any(|ty| matches!(ty, DataType::Float32 | DataType::Float64))
-    {
-        OperatorFunction::SubqueryFloatEqual
-    } else {
-        OperatorFunction::Equal
-    }
-}
-
 pub(crate) fn contains_internal_wide_type(value: &ValueTypeRef) -> bool {
     match value.kind() {
         ValueKind::Nominal(ValueLogicalType::LargeInt) => true,
@@ -68,17 +55,6 @@ pub(crate) fn contains_internal_wide_type(value: &ValueTypeRef) -> bool {
             .any(|field| contains_internal_wide_type(field.field.value_type())),
         _ => false,
     }
-}
-
-/// Composite predicates retain their exact element comparison recipe.
-pub(crate) fn uses_structural_comparison(value: &ValueTypeRef) -> bool {
-    matches!(
-        value.kind(),
-        ValueKind::List(_)
-            | ValueKind::FixedSizeList { .. }
-            | ValueKind::Struct(_)
-            | ValueKind::Map { .. }
-    )
 }
 
 pub(crate) fn typed_call(binding: SqlFunctionBinding, operands: Vec<TypedExpr>) -> TypedExpr {

@@ -256,11 +256,6 @@ fn aligned_shuffle_keys(
     (aligned_left, aligned_right)
 }
 
-fn hash_join_only_broadcast(join_type: crate::common::JoinKind) -> bool {
-    use crate::common::JoinKind::*;
-    matches!(join_type, NullAwareLeftAnti | LeftMark { .. })
-}
-
 impl DeriveRequired for PhysicalHashJoinOp {
     fn derive_required(
         &self,
@@ -315,7 +310,7 @@ impl PhysicalHashJoinOp {
         if let DistributionSpec::HashPartitioned { cols, .. } = &distribution
             && self
                 .condition
-                .keys()
+                .partition_keys()
                 .iter()
                 .flat_map(|key| key.facts.private_columns())
                 .any(|id| cols.contains(&id))
@@ -380,7 +375,7 @@ impl PhysicalHashJoinOp {
         let algorithm = source.algorithm();
         let probe = self.build_side.probe_ordinal();
         let build = self.build_side.input_ordinal();
-        let keys = self.condition.keys();
+        let keys = self.condition.partition_keys();
         for col in cols {
             if visible.contains(col) {
                 continue;
@@ -436,9 +431,9 @@ impl PhysicalHashJoinOp {
         parent_required: &PhysicalPropertySet,
     ) -> ChildRequirementAlternative {
         let (left_keys, right_keys) =
-            aligned_shuffle_keys(scalars, self.condition.keys(), parent_required);
+            aligned_shuffle_keys(scalars, self.condition.partition_keys(), parent_required);
         debug_assert!(!left_keys.is_empty() && !right_keys.is_empty());
-        let source = shuffle_source(scalars, self.condition.keys());
+        let source = shuffle_source(scalars, self.condition.partition_keys());
         ChildRequirementAlternative {
             kind: PropertyAlternativeKind::ShuffleJoin,
             child_props: vec![
@@ -483,7 +478,7 @@ impl PhysicalHashJoinOp {
             ])];
         }
 
-        if matches!(self.join_type, crate::common::JoinKind::LeftMark { .. }) {
+        if self.condition.is_null_aware() && self.condition.partition_keys().is_empty() {
             return match self.distribution {
                 JoinDistribution::Unknown => vec![
                     Self::singleton_required_alternative(),
@@ -494,7 +489,8 @@ impl PhysicalHashJoinOp {
                 JoinDistribution::Shuffle | JoinDistribution::Colocate => Vec::new(),
             };
         }
-        let hash_partitionable = shuffle_join_keys_are_supported(scalars, self.condition.keys());
+        let hash_partitionable =
+            shuffle_join_keys_are_supported(scalars, self.condition.partition_keys());
         let partitioned_or_singleton = || {
             if hash_partitionable {
                 self.shuffle_required_alternative(scalars, parent_required)
@@ -509,9 +505,8 @@ impl PhysicalHashJoinOp {
                     alternatives.push(self.broadcast_required_alternative());
                 }
                 // Every comparison needs a partitionable position on both inputs.
-                if !hash_join_only_broadcast(self.join_type)
-                    && self.join_type != crate::common::JoinKind::Cross
-                    && !self.condition.keys().is_empty()
+                if self.join_type != crate::common::JoinKind::Cross
+                    && !self.condition.partition_keys().is_empty()
                 {
                     alternatives.push(partitioned_or_singleton());
                 }

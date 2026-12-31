@@ -34,7 +34,6 @@ struct Form {
     index: usize,
     build: GroupId,
     decision: BroadcastDecision,
-    kind: JoinKind,
     eligible: bool,
     missing_base: bool,
     requirements: Vec<ChildRequirementAlternative>,
@@ -46,19 +45,13 @@ impl Form {
     }
 }
 
-// The distribution policy can force a single path. Mark joins retain the
-// singleton/broadcast choice under the partitioned policy as well. Any kind
-// with a copyable side has a direction that can broadcast.
+// Any join with a copyable side has a direction that can broadcast.
 pub(in crate::optimizer) fn may_choose_distribution(
     kind: JoinKind,
     policy: JoinDistributionType,
 ) -> bool {
-    !matches!(
-        kind,
-        JoinKind::FullOuter | JoinKind::Cross | JoinKind::NullAwareLeftAnti
-    ) && (policy == JoinDistributionType::Automatic
-        || (policy == JoinDistributionType::Partitioned
-            && matches!(kind, JoinKind::LeftMark { .. })))
+    !matches!(kind, JoinKind::FullOuter | JoinKind::Cross)
+        && policy == JoinDistributionType::Automatic
 }
 
 // Only one side of these kinds can be copied, so a forced broadcast leaves
@@ -174,7 +167,7 @@ pub(super) fn candidates(
         if requirements.is_empty() {
             continue;
         }
-        let keys = join.condition.keys();
+        let keys = join.condition.partition_keys();
         let inputs = [
             original_input(
                 memo,
@@ -197,9 +190,7 @@ pub(super) fn candidates(
             &ctx.stats_input,
             ctx.control,
         )?;
-        let basis = if join.join_type == JoinKind::NullAwareLeftAnti {
-            BroadcastBasis::Required
-        } else if options.join_distribution_type == JoinDistributionType::Broadcast {
+        let basis = if options.join_distribution_type == JoinDistributionType::Broadcast {
             BroadcastBasis::Forced
         } else {
             BroadcastBasis::Eligible
@@ -218,7 +209,6 @@ pub(super) fn candidates(
         pairs.entry(pair).or_default().push(Form {
             index,
             decision,
-            kind: join.join_type,
             build,
             eligible,
             missing_base,
@@ -254,19 +244,12 @@ fn retain_candidates(forms: &mut Vec<Form>, policy: JoinDistributionType) {
     let force = match policy {
         JoinDistributionType::Broadcast if broadcast => Some(BroadcastJoin),
         JoinDistributionType::Partitioned if partitioned => Some(ShuffleJoin),
-        JoinDistributionType::Partitioned
-            if forms.iter().any(|f| {
-                !matches!(f.kind, JoinKind::LeftMark { .. }) && f.provides(SingletonJoin)
-            }) =>
-        {
+        JoinDistributionType::Partitioned if forms.iter().any(|f| f.provides(SingletonJoin)) => {
             Some(SingletonJoin)
         }
         _ => None,
     };
     for form in forms.iter_mut() {
-        if form.kind == JoinKind::NullAwareLeftAnti {
-            continue;
-        }
         let eligible = form.eligible;
         form.requirements.retain(|r| match &force {
             Some(target) => r.kind == *target || (*target == ShuffleJoin && r.kind == Default),
@@ -294,9 +277,7 @@ fn retain_candidates(forms: &mut Vec<Form>, policy: JoinDistributionType) {
             .any(|f| f.eligible && f.provides(BroadcastJoin))
     {
         for form in forms {
-            if form.kind != JoinKind::NullAwareLeftAnti {
-                form.requirements.retain(|r| r.kind == BroadcastJoin);
-            }
+            form.requirements.retain(|r| r.kind == BroadcastJoin);
         }
     }
 }

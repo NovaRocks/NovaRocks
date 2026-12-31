@@ -130,8 +130,7 @@ fn sample_splits(relation: &mut Relation, ratio: f64) -> bool {
                 && !select.has_aggregation
                 && !select.distinct
                 && select.repeat.is_none()
-                && select.apply_specs.is_empty()
-                && select.predicate_apply_specs.is_empty()
+                && select.subqueries.is_empty()
                 && !select
                     .projection
                     .iter()

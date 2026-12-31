@@ -63,6 +63,8 @@ pub const TABLE_PROCEDURE_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TableProcedureKind {
+    RollbackToSnapshot,
+    DropExtendedStats,
     Optimize,
     OptimizeManifests,
     ExpireSnapshots,
@@ -197,16 +199,34 @@ const OPTIMIZE_THRESHOLD: TableProcedureArgument = with_default(
     Value(Type::Varchar),
     DefaultValue::DataSizeBytes(100 * 1024 * 1024),
 );
+pub(super) const MV_OPTIMIZE: TableProcedure = procedure(
+    TableProcedureKind::Optimize,
+    "OPTIMIZE",
+    &[
+        OPTIMIZE_THRESHOLD,
+        unsupported(
+            argument("sorted_by", Value(Type::ArrayVarchar)),
+            "it requires support for writing files in the specified sort order",
+        ),
+    ],
+);
 const ICEBERG: &[TableProcedure] = &[
+    procedure(
+        TableProcedureKind::RollbackToSnapshot,
+        "ROLLBACK_TO_SNAPSHOT",
+        &[argument("snapshot_id", Value(Type::Bigint))],
+    ),
+    procedure(
+        TableProcedureKind::DropExtendedStats,
+        "DROP_EXTENDED_STATS",
+        &[],
+    ),
     procedure(
         TableProcedureKind::Optimize,
         "OPTIMIZE",
         &[
             OPTIMIZE_THRESHOLD,
-            unsupported(
-                argument("sorted_by", Value(Type::ArrayVarchar)),
-                "it requires support for writing files in the specified sort order",
-            ),
+            argument("sorted_by", Value(Type::ArrayVarchar)),
         ],
     ),
     procedure(
@@ -335,6 +355,20 @@ pub fn declared_table_procedure_kind(name: &Ident) -> Option<TableProcedureKind>
 
 fn lookup_iceberg_procedure(canonical: &str) -> Option<&'static TableProcedure> {
     ICEBERG.iter().find(|procedure| procedure.name == canonical)
+}
+
+pub(crate) fn require_rollback_procedure(
+    connector: &ConnectorName,
+) -> Result<(), QueryServiceError> {
+    if connector.as_str() == "iceberg" {
+        return Ok(());
+    }
+    Err(error(
+        NOT_FOUND,
+        None,
+        "Procedure not registered: system.rollback_to_snapshot".to_owned(),
+        None,
+    ))
 }
 
 fn resolve_table_procedure_name(
@@ -562,6 +596,8 @@ fn bind_slots<'a, A: Copy>(
                         source.zip(argument.span),
                         match procedure.kind {
                             TableProcedureKind::OptimizeManifests
+                            | TableProcedureKind::RollbackToSnapshot
+                            | TableProcedureKind::DropExtendedStats
                             | TableProcedureKind::ExpireSnapshots
                             | TableProcedureKind::RemoveOrphanFiles => format!(
                                 "Catalog '{catalog}' table procedure '{}' property '{folded}' does not exist",

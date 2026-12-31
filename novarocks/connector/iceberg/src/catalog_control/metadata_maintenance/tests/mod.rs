@@ -19,3 +19,4 @@
 include!("shared.rs");
 include!("manifest_rewrite.rs");
 include!("expiry.rs");
+include!("recovery.rs");

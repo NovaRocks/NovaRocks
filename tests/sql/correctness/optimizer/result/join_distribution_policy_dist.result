@@ -152,12 +152,26 @@ k	v
 1	10
 2	20
 
--- query 51
+-- query 39
+-- types	bigint	boolean
+v	hit
+10	false
+20	false
+30	false
+
+-- query 40
+-- types	bigint
+v
+10
+20
+30
+
+-- query 53
 -- types	bigint	bigint
 missing	total
 10	255000
 
--- query 54
+-- query 56
 -- types	bigint	bigint
 missing	total
 10	255000

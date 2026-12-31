@@ -85,3 +85,20 @@ fn left_mark_rejects_wrong_origin_type_and_outputs() {
         assert!(mark_fragment(ty, owner, probe, build, hash).is_err());
     }
 }
+
+#[test]
+fn existence_requires_non_nullable_boolean_for_both_algorithms() {
+    for hash in [true, false] {
+        for nullable in [true, false] {
+            let fragment = novarocks_physical_plan::testkit::mark_join::mark_fragment_with_member(
+                ValueType::new(DataType::Boolean, nullable),
+                NodeId::new(3),
+                true,
+                false,
+                hash,
+                false,
+            );
+            assert_eq!(fragment.is_ok(), !nullable);
+        }
+    }
+}

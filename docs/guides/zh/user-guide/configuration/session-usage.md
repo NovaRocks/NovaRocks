@@ -206,6 +206,20 @@ RESET SESSION hide_inaccessible_columns;
 
 ## 连接顺序与代价
 
+### `rewrite_filtering_semi_join_to_inner_join`
+
+<!-- doc:session 系统 -->
+
+`boolean`，默认值来自 FE 的 [过滤改写设置](#optimizerrewrite-filtering-semi-join-to-inner-join)。开启时，独立 IN 直接筛选行可以使用普通等号。关闭后，两个非空值按完整值的身份比较。两种设置都不会让顶层 NULL 通过正向过滤。投影取值、NOT IN 和相关查询的语义见[谓词](../sql-language/predicates.md)。
+
+下面两句在默认配置下分别返回 0 和 1。第二句的覆盖只对这一条语句生效。
+
+```sql
+SELECT count(*) FROM (VALUES nan()) t(x) WHERE x IN (VALUES nan());
+WITH SESSION rewrite_filtering_semi_join_to_inner_join = false
+SELECT count(*) FROM (VALUES nan()) t(x) WHERE x IN (VALUES nan());
+```
+
 ### `join_distribution_type`
 
 <!-- doc:session 系统 -->
@@ -218,7 +232,7 @@ RESET SESSION hide_inaccessible_columns;
 | `PARTITIONED` | 按连接键分区。已有分区满足要求时可直接复用。 |
 | `BROADCAST` | 将构建侧复制到各接收端，跳过自动广播的大小和统计要求。 |
 
-策略不固定连接顺序，也不能改变连接本身支持的分布。全外连接不能广播。保留 NULL 语义的 `NULL AWARE LEFT ANTI` 必须广播。`NULL AWARE LEFT MARK` 没有分区实现，指定 `PARTITIONED` 后仍按自动规则选择单点或广播。
+策略不固定连接顺序，也不能改变连接本身支持的分布。全外连接不能广播。`NULL AWARE LEFT ANTI` 和 `NULL AWARE LEFT MARK` 可以按等值相关键分区。同一相关键的所有候选，包括成员值为 NULL 的行，都到达同一个接收端。没有可用的相关键时，每个接收端必须看到完整的构建侧，规划器只能选择广播或单点。
 
 `SET SESSION join_distribution_type = 'PARTITIONED'` · `RESET SESSION join_distribution_type`
 
@@ -237,6 +251,12 @@ RESET SESSION hide_inaccessible_columns;
 ### `cost_estimation_worker_count`
 
 `integer`，最小值为 1。这个隐藏属性不在 `SHOW SESSION` 中列出。未设置时，优化器按本次查询准入时的实际 BE 数量计价。要观察更多副本对计划的影响，可执行 `SET SESSION cost_estimation_worker_count = 16`，对照广播交换节点 `Estimates` 中的 `network`，它等于单份大小乘以这个数。随后执行 `RESET SESSION cost_estimation_worker_count`。该设置只影响代价估算，不改变单份大小上限或实际调度的节点。
+
+### `optimizer.rewrite-filtering-semi-join-to-inner-join`
+
+<!-- doc:config config.properties -->
+
+在 FE 的 `config.properties` 中设置 [过滤改写会话属性](#rewrite_filtering_semi_join_to_inner_join) 的默认值，取 `true` 或 `false`，默认 `true`。重启 FE 后可用 `SHOW SESSION LIKE 'rewrite_filtering_semi_join_to_inner_join'` 查看默认值和当前值。
 
 ### `join-distribution-type`
 
@@ -546,3 +566,11 @@ SHOW SESSION LIKE 'lake.incremental_refresh_enabled';
 前提是当前连接可见 lake。另开一个连接检查第一项 SHOW，部署默认 true 时，原连接的临时 false 不会传给新连接。节点查询只确认这期间能正常发 SQL。需要判断刷新是否发生时按[物化视图](../connectors/iceberg/materialized-views.md)准备数据，执行 REFRESH 并核对行数和结果。
 
 [完整索引](session.md)保留所有公开的无执行效果与不支持项。前者仍会校验输入，例如 initial_splits_per_node。后者不能用于开启功能，例如 `SET SESSION spill_enabled=true` 会报 NOT_SUPPORTED。迁移时先删去不适用的覆盖，查当前版本明确有效的属性。
+
+### `sorted_writing_enabled`
+
+<!-- doc:session Iceberg -->
+
+`boolean`，公开基准为 `true`，来源为部署 `iceberg.sorted-writing-enabled`。关闭后，新数据文件按无序写出，表上的 [`sorted_by`](../connectors/iceberg/table-properties.md#sorted_by) 定义保持不变。
+
+`SET SESSION lake.sorted_writing_enabled = false` · `RESET SESSION lake.sorted_writing_enabled`

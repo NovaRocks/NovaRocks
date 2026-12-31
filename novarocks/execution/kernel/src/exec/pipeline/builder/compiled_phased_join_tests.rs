@@ -656,9 +656,7 @@ impl OpenHashProbes {
                 build_side,
                 null_safe: false,
             },
-            kind,
-            residual: residual != ProbeResidual::None,
-            permuted: false,
+            ..Spec::hash(kind, residual != ProbeResidual::None)
         };
         let plan = single_plan_with_predicate(
             spec,

@@ -61,6 +61,7 @@ fn structure_stage_keeps_actual_nested_loop_placement_before_effect_proof() {
                     columns: Box::default(),
                 },
                 kind: NodeKind::NestLoopJoin {
+                    member: None,
                     kind: if fault == 3 {
                         JoinKind::RightOuter
                     } else {

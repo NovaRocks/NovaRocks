@@ -98,7 +98,7 @@ impl LogicalRewriteRule for PruneProjectColumns {
         // collect_output_ids_ordered which excludes UNSET).
         // assert_true items are always kept regardless of whether their
         // output_column_id appears in needed: they carry runtime correctness
-        // checks (e.g. the per-group row-check from ScalarApplyToJoin) that
+        // checks (e.g. the per-group scalar subquery cardinality check) that
         // must not be silently dropped when nothing upstream references them.
         let arena_rc = ctx.scalar_arena();
         let arena = arena_rc.borrow();

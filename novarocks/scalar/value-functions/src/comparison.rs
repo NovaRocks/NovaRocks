@@ -68,7 +68,6 @@ pub(super) fn contribute(
         }};
     }
     predicate!(Equal);
-    predicate!(SubqueryFloatEqual);
     predicate!(NotEqual);
     predicate!(LessThan);
     predicate!(LessThanOrEqual);

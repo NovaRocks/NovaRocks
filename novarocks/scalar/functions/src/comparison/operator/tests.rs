@@ -257,3 +257,43 @@ fn pair_uses_original_constant_slot_and_checks_its_full_declaration_at_bind() {
             .is_err()
     );
 }
+
+#[test]
+fn row_order_stops_at_the_first_unknown_or_deciding_member() {
+    let row = |first: Vec<Option<i64>>, last: Vec<Option<i64>>| -> ArrayRef {
+        Arc::new(StructArray::from(vec![
+            (
+                Arc::new(Field::new("a", DataType::Int64, true)),
+                Arc::new(Int64Array::from(first)) as ArrayRef,
+            ),
+            (
+                Arc::new(Field::new("b", DataType::Int64, true)),
+                Arc::new(Int64Array::from(last)) as ArrayRef,
+            ),
+        ]))
+    };
+    let left = row(vec![None, Some(1), Some(1)], vec![Some(1), None, None]);
+    let right = row(vec![None, Some(2), Some(1)], vec![Some(2), Some(1), None]);
+    let ty = FunctionValueType::new(left.data_type().clone(), false);
+    let arguments = [&left, &right].map(EvaluatedArgument::Column);
+    let control = Control::default();
+    for (operator, expected) in [
+        (OperatorFunction::LessThan, [None, Some(true), None]),
+        (OperatorFunction::LessThanOrEqual, [None, Some(true), None]),
+        (OperatorFunction::Equal, [Some(false), Some(false), None]),
+        (
+            OperatorFunction::Identical,
+            [Some(false), Some(false), Some(true)],
+        ),
+    ] {
+        let predicate =
+            PreparedOperatorComparison::try_new(operator, [&ty, &ty], &control).unwrap();
+        let mut pair = predicate.bind(arguments, None, &control).unwrap();
+        for (row, expected) in expected.into_iter().enumerate() {
+            assert_eq!(
+                pair.compare(row, row).unwrap(),
+                CompositeComparisonResult::Value(expected)
+            );
+        }
+    }
+}

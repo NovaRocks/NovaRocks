@@ -347,6 +347,11 @@ SQL client
   DELETE 命中过滤时先走行级路径。受影响的发布不参加透明改写，聚合刷新同时核对 S 与 T。
   见 [ADR-0420](docs/adr/ADR-0420-apply-row-filters-and-column-masks-at-relation-boundaries.md)。
 
+- `novarocks/sql/planner/src/analyzer/subquery.rs` 在原作用域绑定每次子查询。
+  `planner/logical/build/subquery/placement.rs` 按消费位置放置，`decorrelation/consumer.rs` 与 LATERAL 共享去相关。
+  `optimizer/rewrite/rules/subquery/consumers.rs` 在可选优化之前确定过滤比较。相关标记和空值感知反连接的
+  `partition_keys()` 只返回相关分区键。见 [ADR-0473](docs/adr/ADR-0473-plan-subqueries-at-their-consuming-relation.md)。
+
 - `novarocks/sql/planner/src/optimizer/**`
   Logical/physical optimization: `rewrite/rules/**` and `cascades_rules/**` for
   rules, `cost.rs` and `estimate/**` for cost and statistics, `options.rs` for
@@ -1010,6 +1015,9 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   Iceberg 意图、依赖与字段契约见 [ADR-0171](docs/adr/ADR-0171-commit-operation-model.md)，产物责任、复用与有界发布事实见 [ADR-0234](docs/adr/ADR-0234-operation-owned-artifacts-and-bounded-publication-facts.md)。
   所有 Iceberg 写会话共用紧凑接收、滚动写出与条目覆盖。收敛后的接收与提交规则见
   [ADR-0262](docs/adr/ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md)。
+  - `novarocks/connector/iceberg/src/commit/file_layout.rs` 绑定数据文件排序、Bloom 列与路径设置。
+    `commit/data_writer/streaming.rs` 在分区内遇到逆序时滚动文件。`distributed_rewrite/selection.rs` 判断能否按整文件整理，
+    `distributed_rewrite.rs::select_removals` 保留共享删除并分别核对删除向量。见 [ADR-0473](docs/adr/ADR-0473-freeze-iceberg-file-layout-and-rewrite-scope.md)。
   - `novarocks/connector/iceberg/src/commit/write_stack/receiving.rs` 保管所有 flavor 的接收状态。
     `novarocks/connector/iceberg/src/commit/write_stack/receiving/validation.rs` 核对片段的准确身份与归属。
     逐记录核对索引和删除效果，完整接收前没有新增 manifest。
@@ -1816,6 +1824,8 @@ the guide differ.
   CTAS 确定失败时由原写会话或建表 operation 按准确所有权处理对象。Unknown 和崩溃遗留对象保留。
   写语句沿原查询或会话期限，Connector 请求及清理仍各按原有期限和预算运行。
   三项元数据维护的提交、删除与 SQL 结果契约见 [ADR-0243](docs/adr/ADR-0243-statement-authorized-iceberg-metadata-maintenance.md)。
+  快照切换与统计解除引用由 `novarocks/connector/iceberg/src/catalog_control/metadata_maintenance/recovery.rs` 按轮准备。
+  目录 CALL 与表过程保留各自的权限与结果，见 [ADR-0474](docs/adr/ADR-0474-restore-iceberg-main-and-remove-statistics-by-snapshot.md)。
   必要业务事实与原 receipt/cause 由同 canonical `ConnectorWriteNeededReady` Arc 保管；
   `novarocks/query/table-write/src/write_session/publication_call.rs` 保留同一 Connector F 到真实退出，安全 GC 由同 Call 的残留继续驱动。
   NeededReady、cleanup Pending/Observed、实际 F 退出及库存 Disposed 不可互换；封存必要 finalize 失败不能授权最终 CTAS publication。

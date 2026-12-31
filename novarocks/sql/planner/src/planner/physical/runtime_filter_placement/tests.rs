@@ -92,6 +92,15 @@ fn rf_sides_match_join_semantics() {
         (JoinKind::NullAwareLeftAnti, false, false),
         (
             JoinKind::LeftMark {
+                nullable: true,
+                mark: ColumnId::new_for_test(9),
+            },
+            false,
+            false,
+        ),
+        (
+            JoinKind::LeftMark {
+                nullable: false,
                 mark: ColumnId::new_for_test(9),
             },
             false,

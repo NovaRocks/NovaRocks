@@ -567,8 +567,7 @@ fn select() -> ResolvedSelect {
         has_aggregation: false,
         distinct: true,
         repeat: None,
-        apply_specs: vec![].into(),
-        predicate_apply_specs: vec![].into(),
+        subqueries: vec![].into(),
     }
 }
 fn subquery(inner: ResolvedQuery) -> Relation {
@@ -600,35 +599,25 @@ fn wrap_query(slot: usize, inner: ResolvedQuery) -> ResolvedQuery {
                 right: AstBox::new(inner),
             }));
         }
-        3 => {
-            select.apply_specs = vec![ApplyScalarSpec {
-                scalar_result: None,
-                mark_probe: None,
-                mark_key_bindings: None,
-                relation_mark: None,
-                subquery_id: 17,
-                clause: ApplyClause::Projection,
+        3 | 4 => {
+            select.subqueries = vec![BoundSubquery {
+                update_target: false,
+                origin: novarocks_sql_parser::SYNTHETIC,
                 output_column: output(),
                 inner,
-                correlation_column_ids: vec![ColumnId(73)],
-                need_check_max_rows: true,
-                subquery_text: "source SQL".into(),
+                outer_columns: vec![ColumnId(73)],
+                aliases: Vec::new(),
+                bindings: None,
+                operation: if slot == 3 {
+                    SubqueryOperation::Scalar {
+                        result: Box::new(leaf()),
+                        text: "source SQL".into(),
+                    }
+                } else {
+                    SubqueryOperation::Exists { count: None }
+                },
             }]
-            .into()
-        }
-        4 => {
-            select.predicate_apply_specs = vec![ApplyPredicateSpec {
-                subquery_id: 19,
-                kind: SubqueryKind::Exists { negated: true },
-                clause: ApplyClause::Where,
-                output_column: output(),
-                inner,
-                correlation_column_ids: vec![ColumnId(73)],
-                in_lhs: Some(leaf()),
-                use_semi_anti: true,
-                subquery_text: "source SQL".into(),
-            }]
-            .into()
+            .into();
         }
         _ => unreachable!(),
     }
@@ -686,22 +675,15 @@ fn query_child(slot: usize, query: &ResolvedQuery) -> &ResolvedQuery {
                     assert_eq!(output_columns[0].column_id, ColumnId(73));
                     query
                 }
-                3 => {
-                    assert_eq!(select.apply_specs.len(), 1);
-                    let spec = &select.apply_specs[0];
-                    assert_eq!(spec.subquery_id, 17);
-                    assert!(matches!(spec.clause, ApplyClause::Projection));
-                    assert!(spec.need_check_max_rows);
-                    assert_eq!(spec.correlation_column_ids, [ColumnId(73)]);
-                    &spec.inner
-                }
-                4 => {
-                    assert_eq!(select.predicate_apply_specs.len(), 1);
-                    let spec = &select.predicate_apply_specs[0];
-                    assert_eq!(spec.subquery_id, 19);
-                    assert!(matches!(spec.kind, SubqueryKind::Exists { negated: true }));
-                    assert!(spec.use_semi_anti);
-                    check_leaf(spec.in_lhs.as_ref().unwrap());
+                3 | 4 => {
+                    assert_eq!(select.subqueries.len(), 1);
+                    let spec = &select.subqueries[0];
+                    assert_eq!(spec.outer_columns, [ColumnId(73)]);
+                    match &spec.operation {
+                        SubqueryOperation::Scalar { result, .. } => check_leaf(result),
+                        SubqueryOperation::Exists { .. } => (),
+                        _ => unreachable!(),
+                    }
                     &spec.inner
                 }
                 _ => unreachable!(),
@@ -720,8 +702,7 @@ fn take_query_child(slot: usize, query: ResolvedQuery) -> ResolvedQuery {
             };
             query.into_inner()
         }
-        (QueryBody::Select(mut select), 3) => select.apply_specs.pop().unwrap().inner,
-        (QueryBody::Select(mut select), 4) => select.predicate_apply_specs.pop().unwrap().inner,
+        (QueryBody::Select(mut select), 3 | 4) => select.subqueries.pop().unwrap().inner,
         _ => panic!("actual query owning slot"),
     }
 }
@@ -761,6 +742,7 @@ fn recursive_query_and_relation_owners_keep_original_query_fields_and_move_child
             (subquery(base_query()), tree)
         };
         tree = Relation::Join(AstBox::new(JoinRelation {
+            subqueries: Default::default(),
             naa_author: None,
             left,
             right,

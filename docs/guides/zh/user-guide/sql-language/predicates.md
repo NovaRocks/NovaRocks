@@ -50,6 +50,28 @@ SELECT 1 IN (1, NULL), 1 NOT IN (2, NULL), NULL IS DISTINCT FROM NULL;
 
 第二条得到 true、NULL、false。在列表里找到 1 就能判定命中。找不到 1 且还有未知项时，不能断言 1 一定没出现。`WHERE`、`HAVING` 只保留 true，排除名单含空值时可用[按键匹配的 EXISTS](../sql-statements/join.md)。
 
+## 成员判断与量词比较
+
+```sql
+SELECT 2 IN (VALUES 1, NULL), 2 > ANY (VALUES 1, NULL),
+       2 > ALL (VALUES 1, NULL), 2 > ALL (SELECT 3 WHERE FALSE);
+```
+
+结果依次为 NULL、true、NULL、true。`ANY` 和 `SOME` 表示至少一个满足，`ALL` 表示全部满足。空集的 ANY 为 false，ALL 为 true，即使左值为 NULL 也一样。对于非空集，ANY 有真即为真，ALL 有反例即为假。未能确定结果且有顶层空值时返回 NULL。比较 `= ALL` 时还要检查右集的最小值和最大值是否相等，因此 `NULL = ALL (VALUES 1,2)` 返回 false。
+
+```sql
+WITH t(k, v) AS (VALUES (1, CAST(NULL AS INTEGER)), (2, 2))
+SELECT k, ROW(k,v) IN (SELECT k,v FROM t) AS independent_hit,
+       ROW(k,v) IN (SELECT h.k,h.v FROM t h WHERE h.k=t.k) AS correlated_hit
+FROM t ORDER BY k;
+```
+
+结果是 (1,true,false)、(2,true,true)。第一行有两个字段，只有第二个字段为空。独立子查询取值时，两个相同位置的空字段可以匹配。相关子查询对非空的行做普通相等比较，只有明确相等才算命中。整个值为 SQL NULL 时，IN 面对非空集返回 NULL。NOT IN 对 IN 的结果取反。EXISTS 只判断是否有行，即使唯一一行是 NULL，也返回 true。
+
+多列子查询按可见列的顺序比较。`ROW(1,2) IN (SELECT 1,2)` 返回 true，`SELECT ROW(1,2)` 则只返回一列。数组和可排序的行按位置比较，先遇到不同项就能决定大小，先遇到未知项则返回 NULL。数组的共同前缀相同且非空时，较短的数组在前。min 和 max 保留胜出的整个值。MAP 可以判断成员，不能用作大小比较的界。
+
+直接用 IN 筛行时，默认开启的 `rewrite_filtering_semi_join_to_inner_join` 允许独立正向过滤按普通等号比较。此时 NaN 不匹配 NaN。设为 false 后，非空值按身份比较，NaN 可以命中 NaN。投影取值、独立 NOT IN 和更新目标保留身份比较。聚合 FILTER 只在所有保留的聚合都带条件且无需保留分组时，才可提前筛掉全部条件都不满足的行。
+
 ## 匹配文本
 
 ```sql

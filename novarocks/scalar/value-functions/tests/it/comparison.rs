@@ -30,7 +30,7 @@ use novarocks_functions::{
     DataFailureReason, EvaluatedArgument, FunctionArgumentType, FunctionIntrinsicRowError,
     FunctionValueType, ScalarEvaluationInstance, Selection,
     testkit::{
-        CallBinding, CallCase, CompileRecorder, CountingAllocator, EvaluationRecorder,
+        CallBinding, CallCase, CountingAllocator, EvaluationRecorder,
         scalar::{ExpectedRow, ScalarCase, check_scalar},
     },
 };
@@ -84,7 +84,32 @@ fn predicate(
 }
 
 #[test]
-fn nine_float_predicates_keep_ieee_identity_and_subquery_semantics() {
+fn binary_identity_compares_canonical_bytes_and_whole_nulls() {
+    use arrow_array::BinaryArray;
+    let left: ArrayRef = Arc::new(BinaryArray::from(vec![
+        Some(&b"a"[..]),
+        None,
+        None,
+        Some(&b"b"[..]),
+    ]));
+    let right: ArrayRef = Arc::new(BinaryArray::from(vec![
+        Some(&b"a"[..]),
+        Some(&b"b"[..]),
+        None,
+        Some(&b"a"[..]),
+    ]));
+    let ty = FunctionValueType::new(DataType::Binary, true);
+    predicate(
+        Identical,
+        [ty.clone(), ty],
+        [&left, &right],
+        &[Some(true), Some(false), Some(true), Some(false)],
+        false,
+    );
+}
+
+#[test]
+fn float_predicates_keep_ieee_comparison_and_identity_separate() {
     let left: ArrayRef = Arc::new(Float64Array::from(vec![
         Some(f64::NAN),
         Some(-0.0),
@@ -113,7 +138,6 @@ fn nine_float_predicates_keep_ieee_identity_and_subquery_semantics() {
         (GreaterThanOrEqual, [f, t, f, t, n, n, f], true),
         (Identical, [t, t, f, f, t, f, f], false),
         (Distinct, [f, f, t, t, f, t, t], false),
-        (SubqueryFloatEqual, [t, t, f, f, n, n, f], true),
     ] {
         let ty = FunctionValueType::new(DataType::Float64, true);
         predicate(
@@ -168,7 +192,7 @@ fn signed_integer_array_widths_are_preserved_and_only_boolean_values_invert() {
 }
 
 #[test]
-fn row_identity_compares_null_fields_and_ordinary_ordering_stays_unavailable() {
+fn row_predicates_keep_null_fields_distinct_from_null_safe_identity() {
     let row = |values| -> ArrayRef {
         Arc::new(StructArray::from(vec![(
             Arc::new(Field::new("id", DataType::Int64, true)),
@@ -193,18 +217,14 @@ fn row_identity_compares_null_fields_and_ordinary_ordering_stays_unavailable() {
         &[Some(true), None, Some(false), None, Some(true)],
         true,
     );
-    let args = types.map(super::value);
-    for op in [LessThan, GreaterThan, SubqueryFloatEqual] {
-        assert!(
-            CallCase::scalar(
-                op.catalog_name(),
-                super::installed_catalogue(),
-                CallBinding::Operator(op),
-                &args
-            )
-            .bind(&CompileRecorder::new(None))
-            .is_err()
-        );
+    let (t, f) = (Some(true), Some(false));
+    for (op, expected) in [
+        (LessThan, [f, None, t, None, f]),
+        (LessThanOrEqual, [t, None, t, None, t]),
+        (GreaterThan, [f, None, f, None, f]),
+        (GreaterThanOrEqual, [t, None, f, None, t]),
+    ] {
+        predicate(op, types.clone(), [&left, &right], &expected, true);
     }
 }
 
@@ -429,4 +449,51 @@ fn array_of_json_uses_its_nested_domain_and_keeps_key_failures_fatal() {
     ));
     drop(instance);
     assert_eq!(host.outstanding(), 0);
+}
+
+#[test]
+fn nullable_array_order_uses_prefix_length_only_after_a_known_equal_prefix() {
+    let array = |values| -> ArrayRef {
+        Arc::new(ListArray::from_iter_primitive::<
+            arrow_array::types::Float64Type,
+            _,
+            _,
+        >(values))
+    };
+    let left = array([
+        Some(vec![]),
+        Some(vec![Some(1.0), None]),
+        Some(vec![None, Some(1.0)]),
+        Some(vec![Some(f64::NAN)]),
+        Some(vec![Some(-0.0)]),
+        Some(vec![Some(1.0), Some(2.0)]),
+        None,
+    ]);
+    let right = array([
+        Some(vec![None]),
+        Some(vec![Some(2.0), None]),
+        Some(vec![None, Some(2.0)]),
+        Some(vec![Some(f64::from_bits(0xfff8_0000_0000_0002))]),
+        Some(vec![Some(0.0)]),
+        Some(vec![Some(1.0)]),
+        Some(vec![]),
+    ]);
+    let ty = FunctionValueType::new(left.data_type().clone(), true);
+    let (t, f, n) = (Some(true), Some(false), None);
+    for (op, expected) in [
+        (LessThan, [t, t, n, f, f, f, n]),
+        (LessThanOrEqual, [t, t, n, f, t, f, n]),
+        (GreaterThan, [f, f, n, f, f, t, n]),
+        (GreaterThanOrEqual, [f, f, n, f, t, t, n]),
+        (Equal, [f, f, f, f, t, f, n]),
+        (Identical, [f, f, f, t, t, f, f]),
+    ] {
+        predicate(
+            op,
+            [ty.clone(), ty.clone()],
+            [&left, &right],
+            &expected,
+            op != Identical,
+        );
+    }
 }

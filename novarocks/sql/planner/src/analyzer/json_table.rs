@@ -122,12 +122,12 @@ impl AnalyzerContext<'_> {
         for parameter in &invocation.path_parameters {
             self.validate_scalar(&parameter.parameter, ScalarSite::JsonTableParameter)?;
         }
-        let mut input_applies = Vec::new();
+        let mut input_subqueries = Vec::new();
         let inputs = std::iter::once(&invocation.input_expression)
             .chain(invocation.path_parameters.iter().map(|p| &p.parameter))
             .map(|input| {
                 let input = self.single_row_expression(input).unwrap_or(input);
-                self.bind_unnest_argument(input, input_scope, &mut input_applies)
+                self.bind_unnest_argument(input, input_scope, &mut input_subqueries)
             })
             .collect::<Result<Vec<_>, _>>()?;
         let table_error = node
@@ -249,7 +249,7 @@ impl AnalyzerContext<'_> {
             .collect();
         Ok((
             Relation::Unnest(UnnestRelation {
-                input_applies: input_applies.into(),
+                input_subqueries: input_subqueries.into(),
                 ordinality: None,
                 args,
                 binding,

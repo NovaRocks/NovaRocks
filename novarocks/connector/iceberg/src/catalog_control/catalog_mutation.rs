@@ -857,7 +857,9 @@ fn prepare_table_creation(
         novarocks_catalog_types::naming::normalize_namespace(&table.namespace).map_err(invalid)?,
     );
     let table_name = normalize_identifier(&table.table).map_err(invalid)?;
+    let sort_order = prepared.bind_layout(&schema, columns, control)?;
     let creation = TableCreation::builder()
+        .sort_order_opt(sort_order)
         .name(table_name)
         .schema(schema)
         .properties(properties)
@@ -2141,6 +2143,9 @@ pub(crate) fn prepare_set_table_property_entries<'a>(
         let mut seen = HashSet::with_capacity(properties.size_hint().0);
         let mut raw = Vec::new();
         let mut version = metadata.format_version();
+        use crate::table_properties::layout;
+        let mut sorted_by = None;
+        let mut bloom_changed = false;
         let mut partitioning = None;
         for (name, change) in properties {
             control.check_active()?;
@@ -2170,6 +2175,37 @@ pub(crate) fn prepare_set_table_property_entries<'a>(
                     };
                     partitioning = Some(fields.as_slice());
                 }
+                "sorted_by" => sorted_by = Some(layout::string_list(value, name)?),
+                "parquet_bloom_filter_columns" => {
+                    let columns = layout::bloom_names(value)?;
+                    layout::validate_bloom(
+                        &columns,
+                        metadata.current_schema(),
+                        None,
+                        Some(metadata),
+                    )?;
+                    bloom_changed = true;
+                    for key in metadata.properties().keys() {
+                        if let Some(column) = key.strip_prefix(layout::BLOOM)
+                            && !columns.contains(column)
+                        {
+                            raw.push(ConnectorPropertyChange::Unset {
+                                key: key.as_str().into(),
+                                if_exists: true,
+                            });
+                        }
+                    }
+                    for column in columns {
+                        raw.push(ConnectorPropertyChange::Set {
+                            key: format!("{}{column}", layout::BLOOM).into(),
+                            value: "true".into(),
+                        });
+                    }
+                }
+                // A null codec default leaves the current effective codec in place.
+                "compression_codec"
+                    if matches!(change, DdlPropertyChange::Reset(DdlPropertyValue::Null)) => {}
+
                 _ => raw.extend(project_partial_raw_table_property(
                     name,
                     change,
@@ -2183,6 +2219,30 @@ pub(crate) fn prepare_set_table_property_entries<'a>(
         let mut updates =
             property_updates(metadata, &raw, ConnectorPropertyAuthority::UserStatement)?;
         let upgrading = version != metadata.format_version();
+        if partitioning.is_none() && (sorted_by.is_some() || bloom_changed) {
+            requirements.push(TableRequirement::CurrentSchemaIdMatch {
+                current_schema_id: metadata.current_schema_id(),
+            });
+        }
+        if let Some(fields) = sorted_by {
+            let sort = layout::bind_sort(metadata.current_schema(), &fields, control)?;
+            if metadata.default_sort_order().fields != sort.fields {
+                requirements.push(TableRequirement::DefaultSortOrderIdMatch {
+                    default_sort_order_id: metadata.default_sort_order_id(),
+                });
+                let sort_order_id = if let Some(order) = metadata
+                    .sort_orders_iter()
+                    .find(|known| known.fields == sort.fields)
+                {
+                    order.order_id
+                } else {
+                    updates.push(TableUpdate::AddSortOrder { sort_order: sort });
+                    -1
+                };
+                updates.push(TableUpdate::SetDefaultSortOrder { sort_order_id });
+            }
+        }
+
         if upgrading {
             updates.push(TableUpdate::UpgradeFormatVersion {
                 format_version: version,
@@ -12119,15 +12179,21 @@ mod tests {
             .iter()
             .map(|property| property.name())
             .collect::<std::collections::HashSet<_>>();
-        assert_eq!(names.len(), 13);
-        let unsupported = [
-            "sorted_by",
-            "compression_codec",
-            "orc_bloom_filter_columns",
-            "orc_bloom_filter_fpp",
-            "parquet_bloom_filter_columns",
-            "object_store_layout_enabled",
-        ];
+        assert_eq!(names.len(), 17);
+        assert_eq!(
+            declaration("sorted_by").default_value(),
+            &V::ArrayVarchar(Vec::new())
+        );
+        assert_eq!(
+            declaration("parquet_bloom_filter_columns").default_value(),
+            &V::ArrayVarchar(Vec::new())
+        );
+        assert_eq!(
+            declaration("object_store_layout_enabled").default_value(),
+            &V::Boolean(false)
+        );
+        assert_eq!(declaration("compression_codec").default_value(), &V::Null);
+        let unsupported = ["orc_bloom_filter_columns", "orc_bloom_filter_fpp"];
         assert_eq!(
             crate::table_properties::UNSUPPORTED_TABLE_PROPERTY_NAMES,
             unsupported
@@ -12304,6 +12370,9 @@ mod tests {
             "current-schema-id",
             "novarocks.table.key_columns",
             "novarocks.update.mode.future",
+            "write.parquet.compression-codec",
+            "write.object-storage.enabled",
+            "write.parquet.bloom-filter-enabled.column.foo",
         ] {
             let value = V::MapVarcharVarchar(vec![(key.to_uppercase(), Some("source".into()))]);
             for operation in [Op::Create, Op::Alter] {
@@ -12315,9 +12384,6 @@ mod tests {
             }
         }
         let keys = [
-            "write.parquet.compression-codec",
-            "write.object-storage.enabled",
-            "write.parquet.bloom-filter-enabled.column.foo",
             "write.row-lineage",
             "novarocks.logical_type.future",
             "novarocks.scalar_integer_domains.v1",
@@ -13233,9 +13299,11 @@ mod tests {
         assert!(error.message().contains("Duplicate"));
         let mut properties = evaluated_create_property_defaults();
         properties.push(("sorted_by".into(), V::ArrayVarchar(vec![])));
+        let prepared = prepare(&properties, None, &control).unwrap();
+        assert!(prepared.sorted_by.is_empty());
         assert_eq!(
-            prepare(&properties, None, &control).err().unwrap().kind(),
-            ConnectorErrorKind::Unsupported
+            prepared.raw_properties["write.parquet.compression-codec"],
+            ""
         );
         let mut properties = evaluated_create_property_defaults();
         properties.push((

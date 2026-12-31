@@ -1597,6 +1597,7 @@ fn left_outer_join_cannot_publish_the_original_build_value() {
                 columns: Box::from([left, right]),
             },
             kind: NodeKind::NestLoopJoin {
+                member: None,
                 kind: JoinKind::LeftOuter,
                 distribution: NestLoopJoinDistribution::BroadcastRight,
                 predicate: None,

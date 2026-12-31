@@ -53,8 +53,7 @@ SELECT * FROM UNNEST((SELECT a FROM (VALUES (ARRAY[1]),(ARRAY[2])) AS t(a))) AS 
 SELECT * FROM UNNEST(missing_array) AS u(x);
 
 -- query 11
--- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
-SELECT (SELECT x FROM UNNEST(t.a) AS u(x)) FROM (VALUES (ARRAY[1])) AS t(a);
+SELECT (SELECT x FROM UNNEST(t.a) AS u(x)) AS first_x FROM (VALUES (ARRAY[1])) AS t(a);
 
 -- query 12
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR

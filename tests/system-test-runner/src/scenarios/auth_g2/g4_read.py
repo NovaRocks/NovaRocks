@@ -26,6 +26,11 @@ def reads(p, c):
     t = orders(p, c)
     profiles(p,c,t)
     version = p.snapshot("orders", p.schema)[1]
+    reader = rule(user="policy_reader", group="policy_readers")
+    mask = "IF(id IN (SELECT id FROM orders WHERE id=2), 'hidden', 'visible')"
+    apply(p, reader, rule(masks={"phone": (mask, "policy_reader")}))
+    c.expect(f"WITH orders(id) AS (VALUES 1) SELECT id,phone FROM {t} ORDER BY id",
+             [[1, "visible"], [2, "hidden"], [3, "visible"]])
     apply(p, rule(where=EAST, masks={"phone": "'****'"}, group="analysts"))
     c.expect(f"SELECT id,phone FROM {t}", [[1, "****"]])
     if c.nova:

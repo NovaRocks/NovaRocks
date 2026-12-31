@@ -82,3 +82,31 @@ fn m07_common_type_does_not_erase_conflicting_opaque_domain_as_variant() {
         Some("invalid")
     );
 }
+
+#[test]
+fn positional_character_comparison_preserves_width_and_varchar_spaces() {
+    use novarocks_scalar_types::{
+        CharacterKind, CharacterType, ValueKind, key_character_bytes_observed,
+        trino_common_scalar_kind,
+    };
+    let char4 = CharacterType::new(CharacterKind::Char, 4).unwrap();
+    let varchar2 = CharacterType::new(CharacterKind::Varchar, 2).unwrap();
+    let varchar4 = CharacterType::new(CharacterKind::Varchar, 4).unwrap();
+    for (left, right) in [(char4, varchar2), (varchar2, char4)] {
+        assert_eq!(
+            trino_common_scalar_kind(
+                &ValueKind::BoundedCharacter(left),
+                &ValueKind::BoundedCharacter(right)
+            ),
+            Some(ValueKind::BoundedCharacter(varchar4))
+        );
+    }
+    assert_eq!(
+        key_character_bytes_observed(char4, b"x   ", |_| Ok::<_, ()>(())).unwrap(),
+        b"x"
+    );
+    assert_eq!(
+        key_character_bytes_observed(varchar4, b"x   ", |_| Ok::<_, ()>(())).unwrap(),
+        b"x   "
+    );
+}

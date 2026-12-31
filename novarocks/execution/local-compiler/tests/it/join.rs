@@ -209,18 +209,27 @@ fn fixture(case: Case) -> Fixture {
 }
 
 fn try_fixture(case: Case) -> Result<Fixture, novarocks_physical_plan::ValidationErrors> {
+    try_join_fixture(case, false, false)
+}
+
+fn try_join_fixture(
+    case: Case,
+    exists: bool,
+    scoped: bool,
+) -> Result<Fixture, novarocks_physical_plan::ValidationErrors> {
     let catalogue = functions();
     let fragment_id = FragmentId::new(41);
     let mut constants = novarocks_physical_plan::ConstantPools::empty();
     let mut builder = FragmentBuilder::new(fragment_id);
     let kind = kind_of(case.family);
-    let canonical = matches!(
-        case.family,
-        Family::Hash {
-            kind: JoinKind::LeftMark,
-            ..
-        }
-    );
+    let canonical = !scoped
+        && matches!(
+            case.family,
+            Family::Hash {
+                kind: JoinKind::LeftMark,
+                ..
+            }
+        );
     let key_ty = if canonical {
         FunctionValueType::new(DataType::Binary, false)
     } else {
@@ -241,8 +250,17 @@ fn try_fixture(case: Case) -> Result<Fixture, novarocks_physical_plan::Validatio
         canonical,
     );
     let mut key_left_definition = None;
+    let membership = kind == JoinKind::NullAwareLeftAnti || (kind == JoinKind::LeftMark && !exists);
     let key = match case.family {
-        Family::Hash { null_safe, .. } => {
+        Family::NestLoop { .. } if !membership => None,
+        _ => {
+            let null_safe = matches!(
+                case.family,
+                Family::Hash {
+                    null_safe: true,
+                    ..
+                }
+            );
             let left_definition = builder
                 .fixture_definition(JOIN, key_ty.clone(), ExprKind::input(left[0]))
                 .unwrap();
@@ -271,7 +289,30 @@ fn try_fixture(case: Case) -> Result<Fixture, novarocks_physical_plan::Validatio
                 match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
             })
         }
-        Family::NestLoop { .. } => None,
+    };
+    let scope_keys = if scoped {
+        let mut root = |value, port| {
+            let definition = builder
+                .fixture_definition(JOIN, int64(), ExprKind::input(value))
+                .unwrap();
+            builder
+                .fixture_occurrence(
+                    JOIN,
+                    definition,
+                    EvaluationDemand::Value,
+                    RootScope::Port(port),
+                )
+                .unwrap()
+        };
+        vec![JoinKey {
+            left: root(left[1], 0),
+            right: root(right[1], 1),
+            null_safe: false,
+            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
+        }]
+        .into_boxed_slice()
+    } else {
+        Box::default()
     };
     let residual = match case.residual {
         Residual::None => None,
@@ -294,12 +335,7 @@ fn try_fixture(case: Case) -> Result<Fixture, novarocks_physical_plan::Validatio
                 vec![lhs, rhs],
             )
             .unwrap();
-            // NAA evaluates the nullable predicate value; ordinary join predicates only demand truth.
-            let demand = if matches!(kind, JoinKind::NullAwareLeftAnti | JoinKind::LeftMark) {
-                EvaluationDemand::Value
-            } else {
-                EvaluationDemand::TruthOnly
-            };
+            let demand = EvaluationDemand::TruthOnly;
             Some(
                 builder
                     .fixture_occurrence(JOIN, definition, demand, RootScope::AllPorts)
@@ -333,7 +369,7 @@ fn try_fixture(case: Case) -> Result<Fixture, novarocks_physical_plan::Validatio
             vec![
                 builder
                     .add_value(
-                        FunctionValueType::new(DataType::Boolean, true),
+                        FunctionValueType::new(DataType::Boolean, membership),
                         ValueOrigin::JoinMark { node: JOIN },
                     )
                     .unwrap(),
@@ -363,10 +399,11 @@ fn try_fixture(case: Case) -> Result<Fixture, novarocks_physical_plan::Validatio
             build_side,
             distribution: JoinDistribution::Singleton,
             null_extended,
-            condition: if matches!(kind, JoinKind::NullAwareLeftAnti | JoinKind::LeftMark) {
+            condition: if membership {
                 novarocks_physical_plan::HashJoinCondition::NullAwareEqual {
+                    member_relation: novarocks_scalar_types::KeyRelation::Equal,
                     value_equal_keys: Box::from([key.clone().unwrap()]),
-                    scope_keys: Box::default(),
+                    scope_keys,
                     eligibility: residual,
                 }
             } else {
@@ -377,6 +414,13 @@ fn try_fixture(case: Case) -> Result<Fixture, novarocks_physical_plan::Validatio
             },
         },
         Family::NestLoop { .. } => NodeKind::NestLoopJoin {
+            member: key
+                .as_ref()
+                .map(|key| novarocks_physical_plan::NestLoopMember {
+                    probe: key.left,
+                    build: key.right,
+                    member_relation: novarocks_scalar_types::KeyRelation::Identical,
+                }),
             kind,
             distribution: NestLoopJoinDistribution::Singleton,
             predicate: residual,
@@ -1036,6 +1080,7 @@ fn nested_loop_kinds_lower_with_scope_predicates_and_singleton_mirroring() {
         let ProgramNodeKind::NestedLoopJoin {
             left,
             join_type,
+            member,
             join_conjunct,
             join_scope_layout,
             ..
@@ -1046,6 +1091,27 @@ fn nested_loop_kinds_lower_with_scope_predicates_and_singleton_mirroring() {
         assert_eq!(*join_type, local);
         assert_eq!(*left, local_of(&program, probe));
         assert_eq!(join_conjunct.is_some(), physical != JoinKind::Cross);
+        assert_eq!(
+            member.is_some(),
+            matches!(physical, JoinKind::NullAwareLeftAnti | JoinKind::LeftMark)
+        );
+        if let Some(member) = member {
+            assert_eq!(
+                member.member_relation,
+                novarocks_scalar_types::KeyRelation::Identical
+            );
+            for reference in [member.probe, member.build] {
+                assert_eq!(
+                    program
+                        .unit(reference.unit)
+                        .unwrap()
+                        .root(reference.root)
+                        .unwrap()
+                        .demand,
+                    EvaluationDemand::Value
+                );
+            }
+        }
         if physical != JoinKind::Cross {
             let root_ref = reference(&program, site(join, JoinField::Predicate));
             let root = program
@@ -1053,14 +1119,7 @@ fn nested_loop_kinds_lower_with_scope_predicates_and_singleton_mirroring() {
                 .unwrap()
                 .root(root_ref.root)
                 .unwrap();
-            assert_eq!(
-                root.demand,
-                if matches!(physical, JoinKind::NullAwareLeftAnti | JoinKind::LeftMark) {
-                    novarocks_scalar_types::EvaluationDemand::Value
-                } else {
-                    novarocks_scalar_types::EvaluationDemand::TruthOnly
-                }
-            );
+            assert_eq!(root.demand, EvaluationDemand::TruthOnly);
             let reads = slot_sources(&program, site(join, JoinField::Predicate));
             assert_eq!(reads.len(), 2);
             for (slot, source) in reads {
@@ -1098,16 +1157,107 @@ fn unsupported_kinds_and_orientations_are_explicit_refusals() {
             "{case:?}"
         );
     }
-    // A full NAA predicate is now mandatory. The former absent-predicate
-    // encoding cannot manufacture an unconditional comparison on receipt.
-    let rejected = try_fixture(Case {
+}
+
+#[test]
+fn unconditional_nested_membership_retains_operands_without_eligibility() {
+    let source = fixture(Case {
         family: Family::NestLoop {
             kind: JoinKind::NullAwareLeftAnti,
         },
         residual: Residual::None,
         output: Output::Natural,
     });
-    assert!(rejected.is_err());
+    let program = compile(&source.package);
+    assert!(matches!(
+        join_node(&program).1,
+        ProgramNodeKind::NestedLoopJoin {
+            member: Some(_),
+            join_conjunct: None,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn existence_marks_are_not_nullable_and_have_no_member_roots() {
+    for family in [
+        Family::NestLoop {
+            kind: JoinKind::LeftMark,
+        },
+        hash(JoinKind::LeftMark, JoinSide::Right),
+    ] {
+        let source = try_join_fixture(
+            Case {
+                family,
+                residual: Residual::None,
+                output: Output::Natural,
+            },
+            true,
+            false,
+        )
+        .unwrap();
+        let program = compile(&source.package);
+        let (join, kind) = join_node(&program);
+        match kind {
+            ProgramNodeKind::Join { condition, .. } => {
+                assert!(!condition.is_null_aware());
+                assert_eq!(condition.keys().len(), 1);
+            }
+            ProgramNodeKind::NestedLoopJoin {
+                member,
+                join_conjunct,
+                ..
+            } => {
+                assert!(member.is_none() && join_conjunct.is_none());
+            }
+            _ => unreachable!(),
+        }
+        let output = program.graph().nodes()[join.index()].output_layout();
+        assert!(!output.schema().fields().last().unwrap().is_nullable());
+    }
+}
+
+#[test]
+fn hash_marks_compile_scope_keys_and_truth_only_eligibility_separately() {
+    let source = try_join_fixture(
+        Case {
+            family: hash(JoinKind::LeftMark, JoinSide::Right),
+            residual: Residual::Separate,
+            output: Output::Natural,
+        },
+        false,
+        true,
+    )
+    .unwrap();
+    let program = compile(&source.package);
+    let (_, kind) = join_node(&program);
+    let ProgramNodeKind::Join {
+        condition:
+            novarocks_local_program::ProgramJoinCondition::NullAwareEqual {
+                value_equal_keys,
+                scope_keys,
+                member_relation,
+                eligibility: Some(eligibility),
+            },
+        ..
+    } = kind
+    else {
+        panic!("expected membership with eligibility")
+    };
+    assert_eq!(*member_relation, novarocks_scalar_types::KeyRelation::Equal);
+    assert_eq!(value_equal_keys.len(), 1);
+    assert_eq!(scope_keys.len(), 1);
+    assert_ne!(value_equal_keys[0].probe, scope_keys[0].probe);
+    assert_eq!(
+        program
+            .unit(eligibility.unit)
+            .unwrap()
+            .root(eligibility.root)
+            .unwrap()
+            .demand,
+        EvaluationDemand::TruthOnly
+    );
 }
 
 struct Trace {

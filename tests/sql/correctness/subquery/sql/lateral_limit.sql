@@ -148,23 +148,23 @@ SELECT t.k, u.x FROM ${case_db}.t_arrays t CROSS JOIN LATERAL (SELECT x FROM UNN
 SELECT o.k, u.* FROM ${case_db}.t_orders o CROSS JOIN LATERAL (SELECT z.v, w.y FROM (SELECT v FROM ${case_db}.t_lines d WHERE d.k = o.k ORDER BY v DESC NULLS LAST LIMIT 2) z CROSS JOIN LATERAL (SELECT y FROM (VALUES (9, 20), (9, 21), (7, 30)) e(x, y) WHERE e.x = z.v) w) u ORDER BY 1, 2, 3;
 
 -- query 34
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @non_trino=Trino 484 rejects this correlated LATERAL. The minimum non-null value through key 1 is 7. Through keys 2 and 4 it is 0.
 SELECT o.k, u.v FROM ${case_db}.t_orders o LEFT JOIN LATERAL (SELECT v FROM ${case_db}.t_lines d WHERE d.k <= o.k ORDER BY v LIMIT 1) u ON TRUE ORDER BY 1, 2;
 
 -- query 35
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @non_trino=Trino 484 rejects this correlated LATERAL. The nearest values for keys 1 and 2 are 7 and 0. Key 4 has no candidate.
 SELECT o.k, u.v FROM ${case_db}.t_orders o LEFT JOIN LATERAL (SELECT v FROM ${case_db}.t_lines d WHERE d.k = o.k ORDER BY abs(v - o.k) LIMIT 1) u ON TRUE ORDER BY 1, 2;
 
 -- query 36
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @non_trino=Trino 484 rejects this LATERAL. Filtering the elements retains 2, 3 and 4. Both copies of key 1 survive.
 SELECT t.k, u.x FROM ${case_db}.t_arrays t LEFT JOIN LATERAL (SELECT x FROM UNNEST(a) e(x) WHERE x > 1) u ON TRUE ORDER BY 1, 2;
 
 -- query 37
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @non_trino=Trino 484 rejects this LATERAL. ON runs after LIMIT. It discards both copies of the minimum 1.
 SELECT t.k, u.x FROM ${case_db}.t_arrays t LEFT JOIN LATERAL (SELECT x FROM UNNEST(a) e(x) ORDER BY x LIMIT 1) u ON u.x > 1 ORDER BY 1, 2;
 
 -- query 38
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @non_trino=Trino 484 rejects this LATERAL. Skipping one sorted element leaves 1 and 2 for each copy of key 1 and NULL for key 5.
 SELECT t.k, u.x FROM ${case_db}.t_arrays t LEFT JOIN LATERAL (SELECT x FROM UNNEST(a) e(x) ORDER BY x OFFSET 1) u ON TRUE ORDER BY 1, 2;
 
 -- query 39
@@ -176,6 +176,6 @@ SELECT o.k, u.v FROM ${case_db}.t_orders o CROSS JOIN LATERAL (SELECT row_number
 SELECT o.k, u.v FROM ${case_db}.t_orders o CROSS JOIN LATERAL (SELECT v FROM ${case_db}.t_lines d WHERE d.k = o.k FETCH FIRST ROW WITH TIES) u ORDER BY 1, 2;
 
 -- query 41
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @non_trino=Trino 484 rejects this nested LATERAL. For each row of query 33 the ordered inner limit keeps only the first y for its v.
 -- The inner limit counts the rows of a query that reads the outer row.
 SELECT o.k, u.* FROM ${case_db}.t_orders o CROSS JOIN LATERAL (SELECT z.v, w.y FROM (SELECT v FROM ${case_db}.t_lines d WHERE d.k = o.k ORDER BY v DESC NULLS LAST LIMIT 2) z CROSS JOIN LATERAL (SELECT y FROM (VALUES (9, 20), (9, 21), (7, 30)) e(x, y) WHERE e.x = z.v ORDER BY y LIMIT 1) w) u ORDER BY 1, 2;

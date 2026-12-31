@@ -421,11 +421,15 @@ pub fn bind_trino_table_execute<'a>(
         ));
     }
     let procedure = resolve_table_procedure(connector, &statement.procedure_name)?;
-    if let Some(selection) = &statement.selection {
+    if let Some(selection) = &statement.selection
+        && procedure.kind() != super::table_procedure::TableProcedureKind::Optimize
+    {
         use super::table_procedure::TableProcedureKind;
         if matches!(
             procedure.kind(),
             TableProcedureKind::OptimizeManifests
+                | TableProcedureKind::RollbackToSnapshot
+                | TableProcedureKind::DropExtendedStats
                 | TableProcedureKind::ExpireSnapshots
                 | TableProcedureKind::RemoveOrphanFiles
         ) {
@@ -465,6 +469,11 @@ pub fn bind_trino_materialized_view_execute<'a>(
     control: &dyn PureCompileControl,
 ) -> Result<BoundTableProcedure<'a>, QueryServiceError> {
     let procedure = resolve_table_procedure(connector, &statement.procedure_name)?;
+    let procedure = if procedure.kind() == super::table_procedure::TableProcedureKind::Optimize {
+        &super::table_procedure::MV_OPTIMIZE
+    } else {
+        procedure
+    };
     if !procedure.kind().supports_materialized_view() {
         return Err(unsupported_statement(
             source,

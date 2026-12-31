@@ -161,7 +161,15 @@ impl IcebergDistributedRewriteControl {
             None => (Vec::new(), RewriteEntries::default()),
         };
         validate_context(&request.context)?;
-        self.build_loaded_plan(request, &table, files, removals, None, creation)
+        self.build_loaded_plan(
+            request,
+            &table,
+            files,
+            removals,
+            Default::default(),
+            None,
+            creation,
+        )
     }
 
     /// Pure group/schema/artifact author, called only by the bound closed CPU source on the async route.
@@ -171,6 +179,7 @@ impl IcebergDistributedRewriteControl {
         table: &crate::iceberg::table::Table,
         files: Vec<DataFileWithStats>,
         observed_entries: RewriteEntries,
+        selection: selection::RewriteScope,
         removal_retention: Option<
             novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
         >,
@@ -201,14 +210,16 @@ impl IcebergDistributedRewriteControl {
             file_size_threshold_bytes,
             ..
         } = request.operation();
+        let selected = files
+            .into_iter()
+            .map(data_file_with_stats_to_iceberg_data_file_info)
+            .collect();
         let groups = plan_optimize_groups(
-            files
-                .into_iter()
-                .map(data_file_with_stats_to_iceberg_data_file_info)
-                .collect(),
+            selected,
             metadata.default_partition_spec_id(),
             *file_size_threshold_bytes,
         )?;
+        let groups = select_removals(groups, &selection, metadata)?;
         let mut artifact = IcebergFrozenRewriteArtifactV1 {
             version: ARTIFACT_VERSION,
             operation_kind: request.operation().kind().to_string(),
@@ -220,6 +231,7 @@ impl IcebergDistributedRewriteControl {
             base_sequence_number,
             schema_id: metadata.current_schema_id(),
             default_spec_id: metadata.default_partition_spec_id(),
+            sort_order: selection.sort_order,
             groups,
         };
         let data_count = artifact
@@ -298,11 +310,13 @@ impl IcebergDistributedRewriteControl {
                 .iter()
                 .map(|group| group.data_files.len() as u64)
                 .sum(),
-            input_delete_files: artifact
-                .groups
-                .iter()
-                .map(|group| group.owned_data_delete_files.len() as u64)
-                .sum(),
+            // File-scoped DV withdrawal follows data removal and does not
+            // contribute to the explicit removed_delete_files_count.
+            input_delete_files: if selection.limited_files {
+                0
+            } else {
+                delete_count as u64
+            },
             input_bytes: artifact
                 .groups
                 .iter()
@@ -334,6 +348,7 @@ impl IcebergDistributedRewriteControl {
 }
 
 pub(crate) mod async_plan;
+pub(crate) mod selection;
 impl ConnectorDistributedRewrite for IcebergDistributedRewriteControl {
     fn planning_initial_dependencies(
         &self,
@@ -470,6 +485,7 @@ pub(crate) struct IcebergFrozenRewriteArtifactV1 {
     pub base_sequence_number: i64,
     pub schema_id: i32,
     pub default_spec_id: i32,
+    pub sort_order: Option<crate::iceberg::spec::SortOrder>,
     pub groups: Vec<IcebergFrozenRewriteGroupV1>,
 }
 
@@ -566,6 +582,45 @@ impl IcebergFrozenRewriteArtifactV1 {
 
 /// Trino optimize selects candidates before eliminating singleton partitions.
 /// A candidate from an older spec causes every candidate to be rewritten.
+fn select_removals(
+    mut groups: Vec<IcebergFrozenRewriteGroupV1>,
+    selection: &selection::RewriteScope,
+    metadata: &crate::iceberg::spec::TableMetadata,
+) -> Result<Vec<IcebergFrozenRewriteGroupV1>, ConnectorError> {
+    if selection.limited_files || selection.limited_partitions {
+        // Keep every read attachment. A partition-scoped rewrite cannot
+        // retire global equality deletes. File-scoped rewrites cannot
+        // retire shared position deletes either, but must retire each
+        // selected DV entry together with its referenced data file.
+        let mut keep = std::collections::BTreeSet::new();
+        for file in groups.iter().flat_map(|g| &g.data_files) {
+            for delete in &file.delete_files {
+                if delete.file_content == IcebergDeleteFileContent::Equality {
+                    let spec = delete
+                        .partition_spec_id
+                        .and_then(|id| metadata.partition_spec_by_id(id))
+                        .ok_or_else(|| corrupt("Missing equality delete partition spec"))?;
+                    if spec.is_unpartitioned() {
+                        keep.insert(delete_entry_identity(delete)?);
+                    }
+                }
+            }
+        }
+        for group in &mut groups {
+            group.owned_data_delete_files.retain(|id| {
+                if selection.limited_files {
+                    matches!(id, EntryIdentity::DeletionVector { .. })
+                } else {
+                    !keep.contains(id)
+                }
+            });
+        }
+        refresh_data_group_digests(&mut groups)?;
+        groups = bounded_groups(groups)?;
+    }
+    Ok(groups)
+}
+
 fn plan_optimize_groups(
     files: Vec<IcebergDataFileInfo>,
     current_spec_id: i32,

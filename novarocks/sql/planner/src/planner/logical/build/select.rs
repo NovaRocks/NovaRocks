@@ -33,7 +33,7 @@ use super::aggregate::{
 use super::output::{column_ref, plan_output_columns};
 use super::query::LogicalQueryContext;
 use super::relation::plan_relation_scoped;
-use super::subquery::{wrap_predicate_applies, wrap_scalar_applies};
+use super::subquery::{aggregate_inputs, inputs, place, plan_filter};
 use super::window::build_window_and_project;
 
 /// The planner consumes value labels after SQL has frozen presentation.
@@ -48,8 +48,7 @@ pub(super) struct PlanningSelect {
     pub has_aggregation: bool,
     pub distinct: bool,
     pub repeat: Option<RepeatInfo>,
-    pub apply_specs: Vec<ApplyScalarSpec>,
-    pub predicate_apply_specs: Vec<ApplyPredicateSpec>,
+    pub subqueries: Vec<BoundSubquery>,
 }
 
 impl From<ResolvedSelect> for PlanningSelect {
@@ -68,8 +67,7 @@ impl From<ResolvedSelect> for PlanningSelect {
             has_aggregation: select.has_aggregation,
             distinct: select.distinct,
             repeat: select.repeat,
-            apply_specs: select.apply_specs.into_inner(),
-            predicate_apply_specs: select.predicate_apply_specs.into_inner(),
+            subqueries: select.subqueries.into_inner(),
         }
     }
 }
@@ -104,11 +102,7 @@ pub(super) fn plan_select_scoped(
         .map(|item| (item.output_column_id, item.expr.value_type.clone()))
         .collect();
 
-    // Take ownership of all apply specs up-front. The wrap points below consume
-    // them clause by clause.
-    let mut apply_specs = std::mem::take(&mut select.apply_specs);
-    let mut predicate_apply_specs = std::mem::take(&mut select.predicate_apply_specs);
-
+    let mut pending = std::mem::take(&mut select.subqueries);
     let mut current = match source {
         Some(source) => source,
         None => match select.from.take() {
@@ -117,47 +111,21 @@ pub(super) fn plan_select_scoped(
         },
     };
 
-    // WHERE placement: Apply nodes for WHERE-clause scalar subqueries are
-    // inserted between the FROM plan and the WHERE Filter so the output column
-    // is visible when the filter expression evaluates.
-    current = wrap_scalar_applies(
-        current,
-        &mut apply_specs,
-        &mut predicate_apply_specs,
-        ApplyClause::Where,
-        context,
-        factory,
-        control,
-    )?;
-    current = wrap_predicate_applies(
-        current,
-        &mut predicate_apply_specs,
-        ApplyClause::Where,
-        context,
-        factory,
-        control,
-    )?;
-
     if let Some(predicate) = select.filter.take() {
-        current = LogicalPlanNode::new(
-            LogicalPlanKind::Filter(PlanFilterNode { predicate }),
-            vec![current],
-            None,
-        );
+        current = plan_filter(current, predicate, &mut pending, context, factory, control)?;
     }
 
-    // Scalar subqueries used by aggregate arguments must run below the
-    // Aggregate. A projection Apply would be placed above it and leave the
-    // aggregate argument's synthetic column absent from the child layout.
-    current = wrap_scalar_applies(
-        current,
-        &mut apply_specs,
-        &mut predicate_apply_specs,
-        ApplyClause::AggregateInput,
-        context,
-        factory,
-        control,
-    )?;
+    let mut demand = inputs(&select.group_by);
+    demand.extend(aggregate_inputs(
+        select
+            .projection
+            .iter()
+            .map(|p| &p.expr)
+            .chain(select.having.iter())
+            .chain(select.sort_keys.iter())
+            .chain(pending.iter().filter_map(BoundSubquery::probe)),
+    ));
+    current = place(current, &mut pending, demand, context, factory, control)?;
 
     let repeat = if let Some(mut repeat_info) = select.repeat.take() {
         let grouping_key_aliases = prepare_repeat_input(
@@ -185,25 +153,15 @@ pub(super) fn plan_select_scoped(
     };
 
     if select.has_aggregation || !select.group_by.is_empty() || repeat.is_some() {
-        // Apply outputs belong to the original
-        // post-aggregate clause. Their presence in a rewritten expression does
-        // not make them available as aggregate inputs or grouping keys.
-        let mut post_aggregate_apply_columns: std::collections::HashSet<ColumnId> = apply_specs
+        let post_aggregate_columns: std::collections::HashSet<ColumnId> = pending
             .iter()
-            .filter(|spec| matches!(spec.clause, ApplyClause::Having | ApplyClause::Projection))
-            .map(|spec| spec.output_column.column_id)
+            .map(|request| request.output_column.column_id)
             .collect();
-        post_aggregate_apply_columns.extend(
-            predicate_apply_specs
-                .iter()
-                .filter(|spec| spec.clause == ApplyClause::Having)
-                .map(|spec| spec.output_column.column_id),
-        );
         if let Some(ref having_expr) = select.having {
             let mut extra_gb = Vec::new();
             collect_non_agg_column_refs(having_expr, &select.group_by, &mut extra_gb, control)?;
             select.group_by.extend(extra_gb.into_iter().filter(|expr| {
-                !matches!(&expr.kind, ExprKind::ColumnRef { column_id, .. } if post_aggregate_apply_columns.contains(column_id))
+                !matches!(&expr.kind, ExprKind::ColumnRef { column_id, .. } if post_aggregate_columns.contains(column_id))
             }));
         }
 
@@ -213,13 +171,8 @@ pub(super) fn plan_select_scoped(
         let projected_count = select.projection.len();
         let mut mark_projection_inputs = Vec::new();
         let mut aggregate_projection = select.projection.clone();
-        for (index, spec) in apply_specs.iter().enumerate() {
-            if !matches!(spec.clause, ApplyClause::Having | ApplyClause::Projection) {
-                continue;
-            }
-            let Some(probe) = &spec.mark_probe else {
-                continue;
-            };
+        for (index, spec) in pending.iter().enumerate() {
+            let Some(probe) = spec.probe() else { continue };
             let name = format!("__mark_aggregate_probe_{index}");
             let id = factory.create(None, name.clone(), probe.value_type.clone());
             aggregate_projection.push(ProjectItem {
@@ -228,11 +181,6 @@ pub(super) fn plan_select_scoped(
                 output_column_id: id,
             });
             mark_projection_inputs.push(index);
-            let mut extra = Vec::new();
-            collect_non_agg_column_refs(probe, &select.group_by, &mut extra, control)?;
-            select.group_by.extend(extra.into_iter().filter(|expr| {
-                !matches!(&expr.kind, ExprKind::ColumnRef { column_id, .. } if post_aggregate_apply_columns.contains(column_id))
-            }));
         }
         let sort_keys_start = aggregate_projection.len();
         for (index, key) in select.sort_keys.iter().enumerate() {
@@ -262,7 +210,9 @@ pub(super) fn plan_select_scoped(
             .into_iter()
             .zip(project_items.drain(projected_count..))
         {
-            apply_specs[index].mark_probe = Some(item.expr);
+            *pending[index]
+                .probe_mut()
+                .ok_or("missing aggregate probe")? = item.expr;
         }
         current = project_aggregate_inputs(current, &mut agg_calls, repeat.as_ref(), factory)?;
         let empty_groups = match &repeat {
@@ -291,80 +241,66 @@ pub(super) fn plan_select_scoped(
             None,
         );
 
-        // HAVING placement: Apply nodes for HAVING-clause scalar subqueries
-        // are inserted above the Aggregate and below the HAVING Filter.
-        current = wrap_scalar_applies(
-            current,
-            &mut apply_specs,
-            &mut predicate_apply_specs,
-            ApplyClause::Having,
-            context,
-            factory,
-            control,
-        )?;
-        current = wrap_predicate_applies(
-            current,
-            &mut predicate_apply_specs,
-            ApplyClause::Having,
-            context,
-            factory,
-            control,
-        )?;
-
         if let Some(having) = rewritten_having {
-            current = LogicalPlanNode::new(
-                LogicalPlanKind::Filter(PlanFilterNode { predicate: having }),
-                vec![current],
-                None,
-            );
+            current = plan_filter(current, having, &mut pending, context, factory, control)?;
         }
 
-        // Projection placement (aggregated branch): Apply nodes for
-        // Projection-clause scalar subqueries are inserted before the window
-        // and project so the output column is available for the SELECT list.
-        current = wrap_scalar_applies(
-            current,
-            &mut apply_specs,
-            &mut predicate_apply_specs,
-            ApplyClause::Projection,
-            context,
-            factory,
-            control,
-        )?;
-
         transfer_projection_provenance(&analyzed_projection_facts, &mut project_items, factory)?;
-        outputs.add_sort_inputs(&mut select.sort_keys, &mut project_items, &current, factory)?;
-        current = build_window_and_project(current, project_items, factory, control)?;
-    } else {
-        // Projection placement (non-aggregated branch).
-        current = wrap_scalar_applies(
-            current,
-            &mut apply_specs,
-            &mut predicate_apply_specs,
-            ApplyClause::Projection,
-            context,
-            factory,
-            control,
-        )?;
-
-        let mut project_items = select.projection.clone();
-        outputs.add_sort_inputs(&mut select.sort_keys, &mut project_items, &current, factory)?;
-        current = build_window_and_project(current, project_items, factory, control)?;
+        select.projection = project_items;
     }
-
-    debug_assert!(
-        apply_specs.is_empty() && predicate_apply_specs.is_empty(),
-        "unplaced apply specs: scalar={:?} predicate={:?}",
-        apply_specs.iter().map(|s| s.clause).collect::<Vec<_>>(),
-        predicate_apply_specs
-            .iter()
-            .map(|s| s.clause)
-            .collect::<Vec<_>>()
-    );
+    let demand = inputs(select.projection.iter().map(|p| &p.expr));
+    current = place(current, &mut pending, demand, context, factory, control)?;
+    // A computed sort key can read both SELECT aliases and source columns.
+    // Retain its source inputs through the visible projection.
+    let mut retained = Vec::new();
+    let available = plan_output_columns(&current)?;
+    for request in &pending {
+        retained.extend(request.probe().cloned());
+        for id in &request.outer_columns {
+            if let Some(column) = available.iter().find(|field| field.column_id == *id) {
+                retained.push(column_ref(column));
+            }
+        }
+    }
+    let visible = select.projection.len();
+    outputs.add_sort_inputs(&mut retained, &mut select.projection, &current, factory)?;
+    outputs.add_sort_inputs(
+        &mut select.sort_keys,
+        &mut select.projection,
+        &current,
+        factory,
+    )?;
+    current = build_window_and_project(current, select.projection, factory, control)?;
+    let projected = plan_output_columns(&current)?;
+    for request in &mut pending {
+        if let Some(probe) = request.probe_mut() {
+            outputs.bind(std::slice::from_mut(probe), &projected);
+        }
+        for (_, field) in &mut request.aliases {
+            if let Some(column) = outputs
+                .0
+                .get(&field.column_id)
+                .and_then(|i| projected.get(*i))
+            {
+                field.column_id = column.column_id;
+            }
+        }
+    }
+    current = place(
+        current,
+        &mut pending,
+        inputs(&select.sort_keys),
+        context,
+        factory,
+        control,
+    )?;
+    if !pending.is_empty() {
+        return Err("unplaced subquery occurrence".into());
+    }
 
     // SELECT DISTINCT → Aggregate on all output columns (deduplication)
     if select.distinct {
-        current = build_distinct(current, select.projection.len())?;
+        current = build_distinct(current, visible)?;
     }
 
     outputs.bind(&mut select.sort_keys, &plan_output_columns(&current)?);

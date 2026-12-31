@@ -121,11 +121,6 @@ pub(crate) fn opt_output_columns(
             ))
         }
         Operator::LogicalCTEAnchor(_) => opt_output_columns(expr.child(1), arena),
-        Operator::LogicalApply(apply) => {
-            let mut out = opt_output_columns(expr.left(), arena)?;
-            out.push(apply.output_column.clone());
-            Ok(out)
-        }
         Operator::LogicalImvDelta(_) | Operator::LogicalImvVersion(_) => {
             opt_output_columns(expr.unary_input(), arena)
         }
@@ -216,7 +211,7 @@ pub(crate) fn collect_output_ids_ordered_opt(expr: &OptExpr) -> Vec<ColumnId> {
                 JoinKind::LeftSemi | JoinKind::LeftAnti | JoinKind::NullAwareLeftAnti => {
                     collect_output_ids_ordered_opt(expr.left())
                 }
-                JoinKind::LeftMark { mark } => {
+                JoinKind::LeftMark { mark, .. } => {
                     let mut ids = collect_output_ids_ordered_opt(expr.left());
                     ids.push(mark);
                     ids
@@ -347,7 +342,7 @@ pub(crate) fn nullable_source_column(arena: &ScalarArena, operand: ScalarId) -> 
 #[cfg(test)]
 pub(crate) use typed_legacy::{
     JoinEquiKey, collect_column_id_refs, collect_output_ids, collect_output_ids_ordered,
-    join_equi_keys, split_and,
+    join_equi_keys,
 };
 
 #[cfg(test)]
@@ -366,27 +361,6 @@ mod typed_legacy {
     pub(crate) struct JoinEquiKey {
         pub(crate) left: TypedExpr,
         pub(crate) right: TypedExpr,
-    }
-
-    pub(crate) fn split_and(expr: TypedExpr) -> Vec<TypedExpr> {
-        let mut out = Vec::new();
-        split_and_inner(expr, &mut out);
-        out
-    }
-
-    fn split_and_inner(expr: TypedExpr, out: &mut Vec<TypedExpr>) {
-        match expr.kind {
-            ExprKind::BooleanConnective {
-                left,
-                op: crate::common::BooleanOp::And,
-                right,
-                ..
-            } => {
-                split_and_inner(left.into_inner(), out);
-                split_and_inner(right.into_inner(), out);
-            }
-            _ => out.push(expr),
-        }
     }
 
     fn combine_and(mut exprs: Vec<TypedExpr>) -> TypedExpr {
@@ -469,11 +443,6 @@ mod typed_legacy {
                 ids
             }
             LogicalPlanKind::CTEAnchor(_) => collect_output_ids_ordered(plan.child(1)),
-            LogicalPlanKind::Apply(a) => {
-                let mut ids = collect_output_ids_ordered(plan.left());
-                ids.push(a.output_column.column_id);
-                ids
-            }
             LogicalPlanKind::AssertOneRow(_) => collect_output_ids_ordered(plan.unary_input()),
             LogicalPlanKind::ContentApply(apply) => apply
                 .output_columns
@@ -558,7 +527,6 @@ mod typed_legacy {
                     out.insert((None, col_name));
                 }
             }
-            LogicalPlanKind::Apply(_) => collect_qualified_output_columns_inner(plan.left(), out),
             LogicalPlanKind::AssertOneRow(_) | LogicalPlanKind::Repeat(_) => {
                 collect_qualified_output_columns_inner(plan.unary_input(), out)
             }

@@ -110,6 +110,7 @@ fn selects_dv_by_blob_identity_and_only_rejects_selected_delete_ambiguity() {
     };
     let selected_dv = dv(12, "file:///b.parquet");
     let observed = RewriteEntries {
+        data_specs: Default::default(),
         entries: vec![
             frozen(dv(0, "file:///a.parquet"), 3),
             frozen(selected_dv.clone(), 3),
@@ -118,6 +119,7 @@ fn selects_dv_by_blob_identity_and_only_rejects_selected_delete_ambiguity() {
         ],
     };
     let same_observation = RewriteEntries {
+        data_specs: Default::default(),
         entries: observed.entries.clone(),
     };
 

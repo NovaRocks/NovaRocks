@@ -46,6 +46,7 @@ impl RewriteStage {
 
 pub(crate) struct RewritePipeline {
     stages: Vec<RewriteStage>,
+    bind_marks: bool,
 }
 
 impl RewritePipeline {
@@ -68,11 +69,22 @@ impl RewritePipeline {
             }
         }
 
-        Self { stages }
+        Self {
+            stages,
+            bind_marks: false,
+        }
+    }
+
+    pub(crate) fn with_mark_consumers(mut self) -> Self {
+        self.bind_marks = true;
+        self
     }
 
     pub(crate) fn from_stages(stages: Vec<RewriteStage>) -> Self {
-        Self { stages }
+        Self {
+            stages,
+            bind_marks: false,
+        }
     }
 
     #[cfg(test)]
@@ -99,7 +111,11 @@ impl RewritePipeline {
         let control = ctx.control_view();
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate)
             .map_err(crate::compiler::SqlCompileError::from)?;
-        let mut current = plan;
+        let mut current = if self.bind_marks {
+            super::rules::subquery::resolve_consumers(plan, ctx)?
+        } else {
+            plan
+        };
 
         for stage in &self.stages {
             work.step()

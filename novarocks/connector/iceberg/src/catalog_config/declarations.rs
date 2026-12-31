@@ -26,15 +26,16 @@ use novarocks_config_declaration::{
 use novarocks_config_value::{parse_boolean, parse_duration, parse_enum};
 
 use super::{
-    ADD_FILES_ENABLED, EXPIRE_SNAPSHOTS_MIN_RETENTION, EXTENDED_STATISTICS_COLLECT_ON_WRITE,
-    INCREMENTAL_REFRESH_ENABLED, IcebergCatalogKind, IcebergRestSession, MAX_PARTITIONS_PER_WRITER,
-    PARQUET_MAX_READ_BLOCK_ROW_COUNT, PARQUET_MAX_READ_BLOCK_SIZE, PARQUET_USE_COLUMN_INDEX,
-    PLANNING_THREADS, PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY, QUERY_PARTITION_FILTER_REQUIRED,
+    ADD_FILES_ENABLED, COMPRESSION_CODEC, EXPIRE_SNAPSHOTS_MIN_RETENTION,
+    EXTENDED_STATISTICS_COLLECT_ON_WRITE, INCREMENTAL_REFRESH_ENABLED, IcebergCatalogKind,
+    IcebergRestSession, MAX_PARTITIONS_PER_WRITER, PARQUET_MAX_READ_BLOCK_ROW_COUNT,
+    PARQUET_MAX_READ_BLOCK_SIZE, PARQUET_USE_COLUMN_INDEX, PLANNING_THREADS,
+    PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY, QUERY_PARTITION_FILTER_REQUIRED,
     QUERY_PARTITION_FILTER_REQUIRED_SCHEMAS, REFRESH_MAX_SNAPSHOTS, REFRESH_SNAPSHOT_RETENTION,
     REGISTER_TABLE_ENABLED, REMOVE_ORPHAN_FILES_MIN_RETENTION,
     REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY, REST_SERVER_ROUTING_HEADERS_PROPERTY,
     REST_VIEW_ENDPOINTS_ENABLED_PROPERTY, REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY,
-    SPLIT_MANAGER_THREADS, TABLE_STATISTICS_ENABLED, TARGET_MAX_FILE_SIZE,
+    SORTED_WRITING_ENABLED, SPLIT_MANAGER_THREADS, TABLE_STATISTICS_ENABLED, TARGET_MAX_FILE_SIZE,
 };
 
 pub const CONNECTOR_NAME: &str = "connector.name";
@@ -576,6 +577,12 @@ const RULES: &[Rule] = rules! {
         "Maximum partitions per Iceberg writer";
     TARGET_MAX_FILE_SIZE, ALL, Supported(ValueSyntax::DataSize), Trino("1GB"), Role(Fe),
         "Target size of Iceberg data files";
+    COMPRESSION_CODEC, ALL, Supported(Text), Trino("ZSTD"), Role(Fe),
+        "Compression codec for Iceberg data files";
+    SORTED_WRITING_ENABLED, ALL, Supported(Boolean), Trino("true"), Role(Fe),
+        "Enable sorted writing to Iceberg tables";
+    "iceberg.object-store-layout.enabled", ALL, Supported(Boolean), Trino("false"), Role(Fe),
+        "Enable object store layout for new Iceberg tables";
     PLANNING_THREADS, ALL, Supported(Text), DerivedByOwner("Twice the coordinator cores"), Role(Fe),
         "Manifests read at a time for planning statistics, as a count or a multiple of the cores such as 2C";
     SPLIT_MANAGER_THREADS, ALL, Supported(Text), DerivedByOwner("Twice the coordinator cores, at most 32"), Role(Fe),

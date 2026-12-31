@@ -158,7 +158,7 @@ ALTER TABLE t EXECUTE set_column_not_null(column => 'address.street');
 下面的示例分别修改和删除额外属性。
 
 ```sql
-ALTER TABLE t SET PROPERTIES extra_properties = MAP(ARRAY['write.parquet.compression-codec'], ARRAY['zstd']);
+ALTER TABLE t SET PROPERTIES compression_codec = 'ZSTD';
 ALTER TABLE t SET PROPERTIES gc_enabled = true, extra_properties = MAP(ARRAY['comment'], ARRAY['hello']);
 
 ALTER TABLE t EXECUTE unset_extra_properties(keys => ARRAY['comment'], if_exists => false);

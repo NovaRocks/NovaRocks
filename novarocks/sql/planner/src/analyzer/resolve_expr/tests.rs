@@ -4350,7 +4350,7 @@ fn standard_decimal_multiply_covers_cte_derived_correlated_and_union_siblings() 
             query,
             &EmptyCatalog,
             "default",
-            sql_catalog![Numeric, Value, Aggregate],
+            sql_catalog![Numeric, Value, Aggregate, Window, System],
             settings,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
@@ -4409,14 +4409,14 @@ fn standard_decimal_multiply_covers_cte_derived_correlated_and_union_siblings() 
     let QueryBody::Select(select) = &query.body else {
         panic!("select");
     };
-    assert_eq!(select.apply_specs.len(), 2);
+    assert_eq!(select.subqueries.len(), 2);
     assert_ne!(
-        select.apply_specs[0].subquery_id,
-        select.apply_specs[1].subquery_id
+        select.subqueries[0].output_column.column_id,
+        select.subqueries[1].output_column.column_id
     );
     assert_ne!(
-        select.apply_specs[0].output_column.column_id,
-        select.apply_specs[1].output_column.column_id
+        select.subqueries[0].output_column.column_id,
+        select.subqueries[1].output_column.column_id
     );
     let (query, _) = resolved(
         "SELECT (SELECT CAST(i.n AS DECIMAL(30,10))*CAST(1 AS DECIMAL(18,9)) FROM (SELECT 1 n) i WHERE i.n=o.n) x, (SELECT CAST(i.n AS DECIMAL(30,10))*CAST(1 AS DECIMAL(18,9)) FROM (SELECT 1 n) i WHERE i.n=o.n) y FROM (SELECT 1 n) o",
@@ -4433,20 +4433,17 @@ fn standard_decimal_multiply_covers_cte_derived_correlated_and_union_siblings() 
     let QueryBody::Select(select) = &query.body else {
         panic!("select");
     };
-    assert_eq!(select.apply_specs.len(), 2);
+    assert_eq!(select.subqueries.len(), 2);
     let Some(crate::analysis::Relation::Subquery { output_columns, .. }) = &select.from else {
         panic!("outer derived relation");
     };
     assert_eq!(output_columns.len(), 1);
-    for spec in &select.apply_specs {
-        assert_eq!(
-            spec.correlation_column_ids,
-            vec![output_columns[0].column_id]
-        );
+    for spec in &select.subqueries {
+        assert_eq!(spec.outer_columns, vec![output_columns[0].column_id]);
     }
     assert_ne!(
-        select.apply_specs[0].subquery_id,
-        select.apply_specs[1].subquery_id
+        select.subqueries[0].output_column.column_id,
+        select.subqueries[1].output_column.column_id
     );
     // UNION policy is an explicit analysis input, never a first-branch hint.
     let (query, _) = resolved(

@@ -240,16 +240,6 @@ pub(crate) fn try_for_each_query_expression<E>(
             return Ok(true);
         }
     };
-    let scalar = select.apply_specs.iter().flat_map(|spec| {
-        spec.mark_probe
-            .iter()
-            .chain(spec.mark_key_bindings.iter().map(|keys| &keys.build_probe))
-            .chain(spec.relation_mark.iter().map(|mark| &mark.predicate))
-    });
-    let predicate = select
-        .predicate_apply_specs
-        .iter()
-        .filter_map(|spec| spec.in_lhs.as_ref());
     for expr in select
         .projection
         .iter()
@@ -257,19 +247,19 @@ pub(crate) fn try_for_each_query_expression<E>(
         .chain(&select.filter)
         .chain(&select.group_by)
         .chain(&select.having)
-        .chain(scalar)
-        .chain(predicate)
+        .chain(
+            select
+                .subqueries
+                .iter()
+                .filter_map(super::BoundSubquery::probe),
+        )
     {
         if !each(expr)? {
             return Ok(false);
         }
     }
-    let nested = select
-        .apply_specs
-        .iter()
-        .map(|spec| &spec.inner)
-        .chain(select.predicate_apply_specs.iter().map(|spec| &spec.inner));
-    for query in nested {
+    for spec in &select.subqueries {
+        let query = &spec.inner;
         if !try_for_each_query_expression(query, each)? {
             return Ok(false);
         }
@@ -305,6 +295,16 @@ pub(crate) fn try_for_each_relation_expression<E>(
             try_for_each_relation_expression(&pattern.input, each)
         }
         Relation::Join(join) => {
+            for subquery in &join.subqueries {
+                if let Some(probe) = subquery.probe()
+                    && !each(probe)?
+                {
+                    return Ok(false);
+                }
+                if !try_for_each_query_expression(&subquery.inner, each)? {
+                    return Ok(false);
+                }
+            }
             if let Some(condition) = &join.condition
                 && !each(condition)?
             {
@@ -319,8 +319,13 @@ pub(crate) fn try_for_each_relation_expression<E>(
                 && try_for_each_relation_expression(&join.right, each)?)
         }
         Relation::Unnest(unnest) => {
-            for apply in &unnest.input_applies {
-                if !try_for_each_query_expression(&apply.inner, each)? {
+            for query in &unnest.input_subqueries {
+                if let Some(probe) = query.probe()
+                    && !each(probe)?
+                {
+                    return Ok(false);
+                }
+                if !try_for_each_query_expression(&query.inner, each)? {
                     return Ok(false);
                 }
             }

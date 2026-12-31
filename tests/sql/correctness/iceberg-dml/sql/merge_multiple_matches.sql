@@ -30,7 +30,8 @@ INSERT INTO ${case_db}.merge_duplicates_${uuid0} VALUES ROW(1,'a');
 -- @expect_error=TrinoError { name=MERGE_TARGET_ROW_MULTIPLE_MATCHES type=USER_ERROR code=119 }: One MERGE target table row matched more than one source row
 MERGE INTO ${case_db}.merge_duplicates_${uuid0} t
 USING (SELECT 1 AS id, 'first' AS v, TRUE AS selected UNION ALL SELECT 1,'second',TRUE) s
-ON t.id=s.id WHEN MATCHED AND s.selected THEN UPDATE SET v=s.v;
+ON t.id=s.id AND s.id IN (VALUES 1,1)
+WHEN MATCHED AND s.selected THEN UPDATE SET v=s.v;
 
 -- query 3
 SELECT id,v FROM ${case_db}.merge_duplicates_${uuid0} ORDER BY id,v;

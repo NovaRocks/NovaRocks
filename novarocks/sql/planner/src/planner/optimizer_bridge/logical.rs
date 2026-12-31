@@ -19,17 +19,16 @@
 
 use crate::analysis::{OutputColumn, SortItem};
 use crate::optimizer::operator::{
-    AggregateOutputLayout, ApplyOp, AssertOneRowOp, CTEAnchorOp, CTEConsumeOp, CTEProduceOp,
-    ExceptOp, FilterOp, GenerateSeriesOp, ImvDeltaOp, ImvVersionOp, IntersectOp, LimitOp,
-    LogicalAggregateOp, LogicalJoinOp, Operator, ProjectOp, RepeatOp, RowPatternOp,
-    ScalarAggregateSpec, ScanOp, SortOp, TableFunctionOp, UnionOp, ValuesOp, WindowOp,
+    AggregateOutputLayout, AssertOneRowOp, CTEAnchorOp, CTEConsumeOp, CTEProduceOp, ExceptOp,
+    FilterOp, GenerateSeriesOp, ImvDeltaOp, ImvVersionOp, IntersectOp, LimitOp, LogicalAggregateOp,
+    LogicalJoinOp, Operator, ProjectOp, RepeatOp, RowPatternOp, ScalarAggregateSpec, ScanOp,
+    SortOp, TableFunctionOp, UnionOp, ValuesOp, WindowOp,
 };
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::scalar::ScalarArena;
 use crate::planner::logical::{
-    LogicalAggregateNode, LogicalApplyNode, LogicalExceptNode, LogicalImvDeltaNode,
-    LogicalImvVersionNode, LogicalIntersectNode, LogicalJoinNode, LogicalPlanKind, LogicalPlanNode,
-    LogicalUnionNode,
+    LogicalAggregateNode, LogicalExceptNode, LogicalImvDeltaNode, LogicalImvVersionNode,
+    LogicalIntersectNode, LogicalJoinNode, LogicalPlanKind, LogicalPlanNode, LogicalUnionNode,
 };
 use crate::planner::optimizer_bridge::scalar::{
     intern_aggregate_calls, intern_exprs, intern_project_items, intern_row_pattern,
@@ -469,34 +468,6 @@ fn to_optimizer_expr_unchecked(
             OptExpr::new(op, vec![child])
         }
 
-        LogicalPlanKind::Apply(node) => {
-            // Apply is consumed by the subquery/imv rewrite rules BEFORE memo
-            // conversion. Building an OptExpr here allows the rewrite rules
-            // (subquery/ and imv/ dirs) to operate on OptExpr trees. After
-            // rewrite the SubqueryRewrite backstop asserts no Apply remains.
-            let outer = to_optimizer_expr_unchecked(plan.left(), scalars, work)?;
-            let inner = to_optimizer_expr_unchecked(plan.right(), scalars, work)?;
-            let op = Operator::LogicalApply(ApplyOp {
-                kind: node.kind,
-                subquery_expr: intern_typed(scalars, &node.subquery_expr, control)?,
-                output_column: node.output_column.clone(),
-                inner_output_column_id: node.inner_output_column_id,
-                correlation_column_ids: node.correlation_column_ids.clone(),
-                correlation_conjuncts: intern_exprs(scalars, &node.correlation_conjuncts, control)?,
-                residual_predicate: node
-                    .residual_predicate
-                    .as_ref()
-                    .map(|e| intern_typed(scalars, e, control))
-                    .transpose()?,
-                need_check_max_rows: node.need_check_max_rows,
-                use_semi_anti: node.use_semi_anti,
-                uncorrelated_outer_predicate_columns: node
-                    .uncorrelated_outer_predicate_columns
-                    .clone(),
-            });
-            OptExpr::new(op, vec![outer, inner])
-        }
-
         LogicalPlanKind::PersistentGroupingHash(node) => {
             let child = to_optimizer_expr_unchecked(plan.unary_input(), scalars, work)?;
             OptExpr::new(
@@ -805,31 +776,6 @@ pub(crate) fn to_logical_plan(
             output_columns: op.output_columns,
             producer_column_ids: op.producer_column_ids,
         }),
-        Operator::LogicalApply(op) => {
-            // Apply is expected to be eliminated by the SubqueryRewrite stage
-            // before to_logical_plan is called. If it survives, we
-            // still need to materialize it correctly for callers that inspect
-            // the plan before memo conversion.
-            LogicalPlanKind::apply(LogicalApplyNode {
-                kind: op.kind,
-                subquery_expr: materialize(arena, op.subquery_expr, control)?,
-                output_column: op.output_column,
-                inner_output_column_id: op.inner_output_column_id,
-                correlation_column_ids: op.correlation_column_ids,
-                correlation_conjuncts: materialize_exprs(
-                    arena,
-                    &op.correlation_conjuncts,
-                    control,
-                )?,
-                residual_predicate: op
-                    .residual_predicate
-                    .map(|id| materialize(arena, id, control))
-                    .transpose()?,
-                need_check_max_rows: op.need_check_max_rows,
-                use_semi_anti: op.use_semi_anti,
-                uncorrelated_outer_predicate_columns: op.uncorrelated_outer_predicate_columns,
-            })
-        }
         // Physical operators should never reach to_logical_plan.
         other => panic!(
             "to_logical_plan: unexpected operator kind {:?} — \

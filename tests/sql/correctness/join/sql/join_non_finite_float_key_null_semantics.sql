@@ -213,7 +213,7 @@ SELECT id FROM l WHERE x NOT IN (SELECT y FROM r WHERE r.g = l.g) ORDER BY id;
 
 -- query 27
 -- NovaRocks baseline: correlated_membership_value
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @explain_contains=NULL AWARE LEFT MARK
 WITH l(id,g,x) AS (
   VALUES (1, 10, (0e0 / CAST(0e0 AS REAL))), (2, 10, 1.0e0),
          (3, 10, CAST(NULL AS DOUBLE)), (4, 20, 1.0e0),

@@ -4,3 +4,9 @@ x
 1
 2
 3
+
+-- query 2
+-- types	integer	boolean
+x	hit
+1	true
+2	false

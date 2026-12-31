@@ -914,6 +914,7 @@ Iceberg commit validation, conflict handling, and snapshot publication
 - `sql-case:iceberg-publication/optimize_contention`
 - `sql-case:iceberg-publication/optimize_default_spec_change`
 - `sql-case:iceberg-publication/optimize_disjoint_append`
+- `sql-case:iceberg-publication/optimize_equality_scope`
 - `sql-case:iceberg-publication/optimize_expired_start`
 - `sql-case:iceberg-publication/optimize_position_delete`
 - `sql-case:iceberg-publication/read_dependency_conflict`
@@ -1152,6 +1153,10 @@ Join matching, multiplicity, null semantics, and outer row preservation
 - `sql-case:join/join_with_using`
 - `sql-case:join/push_topn_through_outer_join_result`
 - `sql-case:join/temporal_zoned_shuffle`
+
+**System secondary**
+
+- `system-scenario:subquery/correlated-membership` · [definition](../system-test-runner/src/scenarios/correlated_membership.rs)
 
 ### `json`
 
@@ -1697,6 +1702,10 @@ Distribution choices, reuse, and broadcast admission in optimized plans
 **SQL secondary**
 
 - `sql-case:session/join_distribution_session_properties`
+
+**System secondary**
+
+- `system-scenario:subquery/correlated-membership` · [definition](../system-test-runner/src/scenarios/correlated_membership.rs)
 
 ### `optimizer.expression`
 
@@ -2547,6 +2556,7 @@ Subquery evaluation, cardinality checks, and correlated results
 
 **SQL primary**
 
+- `sql-case:subquery/correlated_count_expression`
 - `sql-case:subquery/correlated_scalar_subquery_cardinality`
 - `sql-case:subquery/in_subquery_as_a_value`
 - `sql-case:subquery/json_mark_membership`
@@ -2554,12 +2564,18 @@ Subquery evaluation, cardinality checks, and correlated results
 - `sql-case:subquery/lateral`
 - `sql-case:subquery/lateral_aggregate`
 - `sql-case:subquery/lateral_limit`
+- `sql-case:subquery/membership_consumers`
 - `sql-case:subquery/pivot_subqueries`
+- `sql-case:subquery/quantified_comparison`
 - `sql-case:subquery/scalar_subquery_multi_row_error`
 
 **SQL secondary**
 
 - `sql-case:complex-type/row_projection`
+
+**System primary**
+
+- `system-scenario:subquery/correlated-membership` · [definition](../system-test-runner/src/scenarios/correlated_membership.rs)
 
 **System secondary**
 
@@ -2616,6 +2632,7 @@ Snapshot expiration, file compaction, and maintenance procedures
 - `sql-case:iceberg/iceberg_v3_rewrite_manifests`
 - `sql-case:iceberg/optimize_parameters`
 - `sql-case:iceberg/optimize_trino_selection`
+- `sql-case:iceberg/rollback_to_snapshot`
 
 **SQL secondary**
 
@@ -2624,6 +2641,7 @@ Snapshot expiration, file compaction, and maintenance procedures
 **System primary**
 
 - `system-scenario:connector/glue-native-maintenance` · [definition](../system-test-runner/src/scenarios/glue_native_maintenance.rs)
+- `system-scenario:table-maintenance/snapshot-recovery` · [definition](../system-test-runner/src/scenarios/table_maintenance/recovery.rs)
 - `system-scenario:table-maintenance/target-replacement` · [definition](../system-test-runner/src/scenarios/table_maintenance.rs)
 
 **System secondary**

@@ -20,7 +20,6 @@
 
 mod constant_diagnostics;
 
-use std::collections::HashSet;
 use std::num::{NonZeroU32, NonZeroU64};
 
 use arrow::datatypes::DataType;
@@ -34,8 +33,7 @@ use crate::analysis::{
 };
 use crate::binding::{SqlTableBindingId, SqlTableBindingScopeId};
 use crate::column_id::ColumnId;
-use crate::common::ApplyKind;
-use crate::planner::logical::{LogicalApplyNode, LogicalPlanKind, LogicalPlanNode};
+use crate::planner::logical::{LogicalPlanKind, LogicalPlanNode};
 use crate::planner::payload::{
     PlanAssertOneRowNode, PlanFilterNode, PlanProjectNode, PlanScanNode, PlanValuesNode,
     PlanWindowNode, WindowExpr,
@@ -212,56 +210,13 @@ fn logical_explain_verbose_prints_refresh_scan_sources() {
 }
 
 #[test]
-fn logical_explain_formats_apply_and_assert_one_row() {
+fn logical_explain_formats_assert_one_row() {
     let plan = LogicalPlanNode::new(
-        LogicalPlanKind::apply(LogicalApplyNode {
-            kind: ApplyKind::Exists { negated: true },
-            subquery_expr: TypedExpr {
-                kind: ExprKind::ColumnRef {
-                    column_id: ColumnId(5),
-                    qualifier: None,
-                    column: "sq".to_string(),
-                },
-                value_type: novarocks_scalar_types::FunctionValueType::new(
-                    DataType::Boolean,
-                    false,
-                ),
-            },
-            output_column: OutputColumn {
-                column_id: ColumnId(5),
-                name: "sq".to_string(),
-                value_type: novarocks_scalar_types::FunctionValueType::new(
-                    DataType::Boolean,
-                    false,
-                ),
-
-                is_internal: true,
-            },
-            inner_output_column_id: ColumnId(5),
-            correlation_column_ids: vec![ColumnId(1)],
-            correlation_conjuncts: vec![],
-            residual_predicate: None,
-            need_check_max_rows: false,
-            use_semi_anti: true,
-            uncorrelated_outer_predicate_columns: HashSet::new(),
-        }),
-        vec![
-            empty_values_for_test(),
-            LogicalPlanNode::new(
-                LogicalPlanKind::AssertOneRow(PlanAssertOneRowNode::global_at_most_one("select 1")),
-                vec![empty_values_for_test()],
-                None,
-            ),
-        ],
+        LogicalPlanKind::AssertOneRow(PlanAssertOneRowNode::global_at_most_one("select 1")),
+        vec![empty_values_for_test()],
         None,
     );
-
     let out = explain_plan(&plan, ExplainLevel::Normal).join("\n");
-
-    assert!(
-        out.contains("APPLY (NOT EXISTS, correlated=true, use_semi_anti=true)"),
-        "missing APPLY line: {out}"
-    );
     assert!(
         out.contains("ASSERT ONE ROW"),
         "missing ASSERT ONE ROW line: {out}"

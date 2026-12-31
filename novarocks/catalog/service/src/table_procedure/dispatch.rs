@@ -31,9 +31,7 @@ use novarocks_query::{
         command_worker::{CommandWork, WorkerInput, execute_synchronous_stage},
         table_operation::{BoundCall, ProcedureCatalog, ProcedureResult, ProcedureTarget},
     },
-    sql::lower_object_name,
 };
-use novarocks_sql_parser::ast::TrinoTableExecute;
 use std::sync::Arc;
 
 pub struct CatalogProcedures {
@@ -62,7 +60,7 @@ impl ProcedureCatalog for CatalogProcedures {
     async fn check_procedure_policies(
         &self,
         access: &novarocks_access_control::StatementAccess,
-        statement: &TrinoTableExecute,
+        name: &novarocks_sql::semantic::ObjectName,
         current_catalog: Option<&str>,
         database: &str,
         connector: &ConnectorRequestContext,
@@ -70,13 +68,9 @@ impl ProcedureCatalog for CatalogProcedures {
         use novarocks_access_control::TableName;
         use novarocks_connector_api::connector::{ConnectorTableRequest, ConnectorTableResolution};
         use novarocks_connector_types::ConnectorTableIdentity;
-        let target = crate::resolver::resolve_existing_table_target(
-            self,
-            &lower_object_name(&statement.table.name),
-            current_catalog,
-            database,
-        )
-        .map_err(crate::resolver::TargetResolutionError::into_service)?;
+        let target =
+            crate::resolver::resolve_existing_table_target(self, name, current_catalog, database)
+                .map_err(crate::resolver::TargetResolutionError::into_service)?;
         let catalog = &target.catalog;
         let table = TableName::new(&target.namespace, &target.table);
         novarocks_query::sql::table_operation::check_target_policies(
@@ -130,12 +124,12 @@ impl ProcedureCatalog for CatalogProcedures {
 
     fn resolve(
         &self,
-        statement: &TrinoTableExecute,
+        name: &novarocks_sql::semantic::ObjectName,
         request: &RequestContext,
     ) -> Result<ProcedureTarget, CommandError> {
         let target = resolve_existing_table_target(
             self,
-            &lower_object_name(&statement.table.name),
+            name,
             request.session().current_catalog(),
             request.session().current_database(),
         )

@@ -59,6 +59,7 @@ mod row_pattern;
 mod rule_statistics;
 mod sampling;
 mod set_operations;
+mod subquery;
 mod system_relation_visibility;
 mod table_changes;
 mod table_sequence;

@@ -462,6 +462,10 @@ pub(super) fn change_stream_settings(
         cost_estimation_worker_count: statement.cost_estimation_worker_count,
         distributed_sort: statement.distributed_sort,
         skip_redundant_sort: statement.skip_redundant_sort,
+        rewrite_filtering_semi_join_to_inner_join: statement
+            .rewrite_filtering_semi_join_to_inner_join,
+        join_distribution_type: statement.join_distribution_type,
+        join_max_broadcast_table_size_bytes: statement.join_max_broadcast_table_size_bytes,
         ..dml_change_stream_optimizer_settings()
     }
 }
@@ -796,7 +800,8 @@ pub(super) fn bind_mutation_write_assignments(
         }
     }
     sites.sort_unstable_by_key(SqlWriteAssignmentSite::output_ordinal);
-    let assignments = SqlWriteAssignments::try_new(sites.into_boxed_slice(), control)?;
+    let assignments =
+        SqlWriteAssignments::try_new(sites.into_boxed_slice(), control)?.for_update_target();
     let assignments = if let Some(clauses) = clauses {
         assignments.for_merge(
             layout.clone(),

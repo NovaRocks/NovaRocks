@@ -5670,7 +5670,7 @@ fn derive_from_select(
     sketch_overload: Option<&novarocks_functions::FunctionOverloadId>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<RefreshFragmentProperty, maintenance::ShapeError> {
-    if !select.apply_specs.is_empty() || !select.predicate_apply_specs.is_empty() {
+    if !select.subqueries.is_empty() {
         return Err(
             "Iceberg IMV refresh contract does not support subquery expressions"
                 .to_owned()

@@ -180,6 +180,7 @@
 | [`node.ip`](node-keys.md#nodeip) | coordinator, worker | supported |
 | [`optimizer.join-reordering-strategy`](session-usage.md#optimizerjoin-reordering-strategy) | coordinator | supported |
 | [`optimizer.max-reordered-joins`](session-usage.md#optimizermax-reordered-joins) | coordinator | supported |
+| [`optimizer.rewrite-filtering-semi-join-to-inner-join`](session-usage.md#optimizerrewrite-filtering-semi-join-to-inner-join) | coordinator | supported |
 | [`optimizer.skip-redundant-sort`](query-keys.md#optimizerskip-redundant-sort) | coordinator, worker | supported |
 | [`password-authenticator.config-files`](http-keys.md#password-authenticatorconfig-files) | coordinator, worker | supported |
 | [`plugin.config-dir`](node-keys.md#pluginconfig-dir) | coordinator, worker | supported |

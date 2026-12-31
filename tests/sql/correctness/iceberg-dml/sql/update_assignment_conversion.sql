@@ -36,14 +36,14 @@ INSERT INTO ${case_db}.t_update_assignment_conversion VALUES
 -- query 2
 SELECT CAST(CAST(DECIMAL '12.345' AS DECIMAL(8, 3)) AS DECIMAL(8, 2)) AS d, CAST('2024-02-29' AS DATE) AS dt, CAST('2024-02-29 12:34:56.123456' AS TIMESTAMP(6)) AS ts, CAST(BIGINT '123' AS INTEGER) AS n, CAST(NULL AS VARCHAR) AS nullable_text;
 -- query 3
--- @skip_result_check=true
+-- @expect_update_count=1
 UPDATE ${case_db}.t_update_assignment_conversion
 SET d = CAST(12.345 AS DECIMAL(8,3)),
     dt = DATE '2024-02-29',
     ts = CAST('2024-02-29 12:34:56.123456' AS TIMESTAMP(6)),
-    n = BIGINT '123',
+    n = (SELECT BIGINT '123' FROM (VALUES 1) r(k) WHERE k=id),
     nullable_text = NULL
-WHERE id = 1;
+WHERE id IN (SELECT k FROM (VALUES 1,1) r(k));
 -- query 4
 SELECT d, dt, ts, n, nullable_text
 FROM ${case_db}.t_update_assignment_conversion WHERE id = 1;

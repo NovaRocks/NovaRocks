@@ -65,6 +65,8 @@ Catalog OCC 保障原提交前提。外部引擎、共享目录与未来 publica
 
 ## 裁决
 
+[ADR-0474](ADR-0474-restore-iceberg-main-and-remove-statistics-by-snapshot.md) 在同一语句的维护授权下增加快照切换与统计移除。二者不参加过期文件回收。
+
 1. **扫描授权。** 只有 `ALTER TABLE … EXECUTE remove_orphan_files` 获得本规则的扫描删除权。
    沿原维护 Action 和 Provider Source 使用准确表对象、catalog generation 与原访问凭据。复查表身份后，
    基于同一份权威元数据取得表根和所有引用。目录条目用于遍历，删除仅限表根内获准的文件。

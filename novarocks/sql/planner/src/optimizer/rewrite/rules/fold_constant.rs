@@ -398,12 +398,6 @@ where
                 }
                 changed
             }
-            Operator::LogicalApply(apply) => {
-                let mut changed = self.fold_slot(&mut apply.subquery_expr)?;
-                changed |= self.fold_slots(&mut apply.correlation_conjuncts)?;
-                changed |= self.fold_optional_slot(&mut apply.residual_predicate)?;
-                changed
-            }
             // Operators without scalar fields.
             Operator::LogicalLimit(_)
             | Operator::PhysicalLimit(_)
@@ -483,7 +477,6 @@ pub(super) fn operator_has_scalars(op: &Operator) -> bool {
                     .iter()
                     .any(|assignment| assignment.expr.is_some())
         }),
-        Operator::LogicalApply(_) => true,
         Operator::LogicalLimit(_)
         | Operator::PhysicalLimit(_)
         | Operator::LogicalUnion(_)

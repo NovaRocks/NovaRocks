@@ -331,6 +331,18 @@ impl<'a> CommandAccess<'a> {
                 }
                 Ok(())
             }
+            Prep::RollbackCall(call) => {
+                self.access
+                    .check_catalog(
+                        &call.catalog,
+                        Action::ExecuteProcedure {
+                            schema: "system".into(),
+                            procedure: "rollback_to_snapshot".into(),
+                        },
+                    )
+                    .await?;
+                Ok(())
+            }
             Prep::TableExecute(node) => {
                 let Some(kind) = declared_table_procedure_kind(&node.procedure_name) else {
                     return Ok(());

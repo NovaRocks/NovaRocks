@@ -22,9 +22,49 @@ use std::task::{Context, Poll};
 
 /// The selected logical target precedes metadata I/O. The concrete Connector
 /// freezes its real table handle and planning digest after original observation.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ConnectorRewriteOptions {
+    /// Absent inherits the table order. An empty list explicitly disables sorting.
+    pub sorted_by: Option<Vec<String>>,
+    pub filters: Vec<ConnectorRewriteFilter>,
+}
+
+/// Conjunctive whole-file predicates. Types are checked against the same
+/// snapshot as the files. Never pass a row residual to a rewrite worker.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ConnectorRewriteFilter {
+    None,
+    IsNull {
+        column: String,
+        negated: bool,
+    },
+    In {
+        column: String,
+        values: Vec<novarocks_connector_types::ConnectorValue>,
+    },
+    Compare {
+        column: String,
+        operation: RewriteComparison,
+        value: novarocks_connector_types::ConnectorValue,
+    },
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RewriteComparison {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConnectorRewriteSelection {
-    Optimize { file_size_threshold_bytes: u64 },
+    Optimize {
+        file_size_threshold_bytes: u64,
+        options: ConnectorRewriteOptions,
+    },
 }
 #[derive(Clone)]
 pub struct ConnectorRewriteSourceRequest {

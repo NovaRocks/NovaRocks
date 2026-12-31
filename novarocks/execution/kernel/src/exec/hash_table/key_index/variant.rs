@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::{KeyInput, PreparedKeyBatch, invariant, original};
+use super::{KeyInput, PreparedKeyBatch, invariant, original, with_key_work};
 use crate::{
     exec::hash_table::{
         allocation::AggregateVec,
@@ -23,10 +23,7 @@ use crate::{
     },
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
-use novarocks_functions::{
-    allocation_failure::{AllocationOperationOwner, with_allocation_receipt},
-    variant_value::relation,
-};
+use novarocks_functions::variant_value::relation;
 use novarocks_scalar_types::KeyRelation;
 use novarocks_value_arrays::{
     ValueFailure, ValueViolation,
@@ -94,28 +91,6 @@ pub(super) fn hashes(
         consume(ordinal, row, facts)?;
     }
     Ok(())
-}
-
-fn with_key_work<T>(
-    input: &PreparedKeyBatch<'_>,
-    run: impl FnOnce() -> Result<T, ValueFailure<ExecutionFailure>>,
-) -> ExecutionResult<T> {
-    let (result, refusal) = with_allocation_receipt(
-        AllocationOperationOwner::of(input.allocator.0.as_ref()),
-        run,
-    );
-    result.map_err(|error| match error {
-        ValueFailure::Value(novarocks_value_arrays::ValueError::Allocator { source, .. }) => {
-            refusal
-                .unwrap_or_else(|| {
-                    input
-                        .allocator
-                        .allocation_error("reserve Variant key scratch", source)
-                })
-                .into()
-        }
-        other => original(other),
-    })
 }
 
 /// Stored canonical components retain the original value beside the comparison

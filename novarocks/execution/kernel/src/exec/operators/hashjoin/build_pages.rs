@@ -577,7 +577,7 @@ impl BuildRowsPreparation {
         }
         match (domains, captures, pages.summary) {
             (
-                ProjectionDomains::PayloadOnly,
+                ProjectionDomains::NestedLoop { .. },
                 InputCaptures::PayloadOnly,
                 ProjectionRunSummary::PayloadOnly,
             ) => {}
@@ -677,7 +677,7 @@ impl BuildRowsPreparation {
             ..
         } = self;
         let captures = match domains {
-            ProjectionDomains::PayloadOnly => CapturesForGraphs::PayloadOnly,
+            ProjectionDomains::NestedLoop { .. } => CapturesForGraphs::PayloadOnly,
             ProjectionDomains::Ordinary { .. } => CapturesForGraphs::Ordinary {
                 keys: CapturedInputRun {
                     captures: keys,

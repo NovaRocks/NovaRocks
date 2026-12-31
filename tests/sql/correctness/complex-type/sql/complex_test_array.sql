@@ -80,9 +80,9 @@ USE ${case_db};
 select c4 = c5 from array_data_type;
 
 -- query 12
--- @expect_error=comparison operator
+-- @order_sensitive=true
 USE ${case_db};
-select c4 > c5 from array_data_type;
+select c4 > c5 from array_data_type order by c1;
 
 -- query 13
 USE ${case_db};
@@ -136,7 +136,7 @@ USE ${case_db};
 select c6[0] = ['a'] from array_data_type_1;
 
 -- query 22
--- @expect_error=comparison operator
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR,2
 USE ${case_db};
 select c6[0] > transform(c5, (x) -> concat(x, 'a')) from array_data_type_1;
 
