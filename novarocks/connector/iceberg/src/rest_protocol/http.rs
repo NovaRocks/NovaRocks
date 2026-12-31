@@ -22,6 +22,9 @@
 //! interprets a status code. Header values, bodies of non-success responses
 //! and transport error texts never leave it.
 
+mod retry;
+#[cfg(test)]
+mod retry_tests;
 use std::fmt;
 use std::time::Duration;
 
@@ -115,6 +118,19 @@ impl RestHttpClient {
             Ok(request) => request,
             Err(cause) => return Ok((RestSendStage::NotWritten(cause), None)),
         };
+        self.execute_attempt(request, success_statuses, context, context, &mut None)
+            .await
+    }
+
+    async fn execute_attempt(
+        &self,
+        request: reqwest::Request,
+        success_statuses: &[u16],
+        context: &RequestContext,
+        authorization: &RequestContext,
+        retry_after: &mut Option<Duration>,
+    ) -> Result<(RestSendStage, Option<ResponseBody>), novarocks_connector_types::ConnectorError>
+    {
         // The route is the exact prepared request, before credentials/wire
         // send. The same original receipt continues in the raw body.
         let io = match &context.original {
@@ -149,6 +165,9 @@ impl RestHttpClient {
                 .as_ref()
                 .expect("prepared mutation has its original control")
                 .check_active()?;
+            if let Some(actor) = authorization.connector() {
+                actor.check_active()?;
+            }
             handoff.authorize()?;
         }
         let executed = match context.deadline {
@@ -168,6 +187,11 @@ impl RestHttpClient {
         Ok(match executed {
             Ok(response) => {
                 let code = response.status().as_u16();
+                *retry_after = response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| retry::parse_delay(value, std::time::SystemTime::now()));
                 let header_names = response.headers().keys().cloned().collect();
                 let body = success_statuses.contains(&code).then(|| ResponseBody {
                     response,
@@ -228,6 +252,7 @@ fn closed_by_peer(error: &reqwest::Error) -> bool {
 
 /// One prepared REST request: method, absolute URL, complete headers and an
 /// optional buffered body.
+#[derive(Clone)]
 pub(crate) struct RestRequest {
     method: Method,
     url: String,
@@ -367,6 +392,14 @@ impl RequestContext {
         self.credential_user = user;
         self
     }
+
+    pub(crate) fn for_token(&self) -> Self {
+        Self {
+            mutation: None,
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn record_actor(&self, actor: super::auth::oauth2::Token) {
         let _ = self.actor.set(actor);
     }

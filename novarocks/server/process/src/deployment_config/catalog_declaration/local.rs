@@ -25,7 +25,7 @@ use novarocks_cluster_types::ClusterRole;
 use novarocks_config_value::parse_boolean;
 use novarocks_iceberg::catalog_config::declarations::{
     self as iceberg, CatalogPropertySource, Profile as IcebergProfile, REST_SESSION, REST_VENDING,
-    RoleUse,
+    RestSecurity, RoleUse,
 };
 use novarocks_iceberg::catalog_config::{IcebergCatalogKind, IcebergDeploymentText};
 
@@ -45,7 +45,7 @@ pub struct IcebergRoleInputs {
     handle: CatalogHandle,
     kind: IcebergCatalogKind,
     s3_enabled: bool,
-    oauth2: bool,
+    security: RestSecurity,
     vended: bool,
     properties: BTreeMap<String, LocalProperty>,
     not_applied: BTreeMap<String, RuntimeState>,
@@ -71,7 +71,7 @@ impl IcebergRoleInputs {
     }
 
     pub fn uses_oauth2(&self) -> bool {
-        self.oauth2
+        self.security == RestSecurity::OAuth2
     }
 
     pub fn vends_credentials(&self) -> bool {
@@ -156,7 +156,7 @@ impl PreparedIcebergDeclaration {
             ));
         }
         for (key, value) in
-            iceberg::digest_defaults(Some(inputs.kind), inputs.s3_enabled, inputs.oauth2)
+            iceberg::digest_defaults(Some(inputs.kind), inputs.s3_enabled, inputs.security)
                 .filter(|(key, _)| !self.properties.contains_key(*key))
         {
             rows.push(catalog_property_report(
@@ -225,12 +225,12 @@ impl PreparedIcebergDeclaration {
         let mut profile = IcebergProfile {
             kind,
             s3_enabled,
-            oauth2: false,
+            security: RestSecurity::None,
             vended: false,
         };
         if kind == IcebergCatalogKind::Rest {
             if let Some(value) = resolver.value(REST_SECURITY)? {
-                profile.oauth2 = iceberg::rest_oauth2(value)
+                profile.security = iceberg::rest_security(value)
                     .map_err(|error| self.error(REST_SECURITY, &error.to_string()))?;
             }
             if let Some(value) = resolver.value(REST_SESSION)? {
@@ -243,7 +243,15 @@ impl PreparedIcebergDeclaration {
                 profile.vended = parse_boolean(value).expect("Connector validated the Boolean");
             }
         }
-        let IcebergProfile { oauth2, vended, .. } = profile;
+        let IcebergProfile {
+            security, vended, ..
+        } = profile;
+        if security == RestSecurity::SigV4 && !s3_enabled {
+            return Err(self.error(
+                REST_SECURITY,
+                "SIGV4 requires fs.s3.enabled=true and s3.region",
+            ));
+        }
 
         let file_security = iceberg::file_security(resolver.value("iceberg.security")?)
             .map_err(|error| self.error("iceberg.security", &error.to_string()))?;
@@ -256,7 +264,7 @@ impl PreparedIcebergDeclaration {
             ClusterRole::Coordinator => "iceberg-file-local-coordinator",
             ClusterRole::Worker => "iceberg-file-local-worker",
         };
-        let active = profile_id(role, kind, s3_enabled, oauth2);
+        let active = profile_id(role, kind, s3_enabled, security);
         let alternatives = self.alternate_profiles(role, kind, s3_enabled);
         let mut not_applied = BTreeMap::new();
         for key in self.properties.keys() {
@@ -358,7 +366,7 @@ impl PreparedIcebergDeclaration {
             handle: self.handle.clone(),
             kind,
             s3_enabled,
-            oauth2,
+            security,
             vended,
             properties: resolver.local,
             not_applied,
@@ -374,8 +382,9 @@ impl PreparedIcebergDeclaration {
         s3_enabled: bool,
     ) -> Vec<String> {
         let rest_auth = self.properties.get(REST_SECURITY);
-        let oauth2_literal =
-            rest_auth.is_some_and(|entry| iceberg::rest_oauth2(&entry.text) == Ok(true));
+        let literal = rest_auth
+            .and_then(|entry| iceberg::rest_security(&entry.text).ok())
+            .unwrap_or_default();
         let can_switch_type = self.has_template(CATALOG_TYPE);
         let can_switch_s3 = self.has_template(S3_ENABLED);
         let can_switch_auth = self.has_template(REST_SECURITY);
@@ -392,22 +401,25 @@ impl PreparedIcebergDeclaration {
                 if alternate_s3 != s3_enabled && !can_switch_s3 {
                     continue;
                 }
-                for alternate_oauth in [false, true] {
-                    if alternate_kind != IcebergCatalogKind::Rest && alternate_oauth {
+                for alternate in [
+                    RestSecurity::None,
+                    RestSecurity::OAuth2,
+                    RestSecurity::SigV4,
+                ] {
+                    if alternate == RestSecurity::SigV4 && !alternate_s3 {
+                        continue;
+                    }
+                    if alternate_kind != IcebergCatalogKind::Rest && alternate != RestSecurity::None
+                    {
                         continue;
                     }
                     if alternate_kind == IcebergCatalogKind::Rest
-                        && alternate_oauth != oauth2_literal
+                        && alternate != literal
                         && !can_switch_auth
                     {
                         continue;
                     }
-                    alternatives.push(profile_id(
-                        role,
-                        alternate_kind,
-                        alternate_s3,
-                        alternate_oauth,
-                    ));
+                    alternatives.push(profile_id(role, alternate_kind, alternate_s3, alternate));
                 }
             }
         }
@@ -429,10 +441,11 @@ fn profile_id(
     role: ClusterRole,
     kind: IcebergCatalogKind,
     s3_enabled: bool,
-    oauth2: bool,
+    security: RestSecurity,
 ) -> String {
     let connector = match kind {
-        IcebergCatalogKind::Rest if oauth2 => "rest-oauth2",
+        IcebergCatalogKind::Rest if security == RestSecurity::SigV4 => "rest-sigv4",
+        IcebergCatalogKind::Rest if security == RestSecurity::OAuth2 => "rest-oauth2",
         IcebergCatalogKind::Rest => "rest",
         IcebergCatalogKind::Hive => "hms",
         IcebergCatalogKind::Glue => "glue",

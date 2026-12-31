@@ -44,7 +44,7 @@ impl UserSession {
 
     fn subject(&self, catalog: &str, version: &str, issued: u64) -> SecretValue {
         // TrinoRestCatalog.convert uses an unsecured subject assertion. The
-        // authenticated catalog parent is the actor in the token exchange.
+        // catalog parent, when present, is the actor in the exchange.
         let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"none"}"#);
         let claims = serde_json::json!({
             "sub":self.user.as_ref(),"iat":issued,"iss":version,
@@ -213,6 +213,7 @@ impl ChildSession {
             .effective
             .get()
             .ok_or_else(|| AttemptFailure::local(BindingFailure::InvalidServerConfig.into()))?;
+        let signed = owner.access.as_ref().is_some_and(|access| access.signing.is_some());
         let exchange = policy.exchange;
         let refresh = policy.refresh && (exchange || matches!(grant, ChildGrant::Client(_)));
         let token = self
@@ -237,10 +238,11 @@ impl ChildSession {
                                 return Err(token_expired());
                             }
                             let actor = || {
-                                parent
-                                    .as_ref()
-                                    .filter(|p| !p.is_expired(Instant::now()))
-                                    .ok_or_else(token_expired)
+                                match &parent {
+                                    Some(token) if !token.is_expired(Instant::now()) => Ok(Some(token)),
+                                    None if signed => Ok(None),
+                                    _ => Err(token_expired()),
+                                }
                             };
                             if let Some(subject) = &previous
                                 && exchange
@@ -267,7 +269,7 @@ impl ChildSession {
                                         _ => Grant::ClientCredentials {
                                             credential: &credential,
                                             bootstrap_bearer: if previous.is_none() {
-                                                Some(actor()?)
+                                                actor()?
                                             } else {
                                                 None
                                             },
@@ -295,17 +297,18 @@ impl ChildSession {
                                     (session.subject(&catalog, &version, issued), JWT_TYPE)
                                 }
                             };
-                            let parent = actor()?;
                             let mut headers = config.token_request_headers();
-                            headers.insert(AUTHORIZATION, parent.header.clone());
                             let mut form = vec![
                                 ("grant_type", TOKEN_EXCHANGE_GRANT),
                                 ("scope", config.scope.expose_secret()),
                                 ("subject_token", subject.expose_secret()),
                                 ("subject_token_type", kind),
-                                ("actor_token", parent.value.expose_secret()),
-                                ("actor_token_type", parent.issued_type.as_str()),
                             ];
+                            if let Some(parent) = actor()? {
+                                headers.insert(AUTHORIZATION, parent.header.clone());
+                                form.push(("actor_token", parent.value.expose_secret()));
+                                form.push(("actor_token_type", parent.issued_type.as_str()));
+                            }
                             if let Some(value) = &config.audience {
                                 form.push(("audience", value));
                             }

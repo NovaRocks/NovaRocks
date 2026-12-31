@@ -132,6 +132,37 @@ pub(crate) fn bearer_identity(token: &str) -> crate::access_binding::IcebergRest
 }
 
 #[tokio::test]
+async fn nonempty_endpoint_list_excludes_undeclared_table_and_namespace_lookups() {
+    use crate::iceberg::{NamespaceIdent, TableIdent};
+    let server = TestServer::start(Script::new().on(
+        "GET",
+        "/v1/config",
+        Reply::config(&[], &[], Some(&["GET /v1/{prefix}/namespaces"])),
+    ));
+    let fixture = CoordinatorFixture::new(
+        &[("uri", &server.url())],
+        None,
+        super::http::RestHttpClient::new().unwrap(),
+    )
+    .await;
+    let db = NamespaceIdent::new("db".into());
+    let table = TableIdent::new(db.clone(), "t".into());
+    for result in [
+        fixture
+            .endpoints
+            .namespace_exists_in(&db, &super::http::RequestContext::for_read())
+            .await,
+        fixture.endpoints.table_exists(&table).await,
+    ] {
+        assert_eq!(
+            result.unwrap_err().kind(),
+            novarocks_connector_types::ConnectorErrorKind::Unsupported
+        );
+    }
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
 async fn view_endpoint_declarations_override_fallback_and_do_not_grant_storage_table_writes() {
     use super::endpoints::{LIST_VIEWS, LOAD_VIEW};
     use crate::catalog_config::{
@@ -148,8 +179,9 @@ async fn view_endpoint_declarations_override_fallback_and_do_not_grant_storage_t
             Some(&[LIST_VIEWS, LOAD_VIEW][..]),
             (true, true),
         ),
-        (true, false, Some(&[][..]), (false, false)),
+        (true, false, Some(&[][..]), (true, true)),
     ] {
+        let declared = advertised.is_some_and(|set| !set.is_empty());
         let view_path = "/v1/namespaces/db/views/v";
         let server = TestServer::start(
             Script::new()
@@ -188,7 +220,7 @@ async fn view_endpoint_declarations_override_fallback_and_do_not_grant_storage_t
             .unwrap();
         assert_eq!((effective.list, effective.load), expected);
         assert_eq!(effective.storage_table, local_storage);
-        assert_eq!(effective.create, fallback && advertised.is_none());
+        assert_eq!(effective.create, fallback && !declared);
         let result = endpoints
             .view_exists(&TableIdent::new(
                 NamespaceIdent::new("db".into()),
@@ -198,7 +230,7 @@ async fn view_endpoint_declarations_override_fallback_and_do_not_grant_storage_t
         if effective.load {
             assert!(!result.unwrap());
             assert_eq!(
-                server.count(if advertised.is_some() { "GET" } else { "HEAD" }, view_path),
+                server.count(if declared { "GET" } else { "HEAD" }, view_path),
                 1
             );
         } else {

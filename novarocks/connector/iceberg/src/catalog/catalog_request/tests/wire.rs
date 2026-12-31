@@ -41,8 +41,8 @@ use uuid::Uuid;
 const NS: &str = "MiX+d b";
 const NAME: &str = "a+b%2B";
 const PRIVATE: &str = "a+b%2B__storage";
-const TABLES: &str = "/v1/namespaces/MiX%2Bd+b/tables";
-const VIEW: &str = "/v1/namespaces/MiX%2Bd+b/views/a%2Bb%252B";
+const TABLES: &str = "/v1/namespaces/MiX%2Bd%20b/tables";
+const VIEW: &str = "/v1/namespaces/MiX%2Bd%20b/views/a%2Bb%252B";
 
 fn schema() -> Schema {
     Schema::builder()
@@ -131,7 +131,7 @@ async fn catalog_requests_send_raw_json_and_bind_the_exact_encoded_target() {
         ("format-version".to_owned(), "3".to_owned()),
     ]);
     // Compare against independent wire targets and selected JSON fields. Both
-    // DELETE forms have empty bodies but only a standalone PURGE adds a query.
+    // DELETE forms have empty bodies. Only purging operations add the query.
     let cases = [
         (
             CreateNamespace {
@@ -149,7 +149,7 @@ async fn catalog_requests_send_raw_json_and_bind_the_exact_encoded_target() {
                 no_op_if_missing: false,
             },
             "DELETE",
-            "/v1/namespaces/MiX%2Bd+b",
+            "/v1/namespaces/MiX%2Bd%20b",
             Value::Null,
         ),
         (
@@ -172,7 +172,18 @@ async fn catalog_requests_send_raw_json_and_bind_the_exact_encoded_target() {
                 capture: None,
             },
             "DELETE",
-            "/v1/namespaces/MiX%2Bd+b/tables/a%2Bb%252B",
+            "/v1/namespaces/MiX%2Bd%20b/tables/a%2Bb%252B?purgeRequested=true",
+            Value::Null,
+        ),
+        (
+            DropTable {
+                table: item(),
+                no_op_if_missing: false,
+                purge: false,
+                capture: None,
+            },
+            "DELETE",
+            "/v1/namespaces/MiX%2Bd%20b/tables/a%2Bb%252B",
             Value::Null,
         ),
         (
@@ -181,7 +192,7 @@ async fn catalog_requests_send_raw_json_and_bind_the_exact_encoded_target() {
                 uuid,
             },
             "DELETE",
-            "/v1/namespaces/MiX%2Bd+b/tables/a%2Bb%252B__storage?purgeRequested=true",
+            "/v1/namespaces/MiX%2Bd%20b/tables/a%2Bb%252B__storage?purgeRequested=true",
             Value::Null,
         ),
         (
@@ -190,7 +201,7 @@ async fn catalog_requests_send_raw_json_and_bind_the_exact_encoded_target() {
                 creation: view,
             },
             "POST",
-            "/v1/namespaces/MiX%2Bd+b/views",
+            "/v1/namespaces/MiX%2Bd%20b/views",
             json!({"name":NAME}),
         ),
         (

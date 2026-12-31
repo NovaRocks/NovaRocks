@@ -113,9 +113,38 @@ SELECT id FROM ice_rest.sales.orders LIMIT 1;
 
 | 属性 | 选择与效果 |
 |---|---|
-| `iceberg.rest-catalog.security` | `NONE` 不启用 OAuth2。选择 `OAUTH2` 时，至少配置 `oauth2.credential` 或 `oauth2.token` 之一。 |
-| `iceberg.rest-catalog.session` | `NONE` 使用角色部署身份。`USER` 按每次引用的用户建立目录上下文。只有配合 `OAUTH2` 才会申请用户令牌。 |
+| `iceberg.rest-catalog.security` | `NONE` 关闭目录认证。`OAUTH2` 至少需要 `oauth2.credential` 或 `oauth2.token` 之一。`SIGV4` 使用本角色的 AWS 身份签署请求。 |
+| `iceberg.rest-catalog.session` | `NONE` 使用角色部署身份。`USER` 按每次引用的用户建立目录上下文。`OAUTH2` 和 `SIGV4` 可向目录授权服务申请用户令牌。 |
 | `iceberg.rest-catalog.session-timeout` | 非负 Duration，默认 `1h`。按空闲时间淘汰认证会话。`0ms` 关闭后续复用。令牌到期仍按授权服务的时间处理。 |
+
+### 使用 SigV4 访问 Glue REST
+
+在 FE 和参与查询的每台 BE 上安装同名目录。下面以 `catalog/orders_rest.properties` 为例。将示例账号和区域换成实际值，在各角色上提供 AWS 身份与相应文件权限。
+
+```properties
+connector.name=iceberg
+iceberg.catalog.type=rest
+iceberg.rest-catalog.uri=https://glue.us-east-1.amazonaws.com/iceberg
+iceberg.rest-catalog.warehouse=123456789012
+iceberg.rest-catalog.security=SIGV4
+iceberg.rest-catalog.signing-name=glue
+iceberg.rest-catalog.server-assigned-table-location-enabled=true
+fs.s3.enabled=true
+s3.region=us-east-1
+```
+
+```sql
+SHOW SCHEMAS FROM orders_rest;
+SHOW TABLES FROM orders_rest.sales;
+```
+
+`warehouse` 选择服务端目录。使用已接入 Glue 的 S3 Tables 时填对应的目录标识，确认服务授予了目标表桶权限。上述路径由受控服务验证。真实 AWS 上的权限、端点和表桶行为仍需验收。
+
+- `iceberg.rest-catalog.signing-name` 只在 `SIGV4` 下使用，默认 `execute-api`。访问 Glue 时显式填 `glue`。签名区域取必填的 `s3.region`。
+- `s3.iam-role` 指定角色时先经 STS 换取身份。可配置 `s3.external-id`、`s3.sts.region`、`s3.sts.endpoint`。未指定角色时优先使用完整静态密钥对，否则使用默认身份链。文件系统允许匿名访问也必须提供目录签名身份。
+- 默认 `session=NONE`。只有授权服务支持用户令牌交换时才设置 `iceberg.rest-catalog.session=USER`。目录请求会同时携带 AWS 签名和受签的原始授权。用户令牌不会改变 IAM 角色。当前 `SIGV4` 需要角色本地文件凭据，不能同时开启目录下发的文件凭据。
+- `iceberg.rest-catalog.max-retries` 为正整数，默认 5，另计首次发送。服务可以在发现响应中覆盖。遇限流时按有效等待时间或指数退避重试，每次重新签名。变更结果未知时需要服务支持在有效期内按原操作键重放。它与 Iceberg 提交冲突重试分别计数。
+- `iceberg.rest-catalog.server-assigned-table-location-enabled` 默认 `false`。开启后，普通新表未指定或继承位置时由服务选址。请先阅读[建表可见性和删除](lifecycle.md#rest-建表与删除)。
 
 ### 按用户访问 REST 目录
 

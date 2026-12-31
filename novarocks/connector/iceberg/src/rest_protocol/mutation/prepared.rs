@@ -43,14 +43,20 @@ pub(crate) enum MutationRoute {
     RenameView,
 }
 impl MutationRoute {
-    fn view_endpoint(&self) -> Option<&'static str> {
+    fn endpoint(&self) -> &'static str {
         use crate::rest_protocol::endpoints;
         match self {
-            Self::CreateView(_) => Some(endpoints::CREATE_VIEW),
-            Self::ReplaceView(_) => Some(endpoints::COMMIT_VIEW),
-            Self::DropView(_) => Some(endpoints::DROP_VIEW),
-            Self::RenameView => Some(endpoints::RENAME_VIEW),
-            _ => None,
+            Self::CreateView(_) => endpoints::CREATE_VIEW,
+            Self::ReplaceView(_) => endpoints::COMMIT_VIEW,
+            Self::DropView(_) => endpoints::DROP_VIEW,
+            Self::RenameView => endpoints::RENAME_VIEW,
+            Self::CreateNamespace => "POST /v1/{prefix}/namespaces",
+            Self::DropNamespace(_) => "DELETE /v1/{prefix}/namespaces/{namespace}",
+            Self::CreateTable(_) => "POST /v1/{prefix}/namespaces/{namespace}/tables",
+            Self::CommitTable(_) => "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}",
+            Self::DropTable(_) | Self::PurgeTable(_) => {
+                "DELETE /v1/{prefix}/namespaces/{namespace}/tables/{table}"
+            }
         }
     }
 
@@ -87,6 +93,7 @@ pub(crate) struct PreparedRestMutation {
     keep_document: bool,
     original: ConnectorRequestContext,
     actor_context: RequestContext,
+    operation: Option<Arc<crate::rest_protocol::auth::oauth2::object::ObjectSession>>,
     created: Option<(Arc<RestEndpoints>, TableIdent, bool)>,
 }
 impl std::fmt::Debug for PreparedRestMutation {
@@ -132,8 +139,14 @@ impl PreparedRestMutation {
             _ = preparation.stop().stopped() => return Err(PreparationFailure(novarocks_connector_api::connector::ConnectorMutationFailure::new(novarocks_connector_api::connector::ConnectorMutationFailureKind::Cancelled, "REST publication preparation cancelled"))),
             _ = tokio::time::sleep_until(preparation.deadline().into()) => return Err(PreparationFailure(novarocks_connector_api::connector::ConnectorMutationFailure::new(novarocks_connector_api::connector::ConnectorMutationFailureKind::DeadlineExceeded, "REST publication preparation deadline elapsed"))),
         };
-        if let Some(endpoint) = route.view_endpoint() {
-            endpoints.require_view_endpoint(&session, endpoint)?;
+        match route {
+            MutationRoute::CreateView(_)
+            | MutationRoute::ReplaceView(_)
+            | MutationRoute::DropView(_)
+            | MutationRoute::RenameView => {
+                endpoints.require_view_endpoint(&session, route.endpoint())?
+            }
+            _ => session.require_endpoint(route.endpoint())?,
         }
         let mut headers = endpoints.request_headers(&session);
         let operation = match &route {
@@ -242,6 +255,7 @@ impl PreparedRestMutation {
             keep_document,
             original: preparation.clone(),
             actor_context: request_context,
+            operation,
             created: None,
         })
     }
@@ -259,7 +273,7 @@ impl PreparedRestMutation {
         &self.binding
     }
 
-    /// Starts no new session/auth request and serializes no request data.
+    /// Reuse the selected session and immutable publication bytes for every attempt.
     pub(crate) async fn send(
         self,
         context: EvidenceContext,
@@ -283,11 +297,13 @@ impl PreparedRestMutation {
         let request_context = RequestContext::for_mutation(&original, handoff);
         let (stage, body) = self
             .owner
-            .http()
-            .send_once(
-                Ok(self.request),
+            .send_operation(
+                self.request,
                 self.expectation.endpoint().success_statuses(),
                 &request_context,
+                &self.actor_context,
+                self.operation.as_deref(),
+                self.binding.lifetime,
             )
             .await?;
         let mut capture = self
@@ -623,6 +639,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn one_publication_renews_send_permission_and_retains_prior_evidence() {
+        use crate::catalog::publication_send::{CatalogHandoff, test_authority::Gate};
+        use novarocks_connector_types::LakePublicationDisposition as Effect;
+
+        const PATH: &str = "/v1/namespaces/db/tables/t";
+        for (first, closed, effect) in [
+            (Reply::status(429), false, Effect::KnownUncommitted),
+            (Reply::status(429), true, Effect::KnownUncommitted),
+            (Reply::CloseAfterRequest, true, Effect::CommitUnknown),
+        ] {
+            let success = serde_json::json!({"metadata-location":"s3://warehouse/t/metadata/v2.json", "metadata":{"table-uuid":Uuid::nil()}});
+            let server = TestServer::start(Script::new()
+                .on("GET", "/v1/config", Reply::json(200, &serde_json::json!({"defaults":{},"overrides":{},"idempotency-key-lifetime":"PT1M"})))
+                .on_sequence("POST", PATH, vec![first, Reply::json(200, &success)]));
+            let endpoints = endpoints(&server).await;
+            let gate = Arc::new(Gate::default());
+            let stop = StopSource::new();
+            let preparation = context(&stop).with_statement_publication(Some(gate.clone()));
+            let descriptor = descriptor();
+            let generation = novarocks_connector_types::testkit::local_connector_binding_epoch();
+            endpoints.publication_generation.bind(generation).unwrap();
+            let prepared = PreparedRestMutation::prepare(
+                endpoints,
+                route(),
+                &descriptor,
+                generation,
+                &preparation,
+                expectation(),
+                false,
+            )
+            .await
+            .unwrap();
+            let granted = CatalogEvidencePolicy::default()
+                .begin_evidence(&preparation)
+                .unwrap();
+            let handoff = CatalogHandoff::open(&preparation, descriptor.operation_id).unwrap();
+            let task = tokio::spawn(prepared.send(granted, handoff));
+            if closed {
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    while server.count("POST", PATH) == 0 || gate.facts().0 != Some(effect) {
+                        tokio::time::sleep(Duration::from_millis(2)).await;
+                    }
+                })
+                .await
+                .unwrap();
+                if effect == Effect::KnownUncommitted {
+                    stop.request_stop();
+                } else {
+                    gate.close();
+                }
+            }
+            let outcome = task.await.unwrap().unwrap();
+            let evidence = outcome.send_evidence();
+            if !closed {
+                assert!(matches!(evidence, CatalogSendEvidence::Applied { .. }));
+            } else if effect == Effect::KnownUncommitted {
+                assert!(matches!(evidence, CatalogSendEvidence::Rejected { .. }));
+            } else {
+                assert!(matches!(evidence, CatalogSendEvidence::Unknown { .. }));
+            }
+            let attempts = if closed { 1 } else { 2 };
+            assert_eq!(gate.counts(), (1, attempts));
+            let requests = server.requests_to("POST", PATH);
+            assert_eq!(requests.len(), attempts);
+            for request in requests {
+                assert_eq!(request.body, descriptor.request);
+                assert_eq!(
+                    request.header("idempotency-key"),
+                    Some(descriptor.key.to_string().as_str())
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn exact_wire_body_and_supported_key_survive_statement_stop_until_evidence() {
         let reply = serde_json::json!({"metadata-location":"s3://warehouse/t/metadata/v2.json", "metadata":{"table-uuid":Uuid::nil()}});
         let server = TestServer::start(Script::new()
@@ -691,7 +782,7 @@ mod tests {
 
     #[tokio::test]
     async fn recovered_commit_keeps_the_original_route_body_and_idempotency_key() {
-        const PATH: &str = "/v1/namespaces/MiX%2Bdb/tables/a+b%252B%23%3F";
+        const PATH: &str = "/v1/namespaces/MiX%2Bdb/tables/a%20b%252B%23%3F";
         let server = TestServer::start(Script::new()
             .on("GET", "/v1/config", Reply::json(200, &serde_json::json!({"defaults":{},"overrides":{},"idempotency-key-lifetime":"PT1H"})))
             .on("POST", PATH, Reply::status(409)));

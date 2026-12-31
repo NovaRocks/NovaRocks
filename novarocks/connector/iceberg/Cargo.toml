@@ -55,6 +55,7 @@ crc32fast = "1"
 flate2.workspace = true
 futures.workspace = true
 hashbrown.workspace = true
+httpdate.workspace = true
 ordered-float = "4"
 parquet = { workspace = true, features = ["arrow", "arrow_canonical_extension_types", "variant_experimental"] }
 prost.workspace = true
@@ -72,6 +73,7 @@ url.workspace = true
 uuid = { workspace = true, features = ["v4", "v7", "serde"] }
 novarocks-fs.workspace = true
 aws-sdk-glue.workspace = true
+aws-sigv4.workspace = true
 aws-credential-types.workspace = true
 novarocks-aws.workspace = true
 novarocks-functions.workspace = true

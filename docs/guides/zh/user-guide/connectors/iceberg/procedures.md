@@ -23,6 +23,16 @@ under the License.
 
 使用 `ALTER TABLE lake.demo_shop.sales EXECUTE 过程名(参数名 => 值)`。本页列出可写 REST 表上的入口。Native Glue 基表也支持 `optimize`、`optimize_manifests`、`expire_snapshots` 和 `remove_orphan_files`。后两项各自的请求默认值为 7 天。调整会话中的保留下限只改变检查条件。先确认用户有相应读取、写入和删除权限，目标不属于受保护的物化视图存储。先记录 SHOW CREATE TABLE、当前快照和 `$refs`。没有通用的撤销命令。网络中断后要先[判定提交状态](lake-publication.md)，再决定是否重试。
 
+## 注销 REST 基表
+
+停写并保存当前表身份和元数据位置后，可要求 REST 服务只移除目录条目。
+
+```sql
+CALL orders_rest.system.unregister_table('sales', 'events');
+```
+
+请求不带 `purgeRequested=true`，客户端不删除文件。服务不允许注销时语句失败。此过程独立于 `iceberg.register-table-procedure.enabled`。需要回收文件时参见 [REST 建表与删除](lifecycle.md#rest-建表与删除)。
+
 ## 登记与注销 Glue 基表
 
 这两个原生 Glue 过程接受 VARCHAR 参数，可全按位置或全按名称传递。先核对[停写与清理交接](lifecycle.md#交接-glue-基表)，再按实际名称、表根和最后确认的指针填写。以下两条命令分步执行。注销结果不明时暂停，不能继续登记。

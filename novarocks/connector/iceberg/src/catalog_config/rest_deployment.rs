@@ -195,6 +195,9 @@ pub struct IcebergRestDeploymentAccess {
     allowed_credential_origins: IcebergRestCredentialOrigins,
     vended_credentials_enabled: bool,
     oauth2: Option<IcebergOAuth2Deployment>,
+    pub(crate) signing: Option<std::sync::Arc<super::RestSigning>>,
+    pub(crate) max_retries: u32,
+    pub(crate) server_location: bool,
 }
 
 impl IcebergRestDeploymentAccess {
@@ -431,6 +434,9 @@ pub fn prepare_role_rest_deployment_configuration(
             allowed_credential_origins: input.allowed_credential_origins,
             vended_credentials_enabled: input.vended_credentials_enabled,
             oauth2,
+            signing: None,
+            max_retries: 5,
+            server_location: false,
         },
     })
 }
@@ -588,6 +594,61 @@ mod tests {
             vended_credentials_enabled: false,
             authentication: IcebergRestDeploymentAuthentication::None,
         }
+    }
+
+    #[tokio::test]
+    async fn rest_signing_uses_catalog_inputs_without_projecting_private_material() {
+        use crate::catalog_config::declarations::{
+            REST_MAX_RETRIES, REST_SERVER_LOCATION, RestSecurity,
+        };
+        let mut deployment =
+            prepare_role_rest_deployment_configuration(input(ClusterRole::Coordinator)).unwrap();
+        let access = &mut deployment.access;
+        assert!(
+            access
+                .configure_client(RestSecurity::SigV4, |_| None)
+                .is_err()
+        );
+        access
+            .configure_client(RestSecurity::SigV4, |key| match key {
+                "s3.region" => Some("us-east-1"),
+                "s3.aws-access-key" => Some("rest-catalog-id"),
+                "s3.aws-secret-key" => Some("rest-secret-canary"),
+                _ => None,
+            })
+            .unwrap();
+        let signing = access.signing.as_ref().unwrap();
+        assert_eq!(signing.name, "execute-api");
+        assert_eq!(signing.region, "us-east-1");
+        let credentials = signing.identity().await.credentials().await.unwrap();
+        assert_eq!(credentials.access_key_id(), "rest-catalog-id");
+        assert_eq!(access.max_retries, 5);
+        assert!(!access.server_location);
+        let rendered = format!("{deployment:?}");
+        assert!(!rendered.contains("rest-secret-canary"));
+        assert!(!rendered.contains("rest-catalog-id"));
+        let mut access =
+            prepare_role_rest_deployment_configuration(input(ClusterRole::Coordinator))
+                .unwrap()
+                .access;
+        for invalid in ["0", "-1", "2147483648", "1.5"] {
+            assert!(
+                access
+                    .configure_client(RestSecurity::None, |key| (key == REST_MAX_RETRIES)
+                        .then_some(invalid))
+                    .is_err()
+            );
+        }
+        access
+            .configure_client(RestSecurity::None, |key| match key {
+                REST_MAX_RETRIES => Some("1"),
+                REST_SERVER_LOCATION => Some("true"),
+                _ => None,
+            })
+            .unwrap();
+        assert!(access.signing.is_none());
+        assert_eq!(access.max_retries, 1);
+        assert!(access.server_location);
     }
 
     #[test]

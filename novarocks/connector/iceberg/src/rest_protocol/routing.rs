@@ -295,7 +295,7 @@ mod tests {
         assert_eq!(
             special_route.url(),
             format!(
-                "{}/v1/p1/namespaces/Mixed+%2B/tables/a%2Bb%252B",
+                "{}/v1/p1/namespaces/Mixed%20%2B/tables/a%2Bb%252B",
                 server.url()
             )
         );
