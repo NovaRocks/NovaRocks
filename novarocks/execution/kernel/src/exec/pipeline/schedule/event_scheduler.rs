@@ -1343,7 +1343,8 @@ impl EventScheduler {
         let Some((mut task, origin)) = task else {
             return;
         };
-        task.set_ready();
+        // The wake is what let the driver continue, not its delivery here.
+        task.set_ready_at(origin.map_or_else(Instant::now, |wake| wake.at));
         task.set_in_blocked(false);
         let cause = if origin
             .is_some_and(|wake| wake.transition == DispatchTransition::DeadlineToEnqueue)

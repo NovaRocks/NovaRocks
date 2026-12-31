@@ -43,7 +43,7 @@ FE 如何在普通工作等待资源时发出收尾操作，如何让状态订�
 | Acquire、Establish、Create、推进参与域、普通或混合 Update | 每代沿原联合准入，保留原请求和回复布局责任 |
 | 续租、Cancel、Quiesce、Abort、Release、纯关闭 Update | 走 LifecycleControl，不为发送申请联合额度 |
 | SubscribeTaskStatus | 复用状态订阅专用连接，按参与关系与修订号续接 |
-| GetFinalTaskInfo、FetchTaskDynamicFilters | 两种短读共用独立的短连接组，保持同一 Observation 端点和方法身份 |
+| GetFinalTaskInfo、GetTaskInfo、FetchTaskDynamicFilters | 三种短读共用独立的短连接组，保持同一 Observation 端点和方法身份 |
 
 HTTP/2 以连接为单位限制并发流。一个持续推送的响应占用一条流。克隆同一通道仍共享这个限制。换代时旧流可能还在交付最后一批状态，稳态槽数无法推导同时在线的认证连接数。
 

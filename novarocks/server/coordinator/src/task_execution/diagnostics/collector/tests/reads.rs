@@ -66,9 +66,13 @@ async fn each_read_is_limited_from_its_own_start() {
     turn().await;
     assert_eq!(run.workers.task_deadlines(early), [run.origin + secs(5)]);
     assert_eq!(run.workers.task_deadlines(late), [run.origin + secs(8)]);
-    after(secs(2)).await;
-    assert_eq!(run.details().missing(early), Missing::Lost);
-    after(millis(2_900)).await;
+    after(millis(4_900)).await;
+    // The first one ran out of time and was asked again after a pause.
+    assert_eq!(
+        run.workers.task_starts(early),
+        [run.origin, run.origin + millis(5_100)]
+    );
+    assert_eq!(run.workers.task_starts(late), [run.origin + secs(3)]);
     run.workers.answer_task(late, read(late));
     turn().await;
     run.details().available(late);
@@ -139,7 +143,7 @@ async fn content_of_another_task_or_stop_is_discarded() {
     turn().await;
     let other_task = info(restopped);
     let key = FinalTaskInfoKey::new(restopped, TaskStopVersion::new(2).unwrap());
-    let other_stop = Arc::new(FinalTaskInfo::try_new(key, Vec::new(), false).unwrap());
+    let other_stop = Arc::new(FinalTaskInfo::new(key, Vec::new(), false));
     let dropped = [Arc::downgrade(&other_task), Arc::downgrade(&other_stop)];
     for (task, content) in [(foreign, other_task), (restopped, other_stop)] {
         run.workers

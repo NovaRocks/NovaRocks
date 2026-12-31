@@ -256,13 +256,12 @@ fn actual_iceberg_dictionary_flows_through_adjacent_projects() {
         .unwrap();
     let binding = QueryMemoryBinding::for_worker_context(identity, &manager, memory).unwrap();
     let measurements = crate::runtime::task_measurements::TaskExecutionMeasurements::default();
-    let first_owner = binding.clone().for_operator(
-        "Operator",
-        measurements.driver_operator(2, "upper", "upper"),
-    );
+    let first_owner = binding
+        .clone()
+        .for_operator("Operator", Some(measurements.operator_for_test(2, "upper")));
     let second_owner = binding.clone().for_operator(
         "Operator",
-        measurements.driver_operator(3, "identity", "identity"),
+        Some(measurements.operator_for_test(3, "identity")),
     );
     let state = RuntimeState::default().with_query_memory(Some(binding));
     let mut first = install(

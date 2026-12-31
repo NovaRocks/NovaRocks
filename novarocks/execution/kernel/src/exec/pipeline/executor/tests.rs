@@ -59,6 +59,7 @@ fn test_execution_runtime() -> Arc<ExecutionRuntime> {
                     max_drivers_per_task: i32::MAX,
                     driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                     exchange_send_buffer_bytes: 1024,
+                    cpu_timers: Default::default(),
                     partitioning_buffer_bytes:
                         crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
                     local_exchange_buffer_bytes: 1024,
@@ -958,6 +959,7 @@ fn cancelled_sleep_physically_joins_before_the_next_single_thread_pipeline() {
         let graph = super::PipelineGraph {
             root_id: 0,
             work_pages: crate::exec::pipeline::driver_step::WorkPages::ENGINE,
+            shape: crate::runtime::task_measurements::PipelineShape::Serial,
             pipelines: vec![crate::exec::pipeline::builder::PipelinePlan {
                 id: 0,
                 factories,

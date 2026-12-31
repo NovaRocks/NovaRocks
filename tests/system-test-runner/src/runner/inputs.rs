@@ -385,6 +385,7 @@ mod tests {
                 "oauth/web-ui-jwt",
                 "oauth/web-ui-oauth2",
                 "web-ui/authentication",
+                "web-ui/execution-diagnostics",
                 "web-ui/installation",
                 "web-ui/query-management",
             ]

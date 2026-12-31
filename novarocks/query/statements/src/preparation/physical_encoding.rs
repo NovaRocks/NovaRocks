@@ -50,7 +50,7 @@ use crate::preparation::attempt_access::{
 };
 use crate::preparation::attempt_plan_facts::{
     AttemptEdgeFacts, AttemptPartitionKind, AttemptPlanFacts, AttemptScanFacts, PlanOutputColumn,
-    WriteRootFacts,
+    StatementDetailNodes, WriteRootFacts,
 };
 use crate::preparation::attempt_runtime_filter_facts::AttemptRuntimeFilterFacts;
 use crate::preparation::fragment_scheduling::{
@@ -657,7 +657,10 @@ pub fn encode_static_packages(
         // that is what the commit is taken over; a read plan says none.
         completed_plan_write_root_facts(plan, !written.is_empty())?,
     )
-    .with_detail_nodes(statement_detail::project(plan, encodings));
+    .with_detail_nodes(Some(StatementDetailNodes {
+        nodes: statement_detail::project(plan, encodings).unwrap_or_default(),
+        display: candidate.display().cloned(),
+    }));
     Ok(EncodedStaticPlan {
         candidate,
         compiled_fragments,

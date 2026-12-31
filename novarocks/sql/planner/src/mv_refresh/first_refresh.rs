@@ -1724,7 +1724,7 @@ pub fn begin_final_mv_incremental_refresh_change_stream(
         .len()
         .checked_sub(1)
         .ok_or_else(|| "incremental MV change-stream producer has no effect output".to_string())?;
-    crate::planning::dml::begin_final_change_stream_producer_with_scope(
+    let (completion, needs) = crate::planning::dml::begin_final_change_stream_producer_with_scope(
         producer,
         analyzed.routes,
         statistics_targets,
@@ -1739,7 +1739,11 @@ pub fn begin_final_mv_incremental_refresh_change_stream(
         analyzed.required_repair_scope,
         &control,
         pipeline_dop,
-    )
+    )?;
+    Ok((
+        completion.with_policy_applied(compiled.policy_applied),
+        needs,
+    ))
 }
 
 fn canonical_incremental_change_stream_request<'a>(

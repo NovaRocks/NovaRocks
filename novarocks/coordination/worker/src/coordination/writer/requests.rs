@@ -28,7 +28,7 @@ impl RequestKind {
             Self::Advance(..) => OperationKind::UpdateNodeExecution,
             Self::Cancel(_) => OperationKind::CancelTask,
             Self::Abort(_) => OperationKind::AbortNodeExecution,
-            Self::Release => OperationKind::ReleaseNodeExecution,
+            Self::Release(_) => OperationKind::ReleaseNodeExecution,
             Self::FinalInfo { .. } => OperationKind::GetFinalTaskInfo,
             Self::DynamicFilters { .. } => OperationKind::FetchTaskDynamicFilters,
         }
@@ -131,8 +131,11 @@ impl NodeTask {
             },
             RequestKind::Abort(abort) => Command::Abort {
                 cause: abort.cause(),
+                retention: abort.protocol_retention(),
             },
-            RequestKind::Release => Command::Release,
+            RequestKind::Release(release) => Command::Release {
+                retention: release.protocol_retention(),
+            },
             RequestKind::FinalInfo { task, stop_version } => Command::GetFinalInfo {
                 task: *task,
                 stop_version: *stop_version,

@@ -341,11 +341,17 @@ async fn run_send_on(
     let creation_task = creation
         .as_ref()
         .map(|(_, original)| original.seed.identity());
-    let abort_request = AbortNodeExecution::new(operation, node_execution, AbortCause::QueryFailed);
+    let abort_request = AbortNodeExecution::new(
+        operation,
+        node_execution,
+        AbortCause::QueryFailed,
+        novarocks_execution_types::testkit::protocol_retention(),
+    );
     let protocol = if normal_close {
         ProtocolIntent::ReleaseNodeExecution(novarocks_execution_types::ReleaseNodeExecution::new(
             operation,
             node_execution,
+            novarocks_execution_types::testkit::protocol_retention(),
         ))
     } else if let Some((_, original)) = &creation {
         ProtocolIntent::CreateTask {

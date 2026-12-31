@@ -32,9 +32,10 @@ use novarocks_physical_plan::{
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 use novarocks_sql::compiler::{
-    ExplainRenderBudget, SqlAuthoredPhysicalPlan, SqlCompileError, SqlCompileProgress, SqlCompiler,
-    SqlDisplayAnnotation, SqlDisplayIntent, SqlFactBatch, SqlFinalPlanCompileRequest, SqlNeedBatch,
-    SqlPlanningProgress, render_completed_plan, render_completed_plan_tree_with_display,
+    ExplainRenderBudget, PlanDisplayDraft, SqlAuthoredPhysicalPlan, SqlCompileError,
+    SqlCompileProgress, SqlCompiler, SqlDisplayAnnotation, SqlDisplayIntent, SqlFactBatch,
+    SqlFinalPlanCompileRequest, SqlNeedBatch, SqlPlanningProgress, render_completed_plan,
+    render_completed_plan_tree_with_display,
 };
 
 use super::runtime_access::{
@@ -181,6 +182,23 @@ impl CompletedPhysicalPlanCandidate {
 
     pub fn display_annotations(&self) -> &[SqlDisplayAnnotation] {
         &self.display_annotations
+    }
+
+    /// A plain EXPLAIN completes its plan without running it.
+    pub const fn is_executed(&self) -> bool {
+        matches!(
+            self.display_intent,
+            SqlDisplayIntent::Execute | SqlDisplayIntent::Explain { analyze: true, .. }
+        )
+    }
+
+    /// What the statement detail may show of this plan. A structural program
+    /// has no description.
+    pub fn display(&self) -> Option<&PlanDisplayDraft> {
+        match &self.source {
+            CompletedPlanSource::Sql(source) => source.display(),
+            CompletedPlanSource::Program(_) => None,
+        }
     }
 
     /// Render this plan as ordinary EXPLAIN.

@@ -19,7 +19,10 @@
 //! decides every right. These handlers only write what Trino's pages read.
 
 // Design: ADR-0465 (docs/adr/ADR-0465-describe-client-queries-from-facts-fixed-on-the-original-statement.md)
-use super::MonitorReaders;
+use super::{
+    MonitorReaders,
+    stage::{self, Stages},
+};
 use axum::{
     Extension, Router,
     body::{Body, Bytes},
@@ -29,14 +32,14 @@ use axum::{
     routing::{get, put},
 };
 use chrono::{DateTime, SecondsFormat, Utc};
-use novarocks_access_control::AccessError;
+use novarocks_access_control::{AccessError, StatementAccess};
 use novarocks_config_value::DurationValue;
 use novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY;
 use novarocks_http_access::{AccessLevel, HttpAccess, PublicOrigin};
 use novarocks_query::{
     query_control::{
         ClientQueryDescription, ClientQueryFailure, ClientQueryTime, KillClientQueryError,
-        ManagementCancellationRequest,
+        ManagementCancellationRequest, VisibleQuery,
     },
     session_control::{QueryControlService, QueryViewLookup},
 };
@@ -63,7 +66,7 @@ pub(super) fn routes(access: HttpAccess, readers: MonitorReaders) -> Router {
 }
 
 impl MonitorReaders {
-    fn control(&self) -> Result<&QueryControlService, StatusCode> {
+    pub(super) fn control(&self) -> Result<&QueryControlService, StatusCode> {
         self.queries.get().ok_or(StatusCode::SERVICE_UNAVAILABLE)
     }
 }
@@ -77,11 +80,11 @@ fn unavailable(_: AccessError) -> StatusCode {
     StatusCode::SERVICE_UNAVAILABLE
 }
 
-fn json(body: Body) -> Response {
+pub(super) fn json(body: Body) -> Response {
     ([(header::CONTENT_TYPE, "application/json")], body).into_response()
 }
 
-fn encode(value: &impl Serialize, into: &mut Vec<u8>) -> Result<(), StatusCode> {
+pub(super) fn encode(value: &impl Serialize, into: &mut Vec<u8>) -> Result<(), StatusCode> {
     serde_json::to_writer(into, value).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
@@ -132,6 +135,24 @@ async fn list(
     Ok(json(Body::from_stream(futures::stream::iter(blocks))))
 }
 
+/// Whether the viewer may see this query decides before anything else about
+/// it is looked up.
+pub(super) async fn authorize_view(
+    control: &QueryControlService,
+    access: &StatementAccess,
+    id: &str,
+) -> Result<VisibleQuery, StatusCode> {
+    match control
+        .authorize_query_view(access, id, ClientQueryTime::now())
+        .await
+        .map_err(unavailable)?
+    {
+        QueryViewLookup::Visible(target) => Ok(target),
+        QueryViewLookup::Forbidden => Err(StatusCode::FORBIDDEN),
+        QueryViewLookup::Missing => Err(StatusCode::GONE),
+    }
+}
+
 async fn detail(
     State(readers): State<MonitorReaders>,
     Extension(origin): Extension<PublicOrigin>,
@@ -141,20 +162,16 @@ async fn detail(
 ) -> Result<Response, StatusCode> {
     without_parameters(parameters)?;
     let control = readers.control()?;
-    let target = match control
-        .authorize_query_view(&access, &id, ClientQueryTime::now())
-        .await
-        .map_err(unavailable)?
-    {
-        QueryViewLookup::Visible(target) => target,
-        QueryViewLookup::Forbidden => return Err(StatusCode::FORBIDDEN),
-        QueryViewLookup::Missing => return Err(StatusCode::GONE),
-    };
-    let query = control
-        .describe_query(&target, ClientQueryTime::now())
+    let target = authorize_view(control, &access, &id).await?;
+    let (query, output) = control
+        .describe_query_output(&target, ClientQueryTime::now())
         .ok_or(StatusCode::GONE)?;
+    let stages = match &output {
+        Some(output) => stage::project(&query, output).await,
+        None => None,
+    };
     let mut body = Vec::new();
-    encode(&QueryDetail::new(&query, &origin.base), &mut body)?;
+    encode(&QueryDetail::new(&query, &origin.base, stages), &mut body)?;
     Ok(json(Body::from(body)))
 }
 
@@ -192,11 +209,11 @@ async fn kill(
     }
 }
 
-fn timestamp(time: SystemTime) -> String {
+pub(super) fn timestamp(time: SystemTime) -> String {
     DateTime::<Utc>::from(time).to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-fn duration(time: Duration) -> String {
+pub(super) fn duration(time: Duration) -> String {
     DurationValue::succinct(time).canonical_text()
 }
 
@@ -212,7 +229,7 @@ fn exact_millis(nanos: u64) -> String {
 }
 
 /// Airlift's JSON form, which keeps the exact count.
-struct Bytes64(u64);
+pub(super) struct Bytes64(pub(super) u64);
 
 impl Serialize for Bytes64 {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -565,8 +582,8 @@ struct Warning {
     message: &'static str,
 }
 
-/// `stages` is left out while no stage is described. The pages say so
-/// themselves.
+/// `stages` is left out while the output graph cannot be shown whole. The
+/// pages say so themselves.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct QueryDetail<'a> {
@@ -582,12 +599,14 @@ struct QueryDetail<'a> {
     routines: Option<Vec<Routine<'a>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     failure_info: Option<FailureInfo<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stages: Option<Stages<'a>>,
     pruned: bool,
     final_query_info: bool,
 }
 
 impl<'a> QueryDetail<'a> {
-    fn new(query: &'a ClientQueryDescription, base: &str) -> Self {
+    fn new(query: &'a ClientQueryDescription, base: &str, stages: Option<Stages<'a>>) -> Self {
         let row = &query.observation;
         let usage = &row.usage;
         let references = query.facts.references();
@@ -657,7 +676,8 @@ impl<'a> QueryDetail<'a> {
                 stack: [],
                 suppressed: [],
             }),
-            pruned: false,
+            stages,
+            pruned: query.pruned,
             final_query_info: query.finalized,
         }
     }

@@ -1419,6 +1419,7 @@ async fn distinct_stage_credentials_keep_one_write_union_through_terminal_contex
                 LogicalExecutionSupervisorConfig::new(
                     std::time::Duration::from_secs(5),
                     novarocks_execution_types::OperationWaitCaps::DEFAULT,
+                    std::time::Duration::from_secs(3),
                     LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
                 ),
             );

@@ -33,5 +33,6 @@ pub(crate) mod shared;
 pub(crate) mod statistics;
 pub(crate) mod subscription;
 pub(crate) mod supervision;
+pub(crate) mod task_info;
 pub(crate) mod worker_control;
 pub(crate) mod writer;

@@ -89,6 +89,7 @@ pub(crate) struct Host {
     pub(crate) released: Mutex<Vec<SourceId>>,
     pub(crate) on_update: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     pub(crate) fail_update: std::sync::atomic::AtomicBool,
+    pub(crate) totals: Mutex<Option<crate::TaskTerminalStatistics>>,
 }
 impl Host {
     pub(crate) fn finish(&self) {
@@ -288,7 +289,7 @@ impl NodeTaskJobs for FixtureJobs {
                 },
                 final_memory: None,
                 final_split_progress: Default::default(),
-                final_statistics: None,
+                final_statistics: host.totals.lock().unwrap().take(),
             });
             *host.retired.lock().unwrap() = Some(
                 request
@@ -393,6 +394,7 @@ async fn closed_job_scope_returns_ingress_without_queueing_or_leaving_live_work(
             #[cfg(novarocks_dev_controls)]
             binding: Arc::new(crate::coordination::publication::TaskReadBinding::new(task)),
             bytes: 712,
+            info_update_interval: std::time::Duration::from_secs(3),
             descriptor: Arc::new(TaskDescriptor::new(
                 task,
                 novarocks_cluster_types::testkit::coordinator_process_id(),

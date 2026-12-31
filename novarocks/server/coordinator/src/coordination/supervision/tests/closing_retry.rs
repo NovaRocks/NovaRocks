@@ -66,7 +66,12 @@ fn abort_retries_on_control_after_the_statement_wait_expires() {
         let env = env(&peer, node, &calls);
         let mut roster = roster(node, env.clock.clone());
         let id = task_operation_id();
-        let request = AbortNodeExecution::new(id, node, AbortCause::QueryFailed);
+        let request = AbortNodeExecution::new(
+            id,
+            node,
+            AbortCause::QueryFailed,
+            novarocks_execution_types::testkit::protocol_retention(),
+        );
         let dispatch = batch(vec![OperationIntent::AbortNodeExecution(request)]);
         let (mut state, job, mut rx) = bind(
             PreparedSendBatch::resolve(

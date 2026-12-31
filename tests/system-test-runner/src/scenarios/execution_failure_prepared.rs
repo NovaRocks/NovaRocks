@@ -1739,6 +1739,7 @@ mod node_execution_owner_panic {
                                 node_execution: Some(
                                     session.node_execution_under(session.coordinator, 1),
                                 ),
+                                protocol_retention_millis: Some(75_000),
                             },
                         ),
                     ),

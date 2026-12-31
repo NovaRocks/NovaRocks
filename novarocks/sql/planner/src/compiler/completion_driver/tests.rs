@@ -3039,3 +3039,251 @@ fn distributed_estimates_keep_unknown_dimensions_and_ignore_reorder_costs() {
         serde_json::json!({"cpuCost":0.0,"memoryCost":"NaN","networkCost":13.0,"outputRowCount":"NaN","outputSizeInBytes":"NaN"})
     );
 }
+
+/// Complete an executing statement over `orders`, whose rows are filtered by
+/// `filter` when one is given.
+fn executed_fixture(sql: &str, filter: Option<&str>) -> super::super::SqlAuthoredPhysicalPlan {
+    use crate::compiler::{RelationPolicyFacts, SelectedPolicy};
+    let control = SqlCompileControl::unbounded();
+    let seed = request_with_mv(
+        installed![Identity, Value, Aggregate, Numeric],
+        sql,
+        SqlCompileIntent::Query,
+        false,
+    )
+    .require_relation_access()
+    .try_into_completion()
+    .unwrap();
+    let mut progress = SqlCompiler::start(seed, &control).unwrap();
+    loop {
+        let current = match progress {
+            SqlCompileProgress::Complete(plan) => return plan.into_plan(),
+            SqlCompileProgress::Incomplete(current) => current,
+        };
+        let facts = match current.needs() {
+            SqlNeedBatch::CatalogRelations(needs) => SqlFactBatch::CatalogRelations(
+                needs
+                    .iter()
+                    .map(|need| {
+                        if need.policy_request().is_some() {
+                            let selected = filter.map(|sql| SelectedPolicy {
+                                sql: sql.into(),
+                                subject: None,
+                            });
+                            return CatalogRelationFact::policies(
+                                need,
+                                RelationPolicyFacts {
+                                    filters: selected.into_iter().collect(),
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                        let mut fact =
+                            CatalogRelationFact::resolved(need, resolved_table(need)).unwrap();
+                        fact.request_read_policies(
+                            novarocks_access_control::AccessSubject::new("reader", vec![]).unwrap(),
+                        );
+                        fact
+                    })
+                    .collect(),
+            ),
+            SqlNeedBatch::RelationAccess { id, .. } => SqlFactBatch::RelationAccess(*id),
+            SqlNeedBatch::Statistics(_) => {
+                progress = answer_statistics(current);
+                continue;
+            }
+            SqlNeedBatch::ConnectorReads(_) => {
+                progress = answer_connector(current);
+                continue;
+            }
+            other => panic!("unexpected need {other:?}"),
+        };
+        progress = SqlCompiler::finish(current, facts, &control).unwrap();
+    }
+}
+
+/// The graph alone: ids, names, edges, scanned tables and estimates.
+fn assert_structure_only(display: &crate::compiler::PlanDisplay, stage_base: u32) {
+    for fragment in display.fragments() {
+        for node in fragment.nodes() {
+            assert!(node.structure_only, "{node:?}");
+        }
+        let rendered = fragment.render(stage_base).unwrap();
+        assert!(
+            !rendered.contains("order_key") && !rendered.contains("424242"),
+            "{rendered}"
+        );
+        let tree: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+        assert_eq!(tree["id"], *fragment.root().id);
+        let mut pending = vec![(fragment.root(), &tree)];
+        while let Some((node, json)) = pending.pop() {
+            assert_eq!(json["name"], node.name);
+            assert_eq!(json["outputs"], serde_json::json!([]));
+            assert_eq!(json["details"], serde_json::json!([]));
+            let mut expected = serde_json::Map::new();
+            if let Some(table) = &node.table {
+                expected.insert("table".into(), table.as_str().into());
+            }
+            if let [source] = node.remote_sources.as_slice() {
+                let ids = format!("[{}]", source.get() + stage_base);
+                expected.insert("sourceFragmentIds".into(), ids.into());
+            }
+            assert_eq!(json["descriptor"], serde_json::Value::Object(expected));
+            let children = json["children"].as_array().unwrap();
+            assert_eq!(children.len(), node.children.len());
+            pending.extend(
+                node.children
+                    .iter()
+                    .map(|child| fragment.child(child))
+                    .zip(children),
+            );
+        }
+    }
+}
+
+#[test]
+fn an_executed_plan_is_described_like_explain_once_its_names_are_visible() {
+    let sql = "SELECT count(order_key) FROM orders WHERE order_key >= 424242";
+    let explained = distributed_fixture(sql, None);
+    let control = SqlCompileControl::unbounded();
+    let json = crate::compiler::DistributedJson::new(
+        explained.plan(),
+        explained.display_annotations(),
+        &control,
+    )
+    .unwrap();
+
+    let owner = executed_fixture(sql, None);
+    let draft = owner.display().unwrap();
+    let columns: Vec<_> = draft
+        .names()
+        .unwrap()
+        .0
+        .values()
+        .flat_map(|tables| tables.values().flatten())
+        .collect();
+    assert_eq!(columns, ["order_key"]);
+    let unchecked = draft.publish();
+    assert_structure_only(&unchecked, 0);
+
+    draft.allow();
+    let display = draft.publish();
+    assert!(display.retained_bytes() > unchecked.retained_bytes());
+    let mut remote = 0;
+    for fragment in display.fragments() {
+        let text = fragment.render(0).unwrap();
+        assert_eq!(text, json.fragment(fragment.id()).unwrap());
+        // A later execution of the statement moves every reference.
+        let moved = fragment.render(3).unwrap();
+        for source in fragment.nodes().iter().flat_map(|n| &n.remote_sources) {
+            remote += 1;
+            assert!(moved.contains(&format!("\"sourceFragmentIds\":\"[{}]\"", source.get() + 3)));
+        }
+    }
+    assert!(remote > 0);
+    let text: String = display
+        .fragments()
+        .map(|fragment| fragment.render(0).unwrap())
+        .collect();
+    assert!(text.contains("424242"), "{text}");
+    // EXPLAIN keeps its own facts and does not execute.
+    assert!(explained.into_plan().display().is_none());
+}
+
+#[test]
+fn a_row_filter_leaves_the_graph_table_and_estimates_but_no_expression() {
+    let owner = executed_fixture(
+        "SELECT count(order_key) FROM orders",
+        Some("order_key > 424242"),
+    );
+    let draft = owner.display().unwrap();
+    assert!(draft.names().is_none());
+    // A visible name does not make the literal of the policy public.
+    draft.allow();
+    let display = draft.publish();
+    assert_structure_only(&display, 3);
+    let scans: Vec<_> = display
+        .fragments()
+        .flat_map(|fragment| fragment.nodes())
+        .filter_map(|node| node.table.as_deref())
+        .collect();
+    assert_eq!(scans.len(), 1);
+    assert!(scans[0].ends_with(".orders"), "{scans:?}");
+}
+
+#[test]
+fn a_scan_without_public_columns_still_shows_its_public_table() {
+    use crate::{
+        compiler::SqlExplainNodeKey,
+        explain::distributed_json::facts::Facts,
+        planner::{physical::PhysicalPlanKind, table::SqlMvViewProjection},
+    };
+    use novarocks_physical_plan::{FragmentId, NodeId, ValueId};
+    let mut plan = connector_type_scan(ValueType::new(DataType::Int64, false), 2);
+    let PhysicalPlanKind::Scan(scan) = &mut plan.kind else {
+        unreachable!()
+    };
+    let ScanSource::Sql(source) = &mut scan.table.source;
+    source.display_mv = Some(std::sync::Arc::new(SqlMvViewProjection {
+        identity: SqlTableIdentity {
+            catalog: "iceberg".into(),
+            namespace: "sales".into(),
+            table: "daily".into(),
+        },
+        // c1 is a stored helper without a public name.
+        storage_ordinals: Box::new([0]),
+        public_names: Box::new(["day".into()]),
+    }));
+    let key = SqlExplainNodeKey::new(FragmentId::new(0), NodeId::new(3));
+    let mut facts = Facts::default();
+    let refused = facts.record(
+        key,
+        &plan,
+        &[ValueId::new(0), ValueId::new(1)],
+        &SqlCompileControl::unbounded(),
+    );
+    assert!(refused.is_err());
+    assert_eq!(facts.tables[&key], "iceberg.sales.daily");
+    assert!(facts.columns.is_empty());
+}
+
+#[test]
+fn inputs_carry_the_role_their_node_gives_them() {
+    use crate::compiler::{DisplayNodeKind, PlanDisplay};
+    let fields = |display: &PlanDisplay, kind: DisplayNodeKind| {
+        display
+            .fragments()
+            .flat_map(|fragment| fragment.nodes())
+            .find(|node| node.kind == kind)
+            .map(|node| {
+                let mut fields: Vec<_> = node
+                    .children
+                    .iter()
+                    .map(|child| child.role.field().unwrap())
+                    .collect();
+                fields.sort_unstable();
+                fields
+            })
+            .unwrap_or_else(|| panic!("no {kind:?} in {display:?}"))
+    };
+    for (sql, kind, expected) in [
+        (
+            "SELECT a.order_key FROM orders a JOIN orders b ON a.order_key = b.order_key",
+            DisplayNodeKind::Join,
+            ["left", "right"],
+        ),
+        (
+            "SELECT order_key FROM orders WHERE order_key IN (SELECT order_key FROM orders)",
+            DisplayNodeKind::SemiJoin,
+            ["filteringSource", "source"],
+        ),
+        (
+            "SELECT order_key FROM orders UNION ALL SELECT order_key FROM orders",
+            DisplayNodeKind::Union,
+            ["sources", "sources"],
+        ),
+    ] {
+        let display = executed_fixture(sql, None).display().unwrap().publish();
+        assert_eq!(fields(&display, kind), expected, "{sql}");
+    }
+}

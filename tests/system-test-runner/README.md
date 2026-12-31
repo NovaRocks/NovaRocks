@@ -77,6 +77,7 @@ CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test
 | `web-ui/installation` | `NOVA_WEB_UI_JAR` 指向未修改的 `trino-web-ui-484.jar` | 逐个文件的字节、类型和缓存头，安装、换包、关闭与撤回，预检和启动一致 |
 | `web-ui/authentication` | OpenLDAP | 四种登录方式、映射名、会话到期与重启、目录故障和撤权 |
 | `web-ui/query-management` | Docker、Trino 484 镜像和 Trino JDBC | 列表、详情、引用、终止、停止回执延迟、节点接口和带前缀的代理 |
+| `web-ui/execution-diagnostics` | Docker | 不同宽度的流水线编号、计划与阶段的对应、运行中 Task 的读取和权限、策略隐藏、OPTIMIZE 的当前组 |
 
 Iceberg 大读载荷使用独立的 1FE+3BE 和私有 REST、Spark。变更读取、投递、队列或生产夹具时，以及每周的领域验证中，显式选择下列三组和 `scan/multi-split-dop`。先按下面的 `--check-run-inputs` 核对本轮程序和权限，执行时使用 `--cluster-size 3 --timeout-secs 900`。每次使用独占材料目录。
 

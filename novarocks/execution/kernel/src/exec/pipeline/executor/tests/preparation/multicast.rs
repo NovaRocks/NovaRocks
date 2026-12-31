@@ -183,6 +183,7 @@ fn build(
             factories: vec![record(Site::Source(0), Box::new(source))],
         }],
         work_pages: WorkPages::ENGINE,
+        shape: crate::runtime::task_measurements::PipelineShape::Serial,
     };
     let destination =
         |target| Box::new(Destination(target, observed.clone())) as Box<dyn OperatorFactory>;

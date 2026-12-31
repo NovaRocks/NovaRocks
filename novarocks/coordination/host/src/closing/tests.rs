@@ -76,13 +76,18 @@ fn freeze(nodes: impl IntoIterator<Item = NodeExecutionRef>, budget: u64) -> Clo
     )
 }
 fn release(node: NodeExecutionRef) -> CleanupRequest {
-    CleanupRequest::Release(ReleaseNodeExecution::new(task_operation_id(), node))
+    CleanupRequest::Release(ReleaseNodeExecution::new(
+        task_operation_id(),
+        node,
+        novarocks_execution_types::testkit::protocol_retention(),
+    ))
 }
 fn abort(node: NodeExecutionRef) -> CleanupRequest {
     CleanupRequest::Abort(AbortNodeExecution::new(
         task_operation_id(),
         node,
         AbortCause::QueryFailed,
+        novarocks_execution_types::testkit::protocol_retention(),
     ))
 }
 fn report(record: &CloseRecord, generation: AttemptActionId) -> Delivery {

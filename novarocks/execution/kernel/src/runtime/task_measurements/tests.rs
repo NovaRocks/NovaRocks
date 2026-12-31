@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Private registration and the diagnostic byte budget are visible only inside this module.
+// Private registration is visible only inside this module.
 use super::*;
 
 #[test]
@@ -57,18 +57,22 @@ fn counter(name: &str, value: i64) -> OperatorCounter {
 fn profile_diagnostics_cannot_replace_actual_operator_measurements() {
     let task = TaskExecutionMeasurements::default();
     let reader = task.scan_reader_measurement(2).unwrap();
-    let first = task.driver_operator(2, "scan", "ScanSource").unwrap();
-    let second = task.driver_operator(2, "scan", "ScanSource").unwrap();
-    assert!(Arc::ptr_eq(&first, &second));
-    assert!(Arc::ptr_eq(&first, &reader));
     reader.reader_opened();
-    first.output_rows(2);
-    second.output_rows(7);
+    for (id, rows) in [(0, 2), (1, 7)] {
+        task.register_driver(id, 4)
+            .add_operator(0, 2, "scan", "ScanSource", true)
+            .unwrap()
+            .record_output(DataVolume { rows, bytes: 0 });
+    }
 
     let (without_profile, _) = task.operator_snapshot();
     task.attach_profile_diagnostics(vec![
         OperatorStats::new(2, SafeDetail::new("ScanSource").unwrap())
             .with_rows(99, 99)
+            .with_position(OperatorPosition {
+                pipeline_id: 4,
+                operator_id: 0,
+            })
             .with_lane_inputs(novarocks_execution_types::LaneInputStats::NotApplicable)
             .with_peak_memory_bytes(99)
             .with_counters(vec![
@@ -133,37 +137,46 @@ fn auxiliary_registration_cannot_invent_an_instance_peak() {
 }
 
 #[test]
-fn counter_clipping_preserves_the_independently_measured_peak() {
+fn too_many_profile_counters_leave_the_measured_peak_alone() {
     let sample = OperatorStats::new(1, SafeDetail::new("scan").unwrap()).with_peak_memory_bytes(64);
     let diagnostics = OperatorStats::new(1, SafeDetail::new("scan").unwrap())
         .with_peak_memory_bytes(128)
         .with_lane_inputs(novarocks_execution_types::LaneInputStats::single(7))
         .with_counters(vec![counter("optional", 7)]);
-    let mut remaining = 0;
-    let actual = attach_diagnostics(sample, &diagnostics, &mut remaining);
+    let sample = sample.with_counters(
+        (0..OPERATOR_COUNTER_BUDGET)
+            .map(|index| counter(&format!("measured{index:02}"), 1))
+            .collect(),
+    );
+    let actual = attach_diagnostics(sample, &diagnostics);
     assert_eq!(actual.peak_memory_bytes(), Some(64));
     assert_eq!(actual.lane_inputs(), diagnostics.lane_inputs());
-    assert!(actual.counters().is_empty());
+    assert_eq!(actual.counters().len(), OPERATOR_COUNTER_BUDGET);
+    assert!(
+        actual
+            .counters()
+            .iter()
+            .all(|counter| counter.name().as_str() != "optional")
+    );
     assert!(actual.counters_truncated());
 }
 
 #[test]
-fn bounded_operator_inventory_keeps_the_stable_prefix_and_reports_missing_metrics() {
+fn operator_inventory_keeps_every_operator_and_reports_missing_metrics() {
+    const NODES: i32 = 5_000;
     let task = TaskExecutionMeasurements::default();
-    for node in (1..=FINAL_TASK_INFO_MAX_OPERATORS as i32).rev() {
-        task.driver_operator(node, "scan", "scan").unwrap();
+    let driver = task.register_driver(0, 0);
+    for node in (1..NODES).rev() {
+        driver
+            .add_operator(node as usize, node, "scan", "scan", true)
+            .unwrap();
     }
     let reader = task.receiver_measurement(0).unwrap();
     reader.received_rows(u64::MAX);
     reader.received_rows(1);
     let (rows, truncated) = task.operator_snapshot();
-    assert!(truncated);
-    assert_eq!(rows.len(), FINAL_TASK_INFO_MAX_OPERATORS);
-    assert_eq!(rows[0].plan_node_id(), 0);
+    assert!(!truncated);
+    assert!(rows.iter().map(|row| row.plan_node_id()).eq(0..NODES));
     assert!(rows[0].counters_truncated());
     assert!(rows[0].counters().is_empty());
-    assert_eq!(
-        rows.last().unwrap().plan_node_id(),
-        FINAL_TASK_INFO_MAX_OPERATORS as i32 - 1
-    );
 }
