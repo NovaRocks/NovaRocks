@@ -62,12 +62,17 @@ fn receipt() -> Value {
     value
 }
 
-#[test]
-fn each_catalog_uses_its_own_hms_name_and_only_references_credentials() {
+pub(crate) fn prepared() -> PreparedInput {
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("ready.json");
     std::fs::write(&file, receipt().to_string()).unwrap();
-    let input = PreparedInput::load(&file).unwrap();
+    PreparedInput::load(&file).unwrap()
+}
+
+#[test]
+fn each_catalog_uses_its_own_hms_name_and_only_references_credentials() {
+    let root = tempfile::tempdir().unwrap();
+    let input = prepared();
     input.install(root.path()).unwrap();
     for alias in CATALOGS {
         let contents =

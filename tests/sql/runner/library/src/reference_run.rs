@@ -128,7 +128,8 @@ pub(crate) fn catalog_needs(requirements: &CaseRequirements) -> CatalogNeeds {
     let unprovided = needed
         .iter()
         .filter(|name| {
-            !(hive && crate::hive_input::CATALOGS.contains(&name.as_str()))
+            let provided_by_hive = hive && crate::hive_input::CATALOGS.contains(&name.as_str());
+            !provided_by_hive
                 && !requirements
                     .catalogs()
                     .iter()
