@@ -507,16 +507,10 @@ fn is_safe_join_build_key(
     } else {
         crate::RuntimeFilterNullSemantics::NeverMatches
     };
-    matches!(
-        (kind, build_side),
-        (crate::JoinKind::Inner, _)
-            | (crate::JoinKind::LeftOuter, crate::JoinSide::Left)
-            | (crate::JoinKind::RightOuter, crate::JoinSide::Right)
-            | (crate::JoinKind::LeftSemi, crate::JoinSide::Right)
-            | (crate::JoinKind::RightSemi, crate::JoinSide::Left)
-    ) && fragment
-        .root_expression(node.id, build_key)
-        .is_some_and(|expr| expr.ty == *ty)
+    kind.key_filter_reaches_side(build_side.opposite())
+        && fragment
+            .root_expression(node.id, build_key)
+            .is_some_and(|expr| expr.ty == *ty)
         && *null_semantics == key_semantics
         && apply_point
             == (crate::RuntimeFilterApplyPoint::NodeInput {

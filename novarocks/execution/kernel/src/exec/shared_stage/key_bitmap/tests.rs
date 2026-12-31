@@ -282,6 +282,32 @@ fn shared_atomic_marks_preserve_edges_same_word_updates_and_checked_rows() {
     assert!(empty.is_marked(0).is_err());
 }
 
+#[test]
+fn only_one_caller_sets_a_row_first() {
+    let (owner, _) = fixture();
+    let bitmap = fill(&initializer(130, 1, owner.as_ref()));
+    // Rows 64 and 65 share a word, so a neighbour's bit must not decide.
+    let first = AtomicUsize::new(0);
+    thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                for row in [64, 65, 129] {
+                    if bitmap.mark_first(row).unwrap() {
+                        first.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+    });
+    assert_eq!(first.load(Ordering::Relaxed), 3);
+    bitmap.mark(66).unwrap();
+    assert!(!bitmap.mark_first(66).unwrap());
+    assert!(bitmap.mark_first(67).unwrap());
+    assert!(bitmap.is_marked(67).unwrap());
+    assert!(!bitmap.is_marked(68).unwrap());
+    assert!(bitmap.mark_first(130).is_err());
+}
+
 struct CountWork(AtomicUsize);
 impl KernelEvaluationControl for CountWork {
     fn checkpoint(&self, units: u32) -> Result<(), KernelFailure> {

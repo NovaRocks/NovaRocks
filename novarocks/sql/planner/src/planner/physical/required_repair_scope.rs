@@ -456,6 +456,9 @@ impl RequiredRepairScope {
                 let PhysicalPlanKind::HashJoin(join) = &mut node.kind else {
                     unreachable!("collected only hash joins");
                 };
+                // The scope reads R as the right build whichever side was
+                // cheaper. Runtime filters are placed only after this.
+                join.build_side = PhysicalHashJoinBuildSide::Right;
                 self.validate_join_keys(join, &mut work)?;
                 let [probe, build] = node.children.as_mut_slice() else {
                     return Err(invalid("the scope join changed arity"));

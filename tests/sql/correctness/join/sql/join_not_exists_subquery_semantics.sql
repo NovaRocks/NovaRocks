@@ -48,3 +48,37 @@ WHERE NOT EXISTS (
   WHERE r.id = l.id
 )
 ORDER BY l.id;
+
+-- A row stays once for every time it occurs in the preserved input. A NULL
+-- key and a condition that is only ever unknown both leave it unmatched.
+CREATE TABLE ${case_db}.kept (k BIGINT, v BIGINT);
+CREATE TABLE ${case_db}.probe (k BIGINT, w BIGINT);
+INSERT INTO ${case_db}.kept VALUES (1, 5), (1, 5), (2, 5), (2, 9), (3, 5), (4, NULL), (NULL, 5);
+INSERT INTO ${case_db}.probe VALUES (1, 1), (2, 7), (2, 7), (4, 1), (NULL, 1);
+INSERT INTO ${case_db}.probe SELECT 1000 + i, 1 FROM TABLE(sequence(1, 5000)) AS t(i);
+SET SESSION join_distribution_type = 'PARTITIONED';
+
+-- @skip_result_check=true
+-- @result_contains=kind=LEFT ANTI, build-side=left
+EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
+SELECT t.k, t.v FROM ${case_db}.kept t
+WHERE NOT EXISTS (SELECT 1 FROM ${case_db}.probe p WHERE p.k = t.k);
+
+SELECT t.k, t.v FROM ${case_db}.kept t
+WHERE NOT EXISTS (SELECT 1 FROM ${case_db}.probe p WHERE p.k = t.k)
+ORDER BY t.k, t.v;
+
+SELECT t.k, t.v FROM ${case_db}.kept t
+WHERE NOT EXISTS (SELECT 1 FROM ${case_db}.probe p WHERE p.k = t.k AND p.w < t.v)
+ORDER BY t.k, t.v;
+
+-- Nothing is left to probe, so every preserved row is unmatched.
+SELECT t.k, t.v FROM ${case_db}.kept t
+WHERE NOT EXISTS (SELECT 1 FROM ${case_db}.probe p WHERE p.k = t.k AND p.w > 100)
+ORDER BY t.k, t.v;
+
+SET SESSION novarocks_disable_optimizer_rules = 'ChooseHashJoinBuildSide';
+
+SELECT t.k, t.v FROM ${case_db}.kept t
+WHERE NOT EXISTS (SELECT 1 FROM ${case_db}.probe p WHERE p.k = t.k AND p.w < t.v)
+ORDER BY t.k, t.v;

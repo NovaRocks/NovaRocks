@@ -29,6 +29,26 @@ fn assert_singleton_hash_join(node: &PhysicalPlanNode) {
     assert_eq!(join.distribution, JoinDistribution::Singleton);
     assert_eq!(join.execution_mode, Some(JoinExecutionMode::Singleton));
     assert_eq!(join.output_hash_keys, None);
+    assert_eq!(
+        join.build_side,
+        crate::planner::physical::PhysicalHashJoinBuildSide::Right
+    );
+}
+
+fn build_scope_from_the_left(node: &mut PhysicalPlanNode) -> usize {
+    let mut changed = 0;
+    if let PhysicalPlanKind::HashJoin(join) = &mut node.kind
+        && join.join_type == crate::common::JoinKind::LeftSemi
+    {
+        join.build_side = crate::planner::physical::PhysicalHashJoinBuildSide::Left;
+        changed = 1;
+    }
+    changed
+        + node
+            .children
+            .iter_mut()
+            .map(build_scope_from_the_left)
+            .sum::<usize>()
 }
 
 #[test]
@@ -158,6 +178,9 @@ fn private_distinct_repair_optimizes_one_exact_gated_to_occurrence() {
             crate::optimizer::test_optimizer_control(),
         )
         .unwrap();
+        // The cheaper side may be the preserved one. The scope still reads R
+        // as the right build.
+        assert_eq!(build_scope_from_the_left(&mut physical), 1);
         scope.prepare_singleton(&mut physical, &control).unwrap();
         let effects = crate::analysis::scalar_effects::ScalarEffectQuery {
             functions: Some(optimized.function_catalog.as_ref()),
