@@ -453,9 +453,7 @@ impl Scenario for SignedVending {
         let before = f.storage.request_count();
         for name in ["swapped", "incomplete"] {
             ensure!(matches!(
-                sql.execute(&format!(
-                    "CREATE TABLE source_lake.sales.{name} (id bigint)"
-                )),
+                sql.execute(format!("CREATE TABLE source_lake.sales.{name} (id bigint)")),
                 Err(StatementFailure::Trino(_))
             ));
         }
