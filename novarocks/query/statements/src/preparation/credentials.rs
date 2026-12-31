@@ -1392,6 +1392,33 @@ mod tests {
     }
 
     #[test]
+    fn local_creates_isolate_identical_grants_and_retire_with_their_original_operation() {
+        let create = |byte| {
+            let owner = super::CatalogMutationCredentials::new(
+                super::ConnectorMutationOperationId::from_bytes([byte; 16]),
+            );
+            offer_terminal_scope(&owner.0, "s3://warehouse/data", i64::MAX);
+            let route = owner.0.storage_resolver();
+            (owner, route)
+        };
+        let request = StorageAccessRequest::try_new(
+            vended_catalog_properties().handle().clone(),
+            test_binding().set_id,
+            "s3://warehouse/data/file",
+        )
+        .unwrap();
+        let (first, old) = create(1);
+        let (_second, current) = create(2);
+        assert_ne!(
+            old.resolve_vended_s3(&request).unwrap().lease_id(),
+            current.resolve_vended_s3(&request).unwrap().lease_id(),
+        );
+        drop(first);
+        assert!(old.resolve_vended_s3(&request).is_err());
+        assert!(current.resolve_vended_s3(&request).is_ok());
+    }
+
+    #[test]
     fn session_terminal_router_retains_distinct_stages_and_rejects_changed_original() {
         let router = super::SessionTerminalCredentialRouter::default();
         let (first_id, first) = terminal_stage(41);
