@@ -386,6 +386,27 @@ mod tests {
         endpoints.names.invalidate();
         assert_eq!(resolve("org").await.unwrap(), "Org");
         assert_eq!(server.requests().len(), 4);
+        let stop = novarocks_resource_api::stop::StopSource::new();
+        let caller = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
+            Instant::now() + Duration::from_secs(10),
+            stop.view(),
+            novarocks_connector_types::testkit::statement_operation_identity(),
+        )
+        .unwrap();
+        for user in ["first", "second", "first"] {
+            let context = caller.clone().with_definer(
+                novarocks_connector_types::ConnectorIdentity::new(user, vec![]).unwrap(),
+            );
+            let request = RequestContext::from_connector(&context);
+            assert_eq!(
+                endpoints
+                    .spelled(Children::Namespaces(None), "org", &request)
+                    .await
+                    .unwrap(),
+                "Org"
+            );
+        }
+        assert_eq!(server.requests().len(), 6);
         assert_eq!(
             endpoints
                 .resolve_namespace(&CatalogNamespaceName::new("org.sales"), &ctx)

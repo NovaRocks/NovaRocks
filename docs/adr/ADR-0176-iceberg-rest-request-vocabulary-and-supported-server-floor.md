@@ -5,6 +5,10 @@ domain: [provider-spi, crate-boundary]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0475
+    scope: "Add native REST rename and register requests and use hierarchical namespaces."
+    link: "ADR-0475-resolve-rest-names-and-publish-native-table-transfers.md"
 partially-supersedes:
   - id: ADR-0174
     scope: "Ruling 3 retention row for core U2, P8 and View API (REST update vocabulary, authoritative stage initialization, view carrier) and its deletion condition: the patches are deleted and their vocabulary is owned by the Connector. Baseline reproducibility, consumer-owned deletion of the remaining core patches (P2, U3, P7a, U4, U8) and the other rulings stay effective"

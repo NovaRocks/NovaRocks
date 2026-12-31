@@ -44,7 +44,7 @@ under the License.
 |---|---|---|
 | `sorted_by` | 普通表不支持[表写出排序](../connectors/iceberg/table-properties.md#sorted_by)，也不能给 optimize 指定它 | ORDER BY 只排列查询输出。下游依赖物理顺序或原文件布局时另做验证 |
 | `iceberg.query-partition-filter-required`、`iceberg.query-partition-filter-required-schemas` | 拒绝显式部署键。[会话项](../configuration/session-usage.md#query_partition_filter_required)只接受关闭和空范围 | 手写分区条件不能强制其他用户也过滤。原集群依赖该保护时，缺等价约束就停止 |
-| `system.register_table`、`system.unregister_table`、`system.migrate` | 原生 Glue 支持[注册和注销](../connectors/iceberg/procedures.md#登记与注销-glue-基表)，不支持 `migrate` | 暂停所有写入和清理，核对最后提交的文件名。不要用 DROP TABLE 替代注销 |
+| `system.register_table`、`system.unregister_table`、`system.migrate` | REST 和原生 Glue 支持[注册和注销](../connectors/iceberg/procedures.md#登记与注销-iceberg-基表)，不支持 `migrate` | 暂停所有写入和清理，核对最后提交的文件名。不要用 DROP TABLE 替代注销 |
 | `add_files`、`add_files_from_table` | 只有[按位置登记](../connectors/iceberg/dml.md#登记已有-parquet-文件)。须显式启用，限 main、非分区 V1/V2、带字段 ID 的 Parquet。没有按来源表登记入口 | 若原表仍会清理这些文件，先解决所有权，不能让两表分别清理同一批文件 |
 | `ALTER TABLE … EXECUTE optimize … WHERE` | Trino 可限制整理范围，目标[拒绝 WHERE](../sql-statements/alter-table.md#execute-表过程)。文件大小阈值只影响候选 | 仅获准整理一个分区时不能直接删掉 WHERE。无条件整理也要先核对被删除记录和候选文件 |
 | `drop_extended_stats` | 没有同名表过程 | ANALYZE 可能收集并发布统计，不能替代删除统计 |

@@ -276,7 +276,7 @@ async fn namespace_publication(
     receiving: &ConnectorCatalogMutationReceiving,
 ) -> Result<Outcome, ConnectorError> {
     let (frozen, external, seed) =
-        match prepare_namespace_publication(&original.connector, &original.request) {
+        match prepare_namespace_publication(&original.connector, &original.request).await {
             Ok(prepared) => prepared,
             Err(error) => return Ok(known_uncommitted(error)),
         };
@@ -714,6 +714,13 @@ async fn drop_table(
             async {
                 ensure_owner(connector, &table.catalog_name)?;
                 request.context.check_active()?;
+                if matches!(request.operation, ConnectorCatalogMutationOperation::UnregisterTable{..}){
+                    let catalog=connector.runtime().novarocks_catalog();
+                    let binding=connector.runtime().resources().planning_binding().for_request(request.context.clone());
+                    if !catalog.namespace_exists_for_read(CatalogNamespaceName::new(table.namespace.clone()),binding).await? {
+                        return Err(ConnectorError::from_domain(ConnectorErrorKind::NotFound,novarocks_failure_types::connector_reason::CatalogDdlFailure::SchemaNotFound(format!("Schema '{}' does not exist",table.namespace))).into());
+                    }
+                }
                 // Managed names are exact. Ordinary REST names may need discovery.
                 let target = if is_rest(connector) && managed.is_none() {
                     rest_handoff::resolve(original, table).await?

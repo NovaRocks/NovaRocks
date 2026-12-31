@@ -99,6 +99,12 @@ impl Scenario for RestHandoff {
         context.action("rename across schemas and verify the same metadata pointer");
         sql.execute("CREATE SCHEMA lake.orders")?;
         sql.execute("CREATE SCHEMA lake.archive")?;
+        expect_error(
+            &sql.execute("CALL lake.system.unregister_table('absent','missing')")
+                .expect_err("missing namespace"),
+            45,
+            "SCHEMA_NOT_FOUND",
+        )?;
         sql.execute("CREATE TABLE lake.orders.items AS SELECT 7 AS id")?;
         let original = pointer("orders", "items")?.context("no source")?;
         sql.execute("ALTER TABLE lake.orders.items RENAME TO archive.moved")?;
@@ -138,6 +144,38 @@ impl Scenario for RestHandoff {
         );
         sql.execute("DROP TABLE lake.orders.active")?;
         ensure!(pointer("orders", "active")?.is_none());
+
+        context.action("resolve a mixed-case remote table in a two-level namespace");
+        sql.execute(r#"CREATE SCHEMA lake."orders.eu""#)?;
+        sql.execute(r#"CREATE TABLE lake."orders.eu".items AS SELECT 11 AS id"#)?;
+        let response = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(30))
+            .build()?
+            .post(format!("{}/v1/tables/rename", uri.trim_end_matches('/')))
+            .header("Content-Type", "application/json")
+            .body(
+                serde_json::json!({
+                    "source":{"namespace":["orders","eu"],"name":"items"},
+                    "destination":{"namespace":["orders","eu"],"name":"DailySales"}
+                })
+                .to_string(),
+            )
+            .send()?;
+        ensure!(
+            response.status().is_success(),
+            "external rename failed with {}",
+            response.status()
+        );
+        ensure!(
+            integer_column(&sql.execute(r#"SELECT id FROM lake."orders.eu".dailysales"#)?)? == [11]
+        );
+        sql.execute(r#"ALTER TABLE lake."orders.eu".dailysales RENAME TO final_sales"#)?;
+        ensure!(
+            integer_column(&sql.execute(r#"SELECT id FROM lake."orders.eu".final_sales"#)?)?
+                == [11]
+        );
+        sql.execute(r#"DROP TABLE lake."orders.eu".final_sales"#)?;
         Ok(())
     }
 }

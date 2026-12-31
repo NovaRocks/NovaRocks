@@ -3196,7 +3196,13 @@ fn execute_namespace_publication(
     connector: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
 ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError> {
-    let (frozen, evidence, seed) = match prepare_namespace_publication(connector, request) {
+    let (frozen, evidence, seed) = match connector
+        .runtime()
+        .resources()
+        .catalog_runtime()
+        .block_on(prepare_namespace_publication(connector, request))
+        .map_err(internal)?
+    {
         Ok(prepared) => prepared,
         Err(error) => return Ok(known_uncommitted(error)),
     };
@@ -3205,7 +3211,7 @@ fn execute_namespace_publication(
 
 /// Freeze the original namespace request, operation evidence and receipt
 /// before either execution entry advances the journal.
-fn prepare_namespace_publication(
+async fn prepare_namespace_publication(
     connector: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
 ) -> Result<
@@ -3227,9 +3233,25 @@ fn prepare_namespace_publication(
         }
     };
     ensure_owner(connector, &namespace.catalog_name)?;
+    let mut resolved = CatalogNamespaceName::new(
+        novarocks_catalog_types::naming::normalize_namespace(&namespace.namespace)
+            .map_err(invalid)?,
+    );
+    let catalog = connector.runtime().novarocks_catalog();
+    if let Some(rest) = catalog.rest_view_endpoints() {
+        let context = crate::rest_protocol::http::RequestContext::from_connector(&request.context);
+        let ident = catalog
+            .listing_admission()
+            .run(
+                &request.context,
+                rest.resolve_namespace(&resolved, &context),
+            )
+            .await?;
+        resolved = CatalogNamespaceName::discovery(ident.to_string());
+    }
     let publication = match &request.operation {
         ConnectorCatalogMutationOperation::CreateNamespace {
-            namespace,
+            namespace: _,
             properties,
             policy,
         } => {
@@ -3242,23 +3264,17 @@ fn prepare_namespace_publication(
                 _ => return Err(internal("Malformed evaluated Iceberg schema properties")),
             };
             CatalogPublicationRequest::CreateNamespace {
-                namespace: CatalogNamespaceName::new(
-                    novarocks_catalog_types::naming::normalize_namespace(&namespace.namespace)
-                        .map_err(invalid)?,
-                ),
+                namespace: resolved,
                 properties,
                 no_op_if_exists: *policy == CreatePolicy::NoOpIfExists,
             }
         }
-        ConnectorCatalogMutationOperation::DropNamespace {
-            namespace, policy, ..
-        } => CatalogPublicationRequest::DropNamespace {
-            namespace: CatalogNamespaceName::new(
-                novarocks_catalog_types::naming::normalize_namespace(&namespace.namespace)
-                    .map_err(invalid)?,
-            ),
-            no_op_if_missing: *policy == DropPolicy::NoOpIfMissing,
-        },
+        ConnectorCatalogMutationOperation::DropNamespace { policy, .. } => {
+            CatalogPublicationRequest::DropNamespace {
+                namespace: resolved,
+                no_op_if_missing: *policy == DropPolicy::NoOpIfMissing,
+            }
+        }
         _ => {
             return Err(internal(
                 "Namespace publication requires a namespace mutation",

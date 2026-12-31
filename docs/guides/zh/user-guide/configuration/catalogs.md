@@ -36,7 +36,7 @@ under the License.
 
 <!-- doc:config catalog/*.properties -->
 
-原生 Glue 通过 `iceberg.register-table-procedure.enabled=true` 允许[登记已有 Iceberg 表](../connectors/iceberg/procedures.md#登记与注销-glue-基表)。此布尔项由 FE 使用，默认 `false`。请只对获准接管现有文件的 Catalog 开启。注销由 DROP 权限控制。
+[REST](../connectors/iceberg/catalog.md#rest-名称和建表位置) 和原生 Glue 通过 `iceberg.register-table-procedure.enabled=true` 允许[登记已有 Iceberg 表](../connectors/iceberg/procedures.md#登记与注销-iceberg-基表)。此布尔项由 FE 使用，默认 `false`。请只对获准接管现有文件的 Catalog 开启。注销由 DROP 权限控制。
 
 ## Iceberg 表统计
 

@@ -42,7 +42,7 @@ ALTER TABLE table_name EXECUTE procedure_name [ (arguments) ]
 
 | 原脚本 | 当前行为和处理 |
 |---|---|
-| `ALTER TABLE … RENAME TO` | 仅限同一原生 Glue Catalog 的 Iceberg 基表。短目标沿用原 Schema，目标必须空闲。`IF EXISTS` 只忽略源表缺失。先读[非原子改名与停写要求](../connectors/iceberg/lifecycle.md#交接-glue-基表) |
+| `ALTER TABLE … RENAME TO` | 同一 [REST Catalog](../connectors/iceberg/lifecycle.md#交接-rest-基表) 内调用服务端改名。原生 Glue 在同一目录内分步改名。短目标沿用原 Schema，目标必须空闲。`IF EXISTS` 只忽略源表缺失。先读[非原子改名与停写要求](../connectors/iceberg/lifecycle.md#交接-glue-基表) |
 | `ALTER TABLE IF EXISTS …` 后接增列、改列名、删列、改类型或解除 NOT NULL | 表不存在时跳过。目录不可用、权限不足或对象类型不符仍报错 |
 | `ADD COLUMN IF NOT EXISTS`、`RENAME COLUMN IF EXISTS`、`DROP COLUMN IF EXISTS` | 增列时同名列已存在则保留原定义。改名和删列时源列不存在则跳过。源列存在时仍检查目标重名和字段依赖 |
 | `ADD COLUMN`、`RENAME COLUMN`、`DROP COLUMN` | 可用上面的无条件形式，仍受表版本、字段路径和依赖约束 |

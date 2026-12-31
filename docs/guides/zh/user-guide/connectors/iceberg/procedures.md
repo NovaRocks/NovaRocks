@@ -23,9 +23,9 @@ under the License.
 
 使用 `ALTER TABLE lake.demo_shop.sales EXECUTE 过程名(参数名 => 值)`。本页列出可写 REST 表上的入口。Native Glue 基表也支持 `optimize`、`optimize_manifests`、`expire_snapshots` 和 `remove_orphan_files`。后两项各自的请求默认值为 7 天。调整会话中的保留下限只改变检查条件。先确认用户有相应读取、写入和删除权限，目标不属于受保护的物化视图存储。先记录 SHOW CREATE TABLE、当前快照和 `$refs`。没有通用的撤销命令。网络中断后要先[判定提交状态](lake-publication.md)，再决定是否重试。
 
-## 登记与注销 Glue 基表
+## 登记与注销 Iceberg 基表
 
-这两个原生 Glue 过程接受 VARCHAR 参数，可全按位置或全按名称传递。先核对[停写与清理交接](lifecycle.md#交接-glue-基表)，再按实际名称、表根和最后确认的指针填写。以下两条命令分步执行。注销结果不明时暂停，不能继续登记。
+REST 和原生 Glue 接受 VARCHAR 参数，可全按位置或全按名称传递。先核对 [REST 交接](lifecycle.md#交接-rest-基表)或 [Glue 交接](lifecycle.md#交接-glue-基表)，再按实际名称、表根和最后确认的指针填写。以下两条命令分步执行。注销结果不明时暂停，不能继续登记。
 
 ```text
 CALL orders_native.system.unregister_table('sales', 'events')
@@ -40,6 +40,12 @@ CALL destination.system.register_table(
     table_location => 's3://warehouse/events',
     metadata_file_name => '00007-6db576dc-1111-4444-aaaa-1e04eb82c371.metadata.json',
     metadata_location => 's3://warehouse/events/metadata')
+```
+
+例如，源目录确认的完整路径为 `s3://warehouse/events/metadata/00007-6db576dc-1111-4444-aaaa-1e04eb82c371.metadata.json` 时，把最后一个斜杠前的目录和后面的文件名分开传入，如上例所示。两边都使用默认元数据目录，且确认没有未提交的高版本文件时，才考虑让接收方自动发现文件。
+
+```text
+CALL destination.system.register_table('sales', 'events', 's3://warehouse/events')
 ```
 
 - 注销要求执行过程和 DROP TABLE 权限，参数依次是 `schema_name`、`table_name`。只移除目录记录，保留元数据、快照和数据文件。关闭注册不影响注销。

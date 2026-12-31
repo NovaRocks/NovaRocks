@@ -38,7 +38,7 @@ under the License.
 
 ## 改表、改视图与注释
 
-- [ALTER TABLE](../sql-statements/alter-table.md#选择动作) 支持列操作的表级条件、增列的 IF NOT EXISTS 以及改名、删列的 IF EXISTS。表改名 `RENAME TO` 仅适用于[原生 Glue 基表](../connectors/iceberg/lifecycle.md#交接-glue-基表)。重放前按实际表 UUID 和字段 ID 核实。
+- [ALTER TABLE](../sql-statements/alter-table.md#选择动作) 支持列操作的表级条件、增列的 IF NOT EXISTS 以及改名、删列的 IF EXISTS。表改名 `RENAME TO` 可在同一 [REST Catalog](../connectors/iceberg/lifecycle.md#交接-rest-基表) 内执行，也可用于[原生 Glue 基表](../connectors/iceberg/lifecycle.md#交接-glue-基表)。重放前按实际表 UUID 和字段 ID 核实。
 - Trino [ALTER VIEW](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/alter-view.md) 的 RENAME TO、REFRESH 在目标不可用。普通视图支持的[转让所有者](../sql-statements/alter-view.md)不会重命名或刷新定义。不能换成 REFRESH MATERIALIZED VIEW。重建定义会涉及所有者、受托权限与消费者，需逐一确认。
 - [COMMENT ON](../sql-statements/comment-on.md) 拒绝普通 VIEW。普通表和列可写文本，不能用 IS NULL 清除。物化视图及其输出列可清除。分别读回公开定义和注释。
 

@@ -103,10 +103,13 @@ async fn prepare(
         )
         .await?
     {
-        return Err(not_found(format!(
-            "Schema '{}' does not exist",
-            destination.namespace
-        )));
+        return Err(ConnectorError::from_domain(
+            ConnectorErrorKind::NotFound,
+            CatalogDdlFailure::SchemaNotFound(format!(
+                "Schema '{}' does not exist",
+                destination.namespace
+            )),
+        ));
     }
     let rest = catalog.rest_view_endpoints().expect("REST handoff");
     if catalog
