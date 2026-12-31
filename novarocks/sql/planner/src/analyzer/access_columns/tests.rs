@@ -810,3 +810,66 @@ fn a_materialized_view_that_serves_the_read_is_the_only_reference() {
     let access = chain.bind("alice", "SELECT x FROM daily");
     assert_eq!(described(&access.references).0, [("daily", "-", true)]);
 }
+
+/// Check private occurrence IDs and source names after renaming the right input.
+#[test]
+fn nearest_predicates_register_the_original_columns_without_exposing_lineage() {
+    let functions = sql_catalog![Value, Window, Numeric, Collection];
+    for (projection, alias, expected) in [
+        ("1", "best(ts, sym, px)", vec!["k1", "k2"]),
+        ("best.px", "best(ts, sym, px)", vec!["k1", "k2", "v2"]),
+        ("best.*", "best", vec!["k1", "k2", "v2"]),
+        ("best._file", "best", vec!["k1", "k2", "_file"]),
+    ] {
+        let sql = format!(
+            "SELECT {projection} FROM t1 t LEFT JOIN NEAREST (FROM t2 q WHERE q.k2 = t.k2 MATCH q.k1 <= t.k1) {alias} ON TRUE"
+        );
+        let (_, _, mut factory) =
+            analyze(functions, &parse_query(&sql).unwrap(), &WithFile, "db").unwrap();
+        let reads = factory.access.take();
+        let columns = |table| {
+            reads
+                .iter()
+                .filter_map(|item| item.relation())
+                .find(|read| read.relation.table == table)
+                .unwrap()
+                .columns
+                .clone()
+        };
+        assert_eq!(columns("t1"), names(&["k1", "k2"]), "{sql}");
+        assert_eq!(columns("t2"), names(&expected), "{sql}");
+    }
+    let sql = "SELECT best._file FROM t1 t LEFT JOIN NEAREST (FROM t2 q MATCH q.k1 <= t.k1) best(ts,sym,px) ON TRUE";
+    let error = analyze(functions, &parse_query(sql).unwrap(), &WithFile, "db").unwrap_err();
+    assert_eq!(
+        error.kind(),
+        crate::analyze_error::AnalyzeErrorKind::UnknownColumn
+    );
+}
+
+/// The qualified outer name and the shadowing ROW base have different
+/// source IDs, even though both appear in the text as t.id.
+#[test]
+fn nearest_registers_the_local_row_for_predicates_and_the_outer_column_for_projection() {
+    let functions = sql_catalog![Value, Numeric, Window, Collection];
+    for clauses in ["WHERE t.id = 1 MATCH q.v <= 2", "MATCH t.id <= 2"] {
+        for projection in ["1", "t.id"] {
+            let sql = format!(
+                "SELECT {projection} FROM t1 t(id,b,c) LEFT JOIN NEAREST (FROM iv_orders q(v,a,b,t) {clauses}) ON TRUE"
+            );
+            let (_, _, mut factory) =
+                analyze(functions, &parse_query(&sql).unwrap(), &TestCatalog, "db")
+                    .unwrap_or_else(|e| panic!("{sql}: {e}"));
+            let reads = factory.access.take();
+            let table = |name| {
+                reads
+                    .iter()
+                    .filter_map(|item| item.relation())
+                    .find(|r| r.relation.table == name)
+                    .unwrap()
+            };
+            assert_eq!(table("t1").columns.contains("k1"), projection == "t.id");
+            assert!(table("iv_orders").columns.contains("details"));
+        }
+    }
+}

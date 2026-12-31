@@ -458,3 +458,203 @@ fn nullable_correlated_array_not_in_binds_both_operands() {
     )
     .unwrap();
 }
+
+#[test]
+fn nearest_reports_the_first_invalid_clause_at_its_original_location() {
+    use AnalyzeErrorKind as K;
+    let left = "SELECT * FROM (VALUES 1,3) t(k)";
+    let right = "NEAREST (FROM (VALUES 1,2) q(k)";
+    for (join, expression, tail, kind, location) in [
+        (
+            "NATURAL LEFT",
+            "WHERE 1 MATCH NULL",
+            "",
+            K::UnsupportedQueryShape,
+            "(VALUES 1,3)",
+        ),
+        (
+            "RIGHT",
+            "WHERE 1 MATCH NULL",
+            "ON 1=1",
+            K::TypeMismatch,
+            "1 MATCH",
+        ),
+        (
+            "RIGHT",
+            "WHERE TRUE MATCH q.k <= t.k",
+            "ON 1=1",
+            K::InvalidColumnReference,
+            "t.k",
+        ),
+        (
+            "FULL",
+            "WHERE t.k = 3 MATCH q.k <= t.k",
+            "ON TRUE",
+            K::InvalidColumnReference,
+            "t.k = 3",
+        ),
+        (
+            "RIGHT",
+            "MATCH q.k <= 3",
+            "ON TRUE",
+            K::UnsupportedQueryShape,
+            "(VALUES 1,3)",
+        ),
+        (
+            "LEFT",
+            "MATCH q.k <= 3",
+            "USING (k)",
+            K::UnsupportedQueryShape,
+            "(VALUES 1,3)",
+        ),
+        (
+            "INNER",
+            "MATCH q.k <= 3",
+            "ON 1=1",
+            K::UnsupportedQueryShape,
+            "=1",
+        ),
+        (
+            "LEFT",
+            "MATCH NULL",
+            "ON TRUE",
+            K::UnsupportedQueryShape,
+            "NULL",
+        ),
+        ("LEFT", "MATCH 1", "ON TRUE", K::TypeMismatch, "1) ON"),
+        (
+            "LEFT",
+            "MATCH q.k = t.k",
+            "ON TRUE",
+            K::UnsupportedQueryShape,
+            "= t.k",
+        ),
+        (
+            "LEFT",
+            "MATCH q.k < q.k",
+            "ON TRUE",
+            K::UnsupportedQueryShape,
+            "< q.k",
+        ),
+        (
+            "LEFT",
+            "MATCH t.k < 5",
+            "ON TRUE",
+            K::UnsupportedQueryShape,
+            "< 5",
+        ),
+        (
+            "LEFT",
+            "MATCH q.k + IF(t.k IN (SELECT 1),0,1) <= 3",
+            "ON TRUE",
+            K::UnsupportedQueryShape,
+            "<= 3",
+        ),
+        (
+            "LEFT",
+            "MATCH max(q.k) <= t.k",
+            "ON TRUE",
+            K::ExpressionNotScalar,
+            "<= t.k",
+        ),
+        (
+            "LEFT",
+            "WHERE row_number() OVER () = 1 MATCH NULL",
+            "ON TRUE",
+            K::ExpressionNotScalar,
+            "= 1",
+        ),
+        (
+            "LEFT",
+            "WHERE q.k IN (SELECT t.k) MATCH NULL",
+            "ON TRUE",
+            K::UnsupportedSubquery,
+            "IN (SELECT",
+        ),
+        (
+            "LEFT",
+            "WHERE q.k IN (SELECT q.k) MATCH NULL",
+            "ON TRUE",
+            K::UnsupportedQueryShape,
+            "q.k IN",
+        ),
+        (
+            "LEFT",
+            "WHERE q.k IN (SELECT v FROM (VALUES 1,2) y(v) WHERE v=q.k) MATCH NULL",
+            "ON TRUE",
+            K::UnsupportedQueryShape,
+            "q.k IN",
+        ),
+        (
+            "LEFT",
+            "WHERE q.k = (SELECT q.k) MATCH NULL",
+            "ON TRUE",
+            K::UnsupportedQueryShape,
+            "(SELECT q.k)",
+        ),
+        (
+            "LEFT",
+            "MATCH q.k <= (SELECT t.k)",
+            "ON TRUE",
+            K::UnsupportedSubquery,
+            "(SELECT t.k)",
+        ),
+        (
+            "LEFT",
+            "MATCH q.k+(SELECT q.k)<=t.k",
+            "ON TRUE",
+            K::UnsupportedQueryShape,
+            "(SELECT q.k)",
+        ),
+    ] {
+        let sql = format!("{left} {join} JOIN {right} {expression}) {tail}");
+        let error = rejection(
+            &sql,
+            &[&Value, &Window, &Numeric, &Aggregate, &Collection, &System],
+        );
+        assert_eq!(error.kind(), kind, "{sql}: {error}");
+        assert_eq!(
+            error.span().unwrap().start(),
+            sql.find(location).unwrap(),
+            "{sql}: {error}"
+        );
+    }
+}
+
+#[test]
+fn nearest_limits_the_left_scope_to_predicates_and_hides_the_original_alias() {
+    use AnalyzeErrorKind as K;
+    for (sql, kind) in [
+        (
+            "SELECT * FROM NEAREST (FROM (VALUES 1) q(k) MATCH q.k <= 2)",
+            K::UnsupportedQueryShape,
+        ),
+        (
+            "SELECT * FROM (VALUES 1) t(k) CROSS JOIN NEAREST (FROM (SELECT t.k) q(k) MATCH q.k <= 2)",
+            K::UnknownColumn,
+        ),
+        (
+            "SELECT * FROM (VALUES 1) t(k) CROSS JOIN NEAREST (FROM (VALUES 1) q(k) MATCH best.x < 2) best(x)",
+            K::UnknownColumn,
+        ),
+        (
+            "SELECT q.k FROM (VALUES 1) t(k) CROSS JOIN NEAREST (FROM (VALUES 1) q(k) MATCH q.k <= 2) best(x)",
+            K::UnknownColumn,
+        ),
+        (
+            "SELECT * FROM (VALUES 1) t(k) CROSS JOIN NEAREST (FROM (VALUES 1) q(k) MATCH q.k <= 2) best(x,y)",
+            K::MismatchedColumnAliases,
+        ),
+        (
+            "SELECT * FROM (VALUES 1) t(k) CROSS JOIN NEAREST (FROM (VALUES 1) q(k) MATCH q.k <= 2 AND q.k > 0)",
+            K::UnsupportedQueryShape,
+        ),
+    ] {
+        let error = rejection(sql, &[&Value, &Window, &Numeric]);
+        assert_eq!(error.kind(), kind, "{sql}: {error}");
+    }
+    let sql = "SELECT t.k,q.v FROM (VALUES 5) t(k) LEFT JOIN NEAREST (FROM (VALUES (1,1),(9,2)) q(t,v) WHERE t.k=1 MATCH q.v<=2) ON TRUE";
+    let error = rejection(sql, &[&Value, &Window]);
+    assert_eq!(error.kind(), K::TypeMismatch, "{error}");
+    assert_eq!(error.span().unwrap().start(), sql.rfind("t.k").unwrap());
+}

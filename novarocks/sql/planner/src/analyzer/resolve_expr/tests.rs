@@ -5057,3 +5057,107 @@ fn decimal_sink_guard_comparison_preserves_the_numeric_literal_cast_contract() {
 
 mod aggregate_state_source;
 mod signed_cast_nullability;
+
+/// Inspect the original typed key beside the coerced comparison and the
+/// null-extended fields. SQL results alone cannot distinguish these stages.
+#[test]
+fn nearest_keeps_the_authored_operand_and_the_direction_of_the_candidate() {
+    use crate::analysis::Relation;
+    use crate::common::binary_operator::typed_comparison;
+    for (expression, op, ascending) in [
+        ("q.k <= t.k", BinOp::Le, false),
+        ("t.k > q.k", BinOp::Gt, false),
+        ("q.k > t.k", BinOp::Gt, true),
+        ("t.k <= q.k", BinOp::Le, true),
+    ] {
+        let sql = format!(
+            "SELECT * FROM (VALUES DOUBLE '9007199254740994') t(k) LEFT JOIN NEAREST (FROM (VALUES BIGINT '9007199254740993') q(k) MATCH {expression}) best(price) ON TRUE"
+        );
+        let query = novarocks_sql_parser::parser::parse_query(&sql).unwrap();
+        let (resolved, _, _) = analyze(
+            sql_catalog![Value, Numeric, Conversion, Window],
+            &query,
+            &EmptyCatalog,
+            "default",
+        )
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        let QueryBody::Select(select) = &resolved.body else {
+            panic!("expected SELECT")
+        };
+        let Some(Relation::Join(join)) = &select.from else {
+            panic!("expected JOIN")
+        };
+        let nearest = join.nearest.as_ref().unwrap();
+        assert_eq!(nearest.ascending, ascending);
+        assert!(!nearest.where_present);
+        assert_eq!(nearest.key.value_type.data_type(), &DataType::Int64);
+        let (actual, args) = typed_comparison(join.condition.as_ref().unwrap()).unwrap();
+        assert_eq!(actual, op);
+        for arg in args {
+            assert_eq!(arg.value_type.data_type(), &DataType::Float64);
+        }
+        let [field] = nearest.output.as_slice() else {
+            panic!("expected one right output")
+        };
+        assert!(field.value_type.nullable());
+        assert_eq!(field.field_name.as_deref(), Some("price"));
+        assert!(
+            matches!(&nearest.key.kind, ExprKind::ColumnRef { column_id, .. } if *column_id == field.column_id)
+        );
+        assert_eq!(resolved.output_columns.len(), 2);
+        assert_eq!(
+            resolved.output_columns[1].field_name.as_deref(),
+            Some("price")
+        );
+    }
+}
+
+#[test]
+fn nearest_records_one_subquery_per_occurrence_for_condition_and_key() {
+    use crate::analysis::{Relation, any_expression};
+    for (expression, count) in [
+        ("IF(q.k IN (SELECT 1), 2, 1) <= t.k", 1),
+        (
+            "IF(q.k IN (SELECT q.k FROM (VALUES 1) q(k)), 2, 1) <= t.k",
+            1,
+        ),
+        ("q.k + (SELECT 0) + (SELECT 0) <= t.k", 2),
+    ] {
+        let sql = format!(
+            "SELECT t.k FROM (VALUES 1,3) t(k) LEFT JOIN NEAREST (FROM (VALUES 1,2) q(k) WHERE TRUE MATCH {expression}) ON TRUE"
+        );
+        let query = novarocks_sql_parser::parser::parse_query(&sql).unwrap();
+        let (resolved, _, _) = analyze(
+            sql_catalog![Value, Aggregate, Numeric, Collection, Window, System],
+            &query,
+            &EmptyCatalog,
+            "default",
+        )
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        let QueryBody::Select(select) = &resolved.body else {
+            panic!("expected SELECT")
+        };
+        let Some(Relation::Join(join)) = &select.from else {
+            panic!("expected JOIN")
+        };
+        let nearest = join.nearest.as_ref().unwrap();
+        assert!(nearest.where_present);
+        assert_eq!(join.subqueries.len(), count);
+        let mut ids = std::collections::HashSet::new();
+        for request in &join.subqueries {
+            let id = request.output_column.column_id;
+            assert!(ids.insert(id));
+            assert!(request.outer_columns.is_empty());
+            for expr in [join.condition.as_ref().unwrap(), &nearest.key] {
+                assert!(any_expression(
+                    expr,
+                    &|e| matches!(&e.kind, ExprKind::ColumnRef { column_id, .. } if *column_id == id)
+                ));
+                assert!(!any_expression(expr, &|e| matches!(
+                    &e.kind,
+                    ExprKind::SubqueryPlaceholder { .. }
+                )));
+            }
+        }
+    }
+}

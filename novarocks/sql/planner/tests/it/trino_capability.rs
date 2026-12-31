@@ -122,11 +122,13 @@ fn values_inputs_expose_the_nested_pattern_and_set_operation_gates() {
 
 #[test]
 fn unsupported_relations_in_unused_definitions_are_refused_before_table_lookup() {
-    let source = "WITH unused AS (SELECT 1 FROM missing_inner, (VALUES 1) AS facts(x) \
-        CROSS JOIN NEAREST (FROM facts MATCH x > 0)) SELECT 1 FROM missing_outer";
+    let source = "WITH unused AS (SELECT 1 FROM missing_inner \
+        CROSS JOIN TABLE(sequence(DESCRIPTOR(x)))) SELECT 1 FROM missing_outer";
     let (error, _) = assert_unsupported(parse_query(source).unwrap(), source);
     assert!(
-        error.message().contains("NEAREST is not supported"),
+        error
+            .message()
+            .contains("table function argument profile is not supported"),
         "{error}"
     );
 }

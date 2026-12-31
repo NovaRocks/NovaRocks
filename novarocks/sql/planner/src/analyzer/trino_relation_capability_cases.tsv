@@ -40,7 +40,8 @@ line	rule	alternative	label	clause	sql	gate
 394	emptyMatchHandling	2		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH OMIT EMPTY MATCHES PATTERN ( $ ) DEFINE x AS ? )	pattern
 395	emptyMatchHandling	3		0	SELECT * FROM x MATCH_RECOGNIZE ( ALL ROWS PER MATCH WITH UNMATCHED ROWS PATTERN ( $ ) DEFINE x AS ? )	pattern
 417	relationPrimary	5	tableFunctionInvocation	0	SELECT * FROM TABLE ( x ( ) )	unknown_table_function
-424	relationPrimary	8	nearest	0	SELECT * FROM NEAREST ( FROM x MATCH ? )	nearest
+423	relationPrimary	8		1	SELECT * FROM ( VALUES 1 ) t ( k ) CROSS JOIN NEAREST ( FROM ( VALUES 1 ) q ( x ) WHERE q.x = t.k MATCH q.x <= t.k ) AS best ( y )	nearest
+424	relationPrimary	8	nearest	0	SELECT * FROM ( VALUES 1 ) t ( k ) CROSS JOIN NEAREST ( FROM ( VALUES 1 ) q ( x ) MATCH q.x <= t.k ) AS best ( y )	nearest
 454	tableFunctionCall	1		1	SELECT * FROM TABLE ( x ( ? , ? ) )	unknown_table_function
 455	tableFunctionCall	1		2	SELECT * FROM TABLE ( x ( ? ) )	unknown_table_function
 456	tableFunctionCall	1		3	SELECT * FROM TABLE (generate_series(1, 2 COPARTITION (t, t), (u, u)))	table_function_argument_profile
@@ -91,6 +92,7 @@ line	rule	alternative	label	clause	sql	gate
 2081	patternRecognition	1		g1.b1.g6.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? , x AS ? )	pattern
 2082	patternRecognition	1		g1.b1.g7.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? ) x	pattern
 2083	patternRecognition	1		g1.b1	SELECT * FROM x MATCH_RECOGNIZE ( PATTERN ( $ ) DEFINE x AS ? )	pattern
+2095	relationPrimary	8		g1.b1	SELECT * FROM ( VALUES 1 ) t ( k ) CROSS JOIN NEAREST ( FROM ( VALUES 1 ) q ( x ) WHERE q.x = t.k MATCH q.x <= t.k ) AS best ( y )	nearest
 2123	tableFunctionCall	1		g1.b1.g1.b1	SELECT * FROM TABLE ( x ( ? , ? ) )	unknown_table_function
 2124	tableFunctionCall	1		g1.b1	SELECT * FROM TABLE ( x ( ? ) )	unknown_table_function
 2125	tableFunctionCall	1		g2.b1.g1.b1	SELECT * FROM TABLE (generate_series(1, 2 COPARTITION (t, t), (u, u)))	table_function_argument_profile

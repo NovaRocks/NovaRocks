@@ -183,7 +183,16 @@ pub(super) fn plan_relation_scoped(
                 condition,
                 using,
                 lateral,
+                nearest,
             } = join_rel.into_inner();
+            if let Some(nearest) = nearest {
+                return Err(SqlCompileError::Analyze(
+                    crate::analyze_error::AnalyzeError::unsupported_query_shape(
+                        "NEAREST is not yet supported by the logical planner",
+                        nearest.bindings.span,
+                    ),
+                ));
+            }
             match right {
                 Relation::Unnest(unnest) => {
                     let is_left_join = match join_type {

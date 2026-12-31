@@ -76,6 +76,8 @@ pub(super) struct ResolvedWindow {
 pub(super) enum ScalarSite {
     AggregateFilter,
     Policy,
+    NearestWhere,
+    NearestMatch,
     JsonTableInput,
     JsonTableParameter,
     JsonTableDefault,
@@ -88,6 +90,12 @@ impl ScalarSite {
         match self {
             Self::AggregateFilter => "Aggregate FILTER must contain only scalar expressions",
             Self::Policy => "Policy must contain only scalar expressions",
+            Self::NearestWhere => {
+                "NEAREST WHERE clause cannot contain aggregations, window functions or grouping operations"
+            }
+            Self::NearestMatch => {
+                "NEAREST MATCH clause cannot contain aggregations, window functions or grouping operations"
+            }
             Self::JsonTableInput => {
                 "JSON_TABLE input expression cannot contain aggregations, window functions or grouping operations"
             }
@@ -325,6 +333,15 @@ impl<'a> super::AnalyzerContext<'a> {
             None => self.analyze_expr_impl(expr, scope)?,
         };
         self.check_control()?;
+        self.admit_expression_binding(&resolved, expr.span())?;
+        Ok(resolved)
+    }
+
+    pub(super) fn admit_expression_binding(
+        &self,
+        resolved: &TypedExpr,
+        span: Span,
+    ) -> Result<(), AnalyzeError> {
         // Borrow only this root's original authored binding. Child analysis has
         // already used this same recursion; do not rescan or rebind its graph.
         let binding = match &resolved.kind {
@@ -337,11 +354,9 @@ impl<'a> super::AnalyzerContext<'a> {
         if let Some(binding) = binding {
             self.function_catalog
                 .admit_authored_environment_observed(binding, self.control)
-                .map_err(|error| {
-                    AnalyzeError::function_binding(error).at_type_mismatch(expr.span())
-                })?;
+                .map_err(|error| AnalyzeError::function_binding(error).at_type_mismatch(span))?;
         }
-        Ok(resolved)
+        Ok(())
     }
 
     fn analyze_prepared_parameter(
@@ -604,7 +619,12 @@ impl<'a> super::AnalyzerContext<'a> {
                     ));
                 };
                 let base = self.analyze_expr(&node.base, scope)?;
-                self.analyze_struct_field_access(base, field.value.clone(), field.span)
+                self.analyze_struct_field_access(
+                    base,
+                    field.value.clone(),
+                    node.base.span(),
+                    field.span,
+                )
             }
             ast::Expr::Subscript(node) => {
                 let base = self.analyze_expr(&node.base, scope)?;
@@ -621,6 +641,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 scope,
                 SubqueryKind::Scalar,
                 None,
+                subquery.span,
                 subquery.span,
             ),
             other => Err(AnalyzeError::unsupported_expression(
@@ -780,100 +801,29 @@ impl<'a> super::AnalyzerContext<'a> {
         parts: &[&ast::Ident],
         scope: &AnalyzerScope,
     ) -> Result<TypedExpr, AnalyzeError> {
-        // A compound identifier `a.b.c.d...` can mean several different things
-        // depending on schema and aliases. Try them in order of specificity:
-        //
-        //   1. `qual.col` (+ optional `.field.field…` struct chain) — the most
-        //      common form. The qualifier may be a table name, a FROM-clause
-        //      alias, or a CTE alias.
-        //   2. `db.tbl.col` (+ optional struct chain) — fully qualified
-        //      reference where the database prefix is ignored for resolution
-        //      because the analyzer has already attached the column to a
-        //      specific table.
-        //   3. `col.field.field…` — implicit qualifier, the leading identifier
-        //      *is* the column and the rest walk into a STRUCT.
-        //
-        let base_name = &parts[0].value;
-        let build_column_ref =
-            |column_id, value_type, qualifier: Option<String>, column: &str| TypedExpr {
-                kind: ExprKind::ColumnRef {
-                    column_id,
-                    qualifier,
-                    column: column.to_lowercase(),
-                },
-                value_type,
-            };
-
-        // Form 1: parts[0] is a qualifier, parts[1] is a column, parts[2..] are
-        // struct subfields. Supports `t.col`, `t.col.field`, `t.col.f1.f2`, …
-        if parts.len() >= 2 {
-            let qualifier = &parts[0].value;
-            let col_name = &parts[1].value;
-            scope.check_name_collision(Some(qualifier), col_name, parts[1].span)?;
-            if let Ok((column_id, value_type)) = scope.resolve_value_type(Some(qualifier), col_name)
-            {
-                self.factory
-                    .borrow_mut()
-                    .access
-                    .reference(column_id, parts[1].span);
-                let mut current = build_column_ref(
-                    column_id,
-                    value_type,
-                    Some(qualifier.to_lowercase()),
-                    col_name,
-                );
-                for field in &parts[2..] {
-                    current =
-                        self.analyze_struct_field_access(current, field.value.clone(), field.span)?;
-                }
-                return Ok(current);
-            }
-        }
-
-        // Form 2: `db.tbl.col[.field…]`. Drop the database prefix and resolve
-        // the remaining `tbl.col[.field…]` as form 1.
-        if parts.len() >= 3 {
-            let qualifier = &parts[1].value;
-            let col_name = &parts[2].value;
-            scope.check_name_collision(Some(qualifier), col_name, parts[2].span)?;
-            if let Ok((column_id, value_type)) = scope.resolve_value_type(Some(qualifier), col_name)
-            {
-                self.factory
-                    .borrow_mut()
-                    .access
-                    .reference(column_id, parts[2].span);
-                let mut current = build_column_ref(
-                    column_id,
-                    value_type,
-                    Some(qualifier.to_lowercase()),
-                    col_name,
-                );
-                for field in &parts[3..] {
-                    current =
-                        self.analyze_struct_field_access(current, field.value.clone(), field.span)?;
-                }
-                return Ok(current);
-            }
-        }
-
-        // Form 3: leading identifier is the column itself, the rest walk a
-        // STRUCT. Falls back to producing a `Column 'X' cannot be resolved`
-        // error from `scope.resolve` if even this fails.
-        let mut current = if let Some(parameter) = scope.lambda_parameter(base_name) {
+        let index = scope.compound_base(parts);
+        let base = parts[index];
+        let mut current = if index == 0
+            && let Some(parameter) = scope.lambda_parameter(&base.value)
+        {
             parameter
         } else {
-            scope.check_name_collision(None, base_name, parts[0].span)?;
-            let (column_id, value_type) = scope
-                .resolve_value_type(None, base_name)
-                .map_err(|message| AnalyzeError::unknown_column(message, parts[0].span))?;
-            self.factory
-                .borrow_mut()
-                .access
-                .reference(column_id, parts[0].span);
-            build_column_ref(column_id, value_type, None, base_name)
+            let qualifier = index.checked_sub(1).map(|i| parts[i].value.as_str());
+            let span = parts[0].span.cover(base.span);
+            let (column_id, value_type) = scope.resolve_at(qualifier, &base.value, span)?;
+            TypedExpr {
+                kind: ExprKind::ColumnRef {
+                    column_id,
+                    qualifier: qualifier.map(str::to_lowercase),
+                    column: base.value.to_lowercase(),
+                },
+                value_type,
+            }
         };
-        for field in &parts[1..] {
-            current = self.analyze_struct_field_access(current, field.value.clone(), field.span)?;
+        for (i, field) in parts.iter().enumerate().skip(index + 1) {
+            let prefix = parts[0].span.cover(parts[i - 1].span);
+            current =
+                self.analyze_struct_field_access(current, field.value.clone(), prefix, field.span)?;
         }
         Ok(current)
     }
@@ -882,6 +832,7 @@ impl<'a> super::AnalyzerContext<'a> {
         &self,
         base: TypedExpr,
         field_name: String,
+        prefix: Span,
         span: Span,
     ) -> Result<TypedExpr, AnalyzeError> {
         use novarocks_expression::typing::{RowFieldResolution, resolve_row_field_name};
@@ -892,7 +843,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 RowFieldResolution::NotRow => {
                     return Err(AnalyzeError::type_mismatch(
                         "Field access requires a ROW value",
-                        span,
+                        prefix,
                     ));
                 }
                 RowFieldResolution::Missing => {
@@ -1075,6 +1026,7 @@ impl<'a> super::AnalyzerContext<'a> {
                         negated: predicate.negated,
                     },
                     Some((value, typed)),
+                    predicate.span,
                     span,
                 ),
                 _ => unreachable!("the IN profile is checked before child analysis"),
@@ -1384,6 +1336,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 quantifier: predicate.quantifier,
             },
             Some((syntax, value)),
+            query.query.span,
             span,
         )
     }
@@ -1412,6 +1365,18 @@ impl<'a> super::AnalyzerContext<'a> {
         right: &ast::Expr,
         scope: &AnalyzerScope,
     ) -> Result<TypedExpr, AnalyzeError> {
+        let right_typed = self.analyze_expr(right, scope)?;
+        self.bind_typed_comparison(left, left_typed, operator, right, right_typed)
+    }
+
+    pub(super) fn bind_typed_comparison(
+        &self,
+        left: &ast::Expr,
+        left_typed: TypedExpr,
+        operator: novarocks_scalar_types::OperatorFunction,
+        right: &ast::Expr,
+        right_typed: TypedExpr,
+    ) -> Result<TypedExpr, AnalyzeError> {
         let bind = |left_operand, right_operand| {
             let call = self.type_scalar_call_at_arguments(
                 NodeShape::Operator(operator),
@@ -1425,7 +1390,6 @@ impl<'a> super::AnalyzerContext<'a> {
             ))
         };
         let op = crate::common::binary_operator::comparison_op(operator);
-        let right_typed = self.analyze_expr(right, scope)?;
         let op_sym = match op {
             BinOp::Eq => "=",
             BinOp::Ne => "!=",
@@ -1646,6 +1610,7 @@ impl<'a> super::AnalyzerContext<'a> {
             scope,
             SubqueryKind::Exists { negated },
             None,
+            exists.span,
             exists.span,
         )
     }

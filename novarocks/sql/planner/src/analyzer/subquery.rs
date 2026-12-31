@@ -146,6 +146,7 @@ impl AnalyzerContext<'_> {
         scope: &AnalyzerScope,
         kind: SubqueryKind,
         operand: Option<(&ast::Expr, TypedExpr)>,
+        subquery_span: Span,
         origin: Span,
     ) -> Result<TypedExpr, AnalyzeError> {
         let child = self.nested_context(Some(std::rc::Rc::new(scope.clone())));
@@ -240,6 +241,7 @@ impl AnalyzerContext<'_> {
         };
         self.collected_subqueries.borrow_mut().push(SubqueryInfo {
             id,
+            subquery_span,
             subquery: ast::AstBox::new(query.clone()),
             in_expr,
             bound: Box::new(BoundSubquery {
@@ -562,7 +564,7 @@ fn conditional(condition: TypedExpr, value: TypedExpr, otherwise: TypedExpr) -> 
     }
 }
 
-fn connective(op: BooleanOp, left: TypedExpr, right: TypedExpr) -> TypedExpr {
+pub(super) fn connective(op: BooleanOp, left: TypedExpr, right: TypedExpr) -> TypedExpr {
     TypedExpr {
         value_type: FunctionValueType::new(
             DataType::Boolean,

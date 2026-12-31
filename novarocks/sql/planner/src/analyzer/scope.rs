@@ -57,6 +57,8 @@ pub(super) struct AnalyzerScope {
     /// Relation names are sequences of identifiers. A dot inside quotes is data.
     relation_paths: HashMap<ColumnId, Rc<[String]>>,
     outer_levels: HashMap<ColumnId, usize>,
+    /// Preserve the original reference for join kinds that disallow correlation.
+    first_parent_read: Cell<Option<Span>>,
     /// Keep ambiguity with the binding at the nearest query level. A name
     /// can be ambiguous without a qualifier and unique with one.
     ambiguous_names: HashSet<String>,
@@ -90,6 +92,7 @@ impl AnalyzerScope {
             ordered: Vec::new(),
             relation_paths: HashMap::new(),
             outer_levels: HashMap::new(),
+            first_parent_read: Cell::default(),
             ambiguous_names: HashSet::new(),
             ambiguous_qualified: HashSet::new(),
             lambda_frames: RefCell::default(),
@@ -488,8 +491,61 @@ impl AnalyzerScope {
         let resolved = self
             .resolve_value_type(qualifier, name)
             .map_err(|message| AnalyzeError::unknown_column(message, span))?;
+        if self.level(resolved.0) == 1
+            && self
+                .first_parent_read
+                .get()
+                .is_none_or(|first| span.start() < first.start())
+        {
+            self.first_parent_read.set(Some(span));
+        }
         self.factory.borrow_mut().access.reference(resolved.0, span);
         Ok(resolved)
+    }
+
+    pub(super) fn has_fields(&self) -> bool {
+        !self.ordered.is_empty() || !self.unqualified.is_empty()
+    }
+
+    pub(super) fn first_parent_read(&self) -> Option<Span> {
+        self.first_parent_read.get()
+    }
+
+    /// Try the complete column name, then successively shorter ROW bases at
+    /// the same level. Only a nearer level can displace an earlier match.
+    pub(super) fn compound_base(&self, parts: &[&ast::Ident]) -> usize {
+        let mut selected = None;
+        for index in (0..parts.len().min(4)).rev() {
+            let name = parts[index].value.to_lowercase();
+            let binding = if index == 0 {
+                self.unqualified.get(&name)
+            } else {
+                self.qualified
+                    .get(&(parts[index - 1].value.to_lowercase(), name))
+            };
+            let Some((id, _)) = binding else {
+                continue;
+            };
+            if index > 1
+                && !self.relation_paths.get(id).is_some_and(|path| {
+                    path.len() >= index
+                        && path[path.len() - index..]
+                            .iter()
+                            .zip(&parts[..index])
+                            .all(|(p, ident)| *p == ident.value.to_lowercase())
+                })
+            {
+                continue;
+            }
+            let level = self.level(*id);
+            if level == 0 {
+                return index;
+            }
+            if selected.is_none_or(|(depth, _)| level < depth) {
+                selected = Some((level, index));
+            }
+        }
+        selected.map_or(0, |(_, index)| index)
     }
 
     /// Star expansion retains every occurrence. Only singular lookup must
@@ -621,13 +677,6 @@ impl AnalyzerScope {
 
     fn extend_bindings(&mut self, other: &AnalyzerScope, source: ScopeSource) {
         self.extend_names(other, source);
-        self.relation_paths.extend(other.relation_paths.clone());
-        for (_, _, id, _, _) in &other.ordered {
-            let level = other.level(*id) + usize::from(matches!(source, ScopeSource::Outer));
-            if level > 0 {
-                self.outer_levels.insert(*id, level);
-            }
-        }
         self.ordered.extend_from_slice(&other.ordered);
     }
 
@@ -649,6 +698,19 @@ impl AnalyzerScope {
                     ambiguous.insert(key.clone());
                 }
             }
+        }
+        // Compare the levels of *different* lookup keys too: a local ROW
+        // prefix can hide a complete qualified name from the parent.
+        self.relation_paths.extend(other.relation_paths.clone());
+        if matches!(source, ScopeSource::Outer) {
+            for (id, _) in other.qualified.values().chain(other.unqualified.values()) {
+                self.outer_levels.insert(*id, other.level(*id) + 1);
+            }
+            for (_, _, id, _, _) in &other.ordered {
+                self.outer_levels.insert(*id, other.level(*id) + 1);
+            }
+        } else {
+            self.outer_levels.extend(&other.outer_levels);
         }
         extend(
             &mut self.qualified,
@@ -709,6 +771,50 @@ impl AnalyzerScope {
             )
         }));
         fields
+    }
+
+    /// Include explicitly addressable fields even when their unqualified
+    /// name was hidden by another input of the same join.
+    pub(super) fn relation_fields(&self) -> Vec<crate::analysis::AnalyzedOutputField> {
+        let mut fields: Vec<_> = self
+            .policy_fields()
+            .into_iter()
+            .map(|(mut field, hidden)| {
+                field.is_internal = hidden;
+                field
+            })
+            .collect();
+        let mut seen: HashSet<_> = fields.iter().map(|f| f.column_id).collect();
+        for ((_, name), (id, ty)) in &self.qualified {
+            if seen.insert(*id) {
+                fields.push(crate::analysis::AnalyzedOutputField {
+                    aliased: false,
+                    name: name.clone(),
+                    field_name: Some(name.clone()),
+                    column_id: *id,
+                    value_type: ty.clone(),
+                    is_internal: true,
+                });
+            }
+        }
+        fields[self.ordered.len()..].sort_by_key(|f| f.column_id.0);
+        fields
+    }
+
+    /// A relation alias replaces every former qualifier. A column list
+    /// also removes explicitly addressable hidden fields from that relation.
+    pub(super) fn add_aliased_fields(
+        &mut self,
+        alias: &str,
+        fields: &[crate::analysis::AnalyzedOutputField],
+    ) {
+        for field in fields {
+            if field.is_internal {
+                self.add_hidden_field(alias, field);
+            } else {
+                self.add_field(Some(alias), field);
+            }
+        }
     }
 
     pub(super) fn iter_columns(

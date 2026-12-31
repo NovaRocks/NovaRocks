@@ -326,7 +326,6 @@ fn assert_relation_capability(source: &str, owner: &str, gate: &str) {
         )
     } else {
         match (gate, unaliased_select_relation(&query)) {
-            ("nearest", Relation::Nearest(node)) => ("NEAREST is not supported", node.span),
             ("table_function_argument_profile", Relation::TableFunction(node)) => {
                 assert!(
                     !node.copartitioning.is_empty()
@@ -466,7 +465,7 @@ fn relation_grammar_cases_use_the_first_actual_table_free_analyzer_owner() {
         .collect();
     let mut covered = std::collections::BTreeSet::new();
     let (mut capability, mut unknown, mut absent, mut pivot) = (0, 0, 0, 0);
-    let (mut pattern, mut pattern_clause) = (0, 0);
+    let (mut pattern, mut pattern_clause, mut nearest) = (0, 0, 0);
     for line in include_str!("../trino_relation_capability_cases.tsv")
         .lines()
         .skip(1)
@@ -501,6 +500,19 @@ fn relation_grammar_cases_use_the_first_actual_table_free_analyzer_owner() {
                 assert_pattern(&source, &owner, true);
                 pattern += 1;
             }
+            "nearest" => {
+                let query = parse_query(&source).unwrap();
+                let (bound, _, _) =
+                    analyze(sql_catalog![Value, Window], &query, &NoCatalog, "default")
+                        .unwrap_or_else(|error| panic!("{owner}: {source}: {error}"));
+                let names: Vec<_> = bound
+                    .output_columns
+                    .iter()
+                    .map(|field| field.field_name.as_deref())
+                    .collect();
+                assert_eq!(names, [Some("k"), Some("y")], "{owner}");
+                nearest += 1;
+            }
             "pattern_clause" => {
                 assert_pattern(&source, &owner, false);
                 pattern_clause += 1;
@@ -511,8 +523,8 @@ fn relation_grammar_cases_use_the_first_actual_table_free_analyzer_owner() {
             }
         }
     }
-    assert_eq!((capability, unknown, absent, pivot), (47, 10, 2, 23));
-    assert_eq!((pattern, pattern_clause), (30, 3));
+    assert_eq!((capability, unknown, absent, pivot), (46, 10, 2, 23));
+    assert_eq!((pattern, pattern_clause, nearest), (30, 3, 3));
 }
 
 #[test]
