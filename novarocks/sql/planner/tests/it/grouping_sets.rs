@@ -230,6 +230,31 @@ fn empty_groups_hold_what_repeat_writes_for_their_set() {
 }
 
 #[test]
+fn the_mask_of_an_empty_group_fills_bigint_at_the_widest_call() {
+    for (arguments, mask) in [(62, (1_i64 << 62) - 1), (63, i64::MAX)] {
+        let sql = format!(
+            "SELECT grouping({}), count(*) FROM t GROUP BY GROUPING SETS((a), ())",
+            vec!["a"; arguments].join(", ")
+        );
+        let groups = with_plan(&sql, |plan| {
+            nodes(plan)
+                .find_map(|node| match &node.kind {
+                    NodeKind::Aggregate { empty_groups, .. } if !empty_groups.is_empty() => Some(
+                        empty_groups
+                            .iter()
+                            .map(|group| group.to_vec())
+                            .collect::<Vec<_>>(),
+                    ),
+                    _ => None,
+                })
+                .expect("a stage starts the empty group")
+        });
+        // The key a, the mask, and the ordinal of the empty set.
+        assert_eq!(groups, [[None, Some(mask), Some(1)]], "{arguments}");
+    }
+}
+
+#[test]
 fn keys_beyond_a_machine_word_keep_their_sets() {
     let columns = (0..70).map(|index| format!("c{index}")).collect::<Vec<_>>();
     let outputs = columns
