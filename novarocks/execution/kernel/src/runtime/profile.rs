@@ -219,6 +219,7 @@ impl CompiledOperatorProfile {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OperatorLane {
     pub pipeline: i32,
+    pub position: novarocks_execution_types::OperatorPosition,
     pub ordinal: i32,
     pub driver: i32,
     pub dop: i32,

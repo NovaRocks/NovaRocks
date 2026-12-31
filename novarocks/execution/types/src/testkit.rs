@@ -19,9 +19,24 @@
 
 use uuid::Uuid;
 
-use crate::TaskOperationId;
+use std::time::Duration;
+
+use crate::{NodeExecutionTiming, OperationWaitCaps, ProtocolRetention, TaskOperationId};
 
 /// Generate a fresh UUIDv7 identity for a test fixture.
 pub fn task_operation_id() -> TaskOperationId {
     TaskOperationId::try_from_uuid(Uuid::now_v7()).expect("fresh UUIDv7 is a valid TaskOperationId")
+}
+
+/// The retention a coordinator with default settings freezes.
+pub fn protocol_retention() -> ProtocolRetention {
+    OperationWaitCaps::DEFAULT.protocol_retention(Duration::from_secs(60))
+}
+
+/// The timing a coordinator with default settings freezes.
+pub fn node_execution_timing() -> NodeExecutionTiming {
+    NodeExecutionTiming {
+        protocol_retention: protocol_retention(),
+        task_info_update_interval: Duration::from_secs(3),
+    }
 }

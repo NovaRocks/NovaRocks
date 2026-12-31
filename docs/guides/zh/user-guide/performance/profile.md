@@ -72,7 +72,8 @@ SELECT count(*) FROM lake.plan_demo.l l JOIN lake.plan_demo.r r ON l.k = r.k;
 - 先核对 Join 两侧行数和键重复程度。明细意外放大时，按[重复键示例](../sql-statements/join.md)确认正确性。
 - 找到 `HASH JOIN` 及数据分发方式。广播会把构建侧发到多个接收方，执行节点数和构建侧大小共同影响代价。多表查询要先看哪两个输入先连接。
 - 查 `ExchangeOutput` 的 `scope`、`operator`、`RowsPublished`。比较同一阶段各任务，定位工作集中在少数任务的情况。不要跨不同算子把传输行数直接相加当成输入行数。
-- 若 `Profile` 中有 `driver_blocked`、`source_wait`、`exchange_wait`、`scan_io`，结合行数和任务范围判断等待。并行任务时间可能重叠。短查询某些字段可能显示 0，不能由此断言没有发生扫描或传输。
+- 先比较节点 `act` 里的 `time` 和 `cpu`。二者接近时，瓶颈在计算。扫描节点的 `time` 远大于 `cpu` 时，多半在等存储。含义见[怎样读时间](../sql-statements/explain-analyze.md#怎样读时间)。
+- 若 `Profile` 中有 `operator_blocked`、`source_wait`、`exchange_wait`、`scan_io`，结合行数和任务范围判断等待。并行任务时间可能重叠。短查询某些字段可能显示 0，不能由此断言没有发生扫描或传输。
 
 ## 一次改变一个条件
 

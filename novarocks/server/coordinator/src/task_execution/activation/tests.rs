@@ -189,6 +189,7 @@ fn declining_detail_retention_preserves_the_original_usage_binding() {
         members: Arc::from([]),
         backends: Arc::from([]),
         statement_detail: None,
+        statement_display: None,
         statement_analyzed: false,
         require_all_task_terminals: false,
     };

@@ -342,6 +342,7 @@ async fn run_original(scenario: Scenario) {
     let config = LogicalExecutionSupervisorConfig::new(
         error_window,
         novarocks_execution_types::OperationWaitCaps::DEFAULT,
+        std::time::Duration::from_secs(3),
         LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
     );
     let bootstrap = prepare_original_recipe_process_with_policy(

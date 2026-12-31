@@ -82,6 +82,8 @@ pub trait TaskResultTransport: Send + Sync + 'static {
 
 /// The statement retains the original detail or the reason for its absence.
 pub trait TaskDetails: Send + Sync {
+    /// False once nobody can see these details any more.
+    fn wanted(&self) -> bool;
     fn observe(
         &self,
         task: novarocks_execution_types::TaskIdentity,

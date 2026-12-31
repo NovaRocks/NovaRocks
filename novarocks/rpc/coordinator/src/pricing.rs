@@ -179,6 +179,7 @@ pub fn price_header(
             query_options: facts.query_options.as_ref(),
             initial_credential: &facts.initial_credential,
             has_query_deadline: facts.query_deadline.is_some(),
+            timing: facts.timing,
         },
     )
     .map_err(|_| GraphError::Schedule("invalid creation header content or wire size".into()))?;

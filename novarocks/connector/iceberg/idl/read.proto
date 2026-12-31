@@ -332,6 +332,7 @@ message IcebergReadExecution {
   reserved 3, 4;
   reserved "layout", "preserve_top_level_dictionary";
   optional bool parquet_use_column_index = 5;
+  optional bytes credential_set_id = 6;
 }
 
 enum IcebergFileFormat {

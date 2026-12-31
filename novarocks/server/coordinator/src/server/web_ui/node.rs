@@ -31,7 +31,10 @@ use futures::future::BoxFuture;
 use novarocks_cluster_types::{NodeReading, WorkerProcessId};
 use novarocks_config_value::DurationValue;
 use novarocks_coordination::cluster_memory::MemoryInfo;
-use novarocks_coordinator_rpc::{data_runtime::WorkerCalls, transport::get_node_status};
+use novarocks_coordinator_rpc::{
+    data_runtime::WorkerCalls, reads::read_task_info, transport::get_node_status,
+};
+use novarocks_execution_types::{RuntimeEndpoint, TaskIdentity, TaskInfo, TaskInfoUnavailable};
 use novarocks_http_access::{AccessLevel, HttpAccess};
 use novarocks_query::query_control::ClientQueryTime;
 use novarocks_web_ui::QueryAccess;
@@ -61,6 +64,12 @@ pub(in crate::server) trait ClusterReadings: Send + Sync {
     /// The last memory report, unless the read after it failed.
     fn memory(&self, process: WorkerProcessId) -> Option<Arc<MemoryInfo>>;
     fn read(&self, process: WorkerProcessId) -> BoxFuture<'static, Option<NodeReading>>;
+    /// Ask the process that ran the Task, once. `None` when it did not answer.
+    fn task(
+        &self,
+        task: TaskIdentity,
+        data_endpoint: &RuntimeEndpoint,
+    ) -> BoxFuture<'static, Option<Result<TaskInfo, TaskInfoUnavailable>>>;
 }
 
 pub(in crate::server) struct WorkerReadings {
@@ -88,17 +97,33 @@ impl ClusterReadings for WorkerReadings {
                 .ok()
         })
     }
+
+    fn task(
+        &self,
+        task: TaskIdentity,
+        data_endpoint: &RuntimeEndpoint,
+    ) -> BoxFuture<'static, Option<Result<TaskInfo, TaskInfoUnavailable>>> {
+        let calls = self.calls.clone();
+        let data_endpoint = data_endpoint.clone();
+        Box::pin(async move {
+            let deadline = Instant::now() + READ_TIMEOUT;
+            read_task_info(&calls, &data_endpoint, task, deadline)
+                .await
+                .inspect_err(|error| tracing::debug!(%task, %error, "Task reading failed"))
+                .ok()
+        })
+    }
 }
 
-struct Target {
+pub(super) struct Target {
     host: String,
     version: String,
     /// `None` is this coordinator.
-    worker: Option<WorkerProcessId>,
+    pub(super) worker: Option<WorkerProcessId>,
 }
 
 impl MonitorReaders {
-    fn active_node(&self, node_id: &str) -> Result<Target, StatusCode> {
+    pub(super) fn active_node(&self, node_id: &str) -> Result<Target, StatusCode> {
         let workers = self.workers()?.listed;
         if self.coordinator_serves() && self.identity.node_id() == node_id {
             return Ok(Target {

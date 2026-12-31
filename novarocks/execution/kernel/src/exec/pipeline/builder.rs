@@ -52,7 +52,8 @@ pub(crate) use compiled::family_fixture::{
 };
 #[cfg(test)]
 pub(crate) use compiled::join_tests::{
-    run_selected_hash_join, with_hash_probe, with_open_nested_mark_probe,
+    OpenHashProbes, ProbeResidual, run_selected_hash_join, with_hash_probe,
+    with_open_nested_mark_probe,
 };
 #[cfg(test)]
 pub(crate) use compiled::observe_int64_membership_producer;
@@ -108,6 +109,7 @@ pub struct PipelineGraph {
     pub pipelines: Vec<PipelinePlan>,
     pub root_id: i32,
     pub(crate) work_pages: WorkPages,
+    pub(crate) shape: crate::runtime::task_measurements::PipelineShape,
 }
 
 impl PipelineGraph {
@@ -192,6 +194,8 @@ struct PipelineBuildContext {
 
     next_pipeline_id: u32,
     pipeline_dop: i32,
+    /// Some bound scan runs on several drivers.
+    parallel_scan: bool,
     local_exchange_buffer_bytes: usize,
     work_pages: WorkPages,
 }

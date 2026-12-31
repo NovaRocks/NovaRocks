@@ -464,6 +464,7 @@ impl IcebergWriteFlavor {
 /// The exact table generation one write session is frozen against.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IcebergWriteTableFacts {
+    pub(crate) credential_set: Option<novarocks_connector_types::CredentialSetId>,
     table_uuid: String,
     namespace: String,
     table_name: String,
@@ -478,6 +479,15 @@ pub struct IcebergWriteTableFacts {
 }
 
 impl IcebergWriteTableFacts {
+    pub(crate) fn bind_request(
+        &self,
+        request: novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> novarocks_connector_api::connector::ConnectorRequestContext {
+        match self.credential_set {
+            Some(id) => request.with_credential_set_id(id),
+            None => request,
+        }
+    }
     #[expect(
         clippy::too_many_arguments,
         reason = "This public constructor preserves the frozen write-fact field contract without changing its callers."
@@ -521,6 +531,7 @@ impl IcebergWriteTableFacts {
             ));
         }
         Ok(Self {
+            credential_set: None,
             table_uuid,
             namespace,
             table_name,

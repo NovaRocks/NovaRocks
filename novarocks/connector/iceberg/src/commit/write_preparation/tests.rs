@@ -88,6 +88,7 @@ fn table_info(metadata: &TableMetadata) -> IcebergTableInfo {
 
 fn table_payload(table_info: Option<IcebergTableInfo>) -> IcebergTablePayload {
     IcebergTablePayload {
+        credential_set: None,
         namespace: "db".to_string(),
         table: "t".to_string(),
         metadata_location: None,

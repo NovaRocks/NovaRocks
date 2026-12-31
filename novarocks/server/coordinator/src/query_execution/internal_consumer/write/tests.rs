@@ -1406,7 +1406,7 @@ async fn distinct_stage_credentials_keep_one_write_union_through_terminal_contex
     };
     use novarocks_connector_types::{
         CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose,
-        CatalogProperties, CredentialConsumerRole, StorageCredentialScopePrefix,
+        CatalogProperties, CredentialConsumerRole, StorageCredentialScope,
     };
     use novarocks_secret::SecretValue;
     for unknown in [false, true] {
@@ -1419,6 +1419,7 @@ async fn distinct_stage_credentials_keep_one_write_union_through_terminal_contex
                 LogicalExecutionSupervisorConfig::new(
                     std::time::Duration::from_secs(5),
                     novarocks_execution_types::OperationWaitCaps::DEFAULT,
+                    std::time::Duration::from_secs(3),
                     LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
                 ),
             );
@@ -1449,6 +1450,7 @@ async fn distinct_stage_credentials_keep_one_write_union_through_terminal_contex
         .unwrap();
         let request = StorageAccessRequest::try_new(
             properties.handle().clone(),
+            novarocks_connector_api::connector::CredentialSetId::from_bytes([6; 16]),
             "s3://warehouse/db/t/metadata/v2.metadata.json",
         )
         .unwrap();
@@ -1468,13 +1470,19 @@ async fn distinct_stage_credentials_keep_one_write_union_through_terminal_contex
                 .offer_vended_s3_credential_lease(
                     &properties,
                     VendedS3CredentialLeaseContribution::try_new(
+                        novarocks_connector_api::connector::CredentialSetBinding {
+                            set_id: novarocks_connector_api::connector::CredentialSetId::from_bytes(
+                                [6; 16],
+                            ),
+                            ordinal: 0,
+                            refresh_enabled: true,
+                            source: novarocks_connector_api::connector::CredentialSource::RoleLocal,
+                        },
                         vec![
                             VendedS3CredentialLeaseEntry::try_new(
-                                StorageCredentialScopePrefix::try_from_normalized(
-                                    "s3://warehouse/db/t",
-                                )
-                                .unwrap(),
-                                u64::MAX,
+                                StorageCredentialScope::try_from_prefix("s3://warehouse/db/t")
+                                    .unwrap(),
+                                None,
                                 SecretValue::new("stage-access"),
                                 SecretValue::new("stage-secret"),
                                 SecretValue::new("stage-token"),

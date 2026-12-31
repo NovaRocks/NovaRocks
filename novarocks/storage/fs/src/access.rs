@@ -2417,6 +2417,12 @@ pub struct ObjectStoreAccessContext<'a> {
 }
 
 impl<'a> ObjectStoreAccessContext<'a> {
+    /// A storage authority may start a governed acquisition before the
+    /// shared read reaches the signing transport.
+    pub fn uses_storage_authority(&self) -> bool {
+        matches!(self.credentials, ObjectStoreCredentialSource::Authority(_))
+    }
+
     /// A shared read has no outgoing request to sign. Use the original
     /// authority's acquisition path before making cached data visible.
     pub async fn authorize_cache(

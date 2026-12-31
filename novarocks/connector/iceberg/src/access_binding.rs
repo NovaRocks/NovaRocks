@@ -22,7 +22,9 @@
 //! execution operators and SQL/application lifecycle.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(test)]
+use std::time::Duration;
+use std::time::Instant;
 
 use novarocks_connector_api::connector::{
     ConnectorRequestContext, CredentialRenewalPath, ResolvedVendedS3Access, StorageAccessRequest,
@@ -438,7 +440,7 @@ impl IcebergReadBinding {
                             properties.config_format_version(),
                             non_secret_properties,
                             binding.clone(),
-                            vec![],
+                            None,
                         )?;
                         IcebergStorageAccess::StaticObjectStore {
                             access_domain: domain_input.derive_access_domain(),
@@ -453,7 +455,7 @@ impl IcebergReadBinding {
                             properties.config_format_version(),
                             non_secret_properties,
                             binding.clone(),
-                            vec![],
+                            None,
                         )?;
                         // Resolve only the immutable definition here. Material
                         // acquisition starts at the actual signing boundary.
@@ -927,6 +929,33 @@ impl IcebergReadBinding {
         Ok((handle, scope.key(domain, location), Arc::clone(store)))
     }
 
+    /// Cache reads bypass the HTTP signer that normally admits the object
+    /// store phase. Acquire it before starting credential I/O, so the original
+    /// request can drive that acquisition even if this reader is cancelled.
+    async fn authorize_shared_read(
+        &self,
+        credentials: &ObjectStoreAccessContext<'_>,
+        location: &str,
+        cancellation: &novarocks_fs::FileCancellation,
+    ) -> Result<(), ConnectorError> {
+        let request = self.request_context();
+        let admitted = if credentials.uses_storage_authority()
+            && let Some(original) = request
+            && original.io_admission().is_some()
+        {
+            original
+                .admit_selected_io(self.selected_io_dependency(location)?)
+                .await?
+                .map(|phase| original.clone().with_io_phase(phase))
+        } else {
+            None
+        };
+        credentials
+            .authorize_cache(admitted.as_ref().or(request), cancellation)
+            .await
+            .map_err(file_error)
+    }
+
     pub(crate) async fn authorized_metadata_access(
         &self,
         location: &str,
@@ -937,10 +966,8 @@ impl IcebergReadBinding {
             .map(novarocks_fs::FileCancellation::from_connector_request)
             .unwrap_or_default();
         if let Some(access) = &credentials {
-            access
-                .authorize_cache(request, &cancellation)
-                .await
-                .map_err(file_error)?;
+            self.authorize_shared_read(access, location, &cancellation)
+                .await?;
         }
         let handle = self
             .resources
@@ -959,6 +986,16 @@ impl IcebergReadBinding {
     /// carried only by an active reader or writer, never by a table or handle.
     pub(crate) fn request_context(&self) -> Option<&ConnectorRequestContext> {
         self.request_context.as_ref()
+    }
+
+    pub(crate) fn with_credential_set(
+        mut self,
+        set_id: novarocks_connector_types::CredentialSetId,
+    ) -> Self {
+        self.request_context = self
+            .request_context
+            .map(|request| request.with_credential_set_id(set_id));
+        self
     }
 
     pub fn for_request(&self, request_context: ConnectorRequestContext) -> Self {
@@ -1008,7 +1045,6 @@ impl IcebergReadBinding {
     /// binding is rebound to an admitted request. Callers use this only to
     /// defer optional startup capability probes; actual I/O must still call
     /// [`Self::resolve_access`] and therefore remains fail-closed.
-    #[cfg(test)]
     pub(crate) fn requires_request_storage_resolver(&self) -> bool {
         matches!(
             self.storage_access,
@@ -1237,10 +1273,8 @@ impl IcebergReadBinding {
             && self.disk_enabled()
             && let Some(credentials) = &object_store_access
         {
-            credentials
-                .authorize_cache(self.request_context(), &cancellation)
-                .await
-                .map_err(file_error)?;
+            self.authorize_shared_read(credentials, &locations[0], &cancellation)
+                .await?;
         }
         resolver
             .resolve_locations_async(access_domain, locations, object_store_access, &cancellation)
@@ -1392,6 +1426,24 @@ impl IcebergReadBinding {
         }
     }
 
+    /// Decline a worker operation when the selected endpoint requires a
+    /// private grant. The coordinator can still use that grant for metadata.
+    pub(crate) fn admit_worker_location(&self, location: &str) -> Result<(), ConnectorError> {
+        if let Some(IcebergStorageAccess::VendedObjectStore { owner, .. }) = &self.storage_access
+            && !self
+                .resolve_vended_location(owner, location)?
+                .binding()
+                .source
+                .is_role_local()
+        {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::Unsupported,
+                "The selected file endpoint requires coordinator-only authorization",
+            ));
+        }
+        Ok(())
+    }
+
     fn resolve_vended_location(
         &self,
         owner: &novarocks_connector_types::CatalogHandle,
@@ -1404,7 +1456,16 @@ impl IcebergReadBinding {
             .ok_or_else(|| {
                 invalid("Iceberg vended object-store operation has no query storage resolver")
             })?;
-        resolver.resolve_vended_s3(&StorageAccessRequest::try_new(owner.clone(), location)?)
+        let set_id = self
+            .request_context
+            .as_ref()
+            .and_then(ConnectorRequestContext::credential_set_id)
+            .ok_or_else(|| invalid("Iceberg storage request has no table credential set"))?;
+        resolver.resolve_vended_s3(&StorageAccessRequest::try_new(
+            owner.clone(),
+            set_id,
+            location,
+        )?)
     }
 
     fn vended_access_resolution(
@@ -1508,7 +1569,8 @@ impl IcebergReadBinding {
             },
         };
         let authority_id =
-            StorageAuthorityId::new(owner.clone(), selected.matched_prefix().clone(), capability);
+            StorageAuthorityId::new(owner.clone(), selected.matched_prefix().clone(), capability)
+                .with_selection(&selected);
         let catalog_definition = Arc::clone(catalog_definition);
         let catalog_name = owner.catalog_name().as_str().to_string();
         // The factory runs only on first residence. Building the client on
@@ -1516,55 +1578,64 @@ impl IcebergReadBinding {
         // exchange per scan.
         // Expiry retires only the material. The original authority still
         // owns acquisition, even when no usable seed remains.
-        let seed_expiration = if self.execution_rest_authority.is_some() {
-            // The BE deployment acquires its first material along the same
-            // locally authorized route it will use for every renewal.
-            None
-        } else {
-            selected
-                .seed()
-                .map(|seed| credential_expiration(seed.not_after_unix_ms()))
-                .transpose()?
-                .flatten()
-        };
-        let authority = self.resources.storage_authority_registry().authority(
-            &authority_id,
-            Instant::now(),
-            || {
-                let source: Arc<dyn AuthorityMaterialSource> = match (in_process_provider, renewal)
-                {
-                    (Some(provider), _) => Arc::new(
-                        crate::authority_source::IcebergAuthorityMaterialSource::new(
-                            Arc::clone(provider.refresher()),
-                            selected.matched_prefix().clone(),
-                        ),
-                    ),
-                    (None, Some(renewal)) => Arc::new(
-                        crate::authority_source::IcebergAuthorityMaterialSource::new(
-                            Arc::new(renewal.into_refresher(catalog_name, catalog_definition)),
-                            selected.matched_prefix().clone(),
-                        ),
-                    ),
-                    (None, None) => Arc::new(SeededWithoutRenewal),
-                };
-                // This closure runs under the registry's unique miss. A hit
-                // neither clones old secrets nor overwrites renewed material.
-                let seed = selected
-                    .seed()
-                    .zip(seed_expiration)
-                    .and_then(|(seed, expiration)| {
-                        (expiration > Instant::now()).then(|| {
+        if selected.seed_grant().is_some()
+            && selected.seed().is_none()
+            && !selected.refresh_enabled()
+        {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::PermissionDenied,
+                "The selected storage credential expired and refresh is disabled",
+            ));
+        }
+        let seed_expiration = selected.seed().map(|seed| {
+            seed.not_after_unix_ms()
+                .map(|end| crate::authority_source::monotonic_not_after(end, Instant::now()))
+        });
+
+        let authority = self
+            .resources
+            .storage_authority_registry()
+            .authority_for_grant(
+                selected.acquisition_scope(),
+                &authority_id,
+                Instant::now(),
+                || {
+                    let source: Arc<dyn AuthorityMaterialSource> =
+                        match (in_process_provider, renewal) {
+                            (Some(provider), _) => Arc::new(
+                                crate::authority_source::IcebergAuthorityMaterialSource::new(
+                                    Arc::clone(provider.refresher()),
+                                    selected.matched_prefix().clone(),
+                                ),
+                            ),
+                            (None, Some(renewal)) => Arc::new(
+                                crate::authority_source::IcebergAuthorityMaterialSource::new(
+                                    Arc::new(renewal.into_refresher(
+                                        catalog_name,
+                                        catalog_definition,
+                                        selected.matched_prefix().clone(),
+                                    )),
+                                    selected.matched_prefix().clone(),
+                                ),
+                            ),
+                            (None, None) => Arc::new(SeededWithoutRenewal),
+                        };
+                    // This closure runs under the registry's unique miss. A hit
+                    // neither clones old secrets nor overwrites renewed material.
+                    let seed = selected
+                        .seed()
+                        .zip(seed_expiration)
+                        .map(|(seed, expiration)| {
                             AuthorityMaterial::new(
                                 seed.access_key_id().clone(),
                                 seed.secret_access_key().clone(),
                                 Some(seed.session_token().clone()),
                                 expiration,
                             )
-                        })
-                    });
-                (source, seed)
-            },
-        );
+                        });
+                    (source, seed)
+                },
+            );
         let object_store_access = ObjectStoreAccessContext::for_authority(
             endpoint_config.clone(),
             authority,
@@ -1994,6 +2065,7 @@ impl VendedRenewalIdentity {
         self,
         catalog_name: String,
         catalog_definition: Arc<Vec<(String, String)>>,
+        scope: novarocks_connector_types::StorageCredentialScope,
     ) -> crate::execution_authority::ExecutionNodeCredentialsEndpointRefresher {
         use crate::execution_authority::ExecutionNodeCredentialsEndpointRefresher;
         match self.authorization {
@@ -2004,6 +2076,7 @@ impl VendedRenewalIdentity {
                     material,
                     self.runtime,
                     self.path,
+                    scope,
                 )
             }
             VendedRenewalAuthorization::Deployment { authority, .. } => {
@@ -2011,6 +2084,7 @@ impl VendedRenewalIdentity {
                     authority,
                     self.runtime,
                     self.path,
+                    scope,
                 )
             }
         }
@@ -2037,27 +2111,6 @@ impl RefreshExecutor for SeededWithoutRenewal {
             "a seeded storage authority must never schedule a refresh"
         );
     }
-}
-
-/// Translate the vended grant's wall-clock deadline into the monotonic instant
-/// the authority judges usability against.
-fn credential_expiration(not_after_unix_ms: u64) -> Result<Option<Instant>, ConnectorError> {
-    let now_unix_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .try_into()
-        .unwrap_or(u64::MAX);
-    let Some(remaining_ms) = not_after_unix_ms
-        .checked_sub(now_unix_ms)
-        .filter(|remaining| *remaining > 0)
-    else {
-        return Ok(None);
-    };
-    Instant::now()
-        .checked_add(Duration::from_millis(remaining_ms))
-        .map(Some)
-        .ok_or_else(|| invalid("Iceberg vended object-store credential expiration is invalid"))
 }
 
 fn file_error(error: novarocks_fs::FileError) -> ConnectorError {

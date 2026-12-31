@@ -42,7 +42,6 @@ impl NodeExecutionCore {
             .into_iter()
             .chain(self.replies.next_deadline())
             .chain(self.metric_deadlines.first().map(|(due, _)| *due))
-            .chain(self.detail_deadlines.first().map(|(due, _)| *due))
             .chain(
                 self.retention
                     .filter(|_| !self.expired)
@@ -59,13 +58,13 @@ impl NodeExecutionCore {
     ) -> Result<(), CoreError> {
         self.expire_requests(effects);
         self.expire_retention(effects);
-        self.expire_details();
         self.publish_due_statistics(effects)?;
         // A timeout which arrived during this batch belongs to the next
         // batch, including subscription recovery already queued for it.
         if check_abandonment && self.abandonment_reached(self.now, last_access) {
             self.begin_close(
                 NodeExecutionClose::Abort(NodeExecutionAbortOrigin::LocalAbandonment),
+                self.header.timing.protocol_retention,
                 effects,
             )?;
         }
@@ -88,6 +87,7 @@ impl NodeExecutionCore {
             NodeExecutionClose::Abort(NodeExecutionAbortOrigin::RequestOrPolicy {
                 cause: AbortCause::QueryFailed,
             }),
+            self.header.timing.protocol_retention,
             effects,
         )
     }
@@ -95,6 +95,7 @@ impl NodeExecutionCore {
     pub(super) fn begin_close(
         &mut self,
         close: NodeExecutionClose,
+        retention: ProtocolRetention,
         effects: &mut Vec<Effect>,
     ) -> Result<(), CoreError> {
         if self.closing.is_some() {
@@ -106,7 +107,7 @@ impl NodeExecutionCore {
             .ok_or(CoreError::CloseEpochExhausted)?;
         self.closing = Some(close);
         self.unobserved_since = None;
-        let retention = RetentionOrigin::new(self.now, self.config.info_max_age);
+        let retention = RetentionOrigin::new(self.now, retention.get());
         self.retention = Some(retention);
         let (state, reason, detail) = match close {
             NodeExecutionClose::Release => (

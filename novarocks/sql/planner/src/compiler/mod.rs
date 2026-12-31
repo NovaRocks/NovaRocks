@@ -23,7 +23,10 @@
 // Design: ADR-0073 (docs/adr/ADR-0073-sql-compilation-freezes-statistics-after-analysis.md)
 // Design: ADR-0040 (docs/adr/ADR-0040-sql-compiler-dependency-inversion.md)
 
-pub use crate::explain::distributed_json::{DisplayIndex, DisplaySource, DistributedJson};
+pub use crate::explain::distributed_json::{
+    DisplayChild, DisplayChildRole, DisplayFragment, DisplayIndex, DisplayNode, DisplayNodeKind,
+    DisplaySource, DisplayTree, DistributedJson, PlanDisplay, PlanDisplayDraft,
+};
 pub use crate::explain::visibility::PlanNames;
 use std::fmt;
 use std::sync::Arc;
@@ -1948,6 +1951,8 @@ pub(crate) struct SqlOptimizedOutput {
     pub(crate) statistics: SqlStatisticsPlan,
     pub(crate) change_stream: crate::planner::imv_rewrite::change_stream::ImvChangeStreamDescriptor,
     pub(crate) mv_rewrite_diagnostics: Vec<mv_rewrite::SqlMvRewriteDiagnostic>,
+    /// A row filter or column mask took part in the statement.
+    pub(crate) policy_applied: bool,
 }
 
 /// SQL-owned compiler facts. DTOs/bytes, lifecycle state and result
@@ -2923,6 +2928,7 @@ impl SqlCompiler {
             sealed_functions,
             constant_policy,
         } = request.analyzed;
+        let policy_applied = factory.access.policy_applied();
         let workers = request.workers;
         let control = request.control;
         control.check()?;
@@ -3025,6 +3031,7 @@ impl SqlCompiler {
             statistics,
             change_stream,
             mv_rewrite_diagnostics,
+            policy_applied,
         }))
     }
 }

@@ -94,6 +94,7 @@ pub struct WorkerNodeExecutionRetentionSnapshot {
     pub compact_node_executions: usize,
     pub failed_custodians: usize,
     pub decided_task_records: Option<usize>,
+    /// Includes the public Task details, which have their own deadline.
     pub metadata_bytes_estimate: Option<usize>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -185,6 +186,10 @@ impl WorkerTaskControl {
                 });
             }
         }
+        let public = self.front.task_info.try_bytes_estimate()?;
+        result.metadata_bytes_estimate = result
+            .metadata_bytes_estimate
+            .and_then(|n| n.checked_add(public));
         Some(WorkerProtocolRetentionSnapshot {
             node_executions: result,
             control: *self.front.inventory.borrow(),

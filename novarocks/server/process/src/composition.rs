@@ -924,6 +924,7 @@ fn compose_coordinator_workload_runtime(
     let supervisor = LogicalExecutionSupervisorConfig::new(
         Duration::from_millis(runtime.remote_task_max_error_duration_ms),
         operation_wait_caps(runtime)?,
+        Duration::from_millis(runtime.task_info_update_interval_ms),
         rows,
     );
     let cpu = CoordinatorCpuExecutorConfig::for_workers(
@@ -974,6 +975,10 @@ fn backend_execution_runtime_config(config: &NovaRocksConfig) -> ExecutionRuntim
             novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
         exchange_send_buffer_bytes: runtime.exchange_send_buffer_bytes,
         partitioning_buffer_bytes: runtime.partitioning_buffer_bytes,
+        cpu_timers: novarocks_execution::runtime::task_measurements::TaskCpuTimers {
+            task: runtime.task_cpu_timer_enabled,
+            operators: runtime.task_per_operator_cpu_timer_enabled,
+        },
         local_exchange_buffer_bytes: runtime.local_exchange_buffer_bytes,
         runtime_filter_scan_wait_time_ms_override: runtime
             .runtime_filter_scan_wait_time_ms_override,

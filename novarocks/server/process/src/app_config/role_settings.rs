@@ -226,10 +226,22 @@ fn duration_ms(input: &RoleDirectory, value: &RoleValue) -> Result<u64, Diagnost
     Ok(millis.round() as u64)
 }
 
-fn task_duration_ms(text: &str) -> Option<u64> {
+/// The range Trino gives a Task duration, in milliseconds.
+struct TaskDurationRange {
+    minimum: Option<f64>,
+    maximum: Option<f64>,
+    expected: &'static str,
+}
+
+const AT_LEAST_ONE_MILLISECOND: TaskDurationRange = TaskDurationRange {
+    minimum: Some(1.0),
+    maximum: None,
+    expected: "Expected a representable duration of at least 1ms",
+};
+
+fn task_duration_ms(text: &str, range: &TaskDurationRange) -> Option<u64> {
     let parsed = parse_duration(text).ok()?;
-    // Compare in the original unit: rounding 0.9ms first would accept it.
-    let minimum = match parsed.unit() {
+    let per_millisecond = match parsed.unit() {
         "ns" => 1_000_000.0,
         "us" => 1_000.0,
         "ms" => 1.0,
@@ -239,7 +251,11 @@ fn task_duration_ms(text: &str) -> Option<u64> {
         "d" => 1.0 / 86_400_000.0,
         _ => unreachable!("frozen duration parser units"),
     };
-    if parsed.value() < minimum {
+    // Compare in the original unit: rounding 0.9ms first would accept it.
+    let limit = |millis: f64| millis * per_millisecond;
+    if range.minimum.is_some_and(|min| parsed.value() < limit(min))
+        || range.maximum.is_some_and(|max| parsed.value() > limit(max))
+    {
         return None;
     }
     let millis = parsed.round_millis().ok()?;
@@ -250,6 +266,7 @@ fn task_duration_ms(text: &str) -> Option<u64> {
 fn apply_task_duration(
     input: &mut RoleDirectory,
     key: &'static str,
+    range: TaskDurationRange,
     target: &mut u64,
 ) -> Result<()> {
     let declaration = public_declaration(key);
@@ -257,14 +274,8 @@ fn apply_task_duration(
         return Ok(());
     }
     if let Some(value) = input.take_public(declaration)? {
-        let error = || {
-            invalid(
-                input,
-                &value,
-                "Expected a representable duration of at least 1ms",
-            )
-        };
-        let millis = task_duration_ms(value.as_str()).ok_or_else(error)?;
+        let millis = task_duration_ms(value.as_str(), &range)
+            .ok_or_else(|| invalid(input, &value, range.expected))?;
         *target = millis;
         public_record(
             input,
@@ -274,7 +285,10 @@ fn apply_task_duration(
             declaration.description,
         );
     } else {
-        let default = format!("{}m", *target / 60_000);
+        let default = match *target {
+            millis if millis.is_multiple_of(60_000) => format!("{}m", millis / 60_000),
+            millis => format!("{}s", millis / 1_000),
+        };
         public_default(input, key, &default, declaration.description);
     }
     Ok(())
@@ -368,24 +382,61 @@ pub(crate) fn apply_runtime_and_state(
     apply_task_duration(
         input,
         "task.termination-timeout",
+        AT_LEAST_ONE_MILLISECOND,
         &mut runtime.task_termination_timeout_ms,
     )?;
     apply_shutdown_grace_period(input, &mut runtime.shutdown_grace_period_ms)?;
     apply_task_duration(
         input,
         "query.remote-task.max-error-duration",
+        AT_LEAST_ONE_MILLISECOND,
         &mut runtime.remote_task_max_error_duration_ms,
     )?;
     apply_task_duration(
         input,
         "task.client.timeout",
+        TaskDurationRange {
+            minimum: Some(5_000.0),
+            maximum: None,
+            expected: "Expected a representable duration of at least 5s",
+        },
         &mut runtime.task_client_timeout_ms,
     )?;
     apply_task_duration(
         input,
         "task.info.max-age",
+        TaskDurationRange {
+            minimum: None,
+            maximum: None,
+            expected: "Expected a non-negative representable duration",
+        },
         &mut runtime.task_info_max_age_ms,
     )?;
+    apply_task_duration(
+        input,
+        "task.info-update-interval",
+        TaskDurationRange {
+            minimum: Some(1.0),
+            maximum: Some(10_000.0),
+            expected: "Expected a duration from 1ms to 10s",
+        },
+        &mut runtime.task_info_update_interval_ms,
+    )?;
+    for (key, target) in [
+        (
+            "task.cpu-timer-enabled",
+            &mut runtime.task_cpu_timer_enabled,
+        ),
+        (
+            "task.per-operator-cpu-timer-enabled",
+            &mut runtime.task_per_operator_cpu_timer_enabled,
+        ),
+    ] {
+        let declaration = public_declaration(key);
+        if crate::deployment_config::roles_include(declaration.roles, input.role()) {
+            *target = public_bool(input, key, *target, declaration.description)?;
+        }
+    }
     runtime.local_exchange_buffer_bytes = positive_buffer_bytes(
         input,
         "task.max-local-exchange-buffer-size",

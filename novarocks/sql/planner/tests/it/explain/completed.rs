@@ -584,17 +584,20 @@ fn analyze_profile_preserves_unavailable_and_legacy_metric_dimensions() {
     }
 
     let metrics = SqlExplainOperatorMetrics::new(11, 12, Some(13))
+        .with_cpu_time(6)
         .with_time_range(14, 15)
         .with_hash_join_times(16, 17, 18, 19)
         .with_dictionary_counts(20, 21, 22, 23, 24, 25, 26);
-    let fragment_metrics = SqlExplainFragmentMetrics::new(27, 28).with_wait_times(29, 30, 31, 32);
+    let fragment_metrics = SqlExplainFragmentMetrics::new(27, 28)
+        .with_cpu_time(9)
+        .with_wait_times(29, 30, 31, 32);
     let available = exact_profile(&completed, metrics.into(), fragment_metrics.into());
     let rendered = completed
         .render_explain_analyze_lines(&available)
         .expect("full metrics profile")
         .join("\n");
     assert!(
-        rendered.contains("rows=11, time=12ns, min=14ns, max=15ns, peak-mem=13B"),
+        rendered.contains("rows=11, time=12ns, cpu=6ns, min=14ns, max=15ns, peak-mem=13B"),
         "{rendered}"
     );
     assert!(
@@ -602,7 +605,7 @@ fn analyze_profile_preserves_unavailable_and_legacy_metric_dimensions() {
         "{rendered}"
     );
     assert!(rendered.contains("in_rows=20, kept_rows=22, hydrated_rows=24, in_cols=21, kept_cols=23, hydrated_cols=25, unsupported_cols=26"), "{rendered}");
-    assert!(rendered.contains("active=27ns, blocked=28ns, dependency-wait=29ns, exchange-wait=30ns, network=31ns, scan-io=32ns"), "{rendered}");
+    assert!(rendered.contains("active=27ns, cpu=9ns, blocked=28ns, dependency-wait=29ns, exchange-wait=30ns, network=31ns, scan-io=32ns"), "{rendered}");
 }
 
 #[test]

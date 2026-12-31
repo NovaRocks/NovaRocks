@@ -818,6 +818,20 @@ impl QueryControlService {
             .describe_client_query(&target.0, now)
     }
 
+    /// One reading of the query together with its current output graph.
+    pub fn describe_query_output(
+        &self,
+        target: &VisibleQuery,
+        now: ClientQueryTime,
+    ) -> Option<(
+        ClientQueryDescription,
+        Option<crate::query_control::StatementDetailAttempt>,
+    )> {
+        self.client_query_lifecycle()
+            .ok()?
+            .describe_client_query_output(&target.0, now)
+    }
+
     /// The cursor is the last scanned id, even if every row was filtered.
     /// Never retain SQL or execution details while a policy decision is pending.
     pub async fn visible_client_queries(

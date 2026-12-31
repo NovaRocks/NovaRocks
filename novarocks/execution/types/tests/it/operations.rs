@@ -219,6 +219,7 @@ fn only_a_creation_header_may_create_a_node_execution() {
         content(),
         credential(),
         novarocks_execution_types::OperationIdentity::Background,
+        novarocks_execution_types::testkit::node_execution_timing(),
     );
     let advance = AdvanceNodeExecutionDomain::new(
         novarocks_execution_types::testkit::task_operation_id(),
@@ -261,6 +262,7 @@ fn creation_header_identity_tracks_each_public_semantic_fact() {
                     Arc::new(FakeSecret(secret)),
                 ),
                 novarocks_execution_types::OperationIdentity::Background,
+                novarocks_execution_types::testkit::node_execution_timing(),
             )
         };
     let baseline = establish(
@@ -364,6 +366,7 @@ fn creation_header_identity_tracks_each_public_semantic_fact() {
             Arc::new(FakeSecret("different secret")),
         ),
         novarocks_execution_types::OperationIdentity::Background,
+        novarocks_execution_types::testkit::node_execution_timing(),
     );
     assert_eq!(baseline, different_routing_identity.semantic_identity());
 
@@ -425,6 +428,7 @@ fn the_remaining_requests_carry_their_own_kind_and_deadline() {
         novarocks_execution_types::testkit::task_operation_id(),
         node_execution,
         AbortCause::Abandoned,
+        novarocks_execution_types::testkit::protocol_retention(),
     );
     assert_eq!(abort.envelope().kind(), OperationKind::AbortNodeExecution);
     assert_eq!(abort.cause(), AbortCause::Abandoned);
@@ -432,6 +436,7 @@ fn the_remaining_requests_carry_their_own_kind_and_deadline() {
     let release = ReleaseNodeExecution::new(
         novarocks_execution_types::testkit::task_operation_id(),
         node_execution,
+        novarocks_execution_types::testkit::protocol_retention(),
     );
     assert_eq!(
         release.envelope().kind(),
@@ -545,4 +550,23 @@ fn stop_versions_are_nonzero_and_advance_without_wrapping() {
     assert_eq!(TaskStopVersion::FIRST.get(), 1);
     assert_eq!(TaskStopVersion::FIRST.next().unwrap().get(), 2);
     assert_eq!(TaskStopVersion::new(u64::MAX).unwrap().next(), None);
+}
+
+#[test]
+fn protocol_retention_covers_the_retry_window_and_the_longest_call() {
+    use novarocks_execution_types::{OperationWaitCaps, ProtocolRetention};
+    use std::time::Duration;
+    let window = Duration::from_secs(60);
+    for (create, update) in [(15, 5), (5, 15)] {
+        let caps = OperationWaitCaps::new(Duration::from_secs(create), Duration::from_secs(update))
+            .unwrap();
+        assert_eq!(
+            caps.protocol_retention(window).get(),
+            Duration::from_secs(75)
+        );
+    }
+    // The wire carries whole milliseconds, so a fraction rounds up.
+    let retention = ProtocolRetention::new(Duration::from_micros(1_001)).unwrap();
+    assert_eq!(retention.as_millis(), 2);
+    assert!(ProtocolRetention::new(Duration::ZERO).is_none());
 }

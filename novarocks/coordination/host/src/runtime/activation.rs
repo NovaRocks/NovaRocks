@@ -33,7 +33,7 @@ use crate::{
 };
 use novarocks_attempt::{Core, input::MembershipView};
 use novarocks_coordination_types::MonotonicInstant;
-use novarocks_execution_types::{NodeExecutionRef, OperationWaitCaps};
+use novarocks_execution_types::{NodeExecutionRef, NodeExecutionTiming, OperationWaitCaps};
 use novarocks_logical_execution::input::BackendFact;
 use std::{
     collections::BTreeMap,
@@ -46,7 +46,18 @@ use tokio::sync::{mpsc::UnboundedSender, oneshot};
 pub struct ActivationRequest {
     pub wait_caps: OperationWaitCaps,
     pub max_error_duration: Duration,
+    pub task_info_update_interval: Duration,
     pub statement_deadline: Option<MonotonicInstant>,
+}
+
+impl ActivationRequest {
+    /// The same inputs give the header and every close the same retention.
+    pub fn timing(&self) -> NodeExecutionTiming {
+        NodeExecutionTiming {
+            protocol_retention: self.wait_caps.protocol_retention(self.max_error_duration),
+            task_info_update_interval: self.task_info_update_interval,
+        }
+    }
 }
 
 /// The inbox carries a notification only. A failed writer cannot drop the

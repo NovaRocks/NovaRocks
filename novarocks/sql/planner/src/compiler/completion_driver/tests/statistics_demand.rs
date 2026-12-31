@@ -450,6 +450,38 @@ fn runtime_filter_alone_observes_both_inputs_and_keeps_the_same_placement() {
 }
 
 #[test]
+fn the_build_side_of_a_preserving_join_consumes_both_inputs() {
+    use crate::compiler::JoinDistributionType::{Broadcast, Partitioned};
+    let outer = "select o.order_key, i.order_key from orders o left join items i on i.order_key = o.order_key";
+    let anti = "select order_key from orders o where not exists (select 1 from items i where i.order_key = o.order_key)";
+    let both = &[41, 42][..];
+    // The default side of neither join can filter its probe, so runtime
+    // filters read statistics only when the other side is offered too.
+    for (sql, policy, disabled, wanted) in [
+        (outer, Partitioned, &["RuntimeFilterPushDown"][..], both),
+        (outer, Partitioned, &["ChooseHashJoinBuildSide"], &[]),
+        (outer, Broadcast, &[], &[]),
+        (anti, Partitioned, &["RuntimeFilterPushDown"], both),
+    ] {
+        let seed = || {
+            let mut seed = query(sql);
+            let settings = &mut seed.session.optimizer_settings;
+            settings.disabled_rules.push("JoinCommutativity".to_owned());
+            settings
+                .disabled_rules
+                .extend(disabled.iter().map(|rule| rule.to_string()));
+            settings.join_distribution_type = Some(policy);
+            seed
+        };
+        let (_, actual) = finish(bind_tables(seed()), wanted);
+        if !wanted.is_empty() {
+            let (_, reference) = finish(bind_tables(seed().for_show()), both);
+            assert_eq!(actual, reference, "{sql}");
+        }
+    }
+}
+
+#[test]
 fn two_snapshots_of_the_same_table_keep_distinct_bindings() {
     let sql = "select a.order_key from orders for version as of 7 a join orders for version as of 9 b on a.order_key = b.order_key";
     let step = bind_tables(query(sql));

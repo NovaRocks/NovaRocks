@@ -123,11 +123,6 @@ impl NodeExecutionOnly {
         operators: Vec<novarocks_execution_types::OperatorStats>,
         truncated: bool,
     ) -> Result<(), Status> {
-        if operators.len() > novarocks_execution_types::status::FINAL_TASK_INFO_MAX_OPERATORS {
-            return Err(Status::resource_exhausted(
-                "original final-info payload exceeds its bound",
-            ));
-        }
         let slot = self.tasks.get_mut(&task).ok_or_else(|| {
             Status::failed_precondition("foreign node-execution-only final-info Task")
         })?;
@@ -181,12 +176,11 @@ impl NodeExecutionOnly {
                 "original final-info read already consumed",
             ));
         }
-        let info = novarocks_execution_types::FinalTaskInfo::try_new(
+        let info = novarocks_execution_types::FinalTaskInfo::new(
             key,
             original.operators.clone(),
             original.truncated,
-        )
-        .map_err(|_| Status::failed_precondition("original final-info contract refused"))?;
+        );
         original.requested = true;
         Ok(Response::new(proto::GetFinalTaskInfoResponse {
             result: Some(proto::get_final_task_info_response::Result::Info(

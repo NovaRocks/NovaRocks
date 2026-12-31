@@ -188,6 +188,8 @@ fn task_execution_config_uses_operation_waits_and_independent_role_timeouts() {
     assert_eq!(runtime.shutdown_grace_period_ms, 120_000);
     assert_eq!(runtime.task_client_timeout_ms, 120_000);
     assert_eq!(runtime.task_info_max_age_ms, 300_000);
+    assert_eq!(runtime.task_info_update_interval_ms, 3_000);
+    assert!(runtime.task_cpu_timer_enabled && runtime.task_per_operator_cpu_timer_enabled);
     assert_eq!(
         runtime.task_operation_create_wait_cap_ms,
         MaxWait::DEFAULT_CREATE.as_millis() as u64
@@ -206,7 +208,9 @@ fn task_execution_config_uses_operation_waits_and_independent_role_timeouts() {
 )]
 fn task_execution_config_rejects_zero_values() {
     let cases: [(&str, fn(&mut RuntimeConfig)); 6] = [
-        ("task.info.max-age", |r| r.task_info_max_age_ms = 0),
+        ("task.info-update-interval", |r| {
+            r.task_info_update_interval_ms = 0
+        }),
         ("task.client.timeout", |r| r.task_client_timeout_ms = 0),
         ("query.remote-task.max-error-duration", |r| {
             r.remote_task_max_error_duration_ms = 0
@@ -235,19 +239,14 @@ fn task_execution_config_rejects_zero_values() {
 }
 
 #[test]
-fn task_execution_config_rejects_inverted_bounds() {
-    let mut runtime = RuntimeConfig::default();
-    for age in [
-        runtime.task_client_timeout_ms,
-        runtime.task_client_timeout_ms - 1,
-    ] {
-        runtime.task_info_max_age_ms = age;
-        assert!(
-            validate_task_execution_config(&runtime)
-                .unwrap_err()
-                .to_string()
-                .contains("task.info.max-age")
-        );
+fn task_execution_config_limits_each_wait_on_its_own() {
+    // The details a person reads and the protocol record expire separately.
+    for age in [0, 1, RuntimeConfig::default().task_client_timeout_ms] {
+        let runtime = RuntimeConfig {
+            task_info_max_age_ms: age,
+            ..RuntimeConfig::default()
+        };
+        validate_task_execution_config(&runtime).unwrap();
     }
     let runtime = RuntimeConfig {
         task_operation_create_wait_cap_ms: MaxWait::MAX_REPRESENTABLE.as_millis() as u64 + 1,

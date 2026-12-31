@@ -473,7 +473,6 @@ fn checked_increment(count: &mut usize, max: usize, message: &'static str) -> Sc
 }
 
 fn scan_batch(raw: &[u8], control: bool) -> ScanResult {
-    let mut descriptors = 0;
     let mut operations = 0usize;
     let mut has_header = false;
     let mut response_limit = None;
@@ -488,7 +487,7 @@ fn scan_batch(raw: &[u8], control: bool) -> ScanResult {
             for_fields(header, |field, value| {
                 match (field, value) {
                     (4, Value::Bytes(credential)) => {
-                        scan_credential_domain(credential, &mut descriptors)?
+                        scan_credential_domain(credential, &mut catalog_decode_bytes)?
                     }
                     (9, Value::Bytes(assignment)) => {
                         scan_catalog_assignment(assignment, &mut catalog_decode_bytes)?
@@ -565,7 +564,6 @@ fn scan_update_task(raw: &[u8], count: &mut usize) -> ScanResult {
 fn scan_update_node_execution(raw: &[u8], catalogs: &mut usize) -> ScanResult {
     for_fields(raw, |field, value| {
         if let (2, Value::Bytes(advance)) = (field, value) {
-            let mut descriptors = 0;
             for_fields(advance, |field, value| {
                 if let (2, Value::Bytes(domain)) = (field, value) {
                     for_fields(domain, |field, value| {
@@ -579,7 +577,7 @@ fn scan_update_node_execution(raw: &[u8], catalogs: &mut usize) -> ScanResult {
                                 })?
                             }
                             (3, Value::Bytes(credential)) => {
-                                scan_credential_domain(credential, &mut descriptors)?
+                                scan_credential_domain(credential, catalogs)?
                             }
                             _ => {}
                         }
@@ -634,14 +632,70 @@ fn scan_development_catalog_definition(raw: &[u8], decoded: &mut usize) -> ScanR
     })
 }
 
-fn scan_credential_domain(raw: &[u8], count: &mut usize) -> ScanResult {
+fn scan_credential_domain(raw: &[u8], decoded: &mut usize) -> ScanResult {
+    use novarocks_connector_api::connector::CredentialLeaseDescriptor;
+    use novarocks_proto::novarocks as wire;
     for_fields(raw, |field, value| {
-        if field == 3 && matches!(value, Value::Bytes(_)) {
-            checked_increment(
-                count,
-                crate::domain::MAX_CREDENTIAL_DESCRIPTORS,
-                "query credential domain exceeds 64 descriptors",
+        if let (3, Value::Bytes(descriptor)) = (field, value) {
+            charge_catalog_decode(
+                decoded,
+                2 * descriptor.len(),
+                2 * (size_of::<wire::CredentialLeaseDescriptor>()
+                    + size_of::<CredentialLeaseDescriptor>()),
             )?;
+            for_fields(descriptor, |field, value| {
+                match (field, value) {
+                    (10, Value::Bytes(_)) => charge_catalog_decode(
+                        decoded,
+                        0,
+                        2 * (size_of::<wire::CredentialScope>()
+                            + size_of::<novarocks_connector_types::StorageCredentialScope>()),
+                    )?,
+                    (9, Value::Bytes(path)) => scan_credential_path(path, decoded)?,
+                    _ => {}
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    })
+}
+
+fn scan_credential_path(path: &[u8], decoded: &mut usize) -> ScanResult {
+    use novarocks_proto::novarocks as wire;
+    for_fields(path, |kind, value| {
+        if let (2 | 3, Value::Bytes(body)) = (kind, value) {
+            for_fields(body, |field, value| {
+                if let Value::Bytes(bytes) = value {
+                    if (kind, field) == (2, 1) {
+                        charge_catalog_decode(decoded, 0, 4 * size_of::<String>())?;
+                    } else if (kind, field) == (2, 4) || (kind, field) == (3, 1) {
+                        for_fields(bytes, |field, value| {
+                            match (field, value) {
+                                (2, Value::Bytes(_)) => charge_catalog_decode(
+                                    decoded,
+                                    0,
+                                    4 * size_of::<wire::CredentialRoutingHeader>(),
+                                )?,
+                                (4, Value::Bytes(user)) => scan_repeated_strings(user, 2, decoded)?,
+                                _ => {}
+                            }
+                            Ok(())
+                        })?;
+                    } else if (kind, field) == (3, 2) {
+                        scan_repeated_strings(bytes, 1, decoded)?;
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    })
+}
+fn scan_repeated_strings(raw: &[u8], tag: u32, decoded: &mut usize) -> ScanResult {
+    for_fields(raw, |field, value| {
+        if field == tag && matches!(value, Value::Bytes(_)) {
+            charge_catalog_decode(decoded, 0, 4 * size_of::<String>())?;
         }
         Ok(())
     })

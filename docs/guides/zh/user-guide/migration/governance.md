@@ -68,7 +68,7 @@ under the License.
 
 | 原来依赖的能力 | 能保留什么 | 缺少什么 |
 |---|---|---|
-| [Web UI](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/admin/web-interface.md)、查询历史与审计 | 安装原版[网页界面](../administration/web-ui.md)查看集群与查询，长期记录使用[系统表](../sql-statements/system-tables.md)、[查询详情和保留条件](../administration/queries.md#查询详情与历史)、[指标](../administration/observations.md)和角色日志 | 网页暂无阶段图和节点诊断，见[差异](../administration/web-ui.md#与-trino-484-的差异)。FE 内存历史会裁剪，重启后不能据此还原完整审计链 |
+| [Web UI](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/admin/web-interface.md)、查询历史与审计 | 安装原版[网页界面](../administration/web-ui.md)查看集群与查询，长期记录使用[系统表](../sql-statements/system-tables.md)、[查询详情和保留条件](../administration/queries.md#查询详情与历史)、[指标](../administration/observations.md)和角色日志 | 网页可以查看执行计划、阶段性能和 Task 明细，个别图形有限制，见[差异](../administration/web-ui.md#与-trino-484-的差异)。FE 内存历史会裁剪，重启后不能据此还原完整审计链 |
 | [HTTP event listener](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/admin/event-listeners-http.md) | FE 检查 `event-listener.config-files` 选中的文件。可读的事件插件文件显示 `active-no-effect` | 不向 `http-event-listener.connect-ingest-uri` 投递查询事件。需要接收方留存时，必须实际核对外部记录和缺失处理 |
 | [容错执行](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/admin/fault-tolerant-execution.md)，`retry-policy=QUERY` 或 `TASK` | 有效的同页重取和协议重放保留原查询身份。等节点恢复后可以重新提交只读请求，可能读到新快照 | 不支持这些重试策略。参与计算的 worker 退出导致失败时，[原请求不会自动重算](../administration/queries.md#单次执行与重提)。先核对[写入是否已提交](../connectors/iceberg/lake-publication.md#不确定提交)，禁止靠重试猜结果 |
 | [溢写](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/admin/spill.md) | 用实际峰值和失败场景核对内存预算和并发 | 部署键 `spill-enabled` 和会话属性 `spill_enabled` 都不支持。不能把本地缓存、磁盘空间或结果分页视为可用的算子溢写 |

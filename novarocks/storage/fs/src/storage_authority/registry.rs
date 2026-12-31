@@ -17,15 +17,9 @@
 
 //! The process-lived home for storage authorities.
 //!
-//! CAD-1 D10: an authority must outlive the query that first needed it. Every
-//! credential structure this replaces was per-attempt — the lease id itself is
-//! minted from the query execution id — so a second query over the same table
-//! paid for a fresh acquisition and a fresh object-store client. With the
-//! executor obtaining its own material that cost would be multiplied by the
-//! number of executor nodes, and none of those calls ride anything: an executor
-//! reads no metadata, so a credential call it makes is pure overhead.
-//!
-//! Nothing in this registry is keyed by a query. That is the whole contract.
+//! Share clients and acquisitions for an identical authority. Different
+//! observations of a table can produce independent grants over the same
+//! path. A nonrenewable grant also holds its authority until retirement.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -83,8 +77,7 @@ impl StorageAuthorityRegistryOptions {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct StorageAuthorityRegistryMetrics {
-    /// A query found an authority a previous query had already built. Each hit
-    /// is one acquisition and one operator construction that did not happen.
+    /// A lookup reused the current resident authority for this identity.
     pub hits: u64,
     pub misses: u64,
     pub capacity_evictions: u64,
@@ -193,13 +186,36 @@ impl StorageAuthorityRegistry {
         Ok(())
     }
 
+    /// Capacity eviction may end cache residence, but cannot make a
+    /// non-renewable worker grant eligible for a second acquisition.
+    pub fn authority_for_grant<F>(
+        &self,
+        scope: Option<&novarocks_connector_api::connector::ConnectorRequestScope>,
+        id: &StorageAuthorityId,
+        now: Instant,
+        initialize: F,
+    ) -> Arc<StorageAuthority>
+    where
+        F: FnOnce() -> (Arc<dyn AuthorityMaterialSource>, Option<AuthorityMaterial>),
+    {
+        let Some(scope) = scope else {
+            return self.authority(id, now, initialize);
+        };
+        let retained = scope.extension_or_insert_with(
+            Mutex::<HashMap<StorageAuthorityId, Arc<StorageAuthority>>>::default,
+        );
+        let mut entries = retained.lock().unwrap_or_else(|error| error.into_inner());
+        Arc::clone(
+            entries
+                .entry(id.clone())
+                .or_insert_with(|| self.authority(id, now, initialize)),
+        )
+    }
+
     /// The authority for this identity, built once and reused afterwards.
     ///
     /// `initialize` runs only on a miss. Its seed is installed before the
-    /// authority becomes visible in the registry. A hit returns the authority a
-    /// previous query already built, with whatever material it currently
-    /// holds — which is exactly the cross-query reuse CAD-1 D10 requires and
-    /// acceptance 16 measures.
+    /// authority becomes visible. A hit preserves the current material.
     pub fn authority<F>(
         &self,
         id: &StorageAuthorityId,

@@ -504,7 +504,7 @@ fn shared_apply_and_its_join_are_both_required_before_releasing_the_host() {
     let [Effect::ApplyNodeExecutionDomain { request, .. }] = first.as_slice() else {
         panic!()
     };
-    m.command(Command::Release);
+    m.command(release());
     let result = m.send(Input::SharedUpdateApplied {
         operation: *request,
         result: Ok(()),

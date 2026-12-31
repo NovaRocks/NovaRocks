@@ -27,6 +27,7 @@ use super::{
     message::{NodeMessage, NodeRequest, Reply, RequestKind},
     preparation::Queue,
     supervision::{Guard, Recovery},
+    task_info::TaskInfoIndex,
     writer::{Board, NodeTask, Route, Services},
 };
 use crate::{WorkerDrainState, WorkerMonotonicClock};
@@ -67,6 +68,7 @@ pub(crate) struct Front {
     pub requests: std::sync::atomic::AtomicU64,
     /// Root responses still being written, also after their node was removed.
     pub root_deliveries: crate::RootDeliveries,
+    pub task_info: Arc<TaskInfoIndex>,
     pub inventory: watch::Receiver<novarocks_worker_decisions::control::ControlRetentionInventory>,
     pub wake: Arc<Notify>,
 }
@@ -124,10 +126,15 @@ impl<D: crate::NodeDataControl> Worker<D> {
         let activity = self.services.execution.ports.local_activity();
         loop {
             let now = self.front.clock.now();
+            let expired = self.front.task_info.take_expired(now);
+            if !expired.is_empty() {
+                self.dispose(expired);
+            }
             let due = activity
                 .advance(now)
                 .into_iter()
                 .chain(self.core.next_due())
+                .chain(self.front.task_info.next_due())
                 .min();
             let timer = async move {
                 match due {
@@ -170,8 +177,10 @@ impl<D: crate::NodeDataControl> Worker<D> {
                     RequestKind::Create { request, .. } => {
                         Request::Create(request.descriptor().identity())
                     }
-                    RequestKind::Release => Request::Release,
-                    RequestKind::Abort(abort) => Request::Abort(abort.cause()),
+                    RequestKind::Release(_) => Request::Release,
+                    RequestKind::Abort(abort) => {
+                        Request::Abort(abort.cause(), abort.protocol_retention())
+                    }
                     _ => unreachable!("only establish, create and close reach the Worker"),
                 };
                 self.decide(

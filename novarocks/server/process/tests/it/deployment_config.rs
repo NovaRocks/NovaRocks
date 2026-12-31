@@ -1505,7 +1505,7 @@ fn retired_participation_settings_are_unknown_on_start_and_preview() {
 }
 
 #[test]
-fn role_deadlines_are_effective_and_the_deployment_covers_replay() {
+fn role_deadlines_are_effective_and_independent() {
     let fe = Directory::role("fe");
     let be = Directory::role("be");
     for preview in [false, true] {
@@ -1521,7 +1521,7 @@ fn role_deadlines_are_effective_and_the_deployment_covers_replay() {
             be.config(
                 "be",
                 if custom {
-                    "task.client.timeout=8s\ntask.info.max-age=20s\n"
+                    "task.client.timeout=8s\ntask.info.max-age=0.4ms\n"
                 } else {
                     ""
                 },
@@ -1546,12 +1546,12 @@ fn role_deadlines_are_effective_and_the_deployment_covers_replay() {
             assert_eq!(
                 (e, r, a, h),
                 if custom {
-                    (4000, 2000, 8000, 20000)
+                    (4000, 2000, 8000, 0)
                 } else {
                     (60000, 15000, 120000, 300000)
                 }
             );
-            assert!(e.checked_add(r).unwrap() < a && a < h);
+            assert!(e.checked_add(r).unwrap() < a);
             if !custom {
                 use novarocks_rpc_codec::rpc::{
                     SUBSCRIPTION_KEEPALIVE_INTERVAL, SUBSCRIPTION_KEEPALIVE_TIMEOUT,
@@ -1565,36 +1565,79 @@ fn role_deadlines_are_effective_and_the_deployment_covers_replay() {
 
 #[test]
 fn role_deadlines_reject_invalid_local_values_without_assuming_a_peer() {
-    for (role, key) in [
-        ("fe", "query.remote-task.max-error-duration"),
-        ("be", "task.client.timeout"),
-        ("be", "task.info.max-age"),
+    for (role, key, refused, accepted) in [
+        (
+            "fe",
+            "query.remote-task.max-error-duration",
+            &["0ms", "999us", "-1s", "unknown"][..],
+            &["1ms"][..],
+        ),
+        (
+            "fe",
+            "task.info-update-interval",
+            &["0s", "0.9999ms", "10.0001s", "-1s", "unknown"],
+            &["1ms", "10s", "10000000us"],
+        ),
+        (
+            "be",
+            "task.client.timeout",
+            &["0ms", "4.9999s", "-1s", "unknown"],
+            &["5s", "5000ms"],
+        ),
+        (
+            "be",
+            "task.info.max-age",
+            &["-1s", "unknown"],
+            &["0s", "0.4ms", "30s"],
+        ),
     ] {
         let fixture = Directory::role(role);
-        for value in ["0ms", "999us", "-1s", "unknown"] {
+        for value in accepted {
+            fixture.config(role, &format!("{key}={value}\n"));
+            for preview in [false, true] {
+                assert!(fixture.prepare_launch(preview).is_ok(), "{key}={value}");
+            }
+        }
+        for value in refused {
             fixture.config(role, &format!("{key}={value}\n"));
             fixture.refuses(role, DiagnosticKind::InvalidValue, Some(key));
             assert!(fixture.prepare_launch(true).is_err());
         }
     }
+}
+
+#[test]
+fn task_cpu_timers_are_worker_switches_that_default_to_on() {
+    const KEYS: [&str; 2] = [
+        "task.cpu-timer-enabled",
+        "task.per-operator-cpu-timer-enabled",
+    ];
     let be = Directory::role("be");
+    let timers = |directory: &Directory, preview| {
+        let ResolvedServerLaunch::Be(role) = directory.prepare_launch(preview).unwrap() else {
+            panic!("expected BE")
+        };
+        let runtime = &role.config.runtime;
+        (
+            runtime.task_cpu_timer_enabled,
+            runtime.task_per_operator_cpu_timer_enabled,
+        )
+    };
     for preview in [false, true] {
-        for age in [1, 2] {
+        be.config("be", "");
+        assert_eq!(timers(&be, preview), (true, true));
+        for expected in [(true, true), (true, false), (false, true), (false, false)] {
+            let (task, operators) = expected;
             be.config(
                 "be",
-                &format!("task.client.timeout=2s\ntask.info.max-age={age}s\n"),
+                &format!("{}={task}\n{}={operators}\n", KEYS[0], KEYS[1]),
             );
-            let error = be
-                .prepare_launch(preview)
-                .err()
-                .expect("invalid local ordering");
-            assert!(
-                format!("{error:#}").contains("task.info.max-age"),
-                "{error:#}"
-            );
+            assert_eq!(timers(&be, preview), expected);
         }
-        be.config("be", "task.client.timeout=2s\ntask.info.max-age=3s\n");
-        assert!(be.prepare_launch(preview).is_ok());
+    }
+    for key in KEYS {
+        be.config("be", &format!("{key}=on\n"));
+        be.refuses("be", DiagnosticKind::InvalidValue, Some(key));
     }
 }
 

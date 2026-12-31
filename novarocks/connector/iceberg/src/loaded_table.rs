@@ -20,15 +20,14 @@
 use std::collections::HashMap;
 use std::fmt::{Debug, Formatter};
 use std::sync::{Arc, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use novarocks_catalog_types::naming::normalize_identifier;
 use novarocks_connector_api::connector::{
-    ConnectorVendedS3CredentialLeaseRefresher, VendedS3CredentialLeaseContribution,
-    VendedS3CredentialLeaseEntry, VendedS3CredentialLeaseRefresh,
-    VendedS3CredentialRefreshCallPolicy, VendedS3CredentialRefreshSend,
+    ConnectorVendedS3CredentialLeaseRefresher, VendedS3CredentialLeaseEntry,
+    VendedS3CredentialLeaseRefresh, VendedS3CredentialRefreshCallPolicy,
+    VendedS3CredentialRefreshSend,
 };
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, StorageCredentialScopePrefix};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, StorageCredentialScope};
 use novarocks_fs::{ObjectStoreSecretMaterial, SecretValue};
 
 const S3_ACCESS_KEY_ID: &str = "s3.access-key-id";
@@ -145,21 +144,18 @@ impl Debug for IcebergLoadedTable {
 }
 
 impl IcebergLoadedTableMaterialization {
-    fn metadata(&self) -> &crate::iceberg::spec::TableMetadata {
+    pub(crate) fn metadata(&self) -> &crate::iceberg::spec::TableMetadata {
         match self {
             Self::Materialized(table) => table.metadata(),
             Self::DeferredRest(table) => table.metadata(),
         }
     }
 
-    pub(crate) fn credential_table_identity(
-        &self,
-    ) -> Result<novarocks_connector_api::connector::CredentialTableIdentity, ConnectorError> {
-        let identifier = match self {
+    pub(crate) fn identifier(&self) -> &crate::iceberg::TableIdent {
+        match self {
             Self::Materialized(table) => table.identifier(),
             Self::DeferredRest(table) => table.identifier(),
-        };
-        crate::rest_protocol::routing::credential_table_identity(identifier, self.metadata().uuid())
+        }
     }
 
     /// Bind a table's immutable response metadata to the exact request-local
@@ -200,194 +196,204 @@ impl IcebergLoadedTableMaterialization {
 /// No raw REST map, `Clone`, `Serialize`, or `Debug` implementation is
 /// available here.
 pub(crate) struct IcebergVendedCredentialLeaseSeed {
-    credentials: Vec<IcebergVendedS3Credential>,
-    refresh_endpoint: Option<Arc<str>>,
+    pub(crate) credentials: Vec<IcebergVendedS3Credential>,
 }
 
-/// Non-secret, immutable scope that an Iceberg REST refresh must preserve.
-/// It is intentionally private to the connector and contains no credential
-/// material, table metadata, or catalog identity.
+use novarocks_connector_api::connector::{CredentialSetBinding, CredentialSource};
+use novarocks_connector_types::CredentialSetId;
+
+// Design: ADR-0471 (docs/adr/ADR-0471-bind-iceberg-storage-credentials-to-the-table-access.md)
+/// The immutable part of an observation. Secrets remain in the local
+/// refresher and never enter the frozen table or execution descriptor.
+#[derive(Clone)]
+pub(crate) struct IcebergVendedSet {
+    pub(crate) id: CredentialSetId,
+    pub(crate) routes: Vec<IcebergVendedS3RenewalCapability>,
+}
+
 #[derive(Clone)]
 pub(crate) struct IcebergVendedS3RefreshScope {
-    prefixes: Vec<StorageCredentialScopePrefix>,
+    prefix: StorageCredentialScope,
     endpoint: Arc<str>,
 }
 
-/// Non-secret scope retained when the declared REST generation has no
-/// independent credentials endpoint and must renew through `load_table`.
-///
-/// The exact table identity is kept by the refresher itself. This value only
-/// proves that a later response did not expand or retarget storage authority.
 #[derive(Clone)]
 pub(crate) struct IcebergVendedS3LoadTableScope {
-    prefixes: Vec<StorageCredentialScopePrefix>,
+    prefix: StorageCredentialScope,
 }
 
-/// Closed renewal paths supported by one parsed REST delegation response.
-/// Callers select exactly one path and never probe another after failure.
 #[derive(Clone)]
 pub(crate) enum IcebergVendedS3RenewalCapability {
     CredentialsEndpoint(IcebergVendedS3RefreshScope),
     LoadTableDelegation(IcebergVendedS3LoadTableScope),
 }
 
-impl IcebergVendedCredentialLeaseSeed {
-    /// Transfer this response-local seed directly into the connector-neutral
-    /// query-attempt collection contribution. The move prevents its secret
-    /// material from reaching table, FileIO, cache, or plan state.
-    pub(crate) fn into_vended_s3_credential_lease_contribution(
-        self,
-    ) -> Result<VendedS3CredentialLeaseContribution, ConnectorError> {
-        let entries = self
-            .credentials
-            .into_iter()
-            .map(|credential| {
-                let ObjectStoreSecretMaterial {
-                    access_key_id,
-                    access_key_secret,
-                    session_token,
-                } = credential.material;
-                let session_token = session_token
-                    .ok_or_else(|| invalid("vended S3 credential is missing a session token"))?;
-                VendedS3CredentialLeaseEntry::try_new(
-                    credential.prefix,
-                    credential.not_after_unix_ms,
-                    access_key_id,
-                    access_key_secret,
-                    session_token,
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        // The announced path is routed through the generation's session
-        // binding by the caller that forms the lease (L15); the bare endpoint
-        // is not a path an execution node may use on its own.
-        VendedS3CredentialLeaseContribution::try_new(entries, None)
-    }
-
-    /// Preserve exactly the connector-neutral facts against which a later
-    /// credentials response is checked. A refresh cannot add, remove, or
-    /// retarget prefix authority within an admitted query attempt.
-    pub(crate) fn refresh_scope(&self) -> Option<IcebergVendedS3RefreshScope> {
-        self.refresh_endpoint
-            .as_ref()
-            .map(|endpoint| IcebergVendedS3RefreshScope {
-                prefixes: self
-                    .credentials
-                    .iter()
-                    .map(|entry| entry.prefix.clone())
-                    .collect(),
-                endpoint: Arc::clone(endpoint),
-            })
-    }
-
-    pub(crate) fn load_table_refresh_scope(&self) -> IcebergVendedS3LoadTableScope {
-        IcebergVendedS3LoadTableScope {
-            prefixes: self
-                .credentials
-                .iter()
-                .map(|entry| entry.prefix.clone())
-                .collect(),
+impl IcebergVendedS3RenewalCapability {
+    fn prefix(&self) -> &StorageCredentialScope {
+        match self {
+            Self::CredentialsEndpoint(scope) => &scope.prefix,
+            Self::LoadTableDelegation(scope) => &scope.prefix,
         }
     }
 
-    pub(crate) fn renewal_capability(&self) -> IcebergVendedS3RenewalCapability {
-        match self.refresh_scope() {
-            Some(scope) => IcebergVendedS3RenewalCapability::CredentialsEndpoint(scope),
+    fn endpoint(&self) -> Option<&Arc<str>> {
+        match self {
+            Self::CredentialsEndpoint(scope) => Some(&scope.endpoint),
+            Self::LoadTableDelegation(_) => None,
+        }
+    }
+}
+
+impl IcebergVendedS3Credential {
+    pub(crate) fn route(&self) -> IcebergVendedS3RenewalCapability {
+        match &self.refresh_endpoint {
+            Some(endpoint) => {
+                IcebergVendedS3RenewalCapability::CredentialsEndpoint(IcebergVendedS3RefreshScope {
+                    prefix: self.prefix.clone(),
+                    endpoint: endpoint.clone(),
+                })
+            }
             None => IcebergVendedS3RenewalCapability::LoadTableDelegation(
-                self.load_table_refresh_scope(),
+                IcebergVendedS3LoadTableScope {
+                    prefix: self.prefix.clone(),
+                },
             ),
         }
     }
 
-    /// A staged target has no stable table endpoint until publication. It can
-    /// therefore continue only when this response declares an independent
-    /// credentials endpoint.
-    pub(crate) fn staged_refresh_scope(
-        &self,
-    ) -> Result<IcebergVendedS3RefreshScope, ConnectorError> {
-        match self.renewal_capability() {
-            IcebergVendedS3RenewalCapability::CredentialsEndpoint(scope) => Ok(scope),
-            IcebergVendedS3RenewalCapability::LoadTableDelegation(_) => Err(invalid(
-                "REST staged create vended credentials have no independent renewal endpoint",
-            )),
+    pub(crate) fn binding(&self, set_id: CredentialSetId, ordinal: u64) -> CredentialSetBinding {
+        let source = match self
+            .endpoint_auth
+            .as_ref()
+            .filter(|_| self.refresh_endpoint.is_some())
+            .map(|auth| auth.source)
+        {
+            Some(EndpointAuthSource::Prefix) => CredentialSource::Prefix,
+            Some(EndpointAuthSource::Table) => CredentialSource::Table,
+            _ => CredentialSource::RoleLocal,
+        };
+        CredentialSetBinding {
+            set_id,
+            ordinal,
+            refresh_enabled: self.refresh_enabled,
+            source,
         }
     }
 
-    /// Prove that this response authorizes the immutable table facts an
-    /// attempt is about to use. The catalog may have returned a newer metadata
-    /// location; callers pass the already-bound table when reacquiring an
-    /// attempt so the check remains against the original resources.
-    pub(crate) fn validate_table_access(
-        &self,
-        table: &crate::iceberg::table::Table,
-    ) -> Result<(), ConnectorError> {
-        self.select_for_location(table.metadata().location())?;
-        if let Some(metadata_location) = table.metadata_location() {
-            self.select_for_location(metadata_location)?;
+    pub(crate) fn into_entry(self) -> Result<VendedS3CredentialLeaseEntry, ConnectorError> {
+        let ObjectStoreSecretMaterial {
+            access_key_id,
+            access_key_secret,
+            session_token,
+        } = self.material;
+        VendedS3CredentialLeaseEntry::try_new(
+            self.prefix,
+            self.not_after_unix_ms,
+            access_key_id,
+            access_key_secret,
+            session_token
+                .ok_or_else(|| invalid("vended S3 credential is missing a session token"))?,
+        )
+    }
+}
+
+impl IcebergVendedCredentialLeaseSeed {
+    pub(crate) fn freeze(&self, id: CredentialSetId) -> IcebergVendedSet {
+        IcebergVendedSet {
+            id,
+            routes: self
+                .credentials
+                .iter()
+                .map(IcebergVendedS3Credential::route)
+                .collect(),
+        }
+    }
+
+    /// Another attempt can receive different coverage. An omitted endpoint
+    /// retains the original route for the same scope, or a common endpoint
+    /// when the original observation had only one acquisition path.
+    pub(crate) fn reacquire(&mut self, original: &IcebergVendedSet) -> Result<(), ConnectorError> {
+        for item in &mut self.credentials {
+            let prior = original
+                .routes
+                .iter()
+                .find(|route| route.prefix() == &item.prefix)
+                .or_else(|| {
+                    original.routes.first().filter(|first| {
+                        original
+                            .routes
+                            .iter()
+                            .all(|route| route.endpoint() == first.endpoint())
+                    })
+                });
+            if let Some(route) = prior {
+                if item.refresh_endpoint.is_some()
+                    && item.refresh_endpoint.as_ref() != route.endpoint()
+                {
+                    return Err(invalid(
+                        "vended REST acquisition changed its renewal endpoint",
+                    ));
+                }
+                item.refresh_endpoint = route.endpoint().cloned();
+            }
         }
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn not_after_unix_ms(&self) -> u64 {
-        self.credentials
-            .iter()
-            .map(|credential| credential.not_after_unix_ms)
-            .min()
-            .expect("vended credential seed is non-empty")
+    pub(crate) fn refresh(
+        self,
+        prefix: &StorageCredentialScope,
+        endpoint: Option<&str>,
+    ) -> Result<VendedS3CredentialLeaseRefresh, ConnectorError> {
+        let mut item = self
+            .credentials
+            .into_iter()
+            .find(|item| {
+                &item.prefix == prefix
+                    || (endpoint.is_some()
+                        && matches!(prefix, StorageCredentialScope::Root)
+                        && item.prefix.prefix() == Some("s3://"))
+            })
+            .ok_or_else(|| invalid("vended REST credential refresh omitted the requested scope"))?;
+        if item.refresh_endpoint.is_some() && item.refresh_endpoint.as_deref() != endpoint {
+            return Err(invalid(
+                "vended REST credential refresh changed acquisition path",
+            ));
+        }
+        item.prefix = prefix.clone();
+        VendedS3CredentialLeaseRefresh::try_new(vec![item.into_entry()?])
     }
 
     #[cfg(test)]
-    pub(crate) fn refresh_capable(&self) -> bool {
-        self.refresh_endpoint.is_some()
+    fn load_table_refresh_scope(&self) -> IcebergVendedS3LoadTableScope {
+        let IcebergVendedS3RenewalCapability::LoadTableDelegation(scope) =
+            self.credentials[0].route()
+        else {
+            panic!("expected table delegation")
+        };
+        scope
     }
 
-    pub(crate) fn refresh_endpoint(&self) -> Option<&str> {
-        self.refresh_endpoint.as_deref()
-    }
-
-    /// Scope equality deliberately excludes material and expiration so a
-    /// refresh can replace values without changing the query's access domain.
     #[cfg(test)]
-    pub(crate) fn has_same_scope(&self, other: &Self) -> bool {
-        self.refresh_endpoint == other.refresh_endpoint
-            && self.credentials.len() == other.credentials.len()
-            && self
-                .credentials
-                .iter()
-                .zip(&other.credentials)
-                .all(|(left, right)| left.prefix == right.prefix)
+    fn refresh_scope(&self) -> Option<IcebergVendedS3RefreshScope> {
+        match self.credentials.first()?.route() {
+            IcebergVendedS3RenewalCapability::CredentialsEndpoint(scope) => Some(scope),
+            _ => None,
+        }
     }
 
-    /// Select exactly one matching credential by longest canonical prefix.
-    /// A same-length tie is rejected even if a future prefix normalizer makes
-    /// it possible; choosing a response-order winner would expand authority.
     pub(crate) fn select_for_location(
         &self,
         location: &str,
     ) -> Result<&IcebergVendedS3Credential, ConnectorError> {
-        let location = canonical_s3_location(location)?;
-        let mut selected = None::<&IcebergVendedS3Credential>;
-        for credential in &self.credentials {
-            if !prefix_matches(credential.prefix.as_str(), &location) {
-                continue;
-            }
-            match selected {
-                None => selected = Some(credential),
-                Some(current)
-                    if credential.prefix.as_str().len() > current.prefix.as_str().len() =>
-                {
-                    selected = Some(credential)
-                }
-                Some(current)
-                    if credential.prefix.as_str().len() == current.prefix.as_str().len() =>
-                {
-                    return Err(invalid("ambiguous vended S3 credential prefix match"));
-                }
-                Some(_) => {}
-            }
-        }
-        selected.ok_or_else(|| invalid("vended S3 credential has no matching prefix"))
+        novarocks_connector_types::select_s3_scope(
+            location,
+            self.credentials
+                .iter()
+                .enumerate()
+                .map(|(i, item)| (&item.prefix, i as u64, item)),
+        )
+        .ok_or_else(|| invalid("vended S3 credential has no matching prefix"))
     }
 }
 
@@ -395,84 +401,27 @@ impl IcebergVendedS3RefreshScope {
     pub(crate) fn endpoint(&self) -> &str {
         &self.endpoint
     }
-
-    pub(crate) fn matches_seed(&self, seed: &IcebergVendedCredentialLeaseSeed) -> bool {
-        // The credentials endpoint is capability carried by the initial table
-        // response.  A standard refresh response need only rotate the
-        // credentials themselves (Trino's connector retains the endpoint from
-        // its original FileIO properties), so an omitted endpoint preserves
-        // the already-admitted authority.  An explicitly different endpoint
-        // remains a scope change and is rejected.
-        seed.refresh_endpoint
-            .as_deref()
-            .is_none_or(|endpoint| endpoint == self.endpoint())
-            && seed.credentials.len() == self.prefixes.len()
-            && seed
-                .credentials
-                .iter()
-                .zip(&self.prefixes)
-                .all(|(credential, prefix)| credential.prefix == *prefix)
-    }
-
-    /// Bind a newly acquired attempt to the declared credentials endpoint.
-    ///
-    /// A new attempt proves coverage of its frozen resources independently;
-    /// it does not inherit the preceding attempt's prefix set. The endpoint
-    /// remains the declared acquisition path, while the fresh response becomes
-    /// the scope that later renewals for this attempt must preserve.
-    pub(crate) fn reacquired_for_seed(
-        &self,
-        seed: &IcebergVendedCredentialLeaseSeed,
-    ) -> Result<Self, ConnectorError> {
-        if seed
-            .refresh_endpoint
-            .as_deref()
-            .is_some_and(|endpoint| endpoint != self.endpoint())
-        {
-            return Err(invalid(
-                "vended REST credential reacquisition changed the credentials endpoint",
-            ));
-        }
-        Ok(Self {
-            prefixes: seed
-                .credentials
-                .iter()
-                .map(|entry| entry.prefix.clone())
-                .collect(),
-            endpoint: Arc::clone(&self.endpoint),
-        })
-    }
 }
 
-impl IcebergVendedS3LoadTableScope {
-    fn matches_seed(&self, seed: &IcebergVendedCredentialLeaseSeed) -> bool {
-        seed.refresh_endpoint.is_none()
-            && seed.credentials.len() == self.prefixes.len()
-            && seed
-                .credentials
-                .iter()
-                .zip(&self.prefixes)
-                .all(|(credential, prefix)| credential.prefix == *prefix)
-    }
-}
-
-/// FE-local source for refreshing one already-admitted REST vended scope.
-/// It retains the generation's REST endpoints, which share the session that
-/// observed the initial response, and the explicit runtime; no Backend, table
-/// cache, or RPC message can recover either capability.
 pub(crate) struct IcebergRestVendedS3LeaseRefresher {
+    auth: Option<EndpointAuth>,
     endpoints: Arc<crate::rest_protocol::endpoints::RestEndpoints>,
     runtime: crate::resources::IcebergCatalogRuntime,
     scope: IcebergVendedS3RefreshScope,
 }
 
 impl IcebergRestVendedS3LeaseRefresher {
+    pub(crate) fn with_auth(mut self, auth: Option<EndpointAuth>) -> Self {
+        self.auth = auth;
+        self
+    }
     pub(crate) fn new(
         endpoints: Arc<crate::rest_protocol::endpoints::RestEndpoints>,
         runtime: crate::resources::IcebergCatalogRuntime,
         scope: IcebergVendedS3RefreshScope,
     ) -> Self {
         Self {
+            auth: None,
             endpoints,
             runtime,
             scope,
@@ -485,6 +434,7 @@ impl ConnectorVendedS3CredentialLeaseRefresher for IcebergRestVendedS3LeaseRefre
         &self,
         policy: VendedS3CredentialRefreshCallPolicy,
     ) -> Result<VendedS3CredentialLeaseRefresh, ConnectorError> {
+        let auth = self.auth.clone();
         let endpoints = Arc::clone(&self.endpoints);
         let endpoint = Arc::clone(&self.scope.endpoint);
         let delegation = run_vended_renewal_with_policy(
@@ -494,7 +444,13 @@ impl ConnectorVendedS3CredentialLeaseRefresher for IcebergRestVendedS3LeaseRefre
             move || {
                 let endpoints = Arc::clone(&endpoints);
                 let endpoint = Arc::clone(&endpoint);
-                async move { endpoints.load_credentials(endpoint.as_ref()).await }
+                let context = crate::rest_protocol::http::RequestContext::for_read()
+                    .for_credentials(auth.clone());
+                async move {
+                    endpoints
+                        .load_credentials_in(endpoint.as_ref(), &context)
+                        .await
+                }
             },
         )?;
         self.project_refresh(delegation)
@@ -509,7 +465,8 @@ impl ConnectorVendedS3CredentialLeaseRefresher for IcebergRestVendedS3LeaseRefre
         Box::pin(async move {
             let endpoints = Arc::clone(&self.endpoints);
             let endpoint = Arc::clone(&self.scope.endpoint);
-            let context = crate::rest_protocol::http::RequestContext::from_connector(&request);
+            let context = crate::rest_protocol::http::RequestContext::from_connector(&request)
+                .for_credentials(self.auth.clone());
             let delegation = run_vended_renewal_with_policy_async(
                 policy,
                 "Iceberg REST credential refresh",
@@ -537,6 +494,7 @@ impl ConnectorVendedS3CredentialLeaseRefresher for IcebergRestVendedS3LeaseRefre
 /// the UUID serves solely to verify the exact object identity. No metadata
 /// location or snapshot ever replaces the logical execution's frozen binding.
 pub(crate) struct IcebergRestLoadTableVendedS3LeaseRefresher {
+    user: Option<novarocks_connector_api::connector::CredentialUserContext>,
     endpoints: Arc<crate::rest_protocol::endpoints::RestEndpoints>,
     runtime: crate::resources::IcebergCatalogRuntime,
     table: crate::iceberg::TableIdent,
@@ -545,6 +503,13 @@ pub(crate) struct IcebergRestLoadTableVendedS3LeaseRefresher {
 }
 
 impl IcebergRestLoadTableVendedS3LeaseRefresher {
+    pub(crate) fn with_user(
+        mut self,
+        user: Option<novarocks_connector_api::connector::CredentialUserContext>,
+    ) -> Self {
+        self.user = user;
+        self
+    }
     pub(crate) fn new(
         endpoints: Arc<crate::rest_protocol::endpoints::RestEndpoints>,
         runtime: crate::resources::IcebergCatalogRuntime,
@@ -553,6 +518,7 @@ impl IcebergRestLoadTableVendedS3LeaseRefresher {
         scope: IcebergVendedS3LoadTableScope,
     ) -> Self {
         Self {
+            user: None,
             endpoints,
             runtime,
             table,
@@ -567,6 +533,7 @@ impl ConnectorVendedS3CredentialLeaseRefresher for IcebergRestLoadTableVendedS3L
         &self,
         policy: VendedS3CredentialRefreshCallPolicy,
     ) -> Result<VendedS3CredentialLeaseRefresh, ConnectorError> {
+        let user = self.user.clone();
         let endpoints = Arc::clone(&self.endpoints);
         let table = self.table.clone();
         let (observed_uuid, delegation) = run_vended_renewal_with_policy(
@@ -576,7 +543,9 @@ impl ConnectorVendedS3CredentialLeaseRefresher for IcebergRestLoadTableVendedS3L
             move || {
                 let endpoints = Arc::clone(&endpoints);
                 let table = table.clone();
-                async move { endpoints.load_table_credentials(&table).await }
+                let context = crate::rest_protocol::http::RequestContext::for_read()
+                    .for_table_credentials(user.clone());
+                async move { endpoints.load_table_credentials_in(&table, &context).await }
             },
         )?;
         self.project_refresh((observed_uuid, delegation))
@@ -591,7 +560,8 @@ impl ConnectorVendedS3CredentialLeaseRefresher for IcebergRestLoadTableVendedS3L
         Box::pin(async move {
             let endpoints = Arc::clone(&self.endpoints);
             let table = self.table.clone();
-            let context = crate::rest_protocol::http::RequestContext::from_connector(&request);
+            let context = crate::rest_protocol::http::RequestContext::from_connector(&request)
+                .for_table_credentials(self.user.clone());
             let observed = run_vended_renewal_with_policy_async(
                 policy,
                 "Iceberg REST load-table credential refresh",
@@ -648,231 +618,182 @@ fn refresh_send_fenced(operation: &'static str) -> ConnectorError {
 }
 
 pub(crate) struct IcebergVendedS3Credential {
-    prefix: StorageCredentialScopePrefix,
-    material: ObjectStoreSecretMaterial,
-    not_after_unix_ms: u64,
+    pub(crate) prefix: StorageCredentialScope,
+    pub(crate) material: ObjectStoreSecretMaterial,
+    pub(crate) not_after_unix_ms: Option<i64>,
+    pub(crate) refresh_endpoint: Option<Arc<str>>,
+    pub(crate) refresh_enabled: bool,
+    pub(crate) endpoint_auth: Option<EndpointAuth>,
 }
 
-/// Translate a NovaRocks-decoded delegation into the connector's closed S3
-/// schema. The raw values live only inside this adapter.
+/// Authentication for the standalone credentials GET only. A table grant
+/// for REST object operations has a different selection rule and lifetime.
+#[derive(Clone)]
+pub(crate) struct EndpointAuth {
+    pub(crate) source: EndpointAuthSource,
+    pub(crate) value: EndpointAuthValue,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum EndpointAuthSource {
+    Catalog,
+    Table,
+    Prefix,
+}
+
+#[derive(Clone)]
+pub(crate) enum EndpointAuthValue {
+    Token(SecretValue),
+    Credential(SecretValue),
+}
+
+/// Parse without any ambient defaults. In particular the standalone endpoint
+/// must supply all S3 signing material itself.
 pub(crate) fn parse_rest_delegation(
     delegation: crate::rest_protocol::deferred::RestDelegation,
 ) -> Result<IcebergAccessDelegation, ConnectorError> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| invalid("system clock before Unix epoch"))?
-        .as_millis();
-    let now = u64::try_from(now).map_err(|_| invalid("system clock exceeds Unix milliseconds"))?;
-    parse_rest_delegation_at(delegation, now)
+    parse_rest_delegation_with_defaults(delegation, &HashMap::new(), false)
 }
 
-fn parse_rest_delegation_at(
+pub(crate) fn parse_rest_delegation_with_defaults(
     delegation: crate::rest_protocol::deferred::RestDelegation,
-    now_unix_ms: u64,
+    catalog: &HashMap<String, String>,
+    catalog_has_token: bool,
 ) -> Result<IcebergAccessDelegation, ConnectorError> {
+    use std::collections::hash_map::Entry;
+
     use crate::rest_protocol::minimal_view::StorageCredentials;
-    let credentials = match delegation.into_credentials() {
-        StorageCredentials::Present(credentials) if !credentials.is_empty() => credentials,
-        _ => {
-            return Err(invalid(
-                "vended REST Iceberg response has no storage credentials",
-            ));
-        }
+
+    let (table, entries) = delegation.into_parts();
+    let defaults = FileProperties {
+        catalog,
+        catalog_has_token,
+        table: &table,
+        prefix: None,
     };
-    let inputs = credentials
-        .into_iter()
-        .map(|credential| {
-            let (prefix, config) = credential.into_parts();
-            RestCredentialInput { prefix, config }
-        })
-        .collect();
-    parse_vended_s3_credentials_at(inputs, now_unix_ms)
-}
-
-/// Raw REST values exist only while this adapter translates them into the
-/// closed, redacted seed.  This type is intentionally private and has neither
-/// `Debug` nor any accessor returning its map.
-struct RestCredentialInput {
-    prefix: String,
-    config: std::collections::BTreeMap<String, String>,
-}
-
-fn parse_vended_s3_credentials_at(
-    inputs: Vec<RestCredentialInput>,
-    now_unix_ms: u64,
-) -> Result<IcebergAccessDelegation, ConnectorError> {
-    if inputs.is_empty() {
-        return Err(invalid(
-            "vended REST Iceberg response has no storage credentials",
-        ));
+    let mut credentials = Vec::new();
+    if defaults.has_signing_keys() {
+        credentials.push(defaults.candidate(StorageCredentialScope::Root)?);
     }
-    let mut credentials = Vec::with_capacity(inputs.len());
-    let mut refresh = None::<Option<Arc<str>>>;
-    for input in inputs {
-        let prefix = canonical_s3_prefix(&input.prefix)?;
-        if input
-            .config
-            .keys()
-            .any(|key| !is_supported_s3_vended_key(key))
-        {
-            return Err(invalid(
-                "vended S3 credential contains an unsupported config key",
-            ));
-        }
-        let access_key_id = required_config_value(&input, S3_ACCESS_KEY_ID)?;
-        let access_key_secret = required_config_value(&input, S3_SECRET_ACCESS_KEY)?;
-        let session_token = required_config_value(&input, S3_SESSION_TOKEN)?;
-        let expiration = required_config_value(&input, S3_SESSION_TOKEN_EXPIRES_AT_MS)?;
-        let not_after_unix_ms = expiration
-            .parse::<u64>()
-            .map_err(|_| invalid("vended S3 credential expiration"))?;
-        if not_after_unix_ms <= now_unix_ms {
-            return Err(invalid("vended S3 credential is expired"));
-        }
-        let credential_refresh = parse_refresh_capability(&input)?;
-        match refresh.as_ref() {
-            None => refresh = Some(credential_refresh),
-            Some(existing) if existing == &credential_refresh => {}
-            Some(_) => {
-                return Err(invalid(
-                    "vended S3 credentials disagree on refresh capability",
-                ));
+    if let StorageCredentials::Present(entries) = entries {
+        let mut positions = HashMap::new();
+        for entry in entries {
+            let (raw, config) = entry.into_parts();
+            if !raw.starts_with("s3://") && !raw.starts_with("s3a://") && !raw.starts_with("s3n://")
+            {
+                continue;
+            }
+            let scope = StorageCredentialScope::try_from_prefix(&raw)?;
+            let properties = FileProperties {
+                prefix: Some(&config),
+                ..defaults
+            };
+            let candidate = properties.candidate(scope.clone())?;
+            // Last value wins, retaining the first position of the raw prefix.
+            match positions.entry(scope) {
+                Entry::Occupied(position) => credentials[*position.get()] = candidate,
+                Entry::Vacant(position) => {
+                    position.insert(credentials.len());
+                    credentials.push(candidate);
+                }
             }
         }
-        credentials.push(IcebergVendedS3Credential {
-            prefix,
-            material: ObjectStoreSecretMaterial {
-                access_key_id: SecretValue::new(access_key_id),
-                access_key_secret: SecretValue::new(access_key_secret),
-                session_token: Some(SecretValue::new(session_token)),
-            },
-            not_after_unix_ms,
-        });
     }
-    credentials.sort_by(|left, right| left.prefix.cmp(&right.prefix));
-    if credentials
-        .windows(2)
-        .any(|pair| pair[0].prefix == pair[1].prefix)
-    {
-        return Err(invalid("duplicate vended S3 credential prefix"));
+    if credentials.is_empty() {
+        return Err(invalid(
+            "vended REST Iceberg response has no S3 credentials",
+        ));
     }
     Ok(IcebergAccessDelegation::Vended(
-        IcebergVendedCredentialLeaseSeed {
-            credentials,
-            refresh_endpoint: refresh.flatten(),
-        },
+        IcebergVendedCredentialLeaseSeed { credentials },
     ))
 }
 
-/// Iceberg REST vended credentials use the standard client capability pair.
-/// Like Iceberg AWS/Trino, refresh is enabled by default when an endpoint is
-/// present; an explicit `false` disables it. This preserves the standard
-/// contract while every prefix still has to agree on the exact capability.
-fn parse_refresh_capability(
-    input: &RestCredentialInput,
-) -> Result<Option<Arc<str>>, ConnectorError> {
-    let enabled = match input.config.get(CLIENT_REFRESH_CREDENTIALS_ENABLED) {
-        None => true,
-        Some(value) if value == "true" => true,
-        Some(value) if value == "false" => false,
-        Some(_) => return Err(invalid("vended S3 credential refresh capability")),
-    };
-    let endpoint = input
-        .config
-        .get(CLIENT_REFRESH_CREDENTIALS_ENDPOINT)
-        .map(String::as_str)
-        .map(parse_refresh_endpoint)
-        .transpose()?;
-    match (enabled, endpoint) {
-        (true, Some(endpoint)) => Ok(Some(endpoint)),
-        (true, None) => Ok(None),
-        (false, None) => Ok(None),
-        (false, Some(_)) => Ok(None),
+/// Borrow the layers separately to avoid copying catalog secrets into each
+/// prefix map and to retain the source of the selected GET authorization.
+struct FileProperties<'a> {
+    catalog: &'a HashMap<String, String>,
+    catalog_has_token: bool,
+    table: &'a HashMap<String, String>,
+    prefix: Option<&'a std::collections::BTreeMap<String, String>>,
+}
+
+impl FileProperties<'_> {
+    fn property(&self, key: &str) -> Option<(EndpointAuthSource, &str)> {
+        if let Some(value) = self.prefix.and_then(|properties| properties.get(key)) {
+            return Some((EndpointAuthSource::Prefix, value));
+        }
+        if let Some(value) = self.table.get(key) {
+            return Some((EndpointAuthSource::Table, value));
+        }
+        self.catalog
+            .get(key)
+            .map(|value| (EndpointAuthSource::Catalog, value.as_str()))
     }
-}
 
-fn required_config_value<'a>(
-    input: &'a RestCredentialInput,
-    key: &str,
-) -> Result<&'a str, ConnectorError> {
-    input
-        .config
-        .get(key)
-        .map(String::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| invalid("vended S3 credential is missing a required config value"))
-}
-
-fn is_supported_s3_vended_key(key: &str) -> bool {
-    matches!(
-        key,
-        S3_ACCESS_KEY_ID
-            | S3_SECRET_ACCESS_KEY
-            | S3_SESSION_TOKEN
-            | S3_SESSION_TOKEN_EXPIRES_AT_MS
-            | CLIENT_REFRESH_CREDENTIALS_ENABLED
-            | CLIENT_REFRESH_CREDENTIALS_ENDPOINT
-    )
-}
-
-fn canonical_s3_prefix(value: &str) -> Result<StorageCredentialScopePrefix, ConnectorError> {
-    let canonical = canonical_s3_location(value)?;
-    StorageCredentialScopePrefix::try_from_normalized(&canonical)
-}
-
-fn canonical_s3_location(value: &str) -> Result<String, ConnectorError> {
-    let parsed = url::Url::parse(value).map_err(|_| invalid("vended S3 credential prefix"))?;
-    if parsed.scheme() != "s3"
-        || parsed.host_str().is_none_or(str::is_empty)
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.port().is_some()
-        || parsed.query().is_some()
-        || parsed.fragment().is_some()
-        || !value.is_ascii()
-        || value
-            .bytes()
-            .any(|byte| byte.is_ascii_whitespace() || byte == b'\\')
-    {
-        return Err(invalid("vended S3 credential prefix"));
+    fn get(&self, key: &str) -> Option<&str> {
+        self.property(key).map(|(_, value)| value)
     }
-    let bucket = parsed
-        .host_str()
-        .expect("checked S3 bucket")
-        .to_ascii_lowercase();
-    let path = parsed.path();
-    if path
-        .split('/')
-        .any(|segment| segment == "." || segment == "..")
-    {
-        return Err(invalid("vended S3 credential prefix"));
-    }
-    Ok(format!("s3://{bucket}{path}"))
-}
 
-fn parse_refresh_endpoint(value: &str) -> Result<Arc<str>, ConnectorError> {
-    let parsed =
-        url::Url::parse(value).map_err(|_| invalid("vended S3 credential refresh endpoint"))?;
-    if !matches!(parsed.scheme(), "https" | "http")
-        || parsed.host_str().is_none_or(str::is_empty)
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.query().is_some()
-        || parsed.fragment().is_some()
-    {
-        return Err(invalid("vended S3 credential refresh endpoint"));
+    fn endpoint_auth(&self) -> Option<EndpointAuth> {
+        if let Some((source, token)) = self.property("token") {
+            return Some(EndpointAuth {
+                source,
+                value: EndpointAuthValue::Token(SecretValue::new(token)),
+            });
+        }
+        // The deployment token stays inside the role-local client. It wins
+        // over credentials at all three levels, just like a map token.
+        if self.catalog_has_token {
+            return None;
+        }
+        let (source, credential) = self.property("credential")?;
+        (!credential.is_empty()).then(|| EndpointAuth {
+            source,
+            value: EndpointAuthValue::Credential(SecretValue::new(credential)),
+        })
     }
-    Ok(Arc::from(value))
-}
 
-fn prefix_matches(prefix: &str, location: &str) -> bool {
-    if prefix == location {
-        return true;
+    fn has_signing_keys(&self) -> bool {
+        [S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, S3_SESSION_TOKEN]
+            .iter()
+            .all(|key| self.get(key).is_some())
     }
-    let Some(suffix) = location.strip_prefix(prefix) else {
-        return false;
-    };
-    prefix.ends_with('/') || suffix.starts_with('/')
+
+    fn candidate(
+        &self,
+        prefix: StorageCredentialScope,
+    ) -> Result<IcebergVendedS3Credential, ConnectorError> {
+        let required = |key| {
+            self.get(key)
+                .filter(|value| !value.is_empty())
+                .map(SecretValue::new)
+                .ok_or_else(|| invalid("vended S3 credential is missing a required config value"))
+        };
+        let not_after_unix_ms = self
+            .get(S3_SESSION_TOKEN_EXPIRES_AT_MS)
+            .map(str::parse::<i64>)
+            .transpose()
+            .map_err(|_| invalid("vended S3 credential expiration"))?;
+        let refresh_enabled = match self.get(CLIENT_REFRESH_CREDENTIALS_ENABLED) {
+            None => true,
+            Some(value) if value.eq_ignore_ascii_case("true") => true,
+            Some(value) if value.eq_ignore_ascii_case("false") => false,
+            Some(_) => return Err(invalid("vended S3 credential refresh setting")),
+        };
+        Ok(IcebergVendedS3Credential {
+            prefix,
+            material: ObjectStoreSecretMaterial {
+                access_key_id: required(S3_ACCESS_KEY_ID)?,
+                access_key_secret: required(S3_SECRET_ACCESS_KEY)?,
+                session_token: Some(required(S3_SESSION_TOKEN)?),
+            },
+            not_after_unix_ms,
+            refresh_endpoint: self.get(CLIENT_REFRESH_CREDENTIALS_ENDPOINT).map(Arc::from),
+            refresh_enabled,
+            endpoint_auth: self.endpoint_auth(),
+        })
+    }
 }
 
 fn invalid(subject: &'static str) -> ConnectorError {
@@ -890,7 +811,7 @@ fn unavailable(message: String) -> ConnectorError {
 pub struct IcebergPhysicalTable {
     pub(crate) glue: Option<Arc<crate::catalog::glue::GlueBaseline>>,
     pub table: crate::iceberg::table::Table,
-    attempt_access: Option<IcebergVendedS3RenewalCapability>,
+    attempt_access: Option<IcebergVendedSet>,
 }
 
 /// Connector-private, resource-free retry recipe. It retains the exact table
@@ -903,10 +824,25 @@ pub(crate) struct IcebergAttemptTableAccess {
     metadata: crate::iceberg::spec::TableMetadataRef,
     metadata_location: Option<String>,
     readonly: bool,
-    renewal: Option<IcebergVendedS3RenewalCapability>,
+    renewal: Option<IcebergVendedSet>,
 }
 
 impl IcebergAttemptTableAccess {
+    pub(crate) fn validate_observed_uuid(&self, uuid: uuid::Uuid) -> Result<(), ConnectorError> {
+        if self.metadata.uuid() != uuid {
+            return Err(invalid(
+                "vended REST acquisition returned a different table UUID",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn with_routes(&self, routes: IcebergVendedSet) -> Self {
+        Self {
+            renewal: Some(routes),
+            ..self.clone()
+        }
+    }
     pub(crate) fn with_authorized_access(&self, authorized: &Self) -> Self {
         Self {
             renewal: authorized.renewal.clone(),
@@ -934,7 +870,7 @@ impl IcebergAttemptTableAccess {
         self.metadata_location.as_deref()
     }
 
-    pub(crate) fn renewal(&self) -> Option<IcebergVendedS3RenewalCapability> {
+    pub(crate) fn renewal(&self) -> Option<IcebergVendedSet> {
         self.renewal.clone()
     }
 
@@ -950,20 +886,15 @@ impl IcebergAttemptTableAccess {
     /// to one table may share request-local FileIO only when they name this
     /// same frozen metadata view and request-local reacquisition result.
     pub(crate) fn request_cache_identity(&self) -> String {
-        self.metadata_location
-            .clone()
-            .unwrap_or_else(|| self.metadata.location().to_owned())
+        let location = self
+            .metadata_location
+            .as_deref()
+            .unwrap_or_else(|| self.metadata.location());
+        format!("{:?}:{location}", self.credential_set_id())
     }
 
-    pub(crate) fn validate_table_access(
-        &self,
-        seed: &IcebergVendedCredentialLeaseSeed,
-    ) -> Result<(), ConnectorError> {
-        seed.select_for_location(self.metadata.location())?;
-        if let Some(metadata_location) = &self.metadata_location {
-            seed.select_for_location(metadata_location)?;
-        }
-        Ok(())
+    pub(crate) fn credential_set_id(&self) -> Option<CredentialSetId> {
+        self.renewal.as_ref().map(|set| set.id)
     }
 
     pub(crate) fn reacquired_request_scoped(
@@ -971,6 +902,10 @@ impl IcebergAttemptTableAccess {
         binding: crate::access_binding::IcebergReadBinding,
         runtime: crate::iceberg::Runtime,
     ) -> Result<IcebergPhysicalTable, ConnectorError> {
+        let binding = match self.credential_set_id() {
+            Some(id) => binding.with_credential_set(id),
+            None => binding,
+        };
         let file_io_location = self
             .metadata_location
             .as_deref()
@@ -1010,55 +945,6 @@ impl IcebergAttemptTableAccess {
         self.metadata = metadata;
         self
     }
-
-    pub(crate) fn validate_attempt_reacquisition(
-        &self,
-        observed: &crate::iceberg::table::Table,
-        delegation: &IcebergVendedCredentialLeaseSeed,
-    ) -> Result<(), ConnectorError> {
-        if observed.metadata().uuid() != self.metadata.uuid() {
-            return Err(invalid(
-                "vended REST load-table delegation returned a different table UUID",
-            ));
-        }
-        let Some(IcebergVendedS3RenewalCapability::LoadTableDelegation(_)) = self.renewal() else {
-            return Err(invalid(
-                "frozen table requires credentials-endpoint attempt access",
-            ));
-        };
-        if delegation.refresh_endpoint().is_some() {
-            return Err(invalid(
-                "vended REST load-table delegation changed its acquisition path",
-            ));
-        }
-        self.validate_table_access(delegation)
-    }
-
-    /// Validate an attempt's initial credentials-endpoint acquisition.
-    ///
-    /// The catalog response supplies this attempt's secret lease, while the
-    /// frozen metadata remains the only execution metadata authority. A
-    /// later response may widen the credential prefixes, but it must retain
-    /// the original endpoint and cover every frozen resource.
-    pub(crate) fn validate_credentials_endpoint_attempt_acquisition(
-        &self,
-        observed: &crate::iceberg::table::Table,
-        delegation: &IcebergVendedCredentialLeaseSeed,
-    ) -> Result<IcebergVendedS3RefreshScope, ConnectorError> {
-        if observed.metadata().uuid() != self.metadata.uuid() {
-            return Err(invalid(
-                "vended REST credentials acquisition returned a different table UUID",
-            ));
-        }
-        let Some(IcebergVendedS3RenewalCapability::CredentialsEndpoint(scope)) = self.renewal()
-        else {
-            return Err(invalid(
-                "frozen table requires load-table delegation attempt access",
-            ));
-        };
-        self.validate_table_access(delegation)?;
-        scope.reacquired_for_seed(delegation)
-    }
 }
 
 impl Debug for IcebergPhysicalTable {
@@ -1068,17 +954,7 @@ impl Debug for IcebergPhysicalTable {
             .field("table", &self.table)
             .field(
                 "attempt_access",
-                &self
-                    .attempt_access
-                    .as_ref()
-                    .map(|capability| match capability {
-                        IcebergVendedS3RenewalCapability::CredentialsEndpoint(_) => {
-                            "credentials-endpoint"
-                        }
-                        IcebergVendedS3RenewalCapability::LoadTableDelegation(_) => {
-                            "load-table-delegation"
-                        }
-                    }),
+                &self.attempt_access.as_ref().map(|set| set.routes.len()),
             )
             .finish()
     }
@@ -1093,16 +969,17 @@ impl IcebergPhysicalTable {
         }
     }
 
-    pub(crate) fn with_attempt_access(
-        mut self,
-        capability: IcebergVendedS3RenewalCapability,
-    ) -> Self {
+    pub(crate) fn with_attempt_access(mut self, capability: IcebergVendedSet) -> Self {
         self.attempt_access = Some(capability);
         self
     }
 
-    pub(crate) fn attempt_access_if_vended(&self) -> Option<IcebergVendedS3RenewalCapability> {
+    pub(crate) fn attempt_access_if_vended(&self) -> Option<IcebergVendedSet> {
         self.attempt_access.clone()
+    }
+
+    pub(crate) fn credential_set_id(&self) -> Option<CredentialSetId> {
+        self.attempt_access.as_ref().map(|set| set.id)
     }
 
     pub fn into_table(self) -> crate::iceberg::table::Table {
@@ -1184,15 +1061,7 @@ impl IcebergRestVendedS3LeaseRefresher {
                 ));
             }
         };
-        if !self.scope.matches_seed(&refreshed) {
-            return Err(invalid(
-                "vended REST credential refresh changed prefix scope or endpoint",
-            ));
-        }
-        let (entries, _) = refreshed
-            .into_vended_s3_credential_lease_contribution()?
-            .into_parts();
-        VendedS3CredentialLeaseRefresh::try_new(entries)
+        refreshed.refresh(&self.scope.prefix, Some(self.scope.endpoint()))
     }
 }
 
@@ -1213,7 +1082,7 @@ impl IcebergRestLoadTableVendedS3LeaseRefresher {
                 "vended REST load-table refresh returned a different table UUID",
             ));
         }
-        let refreshed = match parse_rest_delegation(delegation)? {
+        let refreshed = match self.endpoints.parse_table_delegation(delegation)? {
             IcebergAccessDelegation::Vended(seed) => seed,
             IcebergAccessDelegation::Static => {
                 return Err(invalid(
@@ -1221,15 +1090,7 @@ impl IcebergRestLoadTableVendedS3LeaseRefresher {
                 ));
             }
         };
-        if !self.scope.matches_seed(&refreshed) {
-            return Err(invalid(
-                "vended REST load-table refresh changed prefix scope or acquisition path",
-            ));
-        }
-        let (entries, _) = refreshed
-            .into_vended_s3_credential_lease_contribution()?
-            .into_parts();
-        VendedS3CredentialLeaseRefresh::try_new(entries)
+        refreshed.refresh(&self.scope.prefix, None)
     }
 }
 
@@ -1276,6 +1137,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    mod credentials;
+
     use std::collections::{BTreeMap, HashMap};
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -1287,9 +1150,9 @@ mod tests {
 
     use super::{
         CLIENT_REFRESH_CREDENTIALS_ENABLED, CLIENT_REFRESH_CREDENTIALS_ENDPOINT,
-        IcebergAccessDelegation, RestCredentialInput, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY,
-        S3_SESSION_TOKEN, S3_SESSION_TOKEN_EXPIRES_AT_MS, parse_vended_s3_credentials_at,
-        run_vended_renewal_with_policy, unavailable,
+        IcebergAccessDelegation, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, S3_SESSION_TOKEN,
+        S3_SESSION_TOKEN_EXPIRES_AT_MS, parse_rest_delegation, run_vended_renewal_with_policy,
+        unavailable,
     };
     use novarocks_connector_api::connector::{
         VendedS3CredentialRefreshCallPolicy, VendedS3CredentialRefreshSend,
@@ -1470,6 +1333,11 @@ mod tests {
         Ok(())
     }
 
+    struct RestCredentialInput {
+        prefix: String,
+        config: BTreeMap<String, String>,
+    }
+
     fn input(prefix: &str, expiration: u64, suffix: &str) -> RestCredentialInput {
         RestCredentialInput {
             prefix: prefix.to_string(),
@@ -1494,7 +1362,15 @@ mod tests {
     }
 
     fn seed(inputs: Vec<RestCredentialInput>) -> super::IcebergVendedCredentialLeaseSeed {
-        match parse_vended_s3_credentials_at(inputs, 100).expect("valid vended response") {
+        use crate::rest_protocol::deferred::RestDelegation;
+        use crate::rest_protocol::minimal_view::{RawStorageCredential, StorageCredentials};
+
+        let entries = inputs
+            .into_iter()
+            .map(|input| RawStorageCredential::from_decoded(input.prefix, input.config))
+            .collect();
+        let delegation = RestDelegation::new(StorageCredentials::Present(entries));
+        match parse_rest_delegation(delegation).expect("valid vended response") {
             IcebergAccessDelegation::Vended(seed) => seed,
             IcebergAccessDelegation::Static => panic!("vended response must create a seed"),
         }
@@ -1817,70 +1693,9 @@ mod tests {
         let selected = seed
             .select_for_location("s3://warehouse/data/delete/part-0.parquet")
             .expect("longest prefix");
-        assert_eq!(selected.prefix.as_str(), "s3://warehouse/data/delete");
-        assert_eq!(seed.not_after_unix_ms(), 600);
-        assert!(seed.refresh_capable());
-        // `IcebergVendedCredentialLeaseSeed` has no `Debug` implementation,
-        // so this connector-private source cannot be formatted into logs.
-    }
-
-    #[test]
-    fn vended_seed_rejects_missing_expired_and_ambiguous_prefixes() {
-        let mut missing = input("s3://warehouse/data", 600, "missing");
-        missing.config.remove(S3_SESSION_TOKEN);
-        assert!(parse_vended_s3_credentials_at(vec![missing], 100).is_err());
-
-        assert!(parse_vended_s3_credentials_at(
-            vec![input("s3://warehouse/data", 100, "expired")],
-            100,
-        )
-        .is_err());
-
-        assert!(
-            parse_vended_s3_credentials_at(
-                vec![
-                    input("s3://WAREHOUSE/data", 600, "first"),
-                    input("s3://warehouse/data", 700, "second"),
-                ],
-                100,
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn vended_refresh_uses_the_standard_default_enabled_contract() {
-        let mut no_endpoint = input("s3://warehouse/data", 600, "no-endpoint");
-        no_endpoint
-            .config
-            .remove(CLIENT_REFRESH_CREDENTIALS_ENDPOINT);
-        let IcebergAccessDelegation::Vended(no_endpoint) =
-            parse_vended_s3_credentials_at(vec![no_endpoint], 100).expect("no refresh endpoint")
-        else {
-            panic!("vended delegation");
-        };
-        assert!(!no_endpoint.refresh_capable());
-
-        let mut disabled_with_endpoint = input("s3://warehouse/data", 600, "disabled");
-        disabled_with_endpoint.config.insert(
-            CLIENT_REFRESH_CREDENTIALS_ENABLED.to_string(),
-            "false".to_string(),
-        );
-        let IcebergAccessDelegation::Vended(disabled_with_endpoint) =
-            parse_vended_s3_credentials_at(vec![disabled_with_endpoint], 100)
-                .expect("disabled refresh")
-        else {
-            panic!("vended delegation");
-        };
-        assert!(!disabled_with_endpoint.refresh_capable());
-
-        let mut disabled = input("s3://warehouse/data", 600, "no-refresh");
-        disabled.config.insert(
-            CLIENT_REFRESH_CREDENTIALS_ENABLED.to_string(),
-            "false".to_string(),
-        );
-        disabled.config.remove(CLIENT_REFRESH_CREDENTIALS_ENDPOINT);
-        assert!(!seed(vec![disabled]).refresh_capable());
+        assert_eq!(selected.prefix.prefix(), Some("s3://warehouse/data/delete"));
+        assert_eq!(selected.not_after_unix_ms, Some(800));
+        assert!(selected.refresh_enabled);
     }
 
     #[test]
@@ -1888,21 +1703,13 @@ mod tests {
         let mut load_only = input("s3://warehouse/data", 600, "load-only");
         load_only.config.remove(CLIENT_REFRESH_CREDENTIALS_ENDPOINT);
         let load_only = seed(vec![load_only]);
-        let scope = load_only.load_table_refresh_scope();
-        assert!(scope.matches_seed(&load_only));
+        let routes = load_only.freeze(super::CredentialSetId::new());
         assert!(matches!(
-            load_only.renewal_capability(),
+            routes.routes[0],
             super::IcebergVendedS3RenewalCapability::LoadTableDelegation(_)
         ));
-        assert!(load_only.staged_refresh_scope().is_err());
-
-        let endpoint = seed(vec![input("s3://warehouse/data", 700, "endpoint-refresh")]);
-        assert!(!scope.matches_seed(&endpoint));
-        assert!(matches!(
-            endpoint.renewal_capability(),
-            super::IcebergVendedS3RenewalCapability::CredentialsEndpoint(_)
-        ));
-        assert!(endpoint.staged_refresh_scope().is_ok());
+        let mut endpoint = seed(vec![input("s3://warehouse/data", 700, "independent")]);
+        assert!(endpoint.reacquire(&routes).is_err());
     }
 
     #[test]
@@ -1918,7 +1725,7 @@ mod tests {
             &owner,
             runtime.iceberg_runtime().clone(),
         )
-        .with_attempt_access(delegation.renewal_capability());
+        .with_attempt_access(delegation.freeze(super::CredentialSetId::new()));
         let observed = table_with_metadata_location(
             &frozen,
             "s3://warehouse/data/table/metadata/v2.json",
@@ -1927,7 +1734,7 @@ mod tests {
         let access = super::IcebergAttemptTableAccess::freeze(frozen.clone());
 
         access
-            .validate_attempt_reacquisition(&observed, &delegation)
+            .validate_observed_uuid(observed.metadata().uuid())
             .expect("same UUID and original resource scope");
         assert_eq!(
             frozen.table.metadata_location(),
@@ -1940,7 +1747,7 @@ mod tests {
             runtime.iceberg_runtime().clone(),
         );
         let error = access
-            .validate_attempt_reacquisition(&different_object.table, &delegation)
+            .validate_observed_uuid(different_object.table.metadata().uuid())
             .expect_err("a same-name table with a different UUID must be rejected");
         assert!(error.to_string().contains("different table UUID"));
 
@@ -1948,20 +1755,22 @@ mod tests {
         broader_scope
             .config
             .remove(CLIENT_REFRESH_CREDENTIALS_ENDPOINT);
-        let broader_scope = seed(vec![broader_scope]);
-        access
-            .validate_attempt_reacquisition(&observed, &broader_scope)
+        let mut broader_scope = seed(vec![broader_scope]);
+        broader_scope
+            .reacquire(&access.renewal().unwrap())
             .expect("a later attempt may receive a different scope that covers frozen resources");
 
         let mut outside_scope = input("s3://other/data", 600, "wrong-scope");
         outside_scope
             .config
             .remove(CLIENT_REFRESH_CREDENTIALS_ENDPOINT);
-        let outside_scope = seed(vec![outside_scope]);
-        let error = access
-            .validate_attempt_reacquisition(&observed, &outside_scope)
-            .expect_err("delegation must cover the original bound resources");
-        assert!(error.to_string().contains("no matching prefix"));
+        let mut outside_scope = seed(vec![outside_scope]);
+        outside_scope.reacquire(&access.renewal().unwrap()).unwrap();
+        assert!(
+            outside_scope
+                .select_for_location("s3://warehouse/data/table/file")
+                .is_err()
+        );
     }
 
     #[test]
@@ -1970,13 +1779,11 @@ mod tests {
         let original_scope = initial.refresh_scope().expect("initial refresh scope");
         let mut broader = input("s3://warehouse/", 900, "replacement");
         broader.config.remove(CLIENT_REFRESH_CREDENTIALS_ENDPOINT);
-        let broader = seed(vec![broader]);
-
-        assert!(!original_scope.matches_seed(&broader));
-        let replacement_scope = original_scope
-            .reacquired_for_seed(&broader)
-            .expect("replacement attempt scope");
-        assert!(replacement_scope.matches_seed(&broader));
+        let mut broader = seed(vec![broader]);
+        let routes = initial.freeze(super::CredentialSetId::new());
+        broader.reacquire(&routes).unwrap();
+        let replacement_scope = broader.refresh_scope().unwrap();
+        assert_ne!(replacement_scope.prefix, original_scope.prefix);
         assert_eq!(
             replacement_scope.endpoint(),
             "https://catalog.example.test/v1/credentials"
@@ -1987,11 +1794,7 @@ mod tests {
             CLIENT_REFRESH_CREDENTIALS_ENDPOINT.to_string(),
             "https://other.example.test/v1/credentials".to_string(),
         );
-        assert!(
-            replacement_scope
-                .reacquired_for_seed(&seed(vec![changed_endpoint]))
-                .is_err()
-        );
+        assert!(seed(vec![changed_endpoint]).reacquire(&routes).is_err());
     }
 
     #[test]
@@ -2003,19 +1806,24 @@ mod tests {
             &owner,
             runtime.iceberg_runtime().clone(),
         )
-        .with_attempt_access(initial.renewal_capability());
+        .with_attempt_access(initial.freeze(super::CredentialSetId::new()));
         let observed = table_with_metadata_location(
             &frozen,
             "s3://warehouse/data/table/metadata/v2.json",
             runtime.iceberg_runtime().clone(),
         );
         let access = super::IcebergAttemptTableAccess::freeze(frozen);
-        let replacement = seed(vec![input("s3://warehouse/", 900, "replacement")]);
-
-        let scope = access
-            .validate_credentials_endpoint_attempt_acquisition(&observed, &replacement)
-            .expect("the current attempt may acquire a broader lease for frozen metadata");
-        assert!(scope.matches_seed(&replacement));
+        let mut replacement = seed(vec![input("s3://warehouse/", 900, "replacement")]);
+        access
+            .validate_observed_uuid(observed.metadata().uuid())
+            .unwrap();
+        let original = access.renewal().unwrap();
+        replacement.reacquire(&original).unwrap();
+        let rebound = access.with_routes(replacement.freeze(original.id));
+        assert_eq!(
+            rebound.metadata_location(),
+            Some("s3://warehouse/data/table/metadata/v1.json")
+        );
 
         let different_table = physical_table(
             "s3://warehouse/data/table/metadata/v3.json",
@@ -2024,10 +1832,7 @@ mod tests {
         );
         assert!(
             access
-                .validate_credentials_endpoint_attempt_acquisition(
-                    &different_table.table,
-                    &replacement
-                )
+                .validate_observed_uuid(different_table.table.metadata().uuid())
                 .is_err()
         );
     }
@@ -2045,7 +1850,7 @@ mod tests {
             &owner,
             runtime.iceberg_runtime().clone(),
         )
-        .with_attempt_access(delegation.renewal_capability());
+        .with_attempt_access(delegation.freeze(super::CredentialSetId::new()));
         let old_file_io = frozen.table.file_io() as *const _;
         let access = super::IcebergAttemptTableAccess::freeze(frozen.clone());
 
@@ -2076,9 +1881,9 @@ mod tests {
     fn vended_scope_equality_ignores_rotated_material_and_expiration() {
         let first = seed(vec![input("s3://warehouse/data", 600, "first")]);
         let second = seed(vec![input("s3://warehouse/data", 900, "second")]);
-        assert!(first.has_same_scope(&second));
+        assert!(first.credentials[0].prefix == second.credentials[0].prefix);
         assert_eq!(
-            second.refresh_endpoint(),
+            second.credentials[0].refresh_endpoint.as_deref(),
             Some("https://catalog.example.test/v1/credentials")
         );
     }
@@ -2093,7 +1898,11 @@ mod tests {
             .config
             .remove(CLIENT_REFRESH_CREDENTIALS_ENDPOINT);
         let omitted_endpoint = seed(vec![omitted_endpoint]);
-        assert!(scope.matches_seed(&omitted_endpoint));
+        assert!(
+            omitted_endpoint
+                .refresh(&scope.prefix, Some(scope.endpoint()))
+                .is_ok()
+        );
 
         let mut changed_endpoint = input("s3://warehouse/data", 900, "changed");
         changed_endpoint.config.insert(
@@ -2101,26 +1910,26 @@ mod tests {
             "https://other.example.test/v1/credentials".to_string(),
         );
         let changed_endpoint = seed(vec![changed_endpoint]);
-        assert!(!scope.matches_seed(&changed_endpoint));
+        assert!(
+            changed_endpoint
+                .refresh(&scope.prefix, Some(scope.endpoint()))
+                .is_err()
+        );
     }
 
     #[test]
-    fn vended_seed_moves_directly_into_a_query_lease_contribution() {
-        let contribution = seed(vec![
-            input("s3://warehouse/", 600, "root"),
-            input("s3://warehouse/data", 700, "data"),
-        ])
-        .into_vended_s3_credential_lease_contribution()
-        .expect("contribution");
-
-        assert_eq!(contribution.entries().len(), 2);
-        // The renewal path is routed through the generation's session by the
-        // lease former (L15); a bare endpoint is never announced.
-        assert_eq!(contribution.renewal_path(), None);
-        // The only consuming API moves every secret scalar into the collector;
-        // there is no Clone, Debug, or serialization path for this payload.
-        let (entries, _) = contribution.into_parts();
-        assert_eq!(entries.len(), 2);
+    fn refresh_replaces_only_the_requested_scope() {
+        let refreshed = seed(vec![
+            input("s3://warehouse/a", 600, "a"),
+            input("s3://warehouse/c", 700, "c"),
+        ]);
+        let a = refreshed.credentials[0].prefix.clone();
+        let selected = refreshed
+            .refresh(&a, Some("https://catalog.example.test/v1/credentials"))
+            .unwrap()
+            .into_entries();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].prefix(), &a);
     }
 
     /// FE renewal through the generation's REST endpoints (L27): both paths
@@ -2253,8 +2062,9 @@ mod tests {
             let make = || {
                 let observed = seed(Some(&endpoint));
                 let scope = observed.refresh_scope().unwrap();
-                let contribution = observed
-                    .into_vended_s3_credential_lease_contribution()
+                let item = observed.credentials.into_iter().next().unwrap();
+                let contribution = novarocks_connector_api::connector::VendedS3CredentialLeaseContribution::try_new(
+                    item.binding(novarocks_connector_types::CredentialSetId::new(),0),vec![item.into_entry().unwrap()],None)
                     .unwrap()
                     .with_renewal_path(original_path.clone())
                     .with_refresher(
@@ -2274,7 +2084,7 @@ mod tests {
             assert_eq!(first.identity(), second.identity());
             assert_eq!(first.identity().renewal_path(), Some(&original_path));
             assert_eq!(first.identity().prefixes().len(), 1);
-            assert_eq!(first.identity().prefixes()[0].as_str(), PREFIX);
+            assert_eq!(first.identity().prefixes()[0].prefix(), Some(PREFIX));
             assert_eq!(
                 endpoints.acquisition_owner(),
                 Arc::clone(&endpoints).acquisition_owner()

@@ -22,7 +22,7 @@ use novarocks_physical_plan::{
 };
 
 impl Description {
-    pub(super) fn top_n(&mut self, phase: TopNPhase, limit: u64, offset: u64) -> &'static str {
+    pub(super) fn top_n(&mut self, phase: TopNPhase, limit: u64, offset: u64) {
         self.put("count", limit);
         self.put("offset", offset);
         self.put(
@@ -33,22 +33,12 @@ impl Description {
                 TopNPhase::Final => "FINAL",
             },
         );
-        if phase == TopNPhase::Partial {
-            "TopNPartial"
-        } else {
-            "TopN"
-        }
     }
 
-    pub(super) fn limit(
-        &mut self,
-        phase: LimitPhase,
-        limit: Option<u64>,
-        offset: u64,
-    ) -> &'static str {
+    pub(super) fn limit(&mut self, phase: LimitPhase, limit: Option<u64>, offset: u64) {
         let Some(limit) = limit else {
             self.put("count", offset);
-            return "Offset";
+            return;
         };
         self.put("count", limit);
         self.put("offset", offset);
@@ -60,11 +50,6 @@ impl Description {
                 LimitPhase::Final { .. } | LimitPhase::OrderedFinal => "FINAL",
             },
         );
-        if matches!(phase, LimitPhase::Partial { .. }) {
-            "LimitPartial"
-        } else {
-            "Limit"
-        }
     }
 }
 
@@ -99,17 +84,16 @@ impl Context<'_> {
         desc: &mut Description,
         mode: &SortMode,
         order_by: &[SortExpr],
-    ) -> Result<&'static str> {
+    ) -> Result<()> {
         desc.put("orderBy", self.order_by(order_by)?);
-        Ok(match mode {
-            SortMode::Global => "Sort",
+        match mode {
+            SortMode::Global => {}
             SortMode::Analytic {
                 known_prefix,
                 partition_by,
             } => {
                 desc.put("partitionBy", self.order_by(partition_by)?);
                 desc.put("preSortedPrefix", known_prefix);
-                "Sort"
             }
             SortMode::PartitionTopN {
                 partition_by,
@@ -126,9 +110,9 @@ impl Context<'_> {
                         PartitionTopNType::DenseRank => "DENSE_RANK",
                     },
                 );
-                "TopNRanking"
             }
-        })
+        }
+        Ok(())
     }
 
     pub(super) fn reduction(

@@ -49,6 +49,7 @@ fn prepare(
             root_id: root.id,
             pipelines,
             work_pages: WorkPages::ENGINE,
+            shape: crate::runtime::task_measurements::PipelineShape::Serial,
         },
         Box::new(crate::exec::operators::NoopSinkOperatorFactory::new()),
         None,

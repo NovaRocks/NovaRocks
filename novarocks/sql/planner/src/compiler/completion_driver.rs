@@ -244,6 +244,7 @@ impl SqlFinalPlanCompileRequest {
             catalog_qualifications,
             // `SqlCompilation::with_worker_count` replaces it before planning.
             workers: OptimizerWorkerCount::UNKNOWN,
+            policy_applied: true,
         };
 
         let mut initial_catalog =
@@ -331,6 +332,8 @@ struct FinalPlanCommon {
     is_show: bool,
     catalog_qualifications: super::CatalogQualifications,
     workers: OptimizerWorkerCount,
+    /// Known once the analysis is complete.
+    policy_applied: bool,
 }
 
 pub(crate) struct SqlPostAnalysisState<A = SqlAnalyzedQuery> {
@@ -966,6 +969,7 @@ impl SqlCompiler {
             is_show: false,
             catalog_qualifications: super::CatalogQualifications::default(),
             workers,
+            policy_applied: true,
         };
         let step = optimize_and_prepare_connector(common, analyzed, statistics, 0, control)?;
         Ok(SqlCompileRequest::pending(
@@ -1007,6 +1011,7 @@ fn optimize_to_physical(
         sealed_functions,
         constant_policy,
     } = analyzed;
+    common.policy_applied = factory.access.policy_applied();
     control.check()?;
     let mut scalar_arena =
         crate::optimizer::scalar::ScalarArena::with_constant_policy(constant_policy);
@@ -1200,7 +1205,8 @@ fn connector_or_ready_step(
         control,
         json.as_mut(),
     )
-    .map_err(SqlCompileError::from)?;
+    .map_err(SqlCompileError::from)?
+    .with_policy_applied(common.policy_applied);
     let display = json
         .into_iter()
         .map(super::SqlDisplayAnnotation::distributed)
@@ -1741,7 +1747,8 @@ pub(super) fn resume_connector_read(
         control,
         json.as_mut(),
     )
-    .map_err(SqlCompileError::from)?;
+    .map_err(SqlCompileError::from)?
+    .with_policy_applied(state.common.policy_applied);
     display.extend(json.map(super::SqlDisplayAnnotation::distributed));
     Ok(CompilerStep::ready(
         state.common.version,

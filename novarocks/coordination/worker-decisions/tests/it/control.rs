@@ -19,7 +19,7 @@ use super::fixtures::{at, bytes, node_execution, task};
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_execution_types::{
     AbortCause, AttemptId, NodeExecutionRef, NodeExecutionState, OperationOutcome,
-    QueryExecutionId, QueryId,
+    ProtocolRetention, QueryExecutionId, QueryId,
 };
 use novarocks_worker_decisions::{
     control::ControlReplyBody,
@@ -29,12 +29,12 @@ use novarocks_worker_decisions::{
 use std::time::Duration;
 
 fn core() -> ControlCore {
-    ControlCore::new(
-        node_execution().worker_process_id(),
-        Duration::from_secs(10),
-        at(0),
-    )
-    .unwrap()
+    ControlCore::new(node_execution().worker_process_id(), at(0))
+}
+
+fn abort(cause: AbortCause, seconds: u64) -> Request {
+    let retention = ProtocolRetention::new(Duration::from_secs(seconds)).unwrap();
+    Request::Abort(cause, retention)
 }
 
 fn apply(core: &mut ControlCore, now: u64, input: Input) -> Vec<Effect> {
@@ -92,7 +92,7 @@ fn a_header_published_after_lookup_wins_the_recheck_for_all_four_requests() {
     let instance = elect(&mut c, 0, node);
     for request in [
         Request::Create(task(1)),
-        Request::Abort(AbortCause::QueryFailed),
+        abort(AbortCause::QueryFailed, 10),
         Request::Release,
         Request::Header,
     ] {
@@ -116,17 +116,13 @@ fn release_then_abort_then_release_retains_one_cause_until_the_original_deadline
         assert!(c.next_due().is_none());
     }
     assert_abort(
-        &apply(
-            &mut c,
-            2,
-            miss(node, Request::Abort(AbortCause::QueryFailed)),
-        ),
+        &apply(&mut c, 2, miss(node, abort(AbortCause::QueryFailed, 10))),
         OperationOutcome::Accepted,
     );
     for request in [
         Request::Release,
         Request::Header,
-        Request::Abort(AbortCause::PeerTaskFailed),
+        abort(AbortCause::PeerTaskFailed, 60),
     ] {
         assert_abort(
             &apply(&mut c, 11, miss(node, request)),
@@ -140,6 +136,30 @@ fn release_then_abort_then_release_retains_one_cause_until_the_original_deadline
     assert_eq!(c.next_due(), Some(at(12)));
     elect(&mut c, 12, node);
     assert!(c.next_due().is_none());
+}
+
+#[test]
+fn a_creation_inside_the_retention_of_an_early_abort_meets_the_original_decision() {
+    let mut c = core();
+    let node = node_execution();
+    assert_abort(
+        &apply(&mut c, 0, miss(node, abort(AbortCause::QueryFailed, 15))),
+        OperationOutcome::Accepted,
+    );
+    for now in [6, 14] {
+        assert_abort(
+            &apply(&mut c, now, miss(node, Request::Header)),
+            OperationOutcome::NodeExecutionTerminalReceipt,
+        );
+        assert_eq!(
+            answer(&apply(&mut c, now, miss(node, Request::Create(task(1))))),
+            OperationOutcome::NodeExecutionTerminalReceipt
+        );
+        assert_eq!(c.next_due(), Some(at(15)));
+        assert_eq!(c.inventory().directory_records, 1);
+    }
+    apply(&mut c, 15, Input::Tick);
+    assert_eq!(c.inventory().directory_records, 0);
 }
 
 #[test]
@@ -249,7 +269,7 @@ fn identity_fences_deadlines_and_administrative_order_are_independent() {
     );
     for request in [
         Request::Header,
-        Request::Abort(AbortCause::QueryFailed),
+        abort(AbortCause::QueryFailed, 10),
         Request::Release,
         Request::Create(task(1)),
     ] {

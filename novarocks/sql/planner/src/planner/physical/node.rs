@@ -86,6 +86,15 @@ pub(crate) enum PhysicalHashJoinBuildSide {
     Right,
 }
 
+impl PhysicalHashJoinBuildSide {
+    pub(crate) const fn physical(self) -> novarocks_physical_plan::JoinSide {
+        match self {
+            Self::Left => novarocks_physical_plan::JoinSide::Left,
+            Self::Right => novarocks_physical_plan::JoinSide::Right,
+        }
+    }
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(crate) struct PhysicalHashJoinEqCondition {

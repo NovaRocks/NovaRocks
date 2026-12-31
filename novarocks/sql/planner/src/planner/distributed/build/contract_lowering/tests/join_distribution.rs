@@ -180,6 +180,50 @@ fn broadcast_hash_join_uses_an_explicit_build_exchange() {
 }
 
 #[test]
+fn right_preserving_joins_broadcast_their_left_build() {
+    use crate::common::JoinKind;
+    for kind in [
+        JoinKind::RightSemi,
+        JoinKind::RightAnti,
+        JoinKind::RightOuter,
+    ] {
+        let left = column(1, "left_key", DataType::Int64, false);
+        let right = column(2, "right_key", DataType::Int64, false);
+        let output = if kind == JoinKind::RightOuter {
+            vec![column(1, "left_key", DataType::Int64, true), right.clone()]
+        } else {
+            vec![right.clone()]
+        };
+        let join = hash_join(
+            kind,
+            PhysicalHashJoinBuildSide::Left,
+            SqlJoinDistribution::Broadcast,
+            Some(JoinExecutionMode::Broadcast),
+            redistribute(
+                values(vec![left], vec![vec![literal_int(1)]]),
+                RedistributeMode::Broadcast,
+            ),
+            values(vec![right], vec![vec![literal_int(1)]]),
+            output,
+        );
+        let plan = finish_for_test(&join).unwrap();
+        let fragment = plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
+        let root = fragment.nodes().get(&fragment.root()).unwrap();
+        assert!(
+            matches!(
+                root.kind,
+                NodeKind::HashJoin {
+                    build_side: ContractJoinSide::Left,
+                    distribution: ContractJoinDistribution::BroadcastBuild,
+                    ..
+                }
+            ),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
 fn broadcast_hash_join_accepts_replication_preserved_by_project_and_filter() {
     let left = column(1, "left_key", DataType::Int64, false);
     let right = column(2, "right_key", DataType::Int64, false);

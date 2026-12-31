@@ -261,6 +261,10 @@ impl WorkerTaskExecutionHost {
     }
 }
 impl crate::TaskPreparer for WorkerTaskExecutionHost {
+    fn cpu_timers(&self) -> novarocks_execution::runtime::task_measurements::TaskCpuTimers {
+        self.execution_runtime.config().cpu_timers
+    }
+
     fn prepare(
         self: Arc<Self>,
         work: PreparationWork,

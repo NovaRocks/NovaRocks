@@ -790,6 +790,30 @@ pub struct SplitProgress {
 
 pub type SplitProgressSnapshot = std::sync::Arc<[SplitProgress]>;
 
+/// Wall clock time of a worker event, in milliseconds since the Unix epoch.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct UnixMillis(pub u64);
+
+/// What only a person reads about a Task. An absent field was not observed,
+/// which differs from zero.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct TaskDiagnostics {
+    /// When the worker first accepted the Task.
+    pub created_at: Option<UnixMillis>,
+    /// The first start of the earliest driver.
+    pub first_start_at: Option<UnixMillis>,
+    /// The first start of the latest driver.
+    pub last_start_at: Option<UnixMillis>,
+    /// The latest completion among the drivers that have finished.
+    pub last_end_at: Option<UnixMillis>,
+    /// When the worker first settled the terminal state.
+    pub ended_at: Option<UnixMillis>,
+    /// Cumulative over all drivers.
+    pub blocked: Option<Duration>,
+    /// Payload the Task output holds now.
+    pub buffered_bytes: Option<u64>,
+}
+
 /// One immutable, complete status snapshot.
 ///
 /// A published version is bound to exactly this value. A backend may drop a
@@ -808,6 +832,7 @@ pub struct TaskStatus {
     split_progress: SplitProgressSnapshot,
     writer: Option<TaskWriterFacts>,
     execution_counters: Option<TaskExecutionCounters>,
+    diagnostics: Option<TaskDiagnostics>,
 }
 
 impl TaskStatus {
@@ -825,6 +850,7 @@ impl TaskStatus {
             split_progress: Default::default(),
             writer: None,
             execution_counters: None,
+            diagnostics: None,
         }
     }
 
@@ -907,6 +933,7 @@ impl TaskStatus {
             split_progress: Default::default(),
             writer: None,
             execution_counters: None,
+            diagnostics: None,
         })
     }
 
@@ -943,6 +970,16 @@ impl TaskStatus {
     pub const fn with_execution_counters(mut self, value: TaskExecutionCounters) -> Self {
         self.execution_counters = Some(value);
         self
+    }
+
+    /// A snapshot without diagnostics leaves the reader's last ones in place.
+    pub const fn with_diagnostics(mut self, value: TaskDiagnostics) -> Self {
+        self.diagnostics = Some(value);
+        self
+    }
+
+    pub const fn diagnostics(&self) -> Option<TaskDiagnostics> {
+        self.diagnostics
     }
 
     pub const fn execution_counters(&self) -> Option<TaskExecutionCounters> {
@@ -998,6 +1035,56 @@ impl TaskStatus {
                 .as_ref()
                 .is_some_and(TerminationDetail::is_success_compatible),
             _ => false,
+        }
+    }
+}
+
+/// The place of an operator in the pipelines its Task really ran. The final
+/// info and a live read number it alike.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct OperatorPosition {
+    pub pipeline_id: u64,
+    /// Zero-based index of the operator factory in its pipeline.
+    pub operator_id: u32,
+}
+
+/// Thread CPU and elapsed time of one kind of operator call.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct OperatorTime {
+    pub cpu: Duration,
+    pub wall: Duration,
+}
+
+impl OperatorTime {
+    fn plus(self, other: Self) -> Self {
+        Self {
+            cpu: self.cpu.saturating_add(other.cpu),
+            wall: self.wall.saturating_add(other.wall),
+        }
+    }
+}
+
+/// Sums over every instance of one operator.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct OperatorTimes {
+    pub add_input: OperatorTime,
+    pub get_output: OperatorTime,
+    pub finish: OperatorTime,
+    pub blocked: Duration,
+}
+
+impl OperatorTimes {
+    /// Execution time, without the time the operator was blocked.
+    pub fn execution(self) -> OperatorTime {
+        self.add_input.plus(self.get_output).plus(self.finish)
+    }
+
+    pub fn plus(self, other: Self) -> Self {
+        Self {
+            add_input: self.add_input.plus(other.add_input),
+            get_output: self.get_output.plus(other.get_output),
+            finish: self.finish.plus(other.finish),
+            blocked: self.blocked.saturating_add(other.blocked),
         }
     }
 }
@@ -1104,10 +1191,14 @@ impl LaneInputStats {
 pub struct OperatorStats {
     plan_node_id: i32,
     operator: SafeDetail,
+    position: Option<OperatorPosition>,
+    input_bytes: Option<u64>,
+    output_bytes: Option<u64>,
+    instances: Option<u64>,
+    times: Option<OperatorTimes>,
     lane_inputs: Option<LaneInputStats>,
     input_rows: Option<u64>,
     output_rows: Option<u64>,
-    wall_time: Option<Duration>,
     peak_memory_bytes: Option<u64>,
     /// Every other counter this operator's own profile subtree carried, up to
     /// `OPERATOR_COUNTER_BUDGET`.
@@ -1131,14 +1222,64 @@ impl OperatorStats {
         Self {
             plan_node_id,
             operator,
+            position: None,
+            input_bytes: None,
+            output_bytes: None,
+            instances: None,
+            times: None,
             lane_inputs: None,
             input_rows: None,
             output_rows: None,
-            wall_time: None,
             peak_memory_bytes: None,
             counters: Vec::new(),
             counters_truncated: false,
         }
+    }
+
+    pub const fn with_position(mut self, position: OperatorPosition) -> Self {
+        self.position = Some(position);
+        self
+    }
+
+    pub const fn position(&self) -> Option<OperatorPosition> {
+        self.position
+    }
+
+    pub const fn with_input_bytes(mut self, value: u64) -> Self {
+        self.input_bytes = Some(value);
+        self
+    }
+
+    pub const fn input_bytes(&self) -> Option<u64> {
+        self.input_bytes
+    }
+
+    pub const fn with_output_bytes(mut self, value: u64) -> Self {
+        self.output_bytes = Some(value);
+        self
+    }
+
+    pub const fn output_bytes(&self) -> Option<u64> {
+        self.output_bytes
+    }
+
+    /// Drivers that ran this operator, never the configured parallelism.
+    pub const fn with_instances(mut self, value: u64) -> Self {
+        self.instances = Some(value);
+        self
+    }
+
+    pub const fn instances(&self) -> Option<u64> {
+        self.instances
+    }
+
+    pub const fn with_times(mut self, value: OperatorTimes) -> Self {
+        self.times = Some(value);
+        self
+    }
+
+    pub const fn times(&self) -> Option<OperatorTimes> {
+        self.times
     }
 
     pub const fn with_lane_inputs(mut self, inputs: LaneInputStats) -> Self {
@@ -1186,11 +1327,6 @@ impl OperatorStats {
         self
     }
 
-    pub const fn with_wall_time(mut self, value: Duration) -> Self {
-        self.wall_time = Some(value);
-        self
-    }
-
     pub const fn plan_node_id(&self) -> i32 {
         self.plan_node_id
     }
@@ -1205,10 +1341,6 @@ impl OperatorStats {
 
     pub const fn output_rows(&self) -> Option<u64> {
         self.output_rows
-    }
-
-    pub const fn wall_time(&self) -> Option<Duration> {
-        self.wall_time
     }
 
     /// Largest reported instance peak for this operator within the Task.
@@ -1242,29 +1374,6 @@ impl OperatorStats {
     }
 }
 
-/// Largest number of operator statistics entries one final info may carry.
-pub const FINAL_TASK_INFO_MAX_OPERATORS: usize = 4096;
-
-/// Why a final task info is not a legal value.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum FinalTaskInfoError {
-    /// More operator entries than the bound allows.
-    OperatorBudgetExceeded { limit: usize, actual: usize },
-}
-
-impl fmt::Display for FinalTaskInfoError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::OperatorBudgetExceeded { limit, actual } => write!(
-                formatter,
-                "final task info carries {actual} operator entries, limit is {limit}"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for FinalTaskInfoError {}
-
 /// The bounded, redacted operator observation frozen at first actual stop.
 ///
 /// It is frozen once and never changes. It carries no result payload, no raw
@@ -1278,22 +1387,16 @@ pub struct FinalTaskInfo {
 }
 
 impl FinalTaskInfo {
-    pub fn try_new(
+    pub const fn new(
         key: FinalTaskInfoKey,
         operator_stats: Vec<OperatorStats>,
         operator_stats_truncated: bool,
-    ) -> Result<Self, FinalTaskInfoError> {
-        if operator_stats.len() > FINAL_TASK_INFO_MAX_OPERATORS {
-            return Err(FinalTaskInfoError::OperatorBudgetExceeded {
-                limit: FINAL_TASK_INFO_MAX_OPERATORS,
-                actual: operator_stats.len(),
-            });
-        }
-        Ok(Self {
+    ) -> Self {
+        Self {
             key,
             operator_stats,
             operator_stats_truncated,
-        })
+        }
     }
 
     pub const fn key(&self) -> FinalTaskInfoKey {
@@ -1311,6 +1414,37 @@ impl FinalTaskInfo {
     pub const fn operator_stats_truncated(&self) -> bool {
         self.operator_stats_truncated
     }
+}
+
+/// One driver that has not finished. A finished one lives on in the totals.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DriverStats {
+    pub pipeline_id: u64,
+    pub started_at: Option<UnixMillis>,
+    pub cpu: Duration,
+    /// Time on execution threads plus the wait for the current page.
+    pub scheduled: Duration,
+    pub blocked: Duration,
+    pub operators: Vec<OperatorStats>,
+}
+
+/// One current observation of a Task for a person looking at it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TaskInfo {
+    pub status: TaskStatus,
+    /// Finished drivers and the registered ones, added up.
+    pub operators: Vec<OperatorStats>,
+    pub drivers: Vec<DriverStats>,
+}
+
+/// Why a worker did not return the details of a Task.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TaskInfoUnavailable {
+    /// The worker never had the Task, or no longer keeps its details.
+    NotFound,
+    /// The Task may exist, but this read could not be answered.
+    NotReadable,
+    ReplyCapacityExceeded,
 }
 
 #[cfg(test)]

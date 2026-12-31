@@ -117,6 +117,7 @@ impl IcebergReadWireCodec {
             max_read_rows: Some(execution.sizing.max_read_rows),
             max_read_bytes: Some(execution.sizing.max_read_bytes),
             parquet_use_column_index: execution.parquet_use_column_index,
+            credential_set_id: execution.credential_set_id.map(|id| id.as_bytes().to_vec()),
         });
         decode_execution(&raw)?;
         Ok(Bytes::from(raw.encode_to_vec()))
@@ -526,6 +527,7 @@ fn field_rule(schema: Schema, field: u32) -> Option<FieldRule> {
         },
         ReadExecution => match field {
             1 | 2 | 5 => singular(Varint),
+            6 => singular(Scalar),
             _ => return None,
         },
         Decryption => match field {
@@ -2245,7 +2247,23 @@ fn decode_execution(
             "Iceberg reader size must be nonnegative",
         ));
     }
+    let credential_set_id = execution
+        .credential_set_id
+        .as_deref()
+        .map(|bytes| {
+            bytes
+                .try_into()
+                .map(novarocks_connector_types::CredentialSetId::from_bytes)
+                .map_err(|_| {
+                    invalid(
+                        "iceberg_read_table.execution.credential_set_id",
+                        "Invalid credential set identity",
+                    )
+                })
+        })
+        .transpose()?;
     Ok(IcebergReadExecution {
+        credential_set_id,
         sizing: crate::catalog_config::IcebergCatalogReadConfig {
             max_read_rows,
             max_read_bytes,
