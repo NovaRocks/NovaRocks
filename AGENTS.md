@@ -352,6 +352,7 @@ SQL client
   `planner/logical/build/subquery/placement.rs` 按消费位置放置，`decorrelation/consumer.rs` 与 LATERAL 共享去相关。
   `optimizer/rewrite/rules/subquery/consumers.rs` 在可选优化之前确定过滤比较。相关标记和空值感知反连接的
   `partition_keys()` 只返回相关分区键。见 [ADR-0473](docs/adr/ADR-0473-plan-subqueries-at-their-consuming-relation.md)。
+  `planner/logical/build/read_columns.rs` 判断哪些输出有人读，没人读的子查询不进入计划，见 [ADR-0478](docs/adr/ADR-0478-plan-only-subqueries-whose-results-are-read.md)。
 
 - `novarocks/sql/planner/src/optimizer/**`
   Logical/physical optimization: `rewrite/rules/**` and `cascades_rules/**` for
@@ -414,6 +415,8 @@ SQL client
   ANALYZE 按要求清单的原序号交付。写入共用聚合通道时，每个目标按本目标的有序列表选取最终列，
   Root 记录携带目标和目标内序号。FE 从原清单恢复产物身份，见
   [ADR-0372](docs/adr/ADR-0372-deliver-statistics-in-manifest-order.md)。
+  选列按语句解析到的表定义，行来自锁定的快照，两个编号由 `StatisticsReadVersion` 一起传递，见
+  [ADR-0477](docs/adr/ADR-0477-keep-column-statistics-through-schema-changes.md)。
   scoped CPU 作者在 `novarocks/query/statistics/src/decoded.rs`，准备访问保管在
   `novarocks/query/statistics/src/collection/preparation.rs`。普通业务拒绝、actual quiescence 与 raw health 分别保留，
   不能用其中一项代替另一项；这些源码入口不证明整族或分布式验收完成。
@@ -649,8 +652,10 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   同目录 `history.rs` 保管分段历史，`../compiled_window_batch.rs` 在展开前选段。见 [ADR-0427](docs/adr/ADR-0427-advance-windows-by-row-and-frame-readiness.md)。
   有序窗口 DISTINCT 在 `novarocks/scalar/aggregate-functions/src/aggregate_window_adapter_tracked.rs` 按实参和保留的函数排序键一起选行，见 [ADR-0462](docs/adr/ADR-0462-include-retained-order-keys-in-window-distinct.md)。
   窗口 COUNT 与 COUNT_IF 的 DISTINCT 由 `novarocks/scalar/aggregate-functions/src/aggregate_count_window/distinct.rs`
-  按当前帧维护。共享键写入和可删除次数表分别在 `aggregate_distinct_key.rs` 与 `aggregate_window_distinct.rs`。
-  见 [ADR-0430](docs/adr/ADR-0430-count-distinct-values-in-retained-window-frames.md)。
+  按当前帧维护。共享键写入在 `novarocks/scalar/functions/src/aggregate_distinct_key.rs`，
+  可删除次数表在 `aggregate_window_distinct.rs`。见 [ADR-0430](docs/adr/ADR-0430-count-distinct-values-in-retained-window-frames.md)。
+  分组聚合的 DISTINCT 由 `novarocks/scalar/functions/src/aggregate_distinct_input.rs` 统一包装，新增语义时在
+  `aggregate_maintenance.rs` 的 `distinct_mode` 表态，见 [ADR-0476](docs/adr/ADR-0476-wrap-grouped-aggregates-for-distinct-input.md)。
   去重统计窗口在 `aggregate_basic/window.rs` 按绑定类型读取代表行，见 [ADR-0453](docs/adr/ADR-0453-bind-statistical-arguments-before-window-deduplication.md)。
   布尔和极值窗口按保留段原序折叠。BY 在 `aggregate_by_core.rs` 只在键严格胜出时更新可空载荷，见 [ADR-0461](docs/adr/ADR-0461-reuse-strict-winners-for-distinct-extrema-windows.md)。
   `novarocks/scalar/aggregate-functions/src/aggregate_window_adapter.rs` 依原帧和内核能力选择追加、撤回或重建。
