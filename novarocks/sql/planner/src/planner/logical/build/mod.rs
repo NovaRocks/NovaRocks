@@ -26,6 +26,7 @@ mod select;
 mod subquery;
 mod window;
 
+pub(crate) use aggregate::aggregate_call_matches;
 pub(crate) use output::plan_output_columns;
 pub(crate) use query::plan_query;
 

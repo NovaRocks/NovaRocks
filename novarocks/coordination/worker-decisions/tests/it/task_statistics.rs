@@ -17,8 +17,8 @@
 
 use super::node_support::*;
 use novarocks_execution_types::{
-    FINAL_TASK_INFO_MAX_OPERATORS, OperatorStats, PlanNodeId, SafeDetail, SplitProgress,
-    TaskExecutionCounters, TaskFinalCounters, TaskResourceFacts, TaskStopVersion, TaskWriterFacts,
+    OperatorStats, PlanNodeId, SafeDetail, SplitProgress, TaskDiagnostics, TaskExecutionCounters,
+    TaskFinalCounters, TaskResourceFacts, TaskStopVersion, TaskWriterFacts, UnixMillis,
 };
 use novarocks_worker_decisions::node_execution::Statistics;
 
@@ -279,7 +279,7 @@ fn missing_final_counters_never_inherit_a_running_sample_or_imply_zero() {
 }
 
 #[test]
-fn final_operator_facts_are_exact_and_survive_late_samples_until_their_own_expiry() {
+fn final_operator_facts_are_exact_and_live_as_long_as_the_protocol_record() {
     let mut m = Model::running();
     let mut initial = operators(3);
     initial.truncated = true;
@@ -301,12 +301,143 @@ fn final_operator_facts_are_exact_and_survive_late_samples_until_their_own_expir
     let answer = m.command(read(final_counters.version()));
     assert!(matches!(reply(&answer).body.as_ref(), Body::FinalInfo(info)
         if info.operator_stats() == operators(7).statistics && !info.operator_stats_truncated()));
-    m.now = at(120);
+    // The public age is zero in this fixture and never reaches this read.
+    m.now = at(300);
+    m.command(release());
+    m.now = at(419);
+    let retained = m.command(read(final_counters.version()));
+    assert_eq!(reply(&retained).body, reply(&answer).body);
+    m.now = at(420);
     expect(
         &m.command(read(final_counters.version())),
-        OperationOutcome::Idempotent,
+        OperationOutcome::Gone,
     );
-    assert_eq!(m.core.state(), NodeExecutionState::Active);
+}
+
+#[test]
+fn only_the_exact_stop_version_reads_the_totals_before_and_after_compaction() {
+    use novarocks_execution_types::TaskDomainApplication;
+    use novarocks_worker_decisions::domain::TaskDomainInput;
+    let mut m = Model::running();
+    let started = m.command(Command::UpdateTask {
+        task: task(1),
+        payload: PayloadId(7),
+        update: TaskDomainInput::Filter {
+            version: DomainVersion::FIRST,
+            fingerprint: ContentFingerprint::from_bytes([5; 16]),
+        },
+    });
+    let [Effect::ApplyTaskDomain { request, .. }] = started.as_slice() else {
+        panic!("the update must be running")
+    };
+    m.send(Input::DriversStopped { task: task(1) });
+    m.send(final_outcome(7));
+    let version = counters(&m.send(exited(1))).version();
+    let check = |m: &mut Model| {
+        let wrong = TaskStopVersion::new(version.get() + 1).unwrap();
+        expect(
+            &m.command(read(wrong)),
+            OperationOutcome::InvalidStateOrRequest,
+        );
+        let right = m.command(read(version));
+        assert!(
+            matches!(reply(&right).body.as_ref(), Body::FinalInfo(info) if info.operator_stats() == operators(7).statistics)
+        );
+        assert_eq!(
+            m.core.final_task_info(task(1)).unwrap().operator_stats(),
+            operators(7).statistics
+        );
+    };
+    assert!(m.core.decided_task(task(1)).is_none());
+    check(&mut m);
+    m.send(Input::UpdateApplied {
+        task: task(1),
+        operation: *request,
+        result: Ok(TaskDomainApplication::Applied),
+    });
+    m.send(Input::ApplyExited { task: task(1) });
+    assert!(m.core.decided_task(task(1)).is_some());
+    check(&mut m);
+}
+
+#[test]
+fn a_change_of_diagnostics_alone_gets_a_version_and_every_later_status_keeps_it() {
+    let millis = |n: u64| MonotonicInstant::from_origin(Duration::from_millis(n));
+    let wall = |n: u64| Some(UnixMillis(ELECTED_WALL.0 + n));
+    let mut m = Model::active();
+    m.now = millis(40);
+    m.command(create(1));
+    let created = m.core.status(task(1)).unwrap().diagnostics().unwrap();
+    let accepted = TaskDiagnostics {
+        created_at: wall(40),
+        ..Default::default()
+    };
+    assert_eq!(created, accepted);
+    m.send(install(1));
+    m.send(Input::ReadyToRun { task: task(1) });
+
+    let observe = |diagnostics| {
+        sample(Statistics {
+            diagnostics: Some(diagnostics),
+            ..Default::default()
+        })
+    };
+    // A sample cannot author the two settlement times.
+    let running = TaskDiagnostics {
+        created_at: Some(UnixMillis(7)),
+        first_start_at: wall(50),
+        ended_at: Some(UnixMillis(8)),
+        blocked: Some(Duration::from_nanos(9)),
+        buffered_bytes: Some(0),
+        ..Default::default()
+    };
+    let latest = TaskDiagnostics {
+        created_at: wall(40),
+        ended_at: None,
+        ..running
+    };
+    let before = m.core.status(task(1)).unwrap().version();
+    let published = m.send(observe(running));
+    let [Effect::PublishMetrics { snapshot, .. }] = published.as_slice() else {
+        panic!("a diagnostics change must be published")
+    };
+    assert!(snapshot.version() > before);
+    assert_eq!(snapshot.diagnostics(), Some(latest));
+    assert_eq!(snapshot.execution_counters(), None);
+    m.now = millis(200);
+    assert!(m.send(observe(running)).is_empty());
+
+    // An ordinary sample has none and repeats the latest ones.
+    m.send(sample(Statistics {
+        counters: Some(usage(2)),
+        ..Default::default()
+    }));
+    assert_eq!(m.core.status(task(1)).unwrap().diagnostics(), Some(latest));
+
+    let stopped = TaskDiagnostics {
+        last_end_at: wall(210),
+        buffered_bytes: Some(64),
+        ..running
+    };
+    assert!(
+        m.send(Input::FinalDiagnostics {
+            task: task(1),
+            diagnostics: stopped,
+        })
+        .is_empty()
+    );
+    m.now = millis(220);
+    m.finish(true);
+    let terminal = TaskDiagnostics {
+        created_at: wall(40),
+        ended_at: wall(220),
+        ..stopped
+    };
+    m.now = millis(900);
+    m.send(exited(1));
+    let status = m.core.status(task(1)).unwrap();
+    assert!(status.is_terminal());
+    assert_eq!(status.diagnostics(), Some(terminal));
 }
 
 #[test]
@@ -319,24 +450,6 @@ fn a_second_outcome_cannot_replace_a_sealed_sample() {
     assert_eq!(status.state(), TaskState::Finished);
     assert_eq!(status.execution_counters(), Some(usage(9)));
     assert_eq!(m.core.status(task(1)), Some(&status));
-}
-
-#[test]
-fn oversized_final_statistics_never_publish_the_terminal_snapshot() {
-    let mut m = Model::running();
-    m.send(Input::DriversStopped { task: task(1) });
-    let mut input = outcome(true);
-    if let Input::ExecutionOutcome { outcome, .. } = &mut input {
-        outcome.final_statistics = Some(TerminalStatistics {
-            statistics: vec![
-                OperatorStats::new(1, SafeDetail::truncating("scan"));
-                FINAL_TASK_INFO_MAX_OPERATORS + 1
-            ],
-            truncated: true,
-        });
-    }
-    m.reject(input);
-    assert_eq!(m.state(1), TaskState::Running);
 }
 
 #[test]

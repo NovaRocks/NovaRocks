@@ -253,6 +253,7 @@ fn runtime() -> Arc<ExecutionRuntime> {
                 exchange_send_buffer_bytes: 64 * 1024 * 1024,
                 // Seal a nonempty payload on append so the driver can publish
                 // it while the source waits to exercise real cancellation.
+                cpu_timers: Default::default(),
                 partitioning_buffer_bytes: 1,
                 local_exchange_buffer_bytes: 1024,
                 runtime_filter_scan_wait_time_ms_override: None,

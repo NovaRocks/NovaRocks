@@ -426,9 +426,13 @@ impl FrozenFragmentCalls {
             return None;
         }
         match (site, &fragment.nodes().get(&site.node())?.kind) {
-            (PhysicalCallSite::Aggregate { call, .. }, NodeKind::Aggregate { calls, .. }) => Some(
-                PhysicalCallBinding::Aggregate(&calls.get(call as usize)?.binding),
-            ),
+            (
+                PhysicalCallSite::Aggregate { call, .. },
+                NodeKind::Aggregate { calls, .. }
+                | NodeKind::RowPattern(crate::RowPatternSpec { calls, .. }),
+            ) => Some(PhysicalCallBinding::Aggregate(
+                &calls.get(call as usize)?.binding,
+            )),
             (
                 PhysicalCallSite::TopNState { call, .. },
                 NodeKind::TopN {
@@ -548,7 +552,8 @@ pub(crate) fn visit_relational_node_calls_observed<'a, E: From<FrozenCallError>>
 ) -> Result<(), E> {
     for node in nodes {
         match &node.kind {
-            NodeKind::Aggregate { calls, .. } => {
+            NodeKind::Aggregate { calls, .. }
+            | NodeKind::RowPattern(crate::RowPatternSpec { calls, .. }) => {
                 for (call, item) in calls.iter().enumerate() {
                     visit(
                         PhysicalCallSite::Aggregate {
@@ -641,7 +646,6 @@ pub(crate) fn visit_relational_node_calls_observed<'a, E: From<FrozenCallError>>
             | NodeKind::Values { .. }
             | NodeKind::SystemRelation { .. }
             | NodeKind::Repeat { .. }
-            | NodeKind::RowPattern(_)
             | NodeKind::GenerateSeries { .. }
             | NodeKind::AssertOneRow(_)
             | NodeKind::ChangeEventExpand { .. }

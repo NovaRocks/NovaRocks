@@ -28,7 +28,10 @@ use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 
-use crate::binding::{CapturedAggregateLogicalRequest, CapturedLogicalCallArguments};
+use crate::{
+    binding::{CapturedAggregateLogicalRequest, CapturedLogicalCallArguments},
+    explain::distributed_json::PlanDisplayDraft,
+};
 
 mod dependency_loan;
 mod result_declaration;
@@ -79,6 +82,7 @@ pub struct SqlAuthoredPhysicalPlan {
     call_sources: Arc<SqlLogicalSourceJournal>,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     public_result_source: Arc<PublishedSqlResultDeclaration>,
+    display: Option<PlanDisplayDraft>,
 }
 impl std::fmt::Debug for SqlAuthoredPhysicalPlan {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -91,6 +95,12 @@ impl std::fmt::Debug for SqlAuthoredPhysicalPlan {
     }
 }
 impl SqlAuthoredPhysicalPlan {
+    /// What the statement detail may show of this plan. SQL JSON EXPLAIN has
+    /// none, and neither has a plan whose structure cannot be described.
+    pub const fn display(&self) -> Option<&PlanDisplayDraft> {
+        self.display.as_ref()
+    }
+
     /// The immutable publication proof loans the original port.
     pub fn original_public_result_declaration(&self) -> Option<CheckedSqlResultDeclaration<'_>> {
         Some(self.public_result_source.checked_loan())
@@ -459,11 +469,11 @@ impl<'a> SqlRelationalSourceFacts<'a> {
     ) -> Result<CheckedAggregateLogicalSourceEntry<'a>, SqlSourceJournalError> {
         self.check_aggregate_owner_observed(fragment, node, work)?;
         let actual = match (site, &node.kind) {
-            (PhysicalCallSite::Aggregate { node: id, call }, NodeKind::Aggregate { calls, .. })
-                if id == node.id =>
-            {
-                calls.get(call as usize)
-            }
+            (
+                PhysicalCallSite::Aggregate { node: id, call },
+                NodeKind::Aggregate { calls, .. }
+                | NodeKind::RowPattern(novarocks_physical_plan::RowPatternSpec { calls, .. }),
+            ) if id == node.id => calls.get(call as usize),
             (
                 PhysicalCallSite::TopNState { node: id, call },
                 NodeKind::TopN {
@@ -1205,6 +1215,10 @@ pub(crate) struct LoweredSqlPhysicalDraft {
     call_sources: SqlLogicalSourceJournal,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     result_declaration: SqlResultDeclaration,
+    display: Option<crate::explain::distributed_json::facts::Facts>,
+    /// Stays set until the analysis of this statement states otherwise, so a
+    /// plan built without one shows its structure only.
+    policy_applied: bool,
 }
 impl LoweredSqlPhysicalDraft {
     pub(super) fn from_lowering(
@@ -1212,13 +1226,21 @@ impl LoweredSqlPhysicalDraft {
         call_sources: SqlLogicalSourceJournal,
         functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
         result_declaration: SqlResultDeclaration,
+        display: Option<crate::explain::distributed_json::facts::Facts>,
     ) -> Self {
         Self {
             builder,
             call_sources,
             functions,
             result_declaration,
+            display,
+            policy_applied: true,
         }
+    }
+    /// Whether a row filter or column mask took part in this statement.
+    pub(crate) fn with_policy_applied(mut self, applied: bool) -> Self {
+        self.policy_applied = applied;
+        self
     }
     pub(crate) fn add_annotation(&mut self, annotation: PlanAnnotation) {
         self.builder.add_annotation(annotation);
@@ -1276,6 +1298,10 @@ impl LoweredSqlPhysicalDraft {
             work.flush().map_err(control_error)?;
             let call_sources = Arc::new(self.call_sources);
             work.step().map_err(control_error)?;
+            // Showing the plan is optional and never fails the statement.
+            let display = self
+                .display
+                .and_then(|facts| PlanDisplayDraft::new(&plan, facts, self.policy_applied).ok());
             // The source journal moves with this exact immutable plan. The
             // two opaque Arc allocations retain caller admission obligations.
             Ok(SqlAuthoredPhysicalPlan {
@@ -1283,6 +1309,7 @@ impl LoweredSqlPhysicalDraft {
                 call_sources,
                 functions: self.functions,
                 public_result_source,
+                display,
             })
         })();
         if matches!(

@@ -20,7 +20,8 @@
 use std::fmt::{self, Display};
 
 use novarocks_scalar_types::{
-    RowPattern, RowPatternOutput, RowPatternRead, RowPatternSkip, RowPatternSource, RowPatternTerm,
+    RowPattern, RowPatternExtent, RowPatternFold, RowPatternLabel, RowPatternOutput,
+    RowPatternRead, RowPatternSkip, RowPatternSource, RowPatternTerm,
 };
 
 /// `(A (B | C)+?)` with the grouping of the written pattern.
@@ -88,7 +89,7 @@ pub(crate) fn skip_text<S: AsRef<str>>(skip: &RowPatternSkip, labels: &[S]) -> S
     format!("AFTER MATCH SKIP TO {target} {names}")
 }
 
-/// `LAST(B.price)`: which matched row a value is read from. The last field
+/// `PREV(LAST(B.price, 2), 1)`: which row a value is read from. The last field
 /// names the input column.
 pub(crate) struct ReadText<'a, S, I, O, V>(
     pub &'a RowPatternRead<I, O>,
@@ -99,23 +100,65 @@ pub(crate) struct ReadText<'a, S, I, O, V>(
 impl<S: AsRef<str>, I, O, V: Display> Display for ReadText<'_, S, I, O, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self(read, names, input) = self;
-        f.write_str(match read.source {
-            RowPatternSource::Input(_) => "LAST(",
-            RowPatternSource::Classifier => "CLASSIFIER(",
-            RowPatternSource::MatchNumber => "MATCH_NUMBER(",
+        let navigation = &read.navigation;
+        if matches!(read.source, RowPatternSource::MatchNumber) {
+            return f.write_str("MATCH_NUMBER()");
+        }
+        f.write_str(match navigation.shift {
+            0 => "",
+            1.. => "NEXT(",
+            _ => "PREV(",
         })?;
-        for (index, label) in read.navigation.labels.iter().enumerate() {
+        f.write_str(if navigation.whole_match { "FINAL " } else { "" })?;
+        f.write_str(if navigation.from_first {
+            "FIRST("
+        } else {
+            "LAST("
+        })?;
+        let labels = LabelsText(&navigation.labels, names);
+        match input {
+            Some(input) if navigation.labels.is_empty() => write!(f, "{input}")?,
+            Some(input) => write!(f, "{labels}.{input}")?,
+            None => write!(f, "CLASSIFIER({labels})")?,
+        }
+        if navigation.skipped > 0 {
+            write!(f, ", {}", navigation.skipped)?;
+        }
+        f.write_str(")")?;
+        match navigation.shift {
+            0 => Ok(()),
+            shift => write!(f, ", {})", shift.unsigned_abs()),
+        }
+    }
+}
+
+struct LabelsText<'a, S>(&'a [RowPatternLabel], &'a [S]);
+
+impl<S: AsRef<str>> Display for LabelsText<'_, S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, label) in self.0.iter().enumerate() {
             f.write_str(if index == 0 { "" } else { "|" })?;
-            f.write_str(names[label.index()].as_ref())?;
+            f.write_str(self.1[label.index()].as_ref())?;
         }
-        if let Some(input) = input {
-            let dot = if read.navigation.is_current() {
-                ""
-            } else {
-                "."
-            };
-            write!(f, "{dot}{input}")?;
+        Ok(())
+    }
+}
+
+/// `FINAL sum(v7) OVER ROWS OF A|B`: an aggregate over the rows of some variables. The last
+/// field is the call.
+pub(crate) struct FoldText<'a, S, C>(pub &'a RowPatternFold, pub &'a [S], pub C);
+
+impl<S: AsRef<str>, C: Display> Display for FoldText<'_, S, C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self(fold, names, call) = self;
+        let extent = match fold.extent {
+            RowPatternExtent::Attempt | RowPatternExtent::Running => "RUNNING",
+            RowPatternExtent::Whole => "FINAL",
+        };
+        write!(f, "{extent} {call}")?;
+        if fold.labels.is_empty() {
+            return Ok(());
         }
-        f.write_str(")")
+        write!(f, " OVER ROWS OF {}", LabelsText(&fold.labels, names))
     }
 }

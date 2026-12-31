@@ -521,7 +521,11 @@ mod required_repair_emission;
 use required_repair_emission::RequiredRepairEmission;
 
 struct ContractLoweringVisitor<'a> {
+    /// SQL JSON EXPLAIN collects here and fails when a fact is refused.
     display: Option<&'a mut crate::explain::distributed_json::facts::Facts>,
+    /// Every other plan collects here for the statement detail. A refused
+    /// fact is left out.
+    detail: crate::explain::distributed_json::facts::Facts,
     #[cfg(test)]
     original_emission_observer:
         Option<&'a mut dyn original_emission_test_observer::OriginalEmissionObserver>,
@@ -1251,6 +1255,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             cte_producers: BTreeMap::new(),
             cte_estimates: BTreeMap::new(),
             display: None,
+            detail: Default::default(),
             annotated_nodes: BTreeSet::new(),
             annotated_values: BTreeMap::new(),
             runtime_filter_builds: BTreeMap::new(),
@@ -2024,6 +2029,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             self.call_sources,
             self.functions,
             result_declaration,
+            self.display.is_none().then_some(self.detail),
         ))
     }
 
@@ -2274,20 +2280,23 @@ impl<'a> ContractLoweringVisitor<'a> {
             PhysicalPlanKind::CTEConsume(_) => None,
             _ => plan.stats.cost_estimate.as_ref(),
         };
+        let key = crate::compiler::SqlExplainNodeKey::new(lowered.fragment, lowered.node);
+        let estimated = !matches!(plan.kind, PhysicalPlanKind::CTEConsume(_));
+        let scan = matches!(plan.kind, PhysicalPlanKind::Scan(_));
         if let Some(display) = self.display.as_deref_mut() {
-            let key = crate::compiler::SqlExplainNodeKey::new(lowered.fragment, lowered.node);
             display
                 .record(key, plan, &lowered.output, self.control)
                 .map_err(|e| ContractLoweringError::Display(Box::new(e)))?;
-            if !matches!(plan.kind, PhysicalPlanKind::CTEConsume(_)) {
+            if estimated {
                 display
-                    .estimate(
-                        key,
-                        &plan.stats,
-                        cost,
-                        matches!(plan.kind, PhysicalPlanKind::Scan(_)),
-                    )
+                    .estimate(key, &plan.stats, cost, scan)
                     .map_err(|e| ContractLoweringError::Display(Box::new(e)))?;
+            }
+        } else {
+            let control = crate::compiler::SqlCompileControl::unbounded();
+            let _ = self.detail.record(key, plan, &lowered.output, &control);
+            if estimated {
+                let _ = self.detail.estimate(key, &plan.stats, cost, scan);
             }
         }
         if let Some(estimates) = estimates::node_estimates(&plan.stats, cost) {
@@ -5558,7 +5567,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 detail: "hash join has no equality keys",
             });
         }
-        let kind = lower_join_kind(join.join_type);
+        let kind = join.join_type.physical();
         if matches!(
             kind,
             ContractJoinKind::NullAwareLeftAnti | ContractJoinKind::LeftMark
@@ -5575,10 +5584,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 detail: "cross join cannot use hash-join lowering",
             });
         }
-        let build_side = match join.build_side {
-            PhysicalHashJoinBuildSide::Left => ContractJoinSide::Left,
-            PhysicalHashJoinBuildSide::Right => ContractJoinSide::Right,
-        };
+        let build_side = join.build_side.physical();
         let distribution = resolve_hash_join_distribution(join)?;
 
         // A partitioned join's two inputs stand in one partition space. An
@@ -6012,7 +6018,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 detail: "children prove neither singleton/singleton nor single-copy-left/broadcast-right placement",
             });
         };
-        let kind = lower_join_kind(join.join_type);
+        let kind = join.join_type.physical();
         if distribution == NestLoopJoinDistribution::BroadcastRight
             && !matches!(
                 kind,
@@ -6735,6 +6741,97 @@ impl<'a> ContractLoweringVisitor<'a> {
         Ok((source, aligned_columns))
     }
 
+    /// The arguments of a call that takes in rows, with one channel for each.
+    fn lower_update_arguments(
+        &mut self,
+        node: NodeId,
+        call: &crate::planner::payload::AggregateCall,
+        binding: &AggregateBinding,
+        logical_source: &LoweredAggregateLogicalSource,
+        mut channels: Option<&mut Vec<LoweredOperationalChannel>>,
+        visible: &BTreeMap<ColumnId, ValueId>,
+    ) -> Result<Vec<novarocks_expression_types::RootOrdinal>, ContractLoweringError> {
+        let mut arguments = Vec::with_capacity(call.source.arguments().len());
+        for (ordinal, argument) in call.source.arguments().iter().enumerate() {
+            let emitted = if let Some(column) = call.source.projected_argument(ordinal) {
+                self.lower_projected_aggregate_input(node, column, visible)?
+                    .0
+            } else {
+                self.lower_captured_aggregate_argument(
+                    node,
+                    argument,
+                    ordinal,
+                    logical_source,
+                    visible,
+                )?
+            };
+            if let Some(channels) = channels.as_deref_mut() {
+                let captured = logical_source
+                    .captured()
+                    .expect("channels belong to a captured call");
+                channels.push(self.aggregate_operational_channel(emitted, ordinal, captured)?);
+                self.work.step()?;
+            }
+            arguments.push(self.root_definition(
+                node,
+                emitted,
+                EvaluationDemand::Value,
+                binding.argument_scope(ordinal),
+            )?);
+        }
+        Ok(arguments)
+    }
+
+    /// Selects the function again from the emitted channels. Their actual
+    /// nullability can differ from the logical request, but nothing else.
+    fn select_update_call(
+        &mut self,
+        node: NodeId,
+        call: &crate::planner::payload::AggregateCall,
+        original: AggregateBinding,
+        original_output: &ValueType,
+        logical_source: &LoweredAggregateLogicalSource,
+        channels: Option<Vec<LoweredOperationalChannel>>,
+    ) -> Result<
+        (
+            AggregateBinding,
+            ValueType,
+            Option<Arc<CanonicalAggregateOperationalRequest>>,
+        ),
+        ContractLoweringError,
+    > {
+        // Merge phases still follow their existing path until their actual
+        // producer request can be loaned.
+        let (Some(channels), Some(captured)) = (channels, logical_source.captured()) else {
+            return Ok((original, original_output.clone(), None));
+        };
+        let canonical = self.author_canonical_update_aggregate(node, captured, &channels)?;
+        let binding = lower_aggregate_binding_from_selection(
+            call,
+            canonical.selected(),
+            original.phase,
+            &mut self.work,
+        )?;
+        let output = binding
+            .output_type()
+            .ok_or(ContractLoweringError::InvalidAggregate {
+                detail: "state-producing aggregate has no state contract",
+            })?
+            .clone();
+        let published = published_value_type(original_output, &output);
+        self.work.flush()?;
+        if !output.exactly_equals_shared_observed::<ContractLoweringError>(&published, || {
+            self.work.step().map_err(ContractLoweringError::from)
+        })? {
+            return Err(ContractLoweringError::InvalidAggregate {
+                detail: "canonical aggregate update changes original logical or nested type facts",
+            });
+        }
+        self.work.step()?;
+        self.work.flush()?;
+        Ok((binding, output, Some(canonical)))
+    }
+
     fn lower_hash_aggregate(
         &mut self,
         plan: &PhysicalPlanNode,
@@ -6910,45 +7007,14 @@ impl<'a> ContractLoweringVisitor<'a> {
                         detail: "aggregate FILTER differs from its projected input",
                     });
                 }
-                arguments = call
-                    .source
-                    .arguments()
-                    .iter()
-                    .enumerate()
-                    .map(|(ordinal, argument)| {
-                        let emitted = if let Some(column) = call.source.projected_argument(ordinal)
-                        {
-                            self.lower_projected_aggregate_input(node, column, &child.columns)?
-                                .0
-                        } else {
-                            self.lower_captured_aggregate_argument(
-                                node,
-                                argument,
-                                ordinal,
-                                &logical_source,
-                                &child.columns,
-                            )?
-                        };
-                        if let Some(channels) = &mut channels {
-                            channels.push(
-                                self.aggregate_operational_channel(
-                                    emitted,
-                                    ordinal,
-                                    logical_source
-                                        .captured()
-                                        .expect("Update capture checked above"),
-                                )?,
-                            );
-                            self.work.step()?;
-                        }
-                        self.root_definition(
-                            node,
-                            emitted,
-                            EvaluationDemand::Value,
-                            original_binding.argument_scope(ordinal),
-                        )
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
+                arguments = self.lower_update_arguments(
+                    node,
+                    call,
+                    &original_binding,
+                    &logical_source,
+                    channels.as_mut(),
+                    &child.columns,
+                )?;
                 order_by = call
                     .source
                     .order_by()
@@ -7091,45 +7157,14 @@ impl<'a> ContractLoweringVisitor<'a> {
                     ),
                 });
             }
-            // Retain the original source/layout refusal before a fresh selection
-            // can change actual root nullability. Merge phases still follow their
-            // existing path until their actual producer request can be loaned.
-            let canonical = match (channels, logical_source.captured()) {
-                (Some(channels), Some(captured)) => {
-                    Some(self.author_canonical_update_aggregate(node, captured, &channels)?)
-                }
-                _ => None,
-            };
-            let binding = match &canonical {
-                Some(canonical) => lower_aggregate_binding_from_selection(
-                    call,
-                    canonical.selected(),
-                    phase,
-                    &mut self.work,
-                )?,
-                None => original_binding,
-            };
-            let expected_output_type = binding
-                .output_type()
-                .ok_or(ContractLoweringError::InvalidAggregate {
-                    detail: "state-producing aggregate has no state contract",
-                })?
-                .clone();
-            if canonical.is_some() {
-                let published = published_value_type(&original_output_type, &expected_output_type);
-                self.work.flush()?;
-                if !expected_output_type
-                    .exactly_equals_shared_observed::<ContractLoweringError>(&published, || {
-                        self.work.step().map_err(ContractLoweringError::from)
-                    })?
-                {
-                    return Err(ContractLoweringError::InvalidAggregate {
-                        detail: "canonical aggregate update changes original logical or nested type facts",
-                    });
-                }
-                self.work.step()?;
-                self.work.flush()?;
-            }
+            let (binding, expected_output_type, canonical) = self.select_update_call(
+                node,
+                call,
+                original_binding,
+                &original_output_type,
+                &logical_source,
+                channels,
+            )?;
             let origin = if phase.produces_final_result() {
                 ValueOrigin::AggregateResult { call: call_id }
             } else {
@@ -9657,13 +9692,31 @@ impl<'a> ContractLoweringVisitor<'a> {
             })
             .collect::<Result<Box<[_]>, ContractLoweringError>>()?;
 
-        let mut visible = BTreeMap::new();
-        let reads = self.lower_pattern_reads(&spec.reads, &child, &mut visible, |ordinal| {
+        let internal = |ordinal| {
             Ok(ValueOrigin::RowPatternRead {
                 node,
                 ordinal: checked_ordinal("RowPattern read", ordinal)?,
             })
+        };
+        let mut row = BTreeMap::new();
+        let rows = self.lower_pattern_reads(&spec.rows, &child, &mut row, internal)?;
+        let mut visible = BTreeMap::new();
+        let reads = self.lower_pattern_reads(&spec.reads, &child, &mut visible, |ordinal| {
+            internal(rows.len() + ordinal)
         })?;
+        let mut columns = child.columns.clone();
+        let mut calls = Vec::with_capacity(spec.aggregates.len());
+        for (ordinal, (call, fold)) in spec.aggregates.iter().enumerate() {
+            let ordinal = checked_ordinal("RowPattern aggregate", ordinal)?;
+            let lowered = self.lower_pattern_call(node, ordinal, call, &row)?;
+            let columns = if fold.extent.is_condition() {
+                &mut visible
+            } else {
+                &mut columns
+            };
+            columns.insert(call.output_column_id, lowered.output);
+            calls.push(lowered);
+        }
         let mut definitions = Vec::with_capacity(spec.definitions.len());
         for (label, condition) in &spec.definitions {
             let definition = self.lower_expression(node, condition, &visible)?;
@@ -9672,7 +9725,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 node,
                 definition,
                 EvaluationDemand::TruthOnly,
-                RootScope::Port(0),
+                RootScope::Port(1),
             )?;
             definitions.push((*label, root));
         }
@@ -9684,7 +9737,6 @@ impl<'a> ContractLoweringVisitor<'a> {
             .output
             .columns
             .len();
-        let mut columns = child.columns.clone();
         let measures =
             self.lower_pattern_reads(&spec.measures, &child, &mut columns, |ordinal| {
                 Ok(ValueOrigin::NodeOutput {
@@ -9706,9 +9758,16 @@ impl<'a> ContractLoweringVisitor<'a> {
                 pattern: spec.pattern.clone(),
                 skip: spec.skip.clone(),
                 output: spec.output,
+                rows,
                 reads,
                 definitions: definitions.into_boxed_slice(),
                 measures,
+                calls: calls.into_boxed_slice(),
+                folds: spec
+                    .aggregates
+                    .iter()
+                    .map(|(_, fold)| fold.clone())
+                    .collect(),
             },
         )?;
         let definition = self.fragments[&self.current_fragment]
@@ -9725,6 +9784,68 @@ impl<'a> ContractLoweringVisitor<'a> {
             display_names: Box::default(),
         };
         self.publish_analytic_output(plan, current, layout, parent_projects)
+    }
+
+    /// An aggregate over matched rows starts and finishes in its node. A row
+    /// outside every match has no result.
+    fn lower_pattern_call(
+        &mut self,
+        node: NodeId,
+        ordinal: u32,
+        call: &crate::planner::payload::AggregateCall,
+        row: &BTreeMap<ColumnId, ValueId>,
+    ) -> Result<ContractAggregateCall, ContractLoweringError> {
+        let phase = AggregatePhase::Single;
+        if call.distinct || !call.source.order_by().is_empty() || call.source.filter().is_some() {
+            return Err(ContractLoweringError::InvalidAggregate {
+                detail: "row pattern aggregate has DISTINCT, ORDER BY or FILTER",
+            });
+        }
+        let original = lower_aggregate_binding(call, phase, &mut self.work)?;
+        let logical = self.capture_aggregate_source(&call.source)?;
+        let mut channels = match logical.captured() {
+            Some(_) => Some(self.reserve_call_channels(call.source.arguments().len())?),
+            None => None,
+        };
+        let arguments =
+            self.lower_update_arguments(node, call, &original, &logical, channels.as_mut(), row)?;
+        let id = self.allocate_aggregate_call()?;
+        let original_output = original
+            .output_type()
+            .ok_or(ContractLoweringError::InvalidAggregate {
+                detail: "row pattern aggregate has no result",
+            })?
+            .clone();
+        let (binding, output_type, canonical) =
+            self.select_update_call(node, call, original, &original_output, &logical, channels)?;
+        let output_type = output_type
+            .with_nullable(true)
+            .expect("validated root NULL contract");
+        let output = self
+            .fragment_mut()
+            .add_value(output_type, ValueOrigin::AggregateResult { call: id })?;
+        self.record_aggregate_source(
+            novarocks_physical_plan::PhysicalCallSite::Aggregate {
+                node,
+                call: ordinal,
+            },
+            LoweredAggregateSourceEntry {
+                logical,
+                canonical,
+                phase,
+                runtime: AggregateRuntimeDemand::Update,
+                target: AggregateSourceTarget::Aggregate(id),
+            },
+        )?;
+        Ok(ContractAggregateCall {
+            filter_root: None,
+            id,
+            binding,
+            arguments: arguments.into_boxed_slice(),
+            distinct: false,
+            order_by: Box::default(),
+            output,
+        })
     }
 
     /// A read keeps its source type and admits a missing row.
@@ -9995,11 +10116,13 @@ impl<'a> ContractLoweringVisitor<'a> {
         stats: &crate::planner::physical::PhysicalPlanStats,
         cost: Option<&crate::planner::physical::PlannerCostEstimate>,
     ) -> Result<(), ContractLoweringError> {
+        let key = crate::compiler::SqlExplainNodeKey::new(child.fragment, child.node);
         if let Some(display) = self.display.as_deref_mut() {
-            let key = crate::compiler::SqlExplainNodeKey::new(child.fragment, child.node);
             display
                 .estimate(key, stats, cost, false)
                 .map_err(|e| ContractLoweringError::Display(Box::new(e)))?;
+        } else {
+            let _ = self.detail.estimate(key, stats, cost, false);
         }
         if let Some(estimates) = estimates::node_estimates(stats, cost) {
             self.plan_builder.add_annotation(PlanAnnotation {
@@ -12039,22 +12162,6 @@ fn require_no_partition_expressions(
     }
 }
 
-fn lower_join_kind(kind: crate::common::JoinKind) -> ContractJoinKind {
-    match kind {
-        crate::common::JoinKind::LeftMark { .. } => ContractJoinKind::LeftMark,
-        crate::common::JoinKind::Cross => ContractJoinKind::Cross,
-        crate::common::JoinKind::Inner => ContractJoinKind::Inner,
-        crate::common::JoinKind::LeftOuter => ContractJoinKind::LeftOuter,
-        crate::common::JoinKind::RightOuter => ContractJoinKind::RightOuter,
-        crate::common::JoinKind::FullOuter => ContractJoinKind::FullOuter,
-        crate::common::JoinKind::LeftSemi => ContractJoinKind::LeftSemi,
-        crate::common::JoinKind::RightSemi => ContractJoinKind::RightSemi,
-        crate::common::JoinKind::LeftAnti => ContractJoinKind::LeftAnti,
-        crate::common::JoinKind::RightAnti => ContractJoinKind::RightAnti,
-        crate::common::JoinKind::NullAwareLeftAnti => ContractJoinKind::NullAwareLeftAnti,
-    }
-}
-
 fn resolve_hash_join_distribution(
     join: &crate::planner::physical::PhysicalHashJoinNode,
 ) -> Result<ContractJoinDistribution, ContractLoweringError> {
@@ -12125,19 +12232,7 @@ fn hash_join_required_inputs(
             // An exchange establishes replication. Deterministic projects
             // and filters can preserve it above that exchange, so the join
             // consumes the exact lowered properties rather than its spelling.
-            let safe = match kind {
-                ContractJoinKind::Inner => true,
-                ContractJoinKind::LeftOuter
-                | ContractJoinKind::LeftSemi
-                | ContractJoinKind::LeftAnti
-                | ContractJoinKind::NullAwareLeftAnti
-                | ContractJoinKind::LeftMark => build_side == ContractJoinSide::Right,
-                ContractJoinKind::RightOuter
-                | ContractJoinKind::RightSemi
-                | ContractJoinKind::RightAnti => build_side == ContractJoinSide::Left,
-                ContractJoinKind::FullOuter | ContractJoinKind::Cross => false,
-            };
-            if !safe {
+            if !kind.build_side_can_be_broadcast(build_side) {
                 return Err(ContractLoweringError::InvalidJoin {
                     node: "HashJoin",
                     detail: "broadcast build would duplicate build-side output rows",

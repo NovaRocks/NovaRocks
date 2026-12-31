@@ -421,6 +421,13 @@ pub struct RootResultChannel {
     positions: AtomicUsize,
     state: Mutex<ChannelState>,
 }
+
+impl novarocks_execution::runtime::task_measurements::OutputBuffer for RootResultChannel {
+    fn buffered_bytes(&self) -> u64 {
+        self.queued_bytes() as u64
+    }
+}
+
 impl RootResultChannel {
     #[cfg(novarocks_dev_controls)]
     pub fn observe_queue(

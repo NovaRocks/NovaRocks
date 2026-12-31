@@ -37,6 +37,7 @@ use std::{
 };
 
 mod authentication;
+mod execution_diagnostics;
 mod installation;
 mod query_management;
 
@@ -50,6 +51,7 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(installation::Installation),
         Box::new(authentication::Authentication::default()),
         Box::new(query_management::QueryManagement::default()),
+        Box::new(execution_diagnostics::ExecutionDiagnostics::default()),
     ]
 }
 

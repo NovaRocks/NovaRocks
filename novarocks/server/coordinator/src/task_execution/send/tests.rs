@@ -220,6 +220,7 @@ pub(crate) fn closing_ack(
         operation,
         target,
         AbortCause::QueryFailed,
+        novarocks_execution_types::testkit::protocol_retention(),
     ));
     let batch = PreparedSendBatch::cleanup(request, generation, end);
     let record = roster.bind_close(request, end, generation);

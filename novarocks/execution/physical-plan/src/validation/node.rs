@@ -129,7 +129,7 @@ pub(crate) fn validate_value(
             let read = match fragment.nodes().get(node).map(|owner| &owner.kind) {
                 Some(NodeKind::RowPattern(spec)) => usize::try_from(*ordinal)
                     .ok()
-                    .and_then(|ordinal| spec.reads.get(ordinal)),
+                    .and_then(|ordinal| spec.unit_reads().nth(ordinal)),
                 _ => None,
             };
             if read.is_none_or(|read| read.output != value.id) {
@@ -471,7 +471,7 @@ pub(crate) fn validate_node_output_closure(
             input_columns
                 .iter()
                 .copied()
-                .chain(spec.measures.iter().map(|read| read.output))
+                .chain(spec.measure_values())
                 .collect(),
         ),
         NodeKind::Repeat {
@@ -752,6 +752,7 @@ pub(crate) fn value_origin_allowed(
         ) => *owner == node.id,
         (
             NodeKind::Aggregate { .. }
+            | NodeKind::RowPattern(_)
             | NodeKind::TopN {
                 reduction: crate::TopNReduction::GroupedStates { .. },
                 ..
@@ -1010,19 +1011,8 @@ pub(crate) fn validate_node_semantics(
                     "cross join cannot use the hash-join node contract",
                 ));
             }
-            let broadcast_build_is_safe = match kind {
-                crate::JoinKind::Inner => true,
-                crate::JoinKind::LeftOuter
-                | crate::JoinKind::LeftSemi
-                | crate::JoinKind::LeftAnti
-                | crate::JoinKind::NullAwareLeftAnti
-                | crate::JoinKind::LeftMark => *build_side == crate::JoinSide::Right,
-                crate::JoinKind::RightOuter
-                | crate::JoinKind::RightSemi
-                | crate::JoinKind::RightAnti => *build_side == crate::JoinSide::Left,
-                crate::JoinKind::FullOuter | crate::JoinKind::Cross => false,
-            };
-            if *distribution == crate::JoinDistribution::BroadcastBuild && !broadcast_build_is_safe
+            if *distribution == crate::JoinDistribution::BroadcastBuild
+                && !kind.build_side_can_be_broadcast(*build_side)
             {
                 errors.push(ValidationError::new(
                     path,

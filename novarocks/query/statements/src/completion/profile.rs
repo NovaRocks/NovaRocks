@@ -40,7 +40,10 @@ use novarocks_sql::compiler::SqlExplainLaneInput;
 /// and a profile projected there describe one operator in one vocabulary.
 const TASK_OPERATOR_INPUT_ROWS: &str = "PushRowNum";
 const TASK_OPERATOR_OUTPUT_ROWS: &str = "PullRowNum";
-const TASK_OPERATOR_TOTAL_TIME: &str = "OperatorTotalTime";
+/// Execution alone. Blocked time is kept apart from it.
+const TASK_OPERATOR_EXECUTION_TIME: &str = "OperatorExecutionTime";
+const TASK_OPERATOR_CPU_TIME: &str = "OperatorCpuTime";
+const TASK_OPERATOR_BLOCKED_TIME: &str = "OperatorBlockedTime";
 /// Set when a task had more operators than its final info could carry.
 const OPERATOR_STATS_TRUNCATED: &str = "OperatorStatsTruncated";
 const FINAL_TASK_INFO_UNAVAILABLE: &str = "FinalTaskInfoUnavailable";
@@ -135,14 +138,22 @@ struct FragmentInputs {
 
 #[derive(Default)]
 struct OperatorInputs {
+    /// Rows recorded. One Task can run an operator at several positions.
     reports: usize,
+    /// Distinct Tasks among them. Each Task records all its rows in one go.
+    tasks: usize,
+    last_task: usize,
     summary: Option<LaneInputStats>,
     from_cache: Option<i64>,
     external: Option<i64>,
 }
 
 impl OperatorInputs {
-    fn record(&mut self, statistics: &OperatorStats) {
+    /// `task` numbers the Tasks of the fragment from one.
+    fn record(&mut self, task: usize, statistics: &OperatorStats) {
+        if std::mem::replace(&mut self.last_task, task) != task {
+            self.tasks += 1;
+        }
         if statistics.operator().as_str() == "scan" {
             // A truncated row may still carry one of the two complete counters.
             // Once a Task omits a value, later Tasks cannot restore that sum.
@@ -168,7 +179,7 @@ impl OperatorInputs {
     }
 
     fn project(self, tasks: usize, truncated: bool) -> SqlExplainLaneInput {
-        if truncated || self.reports != tasks {
+        if truncated || self.tasks != tasks {
             return SqlExplainLaneInput::Incomplete;
         }
         match self.summary {
@@ -296,7 +307,7 @@ impl ProfileTerminalBuilder {
                     statistics.operator().as_str().to_owned(),
                 ))
                 .or_default()
-                .record(statistics);
+                .record(inputs.tasks, statistics);
             if let Some(peak) = statistics.peak_memory_bytes() {
                 operator_peaks.push(OperatorPeak {
                     node: statistics.plan_node_id(),
@@ -308,11 +319,20 @@ impl ProfileTerminalBuilder {
             // reader of these trees already looks for it: `ProfileNode.node_id`
             // is set only on a fragment root, so a real plan node zero and an
             // unset field are indistinguishable there.
-            let operator = task.child(format!(
+            let mut name = format!(
                 "{} (plan_node_id={})",
                 statistics.operator().as_str(),
                 statistics.plan_node_id()
-            ));
+            );
+            // Children share a name only if they are one operator. A node can
+            // run the same operator in several pipelines of this Task.
+            if let Some(position) = statistics.position() {
+                name += &format!(
+                    " (pipeline={} operator={})",
+                    position.pipeline_id, position.operator_id
+                );
+            }
+            let operator = task.child(name);
             let common = operator.child(COMMON_METRICS);
             if let Some(rows) = statistics.input_rows() {
                 common.counter_set(
@@ -328,12 +348,16 @@ impl ProfileTerminalBuilder {
                     clamp_counter(rows),
                 );
             }
-            if let Some(wall_time) = statistics.wall_time() {
-                common.counter_set(
-                    TASK_OPERATOR_TOTAL_TIME,
-                    ProfileUnit::TimeNs,
-                    clamp_counter(wall_time.as_nanos().min(u128::from(u64::MAX)) as u64),
-                );
+            if let Some(times) = statistics.times() {
+                let execution = times.execution();
+                for (name, time) in [
+                    (TASK_OPERATOR_EXECUTION_TIME, execution.wall),
+                    (TASK_OPERATOR_CPU_TIME, execution.cpu),
+                    (TASK_OPERATOR_BLOCKED_TIME, times.blocked),
+                ] {
+                    let nanos = i64::try_from(time.as_nanos()).unwrap_or(i64::MAX);
+                    common.counter_set(name, ProfileUnit::TimeNs, nanos);
+                }
             }
             // The operator's own counters go under a node of their own rather
             // than into `CommonMetrics`: on the backend they live in the
@@ -385,7 +409,7 @@ impl ProfileTerminalBuilder {
         for (fragment, reports) in self.inputs.drain() {
             for ((node, operator), observations) in reports.operators {
                 let input = inputs.entry((fragment, node)).or_default();
-                if operator == "scan" && observations.reports == reports.tasks {
+                if operator == "scan" && observations.tasks == reports.tasks {
                     input.from_cache = observations.from_cache.and_then(|n| n.try_into().ok());
                     input.external = observations.external.and_then(|n| n.try_into().ok());
                 }
@@ -713,6 +737,7 @@ pub(crate) struct ActualMetrics {
     pub(crate) output_rows: i64,
     scan_source_rows: Option<i64>,
     pub(crate) total_time_ns: i64,
+    pub(crate) cpu_time_ns: i64,
     pub(crate) peak_mem_bytes: Option<u64>,
     pub(crate) total_time_max_ns: i64,
     pub(crate) total_time_min_ns: i64,
@@ -753,7 +778,8 @@ pub(crate) struct DistributedProfileSummary {
     pub(crate) task_wall_sum_ns: i64,
     pub(crate) driver_total_time_ns: i64,
     pub(crate) operator_active_time_ns: i64,
-    pub(crate) driver_blocked_time_ns: i64,
+    pub(crate) operator_cpu_time_ns: i64,
+    pub(crate) operator_blocked_time_ns: i64,
     pub(crate) source_wait_time_ns: i64,
     pub(crate) sink_wait_time_ns: i64,
     pub(crate) dependency_wait_time_ns: i64,
@@ -807,7 +833,7 @@ pub(crate) fn collect_merge_tasks(
         .filter(|p| p.fragment_id() == Some(fragment))
         .map(|p| {
             let root = &p.tree.root;
-            let operator = root.children.iter().find(|op| op.name == label);
+            let operator = root.children.iter().find(|op| op.name.starts_with(&label));
             let counter = |group: &str, name: &str| {
                 let group = operator?
                     .children
@@ -821,7 +847,7 @@ pub(crate) fn collect_merge_tasks(
                 merged: counter(OPERATOR_COUNTERS, "mergedRows"),
                 skipped: counter(OPERATOR_COUNTERS, "skippedRows"),
                 output: counter(COMMON_METRICS, TASK_OPERATOR_OUTPUT_ROWS),
-                time_ns: counter(COMMON_METRICS, TASK_OPERATOR_TOTAL_TIME),
+                time_ns: counter(COMMON_METRICS, TASK_OPERATOR_EXECUTION_TIME),
                 peak_bytes: operator.and_then(|_| {
                     p.operator_peaks
                         .iter()
@@ -1080,8 +1106,9 @@ fn summarize_one_tree(tree: &RuntimeProfileTree) -> DistributedProfileSummary {
         task_wall_max_ns: task_wall_ns,
         task_wall_sum_ns: task_wall_ns,
         driver_total_time_ns: counter_in_tree(tree, "DriverTotalTime"),
-        operator_active_time_ns: counter_in_tree(tree, "OperatorTotalTime"),
-        driver_blocked_time_ns: counter_in_tree(tree, "DriverBlockedTime"),
+        operator_active_time_ns: counter_in_tree(tree, TASK_OPERATOR_EXECUTION_TIME),
+        operator_cpu_time_ns: counter_in_tree(tree, TASK_OPERATOR_CPU_TIME),
+        operator_blocked_time_ns: counter_in_tree(tree, TASK_OPERATOR_BLOCKED_TIME),
         source_wait_time_ns: counter_in_tree(tree, "DriverInputEmptyTime"),
         sink_wait_time_ns: counter_in_tree(tree, "DriverOutputFullTime"),
         dependency_wait_time_ns: counter_in_tree(tree, "DriverDependencyWaitTime"),
@@ -1113,7 +1140,7 @@ fn collect_tree_rec(node: &ProfileNode, actuals: &mut HashMap<i32, ActualMetrics
             });
         if let Some(common) = common {
             let (total_time_ns, total_time_min_ns, total_time_max_ns) =
-                counter_value_min_max(common, "OperatorTotalTime");
+                counter_value_min_max(common, TASK_OPERATOR_EXECUTION_TIME);
             merge_actual_metrics(
                 actuals,
                 node_id,
@@ -1121,6 +1148,7 @@ fn collect_tree_rec(node: &ProfileNode, actuals: &mut HashMap<i32, ActualMetrics
                     output_rows: profile_counter(common, "PullRowNum"),
                     scan_source_rows,
                     total_time_ns,
+                    cpu_time_ns: profile_counter(common, TASK_OPERATOR_CPU_TIME),
                     peak_mem_bytes: common
                         .counters
                         .iter()
@@ -1213,9 +1241,12 @@ fn merge_summary(into: &mut DistributedProfileSummary, other: &DistributedProfil
     into.operator_active_time_ns = into
         .operator_active_time_ns
         .saturating_add(other.operator_active_time_ns);
-    into.driver_blocked_time_ns = into
-        .driver_blocked_time_ns
-        .saturating_add(other.driver_blocked_time_ns);
+    into.operator_cpu_time_ns = into
+        .operator_cpu_time_ns
+        .saturating_add(other.operator_cpu_time_ns);
+    into.operator_blocked_time_ns = into
+        .operator_blocked_time_ns
+        .saturating_add(other.operator_blocked_time_ns);
     into.source_wait_time_ns = into
         .source_wait_time_ns
         .saturating_add(other.source_wait_time_ns);
@@ -1266,20 +1297,14 @@ fn merge_actual_metrics(
     entry.dict_unsupported_columns = entry
         .dict_unsupported_columns
         .saturating_add(metrics.dict_unsupported_columns);
-    match metrics.total_time_ns.cmp(&entry.total_time_ns) {
-        std::cmp::Ordering::Greater => {
-            entry.total_time_ns = metrics.total_time_ns;
-            entry.total_time_min_ns = metrics.total_time_min_ns;
-        }
-        std::cmp::Ordering::Equal => {
-            entry.total_time_min_ns = match (entry.total_time_min_ns, metrics.total_time_min_ns) {
-                (0, incoming) => incoming,
-                (current, 0) => current,
-                (current, incoming) => current.min(incoming),
-            };
-        }
-        std::cmp::Ordering::Less => {}
-    }
+    // Every operator of a node did work of its own, even when they overlapped.
+    entry.total_time_ns = entry.total_time_ns.saturating_add(metrics.total_time_ns);
+    entry.cpu_time_ns = entry.cpu_time_ns.saturating_add(metrics.cpu_time_ns);
+    entry.total_time_min_ns = match (entry.total_time_min_ns, metrics.total_time_min_ns) {
+        (0, incoming) => incoming,
+        (current, 0) => current,
+        (current, incoming) => current.min(incoming),
+    };
     entry.total_time_max_ns = entry.total_time_max_ns.max(metrics.total_time_max_ns);
     entry.build_ht_ns = entry.build_ht_ns.max(metrics.build_ht_ns);
     entry.search_ns = entry.search_ns.max(metrics.search_ns);

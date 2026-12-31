@@ -912,6 +912,26 @@ message RowPatternNode {
   repeated RowPatternRead measures = 7;
   RowPatternSkip skip = 8;
   RowPatternOutput output = 9;
+  // Read from the row that an aggregate call takes in.
+  repeated RowPatternRead rows = 10;
+  repeated AggregateCall calls = 11;
+  // One for each call.
+  repeated RowPatternFold folds = 12;
+}
+// The rows of a match that an aggregate call takes in.
+message RowPatternFold {
+  // Ascending labels. Empty takes every row.
+  repeated uint32 labels = 1;
+  RowPatternExtent extent = 2;
+}
+enum RowPatternExtent {
+  ROW_PATTERN_EXTENT_UNSPECIFIED = 0;
+  // For a condition, the rows matched so far.
+  ROW_PATTERN_EXTENT_ATTEMPT = 1;
+  // For a measure, the rows up to the returned one.
+  ROW_PATTERN_EXTENT_RUNNING = 2;
+  // For a measure, every row of the match.
+  ROW_PATTERN_EXTENT_WHOLE = 3;
 }
 enum RowPatternOutput {
   ROW_PATTERN_OUTPUT_UNSPECIFIED = 0;
@@ -968,9 +988,17 @@ message RowPatternRead {
     uint32 source_value_id = 1;
     RowPatternMatchValue match_value = 4;
   }
-  // Ascending. Empty means the last matched row, whatever its label is.
+  // Ascending labels of the rows to consider. Empty considers every row.
   repeated uint32 labels = 2;
   optional uint32 output_value_id = 3;
+  // Counts from the first considered row on, not from the last one back.
+  bool from_first = 5;
+  // Considered rows to pass over.
+  uint32 skipped = 6;
+  // Considers the whole match, also the rows after the current one.
+  bool whole_match = 7;
+  // Rows of the partition to move by from there.
+  sint32 shift = 8;
 }
 message RowPatternDefinition {
   uint32 label = 1;

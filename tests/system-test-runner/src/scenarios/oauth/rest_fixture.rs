@@ -28,14 +28,17 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use http::{HeaderMap, Method, StatusCode, Uri, header::AUTHORIZATION};
+use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use novarocks_cluster_harness::vended_rest_catalog::{
-    CatalogDecision, CatalogForward, CredentialDelivery, RestCatalogPolicy,
+    CatalogDecision, CatalogForward, CredentialDelivery, RestCatalogPolicy, TableStorage,
     VendedRestCatalogConfig, VendedRestCatalogFixture,
 };
 use novarocks_secret::SecretValue;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+mod storage;
 
 const ACCESS: &str = "urn:ietf:params:oauth:token-type:access_token";
 const ID: &str = "urn:ietf:params:oauth:token-type:id_token";
@@ -44,7 +47,7 @@ const EXCHANGE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 type Fingerprint = [u8; 32];
 
 #[derive(Clone)]
-pub(super) struct RestOptions {
+pub(in crate::scenarios) struct RestOptions {
     pub user: bool,
     pub vended: bool,
     pub dual: bool,
@@ -106,7 +109,7 @@ pub(super) struct Event {
     pub resource: Option<&'static str>,
 }
 
-pub(super) struct RestFixture {
+pub(in crate::scenarios) struct RestFixture {
     pub proxy: VendedRestCatalogFixture,
     authority: Arc<Authority>,
 }
@@ -121,6 +124,7 @@ struct Authority {
     options: RestOptions,
     accounts: Vec<Account>,
     state: Arc<Mutex<State>>,
+    storage: Option<Arc<TableStorage>>,
 }
 
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
@@ -155,6 +159,7 @@ struct State {
     omit_refresh: BTreeSet<String>,
     vended: BTreeSet<(usize, Option<String>, Object)>,
     events: Vec<Event>,
+    endpoints: storage::Endpoints,
 }
 
 impl RestFixture {
@@ -164,7 +169,34 @@ impl RestFixture {
         roles: usize,
         options: RestOptions,
     ) -> Result<Self> {
-        let authority = Arc::new(Authority::new(catalog, roles, options)?);
+        Self::launch(config, Authority::new(catalog, roles, options)?)
+    }
+
+    pub(in crate::scenarios) fn start_with_storage(
+        config: VendedRestCatalogConfig,
+        catalog: &str,
+        roles: usize,
+        options: RestOptions,
+        lake: &IsolatedIcebergRestFixture,
+    ) -> Result<Self> {
+        ensure!(options.vended, "table storage requires delegation");
+        let mut authority = Authority::new(catalog, roles, options)?;
+        authority.storage = Some(Arc::new(TableStorage::start(
+            lake,
+            config.scope_prefix.clone(),
+        )?));
+        Self::launch(config, authority)
+    }
+
+    pub(in crate::scenarios) fn storage(&self) -> &TableStorage {
+        self.authority
+            .storage
+            .as_deref()
+            .expect("table storage was not configured")
+    }
+
+    fn launch(config: VendedRestCatalogConfig, authority: Authority) -> Result<Self> {
+        let authority = Arc::new(authority);
         let proxy = VendedRestCatalogFixture::start_with_policy(config, authority.clone())?;
         proxy.observe_callers(
             authority
@@ -173,10 +205,28 @@ impl RestFixture {
                 .map(|account| account.token.clone())
                 .collect(),
         )?;
-        Ok(Self { proxy, authority })
+        let fixture = Self { proxy, authority };
+        fixture.state().endpoints.base = fixture.proxy.uri().to_owned();
+        Ok(fixture)
     }
 
-    pub(super) fn token(&self, role: usize) -> String {
+    pub(in crate::scenarios) fn shutdown(self) -> Result<()> {
+        drop(self.proxy);
+        let authority = Arc::try_unwrap(self.authority)
+            .map_err(|_| anyhow::anyhow!("catalog issuer remained active"))?;
+        if let Some(storage) = authority.storage {
+            let mut storage = Arc::try_unwrap(storage)
+                .map_err(|_| anyhow::anyhow!("storage issuer remained active"))?;
+            storage.shutdown()?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::scenarios) fn pin_refresh(&self, table: &str) {
+        self.state().endpoints.target = Some(table.to_owned());
+    }
+
+    pub(in crate::scenarios) fn token(&self, role: usize) -> String {
         self.authority.accounts[role]
             .token
             .expose_secret()
@@ -364,6 +414,7 @@ impl Authority {
             options,
             accounts,
             state: Arc::new(Mutex::new(state)),
+            storage: None,
         })
     }
 
@@ -748,6 +799,19 @@ impl RestCatalogPolicy for Authority {
                 .cloned()
                 .map(|identity| (key, identity))
         });
+        if let Some(storage) = &self.storage
+            && (uri.path().starts_with(storage::PATH) || uri.path() == storage::TARGET)
+        {
+            return storage::refresh(
+                storage,
+                &self.state,
+                &mut state,
+                method,
+                uri,
+                event,
+                principal,
+            );
+        }
         let authorized = principal.filter(|(_, identity)| {
             identity.describe(&mut event);
             event.delegation_ok && state.allows(identity, operation, object.as_ref(), &self.options)
@@ -762,7 +826,16 @@ impl RestCatalogPolicy for Authority {
                 }),
             );
         };
+        let storage = self.storage.clone();
+        if let Some(storage) = &storage
+            && let Some(object) = &object
+            && matches!(operation, "load_table" | "stage_table")
+            && let Some(status) = storage.refusal(&object.name, identity.role)
+        {
+            return storage::reject(&mut state, event, status);
+        }
         let credentials = match &object {
+            _ if storage.is_some() => CredentialDelivery::Policy,
             Some(o)
                 if operation == "load_table"
                     && self.options.vended
@@ -829,7 +902,30 @@ impl RestCatalogPolicy for Authority {
                                 object.clone(),
                             ));
                         }
-                        state.object_response(&identity, key, object, response, &options)?;
+                        state.object_response(
+                            &identity,
+                            key,
+                            object.clone(),
+                            response,
+                            &options,
+                        )?;
+                        if let Some(storage) = &storage
+                            && matches!(operation, "load_table" | "stage_table")
+                        {
+                            let result = storage::Response {
+                                storage,
+                                options: &options,
+                                identity: &identity,
+                                object,
+                                operation,
+                            }
+                            .install(&mut state, response);
+                            if result.is_err() {
+                                state.events[index].status =
+                                    StatusCode::SERVICE_UNAVAILABLE.as_u16();
+                            }
+                            result?;
+                        }
                     }
                     _ => {}
                 }

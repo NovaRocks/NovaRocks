@@ -49,6 +49,7 @@ pub struct ManifestAttemptInputs {
     pub members: Arc<[FrozenMember]>,
     pub backends: Arc<[WorkerProcessDescriptor]>,
     pub statement_detail: Option<crate::query_control::StatementDetailPlan>,
+    pub statement_display: Option<novarocks_sql::compiler::PlanDisplay>,
     pub statement_analyzed: bool,
     pub require_all_task_terminals: bool,
 }
@@ -100,6 +101,7 @@ impl ManifestAttemptInputs {
             members: members.into(),
             backends: backends.into(),
             statement_detail: None,
+            statement_display: None,
             statement_analyzed: false,
             require_all_task_terminals: false,
         })
@@ -137,7 +139,8 @@ pub struct ManifestPublications {
     pub usage_observation: Option<crate::preparation_diagnostics::UsageObservation>,
     pub protocol: AttemptProtocolFactsPublisher,
     pub protocol_facts: Option<AttemptProtocolFactsReceiver>,
-    pub unobserved_statement: Option<(crate::query_control::StatementExecutionWriter, bool)>,
+    /// Paired with the last fragment when this graph produces the output.
+    pub unobserved_statement: Option<(crate::query_control::StatementExecutionWriter, Option<u32>)>,
 }
 
 pub struct PreparedManifestAttempt {
@@ -214,14 +217,36 @@ impl PreparedManifestAttempt {
                     self.inputs.statement_analyzed,
                     self.inputs.statement_detail.take(),
                 )?;
+                if let Some(display) = self.inputs.statement_display.take() {
+                    let workers = self
+                        .inputs
+                        .backends
+                        .iter()
+                        .filter_map(|backend| {
+                            Some(crate::query_control::StatementDetailWorker {
+                                process: backend.process_id(),
+                                node_id: backend.node_id()?.as_str().into(),
+                                data_endpoint: backend.endpoint().clone(),
+                            })
+                        })
+                        .collect();
+                    observation.writer.register_plan_display(
+                        root.query_execution_id(),
+                        display,
+                        workers,
+                    )?;
+                }
                 self.publications
                     .protocol
                     .bind_statement_execution(observation.writer.clone());
                 Ok(true)
             }
             Err(StatementExecutionError::RetentionCapacity) => {
-                self.publications.unobserved_statement =
-                    Some((observation.writer.clone(), observation.output));
+                let last = self.graph().tasks().map(|task| task.fragment_id()).max();
+                self.publications.unobserved_statement = Some((
+                    observation.writer.clone(),
+                    last.filter(|_| observation.output),
+                ));
                 tracing::debug!(
                     ?root,
                     "Original statement execution statistics could not retain graph backing"

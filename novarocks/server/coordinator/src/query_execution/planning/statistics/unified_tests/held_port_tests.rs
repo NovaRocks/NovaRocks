@@ -231,6 +231,7 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
             LogicalExecutionSupervisorConfig::new(
                 std::time::Duration::from_secs(5),
                 novarocks_execution_types::OperationWaitCaps::DEFAULT,
+                std::time::Duration::from_secs(3),
                 LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
             ),
             service.clone(),

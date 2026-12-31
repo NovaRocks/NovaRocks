@@ -1,0 +1,46 @@
+-- query 1
+-- types	integer	boolean	boolean	boolean	boolean
+x	a	b	c	d
+1	true	false	true	false
+2	false	true	false	true
+3	false	true	true	true
+NULL	NULL	NULL	NULL	NULL
+
+-- query 2
+-- types	integer	boolean	boolean
+x	a	b
+1	true	false
+2	false	true
+3	false	false
+
+-- query 3
+-- types	integer	boolean	boolean	boolean	boolean
+x	a	b	c	d
+1	true	false	false	false
+2	true	true	NULL	false
+NULL	NULL	NULL	NULL	false
+
+-- query 4
+-- types	integer	boolean	boolean
+x	a	b
+1	false	true
+NULL	false	true
+
+-- query 5
+-- types	integer
+x
+1
+3
+
+-- query 6
+-- types	integer	integer
+x	y
+1	1
+2	NULL
+3	NULL
+
+-- query 7
+-- types	integer	integer
+x	y
+2	2
+3	3

@@ -4323,6 +4323,7 @@ dependencies = [
  "novarocks-secret",
  "novarocks-sql",
  "novarocks-sql-parser",
+ "novarocks-sql-testkit",
  "novarocks-statistics",
  "novarocks-string-functions",
  "novarocks-table-maintenance",

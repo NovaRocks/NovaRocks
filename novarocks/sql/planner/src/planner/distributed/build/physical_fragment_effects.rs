@@ -569,11 +569,11 @@ pub(super) fn aggregate_source(
     site: PhysicalCallSite,
 ) -> Result<&AggregateCall, PhysicalFragmentEffectsError> {
     let (ordinal, calls) = match (site, &node.kind) {
-        (PhysicalCallSite::Aggregate { node: id, call }, NodeKind::Aggregate { calls, .. })
-            if id == node.id =>
-        {
-            (call, calls)
-        }
+        (
+            PhysicalCallSite::Aggregate { node: id, call },
+            NodeKind::Aggregate { calls, .. }
+            | NodeKind::RowPattern(novarocks_physical_plan::RowPatternSpec { calls, .. }),
+        ) if id == node.id => (call, calls),
         (
             PhysicalCallSite::TopNState { node: id, call },
             NodeKind::TopN {

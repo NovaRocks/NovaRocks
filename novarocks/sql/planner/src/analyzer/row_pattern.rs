@@ -26,23 +26,26 @@ use std::rc::Rc;
 
 use arrow::datatypes::DataType;
 use novarocks_scalar_types::{
-    FunctionValueType, RowPattern, RowPatternLabel, RowPatternNavigation, RowPatternOutput,
-    RowPatternQuantifier, RowPatternRead, RowPatternSkip, RowPatternSource, RowPatternTerm,
+    FunctionValueType, RowPattern, RowPatternExtent, RowPatternFold, RowPatternLabel,
+    RowPatternNavigation, RowPatternOutput, RowPatternQuantifier, RowPatternRead, RowPatternSkip,
+    RowPatternSource, RowPatternTerm,
 };
 use novarocks_sql_parser::printer::print_object_name;
 use novarocks_sql_parser::{Span, ast};
 
 use super::json_path::canonical_name;
-use super::pivot::{expression_text, resolved_query};
+use super::pivot::{expression_text, passed_through, plain_select, resolved_query};
 use super::resolve_from::RelationAlias;
 use super::scope::AnalyzerScope;
 use super::{AnalyzerContext, OutputColumn, ProjectItem};
-use crate::analysis::{
-    ExprKind, Relation, ResolvedQuery, ResolvedSelect, RowPatternRelation, SortItem, TypedExpr,
-};
+use crate::analysis::scalar_effects::as_analyze_error;
+use crate::analysis::{ExprKind, Relation, ResolvedQuery, RowPatternRelation, SortItem, TypedExpr};
 use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
+use crate::binding::AggregateArgumentSource;
 use crate::column_id::ColumnId;
 use crate::common::{PatternRead, RowPatternSpec};
+use crate::planner::logical::build::aggregate_call_matches;
+use crate::planner::payload::AggregateCall;
 
 /// Functions that only a row pattern gives a meaning.
 const PATTERN_FUNCTIONS: [&str; 6] = [
@@ -54,14 +57,38 @@ const PATTERN_FUNCTIONS: [&str; 6] = [
     "MATCH_NUMBER",
 ];
 
+/// The column that holds the value of a subquery.
+const SUBQUERY_NAME: &str = "subquery";
+
 /// The variables that a qualified name can use. A subset stands for several
 /// primary variables, which are ascending here.
 type Variables = HashMap<String, Box<[RowPatternLabel]>>;
 
+/// What the conditions and the measures of one pattern need together.
+#[derive(Default)]
+struct PatternNeeds {
+    /// Values that every input row brings along beside its columns.
+    computed: RefCell<Vec<(ColumnId, TypedExpr)>>,
+    /// What the aggregate calls read of each row they take in.
+    rows: Rc<RefCell<Vec<PatternRead>>>,
+    aggregates: RefCell<Vec<(AggregateCall, RowPatternFold)>>,
+}
+
 /// How a name reads the input inside DEFINE or MEASURES.
 pub(super) struct PatternScope {
     variables: Rc<Variables>,
-    reads: RefCell<Vec<PatternRead>>,
+    needs: Rc<PatternNeeds>,
+    reads: Rc<RefCell<Vec<PatternRead>>>,
+    /// The row that a name reads. The name itself supplies the labels.
+    position: RowPatternNavigation,
+    /// The rows that an aggregate call without a mode takes in.
+    extent: RowPatternExtent,
+    /// The names belong to an aggregate call. Its labels select the rows, and
+    /// every name reads the row that the call takes in.
+    of_call: bool,
+    /// The distinct labels of the names so far. A name without one stands for
+    /// every label.
+    named: RefCell<Vec<Option<String>>>,
 }
 
 impl AnalyzerContext<'_> {
@@ -74,8 +101,11 @@ impl AnalyzerContext<'_> {
         // The input does not see the left side of a join.
         let (input, scope) = self.analyze_relation_with_alias(&node.input, None, None)?;
         self.check_distinct_names(&node.input, &scope)?;
-        let query = self.analyze_pattern_query(node, input, &scope)?;
-        self.derived_relation(query, alias)
+        // Aggregates of an enclosing query must not collect these subqueries.
+        let outer = self.collected_subqueries.take();
+        let query = self.analyze_pattern_query(node, input, &scope);
+        self.collected_subqueries.replace(outer);
+        self.derived_relation(query?, alias)
     }
 
     fn analyze_pattern_query(
@@ -119,7 +149,8 @@ impl AnalyzerContext<'_> {
         }
         let pattern = self.pattern_steps(&node.pattern, &variables)?;
 
-        let conditions = PatternScope::over(scope, &variables);
+        let needs = Rc::default();
+        let conditions = PatternScope::over(scope, &variables, &needs, RowPatternExtent::Attempt);
         let mut definitions = Vec::with_capacity(defined.len());
         for (label, definition) in defined {
             let condition = self.analyze_expr(&definition.expression, &conditions)?;
@@ -135,7 +166,7 @@ impl AnalyzerContext<'_> {
             definitions.push((label, condition));
         }
 
-        let measured = PatternScope::over(scope, &variables);
+        let measured = PatternScope::over(scope, &variables, &needs, RowPatternExtent::Running);
         for measure in &node.measures {
             let mut expr = self.analyze_expr(&measure.expression, &measured)?;
             let logical = self.logical_output_type(Some(&measure.expression), &expr, &measured)?;
@@ -160,14 +191,26 @@ impl AnalyzerContext<'_> {
             ));
         }
 
-        let measures = PatternScope::reads(&measured);
+        let spec = RowPatternSpec {
+            partition_by,
+            order_by,
+            labels,
+            pattern,
+            skip,
+            output,
+            rows: needs.rows.take(),
+            reads: PatternScope::reads(&conditions),
+            definitions,
+            measures: PatternScope::reads(&measured),
+            aggregates: needs.aggregates.take(),
+        };
         let factory = self.factory.borrow();
-        let measure_columns = measures
-            .iter()
-            .map(|measure| {
-                let column = factory.get(measure.output);
+        let measure_columns = spec
+            .measure_columns()
+            .map(|column_id| {
+                let column = factory.get(column_id);
                 crate::common::OutputColumn {
-                    column_id: measure.output,
+                    column_id,
                     name: column.name.clone(),
                     value_type: column.value_type.clone(),
                     is_internal: false,
@@ -176,33 +219,52 @@ impl AnalyzerContext<'_> {
             .collect();
         drop(factory);
         let relation = RowPatternRelation {
-            input,
-            spec: RowPatternSpec {
-                partition_by,
-                order_by,
-                labels,
-                pattern,
-                skip,
-                output,
-                reads: PatternScope::reads(&conditions),
-                definitions,
-                measures,
-            },
+            input: self.with_subquery_values(input, scope, needs.computed.take())?,
+            spec,
             measure_columns,
         };
-        let select = ResolvedSelect {
-            from: Some(Relation::RowPattern(ast::AstBox::new(relation))),
-            filter: None,
-            group_by: Vec::new(),
-            having: None,
-            projection: results.projection,
-            has_aggregation: false,
-            distinct: false,
-            repeat: None,
-            apply_specs: Vec::new().into(),
-            predicate_apply_specs: Vec::new().into(),
-        };
+        let matches = Relation::RowPattern(ast::AstBox::new(relation));
+        let select = plain_select(matches, results.projection);
         Ok(resolved_query(select, results.columns))
+    }
+
+    /// The input with the values of the subqueries. Each is the same for every
+    /// row, so it is computed once.
+    fn with_subquery_values(
+        &self,
+        input: Relation,
+        scope: &AnalyzerScope,
+        computed: Vec<(ColumnId, TypedExpr)>,
+    ) -> Result<Relation, AnalyzeError> {
+        if computed.is_empty() {
+            return Ok(input);
+        }
+        let mut projection = Vec::new();
+        let mut columns = Vec::new();
+        for (field, _) in scope.policy_fields() {
+            self.check_control()?;
+            projection.push(passed_through(&field));
+            columns.push(field);
+        }
+        for (column_id, expr) in computed {
+            columns.push(OutputColumn {
+                aliased: false,
+                field_name: None,
+                column_id,
+                name: SUBQUERY_NAME.to_owned(),
+                value_type: nullable(&expr.value_type),
+                is_internal: false,
+            });
+            projection.push(ProjectItem {
+                expr,
+                output_name: SUBQUERY_NAME.to_owned(),
+                output_column_id: column_id,
+            });
+        }
+        let mut select = plain_select(input, projection);
+        self.rewrite_subqueries(&mut select, &mut scope.clone())?;
+        let (relation, _) = self.derived_relation(resolved_query(select, columns), None)?;
+        Ok(relation)
     }
 
     /// A row outside every match has no measures, not even constant ones.
@@ -338,16 +400,41 @@ impl AnalyzerContext<'_> {
         if let ast::Expr::FunctionCall(call) = expr
             && let Some(function) = pattern_function(&call.name)
         {
+            check_pattern_call(call, function)?;
+            return match function {
+                "CLASSIFIER" | "MATCH_NUMBER" => {
+                    self.analyze_match_function(call, function, pattern)
+                }
+                _ => self.analyze_navigation(call, function, pattern, scope),
+            }
+            .map(Some);
+        }
+        if let ast::Expr::FunctionCall(call) = expr
+            && self.is_aggregate_call(call)
+        {
             return self
-                .analyze_match_function(call, function, pattern)
+                .analyze_pattern_aggregate(call, pattern, scope)
                 .map(Some);
         }
+        if let ast::Expr::FunctionCall(call) = expr
+            && let Some(mode) = &call.processing_mode
+        {
+            return Err(AnalyzeError::at(
+                AnalyzeErrorKind::InvalidProcessingMode,
+                format!(
+                    "{} semantics is supported only for FIRST(), LAST() and aggregation functions. Actual: {}",
+                    mode_text(mode),
+                    print_object_name(&call.name).to_lowercase()
+                ),
+                mode.span,
+            ));
+        }
         let Some(parts) = self.name_parts(expr)? else {
-            return Ok(None);
+            return self.analyze_pattern_subquery(expr, pattern, scope);
         };
         let unresolved = |message| AnalyzeError::unknown_column(message, expr.span());
-        let (name, navigation) = match parts.as_slice() {
-            [name] => (*name, RowPatternNavigation::current()),
+        let (name, labels) = match parts.as_slice() {
+            [name] => (*name, Box::default()),
             [first, rest @ ..] => {
                 let label = canonical_name(first);
                 let Some(labels) = pattern.variables.get(&label) else {
@@ -368,10 +455,7 @@ impl AnalyzerContext<'_> {
                 if scope.resolve(None, &name.value).is_err() {
                     return Err(prefixed());
                 }
-                let navigation = RowPatternNavigation {
-                    labels: labels.clone(),
-                };
-                (*name, navigation)
+                (*name, labels.clone())
             }
             [] => unreachable!("a name has a part"),
         };
@@ -393,6 +477,7 @@ impl AnalyzerContext<'_> {
             Err(error) => return Err(error),
         };
         let qualifier = (parts.len() > 1).then(|| canonical_name(parts[0]));
+        let navigation = pattern.navigate(labels, qualifier.clone());
         // The label can have no row yet.
         let value_type = nullable(&value_type);
         let column = name.value.to_lowercase();
@@ -402,6 +487,102 @@ impl AnalyzerContext<'_> {
         )))
     }
 
+    /// A subquery is computed with the input. The match then reads its value
+    /// from the row that a name would read.
+    fn analyze_pattern_subquery(
+        &self,
+        expr: &ast::Expr,
+        pattern: &PatternScope,
+        scope: &AnalyzerScope,
+    ) -> Result<Option<TypedExpr>, AnalyzeError> {
+        let subquery = match expr {
+            ast::Expr::Subquery(node) => &node.query,
+            ast::Expr::Exists(node) => match &node.subquery {
+                ast::Expr::Subquery(node) => &node.query,
+                _ => return Ok(None),
+            },
+            ast::Expr::Unary(node) if matches!(node.operator, ast::UnaryOperator::Not) => {
+                match node.expression.as_ref() {
+                    ast::Expr::Exists(node) => match &node.subquery {
+                        ast::Expr::Subquery(node) => &node.query,
+                        _ => return Ok(None),
+                    },
+                    _ => return Ok(None),
+                }
+            }
+            ast::Expr::Predicated(node) => match &node.predicate {
+                ast::Predicate::In(ast::InPredicate {
+                    value_list: ast::Expr::Subquery(list),
+                    ..
+                }) => {
+                    self.check_subquery_operand(&node.value, pattern, scope)?;
+                    &list.query
+                }
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        let input = scope.outside_pattern();
+        let around = self.visible_to_relation(Some(&input));
+        let around = around.expect("the input is visible");
+        if self.is_correlated(subquery, &around)? {
+            return Err(AnalyzeError::unsupported_expression(
+                "Reference to a column from outer scope not allowed in this context",
+                subquery.span,
+            ));
+        }
+        let value = self.analyze_expr(expr, &input)?;
+        let name = SUBQUERY_NAME.to_owned();
+        // The join that supplies the value decides whether it can be absent.
+        let value_type = nullable(&value.value_type);
+        let column = self.alloc_column_id(None, name.clone(), value_type.clone());
+        let logical = self.logical_output_type(Some(expr), &value, &input)?;
+        self.factory.borrow_mut().set_logical_type(column, logical);
+        pattern.needs.computed.borrow_mut().push((column, value));
+        let (source, position) = (RowPatternSource::Input(column), pattern.position.clone());
+        Ok(Some(self.pattern_read(
+            pattern, source, position, None, name, value_type,
+        )))
+    }
+
+    /// The value before IN belongs to the row as well, so nothing in it can
+    /// depend on the match.
+    fn check_subquery_operand(
+        &self,
+        value: &ast::Expr,
+        pattern: &PatternScope,
+        scope: &AnalyzerScope,
+    ) -> Result<(), AnalyzeError> {
+        let unsupported = |what: &str, span| {
+            AnalyzeError::unsupported_expression(
+                format!("IN-PREDICATE with {what} is not yet supported"),
+                span,
+            )
+        };
+        let of_a_match = |call: &&InnerCall| {
+            pattern_function(&call.name).is_some() || self.is_aggregate_name(&call.name)
+        };
+        if let Some(call) = calls_inside([value]).iter().find(of_a_match) {
+            return Err(unsupported(
+                &format!("{} function", call.written()),
+                call.span,
+            ));
+        }
+        let names = PatternScope::over(scope, &pattern.variables, &Rc::default(), pattern.extent);
+        let known = self.collected_subqueries.borrow().len();
+        let checked = self.analyze_expr(value, &names);
+        self.collected_subqueries.borrow_mut().truncate(known);
+        checked?;
+        let names = names.pattern().expect("the scope is inside a pattern");
+        for label in names.named.borrow().iter() {
+            if label.is_some() {
+                return Err(unsupported("labeled column reference", value.span()));
+            }
+            pattern.add_label(None);
+        }
+        Ok(())
+    }
+
     /// CLASSIFIER and MATCH_NUMBER.
     fn analyze_match_function(
         &self,
@@ -409,7 +590,6 @@ impl AnalyzerContext<'_> {
         function: &str,
         pattern: &PatternScope,
     ) -> Result<TypedExpr, AnalyzeError> {
-        check_pattern_call(call)?;
         let invalid = |message: &str| {
             AnalyzeError::at(
                 AnalyzeErrorKind::InvalidFunctionArgument,
@@ -417,11 +597,16 @@ impl AnalyzerContext<'_> {
                 call.span,
             )
         };
-        let current = RowPatternNavigation::current();
         let (source, navigation) = match (function, call.arguments.as_slice()) {
-            ("MATCH_NUMBER", []) => (RowPatternSource::MatchNumber, current),
+            ("MATCH_NUMBER", []) => (
+                RowPatternSource::MatchNumber,
+                RowPatternNavigation::current(),
+            ),
             ("MATCH_NUMBER", _) => return Err(invalid("no arguments")),
-            (_, []) => (RowPatternSource::Classifier, current),
+            (_, []) => (
+                RowPatternSource::Classifier,
+                pattern.navigate(Box::default(), None),
+            ),
             (_, [argument]) => {
                 let ast::Expr::Identifier(name) = &argument.value else {
                     return Err(AnalyzeError::type_mismatch(
@@ -433,24 +618,338 @@ impl AnalyzerContext<'_> {
                     ));
                 };
                 let Some(labels) = pattern.variables.get(&canonical_name(name)) else {
-                    return Err(AnalyzeError::at(
-                        AnalyzeErrorKind::InvalidFunctionArgument,
-                        format!(
-                            "{} is not a primary pattern variable or subset name",
-                            name.value
-                        ),
-                        name.span,
-                    ));
+                    return Err(unknown_variable(&name.value, name.span));
                 };
-                let labels = labels.clone();
                 (
                     RowPatternSource::Classifier,
-                    RowPatternNavigation { labels },
+                    pattern.navigate(labels.clone(), Some(canonical_name(name))),
                 )
             }
             _ => return Err(invalid("no arguments or 1 argument")),
         };
         Ok(self.match_value(pattern, source, navigation))
+    }
+
+    /// FIRST, LAST, PREV and NEXT. They decide which row the names inside
+    /// their argument read. The argument itself is an ordinary expression.
+    fn analyze_navigation(
+        &self,
+        call: &ast::FunctionCall,
+        function: &str,
+        pattern: &PatternScope,
+        scope: &AnalyzerScope,
+    ) -> Result<TypedExpr, AnalyzeError> {
+        let (argument, offset) = navigation_arguments(call, function)?;
+        self.check_nesting(call, function)?;
+        let mut position = pattern.position.clone();
+        match function {
+            "PREV" => position.shift = -offset.unwrap_or(1),
+            "NEXT" => position.shift = offset.unwrap_or(1),
+            _ => {
+                position.from_first = function == "FIRST";
+                position.skipped = offset.unwrap_or(0).unsigned_abs();
+                position.whole_match = call
+                    .processing_mode
+                    .as_ref()
+                    .is_some_and(|mode| mode.mode == ast::ProcessingModeKind::Final);
+            }
+        }
+        let inside = scope.inside_pattern(Rc::new(PatternScope {
+            variables: Rc::clone(&pattern.variables),
+            needs: Rc::clone(&pattern.needs),
+            reads: Rc::clone(&pattern.reads),
+            position,
+            named: RefCell::default(),
+            ..*pattern
+        }));
+        let value = self.analyze_expr(argument, &inside)?;
+        let inside = inside.pattern().expect("the scope is inside a pattern");
+        let named = inside.named.borrow();
+        let invalid = |message| {
+            Err(AnalyzeError::at(
+                AnalyzeErrorKind::InvalidArgument,
+                message,
+                call.span,
+            ))
+        };
+        match named.as_slice() {
+            [] => invalid(format!(
+                "Pattern navigation function '{function}' must contain at least one column reference or CLASSIFIER()"
+            )),
+            [label] => {
+                pattern.add_label(label.clone());
+                Ok(value)
+            }
+            _ => invalid(labels_differ(function)),
+        }
+    }
+
+    /// An aggregate call takes in rows of the match, one by one. Its result
+    /// becomes a column like any other value that the match supplies.
+    fn analyze_pattern_aggregate(
+        &self,
+        call: &ast::FunctionCall,
+        pattern: &PatternScope,
+        scope: &AnalyzerScope,
+    ) -> Result<TypedExpr, AnalyzeError> {
+        let name = print_object_name(&call.name).to_lowercase();
+        let every_field = |argument: &&ast::CallArgument| matches!(&argument.value, ast::Expr::Dereference(it) if it.field.is_none());
+        let label = call.arguments.iter().find(every_field);
+        if let Some(label) = label
+            && (name != "count" || call.arguments.len() > 1)
+        {
+            return Err(AnalyzeError::at(
+                AnalyzeErrorKind::InvalidFunctionArgument,
+                "label.* syntax is only supported as the only argument of row pattern count function",
+                label.value.span(),
+            ));
+        }
+        for (present, clause) in [
+            (call.filter.is_some(), "FILTER"),
+            (call.order_by.is_some(), "ORDER BY"),
+            (call.distinct, "DISTINCT"),
+        ] {
+            if present {
+                return Err(AnalyzeError::unsupported_expression(
+                    format!(
+                        "Cannot use {clause} with {name} aggregate function in pattern recognition context"
+                    ),
+                    call.span,
+                ));
+            }
+        }
+
+        let inside = scope.inside_pattern(Rc::new(PatternScope {
+            variables: Rc::clone(&pattern.variables),
+            needs: Rc::clone(&pattern.needs),
+            reads: Rc::clone(&pattern.needs.rows),
+            position: RowPatternNavigation::current(),
+            extent: pattern.extent,
+            of_call: true,
+            named: RefCell::default(),
+        }));
+        // `count(A.*)` counts the rows of A, which only the label says.
+        let arguments = match label {
+            Some(_) => Vec::new(),
+            None => call.arguments.iter().map(|it| &it.value).collect(),
+        };
+        let mut plain = call.clone();
+        plain.processing_mode = None;
+        let value = self.analyze_function_with_original_arguments(&plain, &arguments, &inside)?;
+        self.check_aggregate_nesting(call, &name)?;
+
+        let inside = inside.pattern().expect("the scope is inside a pattern");
+        if let Some(label) = label {
+            inside.add_label(Some(self.row_label(&label.value, pattern)?));
+        }
+        let labels = match inside.named.borrow().as_slice() {
+            [] | [None] => Box::default(),
+            [Some(label)] => pattern.variables[label].clone(),
+            _ => {
+                return Err(AnalyzeError::at(
+                    AnalyzeErrorKind::InvalidArgument,
+                    labels_differ(&name),
+                    call.span,
+                ));
+            }
+        };
+        let is_final = call
+            .processing_mode
+            .as_ref()
+            .is_some_and(|mode| mode.mode == ast::ProcessingModeKind::Final);
+        let extent = if is_final {
+            RowPatternExtent::Whole
+        } else {
+            pattern.extent
+        };
+        let fold = RowPatternFold { labels, extent };
+        self.pattern_call(pattern, scope, value, fold, call.span)
+    }
+
+    /// The variable of `A.*`.
+    fn row_label(
+        &self,
+        argument: &ast::Expr,
+        pattern: &PatternScope,
+    ) -> Result<String, AnalyzeError> {
+        let ast::Expr::Dereference(node) = argument else {
+            unreachable!("the argument is every field of a name");
+        };
+        let ast::Expr::Identifier(name) = &node.base else {
+            return Err(unknown_variable(
+                &expression_text(&node.base)?,
+                argument.span(),
+            ));
+        };
+        let label = canonical_name(name);
+        if pattern.variables.contains_key(&label) {
+            Ok(label)
+        } else {
+            Err(unknown_variable(&label, argument.span()))
+        }
+    }
+
+    fn check_aggregate_nesting(
+        &self,
+        call: &ast::FunctionCall,
+        outer: &str,
+    ) -> Result<(), AnalyzeError> {
+        let calls = calls_inside(call.arguments.iter().map(|it| &it.value));
+        self.check_no_aggregate_inside(&calls, outer)?;
+        let mut calls = calls.iter();
+        let Some(inner) = calls.find(|call| navigation_function(&call.name).is_some()) else {
+            return Ok(());
+        };
+        Err(AnalyzeError::at(
+            AnalyzeErrorKind::InvalidNavigationNesting,
+            format!(
+                "Cannot nest {} pattern navigation function inside {outer} function",
+                inner.written()
+            ),
+            inner.span,
+        ))
+    }
+
+    /// Two calls that take in the same rows in the same way share a result.
+    fn pattern_call(
+        &self,
+        pattern: &PatternScope,
+        scope: &AnalyzerScope,
+        value: TypedExpr,
+        fold: RowPatternFold,
+        span: Span,
+    ) -> Result<TypedExpr, AnalyzeError> {
+        // The value has no row before the first one, whatever the call returns.
+        let value_type = nullable(&value.value_type);
+        let logical = self.logical_output_type(None, &value, scope)?;
+        let effects = self.scalar_effects().typed(&value);
+        let can_share = effects.map_err(as_analyze_error)?.can_share();
+        let mut calls = pattern.needs.aggregates.borrow_mut();
+        let mut known = None;
+        for (call, of) in calls.iter() {
+            if can_share
+                && *of == fold
+                && aggregate_call_matches(call, &value, self.control).map_err(as_analyze_error)?
+            {
+                known = Some((call.output_column_id, call.name.clone()));
+                break;
+            }
+        }
+        let (column_id, column) = match known {
+            Some(known) => known,
+            None => {
+                let ExprKind::AggregateCall {
+                    occurrence,
+                    name,
+                    args,
+                    distinct,
+                    order_by,
+                    resolved,
+                    ..
+                } = value.kind
+                else {
+                    return Err(AnalyzeError::internal(
+                        "an aggregate function resolved to another call",
+                    ));
+                };
+                self.function_catalog
+                    .admit_authored_environment_observed(&resolved, self.control)
+                    .map_err(|error| {
+                        AnalyzeError::function_binding(error).at_type_mismatch(span)
+                    })?;
+                let output = self.alloc_column_id(None, name.clone(), value_type.clone());
+                self.factory.borrow_mut().set_logical_type(output, logical);
+                let mut source = AggregateArgumentSource::logical_update(
+                    args.into_inner(),
+                    order_by.into_inner(),
+                    resolved,
+                );
+                source.record_occurrence(&occurrence);
+                calls.push((
+                    AggregateCall {
+                        name: name.clone(),
+                        distinct,
+                        result_type: value.value_type,
+                        source,
+                        output_column_id: output,
+                    },
+                    fold,
+                ));
+                (output, name)
+            }
+        };
+        Ok(TypedExpr {
+            kind: ExprKind::ColumnRef {
+                column_id,
+                qualifier: None,
+                column,
+            },
+            value_type,
+        })
+    }
+
+    /// PREV and NEXT can move from the row that FIRST or LAST finds. No other
+    /// navigation or aggregation can be part of a navigation.
+    fn check_nesting(&self, call: &ast::FunctionCall, function: &str) -> Result<(), AnalyzeError> {
+        let calls = calls_inside(call.arguments.iter().map(|it| &it.value));
+        let outer = function.to_lowercase();
+        self.check_no_aggregate_inside(&calls, &outer)?;
+        let nested = calls
+            .iter()
+            .filter(|call| navigation_function(&call.name).is_some())
+            .collect::<Vec<_>>();
+        let Some(first) = nested.first() else {
+            return Ok(());
+        };
+        let invalid = |message, span| {
+            Err(AnalyzeError::at(
+                AnalyzeErrorKind::InvalidNavigationNesting,
+                message,
+                span,
+            ))
+        };
+        let refused = |inner: &InnerCall| {
+            let message = format!(
+                "Cannot nest {} pattern navigation function inside {outer} pattern navigation function",
+                inner.written()
+            );
+            invalid(message, inner.span)
+        };
+        if matches!(function, "FIRST" | "LAST") {
+            return refused(first);
+        }
+        if let Some(second) = nested.get(1) {
+            let message = format!(
+                "Cannot nest multiple pattern navigation functions inside {outer} pattern navigation function"
+            );
+            return invalid(message, second.span);
+        }
+        if matches!(navigation_function(&first.name), Some("PREV" | "NEXT")) {
+            return refused(first);
+        }
+        if call.arguments[0].value.span() != first.span {
+            let message = "Immediate nesting is required for pattern navigation functions";
+            return invalid(message.to_owned(), first.span);
+        }
+        Ok(())
+    }
+
+    fn check_no_aggregate_inside(
+        &self,
+        calls: &[InnerCall],
+        outer: &str,
+    ) -> Result<(), AnalyzeError> {
+        let Some(aggregate) = calls.iter().find(|call| self.is_aggregate_name(&call.name)) else {
+            return Ok(());
+        };
+        Err(AnalyzeError::at(
+            AnalyzeErrorKind::NestedAggregation,
+            format!(
+                "Cannot nest {} aggregate function inside {outer} function",
+                aggregate.written()
+            ),
+            aggregate.span,
+        ))
     }
 
     fn match_value(
@@ -699,11 +1198,44 @@ impl AnalyzerContext<'_> {
 }
 
 impl PatternScope {
-    fn over(input: &AnalyzerScope, variables: &Rc<Variables>) -> AnalyzerScope {
+    fn over(
+        input: &AnalyzerScope,
+        variables: &Rc<Variables>,
+        needs: &Rc<PatternNeeds>,
+        extent: RowPatternExtent,
+    ) -> AnalyzerScope {
         input.inside_pattern(Rc::new(Self {
             variables: Rc::clone(variables),
-            reads: RefCell::default(),
+            needs: Rc::clone(needs),
+            reads: Rc::default(),
+            position: RowPatternNavigation::current(),
+            extent,
+            of_call: false,
+            named: RefCell::default(),
         }))
+    }
+
+    fn add_label(&self, label: Option<String>) {
+        let mut named = self.named.borrow_mut();
+        if !named.contains(&label) {
+            named.push(label);
+        }
+    }
+
+    /// Where a name with these labels reads.
+    fn navigate(
+        &self,
+        labels: Box<[RowPatternLabel]>,
+        label: Option<String>,
+    ) -> RowPatternNavigation {
+        self.add_label(label);
+        if self.of_call {
+            return RowPatternNavigation::current();
+        }
+        RowPatternNavigation {
+            labels,
+            ..self.position.clone()
+        }
     }
 
     fn reads(scope: &AnalyzerScope) -> Vec<PatternRead> {
@@ -737,27 +1269,14 @@ impl PatternExpressionCheck<'_, '_> {
             ast::Expr::Lambda(_) => unsupported("Lambda expression"),
             ast::Expr::WindowOperation(_) => nested_window(),
             ast::Expr::FunctionCall(call) if call.window.is_some() => nested_window(),
-            ast::Expr::FunctionCall(call) => match pattern_function(&call.name) {
-                Some("CLASSIFIER" | "MATCH_NUMBER") => None,
-                Some(function) => unsupported(&format!("{function} function")),
-                None if call.processing_mode.is_some() => unsupported("RUNNING and FINAL"),
-                None if self.analyzer.is_aggregate_call(call) => unsupported("Aggregate function"),
-                None => None,
-            },
             _ => None,
         }
     }
 }
 
 impl ast::Visit for PatternExpressionCheck<'_, '_> {
-    fn visit_query(&mut self, query: &ast::Query) {
-        self.error.get_or_insert_with(|| {
-            AnalyzeError::unsupported_expression(
-                "Subquery in pattern recognition context is not yet supported",
-                query.span,
-            )
-        });
-    }
+    /// A subquery is an ordinary query.
+    fn visit_query(&mut self, _: &ast::Query) {}
 
     #[recursive::recursive]
     fn visit_expr(&mut self, expr: &ast::Expr) {
@@ -786,8 +1305,121 @@ fn pattern_function(name: &ast::ObjectName) -> Option<&'static str> {
     }
 }
 
+fn navigation_function(name: &ast::ObjectName) -> Option<&'static str> {
+    pattern_function(name).filter(|it| !matches!(*it, "CLASSIFIER" | "MATCH_NUMBER"))
+}
+
+/// The value to navigate and the offset, if it is written.
+fn navigation_arguments<'c>(
+    call: &'c ast::FunctionCall,
+    function: &str,
+) -> Result<(&'c ast::Expr, Option<i32>), AnalyzeError> {
+    let name = function.to_lowercase();
+    let (argument, offset) = match call.arguments.as_slice() {
+        [argument] => return Ok((&argument.value, None)),
+        [argument, offset] => (&argument.value, &offset.value),
+        _ => {
+            return Err(AnalyzeError::at(
+                AnalyzeErrorKind::InvalidFunctionArgument,
+                format!("{name} pattern recognition function requires 1 or 2 arguments"),
+                call.span,
+            ));
+        }
+    };
+    let ast::Expr::Literal(ast::Literal {
+        kind: ast::LiteralKind::Long { parsed_value, .. },
+        ..
+    }) = offset
+    else {
+        return Err(AnalyzeError::at(
+            AnalyzeErrorKind::InvalidFunctionArgument,
+            format!(
+                "{name} pattern recognition navigation function requires a number as the second argument"
+            ),
+            call.span,
+        ));
+    };
+    let offset = i32::try_from(*parsed_value).ok().filter(|it| *it >= 0);
+    let Some(offset) = offset else {
+        let message = if *parsed_value < 0 {
+            format!(
+                "{name} pattern recognition navigation function requires a non-negative number as the second argument (actual: {parsed_value})"
+            )
+        } else {
+            format!(
+                "The second argument of {name} pattern recognition navigation function must not exceed {} (actual: {parsed_value})",
+                i32::MAX
+            )
+        };
+        return Err(AnalyzeError::at(
+            AnalyzeErrorKind::NumericOutOfRange,
+            message,
+            call.span,
+        ));
+    };
+    Ok((argument, Some(offset)))
+}
+
+fn unknown_variable(name: &str, span: Span) -> AnalyzeError {
+    AnalyzeError::at(
+        AnalyzeErrorKind::InvalidFunctionArgument,
+        format!("{name} is not a primary pattern variable or subset name"),
+        span,
+    )
+}
+
+fn labels_differ(function: &str) -> String {
+    format!(
+        "All labels and classifiers inside the call to '{}' must match",
+        function.to_lowercase()
+    )
+}
+
+/// What the checks need of a call. The syntax visitor does not lend its nodes.
+struct InnerCall {
+    name: ast::ObjectName,
+    mode: Option<ast::ProcessingMode>,
+    span: Span,
+}
+
+impl InnerCall {
+    fn written(&self) -> String {
+        print_object_name(&self.name).to_lowercase()
+    }
+}
+
+/// The calls in these expressions, each before the ones inside it. A subquery
+/// has rows of its own.
+fn calls_inside<'e>(expressions: impl IntoIterator<Item = &'e ast::Expr>) -> Vec<InnerCall> {
+    struct Find(Vec<InnerCall>);
+    impl ast::Visit for Find {
+        fn visit_query(&mut self, _: &ast::Query) {}
+
+        fn visit_function_call(&mut self, call: &ast::FunctionCall) {
+            self.0.push(InnerCall {
+                name: call.name.clone(),
+                mode: call.processing_mode.clone(),
+                span: call.span,
+            });
+            ast::walk_function_call(self, call);
+        }
+    }
+    let mut find = Find(Vec::new());
+    for expression in expressions {
+        ast::Visit::visit_expr(&mut find, expression);
+    }
+    find.0
+}
+
+fn mode_text(mode: &ast::ProcessingMode) -> &'static str {
+    match mode.mode {
+        ast::ProcessingModeKind::Running => "RUNNING",
+        ast::ProcessingModeKind::Final => "FINAL",
+    }
+}
+
 /// The parts of a call that no pattern function has.
-fn check_pattern_call(call: &ast::FunctionCall) -> Result<(), AnalyzeError> {
+fn check_pattern_call(call: &ast::FunctionCall, function: &str) -> Result<(), AnalyzeError> {
     let name = print_object_name(&call.name).to_lowercase();
     if call
         .arguments
@@ -813,11 +1445,10 @@ fn check_pattern_call(call: &ast::FunctionCall) -> Result<(), AnalyzeError> {
             ));
         }
     }
-    if let Some(mode) = &call.processing_mode {
-        let text = match mode.mode {
-            ast::ProcessingModeKind::Running => "RUNNING",
-            ast::ProcessingModeKind::Final => "FINAL",
-        };
+    if let Some(mode) = &call.processing_mode
+        && !matches!(function, "FIRST" | "LAST")
+    {
+        let text = mode_text(mode);
         return Err(AnalyzeError::at(
             AnalyzeErrorKind::InvalidProcessingMode,
             format!("{text} semantics is not supported with {name} pattern recognition function"),
@@ -1002,6 +1633,16 @@ fn defined_labels<'n>(
                     name.value
                 ),
                 name,
+            ));
+        }
+        // A condition runs before its match is complete.
+        let calls = calls_inside([&definition.expression]);
+        let mut modes = calls.iter().filter_map(|call| call.mode.as_ref());
+        if let Some(mode) = modes.find(|mode| mode.mode == ast::ProcessingModeKind::Final) {
+            return Err(AnalyzeError::at(
+                AnalyzeErrorKind::InvalidProcessingMode,
+                "FINAL semantics is not supported in DEFINE clause",
+                mode.span,
             ));
         }
         defined.push((label, definition));

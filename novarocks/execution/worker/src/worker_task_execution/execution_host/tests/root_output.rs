@@ -229,6 +229,7 @@ fn an_abort_seals_the_output_before_it_notifies_and_keeps_its_cause() {
                     novarocks_execution_types::testkit::task_operation_id(),
                     fixture.node_execution,
                     cause,
+                    novarocks_execution_types::testkit::protocol_retention(),
                 ),
                 fixture.node.deadline(),
             ))

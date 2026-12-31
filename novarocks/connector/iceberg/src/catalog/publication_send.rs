@@ -187,6 +187,9 @@ impl EvidenceContext {
                     .after_external_effect();
             if let Some(resolver) = original.storage_resolver() {
                 request = request.with_storage_resolver(std::sync::Arc::clone(resolver));
+                if let Some(id) = original.credential_set_id() {
+                    request = request.with_credential_set_id(id);
+                }
             }
             request
         };
@@ -352,6 +355,7 @@ pub(crate) mod tests {
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
+        .with_credential_set_id(novarocks_connector_types::CredentialSetId::new())
         .with_storage_resolver(Arc::new(OriginalResolver))
         .with_vended_credential_lease_sink(Arc::new(OriginalCredentialSink))
         .with_execution_source(
@@ -391,6 +395,7 @@ pub(crate) mod tests {
             .unwrap();
         for context in [&necessary, &nested_io, &final_io] {
             assert_eq!(context.identity(), original.identity());
+            assert_eq!(context.credential_set_id(), original.credential_set_id());
             assert_eq!(context.initiation(), original.initiation());
             assert!(Arc::ptr_eq(
                 context.storage_resolver().unwrap(),

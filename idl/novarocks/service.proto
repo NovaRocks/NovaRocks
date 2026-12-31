@@ -81,6 +81,9 @@ service WorkerService {
       returns (FetchTaskDynamicFiltersResponse);
   rpc GetFinalTaskInfo(GetFinalTaskInfoRequest)
       returns (GetFinalTaskInfoResponse);
+  // One current observation of one Task for a person looking at it. It renews
+  // nothing and never stands in for the final info.
+  rpc GetTaskInfo(GetTaskInfoRequest) returns (GetTaskInfoResponse);
   rpc GetFinalNodeExecutionInfo(GetFinalNodeExecutionInfoRequest)
       returns (GetFinalNodeExecutionInfoResponse);
   // M07 context-owned bounded root read on the ResultData lane. One RPC per
@@ -195,15 +198,34 @@ enum CredentialLeaseProvider {
   CREDENTIAL_LEASE_PROVIDER_S3 = 1;
 }
 
+message CredentialScope {
+  oneof value {
+    bool root = 1;
+    string prefix = 2;
+  }
+}
+
+enum CredentialSource {
+  CREDENTIAL_SOURCE_UNSPECIFIED = 0;
+  CREDENTIAL_SOURCE_ROLE_LOCAL = 1;
+  CREDENTIAL_SOURCE_TABLE = 2;
+  CREDENTIAL_SOURCE_PREFIX = 3;
+  CREDENTIAL_SOURCE_COORDINATOR_ONLY = 4;
+}
+
 message CredentialLeaseDescriptor {
   bytes lease_id = 1;  // exactly 16 nonzero bytes
   uint64 epoch = 2;  // nonzero
   novarocks.catalog.CatalogHandle owner = 3;
   CredentialLeaseProvider provider = 4;
-  // Canonical absolute s3:// prefixes, strictly sorted and unique.
-  repeated string prefixes = 5;
-  uint64 not_after_unix_ms = 6;  // nonzero wall-clock expiry
-  bool refresh_capable = 7;
+  reserved 5, 6, 7;
+  reserved "prefixes", "not_after_unix_ms", "refresh_capable";
+  repeated CredentialScope scopes = 10;
+  optional int64 expiration_unix_ms = 11;
+  bytes set_id = 12;
+  uint64 ordinal = 13;
+  bool refresh_enabled = 14;
+  CredentialSource source = 15;
   bytes storage_access_domain_id = 8;  // exactly 32 bytes
   // How a consumer of this lease acquires material for itself, absent when the
   // catalog advertised no such path. Public routing context: address, table
@@ -245,6 +267,16 @@ message CredentialRoutingContext {
   // most 4 KiB.
   repeated CredentialRoutingHeader headers = 2;
   CredentialSessionPolicy session_policy = 3;
+  CredentialUserContext user = 4;
+}
+
+message CredentialUserContext {
+  string user = 1;
+  repeated string groups = 2;
+  bool definer = 3;
+  string query_id = 4;
+  optional string source = 5;
+  string node_version = 6;
 }
 
 // Explicit fields preserve zero timeouts and absent optional parameters.
@@ -781,7 +813,7 @@ message NodeExecutionSharedDynamicFilterDomain {
 message NodeExecutionCredentialDomain {
   uint64 credential_domain_id = 1;
   uint64 epoch = 2;  // nonzero; exactly accepted_epoch + 1 to advance
-  repeated CredentialLeaseDescriptor descriptors = 3;      // <= 64
+  repeated CredentialLeaseDescriptor descriptors = 3;
   reserved 4;  // was: confidential secret envelopes, removed with CAD-1 D1
   reserved "envelopes";
 }
@@ -864,6 +896,11 @@ message NodeExecutionCreationHeader {
     NodeExecutionBackgroundIdentity background = 12;
   }
   repeated QueryLoginOverride query_credentials = 14;  // sorted by owner, unique
+  // Interval of the diagnostic part of the Task status, from the coordinator.
+  optional uint64 task_info_update_interval_nanos = 15;  // required, nonzero
+  // How long the worker keeps its close decision and the final statistics,
+  // measured on its own clock from the first close or early abort.
+  optional uint64 protocol_retention_millis = 16;  // required, nonzero
 }
 
 // Advance one shared domain of an existing query context. It cannot create
@@ -908,12 +945,16 @@ enum NodeExecutionAbortCause {
 message AbortNodeExecutionRequest {
   NodeExecutionRef node_execution = 1;
   NodeExecutionAbortCause cause = 2;
+  // The abort can arrive before the creation header, so it carries the same
+  // retention.
+  optional uint64 protocol_retention_millis = 3;  // required, nonzero
 }
 
 // Close admission and assume cleanup responsibility. The acknowledgement
 // does not wait for local work, final counters or diagnostics.
 message ReleaseNodeExecutionRequest {
   NodeExecutionRef node_execution = 1;
+  optional uint64 protocol_retention_millis = 2;  // required, nonzero
 }
 
 // Read one task's dynamic filter domains without changing task status.
@@ -933,6 +974,12 @@ message FetchTaskDynamicFiltersResponse {
 message GetFinalTaskInfoRequest {
   TaskIdentity identity = 1;
   uint64 actual_stop_version = 2;  // nonzero
+  uint64 response_max_bytes = 3;   // nonzero
+}
+
+message GetTaskInfoRequest {
+  TaskIdentity identity = 1;
+  uint64 response_max_bytes = 2;  // nonzero
 }
 
 // One bounded observation of the shared RF effects of a closed node execution.
@@ -1392,6 +1439,21 @@ message TaskStatus {
   optional bool installed = 10;
   TaskExecutionCounters execution_counters = 11;
   repeated SplitProgress split_progress = 12;
+  // Absent when this snapshot has no newer diagnostics. The reader keeps the
+  // ones it has.
+  optional TaskDiagnostics diagnostics = 13;
+}
+
+// What only a person reads about a Task. A missing field was not observed,
+// which differs from zero. Times are the worker's own clock.
+message TaskDiagnostics {
+  optional uint64 created_unix_millis = 1;
+  optional uint64 first_start_unix_millis = 2;
+  optional uint64 last_start_unix_millis = 3;
+  optional uint64 last_end_unix_millis = 4;
+  optional uint64 ended_unix_millis = 5;
+  optional uint64 blocked_nanos = 6;    // cumulative over all drivers
+  optional uint64 buffered_bytes = 7;   // held by the output now
 }
 
 // One logical query-by-worker subscription. It is an observation channel only:
@@ -1471,12 +1533,13 @@ message TaskLaneInputs {
 
 // Bounded operator statistics of one final info entry.
 message TaskOperatorStats {
+  reserved 5;
+  reserved "wall_time_millis";
   int32 plan_node_id = 1;
   string operator = 2;  // <= 512 bytes
   optional uint64 input_rows = 3;
   optional uint64 output_rows = 4;
-  optional uint64 wall_time_millis = 5;
-  // Every counter the operator's subtree carried beyond the three above:
+  // Every counter the operator's subtree carried beyond rows and time:
   // a connector page source opened, a conjunct applied, a row group pruned.
   // Rows and time are separate fields because every operator has them; this
   // set is open, and an operator that reports nothing here reported nothing,
@@ -1487,6 +1550,34 @@ message TaskOperatorStats {
   optional uint64 peak_memory_bytes = 8;
   // Independent of the optional, truncatable named counter set.
   TaskLaneInputs lane_inputs = 9;
+  // The place in the pipelines this Task really ran. Both or neither.
+  optional uint64 pipeline_id = 10;
+  optional uint32 operator_id = 11;  // zero-based operator factory index
+  optional uint64 input_bytes = 12;
+  optional uint64 output_bytes = 13;
+  optional uint64 instances = 14;  // drivers that ran this operator
+  TaskOperatorTimes times = 15;
+}
+
+// Sums over every instance of one operator.
+message TaskOperatorTimes {
+  uint64 add_input_cpu_nanos = 1;
+  uint64 add_input_wall_nanos = 2;
+  uint64 get_output_cpu_nanos = 3;
+  uint64 get_output_wall_nanos = 4;
+  uint64 finish_cpu_nanos = 5;
+  uint64 finish_wall_nanos = 6;
+  uint64 blocked_wall_nanos = 7;
+}
+
+// One driver that has not finished. A finished driver lives on in the totals.
+message TaskDriverStats {
+  uint64 pipeline_id = 1;
+  optional uint64 started_unix_millis = 2;
+  uint64 cpu_nanos = 3;
+  uint64 scheduled_nanos = 4;
+  uint64 blocked_nanos = 5;
+  repeated TaskOperatorStats operator_stats = 6;
 }
 
 // The bounded, redacted operator observation frozen at first actual stop.
@@ -1497,7 +1588,7 @@ message TaskOperatorStats {
 message FinalTaskInfo {
   reserved 1;
   reserved "final_status";
-  repeated TaskOperatorStats operator_stats = 2;  // <= 4096
+  repeated TaskOperatorStats operator_stats = 2;
   // Reported explicitly rather than silently, so a missing operator is never
   // mistaken for an operator that did no work.
   bool operator_stats_truncated = 3;
@@ -1512,6 +1603,29 @@ message GetFinalTaskInfoResponse {
     // retention ended, or the identity does not address a task here. It is
     // never an error, because losing final info costs diagnostics only.
     TaskOperationOutcome unavailable = 2;
+  }
+}
+
+message TaskInfo {
+  TaskStatus status = 1;  // with diagnostics and counters
+  // Finished drivers and the ones below, added up.
+  repeated TaskOperatorStats operator_stats = 2;
+  repeated TaskDriverStats drivers = 3;
+}
+
+enum TaskInfoUnavailable {
+  TASK_INFO_UNAVAILABLE_UNSPECIFIED = 0;
+  // The worker never had this Task, or no longer keeps its details.
+  TASK_INFO_UNAVAILABLE_NOT_FOUND = 1;
+  // The Task may exist, but this read could not be answered.
+  TASK_INFO_UNAVAILABLE_NOT_READABLE = 2;
+  TASK_INFO_UNAVAILABLE_REPLY_CAPACITY_EXCEEDED = 3;
+}
+
+message GetTaskInfoResponse {
+  oneof result {
+    TaskInfo info = 1;
+    TaskInfoUnavailable unavailable = 2;
   }
 }
 

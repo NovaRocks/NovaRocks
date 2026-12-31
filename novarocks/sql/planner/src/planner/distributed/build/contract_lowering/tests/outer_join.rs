@@ -23,16 +23,31 @@ use crate::planner::payload::PlanProjectNode;
 use novarocks_physical_plan::{NodeKind, ValueOrigin};
 
 #[test]
-fn right_semi_and_anti_hash_joins_preserve_explicit_left_build_side() {
-    for kind in [
-        crate::common::JoinKind::RightSemi,
-        crate::common::JoinKind::RightAnti,
-    ] {
+fn semi_and_anti_hash_joins_preserve_either_partitioned_build_side() {
+    use crate::common::JoinKind;
+    for (kind, build_side) in [
+        JoinKind::LeftSemi,
+        JoinKind::LeftAnti,
+        JoinKind::RightSemi,
+        JoinKind::RightAnti,
+    ]
+    .into_iter()
+    .flat_map(|kind| {
+        [
+            PhysicalHashJoinBuildSide::Left,
+            PhysicalHashJoinBuildSide::Right,
+        ]
+        .map(|side| (kind, side))
+    }) {
         let left = column(1, "left_key", DataType::Int64, false);
         let right = column(2, "right_key", DataType::Int64, false);
+        let visible = match kind {
+            JoinKind::LeftSemi | JoinKind::LeftAnti => left.clone(),
+            _ => right.clone(),
+        };
         let hash_join = hash_join(
             kind,
-            PhysicalHashJoinBuildSide::Left,
+            build_side,
             SqlJoinDistribution::Shuffle,
             Some(JoinExecutionMode::Partitioned),
             redistribute(
@@ -49,29 +64,44 @@ fn right_semi_and_anti_hash_joins_preserve_explicit_left_build_side() {
                     source: crate::planner::physical::HashSource::ShuffleJoin,
                 },
             ),
-            vec![right],
+            vec![visible],
         );
         let final_plan = finish_for_test(&hash_join).unwrap();
         let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
         let root = fragment.nodes().get(&fragment.root()).unwrap();
-        assert!(matches!(
-            root.kind,
-            NodeKind::HashJoin {
-                build_side: ContractJoinSide::Left,
-                ..
-            }
-        ));
+        let NodeKind::HashJoin {
+            kind: lowered,
+            build_side: lowered_side,
+            null_extended,
+            ..
+        } = &root.kind
+        else {
+            panic!("expected hash join")
+        };
+        assert_eq!(*lowered, kind.physical());
+        assert_eq!(*lowered_side, build_side.physical(), "{kind:?}");
+        assert!(null_extended.is_empty());
+        assert_eq!(root.output.columns.len(), 1);
     }
 }
 
 #[test]
-fn right_outer_left_build_keeps_source_output_and_null_extends_empty_target() {
+fn right_outer_join_null_extends_the_target_for_either_build() {
+    for side in [
+        PhysicalHashJoinBuildSide::Left,
+        PhysicalHashJoinBuildSide::Right,
+    ] {
+        assert_right_outer_join_null_extends_the_target(side);
+    }
+}
+
+fn assert_right_outer_join_null_extends_the_target(side: PhysicalHashJoinBuildSide) {
     let target = column(1, "target_key", DataType::Int64, false);
     let source = column(2, "source_key", DataType::Int64, false);
     let nullable_target = column(1, "target_key", DataType::Int64, true);
     let joined = hash_join(
         crate::common::JoinKind::RightOuter,
-        PhysicalHashJoinBuildSide::Left,
+        side,
         SqlJoinDistribution::Singleton,
         Some(JoinExecutionMode::Singleton),
         values(vec![target], Vec::new()),
@@ -94,7 +124,7 @@ fn right_outer_left_build_keeps_source_output_and_null_extends_empty_target() {
         panic!("expected hash join")
     };
     assert_eq!(*kind, ContractJoinKind::RightOuter);
-    assert_eq!(*build_side, ContractJoinSide::Left);
+    assert_eq!(*build_side, side.physical());
     assert_eq!(null_extended.len(), 1);
     assert_eq!(root.output.columns.len(), 2);
     assert_eq!(root.output.columns[0], null_extended[0]);

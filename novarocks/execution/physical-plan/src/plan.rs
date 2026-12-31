@@ -536,6 +536,7 @@ pub enum JoinKind {
     LeftMark,
 }
 
+// Design: ADR-0471 (docs/adr/ADR-0471-build-either-side-of-preserving-joins.md)
 impl JoinKind {
     /// Whether a filter on this join's equality key may be pushed into that
     /// side.
@@ -544,14 +545,39 @@ impl JoinKind {
     /// into a side whose unmatched rows the join drops anyway. An outer join
     /// keeps its preserved side's unmatched rows, and an anti join keeps
     /// exactly the unmatched ones, so pushing into those sides would delete
-    /// rows the statement asked for.
+    /// rows the statement asked for. The other side of an anti join only
+    /// supplies matches, so its unmatched rows are free to go.
+    ///
+    /// A hash join that builds one side may therefore filter the opposite
+    /// side exactly when this holds for that opposite side.
     pub const fn key_filter_reaches_side(self, side: JoinSide) -> bool {
         matches!(
             (self, side),
             (Self::Inner | Self::LeftSemi | Self::RightSemi, _)
-                | (Self::LeftOuter, JoinSide::Right)
-                | (Self::RightOuter, JoinSide::Left)
+                | (Self::LeftOuter | Self::LeftAnti, JoinSide::Right)
+                | (Self::RightOuter | Self::RightAnti, JoinSide::Left)
         )
+    }
+
+    /// Whether every instance of a hash join may hold a full copy of this
+    /// build side.
+    ///
+    /// It may when no build row is itself an output row. Each copy would
+    /// otherwise publish its preserved rows once more, and could not know
+    /// which of them matched in another instance.
+    pub const fn build_side_can_be_broadcast(self, build_side: JoinSide) -> bool {
+        match self {
+            Self::Inner => true,
+            Self::LeftOuter
+            | Self::LeftSemi
+            | Self::LeftAnti
+            | Self::NullAwareLeftAnti
+            | Self::LeftMark => matches!(build_side, JoinSide::Right),
+            Self::RightOuter | Self::RightSemi | Self::RightAnti => {
+                matches!(build_side, JoinSide::Left)
+            }
+            Self::FullOuter | Self::Cross => false,
+        }
     }
 
     /// Whether removing rows from this side of the join can only remove rows
@@ -1241,6 +1267,8 @@ impl NodeKind {
                     },
                 ..
             } => Some((group_by, calls)),
+            // The rows of one call are one group without a key.
+            Self::RowPattern(spec) => Some((&[], &spec.calls)),
             _ => None,
         }
     }
@@ -1311,6 +1339,9 @@ impl NodeKind {
                 }
             }
             Self::RowPattern(spec) => {
+                for call in &spec.calls {
+                    output.extend(call.arguments.iter().copied());
+                }
                 output.extend(spec.definitions.iter().map(|(_, root)| *root));
             }
             Self::Values { rows } => {

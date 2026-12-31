@@ -53,8 +53,8 @@ pub(crate) struct PlannedChannels {
     /// Each join's planned channels. Nested loops can add a
     /// selection branch in `unions`.
     pub joins: BTreeMap<NodeId, crate::join::PlannedJoin>,
-    /// Fresh internal slots of each row pattern's reads, in read order.
-    pub row_patterns: BTreeMap<NodeId, Arc<[SlotId]>>,
+    /// The values and conditions that row patterns read, by port.
+    pub row_patterns: BTreeMap<NodeId, [Arc<[SlotId]>; 2]>,
     /// Each table function's planned channels. Its argument Project's
     /// pass-through reads are its one branch in `unions`.
     pub table_functions: BTreeMap<NodeId, crate::table_function::PlannedTableFunction>,
@@ -568,13 +568,16 @@ fn resolve_core_with_creation<H>(
                 &mut next_slot,
                 work,
             )?,
-            // The conditions of a row pattern read their own channels.
+            // The expressions of a row pattern read channels of their own.
             NodeKind::RowPattern(spec) => {
-                row_patterns.insert(source, fresh_slots(spec.reads.len(), &mut next_slot, work)?);
+                let rows = fresh_slots(spec.rows.len(), &mut next_slot, work)?;
+                let conditions = spec.condition_values().count();
+                let conditions = fresh_slots(conditions, &mut next_slot, work)?;
+                row_patterns.insert(source, [rows, conditions]);
                 window_channels(
                     fragment,
                     node,
-                    spec.measures.len(),
+                    spec.measure_values().count(),
                     &nodes,
                     &ports,
                     &mut next_slot,

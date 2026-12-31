@@ -71,15 +71,15 @@ pub(super) fn validate_node_unit_in(
             "unit roots do not exactly cover this node's expression fields",
         ));
     }
-    let expected_ports = if matches!(node.kind, NodeKind::Scan { .. }) {
-        1
-    } else {
-        node.inputs.len()
+    let expected_ports = match node.kind {
+        NodeKind::Scan { .. } => 1,
+        NodeKind::RowPattern(_) => 2,
+        _ => node.inputs.len(),
     };
     if unit.ports().len() != expected_ports {
         errors.push(ValidationError::new(
             &path,
-            "unit ports differ from the node's direct input count",
+            "unit ports differ from the inputs of the node's expressions",
         ));
     }
     for (ordinal, port) in unit.ports().iter().enumerate().take(expected_ports) {
@@ -117,8 +117,8 @@ pub(super) fn validate_node_unit_in(
                 }
             }
             NodeKind::RowPattern(spec) => {
-                for read in &spec.reads {
-                    check(read.output)?;
+                for value in spec.port_values(ordinal) {
+                    check(value)?;
                 }
             }
             _ => {

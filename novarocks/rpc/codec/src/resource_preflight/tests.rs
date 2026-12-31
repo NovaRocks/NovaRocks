@@ -197,9 +197,9 @@ fn subscription_preflight_rejects_retired_and_duplicate_fields() {
 }
 
 #[test]
-fn nested_domain_limits_are_checked_before_prost_expansion() {
+fn credential_domains_follow_decode_budget_at_creation_and_update() {
     let mut credential = Vec::new();
-    for _ in 0..=crate::domain::MAX_CREDENTIAL_DESCRIPTORS {
+    for _ in 0..65 {
         write_bytes_field(&mut credential, 3, &[]);
     }
     let mut header = Vec::new();
@@ -207,10 +207,9 @@ fn nested_domain_limits_are_checked_before_prost_expansion() {
 
     let mut batch = Vec::new();
     write_bytes_field(&mut batch, 3, &header);
-    assert_eq!(
-        check_operation_batch(&batch).unwrap_err().to_string(),
-        "query credential domain exceeds 64 descriptors"
-    );
+    let mut exhausted = usize::MAX;
+    assert!(super::scan_credential_domain(&credential, &mut exhausted).is_err());
+    check_operation_batch(&batch).unwrap();
 
     let mut query_domain = Vec::new();
     write_bytes_field(&mut query_domain, 3, &credential);
@@ -222,10 +221,7 @@ fn nested_domain_limits_are_checked_before_prost_expansion() {
     write_bytes_field(&mut operation, 4, &update);
     let mut batch = Vec::new();
     write_bytes_field(&mut batch, 1, &operation);
-    assert_eq!(
-        check_operation_batch(&batch).unwrap_err().to_string(),
-        "query credential domain exceeds 64 descriptors"
-    );
+    check_operation_batch(&batch).unwrap();
 }
 
 #[test]

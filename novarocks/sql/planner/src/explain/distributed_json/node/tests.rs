@@ -15,7 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::super::symbols::typed;
+use super::super::{
+    display::{limit_name, structure, top_n_name},
+    symbols::typed,
+};
 use super::*;
 use crate::{
     compiler::{SqlCompileIntent, SqlCompiler},
@@ -78,19 +81,22 @@ fn outputs_use_semantic_types_even_for_identical_carriers() {
 #[test]
 fn bounds_and_phases_are_strings_and_offset_is_not_a_limit() {
     let mut partial = Description::default();
-    assert_eq!(partial.top_n(TopNPhase::Partial, 11, 0), "TopNPartial");
+    partial.top_n(TopNPhase::Partial, 11, 0);
+    assert_eq!(top_n_name(TopNPhase::Partial), "TopNPartial");
     assert_eq!(
         Value::Object(partial.descriptor),
         json!({"step":"PARTIAL", "count":"11", "offset":"0"})
     );
     let mut last = Description::default();
-    assert_eq!(last.top_n(TopNPhase::Final, 10, 1), "TopN");
+    last.top_n(TopNPhase::Final, 10, 1);
+    assert_eq!(top_n_name(TopNPhase::Final), "TopN");
     assert_eq!(
         Value::Object(last.descriptor),
         json!({"step":"FINAL", "count":"10", "offset":"1"})
     );
     let mut offset = Description::default();
-    assert_eq!(offset.limit(LimitPhase::Single, None, 8), "Offset");
+    offset.limit(LimitPhase::Single, None, 8);
+    assert_eq!(limit_name(LimitPhase::Single, None), "Offset");
     assert_eq!(Value::Object(offset.descriptor), json!({"count":"8"}));
 }
 
@@ -118,8 +124,8 @@ fn real_ports_keep_aliases_and_resolve_each_exchange_from_its_own_edge() {
     let symbols = Symbols::new(plan, &facts, &control).unwrap();
     let port = plan.result_port().unwrap();
     let result = output(port, &symbols).unwrap();
-    assert_eq!(result["descriptor"]["columnNames"], "[cnt]");
-    assert_eq!(result["outputs"][0]["type"], "bigint");
+    assert_eq!(result.descriptor["columnNames"], "[cnt]");
+    assert_eq!(result.outputs[0]["type"], "bigint");
     let value = port.fields[0].value;
     let repeated = symbols.outputs(port.fragment, &[value, value]).unwrap();
     assert_eq!(repeated.len(), 2);
@@ -129,16 +135,16 @@ fn real_ports_keep_aliases_and_resolve_each_exchange_from_its_own_edge() {
     for edge in plan.edges().values() {
         let fragment = &plan.fragments()[&edge.destination.fragment];
         let node = &fragment.nodes()[&edge.destination.node];
-        let remote = fields(fragment, node, &symbols, &facts, &control).unwrap();
-        assert_eq!(remote["name"], "RemoteSource");
+        let remote = describe(fragment, node, &symbols, &facts, &control).unwrap();
+        assert_eq!(structure(plan, node, false).unwrap().1, "RemoteSource");
         assert_eq!(
-            remote["descriptor"]["sourceFragmentIds"],
+            remote.descriptor["sourceFragmentIds"],
             format!("[{}]", edge.source.fragment.get())
         );
         let send = symbols
             .outputs(edge.source.fragment, &edge.source.projection)
             .unwrap();
-        let receive = remote["outputs"].as_array().unwrap();
+        let receive = &remote.outputs;
         assert_eq!(send.len(), receive.len());
         for (source, destination) in send.iter().zip(receive) {
             assert_eq!(source["type"], destination["type"]);
@@ -168,8 +174,8 @@ fn grouped_states_count_groups_and_only_row_ties_set_with_ties() {
                 let NodeKind::TopN { reduction, .. } = &node.kind else {
                     continue;
                 };
-                let entry = fields(fragment, node, &symbols, &facts, &control).unwrap();
-                let descriptor = &entry["descriptor"];
+                let entry = describe(fragment, node, &symbols, &facts, &control).unwrap();
+                let descriptor = &entry.descriptor;
                 match reduction {
                     TopNReduction::RowsWithTies => {
                         saw_ties = true;
@@ -184,13 +190,13 @@ fn grouped_states_count_groups_and_only_row_ties_set_with_ties() {
                     TopNReduction::Rows => {
                         saw_rows = true;
                         assert!(descriptor.get("withTies").is_none());
-                        assert_eq!(entry["details"], json!([]));
+                        assert!(entry.details.is_empty());
                     }
                     TopNReduction::GroupedStates { .. } => {
                         saw_groups = true;
-                        assert_eq!(entry["name"], "TopNPartial");
+                        assert_eq!(structure(plan, node, false).unwrap().1, "TopNPartial");
                         assert!(descriptor.get("withTies").is_none());
-                        let explanation = entry["details"][0].as_str().unwrap();
+                        let explanation = &entry.details[0];
                         assert!(
                             explanation.contains("grouping keys") && explanation.contains("merge")
                         );
@@ -216,9 +222,8 @@ fn bernoulli_keeps_the_random_comparison_on_the_physical_filter() {
     for fragment in plan.fragments().values() {
         for node in fragment.nodes().values() {
             if matches!(node.kind, NodeKind::Filter { .. }) {
-                let entry = fields(fragment, node, &symbols, &facts, &control).unwrap();
-                assert_eq!(entry["name"], "Filter");
-                let condition = entry["descriptor"]["filterPredicate"].as_str().unwrap();
+                let entry = describe(fragment, node, &symbols, &facts, &control).unwrap();
+                let condition = entry.descriptor["filterPredicate"].as_str().unwrap();
                 draws += condition.matches("random()").count();
                 assert!(
                     condition.contains('<') && condition.contains("0.5"),

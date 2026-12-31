@@ -31,7 +31,7 @@ use novarocks_connector_api::connector::{
     ConnectorVendedS3CredentialLeaseRefresher, VendedS3CredentialRefreshCallPolicy,
     VendedS3CredentialRefreshSend, VendedS3CredentialRefreshSendGuard,
 };
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, StorageCredentialScopePrefix};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, StorageCredentialScope};
 use novarocks_fs::{AcquisitionFailure, AuthorityMaterial, AuthorityMaterialSource};
 
 /// The consumer-side authority needs no attempt fence.
@@ -66,14 +66,14 @@ const ACQUISITION_RETRY_BACKOFF: Duration = Duration::from_millis(200);
 /// Adapts one Iceberg refresh capability into the neutral acquisition contract.
 pub struct IcebergAuthorityMaterialSource {
     refresher: Arc<dyn ConnectorVendedS3CredentialLeaseRefresher>,
-    scope: StorageCredentialScopePrefix,
+    scope: StorageCredentialScope,
 }
 
 impl std::fmt::Debug for IcebergAuthorityMaterialSource {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("IcebergAuthorityMaterialSource")
-            .field("scope", &self.scope.as_str())
+            .field("scope", &self.scope.prefix().unwrap_or("<root>"))
             .finish_non_exhaustive()
     }
 }
@@ -81,7 +81,7 @@ impl std::fmt::Debug for IcebergAuthorityMaterialSource {
 impl IcebergAuthorityMaterialSource {
     pub fn new(
         refresher: Arc<dyn ConnectorVendedS3CredentialLeaseRefresher>,
-        scope: StorageCredentialScopePrefix,
+        scope: StorageCredentialScope,
     ) -> Self {
         Self { refresher, scope }
     }
@@ -136,13 +136,13 @@ fn classify(error: &ConnectorError) -> AcquisitionFailure {
 /// Wall clock is what the server states and monotonic is what usability is
 /// judged against, so the conversion happens once, here, rather than being
 /// re-derived at each check where a clock adjustment could move it.
-fn monotonic_not_after(not_after_unix_ms: u64, now: Instant) -> Instant {
+pub(crate) fn monotonic_not_after(not_after_unix_ms: i64, now: Instant) -> Instant {
     let wall_now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
-        .min(u128::from(u64::MAX)) as u64;
-    now + Duration::from_millis(not_after_unix_ms.saturating_sub(wall_now_ms))
+        .min(i64::MAX as u128) as i64;
+    now + Duration::from_millis(not_after_unix_ms.saturating_sub(wall_now_ms).max(0) as u64)
 }
 
 impl AuthorityMaterialSource for IcebergAuthorityMaterialSource {
@@ -203,17 +203,24 @@ impl IcebergAuthorityMaterialSource {
             .ok_or_else(|| {
                 AcquisitionFailure::Denied(format!(
                     "refresh returned no material covering {}",
-                    self.scope.as_str()
+                    self.scope.prefix().unwrap_or("<root>")
                 ))
             })?;
 
         let (_, not_after_unix_ms, access_key_id, secret_access_key, session_token) =
             entry.into_parts();
+        let now = Instant::now();
+        let expiration = not_after_unix_ms.map(|end| monotonic_not_after(end, now));
+        if expiration.is_some_and(|end| end <= now) {
+            return Err(AcquisitionFailure::Denied(
+                "Catalog returned expired storage credentials".into(),
+            ));
+        }
         Ok(AuthorityMaterial::new(
             access_key_id,
             secret_access_key,
             Some(session_token),
-            monotonic_not_after(not_after_unix_ms, Instant::now()),
+            expiration,
         ))
     }
 }
@@ -246,11 +253,50 @@ mod tests {
     fn failure_for(error: ConnectorError) -> AcquisitionFailure {
         let source = IcebergAuthorityMaterialSource::new(
             Arc::new(ScriptedRefresher(Mutex::new(Some(error)))),
-            StorageCredentialScopePrefix::try_from_normalized("s3://warehouse/orders/").unwrap(),
+            StorageCredentialScope::try_from_prefix("s3://warehouse/orders/").unwrap(),
         );
         source
             .acquire(Instant::now() + Duration::from_secs(10))
             .expect_err("scripted failure")
+    }
+
+    #[test]
+    fn one_acquisition_cannot_publish_an_expired_response_or_retry_it() {
+        use novarocks_connector_api::connector::{
+            VendedS3CredentialLeaseEntry, VendedS3CredentialLeaseRefresh,
+        };
+        use novarocks_fs::SecretValue;
+        struct Once(Mutex<Option<VendedS3CredentialLeaseRefresh>>);
+        impl ConnectorVendedS3CredentialLeaseRefresher for Once {
+            fn refresh_vended_s3_credentials(
+                &self,
+                _policy: VendedS3CredentialRefreshCallPolicy,
+            ) -> Result<VendedS3CredentialLeaseRefresh, ConnectorError> {
+                Ok(self.0.lock().unwrap().take().expect("a single request"))
+            }
+        }
+        for expiry in [Some(i64::MIN), Some(0), None, Some(i64::MAX)] {
+            let entry = VendedS3CredentialLeaseEntry::try_new(
+                StorageCredentialScope::Root,
+                expiry,
+                SecretValue::new("test-key"),
+                SecretValue::new("test-secret"),
+                SecretValue::new("test-session"),
+            )
+            .unwrap();
+            let once = Arc::new(Once(Mutex::new(Some(
+                VendedS3CredentialLeaseRefresh::try_new(vec![entry]).unwrap(),
+            ))));
+            let source =
+                IcebergAuthorityMaterialSource::new(once.clone(), StorageCredentialScope::Root);
+            let result = source.acquire(Instant::now() + Duration::from_secs(10));
+            assert!(once.0.lock().unwrap().is_none());
+            if expiry.is_some_and(|end| end <= 0) {
+                assert!(matches!(result, Err(AcquisitionFailure::Denied(_))));
+            } else {
+                assert!(result.is_ok());
+            }
+        }
     }
 
     #[test]

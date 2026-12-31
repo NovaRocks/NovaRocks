@@ -97,6 +97,14 @@ impl AnalyzerScope {
         }
     }
 
+    /// The names of the pattern's input, for what a match does not decide.
+    pub(super) fn outside_pattern(&self) -> Self {
+        Self {
+            pattern: None,
+            ..self.clone()
+        }
+    }
+
     pub(super) fn pattern(&self) -> Option<&PatternScope> {
         self.pattern.as_deref()
     }

@@ -656,7 +656,10 @@ fn freeze(
     let mut sites = Vec::new();
     for node in fragment.nodes().values() {
         let (calls, topn) = match &node.kind {
-            NodeKind::Aggregate { calls, .. } => (calls, false),
+            NodeKind::Aggregate { calls, .. }
+            | NodeKind::RowPattern(novarocks_physical_plan::RowPatternSpec { calls, .. }) => {
+                (calls, false)
+            }
             NodeKind::TopN {
                 reduction: novarocks_physical_plan::TopNReduction::GroupedStates { calls, .. },
                 ..
@@ -685,6 +688,7 @@ fn freeze(
     for (node, ordinal, context, call_site) in sites {
         let calls = match &fragment.nodes()[&node].kind {
             NodeKind::Aggregate { calls, .. }
+            | NodeKind::RowPattern(novarocks_physical_plan::RowPatternSpec { calls, .. })
             | NodeKind::TopN {
                 reduction: novarocks_physical_plan::TopNReduction::GroupedStates { calls, .. },
                 ..

@@ -796,6 +796,18 @@ impl<'a> super::AnalyzerContext<'a> {
         subquery: &ast::Query,
         outer_scope: &AnalyzerScope,
     ) -> Result<novarocks_scalar_types::FunctionValueType, AnalyzeError> {
+        let (query, _) = self.inspect_subquery(subquery, outer_scope)?;
+        let value = self.scalar_subquery_result(&query, subquery.span)?;
+        Ok(value.value_type)
+    }
+
+    /// Analyzes a subquery only to look at the result. Its binding for the plan
+    /// follows later.
+    pub(super) fn inspect_subquery(
+        &self,
+        subquery: &ast::Query,
+        outer_scope: &AnalyzerScope,
+    ) -> Result<(crate::analysis::ResolvedQuery, AnalyzerScope), AnalyzeError> {
         // `analyze_query` re-enters `analyze_select` which calls
         // `rewrite_subqueries` whenever `collected_subqueries` is non-empty.
         // That rewrite *drains* the shared `collected_subqueries` vec, so any
@@ -807,18 +819,13 @@ impl<'a> super::AnalyzerContext<'a> {
             std::mem::take(&mut *self.collected_subqueries.borrow_mut());
         let saved_next_subquery_id = self.next_subquery_id.get();
         let saved_cte_registry = self.cte_registry.borrow().clone();
-        let inferred = self
-            .analyze_query_with_outer_scope_inner(subquery, outer_scope)
-            .and_then(|(query, _inner_scope)| {
-                self.scalar_subquery_result(&query, subquery.span)
-                    .map(|expr| expr.value_type)
-            });
+        let inspected = self.analyze_query_with_outer_scope_inner(subquery, outer_scope);
         *self.collected_subqueries.borrow_mut() = saved_collected;
         self.next_subquery_id.set(saved_next_subquery_id);
         self.cte_registry
             .borrow_mut()
             .clone_from(&saved_cte_registry);
-        inferred
+        inspected
     }
 
     fn analyze_compound_identifier(
@@ -3702,7 +3709,11 @@ impl<'a> super::AnalyzerContext<'a> {
     /// Whether the name is an aggregate function. A call with OVER is a window
     /// function all the same.
     pub(super) fn is_aggregate_call(&self, call: &ast::FunctionCall) -> bool {
-        let name = print_object_name(&call.name).to_ascii_lowercase();
+        self.is_aggregate_name(&call.name)
+    }
+
+    pub(super) fn is_aggregate_name(&self, name: &ast::ObjectName) -> bool {
+        let name = print_object_name(name).to_ascii_lowercase();
         is_aggregate_function(self.function_catalog, &name)
             || analyzer_aggregate_alias(&name).is_some()
     }

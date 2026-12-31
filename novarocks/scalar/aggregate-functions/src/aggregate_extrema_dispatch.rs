@@ -147,6 +147,12 @@ impl PreparedAggregateKernel for PreparedExtrema {
             Self::Row(_) => AggregateStateMemoryPolicy::AllocationTracked,
         }
     }
+    fn fork_state(&self, state: &Self::State) -> Option<Self::State> {
+        match state {
+            ExtremaState::Fixed(state) => Some(ExtremaState::Fixed(*state)),
+            ExtremaState::Bytes(_) => None,
+        }
+    }
     fn create_state(
         &self,
         control: &dyn KernelEvaluationControl,

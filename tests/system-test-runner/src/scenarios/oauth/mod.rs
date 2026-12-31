@@ -16,8 +16,9 @@
 // under the License.
 
 //! Explicit OAuth interoperability scenarios.
-mod rest_fixture;
+pub(super) mod rest_fixture;
 mod rest_user_sessions;
+mod table_storage;
 
 mod access_tokens;
 mod external_authentication;
@@ -29,7 +30,8 @@ use crate::scenario::Scenario;
 
 pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
-        Box::new(rest_user_sessions::RestUserSessions::default()),
+        Box::new(rest_user_sessions::RestUserSessions::<false>::default()),
+        Box::new(rest_user_sessions::RestUserSessions::<true>::default()),
         Box::new(access_tokens::AccessTokens::default()),
         Box::new(external_authentication::ExternalAuthentication::default()),
         Box::new(refresh::Refresh::default()),

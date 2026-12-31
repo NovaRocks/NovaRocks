@@ -19,6 +19,7 @@
 
 use arrow_schema::DataType;
 use novarocks_expression_types::{ExprKind, RootScope};
+use novarocks_physical_plan::testkit::aggregate::{BindingDrift, aggregate_binding};
 use novarocks_physical_plan::testkit::ordering::{
     SourceDistribution, append_exchange_source_with_layout, contains_error, ordering,
 };
@@ -26,8 +27,9 @@ use novarocks_physical_plan::testkit::plan::{dop, ty};
 use novarocks_physical_plan::testkit::unit_fixture::DefinitionFixture;
 use novarocks_physical_plan::*;
 use novarocks_scalar_types::{
-    EvaluationDemand, RowPattern, RowPatternLabel, RowPatternNavigation, RowPatternOutput,
-    RowPatternRead, RowPatternSkip, RowPatternSource, RowPatternTerm,
+    EvaluationDemand, RowPattern, RowPatternExtent, RowPatternFold, RowPatternLabel,
+    RowPatternNavigation, RowPatternOutput, RowPatternRead, RowPatternSkip, RowPatternSource,
+    RowPatternTerm,
 };
 
 /// `PARTITION BY key ORDER BY order MEASURES A.order PATTERN (A)`.
@@ -35,6 +37,19 @@ fn finish(
     ordered: bool,
     change: impl FnOnce(&mut FragmentBuilder, &mut RowPatternSpec, [ValueId; 2]),
 ) -> Result<Fragment, ValidationErrors> {
+    let (builder, node) = draft(ordered, change);
+    builder.finish_fixture_definition(
+        node,
+        FragmentSink::Noop,
+        PipelineDopDomain { min: 2, ..dop() },
+        StagePlacementPolicy::Singleton,
+    )
+}
+
+fn draft(
+    ordered: bool,
+    change: impl FnOnce(&mut FragmentBuilder, &mut RowPatternSpec, [ValueId; 2]),
+) -> (FragmentBuilder, NodeId) {
     let mut builder = FragmentBuilder::new(FragmentId::new(404));
     let (source, key, order, _) = append_exchange_source_with_layout(
         &mut builder,
@@ -52,13 +67,12 @@ fn finish(
         pattern: RowPattern::try_new(Box::from([RowPatternTerm::Label(label)])).unwrap(),
         skip: RowPatternSkip::PastLastRow,
         output: RowPatternOutput::OneRow,
+        rows: Box::default(),
         reads: Box::default(),
         definitions: Box::default(),
         measures: Box::from([RowPatternRead {
             source: RowPatternSource::Input(order),
-            navigation: RowPatternNavigation {
-                labels: Box::from([label]),
-            },
+            navigation: RowPatternNavigation::latest(Box::from([label])),
             output: read_output(
                 &mut builder,
                 true,
@@ -68,15 +82,12 @@ fn finish(
                 },
             ),
         }]),
+        calls: Box::default(),
+        folds: Box::default(),
     };
     change(&mut builder, &mut spec, [key, order]);
     builder.add_row_pattern(node, source, spec).unwrap();
-    builder.finish_fixture_definition(
-        node,
-        FragmentSink::Noop,
-        PipelineDopDomain { min: 2, ..dop() },
-        StagePlacementPolicy::Singleton,
-    )
+    (builder, node)
 }
 
 fn read_output(builder: &mut FragmentBuilder, nullable: bool, origin: ValueOrigin) -> ValueId {
@@ -208,9 +219,19 @@ fn unmatched_rows_leave_no_room_for_an_exclusion() {
     }
 }
 
+/// A condition reads the rows matched so far, which are not the row that an
+/// aggregate call takes in.
 #[test]
-fn a_condition_must_be_boolean() {
-    let result = finish(true, |builder, spec, [_, order]| {
+fn a_condition_is_boolean_and_reads_its_own_port() {
+    condition(DataType::Boolean, EvaluationDemand::TruthOnly).unwrap();
+    assert!(contains_error(
+        condition(DataType::Int64, EvaluationDemand::Value),
+        "predicate expression is not Boolean"
+    ));
+}
+
+fn condition(result: DataType, demand: EvaluationDemand) -> Result<Fragment, ValidationErrors> {
+    finish(true, |builder, spec, [_, order]| {
         let node = match builder.value(spec.measures[0].output).unwrap().origin {
             ValueOrigin::NodeOutput { node, .. } => node,
             _ => unreachable!(),
@@ -225,12 +246,99 @@ fn a_condition_must_be_boolean() {
             navigation: RowPatternNavigation::current(),
             output,
         }]);
-        let condition = builder
+        let mut condition = builder
             .define(node, ty(DataType::Int64, true), ExprKind::input(output))
             .unwrap();
-        let root =
-            builder.root_definition(node, condition, EvaluationDemand::Value, RootScope::Port(0));
+        if result == DataType::Boolean {
+            let absent = ExprKind::IsNull {
+                expr: condition,
+                negated: false,
+            };
+            condition = builder.define(node, ty(result, false), absent).unwrap();
+        }
+        let root = builder.root_definition(node, condition, demand, RootScope::Port(1));
         spec.definitions = Box::from([(RowPatternLabel::new(0), root)]);
+    })
+}
+
+#[test]
+fn an_aggregate_reads_single_rows_and_finishes_at_once() {
+    aggregate(|_, _| {}).unwrap();
+    let other_row = aggregate(|spec, _| spec.rows[0].navigation.shift = 1);
+    assert!(contains_error(
+        other_row,
+        "row pattern aggregate argument reads another row"
+    ));
+    let changes: [fn(&mut AggregateCall); 2] = [
+        |call| call.distinct = true,
+        |call| call.binding.phase = AggregatePhase::Partial,
+    ];
+    for change in changes {
+        let call = aggregate(|spec, _| change(&mut spec.calls[0]));
+        assert!(contains_error(
+            call,
+            "row pattern aggregate has an unsupported form, type or origin"
+        ));
+    }
+    let undeclared = aggregate(|spec, label| spec.folds[0].labels = Box::from([label(1)]));
+    assert!(contains_error(
+        undeclared,
+        "row pattern aggregate must name ascending declared labels"
+    ));
+    let unpaired = aggregate(|spec, _| spec.folds = Box::default());
+    assert!(contains_error(
+        unpaired,
+        "row pattern aggregates and their rows differ in number"
+    ));
+}
+
+/// `count(A.order)` over the whole match. The fixture installs no static call,
+/// so only the structure is checked.
+fn aggregate(
+    change: impl FnOnce(&mut RowPatternSpec, fn(u32) -> RowPatternLabel),
+) -> Result<Fragment, ValidationErrors> {
+    let (builder, node) = draft(true, |builder, spec, [_, order]| {
+        let node = match builder.value(spec.measures[0].output).unwrap().origin {
+            ValueOrigin::NodeOutput { node, .. } => node,
+            _ => unreachable!(),
+        };
+        let origin = ValueOrigin::RowPatternRead { node, ordinal: 0 };
+        let row = read_output(builder, true, origin);
+        spec.rows = Box::from([RowPatternRead {
+            source: RowPatternSource::Input(order),
+            navigation: RowPatternNavigation::current(),
+            output: row,
+        }]);
+        let argument = builder
+            .define(node, ty(DataType::Int64, true), ExprKind::input(row))
+            .unwrap();
+        let argument =
+            builder.root_definition(node, argument, EvaluationDemand::Value, RootScope::Port(0));
+        let mut binding = aggregate_binding(AggregatePhase::Single, BindingDrift::None);
+        binding.function.argument_types =
+            novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
+                FunctionArgumentType::Value(ty(DataType::Int64, true)),
+            ]));
+        let id = AggregateCallId::new(0);
+        spec.calls = Box::from([AggregateCall {
+            filter_root: None,
+            id,
+            binding,
+            arguments: Box::from([argument]),
+            distinct: false,
+            order_by: Box::default(),
+            output: read_output(builder, true, ValueOrigin::AggregateResult { call: id }),
+        }]);
+        spec.folds = Box::from([RowPatternFold {
+            labels: Box::from([RowPatternLabel::new(0)]),
+            extent: RowPatternExtent::Whole,
+        }]);
+        change(spec, RowPatternLabel::new);
     });
-    assert!(result.is_err());
+    builder.finish_fixture_structure(
+        node,
+        FragmentSink::Noop,
+        PipelineDopDomain { min: 2, ..dop() },
+        StagePlacementPolicy::Singleton,
+    )
 }

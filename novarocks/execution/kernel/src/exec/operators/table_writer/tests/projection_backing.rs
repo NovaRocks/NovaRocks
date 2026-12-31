@@ -537,8 +537,7 @@ fn writer(
     let measurement = error
         .execution_measurements()
         .unwrap()
-        .driver_operator(node.node_id, role, role)
-        .unwrap();
+        .operator_for_test(node.node_id, role);
     let binding = state
         .query_memory()
         .unwrap()

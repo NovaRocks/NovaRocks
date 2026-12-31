@@ -39,8 +39,6 @@ type Error = SimpleNodeCodecError;
 
 #[path = "physical_content_apply_v2.rs"]
 mod content_apply;
-#[path = "physical_row_pattern_v2.rs"]
-mod row_pattern;
 
 fn expression_encode(
     id: novarocks_expression_types::RootOrdinal,
@@ -100,7 +98,6 @@ fn physical_outer(input: &p::PhysicalNode) -> Result<Option<(usize, usize)>, Err
             bytes::<p::PositionShardInput>(spec.inputs.len())?,
         ),
         p::NodeKind::ContentApply(spec) => content_apply::physical_shape(spec)?,
-        p::NodeKind::RowPattern(spec) => row_pattern::physical_shape(spec)?,
         p::NodeKind::SystemRelation { .. } | p::NodeKind::Limit { .. } => (0, 0),
         p::NodeKind::GenerateSeries { step, .. } => (2 + usize::from(step.is_some()), 0),
         _ => return Ok(None),
@@ -114,6 +111,10 @@ pub(crate) fn simple_node_source_backing(
     input: &p::PhysicalNode,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<usize, Error> {
+    if let p::NodeKind::RowPattern(spec) = &input.kind {
+        let payload = crate::physical_aggregate_node_v2::row_pattern_backing(spec)?;
+        return add(physical_header_floor(input)?, payload);
+    }
     let Some((_, outer)) = physical_outer(input)? else {
         return Ok(0);
     };
@@ -160,7 +161,6 @@ fn wire_outer(input: &wire::PhysicalNode) -> Result<(usize, usize), Error> {
             )?,
         ),
         Some(wire::physical_node::Kind::ContentApply(v)) => return content_apply::wire_shape(v),
-        Some(wire::physical_node::Kind::RowPattern(v)) => return row_pattern::wire_shape(v),
         Some(wire::physical_node::Kind::SystemRelation(_))
         | Some(wire::physical_node::Kind::Limit(_)) => (0, 0),
         Some(wire::physical_node::Kind::GenerateSeries(v)) => {
@@ -283,7 +283,6 @@ fn prepare_encode(
             content_apply::model_encode(spec, &mut model)?;
             0
         }
-        p::NodeKind::RowPattern(spec) => row_pattern::model_encode(spec, &mut model)?,
         p::NodeKind::SystemRelation { .. } | p::NodeKind::Limit { .. } => 0,
         _ => return Err(invalid("prepared physical kind is outside simple family")),
     };
@@ -385,14 +384,6 @@ fn prepare_encode(
         p::NodeKind::ContentApply(spec) => {
             for id in content_apply::physical_references(spec) {
                 reference(id.get(), values, w)?;
-            }
-        }
-        p::NodeKind::RowPattern(spec) => {
-            for id in row_pattern::physical_references(spec) {
-                reference(id.get(), values, w)?;
-            }
-            for (_, root) in &spec.definitions {
-                expression_encode(*root, expressions, w)?;
             }
         }
         p::NodeKind::SystemRelation { .. } | p::NodeKind::Limit { .. } => {
@@ -534,7 +525,6 @@ fn prepare_decode(
             content_apply::model_decode(v, &mut model)?;
             0
         }
-        Some(wire::physical_node::Kind::RowPattern(v)) => row_pattern::model_decode(v, &mut model)?,
         Some(wire::physical_node::Kind::SystemRelation(_))
         | Some(wire::physical_node::Kind::Limit(_)) => 0,
         _ => return Err(invalid("prepared wire kind is outside simple family")),
@@ -635,14 +625,6 @@ fn prepare_decode(
         Some(wire::physical_node::Kind::ContentApply(v)) => {
             for id in content_apply::wire_references(v, w)? {
                 reference(id, values, w)?;
-            }
-        }
-        Some(wire::physical_node::Kind::RowPattern(v)) => {
-            for id in row_pattern::wire_references(v) {
-                reference(required(id, w)?, values, w)?;
-            }
-            for definition in &v.definitions {
-                expression_decode(required(definition.root_ordinal, w)?, expressions, w)?;
             }
         }
         Some(wire::physical_node::Kind::SystemRelation(_))
@@ -866,9 +848,6 @@ fn emit_encode(
         p::NodeKind::ContentApply(spec) => {
             wire::physical_node::Kind::ContentApply(content_apply::emit_wire(spec, w)?)
         }
-        p::NodeKind::RowPattern(spec) => {
-            wire::physical_node::Kind::RowPattern(row_pattern::emit_wire(spec, w)?)
-        }
         _ => return Err(invalid("prepared physical kind is outside simple family")),
     };
     w.step()?;
@@ -987,9 +966,6 @@ fn emit_decode(
         }
         Some(wire::physical_node::Kind::ContentApply(v)) => {
             p::NodeKind::ContentApply(content_apply::emit_physical(v, w)?)
-        }
-        Some(wire::physical_node::Kind::RowPattern(v)) => {
-            p::NodeKind::RowPattern(row_pattern::emit_physical(v, w)?)
         }
         _ => return Err(invalid("prepared wire kind is outside simple family")),
     };

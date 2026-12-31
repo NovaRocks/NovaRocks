@@ -94,9 +94,9 @@ pub use credential_lease::{
     ConnectorVendedS3CredentialLeaseRefresher, CredentialLeaseDescriptor, CredentialLeaseId,
     CredentialLeaseProvider, CredentialLeaseSecretEnvelope, CredentialRenewalPath,
     CredentialRoutingContext, CredentialRoutingHeader, CredentialSessionPolicy,
-    CredentialTableIdentity, MAX_CREDENTIAL_IDENTIFIER_BYTES, MAX_CREDENTIAL_LEASE_ID_BYTES,
-    MAX_CREDENTIAL_LEASE_PREFIXES, MAX_CREDENTIAL_LEASE_SECRET_ENVELOPE_BYTES,
-    MAX_CREDENTIAL_LEASE_SECRET_SCALAR_BYTES, MAX_CREDENTIAL_LEASES_PER_QUERY,
+    CredentialSetBinding, CredentialSource, CredentialTableIdentity, CredentialUserContext,
+    MAX_CREDENTIAL_IDENTIFIER_BYTES, MAX_CREDENTIAL_LEASE_ID_BYTES,
+    MAX_CREDENTIAL_LEASE_SECRET_ENVELOPE_BYTES, MAX_CREDENTIAL_LEASE_SECRET_SCALAR_BYTES,
     MAX_CREDENTIAL_NAMESPACE_LEVELS, MAX_CREDENTIAL_ROUTING_HEADER_BYTES,
     MAX_CREDENTIAL_ROUTING_HEADERS, MAX_CREDENTIALS_ENDPOINT_BYTES,
     VendedS3CredentialLeaseContribution, VendedS3CredentialLeaseEntry,
@@ -202,6 +202,7 @@ pub use mv_storage_observation::{
     UnavailableMvStorageObservationPort,
 };
 pub use novarocks_connector_types::ConnectorNamespaceListPage;
+pub use novarocks_connector_types::{CredentialSetId, StorageCredentialScope, select_s3_scope};
 pub use original_result_scope::{
     ConnectorOriginalResultScope, ConnectorOriginalResultScopeCheck, OriginalResultCheckClass,
     OriginalResultCheckError,
@@ -306,8 +307,7 @@ use novarocks_connector_types::{
     ConnectorWriteFieldToken, ConnectorWriteInputShape, ConnectorWriteOperationId,
     DdlPropertyChange, DdlPropertyDeclaration, DdlPropertyValue, LakePublicationDisposition,
     LakePublicationFamily, LakePublicationId, LocalConnectorBinding, LocalConnectorBindingEpoch,
-    LocalConnectorBindingKey, MAX_STORAGE_CREDENTIAL_SCOPE_PREFIX_BYTES, StorageAccessDomainId,
-    StorageCredentialScopePrefix, VendedS3SeedGrantId,
+    LocalConnectorBindingKey, StorageAccessDomainId, VendedS3SeedGrantId,
 };
 #[cfg(test)]
 use novarocks_connector_types::{

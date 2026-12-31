@@ -67,9 +67,25 @@ impl HashJoinBuildSide {
     pub(crate) const fn probe_ordinal(self) -> usize {
         1 - self.input_ordinal()
     }
+
+    pub(crate) const fn planned(self) -> crate::planner::physical::PhysicalHashJoinBuildSide {
+        match self {
+            Self::Left => crate::planner::physical::PhysicalHashJoinBuildSide::Left,
+            Self::Right => crate::planner::physical::PhysicalHashJoinBuildSide::Right,
+        }
+    }
+
+    pub(crate) const fn physical(self) -> novarocks_physical_plan::JoinSide {
+        match self {
+            Self::Left => novarocks_physical_plan::JoinSide::Left,
+            Self::Right => novarocks_physical_plan::JoinSide::Right,
+        }
+    }
 }
 
-pub(crate) const fn exact_hash_join_build_side(join_type: JoinKind) -> Option<HashJoinBuildSide> {
+/// The build side every hash join offers first. It wins equal costs and any
+/// choice made without a grounded size.
+pub(crate) const fn default_hash_join_build_side(join_type: JoinKind) -> Option<HashJoinBuildSide> {
     match join_type {
         JoinKind::Cross => None,
         // Preserve outer rows on the probe side. The mirror is the same
@@ -84,6 +100,28 @@ pub(crate) const fn exact_hash_join_build_side(join_type: JoinKind) -> Option<Ha
         | JoinKind::LeftAnti
         | JoinKind::NullAwareLeftAnti
         | JoinKind::LeftMark { .. } => Some(HashJoinBuildSide::Right),
+    }
+}
+
+/// The other build side a hash join of this kind can also run with: the side
+/// whose rows it returns. The commuted form of an inner join already offers
+/// both, a full join returns both, and the NULL-aware kinds need every build
+/// row in one place to judge a miss.
+pub(crate) const fn preserved_hash_join_build_side(
+    join_type: JoinKind,
+) -> Option<HashJoinBuildSide> {
+    match join_type {
+        JoinKind::LeftOuter | JoinKind::LeftSemi | JoinKind::LeftAnti => {
+            Some(HashJoinBuildSide::Left)
+        }
+        JoinKind::RightOuter | JoinKind::RightSemi | JoinKind::RightAnti => {
+            Some(HashJoinBuildSide::Right)
+        }
+        JoinKind::Inner
+        | JoinKind::Cross
+        | JoinKind::FullOuter
+        | JoinKind::NullAwareLeftAnti
+        | JoinKind::LeftMark { .. } => None,
     }
 }
 
@@ -521,7 +559,7 @@ pub(crate) struct WindowOp {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RowPatternOp {
-    pub spec: crate::common::RowPatternSpec<ScalarId, SortKey>,
+    pub spec: crate::common::ScalarRowPattern,
     /// Input columns of the first matched row, then the measures.
     pub output_columns: Vec<OutputColumn>,
 }

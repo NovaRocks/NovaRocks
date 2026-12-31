@@ -419,6 +419,12 @@ impl WorkerService for LaneProbe {
     ) -> Result<tonic::Response<proto::FetchTaskDynamicFiltersResponse>, tonic::Status> {
         Err(tonic::Status::unimplemented("probe"))
     }
+    async fn get_task_info(
+        &self,
+        _request: tonic::Request<proto::GetTaskInfoRequest>,
+    ) -> Result<tonic::Response<proto::GetTaskInfoResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented("probe"))
+    }
     async fn get_final_task_info(
         &self,
         _request: tonic::Request<proto::GetFinalTaskInfoRequest>,

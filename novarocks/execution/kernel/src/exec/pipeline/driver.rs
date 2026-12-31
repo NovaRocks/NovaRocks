@@ -36,7 +36,6 @@ pub use demand_test_support::{SharedLimitDrivers, shared_limit_drivers_for_test}
 mod progress;
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
-use crate::runtime::task_measurements::DataVolume;
 use progress::ProgressEndpoint;
 
 #[cfg(test)]
@@ -74,6 +73,7 @@ use crate::runtime::profile::Profiler;
 use crate::runtime::profile::{CounterRef, OperatorProfiles, ProfileUnit, clamp_u128_to_i64};
 use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::io::{NoopTaskEventSink, TaskEvent, TaskEventSink, TaskProgress};
+use crate::runtime::task_measurements::{CallClock, DriverMeasurement, OperatorCall};
 use novarocks_cluster_types::{UniqueId, format_uuid};
 use std::num::NonZeroU64;
 use tracing::{debug, error};
@@ -327,6 +327,7 @@ pub struct Driver {
     event_sink: Option<Arc<dyn TaskEventSink>>,
     progress: ProgressEndpoint,
     measurement_phase: DriverMeasurementPhase,
+    measurement: Option<Arc<DriverMeasurement>>,
     /// Counted as blocked while parked, and whether that is for memory.
     measured_block: Option<bool>,
     task_input_pipeline: bool,
@@ -355,6 +356,8 @@ pub struct Driver {
     frontier_watch: Option<ControlWatch>,
     frontier_observable: Arc<Observable>,
     frontier_waits: Vec<WaitFact>,
+    /// The operator each of `frontier_waits` holds up, in the same order.
+    frontier_owners: Vec<usize>,
     memory_park: Option<MemoryPark>,
     // Parallel to the current control cover, only sampled for a memory wait.
     memory_controls: Vec<(u64, bool)>,
@@ -406,10 +409,17 @@ impl DriverState {
 }
 
 impl DriverMeasurementPhase {
-    pub(super) fn retire(self, control: &crate::runtime::runtime_state::RuntimeErrorState) {
+    pub(super) fn retire(
+        self,
+        control: &crate::runtime::runtime_state::RuntimeErrorState,
+        driver: Option<&DriverMeasurement>,
+    ) {
         let Some(measurements) = control.execution_measurements() else {
             return;
         };
+        if let Some(driver) = driver {
+            measurements.retire_driver(driver);
+        }
         match self {
             Self::Prepared => {}
             Self::Queued => measurements.driver_retired(false, false),
@@ -425,6 +435,8 @@ thread_local! {
 }
 
 struct DriverMemoryDrain {
+    /// The operator whose growth met the restriction.
+    operator: usize,
     wait: TaskPoolWait,
     net_growth_bytes: i128,
     registration: Option<MemoryWaitRegistration>,
@@ -440,6 +452,7 @@ pub(crate) struct DriverBindings {
     query_memory: Option<crate::runtime::query_memory::QueryMemoryBinding>,
     event_sink: Arc<dyn TaskEventSink>,
     task_input_pipeline: bool,
+    measurement: Option<Arc<DriverMeasurement>>,
 }
 
 impl DriverBindings {
@@ -449,6 +462,7 @@ impl DriverBindings {
             work_pages: WorkPages::ENGINE,
             query_memory: None,
             task_input_pipeline: false,
+            measurement: None,
         }
     }
 
@@ -459,6 +473,11 @@ impl DriverBindings {
 
     pub(crate) fn with_task_input_pipeline(mut self, task_input_pipeline: bool) -> Self {
         self.task_input_pipeline = task_input_pipeline;
+        self
+    }
+
+    pub(crate) fn with_measurement(mut self, measurement: Option<Arc<DriverMeasurement>>) -> Self {
+        self.measurement = measurement;
         self
     }
 
@@ -480,19 +499,10 @@ impl DriverBindings {
 
 #[derive(Clone)]
 struct OperatorCounters {
-    operator_total_time: CounterRef,
     max_step_time: CounterRef,
-    push_total_time: CounterRef,
-    pull_total_time: CounterRef,
-    set_finishing_time: CounterRef,
-    close_time: CounterRef,
     push_row_num: CounterRef,
     pull_row_num: CounterRef,
     mem_peak: CounterRef,
-    io_task_exec_time: Option<CounterRef>,
-    wait_time: Option<CounterRef>,
-    receiver_process_total_time: Option<CounterRef>,
-    network_time: Option<CounterRef>,
 }
 
 fn record_operator_step(counters: Option<&OperatorCounters>, elapsed: Duration) {
@@ -569,6 +579,7 @@ impl Driver {
             query_memory,
             event_sink,
             task_input_pipeline,
+            measurement,
         } = bindings;
         let cleanup_memory = query_memory
             .as_ref()
@@ -603,44 +614,27 @@ impl Driver {
                 .map(|op| op.name().to_string())
                 .zip(operator_profiles.iter())
                 .map(|(name, p)| {
-                    let io_task_exec_time = if is_scan_operator_name(&name) {
-                        let _ = p.unique.add_timer("IOTaskWaitTime");
-                        let _ = p.unique.add_timer("ScanTime");
-                        Some(p.unique.add_timer("IOTaskExecTime"))
-                    } else {
-                        None
-                    };
-                    let wait_time = if is_exchange_receiver_operator_name(&name) {
-                        Some(p.unique.add_timer("WaitTime"))
-                    } else {
-                        None
-                    };
-                    let receiver_process_total_time = if is_exchange_receiver_operator_name(&name) {
-                        Some(p.unique.add_timer("ReceiverProcessTotalTime"))
-                    } else {
-                        None
-                    };
-                    let network_time = if is_exchange_sender_operator_name(&name) {
-                        Some(p.unique.add_timer("NetworkTime"))
-                    } else {
-                        None
-                    };
+                    // Their producers find these counters in the profile.
+                    if is_scan_operator_name(&name) {
+                        for timer in ["IOTaskWaitTime", "ScanTime", "IOTaskExecTime"] {
+                            let _ = p.unique.add_timer(timer);
+                        }
+                    }
+                    if is_exchange_receiver_operator_name(&name) {
+                        for timer in ["WaitTime", "ReceiverProcessTotalTime"] {
+                            let _ = p.unique.add_timer(timer);
+                        }
+                    }
+                    if is_exchange_sender_operator_name(&name) {
+                        let _ = p.unique.add_timer("NetworkTime");
+                    }
                     OperatorCounters {
-                        operator_total_time: p.common.add_timer("OperatorTotalTime"),
                         max_step_time: p.common.add_timer("OperatorMaxStepTime"),
-                        push_total_time: p.common.add_timer("PushTotalTime"),
-                        pull_total_time: p.common.add_timer("PullTotalTime"),
-                        set_finishing_time: p.common.add_timer("SetFinishingTime"),
-                        close_time: p.common.add_timer("CloseTime"),
                         push_row_num: p.common.add_counter("PushRowNum", ProfileUnit::Unit),
                         pull_row_num: p.common.add_counter("PullRowNum", ProfileUnit::Unit),
                         mem_peak: p
                             .common
                             .add_counter("OperatorPeakMemoryUsage", ProfileUnit::Bytes),
-                        io_task_exec_time,
-                        wait_time,
-                        receiver_process_total_time,
-                        network_time,
                     }
                 })
                 .collect::<Vec<_>>()
@@ -675,6 +669,7 @@ impl Driver {
             event_sink: Some(event_sink),
             progress,
             measurement_phase: DriverMeasurementPhase::Prepared,
+            measurement,
             measured_block: None,
             task_input_pipeline,
             state: DriverState::Ready,
@@ -697,6 +692,7 @@ impl Driver {
             frontier_watch: None,
             frontier_observable: Arc::new(Observable::new()),
             frontier_waits: Vec::with_capacity(operator_count.saturating_mul(2)),
+            frontier_owners: Vec::with_capacity(operator_count.saturating_mul(2)),
             memory_park: None,
             memory_controls: Vec::new(),
             memory_drain: None,
@@ -730,6 +726,10 @@ impl Driver {
 
     pub(super) fn measurement_phase(&self) -> DriverMeasurementPhase {
         self.measurement_phase
+    }
+
+    pub(super) fn measurement(&self) -> Option<&Arc<DriverMeasurement>> {
+        self.measurement.as_ref()
     }
 
     pub fn print_pipeline_structure(&self) {
@@ -875,6 +875,7 @@ impl Driver {
         self.observe_memory_activity_state(MemoryActivityState::Running);
         self.frontier_watch = None;
         self.frontier_waits.clear();
+        self.frontier_owners.clear();
         if let Some(drain) = &mut self.memory_drain {
             drain.registration = None;
         }
@@ -985,6 +986,9 @@ impl Driver {
             if let Some(measurements) = self.runtime_state.error_state().execution_measurements() {
                 measurements
                     .driver_started(self.measurement_phase == DriverMeasurementPhase::Queued);
+                if let Some(driver) = &self.measurement {
+                    measurements.driver_first_run(driver);
+                }
             }
             self.measurement_phase = DriverMeasurementPhase::Running;
             for operator in &mut self.operators {
@@ -1333,6 +1337,7 @@ impl Driver {
                 .get_or_insert_with(|| node.observe_driver(owner, self.driver_id).1);
             self.turn_work.memory_source = Arc::downgrade(wait.source());
             self.memory_drain = Some(DriverMemoryDrain {
+                operator: ordinal,
                 wait,
                 net_growth_bytes: growth,
                 registration: None,
@@ -1447,6 +1452,7 @@ impl Driver {
     /// of wake sources; an empty source cannot hide accepted downstream work.
     fn step_frontier_on_worker(&mut self) -> (BlockedReason, WorkerBlockDecision) {
         self.frontier_waits.clear();
+        self.frontier_owners.clear();
         let count = self.operators.len();
         let mut output_wait = false;
         for index in self.retired_prefix_len..count {
@@ -1460,6 +1466,7 @@ impl Driver {
             if let Some(wait) = admission {
                 output_wait = true;
                 self.frontier_waits.push(wait.clone());
+                self.frontier_owners.push(index + 1);
             } else if self.memory_drain.is_none()
                 && self.source_drains.get(index).is_some_and(Option::is_some)
                 && downstream.is_some_and(OperatorInstance::can_offer_buffered_input)
@@ -1477,6 +1484,7 @@ impl Driver {
                 // An empty source can confirm EOF even when an earlier
                 // output is still waiting for the next receiver.
                 self.frontier_waits.push(fact.clone());
+                self.frontier_owners.push(index);
                 continue;
             }
             if !output_free {
@@ -1492,6 +1500,7 @@ impl Driver {
                     BufferedInputAdmission::Wait(wait) => {
                         output_wait = true;
                         self.frontier_waits.push(wait.clone());
+                        self.frontier_owners.push(index);
                     }
                     BufferedInputAdmission::Busy => {}
                 }
@@ -1504,6 +1513,7 @@ impl Driver {
                 Some(SourceDrain::Intake | SourceDrain::Finished) => continue,
                 Some(SourceDrain::Wait { fact: wait, .. }) => {
                     self.frontier_waits.push(wait.clone());
+                    self.frontier_owners.push(index);
                     continue;
                 }
                 Some(SourceDrain::Settle) => {
@@ -1531,11 +1541,17 @@ impl Driver {
                         super::step::WaitReason::Output | super::step::WaitReason::Finish
                     );
                     self.frontier_waits.push(wait.clone());
+                    self.frontier_owners.push(index);
                 }
                 Some(NextStep::NeedInput | NextStep::Runnable | NextStep::Finished) | None => {}
             }
         }
-        if self.prefix_exit_pending {
+        if self.prefix_exit_pending
+            && let Some(leaving) = self.operators[..self.retired_prefix_len]
+                .iter()
+                .position(OperatorInstance::is_live)
+        {
+            self.frontier_owners.push(leaving);
             self.frontier_waits.push(WaitFact {
                 reason: super::step::WaitReason::Finish,
                 observable: Arc::clone(&self.exit_wake),
@@ -1549,6 +1565,7 @@ impl Driver {
                 return (BlockedReason::Memory, WorkerBlockDecision::Retry);
             }
             self.frontier_waits.push(memory_wait(notification));
+            self.frontier_owners.push(drain.operator);
         }
         let reason = if self
             .frontier_waits
@@ -1726,6 +1743,12 @@ impl Driver {
     }
 
     pub(crate) fn set_ready(&mut self) {
+        self.set_ready_at(Instant::now());
+    }
+
+    /// `at` is when the driver could first continue. Whatever passes before
+    /// it is scheduled again belongs to no operator.
+    pub(crate) fn set_ready_at(&mut self, at: Instant) {
         if let Some(park) = self.memory_park.take() {
             let reason = self.memory_wake_reason(Instant::now());
             #[cfg(novarocks_dev_controls)]
@@ -1734,7 +1757,7 @@ impl Driver {
             }
             park.resume(reason);
         }
-        self.finish_blocked_interval();
+        self.finish_blocked_interval(at);
         self.blocked_observable = None;
         self.blocked_terminal = None;
         self.state = DriverState::Ready;
@@ -1863,15 +1886,48 @@ impl Driver {
 
     fn start_blocked_interval(&mut self, kind: DriverBlockedKind) {
         if self.blocked_since.is_none() {
-            self.blocked_since = Some((Instant::now(), kind));
+            let since = Instant::now();
+            self.blocked_since = Some((since, kind));
+            self.measure_wait(since);
         }
     }
 
-    fn finish_blocked_interval(&mut self) {
+    /// Hold the operators this driver parks for responsible. While the source
+    /// reads its current page the driver still works for that source.
+    fn measure_wait(&self, since: Instant) {
+        use super::step::WaitReason;
+        let control = self.runtime_state.error_state();
+        let (Some(measurements), Some(driver)) =
+            (control.execution_measurements(), &self.measurement)
+        else {
+            return;
+        };
+        let waits = || self.frontier_waits.iter().zip(&self.frontier_owners);
+        let page = waits().any(|(wait, _)| wait.reason == WaitReason::PageRead);
+        let mut owners = waits()
+            .filter(|(wait, _)| !page || wait.reason == WaitReason::PageRead)
+            .map(|(_, owner)| *owner)
+            .collect::<Vec<_>>();
+        owners.sort_unstable();
+        owners.dedup();
+        let operators = owners
+            .into_iter()
+            .filter_map(|owner| self.operators.get(owner)?.measurement.clone())
+            .collect();
+        measurements.begin_wait(driver, since, page, operators);
+    }
+
+    fn finish_blocked_interval(&mut self, at: Instant) {
         let Some((blocked_since, kind)) = self.blocked_since.take() else {
             return;
         };
-        let elapsed_ns = clamp_u128_to_i64(blocked_since.elapsed().as_nanos());
+        if let Some(driver) = &self.measurement
+            && let Some(measurements) = self.runtime_state.error_state().execution_measurements()
+        {
+            measurements.end_wait(driver, at);
+        }
+        let elapsed = at.saturating_duration_since(blocked_since);
+        let elapsed_ns = clamp_u128_to_i64(elapsed.as_nanos());
         if let Some(counter) = self.driver_blocked_time.as_ref() {
             counter.add(elapsed_ns);
         }
@@ -1915,12 +1971,13 @@ impl Driver {
         if std::mem::replace(&mut self.exit_started, true) {
             return;
         }
-        self.finish_blocked_interval();
+        self.finish_blocked_interval(Instant::now());
         self.observe_memory_activity_state(MemoryActivityState::Exiting);
         // Edges go first: data the downstream gave up must not keep holding
         // its producer's budget while an operator leaves.
         self.frontier_watch = None;
         self.frontier_waits.clear();
+        self.frontier_owners.clear();
         self.control_wait_observables = None;
         self.blocked_terminal = None;
         self.memory_drain = None;
@@ -1932,10 +1989,10 @@ impl Driver {
             &self.exit_wake,
         ));
         self.release_edges(self.edge_chunks.len());
+        let mut clock = self.call_clock();
         for index in 0..self.operators.len() {
-            let start = Instant::now();
             self.operators[index].begin_exit(self.exit_reason);
-            self.record_exit_time(index, start);
+            self.record_call(&mut clock, index, OperatorCall::Finish);
         }
     }
 
@@ -1965,11 +2022,11 @@ impl Driver {
     /// Returns whether an operator before `end` is still leaving.
     fn poll_operator_exits(&mut self, end: usize, cx: &mut Context<'_>) -> bool {
         let mut pending = false;
+        let mut clock = self.call_clock();
         for index in 0..end {
             if self.operators[index].is_live() {
-                let start = Instant::now();
                 pending |= self.operators[index].poll_exit(cx).is_pending();
-                self.record_exit_time(index, start);
+                self.record_call(&mut clock, index, OperatorCall::Finish);
             }
         }
         pending
@@ -1985,15 +2042,6 @@ impl Driver {
             let waker = self.exit_waker.clone();
             self.prefix_exit_pending =
                 self.poll_operator_exits(end, &mut Context::from_waker(&waker));
-        }
-    }
-
-    fn record_exit_time(&self, index: usize, start: Instant) {
-        if self.profiler.is_some() {
-            let elapsed_ns = i64::try_from(start.elapsed().as_nanos()).unwrap_or(i64::MAX);
-            let counters = &self.operator_counters[index];
-            counters.close_time.add(elapsed_ns);
-            counters.operator_total_time.add(elapsed_ns);
         }
     }
 
@@ -2055,12 +2103,35 @@ impl Driver {
         }
     }
 
+    /// Starts at the first call of consecutive ones. The Task counts the same
+    /// time once more, around the whole turn.
+    fn call_clock(&self) -> Option<CallClock> {
+        self.measurement.as_ref()?;
+        self.runtime_state
+            .error_state()
+            .execution_measurements()
+            .map(CallClock::start)
+    }
+
+    /// Charge the time since the previous boundary to one operator.
+    fn record_call(&self, clock: &mut Option<CallClock>, index: usize, call: OperatorCall) {
+        let control = self.runtime_state.error_state();
+        let (Some(clock), Some(measurements)) = (clock, control.execution_measurements()) else {
+            return;
+        };
+        let time = clock.lap(measurements);
+        if let Some(measurement) = &self.operators[index].measurement {
+            measurement.record_call(call, time);
+        }
+    }
+
     fn drive_dataflow(
         &mut self,
         made_progress: &mut bool,
         guard: &mut Option<&mut novarocks_memory::MemoryContextGuard<'_>>,
     ) -> ExecutionResult<DataflowRound> {
         let edges = self.edge_chunks.len();
+        let mut clock = None;
         while let Some((action, successor)) =
             self.dataflow_position
                 .next(self.operators.len(), edges, self.source_drains.len())
@@ -2082,13 +2153,18 @@ impl Driver {
                 return Ok(DataflowRound::SliceExpired);
             }
             self.turn_work.record_step();
+            if clock.is_none() {
+                clock = self.call_clock();
+            }
             let start = Instant::now();
-            let ordinal = match action {
-                DataflowAction::Finish(ordinal)
-                | DataflowAction::DrainSource(ordinal)
-                | DataflowAction::Pull(ordinal) => ordinal,
-                DataflowAction::Push(edge) => edge + 1,
-                DataflowAction::Terminal => self.operators.len() - 1,
+            // Work that one step fuses belongs to the operator which ran it.
+            let (ordinal, call) = match action {
+                DataflowAction::Finish(ordinal) => (ordinal, OperatorCall::Finish),
+                DataflowAction::DrainSource(ordinal) | DataflowAction::Pull(ordinal) => {
+                    (ordinal, OperatorCall::GetOutput)
+                }
+                DataflowAction::Push(edge) => (edge + 1, OperatorCall::AddInput),
+                DataflowAction::Terminal => (self.operators.len() - 1, OperatorCall::GetOutput),
             };
             let result = match action {
                 DataflowAction::Finish(ordinal) => {
@@ -2099,6 +2175,7 @@ impl Driver {
                 DataflowAction::Terminal => self.drive_terminal(made_progress),
                 DataflowAction::Pull(edge) => self.drive_pull_edge(edge, made_progress),
             };
+            self.record_call(&mut clock, ordinal, call);
             let boundary = self.check_step_boundary(guard, ordinal, start.elapsed());
             result?;
             self.dataflow_position = successor;
@@ -2250,16 +2327,10 @@ impl Driver {
         }
         let input = self.edge_chunks[e].take().expect("checked input edge");
         let push_rows = input.rows();
-        let before_net = if self.profiler.is_some() {
-            self.operator_counters[downstream_idx]
-                .network_time
-                .as_ref()
-                .map(|counter| counter.value())
-                .unwrap_or(0)
-        } else {
-            0
-        };
-        let start = Instant::now();
+        let volume = self.operators[downstream_idx]
+            .measurement
+            .is_some()
+            .then(|| input.volume());
         let control = self.runtime_state.error_state();
         let mut conversions = ValueConversionContext::default();
         let mut context = DriverStep::new(&control, &mut self.turn_work, &mut conversions)
@@ -2270,26 +2341,16 @@ impl Driver {
             );
         let result = self.operators[downstream_idx].try_push(&mut context, input);
         let accepted = matches!(result, InputResult::Accepted(_));
-        if accepted && let Some(measurement) = &self.operators[downstream_idx].measurement {
-            measurement.input_rows(push_rows as u64);
+        if accepted
+            && let Some(volume) = volume
+            && let Some(measurement) = &self.operators[downstream_idx].measurement
+        {
+            measurement.record_input(volume);
         }
-        let elapsed = start.elapsed();
-        if self.profiler.is_some() {
-            let elapsed_ns = i64::try_from(elapsed.as_nanos()).unwrap_or(i64::MAX);
-            let after_net = self.operator_counters[downstream_idx]
-                .network_time
-                .as_ref()
-                .map(|c| c.value())
-                .unwrap_or(before_net);
-            let net_delta = after_net.saturating_sub(before_net);
-            let active_ns = elapsed_ns.saturating_sub(net_delta);
-            let counters = &self.operator_counters[downstream_idx];
-            counters.push_total_time.add(elapsed_ns);
-            counters.operator_total_time.add(active_ns);
-            let pushed_rows = if accepted { push_rows as i64 } else { 0 };
-            if pushed_rows > 0 {
-                counters.push_row_num.add(pushed_rows);
-            }
+        if accepted && self.profiler.is_some() && push_rows > 0 {
+            self.operator_counters[downstream_idx]
+                .push_row_num
+                .add(push_rows as i64);
         }
         match result {
             InputResult::Deferred { input, .. } => {
@@ -2305,17 +2366,18 @@ impl Driver {
                     if downstream_idx >= edge_count {
                         return Err(DriverFailure::TerminalOutput.into());
                     }
+                    let output = RawInput::new(output);
                     if let Some(measurement) = &self.operators[downstream_idx].measurement {
-                        measurement.output_rows(output.len() as u64);
+                        measurement.record_output(output.volume());
                     }
                     // This output goes straight to the next edge. It will
                     // never pass through drive_pull_edge.
                     if self.profiler.is_some() {
                         self.operator_counters[downstream_idx]
                             .pull_row_num
-                            .add(i64::try_from(output.len()).unwrap_or(i64::MAX));
+                            .add(i64::try_from(output.rows()).unwrap_or(i64::MAX));
                     }
-                    self.edge_chunks[downstream_idx] = Some(RawInput::new(output));
+                    self.edge_chunks[downstream_idx] = Some(output);
                 }
                 *made_progress = true;
             }
@@ -2371,33 +2433,6 @@ impl Driver {
             return Ok(());
         }
 
-        let (before_io, before_wait, before_recv_total, before_net) = if self.profiler.is_some() {
-            (
-                self.operator_counters[upstream_idx]
-                    .io_task_exec_time
-                    .as_ref()
-                    .map(|c| c.value())
-                    .unwrap_or(0),
-                self.operator_counters[upstream_idx]
-                    .wait_time
-                    .as_ref()
-                    .map(|c| c.value())
-                    .unwrap_or(0),
-                self.operator_counters[upstream_idx]
-                    .receiver_process_total_time
-                    .as_ref()
-                    .map(|c| c.value())
-                    .unwrap_or(0),
-                self.operator_counters[upstream_idx]
-                    .network_time
-                    .as_ref()
-                    .map(|c| c.value())
-                    .unwrap_or(0),
-            )
-        } else {
-            (0, 0, 0, 0)
-        };
-        let start = Instant::now();
         let control = self.runtime_state.error_state();
         let mut conversions = ValueConversionContext::default();
         let mut context =
@@ -2409,50 +2444,6 @@ impl Driver {
                 )
                 .with_source_drain(draining_source);
         let pulled = upstream.drive_edge(&mut context);
-        let elapsed = start.elapsed();
-        if self.profiler.is_some() {
-            let elapsed_ns = i64::try_from(elapsed.as_nanos()).unwrap_or(i64::MAX);
-            let after_io = self.operator_counters[upstream_idx]
-                .io_task_exec_time
-                .as_ref()
-                .map(|c| c.value())
-                .unwrap_or(before_io);
-            let io_delta = after_io.saturating_sub(before_io);
-            let after_wait = self.operator_counters[upstream_idx]
-                .wait_time
-                .as_ref()
-                .map(|c| c.value())
-                .unwrap_or(before_wait);
-            let wait_delta = after_wait.saturating_sub(before_wait);
-            let after_recv_total = self.operator_counters[upstream_idx]
-                .receiver_process_total_time
-                .as_ref()
-                .map(|c| c.value())
-                .unwrap_or(before_recv_total);
-            let recv_total_delta = after_recv_total.saturating_sub(before_recv_total);
-            let after_net = self.operator_counters[upstream_idx]
-                .network_time
-                .as_ref()
-                .map(|c| c.value())
-                .unwrap_or(before_net);
-            let net_delta = after_net.saturating_sub(before_net);
-            let mut active_ns = elapsed_ns
-                .saturating_sub(io_delta)
-                .saturating_sub(net_delta);
-            if self.operator_counters[upstream_idx]
-                .receiver_process_total_time
-                .is_some()
-            {
-                // Align with StarRocks: exchange receive-side work is accounted by dedicated
-                // receiver timers, not by OperatorTotalTime.
-                active_ns = active_ns.saturating_sub(recv_total_delta);
-            } else {
-                active_ns = active_ns.saturating_sub(wait_delta);
-            }
-            let counters = &self.operator_counters[upstream_idx];
-            counters.pull_total_time.add(elapsed_ns);
-            counters.operator_total_time.add(active_ns);
-        }
         let step =
             pulled.map_err(|error| error.at_operator(upstream_idx, PipelineOperation::Pull))?;
         *made_progress |= step.exchange_handoff.is_some()
@@ -2460,21 +2451,30 @@ impl Driver {
                 step.next,
                 NextStep::NeedInput | NextStep::Finished | NextStep::Runnable
             );
+        let output = step.output.map(RawInput::new);
         // The original source edge owns input accounting. Merged positions
         // include OFFSET and exclude rows left unconfirmed in live Units.
+        let counted = control
+            .execution_measurements()
+            .filter(|_| self.task_input_pipeline);
         if e == 0
-            && self.task_input_pipeline
-            && let Some(measurements) = control.execution_measurements()
+            && (counted.is_some() || upstream.measurement.is_some())
             && let Some(input) = step
                 .merged_input
-                .or_else(|| step.output.as_ref().map(DataVolume::of))
+                .or_else(|| output.as_ref().map(RawInput::volume))
         {
-            measurements.record_input(input);
-        }
-        if let Some(chunk) = step.output {
-            let rows = chunk.len() as u64;
+            if let Some(measurements) = counted {
+                measurements.record_input(input);
+            }
+            // A source has no input edge. What it read is its input.
             if let Some(measurement) = &upstream.measurement {
-                measurement.output_rows(rows);
+                measurement.record_input(input);
+            }
+        }
+        if let Some(output) = output {
+            let rows = output.rows();
+            if let Some(measurement) = &upstream.measurement {
+                measurement.record_output(output.volume());
             }
             if self.profiler.is_some() {
                 let counters = &self.operator_counters[upstream_idx];
@@ -2482,7 +2482,7 @@ impl Driver {
                     .pull_row_num
                     .add(i64::try_from(rows).unwrap_or(i64::MAX));
             }
-            self.edge_chunks[e] = Some(RawInput::new(chunk));
+            self.edge_chunks[e] = Some(output);
             *made_progress = true;
         }
         // The rows are on the edge now, so the receiver may forget them.
@@ -2549,7 +2549,6 @@ impl Driver {
             .get_mut(idx)
             .ok_or(DriverFailure::MissingOperator { ordinal: idx })?;
         let op_name = op.name().to_string();
-        let start = Instant::now();
         let control = self.runtime_state.error_state();
         let mut conversions = ValueConversionContext::default();
         let mut context = DriverStep::new(&control, &mut self.turn_work, &mut conversions)
@@ -2559,13 +2558,6 @@ impl Driver {
                     .map(crate::runtime::query_memory::QueryMemoryBinding::memory_context),
             );
         let result = op.finish(&mut context);
-        let elapsed = start.elapsed();
-        if self.profiler.is_some() {
-            let elapsed_ns = i64::try_from(elapsed.as_nanos()).unwrap_or(i64::MAX);
-            let counters = &self.operator_counters[idx];
-            counters.set_finishing_time.add(elapsed_ns);
-            counters.operator_total_time.add(elapsed_ns);
-        }
         result.map_err(|err| err.at_operator(idx, PipelineOperation::Finishing))?;
         debug!(
             "Driver set_finishing: driver_id={} op_idx={} op_name={} success. edge_closed[{}]={}",

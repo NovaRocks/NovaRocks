@@ -174,13 +174,13 @@ pub(crate) fn author_physical_aggregate_update_request_observed<'a>(
         ));
     }
     let actual = match (site, &node.kind) {
-        (PhysicalCallSite::Aggregate { node: id, call }, NodeKind::Aggregate { calls, .. })
-            if id == node.id =>
-        {
-            usize::try_from(call)
-                .ok()
-                .and_then(|ordinal| calls.get(ordinal))
-        }
+        (
+            PhysicalCallSite::Aggregate { node: id, call },
+            NodeKind::Aggregate { calls, .. }
+            | NodeKind::RowPattern(novarocks_physical_plan::RowPatternSpec { calls, .. }),
+        ) if id == node.id => usize::try_from(call)
+            .ok()
+            .and_then(|ordinal| calls.get(ordinal)),
         (
             PhysicalCallSite::TopNState { node: id, call },
             NodeKind::TopN {

@@ -149,7 +149,9 @@ impl Context<'_> {
         desc: &mut Description,
         spec: &novarocks_physical_plan::RowPatternSpec,
     ) -> Result<()> {
-        use crate::explain::row_pattern::{ReadText, output_text, pattern_text, skip_text};
+        use crate::explain::row_pattern::{
+            FoldText, ReadText, output_text, pattern_text, skip_text,
+        };
         if !spec.partition_by.is_empty() {
             desc.put("partitionBy", self.list(&spec.partition_by)?);
         }
@@ -174,10 +176,16 @@ impl Context<'_> {
         ));
         desc.details.push(output_text(spec.output).to_owned());
         desc.details.push(skip_text(&spec.skip, &spec.labels));
-        for read in spec.reads.iter().chain(&spec.measures) {
+        for read in spec.unit_reads().chain(&spec.measures) {
             let input = read.source.input().map(|input| self.symbol(input));
             let source = ReadText(read, &spec.labels, input.transpose()?);
             desc.assignment(self.symbol(read.output)?, &source.to_string());
+        }
+        for (call, fold) in spec.calls.iter().zip(&spec.folds) {
+            let function = &call.binding.function.function_id;
+            let text = self.invocation(function, &call.arguments, false, &[])?;
+            let text = FoldText(fold, &spec.labels, text).to_string();
+            desc.assignment(self.symbol(call.output)?, &text);
         }
         for (label, condition) in &spec.definitions {
             desc.details.push(format!(
