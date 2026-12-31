@@ -24,6 +24,8 @@ import org.apache.hadoop.hive.metastore.api.ColumnStatisticsObj;
 import static java.util.Collections.singletonList;
 
 final class Statistics {
+    static final String ENGINE = null;
+
     static boolean write(IMetaStoreClient client, ColumnStatistics stats, boolean table) throws Exception {
         return table ? client.updateTableColumnStatistics(stats) : client.updatePartitionColumnStatistics(stats);
     }

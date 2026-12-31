@@ -224,6 +224,11 @@ def prepare(folder, service=None):
     data["physical"] = physical
     publish(folder / "registering.json", {"run_id": data["run_id"]})
     metadata = metastore(data, "create-protocol" if service else "create", service)
+    if service:
+        removed = metadata.pop("removed")
+        if removed != {alias: "2026-01-02" for alias in ROWS}:
+            raise ValueError("Incomplete partition removal probe")
+        publish(folder / "removed.json", removed)
     publish(folder / "hms.json", metadata)
     if files(data, "read") != physical:
         raise ValueError("Files or current Iceberg pointer changed during preparation")

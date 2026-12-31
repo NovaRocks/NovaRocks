@@ -24,8 +24,10 @@ import org.apache.hadoop.hive.metastore.api.ColumnStatisticsObj;
 import static java.util.Collections.singletonList;
 
 final class Statistics {
+    static final String ENGINE = "hive";
+
     static boolean write(IMetaStoreClient client, ColumnStatistics stats, boolean table) throws Exception {
-        stats.setEngine("hive");
+        stats.setEngine(ENGINE);
         return table ? client.updateTableColumnStatistics(stats) : client.updatePartitionColumnStatistics(stats);
     }
 
@@ -34,7 +36,7 @@ final class Statistics {
         List<String> columns = singletonList("amount");
         String part = "ds=" + date;
         return date == null
-                ? client.getTableColumnStatistics(catalog, database, "flat_orders", columns, "hive")
-                : client.getPartitionColumnStatistics(catalog, database, "orders", singletonList(part), columns, "hive").get(part);
+                ? client.getTableColumnStatistics(catalog, database, "flat_orders", columns, ENGINE)
+                : client.getPartitionColumnStatistics(catalog, database, "orders", singletonList(part), columns, ENGINE).get(part);
     }
 }

@@ -142,7 +142,7 @@ public final class Catalogs {
 
     // The interoperability probe needs a known, previously present partition.
     // Keep its empty directory within the run's own prefix.
-    private void removeProbe() throws Exception {
+    private String removeProbe() throws Exception {
         checkDatabase();
         table("orders");
         List<String> values = singletonList("2026-01-02");
@@ -157,6 +157,13 @@ public final class Catalogs {
         require(values.equals(client.getPartition(catalog, database, "orders", values).getValues()),
                 "Probe partition not registered");
         require(client.dropPartition(catalog, database, "orders", values, true), "Probe partition not dropped");
+        try {
+            client.getPartition(catalog, database, "orders", values);
+            throw new IllegalStateException("Probe still visible after drop");
+        }
+        catch (NoSuchObjectException expected) {
+            return values.get(0);
+        }
     }
 
     private List<String> dates() {
@@ -211,7 +218,10 @@ public final class Catalogs {
         ObjectNode fact = JSON.createObjectNode().put("column", "amount").put("rows", count)
                 .put("low", actual.getLowValue()).put("high", actual.getHighValue())
                 .put("catalog", catalog).put("database", database)
-                .put("table", date == null ? "flat_orders" : "orders").put("engine", "hive");
+                .put("table", date == null ? "flat_orders" : "orders");
+        if (Statistics.ENGINE != null) {
+            fact.put("engine", Statistics.ENGINE);
+        }
         if (date != null) {
             fact.put("partition", "ds=" + date);
         }
@@ -334,6 +344,7 @@ public final class Catalogs {
         Configuration conf = new Configuration();
         conf.set("hive.metastore.uris", input.get("endpoints").get("hms").asText());
         ObjectNode result = JSON.createObjectNode();
+        ObjectNode removed = JSON.createObjectNode();
         IMetaStoreClient client = new HiveMetaStoreClient(conf, null, false);
         try {
             for (String alias : Arrays.asList("hive", "hive_named")) {
@@ -346,7 +357,7 @@ public final class Catalogs {
                 if (args[1].equals("create") || args[1].equals("create-protocol")) {
                     side.create(refund);
                     if (args[1].equals("create-protocol")) {
-                        side.removeProbe();
+                        removed.put(alias, side.removeProbe());
                     }
                 }
                 result.set(alias, side.verify(refund));
@@ -354,6 +365,9 @@ public final class Catalogs {
         }
         finally {
             client.close();
+        }
+        if (args[1].equals("create-protocol")) {
+            result.set("removed", removed);
         }
         System.out.println("HIVE_FACTS=" + result);
     }
