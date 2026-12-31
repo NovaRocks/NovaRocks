@@ -20,6 +20,9 @@ use crate::analysis::walk::{Visit, walk_expression};
 use crate::planner::payload::PlanFilterNode;
 use std::collections::HashSet;
 
+mod nearest;
+pub(in crate::planner::logical::build) use nearest::CandidateJoin;
+
 pub(in crate::planner::logical::build) fn inputs<'a>(
     roots: impl IntoIterator<Item = &'a TypedExpr>,
 ) -> HashSet<ColumnId> {

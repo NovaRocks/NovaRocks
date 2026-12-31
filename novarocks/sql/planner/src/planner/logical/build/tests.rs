@@ -3663,3 +3663,149 @@ fn bitwise_window_preserves_consumers_of_an_aggregate_in_the_pruned_order() {
         sum.output_column_id
     );
 }
+
+fn nearest_nodes(root: &LogicalPlanNode) -> Vec<&LogicalPlanNode> {
+    let mut nodes = vec![root];
+    let mut i = 0;
+    while i < nodes.len() {
+        let parent = nodes[i];
+        nodes.extend(&parent.children);
+        i += 1;
+    }
+    nodes
+}
+
+#[test]
+fn nearest_partitions_by_the_left_occurrence_and_orders_by_the_uncoerced_key() {
+    let plan = plan_test_query(
+        sql_catalog![Value, Numeric, Conversion, Window],
+        "SELECT t.k, best.price, best.source FROM
+         (VALUES DOUBLE '9007199254740994', DOUBLE '9007199254740994') t(k)
+         LEFT JOIN NEAREST (FROM (VALUES (BIGINT '9007199254740992', 1),
+             (BIGINT '9007199254740993', 2)) q(k, s) MATCH t.k >= q.k)
+             AS best(price, source) ON TRUE",
+    );
+    let fields = plan_output_columns(&plan).unwrap();
+    assert_eq!(fields.len(), 3);
+    assert!(fields[1..].iter().all(|field| field.value_type.nullable()));
+    let windows = all_window_exprs(&plan);
+    let [window] = windows.as_slice() else {
+        panic!("expected one ranking")
+    };
+    assert!(window.name.eq_ignore_ascii_case("row_number"));
+    let [key] = window.order_by.as_slice() else {
+        panic!("expected one ordering key")
+    };
+    assert!(!key.asc && !key.nulls_first);
+    assert_eq!(key.expr.value_type.data_type(), &DataType::Int64);
+    assert!(key.expr.value_type.nullable());
+    let [instance] = window.partition_by.as_slice() else {
+        panic!("expected one partition key")
+    };
+    let nodes = nearest_nodes(&plan);
+    let pairs = nodes
+        .iter()
+        .find(|n| matches!(n.kind, LogicalPlanKind::Join(_)))
+        .unwrap();
+    assert_eq!(
+        column_ref_id(&key.expr),
+        plan_output_columns(pairs.right()).unwrap()[0].column_id
+    );
+    let identities = nearest_nodes(pairs.left()).into_iter().filter_map(|n| match &n.kind {
+        LogicalPlanKind::Project(p) => Some(&p.items),
+        _ => None,
+    }).flatten().filter(|item| matches!(&item.expr.kind, ExprKind::FunctionCall { name, .. } if name.eq_ignore_ascii_case("uuid")))
+        .map(|item| item.output_column_id).collect::<Vec<_>>();
+    assert_eq!(identities, [column_ref_id(instance)]);
+}
+
+#[test]
+fn nearest_scalar_assertion_is_driven_by_candidates_and_ordering_reads_the_padded_value() {
+    for (from, assertions) in [("VALUES 1,2", 1), ("SELECT 1 WHERE FALSE", 0)] {
+        let plan = plan_test_query(
+            sql_catalog![Value, Aggregate, Numeric, Conversion, Window, System],
+            &format!(
+                "SELECT t.k, q.k FROM (VALUES 0) t(k) LEFT JOIN NEAREST (
+                FROM ({from}) q(k) MATCH q.k + (VALUES 1,2) <= t.k) ON TRUE"
+            ),
+        );
+        let nodes = nearest_nodes(&plan);
+        let pairs = nodes
+            .iter()
+            .find(|n| matches!(n.kind, LogicalPlanKind::Join(_)))
+            .unwrap();
+        let LogicalPlanKind::Join(join) = &pairs.kind else {
+            unreachable!()
+        };
+        assert_eq!(join.join_type, JoinKind::LeftOuter);
+        assert_eq!(
+            nearest_nodes(pairs.right())
+                .iter()
+                .filter(|n| matches!(n.kind, LogicalPlanKind::AssertOneRow(_)))
+                .count(),
+            assertions
+        );
+        let right = plan_output_columns(pairs.right()).unwrap();
+        let [quote, scalar] = right.as_slice() else {
+            panic!("expected quote and one scalar result")
+        };
+        let output = plan_output_columns(pairs).unwrap();
+        assert!(
+            output
+                .iter()
+                .find(|c| c.column_id == scalar.column_id)
+                .unwrap()
+                .value_type
+                .nullable()
+        );
+        let rank_id = column_ref_id(&first_window_exprs(&plan)[0].order_by[0].expr);
+        let ordering = nodes
+            .iter()
+            .find_map(|n| match &n.kind {
+                LogicalPlanKind::Project(p) => p.items.iter().find(|i| {
+                    i.output_column_id == rank_id
+                        && !matches!(i.expr.kind, ExprKind::ColumnRef { .. })
+                }),
+                _ => None,
+            })
+            .unwrap();
+        let used = super::subquery::inputs([&ordering.expr]);
+        assert_eq!(
+            used,
+            [quote.column_id, scalar.column_id].into_iter().collect()
+        );
+        if assertions != 0 {
+            assert!(used.is_subset(&super::subquery::inputs(join.condition.iter())));
+        }
+        assert_eq!(plan_output_columns(&plan).unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn nearest_only_moves_whole_candidate_terms_before_observable_work() {
+    for (predicate, moved) in [
+        ("q.k IN (SELECT 1) OR FALSE", true),
+        ("q.k IN (SELECT 1) OR t.k = 2", false),
+        ("t.k IN (SELECT 1)", false),
+        ("1 / q.k IN (SELECT 1)", false),
+        ("1 / t.k > 0 AND q.k IN (SELECT 1)", false),
+        ("random() > 0 AND q.k IN (SELECT 1)", false),
+    ] {
+        let plan = plan_test_query(
+            sql_catalog![Value, Aggregate, Numeric, Conversion, Window, System],
+            &format!(
+                "SELECT t.k, q.k FROM (VALUES 1,3) t(k) LEFT JOIN NEAREST (
+                     FROM (VALUES 1,2) q(k) WHERE {predicate} MATCH q.k <= t.k) ON TRUE"
+            ),
+        );
+        let pairs = nearest_nodes(&plan)
+            .into_iter()
+            .find(|n| matches!(n.kind, LogicalPlanKind::Join(_)))
+            .unwrap();
+        assert_eq!(
+            matches!(pairs.right().kind, LogicalPlanKind::Filter(_)),
+            moved,
+            "{predicate}"
+        );
+    }
+}

@@ -125,3 +125,68 @@ fn only_two_non_null_members_remove_the_unknown_blocker() {
         );
     }
 }
+
+#[test]
+fn nearest_marks_follow_the_actual_filter_consumer_and_session() {
+    use novarocks_sql::compiler::SessionOptimizerSettings;
+    use novarocks_sql_testkit::try_sql_source_with_optimizer_in;
+    for enabled in [true, false] {
+        for (join, predicate, filtering) in [
+            ("LEFT JOIN", "q.x IN (SELECT x FROM r)", true),
+            ("LEFT JOIN", "q.x IN (SELECT x FROM r) OR FALSE", true),
+            ("JOIN", "q.x IN (SELECT x FROM r)", true),
+            ("LEFT JOIN", "q.x IN (SELECT x FROM r) OR q.k=2", false),
+            ("LEFT JOIN", "t.x IN (SELECT x FROM r)", false),
+        ] {
+            let sql = format!(
+                "SELECT t.k, q.k FROM trades t {join} NEAREST (
+                FROM quotes q WHERE {predicate} MATCH q.k <= t.k) ON TRUE"
+            );
+            let compiled = try_sql_source_with_optimizer_in(
+                installed![Aggregate, Numeric, Value, Conversion, Window, System],
+                &sql,
+                &[
+                    Field::new("k", DataType::Int64, false),
+                    Field::new("x", DataType::Float64, true),
+                ],
+                Default::default(),
+                SessionOptimizerSettings {
+                    rewrite_filtering_semi_join_to_inner_join: Some(enabled),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{sql}: {error:?}"));
+            let joins = compiled
+                .plan()
+                .fragments()
+                .values()
+                .flat_map(|f| f.nodes().values())
+                .filter_map(|node| match &node.kind {
+                    NodeKind::HashJoin {
+                        kind, condition, ..
+                    } => Some((*kind, condition)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let [(kind, condition)] = joins.as_slice() else {
+                panic!("{sql}: {joins:?}")
+            };
+            if filtering {
+                assert!(matches!(
+                    kind,
+                    JoinKind::LeftSemi | JoinKind::RightSemi | JoinKind::Inner
+                ));
+                assert_eq!(condition.keys()[0].null_safe, !enabled, "{sql}");
+            } else {
+                assert_eq!(*kind, JoinKind::LeftMark, "{sql}");
+                assert!(matches!(
+                    condition,
+                    HashJoinCondition::NullAwareEqual {
+                        member_relation: KeyRelation::Identical,
+                        ..
+                    }
+                ));
+            }
+        }
+    }
+}
