@@ -10,6 +10,11 @@ g	median	endpoints
 median
 2
 
+-- query 4
+-- types	bigint	bigint	bigint	array(bigint)	map(bigint, bigint)	map(bigint, bigint)
+distinct_median	median	weighted_distinct_median	distinct_points	distinct_counts	counts
+2	1	2	[1,2,3]	{"1":1,"2":1,"3":1}	{"1":4,"2":1,"3":1}
+
 -- query 5
 -- types	varchar	array(bigint)	double
 wire	quantiles	rank_before

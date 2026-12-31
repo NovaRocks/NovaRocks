@@ -18,14 +18,14 @@
 //! Catalog-independent query admission. Recursive definitions stay in their
 //! original syntax until the statement analyzer binds the effective depth.
 
+use novarocks_sql_parser::Span;
 use novarocks_sql_parser::ast;
-use novarocks_sql_parser::{
-    Span,
-    ast::{Expr, Ident, LiteralKind, Query, Select, SelectItem, SetExpr, SetOperator, Visit},
+use novarocks_sql_parser::ast::{
+    Expr, Ident, LiteralKind, Query, SelectItem, SetExpr, SetOperator, Visit,
 };
 
 use crate::analysis::cte::RecursiveReferenceSite;
-use crate::analyze_error::AnalyzeError;
+use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
 
 /// Apply catalog-independent validation and syntax normalization.
 pub(crate) fn preanalyze(mut query: Query) -> Result<Query, AnalyzeError> {
@@ -240,6 +240,7 @@ fn reject_unimplemented_query_syntax(query: &Query) -> Result<(), AnalyzeError> 
 }
 
 pub(in crate::analyzer) struct RecursiveCteDefinition<'a> {
+    pub(super) columns: &'a [Ident],
     pub(super) anchor: &'a SetExpr,
     pub(super) steps: Vec<&'a SetExpr>,
     pub(super) references: Vec<RecursiveReferenceSite>,
@@ -250,11 +251,29 @@ pub(crate) fn is_recursive_cte(cte: &ast::Cte) -> Result<bool, AnalyzeError> {
     Ok(recursive_cte_definition(cte)?.is_some())
 }
 
+/// The recursive shape of one definition in a `WITH RECURSIVE` list. Every
+/// definition of such a list names its columns, recursive or not.
 pub(super) fn recursive_cte_definition(
     cte: &ast::Cte,
 ) -> Result<Option<RecursiveCteDefinition<'_>>, AnalyzeError> {
+    let Some(columns) = cte.columns.as_deref() else {
+        return Err(AnalyzeError::at(
+            AnalyzeErrorKind::MissingColumnAliases,
+            "missing column aliases in recursive WITH query",
+            cte.name.span,
+        ));
+    };
     let body = cte.query.body.as_ref();
     let name = &cte.name.value;
+    // Trino ignores the word in a recursive definition and pairs the columns
+    // by position. Without this refusal the self reference would be looked up
+    // as an ordinary table.
+    if let Some(span) = corresponding_over_reference(body, name) {
+        return Err(AnalyzeError::unsupported_query_shape(
+            "CORRESPONDING is not supported in a recursive CTE",
+            span,
+        ));
+    }
     let Some(UnionChain {
         distinct,
         mut operands,
@@ -293,15 +312,8 @@ pub(super) fn recursive_cte_definition(
             cte.query.span,
         ));
     }
-    // Validate the anchor's declared profile before catalog lookup, including
-    // the existing no-explicit-list requirement for SELECT anchors.
-    if cte.columns.is_none() && root_select(anchor).is_none() {
-        return Err(AnalyzeError::invalid_query_shape(
-            "recursive CTE anchor must be a SELECT statement",
-            anchor.span(),
-        ));
-    }
     Ok(Some(RecursiveCteDefinition {
+        columns,
         anchor,
         steps: operands,
         references: visitor.references.expect("recursive sites were requested"),
@@ -309,14 +321,23 @@ pub(super) fn recursive_cte_definition(
     }))
 }
 
-fn root_select(mut body: &SetExpr) -> Option<&Select> {
-    loop {
-        match body {
-            SetExpr::Select(select) => return Some(select),
-            SetExpr::Query(query) => body = query.query.body.as_ref(),
-            SetExpr::Values(_) | SetExpr::Table(_) | SetExpr::SetOperation(_) => return None,
+/// The CORRESPONDING of a set operation in this body whose inputs name the
+/// table. A parenthesized query is an ordinary query of its own.
+fn corresponding_over_reference(body: &SetExpr, name: &str) -> Option<Span> {
+    let mut pending = vec![body];
+    while let Some(expr) = pending.pop() {
+        let SetExpr::SetOperation(operation) = expr else {
+            continue;
+        };
+        match &operation.corresponding {
+            Some(corresponding) if set_expr_references_table(expr, name) => {
+                return Some(corresponding.span);
+            }
+            Some(_) => {}
+            None => pending.extend(operation.inputs.iter().rev()),
         }
     }
+    None
 }
 
 struct UnionChain<'a> {
@@ -360,57 +381,6 @@ fn extract_union_chain(expr: &SetExpr) -> Result<Option<UnionChain<'_>>, Analyze
         operands,
         mixed_quantifiers,
     }))
-}
-
-pub(super) fn derive_column_aliases(
-    cte: &novarocks_sql_parser::ast::Cte,
-    anchor: &SetExpr,
-) -> Result<Vec<Ident>, AnalyzeError> {
-    if let Some(columns) = &cte.columns {
-        if columns.is_empty() {
-            return Err(AnalyzeError::unsupported_query_shape(
-                "empty CTE column aliases are not supported",
-                cte.span,
-            ));
-        }
-        return Ok(columns.clone());
-    }
-    let Some(select) = root_select(anchor) else {
-        return Err(AnalyzeError::invalid_query_shape(
-            "recursive CTE anchor must be a SELECT statement",
-            anchor.span(),
-        ));
-    };
-    Ok(select
-        .projection
-        .iter()
-        .enumerate()
-        .map(|(index, item)| {
-            projection_alias(item)
-                .unwrap_or_else(|| synthetic_ident(format!("__nr_rec_col_{index}"), cte.span))
-        })
-        .collect())
-}
-
-fn projection_alias(item: &SelectItem) -> Option<Ident> {
-    let SelectItem::SingleColumn(column) = item else {
-        return None;
-    };
-    column.alias.clone().or_else(|| {
-        ast::identifier_chain_observed(&column.expression, |_| {
-            Ok::<(), std::convert::Infallible>(())
-        })
-        .unwrap_or_else(|never| match never {})
-        .map(|chain| chain.last().clone())
-    })
-}
-
-fn synthetic_ident(value: String, span: Span) -> Ident {
-    Ident {
-        value,
-        quoted: false,
-        span,
-    }
 }
 
 struct TableReferenceVisitor<'a> {

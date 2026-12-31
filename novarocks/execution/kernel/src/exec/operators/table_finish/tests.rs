@@ -2903,7 +2903,7 @@ mod compiled_fixture {
                         "builtin.aggregate/any_value/selected-v1",
                     )
                     .unwrap(),
-                    abi: PureKernelAbi::AggregateV1,
+                    abi: PureKernelAbi::AggregateWindowV1,
                 },
                 aggregate_state_format: Some(
                     AggregateStateFormatIdentity::try_new("novarocks/any_value/state-v1").unwrap(),

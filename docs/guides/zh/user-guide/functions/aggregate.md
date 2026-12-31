@@ -102,6 +102,8 @@ FROM (VALUES (1, 1), (1, NULL), (NULL, NULL), (1, 1), (2, 1)) t(customer, coupon
 
 结果依次是 4、2、5。ROW 的字段为 NULL 时，ROW 本身不是 NULL，所以 `(1, NULL)` 和 `(NULL, NULL)` 各算一种组合。`complete` 只数字段齐全的组合。
 
+其他接受多个实参的聚合按整行实参去重。`corr(DISTINCT y, x)` 中第一个实参相同、第二个不同的两行都参与计算。带 `FILTER` 时先筛选再去重。实参类型必须可以比较。
+
 `FILTER` 只影响它所在的那次聚合，`orders` 仍数全部五行。把同样的条件写进 `WHERE`，`orders` 也会变成 3。
 
 ## 何时用近似去重
@@ -157,7 +159,7 @@ A 的 bad 和 1000 分别是非法文本和精度越界。再加一条原始 NUL
 
 `count_if(boolean) → bigint`
 
-只数布尔表达式为 true 的行，false 和 NULL 都不计入。
+只数布尔表达式为 true 的行，false 和 NULL 都不计入。`count_if(DISTINCT p)` 只看一组里有没有 true，有则为 1，否则为 0。要数满足条件的不同值，写 `count(DISTINCT x) FILTER (WHERE p)`。
 
 `SELECT count_if(x>1) FROM (VALUES 1,2,NULL) t(x)` 得到 `1`。
 
@@ -194,7 +196,7 @@ FROM (VALUES DECIMAL '1.00', DECIMAL '1.01', DECIMAL '1.01') t(x);
 
 `min(T) → T`、`min(T, bigint) → array(T)`
 
-单参数取最小非空值。给定正整数 n 取最小的 n 项组成升序数组，结果可能少于 n 项。
+单参数取最小非空值。给定 1 到 10000 的整数 n，取最小的 n 项组成升序数组，结果可能少于 n 项。[窗口写法](window-frame.md#滚动取前几名)按每一行的帧重新取 n。
 
 `SELECT element_at(min(x,2),2) FROM (VALUES 7,2,4) t(x)` 得到 `4`。
 
@@ -204,7 +206,7 @@ FROM (VALUES DECIMAL '1.00', DECIMAL '1.01', DECIMAL '1.01') t(x);
 
 `max(T) → T`、`max(T, bigint) → array(T)`
 
-单参数取最大非空值。给定正整数 n 取最大的 n 项，按降序排列，重复值也占位置。
+单参数取最大非空值。给定 1 到 10000 的整数 n，取最大的 n 项，按降序排列，重复值也占位置。写成 `max(DISTINCT x, n)` 时，每个值在一组里只占一个位置，`min` 同理。
 
 `SELECT element_at(max(x,2),2) FROM (VALUES 7,2,4) t(x)` 得到 `4`。
 
@@ -234,9 +236,19 @@ FROM (VALUES DECIMAL '1.00', DECIMAL '1.01', DECIMAL '1.01') t(x);
 
 `any_value(T) → T`
 
-取任意非空值。只适合组内值相同或可接受任意值的场合。
+取任意非空值，没有非空值时返回 NULL。只适合组内值相同或可接受任意值的场合。加上 DISTINCT 不改变含义，但实参类型须能判断相等。用作窗口函数时取[帧内第一个非空值](window-frame.md#滚动取前几名)。
 
 `SELECT any_value(x) FROM (VALUES NULL,7) t(x)` 得到 `7`。
+
+### `arbitrary`
+
+<!-- doc:function -->
+
+`arbitrary(T) → T`
+
+`arbitrary` 是 [any_value](#any_value) 的另一个名字，分组、DISTINCT 和窗口写法的规则都相同。
+
+`SELECT arbitrary(DISTINCT x) FROM (VALUES NULL,7,7) t(x)` 得到 `7`。
 
 ### `bool_and`
 

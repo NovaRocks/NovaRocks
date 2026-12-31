@@ -20,7 +20,8 @@ use std::collections::HashMap;
 
 use arrow::datatypes::{DataType, TimeUnit};
 use novarocks_catalog_types::schema::{ColumnDef, ColumnDefault, SqlType, validate_column_default};
-use novarocks_sql_parser::{Span, ast, build, printer};
+use novarocks_sql::function_name::lookup_name;
+use novarocks_sql_parser::{Span, ast, build};
 
 use super::command::{literal_query, plain_function};
 use crate::dml::error::DmlExecutionError;
@@ -359,36 +360,20 @@ fn constrain_literal(mut expr: ast::Expr, target: &FunctionValueType) -> Result<
             }
         }
         ast::Expr::FunctionCall(function) if plain_function(function) => {
-            let name = printer::print_object_name(&function.name).to_ascii_lowercase();
-            match (name.as_str(), target.data_type()) {
-                ("array", DataType::List(_)) => {
-                    let item = target_child(target, 0)?;
-                    for value in &mut function.arguments {
-                        value.value = constrain_literal(value.value.clone(), &item)?;
-                    }
-                }
-                ("row", DataType::Struct(fields)) if fields.len() == function.arguments.len() => {
-                    for (index, value) in function.arguments.iter_mut().enumerate() {
-                        value.value =
-                            constrain_literal(value.value.clone(), &target_child(target, index)?)?;
-                    }
-                }
-                ("map", DataType::Map(..)) => {
-                    if let [keys, values] = function.arguments.as_mut_slice()
-                        && matches!(keys.value, ast::Expr::Array(_))
-                        && matches!(values.value, ast::Expr::Array(_))
-                    {
-                        keys.value = constrain_literal(
-                            keys.value.clone(),
-                            &map_input_array_type(&target_child(target, 0)?)?,
-                        )?;
-                        values.value = constrain_literal(
-                            values.value.clone(),
-                            &map_input_array_type(&target_child(target, 1)?)?,
-                        )?;
-                    }
-                }
-                _ => {}
+            if lookup_name(&function.name).as_deref() == Some("map")
+                && matches!(target.data_type(), DataType::Map(..))
+                && let [keys, values] = function.arguments.as_mut_slice()
+                && matches!(keys.value, ast::Expr::Array(_))
+                && matches!(values.value, ast::Expr::Array(_))
+            {
+                keys.value = constrain_literal(
+                    keys.value.clone(),
+                    &map_input_array_type(&target_child(target, 0)?)?,
+                )?;
+                values.value = constrain_literal(
+                    values.value.clone(),
+                    &map_input_array_type(&target_child(target, 1)?)?,
+                )?;
             }
         }
         _ => {}

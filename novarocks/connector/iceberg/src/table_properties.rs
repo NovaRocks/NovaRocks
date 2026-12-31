@@ -81,7 +81,7 @@ use crate::catalog_control::catalog_mutation::{
     default_create_format_version, reject_variant_shredding_properties,
     reject_variant_shredding_property, reserved_property,
 };
-use crate::iceberg::spec::FormatVersion;
+use crate::iceberg::spec::{FormatVersion, TableProperties};
 use novarocks_connector_types::ConnectorPropertyChange;
 use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, DdlPropertyDeclaration, DdlPropertyDeclarationError,
@@ -255,6 +255,21 @@ pub fn is_recognized_unsupported_table_property(canonical_name: &str) -> bool {
 pub enum ExtraPropertyWrite {
     Create,
     Alter,
+    CreateMaterializedView,
+    AlterMaterializedView,
+}
+
+impl ExtraPropertyWrite {
+    fn creates(self) -> bool {
+        matches!(self, Self::Create | Self::CreateMaterializedView)
+    }
+
+    fn materialized_view(self) -> bool {
+        matches!(
+            self,
+            Self::CreateMaterializedView | Self::AlterMaterializedView
+        )
+    }
 }
 
 /// Project only a checked D30 value. SQL expression evaluation, NULL-key
@@ -286,19 +301,84 @@ pub fn extra_property_sets(
             .ok_or_else(|| invalid("extra property value is NULL"))?;
         pairs.push((key.into(), value.as_str().into()));
     }
-    if operation == ExtraPropertyWrite::Create {
+    if operation.creates() {
         // Preserve the original create author's whole-input variant prepass.
         reject_variant_shredding_properties(&pairs)?;
     }
+    reject_illegal_writes(&pairs, operation)?;
     let mut changes = Vec::with_capacity(pairs.len());
     for (key, value) in pairs {
-        if operation == ExtraPropertyWrite::Alter {
-            reject_variant_shredding_property(&key)?;
-        }
-        reject_extra_property_key(&key, operation)?;
+        reject_variant_shredding_property(&key)?;
+        check_raw_setting(&key, &value)?;
         changes.push(ConnectorPropertyChange::Set { key, value });
     }
     Ok(changes)
+}
+
+/// Report every key that this statement cannot write in one refusal. A single
+/// key keeps the reason of the guard that owns it.
+fn reject_illegal_writes(
+    pairs: &[(Arc<str>, Arc<str>)],
+    operation: ExtraPropertyWrite,
+) -> Result<(), ConnectorError> {
+    let declarations = table_property_declarations()
+        .map_err(|error| ConnectorError::new(ConnectorErrorKind::Internal, error.to_string()))?;
+    let mut illegal = Vec::new();
+    let mut guarded = None;
+    for (key, _) in pairs {
+        let key: &str = key;
+        if let Err(error) = reject_extra_property_key(key, operation) {
+            illegal.push(key);
+            guarded.get_or_insert(error);
+        } else if declarations.iter().any(|entry| entry.name() == key)
+            || is_recognized_unsupported_table_property(key)
+            || protected_raw_key(key)
+            || (key == layout::CODEC && operation.creates())
+            || (raw_setting(key) && operation.materialized_view())
+        {
+            illegal.push(key);
+        }
+    }
+    match (illegal.as_slice(), guarded) {
+        ([], _) => Ok(()),
+        ([_], Some(error)) => Err(error),
+        _ => Err(invalid(format!(
+            "Illegal keys in extra_properties: [{}]",
+            illegal.join(", ")
+        ))),
+    }
+}
+
+/// `comment` has its own statement. The other keys describe the table itself
+/// or select a feature that no reader or writer here implements.
+fn protected_raw_key(key: &str) -> bool {
+    TableProperties::RESERVED_PROPERTIES.contains(&key)
+        || matches!(
+            key,
+            "comment"
+                | "encryption.key-id"
+                | "write.orc.bloom.filter.columns"
+                | "write.orc.bloom.filter.fpp"
+        )
+}
+
+/// Refuse the three values that would make every later commit or write fail,
+/// including the one that would set the property back.
+fn check_raw_setting(key: &str, value: &str) -> Result<(), ConnectorError> {
+    let valid = match key {
+        TableProperties::PROPERTY_COMMIT_NUM_RETRIES => {
+            crate::commit::attempt::parse_retry_count_property_value(value)
+                .is_ok_and(|retries| i32::try_from(retries).is_ok())
+        }
+        TableProperties::PROPERTY_METADATA_PREVIOUS_VERSIONS_MAX => value.parse::<i32>().is_ok(),
+        layout::CODEC => value.is_empty() || layout::file_compression(value).is_some(),
+        _ => true,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(invalid(format!("Invalid value for {key}: {value}")))
+    }
 }
 
 /// The unset-extra-properties operation supplies these actual keys.
@@ -339,20 +419,17 @@ fn reject_extra_property_key(
 ) -> Result<(), ConnectorError> {
     crate::document_storage::keyed::write::reject_reserved_property(key)?;
     if crate::schema_mapping::nominal_declaration::reserved_property(key) {
-        return Err(invalid(match operation {
-            ExtraPropertyWrite::Create => {
-                "Iceberg nominal declarations come from column definitions"
-            }
-            ExtraPropertyWrite::Alter => {
-                "Iceberg nominal declarations are owned by schema mutations"
-            }
+        return Err(invalid(if operation.creates() {
+            "Iceberg nominal declarations come from column definitions"
+        } else {
+            "Iceberg nominal declarations are owned by schema mutations"
         }));
     }
     // This exact historical CREATE key is opaque metadata. ADR-0233 keeps
     // UPDATE and MERGE on MOR regardless of its stored value. ALTER retains
     // the original user-statement namespace guard.
     if let Some(reason) = reserved_property(key)
-        && !(operation == ExtraPropertyWrite::Create && key == "novarocks.update.mode")
+        && !(operation.creates() && key == "novarocks.update.mode")
     {
         return Err(invalid(format!(
             "Iceberg table property `{key}` is reserved: {reason}"
@@ -367,22 +444,31 @@ fn reject_extra_property_key(
 }
 
 fn declared_raw_property(key: &str) -> bool {
+    matches!(
+        key,
+        "format-version"
+            | "format_version"
+            | "write.format.default"
+            | "write.parquet.row-group-size-bytes"
+            | "write.target-file-size-bytes"
+            | "gc.enabled"
+            | "novarocks.maintenance.enabled"
+    )
+}
+
+/// Settings of an ordinary table that the raw key may write besides the SQL
+/// property. Materialized views keep the SQL property as the only form, which
+/// is the one that their storage location check reads.
+fn raw_setting(key: &str) -> bool {
     key.starts_with(layout::BLOOM)
         || matches!(
             key,
-            "format-version"
-                | "format_version"
-                | "write.format.default"
-                | "commit.retry.num-retries"
-                | "write.metadata.previous-versions-max"
+            TableProperties::PROPERTY_COMMIT_NUM_RETRIES
+                | TableProperties::PROPERTY_WRITE_DATA_LOCATION
+                | TableProperties::PROPERTY_METADATA_PREVIOUS_VERSIONS_MAX
                 | "write.metadata.delete-after-commit.enabled"
-                | "write.parquet.row-group-size-bytes"
-                | "write.target-file-size-bytes"
-                | "gc.enabled"
-                | "write.data.path"
                 | layout::CODEC
                 | layout::OBJECT_LAYOUT
-                | "novarocks.maintenance.enabled"
         )
 }
 

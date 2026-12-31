@@ -149,3 +149,82 @@ FROM (VALUES (DOUBLE '-0.0',1e0),(0e0,1e0),(0e0,2e0)) t(y,x);
 -- query 15
 SELECT var_samp(DISTINCT x) OVER () AS sample_v, stddev(DISTINCT x) OVER () AS sample_d
 FROM (VALUES 1000000000000,1000000000001,1000000000002,1000000000002) t(x);
+
+-- query 16
+-- DISTINCT compares whole argument rows. The second group repeats its first
+-- member under another second member, the third has one valid sample.
+WITH pairs(g, y, x) AS (
+    VALUES (1, 1e0, 2e0), (1, 1e0, 2e0), (1, 3e0, 6e0), (1, 5e0, 4e0),
+           (2, 1e0, 2e0), (2, 1e0, 5e0), (2, 4e0, 8e0), (2, 4e0, 8e0),
+           (3, 7e0, 1e0), (3, 7e0, 1e0), (3, NULL, 1e0), (4, NULL, NULL)
+)
+SELECT g, var_samp(DISTINCT y) AS vs, variance(DISTINCT y) AS v, var_pop(DISTINCT y) AS vp,
+       stddev_samp(DISTINCT y) AS ds, stddev(DISTINCT y) AS d, stddev_pop(DISTINCT y) AS dp,
+       round(corr(DISTINCT y, x), 10) AS r, covar_samp(DISTINCT y, x) AS cs, covar_pop(DISTINCT y, x) AS cp,
+       round(covar_pop(y, x), 6) AS repeated
+FROM pairs GROUP BY g ORDER BY g;
+
+-- query 17
+-- Two NaN rows and two signed zeros are each one value.
+SELECT var_pop(DISTINCT x) FILTER (WHERE g = 1) AS nans,
+       var_samp(DISTINCT x) FILTER (WHERE g = 1) AS one_nan,
+       var_samp(DISTINCT x) FILTER (WHERE g = 2) AS zeros,
+       covar_pop(DISTINCT x, x) FILTER (WHERE g = 2) AS zero_pairs
+FROM (VALUES (1, nan()), (1, nan()), (2, DOUBLE '-0.0'), (2, DOUBLE '0.0')) t(g, x);
+
+-- query 18
+SELECT var_samp(DISTINCT x) AS exact_keys,
+       var_samp(DISTINCT CAST(x AS DOUBLE)) AS rounded_keys,
+       typeof(var_samp(DISTINCT x)) AS from_bigint,
+       corr(DISTINCT CAST(x AS REAL), CAST(x AS REAL)) AS real_pair,
+       typeof(corr(DISTINCT CAST(x AS REAL), CAST(x AS REAL))) AS from_real
+FROM (VALUES 9007199254740992, 9007199254740993) t(x);
+
+-- query 19
+SELECT g, bool_and(DISTINCT b) AS a, every(DISTINCT b) AS e, bool_or(DISTINCT b) AS o
+FROM (VALUES (1, true), (1, true), (1, NULL), (2, true), (2, false), (2, false),
+             (3, CAST(NULL AS BOOLEAN)), (3, NULL)) t(g, b)
+GROUP BY g ORDER BY g;
+
+-- query 20
+-- Aggregates that keep their own distinct state or ignore repeats. Column u
+-- holds each x once.
+SELECT round(geometric_mean(DISTINCT x), 10) AS gm, round(skewness(DISTINCT z), 10) AS skew,
+       round(kurtosis(DISTINCT z), 10) AS excess, round(regr_slope(DISTINCT x, z), 10) AS slope,
+       round(regr_intercept(DISTINCT x, z), 10) AS intercept,
+       bitwise_and_agg(DISTINCT x) AS band, bitwise_or_agg(DISTINCT x) AS bor,
+       bitwise_xor_agg(DISTINCT x) AS bxor, sum(DISTINCT x) AS s, avg(DISTINCT x) AS a,
+       min(DISTINCT x) AS lo, max(DISTINCT x) AS hi, approx_distinct(DISTINCT x) AS ndv,
+       approx_distinct(DISTINCT x, 0.01e0) AS close_ndv, min_by(DISTINCT z, k) AS first_z,
+       max_by(DISTINCT z, k) AS last_z, histogram(DISTINCT x) AS h,
+       multimap_agg(DISTINCT x, x) AS mm, map_agg(DISTINCT x, x) AS m,
+       map_union(DISTINCT map(ARRAY[x], ARRAY[x])) AS mu,
+       checksum(DISTINCT x) = checksum(u) FILTER (WHERE u IS NOT NULL) AS same_checksum,
+       numeric_histogram(DISTINCT 10, CAST(x AS DOUBLE)) AS nh,
+       cardinality(approx_set(DISTINCT x)) AS users, cardinality(make_set_digest(DISTINCT x)) AS digest,
+       value_at_quantile(qdigest_agg(DISTINCT x), 0.4e0) AS q,
+       value_at_quantile(tdigest_agg(DISTINCT CAST(x AS DOUBLE)), 0e0) AS t,
+       listagg(DISTINCT CAST(x AS VARCHAR), ',') WITHIN GROUP (ORDER BY CAST(x AS VARCHAR)) AS joined
+FROM (VALUES (BIGINT '1', 2e0, 1, BIGINT '1'), (1, 3e0, 2, NULL), (1, 2e0, 1, NULL), (2, 2e0, 4, 2),
+             (3, 9e0, 5, 3), (3, 9e0, 5, NULL), (4, 5e0, 3, 4)) t(x, z, k, u);
+
+-- query 21
+SELECT x % 2 AS g, round(geometric_mean(DISTINCT x), 10) AS gm, round(skewness(DISTINCT z), 10) AS skew,
+       round(kurtosis(DISTINCT z), 10) AS excess, round(regr_slope(DISTINCT x, z), 10) AS slope,
+       round(regr_intercept(DISTINCT x, z), 10) AS intercept,
+       bitwise_and_agg(DISTINCT x) AS band, bitwise_or_agg(DISTINCT x) AS bor,
+       bitwise_xor_agg(DISTINCT x) AS bxor, sum(DISTINCT x) AS s, avg(DISTINCT x) AS a,
+       min(DISTINCT x) AS lo, max(DISTINCT x) AS hi, approx_distinct(DISTINCT x) AS ndv,
+       approx_distinct(DISTINCT x, 0.01e0) AS close_ndv, min_by(DISTINCT z, k) AS first_z,
+       max_by(DISTINCT z, k) AS last_z, histogram(DISTINCT x) AS h,
+       multimap_agg(DISTINCT x, x) AS mm, map_agg(DISTINCT x, x) AS m,
+       map_union(DISTINCT map(ARRAY[x], ARRAY[x])) AS mu,
+       checksum(DISTINCT x) = checksum(u) FILTER (WHERE u IS NOT NULL) AS same_checksum,
+       numeric_histogram(DISTINCT 10, CAST(x AS DOUBLE)) AS nh,
+       cardinality(approx_set(DISTINCT x)) AS users, cardinality(make_set_digest(DISTINCT x)) AS digest,
+       value_at_quantile(qdigest_agg(DISTINCT x), 0.4e0) AS q,
+       value_at_quantile(tdigest_agg(DISTINCT CAST(x AS DOUBLE)), 0e0) AS t,
+       listagg(DISTINCT CAST(x AS VARCHAR), ',') WITHIN GROUP (ORDER BY CAST(x AS VARCHAR)) AS joined
+FROM (VALUES (BIGINT '1', 2e0, 1, BIGINT '1'), (1, 3e0, 2, NULL), (1, 2e0, 1, NULL), (2, 2e0, 4, 2),
+             (3, 9e0, 5, 3), (3, 9e0, 5, NULL), (4, 5e0, 3, 4)) t(x, z, k, u)
+GROUP BY 1 ORDER BY g;

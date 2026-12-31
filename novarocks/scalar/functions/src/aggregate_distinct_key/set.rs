@@ -19,12 +19,12 @@
 //! learns whether its row contributes. Exchange encodings stay with the callers.
 
 use super::{Bound, Bytes, equal, extend};
+use crate::KernelFailure;
+use crate::aggregate_host_allocator::HostAggregateAllocator;
+use crate::aggregate_scalar::{ScalarSlice, ScalarStateAllocator};
+use crate::kernel_input::EvaluationCheckpoints;
 use allocator_api2::vec::Vec as HostVec;
 use hashbrown::{hash_map::DefaultHashBuilder, raw::RawTable};
-use novarocks_functions::KernelFailure;
-use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
-use novarocks_functions::aggregate_scalar::{ScalarSlice, ScalarStateAllocator};
-use novarocks_functions::kernel_input::EvaluationCheckpoints;
 use std::hash::{BuildHasher, Hasher};
 
 #[cfg(test)]
@@ -38,7 +38,7 @@ struct Entry {
     bytes: ScalarSlice<u8, HostAggregateAllocator>,
 }
 
-pub(crate) struct DistinctKeys {
+pub struct DistinctKeys {
     table: RawTable<Entry, HostAggregateAllocator>,
     hasher: DefaultHashBuilder,
     key_bytes: usize,
@@ -56,7 +56,7 @@ impl std::fmt::Debug for DistinctKeys {
 }
 
 impl DistinctKeys {
-    pub(crate) fn new(allocator: HostAggregateAllocator) -> Self {
+    pub fn new(allocator: HostAggregateAllocator) -> Self {
         Self {
             table: RawTable::new_in(allocator),
             hasher: DefaultHashBuilder::default(),
@@ -65,34 +65,35 @@ impl DistinctKeys {
         }
     }
 
-    pub(crate) fn allocator(&self) -> &HostAggregateAllocator {
+    pub fn allocator(&self) -> &HostAggregateAllocator {
         self.table.allocator()
     }
 
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.table.len()
     }
 
-    pub(crate) fn independent(&self) -> i64 {
+    pub fn is_empty(&self) -> bool {
+        self.table.is_empty()
+    }
+
+    pub fn independent(&self) -> i64 {
         self.independent
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &[u8]> {
+    pub fn iter(&self) -> impl Iterator<Item = &[u8]> {
         // SAFETY: the shared borrow of this table outlives the iterator, and
         // every bucket it yields is a live entry.
         unsafe { self.table.iter() }.map(|bucket| unsafe { bucket.as_ref() }.bytes.as_slice())
     }
 
     /// Payload held beyond the inline fields, as actually allocated.
-    pub(crate) fn retained_bytes(&self) -> usize {
+    pub fn retained_bytes(&self) -> usize {
         self.table.allocation_info().1.size() + self.key_bytes
     }
 
     /// Forget every key and keep the table for the next frame.
-    pub(crate) fn clear(
-        &mut self,
-        work: &mut EvaluationCheckpoints<'_>,
-    ) -> Result<(), KernelFailure> {
+    pub fn clear(&mut self, work: &mut EvaluationCheckpoints<'_>) -> Result<(), KernelFailure> {
         self.key_bytes = 0;
         self.independent = 0;
         for _ in self.table.drain() {
@@ -102,10 +103,20 @@ impl DistinctKeys {
     }
 
     /// Decide whether the bound argument at `row` contributes.
-    pub(crate) fn admit(
+    pub fn admit(
         &mut self,
         bound: &Bound<'_>,
         row: usize,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<bool, KernelFailure> {
+        self.admit_row([(bound, row)], work)
+    }
+
+    /// Decide whether one row of bound arguments contributes. Each written key
+    /// is self-delimiting, so their concatenation identifies the whole row.
+    pub fn admit_row<'k, 'a: 'k>(
+        &mut self,
+        arguments: impl IntoIterator<Item = (&'k Bound<'a>, usize)>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<bool, KernelFailure> {
         // Scalars and short rows are written on the stack, so a repeated value
@@ -115,33 +126,34 @@ impl DistinctKeys {
         let mut len = 0;
         let mut long: Option<Bytes> = None;
         let control = work.control();
-        let matchable = bound.write(&allocator, row, work, control, &mut |bytes| {
-            if let Some(key) = &mut long {
-                return extend(key, bytes);
+        for (bound, row) in arguments {
+            let matchable = bound.write(&allocator, row, work, control, &mut |bytes| {
+                if let Some(key) = &mut long {
+                    return extend(key, bytes);
+                }
+                if let Some(slot) = short.get_mut(len..len + bytes.len()) {
+                    slot.copy_from_slice(bytes);
+                    len += bytes.len();
+                    return Ok(());
+                }
+                let key = long.insert(Bytes::new_in(allocator.clone()));
+                extend(key, &short[..len])?;
+                extend(key, bytes)
+            })?;
+            if !matchable {
+                self.add_independent(1);
+                return Ok(true);
             }
-            if let Some(slot) = short.get_mut(len..len + bytes.len()) {
-                slot.copy_from_slice(bytes);
-                len += bytes.len();
-                return Ok(());
-            }
-            let key = long.insert(Bytes::new_in(allocator.clone()));
-            extend(key, &short[..len])?;
-            extend(key, bytes)
-        })?;
-        if matchable {
-            self.insert(long.as_deref().unwrap_or(&short[..len]), work)
-        } else {
-            self.add_independent(1);
-            Ok(true)
         }
+        self.insert(long.as_deref().unwrap_or(&short[..len]), work)
     }
 
-    pub(crate) fn add_independent(&mut self, rows: i64) {
+    pub fn add_independent(&mut self, rows: i64) {
         self.independent += rows;
     }
 
     /// Only a first occurrence reserves a slot and copies the key.
-    pub(crate) fn insert(
+    pub fn insert(
         &mut self,
         key: &[u8],
         work: &mut EvaluationCheckpoints<'_>,

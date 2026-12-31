@@ -37,9 +37,9 @@ CREATE TABLE ${case_db}.nullable_t1 (
 -- query 2
 -- @skip_result_check=true
 CREATE TABLE ${case_db}.t2 (
-  "t2_c1" int default '0' NOT NULL,
-  "t2_c2" int default '0' NOT NULL,
-  "t2_c3" int default '0' NOT NULL,
+  "t2_c1" int default 0 NOT NULL,
+  "t2_c2" int default 0 NOT NULL,
+  "t2_c3" int default 0 NOT NULL,
   "t2_c4" varchar(10) default '' NOT NULL
 ) WITH (format_version = 3);
 

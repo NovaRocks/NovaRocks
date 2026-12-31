@@ -68,5 +68,82 @@ CREATE TABLE shredding_create (id INT) WITH (extra_properties = MAP(ARRAY['write
 ALTER TABLE p SET PROPERTIES extra_properties = MAP(ARRAY['novarocks.nominal-types.v1'], ARRAY['{"version":1,"fields":[]}']);
 
 -- query 11
+-- @skip_result_check=true
+CREATE TABLE guarded (id INT) COMMENT 'kept' WITH (extra_properties = MAP(ARRAY['owner.note'], ARRAY['kept']));
+INSERT INTO guarded VALUES 1;
+
+-- query 12
+-- One error names every key that the statement cannot write.
+-- @expect_trino_error=INVALID_TABLE_PROPERTY,USER_ERROR
+-- @expect_error=[sql.admit.invalid_table_property] InvalidRequest: InvalidRequest: Illegal keys in extra_properties: [comment, compression_codec, current-schema, current-snapshot-id, current-snapshot-summary, current-snapshot-timestamp-ms, default-partition-spec, default-sort-order, encryption.key-id, maintenance_enabled, max_commit_retry, snapshot-count, uuid, write.orc.bloom.filter.columns, write.orc.bloom.filter.fpp]
+ALTER TABLE guarded SET PROPERTIES extra_properties = MAP(
+  ARRAY['comment',
+        'compression_codec',
+        'current-schema',
+        'current-snapshot-id',
+        'current-snapshot-summary',
+        'current-snapshot-timestamp-ms',
+        'default-partition-spec',
+        'default-sort-order',
+        'encryption.key-id',
+        'maintenance_enabled',
+        'max_commit_retry',
+        'snapshot-count',
+        'uuid',
+        'write.orc.bloom.filter.columns',
+        'write.orc.bloom.filter.fpp'],
+  ARRAY['1', '1', '1', '1', '1', '1', '1', '1', '1', '1', '1', '1', '1', '1', '1']);
+
+-- query 13
+-- @expect_trino_error=INVALID_TABLE_PROPERTY,USER_ERROR
+-- @expect_error=[sql.admit.invalid_table_property] InvalidRequest: InvalidRequest: Illegal keys in extra_properties: [comment, compression_codec, current-schema, current-snapshot-id, current-snapshot-summary, current-snapshot-timestamp-ms, default-partition-spec, default-sort-order, encryption.key-id, maintenance_enabled, max_commit_retry, snapshot-count, uuid, write.orc.bloom.filter.columns, write.orc.bloom.filter.fpp]
+CREATE TABLE refused (id INT) WITH (extra_properties = MAP(
+  ARRAY['comment',
+        'compression_codec',
+        'current-schema',
+        'current-snapshot-id',
+        'current-snapshot-summary',
+        'current-snapshot-timestamp-ms',
+        'default-partition-spec',
+        'default-sort-order',
+        'encryption.key-id',
+        'maintenance_enabled',
+        'max_commit_retry',
+        'snapshot-count',
+        'uuid',
+        'write.orc.bloom.filter.columns',
+        'write.orc.bloom.filter.fpp'],
+  ARRAY['1', '1', '1', '1', '1', '1', '1', '1', '1', '1', '1', '1', '1', '1', '1']));
+
+-- query 14
+-- @expect_trino_error=INVALID_TABLE_PROPERTY,USER_ERROR
+-- @expect_error=[sql.admit.invalid_table_property] InvalidRequest: InvalidRequest: Illegal keys in extra_properties: [comment]
+ALTER TABLE guarded SET PROPERTIES extra_properties = MAP(ARRAY['owner.note', 'COMMENT'], ARRAY['changed', 'changed']);
+
+-- query 15
+-- The refused statements changed nothing.
+SELECT key, value FROM "guarded$properties"
+WHERE key IN ('comment', 'owner.note', 'encryption.key-id', 'uuid', 'compression_codec')
+ORDER BY key;
+
+-- query 16
+SELECT id FROM guarded;
+
+-- query 17
+SHOW TABLES LIKE 'refused';
+
+-- query 18
+-- @skip_result_check=true
+COMMENT ON TABLE guarded IS 'changed';
+
+-- query 19
+-- @skip_result_check=true
+-- @result_contains=COMMENT 'changed'
+SHOW CREATE TABLE guarded;
+
+-- query 20
+-- @cleanup=true
+-- @skip_result_check=true
+DROP TABLE guarded;
 DROP TABLE p;
 DROP SCHEMA ice_rest.tblprops_reject_${uuid0};

@@ -248,6 +248,22 @@ fn only_reachable_source_scans_contribute_inputs_to_insert_io() {
             Some("EXISTS (SELECT id FROM lakehouse.dst.permitted)"),
             Some(("lakehouse", "dst", "permitted")),
         ),
+        // The check is a column that no query names, and it still runs.
+        (
+            "VALUES (1)",
+            Some("id <= (SELECT max(id) FROM lakehouse.dst.permitted)"),
+            Some(("lakehouse", "dst", "permitted")),
+        ),
+        (
+            "VALUES (1)",
+            Some("id > ALL (SELECT id FROM lakehouse.dst.permitted)"),
+            Some(("lakehouse", "dst", "permitted")),
+        ),
+        (
+            "SELECT id FROM (SELECT 1 AS id, (SELECT id FROM orders) AS unread) q",
+            None,
+            None,
+        ),
     ] {
         let (source, needs) = prepare(sql, filter);
         // Check every occurrence before deduplication of complete IO entries.

@@ -128,7 +128,8 @@ fn invalid_constant_byte_arguments_remain_for_demanded_evaluation() {
                 FunctionValueType::new(DataType::BinaryView, false),
             )
         };
-        let input = binary(vec![0x41]);
+        // The replacement is read only when the input is not ASCII.
+        let input = binary(vec![0xff]);
         let arg = if name == "from_utf8" {
             fixture.int_literal(-1)
         } else {

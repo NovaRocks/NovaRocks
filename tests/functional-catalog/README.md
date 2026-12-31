@@ -529,6 +529,7 @@ Predicate evaluation, coercion, and SQL three-valued filtering
 
 - `sql-case:complex-type/complex_binary_comparison`
 - `sql-case:complex-type/complex_in_predicate`
+- `sql-case:filter/between_symmetric`
 - `sql-case:filter/filter_basic_comparison`
 - `sql-case:filter/filter_binary_pred_child_type_coercion`
 - `sql-case:filter/filter_boolean_truth_tests`
@@ -574,6 +575,7 @@ Iceberg namespace and table definition and property management
 - `sql-case:iceberg-ddl/iceberg_rest_table_ddl`
 - `sql-case:iceberg-ddl/pkfk_property`
 - `sql-case:iceberg-ddl/table_properties_combined_reject`
+- `sql-case:iceberg-ddl/table_properties_raw_keys`
 - `sql-case:iceberg-ddl/table_properties_reject_document_prefix`
 - `sql-case:iceberg-ddl/table_properties_reject_reserved`
 - `sql-case:iceberg-ddl/table_properties_set_unset`
@@ -1403,6 +1405,7 @@ Materialized view refresh strategies and incremental result maintenance
 - `sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_string`
 - `sql-case:iceberg-ivm/iceberg_ivm_aggregate_min_max_timestamp`
 - `sql-case:iceberg-ivm/iceberg_ivm_aggregate_nested_join`
+- `sql-case:iceberg-ivm/iceberg_ivm_aggregate_quoted_names`
 - `sql-case:iceberg-ivm/iceberg_ivm_base_delete_row_lineage`
 - `sql-case:iceberg-ivm/iceberg_ivm_branch_union_aggregate`
 - `sql-case:iceberg-ivm/iceberg_ivm_content_apply_bag`
@@ -2284,6 +2287,7 @@ String matching, pattern functions, and character operations
 - `sql-case:function/function_regex`
 - `sql-case:function/function_substr`
 - `sql-case:function/function_translate`
+- `sql-case:function/function_trim_overlay`
 - `sql-case:function/trc12_format`
 - `sql-case:project/project_locate_semantics`
 - `sql-case:project/project_string_edge_semantics`
@@ -2518,6 +2522,7 @@ Statistics collection, publication, visibility, and cardinality estimation
 - `sql-case:statistics/collect_on_write_spark_parent`
 - `sql-case:statistics/iceberg_statistics_puffin_read_by_spark`
 - `sql-case:statistics/insert_updates_only_columns_with_ndv`
+- `sql-case:statistics/ndv_after_type_widening`
 - `sql-case:statistics/ndv_merges_from_separate_snapshots`
 - `sql-case:statistics/ndv_restarts_after_truncate`
 - `sql-case:statistics/ndv_survives_row_level_dml`
@@ -2570,6 +2575,7 @@ Subquery evaluation, cardinality checks, and correlated results
 - `sql-case:subquery/pivot_subqueries`
 - `sql-case:subquery/quantified_comparison`
 - `sql-case:subquery/scalar_subquery_multi_row_error`
+- `sql-case:subquery/unread_subquery_not_executed`
 
 **SQL secondary**
 
@@ -2888,6 +2894,12 @@ Window partitions, frames, offsets, and ranking results
 - `sql-case:analytic/topn_rank_partition_filter_tie_expand`
 - `sql-case:analytic/trino_offset_window`
 - `sql-case:analytic/window_result_domain_handoff`
+
+**SQL secondary**
+
+- `sql-case:aggregate/agg_test_count_if`
+- `sql-case:aggregate/agg_test_min_max_n`
+- `sql-case:complex-type/complex_any_value`
 
 **System primary**
 

@@ -201,7 +201,7 @@ TRUNCATE TABLE orders;
 
 | 操作 | 结果表 | 聚合状态表 |
 |---|---|---|
-| 新建 | `extra_properties` 中显式的 `write.metadata.delete-after-commit.enabled` 和 `write.metadata.previous-versions-max` 分别生效，缺省开启清理并沿用 Iceberg 默认上限 100。 | 开启清理，独立采用默认上限。 |
+| 新建 | 显式的 `delete_after_commit_enabled` 和 `max_previous_versions` 分别生效，缺省开启清理并沿用 Iceberg 默认上限 100。 | 开启清理，独立采用默认上限。 |
 | 替换视图并复用物理表 | 只覆盖本句显式指定的键，原先未设置的仍保持未设置。 | 复用时保持原样，实际替换布局才开启清理，保留自身上限。 |
 | 修改视图属性或刷新 | ALTER 只改指定键。普通刷新、覆盖和内部重置保持原值。 | 不继承结果表的属性，按自身布局是否替换处理。 |
 

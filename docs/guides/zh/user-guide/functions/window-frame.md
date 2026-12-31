@@ -271,7 +271,20 @@ ORDER BY i;
 
 `min_by` 和 `max_by` 的 DISTINCT 作用于完整的值和键。两者都要能判断相等，只有键需要能排序。比较键为 NULL 时跳过该行。函数括号里的 ORDER BY 不能用来指定同分优先级。请在 OVER 中写明顺序。
 
-`bool_and`、`every`、`bool_or` 和单参数 `min`、`max` 也支持窗口 DISTINCT。它们忽略 NULL，空帧或全为 NULL 的帧返回 NULL。单参数极值窗口仍不支持 VARBINARY 和 UUID。按数量取多项的重载不在此范围内。
+`bool_and`、`every`、`bool_or` 和单参数 `min`、`max` 也支持窗口 DISTINCT。它们忽略 NULL，空帧或全为 NULL 的帧返回 NULL。单参数极值窗口仍不支持 VARBINARY 和 UUID。`min(x, n)` 和 `max(x, n)` 的窗口写法不支持 DISTINCT。
+
+### 滚动取前几名
+
+`any_value` 和 `arbitrary` 取帧内按窗口顺序遇到的第一个非空值。`min(x, n)` 和 `max(x, n)` 取帧内最小或最大的 n 项，重复值也占位置。
+
+```sql
+SELECT i, any_value(x) OVER w AS first_seen, max(x, n) OVER w AS top_n
+FROM (VALUES (1,NULL,2),(2,7,1),(3,8,2),(4,9,2)) t(i,x,n)
+WINDOW w AS (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
+ORDER BY i;
+```
+
+`first_seen` 依次为 NULL、7、7、8，`top_n` 依次为 NULL、[7]、[8]、[9,8]。x 或 n 为 NULL 的行不参与计算，帧内没有有效行时返回 NULL。n 由帧内第一个有效行决定，每个新帧重新读取。第 3 行的帧从第 2 行开始，n 为 1，所以只有一项。第 4 行的帧从第 3 行开始，n 变为 2。帧用到的 n 小于 1 或大于 10000 时，查询报 `INVALID_FUNCTION_ARGUMENT`。
 
 ### 比较分组与逐行求和
 

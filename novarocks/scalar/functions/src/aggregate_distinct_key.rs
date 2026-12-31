@@ -17,14 +17,14 @@
 //! Canonical, self-delimiting keys for aggregate DISTINCT inputs.
 //! Only the key owns bytes. The contributing value stays in its original row.
 
+use crate::aggregate_host_allocator::HostAggregateAllocator;
+use crate::aggregate_scalar::ScalarStateAllocator;
+use crate::json_canonical::normalize_json_key_in;
+use crate::kernel_control::{compile_failure, invalid};
+use crate::kernel_input::EvaluationCheckpoints;
+use crate::{FunctionValueType, KernelEvaluationControl, KernelFailure};
 use allocator_api2::vec::Vec as HostVec;
 use arrow_array::ArrayRef;
-use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
-use novarocks_functions::aggregate_scalar::ScalarStateAllocator;
-use novarocks_functions::json_canonical::normalize_json_key_in;
-use novarocks_functions::kernel_control::{compile_failure, invalid};
-use novarocks_functions::kernel_input::EvaluationCheckpoints;
-use novarocks_functions::*;
 use novarocks_scalar_types::{CompileCheckpoints, KeyRelation};
 use novarocks_value_arrays::{
     ValueError, ValueFailure,
@@ -33,15 +33,12 @@ use novarocks_value_arrays::{
 use std::hash::{DefaultHasher, Hasher};
 
 mod set;
-pub(super) use set::DistinctKeys;
+pub use set::DistinctKeys;
 
-pub(super) type Bytes = HostVec<u8, HostAggregateAllocator>;
+pub type Bytes = HostVec<u8, HostAggregateAllocator>;
 const BLOCK: usize = 4096;
 
-pub(super) fn hash(
-    bytes: &[u8],
-    work: &mut EvaluationCheckpoints<'_>,
-) -> Result<u64, KernelFailure> {
+pub fn hash(bytes: &[u8], work: &mut EvaluationCheckpoints<'_>) -> Result<u64, KernelFailure> {
     let mut hasher = DefaultHasher::new();
     for block in bytes.chunks(BLOCK) {
         work.advance(block.len())?;
@@ -50,7 +47,7 @@ pub(super) fn hash(
     Ok(hasher.finish())
 }
 
-pub(super) fn equal(
+pub fn equal(
     left: &[u8],
     right: &[u8],
     work: &mut EvaluationCheckpoints<'_>,
@@ -67,7 +64,7 @@ pub(super) fn equal(
     Ok(true)
 }
 
-pub(super) fn prepare(
+pub fn prepare(
     input: &FunctionValueType,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<PreparedKeyOperations, KernelFailure> {
@@ -93,13 +90,13 @@ fn extend(key: &mut Bytes, bytes: &[u8]) -> Result<(), KernelFailure> {
     Ok(())
 }
 
-pub(super) struct Bound<'a> {
+pub struct Bound<'a> {
     operations: &'a PreparedKeyOperations,
     values: BoundKeyArray<'a>,
 }
 
 impl<'a> Bound<'a> {
-    pub(super) fn bind(
+    pub fn bind(
         operations: &'a PreparedKeyOperations,
         array: &'a ArrayRef,
         work: &mut EvaluationCheckpoints<'_>,
@@ -115,7 +112,7 @@ impl<'a> Bound<'a> {
         Ok(Self { operations, values })
     }
 
-    pub(super) fn append(
+    pub fn append(
         &self,
         key: &mut Bytes,
         row: usize,
@@ -158,9 +155,7 @@ impl<'a> Bound<'a> {
                     emit(normalized.as_bytes())
                 },
                 &mut |value, work, emit| {
-                    novarocks_functions::variant_value::relation::write_key_parts_in(
-                        value, allocator, work, emit,
-                    )
+                    crate::variant_value::relation::write_key_parts_in(value, allocator, work, emit)
                 },
                 &mut |bytes| emit(bytes).map_err(ValueFailure::Caller),
             )

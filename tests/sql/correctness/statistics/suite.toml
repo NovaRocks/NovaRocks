@@ -43,6 +43,10 @@ heavy = { reason = "fixture", detail = "Spark reads the statistics files that No
 explicit_only = false
 catalogs = ["ice_rest"]
 
+[case_conditions.ndv_after_type_widening]
+explicit_only = false
+catalogs = ["ice_rest"]
+
 [case_conditions.ndv_merges_from_separate_snapshots]
 explicit_only = false
 catalogs = ["ice_rest"]

@@ -590,67 +590,67 @@ insert into t1 values
 
 -- query 121
 USE ${case_db};
-select k1, a1, a2, arrays_overlap(ifnull(a1, []), ['a', 'c', 'b', null]) from t1 order by k1;
+select k1, a1, a2, arrays_overlap(coalesce(a1, []), ['a', 'c', 'b', null]) from t1 order by k1;
 
 -- query 122
 USE ${case_db};
-select k1, a1, a2, arrays_overlap(['a', 'c', 'b', null], ifnull(a1, [])) from t1 order by k1;
+select k1, a1, a2, arrays_overlap(['a', 'c', 'b', null], coalesce(a1, [])) from t1 order by k1;
 
 -- query 123
 USE ${case_db};
-select k1, a1, a2, arrays_overlap(ifnull(a1, [null]), ['a', 'c', 'b', null]) from t1 order by k1;
+select k1, a1, a2, arrays_overlap(coalesce(a1, [null]), ['a', 'c', 'b', null]) from t1 order by k1;
 
 -- query 124
 USE ${case_db};
-select k1, a1, a2, arrays_overlap(['a', 'c', 'b', null], ifnull(a1, [null])) from t1 order by k1;
+select k1, a1, a2, arrays_overlap(['a', 'c', 'b', null], coalesce(a1, [null])) from t1 order by k1;
 
 -- query 125
 USE ${case_db};
-select k1, a1, a2, arrays_overlap(ifnull(a1, null), ['a', 'c', 'b', null]) from t1 order by k1;
+select k1, a1, a2, arrays_overlap(coalesce(a1, null), ['a', 'c', 'b', null]) from t1 order by k1;
 
 -- query 126
 USE ${case_db};
-select k1, a1, a2, arrays_overlap(['a', 'c', 'b', null], ifnull(a1, null)) from t1 order by k1;
+select k1, a1, a2, arrays_overlap(['a', 'c', 'b', null], coalesce(a1, null)) from t1 order by k1;
 
 -- query 127
 USE ${case_db};
-select k1, a1, a2, arrays_overlap(ifnull(a1, []), a2) from t1 order by k1;
+select k1, a1, a2, arrays_overlap(coalesce(a1, []), a2) from t1 order by k1;
 
 -- query 128
 USE ${case_db};
-select k1, a1, a2, arrays_overlap(a2, ifnull(a1, [])) from t1 order by k1;
+select k1, a1, a2, arrays_overlap(a2, coalesce(a1, [])) from t1 order by k1;
 
 -- query 129
 USE ${case_db};
-select k1, a1, a2, arrays_overlap(ifnull(a1, null), a2) from t1 order by k1;
+select k1, a1, a2, arrays_overlap(coalesce(a1, null), a2) from t1 order by k1;
 
 -- query 130
 USE ${case_db};
-select k1, a1, a2, arrays_overlap(a2, ifnull(a1, null)) from t1 order by k1;
+select k1, a1, a2, arrays_overlap(a2, coalesce(a1, null)) from t1 order by k1;
 
 -- query 131
 USE ${case_db};
-select k1, a1, a2, arrays_overlap(ifnull(a1, [null]), a2) from t1 order by k1;
+select k1, a1, a2, arrays_overlap(coalesce(a1, [null]), a2) from t1 order by k1;
 
 -- query 132
 USE ${case_db};
-select k1, a1, a2, arrays_overlap(a2, ifnull(a1, [null])) from t1 order by k1;
+select k1, a1, a2, arrays_overlap(a2, coalesce(a1, [null])) from t1 order by k1;
 
 -- query 133
 USE ${case_db};
-select k1, a1, a2, arrays_overlap(ifnull(a1, ['a']), ifnull(a1, ['a', 'b'])) from t1 order by k1;
+select k1, a1, a2, arrays_overlap(coalesce(a1, ['a']), coalesce(a1, ['a', 'b'])) from t1 order by k1;
 
 -- query 134
 USE ${case_db};
-select k1, a1, a2, arrays_overlap(ifnull(a1, null), ifnull(a1, ['a', 'b'])) from t1 order by k1;
+select k1, a1, a2, arrays_overlap(coalesce(a1, null), coalesce(a1, ['a', 'b'])) from t1 order by k1;
 
 -- query 135
 USE ${case_db};
-select k1, a1, a2, arrays_overlap(ifnull(a1, ['a', null]), ifnull(a1, ['a', 'b'])) from t1 order by k1;
+select k1, a1, a2, arrays_overlap(coalesce(a1, ['a', null]), coalesce(a1, ['a', 'b'])) from t1 order by k1;
 
 -- query 136
 USE ${case_db};
-select k1, a1, a2, arrays_overlap(ifnull(a1, ['a', null]), ifnull(a1, ['a', 'b', null])) from t1 order by k1;
+select k1, a1, a2, arrays_overlap(coalesce(a1, ['a', null]), coalesce(a1, ['a', 'b', null])) from t1 order by k1;
 
 -- query 137
 -- @skip_result_check=true

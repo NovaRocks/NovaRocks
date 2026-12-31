@@ -77,7 +77,7 @@ impl AnalyzerContext<'_> {
             .calls
             .borrow()
             .iter()
-            .map(|call| call.syntax.as_ref().span())
+            .map(|call| call.syntax.span)
             .collect();
         let mut keys = Vec::new();
         for (item, span) in projection.iter().zip(spans) {

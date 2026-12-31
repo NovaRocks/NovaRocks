@@ -20,12 +20,12 @@
 
 use super::*;
 use crate::aggregate_distinct_key::prepare;
-use crate::aggregate_fold_tests::Compile;
-use crate::aggregate_n_largeint_resources::tests::{Control, Host, clean, control};
+use crate::testkit::CompileRecorder;
+use crate::testkit::invocation::{Control, Host};
+use crate::{FunctionValueType, json_value::VERSION};
 use arrow_array::{Array, ArrayRef, Float64Array, LargeBinaryArray, ListArray, StringArray};
 use arrow_buffer::OffsetBuffer;
 use arrow_schema::{DataType, Field};
-use novarocks_functions::{FunctionValueType, json_value::VERSION};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
     ValueTypeStorageLifetime,
@@ -47,8 +47,9 @@ fn observed<T>(
 }
 
 fn operations(ty: &FunctionValueType) -> PreparedKeyOperations {
+    let control = CompileRecorder::new(None);
     let mut compile =
-        CompileCheckpoints::try_new(&Compile, CompilePhase::FunctionSpecialization).unwrap();
+        CompileCheckpoints::try_new(&control, CompilePhase::FunctionSpecialization).unwrap();
     let key = prepare(ty, &mut compile).unwrap();
     compile.finish().unwrap();
     key
@@ -62,8 +63,8 @@ fn contents(keys: &DistinctKeys) -> Vec<Vec<u8>> {
 
 #[test]
 fn equal_hashes_still_compare_the_complete_keys() {
-    let host = Arc::new(Host::default());
-    let control = control(&host, None);
+    let host = Host::with_limit(usize::MAX);
+    let control = Control::default();
     let mut set = keys(&host);
     observed(&control, |work| {
         assert!(set.insert_hashed(7, b"left", work)?);
@@ -79,13 +80,13 @@ fn equal_hashes_still_compare_the_complete_keys() {
         [b"lef".to_vec(), b"left".to_vec(), b"right".to_vec()]
     );
     drop(set);
-    clean(&host);
+    host.released();
 }
 
 #[test]
 fn lookup_agrees_with_a_byte_scan_and_a_repeat_changes_nothing() {
-    let host = Arc::new(Host::default());
-    let control = control(&host, None);
+    let host = Host::with_limit(usize::MAX);
+    let control = Control::default();
     let mut set = keys(&host);
     let stored = [
         vec![],
@@ -103,12 +104,12 @@ fn lookup_agrees_with_a_byte_scan_and_a_repeat_changes_nothing() {
             assert!(set.insert(key, work)?);
         }
         let before = (contents(&set), set.retained_bytes());
-        let attempts = host.ledger.lock().unwrap().typed_attempts;
+        let attempts = host.attempts();
         for key in &stored {
             assert!(!set.insert(key, work)?);
         }
         assert_eq!((contents(&set), set.retained_bytes()), before);
-        assert_eq!(host.ledger.lock().unwrap().typed_attempts, attempts);
+        assert_eq!(host.attempts(), attempts);
         for key in &stored {
             let mut query = key.clone();
             query.push(255);
@@ -119,40 +120,32 @@ fn lookup_agrees_with_a_byte_scan_and_a_repeat_changes_nothing() {
     })
     .unwrap();
     drop(set);
-    clean(&host);
+    host.released();
 }
 
 #[test]
 fn retained_bytes_are_the_host_allocations() {
-    let host = Arc::new(Host::default());
-    let control = control(&host, None);
+    let host = Host::with_limit(usize::MAX);
+    let control = Control::default();
     let mut set = keys(&host);
     let metadata = set.allocator().metadata_bytes();
     observed(&control, |work| {
         for size in 1..200_usize {
             set.insert(&vec![size as u8; size], work)?;
-            let live: usize = host
-                .ledger
-                .lock()
-                .unwrap()
-                .blocks
-                .iter()
-                .map(|(_, layout)| layout.size())
-                .sum();
-            assert_eq!(set.retained_bytes() + metadata, live);
+            assert_eq!(set.retained_bytes() + metadata, host.live_bytes());
         }
         set.clear(work)
     })
     .unwrap();
     assert_eq!((set.len(), set.independent()), (0, 0));
     drop(set);
-    clean(&host);
+    host.released();
 }
 
 #[test]
 fn refused_growth_keeps_the_cause_the_keys_and_the_capacity() {
-    let host = Arc::new(Host::default());
-    let control = control(&host, None);
+    let host = Host::with_limit(usize::MAX);
+    let control = Control::default();
     let mut set = keys(&host);
     observed(&control, |work| {
         set.insert(&[0], work)?;
@@ -162,28 +155,28 @@ fn refused_growth_keeps_the_cause_the_keys_and_the_capacity() {
             next += 1;
         }
         let before = (contents(&set), set.retained_bytes());
-        let attempts = host.ledger.lock().unwrap().typed_attempts;
+        let attempts = host.attempts();
         // The table grows first. Refusing it must not copy the new key.
-        *host.armed_typed.lock().unwrap() = Some((attempts, KernelFailure::DeadlineExceeded));
+        host.arm_allocation(0, KernelFailure::DeadlineExceeded);
         assert!(matches!(
             set.insert(&[255], work),
             Err(KernelFailure::DeadlineExceeded)
         ));
-        assert_eq!(host.ledger.lock().unwrap().typed_attempts, attempts + 1);
+        assert_eq!(host.attempts(), attempts + 1);
         assert_eq!((contents(&set), set.retained_bytes()), before);
-        *host.armed_typed.lock().unwrap() = None;
+        *host.refusal.lock().unwrap() = None;
         assert!(set.insert(&[255], work)?);
         Ok(())
     })
     .unwrap();
     drop(set);
-    clean(&host);
+    host.released();
 }
 
 #[test]
 fn unique_keys_are_observed_in_linear_work() {
-    let host = Arc::new(Host::default());
-    let control = control(&host, None);
+    let host = Host::with_limit(usize::MAX);
+    let control = Control::default();
     let mut set = keys(&host);
     let rows = 4096_u64;
     observed(&control, |work| {
@@ -193,10 +186,10 @@ fn unique_keys_are_observed_in_linear_work() {
         Ok(())
     })
     .unwrap();
-    let checks = control.checks.lock().unwrap().len();
+    let checks = control.trace.lock().unwrap().len();
     assert!(checks <= rows as usize * 16, "{checks} observations");
     drop(set);
-    clean(&host);
+    host.released();
 }
 
 #[test]
@@ -238,8 +231,8 @@ fn nested_json_keys_keep_the_number_domain_and_separate_json_null() {
     .unwrap();
     let key = operations(&input);
 
-    let host = Arc::new(Host::default());
-    let control = control(&host, None);
+    let host = Host::with_limit(usize::MAX);
+    let control = Control::default();
     let mut set = keys(&host);
     observed(&control, |work| {
         let bound = Bound::bind(&key, &array, work)?;
@@ -251,13 +244,13 @@ fn nested_json_keys_keep_the_number_domain_and_separate_json_null() {
     .unwrap();
     assert_eq!((set.len(), set.independent()), (3, 0));
     drop(set);
-    clean(&host);
+    host.released();
 }
 
 #[test]
 fn unmatchable_keys_contribute_every_time_without_an_entry() {
-    let host = Arc::new(Host::default());
-    let control = control(&host, None);
+    let host = Host::with_limit(usize::MAX);
+    let control = Control::default();
     let mut set = keys(&host);
     observed(&control, |work| {
         assert!(set.insert(b"key", work)?);
@@ -268,7 +261,7 @@ fn unmatchable_keys_contribute_every_time_without_an_entry() {
     .unwrap();
     assert_eq!((set.len(), set.independent()), (1, 2));
     drop(set);
-    clean(&host);
+    host.released();
 }
 
 #[test]
@@ -282,25 +275,25 @@ fn a_repeated_scalar_is_looked_up_without_allocating() {
         -f64::NAN,
     ]));
     let key = operations(&ty);
-    let host = Arc::new(Host::default());
-    let control = control(&host, None);
+    let host = Host::with_limit(usize::MAX);
+    let control = Control::default();
     let mut set = keys(&host);
     observed(&control, |work| {
         let bound = Bound::bind(&key, &array, work)?;
         for row in 0..3 {
             assert!(set.admit(&bound, row, work)?);
         }
-        let before = host.ledger.lock().unwrap().typed_attempts;
+        let before = host.attempts();
         for row in [0, 1, 2, 3, 4] {
             assert!(!set.admit(&bound, row, work)?);
         }
-        assert_eq!(host.ledger.lock().unwrap().typed_attempts, before);
+        assert_eq!(host.attempts(), before);
         Ok(())
     })
     .unwrap();
     assert_eq!(set.len(), 3);
     drop(set);
-    clean(&host);
+    host.released();
 }
 
 #[test]
@@ -310,41 +303,90 @@ fn a_large_key_preserves_allocator_and_cancellation_failures() {
     let key = operations(&ty);
     // Also report where the repeated key starts, and the total observations.
     let execute = |host: &Arc<Host>, stop: Option<usize>| {
-        let control = control(host, stop.map(|at| (at, KernelFailure::Cancelled)));
+        let control = Control {
+            refusal: stop.map(|at| (at, KernelFailure::Cancelled)),
+            ..Control::default()
+        };
         let mut set = keys(host);
         let mut first = 0;
         let result = observed(&control, |work| {
             let bound = Bound::bind(&key, &array, work)?;
             assert!(set.admit(&bound, 0, work)?);
-            first = control.checks.lock().unwrap().len();
+            first = control.trace.lock().unwrap().len();
             assert!(!set.admit(&bound, 0, work)?);
             Ok(())
         });
         assert_eq!(set.len(), usize::from(first != 0));
         drop(set);
-        clean(host);
-        let checks = control.checks.lock().unwrap().len();
+        host.released();
+        let checks = control.trace.lock().unwrap().len();
         (result, first, checks)
     };
-    let host = Arc::new(Host::default());
+    let host = Host::with_limit(usize::MAX);
     let (result, first, checks) = execute(&host, None);
     result.unwrap();
     // Every later stop lands in writing, hashing or comparing the repeat.
     assert!(checks > first + 2);
     for stop in first..checks {
         assert!(matches!(
-            execute(&Arc::new(Host::default()), Some(stop)).0,
+            execute(&Host::with_limit(usize::MAX), Some(stop)).0,
             Err(KernelFailure::Cancelled)
         ));
     }
-    let allocations = host.ledger.lock().unwrap().typed_attempts;
+    let allocations = host.attempts();
     assert!(allocations > 3);
     // Allocation zero is the allocator's own record.
     for refused in 1..4 {
-        let host = Arc::new(Host::default());
-        *host.armed_typed.lock().unwrap() = Some((refused, KernelFailure::DeadlineExceeded));
+        let host = Host::with_limit(usize::MAX);
+        host.arm_allocation(refused, KernelFailure::DeadlineExceeded);
         let (result, first, _) = execute(&host, None);
         assert!(matches!(result, Err(KernelFailure::DeadlineExceeded)));
         assert_eq!(first, 0);
     }
+}
+
+#[test]
+fn a_row_key_covers_every_argument_and_grows_past_the_stack_buffer() {
+    let text = FunctionValueType::from_legacy_declared_projection(DataType::Utf8, true);
+    let long = "x".repeat(SHORT_KEY);
+    let left: ArrayRef = Arc::new(StringArray::from(vec![
+        Some("ab"),
+        Some("a"),
+        Some("ab"),
+        None,
+        None,
+        Some(long.as_str()),
+        Some(long.as_str()),
+        Some(long.as_str()),
+    ]));
+    let right: ArrayRef = Arc::new(StringArray::from(vec![
+        Some("c"),
+        Some("bc"),
+        Some("c"),
+        Some("c"),
+        Some("c"),
+        Some("c"),
+        Some("d"),
+        Some("c"),
+    ]));
+    let key = operations(&text);
+    let host = Host::with_limit(usize::MAX);
+    let control = Control::default();
+    let mut set = keys(&host);
+    observed(&control, |work| {
+        let bound = [
+            Bound::bind(&key, &left, work)?,
+            Bound::bind(&key, &right, work)?,
+        ];
+        let expected = [true, true, false, true, false, true, true, false];
+        for (row, expected) in expected.into_iter().enumerate() {
+            let arguments = bound.iter().map(|bound| (bound, row));
+            assert_eq!(set.admit_row(arguments, work)?, expected, "row {row}");
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!((set.len(), set.independent()), (5, 0));
+    drop(set);
+    host.released();
 }

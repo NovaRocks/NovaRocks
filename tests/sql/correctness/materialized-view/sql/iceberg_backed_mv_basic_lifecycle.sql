@@ -22,6 +22,7 @@
 -- 2. Verify that named reads expand before the first publication and, without a grace period, when stale.
 -- 3. Verify the Iceberg-backed materialized view lifecycle.
 -- 4. FULL publications report the independently known logical result rows.
+-- 5. A projection and filter with TRIM character sets and OVERLAY refresh incrementally.
 
 -- query 1
 -- @skip_result_check=true
@@ -92,8 +93,49 @@ SELECT k1, v2 FROM orders_mv ORDER BY k1;
 SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 
 -- query 13
+-- @skip_result_check=true
+-- The optimizer charges 16 MiB for starting an exchange. Give the original
+-- files 20 MiB of incompressible payload so a small append can win.
+CREATE TABLE codes (id INT, code VARCHAR, ballast VARBINARY) WITH (format_version = 3);
+INSERT INTO codes SELECT CAST(-n AS INTEGER), CAST(NULL AS VARCHAR), sha512(to_utf8(CAST(n AS VARCHAR)))
+FROM TABLE(sequence(1, 327680)) t(n);
+INSERT INTO codes (id, code) VALUES (1, 'x-a1-x'), (2, '--'), (3, '007');
+CREATE MATERIALIZED VIEW codes_mv AS
+SELECT id, trim(code, 'x-') AS trimmed, TRIM(LEADING 'x' FROM code) AS led,
+       OVERLAY(code PLACING '#' FROM 2) AS marked
+FROM codes WHERE id > 0 AND ltrim(code, '0') <> '7';
+
+-- query 14
+-- @skip_result_check=true
+-- @mv_rest_document_graph=ns_${uuid0}.codes_mv,publications=1,view=true,full-refreshes=1
+REFRESH MATERIALIZED VIEW codes_mv;
+
+-- query 15
+SELECT id, trimmed, led, marked FROM codes_mv ORDER BY id;
+
+-- query 16
+-- @skip_result_check=true
+INSERT INTO codes (id, code) VALUES (4, '-xb-x-'), (5, '0007'), (6, 'x');
+
+-- query 17
+-- @skip_result_check=true
+-- @result_contains=MV refresh: AppendOnly
+EXPLAIN REFRESH MATERIALIZED VIEW codes_mv;
+
+-- query 18
+-- @skip_result_check=true
+-- @mv_rest_document_graph=ns_${uuid0}.codes_mv,publications=2,view=true,full-refreshes=1
+REFRESH MATERIALIZED VIEW codes_mv;
+
+-- query 19
+-- @imv_equivalence_check=codes_mv
+SELECT id, trimmed, led, marked FROM codes_mv ORDER BY id;
+
+-- query 20
 -- @cleanup=true
 -- @skip_result_check=true
+DROP MATERIALIZED VIEW IF EXISTS codes_mv;
+DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.codes;
 DROP MATERIALIZED VIEW orders_mv;
 DROP TABLE ice_rest.ns_${uuid0}.orders ;
 DROP SCHEMA ice_rest.ns_${uuid0};

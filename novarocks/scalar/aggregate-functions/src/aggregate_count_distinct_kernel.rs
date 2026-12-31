@@ -18,12 +18,12 @@
 //! COUNT DISTINCT over its one argument. The shared set decides which rows
 //! contribute, and the binding picks how keys are read and exchanged.
 use super::aggregate_count_distinct_core::{CountWire, count};
-use super::aggregate_distinct_key::{Bound, DistinctKeys, prepare};
 use arrow_array::{
     Array, ArrayRef, ArrowPrimitiveType, BinaryArray, PrimitiveArray, builder::Int64Builder,
     downcast_primitive_array,
 };
 use arrow_schema::DataType;
+use novarocks_functions::aggregate_distinct_key::{Bound, DistinctKeys, prepare};
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
 use novarocks_functions::aggregate_scalar::BinaryResultBuilder;
 use novarocks_functions::kernel_control::{

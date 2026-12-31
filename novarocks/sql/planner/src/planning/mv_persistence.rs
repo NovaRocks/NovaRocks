@@ -2858,6 +2858,38 @@ mod tests {
     }
 
     #[test]
+    fn mv_union_by_name_is_computed_in_full() {
+        let by_position =
+            declared("SELECT id, amount FROM east UNION ALL SELECT id, amount FROM west");
+        assert!(!by_position.full_only());
+        for by_name in [
+            "SELECT id, amount FROM east UNION ALL CORRESPONDING SELECT amount, id FROM west",
+            "SELECT region, count(*) AS n FROM (SELECT region, amount FROM east UNION ALL CORRESPONDING SELECT amount, region FROM west) u GROUP BY region",
+        ] {
+            let input = declared(by_name);
+            assert!(input.full_only(), "{by_name}");
+            let control = crate::optimizer::test_optimizer_control();
+            assert!(matches!(
+                input.refresh_property(control).unwrap().identity,
+                crate::planning::mv::TargetIdentity::FullOnly
+            ));
+            assert!(input.refresh_contract(control).is_err());
+        }
+        // The two sides stay aligned by name in the recorded lineage.
+        let facts = declared(
+            "SELECT id, amount FROM east UNION ALL CORRESPONDING SELECT amount, id FROM west",
+        )
+        .create_persistence_facts()
+        .unwrap();
+        assert!(facts.union_branches().is_empty());
+        assert_eq!(refs(&facts.outputs()[0]), [(0, 0, "id"), (1, 0, "id")]);
+        assert_eq!(
+            refs(&facts.outputs()[1]),
+            [(0, 2, "amount"), (1, 2, "amount")]
+        );
+    }
+
+    #[test]
     fn mv_recursive_declaration_registers_anchor_and_step_once() {
         let sql = "WITH RECURSIVE reach(x) AS (SELECT id FROM seed UNION ALL
                    SELECT e.id FROM reach r JOIN edges e ON r.x = e.amount) SELECT x FROM reach";

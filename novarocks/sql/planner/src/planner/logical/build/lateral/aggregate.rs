@@ -396,6 +396,7 @@ pub(super) fn has_one_row(plan: &LogicalPlanNode) -> bool {
             limit::keeps_first_row(limit) && has_one_row(&plan.children[0])
         }
         LogicalPlanKind::Project(_) => has_one_row(&plan.children[0]),
+        LogicalPlanKind::CTEAnchor(_) => has_one_row(&plan.children[1]),
         _ => false,
     }
 }

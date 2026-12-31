@@ -265,9 +265,10 @@ pub use statistics::{
     StatisticsBindingCpuSource, StatisticsCollection, StatisticsCollectionSession,
     StatisticsCollectionStart, StatisticsCollectionStartRequest, StatisticsCpuInput,
     StatisticsCpuPort, StatisticsEvidenceCpuSource, StatisticsPublicationClose,
-    StatisticsPublicationReady, StatisticsReadCpuSource, StatisticsReadRequest, StatisticsReader,
-    StatisticsRequiredAggregation, StatisticsSchemaCpuSource, StatisticsSessionFuture,
-    StatisticsSummaryReadOriginal, StatisticsSummaryReadResult,
+    StatisticsPublicationReady, StatisticsReadCpuSource, StatisticsReadRequest,
+    StatisticsReadVersion, StatisticsReader, StatisticsRequiredAggregation,
+    StatisticsSchemaCpuSource, StatisticsSessionFuture, StatisticsSummaryReadOriginal,
+    StatisticsSummaryReadResult,
 };
 pub use view_metadata::{
     ConnectorListViewsRequest, ConnectorListingMode, ConnectorMvInventoryTablePageRequest,
