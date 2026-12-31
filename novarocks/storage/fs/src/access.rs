@@ -296,6 +296,20 @@ impl FsAccessHandle {
         self.page_reference
     }
 
+    /// Apply S3 bucket-region discovery only to this catalog's read view.
+    /// An explicit endpoint is never replaced by an AWS endpoint.
+    pub fn with_s3_cross_region_reads(mut self, fixed_endpoint: bool) -> Self {
+        let base = self.operator.base_context();
+        let transport = HttpTransporter::new(object_store_signing::CrossRegionReads {
+            inner: base.http_transport().clone(),
+            fixed_endpoint,
+        });
+        self.operator = self
+            .operator
+            .with_context(base.with_http_transport(transport));
+        self
+    }
+
     /// Derive only a request view. The pooled operator, signer, client and
     /// authority identities remain the originals; no client/cache is minted.
     pub fn with_request_context(
@@ -2311,7 +2325,7 @@ enum ObjectStoreCredentialProviderIdentity {
     /// Startup-composed material named by an exact static reference.
     Static(StaticCredentialReference),
     /// Static material owned by this role's installed catalog generation.
-    DeploymentStatic(CatalogHandle),
+    DeploymentStatic(CatalogHandle, ProviderInstance<()>),
     Aws(CatalogHandle, ProviderInstance),
     Anonymous(CatalogHandle),
     /// Identity derived from the authority that will sign the request.
@@ -2325,22 +2339,42 @@ pub trait AwsSigningProvider: Send + Sync {
 
 /// Keep the instance alive for the lifetime of a pool entry. A new installation
 /// can use different local credentials with an unchanged public catalog version.
-#[derive(Clone)]
-struct ProviderInstance(Arc<dyn AwsSigningProvider>);
-impl PartialEq for ProviderInstance {
+struct ProviderInstance<T: ?Sized = dyn AwsSigningProvider>(Arc<T>);
+impl<T: ?Sized> Clone for ProviderInstance<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+impl<T: ?Sized> PartialEq for ProviderInstance<T> {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
 }
-impl Eq for ProviderInstance {}
-impl std::hash::Hash for ProviderInstance {
+impl<T: ?Sized> Eq for ProviderInstance<T> {}
+impl<T: ?Sized> std::hash::Hash for ProviderInstance<T> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         std::ptr::hash(Arc::as_ptr(&self.0).cast::<()>(), state);
     }
 }
-impl Debug for ProviderInstance {
+impl<T: ?Sized> Debug for ProviderInstance<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        f.write_str("AwsSigningProvider")
+        f.write_str("StorageProviderInstance")
+    }
+}
+
+/// Distinguish two installations with the same public catalog version,
+/// even if their role-local static keys differ. Only the token enters pool keys.
+#[derive(Clone)]
+pub struct StaticObjectStoreIdentity {
+    material: ObjectStoreSecretMaterial,
+    instance: ProviderInstance<()>,
+}
+impl StaticObjectStoreIdentity {
+    pub fn new(material: ObjectStoreSecretMaterial) -> Self {
+        Self {
+            material,
+            instance: ProviderInstance(Arc::new(())),
+        }
     }
 }
 
@@ -2359,6 +2393,7 @@ enum ObjectStoreCredentialSource {
     },
     DeploymentStatic {
         catalog: CatalogHandle,
+        instance: ProviderInstance<()>,
         material: ObjectStoreSecretMaterial,
     },
     Aws(CatalogHandle, ProviderInstance),
@@ -2372,9 +2407,12 @@ impl ObjectStoreCredentialSource {
             Self::Static { reference, .. } => {
                 ObjectStoreCredentialProviderIdentity::Static(reference.clone())
             }
-            Self::DeploymentStatic { catalog, .. } => {
-                ObjectStoreCredentialProviderIdentity::DeploymentStatic(catalog.clone())
-            }
+            Self::DeploymentStatic {
+                catalog, instance, ..
+            } => ObjectStoreCredentialProviderIdentity::DeploymentStatic(
+                catalog.clone(),
+                instance.clone(),
+            ),
             Self::Aws(catalog, provider) => {
                 ObjectStoreCredentialProviderIdentity::Aws(catalog.clone(), provider.clone())
             }
@@ -2492,12 +2530,16 @@ impl<'a> ObjectStoreAccessContext<'a> {
     pub fn for_deployment_static(
         endpoint_config: ObjectStoreEndpointConfig,
         catalog: CatalogHandle,
-        material: ObjectStoreSecretMaterial,
+        identity: StaticObjectStoreIdentity,
         provider_pool: &'a ObjectStoreProviderPool,
     ) -> Self {
         Self {
             endpoint_config,
-            credentials: ObjectStoreCredentialSource::DeploymentStatic { catalog, material },
+            credentials: ObjectStoreCredentialSource::DeploymentStatic {
+                catalog,
+                material: identity.material,
+                instance: identity.instance,
+            },
             provider_pool,
         }
     }
@@ -3035,6 +3077,7 @@ fn build_object_store_operator(
 /// touching the network while it remains valid.
 /// A remote acquisition happens only when the authority itself decides one is
 /// due, and it runs on the authority's own executor, never on this thread.
+#[derive(Clone)]
 struct AuthoritySigningSource {
     authority: Arc<StorageAuthority>,
     denial: Arc<CredentialDenialLatch>,
@@ -3784,6 +3827,26 @@ fn split_uri_scheme(value: &str) -> Option<(&str, &str)> {
         return None;
     }
     Some((scheme, &value[colon + 1..]))
+}
+
+/// The same partition-specific regional endpoint for the original installation
+/// and for a bucket-region response. Never follow a response-provided host.
+pub fn regional_s3_endpoint(region: &str) -> FileResult<String> {
+    if region.is_empty()
+        || !region
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
+        return Err(FileError::invalid(
+            "S3 region requires an explicit endpoint",
+        ));
+    }
+    let suffix = if region.starts_with("cn-") {
+        "amazonaws.com.cn"
+    } else {
+        "amazonaws.com"
+    };
+    Ok(format!("https://s3.{region}.{suffix}"))
 }
 
 fn parse_authority_and_path(

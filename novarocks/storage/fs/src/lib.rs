@@ -70,8 +70,9 @@ pub use access::{
     FsScheme, ObjectStoreAccessContext, ObjectStoreConfig, ObjectStoreEndpointConfig,
     ObjectStoreProtocol, ObjectStoreProviderPool, ObjectStoreProviderPoolMetrics,
     ObjectStoreProviderPoolOptions, ObjectStoreSecretMaterial, ResolvedFsPath,
-    is_object_store_location_parse_only, map_object_store_io_error, map_object_store_listing_error,
-    normalize_s3_endpoint, parse_object_store_path_parse_only,
+    StaticObjectStoreIdentity, is_object_store_location_parse_only, map_object_store_io_error,
+    map_object_store_listing_error, normalize_s3_endpoint, parse_object_store_path_parse_only,
+    regional_s3_endpoint,
 };
 pub use aliyun_ecs_credentials::{AliyunEcsRamRoleConfig, AliyunEcsStorageScope};
 

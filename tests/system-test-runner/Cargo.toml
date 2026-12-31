@@ -26,6 +26,7 @@ publish = false
 workspace = true
 
 [dependencies]
+novarocks-storage-deployment.workspace = true
 mysql_async.workspace = true
 novarocks-connector-types.workspace = true
 novarocks-cluster-types.workspace = true

@@ -37,11 +37,12 @@ use novarocks_connector_types::{
 use novarocks_execution_types::membership::CatalogManifest;
 use novarocks_iceberg::catalog_config::declarations::{FS_CACHE_ENABLED, METADATA_CACHE_ENABLED};
 use novarocks_iceberg::catalog_config::{
-    IcebergCachePolicy, IcebergCatalogConfiguration, IcebergCatalogKind, IcebergS3Deployment,
+    IcebergCachePolicy, IcebergCatalogConfiguration, IcebergCatalogKind,
     PreparedIcebergRestDeployment,
 };
 use novarocks_paimon::role_binding::{PausedPaimonDeployment, prepare_paused_paimon_deployment};
 use novarocks_scalar_types::CanonicalFactWriter;
+use novarocks_storage_deployment::S3Deployment;
 use sha2::{Digest, Sha256};
 
 use super::catalog_declaration::{
@@ -65,9 +66,7 @@ impl PreparedCatalogDeployment {
     pub(crate) async fn install_storage(&mut self) -> Result<()> {
         if let Self::Static(catalogs) = self {
             for (name, entry) in catalogs {
-                if let PreparedRoleCatalog::Iceberg(iceberg) = entry
-                    && let Some(storage) = &mut iceberg.storage
-                {
+                if let Some(storage) = entry.storage_mut() {
                     storage.install_storage().await.with_context(|| {
                         format!("prepare S3 storage for catalog {}", name.as_str())
                     })?;
@@ -131,6 +130,13 @@ pub enum PreparedRoleCatalog {
 }
 
 impl PreparedRoleCatalog {
+    fn storage_mut(&mut self) -> Option<&mut S3Deployment> {
+        match self {
+            Self::Iceberg(iceberg) => iceberg.storage.as_mut(),
+            Self::MySql { .. } | Self::PausedPaimon { .. } => None,
+        }
+    }
+
     pub fn handle(&self) -> &CatalogHandle {
         match self {
             Self::Iceberg(entry) => &entry.handle,
@@ -153,7 +159,7 @@ pub struct PreparedRoleIcebergCatalog {
     pub access_control: Option<novarocks_access_control_rules::ConnectorPolicy>,
     pub handle: CatalogHandle,
     pub catalog: RoleIcebergCatalog,
-    pub storage: Option<IcebergS3Deployment>,
+    pub storage: Option<S3Deployment>,
     pub cache: novarocks_iceberg::catalog_config::IcebergCacheConfig,
     pub parquet_use_column_index: bool,
 }

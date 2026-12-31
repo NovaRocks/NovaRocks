@@ -60,6 +60,7 @@ impl SelectedObjectStoreRequest {
     }
 }
 
+#[derive(Clone)]
 enum SigningMaterial {
     Static(ObjectStoreSecretMaterial),
     Authority(AuthoritySigningSource),
@@ -254,6 +255,7 @@ impl ObjectStoreRequestSigner {
         if !matches!(
             id.capability(),
             crate::storage_authority::AuthorityCapabilityPath::NodeLocalProvider { .. }
+                | crate::storage_authority::AuthorityCapabilityPath::DeploymentEcs(_)
         ) {
             return Ok(());
         }
@@ -509,13 +511,81 @@ impl<T> ObjectStoreSigningTransport<T> {
         Self { inner, signer }
     }
 }
+/// Region discovery belongs to one read operation. Derived operators share
+/// only the original pool and signing source.
+pub(super) struct CrossRegionReads {
+    pub(super) inner: opendal::HttpTransporter,
+    pub(super) fixed_endpoint: bool,
+}
+
+#[derive(Clone, Copy)]
+struct DiscoverBucketRegion {
+    fixed_endpoint: bool,
+}
+
+impl HttpTransport for CrossRegionReads {
+    async fn fetch(&self, mut request: Request<Buffer>) -> opendal::Result<Response<HttpBody>> {
+        if matches!(*request.method(), Method::GET | Method::HEAD) {
+            request.extensions_mut().insert(DiscoverBucketRegion {
+                fixed_endpoint: self.fixed_endpoint,
+            });
+        }
+        self.inner.fetch(request).await
+    }
+}
+
+impl ObjectStoreRequestSigner {
+    fn for_bucket_region(
+        &self,
+        region: &str,
+        fixed_endpoint: bool,
+        uri: &mut Uri,
+    ) -> opendal::Result<Self> {
+        let base =
+            super::regional_s3_endpoint(region).map_err(|_| invalid("invalid S3 bucket region"))?;
+        let endpoint = if fixed_endpoint {
+            self.aws_endpoint.clone()
+        } else {
+            let endpoint =
+                Url::parse(&base).map_err(|_| invalid("invalid regional S3 endpoint"))?;
+            let host = endpoint
+                .host_str()
+                .ok_or_else(|| invalid("missing regional S3 host"))?;
+            let authority = if self.use_path_style {
+                host.to_string()
+            } else {
+                format!("{}.{host}", self.bucket)
+            };
+            let mut parts = uri.clone().into_parts();
+            parts.authority = Some(
+                authority
+                    .parse()
+                    .map_err(|_| invalid("invalid regional S3 authority"))?,
+            );
+            *uri = Uri::from_parts(parts).map_err(|_| invalid("invalid regional S3 URI"))?;
+            Some(endpoint)
+        };
+        Ok(Self {
+            bucket: self.bucket.clone(),
+            use_path_style: self.use_path_style,
+            protocol: ProtocolSigner::S3(reqsign::AwsV4Signer::new("s3", region)),
+            aws_endpoint: endpoint,
+            denial: self.denial.clone(),
+            material: self.material.clone(),
+        })
+    }
+}
+
 impl<T: HttpTransport> HttpTransport for ObjectStoreSigningTransport<T> {
     async fn fetch(&self, mut request: Request<Buffer>) -> opendal::Result<Response<HttpBody>> {
         // Redirects cannot acquire a different object, version or subresource
         // using the original handle's permission.
         let frozen_target = request.uri().path_and_query().cloned();
+        let discovery = request.extensions().get::<DiscoverBucketRegion>().copied();
+        let mut regional = None;
         for redirects in 0..=MAX_REDIRECTS {
-            let selected = self.signer.selected_request(request.uri())?;
+            let signer = regional.as_ref().unwrap_or(self.signer.as_ref());
+            let selected = signer.selected_request(request.uri())?;
             let original = request
                 .extensions()
                 .get::<novarocks_connector_api::connector::ConnectorRequestContext>()
@@ -542,7 +612,7 @@ impl<T: HttpTransport> HttpTransport for ObjectStoreSigningTransport<T> {
                     .extensions_mut()
                     .insert(context.clone().with_io_phase(permit.retain()));
             }
-            self.signer.sign_header(&mut request).await?;
+            signer.sign_header(&mut request).await?;
             // Buffer clone shares the original payload; no detached byte copy.
             let mut replay = Request::new(request.body().clone());
             *replay.method_mut() = request.method().clone();
@@ -572,6 +642,31 @@ impl<T: HttpTransport> HttpTransport for ObjectStoreSigningTransport<T> {
                 );
             }
             let response = retain_response_phase(response, permit);
+            // A wrong-region response can select a different signing region
+            // once. Re-enter admission for the derived service, preserving the
+            // original bucket, key, query and credential source.
+            if let Some(policy) = discovery
+                && regional.is_none()
+                && matches!(signer.protocol, ProtocolSigner::S3(_))
+                && matches!(
+                    response.status(),
+                    StatusCode::MOVED_PERMANENTLY
+                        | StatusCode::TEMPORARY_REDIRECT
+                        | StatusCode::BAD_REQUEST
+                )
+                && let Some(value) = response.headers().get("x-amz-bucket-region")
+            {
+                let region = value
+                    .to_str()
+                    .map_err(|_| invalid("invalid S3 bucket region"))?;
+                regional = Some(signer.for_bucket_region(
+                    region,
+                    policy.fixed_endpoint,
+                    replay.uri_mut(),
+                )?);
+                request = replay;
+                continue;
+            }
             if !matches!(
                 response.status(),
                 StatusCode::MOVED_PERMANENTLY
