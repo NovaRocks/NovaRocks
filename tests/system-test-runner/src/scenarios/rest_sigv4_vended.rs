@@ -79,6 +79,13 @@ fn document(
     response
 }
 
+fn table_authorization(name: &str) -> Authorization {
+    match name {
+        "orders" | "denied" | "swapped" | "incomplete" => Authorization::User,
+        _ => Authorization::None,
+    }
+}
+
 impl Catalog {
     fn respond(&mut self, req: &Request) -> Result<Reply> {
         ensure!(req.delegated);
@@ -151,14 +158,7 @@ impl Catalog {
             let name = body["name"].as_str().context("missing name")?;
             let staged = body["stage-create"] == true;
             ensure!(staged == matches!(name, "staged" | "missing" | "empty" | "occupied"));
-            ensure!(
-                req.authorization
-                    == if matches!(name, "orders" | "denied" | "swapped" | "incomplete") {
-                        Authorization::User
-                    } else {
-                        Authorization::None
-                    }
-            );
+            ensure!(req.authorization == table_authorization(name));
             let root = if staged {
                 body["location"]
                     .as_str()
@@ -190,14 +190,7 @@ impl Catalog {
             return Ok(Reply::json(200, answer).applied());
         }
         let name = req.table().context("missing table name")?;
-        ensure!(
-            req.authorization
-                == if matches!(name, "orders" | "denied" | "swapped" | "incomplete") {
-                    Authorization::User
-                } else {
-                    Authorization::None
-                }
-        );
+        ensure!(req.authorization == table_authorization(&name));
         match req.method.as_str() {
             "GET" | "HEAD" => {
                 ensure!(!self.staged.contains_key(&name));
