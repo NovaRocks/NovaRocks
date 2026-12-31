@@ -61,10 +61,8 @@ pub const REST_LIST_CACHE: &str =
     "iceberg.rest-catalog.case-insensitive-name-matching.namespace-cache.enabled";
 pub const REST_LIST_MAX: &str =
     "iceberg.rest-catalog.case-insensitive-name-matching.namespace-cache.max-size";
-pub const REST_ASSIGNED: &str = "iceberg.rest-catalog.server-assigned-table-location-enabled";
 pub const REST_CONNECT: &str = "iceberg.rest-catalog.connection-timeout";
 pub const REST_SOCKET: &str = "iceberg.rest-catalog.socket-timeout";
-pub const REST_RETRIES: &str = "iceberg.rest-catalog.max-retries";
 pub(super) const DEFAULT_SESSION_TIMEOUT: &str = "1h";
 pub const REST_VENDING: &str = "iceberg.rest-catalog.vended-credentials-enabled";
 pub const REST_HTTP_HEADERS: &str = "iceberg.rest-catalog.http-headers";
@@ -90,7 +88,7 @@ pub enum CatalogPropertySource {
 pub struct Profile {
     pub kind: IcebergCatalogKind,
     pub s3_enabled: bool,
-    pub oauth2: bool,
+    pub security: RestSecurity,
     pub vended: bool,
 }
 
@@ -118,6 +116,7 @@ enum Binding {
     Core,
     S3,
     OAuth2,
+    SigV4,
 }
 
 #[derive(Clone, Copy)]
@@ -153,6 +152,7 @@ enum DigestDefault {
     S3,
     Rest,
     RestOAuth2,
+    RestSigV4,
     Glue,
 }
 
@@ -257,7 +257,8 @@ impl Rule {
             && match self.binding {
                 Binding::Core => true,
                 Binding::S3 => profile.s3_enabled,
-                Binding::OAuth2 => profile.oauth2,
+                Binding::OAuth2 => profile.security == RestSecurity::OAuth2,
+                Binding::SigV4 => profile.security == RestSecurity::SigV4,
             };
         if !available {
             return RoleUse::Inactive {
@@ -319,7 +320,19 @@ pub fn access_control<'a>(
 }
 
 pub(super) const S3_AUTH_TYPES: &[&str] = &["DEFAULT", "IAM_ROLE", "WEB_IDENTITY", "ANONYMOUS"];
-const REST_SECURITY_VALUES: &[&str] = &["NONE", "OAUTH2"];
+const REST_SECURITY_VALUES: &[&str] = &["NONE", "OAUTH2", "SIGV4"];
+pub const REST_SIGNING_NAME: &str = "iceberg.rest-catalog.signing-name";
+pub const REST_MAX_RETRIES: &str = "iceberg.rest-catalog.max-retries";
+pub const REST_SERVER_LOCATION: &str =
+    "iceberg.rest-catalog.server-assigned-table-location-enabled";
+pub const DEFAULT_SIGNING_NAME: &str = "execute-api";
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RestSecurity {
+    #[default]
+    None,
+    OAuth2,
+    SigV4,
+}
 const REST_SESSION_VALUES: &[&str] = &["NONE", "USER"];
 const HMS_AUTHENTICATION_VALUES: &[&str] = &["NONE"];
 const STORAGE_PROTOCOL_VALUES: &[&str] = &["s3", "oss"];
@@ -400,6 +413,17 @@ const RULES: &[Rule] = rules! {
         "Select the role-local REST authentication scheme"
         => check(Check::RestSecurity, Canonicalization::RestSecurity)
         => digest(DigestDefault::Rest);
+    REST_SIGNING_NAME, REST, Supported(Text), Trino(DEFAULT_SIGNING_NAME), RestIdentity,
+        "AWS signing service for the REST catalog"
+        => binding(Binding::SigV4)
+        => digest(DigestDefault::RestSigV4);
+    REST_MAX_RETRIES, REST, Supported(Text), Trino("5"), RestIdentity,
+        "Maximum REST retries after the first attempt"
+        => digest(DigestDefault::Rest);
+    REST_SERVER_LOCATION, REST, Supported(Boolean), Trino("false"), Role(Fe),
+        "Let the REST server assign unspecified table locations"
+        => check(Check::Boolean, Canonicalization::Boolean)
+        => digest(DigestDefault::Rest);
     REST_SESSION, REST, Supported(Enum(REST_SESSION_VALUES)), Trino("NONE"), Role(Both),
         "Select shared or per-user REST catalog sessions"
         => check(Check::RestSession, Canonicalization::RestSession)
@@ -419,15 +443,10 @@ const RULES: &[Rule] = rules! {
         => check(Check::Boolean, Canonicalization::Boolean);
     REST_LIST_MAX, REST, Supported(Text), Trino("10000"), Role(Fe),
         "Maximum combined weight of cached listings";
-    REST_ASSIGNED, REST, Supported(Boolean), Trino("false"), Role(Fe),
-        "Ask the server for the location of new tables without an explicit location"
-        => check(Check::Boolean, Canonicalization::Boolean);
     REST_CONNECT, REST, Supported(Duration), Unavailable, Role(Both),
         "Maximum time to establish a REST connection";
     REST_SOCKET, REST, Supported(Duration), Unavailable, Role(Both),
         "Maximum wait between REST response reads";
-    REST_RETRIES, REST, Supported(Text), Trino("5"), Role(Both),
-        "Number of eligible retries after the initial REST request";
     REST_SESSION_TIMEOUT, REST, Supported(Duration), Trino(DEFAULT_SESSION_TIMEOUT), Role(Both),
         "Duration to keep an idle REST authentication session in cache"
         => digest(DigestDefault::Rest);
@@ -707,7 +726,7 @@ impl fmt::Display for Rejection {
             Self::InvalidBoolean => "requires true or false",
             Self::UnsupportedCapability => "enables an unsupported capability",
             Self::UnsupportedIcebergSecurity => "requires ALLOW_ALL, READ_ONLY or FILE",
-            Self::UnsupportedRestSecurity => "supports NONE or OAUTH2",
+            Self::UnsupportedRestSecurity => "supports NONE, OAUTH2 or SIGV4",
             Self::UnsupportedRestSession => "supports NONE or USER",
             Self::VendingRequiresS3 => "requires fs.s3.enabled=true",
         })
@@ -745,10 +764,13 @@ fn storage_protocol(value: &str) -> Result<&str, Rejection> {
     }
 }
 
-pub fn rest_oauth2(value: &str) -> Result<bool, Rejection> {
-    parse_enum(value, REST_SECURITY_VALUES)
-        .map(|authentication| authentication == "OAUTH2")
-        .map_err(|_| Rejection::UnsupportedRestSecurity)
+pub fn rest_security(value: &str) -> Result<RestSecurity, Rejection> {
+    match parse_enum(value, REST_SECURITY_VALUES) {
+        Ok("NONE") => Ok(RestSecurity::None),
+        Ok("OAUTH2") => Ok(RestSecurity::OAuth2),
+        Ok("SIGV4") => Ok(RestSecurity::SigV4),
+        _ => Err(Rejection::UnsupportedRestSecurity),
+    }
 }
 
 pub(super) fn rest_session(value: &str) -> Result<IcebergRestSession, Rejection> {
@@ -786,7 +808,7 @@ pub fn validate(key: &str, value: &str, profile: Profile) -> Result<(), Rejectio
         Check::Security => parse_enum(value, SECURITY_VALUES)
             .map(|_| ())
             .map_err(|_| Rejection::UnsupportedIcebergSecurity),
-        Check::RestSecurity => rest_oauth2(value).map(|_| ()),
+        Check::RestSecurity => rest_security(value).map(|_| ()),
         Check::RestSession => rest_session(value).map(|_| ()),
         Check::Vending if boolean(value)? && !profile.s3_enabled => {
             Err(Rejection::VendingRequiresS3)
@@ -828,7 +850,7 @@ pub fn normalize_definition_literal<'a>(key: &str, value: &'a str) -> Result<&'a
 pub fn digest_defaults(
     kind: Option<IcebergCatalogKind>,
     s3_enabled: bool,
-    oauth2: bool,
+    security: RestSecurity,
 ) -> impl Iterator<Item = (&'static str, &'static str)> {
     let rest = kind == Some(IcebergCatalogKind::Rest);
     RULES.iter().filter_map(move |row| {
@@ -838,7 +860,8 @@ pub fn digest_defaults(
             DigestDefault::S3 => s3_enabled,
             DigestDefault::Rest => rest,
             DigestDefault::Glue => kind == Some(IcebergCatalogKind::Glue),
-            DigestDefault::RestOAuth2 => rest && oauth2,
+            DigestDefault::RestOAuth2 => rest && security == RestSecurity::OAuth2,
+            DigestDefault::RestSigV4 => rest && security == RestSecurity::SigV4,
         };
         match (include, row.declaration.default) {
             (true, Trino(value) | Fixed(value)) => Some((row.declaration.key, value)),

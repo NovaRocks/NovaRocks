@@ -23,6 +23,22 @@ under the License.
 
 使用 `ALTER TABLE lake.demo_shop.sales EXECUTE 过程名(参数名 => 值)`。本页列出可写 REST 表上的入口。Native Glue 基表也支持 `optimize`、`optimize_manifests`、`expire_snapshots` 和 `remove_orphan_files`。后两项各自的请求默认值为 7 天。调整会话中的保留下限只改变检查条件。先确认用户有相应读取、写入和删除权限，目标不属于受保护的物化视图存储。先记录 SHOW CREATE TABLE、当前快照和 `$refs`。没有通用的撤销命令。网络中断后要先[判定提交状态](lake-publication.md)，再决定是否重试。
 
+## 注销 REST 基表
+
+停写并保存当前表身份和元数据位置后，可要求 REST 服务只移除目录条目。
+
+```sql
+CALL orders_rest.system.unregister_table('sales', 'events');
+```
+
+请求不带 `purgeRequested=true`，客户端不删除文件。服务不允许注销时语句失败。此过程独立于 `iceberg.register-table-procedure.enabled`。需要回收文件时参见 [REST 建表与删除](lifecycle.md#rest-建表与删除)。
+
+## S3 Tables 的限制
+
+以服务返回的最终表位置为准。例如 `s3://orders--table-s3` 是表桶根，普通桶中的同名子目录不触发这些限制。本机文件凭据和目录委派适用相同规则。
+
+写入表桶跳过扩展统计文件，`ANALYZE` 不受支持。需要客户端删除对象的 `expire_snapshots` 和 `remove_orphan_files` 在修改表之前就会被拒绝。请通过服务核实保留策略。REST 的 `DROP TABLE` 仍向目录请求 purge，拒绝时向调用者报错。
+
 ## 恢复与扩展统计
 
 以下两个表过程适用于可写的 Iceberg REST 普通表，不接受 WHERE。物化视图及其存储表、原生 Glue 和 HMS 不提供这两个过程。

@@ -115,6 +115,14 @@
       },
       "value": "7d"
     },
+    "iceberg.rest-catalog.max-retries": {
+      "binding": {
+        "anchor": "private int maxRetries = 5",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/catalog/rest/IcebergRestCatalogConfig.java",
+        "project": "trino"
+      },
+      "value": "5"
+    },
     "iceberg.rest-catalog.security": {
       "binding": {
         "anchor": "private Security security = Security.NONE",
@@ -123,6 +131,14 @@
       },
       "value": "NONE"
     },
+    "iceberg.rest-catalog.server-assigned-table-location-enabled": {
+      "binding": {
+        "anchor": "private boolean serverAssignedTableLocationEnabled",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/catalog/rest/IcebergRestCatalogConfig.java",
+        "project": "trino"
+      },
+      "value": "false"
+    },
     "iceberg.rest-catalog.session": {
       "binding": {
         "anchor": "private SessionType sessionType = SessionType.NONE",
@@ -130,6 +146,14 @@
         "project": "trino"
       },
       "value": "NONE"
+    },
+    "iceberg.rest-catalog.signing-name": {
+      "binding": {
+        "anchor": "private String signingName = AwsProperties.REST_SIGNING_NAME_DEFAULT",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/catalog/rest/IcebergRestCatalogSigV4Config.java",
+        "project": "trino"
+      },
+      "value": "execute-api"
     },
     "iceberg.rest-catalog.vended-credentials-enabled": {
       "binding": {
@@ -1493,6 +1517,23 @@
     },
     {
       "binding": {
+        "anchor": "bindConfig(IcebergRestCatalogSigV4Config.class",
+        "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/catalog/rest/SigV4SecurityModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.plugin.iceberg.catalog.rest.IcebergRestCatalogSigV4Config",
+      "domain": "catalog",
+      "other_bindings": [
+        {
+          "anchor": "case SIGV4 -> new SigV4SecurityModule()",
+          "path": "plugin/trino-iceberg/src/main/java/io/trino/plugin/iceberg/catalog/rest/IcebergRestCatalogModule.java",
+          "project": "trino"
+        }
+      ],
+      "scope": "catalog-rest-sigv4"
+    },
+    {
+      "binding": {
         "anchor": "bindConfig(JwtAuthenticatorConfig.class)",
         "path": "core/trino-main/src/main/java/io/trino/server/security/jwt/JwtAuthenticatorSupportModule.java",
         "project": "trino"
@@ -1663,6 +1704,13 @@
       "selectors": {
         "iceberg.catalog.type": "rest",
         "iceberg.rest-catalog.security": "OAUTH2"
+      }
+    },
+    "catalog-rest-sigv4": {
+      "domain": "catalog",
+      "selectors": {
+        "iceberg.catalog.type": "rest",
+        "iceberg.rest-catalog.security": "SIGV4"
       }
     },
     "catalog-s3": {

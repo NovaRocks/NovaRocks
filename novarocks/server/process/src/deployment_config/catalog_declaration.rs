@@ -332,11 +332,11 @@ fn freeze_version(
         definition.get(S3_ENABLED),
         Some(IcebergCatalogDefinitionValue::PublicLiteral("true"))
     );
-    let oauth2 = matches!(
-        definition.get(REST_SECURITY),
-        Some(IcebergCatalogDefinitionValue::PublicLiteral("OAUTH2"))
-    );
-    for (key, value) in iceberg::digest_defaults(kind, s3_enabled, oauth2) {
+    let security = match definition.get(REST_SECURITY) {
+        Some(IcebergCatalogDefinitionValue::PublicLiteral(value)) => iceberg::rest_security(value)?,
+        _ => iceberg::RestSecurity::None,
+    };
+    for (key, value) in iceberg::digest_defaults(kind, s3_enabled, security) {
         definition
             .entry(key)
             .or_insert(IcebergCatalogDefinitionValue::PublicLiteral(value));
@@ -732,6 +732,43 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn signed_rest_profiles_resolve_signing_only_on_the_catalog_client() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeclarationRegistry::trino_484().unwrap();
+        let base = concat!(
+            "connector.name=iceberg\n",
+            "iceberg.catalog.type=rest\n",
+            "iceberg.rest-catalog.security=SIGV4\n",
+            "iceberg.rest-catalog.uri=https://glue.us-east-1.amazonaws.com/iceberg\n",
+            "fs.s3.enabled=true\n",
+            "s3.region=us-east-1\n",
+        );
+        let defaults = prepare(root.path(), "a", base, None).unwrap();
+        let explicit = prepare(root.path(), "b", &format!(
+            "{base}iceberg.rest-catalog.max-retries=5\niceberg.rest-catalog.signing-name=execute-api\niceberg.rest-catalog.server-assigned-table-location-enabled=false\n"
+        ), None).unwrap();
+        assert_eq!(explicit.handle(), defaults.handle());
+        let glue = prepare(root.path(), "c", &format!(
+            "{base}iceberg.rest-catalog.signing-name=glue\niceberg.rest-catalog.max-retries=1\niceberg.rest-catalog.server-assigned-table-location-enabled=true\n"
+        ), None).unwrap();
+        assert_ne!(glue.handle(), defaults.handle());
+        for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
+            let local = glue
+                .resolve_role_inputs(registry, role, None, |_| None)
+                .unwrap();
+            assert_eq!(local.handle(), glue.handle());
+            assert!(!local.uses_oauth2());
+            assert_eq!(
+                local
+                    .for_connector("iceberg.rest-catalog.signing-name")
+                    .is_some(),
+                role == ClusterRole::Coordinator
+            );
+            assert!(local.prepare_rest().unwrap().is_some());
+        }
     }
 
     #[test]

@@ -25,11 +25,15 @@ CREATE TABLE ${case_db}.rf_topn_source (
 ) WITH (format_version = 3);
 
 -- Repeat a group to exercise partial aggregation with the full state width.
+-- Every driver bounds the TopN from its own complete groups, so the later keys
+-- give each driver more groups than the limit.
 INSERT INTO ${case_db}.rf_topn_source VALUES
     ROW(5, 10), ROW(5, 20), ROW(20, 1), ROW(20, 2),
     ROW(40, 3), ROW(60, 4), ROW(80, 5), ROW(100, 6)
 UNION ALL
-SELECT 5, 0 FROM TABLE(sequence(1, 10000)) AS copies(i);
+SELECT 5, 0 FROM TABLE(sequence(1, 10000)) AS copies(i)
+UNION ALL
+SELECT CAST(1000 + i AS INTEGER), 0 FROM TABLE(sequence(1, 2000)) AS later_groups(i);
 
 SET SESSION enable_dynamic_filtering = false;
 SELECT k, SUM(v) AS total
@@ -67,11 +71,20 @@ SET SESSION novarocks_disable_optimizer_rules = 'PushDownTopNToPreAgg';
 -- @expect_runtime_filter_detail=delivered-consumer
 -- @expect_runtime_filter_total_at_least=channel_completed_count,1
 -- @expect_runtime_filter_total_at_least=producer_accepted_count,1
-SELECT k, SUM(v) AS total
-FROM ${case_db}.rf_topn_source
-GROUP BY k
-ORDER BY k ASC NULLS LAST
-LIMIT 2;
+-- @non_trino=sleep keeps the query running until every driver has closed the filter.
+WITH top_groups AS (
+    SELECT k, SUM(v) AS total
+    FROM ${case_db}.rf_topn_source
+    GROUP BY k
+    ORDER BY k ASC NULLS LAST
+    LIMIT 2
+)
+SELECT k, total FROM top_groups
+UNION ALL
+SELECT delay AS k, CAST(0 AS BIGINT) AS total
+FROM (VALUES ROW(1)) AS held(delay)
+WHERE sleep(delay)
+ORDER BY k;
 
 -- @skip_result_check=true
 -- @normalize_explain_timing=true

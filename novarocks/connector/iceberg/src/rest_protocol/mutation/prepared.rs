@@ -310,7 +310,9 @@ impl PreparedRestMutation {
                 self.expectation.endpoint().success_statuses(),
                 &request_context,
                 &self.actor_context,
-                crate::rest_protocol::http::RetryAuth::Catalog(self.operation.as_deref()),
+                crate::rest_protocol::http::RetryAuthorization::Operation(
+                    self.operation.as_deref(),
+                ),
                 self.binding.lifetime,
             )
             .await?;

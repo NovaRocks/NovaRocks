@@ -579,3 +579,11 @@ both be inspected; a successful SQL prefix cannot discharge unfinished cleanup.
 | 新目录续写 | 确认所有权后由 NovaRocks 追加 `(5,'e')` | Spark 和 Trino 读取五行，并按原快照读回原始两行 |
 
 每轮保存脱敏的目录请求、对象读写清单与查询结果。只有已归属的测试文件且不再被任一目录引用时才回收。真实 AWS 的 IAM、跨账号、配额和故障条件仍需单独验收。
+
+### `connector/rest-sigv4`
+
+默认的 1 FE 和 3 BE 场景使用进程内独立验签服务和隔离对象存储。它检查发现、分页、用户与表授权、限流重试、暂存与立即创建、失答重放、服务端 purge 与注销。`signed-requests.json` 仅保存请求观察。AWS Emulator 的 REST 发现结果单独记录，不能代替真实 AWS 验收。
+
+### `connector/rest-sigv4-vended`
+
+默认场景以 1 FE 和 3 BE 运行。独立验签服务区分 FE 和 BE，隔离的对象服务检查文件身份。场景从 USER 目录聚合数据写入通过 Glue 集成的表桶，对照普通目录的暂存创建、授权拒绝、统计和删除。核对 `vended-requests.json` 的签名观察和 `vended-effects.json` 的提交与对象操作。该场景不访问真实 AWS。

@@ -37,7 +37,8 @@ CROSS JOIN (VALUES
 
 SET SESSION task_concurrency = 4;
 SET SESSION join_distribution_type = 'PARTITIONED';
-SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
+-- Keep the written build side. This case is about its separate wide payload.
+SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity,ChooseHashJoinBuildSide';
 
 -- @skip_result_check=true
 -- @result_contains=SINK multicast

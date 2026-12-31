@@ -231,7 +231,7 @@
 | `iceberg.rest-catalog.case-insensitive-name-matching.namespace-cache.max-size` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Maximum combined weight of cached listings |
 | `iceberg.rest-catalog.connection-timeout` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Maximum time to establish a REST connection |
 | `iceberg.rest-catalog.http-headers` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Initial REST request headers |
-| `iceberg.rest-catalog.max-retries` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Number of eligible retries after the initial REST request |
+| `iceberg.rest-catalog.max-retries` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Maximum REST retries after the first attempt |
 | `iceberg.rest-catalog.metrics-reporting-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
 | `iceberg.rest-catalog.nested-namespace-enabled` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Enable multi-level Iceberg namespaces |
 | `iceberg.rest-catalog.oauth2.credential` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Role-local REST OAuth2 client credential |
@@ -243,9 +243,10 @@
 | `iceberg.rest-catalog.parent-namespace` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `iceberg.rest-catalog.prefix` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Initial REST catalog prefix |
 | `iceberg.rest-catalog.security` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Select the role-local REST authentication scheme |
-| `iceberg.rest-catalog.server-assigned-table-location-enabled` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Ask the server for the location of new tables without an explicit location |
+| `iceberg.rest-catalog.server-assigned-table-location-enabled` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Let the REST server assign unspecified table locations |
 | `iceberg.rest-catalog.session` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Select shared or per-user REST catalog sessions |
 | `iceberg.rest-catalog.session-timeout` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Duration to keep an idle REST authentication session in cache |
+| `iceberg.rest-catalog.signing-name` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | AWS signing service for the REST catalog |
 | `iceberg.rest-catalog.sigv4-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `iceberg.rest-catalog.snapshot-loading-mode` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
 | `iceberg.rest-catalog.socket-timeout` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Maximum wait between REST response reads |

@@ -103,12 +103,6 @@ FE 最多缓存多少条已解析的名称映射。正整数，默认 `10000`。
 
 FE 缓存的可见列表总权重上限，正整数，默认 `10000`。每份列表按条目数加一计权。超过容量的列表仍可用于本次解析。
 
-### `iceberg.rest-catalog.server-assigned-table-location-enabled`
-
-<!-- doc:config catalog/*.properties -->
-
-FE 创建表且未指定位置时，设为 `true` 可让 REST 服务分配位置。默认 `false`，按 Schema 位置派生。显式位置优先。由服务分配位置时，普通 CTAS 的空表可能先于数据可见。已有表替换保留原址。
-
 ### `iceberg.rest-catalog.connection-timeout`
 
 <!-- doc:config catalog/*.properties -->
@@ -120,12 +114,6 @@ FE 和 BE 建立 REST 连接的等待时长。非负时长，默认未设置。�
 <!-- doc:config catalog/*.properties -->
 
 FE 和 BE 等待 REST 响应相邻两次读取的最长间隔。非负时长，默认未设置。示例为 `30s`。设为 `0ms` 关闭此计时器，语句期限仍生效。
-
-### `iceberg.rest-catalog.max-retries`
-
-<!-- doc:config catalog/*.properties -->
-
-FE 和 BE 在第一次 REST 请求后允许的重试次数，最小为 `1`，默认 `5`。实际次数还取决于服务协商结果、请求类型和剩余期限。写入结果不明且服务无法保证重放安全时停止重发。
 
 ### `iceberg.rest-catalog.session`
 
@@ -299,6 +287,38 @@ Glue 请求的尝试次数上限，计入首次请求。默认 `10`。配置解�
 
 是否在 Glue 中缓存 Iceberg 列信息，默认 `true`。列举元数据时可以使用该投影。读取具体表时仍按元数据文件定位，与 `fs.cache.enabled` 分别配置。
 
+## 表布局与分区过滤
+
+### `iceberg.compression-codec`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 为新写入的数据文件选择压缩编码，默认 `ZSTD`。改变配置不会重写旧文件。
+
+### `iceberg.object-store-layout.enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 为新建表设置对象存储布局的默认值，默认 `false`。已有表继续按表属性决定数据文件位置。
+
+### `iceberg.sorted-writing-enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 默认开启排序写入。会话属性 `sorted_writing_enabled` 可覆盖该值。关闭后写入无序文件，保留表的排序定义。
+
+### `iceberg.query-partition-filter-required`
+
+<!-- doc:config catalog/*.properties -->
+
+默认 `false`。启用后，FE 对范围内的分区表逐次检查扫描是否满足[分区过滤要求](../connectors/iceberg/partitioning.md#要求分区过滤)。
+
+### `iceberg.query-partition-filter-required-schemas`
+
+<!-- doc:config catalog/*.properties -->
+
+逗号分隔的 Schema 名单。默认空名单，在开启分区过滤要求时覆盖全部 Schema。只设置名单不会启用检查。
+
 ## REST 认证、路由与发布
 
 只在 REST 模式使用。按实际部署选择凭据或令牌。示例变量由进程本地解析，不要在日志或错误报告中输出值。分别验初始请求、表加载与各角色取得文件权限的过程。
@@ -309,7 +329,25 @@ Glue 请求的尝试次数上限，计入首次请求。默认 `10`。配置解�
 
 REST 客户端选择认证方案，未启用 OAuth2 时不要附加 oauth2 专属键。
 
-`catalog/*.properties` · FE、BE · NONE 或 OAUTH2 · 默认值为 `NONE`。示例为 `iceberg.rest-catalog.security=OAUTH2`。
+`catalog/*.properties` · FE、BE · NONE、OAUTH2 或 SIGV4 · 默认值为 `NONE`。示例为 `iceberg.rest-catalog.security=OAUTH2`。
+
+### `iceberg.rest-catalog.signing-name`
+
+<!-- doc:config catalog/*.properties -->
+
+仅在 `SIGV4` 下设置，默认 `execute-api`。访问 [Glue REST](../connectors/iceberg/catalog.md#使用-sigv4-访问-glue-rest) 时 FE 和 BE 均填 `glue`，签名区域由 `s3.region` 提供。
+
+### `iceberg.rest-catalog.max-retries`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 和 BE 的 REST 重试上限，取正整数，默认 `5`，不含首次请求。服务可在配置发现时覆盖。提交冲突另行计数。
+
+### `iceberg.rest-catalog.server-assigned-table-location-enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+默认 `false`。开启后，普通新表没有指定或继承的位置时，由服务分配位置。此时 CTAS 会先创建可见空表，再装载数据。参见[失败处理](../connectors/iceberg/lifecycle.md#rest-建表与删除)。
 
 ### `iceberg.rest-catalog.oauth2.credential`
 
@@ -408,36 +446,6 @@ REST 发布结果核实的时间预算。到期后仍不确定时按[提交证�
 <!-- doc:config catalog/*.properties -->
 
 FE 并发列举数据库的上限，取正整数，默认 `8`。
-
-### `iceberg.compression-codec`
-
-<!-- doc:config catalog/*.properties -->
-
-FE 为未指定压缩方式的表选择新 Parquet 文件的编码。默认 `ZSTD`，可选 `NONE`、`SNAPPY`、`GZIP` 或 `ZSTD`。变更不会重写已有文件。
-
-### `iceberg.object-store-layout.enabled`
-
-<!-- doc:config catalog/*.properties -->
-
-FE 新建表时采用的对象存储布局默认值。设为 `true` 时在新数据文件的路径中加入散列前缀。默认 `false`。读取已有文件时仍按清单中的路径定位。
-
-### `iceberg.sorted-writing-enabled`
-
-<!-- doc:config catalog/*.properties -->
-
-FE 是否默认按表的排序定义写出文件，默认 `true`。可用会话属性 [`sorted_writing_enabled`](session-usage.md#sorted_writing_enabled) 临时切换。文件内部的排序不能保证查询结果全局有序。
-
-### `iceberg.query-partition-filter-required`
-
-<!-- doc:config catalog/*.properties -->
-
-FE 是否在每次分区表扫描时检查可用的分区过滤条件，默认 `false`。开启后由下方 Schema 清单限定范围。见[要求分区过滤](../connectors/iceberg/partitioning.md#要求分区过滤)。
-
-### `iceberg.query-partition-filter-required-schemas`
-
-<!-- doc:config catalog/*.properties -->
-
-FE 在开启分区过滤要求时检查的 Schema 名单。省略时检查所有 Schema。多个名称用逗号分隔，例如 `sales,finance`。单独设置此项不会启用检查。
 
 ### `iceberg.unique-table-location`
 

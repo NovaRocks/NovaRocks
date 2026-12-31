@@ -23,7 +23,7 @@
 //! and transport error texts never leave it.
 
 mod retry;
-pub(crate) use retry::RetryAuth;
+pub(crate) use retry::RetryAuthorization;
 #[cfg(test)]
 mod retry_tests;
 use std::fmt;
@@ -132,7 +132,7 @@ impl RestHttpClient {
             Ok(request) => request,
             Err(cause) => return Ok((RestSendStage::NotWritten(cause), None)),
         };
-        self.execute_attempt(request, success_statuses, context, context, &mut None)
+        self.execute_attempt(request, success_statuses, context, context, &mut None, None)
             .await
     }
 
@@ -143,6 +143,7 @@ impl RestHttpClient {
         context: &RequestContext,
         authorization: &RequestContext,
         retry_after: &mut Option<Duration>,
+        replay: Option<(Instant, Duration)>,
     ) -> Result<(RestSendStage, Option<ResponseBody>), novarocks_connector_types::ConnectorError>
     {
         // The route is the exact prepared request, before credentials/wire
@@ -161,26 +162,36 @@ impl RestHttpClient {
         };
         // Only a prepared business mutation competes here. Authentication,
         // catalog reads and post-send evidence use the same transport.
+        use novarocks_connector_api::connector::ConnectorOperationControl;
+        #[cfg(novarocks_dev_controls)]
+        if let Some(hold) = context
+            .mutation
+            .as_ref()
+            .and_then(|handoff| handoff.hold.as_ref())
+        {
+            hold.wait(novarocks_dev_controls::HOLD_REST_HANDOFF)
+                .await
+                .map_err(|message| {
+                    novarocks_connector_types::ConnectorError::new(
+                        novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
+                        message,
+                    )
+                })?;
+        }
+        if let Some(actor) = authorization.connector() {
+            actor.check_active()?;
+        }
         if let Some(handoff) = &context.mutation {
-            use novarocks_connector_api::connector::ConnectorOperationControl;
-            #[cfg(novarocks_dev_controls)]
-            if let Some(hold) = &handoff.hold {
-                hold.wait(novarocks_dev_controls::HOLD_REST_HANDOFF)
-                    .await
-                    .map_err(|message| {
-                        novarocks_connector_types::ConnectorError::new(
-                            novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
-                            message,
-                        )
-                    })?;
-            }
             context
                 .original
                 .as_ref()
                 .expect("prepared mutation has its original control")
                 .check_active()?;
-            if let Some(actor) = authorization.connector() {
-                actor.check_active()?;
+            if replay.is_some_and(|(start, window)| start.elapsed() >= window) {
+                return Err(novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::DeadlineExceeded,
+                    "REST replay window elapsed",
+                ));
             }
             handoff.authorize()?;
         }
@@ -357,7 +368,7 @@ pub(crate) struct RequestContext {
     catalog_credentials: Option<novarocks_connector_types::CatalogCredentials>,
     pub(crate) credential_user: Option<novarocks_connector_api::connector::CredentialUserContext>,
     pub(crate) standalone: Option<Option<crate::loaded_table::EndpointAuth>>,
-    actor: std::sync::Arc<std::sync::OnceLock<super::auth::oauth2::Token>>,
+    actor: std::sync::Arc<std::sync::Mutex<Option<super::auth::oauth2::Token>>>,
     mutation: Option<CatalogHandoff>,
     deadline: Option<Instant>,
     original: Option<novarocks_connector_api::connector::ConnectorRequestContext>,
@@ -372,13 +383,6 @@ impl fmt::Debug for RequestContext {
     }
 }
 impl RequestContext {
-    pub(crate) fn for_token(&self) -> Self {
-        Self {
-            mutation: None,
-            ..self.clone()
-        }
-    }
-
     pub(crate) fn catalog_credentials(
         &self,
     ) -> Option<&novarocks_connector_types::CatalogCredentials> {
@@ -413,11 +417,21 @@ impl RequestContext {
         self.credential_user = user;
         self
     }
+
+    pub(crate) fn for_authentication(&self) -> Self {
+        Self {
+            mutation: None,
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn record_actor(&self, actor: super::auth::oauth2::Token) {
-        let _ = self.actor.set(actor);
+        // A retry may renew the USER token. Object binding needs the actor
+        // of the attempt that actually returned the table.
+        *self.actor.lock().unwrap() = Some(actor);
     }
     pub(crate) fn actor(&self) -> Option<super::auth::oauth2::Token> {
-        self.actor.get().cloned()
+        self.actor.lock().unwrap().clone()
     }
 
     pub(crate) fn connector(
@@ -647,7 +661,287 @@ mod not_written {
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+    use crate::rest_protocol::test_server::{BodyPlan, Reply, Script, TestServer};
+
+    #[tokio::test]
+    async fn a_redirect_is_reported_and_never_followed() {
+        let target = TestServer::start(Script::new().on("GET", "/moved", Reply::status(200)));
+        let origin = TestServer::start(
+            Script::new()
+                .on(
+                    "GET",
+                    "/v1/config",
+                    Reply::redirect(307, &format!("{}/moved", target.url())),
+                )
+                .on("GET", "/local", Reply::status(200)),
+        );
+        let (stage, body) = test_client(Duration::from_secs(2))
+            .send_once(
+                get(format!("{}/v1/config", origin.url())),
+                &[200],
+                &RequestContext::default(),
+            )
+            .await
+            .expect("the original transport fixture has no MIO refusal");
+        assert!(
+            matches!(stage, RestSendStage::Status { code: 307, ref header_names }
+            if header_names.iter().any(|name| name == "location"))
+        );
+        assert!(body.is_none());
+        assert!(target.requests().is_empty());
+        assert_eq!(origin.requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_close_after_reading_the_request_is_written_without_status() {
+        let server =
+            TestServer::start(Script::new().on("POST", "/commit", Reply::CloseAfterRequest));
+        let request = RestRequest::new(
+            Method::POST,
+            format!("{}/commit", server.url()),
+            HeaderMap::new(),
+        )
+        .with_json_body(&serde_json::json!({"k": 1}));
+        let (stage, body) = test_client(Duration::from_secs(2))
+            .send_once(request, &[200], &RequestContext::default())
+            .await
+            .expect("the original transport fixture has no MIO refusal");
+        assert!(
+            matches!(stage, RestSendStage::WrittenNoStatus(_)),
+            "{stage:?}"
+        );
+        assert!(body.is_none());
+        // The request reached the server exactly once.
+        assert_eq!(server.count("POST", "/commit"), 1);
+        assert_eq!(server.requests()[0].body, br#"{"k":1}"#);
+    }
+
+    #[tokio::test]
+    async fn a_close_after_the_status_line_is_written_without_status() {
+        let server = TestServer::start(Script::new().on(
+            "GET",
+            "/v1/config",
+            Reply::CloseAfterStatusLine(200),
+        ));
+        let (stage, _) = test_client(Duration::from_secs(2))
+            .send_once(
+                get(format!("{}/v1/config", server.url())),
+                &[200],
+                &RequestContext::default(),
+            )
+            .await
+            .expect("the original transport fixture has no MIO refusal");
+        assert!(
+            matches!(stage, RestSendStage::WrittenNoStatus(_)),
+            "{stage:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_read_timeout_is_written_without_status() {
+        let server = TestServer::start(Script::new().on("GET", "/v1/config", Reply::NeverAnswer));
+        let (stage, body) = test_client(Duration::from_millis(200))
+            .send_once(
+                get(format!("{}/v1/config", server.url())),
+                &[200],
+                &RequestContext::default(),
+            )
+            .await
+            .expect("the original transport fixture has no MIO refusal");
+        assert_eq!(
+            stage,
+            RestSendStage::WrittenNoStatus(NoStatusCause::ReadTimeout)
+        );
+        assert!(body.is_none());
+        assert_eq!(server.count("GET", "/v1/config"), 1);
+    }
+
+    #[tokio::test]
+    async fn a_non_success_body_is_never_read() {
+        // Far more than socket buffers and the client's read-ahead can hold:
+        // the server can finish writing only if the client consumes it.
+        const TOTAL: usize = 64 * 1024 * 1024;
+        let server = TestServer::start(Script::new().on(
+            "GET",
+            "/table",
+            Reply::status(503).with_body(BodyPlan::Streamed {
+                total: TOTAL,
+                piece: 64 * 1024,
+            }),
+        ));
+        let (stage, body) = test_client(Duration::from_secs(2))
+            .send_once(
+                get(format!("{}/table", server.url())),
+                &[200],
+                &RequestContext::default(),
+            )
+            .await
+            .expect("the original transport fixture has no MIO refusal");
+        assert!(matches!(stage, RestSendStage::Status { code: 503, .. }));
+        assert!(body.is_none());
+        let outcomes = server.shut_down();
+        assert_eq!(outcomes.len(), 1);
+        assert!(!outcomes[0].complete);
+        assert!(outcomes[0].written < TOTAL);
+    }
+
+    #[tokio::test]
+    async fn a_success_body_is_read_in_chunks_with_its_headers_named() {
+        let server = TestServer::start(
+            Script::new().on(
+                "GET",
+                "/table",
+                Reply::status(200)
+                    .with_header("x-secret-header", "header-value-canary")
+                    .with_body(BodyPlan::Chunked(vec![
+                        (Duration::ZERO, b"{\"a\":".to_vec()),
+                        (Duration::from_millis(30), b"1}".to_vec()),
+                    ])),
+            ),
+        );
+        let (stage, body) = test_client(Duration::from_secs(2))
+            .send_once(
+                get(format!("{}/table", server.url())),
+                &[200],
+                &RequestContext::default(),
+            )
+            .await
+            .expect("the original transport fixture has no MIO refusal");
+        let RestSendStage::Status { code, header_names } = &stage else {
+            panic!("{stage:?}");
+        };
+        assert_eq!(*code, 200);
+        assert!(header_names.iter().any(|name| name == "x-secret-header"));
+        assert!(!format!("{stage:?}").contains("header-value-canary"));
+        let mut body = body.expect("success body");
+        let mut chunks = Vec::new();
+        while let Some(chunk) = body.next_chunk().await.unwrap() {
+            chunks.push(chunk);
+        }
+        assert!(chunks.len() >= 2, "{chunks:?}");
+        assert_eq!(chunks.concat(), b"{\"a\":1}");
+    }
+
+    #[tokio::test]
+    async fn production_client_does_not_preempt_a_grant_with_the_old_read_cap() {
+        let server = TestServer::start(
+            Script::new().on(
+                "GET",
+                "/long-evidence",
+                Reply::json(200, &serde_json::json!({"complete":true}))
+                    .with_delay(Duration::from_secs(31)),
+            ),
+        );
+        let context = RequestContext::with_deadline(Instant::now() + Duration::from_secs(45));
+        let (stage, body) = RestHttpClient::new()
+            .unwrap()
+            .send_once(
+                get(format!("{}/long-evidence", server.url())),
+                &[200],
+                &context,
+            )
+            .await
+            .expect("the original transport fixture has no MIO refusal");
+        assert!(
+            matches!(stage, RestSendStage::Status { code: 200, .. }),
+            "{stage:?}"
+        );
+        assert_eq!(
+            body.unwrap().read_to_end().await.unwrap(),
+            br#"{"complete":true}"#
+        );
+        assert_eq!(server.requests_to("GET", "/long-evidence").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_body_read_stops_at_the_caller_deadline() {
+        let server = TestServer::start(Script::new().on(
+            "GET",
+            "/table",
+            Reply::status(200).with_body(BodyPlan::Chunked(vec![
+                (Duration::ZERO, b"{".to_vec()),
+                (Duration::from_secs(5), b"}".to_vec()),
+            ])),
+        ));
+        // Construct the role-local client before the caller's request grant.
+        let client = test_client(Duration::from_secs(10));
+        let context = RequestContext::with_deadline(Instant::now() + Duration::from_millis(300));
+        let (_, body) = client
+            .send_once(get(format!("{}/table", server.url())), &[200], &context)
+            .await
+            .expect("the original transport fixture has no MIO refusal");
+        drop(client);
+        let started = std::time::Instant::now();
+        assert_eq!(
+            body.expect("success body").read_to_end().await,
+            Err(BodyReadError::DeadlineExceeded)
+        );
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+    #[tokio::test]
+    async fn the_caller_deadline_bounds_waiting_for_response_headers() {
+        let server = TestServer::start(Script::new().on(
+            "GET",
+            "/table",
+            Reply::status(200).with_delay(Duration::from_secs(2)),
+        ));
+        // Construct the role-local client before the caller's request grant.
+        let client = test_client(Duration::from_secs(10));
+        let context = RequestContext::with_deadline(Instant::now() + Duration::from_millis(100));
+        let started = std::time::Instant::now();
+        let (stage, body) = client
+            .send_once(get(format!("{}/table", server.url())), &[200], &context)
+            .await
+            .expect("the original transport fixture has no MIO refusal");
+        drop(client);
+        assert_eq!(
+            stage,
+            RestSendStage::WrittenNoStatus(NoStatusCause::DeadlineExceeded)
+        );
+        assert!(body.is_none());
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(server.wait_for(Duration::from_secs(1), |requests| {
+            requests
+                .iter()
+                .any(|request| request.method == "GET" && request.path() == "/table")
+        }));
+        assert_eq!(server.count("GET", "/table"), 1);
+    }
+
+    #[tokio::test]
+    async fn response_header_wait_and_slow_body_share_one_deadline() {
+        let server = TestServer::start(
+            Script::new().on(
+                "GET",
+                "/table",
+                Reply::status(200)
+                    .with_delay(Duration::from_millis(100))
+                    .with_body(BodyPlan::Chunked(vec![
+                        (Duration::ZERO, b"a".to_vec()),
+                        (Duration::from_millis(100), b"b".to_vec()),
+                        (Duration::from_millis(100), b"c".to_vec()),
+                        (Duration::from_millis(100), b"d".to_vec()),
+                    ])),
+            ),
+        );
+        // Construct the role-local client before the caller's request grant.
+        let client = test_client(Duration::from_secs(2));
+        let context = RequestContext::with_deadline(Instant::now() + Duration::from_millis(250));
+        let (stage, body) = client
+            .send_once(get(format!("{}/table", server.url())), &[200], &context)
+            .await
+            .expect("the original transport fixture has no MIO refusal");
+        drop(client);
+        assert!(matches!(stage, RestSendStage::Status { code: 200, .. }));
+        assert_eq!(
+            body.unwrap().read_to_end().await,
+            Err(BodyReadError::DeadlineExceeded)
+        );
+        assert_eq!(server.count("GET", "/table"), 1);
+    }
+}
 
 #[cfg(test)]
 mod original_admission_tests {
@@ -793,6 +1087,76 @@ mod original_admission_tests {
             ),
         )
     }
+    #[tokio::test]
+    async fn cancellation_during_io_admission_prevents_a_read_send() {
+        let server = TestServer::start(Script::new().on("GET", "/read", Reply::status(200)));
+        let port = Port::new(None, false);
+        let stop = StopSource::new();
+        let original = ConnectorRequestContext::try_new(
+            std::time::Instant::now() + Duration::from_secs(10),
+            stop.view(),
+            novarocks_connector_types::testkit::statement_operation_identity(),
+        )
+        .unwrap()
+        .with_io_admission(port.clone());
+        let context = RequestContext::from_connector(&original);
+        let client = test_client(Duration::from_secs(1));
+        let request = RestRequest::new(
+            Method::GET,
+            format!("{}/read", server.url()),
+            HeaderMap::new(),
+        );
+        let mut send = std::pin::pin!(client.send_once(Ok(request), &[200], &context));
+        assert!(futures::poll!(&mut send).is_pending());
+        assert_eq!(port.seen.lock().unwrap().len(), 1);
+        stop.request_stop();
+        port.release();
+        assert!(matches!(send.await, Err(error) if error.kind() == ConnectorErrorKind::Cancelled));
+        assert!(server.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn replay_window_is_checked_after_waiting_for_io_admission() {
+        use crate::catalog::publication_send::test_authority::Gate;
+        let server = TestServer::start(Script::new().on("POST", "/commit", Reply::status(200)));
+        let gate = Arc::new(Gate::default());
+        let port = Port::new(None, false);
+        let client = test_client(Duration::from_secs(1));
+        let original = port
+            .context()
+            .original
+            .unwrap()
+            .with_statement_publication(Some(gate.clone()));
+        let handoff = CatalogHandoff::open(&original, [1; 16]).unwrap();
+        let context = RequestContext::for_mutation(&original, handoff.clone());
+        let request = client
+            .inner
+            .post(format!("{}/commit", server.url()))
+            .build()
+            .unwrap();
+        let mut delay = None;
+        tokio::time::pause();
+        let mut send = std::pin::pin!(client.execute_attempt(
+            request,
+            &[200],
+            &context,
+            &context,
+            &mut delay,
+            Some((Instant::now(), Duration::from_secs(1))),
+        ));
+        assert!(futures::poll!(&mut send).is_pending());
+        assert_eq!(port.seen.lock().unwrap().len(), 1);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        port.release();
+        assert!(matches!(
+            send.await,
+            Err(error) if error.kind() == ConnectorErrorKind::DeadlineExceeded
+        ));
+        assert!(!handoff.issued());
+        assert_eq!(gate.counts(), (1, 0));
+        assert!(server.requests().is_empty());
+    }
+
     #[tokio::test]
     async fn publication_cut_at_last_admission_blocks_only_the_business_request() {
         use crate::catalog::publication_send::test_authority::Gate;

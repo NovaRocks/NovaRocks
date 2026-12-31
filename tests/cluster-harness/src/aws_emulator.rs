@@ -375,6 +375,61 @@ impl AwsEmulator {
         Ok(())
     }
 
+    /// Record REST discovery independently from Native Glue. Unsupported
+    /// operations are a service observation, never a Native fallback.
+    pub fn probe_glue_rest(&mut self, root: &Path) -> Result<()> {
+        let bytes = self.probe(
+            "GetCallerIdentity",
+            Method::POST,
+            "/",
+            b"Action=GetCallerIdentity&Version=2011-06-15".to_vec(),
+        )?;
+        let account = std::str::from_utf8(&bytes)?
+            .split_once("<Account>")
+            .and_then(|(_, xml)| xml.split_once("</Account>"))
+            .map(|(id, _)| id)
+            .filter(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()))
+            .context("Missing emulator account")?;
+        // The table deliberately does not exist. These are independent
+        // route observations, never evidence of a successful file grant.
+        let mut observations = Vec::new();
+        for (kind, warehouse) in [
+            ("ordinary", account.to_owned()),
+            (
+                "integrated",
+                format!("{account}%3As3tablescatalog%2Forders-bucket"),
+            ),
+        ] {
+            let table = format!("/iceberg/v1/catalogs/{warehouse}/namespaces/sales/tables/orders");
+            for (operation, target) in [
+                (
+                    "config",
+                    format!("/iceberg/v1/config?warehouse={warehouse}"),
+                ),
+                ("loadTable", table.clone()),
+                ("loadCredentials", format!("{table}/credentials")),
+            ] {
+                let response = self
+                    .observer
+                    .send("glue", Method::GET, &target, vec![], None)?;
+                let status = response.status().as_u16();
+                let body = serde_json::from_slice::<Value>(&response.bytes()?).ok();
+                let fields = body.as_ref().and_then(Value::as_object);
+                observations.push(json!({
+                    "operation": operation, "warehouse":kind,"status":status,
+                    "configuration":fields.is_some_and(|v|v.contains_key("defaults") || v.contains_key("overrides")),
+                    "metadata":fields.is_some_and(|v|v.contains_key("metadata")),
+                    "credentials":fields.is_some_and(|v|v.contains_key("storage-credentials")),
+                }));
+            }
+        }
+        fs::write(
+            root.join("rest-discovery.json"),
+            serde_json::to_vec_pretty(&json!({"region":REGION,"probes":observations}))?,
+        )?;
+        Ok(())
+    }
+
     /// Called after the scenario has settled its writes. Report leftovers, then
     /// destroy all in-memory state, even on a failed observation.
     pub fn finish(mut self) -> Result<()> {
@@ -465,11 +520,20 @@ impl Observer {
         } else if service == "sts" {
             fields.insert("content-type", "application/x-www-form-urlencoded".into());
         }
+        if service == "glue" && path.starts_with("/iceberg/") {
+            fields.insert("x-iceberg-access-delegation", "vended-credentials".into());
+        }
         let headers = fields
             .iter()
             .map(|(name, value)| format!("{name}:{value}\n"))
             .collect::<String>();
         let signed = fields.keys().copied().collect::<Vec<_>>().join(";");
+        // Glue signs the encoded path again. S3 signs it as transmitted.
+        let path = if service == "glue" {
+            path.replace('%', "%25")
+        } else {
+            path.to_owned()
+        };
         let canonical = format!("{method}\n{path}\n{query}\n{headers}\n{signed}\n{digest}");
         let scope = format!("{date}/{REGION}/{service}/aws4_request");
         let to_sign = format!(

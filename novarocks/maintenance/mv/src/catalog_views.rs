@@ -56,7 +56,7 @@ impl StorageReaderExt for CoordinatorCatalogFacts {
             required_constants: &self.owners.required_constants,
             materialized_views: &self.owners.materialized_views,
             planning: self.scope.planning.as_ref().map(|input| &input.control),
-            statement_start: self.scope.statement_start,
+            statement_time: self.scope.statement_time,
         }
     }
 }

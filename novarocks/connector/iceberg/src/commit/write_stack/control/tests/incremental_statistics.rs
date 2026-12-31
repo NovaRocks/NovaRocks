@@ -601,6 +601,37 @@ fn with_statistics(metadata: &TableMetadata, file: StatisticsFile) -> TableMetad
 }
 
 #[tokio::test]
+async fn publishing_computed_drafts_checks_the_staged_location_before_writing_statistics() {
+    for (location, publish) in [
+        ("s3://orders--table-s3/", false),
+        ("s3://orders--table-s3/path", true),
+    ] {
+        // The operation writes to its local fixture directory. Only the table
+        // returned by the catalog determines whether statistics can be sent.
+        let fixture = Fixture::new();
+        let metadata = table_metadata(location, &[id_and_k()], &[], Vec::new());
+        let trace = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let committed = crate::fs_io::TEST_STORAGE_REQUESTS
+            .scope(
+                trace.clone(),
+                commit(&fixture, &metadata, insert(&metadata)),
+            )
+            .await;
+        assert_eq!(committed.outcome, Ok(()));
+        assert_eq!(committed.sends, 1);
+        assert_eq!(committed.registered.is_some(), publish);
+        assert_eq!(
+            trace
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|event| event.operation == "write" && event.path.ends_with(".puffin")),
+            publish
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_refresh_publishes_nothing_from_older_snapshots() {
     let seed = Fixture::new();
     let metadata = written_table(&seed, 2).await;

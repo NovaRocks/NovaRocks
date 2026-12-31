@@ -322,7 +322,7 @@ pub(crate) struct CatalogDropTableReceipt {
 pub(crate) struct StagedCreateMaterial {
     pub table: crate::loaded_table::IcebergLoadedTableMaterialization,
     pub initialization_updates: Vec<crate::iceberg::TableUpdate>,
-    pub access_delegation: crate::loaded_table::IcebergAccessDelegation,
+    pub delegation: Option<crate::rest_protocol::deferred::RestDelegation>,
 }
 
 /// What the final publication of a staged create must show to be attributed

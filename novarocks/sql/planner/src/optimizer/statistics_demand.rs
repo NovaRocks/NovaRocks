@@ -93,22 +93,30 @@ impl Choices {
                     ) {
                         reasons.insert(Reason::Distribution);
                     }
-                    let preserved =
-                        super::operator::preserved_hash_join_build_side(kind).filter(|_| {
-                            enabled(implement::CHOOSE_BUILD_SIDE)
-                                && super::search::may_choose_build_side(
-                                    self.options.cost_options.join_distribution_type,
-                                )
-                        });
-                    if preserved.is_some() {
-                        reasons.insert(Reason::BuildSide);
-                    }
-                    if super::operator::default_hash_join_build_side(kind)
-                        .into_iter()
-                        .chain(preserved)
-                        .any(|side| self.filters.may_place_for_join(kind, side.planned()))
-                    {
-                        reasons.insert(Reason::RuntimeFilter);
+                    // A filter that consumes the mark of a subquery join turns
+                    // it into a semi or anti join before the Memo search.
+                    let consumed: &[JoinKind] = match kind {
+                        JoinKind::LeftMark { .. } => &[JoinKind::LeftSemi, JoinKind::LeftAnti],
+                        _ => &[],
+                    };
+                    for &kind in std::iter::once(&kind).chain(consumed) {
+                        let preserved = super::operator::preserved_hash_join_build_side(kind)
+                            .filter(|_| {
+                                enabled(implement::CHOOSE_BUILD_SIDE)
+                                    && super::search::may_choose_build_side(
+                                        self.options.cost_options.join_distribution_type,
+                                    )
+                            });
+                        if preserved.is_some() {
+                            reasons.insert(Reason::BuildSide);
+                        }
+                        if super::operator::default_hash_join_build_side(kind)
+                            .into_iter()
+                            .chain(preserved)
+                            .any(|side| self.filters.may_place_for_join(kind, side.planned()))
+                        {
+                            reasons.insert(Reason::RuntimeFilter);
+                        }
                     }
                 }
             }

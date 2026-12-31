@@ -898,10 +898,11 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         else {
             return false;
         };
-        matches!(
-            &current.cleanup_report,
-            Some(IcebergCleanupReport::Complete { .. })
-        ) && matches!(&current.cleanup, ExternalMutationFinalization::Complete)
+        current
+            .cleanup_report
+            .as_ref()
+            .is_some_and(IcebergCleanupReport::locally_settled)
+            && matches!(&current.cleanup, ExternalMutationFinalization::Complete)
             && state.entries.values().all(|entry| {
                 match &entry.phase {
                     EntryPhase::Concluded(
@@ -933,20 +934,21 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         else {
             return false;
         };
-        matches!(
-            &current.cleanup_report,
-            Some(IcebergCleanupReport::Complete { .. })
-        ) && state.entries.values().all(|entry| match &entry.phase {
-            EntryPhase::Concluded(
-                CatalogSendEvidence::Applied { .. }
-                | CatalogSendEvidence::NotSent { .. }
-                | CatalogSendEvidence::Rejected { .. },
-            ) => true,
-            EntryPhase::Concluded(CatalogSendEvidence::Unknown { .. }) => {
-                entry.positive_proof.is_some() || entry.negative_slot_proof.is_some()
-            }
-            _ => false,
-        })
+        current
+            .cleanup_report
+            .as_ref()
+            .is_some_and(IcebergCleanupReport::locally_settled)
+            && state.entries.values().all(|entry| match &entry.phase {
+                EntryPhase::Concluded(
+                    CatalogSendEvidence::Applied { .. }
+                    | CatalogSendEvidence::NotSent { .. }
+                    | CatalogSendEvidence::Rejected { .. },
+                ) => true,
+                EntryPhase::Concluded(CatalogSendEvidence::Unknown { .. }) => {
+                    entry.positive_proof.is_some() || entry.negative_slot_proof.is_some()
+                }
+                _ => false,
+            })
     }
     /// Only this journal's exact positive proof and retained-object set can
     /// revoke deletion rights for the committed objects before cleanup.

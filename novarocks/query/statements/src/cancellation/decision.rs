@@ -141,6 +141,9 @@ pub struct StatementDecision {
     // its duration on the same cancellation view after preparation.
     pub(crate) fixed_timeout_ms: Option<u64>,
     pub(super) requester: StatementContext,
+    // The effective connector origin and overrides outlive planning. Each
+    // attempt binds them to its own deadline, I/O admission and lease sink.
+    connector_session: OnceLock<Arc<crate::sql::session::registry::SessionPropertyInputs>>,
     /// Fixed with the effective session of this statement.
     pub(super) planning_limit: OnceLock<PlanningTimeLimit>,
     timeout: Duration,
@@ -188,6 +191,7 @@ impl StatementDecision {
             view: cancellation.view().clone(),
             fixed_timeout_ms,
             requester: cancellation.requester().clone(),
+            connector_session: OnceLock::new(),
             planning_limit: OnceLock::new(),
             timeout,
             place: cancellation.requester().place().clone(),
@@ -309,6 +313,27 @@ impl StatementDecision {
 
     pub fn token(&self) -> StatementToken {
         self.token
+    }
+
+    pub(crate) fn freeze_connector_session(
+        &self,
+        inputs: &crate::sql::session::registry::SessionPropertyInputs,
+        zone: &str,
+    ) {
+        let mut session = inputs.clone();
+        if let Some(origin) = &session.origin {
+            session.origin = Some(Arc::new(origin.as_ref().clone().with_time_zone(zone)));
+            assert!(
+                self.connector_session.set(Arc::new(session)).is_ok(),
+                "connector session already frozen"
+            );
+        }
+    }
+
+    pub(crate) fn connector_session(
+        &self,
+    ) -> Option<Arc<crate::sql::session::registry::SessionPropertyInputs>> {
+        self.connector_session.get().cloned()
     }
 
     /// Fix the limit of every later planning segment of this statement.

@@ -48,7 +48,7 @@ pub(crate) struct ObjectSession {
     id: [u8; 16],
     grant: Option<ChildGrant>,
     child: sessions::ChildSession,
-    actor: Token,
+    actor: Option<Token>,
     actor_credentials: Option<novarocks_connector_types::CatalogCredentials>,
 }
 
@@ -86,7 +86,10 @@ impl ObjectSession {
                 // Reacquire the same actor only if both grants have expired.
                 let actor = if refresh
                     && matches!(grant, ChildGrant::Typed { .. })
-                    && self.actor.is_expired(now)
+                    && self
+                        .actor
+                        .as_ref()
+                        .is_some_and(|token| token.is_expired(now))
                     && self.child.expired(now)
                 {
                     let super::super::Credential::Deployment(role) = &owner.credential else {
@@ -97,11 +100,13 @@ impl ObjectSession {
                     self.actor.clone()
                 };
                 self.child
-                    .authorize(owner, context, grant.clone(), Some(actor))
+                    .authorize(owner, context, grant.clone(), actor)
                     .await?
             }
-            None if self.actor.reusable(now, refresh) => self.actor.clone(),
-            None => return owner.authorize_in(headers, context).await,
+            None => match &self.actor {
+                Some(token) if token.reusable(now, refresh) => token.clone(),
+                _ => return owner.authorize_in(headers, context).await,
+            },
         };
         super::super::policy::delegation(headers, owner.persistent.vended);
         headers.insert(AUTHORIZATION, token.header);
@@ -173,7 +178,10 @@ impl crate::rest_protocol::endpoints::RestEndpoints {
         if !self.owner().has_deployed_oauth() {
             return Ok(());
         }
-        let actor = context.actor().ok_or_else(denied)?;
+        let actor = context.actor();
+        if actor.is_none() && !self.owner().permits_absent_actor(context) {
+            return Err(denied());
+        }
         let choice = OBJECT_KEYS
             .into_iter()
             .find_map(|kind| config.get(kind).map(|value| (kind, value)));
@@ -201,14 +209,10 @@ impl crate::rest_protocol::endpoints::RestEndpoints {
             }),
             None => None,
         };
-        let actor_credentials = context
-            .catalog_credentials()
-            .filter(|_| {
-                !matches!(grant, Some(ChildGrant::Direct(_)))
-                    && self.owner().access.as_ref().is_some_and(|access| {
-                        access.session() == crate::catalog_config::IcebergRestSession::User
-                    })
-            })
+        let actor_credentials = self
+            .owner()
+            .explicit_grant(context)
+            .filter(|_| !matches!(grant, Some(ChildGrant::Direct(_))))
             .cloned();
         let id = uuid::Uuid::now_v7();
         let session = Arc::new(ObjectSession {

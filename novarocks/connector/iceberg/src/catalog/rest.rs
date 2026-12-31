@@ -292,7 +292,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         explicit: Option<String>,
         context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<Option<String>, ConnectorError> {
-        if explicit.is_some() || self.endpoints.owner().client_settings().assigned {
+        if explicit.is_some() || self.endpoints.server_assigns_location() {
             return Ok(explicit);
         }
         let namespace = self
@@ -432,7 +432,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             response,
             self.endpoints.runtime().clone(),
         );
-        let (table, access_delegation) = match self.access_delegation {
+        let (table, delegation) = match self.access_delegation {
             RestAccessDelegationMode::Static => {
                 let file_io = self
                     .endpoints
@@ -443,22 +443,20 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
                     .map_err(|_| invalid("REST staged table could not be materialized"))?;
                 (
                     crate::loaded_table::IcebergLoadedTableMaterialization::Materialized(table),
-                    IcebergAccessDelegation::static_binding(),
+                    None,
                 )
             }
             RestAccessDelegationMode::Vended => (
                 crate::loaded_table::IcebergLoadedTableMaterialization::DeferredRest(Box::new(
                     frozen,
                 )),
-                self.endpoints
-                    .parse_table_delegation(delegation)
-                    .map_err(|_| invalid("REST staged delegation could not be decoded"))?,
+                Some(delegation),
             ),
         };
         Ok(super::StagedCreateMaterial {
             table,
             initialization_updates,
-            access_delegation,
+            delegation,
         })
     }
 
@@ -582,6 +580,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         }
         if request.operation == CatalogOperation::CreateTable(CatalogCreateIntent::EmptyTable)
             && self.access_delegation == RestAccessDelegationMode::Vended
+            && !self.endpoints.owner().is_signed()
         {
             return Err(super::publication_send::PreparationFailure(
                 novarocks_connector_api::connector::ConnectorMutationFailure::new(
@@ -618,7 +617,10 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         if request.stage_create && self.endpoints.is_vended() {
             // The worker cannot load an unpublished table in the reader's session.
             // A standalone GET has no way to reproduce that session here.
-            if self.endpoints.uses_user_session() && !self.endpoints.owner().is_anonymous() {
+            if self.endpoints.uses_user_session()
+                && !self.endpoints.owner().is_anonymous()
+                && !self.endpoints.owner().is_signed()
+            {
                 return Err(super::publication_send::PreparationFailure(
                     novarocks_connector_api::connector::ConnectorMutationFailure::new(
                         novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,

@@ -210,6 +210,7 @@ impl OrphanScan<'_> {
                 .properties()
                 .get("write.location-provider.impl")
                 .map(String::as_str),
+            metadata.location(),
             self.table_name,
             self.retention,
             self.configuration.maintenance,

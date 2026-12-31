@@ -49,6 +49,7 @@ pub mod publication_service;
 pub mod recording_rest_catalog;
 pub mod reference_inputs;
 pub mod resource_registration;
+pub mod rest_sigv4;
 pub mod rpc_fault_proxy;
 pub mod rpc_root_reply_fault;
 pub mod s3_write_fault;

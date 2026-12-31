@@ -226,7 +226,7 @@ fn plan_shape(
 
 fn query(sql: &str) -> SqlFinalPlanCompileRequest {
     request(
-        installed![Aggregate, Value, Window],
+        installed![Aggregate, Text, Value, Window],
         sql,
         SqlCompileIntent::Query,
     )

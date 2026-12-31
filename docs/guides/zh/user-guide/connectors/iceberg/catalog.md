@@ -129,9 +129,42 @@ SELECT id FROM ice_rest.sales.orders LIMIT 1;
 
 | 属性 | 选择与效果 |
 |---|---|
-| `iceberg.rest-catalog.security` | `NONE` 不启用 OAuth2。选择 `OAUTH2` 时，至少配置 `oauth2.credential` 或 `oauth2.token` 之一。 |
-| `iceberg.rest-catalog.session` | `NONE` 使用角色部署身份。`USER` 按每次引用的用户建立目录上下文。只有配合 `OAUTH2` 才会申请用户令牌。 |
+| `iceberg.rest-catalog.security` | `NONE` 关闭目录认证。`OAUTH2` 至少需要 `oauth2.credential` 或 `oauth2.token` 之一。`SIGV4` 使用本角色的 AWS 身份签署请求。 |
+| `iceberg.rest-catalog.session` | `NONE` 使用角色部署身份。`USER` 按每次引用的用户建立目录上下文。`OAUTH2` 和 `SIGV4` 可向目录授权服务申请用户令牌。 |
 | `iceberg.rest-catalog.session-timeout` | 非负 Duration，默认 `1h`。按空闲时间淘汰认证会话。`0ms` 关闭后续复用。令牌到期仍按授权服务的时间处理。 |
+
+### 使用 SigV4 访问 Glue REST
+
+在 FE 和参与查询的每台 BE 上安装同名目录。下面以 `catalog/orders_rest.properties` 为例。将示例账号和区域换成实际值，在各角色上提供 AWS 身份与相应文件权限。
+
+```properties
+connector.name=iceberg
+iceberg.catalog.type=rest
+iceberg.rest-catalog.uri=https://glue.us-east-1.amazonaws.com/iceberg
+iceberg.rest-catalog.warehouse=123456789012
+iceberg.rest-catalog.security=SIGV4
+iceberg.rest-catalog.signing-name=glue
+iceberg.rest-catalog.server-assigned-table-location-enabled=true
+fs.s3.enabled=true
+s3.region=us-east-1
+```
+
+```sql
+SHOW SCHEMAS FROM orders_rest;
+SHOW TABLES FROM orders_rest.sales;
+```
+
+`warehouse` 选择服务端目录。普通 Glue 使用账号 ID。通过 Glue 访问已集成的 S3 Tables 时，例如将这一行改为 `iceberg.rest-catalog.warehouse=123456789012:s3tablescatalog/orders-bucket`。沿用 Glue 的 URI 和签名服务名，确认各角色获准访问目标表桶。这里不支持直连 S3 Tables 目录。上述路径由受控服务验证。真实 AWS 上的权限、端点和表桶行为仍需验收。
+
+- `iceberg.rest-catalog.signing-name` 只在 `SIGV4` 下使用，默认 `execute-api`。访问 Glue 时显式填 `glue`。签名区域取必填的 `s3.region`。
+- `s3.iam-role` 指定角色时先经 STS 换取身份。可配置 `s3.external-id`、`s3.sts.region`、`s3.sts.endpoint`。未指定角色时优先使用完整静态密钥对，否则使用默认身份链。文件系统允许匿名访问也必须提供目录签名身份。
+- 默认 `session=NONE`。只有授权服务支持用户令牌交换时才设置 `iceberg.rest-catalog.session=USER`。目录请求会同时携带 AWS 签名和受签的原始授权。用户令牌不会改变 IAM 角色。
+- `iceberg.rest-catalog.max-retries` 为正整数，默认 5，另计首次发送。服务可以在发现响应中覆盖。遇限流时按有效等待时间或指数退避重试，每次重新签名。变更结果未知时需要服务支持在有效期内按原操作键重放。它与 Iceberg 提交冲突重试分别计数。
+- `iceberg.rest-catalog.server-assigned-table-location-enabled` 默认 `false`。开启后，普通新表未指定或继承位置时由服务选址。请先阅读[建表可见性和删除](lifecycle.md#rest-建表与删除)。
+
+要让目录签发临时文件凭据，在每个角色的上述配置中加入 `iceberg.rest-catalog.vended-credentials-enabled=true`。各角色仍要能签署目录请求，并能访问目标对象端点。此时 `s3.aws-access-key` 和 `s3.aws-secret-key` 可以提供签名身份。文件读写仅用[原表授予的凭据](#每次表访问如何取得文件凭据)。目录签名失效、用户交换被拒和文件凭据过期需要分别排查。
+
+使用独立凭据端点时，`SIGV4` 对最终 GET 签名。`session=USER` 还需要端点自己的授权，不能借用原表的用户令牌。若只有 FE 能使用该授权，BE 无法读写相应范围。可让已发布表按原用户重取表授权。暂存表不能按名称重取。
 
 ### 按用户访问 REST 目录
 
@@ -205,7 +238,7 @@ iceberg.rest.allowed-credential-origins=https://credentials.example
 
 - `client.refresh-credentials-endpoint` 可以是受信的绝对地址或相对目录 URI 基础路径的 `v1/...`。独立 GET 在 OAuth2 下优先使用合并后的 `token`，缺少时才用非空 `credential` 申请。BE 无法使用 FE 专有的表或前缀令牌，也不能用更宽的服务权限替代用户授权。`security=NONE` 不从文件属性推断 OAuth2。
 - `client.refresh-credentials-enabled` 默认 `true`。关闭后 BE 仍会首次取权，材料到期后停止使用。`s3.session-token-expires-at-ms` 是可选的有符号 Unix 毫秒值。省略时不预取。
-- 已发布表没有独立端点时，按原表重新取权并核对 UUID。暂存 `CREATE TABLE AS` 需要独立端点。如果暂存后才发现缺少授权，请核对目录的暂存结果。启用委派时不支持普通空表 `CREATE TABLE`。
+- 已发布表没有独立端点时，按原表重新取权并核对 UUID。暂存 `CREATE TABLE AS` 需要独立端点。如果暂存后才发现缺少授权，请核对目录的暂存结果。启用委派后，普通空表 `CREATE TABLE` 要求 `SIGV4`。如果服务立即创建了表却只返回元数据，FE 按原访问重新加载，核对 UUID 和位置后取得首份授权。已返回但不完整或不匹配的授权直接报错。
 
 ### 请求头与公开路由
 

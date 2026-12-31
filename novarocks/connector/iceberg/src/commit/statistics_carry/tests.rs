@@ -334,6 +334,41 @@ async fn statistics_carry_releases_known_failure_and_retains_unknown() {
 }
 
 #[tokio::test]
+async fn table_bucket_rewrite_skips_copying_an_existing_statistics_file() {
+    let fixture = fixture();
+    let seed = Fixture::new();
+    let original = append_state(&seed, fixture.metadata(FormatVersion::V2), 1).await;
+    let source = source_file(&fixture, &original, "current").await;
+    let base = register(original, source)
+        .into_builder(None)
+        .set_location("s3://orders--table-s3/".into())
+        .build()
+        .unwrap()
+        .metadata;
+    let publisher = ControlledPublisher::new(&fixture, base.clone(), SendScenario::Commit);
+    let (_, author) = author(0);
+    let (report, trace) = run_real(&fixture, &base, &publisher, &author).await;
+    assert!(
+        matches!(report.publication, PublicationOutcome::Committed(_)),
+        "{report:?}"
+    );
+    assert!(!trace.iter().any(|event| event.path.ends_with(".puffin")));
+    let requests = publisher.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let updates = requests[0]["updates"].as_array().unwrap();
+    assert!(
+        updates
+            .iter()
+            .any(|update| update["action"] == "add-snapshot")
+    );
+    assert!(
+        !updates
+            .iter()
+            .any(|update| update["action"] == "set-statistics")
+    );
+}
+
+#[tokio::test]
 async fn statistics_carry_skips_missing_source_and_rejects_corrupt_or_unpaid_copy() {
     for (source_present, corrupt, limit) in [
         (false, false, 0),
