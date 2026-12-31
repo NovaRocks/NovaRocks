@@ -419,7 +419,7 @@ async fn signed_user_exchanges_only_the_generated_subject_and_binds_the_latest_a
                 &serde_json::json!({
                     "access_token": "previous",
                     "token_type": "bearer",
-                    "expires_in": 100,
+                    "expires_in": 5,
                 }),
             ),
             Reply::token("reader"),
@@ -438,7 +438,7 @@ async fn signed_user_exchanges_only_the_generated_subject_and_binds_the_latest_a
     // The next attempt replaces the actor retained from an earlier send.
     owner.authorization_in(&context).await.unwrap();
     tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(101)).await;
+    tokio::time::advance(Duration::from_secs(6)).await;
     tokio::time::resume();
     owner.authorization_in(&context).await.unwrap();
     let table = TableIdent::new(NamespaceIdent::new("db".into()), "t".into());
