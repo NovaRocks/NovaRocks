@@ -188,7 +188,7 @@
 | `hive.parquet.optimized-writer.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `hive.parquet.writer.block-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `hive.parquet.writer.page-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
-| `hive.security` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Hive catalog policy, allow-all or read-only |
+| `hive.security` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Hive catalog policy, allow-all, read-only, file or system |
 | `hive.target-max-file-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.timestamp-precision` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Timestamp precision for data columns |
 | `hive.user-metastore-cache-maximum-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
@@ -364,8 +364,11 @@
 | `s3.sts.region` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | STS region for S3 AssumeRole |
 | `s3.tcp-keep-alive` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
 | `s3.use-web-identity-token-credentials-provider` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
+| `security.config-file` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Coordinator rule file or URL required in file mode |
 | `security.config-file` | `catalog/*.properties` | coordinator | required |  | novarocks-iceberg | Catalog authorization JSON file or URL |
+| `security.json-pointer` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | JSON pointer to the Hive catalog rules |
 | `security.json-pointer` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | JSON Pointer to the catalog authorization rules |
+| `security.refresh-period` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Refresh interval for the Hive catalog rules |
 | `security.refresh-period` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Catalog authorization rules refresh interval |
 | `access-control.config-files` | `config.properties` | coordinator, worker | supported |  | novarocks-server-process | Selects access control files |
 | `adaptive-partial-aggregation.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Optimizer property requires a per-key impact decision |

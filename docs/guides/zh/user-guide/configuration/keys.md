@@ -150,8 +150,11 @@
 | [`s3.sts.endpoint`](../storage/properties.md#s3stsendpoint) | coordinator, worker | supported |
 | [`s3.sts.region`](../storage/properties.md#s3stsregion) | coordinator, worker | supported |
 | [`s3.sts.region`](../storage/properties.md#s3stsregion) | coordinator, worker | supported |
+| [`security.config-file`](connector-keys.md#securityconfig-file) | coordinator, worker | supported |
 | [`security.config-file`](connector-keys.md#securityconfig-file) | coordinator | required |
+| [`security.json-pointer`](connector-keys.md#securityjson-pointer) | coordinator, worker | supported |
 | [`security.json-pointer`](connector-keys.md#securityjson-pointer) | coordinator | supported |
+| [`security.refresh-period`](connector-keys.md#securityrefresh-period) | coordinator, worker | supported |
 | [`security.refresh-period`](connector-keys.md#securityrefresh-period) | coordinator | supported |
 
 ## `config.properties`

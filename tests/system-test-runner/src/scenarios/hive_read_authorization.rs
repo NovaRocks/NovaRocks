@@ -126,7 +126,18 @@ impl Scenario for Authorization {
                 "hms.warehouse".into(),
                 "s3://warehouse".into(),
             )]));
+            // Exercise the registered procedure dispatcher with no live
+            // database. Authorization must precede argument and remote work.
+            let mut routines = shop.clone();
+            routines.name = "routines".into();
+            routines.properties = BTreeMap::from([
+                ("connector.name".into(), "mysql".into()),
+                ("connection-url".into(), "jdbc:mysql://127.0.0.1:1/".into()),
+                ("connection-user".into(), "fixture".into()),
+                ("connection-password".into(), "fixture".into()),
+            ]);
             vec![
+                routines,
                 file,
                 ice,
                 hive("restricted", "read-only"),
@@ -138,6 +149,7 @@ impl Scenario for Authorization {
             &system,
             serde_json::to_vec(&json!({
                 "system_information":[{"allow":["read"]}],
+                "procedures":[],
                 "schemas":[],
                 "tables":[
                     {"user":"empty","catalog":"warehouse","table":"items","privileges":["SELECT"],"filter":"user_id = 1"},
@@ -267,8 +279,11 @@ impl Scenario for Authorization {
             );
         }
         let before = (f.observed(), f.storage.request_log().len());
-        for catalog in ["restricted", "warehouse"] {
-            errors.push(reject(&dates,&format!("CALL {catalog}.system.flush_metadata_cache(schema_name => CAST(1 / 0 AS VARCHAR))"),"PERMISSION_DENIED")?);
+        for call in [
+            "CALL routines.system.flush_metadata_cache()",
+            "CALL routines.system.execute(query => CAST(1 / 0 AS VARCHAR))",
+        ] {
+            errors.push(reject(&dates, call, "PERMISSION_DENIED")?);
         }
         ensure!(
             before == (f.observed(), f.storage.request_log().len()),
