@@ -315,6 +315,7 @@ impl MaintenanceEngine {
                         .properties()
                         .get("write.location-provider.impl")
                         .map(String::as_str),
+                    metadata.location(),
                     &format!("{namespace}.{table_name}"),
                     inputs.retention,
                     config.maintenance,
@@ -999,22 +1000,28 @@ impl MaintenanceEngine {
                     }
                     MetadataEdit::Expire(cutoff) => {
                         if let Some(keep) = keep {
-                            if let Some(attempt) = refresh {
-                                if conflict.is_some() && !attempt.enabled(metadata) {
-                                    // A disabled retry preserves the previous conflict.
-                                    return Ok(None);
-                                }
-                                validate_retention_table(
-                                    "expire_snapshots",
-                                    metadata.format_version() as u8,
-                                    metadata
-                                        .properties()
-                                        .get("write.location-provider.impl")
-                                        .map(String::as_str),
-                                    &format!("{}.{}", payload.namespace, payload.table),
-                                )
-                                .inspect_err(|_| attempt.prepared("unsupported_table", None))?;
+                            if let Some(attempt) = refresh
+                                && conflict.is_some()
+                                && !attempt.enabled(metadata)
+                            {
+                                // A disabled retry preserves the previous conflict.
+                                return Ok(None);
                             }
+                            validate_retention_table(
+                                "expire_snapshots",
+                                metadata.format_version() as u8,
+                                metadata
+                                    .properties()
+                                    .get("write.location-provider.impl")
+                                    .map(String::as_str),
+                                metadata.location(),
+                                &format!("{}.{}", payload.namespace, payload.table),
+                            )
+                            .inspect_err(|_| {
+                                if let Some(attempt) = refresh {
+                                    attempt.prepared("unsupported_table", None);
+                                }
+                            })?;
                             let (retention, change) = self
                                 .prepare_retention(
                                     payload,

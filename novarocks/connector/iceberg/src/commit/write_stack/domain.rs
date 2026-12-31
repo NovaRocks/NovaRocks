@@ -3202,9 +3202,8 @@ impl IcebergWriteCommitSession {
             Some(original) if original.journal.cleanup_inventory_is_disposed() => R::Disposed,
             Some(original)
                 if original.journal.current_entry().is_none()
-                    && matches!(
-                        &original.early_cleanup,
-                        Some(crate::commit::model::IcebergCleanupReport::Complete { .. })
+                    && original.early_cleanup.as_ref().is_some_and(
+                        crate::commit::model::IcebergCleanupReport::locally_settled,
                     ) =>
             {
                 R::Disposed

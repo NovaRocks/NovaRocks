@@ -80,7 +80,17 @@ impl UnsealedWriterCleanup {
             }
             self.stream_cleanup = None;
         }
-        while let Some(path) = journal.last_owned() {
+        // Complete the original uploads above even on table buckets. Leave
+        // the paths in the journal, without recording any deletion receipt.
+        if journal.table_bucket() && journal.retained_count() != 0 {
+            tracing::warn!(
+                count = journal.retained_count(),
+                "S3 Tables writer retained candidates, service reclamation unverified"
+            );
+        }
+        while !journal.table_bucket()
+            && let Some(path) = journal.last_owned()
+        {
             let phase = self.phase(journal);
             phase.request.check_active()?;
             let result = tokio::time::timeout_at(

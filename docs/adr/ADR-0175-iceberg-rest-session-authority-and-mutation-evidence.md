@@ -242,7 +242,7 @@ NovaRocks 通过同代会话入口取得 `/v1/config`。发现请求使用部署
 - **依赖上游扩展点的未成文契约。** 探针与绑定依赖：`AuthManager` 的回调时机与 `catalog_session` 拿到的合并属性、认证先于发送、`HttpRequest` 公开方法与地址、`with_client` 注入的客户端用于上游全部请求、HEAD 端点声明与缺省回退。协议头的取值（`x-client-version: 0.14.1`、`user-agent: iceberg-rs/0.11.0`）是上游私有常量的拷贝。每次升级上游都要逐项复核。探针本身是借用认证否决的手法，不是上游设计的用途。
 - **经上游的读整块读入**，保留量与上游行为相同；换来的是继续获得上游的修复。
 - **依赖重定向的部署不再可用。** catalog 的 `uri` 与令牌端点必须配置为最终地址；读请求与会话建立遇到 3xx 失败，变更请求为结果未知。
-- **认证方式只有 OAuth2 client credentials 与 bearer。** API key、cookie、SigV4 等暂不支持，以后只能作为显式的认证能力接入，不经 `header.*`。令牌在 generation 内不刷新：令牌过期后 FE 的请求失败，直到 generation 重建（catalog 定义变化或进程重启）。
+- 目录认证可用 NONE、OAUTH2 或 SIGV4。签名与文件委派的组合见 [ADR-0471](ADR-0471-bind-iceberg-storage-credentials-to-the-table-access.md)。认证材料由对应的授权会话保管，不能从自定义头接管。
 - **服务端下发路由请求头时要多一项配置**（`iceberg.rest.server-routing-headers`）；不声明则分布式 vended 读取在准入时被拒绝。
 - **FE 无法核对 BE 的角色本地注册表。** 某个 BE 缺少所引用的身份时，它的第一次读取明确失败，而不是在准入时拒绝。
 - **凭证端点的地址来自加载回应，只检查语法，不要求与 catalog 同源**，而 NovaRocks 会把 catalog 令牌发往这个地址。是否要求同源留给凭证与安全的 owner（待评估）。

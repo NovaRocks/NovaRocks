@@ -819,6 +819,26 @@ impl IcebergCommitOperation {
         let Ok(Ok(_all_permits)) = all_permits else {
             return partial_budget(0, &records);
         };
+        if crate::catalog_control::statistics::is_s3_tables_location(&self.inner.location) {
+            let Ok(failures) = self.inner.exit_failures.lock() else {
+                return IcebergCleanupReport::NotAttempted;
+            };
+            if records
+                .iter()
+                .any(|record| failures.contains_key(&record.object))
+            {
+                return IcebergCleanupReport::Withheld {
+                    reason: "S3 Tables upload exit was not confirmed".into(),
+                };
+            }
+            tracing::warn!(
+                count = records.len(),
+                "S3 Tables cleanup retained candidates, service reclamation unverified"
+            );
+            return IcebergCleanupReport::TableBucketRetained {
+                objects: records.into_iter().map(|record| record.object).collect(),
+            };
+        }
         // The same future drives every deletion. The already-exclusive I/O
         // window bounds concurrency; no worker outlives this cleanup call.
         let mut deletions = futures::stream::iter(records.into_iter().map(|record| {

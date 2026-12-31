@@ -42,6 +42,55 @@ struct Catalog {
     throttled: bool,
 }
 
+pub(super) fn create_metadata(body: &Value, location: String) -> Result<TableMetadata> {
+    let mut props: HashMap<String, String> = serde_json::from_value(body["properties"].clone())?;
+    ensure!(props.remove("format-version").as_deref() == Some("2"));
+    let meta = TableMetadataBuilder::new(
+        serde_json::from_value(body["schema"].clone())?,
+        PartitionSpec::unpartition_spec(),
+        SortOrder::unsorted_order(),
+        location,
+        FormatVersion::V2,
+        props,
+    )?
+    .build()?
+    .metadata;
+    Ok(meta)
+}
+pub(super) fn commit_metadata(
+    meta: &TableMetadata,
+    body: &Value,
+    staged: bool,
+) -> Result<TableMetadata> {
+    let updates = body["updates"].as_array().context("missing updates")?;
+    let mut builder = meta.clone().into_builder(None);
+    // A staged transaction also sends its initialization. Those
+    // definitions already correspond to the staged response.
+    for change in updates {
+        if staged
+            && matches!(
+                change["action"].as_str(),
+                Some(
+                    "assign-uuid"
+                        | "upgrade-format-version"
+                        | "add-schema"
+                        | "set-current-schema"
+                        | "add-spec"
+                        | "set-default-spec"
+                        | "add-sort-order"
+                        | "set-default-sort-order"
+                        | "set-location"
+                )
+            )
+        {
+            continue;
+        }
+        let update: TableUpdate = serde_json::from_value(change.clone())?;
+        builder = update.apply(builder)?;
+    }
+    let table = builder.build()?.metadata;
+    Ok(table)
+}
 fn document(table: &TableMetadata, version: usize, staged: bool) -> Value {
     let mut doc = json!({"metadata":table,"config":{"token":TABLE_TOKEN}});
     if !staged {
@@ -145,19 +194,7 @@ impl Catalog {
                 ensure!(!stage);
                 format!("s3://signed/server/{name}")
             };
-            let mut props: HashMap<String, String> =
-                serde_json::from_value(body["properties"].clone())?;
-            ensure!(props.remove("format-version").as_deref() == Some("2"));
-            let meta = TableMetadataBuilder::new(
-                serde_json::from_value(body["schema"].clone())?,
-                PartitionSpec::unpartition_spec(),
-                SortOrder::unsorted_order(),
-                location,
-                FormatVersion::V2,
-                props,
-            )?
-            .build()?
-            .metadata;
+            let meta = create_metadata(&body, location)?;
             let response = document(&meta, self.version, stage);
             if stage {
                 self.stages.insert(name.to_string(), meta);
@@ -185,33 +222,7 @@ impl Catalog {
                     .get(&name)
                     .or_else(|| self.tables.get(&name))
                     .context("no creation")?;
-                let updates = body["updates"].as_array().context("missing updates")?;
-                let mut builder = meta.clone().into_builder(None);
-                // A staged transaction also sends its initialization. Those
-                // definitions already correspond to the staged response.
-                for change in updates {
-                    if staged
-                        && matches!(
-                            change["action"].as_str(),
-                            Some(
-                                "assign-uuid"
-                                    | "upgrade-format-version"
-                                    | "add-schema"
-                                    | "set-current-schema"
-                                    | "add-spec"
-                                    | "set-default-spec"
-                                    | "add-sort-order"
-                                    | "set-default-sort-order"
-                                    | "set-location"
-                            )
-                        )
-                    {
-                        continue;
-                    }
-                    let update: TableUpdate = serde_json::from_value(change.clone())?;
-                    builder = update.apply(builder)?;
-                }
-                let table = builder.build()?.metadata;
+                let table = commit_metadata(meta, &body, staged)?;
                 self.version += 1;
                 self.writes.push((name.clone(), req.authorization));
                 let doc = document(&table, self.version, false);

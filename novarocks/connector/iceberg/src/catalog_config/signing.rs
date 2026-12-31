@@ -8,8 +8,7 @@ use tokio::sync::OnceCell;
 
 use super::IcebergRestDeploymentAccess;
 use super::declarations::{
-    DEFAULT_SIGNING_NAME, REST_MAX_RETRIES, REST_SECURITY, REST_SERVER_LOCATION, REST_SIGNING_NAME,
-    RestSecurity,
+    DEFAULT_SIGNING_NAME, REST_MAX_RETRIES, REST_SERVER_LOCATION, REST_SIGNING_NAME, RestSecurity,
 };
 
 pub(crate) struct RestSigning {
@@ -48,12 +47,6 @@ impl IcebergRestDeploymentAccess {
             as u32;
         if security != RestSecurity::SigV4 {
             return Ok(());
-        }
-        if self.vended_credentials_enabled() {
-            return Err((
-                REST_SECURITY,
-                "SIGV4 with vended credentials is not supported",
-            ));
         }
         let region = get("s3.region")
             .filter(|v| !v.is_empty())

@@ -37,6 +37,7 @@ pub(super) fn validate_retention_procedure(
     procedure: RetentionProcedure,
     format_version: u8,
     location_provider: Option<&str>,
+    location: &str,
     table_name: &str,
     retention: ConnectorMaintenanceRetention,
     configuration: IcebergCatalogMaintenanceConfig,
@@ -56,7 +57,13 @@ pub(super) fn validate_retention_procedure(
             REMOVE_ORPHAN_FILES_MIN_RETENTION_SESSION_PROPERTY,
         ),
     };
-    validate_retention_table(name, format_version, location_provider, table_name)?;
+    validate_retention_table(
+        name,
+        format_version,
+        location_provider,
+        location,
+        table_name,
+    )?;
     let minimum = retention.session_minimum.unwrap_or(catalog_minimum);
     if retention.requested.is_shorter_than(minimum) {
         let minimum = if retention.session_minimum.is_none() && private_default {
@@ -79,8 +86,18 @@ pub(super) fn validate_retention_table(
     name: &str,
     format_version: u8,
     location_provider: Option<&str>,
+    location: &str,
     table_name: &str,
 ) -> Result<(), ConnectorError> {
+    // Both procedures delete objects. Expiration must fail before the
+    // snapshot edit, since reclamation would run after the catalog commit.
+    if super::statistics::is_s3_tables_location(location) {
+        return Err(ConnectorError::new(
+            ConnectorErrorKind::Unsupported,
+            format!("{name} is not supported for S3 Tables"),
+        )
+        .with_public_failure_detail());
+    }
     if format_version > 3 {
         return Err(ConnectorError::new(
             ConnectorErrorKind::Unsupported,
@@ -99,91 +116,5 @@ pub(super) fn validate_retention_table(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use novarocks_connector_types::ConnectorMaintenanceDuration;
-
-    fn inputs(retention: &str, minimum: Option<&str>) -> ConnectorMaintenanceRetention {
-        ConnectorMaintenanceRetention {
-            requested: ConnectorMaintenanceDuration::parse(retention).unwrap(),
-            session_minimum: minimum.map(|text| ConnectorMaintenanceDuration::parse(text).unwrap()),
-        }
-    }
-
-    #[test]
-    fn each_retention_procedure_honors_the_exact_threshold_and_original_units() {
-        let catalog = IcebergCatalogMaintenanceConfig::default();
-        for procedure in [
-            RetentionProcedure::ExpireSnapshots,
-            RetentionProcedure::RemoveOrphanFiles,
-        ] {
-            assert!(
-                validate_retention_procedure(
-                    procedure,
-                    3,
-                    None,
-                    "s.t",
-                    inputs("168h", None),
-                    catalog,
-                    false,
-                )
-                .is_ok()
-            );
-            let error = validate_retention_procedure(
-                procedure,
-                3,
-                None,
-                "s.t",
-                inputs("24h", Some("168h")),
-                catalog,
-                false,
-            )
-            .unwrap_err();
-            assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
-            assert!(error.message().contains("Retention specified (24.00h) is shorter than the minimum retention configured in the system (168.00h)"));
-            assert!(
-                validate_retention_procedure(
-                    procedure,
-                    3,
-                    None,
-                    "s.t",
-                    inputs("24h", Some("1d")),
-                    catalog,
-                    false,
-                )
-                .is_ok()
-            );
-        }
-    }
-
-    #[test]
-    fn location_provider_and_future_formats_refuse_both_procedures() {
-        let catalog = IcebergCatalogMaintenanceConfig::default();
-        for procedure in [
-            RetentionProcedure::ExpireSnapshots,
-            RetentionProcedure::RemoveOrphanFiles,
-        ] {
-            for (format, connector, detail) in [
-                (4, None, "Table s.t format version is 4."),
-                (
-                    3,
-                    Some("custom.Writer"),
-                    "Table s.t specifies custom.Writer as a location provider.",
-                ),
-            ] {
-                let error = validate_retention_procedure(
-                    procedure,
-                    format,
-                    connector,
-                    "s.t",
-                    inputs("1d", None),
-                    catalog,
-                    false,
-                )
-                .unwrap_err();
-                assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-                assert!(error.public_failure_detail().unwrap().contains(detail));
-            }
-        }
-    }
-}
+#[path = "maintenance_admission/tests.rs"]
+mod tests;

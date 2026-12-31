@@ -74,6 +74,7 @@ mod s3 {
             role: ClusterRole::Coordinator,
             enabled: true,
             vended: false,
+            rest_signing: false,
             endpoint: None,
             region: None,
             path_style_access: None,

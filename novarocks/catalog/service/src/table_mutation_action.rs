@@ -34,6 +34,7 @@ use novarocks_connector_api::connector::{
     ExternalMutationOutcome,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_query::preparation::credentials::CatalogMutationCredentials;
 use novarocks_query::session_control::ResidualDisposition;
 use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
@@ -225,6 +226,7 @@ impl MutationBinding {
 struct Input {
     binding: MutationBinding,
     request: ConnectorCatalogMutationRequest,
+    _credentials: Option<CatalogMutationCredentials>,
 }
 
 #[derive(Default)]
@@ -526,11 +528,27 @@ impl Source {
                 Some(port) => context.with_metadata_cpu(port),
                 None => context,
             };
+            let credentials = matches!(
+                original_request.operation,
+                ConnectorCatalogMutationOperation::CreateTable { .. }
+            )
+            .then(|| CatalogMutationCredentials::new(original_request.operation_id));
+            let context = match &credentials {
+                Some(owner) => {
+                    novarocks_query::preparation::request::context_for_planning_pin_typed(
+                        binding.planning(),
+                        owner.bind(context),
+                    )
+                    .map_err(command_error_from_connector)?
+                }
+                None => context,
+            };
             original_request.context = context.clone();
             execute_request.context = context;
             let input = Arc::new(Input {
                 binding,
                 request: original_request,
+                _credentials: credentials,
             });
             self.input = Some(input.clone());
             self.execute

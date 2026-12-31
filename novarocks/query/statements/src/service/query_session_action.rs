@@ -139,6 +139,16 @@ impl GovernedStatementAction for ScopedQueryAction {
                     prepared.state.client_query_session(self.statement_time),
                 );
             }
+            if let Some(statement) = owner.decision() {
+                statement.freeze_connector_session(
+                    prepared.state.property_inputs(),
+                    prepared
+                        .state
+                        .statement_time(self.statement_time)
+                        .zone
+                        .name(),
+                );
+            }
             let settings = prepared.state.execution_settings();
             owner.freeze_memory_limits(settings.cluster_memory_limits());
             if let Some(limit) = settings.query_max_planning_time()
