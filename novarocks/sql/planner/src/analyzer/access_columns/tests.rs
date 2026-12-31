@@ -62,7 +62,13 @@ fn names(values: &[&str]) -> Names {
 
 #[test]
 fn wildcard_keeps_visible_names_and_count_keeps_the_empty_read() {
-    for sql in ["SELECT * FROM t1", "SELECT a.* FROM t1 a", "TABLE t1"] {
+    for sql in [
+        "SELECT * FROM t1",
+        "SELECT a.* FROM t1 a",
+        "SELECT db.t1.* FROM db.t1",
+        "TABLE t1",
+        "TABLE db.t1 ORDER BY db.t1.k1",
+    ] {
         let result = reads(sql);
         assert_eq!(result.len(), 1);
         assert_eq!(
@@ -100,10 +106,74 @@ fn references_survive_pruning_join_and_nested_scopes() {
 fn file_is_a_separate_explicit_column_in_all_clauses() {
     for sql in [
         "SELECT _file FROM t1",
+        "SELECT db.t1._file FROM db.t1",
+        "SELECT db.t1._file FROM cat.db.t1",
+        "SELECT cat.db.t1._file FROM cat.db.t1",
         "SELECT 1 FROM t1 WHERE _file IS NOT NULL",
         "SELECT 1 FROM t1 t ORDER BY t._file",
     ] {
         assert_eq!(reads(sql)[0].relation().unwrap().columns, names(&["_file"]));
+    }
+}
+
+#[test]
+fn nearest_preserves_qualified_reads_when_table_names_overlap() {
+    let functions = sql_catalog![Value, Window, Numeric, Collection];
+    for (sql, left, right) in [
+        (
+            "SELECT a.t1.k1, b.t1._file FROM a.t1 CROSS JOIN b.t1",
+            names(&["k1"]),
+            names(&["_file"]),
+        ),
+        (
+            "SELECT a.t1.v1, b.t1._file FROM a.t1 LEFT JOIN NEAREST (
+                FROM b.t1 MATCH b.t1.k1 <= a.t1.k1
+            ) ON TRUE",
+            names(&["k1", "v1"]),
+            names(&["k1", "_file"]),
+        ),
+        (
+            "SELECT a.db.t1.k1, b.db.t1.k2 FROM a.db.t1 CROSS JOIN b.db.t1",
+            names(&["k1"]),
+            names(&["k2"]),
+        ),
+    ] {
+        let (_, _, mut factory) = analyze(functions, &parse_query(sql).unwrap(), &WithFile, "db")
+            .unwrap_or_else(|error| panic!("{sql}: {error}"));
+        let reads = factory.access.take();
+        let mut tables = reads.iter().filter_map(AccessRecord::relation);
+        assert_eq!(tables.next().unwrap().columns, left, "{sql}");
+        assert_eq!(tables.next().unwrap().columns, right, "{sql}");
+    }
+}
+
+#[test]
+fn nearest_respects_ambiguous_suffixes_and_nearer_row_bases() {
+    use crate::analyze_error::AnalyzeErrorKind;
+
+    let functions = sql_catalog![Value, Window, Numeric, Collection];
+    for (sql, expected) in [
+        (
+            "SELECT t1.k1 FROM a.t1 CROSS JOIN b.t1",
+            AnalyzeErrorKind::AmbiguousName,
+        ),
+        (
+            "SELECT db.t1.k1 FROM a.db.t1 CROSS JOIN b.db.t1",
+            AnalyzeErrorKind::AmbiguousName,
+        ),
+        (
+            "SELECT db.t1._file FROM db.t1 AS t1",
+            AnalyzeErrorKind::UnknownColumn,
+        ),
+        (
+            "SELECT 1 FROM a.t1 CROSS JOIN NEAREST (
+                FROM (VALUES 1) a(t1) MATCH a.t1.k1 <= 2
+            )",
+            AnalyzeErrorKind::TypeMismatch,
+        ),
+    ] {
+        let error = analyze(functions, &parse_query(sql).unwrap(), &WithFile, "db").unwrap_err();
+        assert_eq!(error.kind(), expected, "{sql}");
     }
 }
 

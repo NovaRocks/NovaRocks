@@ -180,13 +180,13 @@ fn compound_names_stop_at_the_nearest_column_prefix() {
     let mut local = AnalyzerScope::new(factory.clone());
     let local_id = local.add_column(Some("q"), "t", ty.clone());
     local.bind_enclosing(&outer);
-    assert_eq!(local.compound_base(&[&t, &k]), 0);
+    assert_eq!(local.compound_base(&[&t, &k]).unwrap().0, 0);
     assert_eq!(local.level(local_id), 0);
     assert_eq!(local.level(outer_id), 1);
     assert_eq!(local.iter_columns().count(), 1);
     let mut inner = AnalyzerScope::new(factory.clone());
     inner.include_outer(&local);
-    assert_eq!(inner.compound_base(&[&t, &k]), 0);
+    assert_eq!(inner.compound_base(&[&t, &k]).unwrap().0, 0);
     let mut peer = AnalyzerScope::new(factory);
     peer.add_column(Some("t"), "k", ty);
     peer.add_column(
@@ -194,5 +194,5 @@ fn compound_names_stop_at_the_nearest_column_prefix() {
         "t",
         FunctionValueType::new(DataType::Int64, false),
     );
-    assert_eq!(peer.compound_base(&[&t, &k]), 1);
+    assert_eq!(peer.compound_base(&[&t, &k]).unwrap().0, 1);
 }

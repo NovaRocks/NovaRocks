@@ -221,9 +221,12 @@ impl AnalyzerContext<'_> {
                     owner = Some(select);
                 }
                 // TABLE t outputs the columns of t under their qualified names.
-                ast::SetExpr::Table(_) => {
+                ast::SetExpr::Table(table) => {
                     if let Some(relation) = &select.from {
                         self.collect_relation_scope(relation, &mut names)?;
+                        if table.name.parts.len() > 1 {
+                            names.register_relation_path(&table.name);
+                        }
                     }
                 }
                 _ => {}

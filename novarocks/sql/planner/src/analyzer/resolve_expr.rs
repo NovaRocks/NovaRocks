@@ -801,25 +801,7 @@ impl<'a> super::AnalyzerContext<'a> {
         parts: &[&ast::Ident],
         scope: &AnalyzerScope,
     ) -> Result<TypedExpr, AnalyzeError> {
-        let index = scope.compound_base(parts);
-        let base = parts[index];
-        let mut current = if index == 0
-            && let Some(parameter) = scope.lambda_parameter(&base.value)
-        {
-            parameter
-        } else {
-            let qualifier = index.checked_sub(1).map(|i| parts[i].value.as_str());
-            let span = parts[0].span.cover(base.span);
-            let (column_id, value_type) = scope.resolve_at(qualifier, &base.value, span)?;
-            TypedExpr {
-                kind: ExprKind::ColumnRef {
-                    column_id,
-                    qualifier: qualifier.map(str::to_lowercase),
-                    column: base.value.to_lowercase(),
-                },
-                value_type,
-            }
-        };
+        let (index, mut current) = scope.compound_base(parts)?;
         for (i, field) in parts.iter().enumerate().skip(index + 1) {
             let prefix = parts[0].span.cover(parts[i - 1].span);
             current =
