@@ -102,6 +102,8 @@ FROM (VALUES (1, 1), (1, NULL), (NULL, NULL), (1, 1), (2, 1)) t(customer, coupon
 
 结果依次是 4、2、5。ROW 的字段为 NULL 时，ROW 本身不是 NULL，所以 `(1, NULL)` 和 `(NULL, NULL)` 各算一种组合。`complete` 只数字段齐全的组合。
 
+其他接受多个实参的聚合按整行实参去重。`corr(DISTINCT y, x)` 中第一个实参相同、第二个不同的两行都参与计算。带 `FILTER` 时先筛选再去重。实参类型必须可以比较。
+
 `FILTER` 只影响它所在的那次聚合，`orders` 仍数全部五行。把同样的条件写进 `WHERE`，`orders` 也会变成 3。
 
 ## 何时用近似去重
@@ -204,7 +206,7 @@ FROM (VALUES DECIMAL '1.00', DECIMAL '1.01', DECIMAL '1.01') t(x);
 
 `max(T) → T`、`max(T, bigint) → array(T)`
 
-单参数取最大非空值。给定正整数 n 取最大的 n 项，按降序排列，重复值也占位置。
+单参数取最大非空值。给定正整数 n 取最大的 n 项，按降序排列，重复值也占位置。写成 `max(DISTINCT x, n)` 时，每个值在一组里只占一个位置，`min` 同理。
 
 `SELECT element_at(max(x,2),2) FROM (VALUES 7,2,4) t(x)` 得到 `4`。
 

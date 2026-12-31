@@ -649,11 +649,10 @@ pub(super) fn validate_contract(
         || &contract.call().selected().overload != key
         || contract.call().kind() != FunctionKind::Aggregate
         || contract.call().logical_argument_count() != 2
-        || contract.distinct()
         || !contract.order_keys().is_empty()
         || contract
             .state_interpretation()
-            .is_some_and(|state| state.distinct || !state.order_keys.is_empty())
+            .is_some_and(|state| !state.order_keys.is_empty())
         || value.logical_type() != ValueLogicalType::LargeInt
         || value.data_type() != &DataType::FixedSizeBinary(16)
         || limit.logical_type() != ValueLogicalType::Physical

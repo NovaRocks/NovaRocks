@@ -1983,16 +1983,15 @@ impl<O: PureFunctionMetadataOwner + PureAggregateImplementation + 'static> Insta
             control,
         )?;
         let effects = value.effects().into();
-        let handle = PreparedAggregateHandle::from_typed(value.into_prepared(), control)
-            .map_err(FunctionSpecializationFailure::from)?;
+        let handle = install_aggregate(&self.0.declaration, value.into_prepared(), control)?;
         Ok(PreparedPureCallDraft {
             effects,
             prepared: PreparedPureKernel::Aggregate(handle),
         })
     }
 }
-fn prepare_aggregate_handle<O: PureAggregateImplementation>(
-    owner: &O,
+fn prepare_aggregate_handle<O: PureFunctionMetadataOwner + PureAggregateImplementation>(
+    owner: &RegisteredOwner<O>,
     input: CallEffectInput<'_>,
     selected: Arc<FunctionBindingSelection>,
     frozen: Option<&CallEffects>,
@@ -2007,12 +2006,22 @@ fn prepare_aggregate_handle<O: PureAggregateImplementation>(
         None => specialize_aggregate(owner, input, selected, arguments, options, control),
     }?;
     let effects = value.effects().into();
-    let handle = PreparedAggregateHandle::from_typed(value.into_prepared(), control)
-        .map_err(FunctionSpecializationFailure::from)?;
+    let handle = install_aggregate(&owner.declaration, value.into_prepared(), control)?;
     Ok(PreparedPureCallDraft {
         effects,
         prepared: PreparedPureKernel::Aggregate(handle),
     })
+}
+/// The one place where a grouped aggregate kernel becomes a handle.
+fn install_aggregate<K: PreparedAggregateKernel>(
+    declaration: &FunctionBindingDeclaration,
+    kernel: Arc<K>,
+    control: &dyn PureCompileControl,
+) -> Result<PreparedAggregateHandle, FunctionSpecializationFailure> {
+    let overload = &kernel.contract().call().selected().overload;
+    let semantics = declaration.aggregate_semantics(overload);
+    crate::aggregate_distinct_input::install(kernel, semantics, control)
+        .map_err(FunctionSpecializationFailure::from)
 }
 impl<O: PureFunctionMetadataOwner + PureAggregateWindowImplementation + 'static> InstalledPureOwner
     for AggregateWindowOwner<O>

@@ -194,3 +194,44 @@ FROM (VALUES (1, BIGINT '7'), (2, BIGINT '3')) t(k, x);
 -- @statement_stats=nodes=0
 SELECT min(x, 2) OVER (ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
 FROM (VALUES (1, BIGINT '7'), (2, BIGINT '3')) t(k, x);
+
+-- query 32
+-- An unpaid 9 takes no place among the paid amounts.
+SELECT shop, max(DISTINCT amount, 2) AS top_two,
+       max(DISTINCT amount, 2) FILTER (WHERE paid) AS paid_top,
+       max(amount, 2) AS all_top
+FROM (VALUES ('A', 9, false), ('A', 9, true), ('A', 8, true),
+             ('B', 9, false)) t(shop, amount, paid)
+GROUP BY shop
+ORDER BY shop;
+
+-- query 33
+-- The whole argument row decides, so 1 stays twice under two limits. The first
+-- row sets the limit of its group, hence the slices.
+SELECT slice(min(DISTINCT x, n), 1, 2) AS smallest, slice(max(DISTINCT x, n), 1, 2) AS largest
+FROM (VALUES (1, 2), (1, 3), (1, 2), (2, 2)) t(x, n);
+
+-- query 34
+SELECT min(DISTINCT x, 3) AS smallest, min(x, 3) AS repeated,
+       min(DISTINCT x, 3) FILTER (WHERE x > 3) AS nothing
+FROM (VALUES 1, 1, 2, 3, NULL) t(x);
+
+-- query 35
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT max(DISTINCT x, 0) FROM (VALUES 1, 1) t(x);
+
+-- query 36
+-- @skip_result_check=true
+INSERT INTO ${case_db}.t_without_null SELECT * FROM ${case_db}.t_without_null;
+
+-- query 37
+-- Every value repeats across two files and across batches.
+SELECT c_id % 2 AS g,
+       min(DISTINCT c_varchar, 3) AS names,
+       max(DISTINCT c_decimal, 2) FILTER (WHERE c_int < 1000) AS amounts,
+       max(DISTINCT c_int, 3) AS numbers,
+       count(DISTINCT c_int) AS n,
+       array_sort(array_agg(DISTINCT c_int)) AS listed,
+       count(*) AS rows_seen
+FROM ${case_db}.t_without_null CROSS JOIN TABLE(sequence(1, 5000))
+GROUP BY 1 ORDER BY g;

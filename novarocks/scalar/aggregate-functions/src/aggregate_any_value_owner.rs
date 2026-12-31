@@ -16,7 +16,7 @@
 // under the License.
 
 //! One real immutable owner for the installed any_value aggregate identity.
-//! DISTINCT and encoded-source aggregate OVER retain separate obligations.
+//! Encoded-source aggregate OVER retains a separate obligation.
 
 use super::{
     aggregate_any_value::{AnyValueKernel, validate_contract},
@@ -51,6 +51,7 @@ pub(super) fn register(
     use super::registration::Aggregate;
     Aggregate::exact("any_value", 1, "(any)->derived")
         .display(&[("T", "T")])
+        .meaning(AggregateSemantics::AnyValue)
         .install(builder, effects(), PureKernelAbi::AggregateV1, definition)?;
     Aggregate::exact(
         novarocks_scalar_types::JSON_GROUP_REPRESENTATIVE_NAME,

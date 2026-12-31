@@ -16,7 +16,7 @@
 // under the License.
 
 //! One real immutable owner for the installed max_n/min_n aggregate identity.
-//! DISTINCT and encoded-source aggregate OVER retain separate obligations.
+//! The engine removes repeated DISTINCT rows before an update reaches it.
 
 use super::{
     aggregate_n::{NKernel as PhysicalKernel, validate_contract},

@@ -344,3 +344,49 @@ fn a_large_key_preserves_allocator_and_cancellation_failures() {
         assert_eq!(first, 0);
     }
 }
+
+#[test]
+fn a_row_key_covers_every_argument_and_grows_past_the_stack_buffer() {
+    let text = FunctionValueType::from_legacy_declared_projection(DataType::Utf8, true);
+    let long = "x".repeat(SHORT_KEY);
+    let left: ArrayRef = Arc::new(StringArray::from(vec![
+        Some("ab"),
+        Some("a"),
+        Some("ab"),
+        None,
+        None,
+        Some(long.as_str()),
+        Some(long.as_str()),
+        Some(long.as_str()),
+    ]));
+    let right: ArrayRef = Arc::new(StringArray::from(vec![
+        Some("c"),
+        Some("bc"),
+        Some("c"),
+        Some("c"),
+        Some("c"),
+        Some("c"),
+        Some("d"),
+        Some("c"),
+    ]));
+    let key = operations(&text);
+    let host = Host::with_limit(usize::MAX);
+    let control = Control::default();
+    let mut set = keys(&host);
+    observed(&control, |work| {
+        let bound = [
+            Bound::bind(&key, &left, work)?,
+            Bound::bind(&key, &right, work)?,
+        ];
+        let expected = [true, true, false, true, false, true, true, false];
+        for (row, expected) in expected.into_iter().enumerate() {
+            let arguments = bound.iter().map(|bound| (bound, row));
+            assert_eq!(set.admit_row(arguments, work)?, expected, "row {row}");
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!((set.len(), set.independent()), (5, 0));
+    drop(set);
+    host.released();
+}

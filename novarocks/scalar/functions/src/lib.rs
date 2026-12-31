@@ -42,6 +42,7 @@ mod failure_projection;
 
 mod aggregate_call;
 pub mod aggregate_callback;
+mod aggregate_distinct_input;
 pub mod aggregate_distinct_key;
 mod aggregate_erasure;
 pub mod aggregate_format;

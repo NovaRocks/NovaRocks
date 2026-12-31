@@ -141,3 +141,25 @@ running_min
 -- types	array(bigint)
 smallest
 [3,7]
+
+-- query 32
+-- types	varchar(1)	array(integer)	array(integer)	array(integer)
+shop	top_two	paid_top	all_top
+A	[9,8]	[9,8]	[9,9]
+B	[9]	NULL	[9]
+
+-- query 33
+-- types	array(integer)	array(integer)
+smallest	largest
+[1,1]	[2,1]
+
+-- query 34
+-- types	array(integer)	array(integer)	array(integer)
+smallest	repeated	nothing
+[1,2,3]	[1,1,2]	NULL
+
+-- query 37
+-- types	integer	array(varchar)	array(decimal(9, 3))	array(integer)	bigint	array(integer)	bigint
+g	names	amounts	numbers	n	listed	rows_seen
+0	["varchar1","varchar2","varchar3"]	["333.330","222.220"]	[333,222,111]	3	[111,222,333]	40000
+1	["varchar1","varchar10","varchar2"]	["444.440","333.330"]	[1000,444,333]	5	[111,222,333,444,1000]	80000

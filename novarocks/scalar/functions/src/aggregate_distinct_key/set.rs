@@ -109,6 +109,16 @@ impl DistinctKeys {
         row: usize,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<bool, KernelFailure> {
+        self.admit_row([(bound, row)], work)
+    }
+
+    /// Decide whether one row of bound arguments contributes. Each written key
+    /// is self-delimiting, so their concatenation identifies the whole row.
+    pub fn admit_row<'k, 'a: 'k>(
+        &mut self,
+        arguments: impl IntoIterator<Item = (&'k Bound<'a>, usize)>,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<bool, KernelFailure> {
         // Scalars and short rows are written on the stack, so a repeated value
         // reaches its lookup without allocating.
         let allocator = self.allocator().clone();
@@ -116,25 +126,26 @@ impl DistinctKeys {
         let mut len = 0;
         let mut long: Option<Bytes> = None;
         let control = work.control();
-        let matchable = bound.write(&allocator, row, work, control, &mut |bytes| {
-            if let Some(key) = &mut long {
-                return extend(key, bytes);
+        for (bound, row) in arguments {
+            let matchable = bound.write(&allocator, row, work, control, &mut |bytes| {
+                if let Some(key) = &mut long {
+                    return extend(key, bytes);
+                }
+                if let Some(slot) = short.get_mut(len..len + bytes.len()) {
+                    slot.copy_from_slice(bytes);
+                    len += bytes.len();
+                    return Ok(());
+                }
+                let key = long.insert(Bytes::new_in(allocator.clone()));
+                extend(key, &short[..len])?;
+                extend(key, bytes)
+            })?;
+            if !matchable {
+                self.add_independent(1);
+                return Ok(true);
             }
-            if let Some(slot) = short.get_mut(len..len + bytes.len()) {
-                slot.copy_from_slice(bytes);
-                len += bytes.len();
-                return Ok(());
-            }
-            let key = long.insert(Bytes::new_in(allocator.clone()));
-            extend(key, &short[..len])?;
-            extend(key, bytes)
-        })?;
-        if matchable {
-            self.insert(long.as_deref().unwrap_or(&short[..len]), work)
-        } else {
-            self.add_independent(1);
-            Ok(true)
         }
+        self.insert(long.as_deref().unwrap_or(&short[..len]), work)
     }
 
     pub fn add_independent(&mut self, rows: i64) {

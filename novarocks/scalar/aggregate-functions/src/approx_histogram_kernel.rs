@@ -154,9 +154,9 @@ impl ApproxHistogramKernel {
     }
 
     fn new(contract: Arc<AggregateCallContract>, profile: Profile) -> Result<Self, KernelFailure> {
-        if !Self::supports_phase(contract.phase()) || contract.distinct() {
+        if !Self::supports_phase(contract.phase()) {
             return Err(invalid(
-                "approximate histogram requires its installed Single phase without DISTINCT",
+                "approximate histogram requires its installed Single phase",
             ));
         }
         let (name, format) = match &profile {
@@ -209,7 +209,7 @@ impl PreparedAggregateKernel for ApproxHistogramKernel {
     ) -> Result<Self::State, KernelFailure> {
         observed(control, |work| {
             work.flush()?;
-            let allocator = HostAggregateAllocator::try_new(allocator.ok_or_else(|| {
+            let allocator = HostAggregateAllocator::for_state(allocator.ok_or_else(|| {
                 invalid("approximate histogram requires its host state allocator")
             })?)?;
             let value = match self.profile {

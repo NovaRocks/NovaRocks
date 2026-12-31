@@ -59,17 +59,12 @@ fn approximate_aggregate_availability_uses_the_exact_selected_profile() {
         saw_selected,
         "the exact three-argument overload must be frozen"
     );
-    let unsupported = try_sql_source_with_declared_fields_in(
+    try_sql_source_with_declared_fields_in(
         installed![Collection, Aggregate],
         "SELECT approx_percentile(DISTINCT k, 1, 0.5) FROM t",
         &fields,
     )
-    .unwrap_err();
-    let SqlCompileProgressError::Compile(SqlCompileError::Analyze(error)) = unsupported else {
-        panic!("expected typed FE refusal for the original DISTINCT shape: {unsupported:?}");
-    };
-    assert_eq!(error.kind(), AnalyzeErrorKind::UnavailableImplementation);
-    assert!(error.message().contains("(i64,f64,f64)->i64"), "{error}");
+    .unwrap();
     let failure = try_sql_source_with_declared_fields_in(
         installed![Collection, Aggregate],
         "SELECT approx_percentile(k, 1, 0.5, 0.01) FROM t",
