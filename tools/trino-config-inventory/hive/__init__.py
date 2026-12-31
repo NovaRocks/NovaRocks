@@ -62,6 +62,7 @@ def declarations():
                    "orc.OrcWriterConfig", "parquet.ParquetReaderConfig", "parquet.ParquetWriterConfig"):
         binding(hive + config, HIVE_ROOT + "HiveModule")
     binding(hive + "SortingFileWriterConfig", HIVE_ROOT + "HiveModule", prefix="hive")
+    binding(hive + "crypto.ParquetEncryptionConfig", HIVE_ROOT + "crypto/ParquetEncryptionModule", build=True)
     binding(hive + "security.SecurityConfig", HIVE_ROOT + "security/HiveSecurityModule", build=True)
     metastore = HIVE_ROOT + "metastore/"
     binding(hive + "metastore.MetastoreTypeConfig", metastore + "HiveMetastoreModule", build=True)
