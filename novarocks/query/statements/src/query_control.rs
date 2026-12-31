@@ -30,7 +30,7 @@ pub use client_lifecycle::{
     ClientQueryStart, ClientQueryState, ClientQuerySubmission, ClientQuerySummary, ClientQueryText,
     ClientQueryTextBackingStatus, ClientQueryTextTracker, ClientQueryTime, ClientQueryWarning,
     ClientQueryWork, KillClientQueryError, ManagementCancellationCut,
-    ManagementCancellationReceipt, ManagementCancellationRequest, OperatorTotal,
+    ManagementCancellationReceipt, ManagementCancellationRequest, OperatorTotal, RefusedStages,
     StatementDetailAttempt, StatementDetailEdge, StatementDetailMissingReason,
     StatementDetailOperators, StatementDetailPlan, StatementDetailPlanInput,
     StatementDetailPlanNode, StatementDetailPlanNodeKind, StatementDetailStage,

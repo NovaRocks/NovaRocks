@@ -23,8 +23,8 @@ use novarocks_execution_types::{
     TaskStatus, TaskStatusVersion, TaskStopVersion, identity::TaskIdentity,
 };
 use novarocks_query::query_control::{
-    CounterObservation, StatementExecutionWriter, StatementStagePlan, StatementTaskAcceptance,
-    StatementTaskObservation,
+    CounterObservation, RefusedStages, StatementExecutionWriter, StatementStagePlan,
+    StatementTaskAcceptance, StatementTaskObservation,
 };
 use novarocks_query::session_error::QueryServiceError;
 use novarocks_query_results::ResultWindowAlias;
@@ -71,7 +71,9 @@ fn observe_task(
             task,
             vec![StatementStagePlan {
                 stage: task.stage_id(),
-                fragment: 0,
+                // The last fragment of its plan delivers the rows.
+                fragment: 1,
+                number: 0,
                 tasks: Box::new([task]),
                 upstream: Box::new([]),
                 table_scan: true,
@@ -302,10 +304,10 @@ async fn original_success_waits_for_complete_receipt_and_terminal_readers_share_
 
 #[tokio::test(start_paused = true)]
 async fn local_memory_limit_uses_the_original_query_detail_stage_number() {
-    // `replaced` is the last fragment of an earlier output of the statement.
+    // `replaced` counts the stages of an earlier output of the statement.
     for (raised, expected, replaced, number) in [
         (false, "Allocated: 1.50kB, Delta: 512B", None, 0),
-        (true, "Allocated: -264B, Delta: 896B", Some(2), 3),
+        (true, "Allocated: -264B, Delta: 896B", Some(3), 3),
     ] {
         let task = TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(29, 31), AttemptId::new(1).unwrap()).unwrap(),
@@ -324,13 +326,18 @@ async fn local_memory_limit_uses_the_original_query_detail_stage_number() {
         let (entry, _) = fixture.register();
         let pending = get(&fixture.registry, &entry, 0).await;
         let window = window.await.unwrap();
-        if replaced.is_some() {
+        if let Some(replaced) = replaced {
+            let stages = (1..=replaced).map(|id| StageId::new(id).unwrap()).collect();
             fixture
                 .state
                 .control
                 .statement_execution_writer(fixture.captured().statement)
                 .unwrap()
-                .note_unobserved_attempt(replaced);
+                .note_unobserved_attempt(
+                    QueryExecutionId::new(QueryId::new(29, 30), AttemptId::new(1).unwrap())
+                        .unwrap(),
+                    RefusedStages::Output(stages),
+                );
         }
         let writer = observe_task(&fixture, window, TaskState::Running, task);
         let terminal_token = next(&pending);
@@ -381,6 +388,51 @@ async fn local_memory_limit_uses_the_original_query_detail_stage_number() {
         fixture.assert_released().await;
         fixture.registry.finalize().await;
     }
+}
+
+/// The statistics of an output are optional. The error of its memory limit is
+/// the same without them and still names the public stage.
+#[tokio::test(start_paused = true)]
+async fn local_memory_limit_names_a_stage_whose_statistics_were_refused() {
+    let task = TaskIdentity::new(
+        QueryExecutionId::new(QueryId::new(29, 31), AttemptId::new(1).unwrap()).unwrap(),
+        StageId::new(u32::MAX).unwrap(),
+        TaskId::new(1).unwrap(),
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
+    let fixture = Fixture::configured(
+        true,
+        false,
+        OutputMode::LocalMemoryLimit(task, false),
+        Duration::from_secs(60),
+        None,
+    );
+    let window = capture_observation_window(&fixture);
+    let (entry, _) = fixture.register();
+    let pending = get(&fixture.registry, &entry, 0).await;
+    drop(window.await.unwrap());
+    let root = StageId::new(7).unwrap();
+    fixture
+        .state
+        .control
+        .statement_execution_writer(fixture.captured().statement)
+        .unwrap()
+        .note_unobserved_attempt(
+            task.query_execution_id(),
+            RefusedStages::Output([root, task.stage_id()].into()),
+        );
+    let terminal_token = next(&pending);
+    drop(pending);
+    fixture.release_execute();
+
+    let terminal = get(&fixture.registry, &entry, terminal_token).await;
+    let wire = json(&terminal);
+    assert_eq!(wire["error"]["errorName"], "EXCEEDED_LOCAL_MEMORY_LIMIT");
+    let message = wire["error"]["message"].as_str().unwrap();
+    assert!(message.contains("{Stage 1=1.25kB, "), "{message}");
+    drop(terminal);
+    fixture.assert_released().await;
+    fixture.registry.finalize().await;
 }
 
 #[tokio::test(start_paused = true)]

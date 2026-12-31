@@ -655,6 +655,11 @@ impl TaskManifestBinding {
 
     /// Borrow the existing frozen occurrence list; no per-Task list is cloned.
     /// Binding already proved that every Task's fragment is in this template.
+    /// The public stage number of each fragment of the bound plan.
+    pub(crate) fn fragment_numbers(&self) -> &novarocks_sql::compiler::FragmentNumbers {
+        self.compiled_template.template.plan_facts().numbers()
+    }
+
     pub fn writer_cohorts(&self) -> impl Iterator<Item = BoundWriterCohort> + '_ {
         let template = &self.compiled_template.template;
         bound_writer_cohorts(template.plan(), &self.tasks, &template.compiled_template)
@@ -1506,6 +1511,18 @@ fn protocol_fixture_material(
         ),
         Default::default(),
         None,
+        // The root first, as the numbering of a real plan has it.
+        novarocks_sql::compiler::FragmentNumbers::in_order(
+            std::iter::once(schedule.root_fragment_id)
+                .chain(
+                    order
+                        .iter()
+                        .copied()
+                        .filter(|id| *id != schedule.root_fragment_id),
+                )
+                .map(novarocks_physical_plan::FragmentId::new)
+                .collect(),
+        ),
     );
     let template = RequestBoundTemplate {
         execution,

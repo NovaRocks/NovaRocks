@@ -43,10 +43,30 @@ pub struct StatementStagePlan {
     pub stage: StageId,
     /// The plan fragment this stage runs.
     pub fragment: u32,
+    /// The public number of that fragment, which is 0 for the root.
+    pub number: u32,
     /// In instance order: the position of a Task is its partition.
     pub tasks: Box<[TaskIdentity]>,
     pub upstream: Box<[StageId]>,
     pub table_scan: bool,
+}
+
+/// The stages of an execution whose statistics were not retained. A failure
+/// can still name one of them.
+#[derive(Clone, Debug)]
+pub enum RefusedStages {
+    /// In the order of their public numbers.
+    Output(Box<[StageId]>),
+    /// Work beside the output shows its native stage ids.
+    Auxiliary,
+}
+
+impl RefusedStages {
+    pub fn output(stages: &[StatementStagePlan]) -> Self {
+        let mut order: Vec<_> = stages.iter().map(|row| (row.number, row.stage)).collect();
+        order.sort_unstable();
+        Self::Output(order.into_iter().map(|(_, stage)| stage).collect())
+    }
 }
 
 /// Original create or retained membership decision.
@@ -468,21 +488,20 @@ impl StatementExecutionWriter {
 
     /// Original startup installed work whose statistics storage was refused.
     /// Preserve that uncertainty without adding any per-Task backing.
-    /// `output` is the last fragment of a graph that produces the output. Its
-    /// stages keep their numbers even though none of them can be shown.
-    pub fn note_unobserved_attempt(&self, output: Option<u32>) {
+    /// The stages of an output keep their numbers even though none of them can
+    /// be shown.
+    pub fn note_unobserved_attempt(&self, attempt: QueryExecutionId, stages: RefusedStages) {
         let mut state = self.0.lock_for_update();
         if state.finalization.is_closed() {
             return;
         }
-        state.unobserved_attempt = true;
-        if let Some(last) = output {
+        let base = state.next_output_base;
+        if let RefusedStages::Output(stages) = &stages {
             state.output = None;
-            state.next_output_base = state
-                .next_output_base
-                .saturating_add(last)
-                .saturating_add(1);
+            let count = u32::try_from(stages.len()).unwrap_or(u32::MAX);
+            state.next_output_base = base.saturating_add(count);
         }
+        state.refused.insert(attempt, (base, stages));
     }
 
     /// Called only on original evidence that this task never entered Worker
@@ -903,7 +922,8 @@ struct ExecutionState {
     output: Option<QueryExecutionId>,
     /// The first stage number of the next execution that produces the output.
     next_output_base: u32,
-    unobserved_attempt: bool,
+    /// With the number of the first stage of an output.
+    refused: BTreeMap<QueryExecutionId, (u32, RefusedStages)>,
     memory: MemoryObservation,
     retained_history: bool,
     details_released: bool,
@@ -1075,7 +1095,7 @@ impl StatementExecutionInfo {
         (
             state.snapshot_with_scan_scope(final_values, true, true),
             stage,
-            state.unobserved_attempt,
+            state.has_refused_attempt(),
         )
     }
 
@@ -1153,7 +1173,7 @@ impl StatementExecutionInfo {
             })
             .map(|(&id, graph)| graph.detail(id, state.output == Some(id), pruned, final_values))
             .collect();
-        (summary, attempts, state.unobserved_attempt)
+        (summary, attempts, state.has_refused_attempt())
     }
 
     /// The current output alone, and whether a report can still change it.
@@ -1214,7 +1234,15 @@ impl StatementExecutionInfo {
         stage: StageId,
     ) -> Option<u32> {
         let state = self.state.lock().unwrap();
-        let graph = state.attempts.get(&execution)?;
+        let Some(graph) = state.attempts.get(&execution) else {
+            return match state.refused.get(&execution)? {
+                (base, RefusedStages::Output(stages)) => {
+                    let number = stages.iter().position(|row| *row == stage)?;
+                    base.checked_add(u32::try_from(number).ok()?)
+                }
+                (_, RefusedStages::Auxiliary) => Some(stage.get()),
+            };
+        };
         let index = graph
             .stages
             .binary_search_by_key(&stage, |row| row.id)
@@ -1239,6 +1267,10 @@ impl StatementExecutionInfo {
 impl ExecutionState {
     fn accepts_optional_details(&self) -> bool {
         !self.details_released
+    }
+
+    fn has_refused_attempt(&self) -> bool {
+        !self.refused.is_empty()
     }
 
     fn protocol_waiting(&self) -> bool {
@@ -1283,7 +1315,7 @@ impl ExecutionState {
             Finalization::Frozen(snapshot) => Some(snapshot.memory),
             _ => None,
         };
-        if self.attempts.is_empty() && !self.unobserved_attempt {
+        if self.attempts.is_empty() && !self.has_refused_attempt() {
             let mut empty = StatementExecutionSnapshot::no_work();
             empty.memory = frozen_memory.unwrap_or(empty.memory);
             return empty;
@@ -1327,7 +1359,7 @@ impl ExecutionState {
         }
 
         let memory = frozen_memory.unwrap_or_else(|| {
-            if self.unobserved_attempt {
+            if self.has_refused_attempt() {
                 StatementMemoryStatistics::default()
             } else if !may_have_tasks {
                 StatementMemoryStatistics::no_work()
@@ -1342,19 +1374,19 @@ impl ExecutionState {
             }
         });
         StatementExecutionSnapshot {
-            scheduled: if self.unobserved_attempt {
+            scheduled: if self.has_refused_attempt() {
                 None
             } else if any_stage {
                 all_scheduled
             } else {
                 Some(false)
             },
-            nodes: if self.unobserved_attempt {
+            nodes: if self.has_refused_attempt() {
                 None
             } else {
                 overall.nodes()
             },
-            counters: if self.unobserved_attempt {
+            counters: if self.has_refused_attempt() {
                 TaskExecutionCounters::default()
             } else {
                 overall.counters
@@ -1446,11 +1478,11 @@ impl AttemptObservation {
         plan.sort_unstable_by_key(|stage| stage.stage);
         let output_numbers = output_base
             .map(|base| {
-                let mut fragments = BTreeSet::new();
-                if !plan.iter().all(|stage| fragments.insert(stage.fragment)) {
+                let mut numbers = BTreeSet::new();
+                if !plan.iter().all(|stage| numbers.insert(stage.number)) {
                     return None;
                 }
-                let end = base.checked_add(*fragments.last()?)?.checked_add(1)?;
+                let end = base.checked_add(*numbers.last()?)?.checked_add(1)?;
                 Some(base..end)
             })
             .map(|numbers| numbers.ok_or(StatementExecutionError::InvalidGraph))
@@ -1490,7 +1522,7 @@ impl AttemptObservation {
                 id: stage.stage,
                 fragment: stage.fragment,
                 output_number: match output_base {
-                    Some(base) => base + stage.fragment,
+                    Some(base) => base + stage.number,
                     None => stage.stage.get(),
                 },
                 upstream: upstream.map_err(|_| StatementExecutionError::InvalidGraph)?,

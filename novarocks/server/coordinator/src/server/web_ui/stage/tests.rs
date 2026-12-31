@@ -19,11 +19,11 @@ use super::*;
 use crate::fixtures::statement::{Details, OutputGraph};
 use novarocks_coordination_types::CounterObservation;
 use novarocks_execution_types::{
-    FinalTaskInfo, FinalTaskInfoKey, OperatorPosition, OperatorTime, OperatorTimes, QueryId,
-    RuntimeEndpoint, SafeDetail, TaskFinalCounters, TaskIdentity, TaskOutputFacts,
-    TaskResourceFacts, TaskStatusVersion, TaskStopVersion,
+    AttemptId, FinalTaskInfo, FinalTaskInfoKey, OperatorPosition, OperatorTime, OperatorTimes,
+    QueryExecutionId, QueryId, RuntimeEndpoint, SafeDetail, StageId, TaskFinalCounters,
+    TaskIdentity, TaskOutputFacts, TaskResourceFacts, TaskStatusVersion, TaskStopVersion,
 };
-use novarocks_query::query_control::StatementTaskObservation;
+use novarocks_query::query_control::{RefusedStages, StatementTaskObservation};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -392,6 +392,10 @@ async fn a_replaced_or_unretained_output_is_not_shown_again() {
     let last = number(&first, 0).max(number(&first, 1));
     assert!(number(&stages, 0) > last && number(&stages, 1) > last);
 
-    writer.note_unobserved_attempt(Some(1));
+    let execution = QueryExecutionId::new(QueryId::new(7, 3), AttemptId::new(1).unwrap()).unwrap();
+    writer.note_unobserved_attempt(
+        execution,
+        RefusedStages::Output([StageId::new(1).unwrap()].into()),
+    );
     assert!(details.output().1.is_none());
 }

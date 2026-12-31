@@ -229,7 +229,7 @@ pub struct StatementDetailAttempt {
     pub root: StageId,
     /// This is the statement's current output.
     pub output: bool,
-    /// The public number of fragment 0. Set for every execution registered as
+    /// The public number of the root stage. Set for every execution registered as
     /// output, including the ones already replaced.
     pub output_base: Option<u32>,
     pub analyzed: bool,

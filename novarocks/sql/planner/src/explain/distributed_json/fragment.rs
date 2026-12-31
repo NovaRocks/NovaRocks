@@ -69,11 +69,11 @@ impl<'a> DistributedJson<'a> {
 
     pub fn encode(&self) -> Result<String, SqlCompileError> {
         let mut text = String::from("{");
-        for (i, &id) in self.index.plan().fragments().keys().enumerate() {
-            if i > 0 {
+        for (number, &id) in self.index.numbers().fragments().iter().enumerate() {
+            if number > 0 {
                 text.push(',');
             }
-            text.push_str(&format!("\"{}\":", id.get()));
+            text.push_str(&format!("\"{number}\":"));
             self.write_fragment(&mut text, id)?;
         }
         text.push('}');
@@ -99,8 +99,8 @@ impl<'a> DistributedJson<'a> {
     }
 }
 
-/// The one rendering of a fragment. `stage_base` is added to every fragment
-/// number it reads.
+/// The one rendering of a fragment. `stage_base` is added to the number of
+/// every fragment it reads.
 pub(super) fn write(
     text: &mut String,
     fragment: &DisplayFragment,

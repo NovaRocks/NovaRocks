@@ -19,8 +19,13 @@
 //! only to physical nodes, whose local IDs are scoped to their fragment.
 
 use crate::compiler::{SqlCompileControl, SqlCompileError, SqlExplainNodeKey};
-use novarocks_physical_plan::{FragmentId, NodeId, PhysicalPlan};
-use std::{collections::HashMap, sync::Arc};
+use novarocks_physical_plan::{FragmentId, NodeId, NodeKind, PhysicalPlan};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    ops::Index,
+    sync::Arc,
+};
 
 #[cfg(test)]
 mod tests;
@@ -32,12 +37,111 @@ pub enum DisplaySource {
     Output(FragmentId),
 }
 
+/// The public stage number of every fragment of one plan. The fragment that
+/// delivers the rows is 0, and the others follow in the order in which a
+/// reader meets them from there. A fragment read in two places has one number.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FragmentNumbers {
+    by_fragment: BTreeMap<FragmentId, u32>,
+    by_number: Box<[FragmentId]>,
+}
+
+impl FragmentNumbers {
+    pub fn new(
+        plan: &PhysicalPlan,
+        control: &dyn PureCompileControl,
+    ) -> Result<Self, SqlCompileError> {
+        let missing = |what: &str| {
+            SqlCompileError::Compilation(format!("Numbering plan fragments found no {what}"))
+        };
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
+        let root = match plan.result_port() {
+            Some(port) => port.fragment,
+            None => {
+                let sources: BTreeSet<_> = plan
+                    .edges()
+                    .values()
+                    .map(|edge| edge.source.fragment)
+                    .collect();
+                let mut ends = plan.fragments().keys().filter(|id| !sources.contains(id));
+                match (ends.next(), ends.next()) {
+                    (Some(&end), None) => end,
+                    _ => return Err(missing("single last fragment")),
+                }
+            }
+        };
+        let mut entered = BTreeSet::new();
+        let mut by_number = Vec::with_capacity(plan.fragments().len());
+        let mut seen = BTreeSet::new();
+        // Depth first. `None` stands for entering the fragment.
+        let mut pending = vec![(root, None)];
+        while let Some((id, node)) = pending.pop() {
+            work.step()?;
+            let fragment = plan
+                .fragments()
+                .get(&id)
+                .ok_or_else(|| missing("source fragment"))?;
+            let Some(node) = node else {
+                if entered.insert(id) {
+                    by_number.push(id);
+                    pending.push((id, Some(fragment.root())));
+                }
+                continue;
+            };
+            if !seen.insert((id, node)) {
+                continue;
+            }
+            let node = fragment
+                .nodes()
+                .get(&node)
+                .ok_or_else(|| missing("input"))?;
+            pending.extend(node.inputs.iter().rev().map(|&input| (id, Some(input))));
+            if let NodeKind::ExchangeSource { edge, .. } = &node.kind {
+                let edge = plan.edges().get(edge).ok_or_else(|| missing("edge"))?;
+                pending.push((edge.source.fragment, None));
+            }
+        }
+        work.finish()?;
+        if by_number.len() != plan.fragments().len() {
+            return Err(missing("way to every fragment"));
+        }
+        Ok(Self::in_order(by_number))
+    }
+
+    /// Numbers distinct fragments in the given order, starting with 0.
+    pub fn in_order(fragments: Vec<FragmentId>) -> Self {
+        Self {
+            by_fragment: fragments.iter().copied().zip(0..).collect(),
+            by_number: fragments.into(),
+        }
+    }
+
+    pub fn get(&self, fragment: FragmentId) -> Option<u32> {
+        self.by_fragment.get(&fragment).copied()
+    }
+
+    /// In the order of their numbers, starting with 0.
+    pub fn fragments(&self) -> &[FragmentId] {
+        &self.by_number
+    }
+}
+
+/// For a fragment of the numbered plan, which always has a number.
+impl Index<FragmentId> for FragmentNumbers {
+    type Output = u32;
+
+    fn index(&self, fragment: FragmentId) -> &u32 {
+        &self.by_fragment[&fragment]
+    }
+}
+
 /// Shared by whole-plan and individual fragment renderers. Lookups return
 /// opaque strings, independent of fragment and operator numbering.
 // Design: ADR-0456 (docs/adr/ADR-0456-map-display-ids-once-per-distributed-plan.md)
 pub struct DisplayIndex<'a> {
     plan: &'a PhysicalPlan,
     ids: Ids,
+    numbers: FragmentNumbers,
 }
 
 impl<'a> DisplayIndex<'a> {
@@ -58,11 +162,16 @@ impl<'a> DisplayIndex<'a> {
         if let Some(port) = plan.result_port() {
             ids.assign(DisplaySource::Output(port.fragment));
         }
-        Ok(Self { plan, ids })
+        let numbers = FragmentNumbers::new(plan, control)?;
+        Ok(Self { plan, ids, numbers })
     }
 
     pub fn plan(&self) -> &'a PhysicalPlan {
         self.plan
+    }
+
+    pub fn numbers(&self) -> &FragmentNumbers {
+        &self.numbers
     }
 
     pub fn real(&self, key: SqlExplainNodeKey) -> Option<&str> {

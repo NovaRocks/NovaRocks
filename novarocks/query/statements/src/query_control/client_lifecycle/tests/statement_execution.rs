@@ -75,6 +75,7 @@ fn one_stage(tasks: &[TaskIdentity], table_scan: bool) -> Vec<StatementStagePlan
     vec![StatementStagePlan {
         stage: tasks[0].stage_id(),
         fragment: 0,
+        number: 0,
         tasks: tasks.into(),
         upstream: Box::new([]),
         table_scan,
@@ -124,6 +125,7 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
                 StatementStagePlan {
                     stage: upstream.stage_id(),
                     fragment: 0,
+                    number: 1,
                     tasks: Box::new([upstream]),
                     upstream: Box::default(),
                     table_scan: false,
@@ -131,6 +133,7 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
                 StatementStagePlan {
                     stage: root.stage_id(),
                     fragment: 1,
+                    number: 0,
                     tasks: Box::new([root]),
                     upstream: Box::new([upstream.stage_id()]),
                     table_scan: true,
@@ -191,7 +194,7 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
     };
     let request_pruned = detail(true, 5);
     assert!(request_pruned.pruned);
-    assert_eq!(request_pruned.attempts[0].stages[0].output_number, 1);
+    assert_eq!(request_pruned.attempts[0].stages[0].output_number, 0);
     drop(request_pruned);
     let original = detail(false, 5);
     assert_eq!(
@@ -203,11 +206,11 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
     let full_stages = &original.attempts[0].stages;
     assert_eq!(
         (full_stages[0].id, full_stages[0].output_number),
-        (root.stage_id(), 1)
+        (root.stage_id(), 0)
     );
     assert_eq!(
         (full_stages[1].id, full_stages[1].output_number),
-        (upstream.stage_id(), 0)
+        (upstream.stage_id(), 1)
     );
     assert_eq!(full_stages[0].upstream.as_ref(), &[upstream.stage_id()]);
     let stop = stopped(root, final_counters);
@@ -1136,7 +1139,11 @@ async fn installed_attempt_without_retention_keeps_success_and_omits_unavailable
     assert!(registration.execution_snapshot().output_stage.is_some());
 
     // The final output graph installed despite declining the observed backing.
-    writer.note_unobserved_attempt(Some(0));
+    let last = task(2, 1, 1, earlier.worker_process_id());
+    writer.note_unobserved_attempt(
+        last.query_execution_id(),
+        RefusedStages::output(&one_stage(&[last], true)),
+    );
     assert_eq!(
         fixture.service.settle_client_query(
             &registration,
@@ -1700,12 +1707,9 @@ async fn quota_return_keeps_the_actual_read_separate_from_the_pre_return_sample(
     assert!(received.try_recv().is_err() && before.try_recv().is_err());
 }
 
-/// A root on fragment 0 that reads one stage on fragment `leaf`. The native
-/// stage ids run opposite to the fragments.
-fn two_stages(
-    attempt: u64,
-    leaf: u32,
-) -> (TaskIdentity, [TaskIdentity; 2], Vec<StatementStagePlan>) {
+/// A root on the last fragment of its plan that reads a stage on the first.
+/// Neither the fragments nor the native stage ids follow the public numbers.
+fn two_stages(attempt: u64) -> (TaskIdentity, [TaskIdentity; 2], Vec<StatementStagePlan>) {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let root = task(attempt, 9, 1, backend);
     // Instance order, which is not the order of the Task ids.
@@ -1713,14 +1717,16 @@ fn two_stages(
     let plan = vec![
         StatementStagePlan {
             stage: root.stage_id(),
-            fragment: 0,
+            fragment: 1,
+            number: 0,
             tasks: Box::new([root]),
             upstream: Box::new([upstream[0].stage_id()]),
             table_scan: false,
         },
         StatementStagePlan {
             stage: upstream[0].stage_id(),
-            fragment: leaf,
+            fragment: 0,
+            number: 1,
             tasks: upstream.into(),
             upstream: Box::default(),
             table_scan: true,
@@ -1769,16 +1775,16 @@ fn successive_outputs_continue_the_public_stage_numbers() {
     };
 
     // An execution beside the output takes no number.
-    let (auxiliary, _, plan) = two_stages(1, 6);
+    let (auxiliary, _, plan) = two_stages(1);
     writer
         .register_attempt(auxiliary, plan, false, None)
         .unwrap();
-    let (first, _, plan) = two_stages(2, 2);
+    let (first, _, plan) = two_stages(2);
     writer.register_attempt(first, plan, true, None).unwrap();
-    assert_eq!(page(), (0, vec!["0".to_owned(), "2".to_owned()]));
+    assert_eq!(page(), (0, vec!["0".to_owned(), "1".to_owned()]));
 
     // An output that never started returns its numbers, once.
-    let (refused, _, plan) = two_stages(3, 7);
+    let (refused, _, plan) = two_stages(3);
     writer.register_attempt(refused, plan, true, None).unwrap();
     for _ in 0..2 {
         writer
@@ -1786,9 +1792,9 @@ fn successive_outputs_continue_the_public_stage_numbers() {
             .unwrap();
     }
 
-    let (second, upstream, plan) = two_stages(4, 2);
+    let (second, upstream, plan) = two_stages(4);
     writer.register_attempt(second, plan, true, None).unwrap();
-    assert_eq!(page(), (0, vec!["3".to_owned(), "5".to_owned()]));
+    assert_eq!(page(), (0, vec!["2".to_owned(), "3".to_owned()]));
 
     // The replaced output reports last and does not move anything.
     for root in [second, first] {
@@ -1796,7 +1802,7 @@ fn successive_outputs_continue_the_public_stage_numbers() {
             .observe_status(terminal(root, counters(1, 1)))
             .unwrap();
     }
-    assert_eq!(page(), (0, vec!["3".to_owned(), "5".to_owned()]));
+    assert_eq!(page(), (0, vec!["2".to_owned(), "3".to_owned()]));
 
     let detail = attempts(&fixture, &registration);
     let find = |root: TaskIdentity| {
@@ -1809,9 +1815,9 @@ fn successive_outputs_continue_the_public_stage_numbers() {
         let row = find(root);
         (row.output, row.output_base)
     });
-    assert_eq!(bases, [(false, None), (false, Some(0)), (true, Some(3))]);
-    assert_eq!(output_numbers(find(first)), [(2, 2), (0, 0)]);
-    assert_eq!(output_numbers(find(second)), [(2, 5), (0, 3)]);
+    assert_eq!(bases, [(false, None), (false, Some(0)), (true, Some(2))]);
+    assert_eq!(output_numbers(find(first)), [(0, 1), (1, 0)]);
+    assert_eq!(output_numbers(find(second)), [(0, 3), (1, 2)]);
     // The partition is the instance index, bound to its exact Task.
     let mut partitions: Vec<_> = find(second).stages[0]
         .tasks
@@ -1832,13 +1838,25 @@ fn an_output_without_retained_detail_still_takes_its_numbers() {
         .service
         .statement_execution_writer(statement.token())
         .unwrap();
-    let (first, _, plan) = two_stages(1, 2);
+    let number = |task: TaskIdentity| {
+        registration.stage_output_number(task.query_execution_id(), task.stage_id())
+    };
+    let (first, _, plan) = two_stages(1);
     writer.register_attempt(first, plan, true, None).unwrap();
-    // Work beside the output leaves the current output alone.
-    writer.note_unobserved_attempt(None);
+    // Work beside the output leaves the current output alone and shows its
+    // native stage ids.
+    let (auxiliary, inputs, _) = two_stages(2);
+    writer.note_unobserved_attempt(auxiliary.query_execution_id(), RefusedStages::Auxiliary);
     assert!(registration.execution_snapshot().output_stage.is_some());
+    assert_eq!([auxiliary, inputs[0]].map(number), [Some(9), Some(4)]);
 
-    writer.note_unobserved_attempt(Some(2));
+    let (refused, inputs, plan) = two_stages(3);
+    assert_eq!(number(refused), None);
+    writer.note_unobserved_attempt(refused.query_execution_id(), RefusedStages::output(&plan));
+    // A failure of the refused output still names its stages.
+    assert_eq!([refused, inputs[0]].map(number), [Some(2), Some(3)]);
+    let foreign = task(3, 5, 1, refused.worker_process_id());
+    assert_eq!(number(foreign), None);
     assert!(registration.execution_snapshot().output_stage.is_none());
     assert!(
         attempts(&fixture, &registration)
@@ -1847,12 +1865,12 @@ fn an_output_without_retained_detail_still_takes_its_numbers() {
         "the graph of the replaced output is not the current one"
     );
 
-    let (third, _, plan) = two_stages(3, 2);
+    let (third, _, plan) = two_stages(4);
     writer.register_attempt(third, plan, true, None).unwrap();
     let detail = attempts(&fixture, &registration);
     let current = detail.iter().find(|attempt| attempt.output).unwrap();
-    assert_eq!(current.output_base, Some(6));
-    assert_eq!(output_numbers(current), [(2, 8), (0, 6)]);
+    assert_eq!(current.output_base, Some(4));
+    assert_eq!(output_numbers(current), [(0, 5), (1, 4)]);
 }
 
 #[tokio::test]

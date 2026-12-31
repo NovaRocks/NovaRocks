@@ -35,8 +35,8 @@ use sha2::{Digest, Sha256};
 
 use crate::common::negation::{NegatedOperand, is_negation, write_negation};
 use crate::compiler::{
-    ConnectorFilterDisplays, SqlCompileError, SqlCompletedPlan, SqlDisplayAnnotation,
-    SqlDisplayIntent,
+    ConnectorFilterDisplays, FragmentNumbers, SqlCompileError, SqlCompletedPlan,
+    SqlDisplayAnnotation, SqlDisplayIntent,
 };
 use crate::explain::ExplainLevel;
 
@@ -99,6 +99,7 @@ struct OptionalQuoted<'a>(Option<&'a str>);
 
 pub(super) struct StagePlacementDisplay<'a>(
     pub(super) &'a novarocks_physical_plan::StagePlacementPolicy,
+    pub(super) &'a FragmentNumbers,
 );
 
 impl fmt::Display for StagePlacementDisplay<'_> {
@@ -121,7 +122,8 @@ impl fmt::Display for StagePlacementDisplay<'_> {
                 joined(
                     sources,
                     ",",
-                    |source: &FragmentId, output: &mut fmt::Formatter<'_>| source.get().fmt(output)
+                    |source: &FragmentId, output: &mut fmt::Formatter<'_>| self.1[*source]
+                        .fmt(output)
                 )
             ),
         }
@@ -934,7 +936,7 @@ pub fn render_completed_plan(
         "PHYSICAL PLAN version={}",
         format_hex(plan.version().as_bytes())
     ))?;
-    render_result_schema(plan, &mut lines)?;
+    render_result_schema(&context, &mut lines)?;
     render_display_annotations(display_annotations, &mut lines)?;
     if shows_annotations(level) {
         render_annotations(&context, AnnotationSubject::Plan, "", &mut lines)?;
@@ -943,8 +945,9 @@ pub fn render_completed_plan(
         render_edges(&context, &mut lines)?;
         render_runtime_filters(&context, &mut lines)?;
     }
-    for (fragment_id, fragment) in plan.fragments() {
-        lines.push(format_args!("PLAN FRAGMENT {}", fragment_id.get()))?;
+    for (number, fragment_id) in context.numbers.fragments().iter().enumerate() {
+        let fragment = &plan.fragments()[fragment_id];
+        lines.push(format_args!("PLAN FRAGMENT {number}"))?;
         let dop = fragment.dop_domain();
         lines.push(format_args!(
             "  DOP DOMAIN min={}, max={}, power-of-two={}",
@@ -952,7 +955,7 @@ pub fn render_completed_plan(
         ))?;
         lines.push(format_args!(
             "  STAGE PLACEMENT {}",
-            StagePlacementDisplay(fragment.stage_placement())
+            StagePlacementDisplay(fragment.stage_placement(), &context.numbers)
         ))?;
         lines.push(format_args!(
             "  RUNTIME FILTER ATTACHMENTS [{}]",
@@ -1135,6 +1138,7 @@ struct RenderContext<'a> {
     profile: Option<&'a SqlCompletedExplainProfile>,
     annotations: AnnotationIndex<'a>,
     connector_filters: Option<&'a ConnectorFilterDisplays>,
+    numbers: FragmentNumbers,
     cuts: FragmentCutDerivation<'a>,
 }
 
@@ -1145,27 +1149,28 @@ impl<'a> RenderContext<'a> {
         profile: Option<&'a SqlCompletedExplainProfile>,
         lines: &mut ExplainRenderOutput<'_>,
     ) -> Result<Self, SqlCompileError> {
-        let cuts = FragmentCutDerivation::try_new_observed(
-            plan,
-            lines
-                .work
-                .as_mut()
-                .expect("completed plan rendering owns its control"),
-        )
-        .map_err(|error| match error {
-            novarocks_physical_plan::FragmentCutDerivationError::Control(cause) => {
-                SqlCompileError::from(cause)
-            }
-            novarocks_physical_plan::FragmentCutDerivationError::Binding(cause) => {
-                invalid_request(&cause.to_string())
-            }
-        })?;
+        let work = lines
+            .work
+            .as_mut()
+            .expect("completed plan rendering owns its control");
+        work.flush()?;
+        let numbers = FragmentNumbers::new(plan, work.control())?;
+        let cuts =
+            FragmentCutDerivation::try_new_observed(plan, work).map_err(|error| match error {
+                novarocks_physical_plan::FragmentCutDerivationError::Control(cause) => {
+                    SqlCompileError::from(cause)
+                }
+                novarocks_physical_plan::FragmentCutDerivationError::Binding(cause) => {
+                    invalid_request(&cause.to_string())
+                }
+            })?;
         Ok(Self {
             plan,
             level,
             profile,
             annotations: AnnotationIndex::new(plan, lines)?,
             connector_filters: None,
+            numbers,
             cuts,
         })
     }
@@ -1199,16 +1204,16 @@ impl fmt::Display for ValueNameDisplay<'_> {
 }
 
 fn render_result_schema(
-    plan: &PhysicalPlan,
+    context: &RenderContext<'_>,
     lines: &mut ExplainRenderOutput,
 ) -> Result<(), SqlCompileError> {
-    let Some(result) = plan.result_port() else {
+    let Some(result) = context.plan.result_port() else {
         lines.push(format_args!("RESULT PORT: none"))?;
         return Ok(());
     };
     lines.push(format_args!(
         "RESULT PORT fragment={}, node={}",
-        result.fragment.get(),
+        context.numbers[result.fragment],
         result.output.node.get()
     ))?;
     for (ordinal, field) in result.fields.iter().enumerate() {
@@ -1277,7 +1282,7 @@ fn render_cut_attachments(
             "    inbound edge{} kind={} source=f{} destination=n{} imports=[{}] source-distribution={} source-multiplicity={} destination-distribution={} destination-multiplicity={} change-stream-writer={} writer-result={}",
             cut.id.get(),
             edge_kind(cut.kind),
-            cut.source.fragment.get(),
+            context.numbers[cut.source.fragment],
             cut.destination.node.get(),
             render_imports(source,cut),
             format_distribution_complete(context, cut.source.fragment, &cut.partitioning.source),
@@ -1293,7 +1298,7 @@ fn render_cut_attachments(
             "    outbound edge{} kind={} destination=f{} projection=[{}] destination-imports=[{}] source-distribution={} source-multiplicity={} destination-distribution={} destination-multiplicity={} change-stream-writer={} writer-result={}",
             cut.id.get(),
             edge_kind(cut.kind),
-            cut.destination.fragment.get(),
+            context.numbers[cut.destination.fragment],
             joined(&cut.source.projection,",", |value: &ValueId, output: &mut fmt::Formatter<'_>| write!(output,"v{}:{}",value.get(),format_value_type(&context.plan.fragments()[&fragment_id].values()[value].ty))),
             render_imports(&context.plan.fragments()[&fragment_id],cut),
             format_distribution_complete(context, fragment_id, &cut.partitioning.source),
@@ -1526,13 +1531,16 @@ fn render_value_definitions(
             "    {} : {} origin={}",
             context.value_name(fragment_id, *id),
             format_value_type(&value.ty),
-            ValueOriginDisplay(&value.origin)
+            ValueOriginDisplay(&value.origin, &context.numbers)
         ))?;
     }
     Ok(())
 }
 
-struct ValueOriginDisplay<'a>(&'a novarocks_physical_plan::ValueOrigin);
+struct ValueOriginDisplay<'a>(
+    &'a novarocks_physical_plan::ValueOrigin,
+    &'a FragmentNumbers,
+);
 
 impl fmt::Display for ValueOriginDisplay<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1602,7 +1610,7 @@ impl fmt::Display for ValueOriginDisplay<'_> {
                 formatter,
                 "cte-import(edge=edge{}, producer=f{}:v{})",
                 edge.get(),
-                producer_fragment.get(),
+                self.1[*producer_fragment],
                 producer_value.get()
             ),
             ValueOrigin::WriterDerived { writer_node, kind } => write!(
@@ -1643,7 +1651,7 @@ fn render_edge(
         "  edge{} kind={}{mode} source={{fragment=f{}, projection=[{}], distribution={}, multiplicity={}}} destination={{fragment=f{}, node=n{}, mapping=[{}], distribution={}, multiplicity={}}}",
         edge.id.get(),
         edge_kind(edge.kind),
-        edge.source.fragment.get(),
+        context.numbers[edge.source.fragment],
         joined(&edge.source.projection, ",", |value: &ValueId, output: &mut fmt::Formatter<'_>| context.value_name(edge.source.fragment, *value).fmt(output)),
         format_distribution_complete(
             context,
@@ -1651,14 +1659,14 @@ fn render_edge(
             &edge.partitioning.source
         ),
         row_multiplicity(edge.partitioning.source_multiplicity),
-        edge.destination.fragment.get(),
+        context.numbers[edge.destination.fragment],
         edge.destination.node.get(),
         joined(&edge.destination.receive_mapping, ",", |(source, destination): &(ValueId, ValueId), output: &mut fmt::Formatter<'_>| write!(
             output,
             "f{}.{}->f{}.{}",
-            edge.source.fragment.get(),
+            context.numbers[edge.source.fragment],
             context.value_name(edge.source.fragment, *source),
-            edge.destination.fragment.get(),
+            context.numbers[edge.destination.fragment],
             context.value_name(edge.destination.fragment, *destination)
         )),
         format_distribution_complete(
@@ -2208,7 +2216,7 @@ fn render_runtime_filter(
     let producer = &filter.producer;
     lines.push(format_args!(
         "    producer binding fragment={} node={} apply={} values=[{}]",
-        producer.endpoint.fragment.get(),
+        context.numbers[producer.endpoint.fragment],
         producer.endpoint.node.get(),
         runtime_filter_apply_point(producer.apply_point),
         joined(
@@ -2226,7 +2234,7 @@ fn render_runtime_filter(
     for consumer in &filter.consumers {
         lines.push(format_args!(
             "    consumer binding fragment={} node={} apply={} values=[{}]",
-            consumer.endpoint.fragment.get(),
+            context.numbers[consumer.endpoint.fragment],
             consumer.endpoint.node.get(),
             runtime_filter_apply_point(consumer.apply_point),
             joined(
@@ -2617,7 +2625,7 @@ fn render_nodes_iterative(
         lines.push(format_args!(
             "{pad}{} [fragment={}, node={}, depth={depth}]",
             node_header(context, fragment_id, node),
-            fragment_id.get(),
+            context.numbers[fragment_id],
             node.id.get()
         ))?;
         let subject = AnnotationSubject::Node(fragment_id, node.id);
@@ -2659,7 +2667,7 @@ fn render_nodes_iterative(
             {
                 lines.push(format_args!(
                     "{pad}  fused with MERGING-EXCHANGE [fragment={}, node={}]",
-                    fragment_id.get(),
+                    context.numbers[fragment_id],
                     input.get()
                 ))?;
             } else {

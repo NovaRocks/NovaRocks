@@ -18,7 +18,7 @@
 //! Publication of protocol facts to the original statement.
 
 use super::binding::OriginalAttemptObservation;
-use crate::preparation::manifest_projection::ManifestPublications;
+use crate::preparation::manifest_projection::{ManifestPublications, UnobservedAttempt};
 use crate::{
     execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
     query_control::{StatementExecutionError, StatementExecutionWriter},
@@ -115,7 +115,7 @@ pub struct Publications {
     activation: AttemptActivationIdentity,
     observation: Arc<OriginalAttemptObservation>,
     protocol: AttemptProtocolFactsPublisher,
-    unobserved: Option<(StatementExecutionWriter, Option<u32>)>,
+    unobserved: Option<UnobservedAttempt>,
     #[cfg(novarocks_dev_controls)]
     root_observer: Option<crate::preparation_diagnostics::StatementObservationHandle>,
     #[cfg(novarocks_dev_controls)]
@@ -155,8 +155,10 @@ impl Publications {
     /// unavailable statistics visible.
     pub fn attempt_started(&mut self) {
         self.protocol.start_statement_usage();
-        if let Some((writer, output)) = self.unobserved.take() {
-            writer.note_unobserved_attempt(output);
+        if let Some(attempt) = self.unobserved.take() {
+            attempt
+                .writer
+                .note_unobserved_attempt(attempt.execution, attempt.stages);
         }
     }
 
@@ -293,7 +295,7 @@ impl Publications {
     pub fn protocol_mut(&mut self) -> &mut AttemptProtocolFactsPublisher {
         &mut self.protocol
     }
-    pub fn unobserved_mut(&mut self) -> &mut Option<(StatementExecutionWriter, Option<u32>)> {
+    pub fn unobserved_mut(&mut self) -> &mut Option<UnobservedAttempt> {
         &mut self.unobserved
     }
     pub fn apply_for_test(

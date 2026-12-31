@@ -440,7 +440,6 @@ pub fn build_attempt_schedule_with_catalogs(
         };
         if candidate_count == 0 || count > candidate_count {
             let detail = SafeDetail::truncating_display(CatalogPlacementShortage {
-                fragment_id,
                 width: count.max(1),
                 requirements: &fragment.required_catalogs,
                 backends: &backends,
@@ -514,7 +513,6 @@ pub fn build_attempt_schedule_with_catalogs(
 }
 
 struct CatalogPlacementShortage<'a> {
-    fragment_id: u32,
     width: usize,
     requirements: &'a BTreeSet<CatalogHandle>,
     backends: &'a [WorkerProcessId],
@@ -525,8 +523,7 @@ impl fmt::Display for CatalogPlacementShortage<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "Fragment {} requires {} backend(s), but {} match its catalog placement. Required catalogs: [",
-            self.fragment_id,
+            "A fragment requires {} backend(s), but {} match its catalog placement. Required catalogs: [",
             self.width,
             self.candidates.len(),
         )?;

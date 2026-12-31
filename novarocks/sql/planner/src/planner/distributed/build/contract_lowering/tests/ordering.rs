@@ -111,6 +111,13 @@ fn limit_splits_on_explicit_and_inserted_gathers() {
             let partial = &sender.nodes()[&sender.root()];
             let receiver = &compiled.fragments()[&gather.destination.fragment];
             let final_limit = &receiver.nodes()[&receiver.root()];
+            let numbers = crate::compiler::FragmentNumbers::new(
+                &compiled,
+                &crate::compiler::SqlCompileControl::unbounded(),
+            )
+            .unwrap();
+            assert_eq!(numbers.get(receiver.id()), Some(0));
+            assert_eq!(numbers.get(sender.id()), Some(1));
             assert_eq!(sender.sink(), &FragmentSink::Stream { edge: gather.id });
             assert_eq!(gather.source.projection, partial.output.columns);
             assert_eq!(

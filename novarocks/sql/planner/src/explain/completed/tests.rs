@@ -1093,6 +1093,14 @@ fn connector_diagnostics_render_binding_category_and_payload_facts() {
     );
     assert_eq!(ConnectorPayloadDisplay(&payload).to_string(), description);
 
+    let plan = completed(
+        SqlCompileIntent::Explain {
+            level: ExplainLevel::Verbose,
+            analyze: false,
+        },
+        41,
+    );
+    let numbers = FragmentNumbers::new(plan.plan(), &SqlCompileControl::unbounded()).unwrap();
     let origin = novarocks_physical_plan::ValueOrigin::ConnectorField {
         scan_node: NodeId::new(7),
         field: ConnectorColumnReference {
@@ -1100,7 +1108,7 @@ fn connector_diagnostics_render_binding_category_and_payload_facts() {
         },
     };
     assert_eq!(
-        ValueOriginDisplay(&origin).to_string(),
+        ValueOriginDisplay(&origin, &numbers).to_string(),
         format!("connector-field(scan=n7, column={description})")
     );
 }
