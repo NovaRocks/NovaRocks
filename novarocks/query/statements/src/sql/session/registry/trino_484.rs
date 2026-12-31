@@ -56,7 +56,7 @@ enum Effect {
     Persistence,
     ClientProtocol,
     UnsupportedTrue(&'static str),
-    PartitionFilter(&'static str),
+    CatalogDefault(&'static str),
 }
 
 struct StandardProperty {
@@ -133,7 +133,7 @@ impl Domain {
 impl Effect {
     fn support(self) -> SessionPropertySupport {
         match self {
-            Self::Applied | Self::PartitionFilter(_) => SessionPropertySupport::Applied,
+            Self::Applied | Self::CatalogDefault(_) => SessionPropertySupport::Applied,
             Self::Tuning => SessionPropertySupport::AcceptedWithoutExecutionEffect,
             Self::RetryPolicy | Self::UnsupportedTrue(_) => SessionPropertySupport::Restricted,
             _ => SessionPropertySupport::Unsupported,
@@ -142,7 +142,7 @@ impl Effect {
 
     fn explanation(self) -> &'static str {
         match self {
-            Self::Applied | Self::PartitionFilter(_) => "",
+            Self::Applied | Self::CatalogDefault(_) => "",
             Self::Tuning => "Accepted without execution effect",
             Self::QueryLimit => "this Trino resource limit or admission policy is unavailable",
             Self::RetryPolicy => "only retry_policy=NONE is supported",
@@ -165,7 +165,7 @@ impl Effect {
 
     fn check(self, value: &SessionPropertyValue) -> Result<(), &'static str> {
         match self {
-            Self::Applied | Self::PartitionFilter(_) | Self::Tuning => Ok(()),
+            Self::Applied | Self::CatalogDefault(_) | Self::Tuning => Ok(()),
             Self::RetryPolicy if matches!(value, SessionPropertyValue::Varchar(policy) if policy.eq_ignore_ascii_case("NONE")) => {
                 Ok(())
             }
@@ -254,16 +254,18 @@ pub(super) fn append_iceberg_properties(
         .filter(|entry| !matches!(entry.effect, Effect::Applied))
     {
         let mut declaration = entry.declaration();
-        if let Effect::PartitionFilter(key) = entry.effect {
+        if let Effect::CatalogDefault(key) = entry.effect {
             use novarocks_connector_api::connector::{
                 ConnectorSessionDefault as D, ConnectorSessionDefaultValue as V,
             };
-            // These properties apply only during FE scan validation. A connector
+            // These settings are resolved by the coordinator. A connector
             // generation supplies their defaults, including redaction.
             let source = defaults.get(entry.name);
             declaration.default_source = SessionPropertyDefaultSource::Deployment(key);
             declaration.default = match (entry.kind, source) {
-                (Kind::Boolean, None) => Some(SessionPropertyValue::Boolean(false)),
+                (Kind::Boolean, None) => Some(SessionPropertyValue::Boolean(
+                    entry.name == "sorted_writing_enabled",
+                )),
                 (Kind::SchemaNames, None) => Some(SessionPropertyValue::ArrayVarchar(Vec::new())),
                 (Kind::Boolean, Some(D::Public(V::Boolean(value)))) => {
                     Some(SessionPropertyValue::Boolean(*value))
@@ -278,7 +280,7 @@ pub(super) fn append_iceberg_properties(
                 }
                 _ => {
                     return Err(SessionPropertyError::InvalidDeclaration {
-                        detail: "Invalid Iceberg partition filter default",
+                        detail: "Invalid Iceberg catalog default",
                     });
                 }
             };

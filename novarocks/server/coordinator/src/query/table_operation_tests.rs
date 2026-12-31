@@ -472,7 +472,8 @@ fn optimize_preparation_passes_the_bound_threshold_without_replacing_zero() {
         assert_eq!(
             project(source).unwrap(),
             Projection::Maintenance(BoundMaintenanceProcedure::Optimize {
-                file_size_threshold_bytes: expected
+                file_size_threshold_bytes: expected,
+                options: Default::default()
             }),
             "{source}",
         );
@@ -666,6 +667,7 @@ fn mv_projections_share_the_statement_time_and_leave_table_defaults_unresolved()
         project_mv("optimize").unwrap(),
         BoundMaintenanceProcedure::Optimize {
             file_size_threshold_bytes: 104_857_600,
+            options: Default::default(),
         }
     );
     assert_eq!(

@@ -175,6 +175,8 @@ pub const PARQUET_MAX_READ_BLOCK_SIZE: &str = "parquet.max-read-block-size";
 pub const PARQUET_USE_COLUMN_INDEX: &str = "parquet.use-column-index";
 pub const PARQUET_USE_COLUMN_INDEX_SESSION_PROPERTY: &str = "parquet_use_column_index";
 pub const TABLE_STATISTICS_ENABLED: &str = "iceberg.table-statistics-enabled";
+pub const SORTED_WRITING_ENABLED: &str = "iceberg.sorted-writing-enabled";
+pub const COMPRESSION_CODEC: &str = "iceberg.compression-codec";
 pub const QUERY_PARTITION_FILTER_REQUIRED: &str = "iceberg.query-partition-filter-required";
 pub const QUERY_PARTITION_FILTER_REQUIRED_SCHEMAS: &str =
     "iceberg.query-partition-filter-required-schemas";
@@ -259,6 +261,7 @@ pub fn parse_parquet_read_block_size(size: &str) -> Result<i64, String> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IcebergCatalogWriteConfig {
     pub(crate) max_partitions_per_writer: u32,
+    pub(crate) compression_codec: &'static str,
     pub(crate) target_file_size_bytes: u64,
 }
 
@@ -266,6 +269,7 @@ impl Default for IcebergCatalogWriteConfig {
     fn default() -> Self {
         Self {
             max_partitions_per_writer: DEFAULT_MAX_PARTITIONS_PER_WRITER,
+            compression_codec: "zstd",
             target_file_size_bytes: DEFAULT_TARGET_FILE_SIZE_BYTES,
         }
     }
@@ -289,6 +293,14 @@ impl IcebergCatalogWriteConfig {
         Ok(Self {
             max_partitions_per_writer,
             target_file_size_bytes,
+            compression_codec: properties
+                .get(COMPRESSION_CODEC)
+                .map(|text| {
+                    crate::table_properties::layout::codec(text)
+                        .map_err(|_| format!("Invalid {COMPRESSION_CODEC} for Parquet"))
+                })
+                .transpose()?
+                .unwrap_or("zstd"),
         })
     }
 
@@ -534,6 +546,7 @@ pub struct IcebergCatalogConfiguration {
 pub struct IcebergCatalogSessionConfig {
     pub statistics_enabled: bool,
     pub query_partition_filter_required: bool,
+    pub sorted_writing_enabled: bool,
     pub query_partition_filter_required_schemas: Vec<String>,
     pub collect_extended_statistics_on_write: bool,
     pub incremental_refresh_enabled: bool,
@@ -545,6 +558,7 @@ impl Default for IcebergCatalogSessionConfig {
         Self {
             statistics_enabled: true,
             query_partition_filter_required: false,
+            sorted_writing_enabled: true,
             query_partition_filter_required_schemas: Vec::new(),
             collect_extended_statistics_on_write: true,
             incremental_refresh_enabled: true,
@@ -573,6 +587,7 @@ impl IcebergCatalogSessionConfig {
         Ok(Self {
             statistics_enabled: flag(TABLE_STATISTICS_ENABLED, true)?,
             query_partition_filter_required: flag(QUERY_PARTITION_FILTER_REQUIRED, false)?,
+            sorted_writing_enabled: flag(SORTED_WRITING_ENABLED, true)?,
             query_partition_filter_required_schemas: properties
                 .get(QUERY_PARTITION_FILTER_REQUIRED_SCHEMAS)
                 .map(|v| Self::filter_schemas(v))
@@ -625,6 +640,10 @@ impl IcebergCatalogConfiguration {
             project(
                 STATISTICS_ENABLED_SESSION_PROPERTY,
                 V::Boolean(self.session.statistics_enabled),
+            ),
+            project(
+                "sorted_writing_enabled",
+                V::Boolean(self.session.sorted_writing_enabled),
             ),
             project(
                 "query_partition_filter_required",
@@ -1199,7 +1218,10 @@ fn normalize_rest_configuration(
         warehouse_uri,
         rest_uri: uri,
         glue: None,
-        table_defaults: Default::default(),
+        table_defaults: crate::table_properties::TableDefaults::parse(|key| {
+            properties.get(key).map(String::as_str)
+        })
+        .map_err(|key| format!("Invalid Iceberg table default: {key}"))?,
         hms_uris: None,
         properties: sorted_properties(&properties),
         object_store_config,
@@ -1279,7 +1301,10 @@ fn parse_hive_configuration(
         warehouse_uri,
         rest_uri: None,
         glue: None,
-        table_defaults: Default::default(),
+        table_defaults: crate::table_properties::TableDefaults::parse(|key| {
+            properties.get(key).map(String::as_str)
+        })
+        .map_err(|key| format!("Invalid Iceberg table default: {key}"))?,
         hms_uris: Some(hms_uris),
         properties: sorted_properties(&properties),
         object_store_config,

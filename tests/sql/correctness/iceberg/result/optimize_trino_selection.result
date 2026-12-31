@@ -80,3 +80,23 @@ b	2	8
 partition	physical_rows
 ["a"]	3
 ["b"]	2
+
+-- query 23
+-- types	varchar	bigint
+metric_name	metric_value
+rewritten_data_files_count	0
+removed_delete_files_count	0
+added_data_files_count	0
+
+-- query 24
+-- types	varchar	bigint
+metric_name	metric_value
+rewritten_data_files_count	0
+removed_delete_files_count	0
+added_data_files_count	0
+
+-- query 33
+-- types	varchar	bigint	bigint
+p	row_count	key_sum
+a	6	31
+b	3	14

@@ -119,17 +119,13 @@ fn invalid_optimize_threshold_identifies_the_original_argument() {
 }
 
 #[test]
-fn sorted_by_explains_which_write_capability_is_required() {
-    let source = "ALTER TABLE t EXECUTE optimize(sorted_by => ARRAY['a'])";
+fn absent_sort_preserves_the_table_order() {
+    let source = "ALTER TABLE t EXECUTE optimize";
     let statement = optimize(source);
-    let error = bind(source, &statement, &mut UnreachedEvaluation).unwrap_err();
-    let user = error.user_error().unwrap();
-    assert_eq!(user.code().as_str(), "sql.admit.unsupported_statement");
-    assert_eq!(
-        user.message(),
-        "Table procedure OPTIMIZE argument 'sorted_by' is not supported: it requires support for writing files in the specified sort order",
-    );
-    assert!(user.location().is_some());
+    let bound = bind(source, &statement, &mut UnreachedEvaluation).unwrap();
+    let (slot, argument) = bound.arguments().nth(1).unwrap();
+    assert_eq!(slot.name, "sorted_by");
+    assert_eq!(argument, &BoundProcedureArgument::Omitted);
 }
 
 #[test]

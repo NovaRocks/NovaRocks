@@ -253,10 +253,10 @@ pub(super) const ICEBERG: &[StandardProperty] = &[
     property!("parquet_writer_row_group_max_row_count", Kind::Integer, false, Domain::Integer(1000, i32::MAX), Effect::Persistence, "Parquet: The maximum row count of row groups created by the Parquet writer"),
     property!("plaintext_files_allowed_for_encrypted_tables", Kind::Boolean, false, Domain::Any, Effect::Security, "Allow reading unencrypted files in tables with encryption enabled"),
     property!("projection_pushdown_enabled", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Read only required fields from a row type"),
-    property!("query_partition_filter_required", Kind::Boolean, false, Domain::Any, Effect::PartitionFilter("iceberg.query-partition-filter-required"), "Require filter on partition column"),
-    property!("query_partition_filter_required_schemas", Kind::SchemaNames, false, Domain::Any, Effect::PartitionFilter("iceberg.query-partition-filter-required-schemas"), "List of schemas for which filter on partition column is enforced."),
+    property!("query_partition_filter_required", Kind::Boolean, false, Domain::Any, Effect::CatalogDefault("iceberg.query-partition-filter-required"), "Require filter on partition column"),
+    property!("query_partition_filter_required_schemas", Kind::SchemaNames, false, Domain::Any, Effect::CatalogDefault("iceberg.query-partition-filter-required-schemas"), "List of schemas for which filter on partition column is enforced."),
     property!("remove_orphan_files_min_retention", Kind::Duration, false, Domain::Any, Effect::Applied, "Minimal retention period for remove_orphan_files procedure"),
-    property!("sorted_writing_enabled", Kind::Boolean, false, Domain::Any, Effect::Persistence, "Enable sorted writing to tables with a specified sort order"),
+    property!("sorted_writing_enabled", Kind::Boolean, false, Domain::Any, Effect::CatalogDefault("iceberg.sorted-writing-enabled"), "Enable sorted writing to tables with a specified sort order"),
     property!("statistics_enabled", Kind::Boolean, false, Domain::Any, Effect::Applied, "Expose table statistics"),
     property!("use_file_size_from_metadata", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Use file size stored in Iceberg metadata"),
 ];

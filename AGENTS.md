@@ -1012,6 +1012,9 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   Iceberg 意图、依赖与字段契约见 [ADR-0171](docs/adr/ADR-0171-commit-operation-model.md)，产物责任、复用与有界发布事实见 [ADR-0234](docs/adr/ADR-0234-operation-owned-artifacts-and-bounded-publication-facts.md)。
   所有 Iceberg 写会话共用紧凑接收、滚动写出与条目覆盖。收敛后的接收与提交规则见
   [ADR-0262](docs/adr/ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md)。
+  - `novarocks/connector/iceberg/src/commit/file_layout.rs` 绑定数据文件排序、Bloom 列与路径设置。
+    `commit/data_writer/streaming.rs` 在分区内遇到逆序时滚动文件。`distributed_rewrite/selection.rs` 判断能否按整文件整理，
+    `distributed_rewrite.rs::select_removals` 保留共享删除并分别核对删除向量。见 [ADR-0473](docs/adr/ADR-0473-freeze-iceberg-file-layout-and-rewrite-scope.md)。
   - `novarocks/connector/iceberg/src/commit/write_stack/receiving.rs` 保管所有 flavor 的接收状态。
     `novarocks/connector/iceberg/src/commit/write_stack/receiving/validation.rs` 核对片段的准确身份与归属。
     逐记录核对索引和删除效果，完整接收前没有新增 manifest。

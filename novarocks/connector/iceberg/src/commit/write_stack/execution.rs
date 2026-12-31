@@ -413,6 +413,7 @@ fn stage_position_error(cause: anyhow::Error) -> ConnectorError {
 
 /// The per-driver data-file writer.
 struct IcebergDataStackWriter {
+    sort_order_id: i32,
     adapter: IcebergWriteAdapter,
     writer: StreamingStagedDataFileWriter,
     resources: ConnectorExecutionResources,
@@ -460,12 +461,13 @@ impl IcebergDataStackWriter {
         );
         Ok(Self {
             adapter: execution.adapter.clone(),
-            writer: StreamingStagedDataFileWriter::new(context, &staged_paths)
-                .map_err(stage_data_error)?
-                .with_execution_resources(
-                    recipe.aggregate_state_sort_fields(),
-                    resources.clone(),
-                )?,
+            sort_order_id: recipe.layout.order_id,
+            writer: StreamingStagedDataFileWriter::new(
+                context.with_file_layout(handle.output().compression(), recipe.layout.clone()),
+                &staged_paths,
+            )
+            .map_err(stage_data_error)?
+            .with_execution_resources(recipe.aggregate_state_sort_fields(), resources.clone())?,
             resources,
             buffer_charge: None,
             request_context: request.context,
@@ -563,7 +565,8 @@ impl IcebergDataStackWriter {
                 partition,
                 metrics,
                 report.file.first_row_id,
-            )?;
+            )?
+            .with_sort_order(self.sort_order_id);
             let fragment = with_creation_receipt(
                 IcebergCommitFragment::data_file(artifact),
                 &self.staged_paths,

@@ -115,6 +115,7 @@ impl MaintenanceCommandExecutor {
         match procedure {
             BoundMaintenanceProcedure::Optimize {
                 file_size_threshold_bytes,
+                options,
             } => super::super::rewrite_job::direct::prepare_resolved_optimize(
                 &self.kernel,
                 RequestScopedMaintenanceEngine::new(
@@ -124,7 +125,10 @@ impl MaintenanceCommandExecutor {
                 )
                 .with_mv_step(mv_step),
                 target,
-                file_size_threshold_bytes,
+                crate::product::RewriteIntent::Optimize {
+                    file_size_threshold_bytes,
+                    options,
+                },
                 &planning,
                 execution,
                 family,
@@ -229,10 +233,11 @@ impl MaintenanceCommandExecutor {
 
 /// One immutable binding can prepare multiple operations. An absent
 /// retain_last stays absent until the connector prepares that particular table.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BoundMaintenanceProcedure {
     Optimize {
         file_size_threshold_bytes: u64,
+        options: novarocks_connector_api::connector::ConnectorRewriteOptions,
     },
     RewriteManifests,
     ExpireSnapshots {
@@ -247,7 +252,7 @@ pub enum BoundMaintenanceProcedure {
 }
 
 impl BoundMaintenanceProcedure {
-    pub fn kind(self) -> TableProcedureKind {
+    pub fn kind(&self) -> TableProcedureKind {
         match self {
             Self::Optimize { .. } => TableProcedureKind::Optimize,
             Self::RewriteManifests => TableProcedureKind::OptimizeManifests,
@@ -256,7 +261,7 @@ impl BoundMaintenanceProcedure {
         }
     }
 
-    pub fn report_shape(self) -> MaintenanceReportShape {
+    pub fn report_shape(&self) -> MaintenanceReportShape {
         match self {
             Self::Optimize { .. } => MaintenanceReportShape::Optimize,
             Self::RewriteManifests => MaintenanceReportShape::OptimizeManifests,
@@ -282,7 +287,8 @@ pub fn project_maintenance(
     let kind = bound.declaration().kind();
     let property = match kind {
         TableProcedureKind::Optimize => {
-            let (slot, argument) = bound.into_arguments().next().ok_or_else(invariant)?;
+            let mut args = bound.into_arguments();
+            let (slot, argument) = args.next().ok_or_else(invariant)?;
             let file_size_threshold_bytes = match argument {
                 BoundProcedureArgument::Present {
                     value: BoundProcedureValue::FileSizeThreshold(size),
@@ -296,8 +302,33 @@ pub fn project_maintenance(
                 }
                 _ => return Err(invariant()),
             };
+            let sorted_by = match args.next().ok_or_else(invariant)?.1 {
+                BoundProcedureArgument::Present {
+                    value: BoundProcedureValue::Value(DdlPropertyValue::ArrayVarchar(values)),
+                    span: location,
+                } => Some(
+                    values
+                        .into_iter()
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or_else(|| {
+                            invalid_procedure_argument(
+                                source,
+                                location.unwrap_or(span),
+                                "sorted_by cannot contain NULL",
+                            )
+                        })?,
+                ),
+                BoundProcedureArgument::Omitted | BoundProcedureArgument::ExplicitDefault(_) => {
+                    None
+                }
+                _ => return Err(invariant()),
+            };
             return Ok(BoundMaintenanceProcedure::Optimize {
                 file_size_threshold_bytes,
+                options: novarocks_connector_api::connector::ConnectorRewriteOptions {
+                    sorted_by,
+                    filters: Vec::new(),
+                },
             });
         }
         TableProcedureKind::OptimizeManifests => {

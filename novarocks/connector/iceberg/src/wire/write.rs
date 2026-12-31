@@ -225,6 +225,7 @@ enum MessageKind {
     WriteTable,
     WriterOutput,
     DataRecipe,
+    SortKey,
     EqualityRecipe,
     EqualityColumn,
     Partition,
@@ -333,6 +334,11 @@ fn field_rule(message: MessageKind, field: u32) -> Option<FieldRule> {
         (M::DataRecipe, 5) => Some(singular(F::Varint)),
         (M::DataRecipe, 6) => Some(singular(F::Bytes)),
         (M::DataRecipe, 7) => Some(repeated(F::PackedVarint)),
+        (M::DataRecipe, 8) => Some(repeated(F::Message(M::SortKey))),
+        (M::DataRecipe, 9 | 11 | 12) => Some(singular(F::Varint)),
+        (M::DataRecipe, 10) => Some(repeated(F::Text)),
+        (M::SortKey, 1 | 3 | 4) => Some(singular(F::Varint)),
+        (M::SortKey, 2) => Some(repeated(F::PackedVarint)),
 
         (M::EqualityRecipe, 1) => Some(repeated(F::Message(M::EqualityColumn))),
         (M::EqualityRecipe, 2) => Some(singular(F::Text)),
@@ -375,7 +381,7 @@ fn field_rule(message: MessageKind, field: u32) -> Option<FieldRule> {
         (M::DataFile, 2) => Some(singular(F::Varint)),
         (M::DataFile, 3) => Some(singular(F::Message(M::Partition))),
         (M::DataFile, 4) => Some(singular(F::Message(M::Metrics))),
-        (M::DataFile, 5) => Some(singular(F::Varint)),
+        (M::DataFile, 5 | 6) => Some(singular(F::Varint)),
         (M::PositionDeleteFile, 1) | (M::PositionDeleteFile, 4) => Some(singular(F::Text)),
         (M::PositionDeleteFile, 2) => Some(singular(F::Message(M::Partition))),
         (M::PositionDeleteFile, 3) => Some(singular(F::Message(M::Metrics))),
@@ -465,7 +471,7 @@ impl FragmentWireLayout<'_> {
     fn containers(
         &mut self,
         message: MessageKind,
-        counts: [usize; 12],
+        counts: [usize; u16::BITS as usize],
         path: &ConnectorFieldPath,
     ) -> Result<(), ConnectorCodecError> {
         use MessageKind as M;
@@ -551,8 +557,8 @@ fn scan_message(
         None
     };
     let mut map_keys = BTreeSet::new();
-    // field_rule's largest known member is field eleven.
-    let mut counts = [0usize; 12];
+    // Match the field number space represented by the seen bitset.
+    let mut counts = [0usize; u16::BITS as usize];
     while !input.is_empty() {
         let key = read_varint(&mut input, path, context)?;
         let field = u32::try_from(key >> 3)
@@ -608,7 +614,12 @@ fn scan_message(
                 if matches!(rule.kind, FieldKind::PackedVarint) {
                     let mut packed = value;
                     while !packed.is_empty() {
-                        read_varint(&mut packed, &field_path, context)?;
+                        let item = read_varint(&mut packed, &field_path, context)?;
+                        if matches!((message, field), (MessageKind::SortKey, 2)) {
+                            u32::try_from(item).map_err(|_| {
+                                invalid(field_path.clone(), "Iceberg sort slot exceeds u32")
+                            })?;
+                        }
                         context.ledger().charge_items(1)?;
                         context.observe_compile_step()?;
                         counts[field as usize] += 1;
@@ -1003,6 +1014,28 @@ fn validate_data_recipe(
         if let Some(schema) = &recipe.target_schema_json {
             required_text(schema, path.field("target_schema_json"))?;
         }
+        if recipe.sort_order_id < 0
+            || (recipe.sort_order_id != 0 && recipe.sort_keys.is_empty())
+            || (!recipe.sort_keys.is_empty() && !recipe.aggregate_state_sort_fields.is_empty())
+        {
+            return Err(invalid(
+                path.field("sort_order_id"),
+                "invalid Iceberg file sort order",
+            ));
+        }
+        for (ordinal, key) in recipe.sort_keys.iter().enumerate() {
+            context.observe_compile_step()?;
+            if key.field_id <= 0 || key.path.is_empty() {
+                return Err(invalid(
+                    path.field("sort_keys").index(ordinal),
+                    "invalid Iceberg file sort key",
+                ));
+            }
+        }
+        for (ordinal, name) in recipe.bloom_columns.iter().enumerate() {
+            context.observe_compile_step()?;
+            required_text(name, path.field("bloom_columns").index(ordinal))?;
+        }
         for (ordinal, field) in recipe.aggregate_state_sort_fields.iter().enumerate() {
             context.observe_compile_step()?;
             if *field <= 0 {
@@ -1137,6 +1170,12 @@ fn validate_commit_fragment(
                     path.field("data_file").field("metrics"),
                     context,
                 )?;
+                if file.sort_order_id < 0 {
+                    return Err(invalid(
+                        path.field("data_file").field("sort_order_id"),
+                        "negative Iceberg sort order id",
+                    ));
+                }
                 if file.first_row_id.is_some_and(|value| value < 0) {
                     return Err(invalid(
                         path.field("data_file").field("first_row_id"),
@@ -2283,6 +2322,46 @@ mod compile_control_tests {
         assert_eq!(
             left.compare(left, &mut context).unwrap(),
             std::cmp::Ordering::Equal
+        );
+    }
+
+    #[test]
+    fn file_layout_and_published_order_round_trip_through_both_wire_scanners() {
+        use dto::iceberg_commit_fragment::Artifact;
+        let mut raw = handles().remove(0);
+        let recipe = raw.data.as_mut().unwrap();
+        recipe.sort_keys = vec![dto::IcebergSortKey {
+            field_id: 7,
+            path: vec![0, 131],
+            descending: true,
+            nulls_first: true,
+        }];
+        recipe.sort_order_id = 3;
+        recipe.bloom_columns = vec!["id".into(), "amount".into()];
+        recipe.object_store = true;
+        recipe.omit_partition_paths = true;
+        assert_eq!(
+            run_writer(&raw.encode_to_vec(), &Control::default()).unwrap(),
+            raw
+        );
+        raw.data.as_mut().unwrap().sort_keys[0].path.clear();
+        assert_eq!(
+            run_writer(&raw.encode_to_vec(), &Control::default())
+                .unwrap_err()
+                .kind(),
+            &ConnectorCodecErrorKind::InvalidValue
+        );
+
+        let mut fragment = fragments().remove(0);
+        let Some(Artifact::DataFile(file)) = fragment.artifact.as_mut() else {
+            panic!("expected the data-file fixture");
+        };
+        file.sort_order_id = 3;
+        assert_eq!(
+            run_fragment(&fragment.encode_to_vec(), &Control::default())
+                .unwrap()
+                .as_dto(),
+            &fragment
         );
     }
 

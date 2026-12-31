@@ -107,6 +107,47 @@ fn catalog_writer_defaults_and_byte_sizes_materialize() {
 }
 
 #[test]
+fn catalog_file_layout_defaults_distinguish_unset_codec_from_uncompressed() {
+    use parquet::basic::Compression;
+    let properties = [
+        ("iceberg.catalog.type".into(), "rest".into()),
+        ("uri".into(), "http://rest:8181".into()),
+        (COMPRESSION_CODEC.into(), "SNAPPY".into()),
+        (SORTED_WRITING_ENABLED.into(), "false".into()),
+        ("iceberg.object-store-layout.enabled".into(), "true".into()),
+    ];
+    let config = parse_catalog_configuration("layouts", &properties).unwrap();
+    assert!(!config.session.sorted_writing_enabled);
+    let declarations = config.table_defaults.declarations().unwrap();
+    let layout = declarations
+        .iter()
+        .find(|d| d.name() == "object_store_layout_enabled")
+        .unwrap();
+    assert_eq!(
+        layout.default_value(),
+        &novarocks_connector_types::DdlPropertyValue::Boolean(true)
+    );
+    for (value, expected) in [
+        ("", Compression::SNAPPY),
+        ("uncompressed", Compression::UNCOMPRESSED),
+        ("snappy", Compression::SNAPPY),
+        ("gzip", Compression::GZIP(Default::default())),
+        ("zstd", Compression::ZSTD(Default::default())),
+    ] {
+        let fields = HashMap::from([(
+            crate::table_properties::layout::CODEC.to_owned(),
+            value.to_owned(),
+        )]);
+        assert_eq!(
+            freeze_writer_output(&fields, config.write)
+                .unwrap()
+                .compression(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn manifest_read_concurrency_accepts_counts_and_core_multiples() {
     let base = [
         ("iceberg.catalog.type".to_owned(), "rest".to_owned()),
@@ -155,6 +196,7 @@ fn file_size_follows_table_override_then_catalog_and_validates_metadata() {
     let config = IcebergCatalogWriteConfig {
         max_partitions_per_writer: 17,
         target_file_size_bytes: 8192,
+        ..Default::default()
     };
     let output = freeze_writer_output(&HashMap::new(), config).unwrap();
     assert_eq!(output.target_file_size_bytes(), 8192);

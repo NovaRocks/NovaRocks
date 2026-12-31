@@ -37,7 +37,7 @@ impl MaintenanceProcedures for MaintenanceCommandExecutor {
         let selection = &call.selection;
         let family = call.family;
         let execution = request.execution();
-        let procedure = project_maintenance(
+        let mut procedure = project_maintenance(
             call.source,
             call.statement.span,
             call.bound,
@@ -46,6 +46,12 @@ impl MaintenanceProcedures for MaintenanceCommandExecutor {
             |property| session_minimum(execution, &selection.planning, property),
         )
         .map_err(procedure_command_error)?;
+        if let super::BoundMaintenanceProcedure::Optimize { options, .. } = &mut procedure
+            && let Some(selection) = &call.statement.selection
+        {
+            options.filters = novarocks_query::sql::rewrite_filter::lower(call.source, selection)
+                .map_err(procedure_command_error)?;
+        }
         let context = MaintenanceRequestContext {
             current_catalog: request.session().current_catalog(),
             current_database: request.session().current_database(),

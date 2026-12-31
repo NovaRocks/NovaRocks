@@ -73,7 +73,7 @@ CREATE BRANCH b WITH (no_such_property = 1) IN TABLE p14_source;
 
 -- query 14
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-CREATE TABLE p14_bad_table (id bigint) WITH (sorted_by = ARRAY['id']);
+CREATE TABLE p14_bad_table (id bigint) WITH (compression_codec = 'LZ4');
 
 -- query 15
 -- @expect_trino_error=PROCEDURE_NOT_FOUND,USER_ERROR

@@ -61,16 +61,80 @@ type IcebergDataFileWriterBuilder =
 /// placement policy. No copied path template or second allocation identity.
 #[derive(Clone, Debug)]
 struct JournaledLocationGenerator {
+    object_layout: Option<ObjectLayout>,
     original: DefaultLocationGenerator,
     journal: Option<StagedPathJournal>,
 }
+/// Trino 484 uses the URL-safe Base64 of the four little-endian Murmur3
+/// bytes. The Iceberg SDK's binary directory layout uses a different path.
+#[derive(Clone, Debug)]
+struct ObjectLayout {
+    root: String,
+    context: Option<String>,
+    omit_partition_paths: bool,
+}
+
+impl ObjectLayout {
+    fn new(table: &str, root: &str, omit_partition_paths: bool) -> Self {
+        let root = root.trim_end_matches('/');
+        let table = table.trim_end_matches('/');
+        let path = table.split_once("://").map_or(table, |(_, rest)| {
+            rest.split_once('/').map_or("", |(_, path)| path)
+        });
+        let context = if root.starts_with(table) || path.is_empty() {
+            None
+        } else {
+            let mut parts = path.trim_matches('/').rsplit('/');
+            parts.next().map(|table| match parts.next() {
+                Some(parent) => format!("{parent}/{table}"),
+                None => table.to_owned(),
+            })
+        };
+        Self {
+            root: root.to_owned(),
+            context,
+            omit_partition_paths,
+        }
+    }
+
+    fn location(
+        &self,
+        partition: Option<&crate::iceberg::spec::PartitionKey>,
+        file: &str,
+    ) -> String {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        let relative = match partition {
+            Some(partition)
+                if !self.omit_partition_paths
+                    && !crate::iceberg::spec::PartitionKey::is_effectively_none(Some(
+                        partition,
+                    )) =>
+            {
+                format!("{}/{file}", partition.to_path())
+            }
+            _ => file.to_owned(),
+        };
+        let hash = murmur3::murmur3_32(&mut relative.as_bytes(), 0)
+            .expect("reading a byte slice is infallible");
+        let hash = URL_SAFE_NO_PAD.encode(hash.to_le_bytes());
+        match &self.context {
+            Some(context) => format!("{}/{hash}/{context}/{relative}", self.root),
+            None if self.omit_partition_paths => format!("{}/{hash}-{relative}", self.root),
+            None => format!("{}/{hash}/{relative}", self.root),
+        }
+    }
+}
+
 impl LocationGenerator for JournaledLocationGenerator {
     fn generate_location(
         &self,
         partition: Option<&crate::iceberg::spec::PartitionKey>,
         name: &str,
     ) -> String {
-        let path = self.original.generate_location(partition, name);
+        let path = match &self.object_layout {
+            None => self.original.generate_location(partition, name),
+            Some(layout) => layout.location(partition, name),
+        };
         if let Some(journal) = &self.journal {
             journal.record(&path);
         }
@@ -113,10 +177,19 @@ pub(crate) fn parquet_row_group_size_bytes(
     positive_table_bytes(table_properties, PARQUET_ROW_GROUP_SIZE_BYTES_PROPERTY)
 }
 
-fn parquet_writer_properties(max_row_group_bytes: usize) -> WriterProperties {
+fn parquet_writer_properties(
+    max_row_group_bytes: usize,
+    compression: parquet::basic::Compression,
+    bloom_columns: &[String],
+) -> WriterProperties {
     // Parquet evaluates the byte threshold between write batches. Keep a
     // small limit meaningful instead of writing the entire default batch.
-    WriterProperties::builder()
+    let mut builder = WriterProperties::builder().set_compression(compression);
+    for name in bloom_columns {
+        let path = parquet::schema::types::ColumnPath::new(vec![name.clone()]);
+        builder = builder.set_column_bloom_filter_enabled(path, true);
+    }
+    builder
         .set_max_row_group_bytes(Some(max_row_group_bytes))
         .set_write_batch_size(row_group_write_batch_rows(max_row_group_bytes))
         .build()
@@ -157,6 +230,8 @@ impl StagedDataFileWriter {
 }
 
 pub struct StagedWriteContext {
+    layout: Arc<crate::commit::file_layout::FileLayout>,
+    compression: parquet::basic::Compression,
     metadata: Arc<novarocks_iceberg::iceberg::spec::TableMetadata>,
     file_io: novarocks_iceberg::iceberg::io::FileIO,
     writer_schema: SchemaRef,
@@ -172,6 +247,16 @@ pub struct StagedWriteContext {
 }
 
 impl StagedWriteContext {
+    pub(crate) fn with_file_layout(
+        mut self,
+        compression: parquet::basic::Compression,
+        layout: Arc<crate::commit::file_layout::FileLayout>,
+    ) -> Self {
+        self.layout = layout;
+        self.compression = compression;
+        self
+    }
+
     pub fn from_table(table: &novarocks_iceberg::iceberg::table::Table) -> Result<Self, String> {
         let writer_schema = table.metadata().current_schema().clone();
         let annotated_schema = Arc::new(
@@ -225,6 +310,8 @@ impl StagedWriteContext {
             annotated_schema,
             temporal_storage: None,
             resources: None,
+            layout: Default::default(),
+            compression: parquet::basic::Compression::UNCOMPRESSED,
             partition_spec_id,
             target_file_size_bytes:
                 crate::iceberg::spec::TableProperties::PROPERTY_WRITE_TARGET_FILE_SIZE_BYTES_DEFAULT,
@@ -302,6 +389,18 @@ impl StagedWriteContext {
             .map_err(|e| format!("build iceberg location generator failed: {e}"))?;
         let location_generator = JournaledLocationGenerator {
             original: location_generator,
+            object_layout: if self.layout.object_store {
+                Some(ObjectLayout::new(
+                    self.metadata.location(),
+                    self.metadata
+                        .properties()
+                        .get("write.data.path")
+                        .ok_or("Missing frozen Iceberg data location")?,
+                    self.layout.omit_partition_paths,
+                ))
+            } else {
+                None
+            },
             journal: journal.cloned(),
         };
         let file_name_generator = DefaultFileNameGenerator::new(
@@ -310,7 +409,11 @@ impl StagedWriteContext {
             DataFileFormat::Parquet,
         );
         let parquet_builder = DataParquetBuilder::new(
-            parquet_writer_properties(self.max_row_group_bytes()?),
+            parquet_writer_properties(
+                self.max_row_group_bytes()?,
+                self.compression,
+                &self.layout.bloom_columns,
+            ),
             self.writer_schema.clone(),
             &self.annotated_schema,
         )?;
@@ -661,7 +764,11 @@ mod tests {
         )]))
         .expect("valid row-group byte limit")
         .expect("explicit row-group byte limit");
-        let properties = parquet_writer_properties(row_group.try_into().unwrap());
+        let properties = parquet_writer_properties(
+            row_group.try_into().unwrap(),
+            parquet::basic::Compression::UNCOMPRESSED,
+            &[],
+        );
 
         assert_eq!(properties.max_row_group_bytes(), Some(1024));
         assert_eq!(properties.write_batch_size(), 16);

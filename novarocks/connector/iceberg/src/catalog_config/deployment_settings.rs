@@ -20,19 +20,19 @@ use std::fmt;
 use crate::catalog::publication::{EVIDENCE_TIMEOUT, parse_publication_budget};
 
 use super::{
-    ADD_FILES_ENABLED, ConnectorMaintenanceDuration, EXPIRE_SNAPSHOTS_MIN_RETENTION,
-    EXTENDED_STATISTICS_COLLECT_ON_WRITE, INCREMENTAL_REFRESH_ENABLED,
-    INCREMENTAL_REFRESH_SESSION_PROPERTY, IcebergCatalogConfiguration,
+    ADD_FILES_ENABLED, COMPRESSION_CODEC, ConnectorMaintenanceDuration,
+    EXPIRE_SNAPSHOTS_MIN_RETENTION, EXTENDED_STATISTICS_COLLECT_ON_WRITE,
+    INCREMENTAL_REFRESH_ENABLED, INCREMENTAL_REFRESH_SESSION_PROPERTY, IcebergCatalogConfiguration,
     IcebergCatalogMaintenanceConfig, IcebergCatalogManifestReadConfig, IcebergCatalogReadConfig,
     IcebergCatalogWriteConfig, IcebergDeploymentText, MAX_PARTITIONS_PER_WRITER,
     PARQUET_MAX_READ_BLOCK_ROW_COUNT, PARQUET_MAX_READ_BLOCK_SIZE, PLANNING_THREADS,
     QUERY_PARTITION_FILTER_REQUIRED, QUERY_PARTITION_FILTER_REQUIRED_SCHEMAS,
     REFRESH_MAX_SNAPSHOTS, REFRESH_SNAPSHOT_RETENTION, REGISTER_TABLE_ENABLED,
     REMOVE_ORPHAN_FILES_MIN_RETENTION, REST_VIEW_ENDPOINTS_ENABLED_PROPERTY,
-    REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY, SPLIT_MANAGER_THREADS, TABLE_STATISTICS_ENABLED,
-    TARGET_MAX_FILE_SIZE, parse_catalog_parquet_read_rows, parse_file_size,
-    parse_max_partitions_per_writer, parse_parquet_read_block_size, parse_refresh_max,
-    parse_refresh_retention, parse_thread_count,
+    REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY, SORTED_WRITING_ENABLED, SPLIT_MANAGER_THREADS,
+    TABLE_STATISTICS_ENABLED, TARGET_MAX_FILE_SIZE, parse_catalog_parquet_read_rows,
+    parse_file_size, parse_max_partitions_per_writer, parse_parquet_read_block_size,
+    parse_refresh_max, parse_refresh_retention, parse_thread_count,
 };
 
 /// Canonical property text consumed by this deployment role.
@@ -40,6 +40,8 @@ use super::{
 pub struct IcebergCatalogDeploymentSettings<'a> {
     pub max_partitions_per_writer: Option<&'a str>,
     pub target_max_file_size: Option<&'a str>,
+    pub compression_codec: Option<&'a str>,
+    pub sorted_writing_enabled: Option<&'a str>,
     pub unique_table_location: Option<&'a str>,
     pub metadata_parallelism: Option<&'a str>,
     pub planning_threads: Option<&'a str>,
@@ -94,6 +96,12 @@ impl IcebergCatalogConfiguration {
         settings: IcebergCatalogDeploymentSettings<'_>,
     ) -> Result<(), IcebergCatalogDeploymentSettingsError> {
         let write = IcebergCatalogWriteConfig {
+            compression_codec: apply(
+                COMPRESSION_CODEC,
+                settings.compression_codec,
+                self.write.compression_codec,
+                |text| crate::table_properties::layout::codec(text).ok(),
+            )?,
             max_partitions_per_writer: apply(
                 MAX_PARTITIONS_PER_WRITER,
                 settings.max_partitions_per_writer,
@@ -178,6 +186,12 @@ impl IcebergCatalogConfiguration {
             |value| value.parse::<bool>().ok(),
         )?;
         let mut session = self.session.clone();
+        session.sorted_writing_enabled = apply(
+            SORTED_WRITING_ENABLED,
+            settings.sorted_writing_enabled,
+            session.sorted_writing_enabled,
+            |text| novarocks_config_value::parse_boolean(text).ok(),
+        )?;
         session.query_partition_filter_required = apply(
             QUERY_PARTITION_FILTER_REQUIRED,
             settings.query_partition_filter_required,
@@ -280,6 +294,8 @@ impl IcebergCatalogConfiguration {
                 settings.max_partitions_per_writer,
             ),
             (TARGET_MAX_FILE_SIZE, settings.target_max_file_size),
+            (COMPRESSION_CODEC, settings.compression_codec),
+            (SORTED_WRITING_ENABLED, settings.sorted_writing_enabled),
             (PLANNING_THREADS, settings.planning_threads),
             (SPLIT_MANAGER_THREADS, settings.split_manager_threads),
             (REGISTER_TABLE_ENABLED, settings.register_table_enabled),

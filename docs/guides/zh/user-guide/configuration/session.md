@@ -179,6 +179,6 @@
 | [`query_partition_filter_required`](session-usage.md#query_partition_filter_required) | boolean | 生效 | `false` | 部署 `iceberg.query-partition-filter-required` | Require filter on partition column |
 | [`query_partition_filter_required_schemas`](session-usage.md#query_partition_filter_required_schemas) | array(varchar) | 生效 | `[]` | 部署 `iceberg.query-partition-filter-required-schemas` | List of schemas for which filter on partition column is enforced. |
 | [`remove_orphan_files_min_retention`](session-usage.md#remove_orphan_files_min_retention) | varchar | 生效 | `7.00d` | 部署 `iceberg.remove-orphan-files.min-retention` | Minimum retention for removing Iceberg orphan files |
-| `sorted_writing_enabled` | boolean | 不支持 | — | 内置 | Enable sorted writing to tables with a specified sort order. Unsupported: the requested persisted Iceberg behavior is unavailable |
+| [`sorted_writing_enabled`](session-usage.md#sorted_writing_enabled) | boolean | 生效 | `true` | 部署 `iceberg.sorted-writing-enabled` | Enable sorted writing to tables with a specified sort order |
 | [`statistics_enabled`](session-usage.md#statistics_enabled) | boolean | 生效 | `true` | 部署 `iceberg.table-statistics-enabled` | Expose table statistics |
 | `use_file_size_from_metadata` | boolean | 无执行效果 | — | 内置 | Use file size stored in Iceberg metadata. Accepted without execution effect |

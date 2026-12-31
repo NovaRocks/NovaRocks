@@ -4758,6 +4758,7 @@ dependencies = [
  "iceberg",
  "iceberg-catalog-hms",
  "iceberg-catalog-rest",
+ "murmur3",
  "novarocks-access-control",
  "novarocks-access-control-rules",
  "novarocks-aws",

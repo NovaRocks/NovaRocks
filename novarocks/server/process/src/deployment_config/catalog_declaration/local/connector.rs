@@ -115,6 +115,7 @@ impl IcebergRoleInputs {
             .apply_table_defaults(|key| self.value(key))
             .map_err(|key| self.connector_error(key, "Invalid Iceberg table default"))?;
         let private_session_defaults: Vec<_> = [
+            ("iceberg.sorted-writing-enabled", "sorted_writing_enabled"),
             (
                 "iceberg.max-partitions-per-writer",
                 "max_partitions_per_writer",
@@ -156,6 +157,8 @@ impl IcebergRoleInputs {
             .apply_deployment_settings(IcebergCatalogDeploymentSettings {
                 max_partitions_per_writer: self.value("iceberg.max-partitions-per-writer"),
                 target_max_file_size: self.value("iceberg.target-max-file-size"),
+                compression_codec: self.value("iceberg.compression-codec"),
+                sorted_writing_enabled: self.value("iceberg.sorted-writing-enabled"),
                 unique_table_location: self.value("iceberg.unique-table-location"),
                 metadata_parallelism: self.value("iceberg.metadata.parallelism"),
                 planning_threads: self.value("iceberg.planning-threads"),

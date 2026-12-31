@@ -51,7 +51,15 @@ CALL destination.system.register_table(
 
 ### `optimize`
 
-`file_size_threshold` 是大小文本，省略时为 `'100MB'`。不接受 WHERE，当前不能通过 `sorted_by` 指定写出排序。文件大小影响选择，挂有删除记录的文件即便超过阈值也可能被改写。选中原文件后规划与提交之间若出现分区规范变化，重读定义后再发起。返回重写数据文件、移除删除文件、新增数据文件的三个计数。核对行集、活跃文件和行血缘，原文件是否还可读取决于快照保留。参阅[两次追加练习](snapshot-audit.md)。
+```sql
+ALTER TABLE lake.sales.orders_layout EXECUTE optimize(
+    file_size_threshold => '100MB', sorted_by => ARRAY['id DESC']
+) WHERE region = 'east';
+```
+
+在[示例表](table-properties.md#数据文件的写出布局)中，region 是原值分区列。仅有一个小文件且没有删除记录时，过程不会为了换序而重写它。可用字面量比较、IN、BETWEEN、IS NULL 和 AND 筛选完整分区，也可按 `"$partition"`、`"$path"` 或 `"$file_modified_time"` 筛选。修改时间使用带时区的时间戳，例如 `TIMESTAMP '2026-01-01 00:00:00 UTC'`。仍需逐行计算或无法完整执行的条件会被拒绝。
+
+`file_size_threshold` 是大小文本，省略时为 `'100MB'`。`sorted_by` 省略时沿用表顺序，空数组关闭本次排序。文件大小影响选择，挂有删除记录的文件即便超过阈值也可能被改写。选中原文件后规划与提交之间若出现分区规范变化，重读定义后再发起。返回重写数据文件、移除删除文件、新增数据文件的三个计数。核对行集、活跃文件和行血缘，原文件是否还可读取决于快照保留。参阅[两次追加练习](snapshot-audit.md)。
 
 ### `optimize_manifests`
 

@@ -1881,26 +1881,11 @@ impl IcebergDataPageSource {
                 .endpoint()
                 .partition_type(self.partition_spec.spec_id())
                 .map_err(|error| corrupt(format!("iceberg pinned partition type: {error}")))?;
-            let mut path = String::new();
-            for ((field, ty), value) in self
-                .partition_spec
-                .fields()
-                .iter()
-                .zip(types.fields())
-                .zip(self.partition_values.fields())
-            {
-                if !path.is_empty() {
-                    path.push('/');
-                }
-                let value = field
-                    .transform
-                    .to_human_string(&ty.field_type, value.as_ref());
-                path.push_str(
-                    &url::form_urlencoded::Serializer::new(String::new())
-                        .append_pair(&field.name, &value)
-                        .finish(),
-                );
-            }
+            let path = crate::distributed_rewrite::selection::partition_path(
+                &self.partition_spec,
+                &types,
+                self.partition_values.fields(),
+            );
             self.partition_path = Some(path);
         }
         if requested(IcebergMetadataColumn::FileModifiedTime) {

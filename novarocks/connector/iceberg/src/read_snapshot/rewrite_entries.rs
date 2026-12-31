@@ -34,6 +34,7 @@ use super::scoped_capture::ReadFailure;
 
 #[derive(Default)]
 pub(crate) struct RewriteEntries {
+    pub(crate) data_specs: std::collections::BTreeSet<i32>,
     entries: Vec<FrozenEntry>,
 }
 
@@ -48,6 +49,11 @@ impl RewriteEntries {
         gate: Option<&SnapshotIoGate>,
         active: impl Fn() -> Result<(), ReadFailure>,
     ) -> Result<(), ReadFailure> {
+        // A DATA manifest with only deleted entries still constrains a
+        // whole-partition predicate. Delete manifests do not.
+        if source.descriptor.content == crate::iceberg::spec::ManifestContentType::Data {
+            self.data_specs.insert(source.descriptor.partition_spec_id);
+        }
         let mut live = 0usize;
         let mut variable = 0usize;
         let mut deletes = deletes.iter();

@@ -22,7 +22,7 @@ use novarocks_connector_types::{Bound, ConnectorValue, Domain};
 
 use crate::iceberg::spec::{Datum, PrimitiveType, Transform, Type};
 
-pub(super) fn transform_absorbs(
+pub(crate) fn transform_absorbs(
     primitive: &PrimitiveType,
     transform: &Transform,
     domain: &Domain,

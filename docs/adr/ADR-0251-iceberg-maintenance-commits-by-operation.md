@@ -19,6 +19,9 @@ partially-supersedes:
     scope: "Rule 7's ownership of the public commit failure message for ordinary Iceberg row-level writes"
     link: "ADR-0244-iceberg-row-dml-conflict-validation.md"
 partially-superseded-by:
+  - id: ADR-0473
+    scope: "Deferred file sorting and filtered OPTIMIZE, and equality deletes across partition specs"
+    link: "ADR-0473-freeze-iceberg-file-layout-and-rewrite-scope.md"
   - id: ADR-0260
     scope: "Rule 6's deferred validation of general filter-delete conditions"
     link: "ADR-0260-iceberg-metadata-delete-proves-original-fields-on-each-round.md"

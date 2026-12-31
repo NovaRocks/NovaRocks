@@ -896,6 +896,7 @@ pub struct IcebergDataBranchRecipe {
     partition_column_names: Vec<String>,
     transform_exprs: Vec<String>,
     aggregate_state_sort_fields: Vec<i32>,
+    pub(crate) layout: Arc<crate::commit::file_layout::FileLayout>,
     /// Descriptive only. Input lineage columns select the reserved definitions.
     row_lineage: bool,
     _source_retention: Option<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard>,
@@ -965,6 +966,7 @@ impl IcebergDataBranchRecipe {
             partition_column_names,
             transform_exprs,
             aggregate_state_sort_fields: Vec::new(),
+            layout: Default::default(),
             row_lineage,
             _source_retention: original,
         })
@@ -990,6 +992,11 @@ impl IcebergDataBranchRecipe {
     pub fn transform_exprs(&self) -> &[String] {
         &self.transform_exprs
     }
+    pub(crate) fn with_layout(mut self, layout: crate::commit::file_layout::FileLayout) -> Self {
+        self.layout = Arc::new(layout);
+        self
+    }
+
     pub(crate) fn with_aggregate_state_sort_fields(
         mut self,
         fields: Vec<i32>,
@@ -1353,9 +1360,14 @@ pub struct IcebergDataFileArtifact {
     pub(super) partition: IcebergArtifactPartition,
     pub(super) metrics: IcebergArtifactMetrics,
     pub(super) first_row_id: Option<i64>,
+    pub(super) sort_order_id: i32,
 }
 
 impl IcebergDataFileArtifact {
+    pub(super) fn with_sort_order(mut self, id: i32) -> Self {
+        self.sort_order_id = id;
+        self
+    }
     pub fn try_new(
         path: String,
         file_format: IcebergFileFormat,
@@ -1380,6 +1392,7 @@ impl IcebergDataFileArtifact {
             partition,
             metrics,
             first_row_id,
+            sort_order_id: 0,
         })
     }
 

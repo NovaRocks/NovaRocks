@@ -197,16 +197,24 @@ const OPTIMIZE_THRESHOLD: TableProcedureArgument = with_default(
     Value(Type::Varchar),
     DefaultValue::DataSizeBytes(100 * 1024 * 1024),
 );
+pub(super) const MV_OPTIMIZE: TableProcedure = procedure(
+    TableProcedureKind::Optimize,
+    "OPTIMIZE",
+    &[
+        OPTIMIZE_THRESHOLD,
+        unsupported(
+            argument("sorted_by", Value(Type::ArrayVarchar)),
+            "it requires support for writing files in the specified sort order",
+        ),
+    ],
+);
 const ICEBERG: &[TableProcedure] = &[
     procedure(
         TableProcedureKind::Optimize,
         "OPTIMIZE",
         &[
             OPTIMIZE_THRESHOLD,
-            unsupported(
-                argument("sorted_by", Value(Type::ArrayVarchar)),
-                "it requires support for writing files in the specified sort order",
-            ),
+            argument("sorted_by", Value(Type::ArrayVarchar)),
         ],
     ),
     procedure(

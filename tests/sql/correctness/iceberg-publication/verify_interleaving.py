@@ -551,11 +551,49 @@ require(b.removedDataFiles(t.io()).asScala.map(_.location()).toSet == Set(origin
     print(marker)
 
 
+def optimize_equality_companion(table, action, location):
+    # Copy the actual partition tuple from the pinned file, including
+    # the historical bucket value. Never infer it from the current spec.
+    destination = action == "equality_destination"
+    source = f"""
+val qualified = "ice_rest.{table}"
+val t = Iru5SparkCommitInterop.table(spark, qualified)
+val start = t.currentSnapshot()
+val scan = t.newScan().useSnapshot(start.snapshotId()).planFiles()
+val files = try scan.asScala.map(_.file().copy()).toVector finally scan.close()
+val (current, old) = files.partition(_.specId() == t.spec().specId())
+require(current.size == 1 && old.size == 1 && files.forall(_.recordCount() == 1L),
+  "Expected one old-spec file and one current-spec file")
+val target = {"current" if destination else "old"}.head
+val spec = t.specs().get(target.specId())
+val key = t.schema().select("id")
+val path = t.location() + "/data/eq-" + java.util.UUID.randomUUID().toString + ".parquet"
+val writer = new GenericAppenderFactory(t.schema(), spec, Array(key.findField("id").fieldId()), key, null)
+  .newEqDeleteWriter(EncryptedFiles.plainAsEncryptedOutput(t.io().newOutputFile(path)),
+    FileFormat.PARQUET, target.partition())
+val row = GenericRecord.create(key)
+row.set(0, Long.box(7L))
+try writer.write(row) finally writer.close()
+t.newRowDelta().addDeletes(writer.toDeleteFile()).commit()
+t.refresh()
+val committed = t.currentSnapshot()
+require(committed.parentId().longValue() == start.snapshotId() && committed.operation() == "delete" &&
+  committed.addedDeleteFiles(t.io()).asScala.map(_.location().toString).toList == List(path),
+  "The only intervening change must be the scoped equality delete")
+"""
+    spark(source, "RWM17B_COMPANION_OK", location / "spark-companion.log")
+
+
+
 def maintenance_companion(case, run, table, action, uri=None):
     check_table_name(table)
     location = evidence_dir(case, run)
     if case in TRUNCATE_COMPANIONS:
         return truncate_companion(case, table, action, uri, location)
+    if case in ("optimize_equality_scope_destination", "optimize_equality_scope_source"):
+        if action != "equality_" + case.rsplit("_", 1)[1]:
+            raise ValueError("Unexpected equality delete target")
+        return optimize_equality_companion(table, action, location)
     if case in METADATA_DELETE_COMPANIONS:
         return metadata_delete_companion(case, run, table, action, uri, location)
     source = f"""

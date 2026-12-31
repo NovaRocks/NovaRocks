@@ -912,6 +912,7 @@ Iceberg commit validation, conflict handling, and snapshot publication
 - `sql-case:iceberg-publication/optimize_contention`
 - `sql-case:iceberg-publication/optimize_default_spec_change`
 - `sql-case:iceberg-publication/optimize_disjoint_append`
+- `sql-case:iceberg-publication/optimize_equality_scope`
 - `sql-case:iceberg-publication/optimize_expired_start`
 - `sql-case:iceberg-publication/optimize_position_delete`
 - `sql-case:iceberg-publication/read_dependency_conflict`

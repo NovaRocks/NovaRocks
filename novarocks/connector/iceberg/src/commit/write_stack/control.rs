@@ -257,9 +257,27 @@ pub(crate) fn freeze_writer_output(
     let target_file_size = positive_table_bytes(properties, TARGET_FILE_SIZE_BYTES_PROPERTY)
         .map_err(corrupt)?
         .unwrap_or(config.target_file_size_bytes);
+    use parquet::basic::Compression;
+    let codec = properties
+        .get(crate::table_properties::layout::CODEC)
+        .map(String::as_str)
+        .filter(|text| !text.is_empty())
+        .unwrap_or(config.compression_codec);
+    let compression = match codec.to_ascii_lowercase().as_str() {
+        "snappy" => Compression::SNAPPY,
+        "uncompressed" => Compression::UNCOMPRESSED,
+        "gzip" => Compression::GZIP(Default::default()),
+        "zstd" => Compression::ZSTD(Default::default()),
+        _ => {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::Unsupported,
+                format!("Unsupported Iceberg Parquet compression: {codec}"),
+            ));
+        }
+    };
     IcebergWriterOutput::try_new(
         crate::delete_file::IcebergFileFormat::Parquet,
-        parquet::basic::Compression::SNAPPY,
+        compression,
         row_group_size,
         target_file_size,
         config.max_partitions_per_writer,
@@ -2969,6 +2987,26 @@ impl IcebergWriteSessionControl {
                 "Iceberg catalog write requires a distributable value for max_partitions_per_writer",
             ));
         }
+        use novarocks_connector_api::connector::read_stack::SessionPropertyValue;
+        let sorted = match request.catalog_session.get("sorted_writing_enabled") {
+            Some(SessionPropertyValue::Boolean(enabled)) => *enabled,
+            Some(_) => return Err(invalid("Expected boolean sorted_writing_enabled")),
+            None => configuration.session.sorted_writing_enabled,
+        };
+        let layout = if matches!(
+            &request.flavor,
+            ConnectorWriteSessionFlavor::ApplicationDocumentPublication { .. }
+        ) {
+            Default::default()
+        } else {
+            crate::commit::file_layout::FileLayout::bind(
+                writer_metadata,
+                sorted,
+                frozen_rewrite
+                    .as_ref()
+                    .and_then(|plan| plan.sort_order.as_ref()),
+            )?
+        };
         let material = IcebergSessionMaterial {
             write_binding: self.adapter.binding().clone(),
             write_partition_spec_id: writer_metadata.default_partition_spec_id(),
@@ -2995,7 +3033,8 @@ impl IcebergWriteSessionControl {
                     }
                     _ => Vec::new(),
                 })?
-            },
+            }
+            .with_layout(layout),
             // The match key needs the frozen Iceberg schema to turn a column
             // name into a field id, so it is resolved here rather than in the
             // pure branch planner.
@@ -3157,9 +3196,11 @@ impl IcebergWriteSessionControl {
 }
 
 pub(crate) fn iceberg_data_location(metadata: &TableMetadata) -> String {
-    metadata
-        .properties()
+    let properties = metadata.properties();
+    properties
         .get("write.data.path")
+        .or_else(|| properties.get("write.object-storage.path"))
+        .or_else(|| properties.get("write.folder-storage.path"))
         .cloned()
         .unwrap_or_else(|| format!("{}/data", metadata.location().trim_end_matches('/')))
 }
@@ -4665,6 +4706,7 @@ mod eager_attempt_io_tests {
             referenced_data_file: None,
             equality_ids: None,
             first_row_id: None,
+            sort_order_id: None,
             content_offset: None,
             content_size_in_bytes: None,
             cardinality: None,
