@@ -42,6 +42,8 @@ pub struct SessionPropertyBaseline {
     pub(super) hide_inaccessible_columns_visibility: SessionPropertyDefaultVisibility,
     pub(super) max_recursion_depth: i32,
     pub(super) enable_dynamic_filtering: bool,
+    pub(super) distributed_sort: bool,
+    pub(super) distributed_sort_visibility: SessionPropertyDefaultVisibility,
     pub(super) skip_redundant_sort: bool,
     pub(super) skip_redundant_sort_visibility: SessionPropertyDefaultVisibility,
     pub(super) rewrite_filtering_semi_join: bool,
@@ -105,6 +107,8 @@ impl SessionPropertyBaseline {
             hide_inaccessible_columns_visibility: SessionPropertyDefaultVisibility::Public,
             max_recursion_depth,
             enable_dynamic_filtering,
+            distributed_sort: true,
+            distributed_sort_visibility: SessionPropertyDefaultVisibility::Public,
             skip_redundant_sort: true,
             skip_redundant_sort_visibility: SessionPropertyDefaultVisibility::Public,
             rewrite_filtering_semi_join:
@@ -177,6 +181,16 @@ impl SessionPropertyBaseline {
         self.worker_wait = self.worker_wait.with_max_wait(max_wait)?;
         self.required_workers_max_wait_visibility = visibility;
         Ok(self)
+    }
+
+    pub fn with_distributed_sort(
+        mut self,
+        enabled: bool,
+        visibility: SessionPropertyDefaultVisibility,
+    ) -> Self {
+        self.distributed_sort = enabled;
+        self.distributed_sort_visibility = visibility;
+        self
     }
 
     pub fn with_skip_redundant_sort(
@@ -281,6 +295,7 @@ impl SessionPropertyBaseline {
         state.execution_settings.worker_wait = self.worker_wait.clone();
         state.optimizer_settings.enable_global_runtime_filter = Some(self.enable_dynamic_filtering);
         state.optimizer_settings.allow_pushdown_into_connectors = Some(true);
+        state.optimizer_settings.distributed_sort = Some(self.distributed_sort);
         state.optimizer_settings.skip_redundant_sort = Some(self.skip_redundant_sort);
         state
             .optimizer_settings

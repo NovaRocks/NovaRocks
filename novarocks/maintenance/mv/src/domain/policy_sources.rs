@@ -225,16 +225,16 @@ pub(crate) async fn compare_policy_sources(
                     metadata = held.complete(bindings, catalog_io).await.map_err(cause)?;
                     refs = connector.observed_read_references(metadata, &context)?.0;
                 }
-                let Some(entry) = refs
-                    .snapshot_log()
-                    .iter()
-                    .rev()
-                    .find(|e| e.timestamp_millis <= *ms)
-                else {
+                let Some(snapshot) = novarocks_connector_types::snapshot_at_time(
+                    refs.snapshot_log()
+                        .iter()
+                        .map(|entry| (entry.timestamp_millis, entry.snapshot_id)),
+                    *ms,
+                ) else {
                     result.record(None);
                     continue;
                 };
-                ConnectorReadSelector::SnapshotId(entry.snapshot_id)
+                ConnectorReadSelector::SnapshotId(snapshot)
             }
         };
         let revision = match pin

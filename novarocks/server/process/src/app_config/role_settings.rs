@@ -68,6 +68,34 @@ pub(crate) fn public_record(
     input.record_value(key, value, state, description);
 }
 
+/// A boolean that both roles accept and the coordinator plans with.
+fn read_planner_switch(
+    input: &mut RoleDirectory,
+    key: &'static str,
+) -> Result<(bool, Option<RoleValue>), Diagnostic> {
+    let declaration = public_declaration(key);
+    let configured = input.take_public(declaration)?;
+    let enabled = match &configured {
+        Some(value) => {
+            let enabled = parse_boolean(value.as_str())
+                .map_err(|_| invalid(input, value, "Expected true or false"))?;
+            public_record(
+                input,
+                declaration.key,
+                value,
+                enabled,
+                declaration.description,
+            );
+            enabled
+        }
+        None => {
+            public_default(input, declaration.key, true, declaration.description);
+            true
+        }
+    };
+    Ok((enabled, configured))
+}
+
 pub(crate) fn public_default(
     input: &mut RoleDirectory,
     key: &str,
@@ -1190,24 +1218,11 @@ pub(crate) fn apply_query_settings(
     let configured_reordering = input.take_public(reordering)?;
     let configured_reordered_joins = input.take_public(reordered_joins)?;
     let concurrency = task::read_concurrency(input)?;
-    // Both roles validate this key. Only the coordinator plans with it.
-    let redundant_sort = public_declaration("optimizer.skip-redundant-sort");
-    let configured_redundant_sort = input.take_public(redundant_sort)?;
-    let skip_redundant_sort = if let Some(value) = &configured_redundant_sort {
-        let enabled = parse_boolean(value.as_str())
-            .map_err(|_| invalid(input, value, "Expected true or false"))?;
-        public_record(
-            input,
-            redundant_sort.key,
-            value,
-            enabled,
-            redundant_sort.description,
-        );
-        enabled
-    } else {
-        public_default(input, redundant_sort.key, true, redundant_sort.description);
-        true
-    };
+    // Both roles validate these keys. Only the coordinator plans with them.
+    let (skip_redundant_sort, configured_redundant_sort) =
+        read_planner_switch(input, "optimizer.skip-redundant-sort")?;
+    let (distributed_sort, configured_distributed_sort) =
+        read_planner_switch(input, "distributed-sort")?;
     if input.role() == ClusterRole::Worker {
         config.runtime.task_concurrency = concurrency.map(|(value, _)| value);
         return Ok(None);
@@ -1458,6 +1473,10 @@ pub(crate) fn apply_query_settings(
             .with_skip_redundant_sort(
                 skip_redundant_sort,
                 take_visibility(configured_redundant_sort.as_ref()),
+            )
+            .with_distributed_sort(
+                distributed_sort,
+                take_visibility(configured_distributed_sort.as_ref()),
             );
 
     if let Some((value, visibility)) = concurrency {

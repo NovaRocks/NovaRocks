@@ -460,6 +460,7 @@ pub(super) fn change_stream_settings(
 ) -> novarocks_sql::compiler::SessionOptimizerSettings {
     novarocks_sql::compiler::SessionOptimizerSettings {
         cost_estimation_worker_count: statement.cost_estimation_worker_count,
+        distributed_sort: statement.distributed_sort,
         skip_redundant_sort: statement.skip_redundant_sort,
         rewrite_filtering_semi_join_to_inner_join: statement
             .rewrite_filtering_semi_join_to_inner_join,

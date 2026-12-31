@@ -99,14 +99,86 @@ DESCRIBE INPUT tt_prepared;
 DEALLOCATE PREPARE tt_prepared;
 
 -- query 16
+-- @result_contains=ICEBERG_TABLE_CHANGED
+shell: set -eu
+python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' iceberg_rest_tt_db_${uuid0} t_tt_${uuid0} register-history clocked 1704038280000 1704038340000 1704038460000
+python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' iceberg_rest_tt_db_${uuid0} t_tt_${uuid0} register-history tied 1704038400000 1704038400000 1704038399999
+
+-- query 17
+-- @skip_result_check=true
+SET TIME ZONE 'Asia/Shanghai';
+
+-- query 18
+-- @result_contains=CLOCK_OK
+SELECT IF(
+  (SELECT count(*) FROM ice_rest.iceberg_rest_tt_db_${uuid0}.clocked FOR TIMESTAMP AS OF DATE '2024-01-01')=2 AND
+  (SELECT count(*) FROM ice_rest.iceberg_rest_tt_db_${uuid0}.clocked FOR TIMESTAMP AS OF CAST('2024-01-01 00:00:00' AS TIMESTAMP))=2 AND
+  (SELECT count(*) FROM ice_rest.iceberg_rest_tt_db_${uuid0}.clocked FOR TIMESTAMP AS OF TIMESTAMP '2023-12-31 16:00:00 UTC')=2,
+  'CLOCK_OK','wrong snapshot');
+
+-- query 19
+-- @skip_result_check=true
+SET TIME ZONE 'UTC';
+
+-- query 20
+-- @result_contains=CLOCK_OK
+SELECT IF(
+  (SELECT count(*) FROM ice_rest.iceberg_rest_tt_db_${uuid0}.clocked FOR TIMESTAMP AS OF DATE '2024-01-01')=3 AND
+  (SELECT count(*) FROM ice_rest.iceberg_rest_tt_db_${uuid0}.clocked FOR TIMESTAMP AS OF CAST('2024-01-01 00:00:00' AS TIMESTAMP))=3 AND
+  (SELECT count(*) FROM ice_rest.iceberg_rest_tt_db_${uuid0}.clocked FOR TIMESTAMP AS OF TIMESTAMP '2023-12-31 16:00:00 UTC')=2,
+  'CLOCK_OK','wrong snapshot');
+
+-- query 21
+-- @skip_result_check=true
+PREPARE at_time FROM SELECT IF(count(*)=2,'BOUND_OK','bad clock') FROM ice_rest.iceberg_rest_tt_db_${uuid0}.clocked
+FOR TIMESTAMP AS OF (? - INTERVAL '1' MINUTE);
+
+-- query 22
+-- @result_contains=BOUND_OK
+EXECUTE at_time USING TIMESTAMP '2023-12-31 16:01:00 UTC';
+
+-- query 23
+-- @skip_result_check=true
+DEALLOCATE PREPARE at_time;
+
+-- query 24
+-- @result_contains=ORDER_OK
+SELECT IF(
+  (SELECT count(*) FROM ice_rest.iceberg_rest_tt_db_${uuid0}.tied FOR TIMESTAMP AS OF TIMESTAMP '2023-12-31 16:00:00 UTC')=0 AND
+  (SELECT count(*) FROM ice_rest.iceberg_rest_tt_db_${uuid0}.tied FOR TIMESTAMP AS OF TIMESTAMP '2023-12-31 15:59:59.999999 UTC')=3,
+  'ORDER_OK','wrong switch');
+
+-- query 25
+-- @expect_trino_error=INVALID_ARGUMENTS,USER_ERROR
+SELECT * FROM ice_rest.iceberg_rest_tt_db_${uuid0}.clocked FOR TIMESTAMP AS OF CAST(NULL AS TIMESTAMP);
+
+-- query 26
+-- @expect_trino_error=INVALID_ARGUMENTS,USER_ERROR
+SELECT * FROM ice_rest.iceberg_rest_tt_db_${uuid0}.clocked FOR TIMESTAMP AS OF TIMESTAMP '2999-01-01 00:00:00 UTC';
+
+-- query 27
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT * FROM ice_rest.iceberg_rest_tt_db_${uuid0}.clocked FOR TIMESTAMP AS OF TRUE;
+
+-- query 28
+-- @result_contains=ICEBERG_TABLE_CHANGED
+shell: set -eu
+python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' iceberg_rest_tt_db_${uuid0} tied drop
+python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' iceberg_rest_tt_db_${uuid0} clocked drop
+
+-- query 29
+-- @skip_result_check=true
+SET TIME ZONE LOCAL;
+
+-- query 30
 -- @skip_trino=Trino cannot create Iceberg branches.
 -- @skip_result_check=true
 DROP BRANCH backup IN TABLE ice_rest.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0};
 
--- query 17
+-- query 31
 -- @skip_result_check=true
 DROP TABLE ice_rest.iceberg_rest_tt_db_${uuid0}.t_tt_${uuid0};
 
--- query 18
+-- query 32
 -- @skip_result_check=true
 DROP SCHEMA ice_rest.iceberg_rest_tt_db_${uuid0};

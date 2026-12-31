@@ -126,7 +126,7 @@ pub(crate) fn visit_node_roots(
                 add(key.expr, Value, Port(0), work)?;
             }
             match mode {
-                crate::SortMode::Global => {}
+                crate::SortMode::Global | crate::SortMode::Lanes => {}
                 crate::SortMode::Analytic { partition_by, .. }
                 | crate::SortMode::PartitionTopN { partition_by, .. } => {
                     for key in partition_by {

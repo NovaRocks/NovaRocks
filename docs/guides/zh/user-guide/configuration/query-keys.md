@@ -149,6 +149,14 @@ FE 已完成查询的历史目标数量。和最小寿命一起生效，不能�
 
 `config.properties` · FE、BE · 布尔 · 默认值为 `true`。示例为 `optimizer.skip-redundant-sort=false`。
 
+### `distributed-sort`
+
+<!-- doc:config config.properties -->
+
+是否把一次全局排序分给多个节点和线程。开启时，每个 BE 先在多条线程上各自排好收到的行，再归并成一条有序流，最后由一个节点归并各 BE 的结果。关闭时，所有行先集中到一个节点，由一条线程排序。结果和次序不变。单条语句可用会话属性 [distributed_sort](session-usage.md#distributed_sort) 覆盖。写在 BE 上也会校验取值，但只有 FE 使用。
+
+`config.properties` · FE、BE · 布尔 · 默认值为 `true`。示例为 `distributed-sort=false`。
+
 ### `enable-dynamic-filtering`
 
 <!-- doc:config config.properties -->

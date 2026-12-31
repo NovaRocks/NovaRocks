@@ -2050,7 +2050,7 @@ fn remap_keeps_lane_order_even_when_the_hash_loses_an_argument() {
     assert_eq!(remapped.local.keys(), &[b, c]);
     let prefix = derive_project_output_properties(&remapped, &[c], true);
     assert_eq!(prefix.local, LocalLayout::Unknown);
-    assert_eq!(prefix.order_scope(), Some(OrderScope::PartitionLanes));
+    assert_eq!(prefix.order_scope(), Some(OrderScope::Lanes));
     assert_eq!(prefix.ordering.len(), 1);
     assert_eq!(prefix.ordering[0].value, c);
     input.local = LocalLayout::Single;

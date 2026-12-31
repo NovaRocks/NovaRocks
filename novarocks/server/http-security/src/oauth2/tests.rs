@@ -108,7 +108,7 @@ async fn discovery_keeps_the_selected_claims_source_and_explicit_token_endpoint(
         result.unwrap();
         let endpoints = p.active.get().unwrap();
         assert_eq!(
-            endpoints._end_session.as_ref().map(Url::path),
+            endpoints.end_session.as_ref().map(Url::path),
             logout.then_some("/end")
         );
         assert_eq!(

@@ -852,9 +852,6 @@ impl<'a> super::AnalyzerContext<'a> {
         }
 
         let resolved_table = if let Some(version) = version {
-            // Diagnose an invalid saved selection before asking the
-            // closed catalog for a key its collector did not publish.
-            crate::planning::catalog::parse_time_travel_selection(version, &parts.join("."))?;
             self.catalog.resolve_table_version_for_analysis(
                 catalog_override.as_deref(),
                 &db_lower,

@@ -362,14 +362,19 @@ fn orders_need(sql: &str) -> CatalogRelationNeed {
 }
 
 #[test]
-fn timestamp_reselection_preserves_the_last_switch_within_a_millisecond() {
+fn timestamp_reselection_preserves_the_first_switch_within_a_millisecond() {
     use crate::query_catalog::relation::project_reference;
     use novarocks_connector_types::{ConnectorReadReferenceFacts, ConnectorReadSnapshotLogEntry};
     use novarocks_sql::compiler::CatalogTimeTravelResolution;
     use novarocks_sql::planning::catalog::SqlMvReadChoice;
 
-    let need = orders_need("SELECT x FROM ice.db.orders FOR TIMESTAMP AS OF 2000");
-    for (switches, expected) in [(vec![105, 102], 102), (vec![101, 102, 101], 101)] {
+    let need = novarocks_sql::compiler::fixtures::evaluated_timestamp(
+        orders_need(
+            "SELECT x FROM ice.db.orders FOR TIMESTAMP AS OF TIMESTAMP '1970-01-01 00:00:02 UTC'",
+        ),
+        2000,
+    );
+    for (switches, expected) in [(vec![105, 102], 105), (vec![101, 102, 101], 101)] {
         let references = ConnectorReadReferenceFacts::try_new(
             vec![101, 102, 105],
             switches

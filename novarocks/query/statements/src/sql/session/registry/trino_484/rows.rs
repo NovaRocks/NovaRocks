@@ -53,7 +53,7 @@ pub(super) const SYSTEM: &[StandardProperty] = &[
     property!("dictionary_aggregation", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Enable optimization for aggregations on dictionaries"),
     property!("direct_trino_client_fault_tolerant_execution_enabled", Kind::Boolean, false, Domain::Any, Effect::RetryMode, "Allow DirectTrinoClient to consume results of queries running under fault-tolerant execution; when disabled such queries are forced to retry_policy=NONE"),
     property!("distinct_aggregations_strategy", Kind::Enum(&["SINGLE_STEP", "MARK_DISTINCT", "PRE_AGGREGATE", "SPLIT_TO_SUBQUERIES", "AUTOMATIC"]), false, Domain::Any, Effect::Tuning, "Strategy to use for distinct aggregations.. Possible values: [SINGLE_STEP, MARK_DISTINCT, PRE_AGGREGATE, SPLIT_TO_SUBQUERIES, AUTOMATIC]"),
-    property!("distributed_sort", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Parallelize sort across multiple nodes"),
+    property!("distributed_sort", Kind::Boolean, false, Domain::Any, Effect::Applied, "Parallelize sort across multiple nodes"),
     property!("dynamic_row_filtering_selectivity_threshold", Kind::Double, false, Domain::Double(0.0, 1.0), Effect::Tuning, "Avoid using dynamic row filters when fraction of rows selected is above threshold"),
     property!("enable_dynamic_filtering", Kind::Boolean, false, Domain::Any, Effect::Applied, "Enable dynamic filtering"),
     property!("enable_dynamic_row_filtering", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Enable fine-grained filtering of rows in the scan operator using dynamic filters"),

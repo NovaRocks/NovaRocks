@@ -69,6 +69,10 @@ fn metadata(end_schema: Option<i32>) -> TableMetadata {
     .unwrap()
     .add_snapshot(snapshot(80, Some(100), 3, Some(0)))
     .unwrap()
+    .add_snapshot(snapshot(71, None, 4, Some(0)))
+    .unwrap()
+    .add_snapshot(snapshot(61, Some(71), 5, Some(0)))
+    .unwrap()
     .add_current_schema(schema("renamed"))
     .unwrap()
     .build()
@@ -107,7 +111,17 @@ fn table_changes_window_uses_ancestry_and_the_snapshot_schema_after_a_rename() {
     assert_eq!(window.end_snapshot_id(), 90);
     validate_table_changes_observation(&metadata, window.read_identity()).unwrap();
 
-    for (start, end) in [(100, 100), (90, 100), (90, 80), (1, 90), (100, 1)] {
+    // A replacement starts a separate history even when the table UUID is retained.
+    assert!(bind(&metadata, 71, 61).is_ok());
+    for (start, end) in [
+        (90, 71),
+        (100, 61),
+        (100, 100),
+        (90, 100),
+        (90, 80),
+        (1, 90),
+        (100, 1),
+    ] {
         assert_eq!(
             bind(&metadata, start, end).unwrap_err().kind(),
             ConnectorErrorKind::InvalidRequest

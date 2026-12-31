@@ -126,6 +126,10 @@ class Provider(BaseHTTPRequestHandler):
     def authorize(self, mode):
         params = parse_qs(urlsplit(self.path).query)
         callback = mode.get("callback")
+        if "callbacks" in mode:
+            target = params.get("redirect_uri", [None])[0]
+            callback = target if target in mode["callbacks"] else None
+            mode = dict(mode, callback=callback)
         oidc = mode.get("oidc")
         if (not callback or not isinstance(self.connection, ssl.SSLSocket)
                 or params.get("redirect_uri") != [callback] or params.get("client_id") != ["analytics"]
@@ -189,10 +193,10 @@ class Provider(BaseHTTPRequestHandler):
             access = token(private, "first", email=None if missing else "etl@example.com",
                            iss=mode["issuer"], exp=expires)
         else:
-            access = secrets.token_urlsafe(32)
+            access = secrets.token_urlsafe(32) + "a" * mode.get("padding", 0)
         with self.server.lock:
             if not mode["local"]:
-                self.server.access[access] = dict(expires=expires, missing=missing, reads=0)
+                self.server.access[access] = dict(expires=expires, missing=missing, reads=0, user=mode.get("user", "etl"), renewed=renewing)
             if refresh:
                 self.server.grants.add(refresh)
         payload = dict(access_token=access, token_type="Bearer", expires_in=lifetime)
@@ -201,7 +205,10 @@ class Provider(BaseHTTPRequestHandler):
         if mode["oidc"]:
             digest = encode(hashlib.sha256(access.encode()).digest()[:16])
             payload["id_token"] = token(private, "first", user="nightly", iss=mode["issuer"],
-                                        iat=int(time.time()), nonce=nonce, at_hash=digest)
+                                        iat=int(time.time()), nonce=nonce, at_hash=digest,
+                                        extra="x" * mode["padding"] if mode.get("padding") else None)
+        if mode.get("missing_id"):
+            payload.pop("id_token", None)
         if renewing and mode.get("renewal") == "invalid-token":
             payload["access_token"] = secrets.token_urlsafe(32)
         self.reply("refresh" if renewing else "exchange", 200, payload, matched=True,
@@ -253,6 +260,17 @@ class Provider(BaseHTTPRequestHandler):
             self.send_response(204)
             self.end_headers()
             return
+        if route == "/logout" and mode.get("landing"):
+            fields = parse_qs(urlsplit(self.path).query)
+            matched = fields.get("post_logout_redirect_uri") == [mode["landing"]]
+            hint = bool(fields.get("id_token_hint"))
+            if not matched or mode.get("refuse_logout"):
+                return self.reply("logout", 400, {}, matched=matched, hint=hint)
+            self.server.event("logout", 302, matched=True, hint=hint)
+            self.send_response(302)
+            self.send_header("Location", mode["landing"])
+            self.end_headers()
+            return
         if route == "/authorize":
             return self.authorize(mode)
         if route == "/.well-known/openid-configuration":
@@ -263,10 +281,16 @@ class Provider(BaseHTTPRequestHandler):
                        token_endpoint=endpoints["token"], jwks_uri=issuer + "/jwks",
                        userinfo_endpoint=issuer + "/userinfo", response_types_supported=["code"],
                        subject_types_supported=["public"], id_token_signing_alg_values_supported=["RS256"])
+            if mode.get("ui_discovery"):
+                doc.update(authorization_endpoint=endpoints["token"].removesuffix("/token") + "/authorize",
+                           token_endpoint=endpoints["token"].replace("auth.test", "127.0.0.1"),
+                           end_session_endpoint=endpoints["token"].removesuffix("/token") + "/logout")
             if mode.get("logout"):
                 doc["end_session_endpoint"] = issuer + "/logout"
             return self.reply("discovery", 200, doc, logout=bool(mode.get("logout")))
         if route == "/jwks":
+            if mode.get("jwks_unavailable"):
+                return self.reply("jwks", 503, {})
             keys = read(private / "keys.json")
             current = mode.get("key", "first")
             return self.reply("jwks", 200, {"keys": [keys["monitor"], keys[current]]}, key=current)
@@ -291,10 +315,12 @@ class Provider(BaseHTTPRequestHandler):
             if access and auth.startswith("Bearer "):
                 if ordinal == mode.get("fail_userinfo_on"):
                     return self.reply("userinfo", 503, {}, ordinal=ordinal)
+                if mode.get("revoke_access") and not access["renewed"]:
+                    return self.reply("userinfo", 401, {"error": "invalid_token"})
                 if access["expires"] > time.time():
                     claims = dict(sub="nightly", exp=access["expires"])
-                    if not access["missing"]:
-                        claims["email"] = "etl@example.com"
+                    if not access["missing"] and ordinal != mode.get("omit_on") and not mode.get("omit_email"):
+                        claims["email"] = mode.get("override_email") or access["user"] + "@example.com"
                     return self.reply("userinfo", 200, claims, ordinal=ordinal)
             return self.reply("userinfo", 401, {"error": "invalid_token"})
         self.reply("logout" if route == "/logout" else "unexpected", 404, {})
@@ -324,7 +350,7 @@ class Provider(BaseHTTPRequestHandler):
         if mode.get("revoke_job"):
             result = secrets.token_urlsafe(32)
             with self.server.lock:
-                self.server.access[result] = dict(expires=int(time.time()) + 3600, missing=False, reads=0)
+                self.server.access[result] = dict(expires=int(time.time()) + 3600, missing=False, reads=0, user="etl", renewed=False)
         self.reply("token", 200, dict(access_token=result, token_type="Bearer", expires_in=3600),
                    scope=scopes, fixed=route.query == "fixed=1")
 

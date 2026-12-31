@@ -104,26 +104,59 @@ pub(super) fn scalar_exprs_to_column_ids(
     Some(out)
 }
 
+/// The logical planner projects every order key below its consumer. A key that
+/// is still an expression here has no column to carry it across an exchange.
+pub(crate) fn check_order_columns<'a>(
+    scalars: &ScalarArena,
+    keys: impl IntoIterator<Item = &'a ScalarId>,
+) -> Result<(), String> {
+    match keys
+        .into_iter()
+        .find(|&&key| scalar_expr_to_column_id(scalars, key).is_none())
+    {
+        None => Ok(()),
+        Some(&key) => Err(format!(
+            "order key {:?} is not an input column",
+            scalars.node(key)
+        )),
+    }
+}
+
+/// The implementation rules reject a key that is not an input column.
 pub(super) fn ordering_from_scalar_sort_keys(
     scalars: &ScalarArena,
     sort_keys: &[ScalarSortKey],
 ) -> OrderingSpec {
-    let mut keys = Vec::with_capacity(sort_keys.len());
-    for sort_key in sort_keys {
-        let Some(column) = scalar_expr_to_column_id(scalars, sort_key.expr) else {
-            return OrderingSpec::Any;
-        };
-        keys.push(SortKey {
-            column,
-            asc: sort_key.asc,
-            nulls_first: sort_key.nulls_first,
-        });
-    }
-    if keys.is_empty() {
-        OrderingSpec::Any
-    } else {
-        OrderingSpec::Required(keys)
-    }
+    OrderingSpec::from_sort_keys(sort_keys.iter().map(|key| {
+        SortKey {
+            column: scalar_expr_to_column_id(scalars, key.expr)
+                .expect("a physical order key is an input column"),
+            asc: key.asc,
+            nulls_first: key.nulls_first,
+        }
+    }))
+}
+
+/// One ordered stream that also keeps equal partition keys together. Without
+/// an effective partition key this is a requirement on the whole input.
+pub(super) fn partition_then_order(
+    scalars: &ScalarArena,
+    partition_by: &[ScalarId],
+    order_by: &[ScalarSortKey],
+    shared: &[SortKey],
+) -> OrderingSpec {
+    let partition = partition_by.iter().map(|&expr| ScalarSortKey {
+        expr,
+        asc: true,
+        nulls_first: true,
+        display: None,
+    });
+    let own: Vec<_> = partition.chain(order_by.iter().cloned()).collect();
+    let own = match ordering_from_scalar_sort_keys(scalars, &own) {
+        OrderingSpec::Any => Vec::new(),
+        OrderingSpec::Required(keys) => keys,
+    };
+    OrderingSpec::from_sort_keys(own.into_iter().chain(shared.iter().cloned()))
 }
 
 // ---------------------------------------------------------------------------
@@ -287,14 +320,27 @@ pub(crate) fn derive_required_alternatives(
 // ---------------------------------------------------------------------------
 
 /// Determine what enforcers are needed to bridge `provided` → `required`.
+///
+/// A sort for one global order reads any single-copy input. With
+/// `distributed_sort` every producer sorts its own rows and an ordered gather
+/// merges them, so the rows are not collected first. Otherwise a separate
+/// gather precedes the sort.
 pub(crate) fn needed_enforcers(
     required: &PhysicalPropertySet,
     provided: &PhysicalPropertySet,
     group: Option<&super::memo::LogicalProperties>,
+    distributed_sort: bool,
 ) -> Vec<EnforcerKind> {
     let mut enforcers = Vec::new();
     if provided.satisfies(required) {
         return enforcers;
+    }
+    if distributed_sort
+        && required.distribution == DistributionSpec::Gather
+        && required.ordering != OrderingSpec::Any
+        && provided.distribution != DistributionSpec::Broadcast
+    {
+        return vec![EnforcerKind::Sort(required.ordering.clone())];
     }
     if !provided.distribution_satisfies_in_group(required, group) {
         let exchange = match &required.distribution {
@@ -305,7 +351,7 @@ pub(crate) fn needed_enforcers(
     }
     let exchanged;
     let input = if let Some(step) = enforcers.first() {
-        exchanged = enforcer_output(step, provided);
+        exchanged = enforcer_output(step);
         &exchanged
     } else {
         provided
@@ -316,22 +362,22 @@ pub(crate) fn needed_enforcers(
     enforcers
 }
 
-pub(crate) fn enforcer_output(
-    kind: &EnforcerKind,
-    input: &PhysicalPropertySet,
-) -> PhysicalPropertySet {
+pub(crate) fn enforcer_output(kind: &EnforcerKind) -> PhysicalPropertySet {
     match kind {
         EnforcerKind::Distribution(spec) => enforcer::exchange_output(spec),
+        // Like a sort in the query, this one produces one global stream.
         EnforcerKind::Sort(ordering) => PhysicalPropertySet {
-            distribution: input.distribution.clone(),
+            distribution: DistributionSpec::Gather,
             ordering: ordering.clone(),
         },
     }
 }
 
-/// Estimate the dimensional cost of an enforcer given group statistics.
+/// Estimate the dimensional cost of an enforcer given group statistics and the
+/// distribution it reads.
 pub(crate) fn estimate_enforcer_cost_estimate(
     enforcer: &EnforcerKind,
+    input: &DistributionSpec,
     stats: &Statistics,
     options: &CostOptions,
 ) -> CostEstimate {
@@ -339,8 +385,30 @@ pub(crate) fn estimate_enforcer_cost_estimate(
         EnforcerKind::Distribution(target) => {
             estimate_distribution_cost_estimate(target, stats, options)
         }
-        EnforcerKind::Sort(_) => estimate_sort_cost_estimate(stats, options),
+        EnforcerKind::Sort(_) => global_sort_cost_estimate(
+            estimate_sort_cost_estimate(stats, options),
+            input,
+            stats,
+            options,
+        ),
     }
+}
+
+/// A global sort carries its rows to one instance unless they are there.
+pub(crate) fn global_sort_cost_estimate(
+    sort: CostEstimate,
+    input: &DistributionSpec,
+    stats: &Statistics,
+    options: &CostOptions,
+) -> CostEstimate {
+    if *input == DistributionSpec::Gather {
+        return sort;
+    }
+    sort.add_sanitized(&estimate_distribution_cost_estimate(
+        &DistributionSpec::Gather,
+        stats,
+        options,
+    ))
 }
 
 /// Estimate the cost of an enforcer given group statistics.
@@ -350,7 +418,8 @@ pub(crate) fn estimate_enforcer_cost_estimate(
 )]
 pub(crate) fn estimate_enforcer_cost(enforcer: &EnforcerKind, stats: &Statistics) -> TotalCost {
     let options = CostOptions::default();
-    estimate_enforcer_cost_estimate(enforcer, stats, &options).total_with_options(&options)
+    estimate_enforcer_cost_estimate(enforcer, &DistributionSpec::Gather, stats, &options)
+        .total_with_options(&options)
 }
 
 // ---------------------------------------------------------------------------

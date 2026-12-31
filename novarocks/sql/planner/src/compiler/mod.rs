@@ -98,6 +98,7 @@ pub(crate) use completion_driver::{
 };
 pub use dml_catalog::{
     SqlDmlAnalysisProgress, SqlDmlCatalogPreparation, SqlDmlRelationArgumentAnalysis,
+    SqlDmlTableChangesAnalysis,
 };
 pub use logical_explain::{
     SqlColumnEstimates, SqlEstimateInput, SqlLogicalExplainCatalog, SqlOutputEstimates,

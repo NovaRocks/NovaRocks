@@ -67,6 +67,7 @@ mod trino_capability;
 mod truth_test_analysis;
 
 mod connector_predicates;
+mod global_order;
 mod installed_domains;
 mod join_distribution;
 mod join_reordering;

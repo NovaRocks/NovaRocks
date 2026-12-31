@@ -452,7 +452,7 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     properties: role_inputs! {
     Server, "web-ui.enabled", Fe, Supported(Boolean), DerivedByOwner("Installed web UI files"),
         "Serve the installed web UI";
-    Server, "web-ui.authentication.type", Fe, Supported(Enum(&["FORM", "INSECURE", "FIXED"])), DerivedByOwner("SQL authentication methods"),
+    Server, "web-ui.authentication.type", Fe, Supported(Enum(&["FORM", "INSECURE", "FIXED", "JWT", "OAUTH2"])), DerivedByOwner("SQL authentication methods"),
         "Web UI authentication";
     Server, "web-ui.user", Fe, Supported(NonEmptyText), Unavailable,
         "Fixed web UI identity";
@@ -754,6 +754,8 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Maximum estimated table size for automatic broadcast joins";
     Server, "optimizer.rewrite-filtering-semi-join-to-inner-join", Fe, Supported(Boolean), Trino("true"),
         "Use ordinary equality for eligible filtering IN subqueries";
+    Server, "distributed-sort", Both, Supported(Boolean), Trino("true"),
+        "Parallelize sort across multiple nodes";
     Server, "optimizer.skip-redundant-sort", Both, Supported(Boolean), Trino("true"),
         "Skip query ordering that no result or row count can observe";
     Server, "optimizer.join-reordering-strategy", Fe, Supported(Enum(&["NONE", "ELIMINATE_CROSS_JOINS", "AUTOMATIC"])), Trino("AUTOMATIC"),

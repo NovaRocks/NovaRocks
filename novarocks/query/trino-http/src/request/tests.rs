@@ -67,14 +67,16 @@ fn extra_credentials_decode_values_once_and_move_only_on_the_original_claim() {
     };
     let mut input = headers();
     for value in [
-        " , case%2Bkey = first,pass=ignored,,",
+        " , case%2Bkey = first,pass=ignored,, =value,",
         "case%2Bkey=second, case%2Bkey = +A%2BB%2C%3D%25%E4%B8%AD%FF,pass= ,",
+        "Case%2Bkey=private-marker%252B,case+key=unused",
     ] {
         input.append("x-trino-extra-credential", HeaderValue::from_static(value));
     }
     let mut request = parse_secure(&input).unwrap();
     assert!(request.session_value().is_ok());
     assert_eq!(request.identity().user().as_ref(), "root");
+    assert!(!format!("{request:?}").contains("private-marker"));
     let handle = CatalogHandle::new(
         CatalogName::parse("shop").unwrap(),
         CatalogVersion::from_bytes([1; CATALOG_VERSION_BYTES]),
@@ -83,13 +85,39 @@ fn extra_credentials_decode_values_once_and_move_only_on_the_original_claim() {
         user: Some("case%2Bkey".into()),
         password: Some("pass".into()),
     };
-    let selected = request
-        .take_extra_credentials()
-        .select(&[(handle.clone(), names)].into());
+    let other = CatalogHandle::new(
+        CatalogName::parse("other").unwrap(),
+        CatalogVersion::from_bytes([2; CATALOG_VERSION_BYTES]),
+    );
+    let distinct = CredentialNames {
+        user: Some(String::new()),
+        password: Some("Case%2Bkey".into()),
+    };
+    let fields = request.take_extra_credentials();
+    assert!(!format!("{fields:?}").contains("private-marker"));
+    let mappings = [(handle.clone(), names), (other.clone(), distinct)].into();
+    let selected = fields.select(&mappings);
     let login = selected.get(&handle).unwrap();
     assert!(login.user.as_deref() == Some(" A+B,=%中\u{fffd}"));
     assert!(login.password.as_deref() == Some(""));
+    let login = selected.get(&other).unwrap();
+    assert!(login.user.as_deref() == Some("value"));
+    assert!(login.password.as_deref() == Some("private-marker%2B"));
     assert!(request.take_extra_credentials().is_empty());
+}
+
+#[test]
+fn extra_credentials_replace_each_encoded_surrogate_once_like_java() {
+    for (encoded, expected) in [
+        ("%ED%A0%80", "\u{fffd}"),
+        ("a%ED%BF%BFb", "a\u{fffd}b"),
+        ("%FF%ED%A0%80%ED%B0%80", "\u{fffd}\u{fffd}\u{fffd}"),
+        ("%ED%A0x%ED%BF", "\u{fffd}x\u{fffd}"),
+        ("%ED%9F%BF", "\u{d7ff}"),
+    ] {
+        let bytes = decode_form_bytes(encoded).unwrap();
+        assert_eq!(credential_text(bytes), expected);
+    }
 }
 
 #[test]
@@ -98,6 +126,7 @@ fn extra_credentials_reject_malformed_or_reserved_fields_without_echoing_values(
         "sensitive",
         "sensitive=a=b",
         "id=sensitive%Q0,id=valid",
+        "id=sensitive%ZZ",
         "id=sensitive%",
         " internal$sensitive = ignored",
     ] {

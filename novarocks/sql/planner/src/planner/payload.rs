@@ -229,6 +229,9 @@ pub(crate) struct PlanSortNode {
     pub offset: Option<i64>,
     pub partition_limit: Option<usize>,
     pub topn_type: Option<SqlTopNType>,
+    /// The selected plan lets every producer sort its own rows. Only the
+    /// physical form of a global sort sets it.
+    pub distributed: bool,
 }
 
 #[allow(dead_code)]
@@ -428,6 +431,9 @@ pub(crate) struct WindowPlanning {
     pub unordered_row_number: bool,
     pub row_number_limit: Option<std::num::NonZeroU64>,
     pub effective_keys: Vec<ColumnId>,
+    /// Keys that follow this window's own order because a later window of the
+    /// same SELECT needs them. They never change peers or frames.
+    pub shared_order: Vec<crate::optimizer::property::SortKey>,
 }
 
 /// A single window function expression with its OVER specification.

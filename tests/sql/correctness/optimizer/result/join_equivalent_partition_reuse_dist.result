@@ -3,57 +3,59 @@
 Explain String
 RUNTIME FILTER GRAPH
   dynamic filter channel 1
-    producer binding 1, fragment = 1, node = 5, expr = (b.k)
-    consumer binding 1, fragment = 2, node = 10, expr = (a.k), activation = BlockingSnapshot
+    producer binding 1, fragment = 0, node = 6, expr = (b.k)
+    consumer binding 1, fragment = 1, node = 11, expr = (a.k), activation = BlockingSnapshot
   dynamic filter channel 2
-    producer binding 2, fragment = 1, node = 4, expr = (d.id)
-    consumer binding 2, fragment = 2, node = 10, expr = (a.d_id), activation = BlockingSnapshot
+    producer binding 2, fragment = 0, node = 5, expr = (d.id)
+    consumer binding 2, fragment = 1, node = 11, expr = (a.d_id), activation = BlockingSnapshot
   dynamic filter channel 3
-    producer binding 3, fragment = 1, node = 3, expr = (c.k)
-    consumer binding 3, fragment = 2, node = 10, expr = (a.k), activation = BlockingSnapshot
-    consumer binding 3, fragment = 3, node = 11, expr = (b.k), activation = BlockingSnapshot
+    producer binding 3, fragment = 0, node = 4, expr = (c.k)
+    consumer binding 3, fragment = 1, node = 11, expr = (a.k), activation = BlockingSnapshot
+    consumer binding 3, fragment = 2, node = 12, expr = (b.k), activation = BlockingSnapshot
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
-0:SORT BY [a.k ASC NULLS LAST, b.v ASC NULLS LAST]
+0:MERGING-EXCHANGE [k ASC NULLS LAST, v ASC NULLS LAST]
     Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-  1:GATHER
-      Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
-  STAGE PLACEMENT: follow-sources([2,3,5])
+  STAGE PLACEMENT: follow-sources([1,2,4])
   DRIVER DOMAIN: auto
   PARTITION: HASH_PARTITIONED (a.k)
   STREAM DATA SINK
-    EXCHANGE ID: 1
+    EXCHANGE ID: 0
     PARTITION: UNPARTITIONED
-2:PROJECT [a.k, b.v, d.name, c.v]
-    Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-  3:HASH JOIN (PARTITIONED, INNER, eq: [a.k = c.k])
-      Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-    4:HASH JOIN (BROADCAST, INNER, eq: [a.d_id = d.id])
+1:LOCAL EXCHANGE MergeLanes keys=[v0 ASC LAST, v3 ASC LAST] passthrough=OneLane
+    Estimates: {rows: 3003 (<SIZE>), cpu: ?, memory: ?, network: ?}
+  2:SORT BY [a.k ASC NULLS LAST, b.v ASC NULLS LAST] scope=Lane
+      Estimates: {rows: 3003 (<SIZE>), cpu: ?, memory: ?, network: ?}
+    3:PROJECT [a.k, b.v, d.name, c.v]
         Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-      5:HASH JOIN (PARTITIONED, INNER, eq: [a.k = b.k])
+      4:HASH JOIN (PARTITIONED, INNER, eq: [a.k = c.k])
           Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-        6:HASH EXCHANGE
-            Estimates: {rows: 3002 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-        7:HASH EXCHANGE
+        5:HASH JOIN (BROADCAST, INNER, eq: [a.d_id = d.id])
             Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-      8:BROADCAST EXCHANGE
-          Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-    9:HASH EXCHANGE
-        Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+          6:HASH JOIN (PARTITIONED, INNER, eq: [a.k = b.k])
+              Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+            7:HASH EXCHANGE
+                Estimates: {rows: 3002 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+            8:HASH EXCHANGE
+                Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+          9:BROADCAST EXCHANGE
+              Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+        10:HASH EXCHANGE
+            Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
   DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 6
+    EXCHANGE ID: 7
     PARTITION: HASH_PARTITIONED (a.k)
-10:SCAN ${case_db}.a (alias=a)
+11:SCAN ${case_db}.a (alias=a)
     Estimates: {rows: 3002 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.a
      connector-filter scan=cr0 disposition=pruning-only
@@ -68,9 +70,9 @@ PLAN FRAGMENT 3
   DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 7
+    EXCHANGE ID: 8
     PARTITION: HASH_PARTITIONED (b.k)
-11:SCAN ${case_db}.b (alias=b)
+12:SCAN ${case_db}.b (alias=b)
     Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.b
      connector-filter scan=cr1 disposition=pruning-only
@@ -84,9 +86,9 @@ PLAN FRAGMENT 4
   DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 8
+    EXCHANGE ID: 9
     PARTITION: BROADCAST
-12:SCAN ${case_db}.d (alias=d)
+13:SCAN ${case_db}.d (alias=d)
     Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.d
      connector-filter scan=cr2 disposition=pruning-only
@@ -100,9 +102,9 @@ PLAN FRAGMENT 5
   DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 9
+    EXCHANGE ID: 10
     PARTITION: HASH_PARTITIONED (c.k)
-13:SCAN ${case_db}.c (alias=c)
+14:SCAN ${case_db}.c (alias=c)
     Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.c
      connector-filter scan=cr3 disposition=pruning-only
@@ -123,57 +125,59 @@ k	v	name	v
 Explain String
 RUNTIME FILTER GRAPH
   dynamic filter channel 1
-    producer binding 1, fragment = 1, node = 5, expr = (b.k)
-    consumer binding 1, fragment = 2, node = 10, expr = (a.k), activation = BlockingSnapshot
+    producer binding 1, fragment = 0, node = 6, expr = (b.k)
+    consumer binding 1, fragment = 1, node = 11, expr = (a.k), activation = BlockingSnapshot
   dynamic filter channel 2
-    producer binding 2, fragment = 1, node = 4, expr = (d.id)
-    consumer binding 2, fragment = 2, node = 10, expr = (a.d_id), activation = BlockingSnapshot
+    producer binding 2, fragment = 0, node = 5, expr = (d.id)
+    consumer binding 2, fragment = 1, node = 11, expr = (a.d_id), activation = BlockingSnapshot
   dynamic filter channel 3
-    producer binding 3, fragment = 1, node = 3, expr = (c.k)
-    consumer binding 3, fragment = 2, node = 10, expr = (a.k), activation = BlockingSnapshot
-    consumer binding 3, fragment = 3, node = 11, expr = (b.k), activation = BlockingSnapshot
+    producer binding 3, fragment = 0, node = 4, expr = (c.k)
+    consumer binding 3, fragment = 1, node = 11, expr = (a.k), activation = BlockingSnapshot
+    consumer binding 3, fragment = 2, node = 12, expr = (b.k), activation = BlockingSnapshot
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
-0:SORT BY [a.k ASC NULLS LAST, b.v ASC NULLS LAST]
+0:MERGING-EXCHANGE [k ASC NULLS LAST, v ASC NULLS LAST]
     Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-  1:GATHER
-      Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
-  STAGE PLACEMENT: follow-sources([2,3,5])
+  STAGE PLACEMENT: follow-sources([1,2,4])
   DRIVER DOMAIN: auto
   PARTITION: HASH_PARTITIONED (a.k)
   STREAM DATA SINK
-    EXCHANGE ID: 1
+    EXCHANGE ID: 0
     PARTITION: UNPARTITIONED
-2:PROJECT [a.k, b.v, d.name, c.v]
-    Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-  3:HASH JOIN (PARTITIONED, INNER, eq: [a.k = c.k])
-      Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-    4:HASH JOIN (BROADCAST, INNER, eq: [a.d_id = d.id])
+1:LOCAL EXCHANGE MergeLanes keys=[v0 ASC LAST, v3 ASC LAST] passthrough=OneLane
+    Estimates: {rows: 3003 (<SIZE>), cpu: ?, memory: ?, network: ?}
+  2:SORT BY [a.k ASC NULLS LAST, b.v ASC NULLS LAST] scope=Lane
+      Estimates: {rows: 3003 (<SIZE>), cpu: ?, memory: ?, network: ?}
+    3:PROJECT [a.k, b.v, d.name, c.v]
         Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-      5:HASH JOIN (PARTITIONED, INNER, eq: [a.k = b.k])
+      4:HASH JOIN (PARTITIONED, INNER, eq: [a.k = c.k])
           Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-        6:HASH EXCHANGE
-            Estimates: {rows: 3002 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-        7:HASH EXCHANGE
+        5:HASH JOIN (BROADCAST, INNER, eq: [a.d_id = d.id])
             Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-      8:BROADCAST EXCHANGE
-          Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-    9:HASH EXCHANGE
-        Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+          6:HASH JOIN (PARTITIONED, INNER, eq: [a.k = b.k])
+              Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+            7:HASH EXCHANGE
+                Estimates: {rows: 3002 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+            8:HASH EXCHANGE
+                Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+          9:BROADCAST EXCHANGE
+              Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+        10:HASH EXCHANGE
+            Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
   DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 6
+    EXCHANGE ID: 7
     PARTITION: HASH_PARTITIONED (a.k)
-10:SCAN ${case_db}.a (alias=a)
+11:SCAN ${case_db}.a (alias=a)
     Estimates: {rows: 3002 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.a
      connector-filter scan=cr0 disposition=pruning-only
@@ -188,9 +192,9 @@ PLAN FRAGMENT 3
   DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 7
+    EXCHANGE ID: 8
     PARTITION: HASH_PARTITIONED (b.k)
-11:SCAN ${case_db}.b (alias=b)
+12:SCAN ${case_db}.b (alias=b)
     Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.b
      connector-filter scan=cr1 disposition=pruning-only
@@ -204,9 +208,9 @@ PLAN FRAGMENT 4
   DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 8
+    EXCHANGE ID: 9
     PARTITION: BROADCAST
-12:SCAN ${case_db}.d (alias=d)
+13:SCAN ${case_db}.d (alias=d)
     Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.d
      connector-filter scan=cr2 disposition=pruning-only
@@ -220,9 +224,9 @@ PLAN FRAGMENT 5
   DRIVER DOMAIN: auto
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 9
+    EXCHANGE ID: 10
     PARTITION: HASH_PARTITIONED (c.k)
-13:SCAN ${case_db}.c (alias=c)
+14:SCAN ${case_db}.c (alias=c)
     Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.c
      connector-filter scan=cr3 disposition=pruning-only

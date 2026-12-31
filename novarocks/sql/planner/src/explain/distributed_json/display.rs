@@ -30,9 +30,9 @@ use crate::{
     explain::visibility::PlanNames,
 };
 use novarocks_physical_plan::{
-    Fragment, FragmentId, FragmentSink, JoinKind, LimitPhase, NodeId, NodeKind, PhysicalNode,
-    PhysicalPlan, RowCountAssertion, RowCountAssertionSpec, SetOperationKind, SortMode,
-    SummaryKind, TopNPhase,
+    Fragment, FragmentId, FragmentSink, JoinKind, LimitPhase, LocalExchange, NodeId, NodeKind,
+    PhysicalNode, PhysicalPlan, RowCountAssertion, RowCountAssertionSpec, SetOperationKind,
+    SortMode, SummaryKind, TopNPhase,
 };
 use serde::{Serialize, Serializer, ser::SerializeMap};
 use serde_json::{Map, Value};
@@ -624,6 +624,7 @@ pub(super) fn structure(
                 },
             )
         }
+        NodeKind::LocalExchange(LocalExchange::MergeLanes { .. }) => (K::Exchange, "LocalMerge"),
         NodeKind::LocalExchange(_) => (K::Exchange, "LocalExchange"),
         NodeKind::Filter { .. } => (K::Filter, "Filter"),
         NodeKind::Project { .. } => (K::Project, "Project"),
@@ -631,6 +632,7 @@ pub(super) fn structure(
         NodeKind::Aggregate { .. } => (K::Aggregation, "Aggregate"),
         NodeKind::Sort { mode, .. } => match mode {
             SortMode::Global | SortMode::Analytic { .. } => (K::Sort, "Sort"),
+            SortMode::Lanes => (K::Sort, "PartialSort"),
             SortMode::PartitionTopN { .. } => (K::TopNRanking, "TopNRanking"),
         },
         NodeKind::TopN { phase, .. } => (K::TopN, top_n_name(*phase)),

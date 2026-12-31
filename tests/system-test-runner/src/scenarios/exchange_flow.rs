@@ -864,6 +864,8 @@ pub(super) fn settings(partitioned: bool, seconds: u64) -> Vec<String> {
         // Exercise actual ordered join inputs, independently of optional RF
         // admission. The affected V3 RF suites cover that separate contract.
         "SET SESSION enable_dynamic_filtering = false".into(),
+        // Gather unordered rows into one global sort.
+        "SET SESSION distributed_sort = false".into(),
     ]
 }
 

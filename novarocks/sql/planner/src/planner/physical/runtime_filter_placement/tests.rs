@@ -1966,6 +1966,7 @@ fn only_unlimited_sorts_on_unchanged_columns_allow_early_pruning() {
             offset,
             partition_limit: None,
             topn_type: None,
+            distributed: false,
         });
         node.children = vec![leaf(output.clone())];
         assert_eq!(
@@ -2016,6 +2017,7 @@ fn top_n_and_partition_top_n_keep_their_original_candidates() {
             offset: None,
             partition_limit: Some(1),
             topn_type: None,
+            distributed: false,
         }),
         PhysicalPlanKind::Limit(crate::planner::payload::PlanLimitNode {
             requires_order: false,

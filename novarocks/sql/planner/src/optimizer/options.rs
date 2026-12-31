@@ -116,6 +116,9 @@ pub struct SessionOptimizerSettings {
     pub disabled_rules: Vec<String>,
     /// Trino's hidden switch. An absent override enables partial TopN.
     pub use_partial_topn: Option<bool>,
+    /// Trino's switch for ordering a complete relation on every producer. An
+    /// absent value orders in parallel.
+    pub distributed_sort: Option<bool>,
     /// Trino's switch for query ordering that no reader can observe. An absent
     /// value skips the redundant sort.
     pub skip_redundant_sort: Option<bool>,
@@ -182,6 +185,7 @@ impl SessionOptimizerSettings {
         let empty = Self::default();
         Self {
             use_partial_topn: Some(true),
+            distributed_sort: Some(empty.sort_distributed()),
             skip_redundant_sort: Some(empty.redundant_sort_skipped()),
             enable_common_subexpr_reuse: Some(
                 original.is_enabled(crate::optimizer::cse_pass::CSE_RULE),
@@ -220,6 +224,10 @@ impl SessionOptimizerSettings {
 
     pub fn set_enable_ukfk_opt(&mut self, enabled: bool) {
         self.enable_ukfk_opt = enabled;
+    }
+
+    pub(crate) fn sort_distributed(&self) -> bool {
+        self.distributed_sort.unwrap_or(true)
     }
 
     pub(crate) fn redundant_sort_skipped(&self) -> bool {
@@ -310,21 +318,28 @@ pub(crate) struct OptimizerOptions {
     pub max_reordered_joins: usize,
     /// Physical operator cost-model options, including session resource-profile overrides.
     pub cost_options: CostOptions,
+    /// Whether a complete order may be produced by every instance in parallel.
+    pub distributed_sort: bool,
 }
 
+/// How one statement may produce a complete order or its first rows.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct TopNPolicy {
+pub(crate) struct OrderPolicy {
+    /// A final TopN may select its candidates on every producer.
     pub(crate) split: bool,
+    /// A limited sort may become a TopN.
     pub(crate) convert: bool,
+    /// A complete order may sort on every producer and merge afterwards.
+    pub(crate) distributed_sort: bool,
 }
 
-impl Default for TopNPolicy {
+impl Default for OrderPolicy {
     fn default() -> Self {
-        OptimizerOptions::default_settings().topn_policy()
+        OptimizerOptions::default_settings().order_policy()
     }
 }
 
-impl TopNPolicy {
+impl OrderPolicy {
     pub(crate) fn can_convert(self, limit: Option<i64>, partition_limit: Option<usize>) -> bool {
         self.convert
             && super::cascades_rules::sort_limit_to_top_n::can_form_topn(limit, partition_limit)
@@ -332,10 +347,11 @@ impl TopNPolicy {
 }
 
 impl OptimizerOptions {
-    pub(crate) fn topn_policy(&self) -> TopNPolicy {
-        TopNPolicy {
+    pub(crate) fn order_policy(&self) -> OrderPolicy {
+        OrderPolicy {
             split: self.is_enabled("SplitTopN"),
             convert: self.is_enabled("SortLimitToTopN") && self.is_enabled("TopNToPhysical"),
+            distributed_sort: self.distributed_sort,
         }
     }
 
@@ -354,6 +370,7 @@ impl OptimizerOptions {
             max_reordered_joins: SessionOptimizerSettings::DEFAULT_MAX_REORDERED_JOINS,
             cost_options: CostOptions::default(),
             topn_workers: None,
+            distributed_sort: SessionOptimizerSettings::default().sort_distributed(),
         }
     }
 
@@ -378,6 +395,7 @@ impl OptimizerOptions {
                 opts.disable(name);
             }
         }
+        opts.distributed_sort = settings.sort_distributed();
         if settings.enable_common_subexpr_reuse == Some(false) {
             opts.disable(crate::optimizer::cse_pass::CSE_RULE);
         }

@@ -1141,6 +1141,24 @@ impl MvRefreshPreparationIo {
         self.statement_time = time;
         self
     }
+    pub(super) fn evaluate_timestamp(
+        &self,
+        need: novarocks_sql::compiler::CatalogRelationNeed,
+        input: &super::async_original::MvCatalogCaptureInput,
+    ) -> Result<novarocks_sql::compiler::CatalogRelationNeed, MvApplicationError> {
+        novarocks_query::preparation::required_constant_eval::RequiredConstantInterpreter::new(
+            input.ports.sealed_functions().clone(),
+            input.ports.constant_policy(),
+        )
+        .evaluate_timestamp(
+            need,
+            &self.services.scope,
+            &self.services.window,
+            &input.control,
+        )
+        .map_err(MvApplicationError::from_compile)
+    }
+
     pub(super) async fn complete_table_changes(
         &self,
         preparation: &mut novarocks_sql::compiler::SqlCapturedCatalogPreparation,

@@ -194,12 +194,20 @@ impl Context<'_> {
                     desc.assignment(self.symbol(to)?, self.symbols.name(source, from)?);
                 }
             }
+            NodeKind::LocalExchange(LocalExchange::MergeLanes { keys, limit }) => {
+                desc.put("orderBy", self.ordering_keys(keys)?);
+                if let Some(limit) = limit {
+                    desc.put("count", limit);
+                }
+            }
             NodeKind::LocalExchange(exchange) => {
                 desc.put(
                     "partitioning",
                     match exchange {
                         LocalExchange::Gather => "SINGLE",
                         LocalExchange::HashToLanes(_) => "HASH",
+                        LocalExchange::BatchesToLanes => "ROUND_ROBIN",
+                        LocalExchange::MergeLanes { .. } => unreachable!("rendered above"),
                     },
                 );
                 desc.put("arguments", self.list(exchange.keys())?);

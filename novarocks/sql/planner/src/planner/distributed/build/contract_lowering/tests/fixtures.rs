@@ -268,6 +268,7 @@ pub(super) fn sorted_input(
             offset: None,
             partition_limit: None,
             topn_type: None,
+            distributed: false,
         }),
         output_columns: child.output_columns.clone(),
         children: vec![child],

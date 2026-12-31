@@ -1236,7 +1236,7 @@ pub(crate) fn validate_node_semantics(
             // `PARTITION BY` and no `ORDER BY` still needs its partitions
             // grouped.
             let partition_keys = match mode {
-                crate::SortMode::Global => 0,
+                crate::SortMode::Global | crate::SortMode::Lanes => 0,
                 crate::SortMode::Analytic { partition_by, .. }
                 | crate::SortMode::PartitionTopN { partition_by, .. } => partition_by.len(),
             };
@@ -1244,7 +1244,7 @@ pub(crate) fn validate_node_semantics(
                 errors.push(ValidationError::new(path, "sort order is empty"));
             }
             match mode {
-                crate::SortMode::Global => {}
+                crate::SortMode::Global | crate::SortMode::Lanes => {}
                 crate::SortMode::Analytic {
                     partition_by,
                     known_prefix,
@@ -1354,6 +1354,14 @@ pub(crate) fn validate_node_semantics(
                 errors.push(ValidationError::new(
                     path,
                     "hash to lanes requires input keys and a parallel Task",
+                ));
+            }
+            if matches!(action, crate::LocalExchange::MergeLanes { keys, .. }
+                if keys.is_empty() || keys.iter().any(|key| !node.output.columns.contains(&key.value)))
+            {
+                errors.push(ValidationError::new(
+                    path,
+                    "merge of lanes requires ordering keys from its input",
                 ));
             }
         }

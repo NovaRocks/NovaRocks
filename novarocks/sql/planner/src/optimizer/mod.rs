@@ -52,6 +52,7 @@ pub(crate) mod stats_input;
 mod tests;
 pub(crate) mod topn_proof;
 mod window_inputs;
+mod window_order;
 
 pub(crate) use memo::Memo;
 pub(crate) use operator::Operator;
@@ -368,7 +369,7 @@ fn recorded<'a, T>(
 /// Owned boundary between logical rewrite and Memo construction.
 /// No environment, borrowed control, callback or mutable Memo crosses it.
 pub(crate) struct Rewritten {
-    pub topn_policy: options::TopNPolicy,
+    pub order_policy: options::OrderPolicy,
     pub expr: OptExpr,
     pub arena: ScalarArena,
     pub stats: OptimizerStatsInput,
@@ -528,17 +529,18 @@ fn rewrite_recorded(
     control.checkpoint(CompilePhase::Validate, 0)?;
     // Create the input layers after rewrites so that expression inlining
     // cannot move an endpoint check across a preceding boundary calculation.
-    let rewritten_expr = window_inputs::prepare(
+    let mut rewritten_expr = window_inputs::prepare(
         rewritten_expr,
         &mut arena.borrow_mut(),
         &mut factory,
         control,
     )?;
+    window_order::assign(&mut rewritten_expr, &arena.borrow(), control)?;
     let arena = Rc::try_unwrap(arena)
         .unwrap_or_else(|_| panic!("rewrite retained its scalar arena"))
         .into_inner();
     Ok(Rewritten {
-        topn_policy: options.topn_policy(),
+        order_policy: options.order_policy(),
         expr: rewritten_expr,
         arena,
         stats: stats_input,
@@ -574,7 +576,7 @@ fn search_recorded(
         ..
     } = plan;
     let mut memo = Memo::with_scalar_arena(arena);
-    memo.topn_policy = options.topn_policy();
+    memo.order_policy = options.order_policy();
     memo.topn_workers = options.topn_workers;
     memo.hash_join_enabled = options.is_enabled("JoinToHashJoin");
     memo.hash_join_build_side_choice =

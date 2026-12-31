@@ -238,8 +238,10 @@ impl CoordinatorQueryService {
         &self,
         mut request: StatementSessionRequest,
     ) -> Result<Arc<CoordinatorQuerySession>, StatementSessionError> {
-        let credentials = std::mem::take(&mut request.extra_credentials)
-            .select(&self.session_properties.credential_names);
+        let credentials = crate::session::StatementCredentials::select(
+            std::mem::take(&mut request.extra_credentials),
+            &self.session_properties.credential_names,
+        );
         let admission = request.admission();
         let access = request.access();
         let execution_authorization = request.execution_authorization();
@@ -336,7 +338,7 @@ fn query_service_admission_error(error: CoordinatorAdmissionError) -> QueryServi
 }
 
 pub struct CoordinatorQuerySession {
-    credentials: Mutex<novarocks_connector_types::QueryCredentials>,
+    credentials: Mutex<crate::session::StatementCredentials>,
     access: novarocks_access_control::StatementAccess,
     execution_authorization: crate::session::StatementExecutionAuthorization,
     session_authorization: bool,

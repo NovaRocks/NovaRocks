@@ -23,7 +23,7 @@
 //! requirements pass through.
 
 use crate::optimizer::operator::AssertOneRowOp;
-use crate::optimizer::property::{DistributionSpec, PhysicalPropertySet};
+use crate::optimizer::property::PhysicalPropertySet;
 use crate::optimizer::scalar::ScalarArena;
 
 use super::passthrough::passthrough_output;
@@ -43,12 +43,10 @@ impl DeriveRequired for AssertOneRowOp {
     fn derive_required(
         &self,
         _scalars: &ScalarArena,
-        parent_required: &PhysicalPropertySet,
+        _parent_required: &PhysicalPropertySet,
         _n: usize,
     ) -> Vec<PhysicalPropertySet> {
-        vec![PhysicalPropertySet {
-            distribution: DistributionSpec::Gather,
-            ordering: parent_required.ordering.clone(),
-        }]
+        // The assertion checks a set of rows, whatever their order.
+        vec![PhysicalPropertySet::gather()]
     }
 }

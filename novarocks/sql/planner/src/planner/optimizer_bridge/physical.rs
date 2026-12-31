@@ -97,7 +97,7 @@ impl BridgeCtx<'_> {
         };
         // A sort may only become adjacent to the limit during extraction.
         // Honor both conversion rules and the statement's split permission.
-        let policy = node.execution_props.topn_policy;
+        let policy = node.execution_props.order_policy;
         if policy.split
             && let PhysicalPlanKind::Limit(limit) = &plan.kind
             && let [child] = plan.children.as_mut_slice()
@@ -335,6 +335,7 @@ impl BridgeCtx<'_> {
                 offset: None,
                 partition_limit: op.partition_limit,
                 topn_type: op.topn_type,
+                distributed: node.execution_props.order_policy.distributed_sort,
             })),
             Operator::PhysicalLimit(op) => Ok(PhysicalPlanKind::Limit(PlanLimitNode {
                 requires_order: op.requires_order,
@@ -348,7 +349,7 @@ impl BridgeCtx<'_> {
                 with_ties: op.with_ties,
                 offset: op.offset,
                 phase: map_topn_phase(&op.phase),
-                allow_split: node.execution_props.topn_policy.split,
+                allow_split: node.execution_props.order_policy.split,
                 is_split: op.is_split,
             })),
             Operator::PhysicalHashAggregate(op) => {
@@ -1350,8 +1351,9 @@ mod tests {
             explain_stats: Default::default(),
             output_columns: vec![],
             execution_props: PlanExecutionProps {
-                topn_policy: Default::default(),
+                order_policy: Default::default(),
                 output_property: PhysicalPropertySet::gather(),
+                required_property: PhysicalPropertySet::any(),
                 child_output_properties: vec![],
                 join_distribution: None,
                 split_origin: None,
@@ -1422,7 +1424,7 @@ mod tests {
             is_split: false,
         }));
         local.children.push(raw_values_node());
-        local.execution_props.topn_policy.split = false;
+        local.execution_props.order_policy.split = false;
         let local = attach_arena(local, Arc::new(ScalarArena::new()));
         let plan = materialize_physical_plan(&local, control).unwrap();
         assert!(matches!(
@@ -1448,8 +1450,8 @@ mod tests {
                     limit: Some(2),
                     offset: Some(2),
                 }));
-                limit.execution_props.topn_policy.split = split;
-                limit.execution_props.topn_policy.convert = convert;
+                limit.execution_props.order_policy.split = split;
+                limit.execution_props.order_policy.convert = convert;
                 limit.children.push(sort);
                 let limit = attach_arena(limit, Arc::new(ScalarArena::new()));
                 let plan = materialize_physical_plan(&limit, control).unwrap();

@@ -21,6 +21,41 @@ under the License.
 
 [差异索引](compatibility.md) · [上线和回退检查](../deployment/cutover.md) · [存储访问](../storage/verify.md) · [提交核验](../connectors/iceberg/lake-publication.md)
 
+## A6 分两次切换 OAuth2 流量
+
+先按 [A1 到 A3](governance.md) 验证直连，再接入可信代理和 [Trino Gateway 23](../administration/disposable-frontend.md)。蓝绿各一套独立密钥的集群，`proxyTo` 用不同主机或端口。监控账号须能执行查询、查看他人查询并读取所需的 `system.runtime.queries` 列。使用 JDBC 监控并设置 `monitor.checkInactiveBackends=true`。
+
+限制直连，边缘清理客户端转发头并重建公开 HTTPS 来源。FE 上设置 `http-server.process-forwarded=ACCEPT`。保持全部挑战头的顺序、Cookie、方法、正文和跳转。下列片段用于网关。握手路由默认关闭。核对 PostgreSQL 的 V5 迁移，实际登录和仅轮询续期都应能查到 `oauth2_routing` 关联。默认保留期 20 分钟须覆盖 FE 的挑战期限（默认 15 分钟），与驱动默认等待两分钟分开。
+
+```yaml
+serverConfig:
+  http-server.process-forwarded: true
+  http-server.log.enabled: false
+routing:
+  forwardedHeadersEnabled: true
+  oauth2RoutingEnabled: true
+dataStore:
+  oauth2RoutingRetention: 20m
+```
+
+1. **首次 SQL 重发前切流。** 蓝绿均保持活动。让完整登录的发起、回调、轮询和清理仍回蓝。驱动拿到结果后，把下一次普通提交切到绿。私有会话在绿端可能需要重新登录。核对两端登记和[实际写入](lake.md)，获准写入只能生效一次。
+2. **已有查询 ID 后切流。** 监控先观察到另一个账号的活动查询。只把新连接送到绿，旧查询按原链接留在蓝端翻页、心跳或取消。用有效的新样本确认排空，再核对原进程退出。失联或权限不足时停止下线，不能把缺失样本当作零。
+3. **回切。** 先恢复蓝端接收新请求，保留绿端已受理的查询，再按同样顺序排空。不要提前停用仍有登录的后端。关联失效时重新登录，写入结果未知时先对账。
+
+## A7 网页和客户端共用域名
+
+[网页登录](governance.md)没有客户端轮询关联。将网页、驱动和目标查询固定在同一 FE。公开 `/` 由边缘以 303 跳到 `/ui/`。在 IdP 同时登记以下地址。
+
+| 用途 | 公开地址 |
+|---|---|
+| 网页回调 | `https://sql.example.com/oauth2/callback` |
+| 带前缀的客户端回调 | `https://sql.example.com/lake/oauth2/callback` |
+| 退出后返回 | `https://sql.example.com/ui/logout/logout.html` |
+
+客户端从 `/v1/statement` 开始，边缘只对客户端链路提供 `X-Forwarded-Prefix: /lake`，后续带前缀的握手进入 Gateway 前仅剥离一次。核对 nonce 的发送和清理路径。484 使用根回调路径，NovaRocks 使用本次公开回调路径。无法分别处理时先调整部署，勿扩大网页 Cookie 路径。
+
+网页回调成功应以 303 回到 `/ui/`，客户端应见 200 结果页。用可终止的测试查询触发网页续期，确认 307 后按原地址、查询串和正文重发 PUT，重发前查询仍运行，成功后只终止一次。验菜单退出与重访。若出现重登循环或路由错误，恢复原边缘规则及后端，重新核对两条路径。
+
 ## 先过部署与连接检查
 
 [Trino 484](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/admin/properties-task.md) 用 `task.concurrency` 配置本地并行度，对应会话属性为 `task_concurrency`。在 NovaRocks 的独立配置副本里把 `task.concurrency=4` 加入 FE 或 BE 的 `config.properties`，按[角色预检](../configuration/roles.md#验证角色配置)核对生效角色。要一致请求四路计算，请在两端都设置。不要在运行目录直接复制整份源配置。

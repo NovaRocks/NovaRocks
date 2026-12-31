@@ -51,14 +51,14 @@ fn lower_core(
         return Err(FragmentCompileError::Invalid("sort physical kind differs"));
     };
     let partition_by = match mode {
-        SortMode::Global => &[][..],
+        SortMode::Global | SortMode::Lanes => &[][..],
         SortMode::Analytic { partition_by, .. } | SortMode::PartitionTopN { partition_by, .. } => {
             partition_by
         }
     };
     if node.inputs.len() != 1
         || match mode {
-            SortMode::Global => order_by.is_empty(),
+            SortMode::Global | SortMode::Lanes => order_by.is_empty(),
             SortMode::Analytic { known_prefix, .. } => {
                 *known_prefix == 0 && partition_by.is_empty()
             }
@@ -73,6 +73,7 @@ fn lower_core(
     let order_by = lower_sort_keys(order_by, expressions, work)?;
     let mode = match mode {
         SortMode::Global => LocalSortMode::Full,
+        SortMode::Lanes => LocalSortMode::Lanes,
         SortMode::Analytic { known_prefix, .. } => LocalSortMode::Partitioned {
             known_prefix: *known_prefix as usize,
             partition_by: lower_sort_keys(partition_by, expressions, work)?,

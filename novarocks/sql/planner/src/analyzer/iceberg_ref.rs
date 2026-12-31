@@ -81,11 +81,12 @@ impl SqlIcebergRefMetadata {
     }
 
     pub(crate) fn snapshot_at_or_before(&self, timestamp_ms: i64) -> Option<i64> {
-        self.history
-            .iter()
-            .filter(|entry| entry.timestamp_ms <= timestamp_ms)
-            .max_by_key(|entry| entry.timestamp_ms)
-            .map(|entry| entry.snapshot_id)
+        novarocks_connector_types::snapshot_at_time(
+            self.history
+                .iter()
+                .map(|entry| (entry.timestamp_ms, entry.snapshot_id)),
+            timestamp_ms,
+        )
     }
 
     pub(crate) fn current_snapshot_id(&self) -> Option<i64> {
@@ -175,20 +176,6 @@ pub struct IcebergDmlTarget {
     pub write_ref: String,
 }
 
-/// Resolve a SQL `FOR VERSION/SYSTEM_TIME AS OF` clause into an `IcebergRefBinding`
-/// against the given table metadata.
-///
-/// Resolution rules (Iceberg spec §4.2):
-/// - `VERSION AS OF <integer>` → snapshot id; must exist in metadata.
-/// - `VERSION AS OF '<string>'` → named ref (branch or tag); must exist in `metadata.refs()`.
-/// - `FOR SYSTEM_TIME AS OF <integer>` → epoch-ms; finds the
-///   snapshot with the largest `timestamp_ms` ≤ requested_ms from `metadata.history()`.
-/// - `SYSTEM_TIME AS OF '<rfc3339-string>'` or `'<YYYY-MM-DD HH:MM:SS>'` → parsed to ms and
-///   treated the same as an integer epoch-ms timestamp.
-/// - Any other expression (function call, identifier, cast, …) → fail-fast error.
-///
-/// Phase-1 limitation: timestamp expressions must be literals (integer or quoted string).
-/// Expression-level timestamps (e.g. `CURRENT_TIMESTAMP() - INTERVAL 1 HOUR`) are rejected.
 /// An exact parsed request, before catalog admission freezes its snapshot.
 /// Syntax locations stay on the original QueryPeriod, not in this memo key.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -213,9 +200,8 @@ pub fn query_period_end(period: &QueryPeriod) -> Result<&Expr, AnalyzeError> {
     })
 }
 
-pub fn parse_time_travel_selection(
+pub(crate) fn version_selection(
     version: &QueryPeriod,
-    fully_qualified_name: &str,
 ) -> Result<SqlTimeTravelSelection, AnalyzeError> {
     match version.range_type {
         QueryPeriodRangeType::Version => match query_period_end(version)? {
@@ -238,26 +224,26 @@ pub fn parse_time_travel_selection(
                 other.span(),
             )),
         },
-        QueryPeriodRangeType::Timestamp => {
-            resolve_timestamp_expr(query_period_end(version)?, fully_qualified_name)
-                .map(SqlTimeTravelSelection::TimestampMillis)
-        }
+        QueryPeriodRangeType::Timestamp => Err(AnalyzeError::internal(
+            "Timestamp pointer requires the original statement evaluation",
+        )),
     }
 }
 
-pub fn resolve_read_binding(
-    version: &QueryPeriod,
+pub(crate) fn resolve_read_binding(
+    selection: &SqlTimeTravelSelection,
     metadata: &SqlIcebergRefMetadata,
     fully_qualified_name: &str,
+    span: novarocks_sql_parser::Span,
 ) -> Result<IcebergRefBinding, AnalyzeError> {
-    match parse_time_travel_selection(version, fully_qualified_name)? {
+    match selection.clone() {
         SqlTimeTravelSelection::SnapshotId(snapshot_id) => {
             if !metadata.has_snapshot(snapshot_id) {
                 return Err(AnalyzeError::invalid_argument(
                     format!(
                         "iceberg time travel: snapshot {snapshot_id} not found in {fully_qualified_name}"
                     ),
-                    query_period_end(version)?.span(),
+                    span,
                 ));
             }
             Ok(IcebergRefBinding {
@@ -267,7 +253,7 @@ pub fn resolve_read_binding(
             })
         }
         SqlTimeTravelSelection::NamedReference(name) => {
-            let reference_span = query_period_end(version)?.span();
+            let reference_span = span;
             let entry = metadata.named_ref(&name).ok_or_else(|| {
                 AnalyzeError::invalid_argument(
                     format!(
@@ -282,61 +268,10 @@ pub fn resolve_read_binding(
                 ref_kind: Some(entry.kind.clone()),
             })
         }
-        SqlTimeTravelSelection::TimestampMillis(ts_ms) => find_snapshot_at_or_before(
-            metadata,
-            ts_ms,
-            fully_qualified_name,
-            query_period_end(version)?.span(),
-        ),
+        SqlTimeTravelSelection::TimestampMillis(ts_ms) => {
+            find_snapshot_at_or_before(metadata, ts_ms, fully_qualified_name, span)
+        }
     }
-}
-
-/// Parse a timestamp literal expression into epoch milliseconds.
-/// Phase 1: only accepts integer literals (epoch ms) or single-quoted strings
-/// parseable as RFC 3339 or `%Y-%m-%d %H:%M:%S`.
-fn resolve_timestamp_expr(expr: &Expr, fully_qualified_name: &str) -> Result<i64, AnalyzeError> {
-    match expr {
-        Expr::Literal(literal) => match &literal.kind {
-            LiteralKind::Long { parsed_value, .. } => Ok(*parsed_value),
-            LiteralKind::String(s) => parse_timestamp_string(s, fully_qualified_name, literal.span),
-            other => Err(AnalyzeError::invalid_literal(
-                format!(
-                    "iceberg time travel: phase 1 only accepts literal timestamp; got value: {other:?}"
-                ),
-                literal.span,
-            )),
-        },
-        other => Err(AnalyzeError::invalid_argument(
-            format!(
-                "iceberg time travel: phase 1 only accepts literal timestamp; got expression: {other:?}"
-            ),
-            other.span(),
-        )),
-    }
-}
-
-/// Parse a timestamp string as RFC 3339 or `%Y-%m-%d %H:%M:%S` (UTC assumed).
-fn parse_timestamp_string(
-    s: &str,
-    fully_qualified_name: &str,
-    span: novarocks_sql_parser::Span,
-) -> Result<i64, AnalyzeError> {
-    use chrono::{DateTime, NaiveDateTime, Utc};
-
-    // Try RFC 3339 / ISO 8601 first
-    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
-        return Ok(dt.with_timezone(&Utc).timestamp_millis());
-    }
-    // Fallback: `YYYY-MM-DD HH:MM:SS`
-    if let Ok(ndt) = NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S") {
-        return Ok(ndt.and_utc().timestamp_millis());
-    }
-    Err(AnalyzeError::invalid_literal(
-        format!(
-            "iceberg time travel: cannot parse timestamp '{s}' for {fully_qualified_name}; expected RFC 3339 or 'YYYY-MM-DD HH:MM:SS'"
-        ),
-        span,
-    ))
 }
 
 /// Find the latest snapshot whose `timestamp_ms` ≤ `ts_ms` in the snapshot log.

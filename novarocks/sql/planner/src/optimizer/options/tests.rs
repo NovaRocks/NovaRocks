@@ -330,7 +330,7 @@ fn partial_topn_switch_preserves_independent_choices_and_diagnostic_disables() {
                     value.unwrap_or(true) && disabled != rule
                 );
             }
-            let policy = opts.topn_policy();
+            let policy = opts.order_policy();
             assert_eq!(policy.split, opts.is_enabled("SplitTopN"));
             assert_eq!(
                 policy.can_convert(Some(2), None),

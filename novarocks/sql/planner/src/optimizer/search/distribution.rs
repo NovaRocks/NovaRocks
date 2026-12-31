@@ -126,7 +126,7 @@ pub(super) fn candidates(
         let requirements = if let Operator::PhysicalTopN(topn) = &expr.op
             && topn.phase == crate::optimizer::operator::TopNPhase::Final
             && !topn.is_split
-            && memo.topn_policy.split
+            && memo.order_policy.split
             && topn.limit.is_some_and(|n| n > 0)
             && topn.offset.unwrap_or(0) >= 0
             && !crate::optimizer::cascades_rules::split_top_n::direct_cte(memo, &expr.children)
@@ -137,6 +137,14 @@ pub(super) fn candidates(
                 // placement can see its direct parent before lowering.
                 continue;
             }
+            vec![ChildRequirementAlternative::default(vec![
+                PhysicalPropertySet::any(),
+            ])]
+        } else if let Operator::PhysicalSort(sort) = &expr.op
+            && sort.analytic_partition_exprs.is_empty()
+            && memo.order_policy.distributed_sort
+        {
+            // Every producer can sort the rows it already holds.
             vec![ChildRequirementAlternative::default(vec![
                 PhysicalPropertySet::any(),
             ])]

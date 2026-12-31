@@ -35,7 +35,7 @@ use super::search::{EnforcerKind, Winner};
 use crate::common::OutputColumn;
 use crate::compiler::SqlCompileError;
 use crate::optimizer::scalar::{ScalarArena, ScalarNode, SortKey};
-use crate::optimizer::statistics::{KnownCosts, SelectedEstimate};
+use crate::optimizer::statistics::{CostEstimate, KnownCosts, SelectedEstimate};
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 
 /// Extract the best optimizer physical operator tree from the Memo.
@@ -255,8 +255,9 @@ fn extract_group(
         },
         output_columns: output_columns.clone(),
         execution_props: PlanExecutionProps {
-            topn_policy: memo.topn_policy,
+            order_policy: memo.order_policy,
             output_property: inner_output_property.clone(),
+            required_property: required.clone(),
             child_output_properties: winner.child_outputs.clone(),
             join_distribution,
             enforcer: false,
@@ -277,49 +278,19 @@ fn extract_group(
             )));
     }
 
-    for (index, enforcer_info) in winner.enforcers.iter().enumerate() {
-        let enforcer_op = match &enforcer_info.kind {
-            EnforcerKind::Distribution(spec) => {
-                Operator::PhysicalDistribution(PhysicalDistributionOp { spec: spec.clone() })
-            }
-            EnforcerKind::Sort(ordering) => {
-                let items = ordering_spec_to_sort_keys(
-                    &mut memo.scalars,
-                    ordering,
-                    &inner_node.output_columns,
-                    control,
-                )?;
-                Operator::PhysicalSort(SortOp {
-                    items,
-                    analytic_partition_exprs: Vec::new(),
-                    partition_limit: None,
-                    topn_type: None,
-                })
-            }
-        };
-
-        inner_node = OptimizedOperatorNode {
-            op: enforcer_op,
-            children: vec![inner_node],
-            stats: group_stats.clone(),
-            explain_stats: OptimizerExplainStats {
-                cost_estimate: Some(enforcer_info.cost_estimate.clone()),
-                ..Default::default()
-            },
-            output_columns: output_columns.clone(),
-            execution_props: PlanExecutionProps {
-                topn_policy: memo.topn_policy,
-                output_property: winner
-                    .enforcers
-                    .get(index + 1)
-                    .map_or_else(|| winner.output.clone(), |next| next.child_props.clone()),
-                child_output_properties: vec![enforcer_info.child_props.clone()],
-                join_distribution: None,
-                enforcer: true,
-                split_origin: None,
-                scalar_arena: None,
-            },
-        };
+    for (index, step) in winner.enforcers.iter().enumerate() {
+        let output = winner
+            .enforcers
+            .get(index + 1)
+            .map_or_else(|| winner.output.clone(), |next| next.child_props.clone());
+        inner_node = enforce(
+            inner_node,
+            &step.kind,
+            output,
+            step.cost_estimate.clone(),
+            &mut memo.scalars,
+            control,
+        )?;
     }
 
     if is_root {
@@ -332,6 +303,47 @@ fn extract_group(
             )));
     }
     Ok(inner_node)
+}
+
+/// Puts one selected enforcement step on top of `child`.
+pub(crate) fn enforce(
+    child: OptimizedOperatorNode,
+    step: &EnforcerKind,
+    output_property: PhysicalPropertySet,
+    cost: CostEstimate,
+    scalars: &mut ScalarArena,
+    control: &dyn PureCompileControl,
+) -> Result<OptimizedOperatorNode, SqlCompileError> {
+    let op = match step {
+        EnforcerKind::Distribution(spec) => {
+            Operator::PhysicalDistribution(PhysicalDistributionOp { spec: spec.clone() })
+        }
+        EnforcerKind::Sort(ordering) => Operator::PhysicalSort(SortOp {
+            items: ordering_spec_to_sort_keys(scalars, ordering, &child.output_columns, control)?,
+            analytic_partition_exprs: Vec::new(),
+            partition_limit: None,
+            topn_type: None,
+        }),
+    };
+    let input = &child.execution_props;
+    Ok(OptimizedOperatorNode {
+        op,
+        stats: child.stats.clone(),
+        explain_stats: OptimizerExplainStats {
+            cost_estimate: Some(cost),
+            ..Default::default()
+        },
+        output_columns: child.output_columns.clone(),
+        execution_props: PlanExecutionProps {
+            order_policy: input.order_policy,
+            enforcer: true,
+            child_output_properties: vec![input.output_property.clone()],
+            output_property,
+            required_property: input.required_property.clone(),
+            ..Default::default()
+        },
+        children: vec![child],
+    })
 }
 
 fn output_columns_for_physical_expr(

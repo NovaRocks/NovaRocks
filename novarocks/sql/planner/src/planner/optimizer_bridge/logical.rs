@@ -673,6 +673,7 @@ pub(crate) fn to_logical_plan(
                 offset: None,
                 partition_limit: op.partition_limit,
                 topn_type: op.topn_type,
+                distributed: false,
             })
         }
         Operator::LogicalLimit(op) => LogicalPlanKind::Limit(PlanLimitNode {
@@ -911,6 +912,7 @@ mod tests {
                 offset: Some(2),
                 partition_limit: None,
                 topn_type: None,
+                distributed: false,
             }),
             vec![values_with_columns(dummy_output_columns())],
             None,

@@ -235,6 +235,7 @@ impl Decorrelator<'_> {
                         offset: None,
                         partition_limit: None,
                         topn_type: None,
+                        distributed: false,
                     }),
                     vec![input],
                     None,

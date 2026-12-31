@@ -123,8 +123,18 @@ SET SESSION novarocks_disable_optimizer_rules = 'SortLimitToTopN';
 -- @result_contains=SORT
 -- @result_contains=LIMIT
 -- @result_not_contains=TOP-N
--- @result_not_contains=MERGING-EXCHANGE
+-- @result_contains=MERGING-EXCHANGE [score DESC NULLS LAST, id ASC NULLS LAST]
 EXPLAIN WITH SESSION use_partial_topn = true, novarocks_explain_detail = 'VERBOSE'
+SELECT id, score FROM ${case_db}.topn_compactness_project_src
+ORDER BY score DESC, id ASC OFFSET 1 LIMIT 1;
+
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
+-- @skip_result_check=true
+-- @result_contains=SORT
+-- @result_contains=LIMIT
+-- @result_not_contains=TOP-N
+-- @result_not_contains=MERGING-EXCHANGE
+EXPLAIN WITH SESSION distributed_sort = false, novarocks_explain_detail = 'VERBOSE'
 SELECT id, score FROM ${case_db}.topn_compactness_project_src
 ORDER BY score DESC, id ASC OFFSET 1 LIMIT 1;
 
@@ -136,8 +146,18 @@ SET SESSION novarocks_disable_optimizer_rules = 'TopNToPhysical';
 -- @result_contains=SORT
 -- @result_contains=LIMIT
 -- @result_not_contains=TOP-N
--- @result_not_contains=MERGING-EXCHANGE
+-- @result_contains=MERGING-EXCHANGE [score DESC NULLS LAST, id ASC NULLS LAST]
 EXPLAIN WITH SESSION use_partial_topn = true, novarocks_explain_detail = 'VERBOSE'
+SELECT id, score FROM ${case_db}.topn_compactness_project_src
+ORDER BY score DESC, id ASC OFFSET 1 LIMIT 1;
+
+-- @skip_trino=NovaRocks physical plan and optimizer rules.
+-- @skip_result_check=true
+-- @result_contains=SORT
+-- @result_contains=LIMIT
+-- @result_not_contains=TOP-N
+-- @result_not_contains=MERGING-EXCHANGE
+EXPLAIN WITH SESSION distributed_sort = false, novarocks_explain_detail = 'VERBOSE'
 SELECT id, score FROM ${case_db}.topn_compactness_project_src
 ORDER BY score DESC, id ASC OFFSET 1 LIMIT 1;
 

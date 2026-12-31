@@ -110,3 +110,30 @@ GROUP BY state;
 3. 确认原查询仍在计数范围内，核对停用后蓝集群一次成功采样为非零。客户端读完全部预期行和终页，核实原 FE 上的成功终态，再确认后续一次成功采样为零。
 4. 用两次监控 SQL 的执行记录和采样时间核对数值。Gateway 23 只累计时间条件内的 QUEUED 和 RUNNING。处于 WAITING_FOR_RESOURCES、PLANNING、STARTING 或 FINISHING 的查询，以及时间窗外和无权查看的查询，都不在读数里。采样为零不能证明蓝集群已排空。缺测、失败、旧缓存或 UNKNOWN 的默认零值都不能证明业务结束。只看到零时先查权限、状态、时间窗和样本是否更新。旧查询结论不明时保留回原 FE 的路径。
 5. 确认全部旧业务都已完成后，按[停机顺序](lifecycle.md#启停顺序)先关蓝 FE，再关三台 BE，逐一确认进程退出和清理日志。
+
+## OAuth2 登录期间切流
+
+[English](../../../en/user-guide/administration/disposable-frontend.md) · [Gateway 23 登录路由](https://github.com/trinodb/trino-gateway/blob/23/docs/routing-logic.md)
+
+两个 `proxyTo` 要用不同的主机或端口。Gateway 只记录协议、主机和端口。FE 只允许可信代理访问，按上文设置 `http-server.process-forwarded=ACCEPT`。Gateway 23 默认关闭登录关联，开启配置如下。
+
+```yaml
+serverConfig:
+  http-server.process-forwarded: true
+  http-server.log.enabled: false
+routing:
+  forwardedHeadersEnabled: true
+  oauth2RoutingEnabled: true
+dataStore:
+  oauth2RoutingRetention: 20m
+```
+
+确认 V5 迁移已经建立 `oauth2_routing` 表。浏览器登录和仅轮询续期都要核对实际写入与目标，并检查 `OAuth2RoutingStats.PinWriteRateLimited`。缺表、写入限流或关闭功能时可能走普通路由。默认保留 20 分钟，应长于 FE 的 `challenge-timeout`（默认 15 分钟）。驱动默认等待 2 分钟，令牌另有有效期。不要在边缘、网关、身份提供方或驱动日志中保存动态路径和回调参数。
+
+向提供方登记 `https://sql.example.com/lake/oauth2/callback`。边缘给首次 `/v1/statement` 设置 `X-Forwarded-Prefix: /lake`。后续带前缀的请求进入 Gateway 前先剥去 `/lake`，只设置一次前缀头。Gateway 23 从路径开头匹配 `/oauth2/token/` 和 `/oauth2/callback`。核对多条 `WWW-Authenticate` 的顺序、发起地址、回调、轮询 `nextUri` 与 nonce 的设置和清除路径。原版 484 的 nonce 使用根回调路径，按实际公开地址仅改写客户端登录所需的路径。作业客户端的 `x_token_endpoint` 保持提供方原地址。根路径部署登记 `https://sql.example.com/oauth2/callback`，省略前缀头。
+
+1. 先让两端都能读表，确认上文的 JDBC 监控能看到其他用户的活动查询。在登录、轮询和清理期间保留原端激活。停用或移除后，首个命中该关联的请求会删除记录。发起或回调得到 401，轮询得到带 `error` 的 HTTP 200。另开连接登录。仍激活却不可达时可能返回 502。
+2. 先激活绿端，再停用蓝端。驱动取回令牌后首次重发可能去绿端。分别检查 JDBC 连接验证 HEAD 和实际 POST。绿端能接受相同的外部令牌时可继续提交，使用独立密钥的 FE 会话可能需要重登。预置令牌遇完整挑战会失败。写入结果未知时先核对两端查询历史和实际表效果，避免重复写入。
+3. 保持原查询链接的 GET、HEAD 和 DELETE 按查询 ID 回原端。管理请求另行认证。按上文确认排空和角色退出。回退时恢复蓝端接收新提交，再排空绿端。关闭登录关联也会停止相应的清理任务，重新启用前检查残留记录。
+
+UI 直接发起登录没有 SQL 挑战关联。独立密钥部署应将公开根路径下的 `/ui/` 和 UI 回调稳定送到同一台 FE。跨端可能导致回调失败或重新登录。

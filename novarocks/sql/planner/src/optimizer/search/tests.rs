@@ -498,6 +498,7 @@ fn search_records_cumulative_cost_estimate_for_scan_with_gather_enforcer() {
         .expect("gather requirement should require distribution enforcer");
     let enforcer_estimate = super::super::derive::estimate_enforcer_cost_estimate(
         &enforcer.kind,
+        &DistributionSpec::Any,
         &own_stats,
         &ctx.cost_options,
     )
@@ -546,6 +547,7 @@ fn search_records_operator_and_enforcer_explain_costs_separately() {
         .expect("gather requirement should require distribution enforcer");
     let enforcer_estimate = super::super::derive::estimate_enforcer_cost_estimate(
         &enforcer.kind,
+        &DistributionSpec::Any,
         &own_stats,
         &ctx.cost_options,
     )
@@ -1494,7 +1496,7 @@ fn unsplit_request_chooses_its_input_before_enforcing_a_gather() {
     use crate::optimizer::statistics::Confidence;
     for split in [true, false] {
         let (mut memo, scan) = single_scan_memo();
-        memo.topn_policy.split = split;
+        memo.order_policy.split = split;
         memo.topn_workers = Some(3.);
         let root = memo.new_group(MExpr {
             id: memo.next_expr_id(),

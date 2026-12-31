@@ -1370,10 +1370,37 @@ fn an_ordered_limit_keeps_two_coverage_keys_and_one_merging_receiver() {
         ])
         .into(),
     );
+    // Two Tasks of four lanes merged the candidates of one source fragment.
+    let sender = &plan.fragments()[&edge.source.fragment];
+    let merge = sender.root();
+    assert!(matches!(
+        sender.nodes()[&merge].kind,
+        NodeKind::LocalExchange(novarocks_physical_plan::LocalExchange::MergeLanes { .. })
+    ));
+    profile.operators.insert(
+        SqlExplainNodeKey::new(edge.source.fragment, merge),
+        SqlExplainOperatorMetrics::new(8, 0, Some(0))
+            .with_lane_inputs(BTreeMap::from([(
+                format!("LOCAL_MERGE_SINK (id={})", merge.get()),
+                SqlExplainLaneInput::Complete {
+                    instances: 8,
+                    nonempty: 5,
+                    sum: 17,
+                    sum_squares: 63,
+                },
+            )]))
+            .into(),
+    );
     let text = completed
         .render_explain_analyze_lines(&profile)
         .unwrap()
         .join("\n");
+    assert_eq!(
+        text.matches("local-merge: lanes=8, input-rows=17, output-rows=8")
+            .count(),
+        1,
+        "{text}"
+    );
     assert_eq!(
         text.matches("fused with MERGING-EXCHANGE").count(),
         1,
