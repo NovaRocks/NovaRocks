@@ -70,7 +70,6 @@ async fn check_procedure_access(
             },
         )
         .await?;
-    // WHERE is rejected by the original binder for every supported procedure.
     access
         .check_select_from_columns(catalog, target, branch, Default::default())
         .await
@@ -91,6 +90,8 @@ pub fn route(bound: BoundTableProcedure<'_>) -> TableOperation<'_> {
     match bound.declaration().kind() {
         TableProcedureKind::Optimize
         | TableProcedureKind::OptimizeManifests
+        | TableProcedureKind::RollbackToSnapshot
+        | TableProcedureKind::DropExtendedStats
         | TableProcedureKind::ExpireSnapshots
         | TableProcedureKind::RemoveOrphanFiles => TableOperation::Maintenance(bound),
         TableProcedureKind::AddFiles => TableOperation::AddFiles(bound),

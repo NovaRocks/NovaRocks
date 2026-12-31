@@ -33,7 +33,8 @@ Iceberg branch 和 tag 是命名的 snapshot ref。可以在分支内隔离写�
 | `ALTER TABLE t EXECUTE drop_tag(...)` | 支持 | 可指定 `if_exists` |
 | `INSERT INTO t @dev`、`UPDATE t @dev`、`DELETE FROM t @dev`、`MERGE INTO t @dev` | 支持 | 分支写入要求 Iceberg v3 |
 | 自定义 ref 保留策略、`CREATE BRANCH … FROM …`、`FAST FORWARD` | 暂不支持 | |
-| Cherry-pick 或回滚快照 | 暂不支持 | |
+| 回滚快照 | REST | [按 ID 移动 main](recovery.md#在原表切换快照) |
+| Cherry-pick | 暂不支持 | |
 
 ## 标签保护与并发限制
 
@@ -114,4 +115,4 @@ SELECT COUNT(*) FROM orders FOR VERSION AS OF 'dev';
 ALTER BRANCH main IN TABLE t FAST FORWARD TO dev;
 ```
 
-NovaRocks 暂未提供快照 cherry-pick 或回滚操作。`CREATE OR REPLACE BRANCH main` 会因 `main` 为保留引用而被拒绝。
+需要移动 main 时使用 [rollback_to_snapshot](procedures.md#rollback_to_snapshot)。单独选取某个快照的增量仍不支持。`CREATE OR REPLACE BRANCH main` 会因 `main` 为保留引用而被拒绝。

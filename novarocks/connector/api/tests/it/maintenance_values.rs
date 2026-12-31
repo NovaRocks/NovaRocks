@@ -154,10 +154,11 @@ fn metadata_request_binds_the_storage_object_and_role() {
         digest(
             ordinary
                 .clone()
-                .with_mv_target(ConnectorMvMaintenanceTarget {
+                .try_with_mv_target(ConnectorMvMaintenanceTarget {
                     role,
                     object: ConnectorTableObjectId::try_new(Bytes::from(vec![id; 16])).unwrap(),
-                }),
+                })
+                .unwrap(),
         )
     };
     let result = private(ConnectorMvStorageRole::Result, 1);

@@ -320,6 +320,7 @@ code-anchors:
 - [ADR-0471](ADR-0471-bind-historical-reads-and-change-windows-before-write-analysis.md) — 按语句时间绑定历史版本，写入复用查询的变更窗口描述和权限检查（active）
 - [ADR-0472](ADR-0472-bind-iceberg-audit-reads-and-validate-each-scan.md) — Iceberg 审计如何区分清单引用与条目，分区过滤怎样逐扫描判断（active）
 - [ADR-0473](ADR-0473-freeze-iceberg-file-layout-and-rewrite-scope.md) — Iceberg 写者如何保持文件内排序，按范围整理时哪些删除条目可以随之撤下（active，部分替代 ADR-0251）
+- [ADR-0474](ADR-0474-restore-iceberg-main-and-remove-statistics-by-snapshot.md) — Iceberg 如何切换 main 并按快照移除扩展统计，保留两种回滚入口的权限和结果（active）
 - [ADR-0260](ADR-0260-iceberg-metadata-delete-proves-original-fields-on-each-round.md) — Iceberg 元数据 DELETE 如何在原读观察证明完全吸收，并按当轮最新文件与获胜快照解释原字段和计数（active；部分替代 ADR-0251）
 - [ADR-0251](ADR-0251-iceberg-maintenance-commits-by-operation.md) — Iceberg OPTIMIZE 与主分支 TRUNCATE 为何按各自协议在当轮基准验证，如何原子保护输出规范、保留统计来源并由 Provider 撰写提交失败（active；一般过滤删除由 ADR-0260 细化，TRUNCATE 和重试规则保留）
 - [ADR-0284](ADR-0284-freeze-ordinary-byte-values-as-views.md) — Iceberg 普通扫描为何交付规范 view，以及物理维护与写入如何保持原格式权威（active，部分替代 ADR-0247/0248）

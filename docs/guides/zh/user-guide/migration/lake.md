@@ -87,9 +87,9 @@ SELECT order_id, region, amount FROM lake.sales.orders ORDER BY order_id;
 | `iceberg.query-partition-filter-required`、`iceberg.query-partition-filter-required-schemas` | 支持部署键和[会话项](../configuration/session-usage.md#query_partition_filter_required) | 默认关闭。开启后用[双表连接](../connectors/iceberg/partitioning.md#要求分区过滤)分别核对两侧扫描 |
 | `system.register_table`、`system.unregister_table`、`system.migrate` | 原生 Glue 支持[注册和注销](../connectors/iceberg/procedures.md#登记与注销-glue-基表)，不支持 `migrate` | 暂停所有写入和清理，核对最后提交的文件名。不要用 DROP TABLE 替代注销 |
 | `add_files`、`add_files_from_table` | 只有[按位置登记](../connectors/iceberg/dml.md#登记已有-parquet-文件)。须显式启用，限 main、非分区 V1/V2、带字段 ID 的 Parquet。没有按来源表登记入口 | 若原表仍会清理这些文件，先解决所有权，不能让两表分别清理同一批文件 |
-| `ALTER TABLE … EXECUTE optimize … WHERE` | Trino 可限制整理范围，目标[拒绝 WHERE](../sql-statements/alter-table.md#execute-表过程)。文件大小阈值只影响候选 | 仅获准整理一个分区时不能直接删掉 WHERE。无条件整理也要先核对被删除记录和候选文件 |
-| `drop_extended_stats` | 没有同名表过程 | ANALYZE 可能收集并发布统计，不能替代删除统计 |
-| `rollback_to_snapshot` | 不支持原地回滚 | [历史回读和隔离恢复](../connectors/iceberg/recovery.md)需另行安排切换，不恢复原表身份、引用和格式版本 |
+| `ALTER TABLE … EXECUTE optimize … WHERE` | 支持[整文件选择](../sql-statements/alter-table.md#execute-表过程) | 仍需逐行判断时拒绝执行，不能直接删掉 WHERE |
+| `drop_extended_stats` | REST 表支持[解除扩展统计](../connectors/iceberg/procedures.md#drop_extended_stats) | 按成功轮列出的表统计计数。物理清理和重新 ANALYZE 分别安排 |
+| `rollback_to_snapshot` | REST 表支持表过程和目录 CALL，均可[切回保留中的根](../connectors/iceberg/recovery.md#在原表切换快照) | 核对两种入口的授权。表定义和格式版本保持当前值 |
 
 需要小文件、快照过期或孤儿文件处理时先走[维护前核对](../connectors/iceberg/lifecycle.md)。把表格式升级到 V3 和把旧删除文件重写成删除向量分开评估。
 

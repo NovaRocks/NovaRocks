@@ -86,6 +86,7 @@ under the License.
 | 登记已有数据 | `add_files` | 在 Catalog 中显式开启。核对[版本、分区和 Parquet 字段 ID](dml.md#登记已有-parquet-文件)，登记后文件受表的清理策略约束。 |
 | 修改列或属性 | `move_column`、`set_column_not_null`、`unset_extra_properties` | 分别核对[列位置、已有空值和要移除的属性键](schema-evolution.md)。 |
 | 保留或释放快照引用 | `create_tag`、`drop_tag` | 先查 `"表名$refs"`。删除[标签](branches-and-tags.md)后，该标签不再保护对应的快照。 |
+| 切换 main 或解除扩展统计 | `rollback_to_snapshot`、`drop_extended_stats` | 仅 REST 普通表。详见[恢复与扩展统计](procedures.md#恢复与扩展统计)。 |
 
 ## 用三行数据核对维护参数
 

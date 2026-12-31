@@ -51,6 +51,10 @@ use novarocks_query::engine_error::EngineError;
 /// exact maintenance lease.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MetadataMaintenanceIntent {
+    RollbackToSnapshot {
+        snapshot_id: i64,
+    },
+    DropExtendedStats,
     RefreshSnapshotExpiry {
         handle: ConnectorTableHandle,
         target: novarocks_connector_api::connector::ConnectorMvMaintenanceTarget,
@@ -74,6 +78,12 @@ impl MetadataMaintenanceIntent {
         table: ConnectorTableHandle,
     ) -> Result<ConnectorMetadataMaintenanceOperation, ConnectorError> {
         match self {
+            Self::RollbackToSnapshot { snapshot_id } => Ok(
+                ConnectorMetadataMaintenanceOperation::SetCurrentSnapshot { table, snapshot_id },
+            ),
+            Self::DropExtendedStats => {
+                Ok(ConnectorMetadataMaintenanceOperation::RemoveTableStatistics { table })
+            }
             Self::RefreshSnapshotExpiry {
                 target,
                 older_than_ms,
@@ -88,7 +98,7 @@ impl MetadataMaintenanceIntent {
             Self::TrinoOptimizeManifests { mv_target } => {
                 let operation = ConnectorMetadataMaintenanceOperation::optimize_manifests(table);
                 Ok(match mv_target {
-                    Some(target) => operation.with_mv_target(target),
+                    Some(target) => operation.try_with_mv_target(target)?,
                     None => operation,
                 })
             }
@@ -105,7 +115,7 @@ impl MetadataMaintenanceIntent {
                     inputs,
                 )?;
                 Ok(match mv_target {
-                    Some(target) => operation.with_mv_target(target),
+                    Some(target) => operation.try_with_mv_target(target)?,
                     None => operation,
                 })
             }

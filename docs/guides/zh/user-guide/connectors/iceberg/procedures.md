@@ -33,6 +33,37 @@ CALL orders_rest.system.unregister_table('sales', 'events');
 
 请求不带 `purgeRequested=true`，客户端不删除文件。服务不允许注销时语句失败。此过程独立于 `iceberg.register-table-procedure.enabled`。需要回收文件时参见 [REST 建表与删除](lifecycle.md#rest-建表与删除)。
 
+## 恢复与扩展统计
+
+以下两个表过程适用于可写的 Iceberg REST 普通表，不接受 WHERE。物化视图及其存储表、原生 Glue 和 HMS 不提供这两个过程。
+
+### `rollback_to_snapshot`
+
+必填 `snapshot_id BIGINT`。可按位置或按名称传入。先按[原表恢复步骤](recovery.md#在原表切换快照)核对历史和当前定义，再用实际快照号替换 302。以下两条语句选择一条。
+
+```sql
+ALTER TABLE lake.sales.orders EXECUTE rollback_to_snapshot(302);
+```
+
+```sql
+CALL lake.system.rollback_to_snapshot('sales', 'orders', 302);
+```
+
+表过程检查目标表的过程权限，成功返回 `metric_name`、`metric_value` 两列和零行。兼容 Trino 484 的目录 CALL 按目录过程授权，参数为 `SCHEMA VARCHAR`、`TABLE VARCHAR`、`SNAPSHOT_ID BIGINT`，均不可为 NULL。成功返回 CALL 完成信息，没有行数。授予目录过程权限时请考虑它可切换该目录中的表。
+
+两者只移动 main，目标可以是保留中的另一个根。不会新增数据快照、改写当前列定义、清理其他快照或还原旧表属性。
+
+### `drop_extended_stats`
+
+```sql
+ALTER TABLE lake.sales.orders EXECUTE drop_extended_stats;
+SHOW STATS FOR lake.sales.orders;
+```
+
+解除所有快照的表级扩展统计文件引用。返回一行 `removed_statistics_count`，值为成功事务列出的文件数。原有两份时返回 2，无并发更新时再次执行返回 0。保留分区统计和数据文件自带的上下界等基础统计，不直接删除 Puffin 对象。按需执行 `ANALYZE lake.sales.orders` 重新收集。
+
+请与 ANALYZE 和写入错开。按快照号移除时，同一快照的新统计可能被一起移除。两个并发过程如果都列出同一份文件且均提交成功，可能各报 1，不能把计数相加当作已删除的物理文件数。
+
 ## 登记与注销 Glue 基表
 
 这两个原生 Glue 过程接受 VARCHAR 参数，可全按位置或全按名称传递。先核对[停写与清理交接](lifecycle.md#交接-glue-基表)，再按实际名称、表根和最后确认的指针填写。以下两条命令分步执行。注销结果不明时暂停，不能继续登记。
