@@ -4,7 +4,9 @@
 //! companion AWS storage scenario drives role installation through Iceberg SQL.
 
 use super::connector::{ACCEPTANCE_WORKERS, require_three_backends};
-use crate::scenario::{Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures};
+use crate::scenario::{
+    Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioHeavyReason,
+};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
     aws_protocol::{AwsProtocol, Identity, RoleSessions},
@@ -39,6 +41,10 @@ impl Scenario for HiveStorageRoles {
     }
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::member(file!()).with_workers(ACCEPTANCE_WORKERS)
+        .with_heavy(ScenarioHeavyReason{
+          reason:"fixture",
+          detail:"Requires a private STS service and two object buckets with independent role sessions and a controlled worker denial.",
+        })
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
