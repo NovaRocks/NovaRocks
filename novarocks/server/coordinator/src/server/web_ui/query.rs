@@ -21,6 +21,7 @@
 // Design: ADR-0465 (docs/adr/ADR-0465-describe-client-queries-from-facts-fixed-on-the-original-statement.md)
 use super::{
     MonitorReaders,
+    scans::{self, Scan},
     stage::{self, Stages},
 };
 use axum::{
@@ -171,7 +172,13 @@ async fn detail(
         None => None,
     };
     let mut body = Vec::new();
-    encode(&QueryDetail::new(&query, &origin.base, stages), &mut body)?;
+    let scans = output
+        .as_ref()
+        .and_then(|output| scans::project(&query, output));
+    encode(
+        &QueryDetail::new(&query, &origin.base, stages, scans),
+        &mut body,
+    )?;
     Ok(json(Body::from(body)))
 }
 
@@ -590,12 +597,20 @@ struct QueryDetail<'a> {
     failure_info: Option<FailureInfo<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stages: Option<Stages<'a>>,
+    /// Not a field of Trino. The JSON view of the page shows it as it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scans: Option<Vec<Scan>>,
     pruned: bool,
     final_query_info: bool,
 }
 
 impl<'a> QueryDetail<'a> {
-    fn new(query: &'a ClientQueryDescription, base: &str, stages: Option<Stages<'a>>) -> Self {
+    fn new(
+        query: &'a ClientQueryDescription,
+        base: &str,
+        stages: Option<Stages<'a>>,
+        scans: Option<Vec<Scan>>,
+    ) -> Self {
         let row = &query.observation;
         let usage = &row.usage;
         let references = query.facts.references();
@@ -668,6 +683,7 @@ impl<'a> QueryDetail<'a> {
                 suppressed: [],
             }),
             stages,
+            scans,
             pruned: query.pruned,
             final_query_info: query.finalized,
         }

@@ -28,6 +28,7 @@ use novarocks_coordination::WorkerProcessObservationService;
 use novarocks_coordination::closing::ClosingRoster;
 use novarocks_coordination::diagnostics::collector::{Collector, CollectorParts};
 pub(crate) use novarocks_coordination::runtime::activation::Collection;
+use novarocks_coordination::split::observation::ScanObservation;
 use novarocks_coordination::{
     activation::{AttemptActivationInputs, AttemptPlanPolicy},
     header::CreationHeaderMaterialPreparation,
@@ -229,6 +230,11 @@ impl<D: AttemptTransport, T: FilterReadPort> Activation<'_, D, T> {
         let (split_profile, split_reader) = (has_splits && self.profile.is_some())
             .then(oneshot::channel)
             .unzip();
+        let scans = (has_splits && (statement.is_some() || self.profile.is_some()))
+            .then(|| Arc::new(ScanObservation::new(self.clock.clone())));
+        if let (Some(scans), Some(feedback)) = (&scans, &self.feedback) {
+            feedback.observe(scans);
+        }
         let wanted = statement.is_some() || self.profile.is_some() || rollup.is_some();
         let filter_clock = self.clock.clone();
         let collection = wanted.then(|| {
@@ -252,6 +258,7 @@ impl<D: AttemptTransport, T: FilterReadPort> Activation<'_, D, T> {
                 snapshot: self.profile,
                 rollup,
                 split: split_reader,
+                scans: scans.clone(),
             });
             Collection {
                 input,
@@ -283,6 +290,7 @@ impl<D: AttemptTransport, T: FilterReadPort> Activation<'_, D, T> {
         // Sources leave the plan only after everything that can fail.
         let split = tasks.map(|tasks| {
             let plan = self.split_plan.take().expect("nonempty assignment plan");
+            let observed = scans.clone();
             super::split_supply::prepare(
                 activation.execution(),
                 plan,
@@ -290,8 +298,13 @@ impl<D: AttemptTransport, T: FilterReadPort> Activation<'_, D, T> {
                 self.split_affinity,
                 self.data,
                 split_profile,
+                observed,
             )
         });
+        // The supply filled in the scans, so their size is known now.
+        if let (Some(statement), Some(scans)) = (&statement, scans) {
+            statement.register_scan_observation(activation.execution(), scans);
+        }
         slot.prepare(ActivatedMaterial {
             core,
             clients,

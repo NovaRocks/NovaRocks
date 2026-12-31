@@ -28,6 +28,10 @@ use crate::{
     },
     rpc::data_runtime::CoordinatorDataRuntime,
 };
+use novarocks_coordination::split::{
+    ScanNodeKey,
+    observation::{FilterUse, ScanWait, SourceProgress, SupplyProgress, WaitState},
+};
 use novarocks_query::preparation::scan_source::OwnedSource;
 use std::time::Duration;
 
@@ -69,6 +73,14 @@ fn ordered_with(
     Bench::new(layout, data, plan)
 }
 
+fn scans(bench: &Bench) -> (ScanNodeKey, ScanNodeKey) {
+    let observed = bench.observation.snapshot();
+    let [probe, build] = &observed[..] else {
+        panic!("two scans");
+    };
+    (probe.scan, build.scan)
+}
+
 fn one_batch(splits: &Splits) -> ScriptedSource {
     ScriptedSource::new([Turn::Last(vec![splits.split(STANDARD, 1)])])
 }
@@ -83,6 +95,7 @@ async fn a_probe_waits_for_the_last_placement_and_not_for_its_receipt() {
     ])]);
     let (probe_log, build_log) = (probe.log(), build.log());
     let mut bench = ordered(&splits, probe, build);
+    let (probe_scan, build_scan) = scans(&bench);
     bench.install_all();
     let build_task = bench.stages[BUILD.0][0];
     // The source ended, but its second split found no room.
@@ -97,6 +110,17 @@ async fn a_probe_waits_for_the_last_placement_and_not_for_its_receipt() {
         bench.step();
     }
     assert_eq!(probe_log.counts(), (0, 0, 0));
+    let held = bench.observed(probe_scan);
+    assert_eq!(*held.builds, [build_scan]);
+    assert_eq!(held.build_wait.state, WaitState::Waiting);
+    assert_eq!(held.supply.source, SourceProgress::Idle);
+    let mut ending = SupplyProgress {
+        source: SourceProgress::Closed,
+        unplaced: true,
+        enumerated: true,
+        unsealed_tasks: 1,
+    };
+    assert_eq!(bench.observed(build_scan).supply, ending);
 
     // The second split is placed and sent, and nobody confirms it.
     bench.silent.insert(build_task);
@@ -106,6 +130,12 @@ async fn a_probe_waits_for_the_last_placement_and_not_for_its_receipt() {
     });
     bench.until(|_| probe_log.counts() == (1, 1, 1)).await;
     assert!(bench.outstanding.iter().any(|sent| sent.task == build_task));
+    let released = bench.observed(probe_scan);
+    assert!(released.builds.is_empty());
+    assert_eq!(released.build_wait.state, WaitState::Finished);
+    // Placed, but its end is not confirmed.
+    ending.unplaced = false;
+    assert_eq!(bench.observed(build_scan).supply, ending);
 
     bench.silent.clear();
     bench.until_closed().await;
@@ -156,23 +186,27 @@ async fn a_filter_deadline_that_passes_meanwhile_wakes_nobody_and_adds_no_wait()
     let mut probe = one_batch(&splits);
     probe.targets = filter_targets(wait);
     let probe_log = probe.log();
-    let probe = filtered_source(
-        scan,
-        Box::new(probe),
-        splits.encoder(),
-        awaited_feedback(layout.execution(), scan, publisher),
-    );
+    let feedback = awaited_feedback(layout.execution(), scan, publisher);
+    let probe = filtered_source(scan, Box::new(probe), splits.encoder(), feedback.clone());
     let build = ScriptedSource::new([Turn::Hold(gate.clone()), Turn::Last(Vec::new())]);
     let mut bench = ordered_with(layout, &splits, probe, build);
+    feedback.observe(&bench.observation);
     bench.install_all();
     bench.until(|_| gate.entered()).await;
     assert_eq!(bench.splits.next_deadline(), None);
+    assert_eq!(bench.observed(scan).filters[0].usage, FilterUse::Awaited);
     bench.script.now = bench.script.now.saturating_add(wait);
     for _ in 0..3 {
         bench.step();
     }
     assert_eq!(bench.splits.next_deadline(), None);
     assert_eq!(probe_log.counts(), (0, 0, 0));
+    let expired = ScanWait {
+        state: WaitState::TimedOut,
+        duration: Some(wait),
+    };
+    assert_eq!(bench.observed(scan).filter_wait, expired);
+    assert_eq!(bench.observed(scan).build_wait.state, WaitState::Waiting);
 
     gate.release();
     bench.until_closed().await;

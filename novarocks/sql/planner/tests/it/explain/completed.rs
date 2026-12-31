@@ -722,6 +722,77 @@ fn scan_bytes_are_scoped_to_verbose_analyze_scan_nodes() {
     assert!(missing.contains("bytesReadFromCache=unavailable, bytesReadExternally=unavailable"));
 }
 
+#[test]
+fn a_scan_shows_what_held_its_splits_back_even_without_worker_statistics() {
+    use novarocks_sql::compiler::{
+        SqlCompletedExplainProfile, SqlExplainFilterApplication, SqlExplainNodeKey,
+        SqlExplainScanFilter, SqlExplainScanSupply, SqlExplainScanWait, render_completed_plan,
+    };
+    use std::time::Duration;
+
+    let compiled = compile_table_source("SELECT x FROM t LIMIT 5");
+    let plan = compiled.plan();
+    let missing = SqlExplainUnavailableReason::RuntimeDidNotReport;
+    let mut operators = Vec::new();
+    let mut fragments = Vec::new();
+    let mut scans = Vec::new();
+    let wait = |state, millis| SqlExplainScanWait {
+        state,
+        duration: Some(Duration::from_millis(millis)),
+    };
+    let filter = |id, applied| SqlExplainScanFilter {
+        id,
+        usage: "awaited",
+        wait: wait("timed out", 1_000),
+        at_first_wait: "pending",
+        latest: "exact",
+        applied,
+    };
+    for (id, fragment) in plan.fragments() {
+        fragments.push((*id, SqlExplainObservation::Unavailable(missing)));
+        for (node, physical) in fragment.nodes() {
+            let key = SqlExplainNodeKey::new(*id, *node);
+            operators.push((key, SqlExplainObservation::Unavailable(missing)));
+            if matches!(physical.kind, NodeKind::Scan { .. }) {
+                let applied = SqlExplainFilterApplication {
+                    tasks: 4,
+                    applied_tasks: 3,
+                    input_rows: 100,
+                    output_rows: 10,
+                };
+                let supply = SqlExplainScanSupply {
+                    build_wait: wait("finished", 600),
+                    filter_wait: wait("timed out", 1_000),
+                    filters: vec![filter(3, Some(applied)), filter(4, None)],
+                };
+                scans.push((key, supply));
+            }
+        }
+    }
+    let profile = SqlCompletedExplainProfile::try_new(plan.version(), operators, fragments)
+        .expect("exact profile")
+        .with_scan_supply(scans);
+    for verbose in [false, true] {
+        let text = render_completed_plan(
+            plan,
+            &[],
+            ExplainLevel::Analyze { verbose },
+            Some(&profile),
+            ExplainRenderBudget::default(),
+            &SqlCompileControl::unbounded(),
+        )
+        .unwrap()
+        .join("\n");
+        for expected in [
+            "splitWait={builds=600.000ms (finished), dynamicFilters=1000.000ms (timed out)}",
+            "dynamicFilter 3: awaited, wait=1000.000ms (timed out), atFirstWait=pending, final=exact, appliedTasks=3/4, rows=100->10",
+            "dynamicFilter 4: awaited, wait=1000.000ms (timed out), atFirstWait=pending, final=exact, applied=unavailable",
+        ] {
+            assert_eq!(text.matches(expected).count(), 1, "{text}");
+        }
+    }
+}
+
 /// Every node's kind and frozen `Estimates` text, inputs before the nodes that
 /// read them. The table `t` reports no row count, a sequence always has one.
 fn node_estimates(sql: &str) -> Vec<(&'static str, String)> {

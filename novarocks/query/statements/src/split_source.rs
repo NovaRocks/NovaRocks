@@ -166,6 +166,9 @@ impl supply::SourceJobs for ConnectorBlockingIoSupervisor {
     fn first_wait(source: &OwnedSource) -> Duration {
         source.first_wait()
     }
+    fn filter_targets(source: &OwnedSource) -> &std::collections::BTreeSet<u32> {
+        source.filter_targets()
+    }
     fn filters(source: &OwnedSource) -> supply::InitialSplitFeedbackWait {
         source.filters()
     }

@@ -25,10 +25,11 @@ use novarocks_coordination::diagnostics::profile::{
 };
 use novarocks_coordination::split::{
     SplitAffinityPolicy, SplitAssignmentScheduler, SplitDestination,
+    observation::ScanObservation,
     supply::{self, BoundSource, ProfileCallback},
 };
 use novarocks_execution_types::QueryExecutionId;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::oneshot;
 pub type SplitSupply = supply::SplitSupply<ConnectorBlockingIoSupervisor>;
 pub fn prepare(
@@ -38,6 +39,7 @@ pub fn prepare(
     policy: SplitAffinityPolicy,
     runtime: &impl super::activation::AttemptTransport,
     published: Option<oneshot::Sender<ProfileSplitDiagnostic>>,
+    observation: Option<Arc<ScanObservation>>,
 ) -> SplitSupply {
     let (opened, deferred) = plan.take_sources();
     let targets = plan.take_targets();
@@ -85,7 +87,7 @@ pub fn prepare(
             let _ = reader.send(observation);
         })
     });
-    SplitSupply::new(
+    let supply = SplitSupply::new(
         execution,
         scheduler,
         by_task,
@@ -93,5 +95,9 @@ pub fn prepare(
         predecessors,
         runtime.source_jobs(),
         published,
-    )
+    );
+    match observation {
+        Some(observation) => supply.with_observation(observation),
+        None => supply,
+    }
 }

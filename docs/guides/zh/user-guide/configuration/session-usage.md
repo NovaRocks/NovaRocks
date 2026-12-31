@@ -126,6 +126,23 @@ RESET SESSION hide_inaccessible_columns;
 
 `SET SESSION distributed_sort = false` · `RESET SESSION distributed_sort`
 
+### `execution_policy`
+
+<!-- doc:session 系统 -->
+
+`varchar`，取值区分大小写。公开基准为 `phased`，来源为部署 `query.execution-policy`。决定一条查询的各个扫描什么时候开始分派数据。
+
+| 取值 | 行为 |
+| --- | --- |
+| `phased` | 连接的构建侧扫描分派完全部数据后，才开始分派探测侧。构建侧的数据较少占住探测侧的队列和内存 |
+| `all-at-once` | 所有扫描同时开始分派 |
+
+两种取值的结果相同，动态过滤的等待也照常进行。其他文本可以设置，下一条需要执行的查询才报 `No execution policy <取值>`。
+
+从 [EXPLAIN ANALYZE](../sql-statements/explain-analyze.md#扫描等了什么) 的 `builds` 可以看到探测侧因此等了多久。等得久而构建侧很大时，用同一查询对照 `all-at-once`。
+
+`SET SESSION execution_policy = 'all-at-once'` · `RESET SESSION execution_policy`
+
 ### `query_max_planning_time`
 
 <!-- doc:session 系统 -->

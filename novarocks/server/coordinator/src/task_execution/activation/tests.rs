@@ -97,6 +97,7 @@ async fn release_awaits_dormant_split_before_dropping_captures_and_waits_for_nod
         Default::default(),
         &data,
         None,
+        None,
     );
     let credentials = QueryCredentialLeases::empty().into_storage();
     let observed = Arc::downgrade(&credentials);

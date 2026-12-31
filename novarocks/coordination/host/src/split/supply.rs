@@ -20,6 +20,7 @@
 //! and bring it back, so no lock or lending mark is needed.
 // Design: ADR-0399 (docs/adr/ADR-0399-let-the-execution-writer-own-split-assignment.md)
 
+use super::observation::{ScanObservation, SourceProgress, SupplyProgress, SupplyReporter};
 use super::{
     AssignmentTarget, MeasuredSplit, ScanNodeKey, SplitAssignmentScheduler,
     SplitAssignmentSchedulerError, SplitAssignmentStop, SplitUpdateSource,
@@ -139,6 +140,8 @@ pub trait SourceJobs: Send + Sized + 'static {
     fn retire_deferred(source: Self::Deferred) -> Self::Retired;
     /// Zero when the first batch has nothing to wait for.
     fn first_wait(source: &Self::Opened) -> Duration;
+    /// The runtime filter bindings whose column this source prunes by.
+    fn filter_targets(source: &Self::Opened) -> &BTreeSet<u32>;
     /// Runs on the writer, so it must not block or decode a filter.
     fn filters(source: &Self::Opened) -> InitialSplitFeedbackWait;
     #[cfg(novarocks_dev_controls)]
@@ -241,6 +244,8 @@ pub struct SplitSupply<P: SourceJobs> {
     /// Where an EXPLAIN ANALYZE waits for the counters. Dropping it says that
     /// none will come.
     published: Option<ProfileCallback>,
+    /// Where the statement's details and an EXPLAIN ANALYZE read the waits.
+    reporter: Option<SupplyReporter>,
 }
 
 impl<P: SourceJobs> SplitSupply<P> {
@@ -286,7 +291,22 @@ impl<P: SourceJobs> SplitSupply<P> {
             profile: SplitSourceProfile::default(),
             profile_lost: false,
             published,
+            reporter: None,
         }
+    }
+
+    pub fn with_observation(mut self, observation: Arc<ScanObservation>) -> Self {
+        let scans = self.sources.keys().copied();
+        let reporter = SupplyReporter::new(observation, scans, &self.held);
+        for (scan, state) in &self.sources {
+            match state {
+                SourceState::Idle(source) => report_open::<P>(&reporter, *scan, source),
+                SourceState::Deferred(_) => reporter.required_scope(*scan, None),
+                _ => {}
+            }
+        }
+        self.reporter = Some(reporter);
+        self
     }
 
     const fn is_running(&self) -> bool {
@@ -298,6 +318,9 @@ impl<P: SourceJobs> SplitSupply<P> {
         match (self.phase, allowed) {
             (Phase::Dormant, true) => {
                 self.phase = Phase::Running { since: now };
+                if let Some(reporter) = &self.reporter {
+                    reporter.started(now);
+                }
                 self.changed = true;
             }
             (Phase::Running { .. }, false) => self.stop(),
@@ -312,6 +335,9 @@ impl<P: SourceJobs> SplitSupply<P> {
             return;
         }
         self.phase = Phase::Stopped;
+        if let Some(reporter) = &self.reporter {
+            reporter.stopped();
+        }
         self.stop.stop();
         self.scheduler.stop();
         for (scan, state) in &mut self.sources {
@@ -358,6 +384,9 @@ impl<P: SourceJobs> SplitSupply<P> {
                 Some(Ok(presence)) => presence,
             };
             self.unreported.remove(&scan);
+            if let Some(reporter) = &self.reporter {
+                reporter.required_scope(scan, Some(presence));
+            }
             if presence == ScopePresence::Empty {
                 let state = self.sources.get_mut(&scan).expect("a deferred scan");
                 retire(
@@ -458,6 +487,9 @@ impl<P: SourceJobs> SplitSupply<P> {
                 return Ok(());
             }
             SplitJobResult::Opened(source) => {
+                if let Some(reporter) = &self.reporter {
+                    report_open::<P>(reporter, scan, &source);
+                }
                 keep(source, false);
                 return Ok(());
             }
@@ -609,18 +641,49 @@ impl<P: SourceJobs> SplitSupply<P> {
 
     /// Looks at all predecessors before any source moves, so the order of the
     /// scans never costs a successor a turn.
-    fn release_successors(&mut self) {
-        let scheduler = &self.scheduler;
-        self.held.retain(|_, builds| {
+    fn release_successors(&mut self, now: MonotonicInstant) {
+        let (scheduler, reporter) = (&self.scheduler, &self.reporter);
+        self.held.retain(|scan, builds| {
+            let before = builds.len();
             builds.retain(|build| scheduler.is_placing(*build));
+            if let Some(reporter) = reporter
+                && builds.len() != before
+            {
+                reporter.builds(*scan, builds, now);
+            }
             !builds.is_empty()
         });
+    }
+
+    /// Runs at the end of a turn, when every source has settled in a state.
+    fn report_progress(&mut self, now: MonotonicInstant) {
+        let Some(reporter) = &mut self.reporter else {
+            return;
+        };
+        for (scan, state) in &self.sources {
+            let source = match state {
+                SourceState::Deferred(_) => SourceProgress::Unopened,
+                SourceState::Opening { .. } => SourceProgress::Opening,
+                SourceState::Idle(_) => SourceProgress::Idle,
+                SourceState::Parked { .. } => SourceProgress::NotReady,
+                SourceState::Running { .. } => SourceProgress::Fetching,
+                SourceState::Done => SourceProgress::Closed,
+            };
+            let delivery = self.scheduler.delivery(*scan);
+            let progress = SupplyProgress {
+                source,
+                unplaced: delivery.unplaced,
+                enumerated: delivery.enumerated,
+                unsealed_tasks: delivery.unsealed_tasks,
+            };
+            reporter.progress(*scan, progress, now);
+        }
     }
 
     /// Starts at most one job for every source that can move.
     pub fn start_jobs(&mut self, now: MonotonicInstant, launcher: &mut impl SourceLaunch<P>) {
         if self.is_running() {
-            self.release_successors();
+            self.release_successors(now);
             for scan in self.sources.keys().copied().collect::<Vec<_>>() {
                 self.start_source(scan, now, launcher);
             }
@@ -630,6 +693,7 @@ impl<P: SourceJobs> SplitSupply<P> {
             let id = self.issue_job();
             launcher.launch(id, scan, SplitJob::Close(reason), work);
         }
+        self.report_progress(now);
     }
 
     fn start_source(
@@ -720,6 +784,14 @@ impl<P: SourceJobs> SplitSupply<P> {
             let _ = self.finish(SplitJobId(0), job, result);
         }
     }
+}
+
+fn report_open<P: SourceJobs>(reporter: &SupplyReporter, scan: ScanNodeKey, source: &P::Opened) {
+    reporter.opened(
+        scan,
+        P::first_wait(source),
+        P::filter_targets(source).clone(),
+    );
 }
 
 /// Moves an unused source to the ones being closed. A job's source comes back

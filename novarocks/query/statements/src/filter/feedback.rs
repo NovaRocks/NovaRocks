@@ -75,6 +75,8 @@ use required_scope::{RequiredScopeFeedback, decode_presence};
 struct FeedbackState {
     closed: bool,
     channels: BTreeMap<u32, ChannelState>,
+    /// Keeps the outcomes for diagnostics without the keys behind them.
+    observation: Option<Arc<ScanObservation>>,
     pending_scope_observers: BTreeMap<(u32, ScanNodeKey), Arc<RequiredScopeFeedback>>,
 }
 
@@ -147,6 +149,7 @@ pub enum RuntimeFilterFeedbackAdmission {
     IgnoredForeignQuery,
 }
 
+use novarocks_coordination::split::observation::{FilterChannel, FilterOutcome, ScanObservation};
 use novarocks_coordination::split::supply::InitialSplitFeedbackWait;
 impl RuntimeFilterFeedbackState {
     pub fn empty(execution_id: QueryExecutionId) -> Self {
@@ -244,6 +247,29 @@ impl RuntimeFilterFeedbackState {
         }
         state.channels = channels;
         Ok(())
+    }
+
+    /// Shows the installed filters and their outcomes to diagnostics.
+    pub fn observe(&self, observation: &Arc<ScanObservation>) {
+        let mut state = self.state.lock().expect("runtime filter feedback state");
+        observation.declare_filters(
+            state
+                .channels
+                .iter()
+                .filter(|(_, channel)| channel.required_scope_scans.is_empty())
+                .map(|(id, channel)| FilterChannel {
+                    channel: *id,
+                    waitable: channel.wait_eligible,
+                    scans: channel.scan_bindings.iter().copied().collect(),
+                }),
+        );
+        for (id, channel) in &state.channels {
+            if let Some(terminal) = &channel.terminal {
+                let outcome = observed_outcome(&terminal.outcome, channel.projection.as_deref());
+                observation.filter_ended(*id, terminal.accepted_at, outcome);
+            }
+        }
+        state.observation = Some(Arc::clone(observation));
     }
 
     pub fn close(&self) {
@@ -382,20 +408,15 @@ impl RuntimeFilterFeedbackState {
         if !channel.required_scope_scans.is_empty() {
             return "presence";
         }
-        match &channel.projection {
-            None if channel.outcome() == Some(&TaskFeedbackOutcome::Unavailable) => "unavailable",
-            None => "unconstrained",
-            Some(domain) if domain.values().is_none() => "empty",
-            Some(domain)
-                if domain
-                    .values()
-                    .ranges()
-                    .iter()
-                    .all(|range| range.single_value().is_some()) =>
-            {
-                "discrete"
-            }
-            Some(_) => "range",
+        let Some(outcome) = channel.outcome() else {
+            return "unconstrained";
+        };
+        match observed_outcome(outcome, channel.projection.as_deref()) {
+            FilterOutcome::Unavailable => "unavailable",
+            FilterOutcome::Unconstrained => "unconstrained",
+            FilterOutcome::Empty => "empty",
+            FilterOutcome::Exact => "discrete",
+            FilterOutcome::Range => "range",
         }
     }
 
@@ -513,6 +534,7 @@ impl RuntimeFilterFeedbackState {
             }
             _ => None,
         };
+        let observed = observed_outcome(outcome, projection.as_ref());
         let mut state = self.state.lock().expect("runtime filter feedback state");
         if state.closed {
             return Ok(RuntimeFilterFeedbackAdmission::Applied);
@@ -528,11 +550,15 @@ impl RuntimeFilterFeedbackState {
                 Err("runtime filter feedback conflicts with the terminal outcome".into())
             };
         }
+        let accepted_at = now();
         channel.projection = projection.map(Arc::new);
         channel.terminal = Some(Terminal {
             outcome: outcome.clone(),
-            accepted_at: now(),
+            accepted_at,
         });
+        if let Some(observation) = &state.observation {
+            observation.filter_ended(feedback.channel_id(), accepted_at, observed);
+        }
         Ok(RuntimeFilterFeedbackAdmission::Applied)
     }
 }
@@ -646,6 +672,23 @@ fn channel_states(
         );
     }
     Ok(channels)
+}
+
+/// What a filter came to for the column it reaches.
+fn observed_outcome(outcome: &TaskFeedbackOutcome, projection: Option<&Domain>) -> FilterOutcome {
+    match projection {
+        None if *outcome == TaskFeedbackOutcome::Unavailable => FilterOutcome::Unavailable,
+        None => FilterOutcome::Unconstrained,
+        Some(domain) if domain.values().is_none() => FilterOutcome::Empty,
+        Some(domain) => {
+            let ranges = domain.values().ranges();
+            if ranges.iter().all(|range| range.single_value().is_some()) {
+                FilterOutcome::Exact
+            } else {
+                FilterOutcome::Range
+            }
+        }
+    }
 }
 
 impl ChannelState {

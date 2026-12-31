@@ -302,6 +302,14 @@ impl ScanAssignment {
     }
 }
 
+/// How far the splits of one scan got.
+#[derive(Default)]
+pub(super) struct ScanDelivery {
+    pub(super) unplaced: bool,
+    pub(super) enumerated: bool,
+    pub(super) unsealed_tasks: u32,
+}
+
 struct InFlight {
     scan: ScanNodeKey,
     sealed: bool,
@@ -536,6 +544,20 @@ impl SplitAssignmentScheduler {
                 .scans
                 .get(&scan)
                 .is_some_and(|assignment| !assignment.is_exhausted())
+    }
+
+    pub(super) fn delivery(&self, scan: ScanNodeKey) -> ScanDelivery {
+        let Some(assignment) = self.scans.get(&scan) else {
+            return ScanDelivery::default();
+        };
+        let unsealed = self
+            .target_scans(scan)
+            .filter(|target| !target.is_settled());
+        ScanDelivery {
+            unplaced: !assignment.suffix.is_empty(),
+            enumerated: assignment.source_ended,
+            unsealed_tasks: u32::try_from(unsealed.count()).unwrap_or(u32::MAX),
+        }
     }
 
     pub fn start_empty_scope_delivery(

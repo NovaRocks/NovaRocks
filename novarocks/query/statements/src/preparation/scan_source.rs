@@ -141,6 +141,10 @@ impl OwnedSource {
         self.first_wait
     }
 
+    pub const fn filter_targets(&self) -> &BTreeSet<u32> {
+        &self.targets
+    }
+
     pub fn filters(&self) -> InitialSplitFeedbackWait {
         self.feedback
             .initial_split_feedback_wait(self.scan, &self.targets)

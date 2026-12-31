@@ -196,8 +196,21 @@ pub(in crate::scenarios) struct SqlIntentOwner {
     frozen: Mutex<Option<Frozen>>,
     observe_split_windows: bool,
 }
+/// The test creates this file before the statement and removes it to let the
+/// held split source go on.
+pub(super) const SPLIT_OPEN_TRIGGER: &str = "iceberg-manifest-split-open.trigger";
+
+#[derive(Clone, Copy)]
+pub(in crate::scenarios) enum SplitHold {
+    /// Before the source opens. The execution has not started.
+    Open,
+    /// Before its first batch. The rest of the execution runs.
+    FirstBatch,
+}
+
 #[derive(Clone)]
 pub(in crate::scenarios) struct ManifestSplitOpenTarget {
+    pub hold: SplitHold,
     pub catalog: String,
     pub namespace: String,
     pub table: String,
@@ -758,7 +771,10 @@ impl SqlIntentOwner {
                     launches.get_mut(&RoleSlot::Coordinator).unwrap(),
                     "iceberg-manifest-pruning",
                     json!({
-                        "action": "hold-split-open",
+                        "action": match target.hold {
+                            SplitHold::Open => "hold-split-open",
+                            SplitHold::FirstBatch => "hold-first-split-batch",
+                        },
                         "token": token,
                         "catalog": target.catalog,
                         "namespace": target.namespace,

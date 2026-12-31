@@ -2212,6 +2212,7 @@ Runtime filter generation, delivery, and safe application
 - `sql-case:runtime-filter/runtime_filter_three_table_chain`
 - `sql-case:runtime-filter/runtime_filter_topn_planner_generated`
 - `sql-case:runtime-filter/runtime_filter_typed_keys`
+- `sql-case:runtime-filter/scan_waits`
 
 **System primary**
 
@@ -2323,6 +2324,7 @@ Data-split placement and scan producer execution across pipelines
 
 **System primary**
 
+- `system-scenario:scan/build-before-probe` · [definition](../system-test-runner/src/scenarios/scan_order.rs)
 - `system-scenario:scan/iceberg-cache-affinity` · [definition](../system-test-runner/src/scenarios/iceberg_large_read.rs)
 - `system-scenario:scan/iceberg-cache-catalog-eligibility` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:scan/iceberg-cache-preference-off` · [definition](../system-test-runner/src/scenarios/connector.rs)
@@ -2438,6 +2440,7 @@ SQL session configuration and property semantics
 **SQL primary**
 
 - `sql-case:iceberg/partition_filter_required`
+- `sql-case:session/execution_policy`
 - `sql-case:session/iceberg_read_block_session_properties`
 - `sql-case:session/join_distribution_session_properties`
 - `sql-case:session/join_reordering_session_properties`

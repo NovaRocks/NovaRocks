@@ -67,6 +67,8 @@ enum End {
     /// A filter of the scan arrives while the connector is still opening.
     FilterDuringOpen,
     Empty,
+    /// The ordinary scan waits until the deferred ones are placed.
+    EmptyAhead,
     Unavailable,
     /// The opening ends without proof that its worker exited.
     ExitUnproven,
@@ -84,6 +86,10 @@ impl End {
         )
     }
 
+    const fn is_empty(self) -> bool {
+        matches!(self, Self::Empty | Self::EmptyAhead)
+    }
+
     /// The scans are read to their end.
     const fn reads(self) -> bool {
         matches!(self, Self::Present | Self::FilterDuringOpen)
@@ -94,7 +100,7 @@ fn report(execution: QueryExecutionId, end: End) -> TaskRuntimeFilterFeedback {
     use novarocks_proto::filter::{RuntimeFilterEnvelope, RuntimeFilterEnvelopeKind};
 
     let encoded = RuntimeFilterFeedbackDomain::Exact(ValueDomainDelta::new(
-        MembershipValues::boolean((end != End::Empty).then_some(true)),
+        MembershipValues::boolean((!end.is_empty()).then_some(true)),
         false,
     ))
     .encode(DOMAIN_BYTES)
@@ -139,6 +145,11 @@ async fn scope_cancellation_before_presence_retires_the_unopened_original_owner(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_empty_report_skips_both_scans_and_seals_every_target() {
     verify_opening(End::Empty, &[7, 13]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scan_behind_two_deferred_scans_starts_once_they_turn_out_empty() {
+    verify_opening(End::EmptyAhead, &[7, 13]).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -279,9 +290,13 @@ async fn verify_opening(end: End, nodes: &[i32]) {
         Box::new(ordinary),
         splits.encoder(),
     );
-    let plan = layout
+    let mut plan = layout
         .plan(vec![ordinary], &data_runtime)
         .with_deferred_sources(deferred);
+    if end == End::EmptyAhead {
+        let ahead = probes.keys().copied().collect();
+        plan = plan.with_predecessors([(layout.scan(0, ORDINARY), ahead)].into());
+    }
     let mut bench = Bench::new(layout, data_runtime, plan);
     let first = ScanNodeKey::new(1, nodes[0]);
     let second = nodes.get(1).map(|node| ScanNodeKey::new(1, *node));
@@ -306,6 +321,11 @@ async fn verify_opening(end: End, nodes: &[i32]) {
         |bench: &Bench| ordinary_log.counts() == (1, 1, 1) && bench.sent.len() == RECIPIENTS;
     if end == End::Present {
         bench.until(|_| read.entered()).await;
+    } else if end == End::EmptyAhead {
+        for _ in 0..3 {
+            bench.step();
+        }
+        assert_eq!(ordinary_log.counts(), (0, 0, 0));
     } else {
         bench.until(ordinary_is_sealed).await;
     }
@@ -420,7 +440,7 @@ async fn verify_opening(end: End, nodes: &[i32]) {
     );
     // The ordinary scan's seals, and one more for every scan that was decided.
     let sealed = match end {
-        End::Empty | End::Present | End::FilterDuringOpen => 1 + nodes.len(),
+        End::Empty | End::EmptyAhead | End::Present | End::FilterDuringOpen => 1 + nodes.len(),
         _ => 1,
     };
     assert_eq!(bench.sent.len(), sealed * RECIPIENTS);

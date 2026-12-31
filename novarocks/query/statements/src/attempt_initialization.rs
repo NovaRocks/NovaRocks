@@ -740,6 +740,18 @@ impl ProductionSourceOpening {
             }
         };
         let AttemptSourceRecipe { identity, recipe } = self.recipe.take().unwrap();
+        #[cfg(novarocks_dev_controls)]
+        let raw = match recipe.split_open {
+            Some(grant) if !grant.holds_open() => grant.hold_first_batch(
+                raw,
+                recipe.runtime.clone(),
+                recipe.connector_context.clone(),
+                identity.execution_id,
+                identity.fragment_id,
+                identity.plan_node_id,
+            ),
+            _ => raw,
+        };
         let opened = recipe.source.finish_open(
             raw,
             self.capabilities.take().unwrap(),
@@ -815,8 +827,14 @@ impl SerialAttemptInitialization for ProductionInitializationState {
         _: &ConnectorBlockingIoSupervisor,
     ) -> Self::Opening {
         #[cfg(novarocks_dev_controls)]
-        let split_open = recipe.recipe.split_open.as_ref().map(|grant| {
-            Box::pin(Arc::clone(grant).before_open(
+        let split_open = recipe
+            .recipe
+            .split_open
+            .as_ref()
+            .filter(|grant| grant.holds_open());
+        #[cfg(novarocks_dev_controls)]
+        let split_open = split_open.map(|grant| {
+            Box::pin(Arc::clone(grant).wait(
                 recipe.recipe.connector_context.clone(),
                 recipe.identity.execution_id,
                 recipe.identity.fragment_id,
