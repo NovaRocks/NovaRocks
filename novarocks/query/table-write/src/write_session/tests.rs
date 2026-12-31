@@ -50,7 +50,7 @@ use novarocks_connector_api::connector::{
     },
 };
 #[cfg(test)]
-use novarocks_connector_types::{StorageAccessDomainId, StorageCredentialScopePrefix};
+use novarocks_connector_types::{StorageAccessDomainId, StorageCredentialScope};
 
 // ---- a minimal connector whose only job is to be recoverable -----------
 
@@ -1442,11 +1442,15 @@ fn probe_vended_storage(context: &ConnectorRequestContext) -> Result<String, Str
     let resolver = context
         .storage_resolver()
         .ok_or_else(|| "terminal request has no storage resolver".to_string())?;
-    let request = StorageAccessRequest::try_new(catalog_handle(), TABLE_LOCATION)
-        .map_err(|error| error.to_string())?;
+    let request = StorageAccessRequest::try_new(
+        catalog_handle(),
+        novarocks_connector_api::connector::CredentialSetId::from_bytes([6; 16]),
+        TABLE_LOCATION,
+    )
+    .map_err(|error| error.to_string())?;
     resolver
         .resolve_vended_s3(&request)
-        .map(|access| access.matched_prefix().as_str().to_string())
+        .map(|access| access.matched_prefix().prefix().unwrap().to_string())
         .map_err(|error| error.to_string())
 }
 
@@ -1510,9 +1514,8 @@ impl ConnectorStorageResolver for TerminalCredentialCapability {
                 "vended storage access is unavailable for this query attempt",
             ));
         }
-        let prefix =
-            StorageCredentialScopePrefix::try_from_normalized(TABLE_PREFIX).expect("prefix");
-        if !request.location().starts_with(prefix.as_str()) {
+        let prefix = StorageCredentialScope::try_from_prefix(TABLE_PREFIX).expect("prefix");
+        if !request.location().starts_with(prefix.prefix().unwrap()) {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "vended storage access is out of the leased scope",
@@ -1522,12 +1525,18 @@ impl ConnectorStorageResolver for TerminalCredentialCapability {
             StorageAccessDomainId::from_bytes([9; 32]),
             CredentialLeaseId::try_from_bytes([5; 16]).expect("lease id"),
             1,
+            novarocks_connector_api::connector::CredentialSetBinding {
+                set_id: novarocks_connector_api::connector::CredentialSetId::from_bytes([6; 16]),
+                ordinal: 0,
+                refresh_enabled: true,
+                source: novarocks_connector_api::connector::CredentialSource::RoleLocal,
+            },
             prefix,
             None,
             Some(novarocks_connector_types::testkit::vended_s3_seed_grant_id()),
             Some(
                 novarocks_connector_api::connector::VendedS3SeedMaterial::new(
-                    u64::MAX,
+                    None,
                     novarocks_secret::SecretValue::new("access"),
                     novarocks_secret::SecretValue::new("secret"),
                     novarocks_secret::SecretValue::new("token"),

@@ -30,10 +30,10 @@ use std::fmt;
 use std::sync::RwLock;
 
 use novarocks_connector_api::connector::{
-    ConnectorStorageResolver, CredentialLeaseDescriptor, CredentialLeaseId,
+    ConnectorRequestScope, ConnectorStorageResolver, CredentialLeaseDescriptor, CredentialLeaseId,
     CredentialLeaseProvider, ResolvedVendedS3Access, StorageAccessRequest,
 };
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, StorageCredentialScopePrefix};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, select_s3_scope};
 use novarocks_execution_types::task_execution::status::TaskFailureCategory;
 
 use crate::HostRejection;
@@ -48,6 +48,7 @@ pub struct NodeExecutionCredentialSlot {
 struct CredentialSlotState {
     closed: bool,
     leases: BTreeMap<CredentialLeaseId, CredentialLeaseDescriptor>,
+    acquisitions: BTreeMap<CredentialLeaseId, ConnectorRequestScope>,
 }
 
 impl fmt::Debug for NodeExecutionCredentialSlot {
@@ -95,9 +96,27 @@ impl NodeExecutionCredentialSlot {
                 ClosedCredentialSlot,
             ));
         }
+        // Keep the original one-shot acquisition across a replay, but
+        // retire it with its scope when a rotation replaces the grant.
+        let acquisitions = installed
+            .iter()
+            .filter(|(_, lease)| !lease.refresh_enabled())
+            .map(|(id, lease)| {
+                let scope = state
+                    .leases
+                    .get(id)
+                    .filter(|old| *old == lease)
+                    .and_then(|_| state.acquisitions.get(id))
+                    .cloned()
+                    .unwrap_or_default();
+                (*id, scope)
+            })
+            .collect();
+        let retired = std::mem::replace(&mut state.acquisitions, acquisitions);
         let previous = std::mem::replace(&mut state.leases, installed);
         drop(state);
         drop(previous);
+        drop(retired);
         Ok(())
     }
 
@@ -108,9 +127,11 @@ impl NodeExecutionCredentialSlot {
             .state
             .write()
             .unwrap_or_else(|error| error.into_inner());
+        let retired = std::mem::take(&mut state.acquisitions);
         let previous = std::mem::take(&mut state.leases);
         drop(state);
         drop(previous);
+        drop(retired);
     }
 
     /// Permanently closes this instance and withdraws all announcements.
@@ -121,9 +142,11 @@ impl NodeExecutionCredentialSlot {
             .write()
             .unwrap_or_else(|error| error.into_inner());
         state.closed = true;
+        let retired = std::mem::take(&mut state.acquisitions);
         let previous = std::mem::take(&mut state.leases);
         drop(state);
         drop(previous);
+        drop(retired);
     }
 
     /// Resolves one process-local vended S3 target by exact catalog owner and
@@ -141,34 +164,48 @@ impl NodeExecutionCredentialSlot {
         if state.closed {
             return Err(vended_storage_access_denied());
         }
-        let mut selected: Option<(&CredentialLeaseDescriptor, &StorageCredentialScopePrefix)> =
-            None;
-        for lease in state.leases.values() {
-            if lease.provider() != CredentialLeaseProvider::S3 || lease.owner() != request.owner() {
-                continue;
-            }
-            for prefix in lease.prefixes() {
-                if !request.location().starts_with(prefix.as_str()) {
-                    continue;
-                }
-                if selected
-                    .is_none_or(|(_, current)| prefix.as_str().len() > current.as_str().len())
-                {
-                    selected = Some((lease, prefix));
-                }
-            }
+        let (lease, matched_prefix) = select_s3_scope(
+            request.location(),
+            state
+                .leases
+                .values()
+                .filter(|lease| {
+                    lease.provider() == CredentialLeaseProvider::S3
+                        && lease.owner() == request.owner()
+                        && lease.set_id() == request.set_id()
+                })
+                .flat_map(|lease| {
+                    lease
+                        .prefixes()
+                        .iter()
+                        .enumerate()
+                        .map(move |(index, scope)| {
+                            (scope, lease.ordinal() + index as u64, (lease, scope))
+                        })
+                }),
+        )
+        .ok_or_else(vended_storage_access_denied)?;
+        if !lease.source().is_role_local() {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::Unsupported,
+                "The worker cannot acquire this storage scope using its local catalog identity",
+            ));
         }
-        let (lease, matched_prefix) = selected.ok_or_else(vended_storage_access_denied)?;
-        Ok(ResolvedVendedS3Access::new(
+        let selected = ResolvedVendedS3Access::new(
             lease.storage_access_domain_id(),
             lease.lease_id(),
             lease.epoch(),
+            lease.binding(),
             matched_prefix.clone(),
             lease.renewal_path().cloned(),
             None,
             // An execution node is never seeded: it acquires for itself.
             None,
-        ))
+        );
+        Ok(match state.acquisitions.get(&lease.lease_id()) {
+            Some(scope) => selected.with_acquisition_scope(scope.clone()),
+            None => selected,
+        })
     }
 
     pub fn installed_epoch(&self, lease_id: CredentialLeaseId) -> Option<u64> {
@@ -254,8 +291,7 @@ mod tests {
         CredentialRenewalPath, CredentialRoutingContext, StorageAccessRequest,
     };
     use novarocks_connector_types::{
-        CatalogHandle, CatalogName, CatalogVersion, StorageAccessDomainId,
-        StorageCredentialScopePrefix,
+        CatalogHandle, CatalogName, CatalogVersion, StorageAccessDomainId, StorageCredentialScope,
     };
 
     fn owner() -> CatalogHandle {
@@ -269,8 +305,8 @@ mod tests {
         CredentialLeaseId::try_from_bytes([seed; 16]).expect("legal lease id")
     }
 
-    fn prefix(value: &str) -> StorageCredentialScopePrefix {
-        StorageCredentialScopePrefix::try_from_normalized(value).expect("legal prefix")
+    fn prefix(value: &str) -> StorageCredentialScope {
+        StorageCredentialScope::try_from_prefix(value).expect("legal prefix")
     }
 
     fn lease(seed: u8, epoch: u64, prefixes: &[&str]) -> CredentialLeaseDescriptor {
@@ -302,11 +338,16 @@ mod tests {
             epoch,
             owner(),
             CredentialLeaseProvider::S3,
+            novarocks_connector_api::connector::CredentialSetBinding {
+                set_id: novarocks_connector_api::connector::CredentialSetId::from_bytes([6; 16]),
+                ordinal: 0,
+                refresh_enabled: true,
+                source: novarocks_connector_api::connector::CredentialSource::RoleLocal,
+            },
             prefixes.iter().copied().map(prefix).collect(),
             // Meaningful only to the coordinator's own consumption; an
             // execution node acquires its own material and never reads it.
-            1,
-            true,
+            Some(1),
             endpoint.map(|endpoint| CredentialRenewalPath::CredentialsEndpoint {
                 routing: routing(endpoint),
                 table: credential_table(),
@@ -317,7 +358,12 @@ mod tests {
     }
 
     fn request(location: &str) -> StorageAccessRequest {
-        StorageAccessRequest::try_new(owner(), location).expect("legal storage request")
+        StorageAccessRequest::try_new(
+            owner(),
+            novarocks_connector_api::connector::CredentialSetId::from_bytes([6; 16]),
+            location,
+        )
+        .expect("legal storage request")
     }
 
     fn assert_closed(rejection: crate::HostRejection) {
@@ -515,6 +561,109 @@ mod tests {
         assert_eq!(slot.installed_epoch(lease_id(1)), Some(2));
         assert_eq!(slot.installed_epoch(lease_id(2)), None);
         assert!(slot.resolve_vended_s3(&request("s3://bucket/b/x")).is_err());
+    }
+
+    #[test]
+    fn table_and_ordinal_win_over_arrival_order_and_lease_id() {
+        use novarocks_connector_api::connector::{
+            CredentialSetBinding, CredentialSetId, CredentialSource,
+        };
+        let slot = NodeExecutionCredentialSlot::new();
+        let descriptor = |seed: u8,
+                          set: u8,
+                          ordinal: u64,
+                          scope: StorageCredentialScope,
+                          source: CredentialSource| {
+            CredentialLeaseDescriptor::try_new(
+                lease_id(seed),
+                1,
+                owner(),
+                CredentialLeaseProvider::S3,
+                CredentialSetBinding {
+                    set_id: CredentialSetId::from_bytes([set; 16]),
+                    ordinal,
+                    refresh_enabled: false,
+                    source,
+                },
+                vec![scope],
+                None,
+                None,
+                StorageAccessDomainId::from_bytes([seed; 32]),
+            )
+            .unwrap()
+        };
+        let descriptors = [
+            descriptor(
+                1,
+                6,
+                2,
+                prefix("s3://bucket/ab"),
+                CredentialSource::RoleLocal,
+            ),
+            descriptor(
+                2,
+                6,
+                1,
+                prefix("s3://bucket/a/"),
+                CredentialSource::RoleLocal,
+            ),
+            descriptor(
+                3,
+                6,
+                0,
+                StorageCredentialScope::Root,
+                CredentialSource::RoleLocal,
+            ),
+            descriptor(
+                4,
+                7,
+                0,
+                prefix("s3://bucket/abc"),
+                CredentialSource::RoleLocal,
+            ),
+            descriptor(
+                5,
+                6,
+                3,
+                prefix("s3://bucket/abc/restricted"),
+                CredentialSource::Prefix,
+            ),
+        ];
+        slot.install(&descriptors).unwrap();
+        let selected = slot
+            .resolve_vended_s3(&request("s3://bucket/abc/file"))
+            .unwrap();
+        assert_eq!(selected.lease_id(), lease_id(2));
+        let acquired = selected
+            .acquisition_scope()
+            .unwrap()
+            .extension_or_insert_with(|| 42u32);
+        slot.install(&descriptors).unwrap();
+        let replay = slot
+            .resolve_vended_s3(&request("s3://bucket/abc/file"))
+            .unwrap();
+        assert!(Arc::ptr_eq(
+            &acquired,
+            &replay
+                .acquisition_scope()
+                .unwrap()
+                .extension_or_insert_with(|| 0u32)
+        ));
+        assert!(!selected.refresh_enabled());
+        assert!(
+            slot.resolve_vended_s3(&request("s3://bucket/abc/restricted/data"))
+                .is_err()
+        );
+        let second = StorageAccessRequest::try_new(
+            owner(),
+            CredentialSetId::from_bytes([7; 16]),
+            "s3://bucket/abc/file",
+        )
+        .unwrap();
+        assert_eq!(
+            slot.resolve_vended_s3(&second).unwrap().lease_id(),
+            lease_id(4)
+        );
     }
 
     #[test]

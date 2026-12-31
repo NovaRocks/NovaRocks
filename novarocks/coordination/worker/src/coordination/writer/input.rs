@@ -108,6 +108,7 @@ impl NodeTask {
             }
             NodeMessage::ExecutionOutcome { task, outcome } => {
                 tracing::debug!(%task,"Task execution retired");
+                self.final_diagnostics(task)?;
                 Input::ExecutionOutcome { task, outcome }
             }
             NodeMessage::UpdateApplied {
@@ -182,6 +183,9 @@ impl NodeTask {
             tracing::error!(node=?self.instance.node,?job,%error,"Node job failed")
         }
         self.finish_application(job);
+        if let NodeJob::Execute(task) = job {
+            self.final_diagnostics(task)?;
+        }
         let failed = exit.is_err();
         let task_failure = |task: TaskIdentity| {
             Box::new(self.tasks[&task].execution.control.port.job_failed(
@@ -253,6 +257,14 @@ impl NodeTask {
             }
         };
         self.decide(input)
+    }
+    /// The outcome can overtake the notification of the last sample.
+    fn final_diagnostics(&mut self, task: TaskIdentity) -> Result<(), CoreError> {
+        let row = self.tasks.get(&task).ok_or(CoreError::UnknownTask)?;
+        match row.execution.statistics.latest_diagnostics() {
+            Some(diagnostics) => self.decide(Input::FinalDiagnostics { task, diagnostics }),
+            None => Ok(()),
+        }
     }
     pub fn finish_application(&self, job: NodeJob) {
         if matches!(job, NodeJob::Apply(_) | NodeJob::ApplyShared) {

@@ -59,7 +59,7 @@ pub(super) fn ensure_operation(
         OperationToken::from_mutation(operation_id),
         prepared.staged.table.metadata().location(),
         adapter.runtime.resources().planning_binding().clone(),
-        context.clone(),
+        prepared.staged.target_context(context),
         adapter.runtime.resources().catalog_runtime().clone(),
         OperationLimits::default(),
     )

@@ -105,13 +105,18 @@ fn same_bucket_vended_selections_must_agree_on_the_complete_group() {
         Some(SelectionDifference::Prefix),
         Some(SelectionDifference::RenewalPath),
         Some(SelectionDifference::MissingRenewalPath),
+        Some(SelectionDifference::PrivateGrant),
         None,
     ] {
         let resolver = Arc::new(TwoLocationVendedResolver {
             difference,
             calls: AtomicUsize::new(0),
         });
-        let request = request().with_storage_resolver(resolver.clone());
+        let request = request()
+            .with_credential_set_id(novarocks_connector_types::CredentialSetId::from_bytes(
+                [6; 16],
+            ))
+            .with_storage_resolver(resolver.clone());
         let binding = vending_binding(&runtime, None, false).for_request(request.clone());
         let groups = binding.group_by_access(vec![b.into(), a.into()]);
         assert!(groups.unresolved.is_empty());

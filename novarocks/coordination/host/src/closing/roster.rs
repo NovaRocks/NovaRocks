@@ -77,11 +77,12 @@ impl ClosingRoster {
         caps: OperationWaitCaps,
         clock: Arc<dyn MonotonicClock>,
     ) -> Self {
+        let retention = caps.protocol_retention(budget);
         let mut members = BTreeMap::new();
         for node in nodes {
             let id = TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
                 .expect("fresh UUIDv7 is a valid TaskOperationId");
-            let abort = AbortNodeExecution::new(id, node, AbortCause::QueryFailed)
+            let abort = AbortNodeExecution::new(id, node, AbortCause::QueryFailed, retention)
                 .with_max_wait(caps.for_kind(OperationKind::AbortNodeExecution));
             let member = Member {
                 abort,

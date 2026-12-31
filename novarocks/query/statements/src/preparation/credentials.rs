@@ -28,7 +28,7 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::{
     CatalogCredentialMode, CatalogCredentialPurpose, CatalogNonSecretProperty, CatalogProperties,
     CatalogStorageAccessDomainInput, ConnectorError, ConnectorErrorKind, CredentialConsumerRole,
-    StorageCredentialScopePrefix,
+    CredentialSetId, StorageCredentialScope, select_s3_scope,
 };
 
 use novarocks_execution_types::QueryExecutionId;
@@ -154,7 +154,8 @@ pub struct AttemptCredentialLeaseCollector {
 struct AttemptCredentialLeaseCollectorState {
     scopes: BTreeSet<(
         novarocks_connector_types::CatalogHandle,
-        StorageCredentialScopePrefix,
+        CredentialSetId,
+        StorageCredentialScope,
     )>,
     leases: Vec<QueryCredentialLease>,
     phase: AttemptCredentialCollectionPhase,
@@ -385,6 +386,7 @@ impl ConnectorVendedCredentialLeaseSink for AttemptCredentialLeaseCollector {
         // routing context and exact table identity -- and it is
         // the one fact a consumer needs to acquire for itself, so it rides the
         // descriptor beside the scope it applies to (CAD-1 D1, D2; IRU-13a L15).
+        let set = contribution.binding();
         let (entries, renewal_path, connector_refresher) = contribution.into_parts_with_refresher();
         let mut state = self
             .state
@@ -395,10 +397,13 @@ impl ConnectorVendedCredentialLeaseSink for AttemptCredentialLeaseCollector {
                 "vended credential contribution arrived after attempt collector consumption",
             ));
         }
-        for entry in entries {
+        for (offset, entry) in entries.into_iter().enumerate() {
             let (prefix, not_after_unix_ms, access_key_id, secret_access_key, session_token) =
                 entry.into_parts();
-            if !state.scopes.insert((owner.clone(), prefix.clone())) {
+            if !state
+                .scopes
+                .insert((owner.clone(), set.set_id, prefix.clone()))
+            {
                 // The first response-local value is the sole retained value
                 // for this exact attempt scope. The duplicate is dropped here,
                 // never compared, logged, cached, or exported.
@@ -411,25 +416,30 @@ impl ConnectorVendedCredentialLeaseSink for AttemptCredentialLeaseCollector {
                     catalog_properties.config_format_version(),
                     non_secret_properties.clone(),
                     binding.clone(),
-                    vec![prefix.clone()],
+                    Some((set.set_id, vec![prefix.clone()])),
                 ),
                 None => CatalogStorageAccessDomainInput::try_new_deployment_vended(
                     connector_name.clone(),
                     owner,
                     catalog_properties.config_format_version(),
+                    set.set_id,
                     prefix.clone(),
                 ),
             }?;
-            let lease_id = credential_lease_id(self.execution_id, owner, &prefix)?;
-            let refresh_capable = connector_refresher.is_some();
+            let lease_id = credential_lease_id(self.execution_id, owner, set.set_id, &prefix)?;
+            let mut binding = set;
+            binding.ordinal = set
+                .ordinal
+                .checked_add(offset as u64)
+                .ok_or_else(|| collector_error("credential set ordinal overflow"))?;
             let descriptor = CredentialLeaseDescriptor::try_new(
                 lease_id,
                 1,
                 owner.clone(),
                 CredentialLeaseProvider::S3,
+                binding,
                 vec![prefix],
                 not_after_unix_ms,
-                refresh_capable,
                 renewal_path.clone(),
                 domain.derive_access_domain(),
             )?;
@@ -457,7 +467,8 @@ impl ConnectorVendedCredentialLeaseSink for AttemptCredentialLeaseCollector {
 fn credential_lease_id(
     execution_id: QueryExecutionId,
     owner: &novarocks_connector_types::CatalogHandle,
-    prefix: &StorageCredentialScopePrefix,
+    set_id: CredentialSetId,
+    prefix: &StorageCredentialScope,
 ) -> Result<CredentialLeaseId, ConnectorError> {
     let mut digest = Sha256::new();
     digest.update(ATTEMPT_CREDENTIAL_LEASE_ID_DOMAIN);
@@ -466,7 +477,10 @@ fn credential_lease_id(
     digest.update(execution_id.attempt_id().get().to_be_bytes());
     digest.update(owner.catalog_name().as_str().as_bytes());
     digest.update(owner.version().as_bytes());
-    digest.update(prefix.as_str().as_bytes());
+    digest.update(set_id.as_bytes());
+    if let Some(value) = prefix.prefix() {
+        digest.update(value.as_bytes());
+    }
     let digest = digest.finalize();
     let bytes: [u8; 16] = digest[..16]
         .try_into()
@@ -670,7 +684,7 @@ impl ConnectorStorageResolver for AttemptTerminalCredentialResolver {
 // the collecting Vec that canonicalization may later reorder.
 struct TerminalScopeSelection {
     lease_id: CredentialLeaseId,
-    prefix: StorageCredentialScopePrefix,
+    prefix: StorageCredentialScope,
 }
 struct SelectedTerminalScope {
     resolver: Arc<AttemptTerminalCredentialResolver>,
@@ -686,6 +700,8 @@ impl SelectedTerminalScope {
 }
 
 struct IndexedTerminalScope {
+    set_id: CredentialSetId,
+    ordinal: u64,
     owner: novarocks_connector_types::CatalogHandle,
     original: SelectedTerminalScope,
 }
@@ -813,13 +829,19 @@ impl SessionTerminalCredentialRouter {
                 if descriptor.provider() != CredentialLeaseProvider::S3 {
                     continue;
                 }
-                for prefix in descriptor.prefixes() {
+                for (offset, prefix) in descriptor.prefixes().iter().enumerate() {
                     // Same attempt responses already deduplicated their exact
                     // scope. Across real stages, latest authorization wins an
                     // equal scope, without inspecting expiry or failure.
                     scopes.insert(
-                        (descriptor.owner().clone(), prefix.clone()),
+                        (
+                            descriptor.owner().clone(),
+                            descriptor.set_id(),
+                            prefix.clone(),
+                        ),
                         IndexedTerminalScope {
+                            set_id: descriptor.set_id(),
+                            ordinal: descriptor.ordinal() + offset as u64,
                             owner: descriptor.owner().clone(),
                             original: SelectedTerminalScope {
                                 resolver: Arc::clone(entry),
@@ -858,19 +880,14 @@ impl SessionTerminalCredentialRouter {
         };
         // One O(1) snapshot pin and a scan of distinct scopes, not a Vec clone
         // and collector scan for every stage on every object-store request.
-        let mut selected: Option<&IndexedTerminalScope> = None;
-        for scope in scopes.iter() {
-            let prefix = &scope.original.selection.prefix;
-            if &scope.owner == request.owner()
-                && request.location().starts_with(prefix.as_str())
-                && selected.is_none_or(|old| {
-                    prefix.as_str().len() > old.original.selection.prefix.as_str().len()
-                })
-            {
-                selected = Some(scope);
-            }
-        }
-        let selected = selected.ok_or_else(vended_storage_access_denied)?;
+        let selected = select_s3_scope(
+            request.location(),
+            scopes
+                .iter()
+                .filter(|scope| &scope.owner == request.owner() && scope.set_id == request.set_id())
+                .map(|scope| (&scope.original.selection.prefix, scope.ordinal, scope)),
+        )
+        .ok_or_else(vended_storage_access_denied)?;
         Ok(SelectedTerminalScope {
             resolver: Arc::clone(&selected.original.resolver),
             selection: TerminalScopeSelection {
@@ -916,7 +933,7 @@ fn resolve_terminal_scope(
         || lease.descriptor().provider() != CredentialLeaseProvider::S3
         || lease.descriptor().owner() != request.owner()
         || !lease.descriptor().prefixes().contains(&selection.prefix)
-        || !request.location().starts_with(selection.prefix.as_str())
+        || lease.descriptor().set_id() != request.set_id()
     {
         return Err(vended_storage_access_denied());
     }
@@ -937,55 +954,60 @@ pub fn resolve_vended_s3_access(
 fn select_vended_scope<'a>(
     leases: &'a [QueryCredentialLease],
     request: &StorageAccessRequest,
-) -> Option<(&'a QueryCredentialLease, &'a StorageCredentialScopePrefix)> {
-    let mut selected: Option<(&QueryCredentialLease, &StorageCredentialScopePrefix)> = None;
-    for lease in leases {
-        let descriptor = lease.descriptor();
-        if descriptor.provider() != CredentialLeaseProvider::S3
-            || descriptor.owner() != request.owner()
-        {
-            continue;
-        }
-        for prefix in descriptor.prefixes() {
-            if request.location().starts_with(prefix.as_str())
-                && selected
-                    .is_none_or(|(_, current)| prefix.as_str().len() > current.as_str().len())
-            {
-                selected = Some((lease, prefix));
-            }
-        }
-    }
-    selected
+) -> Option<(&'a QueryCredentialLease, &'a StorageCredentialScope)> {
+    select_s3_scope(
+        request.location(),
+        leases
+            .iter()
+            .filter(|lease| {
+                let d = lease.descriptor();
+                d.provider() == CredentialLeaseProvider::S3
+                    && d.owner() == request.owner()
+                    && d.set_id() == request.set_id()
+            })
+            .flat_map(|lease| {
+                let d = lease.descriptor();
+                d.prefixes()
+                    .iter()
+                    .enumerate()
+                    .map(move |(index, scope)| (scope, d.ordinal() + index as u64, (lease, scope)))
+            }),
+    )
 }
 
 fn resolve_original_vended_lease(
     lease: &QueryCredentialLease,
-    matched_prefix: &StorageCredentialScopePrefix,
+    matched_prefix: &StorageCredentialScope,
 ) -> ResolvedVendedS3Access {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
         .try_into()
-        .unwrap_or(u64::MAX);
+        .unwrap_or(i64::MAX);
     let selected = ResolvedVendedS3Access::new(
         lease.descriptor().storage_access_domain_id(),
         lease.descriptor().lease_id(),
         lease.envelope().epoch(),
+        lease.descriptor().binding(),
         matched_prefix.clone(),
         lease.descriptor().renewal_path().cloned(),
         Some(lease.seed_grant),
         // Scope and acquisition capability survive material expiry. Retain
         // the original selection; never try a broader or another source's
         // scope merely because this seed can no longer sign a request.
-        (lease.envelope().session_token_expires_at_unix_ms() > now).then(|| {
-            VendedS3SeedMaterial::new(
-                lease.envelope().session_token_expires_at_unix_ms(),
-                lease.envelope().access_key_id().clone(),
-                lease.envelope().secret_access_key().clone(),
-                lease.envelope().session_token().clone(),
-            )
-        }),
+        lease
+            .envelope()
+            .session_token_expires_at_unix_ms()
+            .is_none_or(|end| end > now)
+            .then(|| {
+                VendedS3SeedMaterial::new(
+                    lease.envelope().session_token_expires_at_unix_ms(),
+                    lease.envelope().access_key_id().clone(),
+                    lease.envelope().secret_access_key().clone(),
+                    lease.envelope().session_token().clone(),
+                )
+            }),
     );
     // ... and it renews through that same provider rather than waiting for the
     // rotation the pump drives, so removing the pump takes nothing away from
@@ -1019,13 +1041,24 @@ mod tests {
     use novarocks_connector_types::{
         CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
         CatalogName, CatalogProperties, CatalogVersion, ConnectorName, CredentialConsumerRole,
-        StorageCredentialScopePrefix,
+        StorageCredentialScope,
     };
     use novarocks_execution_types::QueryId;
 
     use novarocks_execution_types::{AttemptId, QueryExecutionId};
     use novarocks_secret::SecretValue;
 
+    use novarocks_connector_api::connector::{
+        CredentialSetBinding, CredentialSetId, CredentialSource,
+    };
+    fn test_binding() -> CredentialSetBinding {
+        CredentialSetBinding {
+            set_id: CredentialSetId::from_bytes([1; 16]),
+            ordinal: 0,
+            refresh_enabled: true,
+            source: CredentialSource::RoleLocal,
+        }
+    }
     fn execution_id() -> QueryExecutionId {
         QueryExecutionId::new(
             QueryId::new(41, 73),
@@ -1056,16 +1089,22 @@ mod tests {
     }
 
     fn vended_contribution(canary: &str) -> VendedS3CredentialLeaseContribution {
+        vended_for(test_binding(), canary)
+    }
+    fn vended_for(
+        binding: CredentialSetBinding,
+        canary: &str,
+    ) -> VendedS3CredentialLeaseContribution {
         VendedS3CredentialLeaseContribution::try_new(
+            binding,
             vec![
                 VendedS3CredentialLeaseEntry::try_new(
-                    StorageCredentialScopePrefix::try_from_normalized("s3://warehouse/data")
-                        .expect("prefix"),
+                    StorageCredentialScope::try_from_prefix("s3://warehouse/data").expect("prefix"),
                     // The lease uses Unix milliseconds, not Unix seconds.
                     // This fixture is for ownership/handoff behavior, so keep
                     // its synthetic credential valid independently of wall
                     // clock progress.
-                    u64::MAX,
+                    Some(i64::MAX),
                     SecretValue::new(format!("access-{canary}")),
                     SecretValue::new(format!("secret-{canary}")),
                     SecretValue::new(format!("token-{canary}")),
@@ -1115,16 +1154,24 @@ mod tests {
                     vended_contribution("local").with_deployment_catalog(owner.clone()),
                 )
                 .unwrap();
-            let request =
-                StorageAccessRequest::try_new(owner.clone(), "s3://warehouse/data/file").unwrap();
+            let request = StorageAccessRequest::try_new(
+                owner.clone(),
+                test_binding().set_id,
+                "s3://warehouse/data/file",
+            )
+            .unwrap();
             domains.push(
                 collector
                     .resolve_vended_s3(&request)
                     .unwrap()
                     .storage_access_domain_id(),
             );
-            let foreign_scope =
-                StorageAccessRequest::try_new(owner.clone(), "s3://warehouse/other/file").unwrap();
+            let foreign_scope = StorageAccessRequest::try_new(
+                owner.clone(),
+                test_binding().set_id,
+                "s3://warehouse/other/file",
+            )
+            .unwrap();
             assert!(collector.resolve_vended_s3(&foreign_scope).is_err());
         }
         assert_ne!(domains[0], domains[1]);
@@ -1191,13 +1238,12 @@ mod tests {
                 .offer_vended_s3_credential_lease(&properties, vended_contribution("broader"))
                 .unwrap();
             let contribution = VendedS3CredentialLeaseContribution::try_new(
+                test_binding(),
                 vec![
                     VendedS3CredentialLeaseEntry::try_new(
-                        StorageCredentialScopePrefix::try_from_normalized(
-                            "s3://warehouse/data/exact",
-                        )
-                        .unwrap(),
-                        1,
+                        StorageCredentialScope::try_from_prefix("s3://warehouse/data/exact")
+                            .unwrap(),
+                        Some(1),
                         SecretValue::new("expired-access"),
                         SecretValue::new("expired-secret"),
                         SecretValue::new("expired-token"),
@@ -1217,6 +1263,7 @@ mod tests {
                 .unwrap();
             let request = StorageAccessRequest::try_new(
                 properties.handle().clone(),
+                test_binding().set_id,
                 "s3://warehouse/data/exact/file.parquet",
             )
             .unwrap();
@@ -1244,7 +1291,7 @@ mod tests {
                 let resolved = resolver.resolve_vended_s3(&request).unwrap();
                 assert!(resolved.seed().is_none());
                 assert_eq!(
-                    resolved.matched_prefix().as_str(),
+                    resolved.matched_prefix().prefix().unwrap(),
                     "s3://warehouse/data/exact"
                 );
                 assert_eq!(resolved.lease_id(), collecting.lease_id());
@@ -1281,16 +1328,17 @@ mod tests {
     fn offer_terminal_scope(
         collector: &AttemptCredentialLeaseCollector,
         prefix: &str,
-        expiration: u64,
+        expiration: i64,
     ) {
         collector
             .offer_vended_s3_credential_lease(
                 &vended_catalog_properties(),
                 VendedS3CredentialLeaseContribution::try_new(
+                    test_binding(),
                     vec![
                         VendedS3CredentialLeaseEntry::try_new(
-                            StorageCredentialScopePrefix::try_from_normalized(prefix).unwrap(),
-                            expiration,
+                            StorageCredentialScope::try_from_prefix(prefix).unwrap(),
+                            Some(expiration),
                             SecretValue::new("router-access"),
                             SecretValue::new("router-secret"),
                             SecretValue::new("router-token"),
@@ -1309,8 +1357,8 @@ mod tests {
         let router = super::SessionTerminalCredentialRouter::default();
         let (first_id, first) = terminal_stage(41);
         let (second_id, second) = terminal_stage(42);
-        offer_terminal_scope(&first, "s3://warehouse/data", u64::MAX);
-        offer_terminal_scope(&second, "s3://warehouse/other", u64::MAX);
+        offer_terminal_scope(&first, "s3://warehouse/data", i64::MAX);
+        offer_terminal_scope(&second, "s3://warehouse/other", i64::MAX);
         let first_terminal = first.terminal_storage_resolver();
         let second_terminal = second.terminal_storage_resolver();
         let weak_first = Arc::downgrade(&first);
@@ -1335,8 +1383,12 @@ mod tests {
                 .is_err()
         );
         let request = |location| {
-            StorageAccessRequest::try_new(vended_catalog_properties().handle().clone(), location)
-                .unwrap()
+            StorageAccessRequest::try_new(
+                vended_catalog_properties().handle().clone(),
+                test_binding().set_id,
+                location,
+            )
+            .unwrap()
         };
         let expected_first = first_terminal
             .resolve_vended_s3(&request("s3://warehouse/data/file"))
@@ -1349,7 +1401,7 @@ mod tests {
             .register_original(first_id, first_terminal.clone())
             .unwrap();
         let (late_id, late) = terminal_stage(43);
-        offer_terminal_scope(&late, "s3://warehouse/data", u64::MAX);
+        offer_terminal_scope(&late, "s3://warehouse/data", i64::MAX);
         assert!(
             router
                 .register_original(late_id, late.terminal_storage_resolver())
@@ -1376,8 +1428,12 @@ mod tests {
             CatalogName::parse("foreign").unwrap(),
             CatalogVersion::from_bytes([2; 32]),
         );
-        let foreign =
-            StorageAccessRequest::try_new(foreign_owner, "s3://warehouse/data/file").unwrap();
+        let foreign = StorageAccessRequest::try_new(
+            foreign_owner,
+            test_binding().set_id,
+            "s3://warehouse/data/file",
+        )
+        .unwrap();
         assert!(router.resolve_vended_s3(&foreign).is_err());
         drop(router);
         assert!(weak_first.upgrade().is_none());
@@ -1388,10 +1444,11 @@ mod tests {
     fn session_terminal_router_selects_latest_exact_scope_without_expiry_fallback() {
         let request = StorageAccessRequest::try_new(
             vended_catalog_properties().handle().clone(),
+            test_binding().set_id,
             "s3://warehouse/data/file",
         )
         .unwrap();
-        for (old_expiration, latest_expiration) in [(1, u64::MAX), (u64::MAX, 1)] {
+        for (old_expiration, latest_expiration) in [(1, i64::MAX), (i64::MAX, 1)] {
             let router = super::SessionTerminalCredentialRouter::default();
             let (old_id, old) = terminal_stage(51);
             let (new_id, new) = terminal_stage(52);
@@ -1415,7 +1472,7 @@ mod tests {
             router.register_original(old_id, old_terminal).unwrap();
             let token = router.select(&request).unwrap();
             let (late_id, late) = terminal_stage(53);
-            offer_terminal_scope(&late, "s3://warehouse/data", u64::MAX);
+            offer_terminal_scope(&late, "s3://warehouse/data", i64::MAX);
             assert!(
                 router
                     .register_original(late_id, late.terminal_storage_resolver())
@@ -1425,7 +1482,7 @@ mod tests {
             assert_eq!(actual.lease_id(), newest_lease.lease_id());
             assert_ne!(actual.lease_id(), old_lease.lease_id());
             assert_eq!(actual.seed_grant(), newest_lease.seed_grant());
-            assert_eq!(actual.seed().is_some(), latest_expiration == u64::MAX);
+            assert_eq!(actual.seed().is_some(), latest_expiration == i64::MAX);
             assert!(actual.provider().is_none());
             assert!(
                 actual.renewal_path().is_none(),
@@ -1445,7 +1502,8 @@ mod tests {
                 super::credential_lease_id(
                     old_id,
                     owner.handle(),
-                    &StorageCredentialScopePrefix::try_from_normalized(prefix).unwrap(),
+                    test_binding().set_id,
+                    &StorageCredentialScope::try_from_prefix(prefix).unwrap(),
                 )
                 .unwrap(),
             )
@@ -1457,9 +1515,12 @@ mod tests {
         router
             .register_original(old_id, old_terminal.clone())
             .unwrap();
-        let request =
-            StorageAccessRequest::try_new(owner.handle().clone(), "s3://warehouse/data/exact/file")
-                .unwrap();
+        let request = StorageAccessRequest::try_new(
+            owner.handle().clone(),
+            test_binding().set_id,
+            "s3://warehouse/data/exact/file",
+        )
+        .unwrap();
         let collecting = old_terminal.resolve_vended_s3(&request).unwrap();
         let before_order = old
             .state
@@ -1480,7 +1541,7 @@ mod tests {
             "real canonical sorting changes indices"
         );
         let (new_id, new) = terminal_stage(62);
-        offer_terminal_scope(&new, "s3://warehouse/data", u64::MAX);
+        offer_terminal_scope(&new, "s3://warehouse/data", i64::MAX);
         router
             .register_original(new_id, new.terminal_storage_resolver())
             .unwrap();
@@ -1490,7 +1551,7 @@ mod tests {
         assert_eq!(actual.lease_id(), collecting.lease_id());
         assert_eq!(actual.seed_grant(), collecting.seed_grant());
         assert_eq!(
-            actual.matched_prefix().as_str(),
+            actual.matched_prefix().prefix().unwrap(),
             "s3://warehouse/data/exact"
         );
         assert!(
@@ -1506,7 +1567,7 @@ mod tests {
         let (execution, original) = terminal_stage(71);
         let duplicate = AttemptCredentialLeaseCollector::new(execution);
         for collector in [&original, &duplicate] {
-            offer_terminal_scope(collector, "s3://warehouse/data", u64::MAX);
+            offer_terminal_scope(collector, "s3://warehouse/data", i64::MAX);
         }
         let material = duplicate.drain_credential_leases().unwrap();
         drop(duplicate);
@@ -1523,7 +1584,7 @@ mod tests {
             .register_original(execution, original.terminal_storage_resolver())
             .unwrap();
         let (later_execution, later) = terminal_stage(72);
-        offer_terminal_scope(&later, "s3://warehouse/other", u64::MAX);
+        offer_terminal_scope(&later, "s3://warehouse/other", i64::MAX);
         let later_sink = later.sink();
         let weak_first = Arc::downgrade(&original);
         let weak_later = Arc::downgrade(&later);
@@ -1557,6 +1618,7 @@ mod tests {
         );
         let request = StorageAccessRequest::try_new(
             vended_catalog_properties().handle().clone(),
+            test_binding().set_id,
             "s3://warehouse/data/file",
         )
         .unwrap();
@@ -1580,6 +1642,41 @@ mod tests {
     }
 
     #[test]
+    fn equal_paths_remain_bound_to_independent_readers_through_handoff() {
+        let catalog = vended_catalog_properties();
+        let collector = AttemptCredentialLeaseCollector::new(execution_id());
+        let first = test_binding();
+        let second = CredentialSetBinding {
+            set_id: CredentialSetId::new(),
+            ..first
+        };
+        for binding in [second, first] {
+            collector
+                .offer_vended_s3_credential_lease(&catalog, vended_for(binding, "same-material"))
+                .unwrap();
+        }
+        let resolver = collector.storage_resolver();
+        let read = |set_id| {
+            resolver.resolve_vended_s3(
+                &StorageAccessRequest::try_new(
+                    catalog.handle().clone(),
+                    set_id,
+                    "s3://warehouse/data/file",
+                )
+                .unwrap(),
+            )
+        };
+        let a = read(first.set_id).unwrap();
+        let b = read(second.set_id).unwrap();
+        assert_ne!(a.lease_id(), b.lease_id());
+        assert_ne!(a.storage_access_domain_id(), b.storage_access_domain_id());
+        let leases = collector.drain_credential_leases().unwrap();
+        assert_eq!(leases.leases().len(), 2);
+        assert_eq!(read(second.set_id).unwrap().lease_id(), b.lease_id());
+        assert!(read(CredentialSetId::new()).is_err());
+    }
+
+    #[test]
     fn attempt_collector_deduplicates_scope_and_drains_once() {
         let collector = AttemptCredentialLeaseCollector::new(execution_id());
         let properties = vended_catalog_properties();
@@ -1593,7 +1690,7 @@ mod tests {
         let leases = collector.drain_credential_leases().expect("one-time drain");
         assert_eq!(leases.leases().len(), 1);
         assert!(
-            !leases.leases()[0].descriptor().refresh_capable(),
+            leases.leases()[0].provider().is_none(),
             "an endpoint-free contribution without a provider source is not refreshable"
         );
         assert!(collector.drain_credential_leases().is_err());
@@ -1649,7 +1746,7 @@ mod tests {
             .expect("provider-local contribution");
 
         let leases = collector.drain_credential_leases().expect("one-time drain");
-        assert!(leases.leases()[0].descriptor().refresh_capable());
+        assert!(leases.leases()[0].descriptor().refresh_enabled());
         assert!(leases.leases()[0].provider().is_some());
     }
 
@@ -1663,13 +1760,17 @@ mod tests {
         let resolver = collector.storage_resolver();
         let request = StorageAccessRequest::try_new(
             properties.handle().clone(),
+            test_binding().set_id,
             "s3://warehouse/data/file.parquet",
         )
         .expect("storage request");
         let resolved = resolver
             .resolve_vended_s3(&request)
             .expect("collector resolves its current attempt scope");
-        assert_eq!(resolved.matched_prefix().as_str(), "s3://warehouse/data");
+        assert_eq!(
+            resolved.matched_prefix().prefix().unwrap(),
+            "s3://warehouse/data"
+        );
 
         let leases = collector
             .drain_credential_leases()
@@ -1709,6 +1810,7 @@ mod tests {
         assert!(failed_preparation.is_err());
         let request = StorageAccessRequest::try_new(
             properties.handle().clone(),
+            test_binding().set_id,
             "s3://warehouse/data/file.parquet",
         )
         .unwrap();
@@ -1717,7 +1819,8 @@ mod tests {
                 .resolve_vended_s3(&request)
                 .unwrap()
                 .matched_prefix()
-                .as_str(),
+                .prefix()
+                .unwrap(),
             "s3://warehouse/data"
         );
         // The terminal owner was registered before the failed planning path
@@ -1740,6 +1843,7 @@ mod tests {
         assert!(terminal.resolve_vended_s3(&request).is_ok());
         let foreign_scope = StorageAccessRequest::try_new(
             properties.handle().clone(),
+            test_binding().set_id,
             "s3://warehouse/other/file.parquet",
         )
         .unwrap();
@@ -1749,6 +1853,7 @@ mod tests {
                 CatalogName::try_from_canonical("catalog.foreign").unwrap(),
                 CatalogVersion::from_bytes([0x24; 32]),
             ),
+            test_binding().set_id,
             "s3://warehouse/data/file.parquet",
         )
         .unwrap();
@@ -1781,6 +1886,7 @@ mod tests {
             .unwrap();
         let request = StorageAccessRequest::try_new(
             properties.handle().clone(),
+            test_binding().set_id,
             "s3://warehouse/data/file.parquet",
         )
         .unwrap();
@@ -1941,6 +2047,7 @@ mod tests {
             .unwrap();
         let request = StorageAccessRequest::try_new(
             properties.handle().clone(),
+            test_binding().set_id,
             "s3://warehouse/data/file.parquet",
         )
         .unwrap();
@@ -1995,6 +2102,7 @@ mod tests {
         ));
         let request = StorageAccessRequest::try_new(
             properties.handle().clone(),
+            test_binding().set_id,
             "s3://warehouse/data/file.parquet",
         )
         .unwrap();
@@ -2017,6 +2125,7 @@ mod tests {
         let terminal = collector.terminal_storage_resolver();
         let request = StorageAccessRequest::try_new(
             properties.handle().clone(),
+            test_binding().set_id,
             "s3://warehouse/data/file.parquet",
         )
         .unwrap();

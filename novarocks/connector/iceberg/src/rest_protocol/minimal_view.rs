@@ -27,15 +27,14 @@
 //! - backend acquisition (load table):
 //!   [`BackendAcquisitionSink`] -> [`BackendAcquisitionView`].
 //!
-//! Every retained value has an explicit length limit and every retained
-//! collection an explicit entry limit, so a view's size does not depend on the
-//! response size. A field the view uses that occurs twice is a
-//! `DuplicateField` error rather than "first wins" or "last wins".
+//! Credential lists, their config maps and prefixes grow with the response.
+//! The scanner skips unrelated metadata even for those views. A field the
+//! view uses that occurs twice in one object is a `DuplicateField` error.
 //!
 //! Views hold response values, which may be sensitive (credential material in
 //! particular), so their `Debug` output reports presence and counts only.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use super::json::{Key, MAX_KEY_LEN, Scalar, ScanError, ValueKind, ViewSink};
@@ -50,12 +49,6 @@ pub(crate) const INTEGER_TEXT_LIMIT: usize = 32;
 pub(crate) const NAMESPACE_LEVEL_LIMIT: usize = 1024;
 /// Most namespace levels retained.
 pub(crate) const MAX_NAMESPACE_LEVELS: usize = 64;
-/// Most storage credentials retained.
-pub(crate) const MAX_STORAGE_CREDENTIALS: usize = 64;
-/// Most config entries retained per storage credential.
-pub(crate) const MAX_CREDENTIAL_CONFIG_ENTRIES: usize = 64;
-/// Limit of a storage credential prefix.
-pub(crate) const CREDENTIAL_PREFIX_LIMIT: usize = 2 * 1024;
 /// Limit of a storage credential config value.
 pub(crate) const CREDENTIAL_VALUE_LIMIT: usize = 16 * 1024;
 
@@ -1286,7 +1279,7 @@ impl CredentialCollector {
             }
             CredentialNode::Prefix => {
                 expect_kind(kind, &[String], "storage-credentials[].prefix")?;
-                return Ok(CREDENTIAL_PREFIX_LIMIT);
+                return Ok(usize::MAX);
             }
             CredentialNode::Config => {
                 expect_kind(kind, &[Object], "storage-credentials[].config")?;
@@ -1327,9 +1320,6 @@ impl CredentialCollector {
                 if config.contains_key(name) {
                     return Err(ScanError::DuplicateField("storage-credentials[].config"));
                 }
-                if config.len() >= MAX_CREDENTIAL_CONFIG_ENTRIES {
-                    return Err(ScanError::TooManyEntries("storage-credentials[].config"));
-                }
                 self.pending_key = Some(name.to_owned());
                 Ok(Some(CredentialNode::ConfigValue))
             }
@@ -1340,12 +1330,9 @@ impl CredentialCollector {
     fn element(
         &mut self,
         array: CredentialNode,
-        index: u64,
+        _index: u64,
     ) -> Result<Option<CredentialNode>, ScanError> {
         match array {
-            CredentialNode::List if index >= MAX_STORAGE_CREDENTIALS as u64 => {
-                Err(ScanError::TooManyEntries("storage-credentials"))
-            }
             CredentialNode::List => Ok(Some(CredentialNode::Credential)),
             _ => Ok(None),
         }
@@ -1387,6 +1374,9 @@ impl CredentialCollector {
         let config = current
             .config
             .ok_or(ScanError::MissingField("storage-credentials[].config"))?;
+        self.credentials
+            .try_reserve(1)
+            .map_err(|_| ScanError::Allocation)?;
         self.credentials
             .push(RawStorageCredential { prefix, config });
         Ok(())
@@ -1449,7 +1439,7 @@ impl ViewSink for CredentialsSink {
     type View = CredentialsView;
 
     fn retention_cap(&self) -> usize {
-        CREDENTIAL_VALUE_LIMIT.max(CREDENTIAL_PREFIX_LIMIT)
+        usize::MAX
     }
 
     fn root(&self) -> CredentialsNode {
@@ -1528,6 +1518,7 @@ impl ViewSink for CredentialsSink {
 #[cfg_attr(test, derive(PartialEq, Eq))]
 pub(crate) struct BackendAcquisitionView {
     table_uuid: Option<String>,
+    config: HashMap<String, String>,
     credentials: StorageCredentials,
 }
 
@@ -1540,8 +1531,10 @@ impl BackendAcquisitionView {
         &self.credentials
     }
 
-    pub(crate) fn into_parts(self) -> (Option<String>, StorageCredentials) {
-        (self.table_uuid, self.credentials)
+    pub(crate) fn into_parts(
+        self,
+    ) -> (Option<String>, HashMap<String, String>, StorageCredentials) {
+        (self.table_uuid, self.config, self.credentials)
     }
 }
 
@@ -1559,6 +1552,8 @@ pub(crate) enum BackendAcquisitionNode {
     Root,
     Metadata,
     TableUuid,
+    Config,
+    ConfigValue,
     Credentials(CredentialNode),
 }
 
@@ -1568,6 +1563,9 @@ pub(crate) struct BackendAcquisitionSink {
     seen_metadata: bool,
     seen_uuid: bool,
     seen_credentials: bool,
+    seen_config: bool,
+    config: HashMap<String, String>,
+    pending_key: Option<String>,
     table_uuid: Option<String>,
     collector: CredentialCollector,
 }
@@ -1583,7 +1581,7 @@ impl ViewSink for BackendAcquisitionSink {
     type View = BackendAcquisitionView;
 
     fn retention_cap(&self) -> usize {
-        CREDENTIAL_VALUE_LIMIT.max(CREDENTIAL_PREFIX_LIMIT)
+        usize::MAX
     }
 
     fn root(&self) -> BackendAcquisitionNode {
@@ -1604,6 +1602,14 @@ impl ViewSink for BackendAcquisitionSink {
                 expect_kind(kind, &[ValueKind::String], "metadata.table-uuid")?;
                 Ok(UUID_TEXT_LIMIT)
             }
+            BackendAcquisitionNode::Config => {
+                expect_kind(kind, &[ValueKind::Object], "config")?;
+                Ok(0)
+            }
+            BackendAcquisitionNode::ConfigValue => {
+                expect_kind(kind, &[ValueKind::String], "config")?;
+                Ok(usize::MAX)
+            }
             BackendAcquisitionNode::Credentials(node) => self.collector.open(node, kind),
         }
     }
@@ -1617,6 +1623,20 @@ impl ViewSink for BackendAcquisitionSink {
             (BackendAcquisitionNode::Root, Key::Text("metadata")) => {
                 first(&mut self.seen_metadata, "metadata")?;
                 Ok(Some(BackendAcquisitionNode::Metadata))
+            }
+            (BackendAcquisitionNode::Root, Key::Text("config")) => {
+                first(&mut self.seen_config, "config")?;
+                Ok(Some(BackendAcquisitionNode::Config))
+            }
+            (BackendAcquisitionNode::Config, Key::Text(name)) => {
+                if self.config.contains_key(name) {
+                    return Err(ScanError::DuplicateField("config"));
+                }
+                self.pending_key = Some(name.to_owned());
+                Ok(Some(BackendAcquisitionNode::ConfigValue))
+            }
+            (BackendAcquisitionNode::Config, Key::Overlong) => {
+                Err(ScanError::ValueTooLong("config key"))
             }
             (BackendAcquisitionNode::Root, Key::Text("storage-credentials")) => {
                 first(&mut self.seen_credentials, "storage-credentials")?;
@@ -1656,6 +1676,17 @@ impl ViewSink for BackendAcquisitionSink {
                 self.table_uuid = retained_string(value, "metadata.table-uuid")?;
                 Ok(())
             }
+            BackendAcquisitionNode::ConfigValue => {
+                if let (Some(key), Some(value)) =
+                    (self.pending_key.take(), retained_string(value, "config")?)
+                {
+                    self.config
+                        .try_reserve(1)
+                        .map_err(|_| ScanError::Allocation)?;
+                    self.config.insert(key, value);
+                }
+                Ok(())
+            }
             BackendAcquisitionNode::Credentials(node) => self.collector.scalar(node, value),
             _ => Ok(()),
         }
@@ -1671,6 +1702,7 @@ impl ViewSink for BackendAcquisitionSink {
     fn finish(self) -> Result<BackendAcquisitionView, ScanError> {
         Ok(BackendAcquisitionView {
             table_uuid: self.table_uuid,
+            config: self.config,
             credentials: self.collector.finish(),
         })
     }
@@ -1690,6 +1722,8 @@ pub(crate) enum MutationView {
 
 #[cfg(test)]
 mod tests {
+    mod credentials;
+
     use super::*;
     use crate::rest_protocol::json::{JsonScanner, scan_complete};
 
@@ -2176,75 +2210,6 @@ mod tests {
     }
 
     #[test]
-    fn credentials_are_validated_and_bounded() {
-        let scan = |document: String| scan_complete(CredentialsSink::new(), document.as_bytes());
-        let cases = [
-            (
-                r#"{"storage-credentials":[{"config":{}}]}"#.to_owned(),
-                ScanError::MissingField("storage-credentials[].prefix"),
-            ),
-            (
-                r#"{"storage-credentials":[{"prefix":"p"}]}"#.to_owned(),
-                ScanError::MissingField("storage-credentials[].config"),
-            ),
-            (
-                r#"{"storage-credentials":[{"prefix":"p","prefix":"p","config":{}}]}"#.to_owned(),
-                ScanError::DuplicateField("storage-credentials[].prefix"),
-            ),
-            (
-                r#"{"storage-credentials":[{"prefix":"p","config":{"k":"a","k":"b"}}]}"#.to_owned(),
-                ScanError::DuplicateField("storage-credentials[].config"),
-            ),
-            (
-                r#"{"storage-credentials":[{"prefix":"p","config":{"k":1}}]}"#.to_owned(),
-                ScanError::UnexpectedType("storage-credentials[].config"),
-            ),
-            (
-                r#"{"storage-credentials":{}}"#.to_owned(),
-                ScanError::UnexpectedType("storage-credentials"),
-            ),
-            (
-                r#"{"storage-credentials":[],"storage-credentials":[]}"#.to_owned(),
-                ScanError::DuplicateField("storage-credentials"),
-            ),
-            (
-                format!(
-                    r#"{{"storage-credentials":[{{"prefix":"p","config":{{"k":"{}"}}}}]}}"#,
-                    "v".repeat(CREDENTIAL_VALUE_LIMIT + 1)
-                ),
-                ScanError::ValueTooLong("storage-credentials[].config"),
-            ),
-            (
-                format!(
-                    r#"{{"storage-credentials":[{{"prefix":"p","config":{{"{}":"v"}}}}]}}"#,
-                    "k".repeat(MAX_KEY_LEN + 1)
-                ),
-                ScanError::ValueTooLong("storage-credentials[].config key"),
-            ),
-            (
-                format!(
-                    r#"{{"storage-credentials":[{}]}}"#,
-                    vec![r#"{"prefix":"p","config":{}}"#; MAX_STORAGE_CREDENTIALS + 1].join(",")
-                ),
-                ScanError::TooManyEntries("storage-credentials"),
-            ),
-            (
-                format!(
-                    r#"{{"storage-credentials":[{{"prefix":"p","config":{{{}}}}}]}}"#,
-                    (0..=MAX_CREDENTIAL_CONFIG_ENTRIES)
-                        .map(|i| format!(r#""k{i}":"v""#))
-                        .collect::<Vec<_>>()
-                        .join(",")
-                ),
-                ScanError::TooManyEntries("storage-credentials[].config"),
-            ),
-        ];
-        for (document, error) in cases {
-            assert_eq!(scan(document.clone()).map(|_| ()), Err(error), "{document}");
-        }
-    }
-
-    #[test]
     fn credential_debug_prints_key_names_only() {
         let view =
             scan_complete(CredentialsSink::new(), credentials_document().as_bytes()).unwrap();
@@ -2272,7 +2237,8 @@ mod tests {
                "storage-credentials":[{{"prefix":"s3://b","config":{{"k":"v"}}}}]}}"#
         );
         let view = scan_complete(BackendAcquisitionSink::new(), document.as_bytes()).unwrap();
-        let (uuid, credentials) = view.into_parts();
+        let (uuid, config, credentials) = view.into_parts();
+        assert!(config.is_empty());
         assert_eq!(uuid.as_deref(), Some(UUID));
         assert_eq!(credentials.len(), 1);
         let absent = scan_complete(

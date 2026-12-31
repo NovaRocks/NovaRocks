@@ -43,3 +43,27 @@ WHERE EXISTS (SELECT 1 FROM ${case_db}.rf_side_r r WHERE r.k = l.k);
 SELECT count(*)
 FROM ${case_db}.rf_side_l l
 WHERE NOT EXISTS (SELECT 1 FROM ${case_db}.rf_side_r r WHERE r.k = l.k);
+
+-- The smaller preserved input is the build here. Its keys may then discard
+-- rows of the other input for both kinds, because a row without a preserved
+-- partner cannot change the answer.
+SET SESSION join_distribution_type = 'PARTITIONED';
+
+-- @explain_contains=HASH JOIN (PARTITIONED, LEFT SEMI
+-- @explain_contains=producer binding
+-- @explain_contains=consumer binding
+SELECT count(*), sum(r.v)
+FROM ${case_db}.rf_side_r r
+WHERE EXISTS (SELECT 1 FROM ${case_db}.rf_side_l l WHERE l.k = r.k AND l.k <> 2);
+
+-- @explain_contains=HASH JOIN (PARTITIONED, LEFT ANTI
+-- @explain_contains=producer binding
+-- @explain_contains=consumer binding
+SELECT count(*), sum(r.v)
+FROM ${case_db}.rf_side_r r
+WHERE NOT EXISTS (SELECT 1 FROM ${case_db}.rf_side_l l WHERE l.k = r.k AND l.k <> 2);
+
+-- An empty build completes its filter and still ends the join.
+SELECT count(*)
+FROM ${case_db}.rf_side_r r
+WHERE r.v + 0 < 0 AND NOT EXISTS (SELECT 1 FROM ${case_db}.rf_side_l l WHERE l.k = r.k);

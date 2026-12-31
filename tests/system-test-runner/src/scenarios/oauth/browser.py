@@ -189,12 +189,12 @@ def nonce_cookie(headers):
 class Flow:
     """An in-memory assertion scope for one challenge and its two clients."""
 
-    def __init__(self, probe, origin, case, evidence):
+    def __init__(self, probe, origin, case, evidence, prefix=None):
         self.probe = probe
         self.case = case
         self.origin = origin
         self.evidence = evidence
-        self.prefix = "/lake" if probe.phase == "browser-prefix" else ""
+        self.prefix = prefix if prefix is not None else ("/lake" if probe.phase == "browser-prefix" else "")
         self.oidc = probe.phase != "browser-plain"
         self.local = probe.phase == "browser-local"
         self.canonical = origin + self.prefix
@@ -247,7 +247,7 @@ class Flow:
 
     def after(self, method, path, status, headers, data):
         url = self.origin + path
-        if method == "POST" and status == 401 and self.redirect is None:
+        if method in ("POST", "HEAD") and status == 401 and self.redirect is None:
             self.challenge(headers)
         elif url == self.redirect:
             check(status == 303, "initiate response")
@@ -309,10 +309,10 @@ class Flow:
 
 
 @contextmanager
-def attempt(probe, origin, case, driver, printed):
+def attempt(probe, origin, case, driver, printed, prefix=None):
     record = dict(case=case, driver=driver, requested="print" if printed else "default")
     probe.report.setdefault("attempts", []).append(record)
-    flow = Flow(probe, origin, case, record)
+    flow = Flow(probe, origin, case, record, prefix)
     issuer = read(probe.directory / "endpoints.json")["issuer"]
     if not probe.nova:
         issuer = issuer.replace("127.0.0.1", "auth.test")
@@ -355,6 +355,9 @@ def invocation(probe, origin, driver, printed, case, sql, jdbc, opener):
                         user="etl", externalAuthentication="true")
         if printed:
             settings["externalAuthenticationRedirectHandlers"] = "PRINT"
+        if case == "validate-without-user":
+            del settings["user"]
+            settings["validateConnection"] = "true"
         if case == "client-timeout":
             settings["externalAuthenticationTimeout"] = "1s"
         files.update({"driver.jar": probe.jar, "driver.properties": private / "driver.properties",

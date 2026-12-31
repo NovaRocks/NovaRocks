@@ -67,6 +67,10 @@ fn logical_terminal_refreshes_the_original_sample_before_the_independent_stop() 
         producer.sample_execution(None),
         novarocks_worker::StatisticsSubmission::Pending
     );
+    // An earlier sample may have used up this publication interval.
+    fixture
+        .node
+        .advance_clock(novarocks_worker::METRIC_PUBLISH_MIN_INTERVAL);
     fixture
         .node
         .wait_status(fixture.node_execution, task, timeout, |status| {

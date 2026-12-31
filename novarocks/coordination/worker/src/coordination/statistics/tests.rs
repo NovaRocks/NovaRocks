@@ -135,26 +135,18 @@ fn actual_stop_keeps_lane_inputs_independent_of_the_last_periodic_report() {
 }
 
 #[test]
-fn backing_capacity_is_released_and_only_omitted_entries_set_truncation() {
-    for count in [1, FINAL_TASK_INFO_MAX_OPERATORS + 1] {
-        let (_inbox, producer, finalizer) = fixture();
-        let mut statistics = Vec::with_capacity(FINAL_TASK_INFO_MAX_OPERATORS * 2);
-        statistics.resize(count, OperatorStats::new(1, SafeDetail::truncating("scan")));
-        let input = TerminalStatistics {
-            statistics,
-            truncated: false,
-        };
-        producer.submit(input.clone());
-        let periodic = producer.take().unwrap().operators.unwrap();
-        let terminal = finalizer.seal_for_terminal(Some(input)).unwrap();
-        for snapshot in [periodic, terminal] {
-            assert_eq!(
-                snapshot.statistics.len(),
-                count.min(FINAL_TASK_INFO_MAX_OPERATORS)
-            );
-            assert!(snapshot.statistics.capacity() <= FINAL_TASK_INFO_MAX_OPERATORS);
-            assert_eq!(snapshot.truncated, count > FINAL_TASK_INFO_MAX_OPERATORS);
-        }
+fn every_operator_of_a_wide_task_reaches_the_reader() {
+    let (_inbox, producer, finalizer) = fixture();
+    let input = TerminalStatistics {
+        statistics: vec![OperatorStats::new(1, SafeDetail::truncating("scan")); 5_000],
+        truncated: false,
+    };
+    producer.submit(input.clone());
+    let periodic = producer.take().unwrap().operators.unwrap();
+    let terminal = finalizer.seal_for_terminal(Some(input)).unwrap();
+    for snapshot in [periodic, terminal] {
+        assert_eq!(snapshot.statistics.len(), 5_000);
+        assert!(!snapshot.truncated);
     }
 }
 
@@ -321,4 +313,35 @@ fn blocked_drivers_are_reported_on_schedule_while_no_other_measurement_moves() {
     *measurements.0.lock().unwrap() = parked(2, true);
     sampler.sample();
     assert_eq!(inbox.sender.snapshot().messages, 0, "sealed");
+}
+
+#[test]
+fn diagnostics_coalesce_with_other_samples_and_the_last_one_outlives_the_seal() {
+    let buffered = |bytes| TaskDiagnostics {
+        buffered_bytes: Some(bytes),
+        ..Default::default()
+    };
+    let (mut inbox, producer, finalizer) = fixture();
+    assert_eq!(producer.latest_diagnostics(), None);
+    producer.submit_diagnostics(buffered(1));
+    producer.submit(sample(1, false));
+    producer.submit_diagnostics(buffered(2));
+    assert_eq!(inbox.sender.snapshot().messages, 1);
+    let first = take(&mut inbox, &producer);
+    assert_eq!(first.diagnostics, Some(buffered(2)));
+    assert_eq!(first.operators, Some(sample(1, false)));
+
+    producer.submit_diagnostics(buffered(2));
+    assert_eq!(inbox.sender.snapshot().messages, 0, "nothing changed");
+    producer.submit(sample(2, false));
+    assert_eq!(take(&mut inbox, &producer).diagnostics, None);
+
+    producer.submit_diagnostics(buffered(3));
+    finalizer.seal_for_terminal(None);
+    assert!(producer.take().is_none());
+    assert_eq!(
+        producer.submit_diagnostics(buffered(4)),
+        StatisticsSubmission::Sealed
+    );
+    assert_eq!(producer.latest_diagnostics(), Some(buffered(3)));
 }

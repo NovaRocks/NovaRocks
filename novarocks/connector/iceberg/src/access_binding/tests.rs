@@ -116,6 +116,8 @@ pub(super) enum SelectionDifference {
     Prefix,
     RenewalPath,
     MissingRenewalPath,
+    PrivateGrant,
+    ClientDelegation,
 }
 
 /// Both values come through the real request resolver. Only the second
@@ -135,6 +137,8 @@ impl ConnectorStorageResolver for TwoLocationVendedResolver {
         let difference = (request.location() == MULTI_VENDED_LOCATIONS[1])
             .then_some(self.difference)
             .flatten();
+        use novarocks_connector_api::connector::CredentialSource;
+        let mut source = CredentialSource::RoleLocal;
         let mut lease = [0x21; 16];
         let mut epoch = 1;
         let mut domain = [0x31; 32];
@@ -152,14 +156,27 @@ impl ConnectorStorageResolver for TwoLocationVendedResolver {
                 })
             }
             Some(SelectionDifference::MissingRenewalPath) => path = None,
+            Some(SelectionDifference::PrivateGrant) => source = CredentialSource::Prefix,
+            Some(SelectionDifference::ClientDelegation) => {
+                source = CredentialSource::CoordinatorOnly;
+                path = Some(CredentialRenewalPath::LoadTableDelegation {
+                    routing: routing("https://rest/v1/namespaces/sales/tables/orders"),
+                    table: credential_table(),
+                });
+            }
             None => {}
         }
         Ok(ResolvedVendedS3Access::new(
             StorageAccessDomainId::from_bytes(domain),
             novarocks_connector_api::connector::CredentialLeaseId::try_from_bytes(lease).unwrap(),
             epoch,
-            novarocks_connector_types::StorageCredentialScopePrefix::try_from_normalized(prefix)
-                .unwrap(),
+            novarocks_connector_api::connector::CredentialSetBinding {
+                set_id: request.set_id(),
+                ordinal: 0,
+                refresh_enabled: true,
+                source,
+            },
+            novarocks_connector_types::StorageCredentialScope::try_from_prefix(prefix).unwrap(),
             path,
             None,
             None,
@@ -186,12 +203,13 @@ impl ConnectorStorageResolver for SeedResolver {
             original.storage_access_domain_id(),
             original.lease_id(),
             original.epoch(),
+            original.binding(),
             original.matched_prefix().clone(),
             original.renewal_path().cloned(),
             Some(self.grant),
             Some(
                 novarocks_connector_api::connector::VendedS3SeedMaterial::new(
-                    self.expiry,
+                    Some(i64::try_from(self.expiry).unwrap()),
                     novarocks_fs::SecretValue::new("expired-access"),
                     novarocks_fs::SecretValue::new("expired-secret"),
                     novarocks_fs::SecretValue::new("expired-token"),
@@ -218,6 +236,9 @@ fn expired_seed_resolution_keeps_the_actual_renewing_authority_unseeded() {
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
+        .with_credential_set_id(novarocks_connector_types::CredentialSetId::from_bytes(
+            [6; 16],
+        ))
         .with_storage_resolver(Arc::new(SeedResolver {
             expiry: 1,
             grant: novarocks_connector_types::testkit::vended_s3_seed_grant_id(),
@@ -226,6 +247,19 @@ fn expired_seed_resolution_keeps_the_actual_renewing_authority_unseeded() {
     binding
         .resolve_access_for_locations(MULTI_VENDED_LOCATIONS)
         .unwrap();
+    let selected = TwoLocationVendedResolver {
+        difference: None,
+        calls: AtomicUsize::new(0),
+    }
+    .resolve_vended_s3(
+        &StorageAccessRequest::try_new(
+            vended_catalog_properties().handle().clone(),
+            novarocks_connector_types::CredentialSetId::from_bytes([6; 16]),
+            MULTI_VENDED_LOCATIONS[0],
+        )
+        .unwrap(),
+    )
+    .unwrap();
     let id = StorageAuthorityId::new(
         vended_catalog_properties().handle().clone(),
         novarocks_connector_types::StorageCredentialScopePrefix::try_from_normalized(
@@ -240,7 +274,8 @@ fn expired_seed_resolution_keeps_the_actual_renewing_authority_unseeded() {
             .unwrap()
             .unwrap()
             .capability_path(),
-    );
+    )
+    .with_selection(&selected);
     let registry = binding.resources.storage_authority_registry();
     assert!(
         registry.is_resident(&id),
@@ -257,6 +292,49 @@ fn expired_seed_resolution_keeps_the_actual_renewing_authority_unseeded() {
 }
 
 #[test]
+fn worker_admission_checks_only_the_selected_grant_without_starting_io() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    for (difference, reason) in [
+        (SelectionDifference::PrivateGrant, "coordinator-only"),
+        (SelectionDifference::ClientDelegation, "client-supplied"),
+    ] {
+        let resolver = Arc::new(TwoLocationVendedResolver {
+            difference: Some(difference),
+            calls: AtomicUsize::new(0),
+        });
+        let binding = vending_binding(&runtime, None, false).for_request(
+            ConnectorRequestContext::try_new(
+                Instant::now() + Duration::from_secs(1),
+                novarocks_resource_api::stop::StopSource::new().view(),
+                novarocks_connector_types::testkit::statement_operation_identity(),
+            )
+            .unwrap()
+            .with_credential_set_id(novarocks_connector_types::CredentialSetId::from_bytes(
+                [6; 16],
+            ))
+            .with_storage_resolver(resolver.clone()),
+        );
+        binding
+            .admit_worker_location(MULTI_VENDED_LOCATIONS[0])
+            .unwrap();
+        let error = binding
+            .admit_worker_location(MULTI_VENDED_LOCATIONS[1])
+            .unwrap_err();
+        assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
+        assert!(error.to_string().contains(reason));
+        assert_eq!(resolver.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            binding
+                .resources
+                .storage_authority_registry()
+                .metrics()
+                .misses,
+            0
+        );
+    }
+}
+
+#[test]
 fn vended_multi_location_refuses_each_different_original_selection() {
     let runtime = tokio::runtime::Runtime::new().expect("binding runtime");
     for difference in [
@@ -266,6 +344,7 @@ fn vended_multi_location_refuses_each_different_original_selection() {
         SelectionDifference::Prefix,
         SelectionDifference::RenewalPath,
         SelectionDifference::MissingRenewalPath,
+        SelectionDifference::PrivateGrant,
     ] {
         let resolver = Arc::new(TwoLocationVendedResolver {
             difference: Some(difference),
@@ -281,6 +360,9 @@ fn vended_multi_location_refuses_each_different_original_selection() {
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap()
+            .with_credential_set_id(novarocks_connector_types::CredentialSetId::from_bytes(
+                [6; 16],
+            ))
             .with_storage_resolver(resolver.clone()),
         );
         let registry = Arc::clone(binding.resources.storage_authority_registry());
@@ -317,6 +399,9 @@ fn vended_multi_location_same_selection_resolves_both_paths_without_io() {
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
+        .with_credential_set_id(novarocks_connector_types::CredentialSetId::from_bytes(
+            [6; 16],
+        ))
         .with_storage_resolver(resolver.clone()),
     );
     // Resolution builds the ordinary operator. No read, stat, signing, or
@@ -832,6 +917,9 @@ fn vended_object_store_uses_the_request_resolver_instead_of_static_credentials()
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("request context")
+    .with_credential_set_id(novarocks_connector_types::CredentialSetId::from_bytes(
+        [6; 16],
+    ))
     .with_storage_resolver(resolver.clone());
 
     let binding = binding.for_request(request);
@@ -970,6 +1058,9 @@ fn warm_metadata_remains_subject_to_the_current_seed_authority() {
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
+        .with_credential_set_id(novarocks_connector_types::CredentialSetId::from_bytes(
+            [6; 16],
+        ))
         .with_storage_resolver(Arc::new(SeedResolver {
             expiry,
             grant: novarocks_connector_types::testkit::vended_s3_seed_grant_id(),
@@ -978,6 +1069,7 @@ fn warm_metadata_remains_subject_to_the_current_seed_authority() {
             .new_input(path)
             .unwrap()
     };
+    use std::time::{SystemTime, UNIX_EPOCH};
     let expiry = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -1067,4 +1159,74 @@ impl IcebergReadBinding {
             ),
         )
     }
+}
+
+#[test]
+fn cached_metadata_requires_original_admission_before_acquiring_credentials() {
+    use novarocks_connector_api::connector::{
+        ConnectorIoAdmissionPort, ConnectorIoRequest, ConnectorPayloadRetentionGuard,
+    };
+    use novarocks_resource_api::SharedDependency;
+
+    struct Refused(SharedDependency);
+    impl ConnectorIoAdmissionPort for Refused {
+        fn request(
+            &self,
+            selected: SharedDependency,
+        ) -> Result<ConnectorIoRequest, ConnectorError> {
+            assert_eq!(selected, self.0);
+            Err(ConnectorError::new(
+                ConnectorErrorKind::ResourceExhausted,
+                "original read admission refused",
+            ))
+        }
+
+        fn request_owned(
+            &self,
+            _: std::num::NonZeroU64,
+        ) -> Result<ConnectorIoRequest, ConnectorError> {
+            panic!("no owned allocation")
+        }
+
+        fn publication_obligation_started(&self) {
+            panic!("no publication")
+        }
+
+        fn retain_payload(&self) -> Result<ConnectorPayloadRetentionGuard, ConnectorError> {
+            panic!("no payload")
+        }
+    }
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let binding = vending_binding(
+        &runtime,
+        Some(IcebergRestAuthMaterial::Bearer {
+            token: novarocks_fs::SecretValue::new("node-token"),
+        }),
+        true,
+    );
+    let path = MULTI_VENDED_LOCATIONS[0];
+    let port = Arc::new(Refused(binding.selected_io_dependency(path).unwrap()));
+    let stop = novarocks_resource_api::stop::StopSource::new();
+    let request = ConnectorRequestContext::try_new(
+        Instant::now() + Duration::from_secs(10),
+        stop.view(),
+        novarocks_connector_types::testkit::statement_operation_identity(),
+    )
+    .unwrap()
+    .with_io_admission(port.clone())
+    .with_credential_set_id(novarocks_connector_types::CredentialSetId::new())
+    .with_storage_resolver(Arc::new(TwoLocationVendedResolver {
+        difference: None,
+        calls: AtomicUsize::new(0),
+    }));
+    let result = runtime.block_on(
+        binding
+            .for_request(request)
+            .authorized_metadata_access(path),
+    );
+    assert_eq!(
+        result.expect_err("admission must fail").kind(),
+        ConnectorErrorKind::ResourceExhausted
+    );
 }

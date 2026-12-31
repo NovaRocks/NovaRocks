@@ -101,7 +101,8 @@ pub fn query_connector_request_context(
     ConnectorRequestContext::try_new(deadline, cancellation.stop_token(), identity)
         .map(|request| match request.initiation() {
             ConnectorRequestInitiation::Statement => request
-                .with_query_credentials(credentials)
+                .with_query_credentials(credentials.logins)
+                .with_catalog_credentials(credentials.catalog)
                 .with_statement_publication(cancellation.publication().map(|original| {
                     Arc::new(QueryPublication(original)) as Arc<dyn ConnectorPublicationAuthority>
                 })),

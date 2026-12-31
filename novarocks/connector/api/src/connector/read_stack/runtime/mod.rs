@@ -390,6 +390,7 @@ pub struct ConnectorReadRelation {
     table: ConnectorReadTableHandle,
     transaction: ConnectorReadTransactionHandle,
     execution: Option<ConnectorReadExecutionInput>,
+    credential_set_id: Option<novarocks_connector_types::CredentialSetId>,
 }
 
 opaque_handle!(
@@ -422,6 +423,7 @@ impl ConnectorReadRelation {
             table,
             transaction,
             execution: None,
+            credential_set_id: None,
         }
     }
 
@@ -437,7 +439,16 @@ impl ConnectorReadRelation {
         &self.transaction
     }
 
-    pub(super) fn with_execution(mut self, execution: ConnectorReadExecutionInput) -> Self {
+    pub const fn credential_set_id(&self) -> Option<novarocks_connector_types::CredentialSetId> {
+        self.credential_set_id
+    }
+
+    pub(super) fn with_execution(
+        mut self,
+        execution: ConnectorReadExecutionInput,
+        set_id: Option<novarocks_connector_types::CredentialSetId>,
+    ) -> Self {
+        self.credential_set_id = set_id;
         self.execution = Some(execution);
         self
     }

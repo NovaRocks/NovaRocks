@@ -47,6 +47,7 @@ fn both_directions_follow_the_method_and_local_configuration() {
                 ApplyTaskOperations
                 | FetchTaskDynamicFilters
                 | GetFinalTaskInfo
+                | GetTaskInfo
                 | GetFinalNodeExecutionInfo
                 | PruneCatalogs
                 | TransmitRuntimeFilterEnvelope => (ordinary, ordinary + 1),

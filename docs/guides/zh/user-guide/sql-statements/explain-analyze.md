@@ -45,6 +45,24 @@ EXPLAIN ANALYZE SELECT sum(id) FROM lake.demo_shop.sales;
 
 `Rows: 1` 是聚合输出的行数。直接运行 SELECT 得到 3，输入是两行。任务并行时各任务时间求和不能当作墙上时间。
 
+## 怎样读时间
+
+每个计划节点的 `act` 给出实际执行情况。
+
+| 字段 | 含义 |
+|---|---|
+| `time` | 执行时间。把这个节点在所有 Task 和线程上接收输入、取输出和收尾的时间相加 |
+| `cpu` | 其中占用 CPU 的时间。worker 关闭 [CPU 计时](../configuration/query-keys.md#taskcpu-timer-enabled)时为 0 |
+| `rows` | 输出行数 |
+
+例如一个节点有两个线程，各执行 3 秒，`time` 就是 6 秒，不是 3 秒。节点越并行，`time` 可以超过语句用时越多。
+
+- 扫描等待当前这批数据读完，计入 `time`。`time` 远大于 `cpu` 的扫描，多半在等存储。
+- 等上游数据、等下游腾出空间不计入 `time`。它们写在片段 `Profile` 行的 `blocked` 和汇总行的 `operator_blocked` 中。
+- 汇总行的 `operator_active` 和 `operator_cpu` 是全部节点的合计。`task_wall_max` 是最慢一个 Task 的用时。
+
+旧版本的 `time` 取各 Task 的最大值，也不含扫描等待。升级前后的 `time` 不能直接比较，要在新版本上重新取一次基线。
+
 ## 连接的累计成本
 
 `EXPLAIN ANALYZE VERBOSE` 会在按成本选出的内连接上多给一行，写在 `Estimates` 前面。下面的数字用来说明格式。

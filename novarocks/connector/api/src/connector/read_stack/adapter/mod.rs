@@ -83,6 +83,13 @@ pub trait TypedConnectorReadRuntime: Send + Sync + 'static {
     /// only into an opaque relation at the connector-side creation boundary.
     fn transaction(&self) -> Self::Transaction;
 
+    /// The storage grant belongs to this scan, including its delete files.
+    fn credential_set_id(
+        _input: &Self::Execution,
+    ) -> Option<novarocks_connector_types::CredentialSetId> {
+        None
+    }
+
     fn freeze_read_execution(
         &self,
         _session: &ConnectorSession,
@@ -724,7 +731,8 @@ impl<P: TypedConnectorReadRuntime> ReadRuntimeAdapter<P> {
         }
         self.table(relation.table())?;
         self.transaction(relation.transaction())?;
-        Ok(relation.with_execution(execution_input(self.binding.clone(), input)))
+        let set_id = P::credential_set_id(&input);
+        Ok(relation.with_execution(execution_input(self.binding.clone(), input), set_id))
     }
 
     pub fn read_execution<'a>(

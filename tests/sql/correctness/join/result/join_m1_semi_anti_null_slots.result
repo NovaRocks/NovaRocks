@@ -8,3 +8,31 @@ v
 -- types	integer
 v
 20
+
+-- query 15
+-- types	bigint	varchar
+a	b
+1	x
+
+-- query 16
+-- types	bigint	varchar
+a	b
+1	y
+1	NULL
+2	x
+NULL	x
+NULL	NULL
+
+-- query 17
+-- types	bigint	varchar
+a	b
+1	x
+1	NULL
+NULL	NULL
+
+-- query 18
+-- types	bigint	varchar
+a	b
+1	y
+2	x
+NULL	x

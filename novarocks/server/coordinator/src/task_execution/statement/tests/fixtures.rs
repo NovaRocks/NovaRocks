@@ -39,6 +39,7 @@ pub(in crate::task_execution) fn with_statement(
         task,
         vec![StatementStagePlan {
             stage: task.stage_id(),
+            fragment: 0,
             tasks: Box::new([task]),
             upstream: Box::new([]),
             table_scan: true,

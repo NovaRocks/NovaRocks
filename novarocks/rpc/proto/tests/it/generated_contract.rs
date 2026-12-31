@@ -110,6 +110,12 @@ fn generated_dtos_and_descriptor_match_the_schema_contract() {
             false,
         ),
         (
+            "GetTaskInfo",
+            "novarocks.GetTaskInfoRequest",
+            "novarocks.GetTaskInfoResponse",
+            false,
+        ),
+        (
             "GetFinalNodeExecutionInfo",
             "novarocks.GetFinalNodeExecutionInfoRequest",
             "novarocks.GetFinalNodeExecutionInfoResponse",
@@ -1821,6 +1827,8 @@ fn creation_header_installs_shared_facts_without_a_task_manifest_or_digest() {
         "query_credentials",
         "envelope",
         "query_options",
+        "task_info_update_interval_nanos",
+        "protocol_retention_millis",
     ] {
         assert!(
             establish.get_field_by_name(required).is_some(),
@@ -1852,7 +1860,10 @@ fn creation_header_installs_shared_facts_without_a_task_manifest_or_digest() {
         .collect::<Vec<_>>();
     assert_eq!(
         release_fields,
-        vec!["node_execution".to_owned()],
+        vec![
+            "node_execution".to_owned(),
+            "protocol_retention_millis".to_owned(),
+        ],
         "release is the coordinator's closure statement, not a manifest"
     );
 }
@@ -2092,4 +2103,46 @@ fn credential_routes_carry_only_the_effective_public_session_parameters() {
             assert!(field.supports_presence())
         }
     }
+}
+
+#[test]
+fn table_credentials_preserve_scope_and_optional_reader_facts() {
+    let pool = DescriptorPool::decode(FILE_DESCRIPTOR_SET).unwrap();
+    let descriptor = pool
+        .get_message_by_name("novarocks.CredentialLeaseDescriptor")
+        .unwrap();
+    for tag in 5..=7 {
+        assert!(
+            descriptor
+                .reserved_ranges()
+                .any(|range| range.contains(&tag))
+        );
+    }
+    for (number, name) in [
+        (10, "scopes"),
+        (11, "expiration_unix_ms"),
+        (12, "set_id"),
+        (13, "ordinal"),
+        (14, "refresh_enabled"),
+        (15, "source"),
+    ] {
+        assert_eq!(descriptor.get_field_by_name(name).unwrap().number(), number);
+    }
+    let expiry = descriptor.get_field_by_name("expiration_unix_ms").unwrap();
+    assert!(expiry.supports_presence());
+    assert!(matches!(expiry.kind(), prost_reflect::Kind::Int64));
+    let scope = pool
+        .get_message_by_name("novarocks.CredentialScope")
+        .unwrap();
+    assert_eq!(scope.oneofs().next().unwrap().fields().count(), 2);
+    let reader = pool
+        .get_message_by_name("novarocks.CredentialUserContext")
+        .unwrap();
+    assert_eq!(reader.fields().count(), 6);
+    assert!(
+        reader
+            .get_field_by_name("source")
+            .unwrap()
+            .supports_presence()
+    );
 }

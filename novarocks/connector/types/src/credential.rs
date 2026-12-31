@@ -32,8 +32,7 @@ pub const MAX_CATALOG_CREDENTIAL_BINDINGS: usize = 16;
 pub const MAX_CATALOG_NON_SECRET_PROPERTIES: usize = 128;
 pub const MAX_CATALOG_NON_SECRET_PROPERTY_KEY_BYTES: usize = 256;
 pub const MAX_CATALOG_NON_SECRET_PROPERTY_VALUE_BYTES: usize = 4 * 1024;
-pub const MAX_STORAGE_CREDENTIAL_SCOPE_PREFIXES: usize = 64;
-pub const MAX_STORAGE_CREDENTIAL_SCOPE_PREFIX_BYTES: usize = 2 * 1024;
+const MAX_DEPLOYMENT_LOCATION_BYTES: usize = 2 * 1024;
 
 const CREDENTIAL_BINDING_DOMAIN: &[u8] = b"novarocks.catalog.credential.bindings.v1\0";
 const STORAGE_ACCESS_DOMAIN: &[u8] = b"novarocks.storage.access-domain.v2\0";
@@ -334,14 +333,133 @@ impl CatalogNonSecretProperty {
     }
 }
 
-/// Connector-normalized non-secret prefix scope for a vended credential.
+/// One access to one table within an execution attempt. Clones refer to the
+/// original set. A new observation without proven equivalence gets a new id.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct CredentialSetId([u8; 16]);
+
+impl CredentialSetId {
+    pub fn new() -> Self {
+        Self(uuid::Uuid::now_v7().into_bytes())
+    }
+
+    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn as_bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
+}
+
+impl Default for CredentialSetId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A catalog-supplied S3 prefix. Keep the original spelling for ranking,
+/// announcement and subsequent refresh of the selected entry.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct DelegatedStoragePrefix(Arc<str>);
+
+/// The default for a table and an explicit scheme-only entry are distinct.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum StorageCredentialScope {
+    Root,
+    Prefix(DelegatedStoragePrefix),
+}
+
+impl StorageCredentialScope {
+    pub fn try_from_prefix(value: &str) -> Result<Self, ConnectorError> {
+        let Some((scheme, rest)) = value.split_once("://") else {
+            return Err(invalid("storage credential prefix"));
+        };
+        let authority = rest.split('/').next().unwrap_or_default();
+        if !matches!(scheme, "s3" | "s3a" | "s3n")
+            || authority.contains(['@', ':'])
+            || value.contains(['?', '#', '\\'])
+            || value.bytes().any(|byte| byte.is_ascii_control())
+        {
+            return Err(invalid("storage credential prefix"));
+        }
+        Ok(Self::Prefix(DelegatedStoragePrefix(Arc::from(value))))
+    }
+
+    pub fn prefix(&self) -> Option<&str> {
+        match self {
+            Self::Root => None,
+            Self::Prefix(prefix) => Some(&prefix.0),
+        }
+    }
+
+    fn match_length(&self, location: &str) -> Option<usize> {
+        let Some(original) = self.prefix() else {
+            return Some(0);
+        };
+        // Iceberg LocationUtil.stripTrailingSlash stops at the scheme delimiter.
+        let mut candidate = original;
+        while candidate.ends_with('/') && !candidate.ends_with("://") {
+            candidate = &candidate[..candidate.len() - 1];
+        }
+        location
+            .starts_with(candidate)
+            .then(|| original.encode_utf16().count())
+    }
+
+    fn hash_into(&self, digest: &mut Sha256) {
+        match self.prefix() {
+            None => digest.update([0]),
+            Some(raw) => {
+                digest.update([1]);
+                digest.update((raw.len() as u64).to_le_bytes());
+                digest.update(raw.as_bytes());
+            }
+        }
+    }
+}
+
+impl From<StorageCredentialScopePrefix> for StorageCredentialScope {
+    fn from(prefix: StorageCredentialScopePrefix) -> Self {
+        Self::Prefix(DelegatedStoragePrefix(prefix.0))
+    }
+}
+
+/// Select within one already-bound set. Rank with Java String.length, then
+/// preserve the original encounter order even across separate announcements.
+/// Availability, expiry and refresh are evaluated only for the chosen item.
+pub fn select_s3_scope<'a, T>(
+    location: &str,
+    candidates: impl IntoIterator<Item = (&'a StorageCredentialScope, u64, T)>,
+) -> Option<T> {
+    if !location.starts_with("s3://")
+        && !location.starts_with("s3a://")
+        && !location.starts_with("s3n://")
+    {
+        return None;
+    }
+    let mut best = None;
+    let mut rank = None;
+    for (scope, ordinal, value) in candidates {
+        if let Some(length) = scope.match_length(location) {
+            let key = (length, std::cmp::Reverse(ordinal));
+            if rank.is_none_or(|current| key > current) {
+                rank = Some(key);
+                best = Some(value);
+            }
+        }
+    }
+    best
+}
+
+/// Normalized deployment prefix used by node-local storage configuration.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct StorageCredentialScopePrefix(Arc<str>);
 
 impl StorageCredentialScopePrefix {
     pub fn try_from_normalized(value: &str) -> Result<Self, ConnectorError> {
         if value.is_empty()
-            || value.len() > MAX_STORAGE_CREDENTIAL_SCOPE_PREFIX_BYTES
+            || value.len() > MAX_DEPLOYMENT_LOCATION_BYTES
             || !value.is_ascii()
             || value.bytes().any(|byte| byte.is_ascii_whitespace())
             || value
@@ -397,11 +515,13 @@ enum StorageAccessScope {
     Vended {
         purpose: CatalogCredentialPurpose,
         consumer_role: CredentialConsumerRole,
-        prefixes: Vec<StorageCredentialScopePrefix>,
+        set_id: CredentialSetId,
+        prefixes: Vec<StorageCredentialScope>,
     },
     DeploymentVended {
         version: super::CatalogVersion,
-        prefix: StorageCredentialScopePrefix,
+        set_id: CredentialSetId,
+        prefix: StorageCredentialScope,
     },
     NodeLocal {
         purpose: CatalogCredentialPurpose,
@@ -421,7 +541,7 @@ impl CatalogStorageAccessDomainInput {
         config_format_version: u32,
         non_secret_properties: Vec<CatalogNonSecretProperty>,
         storage_binding: CatalogCredentialBinding,
-        mut vended_prefixes: Vec<StorageCredentialScopePrefix>,
+        vended: Option<(CredentialSetId, Vec<StorageCredentialScope>)>,
     ) -> Result<Self, ConnectorError> {
         if !matches!(
             (storage_binding.purpose, storage_binding.consumer_role),
@@ -435,42 +555,40 @@ impl CatalogStorageAccessDomainInput {
         ) {
             return Err(invalid("storage credential binding"));
         }
-        if vended_prefixes.len() > MAX_STORAGE_CREDENTIAL_SCOPE_PREFIXES {
-            return Err(exhausted("storage credential scope prefix set"));
-        }
-        vended_prefixes.sort();
-        if vended_prefixes.windows(2).any(|pair| pair[0] == pair[1]) {
-            return Err(invalid("duplicate storage credential scope prefix"));
-        }
         let purpose = storage_binding.purpose;
         let consumer_role = storage_binding.consumer_role;
         let storage_scope = match storage_binding.mode {
-            CatalogCredentialMode::Static(reference) if vended_prefixes.is_empty() => {
+            CatalogCredentialMode::Static(reference) if vended.is_none() => {
                 StorageAccessScope::Static {
                     purpose,
                     consumer_role,
                     reference,
                 }
             }
-            CatalogCredentialMode::NodeLocal(reference) if vended_prefixes.is_empty() => {
+            CatalogCredentialMode::NodeLocal(reference) if vended.is_none() => {
                 StorageAccessScope::NodeLocal {
                     purpose,
                     consumer_role,
                     reference,
                 }
             }
-            CatalogCredentialMode::Vended if !vended_prefixes.is_empty() => {
+            CatalogCredentialMode::Vended => {
+                let (set_id, prefixes) = vended
+                    .filter(|(_, scopes)| !scopes.is_empty())
+                    .ok_or_else(|| invalid("vended storage binding without scope"))?;
+                let mut seen = std::collections::HashSet::new();
+                if prefixes.iter().any(|prefix| !seen.insert(prefix)) {
+                    return Err(invalid("duplicate storage credential scope"));
+                }
                 StorageAccessScope::Vended {
                     purpose,
                     consumer_role,
-                    prefixes: vended_prefixes,
+                    set_id,
+                    prefixes,
                 }
             }
             CatalogCredentialMode::Static(_) => {
                 return Err(invalid("static storage binding with vended prefix scope"));
-            }
-            CatalogCredentialMode::Vended => {
-                return Err(invalid("vended storage binding without prefix scope"));
             }
             CatalogCredentialMode::NodeLocal(_) => {
                 return Err(invalid(
@@ -521,7 +639,8 @@ impl CatalogStorageAccessDomainInput {
         connector_name: ConnectorName,
         owner: &CatalogHandle,
         config_format_version: u32,
-        prefix: StorageCredentialScopePrefix,
+        set_id: CredentialSetId,
+        prefix: StorageCredentialScope,
     ) -> Result<Self, ConnectorError> {
         let mut input = Self::try_new_common(
             connector_name,
@@ -531,6 +650,7 @@ impl CatalogStorageAccessDomainInput {
         )?;
         input.storage_scope = StorageAccessScope::DeploymentVended {
             version: owner.version(),
+            set_id,
             prefix,
         };
         Ok(input)
@@ -593,20 +713,27 @@ impl CatalogStorageAccessDomainInput {
             StorageAccessScope::Vended {
                 purpose,
                 consumer_role,
+                set_id,
                 prefixes,
             } => {
                 digest.update([1]);
                 digest.update([credential_purpose_discriminant(*purpose)]);
                 digest.update([consumer_role_discriminant(*consumer_role)]);
-                hash_count(&mut digest, prefixes.len());
+                digest.update(set_id.as_bytes());
+                digest.update((prefixes.len() as u64).to_le_bytes());
                 for prefix in prefixes {
-                    hash_bytes(&mut digest, prefix.0.as_bytes());
+                    prefix.hash_into(&mut digest);
                 }
             }
-            StorageAccessScope::DeploymentVended { version, prefix } => {
+            StorageAccessScope::DeploymentVended {
+                version,
+                set_id,
+                prefix,
+            } => {
                 digest.update([5]);
                 hash_bytes(&mut digest, version.as_bytes());
-                hash_bytes(&mut digest, prefix.as_str().as_bytes());
+                digest.update(set_id.as_bytes());
+                prefix.hash_into(&mut digest);
             }
             StorageAccessScope::NodeLocal {
                 purpose,
@@ -712,7 +839,7 @@ fn is_sensitive_property_key(value: &str) -> bool {
 
 fn parse_storage_authority(value: &str) -> Result<Arc<str>, ConnectorError> {
     if value.is_empty()
-        || value.len() > MAX_STORAGE_CREDENTIAL_SCOPE_PREFIX_BYTES
+        || value.len() > MAX_DEPLOYMENT_LOCATION_BYTES
         || !value.is_ascii()
         || value.bytes().any(|byte| byte.is_ascii_whitespace())
         || value
@@ -847,7 +974,7 @@ mod tests {
                 3,
                 vec![],
                 binding,
-                vec![],
+                None,
             )
             .unwrap()
             .derive_access_domain()
@@ -864,10 +991,7 @@ mod tests {
                 3,
                 vec![],
                 node,
-                vec![
-                    StorageCredentialScopePrefix::try_from_normalized("s3://warehouse/table/")
-                        .unwrap()
-                ],
+                Some((CredentialSetId::new(), vec![StorageCredentialScope::Root])),
             )
             .is_err()
         );
@@ -918,7 +1042,7 @@ mod tests {
             2,
             properties,
             static_data_binding(generation),
-            vec![],
+            None,
         )
         .unwrap()
     }
@@ -1141,7 +1265,7 @@ mod tests {
                 CatalogNonSecretProperty::try_new("warehouse", "s3://warehouse").unwrap(),
             ],
             static_data_binding("blue"),
-            vec![],
+            None,
         )
         .unwrap()
         .derive_access_domain();
@@ -1171,65 +1295,12 @@ mod tests {
                 CatalogCredentialMode::Static(static_reference("blue")),
             )
             .unwrap(),
-            vec![],
+            None,
         )
         .unwrap()
         .derive_access_domain();
 
         assert_ne!(data, metadata);
-    }
-
-    #[test]
-    fn vended_scope_is_canonical_and_cannot_mix_with_static_mode() {
-        let first = StorageCredentialScopePrefix::try_from_normalized("s3://bucket/a/").unwrap();
-        let second = StorageCredentialScopePrefix::try_from_normalized("s3://bucket/b/").unwrap();
-        let vended = CatalogCredentialBinding::try_new(
-            CatalogCredentialPurpose::ObjectStoreData,
-            CredentialConsumerRole::Worker,
-            CatalogCredentialMode::Vended,
-        )
-        .unwrap();
-        let input = CatalogStorageAccessDomainInput::try_new(
-            ConnectorName::parse("iceberg").unwrap(),
-            CatalogName::try_from_canonical("analytics").unwrap(),
-            2,
-            vec![],
-            vended,
-            vec![second, first],
-        )
-        .unwrap();
-        let reversed = CatalogStorageAccessDomainInput::try_new(
-            ConnectorName::parse("iceberg").unwrap(),
-            CatalogName::try_from_canonical("analytics").unwrap(),
-            2,
-            vec![],
-            CatalogCredentialBinding::try_new(
-                CatalogCredentialPurpose::ObjectStoreData,
-                CredentialConsumerRole::Worker,
-                CatalogCredentialMode::Vended,
-            )
-            .unwrap(),
-            vec![
-                StorageCredentialScopePrefix::try_from_normalized("s3://bucket/a/").unwrap(),
-                StorageCredentialScopePrefix::try_from_normalized("s3://bucket/b/").unwrap(),
-            ],
-        )
-        .unwrap();
-        assert_eq!(
-            input.derive_access_domain(),
-            reversed.derive_access_domain()
-        );
-        assert!(
-            CatalogStorageAccessDomainInput::try_new(
-                ConnectorName::parse("iceberg").unwrap(),
-                CatalogName::try_from_canonical("analytics").unwrap(),
-                2,
-                vec![],
-                static_data_binding("blue"),
-                vec![StorageCredentialScopePrefix::try_from_normalized("s3://bucket/").unwrap()],
-            )
-            .is_err()
-        );
     }
 
     #[test]

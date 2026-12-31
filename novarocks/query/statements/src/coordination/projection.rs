@@ -239,7 +239,7 @@ impl<D: ProjectionTransport> Projection<D> {
     }
 }
 struct ManifestProjection<D: ProjectionTransport> {
-    query_credentials: novarocks_connector_types::QueryCredentials,
+    query_credentials: crate::session::StatementCredentials,
     identity: novarocks_connector_types::OperationIdentity,
     statement: Option<crate::preparation::manifest_projection::StatementExecutionProjection>,
     usage: Option<StatementUsageWriter>,
@@ -503,7 +503,7 @@ fn attempt_id_seed() -> novarocks_attempt::ids::IdSeed {
 }
 
 struct DormantAttemptFactory<D: ProjectionTransport> {
-    query_credentials: novarocks_connector_types::QueryCredentials,
+    query_credentials: crate::session::StatementCredentials,
     identity: novarocks_connector_types::OperationIdentity,
     statement: Option<crate::preparation::manifest_projection::StatementExecutionProjection>,
     usage: Option<StatementUsageWriter>,
@@ -806,7 +806,8 @@ impl<D: ProjectionTransport> ManifestProjection<D> {
             self.identity.clone(),
         )
         .map_err(projection_message)?
-        .with_query_credentials(self.query_credentials.clone());
+        .with_query_credentials(self.query_credentials.logins.clone())
+        .with_catalog_credentials(self.query_credentials.catalog.clone());
         // The original action strongly owns and drives this source until all
         // original initializers actually exit. A scope cannot replace it.
         let unavailable = || {
@@ -933,7 +934,7 @@ impl<D: ProjectionTransport> ManifestProjection<D> {
             })?,
             manifest: Arc::clone(manifest),
             options: self.options.clone(),
-            query_credentials: self.query_credentials.clone(),
+            query_credentials: self.query_credentials.logins.clone(),
             identity: self.identity.clone(),
             descriptors,
             writer: write_session
@@ -944,6 +945,7 @@ impl<D: ProjectionTransport> ManifestProjection<D> {
             price_header: self.runtime.data_runtime.price_header(),
             wait_caps: request.wait_caps,
             query_deadline,
+            timing: request.timing(),
             statement_detail_nodes,
             #[cfg(novarocks_dev_controls)]
             probe: None,

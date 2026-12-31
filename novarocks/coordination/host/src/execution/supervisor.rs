@@ -30,6 +30,7 @@ pub struct LogicalExecutionSupervisorConfig {
     pub(super) operation_wait_caps: novarocks_execution_types::OperationWaitCaps,
     pub(super) rows: LogicalExecutionRowsConfig,
     pub(super) remote_cleanup_timeout: Duration,
+    pub(super) task_info_update_interval: Duration,
 }
 
 /// Process-fixed bounds for every row-producing logical execution.
@@ -53,6 +54,7 @@ impl LogicalExecutionSupervisorConfig {
     pub const fn new(
         max_error_duration: Duration,
         operation_wait_caps: novarocks_execution_types::OperationWaitCaps,
+        task_info_update_interval: Duration,
         rows: LogicalExecutionRowsConfig,
     ) -> Self {
         assert!(
@@ -63,7 +65,16 @@ impl LogicalExecutionSupervisorConfig {
             operation_wait_caps,
             rows,
             remote_cleanup_timeout: max_error_duration,
+            task_info_update_interval,
         }
+    }
+
+    pub const fn operation_wait_caps(self) -> novarocks_execution_types::OperationWaitCaps {
+        self.operation_wait_caps
+    }
+
+    pub const fn task_info_update_interval(self) -> Duration {
+        self.task_info_update_interval
     }
 
     pub const fn remote_cleanup_timeout(self) -> Duration {

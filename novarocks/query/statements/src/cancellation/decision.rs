@@ -83,7 +83,7 @@ struct EffectSnapshot {
 
 #[derive(Default)]
 struct State {
-    query_credentials: novarocks_connector_types::QueryCredentials,
+    query_credentials: crate::session::StatementCredentials,
     failure: Option<FirstFailure>,
     earlier_cut: Option<Instant>,
     next: u64,
@@ -207,10 +207,7 @@ impl StatementDecision {
         })
     }
 
-    pub(crate) fn bind_query_credentials(
-        &self,
-        credentials: novarocks_connector_types::QueryCredentials,
-    ) {
+    pub(crate) fn bind_query_credentials(&self, credentials: crate::session::StatementCredentials) {
         let mut state = self.state.lock().unwrap();
         if state.frozen.is_none() {
             state.query_credentials = credentials;
@@ -219,7 +216,7 @@ impl StatementDecision {
 
     pub(crate) fn query_credentials(
         &self,
-    ) -> Result<novarocks_connector_types::QueryCredentials, &'static str> {
+    ) -> Result<crate::session::StatementCredentials, &'static str> {
         let state = self.state.lock().unwrap();
         if state.frozen.is_some() {
             return Err("Statement has already settled");

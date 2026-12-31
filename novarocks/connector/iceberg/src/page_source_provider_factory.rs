@@ -327,6 +327,9 @@ mod tests {
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request context")
+        .with_credential_set_id(novarocks_connector_types::CredentialSetId::from_bytes(
+            [6; 16],
+        ))
         .with_storage_resolver(resolver)
     }
 

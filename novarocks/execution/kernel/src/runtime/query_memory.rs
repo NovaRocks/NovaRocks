@@ -17,7 +17,7 @@
 //! Carries the original query's memory context and allocation observation.
 use super::execution_runtime::ExecutionRuntime;
 use super::task::{ExecutionFailure, ExecutionResult};
-use super::task_measurements::OperatorMeasurement;
+use super::task_measurements::OperatorInstanceMeasurement;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_execution_types::TaskIdentity;
 
@@ -77,17 +77,17 @@ pub struct OperatorMemoryContext {
     task: MemoryTrackingContext,
     role: &'static str,
     context: OnceLock<Result<MemoryTrackingContext, CoverageError>>,
-    measurement: Option<Arc<OperatorMeasurement>>,
+    measurement: Option<Arc<OperatorInstanceMeasurement>>,
 }
 
 impl OperatorMemoryContext {
     pub(crate) fn new(
         task: MemoryTrackingContext,
         role: &'static str,
-        measurement: Option<Arc<OperatorMeasurement>>,
+        measurement: Option<Arc<OperatorInstanceMeasurement>>,
     ) -> Arc<Self> {
         if let Some(row) = &measurement {
-            row.register_instance();
+            row.register_memory();
         }
         Arc::new(Self {
             task,
@@ -102,12 +102,17 @@ impl OperatorMemoryContext {
             .get_or_init(|| {
                 let context = self.task.open_child(self.role)?;
                 if let Some(row) = &self.measurement {
-                    row.observe_instance(context.observe());
+                    row.observe_memory(context.observe());
                 }
                 Ok(context)
             })
             .as_ref()
             .map_err(|error| *error)
+    }
+
+    /// The measured instance this context belongs to.
+    pub(crate) fn measurement(&self) -> Option<&Arc<OperatorInstanceMeasurement>> {
+        self.measurement.as_ref()
     }
 
     pub(crate) fn peak_bytes(&self) -> Option<u64> {
@@ -132,7 +137,7 @@ impl QueryMemoryBinding {
     pub(crate) fn for_operator(
         mut self,
         role: &'static str,
-        measurement: Option<Arc<OperatorMeasurement>>,
+        measurement: Option<Arc<OperatorInstanceMeasurement>>,
     ) -> Self {
         self.operator = Some(OperatorMemoryContext::new(
             self.context.clone(),

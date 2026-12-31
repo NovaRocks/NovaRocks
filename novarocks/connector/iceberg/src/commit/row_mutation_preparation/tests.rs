@@ -235,6 +235,7 @@ impl PayloadSpec {
             serialized_metadata: self.serialized_metadata,
         });
         let payload = IcebergTablePayload {
+            credential_set: None,
             namespace: "db".to_string(),
             table: "t".to_string(),
             metadata_location: None,

@@ -34,6 +34,7 @@ use crate::exec::{
         shape::ControlStep,
         step::{InputResult, NextStep},
     },
+    shared_stage::key_bitmap::KeyBitmap,
 };
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
@@ -622,4 +623,136 @@ fn b3_b0_retains_receiver_owned_throwing_probe_key_and_original_required_error()
             .root
     );
     assert!(declaration.prepared().unwrap().completion.check().is_err());
+}
+
+/// Hash join probes over one published build, driven one page at a time.
+/// Rows of the build side keep their input order as match bitmap rows.
+pub(crate) struct OpenHashProbes {
+    pub(crate) runtime: RuntimeState,
+    pub(crate) tracker: Arc<LayoutProbe>,
+    pub(crate) matches: Option<Arc<KeyBitmap>>,
+    pub(crate) probes: Vec<Box<dyn Operator>>,
+    program: Arc<LocalProgram>,
+    construction: Arc<dyn InputConstructionFactory>,
+    declaration: Arc<CompiledJoinFrame>,
+}
+/// `x < y`, or `x < y + i64::MAX`, which fails for every positive `y`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ProbeResidual {
+    None,
+    LessThan,
+    Overflowing,
+}
+impl OpenHashProbes {
+    pub(crate) fn new(
+        kind: JoinKind,
+        build_side: JoinSide,
+        residual: ProbeResidual,
+        build_rows: &[Row],
+        probes: usize,
+    ) -> Self {
+        let spec = Spec {
+            family: Family::Hash {
+                build_side,
+                null_safe: false,
+            },
+            kind,
+            residual: residual != ProbeResidual::None,
+            permuted: false,
+        };
+        let plan = single_plan_with_predicate(
+            spec,
+            &[],
+            &[],
+            1,
+            residual == ProbeResidual::Overflowing,
+            FragmentInputCompletion::MustDrain,
+            None,
+        );
+        let program = compile(packages(&plan).remove(&SINGLE).unwrap(), 1, true);
+        let declaration = declaration(
+            &program,
+            JoinParticipants {
+                inputs: 1,
+                finalizers: NonZeroUsize::MIN,
+                probes,
+                tails: 0,
+            },
+        );
+        let runtime = RuntimeState::default().with_test_query_memory();
+        let error = runtime.error_state();
+        let tracker = LayoutProbe::new("open hash probes");
+        let construction = super::super::aggregate_fixture::runtime_construction_factory(
+            tracker.clone(),
+            error.clone(),
+        );
+        let mut build = JoinInputSinkOperatorFactory::new(declaration.clone(), error.clone(), None)
+            .create(1, 0);
+        let mut finalizer =
+            JoinFinalizeSourceOperatorFactory::new(declaration.clone(), error.clone()).create(1, 0);
+        let factory = JoinProbeOperatorFactory::new(declaration.clone(), error);
+        let dop = i32::try_from(probes).unwrap();
+        let mut probes = (0..dop)
+            .map(|driver| factory.create(dop, driver))
+            .collect::<Vec<_>>();
+        for operator in [&mut build, &mut finalizer].into_iter().chain(&mut probes) {
+            bind(operator.as_mut(), &runtime, &tracker, &construction);
+        }
+        let mut driver = TestDriver::new(build.as_mut(), &runtime);
+        if !build_rows.is_empty() {
+            driver
+                .input_without_output(input(&program, &construction, false, build_rows))
+                .unwrap();
+        }
+        driver.signal_eos().unwrap();
+        assert!(matches!(
+            driver.advance_to_boundary().unwrap().next,
+            NextStep::Finished
+        ));
+        finalize(std::slice::from_mut(&mut finalizer), &runtime);
+        for mut operator in [build, finalizer] {
+            exit_now(operator.as_mut(), ExitReason::Finished).unwrap();
+        }
+        let published = declaration.prepared().unwrap().completion.published();
+        let matches = published.unwrap().unwrap().artifact.matches.clone();
+        Self {
+            runtime,
+            tracker,
+            matches,
+            probes,
+            program,
+            construction,
+            declaration,
+        }
+    }
+    pub(crate) fn batch(&self, rows: &[Row]) -> crate::exec::chunk::Chunk {
+        input(&self.program, &self.construction, true, rows)
+    }
+    pub(crate) fn marked(&self, rows: usize) -> Vec<bool> {
+        let matches = self.matches.as_ref().expect("build rows are marked");
+        (0..rows)
+            .map(|row| matches.is_marked(row).unwrap())
+            .collect()
+    }
+    /// The build may be read by a tail only while no probe has failed.
+    pub(crate) fn completion_error(&self) -> Option<crate::runtime::task::ExecutionFailure> {
+        let frame = self.declaration.prepared().unwrap();
+        frame.completion.check().err()
+    }
+    pub(crate) fn close(self, reason: ExitReason) {
+        let Self {
+            runtime,
+            tracker,
+            matches,
+            probes,
+            program,
+            construction,
+            declaration,
+        } = self;
+        for mut probe in probes {
+            exit_now(probe.as_mut(), reason).unwrap();
+        }
+        drop((matches, declaration, construction, program, runtime));
+        assert_eq!(tracker.current(), 0);
+    }
 }

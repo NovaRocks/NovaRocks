@@ -171,5 +171,29 @@ pub async fn check_plan_names(
     .await
 }
 
+/// Let the statement detail describe this plan if its submitter can see every
+/// name in it. A refusal withholds the descriptions and fails nothing.
+pub async fn show_plan(
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    policy: std::sync::Arc<dyn novarocks_access_control::SystemAccessControl>,
+    display: Option<&novarocks_sql::compiler::PlanDisplayDraft>,
+) {
+    let Some(display) = display else {
+        return;
+    };
+    let Some(names) = display.names() else {
+        return;
+    };
+    let checked = async {
+        let access = caller_access(context, policy)?;
+        check_plan_names(context.stop(), &access, names).await
+    }
+    .await;
+    match checked {
+        Ok(()) => display.allow(),
+        Err(error) => tracing::debug!(%error, "Plan descriptions are withheld"),
+    }
+}
+
 #[cfg(test)]
 mod tests;

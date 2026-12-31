@@ -629,6 +629,8 @@ pub struct ClientQueryDescription {
     /// The statement has settled, its usage is fixed and its public failure
     /// text is known or will never be.
     pub finalized: bool,
+    /// The history gave up the execution details of this statement.
+    pub pruned: bool,
 }
 
 /// The original registration a viewer may see. It can leave history before it
@@ -772,6 +774,13 @@ pub trait ClientQueryLifecyclePort: Send + Sync {
         expected: &ClientQueryText,
         now: ClientQueryTime,
     ) -> Option<ClientQueryDescription>;
+    /// The same reading with the current output of the statement. Only while
+    /// that output can still change does it hold back `finalized`.
+    fn describe_client_query_output(
+        &self,
+        expected: &ClientQueryText,
+        now: ClientQueryTime,
+    ) -> Option<(ClientQueryDescription, Option<StatementDetailAttempt>)>;
     fn query_owner(
         &self,
         id: &str,
@@ -1135,6 +1144,55 @@ impl QueryApplicationControl {
 
     pub fn claimed_client_queries(&self) -> usize {
         self.client_business().active
+    }
+}
+
+impl QueryApplicationControl {
+    fn read_client_query(
+        &self,
+        expected: &ClientQueryText,
+        output: bool,
+        now: ClientQueryTime,
+    ) -> Option<(ClientQueryDescription, Option<StatementDetailAttempt>)> {
+        let state = self.lock();
+        let queries = &state.client_queries;
+        if let Some(live) = queries.active.get(expected.as_str()) {
+            if !Arc::ptr_eq(&expected.0, &live.id.0) {
+                return None;
+            }
+            let admission = live
+                .registration
+                .admission()
+                .map(|source| source.admission.clone());
+            let output = output
+                .then(|| live.registration.0.execution.upgrade())
+                .flatten()
+                .and_then(|execution| execution.output_observation(now.monotonic).0);
+            let mut description = ClientQueryDescription {
+                observation: live.observe(ClientQueryColumns::ALL, now),
+                facts: Arc::clone(&live.facts),
+                principal: Arc::clone(&live.registration.statement().principal),
+                original_user: Arc::clone(&live.registration.statement().original_user),
+                elapsed: now
+                    .monotonic
+                    .saturating_duration_since(live.created.monotonic),
+                current_group: None,
+                failure_message: None,
+                finalized: false,
+                pruned: false,
+            };
+            drop(state);
+            description.current_group = admission.and_then(|source| source.active_path());
+            return Some((description, output));
+        }
+        let row = queries.history.get(expected.as_str())?;
+        Arc::ptr_eq(&expected.0, &row.id.0).then(|| {
+            if output {
+                row.describe_output(now)
+            } else {
+                (row.describe(now), None)
+            }
+        })
     }
 }
 
@@ -1687,34 +1745,16 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         expected: &ClientQueryText,
         now: ClientQueryTime,
     ) -> Option<ClientQueryDescription> {
-        let state = self.lock();
-        let queries = &state.client_queries;
-        if let Some(live) = queries.active.get(expected.as_str()) {
-            if !Arc::ptr_eq(&expected.0, &live.id.0) {
-                return None;
-            }
-            let admission = live
-                .registration
-                .admission()
-                .map(|source| source.admission.clone());
-            let mut description = ClientQueryDescription {
-                observation: live.observe(ClientQueryColumns::ALL, now),
-                facts: Arc::clone(&live.facts),
-                principal: Arc::clone(&live.registration.statement().principal),
-                original_user: Arc::clone(&live.registration.statement().original_user),
-                elapsed: now
-                    .monotonic
-                    .saturating_duration_since(live.created.monotonic),
-                current_group: None,
-                failure_message: None,
-                finalized: false,
-            };
-            drop(state);
-            description.current_group = admission.and_then(|source| source.active_path());
-            return Some(description);
-        }
-        let row = queries.history.get(expected.as_str())?;
-        Arc::ptr_eq(&expected.0, &row.id.0).then(|| row.describe(now))
+        self.read_client_query(expected, false, now)
+            .map(|(description, _)| description)
+    }
+
+    fn describe_client_query_output(
+        &self,
+        expected: &ClientQueryText,
+        now: ClientQueryTime,
+    ) -> Option<(ClientQueryDescription, Option<StatementDetailAttempt>)> {
+        self.read_client_query(expected, true, now)
     }
 
     fn executing_client_queries(

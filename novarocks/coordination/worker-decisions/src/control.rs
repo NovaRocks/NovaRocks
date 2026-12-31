@@ -27,7 +27,7 @@ use crate::{
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_execution_types::{
     AbortCause, NodeExecutionReceipt, NodeExecutionRef, NodeExecutionState, OperationOutcome,
-    QueryExecutionId, TaskIdentity,
+    ProtocolRetention, QueryExecutionId, TaskIdentity,
 };
 use novarocks_execution_types::{
     ContentFingerprint, CreationHeaderIdentity, CredentialDomainId, CredentialEpoch,
@@ -36,7 +36,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU64,
     sync::Arc,
-    time::Duration,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -49,7 +48,8 @@ pub struct Instance {
 pub enum Request {
     Header,
     Create(TaskIdentity),
-    Abort(AbortCause),
+    /// The retention bounds an early record that has no header yet.
+    Abort(AbortCause, ProtocolRetention),
     Release,
 }
 
@@ -108,7 +108,6 @@ struct Entry {
 
 pub struct ControlCore {
     worker: WorkerProcessId,
-    info_max_age: Duration,
     now: MonotonicInstant,
     next_instance: Option<NonZeroU64>,
     entries: BTreeMap<QueryExecutionId, Entry>,
@@ -119,17 +118,9 @@ pub struct ControlCore {
 }
 
 impl ControlCore {
-    pub fn new(
-        worker: WorkerProcessId,
-        info_max_age: Duration,
-        now: MonotonicInstant,
-    ) -> Result<Self, CoreError> {
-        if info_max_age.is_zero() {
-            return Err(CoreError::InvalidConfiguration);
-        }
-        Ok(Self {
+    pub fn new(worker: WorkerProcessId, now: MonotonicInstant) -> Self {
+        Self {
             worker,
-            info_max_age,
             now,
             next_instance: Some(NonZeroU64::MIN),
             entries: BTreeMap::new(),
@@ -137,7 +128,7 @@ impl ControlCore {
             fenced: BTreeSet::new(),
             draining: false,
             ingress_closed: false,
-        })
+        }
     }
 
     /// Estimate only the inline key and value bytes. Excludes backing
@@ -330,8 +321,8 @@ impl ControlCore {
         }
         match request {
             Request::Create(_) | Request::Release => Ok(answer(NodeExecutionNotEstablished)),
-            Request::Abort(cause) => {
-                let origin = RetentionOrigin::new(self.now, self.info_max_age);
+            Request::Abort(cause, retention) => {
+                let origin = RetentionOrigin::new(self.now, retention.get());
                 self.early_deadlines.insert((origin.expires_at(), query));
                 self.entries.insert(
                     query,
