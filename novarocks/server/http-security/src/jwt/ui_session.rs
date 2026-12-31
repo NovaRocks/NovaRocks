@@ -91,6 +91,17 @@ impl SignedClaimsKey {
         audience: &str,
         field: &str,
     ) -> Option<String> {
+        let claims = self.verified_claims(token, now, audience)?;
+        let value = claims.get(field)?.as_str()?;
+        (!value.is_empty()).then(|| value.to_owned())
+    }
+
+    pub(crate) fn verified_claims(
+        &self,
+        token: &str,
+        now: SystemTime,
+        audience: &str,
+    ) -> Option<serde_json::Map<String, serde_json::Value>> {
         let jws = Jws::parse(token)?;
         if !matches!(jws.header.alg, Algorithm::Hs256) {
             return None;
@@ -100,7 +111,6 @@ impl SignedClaimsKey {
         if now >= claims.get("exp")?.as_f64()? || !names_audience(&claims, audience) {
             return None;
         }
-        let value = claims.get(field)?.as_str()?;
-        (!value.is_empty()).then(|| value.to_owned())
+        Some(claims)
     }
 }

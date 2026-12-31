@@ -173,6 +173,12 @@ fn the_explicit_type_precedes_the_sql_methods() {
         ("PASSWORD,JWT", "", "form", true),
         ("JWT,INSECURE", "", "jwt", false),
         ("JWT", "", "jwt", false),
+        ("JWT,OAUTH2", "", "jwt", false),
+        ("OAUTH2,JWT", "", "oauth2", false),
+        ("OAUTH2,PASSWORD", "", "form", true),
+        ("PASSWORD,OAUTH2", "", "form", true),
+        ("PASSWORD", "oAuth2", "oauth2", false),
+        ("OAUTH2", "FIXED", "fixed", false),
         ("PASSWORD", "jWt", "jwt", false),
         ("JWT", "Form", "form", true),
         ("JWT", "insecure", "insecure", false),
@@ -184,6 +190,9 @@ fn the_explicit_type_precedes_the_sql_methods() {
         }
         if methods.contains("JWT") || selected == "jwt" {
             settings.push_str(jwt);
+        }
+        if methods.contains("OAUTH2") || selected == "oauth2" {
+            settings.push_str("http-server.authentication.oauth2.issuer=https://id.example\nhttp-server.authentication.oauth2.client-id=fe\nhttp-server.authentication.oauth2.client-secret=synthetic\n");
         }
         if !explicit.is_empty() {
             settings.push_str(&format!("{TYPE}={explicit}\n"));
@@ -201,7 +210,8 @@ fn the_explicit_type_precedes_the_sql_methods() {
         assert_eq!(ui.requires_password_sources(), password, "{settings}");
         assert_eq!(ui.requires_jwt(), selected == "jwt");
         assert!(!format!("{report:?}").contains("private-viewer"));
-        if selected != "fixed" {
+        assert_eq!(ui.oauth2_cookies().is_some(), selected == "oauth2");
+        if !matches!(selected, "fixed" | "oauth2") {
             effective(&report, "web-ui.session-timeout", "86400000");
         }
     }
@@ -223,7 +233,26 @@ fn ui_settings_belong_to_their_login_and_keep_their_source() {
     let secret = "web-ui.shared-secret";
     let unsupported = DiagnosticKind::Unsupported(Impact::Security);
     for (settings, kind, key) in [
-        (format!("{TYPE}=OAUTH2\n"), unsupported, TYPE),
+        (
+            format!("{TYPE}=OAUTH2\n"),
+            DiagnosticKind::MissingValue,
+            "http-server.authentication.oauth2.issuer",
+        ),
+        (
+            format!("{TYPE}=OAUTH2\n{timeout}=1h\n"),
+            DiagnosticKind::WrongBinding,
+            timeout,
+        ),
+        (
+            format!("{TYPE}=OAUTH2\n{secret}=test\n"),
+            DiagnosticKind::WrongBinding,
+            secret,
+        ),
+        (
+            format!("{TYPE}=OAUTH2\n{user}=alice\n"),
+            DiagnosticKind::WrongBinding,
+            user,
+        ),
         (
             format!("{TYPE}=JWT\n"),
             DiagnosticKind::MissingValue,

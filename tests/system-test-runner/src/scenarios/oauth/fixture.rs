@@ -162,6 +162,7 @@ impl Fixture {
         let properties: BTreeMap<String, String> =
             serde_json::from_slice(&fs::read(dir.join("properties.json"))?)?;
         let mut cfg = lake.static_launch_at(&dir.join(phase), "lake", lake.rest_uri())?;
+        let dual = phase.starts_with("ui-");
         cfg.rpc_trust_fixture =
             RpcTrustFixture::automatic_encoded_ip().with_primary(PrimaryFixture::BearerHttps {
                 token_file: dir.join(if phase == "local-rotated" {
@@ -169,15 +170,15 @@ impl Fixture {
                 } else {
                     "monitor.jwt"
                 }),
-                dual: false,
+                dual,
             });
-        let password_only = phase == "ui-jwt-only";
+        let password_only = phase == "ui-jwt-only" || phase.starts_with("ui-oauth-only");
         if password_only {
             cfg.rpc_trust_fixture = RpcTrustFixture::automatic_encoded_ip().with_primary(
                 PrimaryFixture::PasswordHttps {
                     user: "alice".into(),
                     password_file: dir.join("password"),
-                    dual: false,
+                    dual,
                 },
             );
         }
@@ -186,7 +187,10 @@ impl Fixture {
         for role in [RoleTarget::Fe, RoleTarget::AllBe] {
             for (key, value) in [
                 ("http-server.https.enabled", "true"),
-                ("http-server.http.enabled", "false"),
+                (
+                    "http-server.http.enabled",
+                    if dual { "true" } else { "false" },
+                ),
                 ("internal-communication.https.required", "true"),
                 (
                     "http-server.authentication.allow-insecure-over-http",
@@ -209,7 +213,7 @@ impl Fixture {
                 path("groups"),
             );
         }
-        if phase.starts_with("ui-jwt") {
+        if dual {
             overlay.set(
                 RoleTarget::Fe,
                 RoleFile::GroupProvider,
@@ -281,6 +285,7 @@ impl Fixture {
         );
         if phase.starts_with("browser-")
             || phase.starts_with("refresh-")
+            || phase.starts_with("ui-oauth")
             || phase.starts_with("gateway-")
         {
             cfg.child_environment
@@ -302,6 +307,29 @@ impl Fixture {
         Ok(())
     }
 
+    pub(super) fn compare_ui(
+        &self,
+        cluster: &mut CrossProcessCluster,
+        plain: &mut CrossProcessCluster,
+        deadline: Instant,
+    ) -> Result<()> {
+        let roles = plain.recheck_live_process_launch_identities()?;
+        ensure!(
+            roles.len() == 4,
+            "expected plain OAuth coordinator and three workers"
+        );
+        fs::write(
+            self.root.join("ui-oauth-plain-roles.json"),
+            serde_json::to_vec(&roles)?,
+        )?;
+        fs::write(
+            self.dir()?.join("plain-port"),
+            plain.runtime().fe_trino_port.to_string(),
+        )?;
+        self.invoke("configure", "ui-oauth", 0, deadline)?;
+        self.probe("ui-oauth", cluster, deadline)
+    }
+
     pub(super) fn probe(
         &self,
         phase: &str,
@@ -317,6 +345,11 @@ impl Fixture {
             self.root.join(format!("{phase}-roles.json")),
             serde_json::to_vec(&roles)?,
         )?;
+        if phase.starts_with("ui-") {
+            let port = cluster.runtime().fe_http_port;
+            ensure!(port != 0, "missing plaintext UI listener");
+            fs::write(self.dir()?.join("http-port"), port.to_string())?;
+        }
         self.invoke("probe", phase, cluster.runtime().fe_trino_port, deadline)?;
         let dir = self.dir()?;
         let job = fs::read_to_string(dir.join("nightly.secret"))?;

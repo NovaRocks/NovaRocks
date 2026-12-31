@@ -43,7 +43,7 @@ impl WebUiViewers for Sessions {
         _: &Method,
         _: &axum::http::Uri,
         headers: &HeaderMap,
-    ) -> Result<WebUiViewer, Response> {
+    ) -> Result<(WebUiViewer, Vec<axum::http::HeaderValue>), Response> {
         let Some(name) = headers.get("session") else {
             return Err((
                 StatusCode::UNAUTHORIZED,
@@ -51,7 +51,10 @@ impl WebUiViewers for Sessions {
             )
                 .into_response());
         };
-        Ok(WebUiViewer::local(name.to_str().unwrap().to_owned()))
+        Ok((
+            WebUiViewer::local(name.to_str().unwrap().to_owned()),
+            vec![],
+        ))
     }
 }
 

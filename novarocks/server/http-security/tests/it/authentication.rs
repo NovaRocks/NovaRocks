@@ -1577,7 +1577,7 @@ async fn oauth2_authenticates_at_the_secure_role_and_maps_the_selected_claim() {
             AccessLevel::Statement,
             get(|| async { "unexpected" }),
         )
-        .merge(role.oauth2_routes(access));
+        .merge(role.oauth2_routes(access, None));
     let auth: std::sync::Arc<dyn Authenticator> = role.clone();
     let app = access.finish(router).layer(Extension(auth));
     let request = |uri: &str| {
@@ -1778,7 +1778,7 @@ async fn oauth2_refresh_only_challenges_and_delivers_until_the_client_resubmits(
     });
     let router = access
         .route(Router::new(), "/sql", AccessLevel::Statement, statement)
-        .merge(role.oauth2_routes(access));
+        .merge(role.oauth2_routes(access, None));
     let auth: Arc<dyn Authenticator> = role.clone();
     let app = access.finish(router).layer(Extension(auth));
     let request = |path: &str, token: Option<&str>, conflict: bool| {

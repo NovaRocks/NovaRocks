@@ -328,7 +328,7 @@ FE 用它签名并核对浏览器回调中的 state。未设置时在进程内�
 
 <!-- doc:config config.properties -->
 
-仅关闭发现时接受此键。开启发现时只读取 `end_session_endpoint`，省略即没有退出地址。SQL 登录不访问该端点。
+仅关闭发现时接受此键。开启发现时只读取 `end_session_endpoint`，省略即没有退出地址。仅网页退出使用此地址。
 
 `config.properties` · FE · URI，静态模式可选。示例为 `http-server.authentication.oauth2.end-session-url=https://id.example.com/logout`。
 
@@ -842,9 +842,9 @@ default 拒绝冒充及系统信息写。allow-all 全放行。read-only 限制�
 
 <!-- doc:config config.properties -->
 
-网页的登录方式，与 SQL 的认证方法分别设置。SQL 列表含 PASSWORD 时默认 FORM，否则首项是 JWT 时使用 [JWT](../security/web-ui-jwt.md)，首项是 INSECURE 时使用 INSECURE，首项是 OAUTH2 时须显式选择。
+网页的登录方式，与 SQL 的认证方法分别设置。SQL 列表含 PASSWORD 时默认 FORM，否则首项是 JWT 时使用 [JWT](../security/web-ui-jwt.md)，首项是 INSECURE 时使用 INSECURE，首项是 OAUTH2 时使用 [OAUTH2](../security/web-ui-oauth2.md)。
 
-`config.properties` · FE · FORM、INSECURE、JWT 或 FIXED · 省略时按 SQL 的认证列表推导。示例为 `web-ui.authentication.type=FORM`。
+`config.properties` · FE · FORM、INSECURE、JWT、OAUTH2 或 FIXED · 省略时按 SQL 的认证列表推导。示例为 `web-ui.authentication.type=FORM`。
 
 ### `web-ui.user`
 
@@ -858,7 +858,7 @@ FIXED 模式下所有访问者使用的身份，权限按这个用户判断。�
 
 <!-- doc:config config.properties -->
 
-表单登录后会话的有效时长，到期需要重新登录。FIXED 模式不使用会话，设置它会报错。
+表单登录后会话的有效时长，到期需要重新登录。FIXED 和 OAUTH2 模式不接受此键。
 
 `config.properties` · FE · 时长 · 默认值为 `1d`。示例为 `web-ui.session-timeout=8h`。
 
@@ -866,7 +866,7 @@ FIXED 模式下所有访问者使用的身份，权限按这个用户判断。�
 
 <!-- doc:config config.properties -->
 
-签发会话的密钥。设置后，FE 重启不会让已登录的用户退出。省略时每次启动随机生成。FIXED 模式设置它会报错。
+签发会话的密钥。设置后，FE 重启不会让已登录的用户退出。省略时每次启动随机生成。FIXED 和 OAUTH2 模式不接受此键。
 
 `config.properties` · FE · 非空字符串，用环境变量引用提供 · 省略时随机生成。示例为 `web-ui.shared-secret=${ENV:NOVAROCKS_WEB_UI_SECRET}`。
 

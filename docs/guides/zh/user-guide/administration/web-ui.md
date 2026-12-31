@@ -65,9 +65,10 @@ bin/launcher run --etc-dir /etc/novarocks/coordinator --print-config
 | `FORM` | 用户名和密码 | FE 配置了[密码验证源](../security/README.md)，浏览器经 HTTPS 访问 |
 | `INSECURE` | 只填用户名 | 适合没有 SQL 认证的试用环境 |
 | `JWT` | [代理逐请求提供令牌](../security/web-ui-jwt.md) | 有效 HTTPS，共用 FE 的 JWT 验证配置 |
+| `OAUTH2` | [提供方授权](../security/web-ui-oauth2.md) | 公开 HTTPS，共用 FE 的 OAuth2 配置 |
 | `FIXED` | 不登录，所有人使用 `web-ui.user` 指定的身份 | 适合大屏等只读场合，权限按该用户判断 |
 
-不设置时，SQL 认证列表里有 PASSWORD 就用 `FORM`，第一项是 INSECURE 时用 `INSECURE`。第一项是 JWT 时用 `JWT`。仅在没有 PASSWORD 且首项是 OAUTH2 时，网页无法沿用，预检会要求显式选择一种方式或关闭网页。
+不设置时，SQL 认证列表里有 PASSWORD 就用 `FORM`，第一项是 INSECURE 时用 `INSECURE`。第一项是 JWT 时用 `JWT`。没有 PASSWORD 且首项是 OAUTH2 时用 `OAUTH2`。
 
 SQL 只接受 JWT 时，也可以单独让网页使用密码。设置 `web-ui.authentication.type=FORM`，再配置密码验证源。SQL 仍不接受这份密码。
 

@@ -110,15 +110,26 @@ impl Ui {
         config: AuthenticationConfig,
         prepared: PreparedWebUi,
         groups: Option<Arc<dyn UserGroups>>,
-        business: impl Fn(HttpAccess) -> Router,
+        business: impl FnOnce(HttpAccess) -> Router,
     ) -> Self {
         let policy = Arc::new(TestPolicy::default());
         let authentication = PreparedAuthentication::prepare(config)
             .unwrap()
             .with_access_control(policy.clone());
+        Self::assemble(authentication, prepared, groups, business, policy)
+    }
+
+    pub fn assemble(
+        authentication: PreparedAuthentication,
+        prepared: PreparedWebUi,
+        groups: Option<Arc<dyn UserGroups>>,
+        business: impl FnOnce(HttpAccess) -> Router,
+        policy: Arc<TestPolicy>,
+    ) -> Self {
         let role = authentication.start(1).unwrap();
         // The proxy headers stand in for the HTTPS listener.
         let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Accept);
+        let callback = role.oauth2_routes(access, prepared.oauth2_cookies());
         let ui = ui_routes(
             access,
             Arc::new(prepared),
@@ -127,7 +138,7 @@ impl Ui {
             business(access),
         );
         Self {
-            router: access.finish(ui.fallback(|| async { "sql" })),
+            router: access.finish(ui.merge(callback).fallback(|| async { "sql" })),
             role,
             policy,
         }

@@ -36,7 +36,7 @@ use novarocks_http_access::{
 use novarocks_http_security::RoleAuthentication;
 use std::sync::Arc;
 
-const DISABLED_PATH: &str = "/ui/static/disabled.html";
+pub(crate) const DISABLED_PATH: &str = "/ui/static/disabled.html";
 
 #[derive(Clone)]
 pub(crate) struct WebUi {
@@ -86,6 +86,9 @@ pub fn ui_routes(
     ] {
         pages = access.route(pages, path, AccessLevel::Public, methods);
     }
+    if ui.prepared.uses_oauth2() {
+        pages = crate::oauth2::page_routes(access, pages);
+    }
     pages
         .with_state(ui)
         .nest_service("/ui/auth", auth)
@@ -96,7 +99,7 @@ async fn not_found() -> StatusCode {
     StatusCode::NOT_FOUND
 }
 
-async fn no_store(response: Response) -> Response {
+pub(crate) async fn no_store(response: Response) -> Response {
     with_cache_control(response, "no-store")
 }
 
@@ -108,7 +111,7 @@ fn with_cache_control(mut response: Response, policy: &'static str) -> Response 
 }
 
 /// The public base keeps a prefix that a trusted proxy removed.
-fn see_other(origin: &PublicOrigin, path: &str) -> Response {
+pub(crate) fn see_other(origin: &PublicOrigin, path: &str) -> Response {
     Redirect::to(&format!("{}{path}", origin.base)).into_response()
 }
 
@@ -117,10 +120,20 @@ async fn to_entry(Extension(origin): Extension<PublicOrigin>) -> Response {
 }
 
 async fn entry(
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     State(ui): State<WebUi>,
     Extension(origin): Extension<PublicOrigin>,
     headers: HeaderMap,
 ) -> Response {
+    if ui.prepared.uses_oauth2() {
+        return no_store(
+            ui.oauth_page(&origin, &uri, &headers, || {
+                serve(&ui, AssetTable::ENTRY_PATH)
+            })
+            .await,
+        )
+        .await;
+    }
     if ui.uses_jwt(&origin) {
         if let Err(response) = ui.jwt_viewer(&headers).await {
             return no_store(response).await;
@@ -177,18 +190,28 @@ impl WebUiViewers for WebUi {
         &self,
         origin: &PublicOrigin,
         _method: &axum::http::Method,
-        _uri: &Uri,
+        uri: &Uri,
         headers: &HeaderMap,
-    ) -> Result<WebUiViewer, Response> {
-        if self.uses_jwt(origin) {
-            return self.jwt_viewer(headers).await;
+    ) -> Result<(WebUiViewer, Vec<HeaderValue>), Response> {
+        if self.prepared.uses_oauth2() {
+            let session = self.oauth_session(origin, uri, headers, true).await?;
+            return Ok((session.viewer, session.stale));
         }
-        self.prepared.local_viewer(headers).ok_or_else(|| {
-            (
-                StatusCode::UNAUTHORIZED,
-                [(header::WWW_AUTHENTICATE, "Trino-Form-Login")],
-            )
-                .into_response()
-        })
+        if self.uses_jwt(origin) {
+            return self
+                .jwt_viewer(headers)
+                .await
+                .map(|viewer| (viewer, vec![]));
+        }
+        self.prepared
+            .local_viewer(headers)
+            .map(|viewer| (viewer, vec![]))
+            .ok_or_else(|| {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    [(header::WWW_AUTHENTICATE, "Trino-Form-Login")],
+                )
+                    .into_response()
+            })
     }
 }

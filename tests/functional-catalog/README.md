@@ -2059,6 +2059,7 @@ Native role settings, directories, and startup readiness
 - `system-scenario:oauth/refresh` · [definition](../system-test-runner/src/scenarios/oauth/refresh.rs)
 - `system-scenario:oauth/rest-user-sessions` · [definition](../system-test-runner/src/scenarios/oauth/rest_user_sessions.rs)
 - `system-scenario:oauth/web-ui-jwt` · [definition](../system-test-runner/src/scenarios/oauth/web_ui_jwt.rs)
+- `system-scenario:oauth/web-ui-oauth2` · [definition](../system-test-runner/src/scenarios/oauth/web_ui_oauth2.rs)
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
 - `system-scenario:query-concurrency/resource-group-memory` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_memory.rs)
 - `system-scenario:query-concurrency/resource-group-quotas` · [definition](../system-test-runner/src/scenarios/query_concurrency/resource_group_quotas.rs)
@@ -2729,6 +2730,7 @@ Compatibility with Trino clients and independent Trino oracles
 - `system-scenario:oauth/session-authorization` · [definition](../system-test-runner/src/scenarios/oauth/session_authorization.rs)
 - `system-scenario:oauth/table-storage-credentials` · [definition](../system-test-runner/src/scenarios/oauth/table_storage.rs)
 - `system-scenario:oauth/web-ui-jwt` · [definition](../system-test-runner/src/scenarios/oauth/web_ui_jwt.rs)
+- `system-scenario:oauth/web-ui-oauth2` · [definition](../system-test-runner/src/scenarios/oauth/web_ui_oauth2.rs)
 
 ### `trino.protocol`
 
@@ -2742,6 +2744,7 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:oauth/access-tokens` · [definition](../system-test-runner/src/scenarios/oauth/access_tokens.rs)
 - `system-scenario:oauth/refresh` · [definition](../system-test-runner/src/scenarios/oauth/refresh.rs)
 - `system-scenario:oauth/web-ui-jwt` · [definition](../system-test-runner/src/scenarios/oauth/web_ui_jwt.rs)
+- `system-scenario:oauth/web-ui-oauth2` · [definition](../system-test-runner/src/scenarios/oauth/web_ui_oauth2.rs)
 - `system-scenario:query-output/single-statement-and-effects` · [definition](../system-test-runner/src/scenarios/query_output.rs)
 - `system-scenario:trino-protocol/command-completion-shape` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/ddl-update-type` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)

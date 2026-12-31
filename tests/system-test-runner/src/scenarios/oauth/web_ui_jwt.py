@@ -16,6 +16,7 @@
 # under the License.
 
 """Exercise the actual 484 UI through a fixed, loopback-only identity proxy."""
+import http.client
 import json
 import os
 import time
@@ -93,6 +94,14 @@ def send(probe, path, identity=None, method="GET", body=b"", headers=None):
     fields = dict(headers or {})
     if identity:
         fields["Authorization"] = "Bearer " + identity
+    if getattr(probe, "plain", False):
+        connection = http.client.HTTPConnection("127.0.0.1", probe.port, timeout=20)
+        try:
+            connection.request(method, path, body, fields)
+            reply = connection.getresponse()
+            return reply.status, reply.headers, reply.read()
+        finally:
+            connection.close()
     return request(probe.directory, probe.port, method, path, body, fields)
 
 
@@ -287,7 +296,7 @@ def verify(directory, root, phase, port, report):
                             flow=None, observe=None, calls=[], nova=True, leaked=False)
     alice = token(directory, "first", "alice")
     bob = token(directory, "first", "bob")
-    plain = {"X-Forwarded-Proto": "http"}
+    plain = SimpleNamespace(plain=True, port=int((directory / "http-port").read_text()))
     if phase == "ui-jwt-disabled":
         expect(probe, INFO, alice, 404)
         return
@@ -297,7 +306,7 @@ def verify(directory, root, phase, port, report):
                            headers={"X-Trino-User": "alice"})
         check(all("Bearer" not in value for value in fields.get_all("WWW-Authenticate")),
               "SQL gained bearer login")
-        login(probe, alice, 204, plain)
+        login(plain, alice, 204)
         return
     if phase == "ui-jwt-fixed":
         check(info(probe, alice)["username"] == "reader", "fixed override")
@@ -313,10 +322,10 @@ def verify(directory, root, phase, port, report):
     for invalid in (None, "invalid", token(directory, "first", "alice", aud="elsewhere")):
         login(probe, invalid, 401)
     login(probe, alice, 403)
-    login(probe, alice, 403, plain)
-    location = expect(probe, "/ui/", alice, 303, headers=plain)[0]["Location"]
+    login(plain, alice, 403)
+    location = expect(plain, "/ui/", alice, 303)[0]["Location"]
     check(location.endswith("/ui/static/disabled.html"), "disabled plaintext login")
-    check(expect(probe, LIST, alice, 401, headers=plain)[0]["WWW-Authenticate"]
+    check(expect(plain, LIST, alice, 401)[0]["WWW-Authenticate"]
           == "Trino-Form-Login", "plain challenge")
     report["candidate"] = {}
     query_checks(probe, alice, bob, report["candidate"])
@@ -337,7 +346,7 @@ def verify(directory, root, phase, port, report):
         fields = login(reference, alice, 204)
         cookie = "; ".join(v.split(";", 1)[0] for v in fields.get_all("Set-Cookie"))
         check(info(reference, bob, {"Cookie": cookie})["username"] == "alice", "stock form identity")
-        report["stock"]["plain_entry"] = send(reference, "/ui/", alice, headers=plain)[0]
+        report["stock"]["plain_entry"] = send(reference, "/ui/", alice, headers={"X-Forwarded-Proto": "http"})[0]
         query_checks(reference, alice, bob, report["stock"])
     finally:
         cleanup(directory)
