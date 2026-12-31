@@ -312,11 +312,19 @@ pub(super) fn names(names: &[&str]) -> Reply {
 }
 
 pub(super) fn part(value: &str, directory: &str, parquet: bool) -> Vec<u8> {
+    partition(value, directory, &[("amount", "bigint")], parquet)
+}
+pub(super) fn partition(
+    value: &str,
+    directory: &str,
+    fields: &[(&str, &str)],
+    parquet: bool,
+) -> Vec<u8> {
     [
         strings(1, &[value]),
         field(2, "sales"),
         field(3, "items"),
-        descriptor(6, directory, &[("amount", "bigint")], parquet),
+        descriptor(6, directory, fields, parquet),
         field(9, "east"),
         vec![0],
     ]
