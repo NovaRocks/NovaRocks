@@ -42,7 +42,7 @@ TRINO_URL = f"https://github.com/trinodb/trino/blob/{TRINO_COMMIT}/"
 AIRLIFT_URL = "https://github.com/airlift/airlift/blob/451/"
 LAUNCHER_URL = "https://github.com/airlift/launcher/blob/321/"
 JAVA_CP = "/usr/lib/trino/lib/*"
-ICEBERG_CP = "/usr/lib/trino/plugin/iceberg/*:/usr/lib/trino/lib/*"
+PLUGIN_CP = "/usr/lib/trino/plugin/{plugin}/*:/usr/lib/trino/lib/*"
 JAVA = "java --add-modules=jdk.incubator.vector --enable-native-access=ALL-UNNAMED -Xmx512m"
 STOP = "cfg-3a-verification-stop"
 UNUSED = re.compile(r"Configuration property '([^']+)' was not used")
@@ -68,7 +68,7 @@ def source_version(source):
         raise ValueError(f"Expected Trino 484 at {TRINO_COMMIT}, found {revision}")
 
 
-def image_version(image, evidence):
+def image_version(image, evidence, *, hive=False):
     inspect = json.loads(run("docker", "image", "inspect", image))[0]
     identity = inspect["Id"]
     evidence.mkdir(parents=True, exist_ok=False)
@@ -85,6 +85,12 @@ def image_version(image, evidence):
         test -f /usr/lib/trino/plugin/iceberg/io.airlift_bootstrap-451.jar
         printf 'Verified release jars\n'
     """
+    if hive:
+        script += """
+            test -f /usr/lib/trino/plugin/hive/trino-hive-484.jar
+            test -f /usr/lib/trino/plugin/hive/io.airlift_configuration-451.jar
+            test -f /usr/lib/trino/plugin/hive/io.airlift_bootstrap-451.jar
+        """
     result = container(identity, evidence, "versions", script)
     if result.returncode or "launcher version: 321" not in result.stdout or 'version "25' not in result.stderr:
         raise ValueError(f"Incorrect reference image, inspect {evidence / 'versions.log'}")
@@ -136,14 +142,17 @@ def properties(path, values):
             stream.write(f"{key}={value}\n")
 
 
-def capture_profiles(image, evidence):
-    profiles = read_json(TOOL / "profiles.json")
+def capture_profiles(image, evidence, *, plugin="iceberg", profiles=None):
+    if profiles is None:
+        profiles = read_json(TOOL / "profiles.json")
 
     def capture(profile):
         label = profile["id"]
         fixture = evidence / label
         fixture.mkdir()
         values = profile["properties"] | profile["selectors"] | {STOP: "yes"}
+        if plugin == "hive" and values.pop("connector.name") != plugin:
+            raise ValueError(f"Expected Hive catalog in {label}")
         properties(fixture / "config.properties", values)
         for path, contents in profile.get("plugin_files", {}).items():
             properties(fixture / path, contents)
@@ -154,19 +163,25 @@ def capture_profiles(image, evidence):
         else:
             script = f"""
                 set -eu
-                javac -cp '{ICEBERG_CP}' -d /tmp/inventory-classes /inventory-java/ObserveBinding.java
-                javac -cp '{JAVA_CP}' -d /tmp/inventory-tools /inventory-java/IcebergReferenceLoader.java /inventory-java/ObserveIceberg.java
-                {JAVA} -cp '/tmp/inventory-tools:{JAVA_CP}' ObserveIceberg /inventory-input/config.properties {profile['role']}
+                javac -cp '{PLUGIN_CP.format(plugin=plugin)}' -d /tmp/inventory-classes /inventory-java/ObserveBinding.java
+                javac -cp '{JAVA_CP}' -d /tmp/inventory-tools /inventory-java/ReferenceLoader.java /inventory-java/ObservePlugin.java
+                {JAVA} -cp '/tmp/inventory-tools:{JAVA_CP}' ObservePlugin /inventory-input/config.properties {profile['role']} {plugin}
             """
             expected_exit = 1
         result = container(image, evidence, label, script, fixture)
         combined = result.stdout + result.stderr
         unused = sorted(set(UNUSED.findall(combined)))
         registrations = set()
+        repeated = set()
         for line in result.stdout.splitlines():
             if line.startswith("CFG_BIND\t"):
                 _, binding_class, prefix, key = line.split("\t")
-                registrations.add((binding_class, prefix, key))
+                binding = (binding_class, prefix, key)
+                if binding in registrations:
+                    repeated.add(binding)
+                registrations.add(binding)
+        if plugin == "hive":
+            write_json(fixture / "repeated-listener-events.json", [describe_binding(item) for item in sorted(repeated)])
         errors = numbered_errors(combined)
         if result.returncode != expected_exit or unused != [STOP] or len(errors) != 1 or not registrations:
             raise RuntimeError(f"Profile {label} did not reach its expected configuration stop, see {evidence}/{label}.log")
@@ -228,8 +243,9 @@ def describe_binding(binding):
     return {"binding_class": name, "prefix": prefix, "guice_key": key}
 
 
-def binding_differences(manifest, observed):
-    profiles = {profile["id"]: profile for profile in read_json(TOOL / "profiles.json")}
+def binding_differences(manifest, observed, *, profiles=None):
+    if profiles is None:
+        profiles = {profile["id"]: profile for profile in read_json(TOOL / "profiles.json")}
     if profiles.keys() != observed.keys():
         raise ValueError("Observed and declared profile identities differ")
     expected = {profile: set() for profile in profiles}
@@ -249,6 +265,8 @@ def binding_differences(manifest, observed):
         if any(fact[field] != profile[field] for field in ("domain", "role", "selectors")):
             raise ValueError(f"Observed role or selectors differ for {profile_id}")
         actual = {identity(row) for row in fact["bindings"]}
+        if len(actual) != len(fact["bindings"]):
+            raise ValueError(f"Duplicate observed registration in {profile_id}")
         if not actual:
             raise ValueError(f"Profile {profile_id} has no observed registrations")
         missing = sorted(actual - expected[profile_id])
@@ -318,7 +336,7 @@ def setter_source(source, base, setter):
     return base
 
 
-def extract_metadata(image, evidence, manifest):
+def extract_metadata(image, evidence, manifest, *, plugin="iceberg"):
     grouped = defaultdict(set)
     for row in [*manifest["registered_bindings"], *manifest["direct_configurations"]]:
         classpath = "catalog" if row["domain"] == "catalog" else "server"
@@ -332,9 +350,9 @@ def extract_metadata(image, evidence, manifest):
         if domain == "catalog":
             script = f"""
                 set -eu
-                javac -cp '{ICEBERG_CP}' -d /tmp/inventory-classes /inventory-java/ExtractMetadata.java
-                javac -cp '{JAVA_CP}' -d /tmp/inventory-tools /inventory-java/IcebergReferenceLoader.java /inventory-java/IcebergMetadata.java
-                {JAVA} -cp '/tmp/inventory-tools:{JAVA_CP}' IcebergMetadata /inventory-input/classes
+                javac -cp '{PLUGIN_CP.format(plugin=plugin)}' -d /tmp/inventory-classes /inventory-java/ExtractMetadata.java
+                javac -cp '{JAVA_CP}' -d /tmp/inventory-tools /inventory-java/ReferenceLoader.java /inventory-java/PluginMetadata.java
+                {JAVA} -cp '/tmp/inventory-tools:{JAVA_CP}' PluginMetadata /inventory-input/classes {plugin}
             """
         else:
             script = f"{JAVA} -cp '{JAVA_CP}' /inventory-java/ExtractMetadata.java /inventory-input/classes"
@@ -344,8 +362,14 @@ def extract_metadata(image, evidence, manifest):
         domain_rows = defaultdict(list)
         for line in result.stdout.splitlines():
             if line.startswith("CFG_KEY\t"):
-                _, cls, kind, spelling, canonical, sensitive, deprecated, legacy_setter, setter, description = line.split("\t")
+                _, cls, kind, spelling, canonical, sensitive, deprecated, legacy_setter, setter, description, *details = line.split("\t")
+                additional = {}
+                if plugin == "hive" and details:
+                    native_type, constraints = details
+                    additional["java_type"] = native_type
+                    additional["constraints"] = base64.b64decode(constraints).decode().splitlines()
                 domain_rows[cls].append({
+                    **additional,
                     "kind": kind,
                     "spelling": spelling,
                     "canonical": canonical or None,
@@ -365,8 +389,9 @@ def qualify(prefix, key):
     return f"{prefix}.{key}" if prefix and key else key
 
 
-def inventory_keys(source, manifest, metadata):
-    profiles = {profile["id"]: profile for profile in read_json(TOOL / "profiles.json")}
+def inventory_keys(source, manifest, metadata, *, profiles=None):
+    if profiles is None:
+        profiles = {profile["id"]: profile for profile in read_json(TOOL / "profiles.json")}
     tree = run("git", "-C", str(source), "ls-tree", "-r", "--name-only", TRINO_COMMIT).splitlines()
     defaults = {
         key: {"value": entry["value"], "source": source_url(source, entry["binding"])}
@@ -542,6 +567,10 @@ def launcher_diff(image, evidence):
             (f"iceberg-rest-hms-input-{role}", coordinator, "static", rest | hms, {hms_key}),
             (f"iceberg-default-hms-{role}", coordinator, "static", hms, set()),
         ])
+    launcher_cases(image, evidence, cases, plugin="iceberg")
+
+
+def launcher_cases(image, evidence, cases, *, plugin):
     summaries = []
     for label, coordinator, mode, catalog, additional_unused in cases:
         fixture = evidence / label
@@ -557,8 +586,8 @@ def launcher_diff(image, evidence):
         else:
             config["catalog.config-dir"] = "/inventory-input/catalog"
             (fixture / "catalog").mkdir()
-            properties(fixture / "catalog" / "iceberg.properties", {
-                "connector.name": "iceberg", STOP: "yes", **catalog,
+            properties(fixture / "catalog" / f"{plugin}.properties", {
+                "connector.name": plugin, STOP: "yes", **catalog,
             })
         properties(fixture / "config.properties", config)
         properties(fixture / "node.properties", {"node.environment": "cfgprobe", "node.data-dir": "/tmp/cfgprobe"})
@@ -650,7 +679,7 @@ def reader_oracles(image, evidence):
         raise ValueError(f"Reader behavior differs from fixed expectations, see {evidence / 'readers.json'}")
 
 
-def capture_sessions(image, evidence, output):
+def observe_sessions(image, evidence, *, hive=False):
     configuration = {
         "catalog.management": "static",
         "catalog.config-dir": "/inventory-input/catalog",
@@ -669,13 +698,20 @@ def capture_sessions(image, evidence, output):
         },
         "iceberg": {},
     }
+    if hive:
+        profiles = {"hive": {}, "iceberg": {}}
     captures = {}
     for profile, overrides in profiles.items():
         fixture = evidence / profile
         (fixture / "catalog").mkdir(parents=True)
         properties(fixture / "config.properties", configuration | overrides)
-        catalog = profile == "iceberg"
-        if catalog:
+        catalog = profile in ("iceberg", "hive")
+        if profile == "hive":
+            properties(fixture / "catalog/cfgprobe.properties", {
+                "connector.name": "hive",
+                "hive.metastore.uri": "thrift://127.0.0.1:1",
+            })
+        elif profile == "iceberg":
             properties(fixture / "catalog/cfgprobe.properties", {
                 "connector.name": "iceberg",
                 "iceberg.catalog.type": "rest",
@@ -683,7 +719,7 @@ def capture_sessions(image, evidence, output):
             })
         result = container(image, evidence, profile, f"""
             {JAVA} -Dconfig=/inventory-input/config.properties -Dnode.environment=cfgprobe \
-                -Dnode.data-dir=/tmp/cfgprobe -Dinventory.catalog={str(catalog).lower()} \
+                -Dnode.data-dir=/tmp/cfgprobe -Dinventory.catalog={str(catalog).lower()} -Dinventory.plugin={profile} -Dinventory.defaults={str(hive).lower()} \
                 -cp '{JAVA_CP}' /inventory-java/ObserveSessions.java
         """, fixture)
         if result.returncode != 0 or "SESSION_DONE" not in result.stdout.splitlines():
@@ -692,7 +728,7 @@ def capture_sessions(image, evidence, output):
         for line in result.stdout.splitlines():
             if line.startswith("SESSION_PROPERTY\t"):
                 _, scope, name, sql_type, java_type, hidden, members, description = line.split("\t")
-                if name in entries or scope != ("iceberg" if catalog else "system"):
+                if name in entries or scope != (profile if catalog else "system"):
                     raise ValueError(f"Unexpected session property in {profile}: {scope}.{name}")
                 entries[name] = {
                     "name": name, "sql_type": sql_type, "java_type": java_type,
@@ -701,12 +737,20 @@ def capture_sessions(image, evidence, output):
                     "description": base64.b64decode(description).decode(),
                     "samples": {},
                 }
+            elif line.startswith("SESSION_DEFAULT\t"):
+                _, _, name, value = line.split("\t")
+                entries[name]["default"] = None if value == "-" else base64.b64decode(value).decode()
             elif line.startswith("SESSION_VALUE\t"):
                 _, _, name, sample, accepted = line.split("\t")
                 entries[name]["samples"][base64.b64decode(sample).decode()] = accepted == "true"
         if not entries or not all(entry["samples"] for entry in entries.values()):
             raise ValueError(f"Missing session metadata or validation samples in {profile}")
         captures[profile] = entries
+    return captures
+
+
+def capture_sessions(image, evidence, output):
+    captures = observe_sessions(image, evidence)
     system = captures["system"]
     with_spooling = captures["system_with_spooling"]
     def metadata(row):
@@ -728,10 +772,52 @@ def capture_sessions(image, evidence, output):
     })
 
 
+def capture_hive(source, image, evidence, output):
+    import hive
+
+    profiles = {profile["id"]: profile for profile in hive.profiles()}
+    manifest = hive.declarations()
+    observed = capture_profiles(image, evidence, plugin="hive", profiles=profiles.values())
+    differences = binding_differences(manifest, observed, profiles=profiles)
+    write_json(evidence / "bindings.json", differences)
+    if not all(row["complete"] for row in differences.values()):
+        raise ValueError(f"Unexpected Hive configuration bindings, see {evidence / 'bindings.json'}")
+
+    # A declaration omission must remain visible even if the runtime is unchanged.
+    incomplete = manifest | {"registered_bindings": manifest["registered_bindings"][1:]}
+    missing = binding_differences(incomplete, observed, profiles=profiles)
+    write_json(evidence / "omitted-binding.json", missing)
+    expected = describe_binding(identity(manifest["registered_bindings"][0]))
+    if not all(row["missing"] == [expected] and not row["extra"] for row in missing.values()):
+        raise ValueError("Omitted Hive binding did not produce the expected differences")
+
+    metadata = extract_metadata(image, evidence, manifest, plugin="hive")
+    keys = inventory_keys(source, manifest, metadata, profiles=profiles)
+    write_json(evidence / "keys.json", keys)
+    sessions = observe_sessions(image, evidence, hive=True)
+    write_json(evidence / "sessions.json", sessions)
+    hive.checks(sessions, keys)
+    launcher_cases(image, evidence, hive.launcher_profiles(), plugin="hive")
+    write_json(output, {
+        **VERSIONS, "plugin": "hive", "profiles": observed, "keys": keys,
+        "session_source": TRINO_URL + hive.HIVE_ROOT + "HiveSessionProperties.java",
+        "sessions": sessions["hive"],
+        "wait_defaults": {
+            name: {
+                "value": rows["dynamic_filtering_wait_timeout"]["default"],
+                "source": source_url(source, hive.trino(
+                    f"plugin/trino-{name}/src/main/java/io/trino/plugin/{name}/{name.capitalize()}Config.java",
+                    "dynamicFilteringWaitTimeout = new Duration(")),
+            }
+            for name, rows in sessions.items()
+        },
+    })
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("generate", "capture-profiles", "capture-sessions", "verify-coverage", "verify-bindings", "verify-readers"):
+    for name in ("capture-hive", "generate", "capture-profiles", "capture-sessions", "verify-coverage", "verify-bindings", "verify-readers"):
         command = commands.add_parser(name)
         command.add_argument("--output", type=Path, required=True)
         if name != "verify-readers":
@@ -746,7 +832,7 @@ def main():
         if name == "generate":
             command.add_argument("--evidence", type=Path)
             command.add_argument("--observed", type=Path, help="Reuse an independent capture for a controlled manifest comparison")
-        if name == "capture-sessions":
+        if name in ("capture-sessions", "capture-hive"):
             command.add_argument("--evidence", type=Path)
     args = parser.parse_args()
     if args.command != "verify-readers":
@@ -756,10 +842,12 @@ def main():
         verify_coverage(args.source, manifest, args.observed, args.output, args.verify_missing_group)
         return
     evidence = args.output
-    if args.command in ("generate", "capture-sessions"):
+    if args.command in ("generate", "capture-sessions", "capture-hive"):
         evidence = args.evidence or args.output.with_name(args.output.name + ".evidence")
-    image = image_version(args.image, evidence)
-    if args.command == "capture-profiles":
+    image = image_version(args.image, evidence, hive=args.command == "capture-hive")
+    if args.command == "capture-hive":
+        capture_hive(args.source, image, evidence, args.output)
+    elif args.command == "capture-profiles":
         capture_profiles(image, evidence)
     elif args.command == "capture-sessions":
         capture_sessions(image, evidence, args.output)

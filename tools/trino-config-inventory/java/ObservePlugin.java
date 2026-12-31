@@ -22,21 +22,36 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
-public final class ObserveIceberg
+public final class ObservePlugin
 {
     public static void main(String[] args)
             throws Exception
     {
         Map<String, String> properties = ConfigurationLoader.loadPropertiesFrom(args[0]);
         boolean coordinator = args[1].equals("coordinator");
-        try (var loader = IcebergReferenceLoader.open()) {
-            var factory = loader.loadClass("io.trino.plugin.iceberg.IcebergConnectorFactory");
-            var module = loader.loadClass("com.google.inject.Module");
-            var create = factory.getMethod("createConnector", String.class, Map.class, ConnectorContext.class, module, Optional.class);
+        String plugin = args[2];
+        try (var loader = ReferenceLoader.open(plugin)) {
             Object observer = loader.loadClass("ObserveBinding").getConstructor().newInstance();
+            var context = context(ConnectorContext.class, coordinator);
             try {
-                create.invoke(null, "cfgprobe", properties, context(ConnectorContext.class, coordinator), observer, Optional.empty());
+                switch (plugin) {
+                    case "iceberg" -> {
+                        var factory = loader.loadClass("io.trino.plugin.iceberg.IcebergConnectorFactory");
+                        var module = loader.loadClass("com.google.inject.Module");
+                        var create = factory.getMethod("createConnector", String.class, Map.class, ConnectorContext.class, module, Optional.class);
+                        create.invoke(null, "cfgprobe", properties, context, observer, Optional.empty());
+                    }
+                    case "hive" -> {
+                        var factory = loader.loadClass("io.trino.plugin.hive.HiveConnectorFactory");
+                        var create = factory.getMethod("createConnector", String.class, Map.class, ConnectorContext.class,
+                                Supplier.class, Optional.class, boolean.class, Optional.class);
+                        create.invoke(null, "cfgprobe", properties, context, (Supplier<?>) () -> observer,
+                                Optional.empty(), false, Optional.empty());
+                    }
+                    default -> throw new IllegalArgumentException("Unsupported plugin: " + plugin);
+                }
                 throw new IllegalStateException("Configuration stop property did not prevent connector startup");
             }
             catch (InvocationTargetException failure) {

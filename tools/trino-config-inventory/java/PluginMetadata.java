@@ -15,29 +15,22 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import io.trino.server.PluginClassLoader;
-import io.trino.server.PluginManager;
+import java.lang.reflect.InvocationTargetException;
 
-import java.io.IOException;
-import java.net.URL;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.ArrayList;
-
-final class IcebergReferenceLoader
+public final class PluginMetadata
 {
-    private IcebergReferenceLoader() {}
-
-    static PluginClassLoader open()
-            throws IOException
+    public static void main(String[] args)
+            throws Exception
     {
-        var urls = new ArrayList<URL>();
-        urls.add(Path.of("/tmp/inventory-classes").toUri().toURL());
-        try (var jars = Files.list(Path.of("/usr/lib/trino/plugin/iceberg"))) {
-            for (var jar : jars.filter(path -> path.toString().endsWith(".jar")).sorted().toList()) {
-                urls.add(jar.toUri().toURL());
+        try (var loader = ReferenceLoader.open(args[1])) {
+            var extractor = loader.loadClass("ExtractMetadata");
+            try {
+                extractor.getMethod("main", String[].class).invoke(null, (Object) args);
+            }
+            catch (InvocationTargetException error) {
+                error.getCause().printStackTrace(System.err);
+                System.exit(1);
             }
         }
-        return PluginManager.createClassLoader("iceberg", urls);
     }
 }
