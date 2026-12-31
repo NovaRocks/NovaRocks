@@ -149,27 +149,27 @@ impl RestHttpClient {
         };
         // Only a prepared business mutation competes here. Authentication,
         // catalog reads and post-send evidence use the same transport.
+        use novarocks_connector_api::connector::ConnectorOperationControl;
+        #[cfg(novarocks_dev_controls)]
+        if let Some(hold) = context.mutation.as_ref().and_then(|handoff| handoff.hold.as_ref()) {
+            hold.wait(novarocks_dev_controls::HOLD_REST_HANDOFF)
+                .await
+                .map_err(|message| {
+                    novarocks_connector_types::ConnectorError::new(
+                        novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
+                        message,
+                    )
+                })?;
+        }
+        if let Some(actor) = authorization.connector() {
+            actor.check_active()?;
+        }
         if let Some(handoff) = &context.mutation {
-            use novarocks_connector_api::connector::ConnectorOperationControl;
-            #[cfg(novarocks_dev_controls)]
-            if let Some(hold) = &handoff.hold {
-                hold.wait(novarocks_dev_controls::HOLD_REST_HANDOFF)
-                    .await
-                    .map_err(|message| {
-                        novarocks_connector_types::ConnectorError::new(
-                            novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
-                            message,
-                        )
-                    })?;
-            }
             context
                 .original
                 .as_ref()
                 .expect("prepared mutation has its original control")
                 .check_active()?;
-            if let Some(actor) = authorization.connector() {
-                actor.check_active()?;
-            }
             if replay.is_some_and(|(start, window)| start.elapsed() >= window) {
                 return Err(novarocks_connector_types::ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::DeadlineExceeded,
@@ -1070,6 +1070,34 @@ mod original_admission_tests {
             ),
         )
     }
+    #[tokio::test]
+    async fn cancellation_during_io_admission_prevents_a_read_send() {
+        let server = TestServer::start(Script::new().on("GET", "/read", Reply::status(200)));
+        let port = Port::new(None, false);
+        let stop = StopSource::new();
+        let original = ConnectorRequestContext::try_new(
+            std::time::Instant::now() + Duration::from_secs(10),
+            stop.view(),
+            novarocks_connector_types::testkit::statement_operation_identity(),
+        )
+        .unwrap()
+        .with_io_admission(port.clone());
+        let context = RequestContext::from_connector(&original);
+        let client = test_client(Duration::from_secs(1));
+        let request = RestRequest::new(
+            Method::GET,
+            format!("{}/read", server.url()),
+            HeaderMap::new(),
+        );
+        let mut send = std::pin::pin!(client.send_once(Ok(request), &[200], &context));
+        assert!(futures::poll!(&mut send).is_pending());
+        assert_eq!(port.seen.lock().unwrap().len(), 1);
+        stop.request_stop();
+        port.release();
+        assert!(matches!(send.await, Err(error) if error.kind() == ConnectorErrorKind::Cancelled));
+        assert!(server.requests().is_empty());
+    }
+
     #[tokio::test]
     async fn replay_window_is_checked_after_waiting_for_io_admission() {
         use crate::catalog::publication_send::test_authority::Gate;
