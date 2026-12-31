@@ -50,7 +50,7 @@ pub(super) fn declaration(file: &str) -> ScenarioDeclaration {
     ] {
         declaration.owned_inputs.push(OwnedInput {
             path: path.into(),
-            kind: InputKind::Member,
+            kind: InputKind::Container,
         });
     }
     declaration
