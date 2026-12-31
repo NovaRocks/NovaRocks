@@ -74,11 +74,11 @@ INSERT INTO ice_rest.iceberg_rest_tbl_db_${uuid0}.t_basic_${uuid0} (id, name) VA
 
 -- query 8
 -- @skip_result_check=true
-ALTER TABLE ice_rest.iceberg_rest_tbl_db_${uuid0}.t_basic_${uuid0} RENAME TO moved_${uuid0};
+ALTER TABLE ice_rest.iceberg_rest_tbl_db_${uuid0}.t_basic_${uuid0} RENAME TO ice_rest.iceberg_rest_tbl_db_${uuid0}.moved_${uuid0};
 
 -- query 9
 -- @skip_result_check=true
-ALTER TABLE IF EXISTS ice_rest.iceberg_rest_tbl_db_${uuid0}.t_basic_${uuid0} RENAME TO skipped_${uuid0};
+ALTER TABLE IF EXISTS ice_rest.iceberg_rest_tbl_db_${uuid0}.t_basic_${uuid0} RENAME TO ice_rest.iceberg_rest_tbl_db_${uuid0}.skipped_${uuid0};
 
 -- query 10
 SELECT id, name FROM ice_rest.iceberg_rest_tbl_db_${uuid0}.moved_${uuid0};

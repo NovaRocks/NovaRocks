@@ -147,7 +147,9 @@ impl Scenario for RestHandoff {
 
         context.action("resolve a mixed-case remote table in a two-level namespace");
         sql.execute(r#"CREATE SCHEMA lake."orders.eu""#)?;
+        context.action("create a table in the nested namespace");
         sql.execute(r#"CREATE TABLE lake."orders.eu".items AS SELECT 11 AS id"#)?;
+        context.action("rename through REST and resolve the new spelling from SQL");
         let response = reqwest::blocking::Client::builder()
             .no_proxy()
             .timeout(std::time::Duration::from_secs(30))
@@ -170,6 +172,7 @@ impl Scenario for RestHandoff {
         ensure!(
             integer_column(&sql.execute(r#"SELECT id FROM lake."orders.eu".dailysales"#)?)? == [11]
         );
+        context.action("rename the table through the SQL name and read the same data");
         sql.execute(r#"ALTER TABLE lake."orders.eu".dailysales RENAME TO final_sales"#)?;
         ensure!(
             integer_column(&sql.execute(r#"SELECT id FROM lake."orders.eu".final_sales"#)?)?
