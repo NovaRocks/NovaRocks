@@ -46,8 +46,10 @@ impl Batch {
         control: &SqlCompileControl,
     ) -> ResultOf<Option<Candidate>> {
         let ScanSource::Sql(source) = &scan.table.source;
-        if source.pushdown == RelationPushdown::Disabled
-            || !source.system_samples().is_empty()
+        if matches!(
+            source.pushdown,
+            RelationPushdown::Disabled | RelationPushdown::PartitionSelection
+        ) || !source.system_samples().is_empty()
             || !matches!(
                 source.kind,
                 crate::planner::table::SqlScanKind::Data {

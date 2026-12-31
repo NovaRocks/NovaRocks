@@ -220,6 +220,7 @@ enum Code {
     MergeTargetRowMultipleMatches,
     IcebergInvalidMetadata,
     IcebergTooManyOpenPartitions,
+    HiveExceededPartitionLimit,
     IcebergFilesystemError,
     IcebergCommitError,
     TransactionConflict,
@@ -365,6 +366,9 @@ impl Code {
             IcebergInvalidMetadata => (0x0504_0001, "ICEBERG_INVALID_METADATA", EXTERNAL),
             IcebergFilesystemError => (0x0504_0008, "ICEBERG_FILESYSTEM_ERROR", EXTERNAL),
             IcebergCommitError => (0x0504_000C, "ICEBERG_COMMIT_ERROR", EXTERNAL),
+            HiveExceededPartitionLimit => {
+                (0x0100_001d, "HIVE_EXCEEDED_PARTITION_LIMIT", "USER_ERROR")
+            }
             IcebergTooManyOpenPartitions => (
                 0x0504_0002,
                 "ICEBERG_TOO_MANY_OPEN_PARTITIONS",
@@ -928,6 +932,7 @@ fn service_error(
         if matches!(
             code,
             Code::IcebergTooManyOpenPartitions
+                | Code::HiveExceededPartitionLimit
                 | Code::TableAlreadyExists
                 | Code::NoNodesAvailable
                 | Code::CatalogNotAvailable
@@ -1084,7 +1089,10 @@ fn execution_message(input: &ExecutionFailureInput, code: Code) -> PublicMessage
         || code.uses_iceberg_maintenance_detail()
         || matches!(
             code,
-            Code::TableAlreadyExists | Code::NoNodesAvailable | Code::CatalogNotAvailable
+            Code::HiveExceededPartitionLimit
+                | Code::TableAlreadyExists
+                | Code::NoNodesAvailable
+                | Code::CatalogNotAvailable
         )
     {
         return PublicMessage::Borrowed(input.detail().as_str());
@@ -1098,7 +1106,8 @@ fn execution_message(input: &ExecutionFailureInput, code: Code) -> PublicMessage
 fn is_partition_filter_rejection(input: &ExecutionFailureInput) -> bool {
     let fact = input.fact();
     fact.class() == FailureClass::Data
-        && fact.reason() == novarocks_execution_types::failure::connector_reason::ICEBERG_PARTITION_FILTER_REQUIRED
+        && fact.reason()
+            == novarocks_execution_types::failure::connector_reason::PARTITION_FILTER_REQUIRED
         && fact.evidence() == FailureEvidence::Originating
         && matches!(input.site(), ExecutionFailureSite::Coordinator)
 }
@@ -1138,6 +1147,14 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
     }
     if let Some(code) = commit_failure_code(input) {
         return code;
+    }
+    if input.fact().reason()
+        == novarocks_execution_types::failure::connector_reason::HIVE_EXCEEDED_PARTITION_LIMIT
+        && input.fact().class() == FailureClass::Data
+        && input.fact().evidence() == FailureEvidence::Originating
+        && matches!(input.site(), ExecutionFailureSite::Coordinator)
+    {
+        return Code::HiveExceededPartitionLimit;
     }
     if is_partition_filter_rejection(input) {
         return Code::QueryRejected;

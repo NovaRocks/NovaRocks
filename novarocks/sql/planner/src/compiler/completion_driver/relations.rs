@@ -30,6 +30,7 @@ use novarocks_scalar_types::FunctionValueType;
 
 mod expressions;
 mod logical;
+mod partitions;
 mod physical;
 
 type ResultOf<T> = Result<T, SqlCompileError>;
@@ -43,6 +44,7 @@ pub(crate) struct Pending {
 }
 
 struct Context {
+    allow_relations: bool,
     common: FinalPlanCommon,
     filters: Filters,
     root: crate::compiler::root_output::RootOutputSemantics,
@@ -59,6 +61,7 @@ enum Phase {
 struct Batch {
     needs: Vec<ConnectorRelationNeed>,
     edits: Vec<Edit>,
+    partitions: Vec<CompileNeedId>,
     next: u32,
 }
 
@@ -161,7 +164,7 @@ impl Batch {
         control: &SqlCompileControl,
     ) -> ResultOf<CompilerStep> {
         context.next = self.next;
-        if self.edits.is_empty() {
+        if self.edits.is_empty() && self.partitions.is_empty() {
             return context.advance(phase, control);
         }
         // Do not open unrelated leaves or speculate past local barriers.
@@ -170,6 +173,7 @@ impl Batch {
             .iter()
             .map(|e| e.candidate.id)
             .collect::<std::collections::BTreeSet<_>>();
+        used.extend(self.partitions);
         for n in self.needs.iter().rev() {
             if let RelationRequest::Apply { inputs, .. } = &n.request {
                 used.extend(inputs);
@@ -246,16 +250,21 @@ pub(super) fn begin(
     root: crate::compiler::root_output::RootOutputSemantics,
     policy: novarocks_scalar_types::DecimalOverflowPolicy,
     next: u32,
-    plan: Rewritten,
+    mut plan: Rewritten,
+    allow_relations: bool,
     control: &SqlCompileControl,
 ) -> ResultOf<CompilerStep> {
     let mut batch = Batch {
         next,
         ..Default::default()
     };
-    batch.logical(&plan.expr, &plan, &mut Vec::new(), control)?;
+    batch.partitions(&mut plan.expr, &plan.arena, &common, policy, control)?;
+    if allow_relations {
+        batch.logical(&plan.expr, &plan, &mut Vec::new(), control)?;
+    }
     batch.submit(
         Context {
+            allow_relations,
             common,
             filters,
             root,
@@ -287,7 +296,9 @@ impl Context {
                     next: self.next,
                     ..Default::default()
                 };
-                batch.physical(&tree, &stats, &mut Vec::new(), control)?;
+                if self.allow_relations {
+                    batch.physical(&tree, &stats, &mut Vec::new(), control)?;
+                }
                 batch.submit(self, Phase::Physical(Box::new(tree)), control)
             }
             Phase::Physical(tree) => {
@@ -306,10 +317,13 @@ impl Context {
     }
 }
 
-pub(super) fn capable(expr: &OptExpr) -> bool {
+pub(super) fn capable(expr: &OptExpr, allow_relations: bool) -> bool {
     if let Op::LogicalScan(scan) = &expr.op {
         let ScanSource::Sql(source) = &scan.table.source;
-        return source.pushdown != RelationPushdown::Disabled;
+        return source.pushdown == RelationPushdown::PartitionSelection
+            || (allow_relations && source.pushdown != RelationPushdown::Disabled);
     }
-    expr.children.iter().any(capable)
+    expr.children
+        .iter()
+        .any(|child| capable(child, allow_relations))
 }

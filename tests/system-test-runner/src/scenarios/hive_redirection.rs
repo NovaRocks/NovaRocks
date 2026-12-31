@@ -6,7 +6,7 @@ use super::{
     hive_iceberg_fixture::{
         Entry, NAMED, ROOT, UUID, database, declaration, lookup, put, reject, snapshots,
     },
-    hive_scan_fixture::{Fixture, details, names, part, table},
+    hive_scan_fixture::{Fixture, details, filtered_names, part, table},
     show_metadata_type_signatures::query,
 };
 use crate::{
@@ -240,7 +240,7 @@ impl Scenario for Redirection {
         f.install(vec![
             lookup(NAMED, "items", Entry::Foreign),
             table(&[("amount", "bigint")], &[("ds", "date")], false),
-            names(&["ds=2025-12-31", "ds=2026-01-01"]),
+            filtered_names(&[""], &["ds=2025-12-31", "ds=2026-01-01"]),
             details(
                 &["ds=2026-01-01"],
                 &[part("2026-01-01", "s3a://current/run-17", true)],

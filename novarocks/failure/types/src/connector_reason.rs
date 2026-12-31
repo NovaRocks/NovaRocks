@@ -119,8 +119,26 @@ pub const DDL_SCHEMA_NOT_FOUND: FailureReason =
 pub const ICEBERG_CREATE_NAMESPACE_NOT_FOUND: FailureReason =
     FailureReason::new(domain::CONNECTOR, NonZeroU16::new(76).unwrap());
 
+/// One Hive loader pulled another partition beyond the catalog scan limit.
+pub const HIVE_EXCEEDED_PARTITION_LIMIT: FailureReason =
+    FailureReason::new(domain::CONNECTOR, NonZeroU16::new(78).unwrap());
+
+#[derive(Debug)]
+pub struct HivePartitionLimit(pub String);
+impl std::fmt::Display for HivePartitionLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for HivePartitionLimit {}
+impl FailureProjection for HivePartitionLimit {
+    fn failure_fact(&self) -> FailureFact {
+        FailureFact::new(FailureClass::Data, HIVE_EXCEEDED_PARTITION_LIMIT)
+    }
+}
+
 /// A partitioned scan has no accepted static filter.
-pub const ICEBERG_PARTITION_FILTER_REQUIRED: FailureReason =
+pub const PARTITION_FILTER_REQUIRED: FailureReason =
     FailureReason::new(domain::CONNECTOR, NonZeroU16::new(77).unwrap());
 
 #[derive(Debug)]
@@ -133,7 +151,7 @@ impl std::fmt::Display for PartitionFilterRequired {
 impl std::error::Error for PartitionFilterRequired {}
 impl FailureProjection for PartitionFilterRequired {
     fn failure_fact(&self) -> FailureFact {
-        FailureFact::new(FailureClass::Data, ICEBERG_PARTITION_FILTER_REQUIRED)
+        FailureFact::new(FailureClass::Data, PARTITION_FILTER_REQUIRED)
     }
 }
 

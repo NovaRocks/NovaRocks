@@ -2,6 +2,7 @@
 
 //! Preserve the metastore name through selection and loading. The file
 //! directory and row values always come from the selected descriptor.
+mod selection;
 #[cfg(test)]
 mod tests;
 mod value;
@@ -10,6 +11,7 @@ use crate::discovery::offline;
 use futures::stream::BoxStream;
 use novarocks_fs::FileCancellation;
 use novarocks_hive_metastore::{Parameters, Partition, partition_values};
+pub(super) use selection::Prepared;
 use std::collections::BTreeMap;
 pub(super) use value::{Constant, KeyType};
 
@@ -87,30 +89,6 @@ impl Plan {
             keys,
         })
     }
-    fn matches(&self, name: &str, id: Id, filter: &Constraint<Key>) -> Result<bool, Error> {
-        let values =
-            partition_values(name).ok_or_else(|| bad_metadata("Malformed Hive partition name"))?;
-        if values.len() != self.keys.len() {
-            return Err(bad_metadata("Wrong Hive partition key count"));
-        }
-        let mut keep = true;
-        for (field, raw) in self.keys.iter().zip(values) {
-            let PhysicalType::Partition(ty) = field.ty else {
-                return Err(invalid());
-            };
-            let value = ty.candidate(&raw)?;
-            if let Some(domain) = filter.summary().domain_for(&Key(id, Some(field.ordinal)))
-                && let [range] = domain.values().ranges()
-                && let Some(expected) = range.single_value()
-            {
-                keep &= match value {
-                    None => domain.null_allowed(),
-                    Some(v) => v == *expected,
-                };
-            }
-        }
-        Ok(keep)
-    }
     fn select(
         &self,
         name: String,
@@ -152,24 +130,19 @@ impl Plan {
             values,
         })
     }
+}
+
+impl Prepared {
     pub(super) fn load<'a>(
         &'a self,
         listing: &'a Listing,
         request: &'a ConnectorRequestContext,
         stop: &'a FileCancellation,
         table: &'a Table,
-        filter: &'a Constraint<Key>,
     ) -> BoxStream<'a, Result<Selected, Error>> {
         Box::pin(async_stream::try_stream! {
-            if filter.summary().is_none() {
-                return;
-            }
-            stop.check()?;
-            let names = listing.client
-                .partition_names(request, &self.schema, &self.table, None)
-                .await.map_err(Error::from)?
-                .ok_or_else(|| Error::new(Kind::NotFound, "Hive table disappeared while listing partitions"))?;
-            let mut names = names.into_iter();
+            let mut names = self.names(stop);
+            let mut loaded = 0usize;
             let projected = table.columns.iter()
                 .filter(|c| matches!(c.ty, PhysicalType::Partition(_)))
                 .map(|c| c.ordinal)
@@ -180,11 +153,9 @@ impl Plan {
                 let mut batch = Vec::with_capacity(size);
                 for name in names.by_ref() {
                     stop.check()?;
-                    if self.matches(&name, table.id, filter)? {
-                        batch.push(name);
-                        if batch.len() == size {
-                            break;
-                        }
+                    batch.push(name?.to_owned());
+                    if batch.len() == size {
+                        break;
                     }
                 }
                 if batch.is_empty() {
@@ -192,12 +163,18 @@ impl Plan {
                 }
                 stop.check()?;
                 let mut details = listing.client
-                    .partitions_by_names(request, &self.schema, &self.table, &batch)
+                    .partitions_by_names(request, &self.plan.schema, &self.plan.table, &batch)
                     .await.map_err(Error::from)?.ok_or_else(dropped)?;
                 for name in batch {
                     stop.check()?;
                     let part = details.remove(&name).flatten().ok_or_else(dropped)?;
-                    yield self.select(name, part, &projected)?;
+                    // Count individual metadata pulls, independent of batch size,
+                    // file count, and the number of emitted splits.
+                    loaded += 1;
+                    if loaded > self.limit {
+                        Err(Error::hive_partition_limit(&self.plan.schema, &self.plan.table, self.limit))?;
+                    }
+                    yield self.plan.select(name, part, &projected)?;
                 }
                 size = (size * 2).min(100);
             }

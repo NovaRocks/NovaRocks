@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use super::*;
+use novarocks_connector_types::ConnectorValueType;
+
+fn integers() -> Plan {
+    super::super::tests::plan(KeyType::Integer)
+}
+
+fn set(values: &[i32], null: bool) -> Domains {
+    let values = ValueSet::of_values(
+        ConnectorValueType::Integer,
+        values.iter().copied().map(Value::Integer).collect(),
+    )
+    .unwrap();
+    Domains::with_column_domains(BTreeMap::from([("p".into(), Domain::new(values, null))])).unwrap()
+}
+
+#[test]
+fn single_string_and_promised_integer_are_the_only_exact_parts_here() {
+    let plan = integers();
+    assert_eq!(plan.parts(&Domains::all(), true), None);
+    assert_eq!(plan.parts(&set(&[7], false), false).unwrap(), [""]);
+    assert_eq!(plan.parts(&set(&[7], false), true).unwrap(), ["7"]);
+    for domain in [set(&[], true), set(&[7], true), set(&[7, 8], false)] {
+        assert_eq!(plan.parts(&domain, true).unwrap(), [""]);
+    }
+    let text = super::super::tests::plan(KeyType::String);
+    let raw = Domain::single_value(Value::Varchar("a/b +雪".into())).unwrap();
+    let domain = Domains::with_column_domains(BTreeMap::from([("p".into(), raw)])).unwrap();
+    assert_eq!(text.parts(&domain, false).unwrap(), ["a/b +雪"]);
+    let date = Domain::single_value(Value::Date(20454)).unwrap();
+    assert_eq!(spelling(&date, true).as_deref(), Some("2026-01-01"));
+    assert_eq!(spelling(&date, false), None);
+}
+
+#[test]
+fn abandon_the_eager_prefix_and_replay_only_the_compact_domain() {
+    let stop = FileCancellation::new();
+    let exact = set(&[1, 3], true);
+    let compact = simplify(&exact, 1).unwrap();
+    assert_eq!(simplify(&exact, 2).unwrap(), exact);
+    let filter = PartitionFilter {
+        summary: exact.clone(),
+        predicate: Some(Arc::new(|values| Ok(values["p"].is_some()))),
+    };
+    for (eager, want) in [
+        (2, vec!["p=001", "p=3"]),
+        (
+            1,
+            vec!["p=001", "p=2", "p=3", "p=__HIVE_DEFAULT_PARTITION__"],
+        ),
+    ] {
+        let plan = integers();
+        let names = [
+            "p=0",
+            "p=001",
+            "p=2",
+            "p=3",
+            "p=__HIVE_DEFAULT_PARTITION__",
+            "p=4",
+        ]
+        .map(String::from)
+        .to_vec();
+        let source = plan
+            .select_names(names, exact.clone(), compact.clone(), &filter, eager, &stop)
+            .unwrap();
+        let prepared = Prepared {
+            plan,
+            source,
+            limit: 2,
+        };
+        assert_eq!(
+            prepared
+                .names(&stop)
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap(),
+            want
+        );
+        assert_eq!(prepared.validate([1; 16], &[]).is_ok(), eager == 2);
+        assert!(
+            prepared
+                .validate([1; 16], &[&Key([1; 16], Some(0))])
+                .is_ok()
+        );
+    }
+}
+
+#[test]
+fn malformed_values_fail_when_the_matching_pass_reaches_them() {
+    let stop = FileCancellation::new();
+    let filter = PartitionFilter {
+        summary: Domains::all(),
+        predicate: None,
+    };
+    let names = ["p=1", "p=2", "p=broken"].map(String::from).to_vec();
+    let plan = integers();
+    let run = |limit| {
+        plan.select_names(
+            names.clone(),
+            Domains::all(),
+            Domains::all(),
+            &filter,
+            limit,
+            &stop,
+        )
+    };
+    assert!(run(2).is_err());
+    let source = run(1).unwrap();
+    let prepared = Prepared {
+        plan,
+        source,
+        limit: 3,
+    };
+    let mut next = prepared.names(&stop);
+    assert_eq!(next.next().unwrap().unwrap(), "p=1");
+    assert_eq!(next.next().unwrap().unwrap(), "p=2");
+    assert!(next.next().unwrap().is_err());
+}

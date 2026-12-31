@@ -3,7 +3,7 @@
 //! Partition names and object requests are observed independently of SQL.
 use super::{
     connector::require_three_backends,
-    hive_scan_fixture::{Fixture, declaration, details, names, part, table},
+    hive_scan_fixture::{Fixture, declaration, details, filtered_names, names, part, table},
     show_metadata_type_signatures::query,
 };
 use crate::{
@@ -77,7 +77,7 @@ impl Scenario for HivePartitionAccess {
         let narrow = |location: &str| {
             f.install(vec![
                 table(AMOUNT, DAY, false),
-                names(&[OLD, NEW]),
+                filtered_names(&[""], &[OLD, NEW]),
                 details(&[NEW], &[part("2026-01-01", location, true)]),
             ]);
         };
@@ -139,7 +139,7 @@ impl Scenario for HivePartitionAccess {
             );
             f.install(vec![
                 table(AMOUNT, DAY, false),
-                names(&[NEW]),
+                filtered_names(&[""], &[NEW]),
                 details(&[NEW], &[]),
             ]);
             let n = f.storage.request_count();
@@ -198,7 +198,7 @@ impl Scenario for HivePartitionAccess {
             put("b/part", &[6])?;
             f.install(vec![
                 table(AMOUNT, &[("p", "int")], true),
-                names(&["p=007", "p=7", "p="]),
+                filtered_names(&[""], &["p=007", "p=7", "p="]),
                 details(
                     &["p=007", "p=7"],
                     &[

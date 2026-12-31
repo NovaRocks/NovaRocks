@@ -36,6 +36,14 @@ const fn property(
 
 pub const ICEBERG_CATALOG: &str = "hive.iceberg-catalog-name";
 pub const SESSION_ICEBERG_CATALOG: &str = "iceberg_catalog_name";
+pub const REQUIRE_FILTER: &str = "hive.query-partition-filter-required";
+pub const FILTER_SCHEMAS: &str = "hive.query-partition-filter-required-schemas";
+pub const SESSION_REQUIRE_FILTER: &str = "query_partition_filter_required";
+pub const SESSION_FILTER_SCHEMAS: &str = "query_partition_filter_required_schemas";
+const SCAN: &str = "hive.max-partitions-per-scan";
+const EAGER: &str = "hive.max-partitions-for-eager-load";
+const COMPACT: &str = "hive.domain-compaction-threshold";
+const CANONICAL: &str = "hive.metastore.thrift.assume-canonical-partition-keys";
 pub const PRECISION: &str = "hive.timestamp-precision";
 pub const SESSION_PRECISION: &str = "timestamp_precision";
 pub const PRECISIONS: &[&str] = &["MILLISECONDS", "MICROSECONDS", "NANOSECONDS"];
@@ -84,6 +92,42 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
     connector: crate::CONNECTOR_NAME,
     owner: OWNER,
     properties: &[
+        property(
+            REQUIRE_FILTER,
+            Trino("false"),
+            false,
+            "Require a partition column filter",
+        ),
+        property(
+            FILTER_SCHEMAS,
+            Trino(""),
+            false,
+            "Schemas requiring a partition filter when enabled",
+        ),
+        property(
+            SCAN,
+            Trino("1000000"),
+            false,
+            "Maximum partitions loaded per scan",
+        ),
+        property(
+            EAGER,
+            Trino("100000"),
+            false,
+            "Maximum partitions retained during planning",
+        ),
+        property(
+            COMPACT,
+            Trino("1000"),
+            false,
+            "Range count above which to simplify a column domain",
+        ),
+        property(
+            CANONICAL,
+            Trino("false"),
+            false,
+            "Assume canonical partition key spelling for metastore filtering",
+        ),
         property(
             ICEBERG_CATALOG,
             Unavailable,
@@ -309,8 +353,19 @@ pub fn precision(value: &str) -> Option<&'static str> {
         .find(|unit| unit.eq_ignore_ascii_case(value))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct PartitionSettings {
+    pub(crate) scan: usize,
+    pub(crate) eager: usize,
+    pub(crate) compact: usize,
+    pub(crate) canonical: bool,
+}
+
 #[derive(Clone)]
 pub struct Config {
+    pub(crate) partitions: PartitionSettings,
+    require_filter: bool,
+    filter_schemas: Vec<String>,
     pub(crate) iceberg_catalog: Option<String>,
     pub policy: Option<ConnectorPolicy>,
     pub(crate) precision: &'static str,
@@ -318,12 +373,19 @@ pub struct Config {
 }
 impl Config {
     pub fn session_defaults(&self) -> novarocks_connector_api::connector::ConnectorSessionDefaults {
-        use novarocks_connector_api::connector::ConnectorSessionDefaultValue::RedirectCatalog;
+        use novarocks_connector_api::connector::ConnectorSessionDefaultValue::{
+            Boolean, RedirectCatalog, SchemaNames,
+        };
         use novarocks_connector_api::connector::{
             ConnectorSessionDefault::Public, ConnectorSessionDefaultValue::Enum,
         };
         BTreeMap::from([
             (SESSION_PRECISION, Public(Enum(self.precision))),
+            (SESSION_REQUIRE_FILTER, Public(Boolean(self.require_filter))),
+            (
+                SESSION_FILTER_SCHEMAS,
+                Public(SchemaNames(self.filter_schemas.clone())),
+            ),
             (
                 SESSION_ICEBERG_CATALOG,
                 Public(RedirectCatalog(self.iceberg_catalog.clone())),
@@ -383,7 +445,36 @@ impl Config {
             Client::validate_public_properties(get)?;
             None
         };
+        let positive = |key, default| -> Result<usize> {
+            let n = get(key)
+                .unwrap_or(default)
+                .parse::<i32>()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| anyhow::anyhow!("{key} requires a positive integer"))?;
+            Ok(n as usize)
+        };
+        let flag = |key| {
+            novarocks_config_value::parse_boolean(get(key).unwrap_or("false"))
+                .map_err(|_| anyhow::anyhow!("{key} requires true or false"))
+        };
         Ok(Self {
+            partitions: PartitionSettings {
+                scan: positive(SCAN, "1000000")?,
+                eager: positive(EAGER, "100000")?,
+                compact: positive(COMPACT, "1000")?,
+                canonical: flag(CANONICAL)?,
+            },
+            require_filter: flag(REQUIRE_FILTER)?,
+            filter_schemas: get(FILTER_SCHEMAS)
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_lowercase)
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect(),
             iceberg_catalog: get(ICEBERG_CATALOG).map(str::to_owned),
             policy,
             precision,
@@ -391,3 +482,6 @@ impl Config {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

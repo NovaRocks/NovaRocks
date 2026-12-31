@@ -65,6 +65,7 @@ fn install(f: &Fixture) -> Result<()> {
         inventory(NAMED, "@east#sales", &["items"]),
         inventory(SHOP, "@east#sales", &["items"]),
         names(&["ds=2026-01-01"]),
+        super::hive_scan_fixture::filtered_names(&[""], &["ds=2026-01-01"]),
         details(
             &["ds=2026-01-01"],
             &[partition("2026-01-01", "s3a://current/day", FIELDS, true)],

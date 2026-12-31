@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Design: ADR-0490 (docs/adr/ADR-0490-select-hive-partitions-for-each-logical-scan.md)
+//! Selection is a property of the scan, never of a table binding. The pure
+//! optimizer resumes with a reference to an already prepared base relation.
+use super::*;
+use crate::analysis::{
+    ExprKind, LiteralValue, TypedExpr, scalar_effects::ScalarEffectQuery, walk::rewrite_expression,
+};
+use crate::planner::optimizer_bridge::scalar;
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorValue, PartitionFilter, PartitionPredicate,
+};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, DecimalOverflowPolicy};
+
+impl Batch {
+    pub(super) fn partitions(
+        &mut self,
+        node: &mut OptExpr,
+        arena: &ScalarArena,
+        common: &FinalPlanCommon,
+        policy: DecimalOverflowPolicy,
+        control: &SqlCompileControl,
+    ) -> ResultOf<()> {
+        control.check()?;
+        for child in &mut node.children {
+            self.partitions(child, arena, common, policy, control)?;
+        }
+        let Op::LogicalScan(scan) = &mut node.op else {
+            return Ok(());
+        };
+        let ScanSource::Sql(source) = &scan.table.source;
+        if source.pushdown != RelationPushdown::PartitionSelection {
+            return Ok(());
+        }
+        let id = CompileNeedId::new(self.next);
+        let relation = connector_relation_need_from_sql_scan(
+            id,
+            novarocks_catalog_types::naming::TableIdentity::new(
+                &source.table.catalog,
+                &source.table.namespace,
+                &source.table.table,
+            ),
+            &source.kind,
+        )
+        .map_err(|e| SqlCompileError::Compilation(e.to_string()))?;
+        let outputs = scan
+            .output_columns()
+            .map_err(SqlCompileError::Compilation)?;
+        let scan_node = crate::planner::payload::PlanScanNode {
+            table: scan.table.clone(),
+            database: scan.database.clone(),
+            alias: scan.alias.clone(),
+            columns: scan.columns.clone(),
+            predicates: if common
+                .session
+                .optimizer_settings
+                .connector_static_predicate_pushdown_enabled()
+            {
+                scalar::materialize_exprs(arena, &scan.predicates, control)?
+            } else {
+                Vec::new()
+            },
+            required_columns: scan.required_columns.clone(),
+            mv_rewritten_from: None,
+        };
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
+        let (columns, slots) = connector_columns(&outputs, &scan_node, &mut work)?;
+        let effects = ScalarEffectQuery {
+            functions: Some(common.functions.as_ref()),
+            control,
+        };
+        let predicates = lower_connector_predicates(&scan_node, &slots, &effects, &mut work)?;
+        let mut read = ConnectorReadNeed::try_new(
+            id,
+            ConnectorReadOccurrenceId::new(self.next),
+            source.binding,
+            relation,
+            columns,
+            predicates,
+            None,
+        )
+        .map_err(|e| SqlCompileError::Compilation(e.to_string()))?;
+
+        // A complete domain already tests its SQL TRUE set. Try the engine's
+        // ordinary pure evaluator only for the remaining deterministic roots.
+        let mut residual = Vec::new();
+        for (index, expr) in scan_node.predicates.into_iter().enumerate() {
+            work.step()?;
+            if !read
+                .predicates()
+                .iter()
+                .any(|p| p.occurrence().get() as usize == index && p.extraction_exact())
+                && effects.typed(&expr)?.is_deterministic()
+            {
+                residual.push(expr);
+            }
+        }
+        work.finish()?;
+        let summary = read
+            .filter()
+            .summary()
+            .transform_keys(|slot| Some(read.columns()[*slot as usize].name().to_owned()));
+        read.partition_filter = Some(PartitionFilter {
+            summary,
+            predicate: (!residual.is_empty())
+                .then(|| evaluator(residual, outputs, common, policy, control.clone())),
+        });
+        self.issue(RelationRequest::Base {
+            read: Box::new(read),
+            estimate: RelationEstimate::default(),
+        })?;
+        self.partitions.push(id);
+        let ScanSource::Sql(source) = &mut scan.table.source;
+        source.partition_selection = Some(id);
+        Ok(())
+    }
+}
+
+fn evaluator(
+    residual: Vec<TypedExpr>,
+    outputs: Vec<OutputColumn>,
+    common: &FinalPlanCommon,
+    policy: DecimalOverflowPolicy,
+    control: SqlCompileControl,
+) -> Arc<PartitionPredicate> {
+    let functions = common.functions.clone();
+    let sealed = common.sealed_functions.clone();
+    let settings = common.session.optimizer_settings.clone();
+    let constants = common.constant_policy;
+    let names = outputs
+        .into_iter()
+        .map(|c| (c.column_id, c.name))
+        .collect::<BTreeMap<_, _>>();
+    Arc::new(move |values| {
+        let evaluate = || -> ResultOf<bool> {
+            control.check()?;
+            let mut ctx = optimizer::rewrite::context::RewriteContext::for_query_with_settings(
+                settings.clone(),
+                policy,
+                &control,
+            );
+            ctx.set_function_catalog(functions.clone());
+            ctx.set_sealed_functions(sealed.clone());
+            ctx.set_fold_dependency_observer(control.fold_dependency_observer().cloned());
+            let mut arena = ScalarArena::with_constant_policy(constants);
+            arena.bind_effect_environment(functions.clone(), &control)?;
+            for expr in &residual {
+                let mut bound = expr.clone();
+                let mut missing = false;
+                rewrite_expression(&mut bound, &mut |node| {
+                    let ExprKind::ColumnRef { column_id, .. } = &node.kind else {
+                        return true;
+                    };
+                    let literal = match names.get(column_id).and_then(|name| values.get(name)) {
+                        Some(None) => LiteralValue::Null,
+                        Some(Some(ConnectorValue::Integer(n) | ConnectorValue::Date(n))) => {
+                            LiteralValue::Int(i64::from(*n))
+                        }
+                        Some(Some(ConnectorValue::BigInt(n))) => LiteralValue::Int(*n),
+                        Some(Some(ConnectorValue::Varchar(s))) => {
+                            LiteralValue::String(s.to_string())
+                        }
+                        _ => {
+                            missing = true;
+                            return false;
+                        }
+                    };
+                    node.kind = ExprKind::Literal(literal);
+                    false
+                });
+                if missing {
+                    continue;
+                }
+                let root = scalar::intern_typed(&mut arena, &bound, &control)?;
+                let mut work =
+                    CompileCheckpoints::try_new(&control, CompilePhase::FunctionSpecialization)?;
+                let value = optimizer::rewrite::rules::fold_constant::evaluate_fold_input(
+                    &arena, root, &ctx, &mut work,
+                )?;
+                work.finish()?;
+                if let Some(value) = value
+                    && value.try_boolean()? != Some(true)
+                {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        };
+        evaluate().map_err(|error| {
+            let kind = match error {
+                SqlCompileError::Cancelled => ConnectorErrorKind::Cancelled,
+                SqlCompileError::DeadlineExceeded => ConnectorErrorKind::DeadlineExceeded,
+                SqlCompileError::ResourceExhausted => ConnectorErrorKind::ResourceExhausted,
+                SqlCompileError::CompilationSource(source) => {
+                    return ConnectorError::from_domain(ConnectorErrorKind::Internal, source);
+                }
+                _ => ConnectorErrorKind::Internal,
+            };
+            ConnectorError::new(kind, error.to_string())
+        })
+    })
+}
