@@ -458,6 +458,7 @@ impl SameProducerNormalClose {
                                 session.node_execution_under(session.coordinator, 1),
                             ),
                             cause: proto::NodeExecutionAbortCause::QueryFailed as i32,
+                            protocol_retention_millis: Some(75_000),
                         },
                     ),
                 ) {

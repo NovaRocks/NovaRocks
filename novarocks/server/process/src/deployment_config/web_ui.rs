@@ -39,6 +39,7 @@ const SECRET: &str = "web-ui.shared-secret";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 
 enum Mode {
+    OAuth2,
     Fixed(RoleValue),
     Form {
         kind: FormKind,
@@ -111,6 +112,7 @@ pub(super) fn prepare(
         .map(Arc::new)
         .map_err(|error| installation_error(input, &source, &error))?;
     let prepared = match mode {
+        Mode::OAuth2 => PreparedWebUi::oauth2(assets),
         Mode::Fixed(user) => PreparedWebUi::fixed(assets, user.as_str().to_owned())
             .map_err(|_| invalid(input, &user, "Expected a nonempty web UI user"))?,
         Mode::Form {
@@ -126,56 +128,42 @@ pub(super) fn prepare(
 /// list, then the first SQL method.
 fn mode(input: &mut RoleDirectory, sql_methods: &[Method]) -> Result<Mode, Diagnostic> {
     let description = "Web UI authentication";
-    let kind = match take(input, TYPE)? {
-        Some(value) => {
-            let name = value.as_str().to_ascii_lowercase();
-            let kind = match name.as_str() {
-                "fixed" => None,
-                "form" => Some(FormKind::Password),
-                "insecure" => Some(FormKind::Insecure),
-                _ => {
-                    return Err(input.error(
-                        &value.source,
-                        DiagnosticKind::Unsupported(Impact::Security),
-                        Some("Supported web UI authentication types are FORM, INSECURE and FIXED"),
-                    ));
-                }
-            };
-            public_record(input, TYPE, &value, name, description);
-            kind
-        }
-        None => {
-            let kind = if sql_methods.contains(&Method::Password) {
-                FormKind::Password
-            } else if sql_methods.first() == Some(&Method::Insecure) {
-                FormKind::Insecure
-            } else if sql_methods.first() == Some(&Method::OAuth2) {
+    let explicit = take(input, TYPE)?;
+    let name = match &explicit {
+        Some(value) => value.as_str().to_ascii_lowercase(),
+        None if sql_methods.contains(&Method::Password) => "form".into(),
+        None => match sql_methods.first() {
+            Some(Method::Insecure) => "insecure".into(),
+            Some(Method::Jwt) => "jwt".into(),
+            Some(Method::OAuth2) => "oauth2".into(),
+            _ => {
                 return Err(input.error(
                     &input.source(FilePurpose::Server, TYPE),
                     DiagnosticKind::MissingValue,
-                    Some("The web UI cannot use OAuth2. Select FORM, INSECURE or FIXED, or disable the web UI"),
+                    Some("No web UI authentication method"),
                 ));
-            } else {
-                // Pointing at the SQL list would suggest removing a valid method.
-                return Err(input.error(
-                    &input.source(FilePurpose::Server, TYPE),
-                    DiagnosticKind::MissingValue,
-                    Some(
-                        "The web UI cannot use JWT, the first method of http-server.authentication.type. Select FORM, INSECURE or FIXED, or disable the web UI",
-                    ),
-                ));
-            };
-            let name = match kind {
-                FormKind::Password => "form",
-                FormKind::Insecure => "insecure",
-            };
-            derived_default(input, TYPE, name.to_owned(), description);
-            Some(kind)
-        }
+            }
+        },
     };
-    let Some(kind) = kind else {
+    if let Some(value) = &explicit {
+        if !matches!(
+            name.as_str(),
+            "fixed" | "form" | "insecure" | "jwt" | "oauth2"
+        ) {
+            return Err(input.error(&value.source, DiagnosticKind::Unsupported(Impact::Security),
+                Some("Supported web UI authentication types are FORM, INSECURE, JWT, OAUTH2 and FIXED")));
+        }
+        public_record(input, TYPE, value, name.clone(), description);
+    } else {
+        derived_default(input, TYPE, name.clone(), description);
+    }
+    if matches!(name.as_str(), "fixed" | "oauth2") {
         for key in [TIMEOUT, SECRET] {
             unused(input, key, "Select a web UI login form")?;
+        }
+        if name == "oauth2" {
+            unused(input, USER, "Select FIXED web UI authentication")?;
+            return Ok(Mode::OAuth2);
         }
         let user = take(input, USER)?.ok_or_else(|| {
             input.error(
@@ -188,6 +176,12 @@ fn mode(input: &mut RoleDirectory, sql_methods: &[Method]) -> Result<Mode, Diagn
         return Ok(Mode::Fixed(user));
     };
     unused(input, USER, "Select FIXED web UI authentication")?;
+    let kind = match name.as_str() {
+        "form" => FormKind::Password,
+        "jwt" => FormKind::Jwt,
+        "insecure" => FormKind::Insecure,
+        _ => unreachable!("selected web UI form"),
+    };
     Ok(Mode::Form {
         kind,
         timeout: session_timeout(input)?,

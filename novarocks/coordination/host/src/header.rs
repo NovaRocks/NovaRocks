@@ -25,7 +25,7 @@ use novarocks_attempt::{
 };
 use novarocks_execution_types::{CodecOwnedContent, CredentialUpdate};
 use novarocks_execution_types::{
-    MaxWait, NodeExecutionCreationHeader, NodeExecutionRef, OperationKind,
+    MaxWait, NodeExecutionCreationHeader, NodeExecutionRef, NodeExecutionTiming, OperationKind,
 };
 
 use std::{
@@ -47,6 +47,7 @@ pub struct NodeExecutionCreationHeaderFacts {
     pub initial_runtime_filter: Arc<dyn CodecOwnedContent>,
     pub query_options: Arc<dyn CodecOwnedContent>,
     pub initial_credential: CredentialUpdate,
+    pub timing: NodeExecutionTiming,
 }
 
 impl std::fmt::Debug for NodeExecutionCreationHeaderFacts {
@@ -244,6 +245,7 @@ impl AttemptCreationHeaderMaterial {
                     facts.query_options.clone(),
                     facts.initial_credential.clone(),
                     facts.identity.clone(),
+                    facts.timing,
                 )
                 .with_query_deadline(facts.query_deadline)
                 .with_max_wait(envelope.max_wait()),
@@ -282,6 +284,7 @@ pub struct HeaderInputs<'a, C> {
     pub descriptors: &'a [novarocks_connector_api::connector::CredentialLeaseDescriptor],
     pub identity: novarocks_connector_types::OperationIdentity,
     pub deadline: Option<std::time::Instant>,
+    pub timing: NodeExecutionTiming,
 }
 
 /// The deployment, catalog projection and header use the same adapter.

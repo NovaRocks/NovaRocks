@@ -707,6 +707,7 @@ impl CoordinatorLogicalExecutionRuntimeConfig {
             LogicalExecutionSupervisorConfig::new(
                 std::time::Duration::from_secs(60),
                 novarocks_execution_types::OperationWaitCaps::DEFAULT,
+                std::time::Duration::from_secs(3),
                 LogicalExecutionRowsConfig::new(DEFAULT_RESULT_DELIVERY_CAPACITY),
             ),
             crate::workload::original_owner_test_workload(),
@@ -2233,6 +2234,7 @@ mod tests {
                 LogicalExecutionSupervisorConfig::new(
                     std::time::Duration::from_secs(60),
                     novarocks_execution_types::OperationWaitCaps::DEFAULT,
+                    std::time::Duration::from_secs(3),
                     LogicalExecutionRowsConfig::new(NonZeroUsize::new(1).unwrap()),
                 ),
                 crate::workload::original_owner_test_workload(),
@@ -2287,6 +2289,7 @@ mod tests {
                 LogicalExecutionSupervisorConfig::new(
                     std::time::Duration::from_secs(60),
                     novarocks_execution_types::OperationWaitCaps::DEFAULT,
+                    std::time::Duration::from_secs(3),
                     LogicalExecutionRowsConfig::new(NonZeroUsize::new(1).unwrap()),
                 ),
                 crate::workload::original_owner_test_workload(),

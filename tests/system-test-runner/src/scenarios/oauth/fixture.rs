@@ -59,6 +59,10 @@ impl Fixture {
         })
     }
 
+    pub(super) fn gateway_root(&self) -> &Path {
+        &self.root
+    }
+
     fn dir(&self) -> Result<PathBuf> {
         self.files
             .as_ref()
@@ -109,8 +113,21 @@ impl Fixture {
         Ok(())
     }
 
-    fn invoke(&self, action: &str, phase: &str, port: u16, deadline: Instant) -> Result<()> {
-        let mut command = self.command("clients.py")?;
+    pub(super) fn invoke(
+        &self,
+        action: &str,
+        phase: &str,
+        port: u16,
+        deadline: Instant,
+    ) -> Result<()> {
+        let script = if phase.starts_with("ui-oauth-edge") {
+            "migration_edge_ui.py"
+        } else if phase.starts_with("gateway-") {
+            "gateway_cutover.py"
+        } else {
+            "clients.py"
+        };
+        let mut command = self.command(script)?;
         command.arg(action).arg(phase).arg(port.to_string());
         command.observe_group_exit_until(deadline);
         let run = capture_command_until(
@@ -129,12 +146,25 @@ impl Fixture {
     }
 
     pub(super) fn launch(&self, phase: &str, deadline: Instant) -> Result<ScenarioLaunchConfig> {
+        self.launch_for(
+            phase,
+            deadline,
+            self.lake.as_ref().context("missing OAuth lake")?,
+        )
+    }
+
+    pub(super) fn launch_for(
+        &self,
+        phase: &str,
+        deadline: Instant,
+        lake: &ManagedMvRestFixture,
+    ) -> Result<ScenarioLaunchConfig> {
         let dir = self.dir()?;
         self.invoke("configure", phase, 0, deadline)?;
         let properties: BTreeMap<String, String> =
             serde_json::from_slice(&fs::read(dir.join("properties.json"))?)?;
-        let lake = self.lake.as_ref().context("missing OAuth lake")?;
         let mut cfg = lake.static_launch_at(&dir.join(phase), "lake", lake.rest_uri())?;
+        let dual = phase.starts_with("ui-");
         cfg.rpc_trust_fixture =
             RpcTrustFixture::automatic_encoded_ip().with_primary(PrimaryFixture::BearerHttps {
                 token_file: dir.join(if phase == "local-rotated" {
@@ -142,18 +172,31 @@ impl Fixture {
                 } else {
                     "monitor.jwt"
                 }),
-                dual: false,
+                dual,
             });
+        let password_only = phase == "ui-jwt-only" || phase.starts_with("ui-oauth-only");
+        if password_only {
+            cfg.rpc_trust_fixture = RpcTrustFixture::automatic_encoded_ip().with_primary(
+                PrimaryFixture::PasswordHttps {
+                    user: "alice".into(),
+                    password_file: dir.join("password"),
+                    dual,
+                },
+            );
+        }
         let path = |name: &str| dir.join(name).display().to_string();
         let overlay = &mut cfg.config_overlay;
         for role in [RoleTarget::Fe, RoleTarget::AllBe] {
             for (key, value) in [
                 ("http-server.https.enabled", "true"),
-                ("http-server.http.enabled", "false"),
+                (
+                    "http-server.http.enabled",
+                    if dual { "true" } else { "false" },
+                ),
                 ("internal-communication.https.required", "true"),
                 (
                     "http-server.authentication.allow-insecure-over-http",
-                    "false",
+                    if password_only { "true" } else { "false" },
                 ),
             ] {
                 overlay.set(role, RoleFile::Config, key, value);
@@ -172,20 +215,49 @@ impl Fixture {
                 path("groups"),
             );
         }
-        // The worker never receives OAuth configuration. Its monitoring credential
-        // is an independent JWT validated with a local public key.
-        overlay.set(
-            RoleTarget::AllBe,
-            RoleFile::Config,
-            "http-server.authentication.type",
-            "JWT",
-        );
-        overlay.set(
-            RoleTarget::AllBe,
-            RoleFile::Config,
-            "http-server.authentication.jwt.key-file",
-            path("monitor.pem"),
-        );
+        if dual {
+            overlay.set(
+                RoleTarget::Fe,
+                RoleFile::GroupProvider,
+                "file.refresh-period",
+                "1s",
+            );
+        }
+        if password_only {
+            overlay.set(
+                RoleTarget::AllBe,
+                RoleFile::Config,
+                "http-server.authentication.type",
+                "PASSWORD",
+            );
+            overlay.set(
+                RoleTarget::AllBe,
+                RoleFile::PasswordAuthenticator,
+                "password-authenticator.name",
+                "file",
+            );
+            overlay.set(
+                RoleTarget::AllBe,
+                RoleFile::PasswordAuthenticator,
+                "file.password-file",
+                path("passwords"),
+            );
+        } else {
+            // The worker never receives OAuth configuration. Its monitoring credential
+            // is an independent JWT validated with a local public key.
+            overlay.set(
+                RoleTarget::AllBe,
+                RoleFile::Config,
+                "http-server.authentication.type",
+                "JWT",
+            );
+            overlay.set(
+                RoleTarget::AllBe,
+                RoleFile::Config,
+                "http-server.authentication.jwt.key-file",
+                path("monitor.pem"),
+            );
+        }
         overlay.set(
             RoleTarget::Fe,
             RoleFile::Config,
@@ -213,7 +285,11 @@ impl Fixture {
             "SQL_OAUTH_CLIENT_SECRET".into(),
             fs::read_to_string(dir.join("server.secret"))?,
         );
-        if phase.starts_with("browser-") || phase.starts_with("refresh-") {
+        if phase.starts_with("browser-")
+            || phase.starts_with("refresh-")
+            || phase.starts_with("ui-oauth")
+            || phase.starts_with("gateway-")
+        {
             cfg.child_environment
                 .fe
                 .insert("SSL_CERT_FILE".into(), path("ca.pem"));
@@ -233,6 +309,29 @@ impl Fixture {
         Ok(())
     }
 
+    pub(super) fn compare_ui(
+        &self,
+        cluster: &mut CrossProcessCluster,
+        plain: &mut CrossProcessCluster,
+        deadline: Instant,
+    ) -> Result<()> {
+        let roles = plain.recheck_live_process_launch_identities()?;
+        ensure!(
+            roles.len() == 4,
+            "expected plain OAuth coordinator and three workers"
+        );
+        fs::write(
+            self.root.join("ui-oauth-plain-roles.json"),
+            serde_json::to_vec(&roles)?,
+        )?;
+        fs::write(
+            self.dir()?.join("plain-port"),
+            plain.runtime().fe_trino_port.to_string(),
+        )?;
+        self.invoke("configure", "ui-oauth", 0, deadline)?;
+        self.probe("ui-oauth", cluster, deadline)
+    }
+
     pub(super) fn probe(
         &self,
         phase: &str,
@@ -248,6 +347,11 @@ impl Fixture {
             self.root.join(format!("{phase}-roles.json")),
             serde_json::to_vec(&roles)?,
         )?;
+        if phase.starts_with("ui-") {
+            let port = cluster.runtime().fe_http_port;
+            ensure!(port != 0, "missing plaintext UI listener");
+            fs::write(self.dir()?.join("http-port"), port.to_string())?;
+        }
         self.invoke("probe", phase, cluster.runtime().fe_trino_port, deadline)?;
         let dir = self.dir()?;
         let job = fs::read_to_string(dir.join("nightly.secret"))?;
@@ -282,6 +386,18 @@ impl Fixture {
                     .is_ok_and(|dir| dir.join("reference.json").exists())
             {
                 errors.push("OAuth cluster exit not confirmed".into());
+            }
+            if self
+                .dir()
+                .is_ok_and(|dir| dir.join("gateway-owner").exists())
+                && let Err(error) = self.invoke(
+                    "cleanup",
+                    "gateway-cleanup",
+                    0,
+                    Instant::now() + Duration::from_secs(60),
+                )
+            {
+                errors.push(error.to_string());
             }
             if let Err(error) = self.invoke(
                 "cleanup",

@@ -415,9 +415,30 @@ impl CoordinatorCompletionCustody {
         match driver.plan(authorized, workers, scope, taken, cpu).await {
             Ok(candidate) => {
                 drop(driver);
+                let display = candidate
+                    .as_ref()
+                    .ok()
+                    .filter(|plan| plan.is_executed())
+                    .and_then(|plan| plan.display().cloned());
+                self.show_plan(display).await;
                 self.settle_completion(loan, candidate, bindings).await
             }
             Err(health) => Err(self.select_health(health)),
+        }
+    }
+
+    /// Let the statement detail describe this plan if the submitter can see
+    /// every name in it. A refusal withholds the descriptions only.
+    async fn show_plan(&self, display: Option<novarocks_sql::compiler::PlanDisplayDraft>) {
+        let Some(display) = display else {
+            return;
+        };
+        let Some(names) = display.names() else {
+            return;
+        };
+        match self.check_plan_names(names).await {
+            Ok(()) => display.allow(),
+            Err(error) => tracing::debug!(%error, "Plan descriptions are withheld"),
         }
     }
 

@@ -30,19 +30,22 @@ pub use client_lifecycle::{
     ClientQueryStart, ClientQueryState, ClientQuerySubmission, ClientQuerySummary, ClientQueryText,
     ClientQueryTextBackingStatus, ClientQueryTextTracker, ClientQueryTime, ClientQueryWarning,
     ClientQueryWork, KillClientQueryError, ManagementCancellationCut,
-    ManagementCancellationReceipt, ManagementCancellationRequest, StatementDetailAttempt,
-    StatementDetailEdge, StatementDetailMissingReason, StatementDetailOperators,
-    StatementDetailPlan, StatementDetailPlanInput, StatementDetailPlanNode,
-    StatementDetailPlanNodeKind, StatementDetailStage, StatementDetailStagePlan,
-    StatementDetailTask, StatementExecutionError, StatementExecutionSnapshot,
-    StatementExecutionWriter, StatementMemoryStatistics, StatementOutputStageGraph,
-    StatementStagePlan, StatementStageSnapshot, StatementStageState, StatementTaskAcceptance,
-    StatementTaskObservation, USER_CANCELED,
+    ManagementCancellationReceipt, ManagementCancellationRequest, OperatorTotal,
+    StatementDetailAttempt, StatementDetailEdge, StatementDetailMissingReason,
+    StatementDetailOperators, StatementDetailPlan, StatementDetailPlanInput,
+    StatementDetailPlanNode, StatementDetailPlanNodeKind, StatementDetailStage,
+    StatementDetailStagePlan, StatementDetailTask, StatementDetailWorker, StatementExecutionError,
+    StatementExecutionSnapshot, StatementExecutionWriter, StatementMemoryStatistics,
+    StatementOutputStageGraph, StatementStagePlan, StatementStageSnapshot, StatementStageState,
+    StatementTaskAcceptance, StatementTaskObservation, USER_CANCELED,
 };
 pub use client_lifecycle::{
     ClientQueryDescription, ClientQueryDetail, ClientQueryDetailLookup, VisibleQuery,
 };
 pub use novarocks_coordination_types::CounterObservation;
+pub use novarocks_sql::compiler::{
+    DisplayChild, DisplayChildRole, DisplayFragment, DisplayNode, DisplayNodeKind, PlanDisplay,
+};
 
 use crate::cancellation::deadlines::CancellationReceipt;
 use crate::cancellation::{QueryCancellationReason, QueryCancellationSource};

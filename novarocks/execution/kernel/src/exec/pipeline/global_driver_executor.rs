@@ -34,7 +34,7 @@ use crate::runtime::execution_services::run_with_memory_observation;
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
-use crate::runtime::task_measurements::{TaskExecutionMeasurements, measure_cpu};
+use crate::runtime::task_measurements::{TaskExecutionMeasurements, measure_call};
 
 use std::collections::{TryReserveError, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -497,9 +497,13 @@ impl DriverRunner {
         if self.exited {
             return Poll::Ready(());
         }
-        let (outcome, timing) = measure_cpu(measurements, || {
+        let (outcome, timing, time) = measure_call(measurements, || {
             catch_unwind(AssertUnwindSafe(|| self.leave(cx)))
         });
+        // A driver that left keeps no time of its own.
+        if let Some(measurement) = self.driver.as_ref().and_then(|driver| driver.measurement()) {
+            measurement.record_run(time);
+        }
         let control = &self.completion.control;
         let report_panic = |payload: Box<dyn std::any::Any + Send>| {
             let cause = super::driver_failure::DriverFailure::from_panic(payload.as_ref());
@@ -545,18 +549,19 @@ impl DriverRunner {
             .runtime_state()
             .memory_observation()
             .cloned();
-        let measurement_phase = ready!(run_with_memory_observation(observation.as_ref(), || {
-            let driver = &mut self.driver;
-            Driver::in_cleanup_scope(driver, |driver| {
-                let live = driver.as_mut().expect("live runner driver");
-                live.finish_with_state(DriverState::Canceled);
-                ready!(live.poll_exit(cx));
-                let measurement_phase = live.measurement_phase();
-                // The driver's memory returns under the scope that charged it.
-                release(&control, || drop(driver.take()));
-                Poll::Ready(measurement_phase)
-            })
-        }));
+        let (phase, measurement) =
+            ready!(run_with_memory_observation(observation.as_ref(), || {
+                let driver = &mut self.driver;
+                Driver::in_cleanup_scope(driver, |driver| {
+                    let live = driver.as_mut().expect("live runner driver");
+                    live.finish_with_state(DriverState::Canceled);
+                    ready!(live.poll_exit(cx));
+                    let measurement = (live.measurement_phase(), live.measurement().cloned());
+                    // The driver's memory returns under the scope that charged it.
+                    release(&control, || drop(driver.take()));
+                    Poll::Ready(measurement)
+                })
+            }));
         let scheduler = self.task_ctx().event_scheduler();
         let context = self.task_ctx.take();
         release(&control, || {
@@ -564,16 +569,19 @@ impl DriverRunner {
         });
         // The executor may close before the group reports that it stopped.
         drop(self.driver_live_guard.take());
-        measurement_phase.retire(&control);
+        phase.retire(&control, measurement.as_deref());
         Poll::Ready(scheduler)
     }
 
     fn process_on_worker(&mut self) -> DriverState {
         let driver = self.driver.as_mut().expect("live runner driver");
-        let (outcome, timing) =
-            measure_cpu(self.completion.control.execution_measurements(), || {
+        let (outcome, timing, time) =
+            measure_call(self.completion.control.execution_measurements(), || {
                 catch_unwind(AssertUnwindSafe(|| driver.process(self.time_slice)))
             });
+        if let Some(measurement) = driver.measurement() {
+            measurement.record_run(time);
+        }
         let state = outcome.unwrap_or_else(|payload| {
             let cause: ExecutionFailure =
                 super::driver_failure::DriverFailure::from_panic(payload.as_ref()).into();
@@ -678,8 +686,13 @@ impl DriverRunner {
         self.driver_mut().set_in_blocked(value);
     }
 
+    #[cfg(test)]
     pub(crate) fn set_ready(&mut self) {
         self.driver_mut().set_ready();
+    }
+
+    pub(crate) fn set_ready_at(&mut self, at: Instant) {
+        self.driver_mut().set_ready_at(at);
     }
 
     #[cfg(test)]

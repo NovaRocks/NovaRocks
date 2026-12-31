@@ -87,6 +87,7 @@ fn preparation_payload(
 }
 
 pub(crate) struct AdmittedRowMutation {
+    pub(crate) credential_set: Option<novarocks_connector_types::CredentialSetId>,
     pub(crate) metadata: Arc<TableMetadata>,
     pub(crate) metadata_location: String,
     pub(crate) isolation: IsolationLevel,
@@ -176,6 +177,9 @@ pub(crate) fn open_admission(
         ));
     }
     Ok(AdmittedRowMutation {
+        credential_set: payload
+            .credential_set
+            .map(novarocks_connector_types::CredentialSetId::from_bytes),
         metadata: Arc::new(metadata),
         metadata_location: location,
         isolation,

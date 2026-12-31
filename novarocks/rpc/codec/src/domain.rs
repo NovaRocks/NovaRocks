@@ -59,9 +59,6 @@ use novarocks_connector_api::connector::CredentialLeaseDescriptor;
 /// Maximum shared domain receipts in a NodeExecution acknowledgement.
 pub const MAX_NODE_DOMAIN_RECEIPTS: usize = 256;
 
-/// Largest number of credential descriptors one rotation may carry.
-pub const MAX_CREDENTIAL_DESCRIPTORS: usize = 64;
-
 /// Largest encoded dynamic filter payload one domain may carry.
 ///
 /// This is enforced where the payload *arrives*, not only where it is read
@@ -627,12 +624,6 @@ pub(crate) fn decode_initial_credential_domain(
 ) -> Result<DecodedNodeExecutionDomain, ProtocolError> {
     let epoch = CredentialEpoch::new(src.epoch)
         .map_err(|error| invalid(path.clone().field("epoch"), error.to_string()))?;
-    if src.descriptors.len() > MAX_CREDENTIAL_DESCRIPTORS {
-        return Err(out_of_range(
-            path.clone().field("descriptors"),
-            "credential descriptor count exceeds the hard limit",
-        ));
-    }
     let material = Arc::new(
         WireCredential::decode(&src.descriptors, path)?.with_query_credentials(query_credentials),
     );
@@ -830,8 +821,7 @@ mod tests {
         CredentialRenewalPath, CredentialRoutingContext,
     };
     use novarocks_connector_types::{
-        CatalogHandle, CatalogName, CatalogVersion, StorageAccessDomainId,
-        StorageCredentialScopePrefix,
+        CatalogHandle, CatalogName, CatalogVersion, StorageAccessDomainId, StorageCredentialScope,
     };
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 
@@ -864,9 +854,16 @@ mod tests {
                     CatalogVersion::from_bytes([7; 32]),
                 ),
                 CredentialLeaseProvider::S3,
-                vec![StorageCredentialScopePrefix::try_from_normalized(prefix).expect("prefix")],
-                99,
-                true,
+                novarocks_connector_api::connector::CredentialSetBinding {
+                    set_id: novarocks_connector_api::connector::CredentialSetId::from_bytes(
+                        [6; 16],
+                    ),
+                    ordinal: 0,
+                    refresh_enabled: true,
+                    source: novarocks_connector_api::connector::CredentialSource::RoleLocal,
+                },
+                vec![StorageCredentialScope::try_from_prefix(prefix).expect("prefix")],
+                Some(99),
                 None,
                 StorageAccessDomainId::from_bytes([8; 32]),
             )
@@ -892,12 +889,18 @@ mod tests {
                     CatalogVersion::from_bytes([7; 32]),
                 ),
                 CredentialLeaseProvider::S3,
+                novarocks_connector_api::connector::CredentialSetBinding {
+                    set_id: novarocks_connector_api::connector::CredentialSetId::from_bytes(
+                        [6; 16],
+                    ),
+                    ordinal: 0,
+                    refresh_enabled: true,
+                    source: novarocks_connector_api::connector::CredentialSource::RoleLocal,
+                },
                 vec![
-                    StorageCredentialScopePrefix::try_from_normalized("s3://bucket/orders")
-                        .expect("prefix"),
+                    StorageCredentialScope::try_from_prefix("s3://bucket/orders").expect("prefix"),
                 ],
-                99,
-                true,
+                Some(99),
                 Some(CredentialRenewalPath::CredentialsEndpoint {
                     routing,
                     table: novarocks_connector_api::connector::CredentialTableIdentity::try_new(

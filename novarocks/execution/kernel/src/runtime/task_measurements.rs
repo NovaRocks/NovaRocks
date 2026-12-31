@@ -19,8 +19,8 @@
 
 use std::collections::{BTreeMap, btree_map::Entry};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
 
 // Match the Worker's original metric publication cadence. Sampling is
 // best-effort and stays independent of the user-selected profile cadence.
@@ -28,13 +28,43 @@ const SAMPLE_INTERVAL_NS: i64 = 100_000_000;
 
 use novarocks_connector_api::connector::{ConnectorIoBytes, write_stack::ConnectorWriteEffects};
 use novarocks_execution_types::{
-    FINAL_TASK_INFO_MAX_OPERATORS, OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStats,
-    PlanNodeId, SAFE_DETAIL_MAX_BYTES, SafeDetail, TaskExecutionCounters, TaskResourceFacts,
-    result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
+    DriverStats, OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorPosition, OperatorStats,
+    OperatorTime, PlanNodeId, SafeDetail, TaskDiagnostics, TaskExecutionCounters,
+    TaskResourceFacts,
 };
 use novarocks_functions::{KernelDiagnostic, KernelFailure};
 
+mod pipelines;
+use pipelines::{BlockedTotal, DriverInventory, Timeline};
+pub(crate) use pipelines::{
+    CallClock, DriverMeasurement, OperatorCall, OperatorInstanceMeasurement, PipelineShape,
+};
+
+/// Which thread CPU clocks a Task reads. Elapsed time is always measured.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TaskCpuTimers {
+    /// Without it the Task reports no CPU time at all.
+    pub task: bool,
+    /// Split the CPU time by operator call. It needs `task` as well.
+    pub operators: bool,
+}
+
+impl Default for TaskCpuTimers {
+    fn default() -> Self {
+        Self {
+            task: true,
+            operators: true,
+        }
+    }
+}
+
+/// A Task output that can say how much payload it holds now.
+pub trait OutputBuffer: Send + Sync {
+    fn buffered_bytes(&self) -> u64;
+}
+
 pub struct TaskExecutionMeasurements {
+    timers: TaskCpuTimers,
     counters: Mutex<LiveCounters>,
     cpu_time_nanos: AtomicU64,
     scheduled_nanos: AtomicU64,
@@ -45,6 +75,10 @@ pub struct TaskExecutionMeasurements {
     write_effects: OnceLock<ConnectorWriteEffects>,
     last_sample_ns: AtomicI64,
     operators: Mutex<TaskOperators>,
+    drivers: Mutex<DriverInventory>,
+    timeline: Mutex<Timeline>,
+    blocked: Mutex<BlockedTotal>,
+    output_buffers: Mutex<Vec<Weak<dyn OutputBuffer>>>,
     multicast_sink: OnceLock<PlanNodeId>,
     memory: OnceLock<novarocks_memory::MemoryTrackingObservation>,
     memory_samples: Mutex<MemorySamples>,
@@ -52,7 +86,14 @@ pub struct TaskExecutionMeasurements {
 
 impl Default for TaskExecutionMeasurements {
     fn default() -> Self {
+        Self::new(TaskCpuTimers::default())
+    }
+}
+
+impl TaskExecutionMeasurements {
+    pub fn new(timers: TaskCpuTimers) -> Self {
         Self {
+            timers,
             counters: Mutex::new(LiveCounters {
                 reported: TaskExecutionCounters::no_work(),
                 memory_waits: 0,
@@ -65,7 +106,11 @@ impl Default for TaskExecutionMeasurements {
             physical_written: ConnectorIoBytes::default(),
             write_effects: OnceLock::new(),
             last_sample_ns: AtomicI64::new(-SAMPLE_INTERVAL_NS),
-            operators: Mutex::new(TaskOperators::default()),
+            operators: Mutex::default(),
+            drivers: Mutex::default(),
+            timeline: Mutex::default(),
+            blocked: Mutex::default(),
+            output_buffers: Mutex::default(),
             multicast_sink: OnceLock::new(),
             memory: OnceLock::new(),
             memory_samples: Mutex::new(MemorySamples::default()),
@@ -135,17 +180,25 @@ impl MemorySamples {
 /// The same invocation contributes its CPU time and its elapsed time.
 /// Never hold a start reading across suspension. Returning the two outcomes
 /// separately lets the owner finish cleanup and retain its original failure.
-pub(crate) fn measure_cpu<T>(
+pub(crate) fn measure_call<T>(
     measurements: Option<&TaskExecutionMeasurements>,
     body: impl FnOnce() -> T,
-) -> (T, Result<(), KernelFailure>) {
+) -> (T, Result<(), KernelFailure>, OperatorTime) {
+    let mut time = OperatorTime::default();
     let Some(measurements) = measurements else {
-        return (body(), Ok(()));
+        return (body(), Ok(()), time);
     };
     let began = Instant::now();
+    if !measurements.timers.task {
+        let outcome = body();
+        time.wall = began.elapsed();
+        measurements.add_scheduled_time(time.wall);
+        return (outcome, Ok(()), time);
+    }
     let start = measurements.thread_cpu_nanos();
     let outcome = body();
-    measurements.add_scheduled_time(began.elapsed());
+    time.wall = began.elapsed();
+    measurements.add_scheduled_time(time.wall);
     let timing = start.and_then(|start| {
         let elapsed = measurements
             .thread_cpu_nanos()?
@@ -155,9 +208,18 @@ pub(crate) fn measure_cpu<T>(
                     "thread CPU clock moved backwards",
                 ))
             })?;
-        measurements.add_cpu_time(elapsed)
+        measurements.add_cpu_time(elapsed)?;
+        time.cpu = Duration::from_nanos(elapsed);
+        Ok(())
     });
-    (outcome, timing)
+    (outcome, timing, time)
+}
+
+fn add_nanos(total: &AtomicU64, amount: Duration) {
+    let nanos = u64::try_from(amount.as_nanos()).unwrap_or(u64::MAX);
+    let _ = total.try_update(Ordering::Relaxed, Ordering::Relaxed, |sum| {
+        Some(sum.saturating_add(nanos))
+    });
 }
 
 impl TaskExecutionMeasurements {
@@ -178,6 +240,20 @@ impl TaskExecutionMeasurements {
         super::host_clock::thread_cpu_nanos()
     }
 
+    /// The clock of a split by operator call. The enclosing invocation reads
+    /// the same clock and reports its failure.
+    fn operator_cpu(&self) -> Option<Duration> {
+        #[cfg(test)]
+        if self.cpu_readings.get().is_some() {
+            // Scripted readings belong to the enclosing invocation.
+            return None;
+        }
+        (self.timers.task && self.timers.operators)
+            .then(|| super::host_clock::thread_cpu_nanos().ok())
+            .flatten()
+            .map(Duration::from_nanos)
+    }
+
     #[cfg(test)]
     pub(crate) fn set_cpu_readings(&self, readings: impl IntoIterator<Item = Option<u64>>) {
         self.cpu_readings
@@ -185,13 +261,50 @@ impl TaskExecutionMeasurements {
             .unwrap();
     }
 
-    fn add_scheduled_time(&self, elapsed: std::time::Duration) {
-        let nanos = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX);
-        let _ = self
-            .scheduled_nanos
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |sum| {
-                Some(sum.saturating_add(nanos))
+    fn add_scheduled_time(&self, elapsed: Duration) {
+        add_nanos(&self.scheduled_nanos, elapsed);
+    }
+
+    /// Count the payload `buffer` holds for as long as it lives. Several
+    /// drivers of one sink share a buffer, which counts once.
+    pub fn bind_output_buffer(&self, buffer: Weak<dyn OutputBuffer>) {
+        let mut buffers = self.output_buffers.lock().expect("Task output buffers");
+        if !buffers
+            .iter()
+            .any(|bound| std::ptr::addr_eq(bound.as_ptr(), buffer.as_ptr()))
+        {
+            buffers.push(buffer);
+        }
+    }
+
+    /// What this execution knows of the diagnostics. The owner of the Task
+    /// adds when it was accepted and when it ended.
+    pub fn diagnostics(&self) -> TaskDiagnostics {
+        let buffers = self
+            .output_buffers
+            .lock()
+            .expect("Task output buffers")
+            .clone();
+        let buffered = buffers
+            .iter()
+            .filter_map(Weak::upgrade)
+            .fold(0_u64, |sum, buffer| {
+                sum.saturating_add(buffer.buffered_bytes())
             });
+        let blocked = self
+            .blocked
+            .lock()
+            .expect("Task blocked time")
+            .at(Instant::now());
+        let timeline = self.timeline.lock().expect("Task timeline");
+        TaskDiagnostics {
+            first_start_at: timeline.first_start_at,
+            last_start_at: timeline.last_start_at,
+            last_end_at: timeline.last_end_at,
+            blocked: Some(blocked),
+            buffered_bytes: Some(buffered),
+            ..TaskDiagnostics::default()
+        }
     }
 
     fn add_cpu_time(&self, nanos: u64) -> Result<(), KernelFailure> {
@@ -405,23 +518,6 @@ impl TaskExecutionMeasurements {
         Some(measurement)
     }
 
-    pub(crate) fn driver_operator(
-        &self,
-        node: i32,
-        name: &str,
-        profile_name: &str,
-    ) -> Option<Arc<OperatorMeasurement>> {
-        let measurement = self.register(node, name)?;
-        if profile_name != name
-            && let Ok(label) = SafeDetail::new(profile_name)
-        {
-            measurement.profile_alias.get_or_init(|| label);
-        }
-        measurement.input.enable();
-        measurement.output.enable();
-        Some(measurement)
-    }
-
     pub(crate) fn register_profile_operator(
         &self,
         identity: &crate::runtime::profile::CompiledOperatorProfile,
@@ -434,20 +530,10 @@ impl TaskExecutionMeasurements {
     /// Attach optional diagnostics produced by the original requested profile.
     /// No profile counter supplies the independently measured row positions.
     pub fn attach_profile_diagnostics(&self, rows: Vec<OperatorStats>) {
-        let mut operators = self.operators.lock().expect("Task operator inventory");
-        let mut projected: BTreeMap<_, _> = rows
-            .into_iter()
-            .map(|row| ((row.plan_node_id(), row.operator().clone()), row))
-            .collect();
-        operators.profile_diagnostics = operators
-            .entries
-            .iter()
-            .filter_map(|((node, name), measurement)| {
-                let profile_name = measurement.profile_alias.get().unwrap_or(name);
-                let diagnostics = projected.remove(&(*node, profile_name.clone()))?;
-                Some(((*node, name.clone()), diagnostics))
-            })
-            .collect();
+        self.operators
+            .lock()
+            .expect("Task operator inventory")
+            .profile_diagnostics = rows;
     }
 
     fn register(&self, node: i32, name: &str) -> Option<Arc<OperatorMeasurement>> {
@@ -457,18 +543,6 @@ impl TaskExecutionMeasurements {
             return None;
         };
         let key = (node, label);
-        let full = operators.entries.len() == FINAL_TASK_INFO_MAX_OPERATORS;
-        if full && !operators.entries.contains_key(&key) {
-            operators.truncated = true;
-            if operators
-                .entries
-                .last_key_value()
-                .is_some_and(|(last, _)| last < &key)
-            {
-                return None;
-            }
-            operators.entries.pop_last();
-        }
         let entry = match operators.entries.entry(key) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => entry.insert(Arc::default()),
@@ -476,51 +550,113 @@ impl TaskExecutionMeasurements {
         Some(entry.clone())
     }
 
+    /// One row for each operator that has instances, over drivers that left
+    /// and drivers that are still registered. Shared producers add their
+    /// counters to the first row of their operator, or a row of their own.
     /// The original Task completion owner calls this after its work actually
-    /// stopped. Only the kept physical operator prefix is copied out.
+    /// stopped.
     pub fn operator_snapshot(&self) -> (Vec<OperatorStats>, bool) {
+        let totals = self.drivers.lock().expect("Task driver inventory").totals();
+        self.operator_rows(totals)
+    }
+
+    /// The operators and the registered drivers at one moment.
+    pub fn details(&self) -> (Vec<OperatorStats>, Vec<DriverStats>) {
+        let (totals, drivers) = {
+            let inventory = self.drivers.lock().expect("Task driver inventory");
+            (inventory.totals(), inventory.drivers())
+        };
+        (self.operator_rows(totals).0, drivers)
+    }
+
+    fn operator_rows(
+        &self,
+        totals: BTreeMap<pipelines::OperatorKey, pipelines::OperatorTotals>,
+    ) -> (Vec<OperatorStats>, bool) {
         let operators = self.operators.lock().expect("Task operator inventory");
-        // Protobuf base row: one-byte tags, up to ten bytes per varint
-        // (signed node ID, input/output rows, time and peak), label with
-        // two-byte length, counter truncation flag, and the row's own tag
-        // and up to three length bytes at the 64-counter limit. Static
-        // counter names fit in 24 bytes. Each counter's additional 24 bytes
-        // cover both nested headers and the largest signed value.
-        // Lane inputs: message tag and length, state tag and value, then
-        // six fixed64 fields with one-byte tags. No per-instance payload.
-        const LANE_INPUT_BOUND: usize = 2 + 2 + 6 * 9;
-        const BASE_ROW_BOUND: usize =
-            LANE_INPUT_BOUND + 5 * 11 + (3 + SAFE_DETAIL_MAX_BYTES) + 2 + 4 + 6 * (24 + 24);
-        let mut diagnostic_bytes = RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
-            .saturating_sub(1024 + FINAL_TASK_INFO_MAX_OPERATORS * BASE_ROW_BOUND);
-        let statistics = operators
-            .entries
-            .iter()
-            .map(|(key, measurement)| {
-                let row = measurement.snapshot(key.0, key.1.clone());
-                match operators.profile_diagnostics.get(key) {
-                    Some(profile) => attach_diagnostics(row, profile, &mut diagnostic_bytes),
-                    None => row,
-                }
-            })
-            .collect();
-        (statistics, operators.truncated)
+        let mut shared: BTreeMap<_, _> = operators.entries.iter().collect();
+        let mut diagnostics = ProfileDiagnostics::new(&operators.profile_diagnostics);
+        let mut rows = Vec::with_capacity(totals.len() + shared.len());
+        for (key, total) in &totals {
+            let mut row = total.row(key);
+            if let Some(measurement) = shared.remove(&(key.node, key.label.clone())) {
+                row = measurement.add_counters(row);
+            }
+            if let Some(profile) =
+                diagnostics.take(key.node, &total.profile_label, Some(key.position))
+            {
+                row = attach_diagnostics(row, profile);
+            }
+            rows.push(row);
+        }
+        for ((node, label), measurement) in shared {
+            let mut row = measurement.add_counters(OperatorStats::new(*node, label.clone()));
+            if let Some(profile) = diagnostics.take(*node, label, None) {
+                row = attach_diagnostics(row, profile);
+            }
+            rows.push(row);
+        }
+        rows.sort_by(|a, b| {
+            (a.plan_node_id(), a.operator(), a.position()).cmp(&(
+                b.plan_node_id(),
+                b.operator(),
+                b.position(),
+            ))
+        });
+        (rows, operators.truncated)
     }
 }
 
 #[derive(Default)]
 struct TaskOperators {
+    /// Producers that no single driver owns, by plan node and operator.
     entries: BTreeMap<(i32, SafeDetail), Arc<OperatorMeasurement>>,
     truncated: bool,
-    profile_diagnostics: BTreeMap<(i32, SafeDetail), OperatorStats>,
+    profile_diagnostics: Vec<OperatorStats>,
 }
 
-/// A label and node have one set of accumulators per original Task. Driver
-/// copies and shared I/O producers update the same row from their own events.
+/// Each profile row describes one operator, by its position when the profile
+/// recorded one.
+struct ProfileDiagnostics<'a> {
+    positioned: BTreeMap<OperatorPosition, &'a OperatorStats>,
+    named: BTreeMap<(i32, &'a SafeDetail), &'a OperatorStats>,
+}
+
+impl<'a> ProfileDiagnostics<'a> {
+    fn new(rows: &'a [OperatorStats]) -> Self {
+        let mut this = Self {
+            positioned: BTreeMap::new(),
+            named: BTreeMap::new(),
+        };
+        for row in rows {
+            match row.position() {
+                Some(position) => {
+                    this.positioned.insert(position, row);
+                }
+                None => {
+                    this.named.insert((row.plan_node_id(), row.operator()), row);
+                }
+            }
+        }
+        this
+    }
+
+    fn take(
+        &mut self,
+        node: i32,
+        label: &'a SafeDetail,
+        position: Option<OperatorPosition>,
+    ) -> Option<&'a OperatorStats> {
+        position
+            .and_then(|position| self.positioned.remove(&position))
+            .or_else(|| self.named.remove(&(node, label)))
+    }
+}
+
+/// Counters of producers that no single driver owns, such as the readers of a
+/// scan or the receiver of an exchange. A label and node have one set per Task.
 #[derive(Default)]
 pub struct OperatorMeasurement {
-    input: Counter,
-    output: Counter,
     reader_opens: Counter,
     reader_closes: Counter,
     read_sources: OnceLock<ReadSources>,
@@ -528,8 +664,6 @@ pub struct OperatorMeasurement {
     received: Counter,
     merged: Counter,
     skipped: Counter,
-    profile_alias: OnceLock<SafeDetail>,
-    instances: Mutex<Option<Vec<novarocks_memory::MemoryTrackingObservation>>>,
 }
 
 #[derive(Default)]
@@ -538,16 +672,9 @@ struct ReadSources {
     external: ConnectorIoBytes,
 }
 
-fn attach_diagnostics(
-    mut row: OperatorStats,
-    profile: &OperatorStats,
-    remaining_bytes: &mut usize,
-) -> OperatorStats {
+fn attach_diagnostics(mut row: OperatorStats, profile: &OperatorStats) -> OperatorStats {
     if let Some(inputs) = profile.lane_inputs() {
         row = row.with_lane_inputs(inputs);
-    }
-    if let Some(wall_time) = profile.wall_time() {
-        row = row.with_wall_time(wall_time);
     }
     let mut counters = row.counters().to_vec();
     let mut truncated = row.counters_truncated() || profile.counters_truncated();
@@ -565,12 +692,10 @@ fn attach_diagnostics(
         ) {
             continue;
         }
-        let bound = counter.name().as_str().len() + 24;
-        if counters.len() == OPERATOR_COUNTER_BUDGET || bound > *remaining_bytes {
+        if counters.len() == OPERATOR_COUNTER_BUDGET {
             truncated = true;
             break;
         }
-        *remaining_bytes -= bound;
         counters.push(counter.clone());
     }
     counters.sort_unstable_by(|a, b| a.name().cmp(b.name()));
@@ -617,30 +742,6 @@ impl Counter {
 }
 
 impl OperatorMeasurement {
-    pub(crate) fn register_instance(&self) {
-        self.instances
-            .lock()
-            .expect("operator instances")
-            .get_or_insert_with(Vec::new);
-    }
-
-    pub(crate) fn observe_instance(&self, sample: novarocks_memory::MemoryTrackingObservation) {
-        self.instances
-            .lock()
-            .expect("operator instances")
-            .as_mut()
-            .expect("registered operator instance")
-            .push(sample);
-    }
-
-    pub(crate) fn input_rows(&self, rows: u64) {
-        self.input.add(rows);
-    }
-
-    pub(crate) fn output_rows(&self, rows: u64) {
-        self.output.add(rows);
-    }
-
     /// Each binding contributes its own physical input to the Task, while all
     /// readers of this scan update the same pair of source counters.
     pub fn bind_reader_input(&self, task_input: &ConnectorIoBytes) -> ConnectorIoBytes {
@@ -671,22 +772,7 @@ impl OperatorMeasurement {
         self.received.add(rows);
     }
 
-    fn snapshot(&self, node: i32, label: SafeDetail) -> OperatorStats {
-        let mut row = OperatorStats::new(node, label);
-        if let Some(instances) = self.instances.lock().expect("operator instances").as_ref() {
-            let peak = instances
-                .iter()
-                .map(|scope| scope.peak_bytes())
-                .max()
-                .unwrap_or(0);
-            row = row.with_peak_memory_bytes(peak);
-        }
-        if let Ok(Some(value)) = self.input.final_value() {
-            row = row.with_input_rows(value);
-        }
-        if let Ok(Some(value)) = self.output.final_value() {
-            row = row.with_output_rows(value);
-        }
+    fn add_counters(&self, mut row: OperatorStats) -> OperatorStats {
         let mut metrics = Vec::new();
         let mut unavailable = false;
         if let Some(sources) = self.read_sources.get() {

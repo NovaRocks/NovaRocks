@@ -576,6 +576,7 @@ fn composite_runtime_state(
                 max_drivers_per_task: i32::MAX,
                 driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                 exchange_send_buffer_bytes: 1024,
+                cpu_timers: Default::default(),
                 partitioning_buffer_bytes:
                     crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
                 local_exchange_buffer_bytes: 1024,
@@ -907,7 +908,7 @@ fn table_finish_records_fragment_validation_on_the_finish_instance() {
 
     let measurements = crate::runtime::task_measurements::TaskExecutionMeasurements::default();
     let role = "TableFinishOperator";
-    let measurement = measurements.driver_operator(3, role, role).unwrap();
+    let measurement = measurements.operator_for_test(3, role);
     let binding =
         crate::runtime::query_memory::limited_test_binding().for_operator(role, Some(measurement));
     let instance = binding

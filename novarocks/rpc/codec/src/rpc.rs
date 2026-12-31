@@ -59,6 +59,7 @@ pub enum RpcMethod {
     SubscribeTaskStatus,
     FetchTaskDynamicFilters,
     GetFinalTaskInfo,
+    GetTaskInfo,
     GetFinalNodeExecutionInfo,
     Heartbeat,
     GetMemoryInfo,
@@ -137,6 +138,14 @@ pub const RPC_METHODS: &[RpcMethodContract] = &[
     contract!(
         GetFinalTaskInfo,
         "GetFinalTaskInfo",
+        Coordinator(Observation),
+        WorkerData,
+        CoordinatorToWorker,
+        Unary
+    ),
+    contract!(
+        GetTaskInfo,
+        "GetTaskInfo",
         Coordinator(Observation),
         WorkerData,
         CoordinatorToWorker,

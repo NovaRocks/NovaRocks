@@ -147,7 +147,10 @@ impl NodeTask {
             .get()
             .copied()
             .unwrap_or_else(|| {
-                RetentionOrigin::new(self.services.clock.now(), self.services.config.info_max_age)
+                RetentionOrigin::new(
+                    self.services.clock.now(),
+                    self.route.published.header.timing.protocol_retention.get(),
+                )
             });
         self.publish_failure();
         self.close_admission(close, retention);
@@ -179,7 +182,11 @@ impl NodeTask {
             .expect("node update times")
             .clear();
         for task in self.tasks.keys().copied().collect::<Vec<_>>() {
-            self.finish_execution(task)
+            self.finish_execution(task);
+            // Totals of an earlier stop stay. A later one has no core to freeze them.
+            let index = &self.services.task_info;
+            index.settle(task, self.services.clock.now());
+            index.stop(task, None);
         }
         self.release();
         while let Some((job, result)) = self.cleanup.next().await {
@@ -250,6 +257,12 @@ impl NodeTask {
             }
             if let Some(writer) = current.writer() {
                 status = status.with_writer(writer)
+            }
+            if let Some(counters) = current.execution_counters() {
+                status = status.with_execution_counters(counters)
+            }
+            if let Some(diagnostics) = current.diagnostics() {
+                status = status.with_diagnostics(diagnostics)
             }
             control.publish(1, candidate.conclusion, candidate.source);
             snapshot.status = status;

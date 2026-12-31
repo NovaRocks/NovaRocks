@@ -174,7 +174,16 @@ s3.aws-access-key={lake['access']}
 s3.aws-secret-key={lake['secret']}
 """)
     properties = read(directory / "properties.json")
-    if probe.phase == "session-authorization":
+    if probe.phase == "ui-oauth":
+        properties.update({PREFIX + "issuer": properties[PREFIX + "issuer"].replace("127.0.0.1", "auth.test"),
+                           PREFIX + "jwks-url": properties[PREFIX + "jwks-url"].replace("127.0.0.1", "auth.test"),
+                           PREFIX + "userinfo-url": properties[PREFIX + "userinfo-url"].replace("127.0.0.1", "auth.test"),
+                           PREFIX + "token-url": probe.endpoint, "http-server.process-forwarded": "true"})
+    elif probe.phase == "ui-jwt":
+        (mount / "first.pem").write_bytes((directory / "first.pem").read_bytes())
+        properties["http-server.authentication.jwt.key-file"] = "/probe/first.pem"
+        properties["http-server.process-forwarded"] = "true"
+    elif probe.phase == "session-authorization":
         for name in ("monitor.pem", "resources.json"):
             source = directory if name == "monitor.pem" else probe.root
             (mount / name).write_bytes((source / name).read_bytes())
@@ -188,7 +197,7 @@ s3.aws-secret-key={lake['secret']}
                        "http-server.https.enabled": "true", "http-server.https.port": "8443",
                        "http-server.https.keystore.path": "/probe/server.pem",
                        "http-server.authentication.allow-insecure-over-http": "false",
-                       "web-ui.enabled": "false"})
+                       "web-ui.enabled": "true" if probe.phase in ("ui-jwt", "ui-oauth") else "false"})
     if probe.phase == "browser-root" or probe.phase.startswith("refresh-"):
         properties[PREFIX + "auth-url"] = probe.authorize
         properties["http-server.process-forwarded"] = "true"
@@ -212,7 +221,7 @@ export INTERNAL_SECRET=$(cat /probe/internal.secret)
 export SQL_OAUTH_CLIENT_SECRET=$(cat /probe/server.secret)
 cd /usr/lib/trino
 exec bin/launcher run --etc-dir /tmp/oauth"""
-    if probe.phase == "browser-root" or probe.phase.startswith("refresh-"):
+    if probe.phase in ("browser-root", "ui-oauth") or probe.phase.startswith("refresh-"):
         boot = boot.replace("cd /tmp/oauth", """cd /tmp/oauth
 keytool -importcert -noprompt -alias provider -file /probe/ca.pem -keystore /tmp/provider.jks -storepass changeit
 printf '\\n-Djavax.net.ssl.trustStore=/tmp/provider.jks\\n-Djavax.net.ssl.trustStorePassword=changeit\\n' >> jvm.config""")
@@ -280,12 +289,12 @@ class Edge(BaseHTTPRequestHandler):
         if data:
             self.wfile.write(data)
 
-    do_GET = do_POST = do_HEAD = do_DELETE = forward
+    do_GET = do_POST = do_HEAD = do_DELETE = do_PUT = forward
 
 
 @contextmanager
 def edge(probe):
-    with Server(("", 0), Edge) as server:
+    with Server(("127.0.0.1" if probe.phase.startswith("ui-jwt") else "", 0), Edge) as server:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(probe.directory / "server.pem")
         server.socket = context.wrap_socket(server.socket, server_side=True)
@@ -650,7 +659,25 @@ def main(directory, root, action, phase, port):
     os.umask(0o077)
     report = dict(phase=phase, action=action, passed=False)
     try:
-        if action == "configure" and phase == "session-authorization":
+        if phase.startswith("ui-oauth") and action in ("configure", "probe"):
+            from web_ui_oauth2 import configure as settings, exercise
+            if action == "configure":
+                settings(directory, phase)
+            else:
+                try:
+                    exercise(Probe(directory, root, phase, int(port), report))
+                finally:
+                    cleanup(directory)
+        elif phase.startswith("ui-jwt") and action in ("configure", "probe"):
+            from web_ui_jwt import configure as settings, verify
+            if action == "configure":
+                settings(directory, phase)
+            else:
+                try:
+                    verify(directory, root, phase, int(port), report)
+                finally:
+                    cleanup(directory)
+        elif action == "configure" and phase == "session-authorization":
             from session_authorization import configure as configure_session
             configure_session(directory, root)
         elif action == "configure":

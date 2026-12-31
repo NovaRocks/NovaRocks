@@ -57,3 +57,34 @@ WHERE NOT EXISTS (
   WHERE m1_left_side.k = m1_right_side.k
 )
 ORDER BY v;
+
+-- Composite keys that share a prefix, with NULLs in either position. An
+-- ordinary key matches neither NULL, and a null-safe key matches both.
+CREATE TABLE ${case_db}.small_pairs (a BIGINT, b VARCHAR);
+CREATE TABLE ${case_db}.large_pairs (a BIGINT, b VARCHAR);
+INSERT INTO ${case_db}.small_pairs VALUES
+  (1, 'x'), (1, 'y'), (1, NULL), (NULL, 'x'), (NULL, NULL), (2, 'x');
+INSERT INTO ${case_db}.large_pairs VALUES
+  (1, 'x'), (1, 'x'), (1, NULL), (NULL, NULL), (3, 'x');
+INSERT INTO ${case_db}.large_pairs SELECT 1000 + i, 'z' FROM TABLE(sequence(1, 5000)) AS t(i);
+SET SESSION join_distribution_type = 'PARTITIONED';
+
+SELECT s.a, s.b FROM ${case_db}.small_pairs s
+WHERE EXISTS (SELECT 1 FROM ${case_db}.large_pairs l WHERE l.a = s.a AND l.b = s.b)
+ORDER BY s.a, s.b;
+
+SELECT s.a, s.b FROM ${case_db}.small_pairs s
+WHERE NOT EXISTS (SELECT 1 FROM ${case_db}.large_pairs l WHERE l.a = s.a AND l.b = s.b)
+ORDER BY s.a, s.b;
+
+SELECT s.a, s.b FROM ${case_db}.small_pairs s
+WHERE EXISTS (
+  SELECT 1 FROM ${case_db}.large_pairs l
+  WHERE l.a IS NOT DISTINCT FROM s.a AND l.b IS NOT DISTINCT FROM s.b)
+ORDER BY s.a, s.b;
+
+SELECT s.a, s.b FROM ${case_db}.small_pairs s
+WHERE NOT EXISTS (
+  SELECT 1 FROM ${case_db}.large_pairs l
+  WHERE l.a IS NOT DISTINCT FROM s.a AND l.b IS NOT DISTINCT FROM s.b)
+ORDER BY s.a, s.b;

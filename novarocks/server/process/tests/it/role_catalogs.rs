@@ -296,6 +296,14 @@ fn rest_sessions_are_public_catalog_settings_with_role_local_authentication() {
         assert_eq!(be.session_timeout_ms(), 0);
         assert_eq!(fe.oauth2().is_some(), !auth.is_empty());
         assert!(be.oauth2().is_none());
+        let vended = format!(
+            "{user}iceberg.rest-catalog.vended-credentials-enabled=true\nfs.s3.enabled=true\n"
+        );
+        let (fe_id, fe) = read("fe", &vended);
+        let (be_id, be) = read("be", &vended);
+        assert_eq!(fe_id, be_id);
+        assert!(fe.vended_credentials_enabled() && be.vended_credentials_enabled());
+        assert_eq!(be.oauth2().is_some(), !auth.is_empty());
     }
 }
 
@@ -311,10 +319,6 @@ fn rest_session_preflight_reports_the_offending_property_before_role_start() {
             ("session=unknown\n", "session"),
             ("session-timeout=-1ms\n", "session-timeout"),
             ("session-timeout=1day\n", "session-timeout"),
-            (
-                "session=USER\niceberg.rest-catalog.vended-credentials-enabled=true\nfs.s3.enabled=true\n",
-                "session",
-            ),
         ] {
             fs::write(
                 etc.join("catalog/orders.properties"),

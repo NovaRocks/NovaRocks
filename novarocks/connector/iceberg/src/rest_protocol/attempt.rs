@@ -200,6 +200,20 @@ where
         }
     }
 
+    /// Parent selection during renewal must see the same prior grant as the winner.
+    pub(crate) fn last_success(&self) -> Option<T> {
+        match &self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .state
+        {
+            AttemptState::Ready(value) => Some(value.clone()),
+            AttemptState::Running { previous, .. } => previous.clone(),
+            AttemptState::Idle => None,
+        }
+    }
+
     /// Returns the kept success, joins the running attempt, or starts a new
     /// attempt with `start` and a fresh [`AttemptId`].
     ///
@@ -326,7 +340,7 @@ pub(crate) async fn ensure_session_in(
     context: &super::http::RequestContext,
 ) -> Result<Arc<SessionBinding>, AttemptFailure> {
     gate.get_or_attempt(|attempt| {
-        let context = context.clone();
+        let context = context.clone().with_catalog_credentials(None);
         let owner = Arc::clone(owner);
         let properties = Arc::clone(properties);
         async move {

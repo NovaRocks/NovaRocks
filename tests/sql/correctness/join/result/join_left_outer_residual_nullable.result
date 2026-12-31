@@ -4,3 +4,36 @@ id	lv	rv	flag
 1	5	7	Y
 2	8	NULL	NULL
 3	10	NULL	NULL
+
+-- query 14
+-- types	bigint	bigint	bigint
+id	lv	rv
+1	5	6
+1	5	6
+1	5	7
+1	5	7
+2	8	NULL
+3	NULL	NULL
+NULL	5	NULL
+
+-- query 15
+-- types	bigint	bigint	bigint
+id	lv	rv
+1	5	6
+1	5	6
+1	5	7
+1	5	7
+2	8	NULL
+3	NULL	NULL
+NULL	5	NULL
+
+-- query 17
+-- types	bigint	bigint	bigint
+id	lv	rv
+1	5	6
+1	5	6
+1	5	7
+1	5	7
+2	8	NULL
+3	NULL	NULL
+NULL	5	NULL

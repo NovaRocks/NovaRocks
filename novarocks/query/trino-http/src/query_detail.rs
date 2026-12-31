@@ -712,6 +712,7 @@ impl Serialize for RootStage<'_> {
             &StageNova {
                 original: root,
                 nodes: None,
+                scope: MissingScope::STATEMENT,
             },
         )?;
         stage.end()
@@ -761,7 +762,14 @@ impl Serialize for Stage<'_> {
         let nodes = plan
             .and_then(|plan| plan.stages.iter().find(|row| row.stage == original.id))
             .map(|row| &row.nodes[..]);
-        stage.serialize_entry("nova", &StageNova { original, nodes })?;
+        stage.serialize_entry(
+            "nova",
+            &StageNova {
+                original,
+                nodes,
+                scope,
+            },
+        )?;
         stage.end()
     }
 }
@@ -769,6 +777,7 @@ impl Serialize for Stage<'_> {
 struct StageNova<'a> {
     original: &'a StatementDetailStage,
     nodes: Option<&'a [StatementDetailPlanNode]>,
+    scope: MissingScope<'a>,
 }
 
 impl Serialize for StageNova<'_> {
@@ -780,6 +789,17 @@ impl Serialize for StageNova<'_> {
         }
         if let Some(nodes) = self.nodes {
             nova.serialize_entry("planNodes", &Sequence(nodes.iter().map(PlanNode)))?;
+        }
+        // Each Task keeps its own operators. Only the sums that the web page
+        // shows for the stage are missing.
+        if let Err(reason) = self.original.operators() {
+            nova.serialize_entry(
+                "observation",
+                &Observation {
+                    state: "settled",
+                    missing: [Missing::new(self.scope, reason)],
+                },
+            )?;
         }
         nova.end()
     }

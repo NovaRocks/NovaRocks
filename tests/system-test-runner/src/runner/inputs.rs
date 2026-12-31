@@ -366,7 +366,7 @@ mod tests {
     }
 
     #[test]
-    fn web_ui_scenarios_install_privately_and_one_needs_the_package() {
+    fn web_ui_scenarios_install_privately_and_declare_package_consumers() {
         let registry = crate::scenarios::all();
         let named = |wanted: &dyn Fn(&dyn crate::scenario::Scenario) -> bool| {
             let mut names: Vec<_> = registry
@@ -381,7 +381,11 @@ mod tests {
         assert_eq!(
             named(&|scenario| scenario.private_installation()),
             [
+                "oauth/migration-edge-ui",
+                "oauth/web-ui-jwt",
+                "oauth/web-ui-oauth2",
                 "web-ui/authentication",
+                "web-ui/execution-diagnostics",
                 "web-ui/installation",
                 "web-ui/query-management",
             ]
@@ -390,7 +394,15 @@ mod tests {
             let declared = scenario.declaration().env_inputs;
             declared.iter().any(|input| input.name == "NOVA_WEB_UI_JAR")
         });
-        assert_eq!(package, ["web-ui/installation"]);
+        assert_eq!(
+            package,
+            [
+                "oauth/migration-edge-ui",
+                "oauth/web-ui-jwt",
+                "oauth/web-ui-oauth2",
+                "web-ui/installation"
+            ]
+        );
     }
 
     #[test]
@@ -411,6 +423,28 @@ mod tests {
                 [ReferenceInput::GatewayImages]
             );
         }
+        let cutover = scenario("oauth/gateway-cutover");
+        assert!(cutover.is_explicit_stage());
+        assert_eq!(
+            cutover.declaration().reference_inputs,
+            [
+                ReferenceInput::GatewayImages,
+                ReferenceInput::TrinoImage,
+                ReferenceInput::TrinoJdbcDriver
+            ]
+        );
+        let edge = scenario("oauth/migration-edge-ui");
+        assert!(edge.is_explicit_stage());
+        assert_eq!(
+            edge.declaration().reference_inputs,
+            cutover.declaration().reference_inputs
+        );
+        let catalog = scenario("oauth/migration-sql-catalog");
+        assert!(catalog.is_explicit_stage());
+        assert_eq!(
+            catalog.declaration().reference_inputs,
+            [ReferenceInput::TrinoImage, ReferenceInput::TrinoJdbcDriver]
+        );
         let nodes = scenario("auth-g5/nodes").declaration();
         assert!(nodes.reference_inputs.is_empty());
         assert!(

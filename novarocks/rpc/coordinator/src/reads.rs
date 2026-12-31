@@ -17,17 +17,19 @@
 
 //! Single RPC reads from a frozen Worker process. These futures do not
 //! decide which observations are due, replay a request or advance a cursor.
+use crate::data_runtime::WorkerCalls;
 use crate::transport::{ChannelAcquisitionError, Client};
 use novarocks_execution_types::{
     DomainVersion, FetchTaskDynamicFilters, FinalTaskInfoKey, OperationOutcome, QueryId,
-    TaskIdentity, TaskOperationId,
+    RuntimeEndpoint, TaskIdentity, TaskInfo, TaskInfoUnavailable, TaskOperationId,
 };
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::operation::{
     decode_operation_outcome, encode_fetch_dynamic_filters, encode_get_final_task_info,
+    encode_get_task_info,
 };
-use novarocks_rpc_codec::rpc::RpcMethod;
-use novarocks_rpc_codec::status::decode_final_task_info;
+use novarocks_rpc_codec::rpc::{RpcEndpointDomain, RpcMethod};
+use novarocks_rpc_codec::status::{decode_final_task_info, decode_task_info_response};
 use novarocks_rpc_transport::process_refusal::refusing_process;
 use std::sync::Arc;
 pub mod terminal;
@@ -141,6 +143,24 @@ fn classify_node_outcome(
     }
 }
 
+/// Read one Task for a person. The request names the original process, and it
+/// uses a connection of its own choice, not one an execution froze.
+pub async fn read_task_info(
+    calls: &WorkerCalls,
+    data_endpoint: &RuntimeEndpoint,
+    task: TaskIdentity,
+    deadline: std::time::Instant,
+) -> Result<Result<TaskInfo, TaskInfoUnavailable>, FinalReadError> {
+    Client::for_endpoint(
+        data_endpoint.rpc_endpoint().clone(),
+        RpcEndpointDomain::WorkerData,
+        task.worker_process_id(),
+        calls.clone(),
+    )
+    .task_info(task, Instant::from_std(deadline))
+    .await
+}
+
 impl Client {
     pub async fn dynamic_filters(
         &self,
@@ -209,8 +229,7 @@ impl Client {
         // Acquisition can use up the attempt's last millisecond.
         let max_wait = novarocks_execution_types::MaxWait::new(remaining)
             .map_err(|err| FinalReadError::Unanswered(err.to_string()))?;
-        let response_max_bytes = std::num::NonZeroU64::new(limit as u64)
-            .ok_or_else(|| FinalReadError::Refused("zero node execution reply limit".into()))?;
+        let response_max_bytes = self.reply_limit(method)?;
         let request = encode_final_node_execution_read(FinalNodeExecutionRead {
             node_execution,
             max_wait,
@@ -253,7 +272,8 @@ impl Client {
                 "task info request addresses another process".into(),
             ));
         }
-        let request = encode_get_final_task_info(key);
+        let request =
+            encode_get_final_task_info(key, self.reply_limit(RpcMethod::GetFinalTaskInfo)?);
         let mut grpc = tokio::time::timeout_at(
             deadline,
             self.grpc_for_short_read(RpcMethod::GetFinalTaskInfo, deadline),
@@ -289,6 +309,38 @@ impl Client {
                 .map_err(|error| format!("{address}: {error}")),
         }
         .map_err(FinalReadError::Refused)
+    }
+
+    /// One read of one Task as it is now. The caller owns the deadline and
+    /// decides whether a person still waits for it.
+    pub async fn task_info(
+        &self,
+        identity: TaskIdentity,
+        deadline: Instant,
+    ) -> Result<Result<TaskInfo, TaskInfoUnavailable>, FinalReadError> {
+        let method = RpcMethod::GetTaskInfo;
+        if !self.matches_backend(identity.worker_process_id()) {
+            return Err(FinalReadError::Refused(
+                "task info request addresses another process".into(),
+            ));
+        }
+        let request = encode_get_task_info(identity, self.reply_limit(method)?);
+        let response = tokio::time::timeout_at(deadline, async {
+            let mut grpc = self.grpc_for_short_read(method, deadline).await?;
+            grpc.get_task_info(request)
+                .await
+                .map_err(|error| classify_final_read_status("get_task_info", &error))
+        })
+        .await
+        .map_err(|_| FinalReadError::Unanswered("task info read expired".into()))??
+        .into_inner();
+        decode_task_info_response(identity, &response, FieldPath::root("task_info"))
+            .map_err(|error| FinalReadError::Refused(error.to_string()))
+    }
+
+    fn reply_limit(&self, method: RpcMethod) -> Result<std::num::NonZeroU64, FinalReadError> {
+        std::num::NonZeroU64::new(self.method_message_limits(method).1 as u64)
+            .ok_or_else(|| FinalReadError::Refused("zero reply limit".into()))
     }
 }
 /// What a `tonic::Status` is hiding, which its own `Display` never prints.

@@ -257,8 +257,8 @@ impl ObjectStoreRequestSigner {
         ) {
             return Ok(());
         }
-        let scope =
-            Url::parse(id.scope().as_str()).map_err(|_| invalid("invalid bound ECS scope"))?;
+        let scope = Url::parse(id.scope().prefix().ok_or_else(scope_denied)?)
+            .map_err(|_| invalid("invalid bound ECS scope"))?;
         if scope.host_str() != Some(self.bucket.as_str()) {
             return Err(scope_denied());
         }

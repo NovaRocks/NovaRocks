@@ -40,6 +40,8 @@ use super::operator::input_construction::{
 use super::operator_factory::OperatorFactory;
 use super::task_context::TaskContext;
 use crate::runtime::profile::{OperatorLane, OperatorProfiles};
+use crate::runtime::task_measurements::PipelineShape;
+use novarocks_execution_types::OperatorPosition;
 use tracing::debug;
 
 /// Bounds for construction observations; actual installed tracker limits still
@@ -62,6 +64,7 @@ pub struct DriverFactory {
     op_factories: Vec<Box<dyn OperatorFactory>>,
     dop: i32,
     work_pages: WorkPages,
+    shape: PipelineShape,
 }
 
 impl DriverFactory {
@@ -71,7 +74,13 @@ impl DriverFactory {
             op_factories,
             dop,
             work_pages: WorkPages::ENGINE,
+            shape: PipelineShape::Serial,
         }
+    }
+
+    pub(crate) fn with_shape(mut self, shape: PipelineShape) -> Self {
+        self.shape = shape;
+        self
     }
 
     pub(crate) fn with_work_pages(mut self, pages: WorkPages) -> Self {
@@ -183,19 +192,26 @@ impl DriverFactory {
                     self.id, driver_id, i, self.dop, op_names
                 );
             }
+            let pipeline_id = self.shape.pipeline_id(self.id);
+            let control = ctx.runtime_state().error_state();
+            let driver_measurement = control
+                .execution_measurements()
+                .map(|measurements| measurements.register_driver(driver_id, pipeline_id));
             let driver_profiler = pipeline_profiler
                 .as_ref()
                 .map(|p| p.child(format!("Driver (id={})", driver_id)));
             for (idx, factory) in self.op_factories.iter().enumerate() {
                 ctx.check_preparation()?;
-                let control = ctx.runtime_state().error_state();
-                let measurement = control.execution_measurements().and_then(|measurements| {
+                let measurement = driver_measurement.as_ref().and_then(|driver| {
                     let identity = factory.compiled_operator_profile()?;
-                    let node = identity.single_plan_node_id()?;
-                    measurements.driver_operator(
-                        node,
-                        factory.measurement_operator_name()?,
+                    driver.add_operator(
+                        idx,
+                        identity.single_plan_node_id()?,
+                        factory
+                            .measurement_operator_name()
+                            .unwrap_or(&identity.label),
                         &identity.label,
+                        !factory.is_sink(),
                     )
                 });
                 let binding = ctx.runtime_state().query_memory().cloned().map(|binding| {
@@ -237,6 +253,11 @@ impl DriverFactory {
                         if let Some(operator) = factory.measurement_operator_name() {
                             op_profile.set_lane(OperatorLane {
                                 pipeline: self.id,
+                                position: OperatorPosition {
+                                    pipeline_id,
+                                    operator_id: u32::try_from(idx)
+                                        .expect("a pipeline fits its operator numbers"),
+                                },
                                 ordinal: i,
                                 driver: driver_id,
                                 dop: self.dop,
@@ -278,7 +299,7 @@ impl DriverFactory {
                     .clone()
                     .with_query_memory(binding);
                 op.bind_runtime_state(&state)?;
-                let mut instance = OperatorInstance::new(idx, op, control);
+                let mut instance = OperatorInstance::new(idx, op, Arc::clone(&control));
                 instance.memory = memory;
                 instance.measurement = measurement;
                 operators.push(instance);
@@ -293,7 +314,8 @@ impl DriverFactory {
                 DriverBindings::new(ctx.event_sink())
                     .with_work_pages(self.work_pages)
                     .with_query_memory(ctx.runtime_state().query_memory().cloned())
-                    .with_task_input_pipeline(counts_task_input),
+                    .with_task_input_pipeline(counts_task_input)
+                    .with_measurement(driver_measurement),
             ));
         }
         Ok(())
@@ -413,7 +435,8 @@ mod lane_tests {
                 endpoint("sink", Box::<NoopSinkOperatorFactory>::default()),
             ],
             4,
-        );
+        )
+        .with_shape(PipelineShape::ParallelScan);
         for enabled in [false, true] {
             let owner = crate::runtime::task_control::test_support::Owner::new_measured();
             let view = owner.view(TaskFailurePhase::Execution);
@@ -433,6 +456,7 @@ mod lane_tests {
                     .find(|state| *state != DriverState::Ready);
                 assert_eq!(state, Some(DriverState::Finished));
                 assert!(poll_driver_exit(&mut driver).is_ready());
+                measurements.retire_driver(driver.measurement().unwrap());
             }
             if let Some(profile) = profile {
                 let mut inputs = Vec::new();
@@ -440,6 +464,7 @@ mod lane_tests {
                 let projection = project_operator_stats_with_lanes(&profile.to_tree(), |detail| {
                     let lane = detail.lane;
                     assert_eq!((detail.node, lane.pipeline, lane.dop), (4, 9, 4));
+                    assert_eq!(lane.position.pipeline_id, 9 * 4 + 1);
                     assert_eq!(lane.driver, 37 + lane.ordinal);
                     if lane.operator == "source" {
                         assert_eq!(detail.input_rows, None);
@@ -458,8 +483,25 @@ mod lane_tests {
             }
             let (rows, truncated) = measurements.operator_snapshot();
             assert!(!truncated);
-            assert_eq!(rows[0].input_rows(), Some(6));
+            assert_eq!(rows.len(), 2);
+            for (row, operator_id) in rows.iter().zip([1, 0]) {
+                assert_eq!(
+                    row.position(),
+                    Some(OperatorPosition {
+                        pipeline_id: 9 * 4 + 1,
+                        operator_id,
+                    })
+                );
+                assert_eq!(row.instances(), Some(4));
+                assert_eq!(row.input_rows(), Some(6));
+                assert_eq!(row.input_bytes(), Some(24));
+            }
+            // Nobody takes rows from a sink.
+            assert_eq!(rows[0].output_rows(), None);
             assert_eq!(rows[1].output_rows(), Some(6));
+            assert_eq!(rows[1].output_bytes(), Some(24));
+            // Every driver left, so the totals are all that remains.
+            assert!(measurements.details().1.is_empty());
             assert_eq!(
                 rows[0].lane_inputs(),
                 enabled.then_some(LaneInputStats::Complete {

@@ -410,6 +410,7 @@ pub(crate) fn bind_compiled_scan(
         .collect::<Result<Vec<ConnectorReadAssignment>, _>>()
         .map_err(|source| CompiledScanBindingError::at_domain(scan_node, source))?;
     let dynamic_filter = complete_all_dynamic_filter(scan, &assignments);
+    let set_id = relation.credential_set_id();
     let descriptor = ConnectorReadDescriptor::new(relation, assignments, dynamic_filter);
 
     if !task
@@ -433,6 +434,10 @@ pub(crate) fn bind_compiled_scan(
         .query_options
         .connector_request_context(task.stop.clone(), task.identity.clone())
         .map(|request| {
+            let request = match set_id {
+                Some(set_id) => request.with_credential_set_id(set_id),
+                None => request,
+            };
             let input = match &reader_measurement {
                 Some(reader) => reader.bind_reader_input(&task.physical_input_bytes),
                 None => task.physical_input_bytes.child(),

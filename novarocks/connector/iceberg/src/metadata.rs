@@ -342,6 +342,7 @@ impl IcebergMetadata {
         crate::schema_capability::check_metadata_defaults(&metadata)?;
         let ident = table.identifier();
         let payload = IcebergTablePayload {
+            credential_set: context.credential_set_id().map(|id| *id.as_bytes()),
             namespace: ident.namespace.to_url_string(),
             table: ident.name.clone(),
             metadata_location: None,
@@ -2219,6 +2220,7 @@ pub(crate) fn build_table_metadata_with_domains(
         ),
     };
     let payload = IcebergTablePayload {
+        credential_set: loaded.credential_set_id().map(|id| *id.as_bytes()),
         namespace: request.table.namespace.to_string(),
         table: table_name.clone(),
         metadata_location: loaded.table.metadata_location().map(str::to_owned),
@@ -2798,6 +2800,9 @@ pub(crate) fn staged_target_metadata(
             ))
         })?;
     Ok(IcebergStagedTargetMetadata {
+        credential_set: payload
+            .credential_set
+            .map(novarocks_connector_types::CredentialSetId::from_bytes),
         namespace: payload.namespace,
         table: payload.table,
         metadata,
@@ -2809,6 +2814,7 @@ pub(crate) fn staged_target_metadata(
 /// A registered table is loaded from the catalog on every session; a staged one
 /// cannot be, so this is what a staged handle stands in for.
 pub(crate) struct IcebergStagedTargetMetadata {
+    pub credential_set: Option<novarocks_connector_types::CredentialSetId>,
     pub namespace: String,
     pub table: String,
     pub metadata: crate::iceberg::spec::TableMetadata,
@@ -2816,6 +2822,8 @@ pub(crate) struct IcebergStagedTargetMetadata {
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct IcebergTablePayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_set: Option<[u8; 16]>,
     pub namespace: String,
     pub table: String,
     /// Exact catalog metadata pointer captured with `table_info`. Staged and
@@ -3176,13 +3184,13 @@ fn snapshot_at_or_before(
     metadata: &crate::iceberg::spec::TableMetadata,
     millis: i64,
 ) -> Option<i64> {
-    // The last entry wins ties, as in ordinary SQL time travel.
-    metadata
-        .history()
-        .iter()
-        .filter(|entry| entry.timestamp_ms() <= millis)
-        .max_by_key(|entry| entry.timestamp_ms())
-        .map(|entry| entry.snapshot_id)
+    novarocks_connector_types::snapshot_at_time(
+        metadata
+            .history()
+            .iter()
+            .map(|entry| (entry.timestamp_ms(), entry.snapshot_id)),
+        millis,
+    )
 }
 
 fn select_snapshot(
@@ -3698,13 +3706,24 @@ mod plan_splits_pruning_tests {
                 );
             }
             let cutoff = Choice::TimestampMillis(2000);
-            assert!(compare(&original, 101, 102, cutoff).unwrap().missing_body);
-            let at_cutoff = compare(&complete, 101, 102, cutoff).unwrap();
-            assert_eq!(at_cutoff.relation, Relation::Advanced);
-            assert_eq!(at_cutoff.first_change_ms, Some(2000));
+            assert!(compare(&original, 101, 105, cutoff).unwrap().missing_body);
+            // At 2000 the log switches to 105 and then to 102. A time
+            // pointer selects 105 until the rollback to 101 at 3000.
+            for choice in [cutoff, Choice::TimestampMillis(2999)] {
+                let observed = compare(&complete, 101, 105, choice).unwrap();
+                assert_eq!(observed.relation, Relation::Advanced);
+                assert_eq!(observed.first_switch_ms, Some(2000));
+                assert_eq!(observed.first_change_ms, Some(2000));
+                assert_eq!(
+                    compare(&complete, 101, 102, choice).unwrap().relation,
+                    Relation::Unproven
+                );
+            }
             assert_eq!(
-                compare(&complete, 101, 105, cutoff).unwrap().relation,
-                Relation::Unproven
+                compare(&complete, 101, 101, Choice::TimestampMillis(3000))
+                    .unwrap()
+                    .relation,
+                Relation::Equivalent
             );
             assert_eq!(
                 compare(&complete, 102, 101, Choice::Current)
@@ -4460,6 +4479,7 @@ mod plan_splits_pruning_tests {
         snapshot_id: i64,
     ) -> ConnectorTableHandle {
         let payload = IcebergTablePayload {
+            credential_set: None,
             namespace: "db".to_string(),
             table: "orders".to_string(),
             metadata_location: None,

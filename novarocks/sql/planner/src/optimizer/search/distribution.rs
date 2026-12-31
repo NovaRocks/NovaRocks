@@ -47,16 +47,24 @@ impl Form {
 }
 
 // The distribution policy can force a single path. Mark joins retain the
-// singleton/broadcast choice under the partitioned policy as well.
+// singleton/broadcast choice under the partitioned policy as well. Any kind
+// with a copyable side has a direction that can broadcast.
 pub(in crate::optimizer) fn may_choose_distribution(
     kind: JoinKind,
     policy: JoinDistributionType,
 ) -> bool {
-    !crate::optimizer::derive::hash_join::hash_join_only_shuffle(kind)
-        && kind != JoinKind::NullAwareLeftAnti
-        && (policy == JoinDistributionType::Automatic
-            || (policy == JoinDistributionType::Partitioned
-                && matches!(kind, JoinKind::LeftMark { .. })))
+    !matches!(
+        kind,
+        JoinKind::FullOuter | JoinKind::Cross | JoinKind::NullAwareLeftAnti
+    ) && (policy == JoinDistributionType::Automatic
+        || (policy == JoinDistributionType::Partitioned
+            && matches!(kind, JoinKind::LeftMark { .. })))
+}
+
+// Only one side of these kinds can be copied, so a forced broadcast leaves
+// a single direction. Otherwise the two compete on cost.
+pub(in crate::optimizer) fn may_choose_build_side(policy: JoinDistributionType) -> bool {
+    policy != JoinDistributionType::Broadcast
 }
 
 fn original_input(memo: &Memo, group: GroupId, private: bool) -> GroupId {
@@ -228,16 +236,9 @@ pub(super) fn candidates(
 
 fn retain_candidates(forms: &mut Vec<Form>, policy: JoinDistributionType) {
     use PropertyAlternativeKind::*;
-    let missing = forms.iter().any(|form| form.missing_base);
-    if missing {
-        // Expression order preserves the original direction before commutation.
-        let build = forms
-            .iter()
-            .find(|form| form.eligible)
-            .unwrap_or(&forms[0])
-            .build;
-        forms.retain(|form| form.build == build);
-    }
+    // The directions of one input pair differ in what they can broadcast.
+    // Apply the requested distribution to all of them first, so that missing
+    // statistics cannot discard the only direction able to deliver it.
     let broadcast = forms.iter().any(|f| f.provides(BroadcastJoin));
     let partitioned = forms
         .iter()
@@ -254,22 +255,40 @@ fn retain_candidates(forms: &mut Vec<Form>, policy: JoinDistributionType) {
         }
         _ => None,
     };
-    let prefer_small = missing
+    for form in forms.iter_mut() {
+        if form.kind == JoinKind::NullAwareLeftAnti {
+            continue;
+        }
+        let eligible = form.eligible;
+        form.requirements.retain(|r| match &force {
+            Some(target) => r.kind == *target || (*target == ShuffleJoin && r.kind == Default),
+            None => r.kind != BroadcastJoin || eligible,
+        });
+    }
+    forms.retain(|form| !form.requirements.is_empty());
+    if !forms.iter().any(|form| form.missing_base) {
+        return;
+    }
+    // Expression order preserves the original direction before commutation
+    // and before the opposite build side of the same inputs.
+    let Some(build) = forms
+        .iter()
+        .find(|form| form.eligible)
+        .or(forms.first())
+        .map(|form| form.build)
+    else {
+        return;
+    };
+    forms.retain(|form| form.build == build);
+    if force.is_none()
         && forms
             .iter()
-            .any(|f| f.eligible && f.provides(BroadcastJoin));
-    for form in forms {
-        form.requirements.retain(|r| {
-            if form.kind == JoinKind::NullAwareLeftAnti {
-                return true;
+            .any(|f| f.eligible && f.provides(BroadcastJoin))
+    {
+        for form in forms {
+            if form.kind != JoinKind::NullAwareLeftAnti {
+                form.requirements.retain(|r| r.kind == BroadcastJoin);
             }
-            if let Some(target) = &force {
-                return r.kind == *target || (*target == ShuffleJoin && r.kind == Default);
-            }
-            if r.kind == BroadcastJoin {
-                return form.eligible;
-            }
-            !prefer_small
-        });
+        }
     }
 }

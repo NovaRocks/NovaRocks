@@ -24,7 +24,7 @@ use novarocks_observation_markers as mark;
 mod single_stream;
 
 const SILENT: &str = "SELECT sleep(25) FROM TABLE(sequence(1, 1))";
-const A: Duration = Duration::from_millis(REMOTE_CLEANUP_TIMEOUT_MS + 2000);
+const A: Duration = Duration::from_millis(client_timeout_ms(REMOTE_CLEANUP_TIMEOUT_MS));
 const OPEN: Duration = Duration::from_secs(5);
 
 #[derive(Default)]

@@ -67,7 +67,11 @@ async fn an_unpolled_release_is_unsent_and_the_same_operation_is_selected_for_cl
     let env = env(&peer, node, &runtime);
     let mut roster = roster(node, env.clock.clone());
     let id = task_operation_id();
-    let release = ReleaseNodeExecution::new(id, node);
+    let release = ReleaseNodeExecution::new(
+        id,
+        node,
+        novarocks_execution_types::testkit::protocol_retention(),
+    );
     let dispatch = batch(vec![ProtocolIntent::ReleaseNodeExecution(release)]);
     let (mut state, job, mut reports) = bind(
         PreparedSendBatch::resolve(
@@ -107,7 +111,12 @@ async fn an_unstarted_abort_preserves_its_identity_on_the_supervised_control_pat
     let env = env(&peer, node, &runtime);
     let mut roster = roster(node, env.clock.clone());
     let id = task_operation_id();
-    let abort = AbortNodeExecution::new(id, node, AbortCause::QueryFailed);
+    let abort = AbortNodeExecution::new(
+        id,
+        node,
+        AbortCause::QueryFailed,
+        novarocks_execution_types::testkit::protocol_retention(),
+    );
     let dispatch = batch(vec![ProtocolIntent::AbortNodeExecution(abort)]);
     let (mut state, job, mut reports) = bind(
         PreparedSendBatch::resolve(

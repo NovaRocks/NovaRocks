@@ -29,6 +29,7 @@ use novarocks_access_control::AccessError;
 use novarocks_access_control_testkit::TestPolicy;
 use novarocks_cluster_types::{NodeReader, NodeReading, WorkerProcessId};
 use novarocks_coordination::cluster_memory::MemoryInfo;
+use novarocks_execution_types::{RuntimeEndpoint, TaskIdentity, TaskInfo, TaskInfoUnavailable};
 use novarocks_http_access::{AccessLevel, WebUiViewer};
 use novarocks_http_security::{outbound::client_tls, tls::HttpTls};
 use novarocks_node_management::role_stop::role_stop_channel;
@@ -168,6 +169,9 @@ const READING: NodeReading = NodeReading {
 struct FixedReadings {
     reading: Mutex<Option<NodeReading>>,
     memory: Mutex<Option<Arc<MemoryInfo>>>,
+    task: Mutex<Option<Result<TaskInfo, TaskInfoUnavailable>>>,
+    /// Every Task read, at the address it was sent to.
+    asked: Mutex<Vec<(TaskIdentity, RuntimeEndpoint)>>,
 }
 
 impl web_ui::node::ClusterReadings for FixedReadings {
@@ -177,6 +181,16 @@ impl web_ui::node::ClusterReadings for FixedReadings {
 
     fn read(&self, _: WorkerProcessId) -> BoxFuture<'static, Option<NodeReading>> {
         Box::pin(std::future::ready(*self.reading.lock().unwrap()))
+    }
+
+    fn task(
+        &self,
+        task: TaskIdentity,
+        data_endpoint: &RuntimeEndpoint,
+    ) -> BoxFuture<'static, Option<Result<TaskInfo, TaskInfoUnavailable>>> {
+        let asked = (task, data_endpoint.clone());
+        self.asked.lock().unwrap().push(asked);
+        Box::pin(std::future::ready(self.task.lock().unwrap().clone()))
     }
 }
 
@@ -195,7 +209,7 @@ fn observing_business(reader: LateReader) -> impl Fn(HttpAccess, web_ui::Monitor
             web_ui::monitor_routes(access, readers),
             "/viewer",
             AccessLevel::WebUi,
-            get(|Extension(viewer): Extension<WebUiViewer>| async move { viewer.0 }),
+            get(|Extension(viewer): Extension<WebUiViewer>| async move { viewer.user }),
         );
         access.route(
             router,
@@ -424,16 +438,18 @@ async fn the_product_entrypoint_serves_the_monitor_only_with_a_package() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_monitor_reports_the_original_statements_and_members() {
+    use crate::fixtures::statement::OutputGraph;
     use novarocks_cluster_types::InstallationNodeId;
     use novarocks_coordination::{HeartbeatOutcome, topology::CoordinatorNodeManager};
     use novarocks_execution_types::{
-        AttemptId, QueryExecutionId, QueryId, RuntimeEndpoint, StageId, TaskId, TaskIdentity,
-        WorkerProcessDescriptor, WorkerReportedState,
+        AttemptId, DriverStats, QueryExecutionId, QueryId, StageId, TaskId, TaskOutputFacts,
+        TaskState, TaskStatus, TaskStatusVersion, UnixMillis, WorkerProcessDescriptor,
+        WorkerReportedState,
     };
     use novarocks_query::{
         query_control::{
-            ClientQueryConclusion, ClientQueryStart, ClientQueryTime, StatementExecutionWriter,
-            StatementStagePlan,
+            ClientQueryConclusion, ClientQueryStart, ClientQueryTime, StatementDetailWorker,
+            StatementExecutionWriter, StatementStagePlan,
         },
         session_control::SessionIdentity,
         statement_usage::UsageSums,
@@ -697,6 +713,7 @@ async fn the_monitor_reports_the_original_statements_and_members() {
                 root,
                 vec![StatementStagePlan {
                     stage: root.stage_id(),
+                    fragment: 0,
                     tasks: [root].into(),
                     upstream: Box::new([]),
                     table_scan: true,
@@ -721,8 +738,93 @@ async fn the_monitor_reports_the_original_statements_and_members() {
         "queryMemoryRevocableReservations": {},
     });
     assert_eq!(client.json(true, worker_page, &alice).await, worker);
+
+    // Only the worker process that ran a Task is asked about it.
+    let workers = [&a, &c].map(|worker| StatementDetailWorker {
+        process: worker.process_id(),
+        node_id: worker.node_id().unwrap().as_str().into(),
+        data_endpoint: worker.endpoint().clone(),
+    });
+    let graph = OutputGraph::register(&writer, &window, QueryId::new(7, 4), &workers);
+    let query_page = format!("/ui/api/query/{}", query.id().as_str());
+    let detail = client.json(true, &query_page, &alice).await;
+    let leaf = detail["stages"]["stages"][1]["stageId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let page = |node: &str, task: &str| format!("/ui/api/worker/{node}/task/{task}");
+    let shown = page("worker-a", &format!("{leaf}.0.0"));
+    for (path, headers, status) in [
+        (shown.clone(), "", 401),
+        (page("worker-a", "nonsense"), &alice, 400),
+        (page("worker-a", "unknown.1.0.0"), &alice, 410),
+        (page("worker-a", &format!("{leaf}9.0.0")), &alice, 404),
+        (page("worker-a", &format!("{leaf}.7.0")), &alice, 404),
+        (page("worker-a", &format!("{leaf}.0.1")), &alice, 404),
+        // It ran on the other worker, which no longer answers.
+        (page("worker-a", &format!("{leaf}.1.0")), &alice, 404),
+        (page("worker-c", &format!("{leaf}.1.0")), &alice, 404),
+        (page("mv-test", &format!("{leaf}.0.0")), &alice, 404),
+    ] {
+        let answer = client.get(true, &path, headers).await;
+        assert_eq!(answer.status, status, "{path}");
+    }
+    assert!(readings.asked.lock().unwrap().is_empty());
+
+    let task = graph.leaves[0];
+    let info = TaskInfo {
+        status: TaskStatus::try_new(
+            task,
+            TaskStatusVersion::new(2).unwrap(),
+            TaskState::Running,
+            None,
+            TaskOutputFacts::new(false),
+        )
+        .unwrap(),
+        operators: Vec::new(),
+        drivers: vec![DriverStats {
+            pipeline_id: 5,
+            started_at: Some(UnixMillis(1_000)),
+            cpu: Duration::from_millis(1),
+            scheduled: Duration::from_millis(105),
+            blocked: Duration::from_millis(40),
+            operators: Vec::new(),
+        }],
+    };
+    for (answer, status) in [
+        (None, 503),
+        (Some(Err(TaskInfoUnavailable::NotFound)), 404),
+        (Some(Err(TaskInfoUnavailable::NotReadable)), 503),
+        (Some(Err(TaskInfoUnavailable::ReplyCapacityExceeded)), 503),
+        (Some(Ok(info)), 200),
+    ] {
+        *readings.task.lock().unwrap() = answer;
+        assert_eq!(client.get(true, &shown, &alice).await.status, status);
+        let asked = std::mem::take(&mut *readings.asked.lock().unwrap());
+        assert_eq!(asked, [(task, a.endpoint().clone())]);
+    }
+    let opened = client.json(false, &shown, &alice).await;
+    assert_eq!(opened["taskStatus"]["taskId"], format!("{leaf}.0.0"));
+    assert_eq!(opened["taskStatus"]["nodeId"], "worker-a");
+    assert_eq!(
+        opened["stats"]["pipelines"],
+        json!([{
+            "pipelineId": 5, "operatorSummaries": [],
+            "drivers": [{
+                "startTime": "1970-01-01T00:00:01.000Z", "totalCpuTime": "1.00ms",
+                "totalScheduledTime": "105.00ms", "totalBlockedTime": "40.00ms",
+                "operatorStats": [],
+            }],
+        }])
+    );
+    readings.asked.lock().unwrap().clear();
+
     // The total stays when the viewer may not see whose memory it is.
     policy.hide_query_owner("bob");
+    for path in [&shown, &query_page] {
+        assert_eq!(client.get(true, path, &alice).await.status, 403);
+    }
+    assert!(readings.asked.lock().unwrap().is_empty());
     worker["memoryInfo"]["pool"]["queryMemoryReservations"] = json!({});
     assert_eq!(client.json(true, worker_page, &alice).await, worker);
     drop(statements);

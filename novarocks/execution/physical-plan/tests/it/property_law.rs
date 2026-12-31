@@ -578,3 +578,38 @@ fn projected_order_prefix_is_insufficient_for_a_merging_exchange() {
     let error = validate_fragment(&fragment, &cuts).unwrap_err().to_string();
     assert!(error.contains("producer contract"), "{error}");
 }
+
+// Derived from which rows each kind returns, not from the implementation. A
+// side is preserved when its rows are output, and kept when its unmatched rows
+// are. A preserved side cannot be copied, a kept side cannot be filtered.
+#[test]
+fn join_side_rules_follow_which_rows_a_kind_returns() {
+    use JoinSide::{Left, Right};
+    // (kind, may broadcast left/right build, build keys may filter right/left)
+    for (kind, broadcast, filter) in [
+        (JoinKind::Inner, [true, true], [true, true]),
+        (JoinKind::LeftSemi, [false, true], [true, true]),
+        (JoinKind::RightSemi, [true, false], [true, true]),
+        (JoinKind::LeftAnti, [false, true], [true, false]),
+        (JoinKind::RightAnti, [true, false], [false, true]),
+        (JoinKind::LeftOuter, [false, true], [true, false]),
+        (JoinKind::RightOuter, [true, false], [false, true]),
+        (JoinKind::FullOuter, [false, false], [false, false]),
+        (JoinKind::NullAwareLeftAnti, [false, true], [false, false]),
+        (JoinKind::LeftMark, [false, true], [false, false]),
+        (JoinKind::Cross, [false, false], [false, false]),
+    ] {
+        for (index, build) in [Left, Right].into_iter().enumerate() {
+            assert_eq!(
+                kind.build_side_can_be_broadcast(build),
+                broadcast[index],
+                "{kind:?} build {build:?}"
+            );
+            assert_eq!(
+                kind.key_filter_reaches_side(build.opposite()),
+                filter[index],
+                "{kind:?} build {build:?}"
+            );
+        }
+    }
+}

@@ -131,9 +131,28 @@ iceberg.rest-catalog.oauth2.server-uri=auth/token
 
 将 `LAKE_REST_CREDENTIAL` 设为本机客户端凭据。相对端点 `auth/token` 追加到目录 URI 的路径后，省略端点时使用 `v1/oauth/tokens`，也可指定受信的绝对 HTTP(S) URI。作用域由 `iceberg.rest-catalog.oauth2.scope` 指定，配置了 `oauth2.token` 时不能再配置 scope。设置令牌和凭据两项时，先用令牌认证凭据申请，再用返回的令牌发现配置。
 
-FE 根据当前查询、来源和连接器用户向授权服务申请令牌。服务需验证代理方的凭据，用户声明本身没有签名。SQL 登录令牌不传给目录。`SECURITY INVOKER` 视图沿用调用者，`SECURITY DEFINER` 视图按定义者读取基表。即使在同一语句中读同一快照，也要分别取得访问权限。写操作仍由提交语句的用户负责。当前 `USER` 需要静态存储，不能同时启用 `iceberg.rest-catalog.vended-credentials-enabled`。
+FE 根据当前查询、来源和连接器用户向授权服务申请令牌。服务需验证代理方的凭据，用户声明本身没有签名。SQL 登录令牌不传给目录。`SECURITY INVOKER` 视图沿用调用者，`SECURITY DEFINER` 视图按定义者读取基表。即使在同一语句中读同一快照，也要分别取得访问权限。写操作仍由提交语句的用户负责。`USER` 和 `NONE` 均可启用文件委派。
 
 `iceberg.rest-catalog.oauth2.token-refresh-enabled` 与 `iceberg.rest-catalog.oauth2.token-exchange-enabled` 均默认 `true`。关闭后者会禁用续期时的交换，首次用户委派仍需成功。表和视图响应可以提供仅限当前操作的授权。读取旧视图定义时取权失败会停止替换。**创建成功后也可能收到 SQL 错误。** 如果空表或视图已经创建，随后授权失败，请先检查目录中的对象，避免重复提交。
+
+### 向 REST 目录提供额外凭据
+
+在 HTTPS 的首次语句 POST 中设置 `X-Trino-Extra-Credential`。例如，`token=<已编码的目录令牌>` 让目录按该令牌授权。多个字段用逗号分隔，只对值作 UTF-8 表单编码，原值的加号和等号分别写成 `%2B` 和 `%3D`。键区分大小写，同名取最后一个值，`internal$` 为保留前缀。非空项通过明文 HTTP 提交会收到 400。不要记录请求头或把真实凭据写入命令历史。
+
+CLI 的 `--extra-credential` 使用 `credential=<客户端ID>:<密钥>`，JDBC 的 `extraCredentials` 使用 `credential:<客户端ID>:<密钥>`。也可以只提供密钥。ID 与密钥按首个冒号分开，分别去除首尾空白。客户端属性用分号分组，键和值须非空且只含非空格的可打印 ASCII 字符。类型键含冒号，请用原生 HTTP 发送。
+
+使用 `USER` 和 `OAUTH2` 时按下表选择第一项。收到拒绝或无法续期时，请更新原凭据。目录不会改用下一项。
+
+| 键 | 接收方 |
+|---|---|
+| `token` | 目录直接使用 Bearer 令牌 |
+| `credential` | 令牌端点使用客户端凭据。首次申请继承目录父会话的认证头、scope 和已配置的 audience、resource |
+| `urn:ietf:params:oauth:token-type:id_token`、`urn:ietf:params:oauth:token-type:access_token` | 令牌端点按此顺序选一个作为交换主体 |
+| 未提供上述项 | 使用目录为当前读者生成的用户声明 |
+
+请勿传入 `urn:ietf:params:oauth:token-type:jwt`。它与 USER 自动生成的声明重名，即使另有 `token` 或使用 `security=NONE` 也会冲突。`session=NONE` 忽略上述输入。定义者视图读取基表时不继承调用者的输入，即使两人同名。
+
+**同一句访问的多个目录可能使用同一个键。** 默认目录不限制接收方，MySQL 也可能按同名配置读取登录字段。接收范围不同的作业请拆开连接和查询。若 Worker 必须用客户端目录凭据重新加载表才能取得文件授权，该访问不受支持。请配置各角色可独立使用的存储授权。
 
 ### Iceberg REST 和独立凭据服务
 
@@ -161,6 +180,16 @@ iceberg.rest.allowed-credential-origins=https://credentials.example
 多个允许项以逗号分隔。origin 使用准确的 scheme、host 和有效端口。FE 在派发前核对凭据路由，BE 在发送认证前用本机权限再次核对。未配置额外 origin 时，仅接受 `iceberg.rest-catalog.uri` 的 origin。
 
 如需调整 FE 在派发变更后等待确认的时长，在同名扩展中设置 `novarocks.publication.evidence-timeout-ms`。取值为 1 至 2,147,483,647 毫秒，默认 300 秒。
+
+### 每次表访问如何取得文件凭据
+
+`iceberg.rest-catalog.vended-credentials-enabled` 默认 `false`。启用后，各角色需要连通原表的 REST 服务或获准的独立凭据端点。`USER` 使用原表委派时，各角色须能以本机凭据为原用户取得授权。两张表即使使用同一个仓库前缀，也分别签发、选择和续期。同一文件经定义者视图和直读访问时也按各自的读者处理。
+
+目录、表和前缀的文件属性逐键覆盖。文件地址匹配最长的原始前缀，等长取先出现的项。比较时去掉前缀尾斜杠，按原文的 UTF-16 长度排序。没有命中才用表根凭据。选中项失效不会改用更宽的前缀。
+
+- `client.refresh-credentials-endpoint` 可以是受信的绝对地址或相对目录 URI 基础路径的 `v1/...`。独立 GET 在 OAuth2 下优先使用合并后的 `token`，缺少时才用非空 `credential` 申请。BE 无法使用 FE 专有的表或前缀令牌，也不能用更宽的服务权限替代用户授权。`security=NONE` 不从文件属性推断 OAuth2。
+- `client.refresh-credentials-enabled` 默认 `true`。关闭后 BE 仍会首次取权，材料到期后停止使用。`s3.session-token-expires-at-ms` 是可选的有符号 Unix 毫秒值。省略时不预取。
+- 已发布表没有独立端点时，按原表重新取权并核对 UUID。暂存 `CREATE TABLE AS` 需要独立端点。如果暂存后才发现缺少授权，请核对目录的暂存结果。启用委派时不支持普通空表 `CREATE TABLE`。
 
 ### 请求头与公开路由
 

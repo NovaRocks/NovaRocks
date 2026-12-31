@@ -30,13 +30,16 @@ use reqwest::{
     header::{HeaderMap, SET_COOKIE},
 };
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     time::Instant,
 };
 
 mod authentication;
+mod execution_diagnostics;
 mod installation;
 mod query_management;
 
@@ -50,6 +53,7 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(installation::Installation),
         Box::new(authentication::Authentication::default()),
         Box::new(query_management::QueryManagement::default()),
+        Box::new(execution_diagnostics::ExecutionDiagnostics::default()),
     ]
 }
 
@@ -64,7 +68,7 @@ fn shared(declaration: &mut ScenarioDeclaration, path: &str) {
 }
 
 /// Files behind every scenario of this group.
-fn inputs(declaration: &mut ScenarioDeclaration) {
+pub(super) fn inputs(declaration: &mut ScenarioDeclaration) {
     for path in [
         "src/runner/installation.rs",
         "src/scenarios/web_ui/mod.rs",
@@ -72,6 +76,52 @@ fn inputs(declaration: &mut ScenarioDeclaration) {
     ] {
         shared(declaration, path);
     }
+}
+
+pub(super) fn install_package(root: &Path, deadline: Instant) -> Result<()> {
+    let jar = PathBuf::from(PACKAGE.read()?);
+    unpack(&jar, &package_root(root), deadline)?;
+    record_package(root, &jar)?;
+    Ok(())
+}
+
+/// Capture the actual private installation before the runner removes it.
+fn record_package(root: &Path, jar: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
+    let official = files(&package_root(root))?;
+    let digests = official
+        .iter()
+        .map(|(path, body)| (path, format!("{:x}", Sha256::digest(body))))
+        .collect::<BTreeMap<_, _>>();
+    let mut server = Sha256::new();
+    let program = installation_root(root).join("bin/novarocks");
+    std::io::copy(&mut fs::File::open(program)?, &mut server)?;
+    fs::write(
+        root.join("web-ui-package.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "program": "installation/bin/novarocks",
+            "program_sha256": format!("{:x}", server.finalize()),
+            "jar_sha256": format!("{:x}", Sha256::digest(fs::read(jar)?)),
+            "files": digests,
+        }))?,
+    )?;
+    Ok(official)
+}
+
+fn files(root: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
+    let mut found = BTreeMap::new();
+    let mut pending = vec![root.to_owned()];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(directory)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            let name = path.strip_prefix(root)?.to_str().context("file name")?;
+            found.insert(name.replace('\\', "/"), fs::read(&path)?);
+        }
+    }
+    Ok(found)
 }
 
 /// Where this scenario's own servers look for the UI files.

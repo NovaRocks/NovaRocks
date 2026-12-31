@@ -123,7 +123,7 @@ impl Scenario for PublicationScenario {
         } else if matches!(self.property, Property::AtomicReplacement) {
             ScenarioFeatures {
                 primary: "iceberg.publication",
-                secondary: &["catalog.publication"],
+                secondary: &["catalog.publication", "table-function"],
             }
         } else {
             ScenarioFeatures::primary("catalog.publication")

@@ -197,25 +197,40 @@ impl dyn WriteFacts {
         let functions = Arc::clone(state.function_catalog());
         let sealed_functions = Arc::clone(state.sealed_functions());
         let policy = state.constant_policy();
-        let progress = cpu
+        let mut progress = cpu
             .run("begin_analysis", move |_| {
                 preparation.begin_analysis(functions.as_ref(), sealed_functions, policy)
             })
             .await?;
-        let mut analyzed = match progress {
-            SqlDmlAnalysisProgress::Ready(analyzed) => Ok(*analyzed),
-            SqlDmlAnalysisProgress::RelationArgument(pending) => {
-                let batch = SqlNeedBatch::RelationArguments(pending.needs());
-                match self.resolve_analysis_facts(batch).await? {
-                    SqlFactBatch::RelationArguments(facts) => {
-                        cpu.run("resume", move |_| pending.resume(facts)).await
-                    }
-                    _ => Err(SqlCompileError::Compilation(
-                        "completion relation argument port returned another fact family".into(),
-                    )),
+        let mut analyzed = loop {
+            match progress {
+                SqlDmlAnalysisProgress::Ready(analyzed) => break *analyzed,
+                SqlDmlAnalysisProgress::TableChanges(pending) => {
+                    let batch = SqlNeedBatch::TableChanges(pending.needs().into());
+                    let SqlFactBatch::TableChanges(facts) =
+                        self.resolve_analysis_facts(batch).await?
+                    else {
+                        return Err(SqlCompileError::Compilation(
+                            "completion table function port returned another fact family".into(),
+                        ));
+                    };
+                    progress = cpu
+                        .run("resume_table_changes", move |_| pending.resume(facts))
+                        .await?;
+                }
+                SqlDmlAnalysisProgress::RelationArgument(pending) => {
+                    let batch = SqlNeedBatch::RelationArguments(pending.needs());
+                    break match self.resolve_analysis_facts(batch).await? {
+                        SqlFactBatch::RelationArguments(facts) => {
+                            cpu.run("resume", move |_| pending.resume(facts)).await
+                        }
+                        _ => Err(SqlCompileError::Compilation(
+                            "completion relation argument port returned another fact family".into(),
+                        )),
+                    }?;
                 }
             }
-        }?;
+        };
         self.check_relation_access(&analyzed.take_relation_access())
             .await?;
         Ok(analyzed)

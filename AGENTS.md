@@ -226,6 +226,9 @@ SQL client
   `novarocks/server/coordinator/src/server/web_ui/query.rs` 提供查询列表、详情和终止，数据来自登记时冻结的会话、检查后公开的引用
   和原语句用量，见 [ADR-0465](docs/adr/ADR-0465-describe-client-queries-from-facts-fixed-on-the-original-statement.md)。
   `novarocks/server/coordinator/src/server/web_ui/node.rs` 在打开节点页时用 `GetNodeStatus` 读取一次，内存池取现有样本并按查询权限过滤，见 [ADR-0466](docs/adr/ADR-0466-read-node-details-on-demand-and-name-process-memory-as-heap.md)。
+  `web_ui/stage.rs` 用同一次读数投影当前输出图，计划图在获准读取时才由 `novarocks/sql/planner/src/explain/distributed_json/display.rs` 渲染。
+  `web_ui/task.rs` 核对查询权限与节点后，用 `GetTaskInfo` 向原 Worker 进程读一次。Worker 在 `novarocks/coordination/worker/src/coordination/task_info.rs`
+  按 `task.info.max-age` 单独保留公开明细。公开阶段号、流水线号与两种保留期见 [ADR-0471](docs/adr/ADR-0471-read-task-details-from-the-original-worker-and-split-diagnostic-periods.md)。
   安装根有 `web-ui/` 时 FE 启用界面，`infoUri` 随之指向页面，原生详情始终在 `/v1/query/{id}`。见 [ADR-0432](docs/adr/ADR-0432-serve-the-trino-web-ui-from-the-coordinator.md)。
 
 - `novarocks/server/http-security/src/auth.rs` 的 `RoleAuthentication` 认证请求并从 `GroupSource` 取组。
@@ -361,6 +364,11 @@ SQL client
 - `novarocks/query/statements/src/sql.rs`, `novarocks/query/statements/src/sql/**`
   `sql/trino_admission.rs::admit_trino_statement` 准入 Trino 语句 AST 并把类型化 DDL/DML 交给对应作者。
   文法错误返回 `SYNTAX_ERROR`，已解析但未支持的能力由对应消费层返回 `NOT_SUPPORTED`。
+
+- `novarocks/sql/planner/src/compiler/completion/period.rs` 区分原时间请求与求值后的目录选择。
+  `novarocks/connector/types/src/read_reference_facts.rs::snapshot_at_time` 按日志原序取最大可用毫秒的第一项。
+  写入来源在 `novarocks/query/table-write/src/planning.rs::bind_dml_source` 先取表函数描述，再恢复普通关系参数。
+  见 [ADR-0471](docs/adr/ADR-0471-bind-historical-reads-and-change-windows-before-write-analysis.md)。
 
 - `novarocks/query/table-write/src/execution/**`
   DML flows — `insert.rs`, `delete/**`, `mutation.rs` / `mutation_flow.rs`,

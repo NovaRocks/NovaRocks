@@ -57,6 +57,8 @@ enum Outcome {
     IoTopologyFailure,
     DisplayDenied,
     IoCloseFailure,
+    ReadSuccess,
+    ReadDisplayDenied,
 }
 
 #[derive(Clone)]
@@ -219,7 +221,10 @@ impl SystemPlanning for Catalog {
         _: &novarocks_sql::compiler::PlanNames,
     ) -> Result<(), SqlCompileError> {
         self.events.lock().unwrap().push("display");
-        if matches!(self.outcome, Outcome::DisplayDenied | Outcome::JsonDenied) {
+        if matches!(
+            self.outcome,
+            Outcome::DisplayDenied | Outcome::JsonDenied | Outcome::ReadDisplayDenied
+        ) {
             return Err(SqlCompileError::Analyze(AnalyzeError::permission_denied(
                 "display refused",
                 novarocks_sql_parser::SYNTHETIC,
@@ -268,7 +273,8 @@ async fn prepare_description(outcome: Outcome) {
     let events = Arc::new(Mutex::new(Vec::new()));
     let scope = owner.scope().clone();
     let cancellation = QueryCancellationView::governed(scope.cancellation(), None);
-    let topology = TestWorkerTopology::new(0);
+    let read_request = matches!(outcome, Outcome::ReadSuccess | Outcome::ReadDisplayDenied);
+    let topology = TestWorkerTopology::new(usize::from(read_request));
     if matches!(outcome, Outcome::IoTopologyFailure) {
         topology.fail(novarocks_coordination::WorkerTopologyError::Unavailable {
             message: "topology unavailable".into(),
@@ -334,6 +340,45 @@ async fn prepare_description(outcome: Outcome) {
             | Outcome::IoTopologyFailure
     );
     let query = crate::completed_plan_fixture::parse_query(sql);
+    if read_request {
+        let result = compiler
+            .prepare_read_async(
+                ReadStatementInput {
+                    query: ReadCompilerInput::Query(query),
+                    timing: None,
+                    #[cfg(novarocks_dev_controls)]
+                    observation: None,
+                },
+                CoordinatorQueryPurpose::ClientRows,
+                &context,
+                Some(crate::preparation::contract::synthetic_query_options()),
+                &scope,
+                CoordinatorCompletionPorts {
+                    connector: &custody,
+                    cpu: &cpu,
+                },
+                io.clone(),
+                #[cfg(novarocks_dev_controls)]
+                None,
+            )
+            .await;
+        cpu.close().await.unwrap();
+        let Ok(Ok(PreparedQueryOperation::LogicalRead(read))) = result else {
+            panic!("a refused description must not refuse the read")
+        };
+        let (_, template, _) = read.into_parts();
+        let shown = template.plan_display().unwrap().publish();
+        let withheld = matches!(outcome, Outcome::ReadDisplayDenied);
+        assert_eq!(shown == shown.restricted(), withheld);
+        assert_eq!(
+            *events.lock().unwrap(),
+            ["access", "display", "seal", "close"]
+        );
+        drop((template, context, custody, compiler, scope, io, cpu));
+        owner.finish();
+        assert_eq!(capacity.snapshot().held_positions, [0; 4]);
+        return;
+    }
     let explain = if json_request {
         ExplainInput::distributed_json(query, true)
     } else if io_request {
@@ -420,6 +465,7 @@ async fn prepare_description(outcome: Outcome) {
             ));
             "catalog"
         }
+        Outcome::ReadSuccess | Outcome::ReadDisplayDenied => unreachable!(),
         Outcome::CloseFailure | Outcome::IoCloseFailure | Outcome::JsonCloseFailure => {
             assert!(result.is_err());
             assert!(custody.local_health_failure().is_some());
@@ -462,4 +508,10 @@ async fn distributed_display_releases_the_original_access_on_success_denial_and_
     prepare_description(Outcome::JsonSuccess).await;
     prepare_description(Outcome::JsonDenied).await;
     prepare_description(Outcome::JsonCloseFailure).await;
+}
+
+#[tokio::test]
+async fn a_read_runs_without_plan_descriptions_its_submitter_cannot_see() {
+    prepare_description(Outcome::ReadSuccess).await;
+    prepare_description(Outcome::ReadDisplayDenied).await;
 }

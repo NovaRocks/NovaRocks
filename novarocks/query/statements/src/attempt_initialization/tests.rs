@@ -41,7 +41,7 @@ use crate::test_support::AdmittedQuery;
 #[cfg(test)]
 use novarocks_connector_types::{
     CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogProperties,
-    CredentialConsumerRole, StorageCredentialScopePrefix,
+    CredentialConsumerRole, StorageCredentialScope,
 };
 use novarocks_query_admission::AdmissionConfig;
 #[cfg(test)]
@@ -1016,11 +1016,16 @@ fn vended_catalog_properties() -> CatalogProperties {
 #[cfg(test)]
 fn vended_contribution() -> VendedS3CredentialLeaseContribution {
     VendedS3CredentialLeaseContribution::try_new(
+        novarocks_connector_api::connector::CredentialSetBinding {
+            set_id: novarocks_connector_api::connector::CredentialSetId::from_bytes([6; 16]),
+            ordinal: 0,
+            refresh_enabled: true,
+            source: novarocks_connector_api::connector::CredentialSource::RoleLocal,
+        },
         vec![
             VendedS3CredentialLeaseEntry::try_new(
-                StorageCredentialScopePrefix::try_from_normalized("s3://warehouse/data")
-                    .expect("prefix"),
-                u64::MAX,
+                StorageCredentialScope::try_from_prefix("s3://warehouse/data").expect("prefix"),
+                None,
                 SecretValue::new("access"),
                 SecretValue::new("secret"),
                 SecretValue::new("token"),
@@ -1059,6 +1064,7 @@ fn dropped_attempt_source_publishes_credentials_observed_before_failure() {
     );
     let request = novarocks_connector_api::connector::StorageAccessRequest::try_new(
         vended_catalog_properties().handle().clone(),
+        novarocks_connector_api::connector::CredentialSetId::from_bytes([6; 16]),
         "s3://warehouse/data/file.parquet",
     )
     .unwrap();
@@ -1089,6 +1095,7 @@ fn dropped_fresh_source_closes_collection_under_retained_terminal_custody() {
     );
     let request = novarocks_connector_api::connector::StorageAccessRequest::try_new(
         vended_catalog_properties().handle().clone(),
+        novarocks_connector_api::connector::CredentialSetId::from_bytes([6; 16]),
         "s3://warehouse/data/file.parquet",
     )
     .unwrap();

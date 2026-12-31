@@ -44,8 +44,8 @@ use tokio::sync::oneshot;
 pub use super::{
     dynamic_filters::{TaskDynamicFilterProducer, TaskDynamicFilterWriter},
     statistics::{
-        TaskMeasurements, TaskMemorySampler, TaskStatisticsFinalizer, TaskStatisticsProducer,
-        TaskStatisticsRegistration,
+        TaskInfoSource, TaskMeasurements, TaskMemorySampler, TaskStatisticsFinalizer,
+        TaskStatisticsProducer, TaskStatisticsRegistration,
     },
 };
 pub use novarocks_worker_decisions::node_execution::ExecutionOutcome;

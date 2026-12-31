@@ -84,7 +84,7 @@ async fn a_stop_long_after_readiness_is_still_included() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_deadline_freezes_each_reason_and_later_content_changes_only_details() {
+async fn the_deadline_freezes_each_reason_and_ends_every_read() {
     let run = Running::new(4, 0, EXPLAIN);
     let [read_in_time, pending, also_pending, running] = run.tasks[..] else {
         unreachable!()
@@ -115,11 +115,12 @@ async fn the_deadline_freezes_each_reason_and_later_content_changes_only_details
     for (task, reason) in expected {
         assert_eq!(missing(&snapshot, task), reason);
     }
-    run.workers.answer_task(pending, read(pending));
-    run.workers.answer_task(also_pending, read(also_pending));
-    turn().await;
-    run.details().available(pending);
-    run.details().available(also_pending);
+    run.details().available(read_in_time);
+    for task in [pending, also_pending] {
+        assert_eq!(run.details().missing(task), Missing::Lost);
+        assert_eq!(run.workers.task_starts(task).len(), 1);
+    }
+    after(secs(10)).await;
     let unchanged = run.snapshot(ready).unwrap();
     assert!(Arc::ptr_eq(&snapshot, &unchanged));
     for (task, reason) in expected {
@@ -303,7 +304,7 @@ async fn node_contributions_are_complete_only_without_a_missing_node() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn unread_details_stay_pending_until_their_read_settles() {
+async fn the_snapshot_and_the_details_end_a_read_at_the_same_deadline() {
     let mut run = Running::new(1, 0, EXPLAIN);
     let task = run.tasks[0];
     let ready = run.ready(secs(1));
@@ -313,8 +314,7 @@ async fn unread_details_stay_pending_until_their_read_settles() {
         missing(&run.snapshot(ready).unwrap(), task),
         Some(ProfileDiagnosticMissing::ReadPending)
     );
-    assert_eq!(run.details().missing(task), Missing::Pending);
-    run.finish().await;
-    assert_eq!(run.elapsed(), secs(5));
     assert_eq!(run.details().missing(task), Missing::Lost);
+    run.finish().await;
+    assert_eq!(run.elapsed(), secs(1));
 }

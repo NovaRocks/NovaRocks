@@ -25,8 +25,6 @@ use crate::{
     scenarios::declarations::EXPLICIT_DISTRIBUTED,
 };
 use novarocks_cluster_harness::{RoleFile, RoleTarget, TestClusterOwner};
-use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
 
 pub(super) struct Installation;
 
@@ -68,18 +66,7 @@ impl Scenario for Installation {
 
         cx.handle()
             .restart_fe_with_after_exit_hook(&mut || unpack(&jar, &root, deadline))?;
-        let official = files(&root)?;
-        let digests = official
-            .iter()
-            .map(|(path, body)| (path, hex(body)))
-            .collect::<BTreeMap<_, _>>();
-        fs::write(
-            cx.scenario_root().join("web-ui-package.json"),
-            serde_json::to_vec_pretty(&serde_json::json!({
-                "jar_sha256": hex(&fs::read(&jar)?),
-                "files": digests,
-            }))?,
-        )?;
+        let official = record_package(cx.scenario_root(), &jar)?;
         ensure!(preview(cx)? == "true", "preview missed the installed UI");
         verify_files(&browser, &official)?;
         verify_policies(&browser)?;
@@ -220,23 +207,6 @@ fn preview(cx: &mut ScenarioContext) -> Result<String> {
     Ok(value.to_owned())
 }
 
-fn files(root: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
-    let mut found = BTreeMap::new();
-    let mut pending = vec![root.to_owned()];
-    while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(directory)? {
-            let path = entry?.path();
-            if path.is_dir() {
-                pending.push(path);
-                continue;
-            }
-            let name = path.strip_prefix(root)?.to_str().context("file name")?;
-            found.insert(name.replace('\\', "/"), fs::read(&path)?);
-        }
-    }
-    Ok(found)
-}
-
 fn verify_files(browser: &Browser, files: &BTreeMap<String, Vec<u8>>) -> Result<()> {
     for (path, body) in files {
         let entry = path == "index.html";
@@ -285,11 +255,4 @@ fn verify_policies(browser: &Browser) -> Result<()> {
     browser.expect("/ui/assets/missing.js", 404)?;
     browser.expect("/ui/missing", 404)?;
     Ok(())
-}
-
-fn hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }

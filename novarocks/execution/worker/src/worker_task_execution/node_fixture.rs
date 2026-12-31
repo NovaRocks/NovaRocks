@@ -279,6 +279,7 @@ impl RpcNodeFixture {
                 contents.options,
                 contents.credential,
                 novarocks_execution_types::OperationIdentity::Background,
+                novarocks_execution_types::testkit::node_execution_timing(),
             ),
             self.deadline(),
         ))
@@ -668,6 +669,7 @@ impl RpcNodePreparation {
             novarocks_execution_types::ReleaseNodeExecution::new(
                 novarocks_execution_types::testkit::task_operation_id(),
                 first.node_execution,
+                novarocks_execution_types::testkit::protocol_retention(),
             ),
             first.node.deadline(),
         ))
@@ -742,6 +744,7 @@ impl RpcNodePreparation {
                             novarocks_execution_types::testkit::task_operation_id(),
                             self.node_execution,
                             cause,
+                            novarocks_execution_types::testkit::protocol_retention(),
                         ),
                         self.node.deadline(),
                     ))
@@ -924,7 +927,7 @@ pub fn run_compiled(
     data.block_on(async{
         let header=NodeExecutionCreationHeader::new(task_operation_id(),node,Arc::new(Content),Arc::new(Content),Arc::new(Content),
             CredentialUpdate::new(CredentialDomainId::new(1),CredentialEpoch::FIRST,Arc::new(Secret)),
-            novarocks_execution_types::OperationIdentity::Background);
+            novarocks_execution_types::OperationIdentity::Background, novarocks_execution_types::testkit::node_execution_timing());
         let established=control.establish(header,deadline).await.unwrap();
         assert!(matches!(established.body(),WorkerControlReplyBody::NodeExecution(ack) if ack.outcome==OperationOutcome::Accepted));
         let accepted=control.create(Arc::new(CreateTask::new(task_operation_id(),descriptor)),input,0,deadline,
@@ -939,7 +942,7 @@ pub fn run_compiled(
                 tokio::task::yield_now().await;
             }
         }).await.unwrap();
-        control.abort(AbortNodeExecution::new(task_operation_id(),node,AbortCause::QueryFailed),deadline).await.unwrap();
+        control.abort(AbortNodeExecution::new(task_operation_id(),node,AbortCause::QueryFailed, novarocks_execution_types::testkit::protocol_retention()),deadline).await.unwrap();
     });
     runtime.begin_drain().unwrap();
     runtime.confirm_ingress_closed().unwrap();

@@ -18,5 +18,6 @@
 mod access;
 mod assets;
 mod authentication;
+mod oauth2;
 mod routes;
 mod support;

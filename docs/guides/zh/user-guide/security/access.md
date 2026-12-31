@@ -185,7 +185,7 @@ WITH SESSION enable_dynamic_filtering = false SELECT 1;
 }
 ```
 
-`$entries.data_file` 内的嵌套字段按 data_file 授权。`$partitions` 还要通过展开式所用的 `$files` 列检查。表函数 [table_changes](../connectors/iceberg/table-changes.md) 检查执行权和终点完整输出，外层只取计数也要通过。ANALYZE 需要目标 INSERT 及全部可绑定列的 SELECT，包括可绑定的行谱系列。
+`$entries.data_file` 内的嵌套字段按 data_file 授权。`$partitions` 还要通过展开式所用的 `$files` 列检查。表函数 [table_changes](../connectors/iceberg/table-changes.md) 检查执行权和终点完整输出，外层只取计数也要通过。用它建表、追加或合并时，还要单独检查目标权限。只建定义也检查来源。请限制批次表的读取权限，避免其他用户通过它看到原始值。ANALYZE 需要目标 INSERT 及全部可绑定列的 SELECT，包括可绑定的行谱系列。
 
 清单可披露普通视图和物化视图的原 SQL。能列出对象且能读清单相应列时，即使点名 SHOW CREATE 被拒，仍可能读到定义、存储名称、刷新行数和依赖。普通视图的 `information_schema.views.view_definition` 随可见对象返回，information_schema 不按普通表的列规则拦截。需要隐藏原文时应限制对象可见性，并核对 schema owner 授权。仅设置 Iceberg FILE 无法禁止读取系统表的 `last_refresh_rows` 和依赖数组。以下系统文件的 tables 段限制这些列，并允许 alice 读取其他表。部署时还须核对 catalogs 和实例权限。
 

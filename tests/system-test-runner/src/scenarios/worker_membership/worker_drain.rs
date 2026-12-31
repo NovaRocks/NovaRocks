@@ -242,6 +242,7 @@ Some(proto::task_operation_verdict::Ack::NodeExecution(ack)) if ack.node_executi
                         proto::task_control_operation::Control::ReleaseNodeExecution(
                             proto::ReleaseNodeExecutionRequest {
                                 node_execution: Some(probe.clone()),
+                                protocol_retention_millis: Some(75_000),
                             },
                         ),
                     ),

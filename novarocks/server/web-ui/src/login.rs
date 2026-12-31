@@ -16,7 +16,7 @@
 // under the License.
 
 //! Login state, form login and logout of the 484 page. Credentials come only
-//! from the JSON form and never become an SQL authentication attempt.
+//! from the configured UI mode and never become an SQL authentication attempt.
 
 use crate::{
     config::{FormKind, LoginMode},
@@ -26,13 +26,13 @@ use crate::{
 use axum::{
     Extension, Json, Router,
     body::Bytes,
-    extract::State,
+    extract::{FromRequest, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{AppendHeaders, IntoResponse, Response},
     routing::{get, post},
 };
 use novarocks_access_control::AccessSubject;
-use novarocks_http_access::{AccessLevel, HttpAccess, PublicOrigin, WebUiViewers};
+use novarocks_http_access::{AccessLevel, HttpAccess, PublicOrigin};
 use novarocks_http_security::PasswordFailure;
 use novarocks_secret::SecretValue;
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,9 @@ use std::time::SystemTime;
 /// Paths are relative to `/ui/auth`.
 pub(crate) fn login_routes(access: HttpAccess, ui: WebUi) -> Router {
     let public = AccessLevel::Public;
+    if ui.prepared.uses_oauth2() {
+        return crate::oauth2::auth_routes(access, ui);
+    }
     let mut router = access.route(Router::new(), "/info", public, get(info));
     if matches!(ui.prepared.mode, LoginMode::Form { .. }) {
         router = access.route(router, "/login", public, post(login));
@@ -63,18 +66,27 @@ async fn info(
     State(ui): State<WebUi>,
     Extension(origin): Extension<PublicOrigin>,
     headers: HeaderMap,
-) -> Json<AuthInfo> {
+) -> Response {
     let (auth_type, password_allowed) = match &ui.prepared.mode {
+        LoginMode::OAuth2 => unreachable!("OAuth2 has its own authentication routes"),
         LoginMode::Fixed(_) => ("fixed", false),
         LoginMode::Form { kind, .. } => ("form", *kind == FormKind::Password && origin.secure),
     };
-    let username = ui.prepared.viewer(&headers).map(|viewer| viewer.0);
+    let username = if ui.uses_jwt(&origin) {
+        match ui.jwt_viewer(&headers).await {
+            Ok(viewer) => Some(viewer.user),
+            Err(response) => return response,
+        }
+    } else {
+        ui.prepared.local_viewer(&headers).map(|viewer| viewer.user)
+    };
     Json(AuthInfo {
         auth_type,
         password_allowed,
         authenticated: username.is_some(),
         username,
     })
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -86,9 +98,20 @@ struct LoginForm {
 async fn login(
     State(ui): State<WebUi>,
     Extension(origin): Extension<PublicOrigin>,
-    headers: HeaderMap,
-    body: Bytes,
+    request: Request,
 ) -> Response {
+    // Reject a secure JWT login before the form body can be read or limited.
+    if ui.uses_jwt(&origin) {
+        return match ui.jwt_viewer(request.headers()).await {
+            Ok(_) => StatusCode::FORBIDDEN.into_response(),
+            Err(response) => response,
+        };
+    }
+    let headers = request.headers().clone();
+    let body = match Bytes::from_request(request, &ui).await {
+        Ok(body) => body,
+        Err(error) => return error.into_response(),
+    };
     let LoginMode::Form { kind, sessions } = &ui.prepared.mode else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -119,7 +142,16 @@ fn signed_in(sessions: &Sessions, headers: &HeaderMap, user: &str, secure: bool)
     no_content(cookies)
 }
 
-async fn logout(Extension(origin): Extension<PublicOrigin>, headers: HeaderMap) -> Response {
+async fn logout(
+    State(ui): State<WebUi>,
+    Extension(origin): Extension<PublicOrigin>,
+    headers: HeaderMap,
+) -> Response {
+    if ui.uses_jwt(&origin)
+        && let Err(response) = ui.jwt_viewer(&headers).await
+    {
+        return response;
+    }
     no_content(session::clear(&headers, origin.secure))
 }
 
@@ -157,7 +189,9 @@ impl WebUi {
             return Err(DENIED);
         }
         let user = match (kind, secure, password) {
-            (FormKind::Insecure, _, None) => self.authentication.map_insecure_user(&username),
+            (FormKind::Insecure, _, None) | (FormKind::Jwt, false, None) => {
+                self.authentication.map_insecure_user(&username)
+            }
             // Trino 484 keeps the asserted name on plaintext password forms.
             (FormKind::Password, false, None) => Some(username),
             (FormKind::Password, true, Some(password)) => self
