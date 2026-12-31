@@ -6066,6 +6066,8 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "cookie",
+ "flate2",
+ "futures",
  "mime",
  "mime_guess",
  "novarocks-access-control",

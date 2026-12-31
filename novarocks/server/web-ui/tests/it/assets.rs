@@ -28,6 +28,7 @@ fn install(root: &Path) {
         ("assets/index-a1.js", b"run()"),
         ("assets/nested/style.css", b"body{}"),
         ("assets/font.woff2", b"\0\x01\xff"),
+        ("assets/large.css", &[b'x'; 4096]),
         ("static/disabled.html", b"disabled"),
         ("static/icon.svg", b"<svg/>"),
         ("notes.txt", b"private"),
@@ -106,6 +107,10 @@ fn public_paths_return_the_bytes_read_at_load_time() {
         "text/html",
     );
     check(&loaded, "/ui/static/icon.svg", b"<svg/>", "image/svg+xml");
+    // A file that compression would not shorten keeps one form.
+    assert!(loaded.get("/ui/").unwrap().gzip.is_none());
+    let large = loaded.get("/ui/assets/large.css").unwrap();
+    assert!(large.gzip.as_ref().unwrap().len() < large.body.len());
     for path in [
         "/ui/notes.txt",
         "/ui/index.html",

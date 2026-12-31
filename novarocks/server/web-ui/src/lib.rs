@@ -20,6 +20,7 @@
 
 mod access;
 mod assets;
+mod compression;
 mod config;
 mod login;
 mod oauth2;

@@ -21,6 +21,7 @@ use axum::{
     Router,
     body::{Body, Bytes, to_bytes},
     http::{HeaderMap, Method, Request, StatusCode, header},
+    response::Response,
 };
 use novarocks_access_control::UserGroups;
 use novarocks_access_control_testkit::TestPolicy;
@@ -34,12 +35,15 @@ use tower::ServiceExt;
 pub const INDEX: &[u8] = b"<html>entry</html>";
 pub const DISABLED: &[u8] = b"<html>disabled</html>";
 pub const SCRIPT: &[u8] = b"run()";
+/// Repeats itself, so compression pays off.
+pub const STYLE: &[u8] = &[b'x'; 4096];
 
 pub fn assets() -> Arc<AssetTable> {
     let dir = tempfile::tempdir().unwrap();
     for (path, body) in [
         ("index.html", INDEX),
         ("assets/app one.js", SCRIPT),
+        ("assets/app.css", STYLE),
         ("static/disabled.html", DISABLED),
     ] {
         let path = dir.path().join(path);
@@ -144,13 +148,13 @@ impl Ui {
         }
     }
 
-    pub async fn send(
+    pub async fn respond(
         &self,
         method: Method,
         path: &str,
         headers: &[(&str, &str)],
         body: &str,
-    ) -> Answer {
+    ) -> Response {
         let mut request = Request::builder()
             .method(method)
             .uri(path)
@@ -159,7 +163,17 @@ impl Ui {
             request = request.header(*name, *value);
         }
         let request = request.body(Body::from(body.to_owned())).unwrap();
-        let response = self.router.clone().oneshot(request).await.unwrap();
+        self.router.clone().oneshot(request).await.unwrap()
+    }
+
+    pub async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> Answer {
+        let response = self.respond(method, path, headers, body).await;
         let (parts, body) = response.into_parts();
         Answer {
             status: parts.status,

@@ -18,15 +18,19 @@
 //! Composition of the page, static files, login and protected business routes.
 
 use crate::{
-    AssetTable, PreparedWebUi, access::QueryAuthorization, config::LoginMode, login::login_routes,
+    AssetTable, PreparedWebUi,
+    access::QueryAuthorization,
+    compression::{GZIP, VARY_BY_ENCODING, accepts_gzip, compress_json},
+    config::LoginMode,
+    login::login_routes,
 };
 use axum::{
     Extension, Router,
     extract::{Path, State},
     http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
-    middleware::map_response,
+    middleware::{from_fn, map_response},
     response::{IntoResponse, Redirect, Response},
-    routing::get,
+    routing::{any, get},
 };
 use novarocks_access_control::UserGroups;
 use novarocks_http_access::{
@@ -74,6 +78,7 @@ pub fn ui_routes(
         .fallback(not_found)
         .layer(Extension(authorization))
         .layer(Extension(viewers))
+        .layer(from_fn(compress_json))
         .layer(map_response(no_store));
 
     let mut pages = Router::new();
@@ -92,7 +97,10 @@ pub fn ui_routes(
     pages
         .with_state(ui)
         .nest_service("/ui/auth", auth)
-        .nest_service("/ui/api", api)
+        // One router decides about HEAD, after it has seen the whole answer.
+        .nest("/ui/api", api)
+        // Nesting leaves the bare prefix to the listener.
+        .route("/ui/api/", any(not_found).layer(map_response(no_store)))
 }
 
 async fn not_found() -> StatusCode {
@@ -128,7 +136,7 @@ async fn entry(
     if ui.prepared.uses_oauth2() {
         return no_store(
             ui.oauth_page(&origin, &uri, &headers, || {
-                serve(&ui, AssetTable::ENTRY_PATH)
+                serve(&ui, &headers, AssetTable::ENTRY_PATH)
             })
             .await,
         )
@@ -138,7 +146,7 @@ async fn entry(
         if let Err(response) = ui.jwt_viewer(&headers).await {
             return no_store(response).await;
         }
-        return with_cache_control(serve(&ui, AssetTable::ENTRY_PATH), "no-cache");
+        return with_cache_control(serve(&ui, &headers, AssetTable::ENTRY_PATH), "no-cache");
     }
     let usable = matches!(ui.prepared.mode, LoginMode::Fixed(_))
         || ui.login_enabled(origin.secure)
@@ -146,27 +154,36 @@ async fn entry(
     if !usable {
         return see_other(&origin, DISABLED_PATH);
     }
-    with_cache_control(serve(&ui, AssetTable::ENTRY_PATH), "no-cache")
+    with_cache_control(serve(&ui, &headers, AssetTable::ENTRY_PATH), "no-cache")
 }
 
-async fn asset(State(ui): State<WebUi>, Path(path): Path<String>, uri: Uri) -> Response {
+async fn asset(
+    State(ui): State<WebUi>,
+    Path(path): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
     // The table holds decoded names. The matched prefix contains no escapes.
     let tree = if uri.path().starts_with("/ui/assets/") {
         "assets"
     } else {
         "static"
     };
-    serve(&ui, &format!("/ui/{tree}/{path}"))
+    serve(&ui, &headers, &format!("/ui/{tree}/{path}"))
 }
 
-fn serve(ui: &WebUi, public_path: &str) -> Response {
-    match ui.prepared.assets.get(public_path) {
-        Some(asset) => (
-            [(header::CONTENT_TYPE, asset.media_type.clone())],
-            asset.body.clone(),
-        )
-            .into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
+fn serve(ui: &WebUi, headers: &HeaderMap, public_path: &str) -> Response {
+    let Some(asset) = ui.prepared.assets.get(public_path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let gzip = asset.gzip.as_ref().filter(|_| accepts_gzip(headers));
+    let media = [
+        (header::CONTENT_TYPE, asset.media_type.clone()),
+        (header::VARY, VARY_BY_ENCODING),
+    ];
+    match gzip {
+        Some(body) => (media, [(header::CONTENT_ENCODING, GZIP)], body.clone()).into_response(),
+        None => (media, asset.body.clone()).into_response(),
     }
 }
 
