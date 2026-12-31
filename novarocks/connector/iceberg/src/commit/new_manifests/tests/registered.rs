@@ -59,6 +59,7 @@ pub(in crate::commit) struct Installed {
     pub(in crate::commit) external: Vec<PathBuf>,
     pub(in crate::commit) paid_files: Arc<AtomicUsize>,
     pub(in crate::commit) paid_paths: Arc<AtomicUsize>,
+    columns: std::sync::Weak<crate::commit::RegisteredPaths>,
     pub(in crate::commit) paid_stage: Arc<AtomicUsize>,
 }
 
@@ -112,6 +113,8 @@ fn install_observed(
     let data = fixture.directory.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
     let mut external = Vec::with_capacity(count);
+    let resolved =
+        crate::schema_mapping::sql_read_schema_from_iceberg(metadata.current_schema()).unwrap();
     for ordinal in 0..count {
         let path = data.join(format!("external-{ordinal:05}.parquet"));
         // This owner writes only the metadata. Pre-phase validates Parquet.
@@ -156,7 +159,12 @@ fn install_observed(
                         .reserve_owned_bytes(ids.len() * size_of::<i32>())
                         .unwrap(),
                     leaf_ids: ids,
-                    names: None,
+                    names: Some(
+                        crate::schema_mapping::registration::RegistrationNames::capture(
+                            &resolved, &author,
+                        )
+                        .unwrap(),
+                    ),
                 },
                 object,
                 path_receipt,
@@ -172,11 +180,12 @@ fn install_observed(
     assert_eq!(files.counts().data.files, count as u64);
     assert_eq!(files.counts().data.rows, 2 * count as u64);
     assert_eq!(files.counts().data.bytes, 20 * count as u64);
-    fixture
+    let paths = fixture
         .operation
         .install_registered_new_files(0, files)
         .unwrap();
     Installed {
+        columns: Arc::downgrade(&paths),
         external,
         paid_files,
         paid_paths,
@@ -254,6 +263,25 @@ async fn wide_registration_rolls_before_the_second_entry_and_refunds_each_prefix
         .unwrap();
     let first = &list.entries()[0];
     assert_eq!(list.entries().len(), 5);
+    // Manifest writing consumed every DataFile. The original operation still
+    // owns all five bindings for a rebase, independently of those files.
+    let paths = installed.columns.upgrade().unwrap();
+    let mapping = crate::schema_mapping::name_mapping_from_schema(committed.current_schema());
+    let rebound =
+        crate::schema_mapping::parse_name_mapping(r#"[{"names":["other"],"field-id":1}]"#).unwrap();
+    assert_eq!(paths.columns().count(), 5);
+    for binding in paths.columns() {
+        let names = binding.names.as_ref().unwrap();
+        names
+            .validate(&mapping, committed.current_schema())
+            .unwrap();
+        assert!(
+            names
+                .validate(&rebound, committed.current_schema())
+                .is_err()
+        );
+    }
+    drop(paths);
     assert_eq!(first.added_files_count, Some(1));
     let source = ManifestSource::pending(snapshot.snapshot_id(), first);
     let raw = source.load_sized(attempt.file_io()).await.unwrap();
