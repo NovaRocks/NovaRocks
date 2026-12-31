@@ -166,7 +166,7 @@ impl NodeExecutionCore {
         if output.is_some_and(|facts| !facts.responsibility_complete()) {
             return Err(CoreError::IllegalFact);
         }
-        record.set_final_statistics(outcome.final_statistics)?;
+        record.operators = outcome.final_statistics;
         if let Some(output) = output {
             record.output = output;
         }
@@ -193,6 +193,7 @@ impl NodeExecutionCore {
         effects: &mut Vec<Effect>,
     ) -> Result<(), CoreError> {
         let aborting = self.state == NodeExecutionState::Aborting;
+        let ended_at = self.wall_now();
         let record = self.record(task)?;
         if !record.outcome_received {
             return Ok(());
@@ -212,7 +213,7 @@ impl NodeExecutionCore {
                 effects,
             )?;
         }
-        record.seal(effects)?;
+        record.seal(ended_at, effects)?;
         if !record.retirement_permitted
             && !record.updates.busy()
             && !record.convergence.snapshot().actual_stopped()
@@ -230,11 +231,12 @@ impl NodeExecutionCore {
         counters: Option<TaskExecutionCounters>,
         effects: &mut Vec<Effect>,
     ) -> Result<(), CoreError> {
+        let ended_at = self.wall_now();
         let record = self.record(task)?;
         if !record.outcome_received {
             // A withdrawn or failed preparation has no prepared receiver.
             // Its execution job still has to return after disposing its input.
-            record.seal(effects)?;
+            record.seal(ended_at, effects)?;
             record
                 .convergence
                 .note_output_released()
@@ -253,21 +255,12 @@ impl NodeExecutionCore {
         let info = record
             .operators
             .take()
-            .map(|sample| {
-                FinalTaskInfo::try_new(key, sample.statistics, sample.truncated).map(Arc::new)
-            })
-            .transpose()
-            .map_err(|_| CoreError::IllegalFact)?;
-        let available = info.is_some();
+            .map(|sample| Arc::new(FinalTaskInfo::new(key, sample.statistics, sample.truncated)));
         record.final_info = Some(FrozenFinalTaskInfo { key, info });
         effects.push(Effect::PublishFinalCounters(
             TaskFinalCounters::actual_stopped(task, version, counters),
         ));
         record.progress_effect(true, effects);
-        if available {
-            self.detail_deadlines
-                .insert((self.now.saturating_add(self.config.info_max_age), task));
-        }
         self.compact(task, effects)
     }
 
@@ -364,7 +357,7 @@ impl TaskRecord {
         Ok(())
     }
 
-    fn seal(&mut self, effects: &mut Vec<Effect>) -> Result<(), CoreError> {
+    fn seal(&mut self, ended_at: UnixMillis, effects: &mut Vec<Effect>) -> Result<(), CoreError> {
         if !self.conclusion.sealed {
             let conclusion = self
                 .conclusion
@@ -375,7 +368,9 @@ impl TaskRecord {
             self.convergence
                 .note_conclusion_stable()
                 .map_err(|_| CoreError::IllegalFact)?;
-            self.publish(terminal_state(conclusion), effects)?;
+            let state = terminal_state(conclusion);
+            self.observed.ended_at = Some(ended_at);
+            self.publish(state, effects)?;
         }
         Ok(())
     }

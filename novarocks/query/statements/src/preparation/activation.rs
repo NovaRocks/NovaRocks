@@ -72,6 +72,7 @@ pub struct ActivationWork<E: ActivationEncoding> {
     pub price_header: novarocks_coordination::header::HeaderPricing,
     pub wait_caps: OperationWaitCaps,
     pub query_deadline: Option<Instant>,
+    pub timing: novarocks_execution_types::NodeExecutionTiming,
     pub statement_detail_nodes: Option<Arc<StatementDetailNodes>>,
     #[cfg(novarocks_dev_controls)]
     pub probe: Option<Arc<dyn ActivationProbe>>,
@@ -268,6 +269,7 @@ impl<E: ActivationEncoding> ActivationWork<E> {
             descriptors: &self.descriptors,
             identity: self.identity,
             deadline: self.query_deadline,
+            timing: self.timing,
         })
         .map_err(|error| projection_message(error.to_string()))?;
         let mut plans = manifest
@@ -280,9 +282,11 @@ impl<E: ActivationEncoding> ActivationWork<E> {
         let mut inputs =
             ManifestAttemptInputs::freeze(manifest, &mut plans, self.limits, self.creation)
                 .map_err(|error| projection_message(error.to_string()))?;
-        inputs.statement_detail = self.statement_detail_nodes.and_then(|plan_nodes| {
-            crate::preparation::statement_plan::statement_detail_plan(&inputs.graph, &plan_nodes)
-        });
+        if let Some(nodes) = self.statement_detail_nodes {
+            inputs.statement_detail =
+                crate::preparation::statement_plan::statement_detail_plan(&inputs.graph, &nodes);
+            inputs.statement_display = nodes.display.as_ref().map(|display| display.publish());
+        }
         let mut creation_header_preparation =
             CreationHeaderMaterialPreparation::new(self.price_header);
         creation_header_preparation

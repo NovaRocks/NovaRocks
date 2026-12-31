@@ -279,6 +279,7 @@ View definition, replacement, resolution, and removal
 - `system-scenario:auth-g3/mv-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g3/view-functions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:oauth/rest-user-sessions` · [definition](../system-test-runner/src/scenarios/oauth/rest_user_sessions.rs)
+- `system-scenario:oauth/table-storage-credentials` · [definition](../system-test-runner/src/scenarios/oauth/table_storage.rs)
 
 ### `collection.array`
 
@@ -352,6 +353,7 @@ Coordinator start, drain, shutdown, and in-flight control
 - `system-scenario:coordinator-lifecycle/forced-drain` · [definition](../system-test-runner/src/scenarios/coordinator_lifecycle.rs)
 - `system-scenario:coordinator-lifecycle/graceful-drain` · [definition](../system-test-runner/src/scenarios/coordinator_lifecycle.rs)
 - `system-scenario:coordinator-lifecycle/management-response-drain` · [definition](../system-test-runner/src/scenarios/coordinator_lifecycle/management_response_drain.rs)
+- `system-scenario:oauth/gateway-cutover` · [definition](../system-test-runner/src/scenarios/oauth/gateway_cutover.rs)
 - `system-scenario:trino-protocol/drain` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 
 **System secondary**
@@ -586,6 +588,7 @@ Iceberg namespace and table definition and property management
 
 - `system-scenario:auth-g2/actions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:oauth/table-storage-credentials` · [definition](../system-test-runner/src/scenarios/oauth/table_storage.rs)
 
 ### `iceberg.defaults`
 
@@ -746,6 +749,7 @@ Iceberg insert, update, merge, and write-side value adaptation
 - `system-scenario:auth-g4/policy-mutations` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:connector/distributed-writer-row-level` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 - `system-scenario:connector/distributed-writer-row-level-small-slots` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
+- `system-scenario:oauth/table-storage-credentials` · [definition](../system-test-runner/src/scenarios/oauth/table_storage.rs)
 
 ### `iceberg.interop`
 
@@ -933,6 +937,7 @@ Iceberg commit validation, conflict handling, and snapshot publication
 
 - `system-scenario:connector/iceberg-complex-defaults` · [definition](../system-test-runner/src/scenarios/iceberg_complex_defaults.rs)
 - `system-scenario:oauth/rest-user-sessions` · [definition](../system-test-runner/src/scenarios/oauth/rest_user_sessions.rs)
+- `system-scenario:oauth/table-storage-credentials` · [definition](../system-test-runner/src/scenarios/oauth/table_storage.rs)
 
 ### `iceberg.read`
 
@@ -974,6 +979,7 @@ Iceberg scan results, lineage, and data decoding
 - `system-scenario:auth-g4/policy-events` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:connector/iceberg-complex-defaults` · [definition](../system-test-runner/src/scenarios/iceberg_complex_defaults.rs)
 - `system-scenario:connector/iceberg-large-schema-statements` · [definition](../system-test-runner/src/scenarios/iceberg_large_schema.rs)
+- `system-scenario:oauth/table-storage-credentials` · [definition](../system-test-runner/src/scenarios/oauth/table_storage.rs)
 
 ### `iceberg.refs`
 
@@ -1009,7 +1015,9 @@ Iceberg REST catalog integration and request behavior
 - `system-scenario:connector/vended-credential-refresh` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/vended-credential-targeted-deadline` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/vended-credential-unreachable` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:oauth/explicit-catalog-credentials` · [definition](../system-test-runner/src/scenarios/oauth/explicit_catalog_credentials.rs)
 - `system-scenario:oauth/rest-user-sessions` · [definition](../system-test-runner/src/scenarios/oauth/rest_user_sessions.rs)
+- `system-scenario:oauth/table-storage-credentials` · [definition](../system-test-runner/src/scenarios/oauth/table_storage.rs)
 
 **System secondary**
 
@@ -1618,6 +1626,7 @@ Object-store access and object read, write, and delete behavior
 **System secondary**
 
 - `system-scenario:connector/iceberg-file-generation` · [definition](../system-test-runner/src/scenarios/iceberg_file_generation.rs)
+- `system-scenario:oauth/table-storage-credentials` · [definition](../system-test-runner/src/scenarios/oauth/table_storage.rs)
 
 ### `optimizer.aggregate`
 
@@ -1724,6 +1733,10 @@ Plan inspection and general optimizer decisions visible in the plan
 **SQL secondary**
 
 - `sql-case:optimizer/optimizer_rule_stats_dist`
+
+**System secondary**
+
+- `system-scenario:web-ui/execution-diagnostics` · [definition](../system-test-runner/src/scenarios/web_ui/execution_diagnostics.rs)
 
 ### `optimizer.predicate`
 
@@ -2648,6 +2661,7 @@ Native Task creation, progress, retry, and closure
 - `system-scenario:rpc-ingress/concurrent-frame-receive` · [definition](../system-test-runner/src/scenarios/rpc_ingress/receive.rs)
 - `system-scenario:rpc-ingress/unused-create-disposal-control` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
 - `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
+- `system-scenario:web-ui/execution-diagnostics` · [definition](../system-test-runner/src/scenarios/web_ui/execution_diagnostics.rs)
 - `system-scenario:work-termination/worker-shutdown-pending-cleanup` · [definition](../system-test-runner/src/scenarios/work_termination.rs)
 
 ### `task.preparation`
@@ -2674,11 +2688,13 @@ SQL client session, statement completion, and query control
 - `system-scenario:trino-protocol/shared-client-ctas-count` · [definition](../system-test-runner/src/scenarios/sql_client_ctas.rs)
 - `system-scenario:trino-protocol/shared-client-session-and-control` · [definition](../system-test-runner/src/scenarios/sql_client.rs)
 - `system-scenario:web-ui/authentication` · [definition](../system-test-runner/src/scenarios/web_ui/authentication.rs)
+- `system-scenario:web-ui/execution-diagnostics` · [definition](../system-test-runner/src/scenarios/web_ui/execution_diagnostics.rs)
 - `system-scenario:web-ui/query-management` · [definition](../system-test-runner/src/scenarios/web_ui/query_management.rs)
 
 **System secondary**
 
 - `system-scenario:auth-g2/query-visibility` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:oauth/explicit-catalog-credentials` · [definition](../system-test-runner/src/scenarios/oauth/explicit_catalog_credentials.rs)
 - `system-scenario:oauth/refresh` · [definition](../system-test-runner/src/scenarios/oauth/refresh.rs)
 - `system-scenario:oauth/session-authorization` · [definition](../system-test-runner/src/scenarios/oauth/session_authorization.rs)
 
@@ -2706,10 +2722,13 @@ Compatibility with Trino clients and independent Trino oracles
 - `system-scenario:auth-g4/policy-events` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g4/policy-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:oauth/access-tokens` · [definition](../system-test-runner/src/scenarios/oauth/access_tokens.rs)
+- `system-scenario:oauth/explicit-catalog-credentials` · [definition](../system-test-runner/src/scenarios/oauth/explicit_catalog_credentials.rs)
 - `system-scenario:oauth/external-authentication` · [definition](../system-test-runner/src/scenarios/oauth/external_authentication.rs)
+- `system-scenario:oauth/gateway-cutover` · [definition](../system-test-runner/src/scenarios/oauth/gateway_cutover.rs)
 - `system-scenario:oauth/refresh` · [definition](../system-test-runner/src/scenarios/oauth/refresh.rs)
 - `system-scenario:oauth/rest-user-sessions` · [definition](../system-test-runner/src/scenarios/oauth/rest_user_sessions.rs)
 - `system-scenario:oauth/session-authorization` · [definition](../system-test-runner/src/scenarios/oauth/session_authorization.rs)
+- `system-scenario:oauth/table-storage-credentials` · [definition](../system-test-runner/src/scenarios/oauth/table_storage.rs)
 - `system-scenario:oauth/web-ui-jwt` · [definition](../system-test-runner/src/scenarios/oauth/web_ui_jwt.rs)
 - `system-scenario:oauth/web-ui-oauth2` · [definition](../system-test-runner/src/scenarios/oauth/web_ui_oauth2.rs)
 
@@ -2750,7 +2769,9 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:execution-failure/pool-arbitration` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_arbitration.rs)
 - `system-scenario:execution-failure/pool-drain` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_drain.rs)
 - `system-scenario:execution-failure/process-memory` · [definition](../system-test-runner/src/scenarios/execution_failure/process_memory.rs)
+- `system-scenario:oauth/explicit-catalog-credentials` · [definition](../system-test-runner/src/scenarios/oauth/explicit_catalog_credentials.rs)
 - `system-scenario:oauth/external-authentication` · [definition](../system-test-runner/src/scenarios/oauth/external_authentication.rs)
+- `system-scenario:oauth/gateway-cutover` · [definition](../system-test-runner/src/scenarios/oauth/gateway_cutover.rs)
 - `system-scenario:oauth/session-authorization` · [definition](../system-test-runner/src/scenarios/oauth/session_authorization.rs)
 - `system-scenario:query-cancel/client-abandonment` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
 - `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
@@ -2762,6 +2783,7 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:trino-protocol/drain` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/query-observation-and-kill` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:web-ui/authentication` · [definition](../system-test-runner/src/scenarios/web_ui/authentication.rs)
+- `system-scenario:web-ui/execution-diagnostics` · [definition](../system-test-runner/src/scenarios/web_ui/execution_diagnostics.rs)
 - `system-scenario:web-ui/installation` · [definition](../system-test-runner/src/scenarios/web_ui/installation.rs)
 - `system-scenario:web-ui/query-management` · [definition](../system-test-runner/src/scenarios/web_ui/query_management.rs)
 

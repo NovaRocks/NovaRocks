@@ -71,6 +71,7 @@ fn observe_task(
             task,
             vec![StatementStagePlan {
                 stage: task.stage_id(),
+                fragment: 0,
                 tasks: Box::new([task]),
                 upstream: Box::new([]),
                 table_scan: true,
@@ -301,9 +302,10 @@ async fn original_success_waits_for_complete_receipt_and_terminal_readers_share_
 
 #[tokio::test(start_paused = true)]
 async fn local_memory_limit_uses_the_original_query_detail_stage_number() {
-    for (raised, expected) in [
-        (false, "Allocated: 1.50kB, Delta: 512B"),
-        (true, "Allocated: -264B, Delta: 896B"),
+    // `replaced` is the last fragment of an earlier output of the statement.
+    for (raised, expected, replaced, number) in [
+        (false, "Allocated: 1.50kB, Delta: 512B", None, 0),
+        (true, "Allocated: -264B, Delta: 896B", Some(2), 3),
     ] {
         let task = TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(29, 31), AttemptId::new(1).unwrap()).unwrap(),
@@ -321,7 +323,16 @@ async fn local_memory_limit_uses_the_original_query_detail_stage_number() {
         let window = capture_observation_window(&fixture);
         let (entry, _) = fixture.register();
         let pending = get(&fixture.registry, &entry, 0).await;
-        let writer = observe_task(&fixture, window.await.unwrap(), TaskState::Running, task);
+        let window = window.await.unwrap();
+        if replaced.is_some() {
+            fixture
+                .state
+                .control
+                .statement_execution_writer(fixture.captured().statement)
+                .unwrap()
+                .note_unobserved_attempt(replaced);
+        }
+        let writer = observe_task(&fixture, window, TaskState::Running, task);
         let terminal_token = next(&pending);
         drop(pending);
         fixture.release_execute();
@@ -334,7 +345,7 @@ async fn local_memory_limit_uses_the_original_query_detail_stage_number() {
         assert_eq!(
             wire["error"]["message"],
             format!(
-                "Query exceeded per-node memory limit of 1kB [{expected}, Top Consumers: {{Stage 0=1.25kB, RuntimeFilter=256B}}]"
+                "Query exceeded per-node memory limit of 1kB [{expected}, Top Consumers: {{Stage {number}=1.25kB, RuntimeFilter=256B}}]"
             )
         );
         let detail = crate::query_detail::response(
@@ -348,10 +359,14 @@ async fn local_memory_limit_uses_the_original_query_detail_stage_number() {
             .await
             .unwrap();
         let detail: serde_json::Value = serde_json::from_slice(&detail).unwrap();
-        assert_eq!(detail["stages"]["outputStageId"], format!("{}.0", entry.id));
+        let stage = format!("{}.{number}", entry.id);
+        assert_eq!(detail["stages"]["outputStageId"], stage);
+        assert_eq!(detail["stages"]["stages"][0]["stageId"], stage);
+        assert_eq!(wire["id"], entry.id.to_string());
         assert_eq!(
-            detail["stages"]["stages"][0]["stageId"],
-            wire["id"].as_str().unwrap().to_owned() + ".0"
+            wire["stats"]["rootStage"]["stageId"],
+            number.to_string(),
+            "the page and the error name one stage"
         );
         assert_eq!(detail["errorCode"]["code"], 131_079);
         assert_eq!(detail["failureInfo"]["message"], wire["error"]["message"]);

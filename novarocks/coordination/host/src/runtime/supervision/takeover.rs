@@ -18,6 +18,7 @@
 //! Drain the original queue and join sets without calling a failed core.
 
 use super::*;
+use crate::diagnostics::collector::CollectorInput;
 use crate::runtime::ports::*;
 use crate::send::report::SendFailures;
 use crate::{runtime::activation::ActivatedMaterial, runtime::writer::splits::SplitSupply};
@@ -51,6 +52,8 @@ pub async fn run<A: Bindings>(
     writer.slot.probe.stop_at(super::probe::Fault::Supervisor);
     reject_pending(writer);
     writer.counter = None;
+    // The reads handed over so far keep running within the same cleanup.
+    writer.collect(CollectorInput::Until(end));
     writer.collector = None;
     if let Some(active) = &mut writer.active {
         active.roster.tighten(end);

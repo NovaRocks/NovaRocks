@@ -802,6 +802,9 @@ impl IcebergCommitOperation {
                 .for_existing_obligation(deadline, stop.view())
                 .after_external_effect();
         }
+        if let Some(id) = self.inner.request.credential_set_id() {
+            request = request.with_credential_set_id(id);
+        }
         let binding = self.inner.binding.for_request(request);
         // No object is removed while an admitted writer still owns its permit. Waiting itself
         // consumes cleanup's independent budget; a held stream remains in the returned ledger.

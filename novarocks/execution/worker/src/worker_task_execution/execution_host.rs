@@ -975,6 +975,12 @@ impl WorkerTaskExecutionHost {
         let (root_channel, root_writer) = self
             .open_root_output(identity, program.graph().sink(), memory.binding())?
             .unzip();
+        if let (Some(channel), Some(measurements)) =
+            (&root_channel, kernel_control.execution_measurements())
+        {
+            let buffer = Arc::downgrade(channel);
+            measurements.bind_output_buffer(buffer);
+        }
         let PreparationInputs {
             statistics,
             dynamic_filters,
@@ -2765,6 +2771,7 @@ pub(crate) mod tests {
                     driver_time_slice:
                         novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                     exchange_send_buffer_bytes: 1,
+                    cpu_timers: Default::default(),
                     partitioning_buffer_bytes: novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
                     local_exchange_buffer_bytes: 1,
                     runtime_filter_scan_wait_time_ms_override: None,
@@ -4001,7 +4008,8 @@ pub(crate) mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].plan_node_id(), 10);
         assert_eq!(entries[0].operator().as_str(), "ValuesSource");
-        assert_eq!(entries[0].input_rows(), Some(0));
+        // What a source reads is its input.
+        assert_eq!(entries[0].input_rows(), Some(1));
         assert_eq!(entries[0].output_rows(), Some(1));
         assert!(!final_info.operator_stats_truncated());
         fixture.abort();
@@ -4425,6 +4433,7 @@ pub(crate) mod tests {
                         novarocks_execution_types::testkit::task_operation_id(),
                         self.node_execution,
                         AbortCause::QueryFailed,
+                        novarocks_execution_types::testkit::protocol_retention(),
                     ),
                     self.node.deadline(),
                 ))
@@ -4443,6 +4452,7 @@ pub(crate) mod tests {
                     ReleaseNodeExecution::new(
                         novarocks_execution_types::testkit::task_operation_id(),
                         self.node_execution,
+                        novarocks_execution_types::testkit::protocol_retention(),
                     ),
                     self.node.deadline(),
                 ))
@@ -4776,6 +4786,7 @@ pub(crate) mod tests {
                 ReleaseNodeExecution::new(
                     novarocks_execution_types::testkit::task_operation_id(),
                     node_execution,
+                    novarocks_execution_types::testkit::protocol_retention(),
                 ),
                 deadline,
             ))
@@ -6650,6 +6661,7 @@ pub(crate) mod tests {
                         novarocks_execution_types::testkit::task_operation_id(),
                         node_execution,
                         AbortCause::QueryFailed,
+                        novarocks_execution_types::testkit::protocol_retention(),
                     ),
                     node.deadline(),
                 ))

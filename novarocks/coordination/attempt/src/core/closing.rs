@@ -80,12 +80,13 @@ impl Core {
             CloseChoice::Abort
         };
         let id = self.execution.issue_operation_id();
+        let retention = self.caps.protocol_retention(self.budget);
         let request = match choice {
             CloseChoice::Release => {
-                OperationIntent::ReleaseNodeExecution(ReleaseNodeExecution::new(id, p))
+                OperationIntent::ReleaseNodeExecution(ReleaseNodeExecution::new(id, p, retention))
             }
             CloseChoice::Abort | CloseChoice::EarlyAbort => OperationIntent::AbortNodeExecution(
-                AbortNodeExecution::new(id, p, AbortCause::QueryFailed),
+                AbortNodeExecution::new(id, p, AbortCause::QueryFailed, retention),
             ),
         };
         let local_end = self.now.saturating_add(self.budget);

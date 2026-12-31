@@ -380,6 +380,7 @@ fn receiver_retirement_case(
                                 novarocks_execution_types::testkit::task_operation_id(),
                                 node_execution,
                                 AbortCause::QueryFailed,
+                                novarocks_execution_types::testkit::protocol_retention(),
                             ),
                             deadline,
                         )
@@ -390,6 +391,7 @@ fn receiver_retirement_case(
                             ReleaseNodeExecution::new(
                                 novarocks_execution_types::testkit::task_operation_id(),
                                 node_execution,
+                                novarocks_execution_types::testkit::protocol_retention(),
                             ),
                             deadline,
                         )
@@ -473,6 +475,7 @@ fn receiver_retirement_case(
                 novarocks_execution_types::testkit::task_operation_id(),
                 node_execution,
                 AbortCause::QueryFailed,
+                novarocks_execution_types::testkit::protocol_retention(),
             ),
             node.deadline(),
         ))

@@ -19,10 +19,9 @@
 //! session ID is not an authority key: absence and literal "default" differ.
 
 use super::*;
+use novarocks_connector_types::CatalogCredentials;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
-
-const JWT_TYPE: &str = "urn:ietf:params:oauth:token-type:jwt";
 
 #[derive(Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub(super) struct UserSession {
@@ -59,6 +58,32 @@ impl UserSession {
 
 #[derive(Default)]
 pub(super) struct UserSessions(Mutex<IdleSessions>);
+
+// Design: ADR-0472 (docs/adr/ADR-0472-keep-explicit-iceberg-authorization-with-the-caller.md)
+/// Attached only to the original statement's credentials. Separate catalogs
+/// may select the same input but have different issuers and parent grants.
+/// Values retain no reference to the attachment and own no background work.
+#[derive(Default)]
+pub(super) struct RequestSessions(Mutex<HashMap<uuid::Uuid, IdleSessions>>);
+
+impl RequestSessions {
+    pub(super) fn get(
+        &self,
+        generation: uuid::Uuid,
+        key: &UserSession,
+        timeout: Duration,
+    ) -> Arc<ChildSession> {
+        if timeout.is_zero() {
+            return Arc::new(ChildSession::new(key.id()));
+        }
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(generation)
+            .or_default()
+            .access(key, timeout, Instant::now())
+    }
+}
 
 #[derive(Default)]
 struct IdleSessions {
@@ -103,6 +128,7 @@ impl IdleSessions {
 #[derive(Clone)]
 pub(super) enum ChildGrant {
     Direct(Token),
+    Client(IcebergOAuth2Credential),
     Typed {
         subject: SecretValue,
         kind: &'static str,
@@ -112,6 +138,37 @@ pub(super) enum ChildGrant {
         catalog: String,
         version: String,
     },
+}
+
+impl ChildGrant {
+    pub(super) fn explicit(input: &CatalogCredentials) -> Result<Self, BindingStepError> {
+        // Only the selected key reaches the connector. A malformed value
+        // cannot expose another key or enable the generated subject.
+        if let Some(token) = input.get("token") {
+            return Token::new(
+                SecretValue::new(token),
+                ACCESS_TOKEN_TYPE.into(),
+                Instant::now(),
+                None,
+            )
+            .map(Self::Direct);
+        }
+        if let Some(value) = input.get("credential") {
+            return Ok(Self::Client(IcebergOAuth2Credential::parse(value)));
+        }
+        for kind in [
+            "urn:ietf:params:oauth:token-type:id_token",
+            ACCESS_TOKEN_TYPE,
+        ] {
+            if let Some(subject) = input.get(kind) {
+                return Ok(Self::Typed {
+                    subject: SecretValue::new(subject),
+                    kind,
+                });
+            }
+        }
+        Err(BindingFailure::TokenRejected.into())
+    }
 }
 
 pub(super) struct ChildSession {
@@ -133,18 +190,31 @@ impl ChildSession {
             .is_some_and(|token| token.is_expired(now))
     }
 
+    pub(super) fn needs_parent(&self, grant: &ChildGrant) -> bool {
+        match grant {
+            ChildGrant::Direct(_) => false,
+            ChildGrant::Client(_) => self.token.last_success().is_none(),
+            ChildGrant::Typed { .. } => self
+                .token
+                .last_success()
+                .is_none_or(|token| token.is_expired(Instant::now())),
+            ChildGrant::User { .. } => true,
+        }
+    }
+
     pub(super) async fn authorize(
         &self,
         owner: &RestAuthOwner,
         context: &RequestContext,
         grant: ChildGrant,
-        parent: Token,
+        parent: Option<Token>,
     ) -> Result<Token, AttemptFailure> {
         let (policy, config) = owner
             .effective
             .get()
             .ok_or_else(|| AttemptFailure::local(BindingFailure::InvalidServerConfig.into()))?;
-        let refresh = policy.refresh && policy.exchange;
+        let exchange = policy.exchange;
+        let refresh = policy.refresh && (exchange || matches!(grant, ChildGrant::Client(_)));
         let token = self
             .token
             .get_or_attempt_while(
@@ -152,7 +222,7 @@ impl ChildSession {
                 |id, previous| {
                     let config = config.clone();
                     let http = owner.http.clone();
-                    let context = context.clone();
+                    let context = context.clone().with_catalog_credentials(None);
                     let activity = owner.activity.clone();
                     let session_id = self.session_id.clone();
                     async move {
@@ -166,21 +236,45 @@ impl ChildSession {
                             if previous.is_some() && !refresh {
                                 return Err(token_expired());
                             }
-                            if let Some(previous) =
-                                previous.filter(|token| !token.is_expired(Instant::now()))
+                            let actor = || {
+                                parent
+                                    .as_ref()
+                                    .filter(|p| !p.is_expired(Instant::now()))
+                                    .ok_or_else(token_expired)
+                            };
+                            if let Some(subject) = &previous
+                                && exchange
+                                && !subject.is_expired(Instant::now())
                             {
-                                let mut headers = config.token_request_headers();
-                                let grant = Grant::Exchange {
-                                    subject: &previous,
+                                return Grant::Exchange {
+                                    subject,
                                     expired_credential: None,
-                                };
-                                let form = grant.prepare(&config, &mut headers)?;
-                                let started = Instant::now();
-                                let response =
-                                    request_token(&http, &config, headers, form, &context).await?;
-                                return Token::from_response(response, started);
+                                }
+                                .request(&config, &http, &context)
+                                .await;
                             }
                             let (subject, kind) = match grant {
+                                ChildGrant::Client(credential) => {
+                                    let request = match &previous {
+                                        // Only the original client may authenticate
+                                        // an exchange of its own expired token.
+                                        Some(subject) if exchange => Grant::Exchange {
+                                            subject,
+                                            expired_credential: Some(&credential),
+                                        },
+                                        // The parent authenticates initial acquisition.
+                                        // A non-exchange renewal uses only this client.
+                                        _ => Grant::ClientCredentials {
+                                            credential: &credential,
+                                            bootstrap_bearer: if previous.is_none() {
+                                                Some(actor()?)
+                                            } else {
+                                                None
+                                            },
+                                        },
+                                    };
+                                    return request.request(&config, &http, &context).await;
+                                }
                                 ChildGrant::Direct(token) => {
                                     if token.is_expired(Instant::now()) {
                                         return Err(token_expired());
@@ -201,9 +295,7 @@ impl ChildSession {
                                     (session.subject(&catalog, &version, issued), JWT_TYPE)
                                 }
                             };
-                            if parent.is_expired(Instant::now()) {
-                                return Err(token_expired());
-                            }
+                            let parent = actor()?;
                             let mut headers = config.token_request_headers();
                             headers.insert(AUTHORIZATION, parent.header.clone());
                             let mut form = vec![
@@ -351,7 +443,7 @@ mod tests {
                 version: "published".into(),
             };
             let result = session
-                .authorize(&owner, &RequestContext::for_read(), grant, parent)
+                .authorize(&owner, &RequestContext::for_read(), grant, Some(parent))
                 .await;
             if enabled {
                 assert_eq!(result.unwrap().header, "Bearer fresh-user");

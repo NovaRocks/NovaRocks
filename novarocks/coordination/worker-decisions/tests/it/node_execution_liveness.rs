@@ -123,8 +123,8 @@ fn a_conflicting_update_counts_as_access_and_release_at_the_deadline_wins() {
     m.due(30, 29, true);
     assert_eq!(m.core.abandonment_deadline(at(29)), Some(at(59)));
     m.now = at(59);
-    let release = m.command(Command::Release);
-    expect(&release, OperationOutcome::Accepted);
+    let released = m.command(release());
+    expect(&released, OperationOutcome::Accepted);
     m.due(59, 29, true);
     assert_eq!(m.core.close(), Some(NodeExecutionClose::Release));
 }
@@ -133,7 +133,7 @@ fn a_conflicting_update_counts_as_access_and_release_at_the_deadline_wins() {
 fn close_fences_external_admission_before_stopping_every_unresolved_task() {
     let mut m = Model::running();
     m.command(create(2));
-    let effects = m.command(Command::Release);
+    let effects = m.command(release());
     assert!(matches!(
         effects.first(),
         Some(Effect::CloseExternalAdmission {
@@ -177,6 +177,46 @@ fn close_fences_external_admission_before_stopping_every_unresolved_task() {
 }
 
 #[test]
+fn the_first_close_fixes_its_own_retention_and_replays_never_extend_it() {
+    let close = |release: bool, seconds| {
+        let retention = retention(seconds);
+        if release {
+            Command::Release { retention }
+        } else {
+            Command::Abort {
+                cause: AbortCause::QueryFailed,
+                retention,
+            }
+        }
+    };
+    for released in [false, true] {
+        let mut m = Model::active();
+        m.now = at(3);
+        let first = m.rpc(81, 500, close(released, 15));
+        expect(&first, OperationOutcome::Accepted);
+        let decision = m.core.close();
+        assert_eq!(m.core.retention_origin().unwrap().expires_at(), at(18));
+        // The first answer may be lost. The same request reads the decision.
+        m.now = at(10);
+        for kind in [released, !released] {
+            let replay = m.rpc(81, 500, close(kind, 90));
+            expect(&replay, OperationOutcome::NodeExecutionTerminalReceipt);
+            let Body::NodeExecution(ack) = reply(&replay).body.as_ref() else {
+                panic!("terminal receipt")
+            };
+            assert_eq!(
+                ack.receipt.termination_cause(),
+                (!released).then_some(AbortCause::QueryFailed)
+            );
+            assert_eq!(m.core.close(), decision);
+            assert_eq!(m.core.next_due(at(10)), Some(at(18)));
+        }
+        assert!(matches!(m.due(18, 10, true).as_slice(), [Effect::Expired]));
+        expect(&m.command(close(released, 90)), OperationOutcome::Gone);
+    }
+}
+
+#[test]
 fn expiry_fences_reads_before_slow_execution_and_host_cleanup_return() {
     let mut m = Model::active();
     m.command(create(1));
@@ -186,7 +226,7 @@ fn expiry_fences_reads_before_slow_execution_and_host_cleanup_return() {
         [Effect::Expired]
     ));
     assert_eq!(m.core.state(), NodeExecutionState::Gone);
-    for request in [create(2), cancel(), Command::Release] {
+    for request in [create(2), cancel(), release()] {
         expect(&m.command(request), OperationOutcome::Gone);
     }
     let join = m.send(exited(1));
@@ -205,7 +245,7 @@ fn real_host_release_can_precede_retention_expiry_or_shutdown_of_both_listeners(
         let effects = m.command(abort());
         assert!(matches!(effects.last(), Some(Effect::ReleaseHost)));
         assert!(m.send(Input::HostReleased).is_empty());
-        let terminal = m.command(Command::Release);
+        let terminal = m.command(release());
         assert!(
             matches!(reply(&terminal).body.as_ref(), Body::NodeExecution(ack)
             if ack.receipt.state() == NodeExecutionState::TerminalRetained && ack.receipt.termination_cause() == Some(AbortCause::QueryFailed))
@@ -243,7 +283,7 @@ fn drain_rejects_new_work_and_keeps_prior_takeover_and_first_close() {
     assert!(m.send(Input::Drain).is_empty());
     assert_eq!(m.state(1), TaskState::Aborting);
     let mut released = Model::active();
-    released.command(Command::Release);
+    released.command(release());
     released.send(Input::Drain);
     assert_eq!(released.core.close(), Some(NodeExecutionClose::Release));
 }

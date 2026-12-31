@@ -118,6 +118,7 @@ fn abort_intent(node_execution: NodeExecutionRef) -> OperationIntent {
         novarocks_execution_types::testkit::task_operation_id(),
         node_execution,
         AbortCause::QueryFailed,
+        novarocks_execution_types::testkit::protocol_retention(),
     ))
 }
 
@@ -173,6 +174,7 @@ fn creation_header(
             ),
         ),
         novarocks_connector_types::testkit::statement_operation_identity(),
+        novarocks_execution_types::testkit::node_execution_timing(),
     )
 }
 
@@ -240,6 +242,7 @@ fn both_managed_catalog_assignments_survive_header_encoding() {
                 Arc::new(WireCredential::decode(&[], FieldPath::root("credential")).unwrap()),
             ),
             novarocks_connector_types::testkit::statement_operation_identity(),
+            novarocks_execution_types::testkit::node_execution_timing(),
         );
         let intent = OperationIntent::CreationHeader(Arc::new(request));
         let batch =
@@ -1491,6 +1494,15 @@ impl WorkerService for TaskWirePeer {
         )))
     }
 
+    async fn get_task_info(
+        &self,
+        _: Request<proto::GetTaskInfoRequest>,
+    ) -> Result<Response<proto::GetTaskInfoResponse>, Status> {
+        Err(Status::unimplemented(
+            "this peer keeps no live Task details",
+        ))
+    }
+
     async fn get_final_task_info(
         &self,
         request: Request<proto::GetFinalTaskInfoRequest>,
@@ -1547,12 +1559,11 @@ impl WorkerService for TaskWirePeer {
                 "the original final-info read was already consumed",
             ));
         }
-        let info = novarocks_execution_types::FinalTaskInfo::try_new(
+        let info = novarocks_execution_types::FinalTaskInfo::new(
             key,
             original.operators.clone(),
             original.truncated,
-        )
-        .map_err(|error| Status::failed_precondition(error.to_string()))?;
+        );
         original.requested = true;
         Ok(Response::new(proto::GetFinalTaskInfoResponse {
             result: Some(proto::get_final_task_info_response::Result::Info(
@@ -2041,11 +2052,6 @@ impl Loopback {
         operators: Vec<novarocks_execution_types::OperatorStats>,
         truncated: bool,
     ) -> Result<(), Status> {
-        if operators.len() > novarocks_execution_types::status::FINAL_TASK_INFO_MAX_OPERATORS {
-            return Err(Status::resource_exhausted(
-                "original final-info payload exceeds its bound",
-            ));
-        }
         let mut state = self.peer.state.lock().expect("peer state");
         if let Some(original) = state.node_execution_only.as_mut() {
             return original.declare_final_info(task, operators, truncated);
@@ -4209,6 +4215,7 @@ async fn repeated_release_requires_the_original_terminal_receipt() {
         let intent = OperationIntent::ReleaseNodeExecution(ReleaseNodeExecution::new(
             novarocks_execution_types::testkit::task_operation_id(),
             node_execution,
+            novarocks_execution_types::testkit::protocol_retention(),
         ));
         let acks = submit_batch(&fixture, released_batch(backend, vec![intent])).await;
         if missing {

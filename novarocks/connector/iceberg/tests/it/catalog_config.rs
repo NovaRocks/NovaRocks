@@ -610,13 +610,13 @@ mod rest_sessions {
     }
 
     #[test]
-    fn user_sessions_do_not_enable_hive_authentication_or_file_delegation() {
+    fn user_sessions_allow_rest_file_delegation_and_leave_hive_authentication_unchanged() {
         assert_eq!(
             prepare_hms_deployment_configuration(None, None, Some("USER")).unwrap_err(),
             IcebergHmsDeploymentError::UnsupportedAuthentication
         );
         let mut input = inputs(None);
         input.vended_credentials_enabled = true;
-        assert_eq!(prepare(input).unwrap_err(), Error::UserSessionWithVending);
+        assert!(prepare(input).unwrap().access.vended_credentials_enabled());
     }
 }

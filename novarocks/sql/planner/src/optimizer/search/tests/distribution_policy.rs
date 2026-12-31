@@ -85,6 +85,139 @@ fn commute(memo: &mut Memo, root: GroupId) {
     memo.push_alternative(root, swapped);
 }
 
+/// Offer the opposite build side of one existing hash join.
+fn flip(memo: &mut Memo, root: GroupId, index: usize) {
+    let mut other = memo.groups[root].physical_exprs[index].clone();
+    other.id = memo.next_expr_id();
+    let Operator::PhysicalHashJoin(join) = &mut other.op else {
+        unreachable!()
+    };
+    join.build_side = match join.build_side {
+        HashJoinBuildSide::Left => HashJoinBuildSide::Right,
+        HashJoinBuildSide::Right => HashJoinBuildSide::Left,
+    };
+    memo.push_alternative(root, other);
+}
+
+/// Known rows of one input at nine bytes each, or an unknown base with a
+/// misleadingly small placeholder.
+fn set_rows(memo: &mut Memo, group: GroupId, rows: Option<f64>) {
+    set_group_logical_stats_for_test(memo, group, rows.unwrap_or(1.), 9., Confidence::Exact);
+    if rows.is_none() {
+        memo.groups[group]
+            .logical_props
+            .as_mut()
+            .unwrap()
+            .grounded_rows = GroundedRows::MissingBase;
+    }
+}
+
+const PRESERVING: [JoinKind; 6] = [
+    JoinKind::LeftSemi,
+    JoinKind::LeftAnti,
+    JoinKind::LeftOuter,
+    JoinKind::RightSemi,
+    JoinKind::RightAnti,
+    JoinKind::RightOuter,
+];
+
+/// The preserved and the other input, with the original direction first and
+/// the preserved build second.
+fn both_directions(kind: JoinKind) -> (Memo, GroupId, GroupId, GroupId) {
+    let (mut memo, root, left, right) = fixture(kind);
+    let Operator::PhysicalHashJoin(join) = &mut memo.groups[root].physical_exprs[0].op else {
+        unreachable!()
+    };
+    join.build_side = default_hash_join_build_side(kind).unwrap();
+    let (preserved, other) = match join.build_side {
+        HashJoinBuildSide::Right => (left, right),
+        HashJoinBuildSide::Left => (right, left),
+    };
+    flip(&mut memo, root, 0);
+    (memo, root, preserved, other)
+}
+
+#[test]
+fn the_smaller_input_is_built_and_only_the_unpreserved_one_is_copied() {
+    for kind in PRESERVING {
+        let (mut memo, root, preserved, other) = both_directions(kind);
+        // A small preserved input wins, and stays partitioned.
+        set_rows(&mut memo, preserved, Some(1_000.));
+        set_rows(&mut memo, other, Some(1_000_000.));
+        for policy in [Automatic, Partitioned] {
+            let w = winner(&memo, root, policy, 9_000, 3);
+            assert_eq!((w.expr_index, w.alt_kind), (1, ShuffleJoin), "{kind:?}");
+        }
+        let w = winner(&memo, root, Broadcast, 0, 3);
+        assert_eq!((w.expr_index, w.alt_kind), (0, BroadcastJoin), "{kind:?}");
+
+        // A small unpreserved input keeps the original direction.
+        set_rows(&mut memo, preserved, Some(1_000_000.));
+        set_rows(&mut memo, other, Some(1_000.));
+        for (policy, alt) in [
+            (Automatic, BroadcastJoin),
+            (Broadcast, BroadcastJoin),
+            (Partitioned, ShuffleJoin),
+        ] {
+            let w = winner(&memo, root, policy, 9_000, 3);
+            assert_eq!((w.expr_index, w.alt_kind), (0, alt), "{kind:?} {policy:?}");
+        }
+        // The size limit governs only the automatic choice.
+        let w = winner(&memo, root, Automatic, 8_999, 3);
+        assert_eq!((w.expr_index, w.alt_kind), (0, ShuffleJoin), "{kind:?}");
+        let w = winner(&memo, root, Broadcast, 8_999, 3);
+        assert_eq!((w.expr_index, w.alt_kind), (0, BroadcastJoin), "{kind:?}");
+    }
+}
+
+#[test]
+fn equal_costs_keep_the_original_direction() {
+    for kind in PRESERVING {
+        let (mut memo, root, preserved, other) = both_directions(kind);
+        for group in [preserved, other] {
+            set_rows(&mut memo, group, Some(1_000.));
+        }
+        let w = winner(&memo, root, Partitioned, 0, 3);
+        assert_eq!((w.expr_index, w.alt_kind), (0, ShuffleJoin), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_missing_base_never_discards_the_only_direction_the_policy_can_use() {
+    for kind in PRESERVING {
+        for (preserved_rows, other_rows, expected) in [
+            // Only the preserved size is known. It is built partitioned,
+            // unless a copy is requested, which only the other side allows.
+            (
+                Some(10.),
+                None,
+                [(1, ShuffleJoin), (0, BroadcastJoin), (1, ShuffleJoin)],
+            ),
+            (
+                None,
+                Some(10.),
+                [(0, BroadcastJoin), (0, BroadcastJoin), (0, ShuffleJoin)],
+            ),
+            (
+                None,
+                None,
+                [(0, ShuffleJoin), (0, BroadcastJoin), (0, ShuffleJoin)],
+            ),
+        ] {
+            let (mut memo, root, preserved, other) = both_directions(kind);
+            set_rows(&mut memo, preserved, preserved_rows);
+            set_rows(&mut memo, other, other_rows);
+            for (policy, expected) in [Automatic, Broadcast, Partitioned]
+                .into_iter()
+                .zip(expected)
+            {
+                let w = winner(&memo, root, policy, 90, 3);
+                assert_eq!((w.expr_index, w.alt_kind), expected, "{kind:?} {policy:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn automatic_limit_is_inclusive_and_independent_of_replication_and_query_memory() {
     let (mut memo, root, _, right) = fixture(JoinKind::Inner);
@@ -167,7 +300,7 @@ fn forced_distribution_respects_static_join_capabilities() {
                     );
                 }
             }
-            RightOuter | FullOuter => {
+            FullOuter => {
                 assert_eq!(forced.alt_kind, ShuffleJoin);
                 assert_eq!(part.alt_kind, ShuffleJoin);
             }
@@ -191,9 +324,9 @@ fn forced_distribution_respects_static_join_capabilities() {
 }
 
 #[test]
-fn commuted_outer_join_cannot_compete_against_forced_broadcast_even_with_private_keys() {
+fn forced_broadcast_copies_the_same_unpreserved_input_even_with_private_keys() {
     for private in [false, true] {
-        let (mut memo, root, _, right) = fixture(JoinKind::LeftOuter);
+        let (mut memo, root, left, right) = fixture(JoinKind::LeftOuter);
         commute(&mut memo, root);
         if private {
             for (idx, side) in [(0, 1), (1, 0)] {
@@ -243,6 +376,41 @@ fn commuted_outer_join_cannot_compete_against_forced_broadcast_even_with_private
                     key.left = projected;
                     key.facts.private_left = Some(id);
                 }
+            }
+        }
+        // A direction that builds the preserved input is cheaper to
+        // partition but cannot be copied.
+        for index in 0..2 {
+            flip(&mut memo, root, index);
+        }
+        let opts = CostOptions {
+            join_distribution_type: Broadcast,
+            join_max_broadcast_table_size_bytes: 0,
+            ..Default::default()
+        };
+        let ctx = SearchContext::new_with_options_for_test(empty_stats_input(), opts);
+        let mut work = CompileCheckpoints::try_new(ctx.control, CompilePhase::Validate).unwrap();
+        let choices =
+            distribution::candidates(&ctx, &memo, root, &PhysicalPropertySet::any(), &mut work)
+                .unwrap();
+        for (form, candidates) in memo.groups[root].physical_exprs.iter().zip(&choices) {
+            let Operator::PhysicalHashJoin(join) = &form.op else {
+                unreachable!()
+            };
+            let built = form.children[join.build_side.input_ordinal()];
+            let input = if private && built != left {
+                memo.groups[built].physical_exprs[0].children[0]
+            } else {
+                built
+            };
+            let kinds = candidates
+                .iter()
+                .map(|c| &c.requirement.kind)
+                .collect::<Vec<_>>();
+            if input == right {
+                assert_eq!(kinds, [&BroadcastJoin]);
+            } else {
+                assert!(kinds.is_empty());
             }
         }
         let forced = winner(&memo, root, Broadcast, 0, 16);

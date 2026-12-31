@@ -177,6 +177,7 @@ fn work(
         price_header: novarocks_coordinator_rpc::pricing::price_header,
         wait_caps: OperationWaitCaps::DEFAULT,
         query_deadline: None,
+        timing: novarocks_execution_types::testkit::node_execution_timing(),
         statement_detail_nodes: None,
         probe: probe.map(|probe| probe as Arc<dyn ActivationProbe>),
     };

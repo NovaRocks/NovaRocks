@@ -384,6 +384,7 @@ mod tests {
                 "oauth/web-ui-jwt",
                 "oauth/web-ui-oauth2",
                 "web-ui/authentication",
+                "web-ui/execution-diagnostics",
                 "web-ui/installation",
                 "web-ui/query-management",
             ]
@@ -420,6 +421,16 @@ mod tests {
                 [ReferenceInput::GatewayImages]
             );
         }
+        let cutover = scenario("oauth/gateway-cutover");
+        assert!(cutover.is_explicit_stage());
+        assert_eq!(
+            cutover.declaration().reference_inputs,
+            [
+                ReferenceInput::GatewayImages,
+                ReferenceInput::TrinoImage,
+                ReferenceInput::TrinoJdbcDriver
+            ]
+        );
         let nodes = scenario("auth-g5/nodes").declaration();
         assert!(nodes.reference_inputs.is_empty());
         assert!(

@@ -77,6 +77,7 @@ CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test
 | `web-ui/installation` | `NOVA_WEB_UI_JAR` 指向未修改的 `trino-web-ui-484.jar` | 逐个文件的字节、类型和缓存头，安装、换包、关闭与撤回，预检和启动一致 |
 | `web-ui/authentication` | OpenLDAP | 四种登录方式、映射名、会话到期与重启、目录故障和撤权 |
 | `web-ui/query-management` | Docker、Trino 484 镜像和 Trino JDBC | 列表、详情、引用、终止、停止回执延迟、节点接口和带前缀的代理 |
+| `web-ui/execution-diagnostics` | Docker | 不同宽度的流水线编号、计划与阶段的对应、运行中 Task 的读取和权限、策略隐藏、OPTIMIZE 的当前组 |
 
 Iceberg 大读载荷使用独立的 1FE+3BE 和私有 REST、Spark。变更读取、投递、队列或生产夹具时，以及每周的领域验证中，显式选择下列三组和 `scan/multi-split-dop`。先按下面的 `--check-run-inputs` 核对本轮程序和权限，执行时使用 `--cluster-size 3 --timeout-secs 900`。每次使用独占材料目录。
 
@@ -176,6 +177,8 @@ remove the generated runtime directory.
 `--only oauth/external-authentication` 复用上述输入，另需 Chromium、匹配的 chromedriver 和 certutil。设置三台 Worker 和 `--timeout-secs 900`，先执行 `--check-run-inputs`。该显式场景隔离浏览器目录与证书，核对 CLI 和 JDBC 默认打开与 PRINT、回调前缀、Cookie、轮询、取消和 SQL 表效果。不要收集浏览器历史、截图、原始请求或驱动输出。
 
 `--only oauth/refresh` 复用上述浏览器、参考服务和三台 Worker 输入。先用 `--check-run-inputs` 预检。独立 IdP 控制访问期限、令牌轮换、拒绝与端点中断。CLI 与 JDBC 探针分别核对轮询、业务重发、查询登记及写入结果。JDBC 在隔离目录中使用共享缓存，随参考镜像内的 Java 运行 `RefreshProbe.java`。此显式场景不进入默认批次。
+
+`--only oauth/gateway-cutover` 是显式场景。先使用 `--check-run-inputs` 核对上述浏览器、Trino 484、JDBC、Gateway 23 和 PostgreSQL 输入。每套集群用三台 Worker 和独立的私有 REST。Linux 上的作业客户端容器通过宿主网络访问本轮 HTTPS 令牌端点。登录与查询使用不同的路由依据，分别检查握手关联、首次重发、原链接、排空采样和进程退出。参见[切流步骤](../../docs/guides/zh/user-guide/administration/disposable-frontend.md#oauth2-登录期间切流)。场景只使用已供应的镜像，报告不保存动态路径或凭据。
 
 `--only oauth/session-authorization` 使用 JWT、文件组与策略、独立的 REST 目录和三台 Worker。预检需 Python、OpenSSL、Docker、已绑定的 Trino 484 镜像和 JDBC 驱动。设置 `--timeout-secs 900` 并先执行 `--check-run-inputs`。场景在两端分别核对同一连接上的切换、拒绝、RESET、连续 SET、角色头、行列策略、视图和查询归属。客户端凭据只保留在私有目录。协议、授权或驱动变化时复跑。
 

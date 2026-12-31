@@ -20,7 +20,7 @@ use crate::{
     delivery::{GetError, InterruptResultRequest, ResultRequest},
     query_detail,
     registry::TrinoQueryRegistry,
-    request::{ParsedStatementRequest, QueryTextLimit, StatementBody},
+    request::{ParsedStatementRequest, QueryTextLimit, StatementBody, parse_extra_credentials},
 };
 use axum::{
     Extension, Router,
@@ -148,6 +148,11 @@ async fn submit(
     use novarocks_query::identity::{AuthenticationMethod, StatementIdentity};
     let registry = state.registry;
     if denied.is_some() {
+        // Authentication succeeded. Header errors take precedence over the
+        // impersonation result, but no request or credential is registered.
+        if let Err(error) = parse_extra_credentials(&headers, base.secure) {
+            return (error.status, error.message).into_response();
+        }
         return body::response(registry.denied(&base.base), Arc::new(Notify::new()));
     }
     let Some(Extension(user)) = admitted else {

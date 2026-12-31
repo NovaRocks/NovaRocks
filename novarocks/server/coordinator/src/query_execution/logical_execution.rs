@@ -67,6 +67,7 @@ mod initial_reservation_tests {
             LogicalExecutionSupervisorConfig::new(
                 std::time::Duration::from_secs(5),
                 novarocks_execution_types::OperationWaitCaps::DEFAULT,
+                std::time::Duration::from_secs(3),
                 LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
             ),
         )

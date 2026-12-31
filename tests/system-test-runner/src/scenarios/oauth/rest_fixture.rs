@@ -28,14 +28,17 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use http::{HeaderMap, Method, StatusCode, Uri, header::AUTHORIZATION};
+use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use novarocks_cluster_harness::vended_rest_catalog::{
-    CatalogDecision, CatalogForward, CredentialDelivery, RestCatalogPolicy,
+    CatalogDecision, CatalogForward, CredentialDelivery, RestCatalogPolicy, TableStorage,
     VendedRestCatalogConfig, VendedRestCatalogFixture,
 };
 use novarocks_secret::SecretValue;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+mod storage;
 
 const ACCESS: &str = "urn:ietf:params:oauth:token-type:access_token";
 const ID: &str = "urn:ietf:params:oauth:token-type:id_token";
@@ -44,8 +47,9 @@ const EXCHANGE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 type Fingerprint = [u8; 32];
 
 #[derive(Clone)]
-pub(super) struct RestOptions {
+pub(in crate::scenarios) struct RestOptions {
     pub user: bool,
+    pub anonymous: bool,
     pub vended: bool,
     pub dual: bool,
     pub jwt_parent: bool,
@@ -59,6 +63,7 @@ impl Default for RestOptions {
     fn default() -> Self {
         Self {
             user: true,
+            anonymous: false,
             vended: false,
             dual: false,
             jwt_parent: false,
@@ -106,7 +111,7 @@ pub(super) struct Event {
     pub resource: Option<&'static str>,
 }
 
-pub(super) struct RestFixture {
+pub(in crate::scenarios) struct RestFixture {
     pub proxy: VendedRestCatalogFixture,
     authority: Arc<Authority>,
 }
@@ -121,6 +126,7 @@ struct Authority {
     options: RestOptions,
     accounts: Vec<Account>,
     state: Arc<Mutex<State>>,
+    storage: Option<Arc<TableStorage>>,
 }
 
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
@@ -145,6 +151,7 @@ struct State {
     // Only fingerprints of issued grants and pending synthetic challenges
     // are needed to recognize a subsequent request.
     issued: BTreeMap<Fingerprint, Identity>,
+    explicit: BTreeMap<Fingerprint, (&'static str, &'static str)>,
     bootstrapped: BTreeSet<usize>,
     challenges: BTreeMap<Fingerprint, (Fingerprint, Identity)>,
     selected: BTreeMap<(usize, Option<String>, Object), usize>,
@@ -155,6 +162,7 @@ struct State {
     omit_refresh: BTreeSet<String>,
     vended: BTreeSet<(usize, Option<String>, Object)>,
     events: Vec<Event>,
+    endpoints: storage::Endpoints,
 }
 
 impl RestFixture {
@@ -164,7 +172,34 @@ impl RestFixture {
         roles: usize,
         options: RestOptions,
     ) -> Result<Self> {
-        let authority = Arc::new(Authority::new(catalog, roles, options)?);
+        Self::launch(config, Authority::new(catalog, roles, options)?)
+    }
+
+    pub(in crate::scenarios) fn start_with_storage(
+        config: VendedRestCatalogConfig,
+        catalog: &str,
+        roles: usize,
+        options: RestOptions,
+        lake: &IsolatedIcebergRestFixture,
+    ) -> Result<Self> {
+        ensure!(options.vended, "table storage requires delegation");
+        let mut authority = Authority::new(catalog, roles, options)?;
+        authority.storage = Some(Arc::new(TableStorage::start(
+            lake,
+            config.scope_prefix.clone(),
+        )?));
+        Self::launch(config, authority)
+    }
+
+    pub(in crate::scenarios) fn storage(&self) -> &TableStorage {
+        self.authority
+            .storage
+            .as_deref()
+            .expect("table storage was not configured")
+    }
+
+    fn launch(config: VendedRestCatalogConfig, authority: Authority) -> Result<Self> {
+        let authority = Arc::new(authority);
         let proxy = VendedRestCatalogFixture::start_with_policy(config, authority.clone())?;
         proxy.observe_callers(
             authority
@@ -173,10 +208,28 @@ impl RestFixture {
                 .map(|account| account.token.clone())
                 .collect(),
         )?;
-        Ok(Self { proxy, authority })
+        let fixture = Self { proxy, authority };
+        fixture.state().endpoints.base = fixture.proxy.uri().to_owned();
+        Ok(fixture)
     }
 
-    pub(super) fn token(&self, role: usize) -> String {
+    pub(in crate::scenarios) fn shutdown(self) -> Result<()> {
+        drop(self.proxy);
+        let authority = Arc::try_unwrap(self.authority)
+            .map_err(|_| anyhow::anyhow!("catalog issuer remained active"))?;
+        if let Some(storage) = authority.storage {
+            let mut storage = Arc::try_unwrap(storage)
+                .map_err(|_| anyhow::anyhow!("storage issuer remained active"))?;
+            storage.shutdown()?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::scenarios) fn pin_refresh(&self, table: &str) {
+        self.state().endpoints.target = Some(table.to_owned());
+    }
+
+    pub(in crate::scenarios) fn token(&self, role: usize) -> String {
         self.authority.accounts[role]
             .token
             .expose_secret()
@@ -199,6 +252,25 @@ impl RestFixture {
 
     pub(super) fn events(&self) -> Vec<Event> {
         self.state().events.clone()
+    }
+
+    pub(super) fn register_explicit(&self, kind: &'static str, input: &str, label: &'static str) {
+        let mut state = self.state();
+        if kind == "token" {
+            state.issued.insert(
+                fingerprint(input),
+                Identity {
+                    role: 0,
+                    user: Some(label.into()),
+                    object: None,
+                    phase: "explicit",
+                    expires: None,
+                    generation: 0,
+                },
+            );
+        } else {
+            state.explicit.insert(fingerprint(input), (kind, label));
+        }
     }
 
     pub(super) fn deny_access(&self, user: &str, object: &str, deny: bool) {
@@ -364,6 +436,7 @@ impl Authority {
             options,
             accounts,
             state: Arc::new(Mutex::new(state)),
+            storage: None,
         })
     }
 
@@ -393,7 +466,48 @@ impl Authority {
         event.resource = source("resource");
         let caller = bearer(headers).map(fingerprint);
         let parent = caller.and_then(|id| state.issued.get(&id)).cloned();
-        match field("grant_type")? {
+        // Attribute a synthetic client or typed subject only after checking
+        // both the submitted material and the actual authenticating parent.
+        let grant = field("grant_type")?;
+        let candidate = match grant {
+            "client_credentials" => Some((
+                "credential",
+                fingerprint(&format!(
+                    "{}:{}",
+                    field("client_id")?,
+                    field("client_secret")?
+                )),
+            )),
+            EXCHANGE => Some((
+                field("subject_token_type")?,
+                fingerprint(field("subject_token")?),
+            )),
+            _ => None,
+        };
+        if let Some((kind, key)) = candidate
+            && let Some(&(expected, label)) = state.explicit.get(&key)
+        {
+            let mut actor = parent?;
+            if !self.options.user
+                || kind != expected
+                || actor.phase != "parent"
+                || actor.role != 0
+                || !actor.active()
+                || actor.object.is_some()
+                || actor.user.is_some()
+                || (grant == EXCHANGE
+                    && (Some(fingerprint(field("actor_token")?)) != caller
+                        || field("actor_token_type")? != ACCESS))
+            {
+                return None;
+            }
+            actor.user = Some(label.to_owned());
+            actor.phase = "explicit";
+            event.operation = "explicit_grant";
+            actor.describe(event);
+            return Some(actor);
+        }
+        match grant {
             "client_credentials" => {
                 event.operation = "client_credentials";
                 let pair = format!("{}:{}", field("client_id")?, field("client_secret")?);
@@ -741,13 +855,44 @@ impl RestCatalogPolicy for Authority {
             return self.token_response(&mut state, event, headers, body);
         }
 
-        let principal = bearer(headers).map(fingerprint).and_then(|key| {
-            state
-                .issued
-                .get(&key)
-                .cloned()
-                .map(|identity| (key, identity))
-        });
+        let principal = if self.options.anonymous {
+            if headers.contains_key(AUTHORIZATION) {
+                None
+            } else {
+                Some((
+                    fingerprint("anonymous"),
+                    Identity {
+                        role: 0,
+                        user: None,
+                        object: None,
+                        phase: "anonymous",
+                        expires: None,
+                        generation: 0,
+                    },
+                ))
+            }
+        } else {
+            bearer(headers).map(fingerprint).and_then(|key| {
+                state
+                    .issued
+                    .get(&key)
+                    .cloned()
+                    .map(|identity| (key, identity))
+            })
+        };
+        if let Some(storage) = &self.storage
+            && (uri.path().starts_with(storage::PATH) || uri.path() == storage::TARGET)
+        {
+            return storage::refresh(
+                storage,
+                &self.state,
+                &mut state,
+                method,
+                uri,
+                event,
+                principal,
+            );
+        }
         let authorized = principal.filter(|(_, identity)| {
             identity.describe(&mut event);
             event.delegation_ok && state.allows(identity, operation, object.as_ref(), &self.options)
@@ -762,7 +907,16 @@ impl RestCatalogPolicy for Authority {
                 }),
             );
         };
+        let storage = self.storage.clone();
+        if let Some(storage) = &storage
+            && let Some(object) = &object
+            && matches!(operation, "load_table" | "stage_table")
+            && let Some(status) = storage.refusal(&object.name, identity.role)
+        {
+            return storage::reject(&mut state, event, status);
+        }
         let credentials = match &object {
+            _ if storage.is_some() => CredentialDelivery::Policy,
             Some(o)
                 if operation == "load_table"
                     && self.options.vended
@@ -829,7 +983,30 @@ impl RestCatalogPolicy for Authority {
                                 object.clone(),
                             ));
                         }
-                        state.object_response(&identity, key, object, response, &options)?;
+                        state.object_response(
+                            &identity,
+                            key,
+                            object.clone(),
+                            response,
+                            &options,
+                        )?;
+                        if let Some(storage) = &storage
+                            && matches!(operation, "load_table" | "stage_table")
+                        {
+                            let result = storage::Response {
+                                storage,
+                                options: &options,
+                                identity: &identity,
+                                object,
+                                operation,
+                            }
+                            .install(&mut state, response);
+                            if result.is_err() {
+                                state.events[index].status =
+                                    StatusCode::SERVICE_UNAVAILABLE.as_u16();
+                            }
+                            result?;
+                        }
                     }
                     _ => {}
                 }

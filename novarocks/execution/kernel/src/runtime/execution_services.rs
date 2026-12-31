@@ -529,6 +529,7 @@ mod tests {
             max_drivers_per_task: i32::MAX,
             driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
             exchange_send_buffer_bytes: 1,
+            cpu_timers: Default::default(),
             partitioning_buffer_bytes:
                 crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
             local_exchange_buffer_bytes: 1,

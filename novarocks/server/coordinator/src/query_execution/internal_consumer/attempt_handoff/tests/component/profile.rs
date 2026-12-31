@@ -326,15 +326,12 @@ async fn fixed_profile_reaches_real_ready_while_original_final_info_is_held() {
         )));
     let observed = received.wait_diagnostics().await.unwrap();
     assert!(Arc::ptr_eq(&first, &observed));
-    assert!(!probe.completed.load(Ordering::SeqCst));
-    assert!(!probe.exited.load(Ordering::SeqCst));
-    assert!(!installed.exit.confirmed());
-    release.send(()).unwrap();
+    // The end of the cleanup also ends the read that nobody answered.
     drive_original_profile_source_with_trace(
         clock.as_ref(),
         false,
         async {
-            while !probe.completed.load(Ordering::SeqCst) || !probe.exited.load(Ordering::SeqCst) {
+            while !probe.exited.load(Ordering::SeqCst) {
                 tokio::task::yield_now().await;
             }
         },
@@ -345,8 +342,11 @@ async fn fixed_profile_reaches_real_ready_while_original_final_info_is_held() {
         }),
     )
     .await;
-    // The raw future returned/dropped; later result, report and Join are still
-    // independently retired by the installed Source, never by this probe.
+    assert!(!probe.completed.load(Ordering::SeqCst));
+    assert!(
+        release.send(()).is_err(),
+        "an abandoned read takes no answer"
+    );
     let after_read = received.current_diagnostics().unwrap().unwrap();
     assert!(Arc::ptr_eq(&first, &after_read));
     let mut exit = original
@@ -371,8 +371,8 @@ async fn fixed_profile_reaches_real_ready_while_original_final_info_is_held() {
     .unwrap();
     assert!(installed.exit.confirmed());
     // The Source's real result/Join/body/captures have now retired, not only
-    // the test future's inner Drop probe. Its late Gone reply cannot replace
-    // the immutable snapshot even after the publisher actually exits.
+    // the test future's inner Drop probe. The snapshot stays as it was even
+    // after the publisher actually exits.
     let after_actual_exit = observer.current(token).unwrap().unwrap();
     assert!(Arc::ptr_eq(&first, &after_actual_exit));
     assert_eq!(after_actual_exit.selected_at, token.convergence_deadline());

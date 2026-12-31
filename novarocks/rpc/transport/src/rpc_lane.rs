@@ -142,6 +142,7 @@ pub(crate) fn bypasses_local_streams(method: RpcMethod) -> bool {
         RpcMethod::SubscribeTaskStatus
             | RpcMethod::ApplyTaskControlOperations
             | RpcMethod::GetFinalTaskInfo
+            | RpcMethod::GetTaskInfo
             | RpcMethod::GetFinalNodeExecutionInfo
             | RpcMethod::FetchTaskDynamicFilters
     )

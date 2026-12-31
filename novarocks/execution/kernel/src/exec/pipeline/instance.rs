@@ -41,7 +41,8 @@ pub(super) enum BufferedInputAdmission<'a> {
 
 pub(crate) struct OperatorInstance {
     pub(super) memory: Option<Arc<crate::runtime::query_memory::OperatorMemoryContext>>,
-    pub(super) measurement: Option<Arc<crate::runtime::task_measurements::OperatorMeasurement>>,
+    pub(super) measurement:
+        Option<Arc<crate::runtime::task_measurements::OperatorInstanceMeasurement>>,
     ordinal: usize,
     inner: OperatorOwner,
     next: NextStep,

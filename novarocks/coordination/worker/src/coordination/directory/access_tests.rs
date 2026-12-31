@@ -44,6 +44,7 @@ fn control(fixture: &Fixture) -> WorkerTaskControl {
         workers: 1,
         requests: Default::default(),
         root_deliveries: Default::default(),
+        task_info: fixture.writer.services.task_info.clone(),
         inventory,
         wake: Arc::default(),
     }))
@@ -168,6 +169,39 @@ async fn a_held_read_records_its_arrival_and_foreign_identities_record_nothing()
 }
 
 #[tokio::test(start_paused = true)]
+async fn reading_the_public_details_renews_nothing_and_matches_only_the_exact_task() {
+    use novarocks_execution_types::TaskInfoUnavailable;
+    let mut fixture = Fixture::active(true).await;
+    fixture.running().await;
+    let control = control(&fixture);
+    let accessed = last_access(&fixture);
+    let foreign_process = TaskIdentity::new(
+        node().query_execution_id(),
+        StageId::new(1).unwrap(),
+        TaskId::new(1).unwrap(),
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
+    for _ in 0..2 {
+        fixture.clock.advance(Duration::from_secs(10));
+        let info = control.task_info(task(1)).unwrap();
+        assert_eq!(info.status.state(), TaskState::Running);
+        for unknown in [task(2), foreign_process] {
+            assert_eq!(
+                control.task_info(unknown),
+                Err(TaskInfoUnavailable::NotFound)
+            );
+        }
+        assert_eq!(last_access(&fixture), accessed);
+        assert_eq!(fixture.writer.inbox.sender.snapshot().messages, 0);
+    }
+    // The reads did not postpone the loss of the coordinator.
+    fixture.clock.advance(CLIENT_TIMEOUT);
+    fixture.writer.turn().unwrap();
+    assert!(fixture.writer.route.published.closed.get().is_some());
+    fixture.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn retired_task_uses_the_original_route_until_registration_removal() {
     let mut fixture = Fixture::active(true).await;
     fixture.running().await;
@@ -186,11 +220,7 @@ async fn retired_task_uses_the_original_route_until_registration_removal() {
     }
     let held = routes.task(task(1)).unwrap();
     let instance = fixture.writer.instance;
-    let release = fixture.enqueue(
-        novarocks_execution_types::testkit::task_operation_id(),
-        crate::coordination::message::RequestKind::Release,
-        200,
-    );
+    let release = fixture.release();
     fixture
         .until(|writer| {
             writer.release_published && writer.business.is_empty() && writer.cleanup.is_empty()
@@ -207,7 +237,9 @@ async fn retired_task_uses_the_original_route_until_registration_removal() {
     );
     assert!(fixture.writer.route.published.final_info.borrow().is_some());
     assert!(routes.authorize_root(&control, None, task(1)).is_ok());
-    fixture.clock.advance(Duration::from_secs(61));
+    fixture
+        .clock
+        .advance(novarocks_execution_types::testkit::protocol_retention().get());
     fixture
         .until(|writer| writer.removing && writer.business.is_empty() && writer.cleanup.is_empty())
         .await;

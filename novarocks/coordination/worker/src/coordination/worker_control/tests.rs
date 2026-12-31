@@ -35,6 +35,9 @@ use novarocks_worker_decisions::node_execution::{NodeExecutionConfig, RequestRes
 use std::{num::NonZeroUsize, time::Duration};
 
 fn start() -> (WorkerNodeRuntime, Arc<Host>) {
+    start_with(Duration::from_secs(60))
+}
+fn start_with(info_max_age: Duration) -> (WorkerNodeRuntime, Arc<Host>) {
     let host = Arc::new(Host::default());
     let data = tokio::runtime::Handle::current();
     let fixture = host.clone();
@@ -53,7 +56,7 @@ fn start() -> (WorkerNodeRuntime, Arc<Host>) {
         ),
         node_execution: NodeExecutionConfig {
             client_timeout: Duration::from_secs(30),
-            info_max_age: Duration::from_secs(60),
+            info_max_age,
             metric_publish_interval: Duration::from_millis(250),
         },
         preparation: TaskPreparationLimits::try_new(2).unwrap(),
@@ -71,6 +74,31 @@ async fn done(worker: WorkerNodeRuntime) {
         tokio::task::yield_now().await;
     }
     assert!(worker.try_shutdown().is_ok());
+}
+#[tokio::test]
+async fn a_public_age_of_zero_starts_and_the_control_loop_removes_expired_details() {
+    use super::super::{
+        message::Sender,
+        publication::TaskReadBinding,
+        statistics::{TaskStatisticsProducer, TestMeasurements},
+        writer::tests::task,
+    };
+    let (worker, _) = start_with(Duration::ZERO);
+    let details = worker.task_control().front.task_info.clone();
+    let (producer, _finalizer) = TaskStatisticsProducer::new(
+        task(1),
+        Arc::new(Sender::default()),
+        Arc::new(TestMeasurements::default()),
+    );
+    details.accept(task(1), Arc::new(TaskReadBinding::new(task(1))), producer);
+    assert!(details.try_bytes_estimate().unwrap() > 0);
+    details.settle(task(1), worker.now());
+    while details.try_bytes_estimate() != Some(0) {
+        tokio::task::yield_now().await;
+    }
+    worker.begin_drain().unwrap();
+    worker.confirm_ingress_closed().unwrap();
+    done(worker).await;
 }
 #[tokio::test]
 async fn concurrent_misses_share_the_first_header_and_a_stale_abort_reaches_that_instance() {
@@ -95,6 +123,7 @@ async fn concurrent_misses_share_the_first_header_and_a_stale_abort_reaches_that
             abort,
             node(),
             AbortCause::QueryFailed,
+            novarocks_execution_types::testkit::protocol_retention(),
         )),
         slot,
     ));
@@ -251,7 +280,12 @@ async fn a_replacement_answers_apply_with_a_receipt_and_subscription_with_its_pr
     let op = task_operation_id();
     let result = control
         .abort(
-            AbortNodeExecution::new(op, foreign, AbortCause::QueryFailed),
+            AbortNodeExecution::new(
+                op,
+                foreign,
+                AbortCause::QueryFailed,
+                novarocks_execution_types::testkit::protocol_retention(),
+            ),
             deadline(),
         )
         .await

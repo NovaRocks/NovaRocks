@@ -116,7 +116,7 @@ impl LogicalRuntimeInstall for Executions {
     fn install(
         &self,
         _: LogicalStart,
-        _: OperationWaitCaps,
+        _: LogicalExecutionSupervisorConfig,
         _: LogicalExecutors,
     ) -> Result<InstalledRun, LogicalInstallRefusal> {
         unreachable!("placement never succeeds here")
@@ -323,6 +323,7 @@ impl Service {
             LogicalExecutionSupervisorConfig::new(
                 WAIT,
                 OperationWaitCaps::DEFAULT,
+                std::time::Duration::from_secs(3),
                 LogicalExecutionRowsConfig::new(NonZeroUsize::new(2).unwrap()),
             ),
         );

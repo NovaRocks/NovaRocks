@@ -29,6 +29,7 @@ use super::{
     reply::ReplySlot,
     shared::{Released, Shared, SharedHostFactory},
     subscription::{ObservationProjection, OpenResult, Subscriptions, WorkerObservationError},
+    task_info::TaskInfoIndex,
 };
 use crate::{
     RootSeal, TaskSecondaryDiagnosticsSnapshot, TaskUpdates, WorkerControlReplyBody,
@@ -38,8 +39,8 @@ use novarocks_coordination_runtime::{JobExecutor, JobScope, OutstandingJobs};
 
 use novarocks_execution_types::{
     CredentialUpdate, NodeExecutionDomainUpdate, OperationKind, OperationOutcome, TaskDomainUpdate,
-    TaskFailurePhase, TaskIdentity, TaskOperationId, TaskStatus, operation::DomainFailureOutcome,
-    root_lifetime::RootRetentionClose,
+    TaskFailurePhase, TaskIdentity, TaskOperationId, TaskStatus, UnixMillis,
+    operation::DomainFailureOutcome, root_lifetime::RootRetentionClose,
 };
 use novarocks_worker_decisions::{
     control::HeaderFacts,
@@ -62,7 +63,7 @@ use std::{
         Arc, Mutex, OnceLock, RwLock,
         atomic::{AtomicBool, Ordering},
     },
-    time::Instant,
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::watch;
 
@@ -114,11 +115,20 @@ impl Board {
     }
 }
 
+/// The host's wall clock. Later event times add the monotonic interval.
+fn wall_now() -> UnixMillis {
+    let since_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    UnixMillis(u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX))
+}
+
 #[derive(Clone)]
 pub(crate) struct Services {
     pub clock: Arc<dyn WorkerMonotonicClock>,
     pub config: NodeExecutionConfig,
     pub projection: ObservationProjection,
+    pub task_info: Arc<TaskInfoIndex>,
     pub execution: ExecutionService,
     pub routes: Arc<dyn ControlRoutes>,
     pub report: ReportToWorker,
@@ -181,6 +191,8 @@ impl NodeTask {
             payload: PayloadId(1),
             semantics: header.semantic_identity().into(),
             elected_at: services.clock.now(),
+            elected_wall: wall_now(),
+            timing: header.timing(),
         };
         let core = NodeExecutionCore::new(instance.node, instance.id, claim, services.config)?;
         let inbox = Inbox::default();

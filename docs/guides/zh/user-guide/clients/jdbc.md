@@ -106,3 +106,9 @@ Trino 484 JDBC 默认使用 `OPEN`。没有桌面时可设置 `externalAuthentic
 连接检查成功后，实际 SQL 仍按当前请求判权。遇到授权拒绝，检查客户端结果并重新登录。浏览器回调的状态不能证明写入是否发生，重试写入前先核对原语句和表中结果。
 
 **Session cache** · The default is `NONE`. Use `MEMORY` within one JVM or `SYSTEM` for a persistent user cache. Connections can reuse a renewed token or race on a single-use refresh grant. Check the query and its effects before retrying a write, even after a browser error.
+
+## 向 Iceberg 目录提供额外凭据
+
+将 `extraCredentials` 放在连接属性中，例如 `credential:<客户端ID>:<密钥>`。多个条目用分号分隔。请勿把真实值拼进 JDBC URL。SET 和 RESET SESSION AUTHORIZATION 不会替换这些属性，换用其他外部账号时请打开新连接。
+
+SQL 登录与目录取权分别处理。目录拒绝时请核对目录凭据及其权限。默认目录不限制接收方，同一句涉及的多个目录可能使用同名键。接收范围不同请分开连接和查询。详见[选择顺序与角色限制](../connectors/iceberg/catalog.md#向-rest-目录提供额外凭据)。

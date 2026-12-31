@@ -22,8 +22,10 @@ use novarocks_execution::runtime::task_control::{
     AcceptedTaskConclusion, TaskConclusionPort, TaskConclusionProposal,
 };
 use novarocks_execution::runtime::{
-    observable::Observable, task::ExecutionFailure, task_control::TaskExecutionPort,
-    task_measurements::TaskExecutionMeasurements,
+    observable::Observable,
+    task::ExecutionFailure,
+    task_control::TaskExecutionPort,
+    task_measurements::{TaskCpuTimers, TaskExecutionMeasurements},
 };
 use novarocks_execution_types::{
     AcceptedConclusion, TaskConclusion, TaskFailurePhase, TaskIdentity, TerminationDetail,
@@ -41,8 +43,30 @@ use std::{
 
 type Receipt = Arc<AcceptedTaskConclusion<ExecutionFailure>>;
 
-#[derive(Default)]
 pub(super) struct Measurements(TaskExecutionMeasurements);
+impl Measurements {
+    pub(super) fn new(timers: TaskCpuTimers) -> Self {
+        Self(TaskExecutionMeasurements::new(timers))
+    }
+    pub(super) fn diagnostics(&self) -> novarocks_execution_types::TaskDiagnostics {
+        self.0.diagnostics()
+    }
+    /// The last reading, taken once no driver can move the times any more.
+    pub(super) fn final_diagnostics(&self) -> novarocks_execution_types::TaskDiagnostics {
+        self.0.settle_timeline();
+        self.0.diagnostics()
+    }
+}
+impl novarocks_worker::TaskInfoSource for Measurements {
+    fn details(
+        &self,
+    ) -> (
+        Vec<novarocks_execution_types::OperatorStats>,
+        Vec<novarocks_execution_types::DriverStats>,
+    ) {
+        self.0.details()
+    }
+}
 impl novarocks_worker::TaskMeasurements for Measurements {
     fn observes_memory(&self) -> bool {
         self.0.observes_memory()

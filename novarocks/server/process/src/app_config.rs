@@ -289,7 +289,11 @@ pub struct RuntimeConfig {
     pub shutdown_grace_period_ms: u64,
     pub remote_task_max_error_duration_ms: u64,
     pub task_client_timeout_ms: u64,
+    /// Zero is allowed: a finished Task then has no details to show.
     pub task_info_max_age_ms: u64,
+    pub task_info_update_interval_ms: u64,
+    pub task_cpu_timer_enabled: bool,
+    pub task_per_operator_cpu_timer_enabled: bool,
     pub exchange_receive_window_bytes: usize,
     pub exchange_send_buffer_bytes: usize,
     pub partitioning_buffer_bytes: usize,
@@ -534,6 +538,9 @@ fn default_task_client_timeout_ms() -> u64 {
 fn default_task_info_max_age_ms() -> u64 {
     300_000
 }
+fn default_task_info_update_interval_ms() -> u64 {
+    3_000
+}
 fn default_shutdown_grace_period_ms() -> u64 {
     120_000
 }
@@ -640,7 +647,10 @@ fn validate_task_execution_config(runtime: &RuntimeConfig) -> Result<()> {
             runtime.remote_task_max_error_duration_ms,
         ),
         ("task.client.timeout", runtime.task_client_timeout_ms),
-        ("task.info.max-age", runtime.task_info_max_age_ms),
+        (
+            "task.info-update-interval",
+            runtime.task_info_update_interval_ms,
+        ),
         (
             "runtime.task_operation_create_wait_cap_ms",
             runtime.task_operation_create_wait_cap_ms,
@@ -657,11 +667,9 @@ fn validate_task_execution_config(runtime: &RuntimeConfig) -> Result<()> {
     }
     novarocks_worker::TaskPreparationLimits::try_new(runtime.task_preparation_max_workers)
         .map_err(|error| anyhow::anyhow!("invalid preparation limits: {error}"))?;
-    if runtime.task_client_timeout_ms >= runtime.task_info_max_age_ms {
-        bail!("task.client.timeout must be shorter than task.info.max-age");
-    }
     let now = std::time::Instant::now();
-    for (field, millis) in nonzero_durations {
+    let info_max_age = ("task.info.max-age", runtime.task_info_max_age_ms);
+    for (field, millis) in nonzero_durations.into_iter().chain([info_max_age]) {
         if now.checked_add(Duration::from_millis(millis)).is_none() {
             bail!("{field} exceeds the local monotonic clock range");
         }
@@ -908,6 +916,9 @@ impl Default for RuntimeConfig {
             remote_task_max_error_duration_ms: default_remote_task_max_error_duration_ms(),
             task_client_timeout_ms: default_task_client_timeout_ms(),
             task_info_max_age_ms: default_task_info_max_age_ms(),
+            task_info_update_interval_ms: default_task_info_update_interval_ms(),
+            task_cpu_timer_enabled: true,
+            task_per_operator_cpu_timer_enabled: true,
             exchange_receive_window_bytes: default_exchange_receive_window_bytes(),
             exchange_send_buffer_bytes: default_exchange_send_buffer_bytes(),
             partitioning_buffer_bytes: default_partitioning_buffer_bytes(),

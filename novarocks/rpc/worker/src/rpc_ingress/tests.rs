@@ -194,6 +194,7 @@ async fn root_ingress_progresses_past_200_with_other_methods_active() {
         RpcMethod::SubscribeTaskStatus,
         RpcMethod::FetchTaskDynamicFilters,
         RpcMethod::GetFinalTaskInfo,
+        RpcMethod::GetTaskInfo,
         RpcMethod::GetFinalNodeExecutionInfo,
     ] {
         let response = data.clone().oneshot(request(method)).await.unwrap();
