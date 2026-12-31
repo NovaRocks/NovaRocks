@@ -142,9 +142,8 @@ cargo run -p novarocks-server -- all-in-one \
 连接时使用 READY 中的实际 coordinator 主端口，生成的固定端口也由 `NOVA_ENV_TRINO_PORT` 导出。
 
 当前 Server 的封闭 connector manifest 保留 Iceberg 与 Paimon。Paimon catalog 配置与
-投影保留，目录和读取操作返回 `Unsupported`，不进入 pure catalogue。恢复须等待
-paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，并重新满足 ADR-0138 的授权读取边界；
-见 [ADR-0204](../../../../adr/ADR-0204-upstream-iceberg-backports-and-provider-suspension.md) 与
+投影保留，目录和读取操作返回 `Unsupported`，不进入 pure catalogue。恢复前须满足
+ADR-0138 的授权读取要求并验证分布式读取，见 [ADR-0480](../../../../adr/ADR-0480-bound-paimon-reader-dependency-patches.md) 与
 [Paimon 当前限制](../connectors/paimon.md)。StarRocks 源码仅供参考，Server 未注册该连接器。
 
 ## 停止与排障

@@ -33,12 +33,11 @@ plans queries from Trino clients and workers execute them against shared storage
 The binary's sealed Connector manifest retains Iceberg and Paimon. Iceberg
 supports the existing read/write surface. Paimon catalog configuration and
 projection remain available, while catalog browsing and reads return
-`Unsupported`; Paimon is excluded from the pure program catalogue. Restoring
-reads requires paimon-rust and its dependencies to support Arrow 60 and zstd
-0.14, and the authorized-read boundary in
-[ADR-0138](docs/adr/ADR-0138-vendored-paimon-read-host-patch.md) to be satisfied
-again; see [ADR-0204](docs/adr/ADR-0204-upstream-iceberg-backports-and-provider-suspension.md). The
-StarRocks connector source remains available for reference. The Server
+`Unsupported`. Paimon is excluded from the pure program catalogue. Restoring
+reads requires verification of the authorized I/O boundary in
+[ADR-0138](docs/adr/ADR-0138-vendored-paimon-read-host-patch.md)
+and distributed reads with the Rust SDK. See [ADR-0480](docs/adr/ADR-0480-bound-paimon-reader-dependency-patches.md).
+The StarRocks connector source remains available for reference. The Server
 connector manifest exposes no StarRocks reads.
 
 NovaRocks is still experimental and is not production-ready. It is useful for

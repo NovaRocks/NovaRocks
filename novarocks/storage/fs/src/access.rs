@@ -1933,8 +1933,23 @@ struct ObjectStoreHttpClients {
 
 impl ObjectStoreHttpClients {
     fn try_new(observation: ConnectorWorkObservation) -> FileResult<Self> {
+        Self::with_builder(observation, reqwest::Client::builder)
+    }
+
+    fn with_builder(
+        observation: ConnectorWorkObservation,
+        builder: impl Fn() -> reqwest::ClientBuilder,
+    ) -> FileResult<Self> {
         let build = |builder: reqwest::ClientBuilder| {
+            // Design: ADR-0480 (docs/adr/ADR-0480-bound-paimon-reader-dependency-patches.md)
+            // Ranges and lengths refer to the stored representation even if
+            // another crate enables transparent decoding in reqwest.
             builder
+                .use_rustls_tls()
+                .no_gzip()
+                .no_deflate()
+                .no_brotli()
+                .no_zstd()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map(|client| Reqwest012Transport::new(client, observation.clone()))
@@ -1947,8 +1962,8 @@ impl ObjectStoreHttpClients {
                 })
         };
         Ok(Self {
-            local: build(reqwest::Client::builder().no_proxy())?,
-            remote: build(reqwest::Client::builder())?,
+            local: build(builder().no_proxy())?,
+            remote: build(builder())?,
         })
     }
 
@@ -3825,6 +3840,9 @@ fn ensure_non_empty_path(original: &str, scheme: &str, path: &str) -> FileResult
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod http_tests;
 
 #[cfg(test)]
 mod tests {

@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0480
+    scope: "Paimon source selection and release prerequisite only"
+    link: "ADR-0480-bound-paimon-reader-dependency-patches.md"
   - id: ADR-0445
     scope: "ORC source selection and release prerequisite only"
     link: "ADR-0445-align-orc-reader-dependencies.md"

@@ -62,8 +62,8 @@ Its production runtime is the NovaRocks FE/BE role model:
   - 可选关系下推分两轮处理。逻辑改写后处理单输入，成本搜索后沿获选连接树处理完整操作。编译器只保留位置引用，FE 冻结最终读取，见 ADR-0460。
   - MySQL 使用角色本地静态目录。FE 按原语句解释元数据，BE 按冻结的关系和首批动态条件以单个 Split 流式读取。MySQL 方言与实时估计见 `novarocks/connector/mysql/src/{read/push,metadata/estimates}.rs`，目录表函数和过程经入口授权后可执行原生 SQL。默认 INSERT 和 CTAS 由 BE 批量写共享暂存表，FE 按成功标识导入。默认 CTAS 提前公开正式表，失败补偿可能删除其他会话写入的数据。精确修改可由 FE 单次执行。开启按键修改后，BE 用原主键执行变更，写入效果通过 Task 状态独立上报。查询凭据随原语句按目录选取，仅通过有认证的 TLS 通道交给实际节点。见 ADR-0458、ADR-0459、ADR-0463、ADR-0464、ADR-0465、ADR-0468。
   - Paimon 读取已暂停：catalog 配置与投影保留，目录和读取操作明确返回 Unsupported，
-    不进入 pure catalogue。恢复须待 paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，
-    并重新满足 ADR-0138 的授权读取边界；见 ADR-0204。
+    不进入 pure catalogue。恢复前按 ADR-0138 核实授权访问并验证分布式读取。
+    paimon-rust 与 Mosaic 的临时来源和退出要求见 ADR-0480。
   - StarRocks is retired. Its source remains for reference. The server
     registers no StarRocks connector or read capability.
 
@@ -1045,8 +1045,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `novarocks/connector/paimon/**`
   Paimon Connector 已暂停；保留配置、合约与私有 wire codec，catalog materialize 成功，
-  目录与读取入口返回带恢复条件的 Unsupported，BE bind 明确拒绝。恢复须待 paimon-rust
-  及其依赖支持 Arrow 60 与 zstd 0.14，再按 ADR-0138 恢复授权读取；见 ADR-0204。
+  目录与读取入口返回带恢复条件的 Unsupported，BE bind 明确拒绝。恢复前验证 paimon-rust
+  的授权 I/O 和分布式读取，见 ADR-0138 与 ADR-0480。
 
 - `novarocks/storage/fs/**`
   Connector-neutral authorized object-store access. Its process-local

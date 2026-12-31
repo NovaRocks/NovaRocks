@@ -4,9 +4,9 @@ Paimon Connector 当前已暂停目录与读取能力。注册、catalog 配置�
 可正常 materialize；目录和读取入口返回带暂停原因与恢复条件的 `Unsupported`，
 不提供 pure program、不进入 pure catalogue，BE bind 也明确拒绝。
 
-恢复须等待 paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，并重新满足
-[ADR-0138](../../../../adr/ADR-0138-vendored-paimon-read-host-patch.md) 的授权读取边界；
-暂停规则和恢复条件见 [ADR-0204](../../../../adr/ADR-0204-upstream-iceberg-backports-and-provider-suspension.md)。
+NovaRocks 暂时采用 paimon-rust 0.6.0 候选源码和 Mosaic 0.3.0 的兼容补丁。
+恢复查询前仍需满足 [ADR-0138](../../../../adr/ADR-0138-vendored-paimon-read-host-patch.md)
+的授权读取边界并验证分布式读取。依赖范围与退出条件见 [ADR-0480](../../../../adr/ADR-0480-bound-paimon-reader-dependency-patches.md)。
 
 下面保留 catalog 配置示例，以及暂停前的读取范围与语义约定。历史读取范围包括
 Filesystem Catalog、Parquet 数据文件、append-only 表，以及
