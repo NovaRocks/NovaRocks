@@ -758,6 +758,8 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Parallelize sort across multiple nodes";
     Server, "optimizer.skip-redundant-sort", Both, Supported(Boolean), Trino("true"),
         "Skip query ordering that no result or row count can observe";
+    Server, "optimizer.optimize-top-n-ranking", Both, Supported(Boolean), Trino("true"),
+        "Use TopN for eligible ordered rankings";
     Server, "optimizer.join-reordering-strategy", Fe, Supported(Enum(&["NONE", "ELIMINATE_CROSS_JOINS", "AUTOMATIC"])), Trino("AUTOMATIC"),
         "Default strategy for reordering joins";
     Server, "optimizer.max-reordered-joins", Fe, Supported(Text), Trino("8"),

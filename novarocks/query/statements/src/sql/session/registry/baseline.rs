@@ -46,6 +46,8 @@ pub struct SessionPropertyBaseline {
     pub(super) distributed_sort_visibility: SessionPropertyDefaultVisibility,
     pub(super) skip_redundant_sort: bool,
     pub(super) skip_redundant_sort_visibility: SessionPropertyDefaultVisibility,
+    pub(super) optimize_top_n_ranking: bool,
+    pub(super) optimize_top_n_ranking_visibility: SessionPropertyDefaultVisibility,
     pub(super) rewrite_filtering_semi_join: bool,
     pub(super) rewrite_filtering_semi_join_visibility: SessionPropertyDefaultVisibility,
     pub(super) join_distribution_type: JoinDistributionType,
@@ -111,6 +113,8 @@ impl SessionPropertyBaseline {
             distributed_sort_visibility: SessionPropertyDefaultVisibility::Public,
             skip_redundant_sort: true,
             skip_redundant_sort_visibility: SessionPropertyDefaultVisibility::Public,
+            optimize_top_n_ranking: SessionOptimizerSettings::DEFAULT_OPTIMIZE_TOP_N_RANKING,
+            optimize_top_n_ranking_visibility: SessionPropertyDefaultVisibility::Public,
             rewrite_filtering_semi_join:
                 SessionOptimizerSettings::DEFAULT_REWRITE_FILTERING_SEMI_JOIN,
             rewrite_filtering_semi_join_visibility: SessionPropertyDefaultVisibility::Public,
@@ -200,6 +204,16 @@ impl SessionPropertyBaseline {
     ) -> Self {
         self.skip_redundant_sort = enabled;
         self.skip_redundant_sort_visibility = visibility;
+        self
+    }
+
+    pub fn with_optimize_top_n_ranking(
+        mut self,
+        enabled: bool,
+        visibility: SessionPropertyDefaultVisibility,
+    ) -> Self {
+        self.optimize_top_n_ranking = enabled;
+        self.optimize_top_n_ranking_visibility = visibility;
         self
     }
 
@@ -297,6 +311,7 @@ impl SessionPropertyBaseline {
         state.optimizer_settings.allow_pushdown_into_connectors = Some(true);
         state.optimizer_settings.distributed_sort = Some(self.distributed_sort);
         state.optimizer_settings.skip_redundant_sort = Some(self.skip_redundant_sort);
+        state.optimizer_settings.optimize_top_n_ranking = Some(self.optimize_top_n_ranking);
         state
             .optimizer_settings
             .rewrite_filtering_semi_join_to_inner_join = Some(self.rewrite_filtering_semi_join);

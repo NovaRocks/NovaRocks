@@ -631,6 +631,16 @@ fn skip_redundant_sort_is_visible_and_restores_its_deployment_default() {
 }
 
 #[test]
+fn optimize_top_n_ranking_is_visible_and_restores_its_deployment_default() {
+    planner_switch_is_visible_and_restores_its_deployment_default(
+        "optimize_top_n_ranking",
+        "optimizer.optimize-top-n-ranking",
+        SessionPropertyBaseline::with_optimize_top_n_ranking,
+        |state| state.optimizer_settings.optimize_top_n_ranking,
+    );
+}
+
+#[test]
 fn distributed_sort_is_visible_and_restores_its_deployment_default() {
     planner_switch_is_visible_and_restores_its_deployment_default(
         "distributed_sort",

@@ -153,6 +153,7 @@ fn deployment_config_query_defaults_reach_the_session_registry() {
                 "optimizer.max-reordered-joins=62\nquery.max-planning-time=90s\n",
                 "query-manager.required-workers=3\nquery-manager.required-workers-max-wait=0s\n",
                 "optimizer.skip-redundant-sort=FALSE\ndistributed-sort=false\n",
+                "optimizer.optimize-top-n-ranking=false\n",
             ),
             "PARTITIONED",
             "0B",
@@ -192,6 +193,10 @@ fn deployment_config_query_defaults_reach_the_session_registry() {
             ),
             (
                 "distributed_sort",
+                SessionPropertyValue::Boolean(sort_switch),
+            ),
+            (
+                "optimize_top_n_ranking",
                 SessionPropertyValue::Boolean(sort_switch),
             ),
         ] {
