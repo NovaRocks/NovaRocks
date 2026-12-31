@@ -354,44 +354,38 @@ fn render_completed_profile(
                 let observation = actuals
                     .get(fragment_id)
                     .and_then(|nodes| nodes.get(&wire_id))
-                    .map_or(
-                        SqlExplainObservation::Unavailable(absent),
-                        |metrics| {
-                            let inputs = node_inputs
-                                .get(&(*fragment_id, wire_id))
-                                .cloned()
-                                .unwrap_or_default();
-                            SqlExplainObservation::Available(
-                                SqlExplainOperatorMetrics::new(
-                                    metrics.reported_output_rows(),
-                                    metrics.total_time_ns,
-                                    metrics.peak_mem_bytes,
-                                )
-                                .with_lane_inputs(inputs.lanes)
-                                .with_scan_bytes(inputs.from_cache, inputs.external)
-                                .with_cpu_time(metrics.cpu_time_ns)
-                                .with_time_range(
-                                    metrics.total_time_min_ns,
-                                    metrics.total_time_max_ns,
-                                )
-                                .with_hash_join_times(
-                                    metrics.build_ht_ns,
-                                    metrics.search_ns,
-                                    metrics.out_build_ns,
-                                    metrics.out_probe_ns,
-                                )
-                                .with_dictionary_counts(
-                                    metrics.dict_input_rows,
-                                    metrics.dict_input_columns,
-                                    metrics.dict_kept_rows,
-                                    metrics.dict_kept_columns,
-                                    metrics.dict_hydrated_rows,
-                                    metrics.dict_hydrated_columns,
-                                    metrics.dict_unsupported_columns,
-                                ),
+                    .map_or(SqlExplainObservation::Unavailable(absent), |metrics| {
+                        let inputs = node_inputs
+                            .get(&(*fragment_id, wire_id))
+                            .cloned()
+                            .unwrap_or_default();
+                        SqlExplainObservation::Available(
+                            SqlExplainOperatorMetrics::new(
+                                metrics.reported_output_rows(),
+                                metrics.total_time_ns,
+                                metrics.peak_mem_bytes,
                             )
-                        },
-                    );
+                            .with_lane_inputs(inputs.lanes)
+                            .with_scan_bytes(inputs.from_cache, inputs.external)
+                            .with_cpu_time(metrics.cpu_time_ns)
+                            .with_time_range(metrics.total_time_min_ns, metrics.total_time_max_ns)
+                            .with_hash_join_times(
+                                metrics.build_ht_ns,
+                                metrics.search_ns,
+                                metrics.out_build_ns,
+                                metrics.out_probe_ns,
+                            )
+                            .with_dictionary_counts(
+                                metrics.dict_input_rows,
+                                metrics.dict_input_columns,
+                                metrics.dict_kept_rows,
+                                metrics.dict_kept_columns,
+                                metrics.dict_hydrated_rows,
+                                metrics.dict_hydrated_columns,
+                                metrics.dict_unsupported_columns,
+                            ),
+                        )
+                    });
                 Ok((key, observation))
             })
         })
