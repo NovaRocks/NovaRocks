@@ -426,7 +426,13 @@ pub(crate) fn apply_name_mapping(
     name_mapping: &NameMapping,
     observe: impl FnMut(&[&str], Option<i32>),
 ) -> Result<SchemaRef, String> {
-    apply_name_mapping_with(schema, name_mapping, observe, parquet_variant)
+    apply_name_mapping_with(
+        schema,
+        name_mapping,
+        observe,
+        parquet_variant,
+        parquet_name_matches,
+    )
 }
 
 /// A physical VARIANT's children belong to the encoding, not the mapping.
@@ -436,9 +442,11 @@ pub(crate) fn apply_name_mapping_with(
     name_mapping: &NameMapping,
     mut observe: impl FnMut(&[&str], Option<i32>),
     opaque_variant: fn(&Field) -> bool,
+    name_matches: fn(&str, &str) -> bool,
 ) -> Result<SchemaRef, String> {
     let mut resolver = NameMappingResolver {
         opaque_variant,
+        name_matches,
         observe: &mut observe,
         used_ids: HashSet::new(),
     };
@@ -580,6 +588,7 @@ fn scan_list_child(field: &Field, frozen: &IcebergSchemaFieldDef) -> Result<Fiel
 
 struct NameMappingResolver<'a, F> {
     opaque_variant: fn(&Field) -> bool,
+    name_matches: fn(&str, &str) -> bool,
     observe: &'a mut F,
     used_ids: HashSet<i32>,
 }
@@ -593,7 +602,7 @@ impl<F: FnMut(&[&str], Option<i32>)> NameMappingResolver<'_, F> {
         path: &mut Vec<&'a str>,
     ) -> Result<Field, String> {
         path.push(segment);
-        let mapped = mapped_field_for_name(mappings, segment)?;
+        let mapped = mapped_field_for_name(mappings, segment, self.name_matches)?;
         let field_id = mapped.and_then(MappedField::field_id);
         (self.observe)(path, field_id);
         let resolved = match (mapped, field_id) {
@@ -669,12 +678,27 @@ impl<F: FnMut(&[&str], Option<i32>)> NameMappingResolver<'_, F> {
     }
 }
 
+/// Trino folds both sides of each Parquet path component. Keep the original
+/// spelling for published aliases, error messages and retry observations.
+fn parquet_name_matches(alias: &str, physical: &str) -> bool {
+    if alias.is_ascii() && physical.is_ascii() {
+        alias.eq_ignore_ascii_case(physical)
+    } else {
+        alias.to_lowercase() == physical.to_lowercase()
+    }
+}
+
 fn mapped_field_for_name<'a>(
     mappings: impl Iterator<Item = &'a MappedField>,
     name: &str,
+    name_matches: fn(&str, &str) -> bool,
 ) -> Result<Option<&'a MappedField>, String> {
-    let mut matches =
-        mappings.filter(|mapped| mapped.names().iter().any(|candidate| candidate == name));
+    let mut matches = mappings.filter(|mapped| {
+        mapped
+            .names()
+            .iter()
+            .any(|candidate| name_matches(candidate, name))
+    });
     let mapped = matches.next();
     if matches.next().is_some() {
         return Err(format!(
@@ -754,12 +778,16 @@ fn mapped_path_segments<'a>(
     let Some(name) = segments.next() else {
         return Ok(None);
     };
-    let mut entry = mapped_field_for_name(mapping.fields().iter(), name)?;
+    let mut entry = mapped_field_for_name(mapping.fields().iter(), name, parquet_name_matches)?;
     for segment in segments {
         let Some(parent) = entry.filter(|parent| parent.field_id().is_some()) else {
             return Ok(None);
         };
-        entry = mapped_field_for_name(parent.fields().iter().map(Arc::as_ref), segment)?;
+        entry = mapped_field_for_name(
+            parent.fields().iter().map(Arc::as_ref),
+            segment,
+            parquet_name_matches,
+        )?;
     }
     Ok(entry.and_then(MappedField::field_id))
 }
@@ -808,8 +836,10 @@ impl<'a> ReadNameMapping<'a> {
             let mut aliases = Vec::new();
             for name in field.names().iter().map(String::as_str) {
                 let reachable = match parent_type {
-                    Some(Type::List(_)) => name == "element",
-                    Some(Type::Map(_)) => name == "key" || name == "value",
+                    Some(Type::List(_)) => parquet_name_matches(name, "element"),
+                    Some(Type::Map(_)) => {
+                        parquet_name_matches(name, "key") || parquet_name_matches(name, "value")
+                    }
                     Some(Type::Primitive(_) | Type::Variant(_)) => false,
                     Some(Type::Struct(_)) | None => true,
                 };

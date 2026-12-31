@@ -512,7 +512,7 @@ fn maps_list_roles_and_keeps_unused_and_idless_entries() {
         Field::new("ignored", DataType::Int64, true),
     ]));
     let mapping = super::parse_name_mapping(
-        r#"[{"field-id":1,"names":["legacy_items"],"fields":[{"field-id":2,"names":["element"],"fields":[{"field-id":3,"names":["value.with.dot"]}]}]},{"field-id":4,"names":[]},{"names":["ignored"]}]"#,
+        r#"[{"field-id":1,"names":["Legacy_Items"],"fields":[{"field-id":2,"names":["Element"],"fields":[{"field-id":3,"names":["Value.WITH.Dot"]}]}]},{"field-id":4,"names":[]},{"names":["ignored"]}]"#,
     ).unwrap();
     let mut observed = Vec::new();
     let mapped = super::apply_name_mapping(&input, &mapping, |path, id| {
@@ -571,7 +571,7 @@ fn maps_keep_dotted_aliases_and_reused_names_under_their_own_parent() {
                 "values",
                 struct_of(vec![
                     Field::new("city", DataType::Utf8, true),
-                    Field::new("old.city", DataType::Utf8, true),
+                    Field::new("OLD.City", DataType::Utf8, true),
                 ]),
                 true,
             ),
@@ -586,8 +586,8 @@ fn maps_keep_dotted_aliases_and_reused_names_under_their_own_parent() {
         r#"[
             {"field-id":1,"names":["city"]},
             {"field-id":2,"names":["attributes"],"fields":[
-                {"field-id":3,"names":["key"]},
-                {"field-id":4,"names":["value"],"fields":[
+                {"field-id":3,"names":["KEY"]},
+                {"field-id":4,"names":["VALUE"],"fields":[
                     {"field-id":5,"names":["old.city","town"]},
                     {"field-id":6,"names":["city"]}
                 ]}
@@ -675,4 +675,49 @@ fn extra_field_ids_must_not_overlap_future_allocations() {
     let error = check_registration_ids(&schema, 5).unwrap_err();
     assert!(error.contains("old.element has ID 9"), "{error}");
     check_registration_ids(&schema, 9).unwrap();
+}
+
+#[test]
+fn parquet_folds_aliases_per_entry_without_preferring_an_exact_spelling() {
+    let input = Arc::new(arrow::datatypes::Schema::new(vec![Field::new(
+        "A",
+        DataType::Int64,
+        true,
+    )]));
+    let aliases = super::parse_name_mapping(r#"[{"field-id":1,"names":["a","A"]}]"#).unwrap();
+    let mapped = super::apply_name_mapping_to_schema(&input, &aliases).unwrap();
+    assert_eq!(
+        super::field_id_for_arrow_field(mapped.field(0)).unwrap(),
+        Some(1)
+    );
+    for raw in [
+        r#"[{"field-id":1,"names":["a"]},{"field-id":2,"names":["A"]}]"#,
+        r#"[{"field-id":1,"names":["A"]},{"names":["a"]}]"#,
+    ] {
+        let mapping = super::parse_name_mapping(raw).unwrap();
+        let error = super::apply_name_mapping_to_schema(&input, &mapping).unwrap_err();
+        assert!(error.contains("duplicate aliases"));
+    }
+    let both = Arc::new(arrow::datatypes::Schema::new(vec![
+        Field::new("a", DataType::Int64, true),
+        Field::new("A", DataType::Int64, true),
+    ]));
+    let only_lower = super::parse_name_mapping(r#"[{"field-id":1,"names":["a"]}]"#).unwrap();
+    assert!(
+        super::apply_name_mapping_to_schema(&both, &only_lower)
+            .unwrap_err()
+            .contains("multiple physical fields")
+    );
+    let exact = super::apply_name_mapping_with(
+        &input,
+        &only_lower,
+        |_, _| {},
+        |_| false,
+        |alias, name| alias == name,
+    )
+    .unwrap();
+    assert_eq!(
+        super::field_id_for_arrow_field(exact.field(0)).unwrap(),
+        None
+    );
 }
