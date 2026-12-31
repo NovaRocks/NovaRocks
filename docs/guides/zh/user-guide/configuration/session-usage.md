@@ -128,7 +128,13 @@ RESET SESSION hide_inaccessible_columns;
 
 <!-- doc:config config.properties -->
 
-在 FE 的 `config.properties` 中设置 [`optimize_top_n_ranking`](#optimize_top_n_ranking) 的默认值，默认 `true`，修改后重启 FE。也接受 Trino 的旧拼写 `optimizer.optimize-top-n-row-number`。Worker 校验该项，规划由 FE 完成。
+在 FE 的 `config.properties` 中设置 [`optimize_top_n_ranking`](#optimize_top_n_ranking) 的默认值，默认 `true`，修改后重启 FE。Worker 校验该项，规划由 FE 完成。
+
+### `optimizer.optimize-top-n-row-number`
+
+<!-- doc:config config.properties -->
+
+Trino 的旧配置名，与 [`optimizer.optimize-top-n-ranking`](#optimizeroptimize-top-n-ranking) 设置同一个布尔值。新配置建议使用后者。SQL 会话统一使用 `optimize_top_n_ranking`。
 
 ### `distributed_sort`
 
