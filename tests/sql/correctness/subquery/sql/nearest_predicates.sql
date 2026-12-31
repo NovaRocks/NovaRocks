@@ -267,3 +267,12 @@ LEFT JOIN NEAREST (
     FROM (VALUES 1,2) q(k)
     MATCH ROW(q.k, EXISTS (SELECT 1)) <= ROW(t.k, TRUE)
 ) ON TRUE;
+
+-- query 44
+-- The quote key may feed both the filtering conjunction and MATCH.
+SELECT t.k, q.k FROM (VALUES 1) t(k)
+LEFT JOIN NEAREST (
+    FROM (VALUES (1,nan())) q(k,x)
+    WHERE (q.x IN (SELECT nan()) AND q.k = 1) OR FALSE
+    MATCH q.k <= t.k
+) ON TRUE;

@@ -229,7 +229,12 @@ fn split_filter(
         }
         let used = inputs([&term]);
         safe &= used.is_disjoint(&unsafe_results) && effects.typed(&term)?.can_share();
-        if safe && used.is_disjoint(left) && used.is_disjoint(matched) && !used.is_disjoint(&marks)
+        // A regular quote column may feed both WHERE and MATCH. Only
+        // consuming a shared subquery result would deprive MATCH of it.
+        if safe
+            && used.is_disjoint(left)
+            && !used.is_disjoint(&marks)
+            && !used.intersection(&marks).any(|id| matched.contains(id))
         {
             movable.push(term);
         } else {

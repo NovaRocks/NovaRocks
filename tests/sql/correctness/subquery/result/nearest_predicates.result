@@ -166,3 +166,8 @@ k	k
 -- types	integer	integer
 k	k
 0	NULL
+
+-- query 44
+-- types	integer	integer
+k	k
+1	NULL
