@@ -5767,6 +5767,7 @@ dependencies = [
  "novarocks-physical-plan",
  "novarocks-plan-codec",
  "novarocks-proto",
+ "novarocks-resource-api",
  "novarocks-result-types",
  "novarocks-rpc-codec",
  "novarocks-rpc-trust",

@@ -20,6 +20,7 @@
 """Own one ordinary Hive reference input on the shared MinIO and HMS services."""
 
 import argparse
+from dataclasses import dataclass
 import functools
 import io
 import json
@@ -42,7 +43,15 @@ ROWS = {
 }
 
 
-def endpoints():
+@dataclass(frozen=True)
+class ProtocolService:
+    version: str
+    container: str
+    name: str
+    port: int
+
+
+def endpoints(service=None):
     env = os.environ
     if env["NOVA_ENV_OBJECT_STORE_KIND"] != "minio" or env["NOVA_ENV_COMPOSE_PROJECT"] != "nr-fixture-shared":
         raise ValueError("The ordinary Hive fixture requires the shared MinIO deployment")
@@ -52,12 +61,12 @@ def endpoints():
         "network": env["NOVA_ENV_COMPOSE_NETWORK"],
         "s3": env["NOVAROCKS_SPARK_S3_ENDPOINT"],
         "s3_host": env["AWS_S3_ENDPOINT"],
-        "hms": env["NOVAROCKS_HIVE_CONTAINER_URI"],
-        "hms_host": env["NOVAROCKS_ICEBERG_HMS_URI"],
+        "hms": f"thrift://{service.name}:9083" if service else env["NOVAROCKS_HIVE_CONTAINER_URI"],
+        "hms_host": f"thrift://127.0.0.1:{service.port}" if service else env["NOVAROCKS_ICEBERG_HMS_URI"],
     }
 
 
-def definition(run):
+def definition(run, service=None):
     if uuid.UUID(hex=run).hex != run:
         raise ValueError("Invalid fixture run ID")
     catalogs = {}
@@ -74,7 +83,7 @@ def definition(run):
             files[name] = {"format": fmt, "location": location, "rows": rows}
         catalogs[alias] = {"catalog": "hive" if alias == "hive" else "nrh_" + run,
                            "location": root, "files": files}
-    return {"run_id": run, "schema": f"sales_{run}", "catalogs": catalogs, "endpoints": endpoints()}
+    return {"run_id": run, "schema": f"sales_{run}", "catalogs": catalogs, "endpoints": endpoints(service)}
 
 
 def inventory(run):
@@ -116,7 +125,7 @@ def compose(service):
             "-p", os.environ[key + "PROJECT"], "-f", os.environ[key + "FILE"], "exec", "-T", service]
 
 
-def run_service(service, payload, action, program, files):
+def run_service(service, command, payload, action, program, files):
     # Each invocation has its own working directory, even on shared services.
     bundle = io.BytesIO()
     with tarfile.open(fileobj=bundle, mode="w") as archive:
@@ -132,7 +141,7 @@ trap 'rm -rf -- "$work"' EXIT
 cd "$work"
 tar xf -
 """ + program
-    result = subprocess.run([*compose(service), "bash", "-c", script, "hive-input", action],
+    result = subprocess.run([*command, "bash", "-c", script, "hive-input", action],
                             input=bundle.getvalue(), stdout=subprocess.PIPE)
     result.check_returncode()
     facts = [line[len("HIVE_FACTS="):] for line in result.stdout.decode().splitlines()
@@ -144,55 +153,67 @@ tar xf -
 
 def files(data, action):
     defaults = Path(os.environ["NOVAROCKS_SPARK_DEFAULTS"]).read_bytes()
-    return run_service("spark", data, action,
+    return run_service("spark", compose("spark"), data, action,
                        '/opt/spark/bin/spark-submit --properties-file spark.conf files.py input.json "$1"',
                        {"files.py": (HERE / "files.py").read_bytes(), "spark.conf": defaults})
 
 
+def hms_command(service):
+    return ["docker", "exec", "-i", service.container] if service else compose("hms")
+
+
 @functools.cache
-def client_class():
-    # The pinned HMS image has a Java 8 runtime. Compile against exactly its own
-    # client libraries in the offline JDK 17 builder already used by REST-MV.
+def client_jar(service):
+    # Compile against the exact service distribution. Hive 3 does not accept
+    # the engine parameter on column statistics requests.
     versions = json.loads((HERE.parents[3] / "docker/fixture-inputs/versions.json").read_text())
     builder = versions["images"]["gradle-builder"]["variants"]["linux/amd64"]["alias"]
+    version = service.version if service else versions["images"]["hive-base"]["version"]
     collect = """
 set -eu
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
-cat >Catalogs.java
-tar -chf - Catalogs.java /opt/hive/lib/{hive-standalone-metastore-common,libthrift,jackson-annotations,jackson-core,jackson-databind}-*.jar /opt/hadoop/share/hadoop/common/hadoop-common-*.jar
+tar xf -
+test -f "/opt/hive/lib/hive-common-$1.jar"
+tar -chf - Catalogs.java Statistics.java /opt/hive/lib/hive-standalone-metastore*.jar \
+    /opt/hive/lib/{libthrift,jackson-annotations,jackson-core,jackson-databind}-*.jar \
+    /opt/hadoop/share/hadoop/common/hadoop-common-*.jar
 """
     compile_client = """
 set -eu
 cd "$(mktemp -d)"
 tar xf -
-javac --release 8 -proc:none -cp 'opt/hive/lib/*:opt/hadoop/share/hadoop/common/*' Catalogs.java
-cat Catalogs.class
+javac --release 8 -proc:none -cp 'opt/hive/lib/*:opt/hadoop/share/hadoop/common/*' Catalogs.java Statistics.java
+jar cf admin.jar Catalogs.class Statistics.class && cat admin.jar
 """
+    sources = io.BytesIO()
+    with tarfile.open(fileobj=sources, mode="w") as archive:
+        archive.add(HERE / "Catalogs.java", arcname="Catalogs.java")
+        archive.add(HERE / ("v" + version.split(".")[0]) / "Statistics.java", arcname="Statistics.java")
     with tempfile.TemporaryFile() as bundle:
-        subprocess.run([*compose("hms"), "bash", "-c", collect],
-                       input=(HERE / "Catalogs.java").read_bytes(), stdout=bundle, check=True)
+        subprocess.run([*hms_command(service), "bash", "-c", collect, "collect", version],
+                       input=sources.getvalue(), stdout=bundle, check=True)
         bundle.seek(0)
         bytecode = subprocess.check_output([
             "docker", "run", "--rm", "--pull", "never", "--platform", "linux/amd64", "--network", "none",
             "-i", "--entrypoint", "/bin/bash", builder, "-c", compile_client,
         ], stdin=bundle)
-    if not bytecode.startswith(bytes.fromhex("cafebabe")):
-        raise ValueError("HMS builder returned invalid class data")
+    if not bytecode.startswith(b"PK"):
+        raise ValueError("HMS builder returned invalid jar data")
     return bytecode
 
 
-def metastore(data, action):
-    return run_service("hms", data, action, """
+def metastore(data, action, service):
+    return run_service("hms", hms_command(service), data, action, """
 cp="/opt/hive/conf:/opt/hive/lib/*:$(/opt/hadoop/bin/hadoop classpath --glob)"
-java -cp ".:$cp" Catalogs input.json "$1"
-""", {"Catalogs.class": client_class()})
+java -cp "admin.jar:$cp" Catalogs input.json "$1"
+""", {"admin.jar": client_jar(service)})
 
 
-def prepare(folder):
+def prepare(folder, service=None):
     folder.mkdir(mode=0o700)
-    data = definition(uuid.uuid4().hex)
+    data = definition(uuid.uuid4().hex, service)
     if inventory(data["run_id"]):
         raise RuntimeError("Hive run prefix already exists")
     publish(folder / "owned.json", data)
@@ -202,7 +223,7 @@ def prepare(folder):
         raise ValueError("Expected two independent Iceberg tables")
     data["physical"] = physical
     publish(folder / "registering.json", {"run_id": data["run_id"]})
-    metadata = metastore(data, "create")
+    metadata = metastore(data, "create-protocol" if service else "create", service)
     publish(folder / "hms.json", metadata)
     if files(data, "read") != physical:
         raise ValueError("Files or current Iceberg pointer changed during preparation")
@@ -220,11 +241,11 @@ def prepare(folder):
     })
 
 
-def cleanup(folder):
+def cleanup(folder, service=None):
     if (folder / "cleaned.json").exists():
         return
     owned = json.loads((folder / "owned.json").read_text())
-    data = definition(owned["run_id"])
+    data = definition(owned["run_id"], service)
     if data != owned:
         raise ValueError("Run ownership or service endpoints changed")
     ready = folder / "ready.json"
@@ -237,14 +258,14 @@ def cleanup(folder):
     if (folder / "retired.json").exists() and not (folder / "dropping.json").exists():
         receipt = json.loads((folder / "retired.json").read_text())
         data["physical"] = json.loads((folder / "files.json").read_text())
-        actual = metastore(data, "verify")
+        actual = metastore(data, "verify", service)
         publish(attempt / "hms.json", actual)
         if objects != receipt["objects"] or actual != receipt["catalogs"]:
             raise ValueError("Hive input changed during use; inventory retained for investigation")
     if (folder / "registering.json").exists():
         if not (folder / "dropping.json").exists():
             publish(folder / "dropping.json", {"run_id": data["run_id"]})
-        metastore(data, "cleanup")
+        metastore(data, "cleanup", service)
     for uri in inventory(data["run_id"]):
         store.call("DELETE", uri)
     remaining = inventory(data["run_id"])

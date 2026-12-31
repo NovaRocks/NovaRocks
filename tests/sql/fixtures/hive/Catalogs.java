@@ -140,6 +140,25 @@ public final class Catalogs {
         }
     }
 
+    // The interoperability probe needs a known, previously present partition.
+    // Keep its empty directory within the run's own prefix.
+    private void removeProbe() throws Exception {
+        checkDatabase();
+        table("orders");
+        List<String> values = singletonList("2026-01-02");
+        Partition probe = new Partition();
+        probe.setCatName(catalog);
+        probe.setDbName(database);
+        probe.setTableName("orders");
+        probe.setValues(values);
+        probe.setSd(storage(root + "/orders/probe", false, false));
+        probe.setParameters(parameters("probe"));
+        client.add_partition(probe);
+        require(values.equals(client.getPartition(catalog, database, "orders", values).getValues()),
+                "Probe partition not registered");
+        require(client.dropPartition(catalog, database, "orders", values, true), "Probe partition not dropped");
+    }
+
     private List<String> dates() {
         List<String> dates = new ArrayList<>();
         files.fieldNames().forEachRemaining(name -> {
@@ -175,17 +194,11 @@ public final class Catalogs {
         data.setLongStats(expectedStats(date));
         ColumnStatisticsObj amount = new ColumnStatisticsObj("amount", "bigint", data);
         ColumnStatistics stats = new ColumnStatistics(desc, singletonList(amount));
-        stats.setEngine("hive");
-        require(date == null ? client.updateTableColumnStatistics(stats) : client.updatePartitionColumnStatistics(stats),
-                "Column statistics rejected for " + name);
+        require(Statistics.write(client, stats, date == null), "Column statistics rejected for " + name);
     }
 
     private ObjectNode readStats(String date, Map<String, String> params) throws Exception {
-        List<String> columns = singletonList("amount");
-        String part = "ds=" + date;
-        List<ColumnStatisticsObj> stats = date == null
-                ? client.getTableColumnStatistics(catalog, database, "flat_orders", columns, "hive")
-                : client.getPartitionColumnStatistics(catalog, database, "orders", singletonList(part), columns, "hive").get(part);
+        List<ColumnStatisticsObj> stats = Statistics.read(client, catalog, database, date);
         require(stats != null && stats.size() == 1 && stats.get(0).getColName().equals("amount"),
                 "Missing column statistics for " + catalog + "." + database + " " + date);
         LongColumnStatsData actual = stats.get(0).getStatsData().getLongStats();
@@ -200,15 +213,13 @@ public final class Catalogs {
                 .put("catalog", catalog).put("database", database)
                 .put("table", date == null ? "flat_orders" : "orders").put("engine", "hive");
         if (date != null) {
-            fact.put("partition", part);
+            fact.put("partition", "ds=" + date);
         }
         return fact;
     }
 
     private Table table(String name) throws Exception {
-        GetTableRequest request = new GetTableRequest(database, name);
-        request.setCatName(catalog);
-        Table table = client.getTable(request);
+        Table table = client.getTable(catalog, database, name);
         require(catalog.equals(table.getCatName()) && database.equals(table.getDbName())
                 && name.equals(table.getTableName()) && run.equals(table.getParameters().get(OWNER))
                 && "EXTERNAL_TABLE".equals(table.getTableType()), "Unexpected table identity for " + name);
@@ -323,7 +334,8 @@ public final class Catalogs {
         Configuration conf = new Configuration();
         conf.set("hive.metastore.uris", input.get("endpoints").get("hms").asText());
         ObjectNode result = JSON.createObjectNode();
-        try (IMetaStoreClient client = new HiveMetaStoreClient(conf, null, false)) {
+        IMetaStoreClient client = new HiveMetaStoreClient(conf, null, false);
+        try {
             for (String alias : Arrays.asList("hive", "hive_named")) {
                 Catalogs side = new Catalogs(client, input, alias);
                 if (args[1].equals("cleanup")) {
@@ -331,11 +343,17 @@ public final class Catalogs {
                     continue;
                 }
                 JsonNode refund = input.get("physical").get(alias).get("refunds");
-                if (args[1].equals("create")) {
+                if (args[1].equals("create") || args[1].equals("create-protocol")) {
                     side.create(refund);
+                    if (args[1].equals("create-protocol")) {
+                        side.removeProbe();
+                    }
                 }
                 result.set(alias, side.verify(refund));
             }
+        }
+        finally {
+            client.close();
         }
         System.out.println("HIVE_FACTS=" + result);
     }

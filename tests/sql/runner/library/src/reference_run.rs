@@ -310,7 +310,7 @@ impl ReferenceRun {
         })?;
         for alias in crate::hive_input::CATALOGS {
             for (table, root) in input.table_locations(alias) {
-                let sql = format!("SHOW CREATE TABLE {alias}.{}.{table}", input.schema);
+                let sql = format!("SHOW CREATE TABLE {alias}.{}.{table}", input.receipt.schema);
                 let result = client.execute(
                     &mut ClientSession::new("UTC"),
                     &sql,

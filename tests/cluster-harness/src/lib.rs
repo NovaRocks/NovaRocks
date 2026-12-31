@@ -36,6 +36,7 @@ pub use effective_launch_config::EffectiveLaunchConfigEvidence;
 pub mod aws_emulator;
 pub mod aws_protocol;
 pub mod delayed_s3;
+pub mod hive_input;
 pub mod isolated_iceberg_rest;
 pub mod listing_rest;
 pub mod loopback_s3;
