@@ -70,6 +70,8 @@ fn file(types: Vec<OrcType>) -> Result<SchemaRef, ConnectorError> {
 
 fn split() -> IcebergSplitFacts<'static> {
     IcebergSplitFacts {
+        partition_path: None,
+        modified_micros: None,
         path: "orders.orc",
         file_first_row_id: None,
         data_sequence_number: None,
@@ -509,6 +511,8 @@ fn stored_lineage_retains_the_original_reserved_id_without_using_its_name() {
     )])
     .unwrap();
     let facts = IcebergSplitFacts {
+        partition_path: None,
+        modified_micros: None,
         file_first_row_id: Some(1000),
         data_sequence_number: Some(5),
         ..split()
@@ -529,6 +533,8 @@ fn stored_lineage_retains_the_original_reserved_id_without_using_its_name() {
             &batch,
             None,
             &IcebergSplitFacts {
+                partition_path: None,
+                modified_micros: None,
                 data_sequence_number: Some(5),
                 ..split()
             },

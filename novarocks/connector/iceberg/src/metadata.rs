@@ -1317,7 +1317,7 @@ impl ConnectorMetadata for IcebergMetadata {
         &self,
         schemas: Vec<ConnectorNamespaceIdentity>,
         cpu: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
-        columns: bool,
+        listing: novarocks_connector_api::connector::RelationListing,
         context: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> futures::future::BoxFuture<
         '_,
@@ -1329,6 +1329,17 @@ impl ConnectorMetadata for IcebergMetadata {
             for schema in &schemas {
                 self.ensure_owner(&schema.catalog_name)?;
             }
+            use novarocks_connector_api::connector::RelationListing;
+            if listing == RelationListing::NativeTables
+                && self.runtime.control_state().configuration().kind
+                    == crate::catalog_config::IcebergCatalogKind::Hive
+            {
+                return Err(ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Unsupported,
+                    "Hive Metastore cannot distinguish Iceberg tables in a name listing",
+                ));
+            }
+            let columns = listing == RelationListing::Columns;
             let names = schemas.into_iter().map(|s| s.namespace).collect();
             let Some(entries) = self
                 .runtime
@@ -2148,7 +2159,10 @@ pub(crate) fn build_table_metadata_with_domains(
     } = input;
     let metadata = loaded.table.metadata();
     crate::schema_capability::check_metadata_defaults(metadata)?;
-    if metadata_table_type == Some(MetadataTableType::Manifests) {
+    if matches!(
+        metadata_table_type,
+        Some(MetadataTableType::Manifests | MetadataTableType::AllManifests)
+    ) {
         crate::typed_read::system_table::require_supported_manifests_format(
             metadata.format_version(),
         )?;
@@ -2190,7 +2204,7 @@ pub(crate) fn build_table_metadata_with_domains(
         &iceberg_schema_def(definition_schema.as_ref()),
     )
     .map_err(corrupt)?;
-    let metadata_columns = metadata_column_names(metadata);
+    let metadata_columns = read_metadata_column_names(metadata, &definition_schema);
     let table_info = IcebergTableInfo {
         catalog: descriptor.catalog_name.as_str().to_string(),
         namespace: request.table.namespace.to_string(),
@@ -2374,6 +2388,18 @@ pub(crate) fn build_table_metadata_with_domains(
         original_schema.as_ref(),
         creation,
         |ordinal, source, binding, creation| {
+            if (metadata_columns.is_some()
+                || ordinal
+                    .checked_sub(definition_schema.as_struct().fields().len())
+                    .and_then(|index| payload.metadata_columns.get(index))
+                    .is_some_and(|name| {
+                        name == crate::typed_read::IcebergMetadataColumn::FileModifiedTime
+                            .column_name()
+                    }))
+                && crate::temporal::matches_metadata_instant(source, binding)
+            {
+                return Ok(true);
+            }
             let declaration = if let Some(columns) = &metadata_columns {
                 columns
                     .get(ordinal)
@@ -2995,10 +3021,20 @@ pub(crate) fn metadata_arrow_fields(names: &[String]) -> Result<Vec<Arc<Field>>,
             let metadata = ALWAYS_BOUND_METADATA_COLUMNS
                 .into_iter()
                 .chain(ROW_LINEAGE_METADATA_COLUMNS)
+                .chain(crate::typed_read::schema_binding::SQL_METADATA_COLUMNS)
                 .find(|metadata| metadata.column_name() == name)
                 .ok_or_else(|| corrupt(format!("unknown Iceberg metadata column `{name}`")))?;
             let data_type = match metadata {
-                IcebergMetadataColumn::Path => arrow::datatypes::DataType::Utf8,
+                IcebergMetadataColumn::Path
+                | IcebergMetadataColumn::FilePath
+                | IcebergMetadataColumn::PartitionPath => arrow::datatypes::DataType::Utf8,
+                IcebergMetadataColumn::PublicRowId | IcebergMetadataColumn::PublicSequence => {
+                    arrow::datatypes::DataType::Int64
+                }
+                IcebergMetadataColumn::FileModifiedTime => arrow::datatypes::DataType::Timestamp(
+                    arrow::datatypes::TimeUnit::Microsecond,
+                    Some("UTC".into()),
+                ),
                 IcebergMetadataColumn::RowPosition
                 | IcebergMetadataColumn::RowId
                 | IcebergMetadataColumn::LastUpdatedSequenceNumber => {
@@ -3045,7 +3081,11 @@ fn scan_fact_columns(
         .into_iter()
         .zip(output_schema.fields())
         .filter_map(|(ordinal, field)| {
-            if is_metadata_column(field.name()) {
+            if ordinal >= table_info.schema.fields.len()
+                && field
+                    .metadata()
+                    .contains_key(novarocks_connector_types::CONNECTOR_FIELD_HIDDEN_FROM_SQL)
+            {
                 return None;
             }
             Some((ordinal, field))
@@ -3182,13 +3222,6 @@ fn select_snapshot(
     }
 }
 
-fn is_metadata_column(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "_file" | "_pos" | "_row_id" | "_last_updated_sequence_number" | "_spec_id" | "_partition"
-    )
-}
-
 pub(crate) fn is_metadata_table_alias(requested: &str) -> bool {
     requested
         .rsplit_once('$')
@@ -3228,6 +3261,10 @@ fn parse_metadata_table_type(value: &str) -> Option<MetadataTableType> {
     match value.trim().to_ascii_uppercase().as_str() {
         "FILES" => Some(MetadataTableType::Files),
         "MANIFESTS" => Some(MetadataTableType::Manifests),
+        "ALL_ENTRIES" => Some(MetadataTableType::AllEntries),
+        "ALL_MANIFESTS" => Some(MetadataTableType::AllManifests),
+        "PROPERTIES" => Some(MetadataTableType::Properties),
+        "METADATA_LOG_ENTRIES" => Some(MetadataTableType::MetadataLogEntries),
         "LOGICAL_ICEBERG_METADATA" | "ENTRIES" => Some(MetadataTableType::LogicalIcebergMetadata),
         "SNAPSHOTS" => Some(MetadataTableType::Snapshots),
         "HISTORY" => Some(MetadataTableType::History),
@@ -3286,6 +3323,21 @@ pub(crate) fn mutation_metadata_schema(
             crate::typed_read::schema_binding::MutationMetadataSchema::try_new(metadata, schema)
         })
         .transpose()
+}
+
+pub(crate) fn read_metadata_column_names(
+    metadata: &crate::iceberg::spec::TableMetadata,
+    schema: &crate::iceberg::spec::Schema,
+) -> Vec<String> {
+    let mut metadata_columns = metadata_column_names(metadata);
+    metadata_columns.extend(
+        crate::typed_read::IcebergMetadataColumn::public_for_schema(
+            schema,
+            row_lineage_enabled(metadata),
+        )
+        .map(|column| column.column_name().to_owned()),
+    );
+    metadata_columns
 }
 
 pub(crate) fn metadata_column_names(metadata: &crate::iceberg::spec::TableMetadata) -> Vec<String> {
@@ -5095,15 +5147,24 @@ mod plan_splits_pruning_tests {
                         .iter()
                         .map(|field| field.name().as_str())
                         .collect::<Vec<_>>(),
-                    ["id", "_file", "_pos", "_spec_id", "_partition"],
+                    [
+                        "id",
+                        "_file",
+                        "_pos",
+                        "$path",
+                        "$partition",
+                        "$file_modified_time",
+                        "_spec_id",
+                        "_partition"
+                    ],
                 );
-                assert!(!schema.field(3).is_nullable());
+                assert!(!schema.field(6).is_nullable());
                 assert_eq!(
-                    schema.field(3).data_type(),
+                    schema.field(6).data_type(),
                     &arrow::datatypes::DataType::Int32
                 );
                 assert_eq!(
-                    schema.field(4).data_type(),
+                    schema.field(7).data_type(),
                     &arrow::datatypes::DataType::Struct(arrow::datatypes::Fields::empty()),
                 );
             });

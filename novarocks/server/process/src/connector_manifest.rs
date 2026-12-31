@@ -1594,8 +1594,8 @@ impl novarocks_query::sql::session::registry::CatalogPropertyDeclarationFactory
             detail: "Admitted Iceberg catalog has missing or mistyped session defaults",
         };
         let read_value = |property| match defaults.get(property) {
-            Some(D::Public(value)) => Ok((*value, Visibility::Public)),
-            Some(D::Private(value)) => Ok((*value, Visibility::Private)),
+            Some(D::Public(value)) => Ok((value.clone(), Visibility::Public)),
+            Some(D::Private(value)) => Ok((value.clone(), Visibility::Private)),
             _ => Err(invalid()),
         };
         let public_value = |value, visibility| (visibility == Visibility::Public).then_some(value);

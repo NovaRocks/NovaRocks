@@ -143,7 +143,7 @@ def physical(p, c):
     paths = sorted([[s.split()[1]] for s in facts if s.startswith("G2_FILE ")])
     manifests = int(next(s.split()[1] for s in facts if s.startswith("G2_MANIFESTS ")))
     check(paths, "no live files")
-    path = "_file" if c.nova else "$path"
+    path = "$path"
     explicit = f'SELECT DISTINCT "{path}" FROM lake.sales.orders ORDER BY 1'
     predicate = f"""SELECT count(*) FROM lake.sales.orders WHERE "{path}" LIKE '%currency=USD%'"""
     p.policy(access(table(denied=["currency"])))
@@ -153,6 +153,11 @@ def physical(p, c):
     p.policy(catalog=access(table(denied=[path], rights=ALL)))
     c.denied(explicit)
     c.denied(predicate)
+    for name in ["$file_modified_time", "$partition"]:
+        p.policy(catalog=access(table(denied=[name], rights=ALL)))
+        c.denied(f'SELECT "{name}" FROM lake.sales.orders')
+        c.denied(f'SELECT count(*) FROM lake.sales.orders WHERE "{name}" IS NOT NULL')
+    p.policy(catalog=access(table(denied=[path], rights=ALL)))
     c.sql("UPDATE lake.sales.orders SET amount=5 WHERE amount=0")
     files, entries, mf, parts = [f'lake.sales."orders{suffix}"' for suffix in
                                  ("$files", "$entries", "$manifests", "$partitions")]
@@ -182,10 +187,10 @@ def physical(p, c):
     records = f"SELECT sum(record_count) FROM {parts}"
     p.policy(access(grant("files")))
     c.denied(records)
-    for denied in ["record_count"] + (["content"] if c.nova else []):
-        p.policy(access(grant("files", [denied]), grant("partitions")))
-        c.denied(records)
-    p.policy(access(grant("files"), grant("partitions")))
+    p.policy(access(grant("files", ["record_count"]), grant("partitions")))
+    c.denied(records)
+    # The aggregate reads live data and delete files without a content predicate.
+    p.policy(access(grant("files", ["content"]), grant("partitions")))
     c.expect(records, [[2]])
     p.policy()
 

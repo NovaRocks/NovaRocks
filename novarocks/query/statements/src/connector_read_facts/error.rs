@@ -69,6 +69,21 @@ pub enum ConnectorReadError {
     ActualExit(crate::api::StatementBackendHealthFailure),
 }
 impl ConnectorReadError {
+    /// Carry the Connector's typed admission refusal through SQL completion.
+    /// Other creator errors keep their existing compilation classification.
+    pub fn into_compile(self) -> novarocks_sql::compiler::SqlCompileError {
+        use novarocks_sql::compiler::SqlCompileError;
+        if let Self::Connector { error, .. } = &self
+            && error.failure_fact().reason()
+                == novarocks_failure_types::connector_reason::ICEBERG_PARTITION_FILTER_REQUIRED
+        {
+            return SqlCompileError::CompilationSource(
+                self.into_original_cause().expect("connector source"),
+            );
+        }
+        SqlCompileError::Compilation(self.to_string())
+    }
+
     pub fn context(mut self, context: impl Into<String>) -> Self {
         let context = context.into();
         match &mut self {

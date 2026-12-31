@@ -171,6 +171,22 @@ fn lower_column(
     columns: &BTreeMap<ColumnId, ConnectorPredicateColumn>,
     source: &TypedExpr,
 ) -> Option<ConnectorPredicateColumn> {
+    use novarocks_scalar_types::ValueKind;
+    // A VARCHAR stored as Utf8 is compared through a view. The bytes and
+    // SQL domain are unchanged. Keep length and CHAR casts as residuals.
+    let source = match &source.kind {
+        ExprKind::Cast {
+            expr,
+            target: DataType::Utf8View,
+            ..
+        } if expr.value_type.data_type() == &DataType::Utf8
+            && matches!(expr.value_type.value_type().kind(), ValueKind::String)
+            && matches!(source.value_type.value_type().kind(), ValueKind::String) =>
+        {
+            expr.as_ref()
+        }
+        _ => source,
+    };
     let ExprKind::ColumnRef { column_id, .. } = &source.kind else {
         return None;
     };

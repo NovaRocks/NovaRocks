@@ -66,6 +66,8 @@ fn read(
     })?;
     let batch = RecordBatch::try_new(schema, vec![array]).unwrap();
     let facts = IcebergSplitFacts {
+        partition_path: None,
+        modified_micros: None,
         path: "dates.parquet",
         file_first_row_id: None,
         data_sequence_number: None,

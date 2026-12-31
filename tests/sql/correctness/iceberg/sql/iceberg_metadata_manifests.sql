@@ -63,5 +63,60 @@ SELECT count(*) > 0 AS has_files
 SELECT * FROM ice_rest.iv38m_db_${uuid0}."t_${uuid0}$manifests" LIMIT 0;
 
 -- query 12
+-- @result_contains=REFERENCES_OK
+SELECT IF(count(DISTINCT reference_snapshot_id)=2 AND count(*)>count(DISTINCT path)
+ AND sum(added_delete_files_count+existing_delete_files_count+deleted_delete_files_count)=0,
+ 'REFERENCES_OK','wrong manifest references') FROM ice_rest.iv38m_db_${uuid0}."t_${uuid0}$all_manifests";
+
+-- query 13
+-- @result_contains=ENTRIES_OK
+SELECT IF(count(*)=2 AND sum(e.data_file.record_count)=2,'ENTRIES_OK','duplicate entries')
+FROM ice_rest.iv38m_db_${uuid0}."t_${uuid0}$all_entries" e;
+
+-- query 14
+-- @result_contains=PROPERTIES_OK
+SELECT IF(count_if(key='provider' AND value='iceberg')=1 AND count_if(key='format-version' AND value='3')=1
+ AND count_if(key='current-snapshot-id' AND value<>'none')=1 AND count(*)=count(DISTINCT key),
+ 'PROPERTIES_OK','wrong properties') FROM ice_rest.iv38m_db_${uuid0}."t_${uuid0}$properties";
+
+-- query 15
+-- @result_contains=LOG_OK
+SELECT IF(count(DISTINCT latest_snapshot_id)=3 AND max(latest_sequence_number)=3 AND min(latest_schema_id) IS NOT NULL
+ AND count(DISTINCT file)=count(*)
+ AND min(typeof("timestamp"))='timestamp(3) with time zone','LOG_OK','wrong log') FROM ice_rest.iv38m_db_${uuid0}."t_${uuid0}$metadata_log_entries";
+
+-- query 16
+-- @skip_result_check=true
+CREATE TABLE ice_rest.iv38m_db_${uuid0}.empty_table (n BIGINT);
+
+-- query 17
+-- @result_contains=EMPTY_OK
+SELECT IF(file_count=0 AND record_count IS NULL AND total_size IS NULL,'EMPTY_OK','wrong aggregate') FROM ice_rest.iv38m_db_${uuid0}."empty_table$partitions";
+
+-- query 18
+-- @result_contains=INITIAL_OK
+-- A NovaRocks CREATE writes an initial empty append.
+SELECT IF(value=(SELECT CAST(snapshot_id AS VARCHAR) FROM ice_rest.iv38m_db_${uuid0}."empty_table$snapshots"),'INITIAL_OK','wrong snapshot') FROM ice_rest.iv38m_db_${uuid0}."empty_table$properties" WHERE key='current-snapshot-id';
+
+-- query 19
+-- @skip_result_check=true
+CREATE BRANCH dev IN TABLE ice_rest.iv38m_db_${uuid0}.t_${uuid0};
+
+-- query 20
+-- @skip_result_check=true
+INSERT INTO ice_rest.iv38m_db_${uuid0}.t_${uuid0} @dev VALUES (3,30);
+
+-- query 21
+-- @result_contains=BRANCH_OK
+SELECT IF(count(DISTINCT reference_snapshot_id)=3 AND
+ (SELECT count(*) FROM ice_rest.iv38m_db_${uuid0}."t_${uuid0}$all_entries")=3 AND
+ (SELECT count(*) FROM ice_rest.iv38m_db_${uuid0}.t_${uuid0})=2,'BRANCH_OK','wrong history')
+ FROM ice_rest.iv38m_db_${uuid0}."t_${uuid0}$all_manifests";
+
+-- query 22
+-- @skip_result_check=true
+DROP BRANCH dev IN TABLE ice_rest.iv38m_db_${uuid0}.t_${uuid0};
+
+-- query 23
 -- @skip_result_check=true
 DROP SCHEMA ice_rest.iv38m_db_${uuid0} CASCADE;

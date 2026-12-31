@@ -401,6 +401,10 @@ mod tests {
             IcebergSystemTableType::History,
             IcebergSystemTableType::Refs,
             IcebergSystemTableType::Manifests,
+            IcebergSystemTableType::AllEntries,
+            IcebergSystemTableType::AllManifests,
+            IcebergSystemTableType::Properties,
+            IcebergSystemTableType::MetadataLogEntries,
         ] {
             let relation = system(kind);
             let facts =

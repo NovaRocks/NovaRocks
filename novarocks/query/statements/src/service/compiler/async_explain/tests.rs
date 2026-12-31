@@ -199,7 +199,7 @@ impl ConnectorReadFactPort for Catalog {
         &self,
         _: &[ConnectorReadNeed],
         _: &ReadAccessSink<Self::Access>,
-    ) -> Result<Vec<ConnectorReadFact>, String> {
+    ) -> Result<Vec<ConnectorReadFact>, SqlCompileError> {
         panic!("validation cannot freeze a scan")
     }
 }

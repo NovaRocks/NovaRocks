@@ -42,7 +42,7 @@ Iceberg 的 `$snapshots`、`$history`、`$refs`、`$manifests` 各枚举一个 `
 
 `SystemTableUnitHint::{SingleUnit, ManyUnits}` 映射到 FE 的 `RuntimeSplitPlacement::{SingleUnit, Spread}`。它们是放置提示，不进入 frozen physical package 或 native wire。静态 metadata scan 的分布仍是 `Unconstrained`；把单例单元强制放进多 Task 图时，只有获分配的 Task 读它，其余 Task 正常完成零单元 scan，并履行 exchange EOS。既有精确静态工作量 `FrozenUnits` 的事实表达保留；它不为 provider 新建读取通道。
 
-Iceberg Provider 从同一次 `$files` 观察生成 `$partitions` 派生视图。SQL 在独立作用域使用原冻结 binding，过滤 `content=0`，按统一 partition ROW 聚合，或在无分区字段时用全局聚合加 `HAVING COUNT(*) > 0`。因此它只统计数据文件，`SUM` 沿用可空声明，`COUNT(*)` 必填；空输入输出零个分区统计行。普通全局聚合自身仍遵守空输入 `COUNT=0`、`SUM=NULL` 的 SQL 初始状态语义。
+Iceberg Provider 从同一次 `$files` 观察生成 `$partitions` 派生视图。SQL 在独立作用域使用原冻结绑定。文件范围和空输入语义已由 [ADR-0472](ADR-0472-bind-iceberg-audit-reads-and-validate-each-scan.md) 更新。按统一分区字段分组时空输入没有行。没有分区字段时全局聚合返回一行，`COUNT(*)=0`，`SUM` 为 NULL。
 
 改这类代码前，先读 `SystemTableUnitHint` 与 `placement_of` 的提示边界，再读 `TypedConnectorScanStream` 的逐 split 推进与退出；涉及视图时读 Provider 的派生定义与 SQL 的隔离展开。SQL 保留原预绑定身份，外层普通表和 CTE 无法遮蔽冻结来源。
 

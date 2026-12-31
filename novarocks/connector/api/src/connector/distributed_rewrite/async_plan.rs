@@ -28,6 +28,7 @@ pub enum ConnectorRewriteSelection {
 }
 #[derive(Clone)]
 pub struct ConnectorRewriteSourceRequest {
+    pub require_partition_filter: bool,
     pub operation_id: ConnectorWriteOperationId,
     pub table: crate::connector::ConnectorTableIdentity,
     pub selection: ConnectorRewriteSelection,

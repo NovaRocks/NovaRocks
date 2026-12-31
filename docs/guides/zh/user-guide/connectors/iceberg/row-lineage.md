@@ -41,10 +41,12 @@ v3 表中：
 
 ## ✅ 元数据列读
 
+使用 Trino SQL 时显式引用 `"$row_id"` 和 `"$last_updated_sequence_number"`。两列均为 BIGINT，分别读取下文的 `_row_id` 和 `_last_updated_sequence_number`。普通 `SELECT *` 不包含隐藏列。
+
 ```sql
-SELECT id, v, _row_id, _last_updated_sequence_number
+SELECT id, v, "$row_id", "$last_updated_sequence_number"
   FROM orders
- ORDER BY _row_id;
+ ORDER BY "$row_id";
 ```
 
 `_row_id` 表达逻辑行身份；行内 NULL 从文件 first-row-id 和位置继承。物理存储的 `_row_id` 优先于

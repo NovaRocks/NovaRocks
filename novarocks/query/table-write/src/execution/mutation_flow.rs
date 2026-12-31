@@ -1173,11 +1173,13 @@ fn build_merge_match_query(
         choices.push((condition, build::integer(ordinal)));
     }
     let action = build::case_when(choices, Some(build::integer(0))).map_err(|e| e.to_string())?;
-    // The right side of this LEFT JOIN already null-extends the locator.
-    // A CASE would normalize it to the ordinary string result layout and
-    // lose the offsets required by the signed delete route.
+    // The LEFT JOIN already null-extends the file locator and partition.
+    // A CASE normalizes strings, including strings nested in the partition
+    // tuple, to views. The delete route needs the original storage offsets.
     let (mut projection, mut layout) = identity.project(|name, alias| {
-        let expr = if name == "_file" || matches!(&identity, MutationIdentity::Keys(_)) {
+        let expr = if matches!(name, "_file" | "_partition")
+            || matches!(&identity, MutationIdentity::Keys(_))
+        {
             qualify(name)
         } else {
             nullable(name)?

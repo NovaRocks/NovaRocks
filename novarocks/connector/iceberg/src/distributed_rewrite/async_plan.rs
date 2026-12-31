@@ -165,6 +165,9 @@ impl RewritePlanCpuSource for RewritePlanOriginal {
                             .metadata()
                             .uuid(),
                     )?;
+                    if body.source_request.require_partition_filter {
+                        metadata.validate_unfiltered_scan()?;
+                    }
                     let ConnectorRewriteSelection::Optimize {
                         file_size_threshold_bytes,
                     } = body.source_request.selection;

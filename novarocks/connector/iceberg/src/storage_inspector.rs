@@ -704,8 +704,9 @@ fn selected_source_schema_observation(
     // Current schema is not an alternate author of this selected To domain.
     let document = crate::schema_mapping::nominal_declaration::from_metadata(table)?;
     let expected = crate::scalar_integer_domain::sql_schema_from_document(schema, &document)?;
-    let mut pseudo_fields =
-        crate::metadata::metadata_arrow_fields(&crate::metadata::metadata_column_names(table))?;
+    let mut pseudo_fields = crate::metadata::metadata_arrow_fields(
+        &crate::metadata::read_metadata_column_names(table, schema),
+    )?;
     if let Some(mutation) = crate::metadata::mutation_metadata_schema(table, schema)? {
         pseudo_fields.extend(mutation.arrow_fields()?);
     }

@@ -119,6 +119,24 @@ pub const DDL_SCHEMA_NOT_FOUND: FailureReason =
 pub const ICEBERG_CREATE_NAMESPACE_NOT_FOUND: FailureReason =
     FailureReason::new(domain::CONNECTOR, NonZeroU16::new(76).unwrap());
 
+/// A partitioned scan has no accepted static filter.
+pub const ICEBERG_PARTITION_FILTER_REQUIRED: FailureReason =
+    FailureReason::new(domain::CONNECTOR, NonZeroU16::new(77).unwrap());
+
+#[derive(Debug)]
+pub struct PartitionFilterRequired(pub String);
+impl std::fmt::Display for PartitionFilterRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for PartitionFilterRequired {}
+impl FailureProjection for PartitionFilterRequired {
+    fn failure_fact(&self) -> FailureFact {
+        FailureFact::new(FailureClass::Data, ICEBERG_PARTITION_FILTER_REQUIRED)
+    }
+}
+
 #[derive(Debug)]
 pub enum CatalogDdlFailure {
     IcebergCreateNamespaceNotFound(String),

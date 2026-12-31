@@ -217,6 +217,15 @@ pub trait PlannerTableProvider {
         None
     }
 
+    /// Resolve a catalog scalar against an already admitted connector generation.
+    fn iceberg_bucket_catalog(
+        &self,
+        _name: &ast::ObjectName,
+        _default: Option<&str>,
+    ) -> Option<String> {
+        None
+    }
+
     /// Select a captured metadata lookup using the full authored object name.
     /// A selected lookup keeps its resolution result, including a missing table.
     fn resolve_quoted_iceberg_metadata(

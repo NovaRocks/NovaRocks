@@ -104,6 +104,41 @@ fn assert_metadata_need(
 }
 
 #[test]
+fn discovery_and_bucket_use_only_the_qualified_iceberg_catalog() {
+    let control = SqlCompileControl::unbounded();
+    for source in [
+        "SELECT * FROM lake.system.iceberg_tables",
+        "SELECT lake.system.bucket(34,16)",
+        "SELECT system.bucket(34,16)",
+    ] {
+        let statement = query(source);
+        assert_eq!(
+            quoted_metadata_catalogs(&statement, Some("lake"), "db", &control).unwrap(),
+            [instance("lake")]
+        );
+    }
+    let source = "SELECT * FROM lake.system.iceberg_tables";
+    let iceberg = state(
+        query(source),
+        observations("lake", ready("iceberg", "lake", 2)),
+    )
+    .unwrap();
+    assert_eq!(
+        only_need(&iceberg).target(),
+        CatalogLookupTarget::SystemTable
+    );
+    let other = state(
+        query(source),
+        observations("lake", ready("mysql", "lake", 3)),
+    )
+    .unwrap();
+    assert!(matches!(
+        only_need(&other).target(),
+        CatalogLookupTarget::Table { .. }
+    ));
+}
+
+#[test]
 fn quoted_metadata_requests_the_exact_base_kind_and_admitted_binding() {
     let control = SqlCompileControl::unbounded();
     for (source, catalog, namespace, base, kind) in [

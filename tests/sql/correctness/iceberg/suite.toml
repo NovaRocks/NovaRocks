@@ -119,6 +119,9 @@ catalogs = ["ice_rest"]
 [case_conditions.optimize_trino_selection]
 catalogs = ["ice_rest"]
 
+[case_conditions.partition_filter_required]
+catalogs = ["ice_rest"]
+
 [case_conditions.runtime_file_pruning]
 catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The whole-file pruning assertion requires build-side feedback before the one-second initial split wait expires. Concurrent queries can exhaust that window before the build runs." }
@@ -213,6 +216,9 @@ primary = "table-maintenance"
 
 [case_functions.optimize_trino_selection]
 primary = "table-maintenance"
+
+[case_functions.partition_filter_required]
+primary = "sql.session"
 
 [case_functions.runtime_file_pruning]
 primary = "iceberg.pruning"

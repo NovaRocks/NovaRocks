@@ -2424,6 +2424,7 @@ SQL session configuration and property semantics
 
 **SQL primary**
 
+- `sql-case:iceberg/partition_filter_required`
 - `sql-case:session/iceberg_read_block_session_properties`
 - `sql-case:session/join_distribution_session_properties`
 - `sql-case:session/join_reordering_session_properties`

@@ -177,6 +177,7 @@ pub struct CoordinatorConnectorReadFacts {
     relations: relations::Relations,
     apply_operations_bytes: usize,
     creator_mode: ConnectorCreatorMode,
+    for_analyze: bool,
     read_purpose: ConnectorReadRelationPurpose,
     control: Arc<dyn PlanningReads>,
     bindings: Arc<dyn ReadBindings>,
@@ -228,6 +229,7 @@ impl CoordinatorConnectorReadFacts {
         Self {
             apply_operations_bytes,
             creator_mode: ConnectorCreatorMode::BindingOnly,
+            for_analyze: false,
             read_purpose: ConnectorReadRelationPurpose::FullObservation,
             control,
             bindings,
@@ -244,6 +246,11 @@ impl CoordinatorConnectorReadFacts {
             fixture_cpu: None,
         }
     }
+    pub fn for_analyze(mut self) -> Self {
+        self.for_analyze = true;
+        self
+    }
+
     pub fn with_creator_mode(mut self, mode: ConnectorCreatorMode) -> Self {
         self.creator_mode = mode;
         self
@@ -450,6 +457,22 @@ impl CoordinatorConnectorReadFacts {
                 self.read_purpose,
             )?);
             let prepared = source.prepared.as_mut().expect("stable opening");
+            if !self.for_analyze
+                && matches!(
+                    need.relation(),
+                    ConnectorReadRelationNeed::Data {
+                        version: ConnectorReadVersionNeed::Current,
+                        ..
+                    }
+                )
+                && prepared.opening.original_reference.is_none()
+            {
+                prepared.opening.require_partition_filter = partition_filter_required(
+                    &self.session_properties,
+                    &prepared.opening.planning_pin,
+                    prepared.opening.table.schema_name(),
+                )?;
+            }
             let session = bound_read_session(
                 &self.session,
                 &self.session_properties,
@@ -527,6 +550,60 @@ impl CoordinatorConnectorReadFacts {
         }
         self.relations.lock().await.clear();
         Ok(facts)
+    }
+}
+
+/// Resolve policy at the pinned catalog generation. Schema arrays are FE-only
+/// and are never forwarded as scalar Worker session properties.
+pub fn partition_filter_required(
+    properties: &SessionPropertyInputs,
+    pin: &ConnectorControlPlanningPin,
+    schema: &str,
+) -> Result<bool, ConnectorError> {
+    use crate::sql::session::registry::SessionPropertyValue as S;
+    use novarocks_connector_api::connector::{
+        ConnectorSessionDefault as D, ConnectorSessionDefaultValue as V,
+    };
+    const REQUIRED: &str = "query_partition_filter_required";
+    const SCHEMAS: &str = "query_partition_filter_required_schemas";
+    let binding = pin.binding();
+    let defaults = binding.session_defaults();
+    let Some(default) = defaults.get(REQUIRED) else {
+        return Ok(false);
+    };
+    let key = LocalConnectorBindingKey {
+        catalog_name: binding.descriptor().catalog_name.clone(),
+        incarnation: binding.incarnation(),
+    };
+    let invalid = || {
+        ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
+            "Invalid admitted partition filter settings",
+        )
+    };
+    let enabled = match (
+        properties.read_catalog_override_for_binding(&key, REQUIRED),
+        default,
+    ) {
+        (Some(S::Boolean(enabled)), _)
+        | (None, D::Public(V::Boolean(enabled)) | D::Private(V::Boolean(enabled))) => *enabled,
+        _ => return Err(invalid()),
+    };
+    if !enabled {
+        return Ok(false);
+    }
+    let schema = schema.to_lowercase();
+    match (
+        properties.read_catalog_override_for_binding(&key, SCHEMAS),
+        defaults.get(SCHEMAS),
+    ) {
+        (Some(S::ArrayVarchar(names)), _) => {
+            Ok(names.is_empty() || names.iter().flatten().any(|name| name == &schema))
+        }
+        (None, Some(D::Public(V::SchemaNames(names)) | D::Private(V::SchemaNames(names)))) => {
+            Ok(names.is_empty() || names.contains(&schema))
+        }
+        _ => Err(invalid()),
     }
 }
 
@@ -636,6 +713,7 @@ impl AdmittedRead {
 /// control and Connector name retained together across physical observation.
 pub struct ReadOpening {
     pub table: SchemaTableName,
+    require_partition_filter: bool,
     pub request_control: ConnectorReadRequestControl,
     pub read: ConnectorControlReadBinding,
     pub planning_pin: ConnectorControlPlanningPin,
@@ -929,6 +1007,7 @@ pub fn prepare_read_opening(
     };
 
     Ok(ReadOpening {
+        require_partition_filter: false,
         name,
         admitted,
         original_table,
@@ -1552,6 +1631,15 @@ fn finish_read_from_opened(
         })?
     };
 
+    if opening.require_partition_filter {
+        let constrained = need
+            .constraint_columns()
+            .iter()
+            .map(|ordinal| assignments[*ordinal as usize].column())
+            .collect::<Vec<_>>();
+        metadata.validate_partition_filter(&negotiated.handle, &constrained)?;
+    }
+
     // 4. Commit it. Everything after this point describes a read that is no
     //    longer negotiable.
     let relation_kind = relation.relation_kind();
@@ -2053,6 +2141,10 @@ pub fn metadata_kind(
         MetadataTableKind::Refs => "$refs",
         MetadataTableKind::Files => "$files",
         MetadataTableKind::Manifests => "$manifests",
+        MetadataTableKind::AllEntries => "$all_entries",
+        MetadataTableKind::AllManifests => "$all_manifests",
+        MetadataTableKind::Properties => "$properties",
+        MetadataTableKind::MetadataLogEntries => "$metadata_log_entries",
         MetadataTableKind::Partitions => {
             return Err("invariant: $partitions is a SQL view over $files".into());
         }
@@ -2667,9 +2759,9 @@ impl ConnectorReadFactPort for CoordinatorConnectorReadFacts {
         &self,
         needs: &[ConnectorReadNeed],
         taken: &ReadAccessSink<Self::Access>,
-    ) -> Result<Vec<ConnectorReadFact>, String> {
+    ) -> Result<Vec<ConnectorReadFact>, novarocks_sql::compiler::SqlCompileError> {
         self.resolve_connector_reads_typed(needs, taken)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.into_compile())
     }
 }

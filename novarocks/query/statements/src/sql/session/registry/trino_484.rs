@@ -56,7 +56,7 @@ enum Effect {
     Persistence,
     ClientProtocol,
     UnsupportedTrue(&'static str),
-    UnsupportedNonemptySchemas,
+    PartitionFilter(&'static str),
 }
 
 struct StandardProperty {
@@ -133,18 +133,16 @@ impl Domain {
 impl Effect {
     fn support(self) -> SessionPropertySupport {
         match self {
-            Self::Applied => SessionPropertySupport::Applied,
+            Self::Applied | Self::PartitionFilter(_) => SessionPropertySupport::Applied,
             Self::Tuning => SessionPropertySupport::AcceptedWithoutExecutionEffect,
-            Self::RetryPolicy | Self::UnsupportedTrue(_) | Self::UnsupportedNonemptySchemas => {
-                SessionPropertySupport::Restricted
-            }
+            Self::RetryPolicy | Self::UnsupportedTrue(_) => SessionPropertySupport::Restricted,
             _ => SessionPropertySupport::Unsupported,
         }
     }
 
     fn explanation(self) -> &'static str {
         match self {
-            Self::Applied => "",
+            Self::Applied | Self::PartitionFilter(_) => "",
             Self::Tuning => "Accepted without execution effect",
             Self::QueryLimit => "this Trino resource limit or admission policy is unavailable",
             Self::RetryPolicy => "only retry_policy=NONE is supported",
@@ -154,9 +152,6 @@ impl Effect {
             Self::Persistence => "the requested persisted Iceberg behavior is unavailable",
             Self::ClientProtocol => "the requested Trino client protocol is unavailable",
             Self::UnsupportedTrue(reason) => reason,
-            Self::UnsupportedNonemptySchemas => {
-                "schema-scoped partition filter enforcement is unavailable"
-            }
         }
     }
 
@@ -164,23 +159,17 @@ impl Effect {
         match self {
             Self::RetryPolicy => Some(SessionPropertyValue::Varchar("NONE".into())),
             Self::UnsupportedTrue(_) => Some(SessionPropertyValue::Boolean(false)),
-            Self::UnsupportedNonemptySchemas => {
-                Some(SessionPropertyValue::ArrayVarchar(Vec::new()))
-            }
             _ => None,
         }
     }
 
     fn check(self, value: &SessionPropertyValue) -> Result<(), &'static str> {
         match self {
-            Self::Applied | Self::Tuning => Ok(()),
+            Self::Applied | Self::PartitionFilter(_) | Self::Tuning => Ok(()),
             Self::RetryPolicy if matches!(value, SessionPropertyValue::Varchar(policy) if policy.eq_ignore_ascii_case("NONE")) => {
                 Ok(())
             }
             Self::UnsupportedTrue(_) if matches!(value, SessionPropertyValue::Boolean(false)) => {
-                Ok(())
-            }
-            Self::UnsupportedNonemptySchemas if matches!(value, SessionPropertyValue::ArrayVarchar(names) if names.is_empty()) => {
                 Ok(())
             }
             _ => Err(self.explanation()),
@@ -258,12 +247,42 @@ pub(super) fn append_system_properties(values: &mut Vec<PropertyDeclaration>) {
 
 pub(super) fn append_iceberg_properties(
     declarations: &mut BTreeMap<String, Arc<PropertyDeclaration>>,
+    defaults: &novarocks_connector_api::connector::ConnectorSessionDefaults,
 ) -> Result<(), SessionPropertyError> {
     for entry in rows::ICEBERG
         .iter()
         .filter(|entry| !matches!(entry.effect, Effect::Applied))
     {
-        let declaration = entry.declaration();
+        let mut declaration = entry.declaration();
+        if let Effect::PartitionFilter(key) = entry.effect {
+            use novarocks_connector_api::connector::{
+                ConnectorSessionDefault as D, ConnectorSessionDefaultValue as V,
+            };
+            // These properties apply only during FE scan validation. A connector
+            // generation supplies their defaults, including redaction.
+            let source = defaults.get(entry.name);
+            declaration.default_source = SessionPropertyDefaultSource::Deployment(key);
+            declaration.default = match (entry.kind, source) {
+                (Kind::Boolean, None) => Some(SessionPropertyValue::Boolean(false)),
+                (Kind::SchemaNames, None) => Some(SessionPropertyValue::ArrayVarchar(Vec::new())),
+                (Kind::Boolean, Some(D::Public(V::Boolean(value)))) => {
+                    Some(SessionPropertyValue::Boolean(*value))
+                }
+                (Kind::SchemaNames, Some(D::Public(V::SchemaNames(names)))) => Some(
+                    SessionPropertyValue::ArrayVarchar(names.iter().cloned().map(Some).collect()),
+                ),
+                (Kind::Boolean, Some(D::Private(V::Boolean(_))))
+                | (Kind::SchemaNames, Some(D::Private(V::SchemaNames(_)))) => {
+                    declaration.default_visibility = SessionPropertyDefaultVisibility::Private;
+                    None
+                }
+                _ => {
+                    return Err(SessionPropertyError::InvalidDeclaration {
+                        detail: "Invalid Iceberg partition filter default",
+                    });
+                }
+            };
+        }
         declaration.check_declaration()?;
         insert_declaration(declarations, Arc::new(declaration))?;
     }

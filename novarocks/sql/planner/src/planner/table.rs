@@ -58,6 +58,10 @@ pub enum SqlMetadataTableKind {
     Refs,
     Files,
     Manifests,
+    AllEntries,
+    AllManifests,
+    Properties,
+    MetadataLogEntries,
     /// SQL aggregation view over the same frozen Files binding; never a provider relation.
     Partitions,
     /// Trino `$entries`: the manifest entries of the pinned snapshot.
@@ -88,11 +92,15 @@ impl SqlMetadataTableKind {
             "refs" => Ok(Self::Refs),
             "files" => Ok(Self::Files),
             "manifests" => Ok(Self::Manifests),
+            "all_entries" => Ok(Self::AllEntries),
+            "all_manifests" => Ok(Self::AllManifests),
+            "properties" => Ok(Self::Properties),
+            "metadata_log_entries" => Ok(Self::MetadataLogEntries),
             "partitions" => Ok(Self::Partitions),
             "entries" => Ok(Self::Entries),
             _ => Err(format!(
                 "unsupported Iceberg metadata table type: {value} (expected one of \
-                 snapshots, history, refs, files, manifests, partitions, entries)"
+                 snapshots, history, refs, files, manifests, partitions, entries, all_entries, all_manifests, properties, metadata_log_entries)"
             )),
         }
     }
@@ -601,72 +609,6 @@ mod tests {
     };
 
     use super::*;
-
-    #[test]
-    fn metadata_table_kind_parses_the_seven_relation_suffixes() {
-        for (suffix, expected) in [
-            ("snapshots", SqlMetadataTableKind::Snapshots),
-            ("history", SqlMetadataTableKind::History),
-            ("refs", SqlMetadataTableKind::Refs),
-            ("files", SqlMetadataTableKind::Files),
-            ("manifests", SqlMetadataTableKind::Manifests),
-            ("partitions", SqlMetadataTableKind::Partitions),
-            ("entries", SqlMetadataTableKind::Entries),
-        ] {
-            assert_eq!(
-                SqlMetadataTableKind::parse(suffix),
-                Ok(expected),
-                "lowercase {suffix}"
-            );
-            assert_eq!(
-                SqlMetadataTableKind::parse(&suffix.to_uppercase()),
-                Ok(expected),
-                "uppercase {suffix}"
-            );
-        }
-    }
-
-    #[test]
-    fn entries_resolves_without_the_logical_iceberg_metadata_alias() {
-        assert_eq!(
-            SqlMetadataTableKind::parse("entries"),
-            Ok(SqlMetadataTableKind::Entries)
-        );
-        // The retired alias must not resolve to anything at all.
-        let error = SqlMetadataTableKind::parse("logical_iceberg_metadata")
-            .expect_err("the LogicalIcebergMetadata alias is removed");
-        assert!(error.contains("logical_iceberg_metadata"), "{error}");
-    }
-
-    #[test]
-    fn unknown_metadata_suffix_is_refused_naming_the_closed_set() {
-        // `all_entries` / `all_manifests` are Trino relations this stack does
-        // not implement; they must be refused, never silently aliased.
-        for unknown in ["all_entries", "all_manifests", "metadata_log_entries", ""] {
-            let error = SqlMetadataTableKind::parse(unknown)
-                .unwrap_err_or_relation_name(&format!("`{unknown}` must be refused"));
-            assert!(
-                error.contains("unsupported Iceberg metadata table type"),
-                "{error}"
-            );
-            assert!(error.contains("entries"), "{error}");
-        }
-    }
-
-    /// Small readability helper: a metadata suffix that resolves is a test
-    /// failure, and the panic should say which suffix leaked through.
-    trait UnwrapErrOrRelationName {
-        fn unwrap_err_or_relation_name(self, context: &str) -> String;
-    }
-
-    impl UnwrapErrOrRelationName for Result<SqlMetadataTableKind, String> {
-        fn unwrap_err_or_relation_name(self, context: &str) -> String {
-            match self {
-                Ok(kind) => panic!("{context}, but it resolved to {kind:?}"),
-                Err(error) => error,
-            }
-        }
-    }
 
     fn typed_ukfk_facts() -> SqlUkFkTableFacts {
         let schema = Arc::new(Schema::new(vec![

@@ -1482,16 +1482,19 @@ fn schema_array_validates_the_selected_sql_constant_and_json_elements() {
             .validate_value(&pool.value(2).unwrap(), &ConstantControl(None)),
         Err(SessionPropertyError::InvalidValue { .. })
     ));
-    assert!(matches!(
-        lake.prepare_header("lake", name, r#"["Sales","sales"]"#),
-        Err(SessionPropertyError::UnsupportedValue { .. })
-    ));
-    assert!(matches!(
-        lake.lookup_sql(name)
-            .unwrap()
-            .validate_value(&pool.value(0).unwrap(), &ConstantControl(None)),
-        Err(SessionPropertyError::UnsupportedValue { .. })
-    ));
+    let header = lake
+        .prepare_header("lake", name, r#"["Sales","sales"]"#)
+        .unwrap();
+    let sql = lake
+        .lookup_sql(name)
+        .unwrap()
+        .validate_value(&pool.value(0).unwrap(), &ConstantControl(None))
+        .unwrap();
+    assert_eq!(
+        header.value(),
+        &SessionPropertyValue::ArrayVarchar(vec![Some("sales".into())])
+    );
+    assert_eq!(header.value(), sql.value());
 }
 
 #[test]

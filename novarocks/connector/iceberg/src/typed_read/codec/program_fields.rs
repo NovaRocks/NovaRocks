@@ -697,6 +697,10 @@ fn compare_public(
     if let Some(temporal) = column
         .table_changes_role()
         .and_then(TableChangesColumnRole::temporal_type)
+        .or_else(|| {
+            (column.base_field_id() == IcebergMetadataColumn::FileModifiedTime.field_id())
+                .then(crate::temporal::metadata_instant)
+        })
     {
         let same = actual.value_type().temporal() == Some(temporal)
             && actual.data_type() == &temporal.carrier();
@@ -927,6 +931,9 @@ mod tests {
                     )
                     .unwrap()
                     {
+                        if declaration == Type::Primitive(crate::iceberg::spec::PrimitiveType::Timestamptz) {
+                            return crate::typed_read::system_page_source::metadata_instant_binding(&mut creation).unwrap();
+                        }
                         return crate::schema_mapping::typed_value::from_declaration(
                             &declaration,
                             field.is_nullable(),

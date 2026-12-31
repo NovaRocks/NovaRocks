@@ -1340,9 +1340,13 @@ fn frozen_metadata_columns(
                 "invariant: $partitions is a SQL view over $files",
             ));
         }
-        MetadataTableKind::Files | MetadataTableKind::Entries | MetadataTableKind::Manifests => {
-            None
-        }
+        MetadataTableKind::Files
+        | MetadataTableKind::Entries
+        | MetadataTableKind::Manifests
+        | MetadataTableKind::AllEntries
+        | MetadataTableKind::AllManifests
+        | MetadataTableKind::MetadataLogEntries
+        | MetadataTableKind::Properties => None,
         MetadataTableKind::Snapshots | MetadataTableKind::History | MetadataTableKind::Refs => {
             Some(
                 novarocks_sql::planning::catalog::metadata_table_schema(kind)
@@ -1377,6 +1381,10 @@ pub fn metadata_table_alias_suffix(
         MetadataTableKind::Refs => "REFS",
         MetadataTableKind::Files => "FILES",
         MetadataTableKind::Manifests => "MANIFESTS",
+        MetadataTableKind::AllEntries => "ALL_ENTRIES",
+        MetadataTableKind::AllManifests => "ALL_MANIFESTS",
+        MetadataTableKind::Properties => "PROPERTIES",
+        MetadataTableKind::MetadataLogEntries => "METADATA_LOG_ENTRIES",
         MetadataTableKind::Partitions => {
             return Err(CatalogResolutionError::failed(
                 "invariant: $partitions is a SQL view over $files",

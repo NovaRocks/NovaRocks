@@ -349,6 +349,9 @@ fn iceberg_partition_source_ordinals(
 ) -> Result<Vec<u32>, ConnectorError> {
     let mut ordinals = Vec::new();
     for partition_field in metadata.default_partition_spec().fields() {
+        if partition_field.transform == crate::iceberg::spec::Transform::Void {
+            continue;
+        }
         let source = iceberg_schema
             .field_by_id(partition_field.source_id)
             .ok_or_else(|| {

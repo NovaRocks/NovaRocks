@@ -26,6 +26,7 @@ use super::{
     IcebergCatalogMaintenanceConfig, IcebergCatalogManifestReadConfig, IcebergCatalogReadConfig,
     IcebergCatalogWriteConfig, IcebergDeploymentText, MAX_PARTITIONS_PER_WRITER,
     PARQUET_MAX_READ_BLOCK_ROW_COUNT, PARQUET_MAX_READ_BLOCK_SIZE, PLANNING_THREADS,
+    QUERY_PARTITION_FILTER_REQUIRED, QUERY_PARTITION_FILTER_REQUIRED_SCHEMAS,
     REFRESH_MAX_SNAPSHOTS, REFRESH_SNAPSHOT_RETENTION, REGISTER_TABLE_ENABLED,
     REMOVE_ORPHAN_FILES_MIN_RETENTION, REST_VIEW_ENDPOINTS_ENABLED_PROPERTY,
     REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY, SPLIT_MANAGER_THREADS, TABLE_STATISTICS_ENABLED,
@@ -52,6 +53,8 @@ pub struct IcebergCatalogDeploymentSettings<'a> {
     pub parquet_max_read_block_row_count: Option<&'a str>,
     pub parquet_max_read_block_size: Option<&'a str>,
     pub statistics_enabled: Option<&'a str>,
+    pub query_partition_filter_required: Option<&'a str>,
+    pub query_partition_filter_required_schemas: Option<&'a str>,
     pub collect_extended_statistics_on_write: Option<&'a str>,
     pub incremental_refresh_enabled: Option<IcebergDeploymentText<'a>>,
     pub private_session_defaults: &'a [(&'static str, &'static str)],
@@ -175,6 +178,16 @@ impl IcebergCatalogConfiguration {
             |value| value.parse::<bool>().ok(),
         )?;
         let mut session = self.session.clone();
+        session.query_partition_filter_required = apply(
+            QUERY_PARTITION_FILTER_REQUIRED,
+            settings.query_partition_filter_required,
+            session.query_partition_filter_required,
+            |v| novarocks_config_value::parse_boolean(v).ok(),
+        )?;
+        if let Some(schemas) = settings.query_partition_filter_required_schemas {
+            session.query_partition_filter_required_schemas =
+                super::IcebergCatalogSessionConfig::filter_schemas(schemas);
+        }
         session.statistics_enabled = apply(
             TABLE_STATISTICS_ENABLED,
             settings.statistics_enabled,
@@ -273,6 +286,14 @@ impl IcebergCatalogConfiguration {
             (ADD_FILES_ENABLED, settings.add_files_enabled),
             (TABLE_STATISTICS_ENABLED, settings.statistics_enabled),
             (
+                QUERY_PARTITION_FILTER_REQUIRED,
+                settings.query_partition_filter_required,
+            ),
+            (
+                QUERY_PARTITION_FILTER_REQUIRED_SCHEMAS,
+                settings.query_partition_filter_required_schemas,
+            ),
+            (
                 EXTENDED_STATISTICS_COLLECT_ON_WRITE,
                 settings.collect_extended_statistics_on_write,
             ),
@@ -351,6 +372,43 @@ mod tests {
             None,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn partition_filter_defaults_follow_the_catalog_and_preserve_private_schema_lists() {
+        use novarocks_connector_api::connector::{
+            ConnectorSessionDefault as D, ConnectorSessionDefaultValue as V,
+        };
+        let mut config = catalog();
+        let defaults = config.session_defaults();
+        assert_eq!(
+            defaults["query_partition_filter_required"],
+            D::Public(V::Boolean(false))
+        );
+        assert_eq!(
+            defaults["query_partition_filter_required_schemas"],
+            D::Public(V::SchemaNames(vec![]))
+        );
+        config
+            .apply_deployment_settings(IcebergCatalogDeploymentSettings {
+                query_partition_filter_required: Some("true"),
+                query_partition_filter_required_schemas: Some(" Sales, sales ,Core"),
+                private_session_defaults: &[(
+                    QUERY_PARTITION_FILTER_REQUIRED_SCHEMAS,
+                    "query_partition_filter_required_schemas",
+                )],
+                ..Default::default()
+            })
+            .unwrap();
+        let defaults = config.session_defaults();
+        assert_eq!(
+            defaults["query_partition_filter_required"],
+            D::Public(V::Boolean(true))
+        );
+        assert_eq!(
+            defaults["query_partition_filter_required_schemas"],
+            D::Private(V::SchemaNames(vec!["core".into(), "sales".into()]))
+        );
     }
 
     #[test]
