@@ -276,18 +276,30 @@ impl NovaRocksCatalog for HiveCatalog {
             .run(&ctx, async {
                 let mut entries = Vec::new();
                 for schema in schemas {
+                    if purpose == RelationListing::NativeTables {
+                        // TrinoHiveCatalog asks the metastore for both writer spellings.
+                        // Do not materialize every table in a mixed namespace.
+                        const FILTER: &str = concat!(
+                            r#"hive_filter_field_params__table_type = "iceberg" or "#,
+                            r#"hive_filter_field_params__table_type = "ICEBERG""#,
+                        );
+                        let names = self
+                            .client
+                            .table_names_by_filter(&ctx, &schema, FILTER)
+                            .await?;
+                        entries.extend(names.into_iter().map(|name| {
+                            super::CatalogListedRelation {
+                                table: CatalogTableName::discovery(schema.clone(), name),
+                                kind: ListedRelationKind::Table,
+                                columns: None,
+                            }
+                        }));
+                        continue;
+                    }
                     for summary in self.client.tables(&ctx, &schema).await? {
                         let kind = match summary.table_type.as_str() {
                             "VIRTUAL_VIEW" => ListedRelationKind::View,
                             "MATERIALIZED_VIEW" => ListedRelationKind::MaterializedView,
-                            _ if purpose == RelationListing::NativeTables => {
-                                let Some(record) =
-                                    self.client.table(&ctx, &schema, &summary.name).await?
-                                else {
-                                    continue;
-                                };
-                                relation(&record)
-                            }
                             _ => ListedRelationKind::Table,
                         };
                         entries.push(super::CatalogListedRelation {

@@ -70,6 +70,15 @@ pub(super) async fn load(
     connector: &IcebergMetadata,
     request: ConnectorViewRequest,
 ) -> Result<Option<ConnectorCurrentView>, ConnectorError> {
+    // An HMS GetTable observation covers the shared namespace, including
+    // views. There is no independent Iceberg view definition to probe after
+    // a miss. A present Hive view was already classified at the table lookup.
+    if connector.runtime().control_state().configuration().kind
+        == crate::catalog_config::IcebergCatalogKind::Hive
+    {
+        ensure_request(connector, &request.view.catalog_name, &request.context)?;
+        return Ok(None);
+    }
     let Some(document) = observe(connector, &request).await? else {
         return Ok(None);
     };

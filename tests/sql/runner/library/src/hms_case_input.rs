@@ -186,7 +186,7 @@ impl PreparedInput {
             let expected = format!("{root}/{version}");
             ensure!(
                 facts["actual_locations"][version].as_str() == Some(expected.as_str()),
-                "HMS actual SDK location for {version} differs from prepared namespace/warehouse"
+                "HMS location observed by Spark for {version} differs from prepared namespace/warehouse"
             );
             locations.insert(version.to_owned(), expected);
         }

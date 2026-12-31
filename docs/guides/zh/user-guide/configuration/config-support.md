@@ -123,18 +123,30 @@
 | `hive.metastore.thrift.assume-canonical-partition-keys` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.metastore.thrift.batch-fetch.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `hive.metastore.thrift.catalog-name` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Named HMS catalog |
+| `hive.metastore.thrift.catalog-name` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Named Hive Metastore catalog |
 | `hive.metastore.thrift.client.backoff-scale-factor` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | HMS retry delay multiplier |
+| `hive.metastore.thrift.client.backoff-scale-factor` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Retry delay multiplier |
 | `hive.metastore.thrift.client.connect-timeout` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | HMS connection timeout |
+| `hive.metastore.thrift.client.connect-timeout` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Connection timeout |
 | `hive.metastore.thrift.client.max-backoff-delay` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Maximum HMS retry delay |
+| `hive.metastore.thrift.client.max-backoff-delay` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Maximum retry delay |
 | `hive.metastore.thrift.client.max-retries` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | HMS method retries |
+| `hive.metastore.thrift.client.max-retries` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Maximum method retries |
 | `hive.metastore.thrift.client.max-retry-time` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | HMS retry time |
+| `hive.metastore.thrift.client.max-retry-time` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Maximum retry time |
 | `hive.metastore.thrift.client.min-backoff-delay` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Initial HMS retry delay |
+| `hive.metastore.thrift.client.min-backoff-delay` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Initial retry delay |
 | `hive.metastore.thrift.client.read-timeout` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | HMS socket read timeout |
+| `hive.metastore.thrift.client.read-timeout` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Read timeout |
 | `hive.metastore.thrift.client.socks-proxy` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.metastore.thrift.client.ssl.enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-hive | Verify the HMS server over TLS |
+| `hive.metastore.thrift.client.ssl.enabled` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Verify the metastore using TLS |
 | `hive.metastore.thrift.client.ssl.key` | `catalog/*.properties` | coordinator | supported |  | novarocks-hive | Coordinator PEM client key and certificate chain |
+| `hive.metastore.thrift.client.ssl.key` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Coordinator PEM private key and certificate chain |
 | `hive.metastore.thrift.client.ssl.key-password` | `catalog/*.properties` | coordinator | supported |  | novarocks-hive | Encrypted PEM key password |
+| `hive.metastore.thrift.client.ssl.key-password` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Password for the encrypted coordinator key |
 | `hive.metastore.thrift.client.ssl.trust-certificate` | `catalog/*.properties` | coordinator | supported |  | novarocks-hive | Coordinator PEM trust bundle |
+| `hive.metastore.thrift.client.ssl.trust-certificate` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Coordinator PEM trust bundle |
 | `hive.metastore.thrift.client.ssl.trust-certificate-password` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.metastore.thrift.delegation-token.cache-maximum-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.metastore.thrift.delegation-token.cache-ttl` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
@@ -144,8 +156,9 @@
 | `hive.metastore.thrift.use-spark-table-statistics-fallback` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.metastore.thrift.write-statistics-threads` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.metastore.uri` | `catalog/*.properties` | coordinator, worker | required |  | novarocks-hive | Ordered Thrift endpoints |
-| `hive.metastore.uri` | `catalog/*.properties` | coordinator | required |  | novarocks-iceberg | Hive Metastore Thrift endpoint |
+| `hive.metastore.uri` | `catalog/*.properties` | coordinator | required |  | novarocks-iceberg | Ordered Hive Metastore Thrift endpoints |
 | `hive.metastore.username` | `catalog/*.properties` | coordinator | supported |  | novarocks-hive | Fixed coordinator HMS user for set_ugi |
+| `hive.metastore.username` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Fixed coordinator user for set_ugi |
 | `hive.orc.bloom-filters.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.orc.default-bloom-filter-fpp` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `hive.orc.lazy-read-small-ranges` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |

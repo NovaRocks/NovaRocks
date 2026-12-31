@@ -13,6 +13,7 @@ pub enum Method {
     GetDatabases,
     GetDatabase,
     GetTableMeta,
+    GetTableNamesByFilter,
     GetTableRequest,
     GetTable,
     GetFields,

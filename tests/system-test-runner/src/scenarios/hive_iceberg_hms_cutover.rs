@@ -195,7 +195,7 @@ fn lookup(user: &'static str, name: &str, entry: Entry<'_>) -> Reply {
                 if path.is_some() { 2 } else { 1 },
             ]);
             answer.extend(text("table_type"));
-            answer.extend(text("Iceberg"));
+            answer.extend(text(if named { "iceberg" } else { "ICEBERG" }));
             if let Some(path) = path {
                 answer.extend(text("metadata_location"));
                 answer.extend(text(path));
@@ -212,6 +212,45 @@ fn lookup(user: &'static str, name: &str, entry: Entry<'_>) -> Reply {
         user,
         request,
         answer,
+    }
+}
+
+fn database(user: &'static str, db: &str) -> Reply {
+    let method = "get_database";
+    let catalog = if user == NAMED {
+        field(8, "east")
+    } else {
+        vec![]
+    };
+    Reply {
+        user,
+        tag: "database".into(),
+        request: [header(method, 1, 2), field(1, db), vec![0]].concat(),
+        answer: [
+            header(method, 2, 2),
+            vec![12, 0, 0],
+            field(1, "sales"),
+            catalog,
+            vec![0, 0],
+        ]
+        .concat(),
+    }
+}
+
+fn filtered(user: &'static str, db: &str) -> Reply {
+    let method = "get_table_names_by_filter";
+    let predicate = r#"hive_filter_field_params__table_type = "iceberg" or hive_filter_field_params__table_type = "ICEBERG""#;
+    Reply {
+        user,
+        tag: format!("native {db}"),
+        request: [
+            header(method, 1, 2),
+            field(1, db),
+            field(2, predicate),
+            vec![6, 0, 3, 255, 255, 0],
+        ]
+        .concat(),
+        answer: [header(method, 2, 2), strings(0, &["refunds"]), vec![0]].concat(),
     }
 }
 
@@ -310,19 +349,10 @@ impl Scenario for IcebergHms {
         let publish = |state: Entry<'_>| {
             f.install(vec![
                 lookup(DEFAULT, "refunds", state),
-                lookup(DEFAULT, "items", Entry::Foreign),
-                Reply {
-                    user: DEFAULT,
-                    tag: "database".into(),
-                    request: [header("get_database", 1, 2), field(1, "sales"), vec![0]].concat(),
-                    answer: [
-                        header("get_database", 2, 2),
-                        vec![12, 0, 0],
-                        field(1, "sales"),
-                        vec![0, 0],
-                    ]
-                    .concat(),
-                },
+                database(DEFAULT, "sales"),
+                database(NAMED, "@east#sales"),
+                filtered(DEFAULT, "sales"),
+                filtered(NAMED, "@east#sales"),
                 Reply {
                     user: DEFAULT,
                     tag: "databases".into(),
@@ -399,17 +429,30 @@ impl Scenario for IcebergHms {
             "SELECT count(*) FROM accounting.information_schema.tables WHERE table_schema='sales' AND table_name IN ('items','refunds')",
             2,
         )?;
-        let members = query(
-            &actor,
-            "SELECT table_name FROM accounting.system.iceberg_tables WHERE table_schema='sales'",
-        )?
-        .1;
-        ensure!(
-            members == [json!(["refunds"])],
-            "incorrect native table listing {members:?}"
-        );
+        let previous = f.observed().len();
+        for catalog in ["accounting", "regional"] {
+            let members = query(
+                &actor,
+                &format!("SELECT table_name FROM {catalog}.system.iceberg_tables WHERE table_schema='sales'"),
+            )?.1;
+            ensure!(
+                members == [json!(["refunds"])],
+                "incorrect native table listing {members:?}"
+            );
+        }
         let calls = f.observed();
-        for method in [DEFAULT, NAMED, "table", "inventory"] {
+        ensure!(
+            calls[previous..].iter().all(|s| s != DEFAULT && s != NAMED),
+            "materialized table details during native listing: {calls:?}"
+        );
+        for method in [
+            DEFAULT,
+            NAMED,
+            "table",
+            "inventory",
+            "native sales",
+            "native @east#sales",
+        ] {
             ensure!(
                 calls.iter().any(|s| s == method),
                 "missing {method} in {calls:?}"
@@ -429,15 +472,29 @@ impl Scenario for IcebergHms {
             "separate missing entries, foreign types and broken pointers before reading storage",
         );
         let mut failures = vec![];
-        for (name, entry) in [
-            ("missing", Entry::Absent),
-            ("foreign", Entry::Foreign),
-            ("missing pointer", Entry::Iceberg(None)),
+        for (name, entry, expected) in [
+            ("missing", Entry::Absent, "TABLE_NOT_FOUND"),
+            ("foreign", Entry::Foreign, "NOT_SUPPORTED"),
+            (
+                "missing pointer",
+                Entry::Iceberg(None),
+                "GENERIC_USER_ERROR",
+            ),
         ] {
+            let absent = matches!(entry, Entry::Absent);
             publish(entry);
             let before = f.storage.request_count();
             let error = reject(CURRENT)?;
-            ensure!(before == f.storage.request_count() && f.observed() == [DEFAULT]);
+            let observed = f.observed();
+            ensure!(
+                error["errorName"] == expected,
+                "wrong {name} failure {error}"
+            );
+            ensure!(
+                before == f.storage.request_count()
+                    && (observed == [DEFAULT] || (absent && observed == [DEFAULT, "database"])),
+                "unexpected reads for {name}: {observed:?}"
+            );
             failures.push(json!([name, error]));
         }
         put(&f.storage, "refunds/broken.metadata.json", b"{".to_vec())?;
@@ -450,6 +507,15 @@ impl Scenario for IcebergHms {
             ))));
             let before = f.storage.request_log().len();
             let error = reject(CURRENT)?;
+            let expected = if status == 403 {
+                "REMOTE_TASK_ERROR"
+            } else {
+                "GENERIC_USER_ERROR"
+            };
+            ensure!(
+                error["errorName"] == expected,
+                "wrong {file} failure {error}"
+            );
             let requests = f.storage.request_log();
             ensure!(
                 f.observed() == [DEFAULT] && requests[before..].iter().any(|r| r.status == status),
@@ -461,6 +527,11 @@ impl Scenario for IcebergHms {
         set(2);
         let before = f.storage.object_snapshot_for_test();
         let error = reject("INSERT INTO accounting.sales.refunds VALUES 99")?;
+        ensure!(
+            error["message"].as_str().is_some_and(|message| message
+                .contains("Hive Metastore catalog is a read-only compatibility entry")),
+            "unexpected write failure {error}"
+        );
         ensure!(before == f.storage.object_snapshot_for_test());
         failures.push(json!(["write", error]));
         sum(CURRENT, 7)?;

@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0487
+    scope: "The read-only HMS path uses a shared Thrift client. The legacy catalog dependency, framed option and Pilota assumptions no longer apply."
+    link: "ADR-0487-read-iceberg-hms-pointers-under-the-original-request.md"
   - id: ADR-0366
     scope: "Only rule 8 on pinning private sizes for Arrow, bytes and codec operations covered here."
   - id: ADR-0335

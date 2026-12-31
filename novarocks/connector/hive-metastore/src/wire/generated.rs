@@ -708,6 +708,148 @@ impl TSerializable for TableMeta {
 }
 
 //
+// InvalidOperationException
+//
+
+#[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct InvalidOperationException {
+  pub message: Option<String>,
+}
+
+impl InvalidOperationException {
+  pub fn new<F1>(message: F1) -> InvalidOperationException where F1: Into<Option<String>> {
+    InvalidOperationException {
+      message: message.into(),
+    }
+  }
+}
+
+impl TSerializable for InvalidOperationException {
+  fn read_from_in_protocol(i_prot: &mut dyn TInputProtocol) -> thrift::Result<InvalidOperationException> {
+    i_prot.read_struct_begin()?;
+    let mut f_1: Option<String> = None;
+    loop {
+      let field_ident = i_prot.read_field_begin()?;
+      if field_ident.field_type == TType::Stop {
+        break;
+      }
+      let field_id = field_id(&field_ident)?;
+      match field_id {
+        1 => {
+          let val = i_prot.read_string()?;
+          f_1 = Some(val);
+        },
+        _ => {
+          i_prot.skip(field_ident.field_type)?;
+        },
+      };
+      i_prot.read_field_end()?;
+    }
+    i_prot.read_struct_end()?;
+    let ret = InvalidOperationException {
+      message: f_1,
+    };
+    Ok(ret)
+  }
+  fn write_to_out_protocol(&self, o_prot: &mut dyn TOutputProtocol) -> thrift::Result<()> {
+    let struct_ident = TStructIdentifier::new("InvalidOperationException");
+    o_prot.write_struct_begin(&struct_ident)?;
+    if let Some(ref fld_var) = self.message {
+      o_prot.write_field_begin(&TFieldIdentifier::new("message", TType::String, 1))?;
+      o_prot.write_string(fld_var)?;
+      o_prot.write_field_end()?
+    }
+    o_prot.write_field_stop()?;
+    o_prot.write_struct_end()
+  }
+}
+
+impl Error for InvalidOperationException {}
+
+impl From<InvalidOperationException> for thrift::Error {
+  fn from(e: InvalidOperationException) -> Self {
+    thrift::Error::User(Box::new(e))
+  }
+}
+
+impl Display for InvalidOperationException {
+  fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+    write!(f, "remote service threw InvalidOperationException")
+  }
+}
+
+//
+// UnknownDBException
+//
+
+#[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct UnknownDBException {
+  pub message: Option<String>,
+}
+
+impl UnknownDBException {
+  pub fn new<F1>(message: F1) -> UnknownDBException where F1: Into<Option<String>> {
+    UnknownDBException {
+      message: message.into(),
+    }
+  }
+}
+
+impl TSerializable for UnknownDBException {
+  fn read_from_in_protocol(i_prot: &mut dyn TInputProtocol) -> thrift::Result<UnknownDBException> {
+    i_prot.read_struct_begin()?;
+    let mut f_1: Option<String> = None;
+    loop {
+      let field_ident = i_prot.read_field_begin()?;
+      if field_ident.field_type == TType::Stop {
+        break;
+      }
+      let field_id = field_id(&field_ident)?;
+      match field_id {
+        1 => {
+          let val = i_prot.read_string()?;
+          f_1 = Some(val);
+        },
+        _ => {
+          i_prot.skip(field_ident.field_type)?;
+        },
+      };
+      i_prot.read_field_end()?;
+    }
+    i_prot.read_struct_end()?;
+    let ret = UnknownDBException {
+      message: f_1,
+    };
+    Ok(ret)
+  }
+  fn write_to_out_protocol(&self, o_prot: &mut dyn TOutputProtocol) -> thrift::Result<()> {
+    let struct_ident = TStructIdentifier::new("UnknownDBException");
+    o_prot.write_struct_begin(&struct_ident)?;
+    if let Some(ref fld_var) = self.message {
+      o_prot.write_field_begin(&TFieldIdentifier::new("message", TType::String, 1))?;
+      o_prot.write_string(fld_var)?;
+      o_prot.write_field_end()?
+    }
+    o_prot.write_field_stop()?;
+    o_prot.write_struct_end()
+  }
+}
+
+impl Error for UnknownDBException {}
+
+impl From<UnknownDBException> for thrift::Error {
+  fn from(e: UnknownDBException) -> Self {
+    thrift::Error::User(Box::new(e))
+  }
+}
+
+impl Display for UnknownDBException {
+  fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+    write!(f, "remote service threw UnknownDBException")
+  }
+}
+
+//
 // ClientCapabilities
 //
 
@@ -1952,77 +2094,6 @@ impl From<UnknownTableException> for thrift::Error {
 impl Display for UnknownTableException {
   fn fmt(&self, f: &mut Formatter) -> fmt::Result {
     write!(f, "remote service threw UnknownTableException")
-  }
-}
-
-//
-// UnknownDBException
-//
-
-#[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct UnknownDBException {
-  pub message: Option<String>,
-}
-
-impl UnknownDBException {
-  pub fn new<F1>(message: F1) -> UnknownDBException where F1: Into<Option<String>> {
-    UnknownDBException {
-      message: message.into(),
-    }
-  }
-}
-
-impl TSerializable for UnknownDBException {
-  fn read_from_in_protocol(i_prot: &mut dyn TInputProtocol) -> thrift::Result<UnknownDBException> {
-    i_prot.read_struct_begin()?;
-    let mut f_1: Option<String> = None;
-    loop {
-      let field_ident = i_prot.read_field_begin()?;
-      if field_ident.field_type == TType::Stop {
-        break;
-      }
-      let field_id = field_id(&field_ident)?;
-      match field_id {
-        1 => {
-          let val = i_prot.read_string()?;
-          f_1 = Some(val);
-        },
-        _ => {
-          i_prot.skip(field_ident.field_type)?;
-        },
-      };
-      i_prot.read_field_end()?;
-    }
-    i_prot.read_struct_end()?;
-    let ret = UnknownDBException {
-      message: f_1,
-    };
-    Ok(ret)
-  }
-  fn write_to_out_protocol(&self, o_prot: &mut dyn TOutputProtocol) -> thrift::Result<()> {
-    let struct_ident = TStructIdentifier::new("UnknownDBException");
-    o_prot.write_struct_begin(&struct_ident)?;
-    if let Some(ref fld_var) = self.message {
-      o_prot.write_field_begin(&TFieldIdentifier::new("message", TType::String, 1))?;
-      o_prot.write_string(fld_var)?;
-      o_prot.write_field_end()?
-    }
-    o_prot.write_field_stop()?;
-    o_prot.write_struct_end()
-  }
-}
-
-impl Error for UnknownDBException {}
-
-impl From<UnknownDBException> for thrift::Error {
-  fn from(e: UnknownDBException) -> Self {
-    thrift::Error::User(Box::new(e))
-  }
-}
-
-impl Display for UnknownDBException {
-  fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-    write!(f, "remote service threw UnknownDBException")
   }
 }
 
@@ -4003,6 +4074,7 @@ pub trait TMetastoreSyncClient {
   fn get_databases(&mut self, pattern: String) -> thrift::Result<Vec<String>>;
   fn get_database(&mut self, name: String) -> thrift::Result<Database>;
   fn get_table_meta(&mut self, db_patterns: String, tbl_patterns: String, tbl_types: Vec<String>) -> thrift::Result<Vec<TableMeta>>;
+  fn get_table_names_by_filter(&mut self, dbname: String, filter: String, max_tables: i16) -> thrift::Result<Vec<String>>;
   fn get_table_req(&mut self, req: GetTableRequest) -> thrift::Result<GetTableResult>;
   fn get_table(&mut self, dbname: String, tbl_name: String) -> thrift::Result<Table>;
   fn get_fields(&mut self, db_name: String, table_name: String) -> thrift::Result<Vec<FieldSchema>>;
@@ -4169,6 +4241,33 @@ impl <C: TThriftClient + TMetastoreSyncClientMarker> TMetastoreSyncClient for C 
       }
       verify_expected_message_type(TMessageType::Reply, message_ident.message_type)?;
       let result = MetastoreGetTableMetaResult::read_from_in_protocol(self.i_prot_mut())?;
+      self.i_prot_mut().read_message_end()?;
+      result.ok_or()
+    }
+  }
+  fn get_table_names_by_filter(&mut self, dbname: String, filter: String, max_tables: i16) -> thrift::Result<Vec<String>> {
+    (
+      {
+        self.increment_sequence_number();
+        let message_ident = TMessageIdentifier::new("get_table_names_by_filter", TMessageType::Call, self.sequence_number());
+        let call_args = MetastoreGetTableNamesByFilterArgs { dbname, filter, max_tables };
+        self.o_prot_mut().write_message_begin(&message_ident)?;
+        call_args.write_to_out_protocol(self.o_prot_mut())?;
+        self.o_prot_mut().write_message_end()?;
+        self.o_prot_mut().flush()
+      }
+    )?;
+    {
+      let message_ident = self.i_prot_mut().read_message_begin()?;
+      verify_expected_sequence_number(self.sequence_number(), message_ident.sequence_number)?;
+      verify_expected_service_call("get_table_names_by_filter", &message_ident.name)?;
+      if message_ident.message_type == TMessageType::Exception {
+        let remote_error = thrift::Error::read_application_error_from_in_protocol(self.i_prot_mut())?;
+        self.i_prot_mut().read_message_end()?;
+        return Err(thrift::Error::Application(remote_error))
+      }
+      verify_expected_message_type(TMessageType::Reply, message_ident.message_type)?;
+      let result = MetastoreGetTableNamesByFilterResult::read_from_in_protocol(self.i_prot_mut())?;
       self.i_prot_mut().read_message_end()?;
       result.ok_or()
     }
@@ -4428,6 +4527,7 @@ pub trait MetastoreSyncHandler {
   fn handle_get_databases(&self, pattern: String) -> thrift::Result<Vec<String>>;
   fn handle_get_database(&self, name: String) -> thrift::Result<Database>;
   fn handle_get_table_meta(&self, db_patterns: String, tbl_patterns: String, tbl_types: Vec<String>) -> thrift::Result<Vec<TableMeta>>;
+  fn handle_get_table_names_by_filter(&self, dbname: String, filter: String, max_tables: i16) -> thrift::Result<Vec<String>>;
   fn handle_get_table_req(&self, req: GetTableRequest) -> thrift::Result<GetTableResult>;
   fn handle_get_table(&self, dbname: String, tbl_name: String) -> thrift::Result<Table>;
   fn handle_get_fields(&self, db_name: String, table_name: String) -> thrift::Result<Vec<FieldSchema>>;
@@ -4463,6 +4563,9 @@ impl <H: MetastoreSyncHandler> MetastoreSyncProcessor<H> {
   }
   fn process_get_table_meta(&self, incoming_sequence_number: i32, i_prot: &mut dyn TInputProtocol, o_prot: &mut dyn TOutputProtocol) -> thrift::Result<()> {
     TMetastoreProcessFunctions::process_get_table_meta(&self.handler, incoming_sequence_number, i_prot, o_prot)
+  }
+  fn process_get_table_names_by_filter(&self, incoming_sequence_number: i32, i_prot: &mut dyn TInputProtocol, o_prot: &mut dyn TOutputProtocol) -> thrift::Result<()> {
+    TMetastoreProcessFunctions::process_get_table_names_by_filter(&self.handler, incoming_sequence_number, i_prot, o_prot)
   }
   fn process_get_table_req(&self, incoming_sequence_number: i32, i_prot: &mut dyn TInputProtocol, o_prot: &mut dyn TOutputProtocol) -> thrift::Result<()> {
     TMetastoreProcessFunctions::process_get_table_req(&self.handler, incoming_sequence_number, i_prot, o_prot)
@@ -4795,6 +4898,82 @@ impl TMetastoreProcessFunctions {
               )
             };
             let message_ident = TMessageIdentifier::new("get_table_meta", TMessageType::Exception, incoming_sequence_number);
+            o_prot.write_message_begin(&message_ident)?;
+            thrift::Error::write_application_error_to_out_protocol(&ret_err, o_prot)?;
+            o_prot.write_message_end()?;
+            o_prot.flush()
+          },
+        }
+      },
+    }
+  }
+  pub fn process_get_table_names_by_filter<H: MetastoreSyncHandler>(handler: &H, incoming_sequence_number: i32, i_prot: &mut dyn TInputProtocol, o_prot: &mut dyn TOutputProtocol) -> thrift::Result<()> {
+    let args = MetastoreGetTableNamesByFilterArgs::read_from_in_protocol(i_prot)?;
+    match handler.handle_get_table_names_by_filter(args.dbname, args.filter, args.max_tables) {
+      Ok(handler_return) => {
+        let message_ident = TMessageIdentifier::new("get_table_names_by_filter", TMessageType::Reply, incoming_sequence_number);
+        o_prot.write_message_begin(&message_ident)?;
+        let ret = MetastoreGetTableNamesByFilterResult { result_value: Some(handler_return), o1: None, o2: None, o3: None };
+        ret.write_to_out_protocol(o_prot)?;
+        o_prot.write_message_end()?;
+        o_prot.flush()
+      },
+      Err(e) => {
+        match e {
+          thrift::Error::User(usr_err) => {
+            if usr_err.downcast_ref::<MetaException>().is_some() {
+              let err = usr_err.downcast::<MetaException>().expect("downcast already checked");
+              let ret_err = MetastoreGetTableNamesByFilterResult{ result_value: None, o1: Some(*err), o2: None, o3: None };
+              let message_ident = TMessageIdentifier::new("get_table_names_by_filter", TMessageType::Reply, incoming_sequence_number);
+              o_prot.write_message_begin(&message_ident)?;
+              ret_err.write_to_out_protocol(o_prot)?;
+              o_prot.write_message_end()?;
+              o_prot.flush()
+            } else if usr_err.downcast_ref::<InvalidOperationException>().is_some() {
+              let err = usr_err.downcast::<InvalidOperationException>().expect("downcast already checked");
+              let ret_err = MetastoreGetTableNamesByFilterResult{ result_value: None, o1: None, o2: Some(*err), o3: None };
+              let message_ident = TMessageIdentifier::new("get_table_names_by_filter", TMessageType::Reply, incoming_sequence_number);
+              o_prot.write_message_begin(&message_ident)?;
+              ret_err.write_to_out_protocol(o_prot)?;
+              o_prot.write_message_end()?;
+              o_prot.flush()
+            } else if usr_err.downcast_ref::<UnknownDBException>().is_some() {
+              let err = usr_err.downcast::<UnknownDBException>().expect("downcast already checked");
+              let ret_err = MetastoreGetTableNamesByFilterResult{ result_value: None, o1: None, o2: None, o3: Some(*err) };
+              let message_ident = TMessageIdentifier::new("get_table_names_by_filter", TMessageType::Reply, incoming_sequence_number);
+              o_prot.write_message_begin(&message_ident)?;
+              ret_err.write_to_out_protocol(o_prot)?;
+              o_prot.write_message_end()?;
+              o_prot.flush()
+            } else {
+              let ret_err = {
+                ApplicationError::new(
+                  ApplicationErrorKind::Unknown,
+                  usr_err.to_string()
+                )
+              };
+              let message_ident = TMessageIdentifier::new("get_table_names_by_filter", TMessageType::Exception, incoming_sequence_number);
+              o_prot.write_message_begin(&message_ident)?;
+              thrift::Error::write_application_error_to_out_protocol(&ret_err, o_prot)?;
+              o_prot.write_message_end()?;
+              o_prot.flush()
+            }
+          },
+          thrift::Error::Application(app_err) => {
+            let message_ident = TMessageIdentifier::new("get_table_names_by_filter", TMessageType::Exception, incoming_sequence_number);
+            o_prot.write_message_begin(&message_ident)?;
+            thrift::Error::write_application_error_to_out_protocol(&app_err, o_prot)?;
+            o_prot.write_message_end()?;
+            o_prot.flush()
+          },
+          _ => {
+            let ret_err = {
+              ApplicationError::new(
+                ApplicationErrorKind::Unknown,
+                e.to_string()
+              )
+            };
+            let message_ident = TMessageIdentifier::new("get_table_names_by_filter", TMessageType::Exception, incoming_sequence_number);
             o_prot.write_message_begin(&message_ident)?;
             thrift::Error::write_application_error_to_out_protocol(&ret_err, o_prot)?;
             o_prot.write_message_end()?;
@@ -5452,6 +5631,9 @@ impl <H: MetastoreSyncHandler> TProcessor for MetastoreSyncProcessor<H> {
       },
       "get_table_meta" => {
         self.process_get_table_meta(message_ident.sequence_number, i_prot, o_prot)
+      },
+      "get_table_names_by_filter" => {
+        self.process_get_table_names_by_filter(message_ident.sequence_number, i_prot, o_prot)
       },
       "get_table_req" => {
         self.process_get_table_req(message_ident.sequence_number, i_prot, o_prot)
@@ -6211,6 +6393,191 @@ impl MetastoreGetTableMetaResult {
 }
 
 //
+// MetastoreGetTableNamesByFilterArgs
+//
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+struct MetastoreGetTableNamesByFilterArgs {
+  dbname: String,
+  filter: String,
+  max_tables: i16,
+}
+
+impl MetastoreGetTableNamesByFilterArgs {
+  fn read_from_in_protocol(i_prot: &mut dyn TInputProtocol) -> thrift::Result<MetastoreGetTableNamesByFilterArgs> {
+    i_prot.read_struct_begin()?;
+    let mut f_1: Option<String> = None;
+    let mut f_2: Option<String> = None;
+    let mut f_3: Option<i16> = None;
+    loop {
+      let field_ident = i_prot.read_field_begin()?;
+      if field_ident.field_type == TType::Stop {
+        break;
+      }
+      let field_id = field_id(&field_ident)?;
+      match field_id {
+        1 => {
+          let val = i_prot.read_string()?;
+          f_1 = Some(val);
+        },
+        2 => {
+          let val = i_prot.read_string()?;
+          f_2 = Some(val);
+        },
+        3 => {
+          let val = i_prot.read_i16()?;
+          f_3 = Some(val);
+        },
+        _ => {
+          i_prot.skip(field_ident.field_type)?;
+        },
+      };
+      i_prot.read_field_end()?;
+    }
+    i_prot.read_struct_end()?;
+    verify_required_field_exists("MetastoreGetTableNamesByFilterArgs.dbname", &f_1)?;
+    verify_required_field_exists("MetastoreGetTableNamesByFilterArgs.filter", &f_2)?;
+    verify_required_field_exists("MetastoreGetTableNamesByFilterArgs.max_tables", &f_3)?;
+    let ret = MetastoreGetTableNamesByFilterArgs {
+      dbname: f_1.expect("auto-generated code should have checked for presence of required fields"),
+      filter: f_2.expect("auto-generated code should have checked for presence of required fields"),
+      max_tables: f_3.expect("auto-generated code should have checked for presence of required fields"),
+    };
+    Ok(ret)
+  }
+  fn write_to_out_protocol(&self, o_prot: &mut dyn TOutputProtocol) -> thrift::Result<()> {
+    let struct_ident = TStructIdentifier::new("get_table_names_by_filter_args");
+    o_prot.write_struct_begin(&struct_ident)?;
+    o_prot.write_field_begin(&TFieldIdentifier::new("dbname", TType::String, 1))?;
+    o_prot.write_string(&self.dbname)?;
+    o_prot.write_field_end()?;
+    o_prot.write_field_begin(&TFieldIdentifier::new("filter", TType::String, 2))?;
+    o_prot.write_string(&self.filter)?;
+    o_prot.write_field_end()?;
+    o_prot.write_field_begin(&TFieldIdentifier::new("max_tables", TType::I16, 3))?;
+    o_prot.write_i16(self.max_tables)?;
+    o_prot.write_field_end()?;
+    o_prot.write_field_stop()?;
+    o_prot.write_struct_end()
+  }
+}
+
+//
+// MetastoreGetTableNamesByFilterResult
+//
+
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+struct MetastoreGetTableNamesByFilterResult {
+  result_value: Option<Vec<String>>,
+  o1: Option<MetaException>,
+  o2: Option<InvalidOperationException>,
+  o3: Option<UnknownDBException>,
+}
+
+impl MetastoreGetTableNamesByFilterResult {
+  fn ok_or(self) -> thrift::Result<Vec<String>> {
+    if self.o1.is_some() {
+      Err(thrift::Error::User(Box::new(self.o1.unwrap())))
+    } else if self.o2.is_some() {
+      Err(thrift::Error::User(Box::new(self.o2.unwrap())))
+    } else if self.o3.is_some() {
+      Err(thrift::Error::User(Box::new(self.o3.unwrap())))
+    } else if self.result_value.is_some() {
+      Ok(self.result_value.unwrap())
+    } else {
+      Err(
+        thrift::Error::Application(
+          ApplicationError::new(
+            ApplicationErrorKind::MissingResult,
+            "no result received for MetastoreGetTableNamesByFilter"
+          )
+        )
+      )
+    }
+  }
+  fn read_from_in_protocol(i_prot: &mut dyn TInputProtocol) -> thrift::Result<MetastoreGetTableNamesByFilterResult> {
+    i_prot.read_struct_begin()?;
+    let mut f_0: Option<Vec<String>> = None;
+    let mut f_1: Option<MetaException> = None;
+    let mut f_2: Option<InvalidOperationException> = None;
+    let mut f_3: Option<UnknownDBException> = None;
+    loop {
+      let field_ident = i_prot.read_field_begin()?;
+      if field_ident.field_type == TType::Stop {
+        break;
+      }
+      let field_id = field_id(&field_ident)?;
+      match field_id {
+        0 => {
+          let list_ident = i_prot.read_list_begin()?;
+          let mut val: Vec<String> = Vec::with_capacity(list_ident.size as usize);
+          for _ in 0..list_ident.size {
+            let list_elem_36 = i_prot.read_string()?;
+            val.push(list_elem_36);
+          }
+          i_prot.read_list_end()?;
+          f_0 = Some(val);
+        },
+        1 => {
+          let val = MetaException::read_from_in_protocol(i_prot)?;
+          f_1 = Some(val);
+        },
+        2 => {
+          let val = InvalidOperationException::read_from_in_protocol(i_prot)?;
+          f_2 = Some(val);
+        },
+        3 => {
+          let val = UnknownDBException::read_from_in_protocol(i_prot)?;
+          f_3 = Some(val);
+        },
+        _ => {
+          i_prot.skip(field_ident.field_type)?;
+        },
+      };
+      i_prot.read_field_end()?;
+    }
+    i_prot.read_struct_end()?;
+    let ret = MetastoreGetTableNamesByFilterResult {
+      result_value: f_0,
+      o1: f_1,
+      o2: f_2,
+      o3: f_3,
+    };
+    Ok(ret)
+  }
+  fn write_to_out_protocol(&self, o_prot: &mut dyn TOutputProtocol) -> thrift::Result<()> {
+    let struct_ident = TStructIdentifier::new("MetastoreGetTableNamesByFilterResult");
+    o_prot.write_struct_begin(&struct_ident)?;
+    if let Some(ref fld_var) = self.result_value {
+      o_prot.write_field_begin(&TFieldIdentifier::new("result_value", TType::List, 0))?;
+      o_prot.write_list_begin(&TListIdentifier::new(TType::String, fld_var.len() as i32))?;
+      for e in fld_var {
+        o_prot.write_string(e)?;
+      }
+      o_prot.write_list_end()?;
+      o_prot.write_field_end()?
+    }
+    if let Some(ref fld_var) = self.o1 {
+      o_prot.write_field_begin(&TFieldIdentifier::new("o1", TType::Struct, 1))?;
+      fld_var.write_to_out_protocol(o_prot)?;
+      o_prot.write_field_end()?
+    }
+    if let Some(ref fld_var) = self.o2 {
+      o_prot.write_field_begin(&TFieldIdentifier::new("o2", TType::Struct, 2))?;
+      fld_var.write_to_out_protocol(o_prot)?;
+      o_prot.write_field_end()?
+    }
+    if let Some(ref fld_var) = self.o3 {
+      o_prot.write_field_begin(&TFieldIdentifier::new("o3", TType::Struct, 3))?;
+      fld_var.write_to_out_protocol(o_prot)?;
+      o_prot.write_field_end()?
+    }
+    o_prot.write_field_stop()?;
+    o_prot.write_struct_end()
+  }
+}
+
+//
 // MetastoreGetTableReqArgs
 //
 
@@ -6608,8 +6975,8 @@ impl MetastoreGetFieldsResult {
           let list_ident = i_prot.read_list_begin()?;
           let mut val: Vec<FieldSchema> = Vec::with_capacity(list_ident.size as usize);
           for _ in 0..list_ident.size {
-            let list_elem_36 = FieldSchema::read_from_in_protocol(i_prot)?;
-            val.push(list_elem_36);
+            let list_elem_37 = FieldSchema::read_from_in_protocol(i_prot)?;
+            val.push(list_elem_37);
           }
           i_prot.read_list_end()?;
           f_0 = Some(val);
@@ -6789,8 +7156,8 @@ impl MetastoreGetPartitionNamesResult {
           let list_ident = i_prot.read_list_begin()?;
           let mut val: Vec<String> = Vec::with_capacity(list_ident.size as usize);
           for _ in 0..list_ident.size {
-            let list_elem_37 = i_prot.read_string()?;
-            val.push(list_elem_37);
+            let list_elem_38 = i_prot.read_string()?;
+            val.push(list_elem_38);
           }
           i_prot.read_list_end()?;
           f_0 = Some(val);
@@ -6882,8 +7249,8 @@ impl MetastoreGetPartitionNamesPsArgs {
           let list_ident = i_prot.read_list_begin()?;
           let mut val: Vec<String> = Vec::with_capacity(list_ident.size as usize);
           for _ in 0..list_ident.size {
-            let list_elem_38 = i_prot.read_string()?;
-            val.push(list_elem_38);
+            let list_elem_39 = i_prot.read_string()?;
+            val.push(list_elem_39);
           }
           i_prot.read_list_end()?;
           f_3 = Some(val);
@@ -6981,8 +7348,8 @@ impl MetastoreGetPartitionNamesPsResult {
           let list_ident = i_prot.read_list_begin()?;
           let mut val: Vec<String> = Vec::with_capacity(list_ident.size as usize);
           for _ in 0..list_ident.size {
-            let list_elem_39 = i_prot.read_string()?;
-            val.push(list_elem_39);
+            let list_elem_40 = i_prot.read_string()?;
+            val.push(list_elem_40);
           }
           i_prot.read_list_end()?;
           f_0 = Some(val);
@@ -7072,8 +7439,8 @@ impl MetastoreGetPartitionArgs {
           let list_ident = i_prot.read_list_begin()?;
           let mut val: Vec<String> = Vec::with_capacity(list_ident.size as usize);
           for _ in 0..list_ident.size {
-            let list_elem_40 = i_prot.read_string()?;
-            val.push(list_elem_40);
+            let list_elem_41 = i_prot.read_string()?;
+            val.push(list_elem_41);
           }
           i_prot.read_list_end()?;
           f_3 = Some(val);
@@ -7243,8 +7610,8 @@ impl MetastoreGetPartitionsByNamesArgs {
           let list_ident = i_prot.read_list_begin()?;
           let mut val: Vec<String> = Vec::with_capacity(list_ident.size as usize);
           for _ in 0..list_ident.size {
-            let list_elem_41 = i_prot.read_string()?;
-            val.push(list_elem_41);
+            let list_elem_42 = i_prot.read_string()?;
+            val.push(list_elem_42);
           }
           i_prot.read_list_end()?;
           f_3 = Some(val);
@@ -7337,8 +7704,8 @@ impl MetastoreGetPartitionsByNamesResult {
           let list_ident = i_prot.read_list_begin()?;
           let mut val: Vec<Partition> = Vec::with_capacity(list_ident.size as usize);
           for _ in 0..list_ident.size {
-            let list_elem_42 = Partition::read_from_in_protocol(i_prot)?;
-            val.push(list_elem_42);
+            let list_elem_43 = Partition::read_from_in_protocol(i_prot)?;
+            val.push(list_elem_43);
           }
           i_prot.read_list_end()?;
           f_0 = Some(val);

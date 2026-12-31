@@ -17,7 +17,7 @@ SOURCES = {
     "4.0.1/share/fb303/if/fb303.thrift": "6c4ee5aa9a0b01980e5ce4c00073da8b93dc50fed5f7f2b5743ff0b9468d176e",
 }
 METHODS = (
-    "set_ugi", "get_all_databases", "get_databases", "get_database", "get_table_meta",
+    "set_ugi", "get_all_databases", "get_databases", "get_database", "get_table_meta", "get_table_names_by_filter",
     "get_table_req", "get_table", "get_fields", "get_partition_names", "get_partition_names_ps",
     "get_partition", "get_partitions_by_names", "get_table_statistics_req", "get_partitions_statistics_req",
 )

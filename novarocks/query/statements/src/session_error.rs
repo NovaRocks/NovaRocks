@@ -479,9 +479,13 @@ impl QueryServiceError {
             CompileControlError::Source(source) => source
                 .downcast_ref::<novarocks_failure_types::connector_reason::PartitionFilterRequired>(
                 )
-                .map_or("pure compilation failed in its source domain", |failure| {
-                    failure.0.as_str()
-                }),
+                .map(|failure| failure.0.as_str())
+                .or_else(|| {
+                    source
+                        .downcast_ref::<novarocks_connector_types::ConnectorError>()?
+                        .public_failure_detail()
+                })
+                .unwrap_or("pure compilation failed in its source domain"),
         };
         Self::from_execution_failure(ExecutionFailureInput::new(
             error.failure_fact(),
