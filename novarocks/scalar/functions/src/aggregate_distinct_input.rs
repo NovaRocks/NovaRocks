@@ -18,7 +18,7 @@
 //! DISTINCT for grouped aggregates whose state cannot recognise a repeated row.
 //! Each group admits a row of arguments once and then runs the ordinary kernel.
 //!
-//! Design: ADR-0476 (docs/adr/ADR-0476-wrap-grouped-aggregates-for-distinct-input.md)
+//! Design: ADR-0479 (docs/adr/ADR-0479-wrap-grouped-aggregates-for-distinct-input.md)
 
 use crate::aggregate_distinct_key::{self as key, Bound, DistinctKeys};
 use crate::aggregate_host_allocator::HostAggregateAllocator;

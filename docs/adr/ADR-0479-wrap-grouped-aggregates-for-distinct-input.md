@@ -1,5 +1,5 @@
 ---
-id: ADR-0476
+id: ADR-0479
 title: "Wrap grouped aggregates that need each DISTINCT row once"
 domain: [sql-compiler, pipeline-execution]
 status: active

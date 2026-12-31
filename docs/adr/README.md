@@ -169,7 +169,7 @@ code-anchors:
 
 ### pipeline-execution
 
-- [ADR-0476](ADR-0476-wrap-grouped-aggregates-for-distinct-input.md) — 分组聚合的 DISTINCT 由谁去重，新增聚合时怎样表态，包装的调用为何只有单阶段（active）
+- [ADR-0479](ADR-0479-wrap-grouped-aggregates-for-distinct-input.md) — 分组聚合的 DISTINCT 由谁去重，新增聚合时怎样表态，包装的调用为何只有单阶段（active）
 - [ADR-0475](ADR-0475-merge-ordered-lanes-inside-each-task.md) — 全局有序怎样分摊到各 Worker 和 Task 内的各路，再由谁合成一条有序流（active，部分替代 ADR-0162 的全局排序工作集集中）
 - [ADR-0469](ADR-0469-build-key-indexes-from-routed-pages.md) — 多个 Driver 怎样按整页归类、按分区各自建表，每行的键编号为何要带显式行号交付（active，部分替代 ADR-0205 的片段合并和 ADR-0212 的路由游标规则）
 - [ADR-0467](ADR-0467-complete-aggregate-groups-on-every-driver-of-a-task.md) — 完整分组在 Task 内由哪个 Driver 完成，本地选路为何独立于远端选路，直接供数的写者怎样随之变多（active）
@@ -550,7 +550,7 @@ code-anchors:
 
 - [ADR-0478](ADR-0478-plan-only-subqueries-whose-results-are-read.md) — 没人读取的子查询是否执行和检查行数，哪些位置算读取（active，部分替代 ADR-0327）
 - [ADR-0477](ADR-0477-keep-column-statistics-through-schema-changes.md) — 表结构改动后 ANALYZE 按哪份定义选列，旧摘要怎样继续使用（active，部分替代 ADR-0388）
-- [ADR-0476](ADR-0476-wrap-grouped-aggregates-for-distinct-input.md) — 分组聚合的 DISTINCT 由谁去重，新增聚合时怎样表态，包装的调用为何只有单阶段（active）
+- [ADR-0479](ADR-0479-wrap-grouped-aggregates-for-distinct-input.md) — 分组聚合的 DISTINCT 由谁去重，新增聚合时怎样表态，包装的调用为何只有单阶段（active）
 - [ADR-0475](ADR-0475-merge-ordered-lanes-inside-each-task.md) — 全局有序怎样分摊到各 Worker 和 Task 内的各路，再由谁合成一条有序流（active，部分替代 ADR-0162 的全局排序工作集集中）
 - [ADR-0471](ADR-0471-build-either-side-of-preserving-joins.md) — 半连接、反连接和左右外连接可以由哪一侧建表，何时能广播或过滤，一行命中后省去什么（active）
 - [ADR-0470](ADR-0470-skip-query-ordering-that-no-reader-observes.md) — 查询里的 ORDER BY 什么时候不用执行，写入源和物化视图刷新的最外层怎样判断（active）

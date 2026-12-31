@@ -655,7 +655,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   按当前帧维护。共享键写入在 `novarocks/scalar/functions/src/aggregate_distinct_key.rs`，
   可删除次数表在 `aggregate_window_distinct.rs`。见 [ADR-0430](docs/adr/ADR-0430-count-distinct-values-in-retained-window-frames.md)。
   分组聚合的 DISTINCT 由 `novarocks/scalar/functions/src/aggregate_distinct_input.rs` 统一包装，新增语义时在
-  `aggregate_maintenance.rs` 的 `distinct_mode` 表态，见 [ADR-0476](docs/adr/ADR-0476-wrap-grouped-aggregates-for-distinct-input.md)。
+  `aggregate_maintenance.rs` 的 `distinct_mode` 表态，见 [ADR-0479](docs/adr/ADR-0479-wrap-grouped-aggregates-for-distinct-input.md)。
   去重统计窗口在 `aggregate_basic/window.rs` 按绑定类型读取代表行，见 [ADR-0453](docs/adr/ADR-0453-bind-statistical-arguments-before-window-deduplication.md)。
   布尔和极值窗口按保留段原序折叠。BY 在 `aggregate_by_core.rs` 只在键严格胜出时更新可空载荷，见 [ADR-0461](docs/adr/ADR-0461-reuse-strict-winners-for-distinct-extrema-windows.md)。
   `novarocks/scalar/aggregate-functions/src/aggregate_window_adapter.rs` 依原帧和内核能力选择追加、撤回或重建。

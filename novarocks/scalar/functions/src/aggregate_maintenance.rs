@@ -1045,7 +1045,7 @@ impl AggregateSemantics {
 
     /// How a grouped DISTINCT call of this overload removes repeated rows.
     ///
-    /// Design: ADR-0476 (docs/adr/ADR-0476-wrap-grouped-aggregates-for-distinct-input.md)
+    /// Design: ADR-0479 (docs/adr/ADR-0479-wrap-grouped-aggregates-for-distinct-input.md)
     pub fn distinct_mode(self) -> AggregateDistinctMode {
         match self {
             Self::Count
