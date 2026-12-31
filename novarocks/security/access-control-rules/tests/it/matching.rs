@@ -922,3 +922,75 @@ async fn table_ownership_does_not_confer_schema_ownership_or_procedure_execution
         .unwrap();
     check(read_only.as_ref(), procedure, false).await;
 }
+
+#[tokio::test]
+async fn bound_metadata_uses_the_base_only_for_connector_column_permissions() {
+    let user = alice();
+    let system_rules = r#"{"schemas":[],"tables":[{"table":"orders[$].*","privileges":["SELECT"],"filter":"s"},{"privileges":[]}]}"#;
+    let file = r#"{"schemas":[],"tables":[
+        {"table":"orders","privileges":["SELECT"],"columns":[{"name":"hidden","allow":false}]},
+        {"table":"orders[$].*","privileges":["INSERT"],"filter":"c","columns":[{"name":"key","mask":"0"}]}
+    ]}"#;
+    let manager = stack(vec![system(system_rules).await], connector(file).await);
+    let mut proposed = Columns::new();
+    let mut expected = Columns::new();
+    for (suffix, key) in [("partitions", "ds"), ("properties", "key")] {
+        let actual = format!("orders${suffix}");
+        let derived = TableName::metadata_relation("sales", actual.clone(), "orders");
+        let unbound = TableName::new("sales", actual);
+        check(&manager, ShowColumns(derived.clone()), true).await;
+        check(&manager, ShowCreateTable(derived.clone()), false).await;
+        for (table, column, ok) in [
+            (derived.clone(), key, true),
+            (derived.clone(), "hidden", false),
+            (unbound, key, false),
+        ] {
+            check(
+                &manager,
+                SelectFromColumns {
+                    table,
+                    branch: None,
+                    columns: names(&[column]),
+                },
+                ok,
+            )
+            .await;
+        }
+        let filters = manager
+            .get_row_filters(&user, "lake", &derived)
+            .await
+            .unwrap();
+        assert_eq!(
+            filters.iter().map(|f| f.sql.as_str()).collect::<Vec<_>>(),
+            ["c", "s"]
+        );
+        let masks = manager
+            .get_column_masks(&user, "lake", &derived, &names(&["key"]))
+            .await
+            .unwrap();
+        assert_eq!(masks["key"].sql, "0");
+        proposed.insert(derived.clone(), names(&[key, "hidden"]));
+        expected.insert(derived, names(&[key]));
+    }
+    assert_eq!(
+        manager
+            .filter_columns(&user, "lake", proposed)
+            .await
+            .unwrap(),
+        expected
+    );
+    let denied = stack(
+        vec![system(r#"{"tables":[{"table":"orders","privileges":["SELECT"]}]}"#).await],
+        connector(file).await,
+    );
+    check(
+        &denied,
+        ShowColumns(TableName::metadata_relation(
+            "sales",
+            "orders$properties".into(),
+            "orders",
+        )),
+        false,
+    )
+    .await;
+}

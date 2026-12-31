@@ -70,13 +70,36 @@ impl std::error::Error for AccessError {}
 pub struct TableName {
     pub schema: String,
     pub table: String,
+    connector_column_source: Option<Box<str>>,
 }
 impl TableName {
     pub fn new(schema: impl Into<String>, table: impl Into<String>) -> Self {
         Self {
             schema: schema.into(),
             table: table.into(),
+            connector_column_source: None,
         }
+    }
+
+    /// A connector has bound a metadata relation with column permissions
+    /// inherited from another table in the same schema. A spelling alone
+    /// must never select that table. All other checks keep the actual name.
+    pub fn metadata_relation(schema: &str, table: String, source: &str) -> Self {
+        Self {
+            schema: schema.into(),
+            table,
+            connector_column_source: Some(source.into()),
+        }
+    }
+
+    pub fn inherits_column_permissions(&self) -> bool {
+        self.connector_column_source.is_some()
+    }
+
+    pub fn connector_column_source(&self) -> Option<Self> {
+        self.connector_column_source
+            .as_deref()
+            .map(|base| Self::new(&self.schema, base))
     }
 }
 

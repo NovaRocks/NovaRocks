@@ -281,6 +281,8 @@ impl StatementShow<'_> {
             TrinoShowAction::Columns(node) => {
                 let (catalog, schema, table) = table_scope(&show, &node.table, node.span)?;
                 self.require_show_catalog(&names, &show, node.span, &catalog)?;
+                self.require_show_schema(&show, node.span, &catalog, &schema, false)
+                    .await?;
                 let target = self
                     .source
                     .redirected_catalog(&catalog, &schema, &table)
@@ -298,8 +300,10 @@ impl StatementShow<'_> {
                 )
                 .await
                 .map_err(CoordinatorQueryCompilerError::from_compile)?;
-                self.require_show_schema(&show, node.span, &catalog, &schema, redirected)
-                    .await?;
+                if redirected {
+                    self.require_show_schema(&show, node.span, &catalog, &schema, true)
+                        .await?;
+                }
                 let registry = self.system_relations;
                 if catalog == SYSTEM_CATALOG || schema == INFORMATION_SCHEMA {
                     let binding = show_binding(&catalog);
