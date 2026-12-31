@@ -1167,7 +1167,7 @@ statement family。边界层只能传递或编码 owner 的事实，测试只能
 
 领域哲学：输入版本与 recipe 由 `versions.json` 唯一声明；普通入口直接消费已有环境，只有实际需要且缺失的输入由同一 builder 创建。消费者使用准备好的端点与只读发布。独占项目、角色退出与普通 schema 清理各有明确归属。
 
-- [ADR-0477](ADR-0477-share-prepared-hive-inputs-with-read-only-sql-suites.md) — 多个读者如何按 HMS 目录绑定同一份 Hive 输入，谁负责首发只读检查和回收（active）
+- [ADR-0480](ADR-0480-share-prepared-hive-inputs-with-read-only-sql-suites.md) — 多个读者如何按 HMS 目录绑定同一份 Hive 输入，谁负责首发只读检查和回收（active）
 - [ADR-0323](ADR-0323-consume-documented-sql-fixture-inputs.md) — SQL fixture 为何使用文档化的共享和独占项目，以及 READY 怎样绑定和解除登记（active）
 - [ADR-0413](ADR-0413-pin-development-runtime-scripts-independently-of-system-images.md) — 如何固定镜像、脚本和源码，按 ID 交接工作盘并按核实提交改名（active，部分替代 ADR-0299 和 ADR-0405）
 - [ADR-0405](ADR-0405-retain-development-work-disks-and-publish-verified-builds.md) — 计算换机如何保留原盘、确认写者退出并直接启动指定镜像（active，部分替代 ADR-0299，跨任务复用由 ADR-0413 更新）
