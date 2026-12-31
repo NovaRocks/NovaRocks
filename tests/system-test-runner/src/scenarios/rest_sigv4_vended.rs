@@ -70,7 +70,7 @@ fn document(
     }
     if include {
         response["storage-credentials"] = json!([grant(name, table.location())]);
-        if name != "orders" && name != "missing" {
+        if !matches!(name, "orders" | "missing" | "empty") {
             response["config"] =
                 json!({"client.refresh-credentials-endpoint":format!("v1/files/{name}")});
         }
@@ -149,7 +149,7 @@ impl Catalog {
             let body = req.json().context("missing create")?;
             let name = body["name"].as_str().context("missing name")?;
             let staged = body["stage-create"] == true;
-            ensure!(staged == matches!(name, "staged" | "missing"));
+            ensure!(staged == matches!(name, "staged" | "missing" | "empty"));
             ensure!(
                 req.authorization
                     == if name == "orders" || name == "denied" {
@@ -399,6 +399,7 @@ impl Scenario for SignedVending {
             &sql.execute("CREATE TABLE ordinary.sales.staged AS SELECT BIGINT '7' AS id")?,
             1,
         )?;
+        cx.action("commit an empty staged table with only its coordinator grant");
         sql.execute("CREATE TABLE ordinary.sales.empty (id bigint)")?;
         ensure!(matches!(
             sql.execute("CREATE TABLE ordinary.sales.missing AS SELECT 8 AS id"),
