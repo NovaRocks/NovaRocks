@@ -66,6 +66,7 @@ use crate::reconcile_payload::{
     ICEBERG_MUTATION_EVIDENCE_VERSION, IcebergMutationEvidenceTarget, IcebergMutationEvidenceV1,
     decode_mutation_evidence, encode_mutation_evidence,
 };
+use crate::table_properties::ExtraPropertyWrite;
 
 #[path = "catalog_mutation/async_existing.rs"]
 mod async_existing;
@@ -810,7 +811,6 @@ fn view_properties(
     Ok(validated.into_iter().collect())
 }
 
-/// Build the neutral request's table definition.
 /// `DEFAULT NULL` also declares a default, as it does in Trino.
 fn defaults_require_v3() -> ConnectorError {
     ConnectorError::new(
@@ -820,6 +820,7 @@ fn defaults_require_v3() -> ConnectorError {
     .with_public_failure_detail()
 }
 
+/// Build the neutral request's table definition.
 ///
 /// It no longer takes the connector: the one thing it used it for was asking
 /// which catalog kind this is, so it could spell out the format version for
@@ -833,8 +834,7 @@ fn prepare_table_creation(
     control.check_active()?;
     let format_version = prepared.format_version;
     let mut properties = prepared.copy_raw_properties(control)?;
-    if format_version != FormatVersion::V3
-        && columns.iter().any(|column| column.default.is_some())
+    if format_version != FormatVersion::V3 && columns.iter().any(|column| column.default.is_some())
     {
         return Err(defaults_require_v3());
     }
@@ -2113,19 +2113,29 @@ fn prepare_set_table_properties(
             crate::table_properties::validate_commit_property_reset(name, change)?;
         }
     }
-    prepare_set_table_property_entries(metadata, properties.iter(), control)
+    prepare_set_table_property_entries(
+        metadata,
+        properties.iter(),
+        if base_table {
+            ExtraPropertyWrite::Alter
+        } else {
+            ExtraPropertyWrite::AlterMaterializedView
+        },
+        control,
+    )
 }
 
 pub(crate) fn prepare_set_table_property_entries<'a>(
     metadata: &crate::iceberg::spec::TableMetadata,
     properties: impl Iterator<Item = &'a (Arc<str>, novarocks_connector_types::DdlPropertyChange)>
     + Clone,
+    extra_write: ExtraPropertyWrite,
     control: &dyn ConnectorOperationControl,
 ) -> Result<crate::commit::staging::PreparedChange, ConnectorError> {
     use novarocks_connector_types::InvalidTableProperty;
 
     let prepare = || {
-        use crate::table_properties::{ExtraPropertyWrite, project_partial_raw_table_property};
+        use crate::table_properties::project_partial_raw_table_property;
         use novarocks_connector_types::{DdlPropertyChange, DdlPropertyValue};
         use std::collections::HashSet;
         control.check_active()?;
@@ -2212,7 +2222,7 @@ pub(crate) fn prepare_set_table_property_entries<'a>(
                 _ => raw.extend(project_partial_raw_table_property(
                     name,
                     change,
-                    ExtraPropertyWrite::Alter,
+                    extra_write,
                     control,
                 )?),
             }
@@ -12349,56 +12359,175 @@ mod tests {
     }
 
     #[test]
-    fn ddl_extra_properties_protect_named_raw_keys_without_claiming_a_writer() {
-        use crate::table_properties::{ExtraPropertyWrite as Op, extra_property_sets};
+    fn ddl_extra_properties_refuse_protected_keys_and_open_table_settings() {
+        use crate::table_properties::{
+            ExtraPropertyWrite as Op, extra_property_sets, extra_property_unsets,
+        };
         use novarocks_connector_types::ConnectorPropertyChange;
         use novarocks_connector_types::DdlPropertyValue as V;
+        const ALL: [Op; 4] = [
+            Op::Create,
+            Op::Alter,
+            Op::CreateMaterializedView,
+            Op::AlterMaterializedView,
+        ];
+        let map = |entries: &[(&str, &str)]| {
+            V::MapVarcharVarchar(
+                entries
+                    .iter()
+                    .map(|(key, value)| (key.to_string(), Some(value.to_string())))
+                    .collect(),
+            )
+        };
         for key in [
+            "comment",
+            "encryption.key-id",
+            "write.orc.bloom.filter.columns",
+            "write.orc.bloom.filter.fpp",
             "format-version",
-            "format_version",
+            "uuid",
+            "snapshot-count",
+            "current-snapshot-summary",
+            "current-snapshot-id",
+            "current-snapshot-timestamp-ms",
+            "current-schema",
+            "default-partition-spec",
+            "default-sort-order",
+            "current-schema-id",
             "write.format.default",
-            "commit.retry.num-retries",
-            "write.metadata.delete-after-commit.enabled",
-            "write.metadata.previous-versions-max",
             "write.parquet.row-group-size-bytes",
             "write.target-file-size-bytes",
             "gc.enabled",
-            "write.data.path",
             "novarocks.maintenance.enabled",
-            "current-schema-id",
             "novarocks.table.key_columns",
             "novarocks.update.mode.future",
-            "write.parquet.compression-codec",
-            "write.object-storage.enabled",
-            "write.parquet.bloom-filter-enabled.column.foo",
+            "format",
+            "format_version",
+            "compression_codec",
+            "partitioning",
+            "sorted_by",
+            "location",
+            "max_commit_retry",
+            "delete_after_commit_enabled",
+            "max_previous_versions",
+            "orc_bloom_filter_columns",
+            "orc_bloom_filter_fpp",
+            "object_store_layout_enabled",
+            "data_location",
+            "gc_enabled",
+            "extra_properties",
+            "parquet_bloom_filter_columns",
+            "target_max_file_size",
+            "parquet_writer_row_group_size",
+            "maintenance_enabled",
         ] {
-            let value = V::MapVarcharVarchar(vec![(key.to_uppercase(), Some("source".into()))]);
-            for operation in [Op::Create, Op::Alter] {
+            let input = map(&[(key.to_uppercase().as_str(), "1")]);
+            for operation in ALL {
                 assert_eq!(
-                    extra_property_sets(&value, operation).unwrap_err().kind(),
+                    extra_property_sets(&input, operation).unwrap_err().kind(),
                     ConnectorErrorKind::InvalidRequest,
-                    "{key}"
+                    "{key} {operation:?}"
                 );
             }
         }
+        // Removal stays wider, so a table can drop a key that an earlier write left.
+        for key in ["comment", "encryption.key-id", "uuid", "compression_codec"] {
+            extra_property_unsets(&[key.into()], false).expect(key);
+        }
+        assert_eq!(
+            extra_property_sets(
+                &map(&[
+                    ("Comment", "x"),
+                    ("my.key", "x"),
+                    ("format-version", "3"),
+                    ("encryption.key-id", "x"),
+                ]),
+                Op::Create,
+            )
+            .unwrap_err()
+            .message(),
+            "Illegal keys in extra_properties: [comment, format-version, encryption.key-id]"
+        );
+
+        let settings: [(&str, &[&str], &[&str]); 7] = [
+            (
+                "commit.retry.num-retries",
+                &["0", "7", "2147483647"],
+                &["abc", "-1", "", "2147483648"],
+            ),
+            (
+                "write.metadata.previous-versions-max",
+                &["5", "0", "-1"],
+                &["abc", "", "1.5"],
+            ),
+            (
+                "write.metadata.delete-after-commit.enabled",
+                &["true", "abc"],
+                &[],
+            ),
+            ("write.data.path", &["s3://b/p", "not a uri", ""], &[]),
+            ("write.object-storage.enabled", &["true", "abc"], &[]),
+            (
+                "write.parquet.bloom-filter-enabled.column.missing",
+                &["true", "abc"],
+                &[],
+            ),
+            (
+                "write.parquet.compression-codec",
+                &["none", "UNCOMPRESSED", "snappy", "gzip", "Zstd", ""],
+                &["lz4", "brotli", "abc"],
+            ),
+        ];
+        for (key, accepted, refused) in settings {
+            let codec = key == "write.parquet.compression-codec";
+            for value in accepted {
+                let input = map(&[(key.to_uppercase().as_str(), *value)]);
+                for operation in ALL {
+                    let actual = extra_property_sets(&input, operation);
+                    if operation == Op::Alter || (operation == Op::Create && !codec) {
+                        assert_eq!(
+                            actual.unwrap(),
+                            [ConnectorPropertyChange::Set {
+                                key: key.into(),
+                                value: (*value).into(),
+                            }]
+                        );
+                    } else {
+                        assert_eq!(
+                            actual.unwrap_err().message(),
+                            format!("Illegal keys in extra_properties: [{key}]")
+                        );
+                    }
+                }
+            }
+            for value in refused {
+                let input = map(&[(key, *value)]);
+                for operation in ALL {
+                    let error = extra_property_sets(&input, operation).unwrap_err();
+                    assert_eq!(
+                        error.kind(),
+                        ConnectorErrorKind::InvalidRequest,
+                        "{key}={value}"
+                    );
+                }
+            }
+            extra_property_unsets(&[key.into()], false).expect(key);
+        }
+
         let keys = [
             "write.row-lineage",
+            "commit.retry.min-wait-ms",
             "novarocks.logical_type.future",
             "novarocks.scalar_integer_domains.v1",
         ];
-        let value = V::MapVarcharVarchar(
-            keys.iter()
-                .map(|key| (key.to_string(), Some("stored".into())))
-                .collect(),
-        );
-        let changes = extra_property_sets(&value, Op::Create).unwrap();
-        assert_eq!(changes.len(), keys.len());
-        for (change, expected) in changes.iter().zip(keys) {
-            let ConnectorPropertyChange::Set { key, value } = change else {
-                panic!()
-            };
-            assert_eq!(key.as_ref(), expected);
-            assert_eq!(value.as_ref(), "stored");
+        for operation in ALL {
+            assert_eq!(
+                extra_property_sets(&map(&keys.map(|key| (key, "stored"))), operation).unwrap(),
+                keys.map(|key| ConnectorPropertyChange::Set {
+                    key: key.into(),
+                    value: "stored".into(),
+                })
+            );
         }
     }
 
@@ -13220,10 +13349,7 @@ mod tests {
             ("gc_enabled".into(), V::Boolean(false)),
             (
                 "extra_properties".into(),
-                V::MapVarcharVarchar(vec![
-                    ("Custom.Key".into(), Some("raw".into())),
-                    ("comment".into(), Some("extra text".into())),
-                ]),
+                V::MapVarcharVarchar(vec![("Custom.Key".into(), Some("raw".into()))]),
             ),
         ]);
         let prepared = prepare(&properties, None, &control).unwrap();
@@ -13237,17 +13363,8 @@ mod tests {
             ]
         );
         assert_eq!(prepared.raw_properties["custom.key"], "raw");
-        assert_eq!(prepared.raw_properties["comment"], "extra text");
         assert_eq!(prepared.raw_properties["gc.enabled"], "false");
         assert_eq!(prepared.raw_properties["write.target-file-size-bytes"], "0");
-        let collision = prepare(&properties, Some("actual clause comment"), &control)
-            .err()
-            .unwrap();
-        assert_eq!(collision.kind(), ConnectorErrorKind::InvalidRequest);
-        assert_eq!(
-            collision.message(),
-            "Duplicate Iceberg raw property 'comment'"
-        );
         let clause = prepare(
             &evaluated_create_property_defaults(),
             Some("actual clause 中"),

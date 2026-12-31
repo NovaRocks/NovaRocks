@@ -95,6 +95,10 @@ fn raw_value(
     use DdlPropertyValue as Value;
 
     match declared {
+        // Writers accept any text here and read all but `true` as disabled.
+        DdlPropertyType::Boolean if name == "delete_after_commit_enabled" => {
+            Ok(Value::Boolean(raw.eq_ignore_ascii_case("true")))
+        }
         DdlPropertyType::Boolean => raw
             .to_ascii_lowercase()
             .parse()
@@ -103,7 +107,7 @@ fn raw_value(
         DdlPropertyType::Integer => raw
             .parse::<i32>()
             .ok()
-            .filter(|value| *value >= i32::from(name == "max_previous_versions"))
+            .filter(|value| *value >= 0 || name == "max_previous_versions")
             .map(Value::Integer)
             .ok_or_else(|| corrupt_property(name)),
         DdlPropertyType::Varchar

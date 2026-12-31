@@ -394,3 +394,82 @@ fn commit_property_resets_require_the_bound_catalog_value() {
         );
     }
 }
+
+#[test]
+fn a_setting_is_written_once_and_materialized_views_keep_the_sql_form() {
+    let with = |raw: &str, value: &str, sql: Option<(&str, DdlPropertyValue)>| {
+        let mut input = properties();
+        input[1].1 = DdlPropertyValue::Integer(3);
+        input.extend(sql.map(|(name, value)| (Arc::from(name), value)));
+        input.push((
+            "extra_properties".into(),
+            DdlPropertyValue::MapVarcharVarchar(vec![(raw.into(), Some(value.into()))]),
+        ));
+        input
+    };
+    let bloom = "write.parquet.bloom-filter-enabled.column.id";
+    for (raw, value, name, sql) in [
+        (
+            bloom,
+            "true",
+            "parquet_bloom_filter_columns",
+            DdlPropertyValue::ArrayVarchar(vec![Some("id".into())]),
+        ),
+        (
+            "commit.retry.num-retries",
+            "3",
+            "max_commit_retry",
+            DdlPropertyValue::Integer(3),
+        ),
+        (
+            "write.object-storage.enabled",
+            "true",
+            "object_store_layout_enabled",
+            DdlPropertyValue::Boolean(true),
+        ),
+    ] {
+        let error =
+            prepare_create_table_properties(&with(raw, value, Some((name, sql))), None, &Active)
+                .err()
+                .expect("the raw key repeats the SQL property");
+        assert_eq!(
+            marker(&error).source_error().message(),
+            format!("Duplicate Iceberg raw property '{raw}'")
+        );
+    }
+
+    // FALSE stores nothing, so the raw key is the only author of the setting.
+    let object_layout = with(
+        "write.object-storage.enabled",
+        "true",
+        Some((
+            "object_store_layout_enabled",
+            DdlPropertyValue::Boolean(false),
+        )),
+    );
+    let prepared = prepare_create_table_properties(&object_layout, None, &Active).unwrap();
+    assert_eq!(
+        prepared.raw_properties["write.object-storage.enabled"],
+        "true"
+    );
+
+    for (raw, value) in [
+        (bloom, "true"),
+        ("commit.retry.num-retries", "3"),
+        ("write.data.path", "s3://storage/data"),
+        ("write.metadata.previous-versions-max", "3"),
+        ("write.metadata.delete-after-commit.enabled", "true"),
+        ("write.object-storage.enabled", "true"),
+    ] {
+        let input = with(raw, value, None);
+        let ordinary = prepare_create_table_properties(&input, None, &Active).unwrap();
+        assert_eq!(ordinary.raw_properties[raw], value);
+        let error = prepare_mv_staged_storage(&input, &Active)
+            .err()
+            .expect("a materialized view takes the SQL property only");
+        assert_eq!(
+            marker(&error).source_error().message(),
+            format!("Illegal keys in extra_properties: [{raw}]")
+        );
+    }
+}

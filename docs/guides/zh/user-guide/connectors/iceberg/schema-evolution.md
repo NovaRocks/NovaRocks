@@ -159,19 +159,51 @@ ALTER TABLE t EXECUTE set_column_not_null(column => 'address.street');
 
 ```sql
 ALTER TABLE t SET PROPERTIES compression_codec = 'ZSTD';
-ALTER TABLE t SET PROPERTIES gc_enabled = true, extra_properties = MAP(ARRAY['comment'], ARRAY['hello']);
+ALTER TABLE t SET PROPERTIES gc_enabled = true, extra_properties = MAP(ARRAY['owner.note'], ARRAY['hello']);
 
-ALTER TABLE t EXECUTE unset_extra_properties(keys => ARRAY['comment'], if_exists => false);
+ALTER TABLE t EXECUTE unset_extra_properties(keys => ARRAY['owner.note'], if_exists => false);
 ALTER TABLE t EXECUTE unset_extra_properties(keys => ARRAY['a', 'b'], if_exists => true);   -- 缺失键静默跳过
 ```
 
-**Denylist**（写 / 删都拒绝）：
+下列键不能写入，也不能删除。
 
 | 类别 | 键 / 前缀 | 原因 |
 | --- | --- | --- |
 | NovaRocks 私有命名空间 | `novarocks.*`（含未知键） | 留扩展空间，避免用户先占用未来 NovaRocks 内部键 |
 | Iceberg 标识 | `format-version` | 受保护的元数据字段。升级用 [SQL 属性 format_version](format-versions.md#版本升级) |
 | Iceberg 标识 | `identifier-field-ids` / `current-schema-id` / `default-spec-id` / `default-sort-order-id` / `last-column-id` / `last-partition-id` / `last-sequence-number` | 引擎内部维护 |
+| 只能用 SQL 属性设置 | `write.format.default` / `write.parquet.row-group-size-bytes` / `write.target-file-size-bytes` / `gc.enabled` | 改用对应的[表属性](table-properties.md) |
+
+### 扩展属性可写的键
+
+下列键不能写入，但可以用 `unset_extra_properties` 删除，方便清理以前误写的键。
+
+| 键 | 应当怎样设置 |
+| --- | --- |
+| `comment` | 用 `COMMENT ON TABLE`，或建表时的 `COMMENT` 子句 |
+| SQL 属性名，例如 `compression_codec`、`max_commit_retry`、`maintenance_enabled` | 写成 SQL 属性，不放进 `extra_properties` |
+| `uuid`、`snapshot-count`、`current-snapshot-id`、`current-snapshot-summary`、`current-snapshot-timestamp-ms`、`current-schema`、`default-partition-spec`、`default-sort-order` | Iceberg 保留键，由元数据本身表达 |
+| `write.orc.bloom.filter.columns`、`write.orc.bloom.filter.fpp`、`encryption.key-id` | 不支持对应功能 |
+
+下列设置有对应的 SQL 属性，普通表也可以用原始键写入和删除。物化视图只接受 SQL 属性。
+
+| 原始键 | SQL 属性 | 取值 |
+| --- | --- | --- |
+| `commit.retry.num-retries` | `max_commit_retry` | 0 到 2147483647 的整数 |
+| `write.metadata.previous-versions-max` | `max_previous_versions` | 整数。0 仍保留一个旧版本。负数能保存，但实际保留多少取决于目录，不要使用 |
+| `write.metadata.delete-after-commit.enabled` | `delete_after_commit_enabled` | 只有 `true` 表示开启，不区分大小写 |
+| `write.data.path` | `data_location` | 不检查地址，写入数据时才会发现错误 |
+| `write.object-storage.enabled` | `object_store_layout_enabled` | 只有 `true` 表示开启，不区分大小写 |
+| `write.parquet.bloom-filter-enabled.column.<列名>` | `parquet_bloom_filter_columns` | 只有 `true` 表示开启。列不存在或类型不支持时忽略 |
+| `write.parquet.compression-codec` | `compression_codec` | 只能在 `ALTER TABLE` 中写。可用 `none`、`uncompressed`、`snappy`、`gzip`、`zstd` 或空串，不区分大小写 |
+
+```sql
+ALTER TABLE t SET PROPERTIES extra_properties = MAP(
+  ARRAY['commit.retry.num-retries', 'write.metadata.previous-versions-max'],
+  ARRAY['7', '20']);
+```
+
+不能写的键会一次全部列在错误里，取值不合要求也会报错，两种情况都是 `INVALID_TABLE_PROPERTY`。同一项设置不要在一条语句里既用原始键又用 SQL 属性，否则同样报这个错误。建表时显式写 `object_store_layout_enabled = false` 除外，这时以原始键为准。
 
 扩展属性的键和值使用字符串。一次操作中不能重复给出同一个键，设置和删除要分开提交。删除不存在的键默认报错，允许缺失时显式写 `if_exists => true`。禁止修改的键会使整条语句被拒绝。
 

@@ -804,6 +804,98 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stored_bloom_settings_skip_columns_that_cannot_have_a_filter() {
+        use crate::commit::file_layout::FileLayout;
+        use crate::iceberg::spec::{
+            FormatVersion, NestedField, PartitionSpec, PrimitiveType, Schema, SortOrder,
+            TableMetadataBuilder, Type,
+        };
+        use arrow::array::{BooleanArray, Int32Array};
+        use parquet::file::{
+            properties::ReaderProperties,
+            reader::{FileReader, SerializedFileReader},
+            serialized_reader::ReadOptionsBuilder,
+        };
+        let table = build_local_fs_test_table("stream_stored_bloom", false).await;
+        let journal = StagedPathJournal::default();
+        let mut context = tracked_context(&table, &journal, None);
+        let schema = Schema::builder()
+            .with_fields(vec![
+                NestedField::required(1, "id", Type::Primitive(PrimitiveType::Int)).into(),
+                NestedField::optional(2, "flag", Type::Primitive(PrimitiveType::Boolean)).into(),
+                NestedField::optional(3, "amount", Type::Primitive(PrimitiveType::Int)).into(),
+            ])
+            .build()
+            .unwrap();
+        let properties = [
+            ("id", "TRUE"),
+            ("flag", "true"),
+            ("amount", "abc"),
+            ("missing", "true"),
+        ]
+        .map(|(column, value)| {
+            (
+                format!("{}{column}", crate::table_properties::layout::BLOOM),
+                value.to_owned(),
+            )
+        });
+        let metadata = TableMetadataBuilder::new(
+            schema,
+            PartitionSpec::unpartition_spec(),
+            SortOrder::unsorted_order(),
+            table.metadata().location().to_owned(),
+            FormatVersion::V2,
+            HashMap::from(properties),
+        )
+        .unwrap()
+        .build()
+        .unwrap()
+        .metadata;
+        let schema = metadata.current_schema().clone();
+        let arrow = Arc::new(crate::iceberg::arrow::schema_to_arrow_schema(&schema).unwrap());
+        context.writer_schema = schema;
+        context.annotated_schema = arrow.clone();
+        context.layout = Arc::new(FileLayout::bind(&metadata, true, None).unwrap());
+        let io = context.file_io().clone();
+        let mut writer = StreamingStagedDataFileWriter::new(context, &journal).unwrap();
+        writer
+            .append(
+                RecordBatch::try_new(
+                    arrow,
+                    vec![
+                        Arc::new(Int32Array::from(vec![1, 2])),
+                        Arc::new(BooleanArray::from(vec![Some(true), None])),
+                        Arc::new(Int32Array::from(vec![Some(3), None])),
+                    ],
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let files = writer.finish().await.unwrap();
+        let bytes = io
+            .new_input(files[0].data_file.file_path())
+            .unwrap()
+            .read()
+            .await
+            .unwrap();
+        let reader = SerializedFileReader::new_with_options(
+            bytes,
+            ReadOptionsBuilder::new()
+                .with_reader_properties(
+                    ReaderProperties::builder()
+                        .set_read_bloom_filter(true)
+                        .build(),
+                )
+                .build(),
+        )
+        .unwrap();
+        let group = reader.get_row_group(0).unwrap();
+        let filters = [0, 1, 2].map(|column| group.get_column_bloom_filter(column).is_some());
+        assert_eq!(filters, [true, false, false]);
+    }
+
+    #[tokio::test]
     async fn nested_sort_observes_parent_nulls_and_moves_whole_rows_in_parquet() {
         use crate::commit::file_layout::{FileLayout, FileSortKey};
         use crate::iceberg::spec::{NestedField, PrimitiveType, Schema, StructType, Type};
