@@ -119,7 +119,7 @@ impl RestHttpClient {
             Ok(request) => request,
             Err(cause) => return Ok((RestSendStage::NotWritten(cause), None)),
         };
-        self.execute_attempt(request, success_statuses, context, context, &mut None)
+        self.execute_attempt(request, success_statuses, context, context, &mut None, None)
             .await
     }
 
@@ -130,6 +130,7 @@ impl RestHttpClient {
         context: &RequestContext,
         authorization: &RequestContext,
         retry_after: &mut Option<Duration>,
+        replay: Option<(Instant, Duration)>,
     ) -> Result<(RestSendStage, Option<ResponseBody>), novarocks_connector_types::ConnectorError>
     {
         // The route is the exact prepared request, before credentials/wire
@@ -168,6 +169,12 @@ impl RestHttpClient {
                 .check_active()?;
             if let Some(actor) = authorization.connector() {
                 actor.check_active()?;
+            }
+            if replay.is_some_and(|(start, window)| start.elapsed() >= window) {
+                return Err(novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::DeadlineExceeded,
+                    "REST replay window elapsed",
+                ));
             }
             handoff.authorize()?;
         }
@@ -344,7 +351,7 @@ pub(crate) struct RequestContext {
     catalog_credentials: Option<novarocks_connector_types::CatalogCredentials>,
     pub(crate) credential_user: Option<novarocks_connector_api::connector::CredentialUserContext>,
     pub(crate) standalone: Option<Option<crate::loaded_table::EndpointAuth>>,
-    actor: std::sync::Arc<std::sync::OnceLock<super::auth::oauth2::Token>>,
+    actor: std::sync::Arc<std::sync::Mutex<Option<super::auth::oauth2::Token>>>,
     mutation: Option<CatalogHandoff>,
     deadline: Option<Instant>,
     original: Option<novarocks_connector_api::connector::ConnectorRequestContext>,
@@ -402,10 +409,12 @@ impl RequestContext {
     }
 
     pub(crate) fn record_actor(&self, actor: super::auth::oauth2::Token) {
-        let _ = self.actor.set(actor);
+        // A retry may renew the USER token. Object binding needs the actor
+        // of the attempt that actually returned the table.
+        *self.actor.lock().unwrap() = Some(actor);
     }
     pub(crate) fn actor(&self) -> Option<super::auth::oauth2::Token> {
-        self.actor.get().cloned()
+        self.actor.lock().unwrap().clone()
     }
 
     pub(crate) fn connector(
@@ -1061,6 +1070,48 @@ mod original_admission_tests {
             ),
         )
     }
+    #[tokio::test]
+    async fn replay_window_is_checked_after_waiting_for_io_admission() {
+        use crate::catalog::publication_send::test_authority::Gate;
+        let server = TestServer::start(Script::new().on("POST", "/commit", Reply::status(200)));
+        let gate = Arc::new(Gate::default());
+        let port = Port::new(None, false);
+        let client = test_client(Duration::from_secs(1));
+        let original = port
+            .context()
+            .original
+            .unwrap()
+            .with_statement_publication(Some(gate.clone()));
+        let handoff = CatalogHandoff::open(&original, [1; 16]).unwrap();
+        let context = RequestContext::for_mutation(&original, handoff.clone());
+        let request = client
+            .inner
+            .post(format!("{}/commit", server.url()))
+            .build()
+            .unwrap();
+        let mut delay = None;
+        tokio::time::pause();
+        let mut send = std::pin::pin!(client.execute_attempt(
+            request,
+            &[200],
+            &context,
+            &context,
+            &mut delay,
+            Some((Instant::now(), Duration::from_secs(1))),
+        ));
+        assert!(futures::poll!(&mut send).is_pending());
+        assert_eq!(port.seen.lock().unwrap().len(), 1);
+        tokio::time::advance(Duration::from_secs(2)).await;
+        port.release();
+        assert!(matches!(
+            send.await,
+            Err(error) if error.kind() == ConnectorErrorKind::DeadlineExceeded
+        ));
+        assert!(!handoff.issued());
+        assert_eq!(gate.counts(), (1, 0));
+        assert!(server.requests().is_empty());
+    }
+
     #[tokio::test]
     async fn publication_cut_at_last_admission_blocks_only_the_business_request() {
         use crate::catalog::publication_send::test_authority::Gate;

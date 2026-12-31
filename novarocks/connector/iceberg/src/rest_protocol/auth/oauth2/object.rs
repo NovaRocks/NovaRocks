@@ -209,14 +209,10 @@ impl crate::rest_protocol::endpoints::RestEndpoints {
             }),
             None => None,
         };
-        let actor_credentials = context
-            .catalog_credentials()
-            .filter(|_| {
-                !matches!(grant, Some(ChildGrant::Direct(_)))
-                    && self.owner().access.as_ref().is_some_and(|access| {
-                        access.session() == crate::catalog_config::IcebergRestSession::User
-                    })
-            })
+        let actor_credentials = self
+            .owner()
+            .explicit_grant(context)
+            .filter(|_| !matches!(grant, Some(ChildGrant::Direct(_))))
             .cloned();
         let id = uuid::Uuid::now_v7();
         let session = Arc::new(ObjectSession {

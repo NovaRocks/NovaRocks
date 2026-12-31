@@ -404,36 +404,52 @@ async fn discovery_retries_never_authorize_as_the_first_reader() {
 }
 
 #[tokio::test]
-async fn explicit_user_clients_exchange_without_an_aws_actor_and_keep_their_own_token() {
+async fn signed_user_exchanges_only_the_generated_subject_and_binds_the_latest_actor() {
     let server = TestServer::start(Script::new().on_sequence(
         "POST",
         TOKEN_PATH,
-        vec![Reply::token("first"), Reply::token("second")],
+        vec![
+            Reply::json(
+                200,
+                &serde_json::json!({
+                    "access_token": "previous",
+                    "token_type": "bearer",
+                    "expires_in": 100,
+                }),
+            ),
+            Reply::token("reader"),
+            Reply::token("table"),
+        ],
     ));
     let uri = server.url();
     let endpoints = deployed(&uri, "USER");
     let owner = endpoints.owner();
     owner.establish_policy(&Default::default(), &uri).unwrap();
     let stop = StopSource::new();
-    for client in ["first", "second"] {
-        let mut input = novarocks_connector_types::ExtraCredentials::default();
-        input.insert("credential".into(), format!("{client}:secret"));
-        let context = caller(&stop).with_catalog_credentials(input.catalog_credentials());
-        let mut request = catalog_request(&uri);
-        owner
-            .authorize_in(request.headers_mut(), &context)
-            .await
-            .unwrap();
-        owner.sign_request(&mut request).await.unwrap();
-        assert_eq!(request.headers()[ORIGINAL], format!("Bearer {client}"));
-    }
+    let mut input = novarocks_connector_types::ExtraCredentials::default();
+    input.insert("credential".into(), "ignored:secret".into());
+    let context = caller(&stop).with_catalog_credentials(input.catalog_credentials());
+    assert!(!owner.uses_explicit_grant(&context));
+    // The next attempt replaces the actor retained from an earlier send.
+    owner.authorization_in(&context).await.unwrap();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(101)).await;
+    tokio::time::resume();
+    owner.authorization_in(&context).await.unwrap();
+    let table = TableIdent::new(NamespaceIdent::new("db".into()), "t".into());
+    endpoints
+        .bind_object(
+            &context,
+            &table,
+            false,
+            &[(JWT.into(), "table-subject".into())].into(),
+        )
+        .await
+        .unwrap();
     let grants = server.requests_to("POST", TOKEN_PATH);
-    assert_eq!(grants.len(), 2);
-    for (grant, client) in grants.iter().zip(["first", "second"]) {
-        assert!(grant.header("authorization").is_none());
-        assert!(grant.header("x-amz-date").is_none());
-        let form = grant.form();
-        assert!(form.contains(&("client_id".into(), client.into())));
-        assert!(form.iter().all(|(name, _)| name != "actor_token"));
-    }
+    assert_eq!(grants.len(), 3);
+    let form = grants[0].form();
+    assert!(form.contains(&("subject_token_type".into(), JWT.into())));
+    assert!(form.iter().all(|(name, _)| !name.starts_with("client_")));
+    assert_eq!(grants[2].header("authorization"), Some("Bearer reader"));
 }

@@ -129,16 +129,11 @@ impl RestAuthOwner {
                     })
                 })
                 .await?;
-                if retry != 0 && !valid() {
-                    return Err(ConnectorError::new(
-                        ConnectorErrorKind::DeadlineExceeded,
-                        "REST replay window elapsed",
-                    ));
-                }
+                let replay = lifetime.filter(|_| retry != 0).map(|window| (start, window));
                 // After the handoff the evidence phase, rather than caller
                 // cancellation, determines how long we can collect a result.
                 self.http()
-                    .execute_attempt(wire, success, context, authorization, &mut delay)
+                    .execute_attempt(wire, success, context, authorization, &mut delay, replay)
                     .await
             }
             .await;

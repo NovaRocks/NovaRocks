@@ -421,11 +421,23 @@ impl RestAuthOwner {
     }
 
     pub(crate) fn uses_explicit_grant(&self, context: &RequestContext) -> bool {
-        self.has_deployed_oauth()
-            && context.catalog_credentials().is_some()
-            && self.access.as_ref().is_some_and(|access| {
-                access.session() == crate::catalog_config::IcebergRestSession::User
-            })
+        self.explicit_grant(context).is_some()
+    }
+
+    fn explicit_grant<'a>(
+        &self,
+        context: &'a RequestContext,
+    ) -> Option<&'a novarocks_connector_types::CatalogCredentials> {
+        let access = self.access.as_ref()?;
+        // Only the deployed OAuth2 catalog accepts client-supplied grants.
+        // A signed catalog delegates the generated USER subject instead.
+        if access.oauth2().is_some()
+            && access.session() == crate::catalog_config::IcebergRestSession::User
+        {
+            context.catalog_credentials()
+        } else {
+            None
+        }
     }
 
     pub(crate) fn max_retries(&self) -> u32 {

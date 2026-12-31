@@ -236,9 +236,6 @@ impl RoleOAuth2 {
         context: &RequestContext,
     ) -> Result<Option<Token>, AttemptFailure> {
         if let Some(auth) = &context.standalone {
-            if auth.is_none() && owner.permits_absent_actor(context) {
-                return Ok(None);
-            }
             return self
                 .file_token(owner, context, auth.as_ref())
                 .await
@@ -279,7 +276,7 @@ impl RoleOAuth2 {
                 (key, original.node_version().ok_or_else(missing)?.to_owned())
             };
             let timeout = Duration::from_millis(policy.timeout_ms);
-            let (child, grant) = match context.catalog_credentials() {
+            let (child, grant) = match owner.explicit_grant(context) {
                 Some(input) => {
                     let grant = ChildGrant::explicit(input)
                         .map_err(|cause| AttemptFailure::local(update_credentials(cause.step)))?;
@@ -308,7 +305,7 @@ impl RoleOAuth2 {
                 .await
                 .map(Some)
                 .map_err(|failure| {
-                    if context.catalog_credentials().is_some()
+                    if owner.uses_explicit_grant(context)
                         && (failure.step == BindingFailure::TokenRejected
                             || failure.original.as_ref().is_some_and(|error| {
                                 error.kind() == ConnectorErrorKind::PermissionDenied
