@@ -148,7 +148,7 @@ ORDER BY c0;
 SELECT from_utf8(X'41', BIGINT '1114112');
 
 -- query 24
--- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+-- ASCII input never needs the replacement, so a negative code point is accepted.
 SELECT from_utf8(X'41', BIGINT '-1');
 
 -- query 25
@@ -447,3 +447,31 @@ FROM ${case_db}.digest_inputs WHERE id = 1020;
 -- @non_trino=Trino fails with GENERIC_INTERNAL_ERROR.
 SELECT id, IF(length(key_bytes) = 0, TRY(from_utf8(X'FF', BIGINT '-1')), 'ok') AS guarded
 FROM ${case_db}.digest_inputs WHERE id IN (1020, 1021) ORDER BY id;
+
+-- query 51
+-- A negative code point is narrowed to 32 bits. -4294967231 becomes 65.
+SELECT from_utf8(X'', BIGINT '-1') AS empty_input,
+       from_utf8(X'41', BIGINT '-4293853184') AS ascii_input,
+       from_utf8(X'42FF', BIGINT '-4294967231') AS narrowed,
+       from_utf8(X'C3A9', BIGINT '-4294967231') AS valid_input,
+       TRY(from_utf8(X'FF', BIGINT '1114112')) AS caught;
+
+-- query 52
+-- The upper bound applies before the code point is narrowed to 32 bits.
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT from_utf8(X'41', BIGINT '4294967361');
+
+-- query 53
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT from_utf8(X'41', BIGINT '4294967295');
+
+-- query 54
+-- The narrowed code point is the surrogate 55296.
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT from_utf8(X'41', BIGINT '-4294912000');
+
+-- query 55
+-- @non_trino=Trino refuses the statement with GENERIC_INTERNAL_ERROR.
+-- The narrowed code point is 1114112.
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT from_utf8(X'FF', BIGINT '-4293853184');
