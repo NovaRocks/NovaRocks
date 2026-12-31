@@ -86,7 +86,7 @@ f0  SORT
 
 | 本次采集点 | 四轮一致的行数 | 如何配对 |
 | --- | --- | --- |
-| f2，stage 3 的 Task 5、6、7 | 4 / 0 / 0 | `ExchangeSink to 0 (plan_node_id=3)`。Task 5 发布 3 个单元、4 行，不能把单元数当行数 |
+| f2，stage 3 的 Task 5、6、7 | 4 / 0 / 0 | `ExchangeSink (id=0) (plan_node_id=3)`，`id` 是接收方的 `EXCHANGE ID`，不是 stage 号。Task 5 发布 3 个单元、4 行，不能把单元数当行数 |
 | f3，stage 4 的 Task 8、9、10 | 4 / 0 / 0 | 另一条 edge1 送入 f1 n1，构建输入 |
 | f1，stage 2 的 Task 2、3、4 | 2 / 1 / 1 | 两个 HASH EXCHANGE 的 `act.rows` 各 4，连接和过滤各留 4，三个任务向根发布共 4 |
 | f0，根片段 | 4 | 单接收端取齐并排序，业务行数按原查询和顶端 Rows 核对 |

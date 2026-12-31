@@ -2032,7 +2032,8 @@ impl DataStreamSinkOperatorFactory {
     ) -> Self {
         self.profile_identity = Some(Arc::new(CompiledOperatorProfile {
             sources: sources.into(),
-            label: format!("ExchangeSink to {}", self.input.dest_node_id),
+            // The id names the exchange input that receives the rows, never a stage.
+            label: format!("ExchangeSink (id={})", self.input.dest_node_id),
         }));
         self
     }
