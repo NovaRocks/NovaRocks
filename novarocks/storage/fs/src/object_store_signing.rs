@@ -735,10 +735,11 @@ impl<T: HttpTransport> HttpTransport for ObjectStoreSigningTransport<T> {
 #[derive(Clone, Debug)]
 pub(super) struct ObjectStorePresignLayer {
     signer: Arc<ObjectStoreRequestSigner>,
+    bucket_url: Arc<str>,
 }
 impl ObjectStorePresignLayer {
-    pub(super) fn new(signer: Arc<ObjectStoreRequestSigner>) -> Self {
-        Self { signer }
+    pub(super) fn new(signer: Arc<ObjectStoreRequestSigner>, bucket_url: Arc<str>) -> Self {
+        Self { signer, bucket_url }
     }
 }
 impl Layer for ObjectStorePresignLayer {
@@ -746,6 +747,7 @@ impl Layer for ObjectStorePresignLayer {
         Arc::new(ObjectStorePresignService {
             inner,
             signer: Arc::clone(&self.signer),
+            bucket_url: self.bucket_url.clone(),
         })
     }
 }
@@ -753,6 +755,7 @@ impl Layer for ObjectStorePresignLayer {
 struct ObjectStorePresignService {
     inner: Servicer,
     signer: Arc<ObjectStoreRequestSigner>,
+    bucket_url: Arc<str>,
 }
 impl Service for ObjectStorePresignService {
     type Reader = oio::Reader;
@@ -808,6 +811,11 @@ impl Service for ObjectStorePresignService {
         path: &str,
         args: OpList,
     ) -> opendal::Result<Self::Lister> {
+        // The qualified file API supplies an absolute bucket path. SDK
+        // operations use relative paths or "/" and keep their own semantics.
+        if path.is_empty() || (path.starts_with('/') && path != "/") {
+            return super::object_keys::pages(ctx, self.bucket_url.clone(), path, args);
+        }
         self.inner.list(ctx, path, args)
     }
     fn copy(

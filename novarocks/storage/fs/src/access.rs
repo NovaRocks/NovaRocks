@@ -45,6 +45,7 @@ use crate::read::ReadReceipt;
 #[cfg(unix)]
 mod local_generation;
 
+mod object_keys;
 #[path = "object_store_signing.rs"]
 mod object_store_signing;
 #[path = "oss_signing.rs"]
@@ -129,7 +130,8 @@ pub struct FsLocation {
 
 impl FsLocation {
     pub fn parse(raw: impl AsRef<str>) -> FileResult<Self> {
-        let original = raw.as_ref().trim();
+        let raw = raw.as_ref();
+        let original = raw.trim();
         if original.is_empty() {
             return Err(FileError::invalid("fs location is empty"));
         }
@@ -147,8 +149,20 @@ impl FsLocation {
         match uri_scheme.as_str() {
             "file" => Self::parse_file(original, uri_scheme, rest),
             "s3" | "s3a" | "oss" => {
+                // The bytes following the bucket separator belong to the key,
+                // including leading slashes and trailing whitespace.
+                let original = raw.trim_start();
+                let (_, rest) = split_uri_scheme(original).expect("known object scheme");
                 let (authority, path) =
                     parse_authority_and_path(original, rest, true, uri_scheme.as_str())?;
+                if authority.as_deref().is_none_or(|bucket| {
+                    matches!(bucket, "." | "..")
+                        || bucket.contains(['?', '#', '@', ':', '\\', '%'])
+                        || bucket.chars().any(char::is_whitespace)
+                }) {
+                    return Err(FileError::invalid("invalid object-store bucket"));
+                }
+                object_keys::validate(&path)?;
                 Ok(Self {
                     original: original.to_string(),
                     scheme: FsScheme::ObjectStore,
@@ -244,7 +258,7 @@ impl ResolvedFsPath {
         operator_relative_path: impl Into<String>,
     ) -> FileResult<Self> {
         let operator_relative_path = operator_relative_path.into();
-        if operator_relative_path.trim().is_empty() {
+        if location.scheme() != FsScheme::ObjectStore && operator_relative_path.trim().is_empty() {
             return Err(FileError::invalid("operator-relative path is empty"));
         }
         Ok(Self {
@@ -304,9 +318,8 @@ impl FsAccessHandle {
             inner: base.http_transport().clone(),
             fixed_endpoint,
         });
-        self.operator = self
-            .operator
-            .with_context(base.with_http_transport(transport));
+        let context = base.with_http_transport(transport);
+        self.operator = self.operator.with_context(context);
         self
     }
 
@@ -404,6 +417,9 @@ impl FsAccessHandle {
                 FileError::invalid(format!("file path index out of bounds: {path_index}"))
             })?
             .clone();
+        if self.scheme == FsScheme::ObjectStore && path.operator_relative_path().is_empty() {
+            return Err(FileError::invalid("a file requires a nonempty object key"));
+        }
         Ok(BoundFile {
             access: self.clone(),
             path,
@@ -425,6 +441,9 @@ impl FsAccessHandle {
         let location = FsLocation::parse(location)?;
         let operator_relative_path = self.resolve_bound_relative_path(&location)?;
         let path = ResolvedFsPath::new(location, operator_relative_path)?;
+        if self.scheme == FsScheme::ObjectStore && path.operator_relative_path().is_empty() {
+            return Err(FileError::invalid("a file requires a nonempty object key"));
+        }
         Ok(BoundFile {
             access: self.clone(),
             path,
@@ -491,7 +510,11 @@ impl FsAccessHandle {
                         "object-store file uses a different bucket",
                     ));
                 }
-                location.path().trim_start_matches('/').to_string()
+                location
+                    .path()
+                    .strip_prefix('/')
+                    .unwrap_or(location.path())
+                    .to_string()
             }
             FsScheme::Hdfs => {
                 if location.authority() != self.authority.as_deref() {
@@ -526,15 +549,17 @@ impl FsAccessHandle {
     ) -> FileResult<FsListStream> {
         cancellation.check()?;
         let location = FsLocation::parse(prefix.as_ref())?;
-        let bound = self.bind_location(
-            location.original(),
-            FileIdentity::new(location.original(), 0, None),
-        )?;
-        let list_path = bound
-            .operator_relative_path()
-            .trim_end_matches('/')
-            .to_string()
-            + "/";
+        let relative = self.resolve_bound_relative_path(&location)?;
+        if self.scheme == FsScheme::ObjectStore {
+            return object_keys::list(
+                &self.operator,
+                location,
+                relative,
+                recursive,
+                cancellation.clone(),
+            );
+        }
+        let list_path = relative.trim_end_matches('/').to_string() + "/";
         let lister = self
             .operator
             .lister_with(&list_path)
@@ -785,9 +810,14 @@ pub fn parse_object_store_path_parse_only(location: &str) -> FileResult<(String,
     let bucket = location
         .authority()
         .ok_or_else(|| FileError::invalid("object-store location missing bucket"))?;
+    ensure_non_empty_path(location.original(), "object-store", location.path())?;
     Ok((
         bucket.to_string(),
-        location.path().trim_start_matches('/').to_string(),
+        location
+            .path()
+            .strip_prefix('/')
+            .expect("object path")
+            .to_owned(),
     ))
 }
 
@@ -953,10 +983,8 @@ impl BoundFile {
         cancellation: &FileCancellation,
     ) -> FileResult<Bytes> {
         cancellation.check()?;
-        let read = self
-            .access
-            .operator
-            .read_with(self.operator_relative_path());
+        let (operator, path) = object_keys::read_view(self);
+        let read = operator.read_with(path);
         let read = match self.condition() {
             Some(ReadCondition::Version(version)) => read.version(version),
             Some(ReadCondition::ETag(tag)) => read.if_match(tag),
@@ -1129,10 +1157,8 @@ impl BoundFile {
         let start = span.start;
         let end = span.end;
         let expected = (end - start) as usize;
-        let open = self
-            .access
-            .operator
-            .reader_with(self.operator_relative_path());
+        let (operator, path) = object_keys::read_view(self);
+        let open = operator.reader_with(path);
         let open = match self.condition() {
             Some(ReadCondition::Version(version)) => open.version(version),
             Some(ReadCondition::ETag(tag)) => open.if_match(tag),
@@ -1222,10 +1248,8 @@ impl BoundFile {
 
     async fn stat_metadata(&self, cancellation: &FileCancellation) -> FileResult<Metadata> {
         cancellation.check()?;
-        let stat = self
-            .access
-            .operator
-            .stat_with(self.operator_relative_path());
+        let (operator, path) = object_keys::read_view(self);
+        let stat = operator.stat_with(path);
         let stat = match self.condition() {
             Some(ReadCondition::Version(version)) => stat.version(version),
             Some(ReadCondition::ETag(tag)) => stat.if_match(tag),
@@ -2976,7 +3000,11 @@ fn object_store_handle(
     let paths = locations
         .into_iter()
         .map(|location| {
-            let relative_path = location.path().trim_start_matches('/').to_string();
+            let relative_path = location
+                .path()
+                .strip_prefix('/')
+                .unwrap_or_default()
+                .to_owned();
             ResolvedFsPath::new(location, relative_path)
         })
         .collect::<FileResult<Vec<_>>>()?;
@@ -3041,7 +3069,10 @@ fn build_object_store_operator(
         }
     }
     .map_err(|error| map_opendal_error("initialize object store operator", error))?
-    .layer(ObjectStorePresignLayer::new(Arc::clone(&signer)));
+    .layer(ObjectStorePresignLayer::new(
+        Arc::clone(&signer),
+        object_keys::bucket_url(endpoint)?,
+    ));
     if matches!(credentials, ObjectStoreCredentialSource::Authority(_)) {
         // Preserve the original authority denial classifier below RetryLayer.
         operator = operator.layer(CredentialDenialLayer { denial });
@@ -3873,7 +3904,9 @@ fn parse_authority_and_path(
     } else {
         &without_prefix[authority.len()..]
     };
-    ensure_non_empty_path(original, scheme, path)?;
+    if scheme == "hdfs" {
+        ensure_non_empty_path(original, scheme, path)?;
+    }
     Ok((
         (!authority.is_empty()).then(|| authority.to_string()),
         path.to_string(),

@@ -183,3 +183,182 @@ async fn same_public_catalog_keeps_each_installation_and_signs_again_only_for_th
     }
     server.await.unwrap();
 }
+
+use futures::{StreamExt, TryStreamExt};
+
+fn page(keys: &[&str], token: Option<&str>) -> String {
+    let entries = keys
+        .iter()
+        .map(|key| format!("<Contents><Key>{key}</Key><Size>3</Size></Contents>"))
+        .collect::<String>();
+    let next = token
+        .map(|v| format!("<NextContinuationToken>{v}</NextContinuationToken>"))
+        .unwrap_or_default();
+    format!(
+        "<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>{}</IsTruncated>{entries}{next}</ListBucketResult>",
+        token.is_some()
+    )
+}
+
+#[tokio::test]
+async fn listing_and_reopening_use_the_same_unmodified_object_keys() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (socket, headers) = receive(&listener).await;
+        assert!(headers.starts_with("GET /one?"));
+        assert!(!headers.contains("prefix="));
+        assert!(headers.contains("encoding-type=url"));
+        reply(
+            socket,
+            "200 OK",
+            "",
+            &page(&["orders//new/f", "orders/new/f"], Some("one+two==")),
+        )
+        .await;
+        let (socket, headers) = receive(&listener).await;
+        assert!(headers.contains("continuation-token=one%2Btwo%3D%3D"));
+        assert!(!headers.contains("prefix="));
+        reply(
+            socket,
+            "200 OK",
+            "",
+            &page(&["/extra", "%20space%20", "a%252Fb"], None),
+        )
+        .await;
+        for (path, value) in [
+            ("orders//new/f", "200"),
+            ("orders/new/f", "100"),
+            ("/extra", "300"),
+            ("%20space%20", "400"),
+            ("a%252Fb", "500"),
+        ] {
+            let (socket, headers) = receive(&listener).await;
+            assert!(headers.starts_with(&format!("GET /one/{path} HTTP/")));
+            reply(
+                socket,
+                "206 Partial Content",
+                "Content-Range: bytes 0-2/3\r\n",
+                value,
+            )
+            .await;
+        }
+        for prefix in ["orders//", "orders/new/", "/extra/"] {
+            let (socket, headers) = receive(&listener).await;
+            assert!(
+                headers.contains(&format!("prefix={}", prefix.replace('/', "%2F")))
+                    || headers.contains(&format!("prefix={prefix} "))
+            );
+            assert!(!headers.contains("continuation-token"));
+            reply(socket, "200 OK", "", &page(&[], None)).await;
+        }
+    });
+    let storage = install(&resources(), ClusterRole::Worker, &endpoint, "reader").await;
+    let req = request();
+    let cancel = FileCancellation::from_connector_request(&req);
+    for location in [
+        "s3://one",
+        "s3://one/",
+        "s3://one/dir/../oops",
+        "s3://one/./oops",
+    ] {
+        assert!(
+            storage
+                .open(&req, FileIdentity::new(location, 0, None), &cancel)
+                .await
+                .is_err()
+        );
+    }
+    let entries = storage
+        .list(&req, "s3a://one/", true, &cancel)
+        .await
+        .unwrap()
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 5);
+    for (entry, (key, amount)) in entries.iter().zip([
+        ("orders//new/f", "200"),
+        ("orders/new/f", "100"),
+        ("/extra", "300"),
+        (" space ", "400"),
+        ("a%2Fb", "500"),
+    ]) {
+        assert_eq!(entry.location(), format!("s3a://one/{key}"));
+        let file = storage
+            .open(
+                &req,
+                FileIdentity::new(entry.location(), entry.size(), None),
+                &cancel,
+            )
+            .await
+            .unwrap();
+        let data = file
+            .read(FileReadRange::bounded(0, 3).unwrap(), &cancel)
+            .await
+            .unwrap();
+        assert_eq!(&data[..], amount.as_bytes());
+    }
+    for prefix in ["orders//", "orders/new", "/extra"] {
+        let mut listing = storage
+            .list(&req, &format!("s3://one/{prefix}"), true, &cancel)
+            .await
+            .unwrap();
+        assert!(listing.next().await.is_none());
+    }
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn cancellation_prevents_next_page_and_page_errors_never_complete_the_listing() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        for name in ["stop", "deny", "repeat"] {
+            let (socket, headers) = receive(&listener).await;
+            assert!(headers.contains(&format!("prefix={name}")));
+            assert!(!headers.contains("continuation-token"));
+            reply(
+                socket,
+                "200 OK",
+                "",
+                &page(&[&format!("{name}/data")], Some(name)),
+            )
+            .await;
+            if name == "stop" {
+                continue;
+            }
+            let (socket, headers) = receive(&listener).await;
+            assert!(headers.contains(&format!("continuation-token={name}")));
+            if name == "deny" {
+                reply(socket, "403 Forbidden", "", "").await;
+            } else {
+                reply(socket, "200 OK", "", &page(&[], Some(name))).await;
+            }
+        }
+    });
+    let storage = install(&resources(), ClusterRole::Coordinator, &endpoint, "listing").await;
+    let req = request();
+    for name in ["stop", "deny", "repeat"] {
+        let cancel = FileCancellation::from_connector_request(&req);
+        let mut files = storage
+            .list(&req, &format!("s3://one/{name}"), true, &cancel)
+            .await
+            .unwrap();
+        assert_eq!(
+            files.try_next().await.unwrap().unwrap().location(),
+            format!("s3://one/{name}/data")
+        );
+        if name == "stop" {
+            cancel.cancel();
+        }
+        let error = files.try_next().await.unwrap_err();
+        match name {
+            "deny" => assert_eq!(error.kind(), FileErrorKind::Permission),
+            "stop" => assert_eq!(error.kind(), FileErrorKind::Cancelled),
+            _ => assert!(error.to_string().contains("list objects")),
+        }
+        assert!(files.next().await.is_none());
+    }
+    server.await.unwrap();
+}
