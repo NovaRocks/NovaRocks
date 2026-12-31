@@ -508,7 +508,7 @@ fn nearest_ranks_the_same_trade_instance_after_broadcasting_the_smaller_input() 
             .any(|node| matches!(node.kind, NodeKind::Scan { .. }))
     );
     assert!(pairs.nodes().values().any(|node| matches!(&node.kind,
-        NodeKind::HashJoin { distribution: JoinDistribution::Broadcast,
+        NodeKind::HashJoin { distribution: JoinDistribution::BroadcastBuild,
             condition: HashJoinCondition::Ordinary {keys, residual: Some(_)}, .. }
         if keys.len() == 1 && node.output.columns.contains(instance))));
     let repartition = plan
