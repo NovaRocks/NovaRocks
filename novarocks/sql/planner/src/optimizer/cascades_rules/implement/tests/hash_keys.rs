@@ -859,7 +859,7 @@ fn only_ordinary_equal_lifts_a_fallible_operand_before_pairing() {
 }
 
 #[test]
-fn subquery_float_equality_keeps_the_original_safe_operand_requirement() {
+fn float_identity_requires_a_safe_operand() {
     use crate::common::binary_operator::TestOperator;
     let control = crate::optimizer::test_optimizer_control();
     for checked in [false, true] {
@@ -891,7 +891,7 @@ fn subquery_float_equality_keeps_the_original_safe_operand_requirement() {
         };
         let condition = bin(
             operand,
-            TestOperator::Call(OperatorFunction::SubqueryFloatEqual),
+            TestOperator::Call(OperatorFunction::Identical),
             col_typed("b_id", DataType::Float64),
         );
         let expr = logical_join_expr(&mut memo, JoinKind::Inner, condition, vec![left, right]);

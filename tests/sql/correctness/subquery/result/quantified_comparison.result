@@ -1,0 +1,114 @@
+-- query 1
+-- types	boolean	boolean	boolean	boolean
+_col0	_col1	_col2	_col3
+false	true	true	true
+
+-- query 2
+-- types	boolean	boolean	boolean
+_col0	_col1	_col2
+true	NULL	false
+
+-- query 3
+-- types	boolean	boolean	boolean
+_col0	_col1	_col2
+false	false	false
+
+-- query 4
+-- types	integer	boolean	boolean	boolean	boolean	boolean	boolean
+x	eq	ne	lt	le	gt	ge
+0	NULL	NULL	true	true	false	NULL
+1	true	false	true	true	false	true
+2	NULL	NULL	false	false	NULL	true
+3	NULL	NULL	false	false	NULL	true
+NULL	NULL	NULL	NULL	NULL	NULL	NULL
+
+-- query 5
+-- types	boolean	boolean	boolean	boolean
+no_counterexample	no_match	same	unknown_result
+true	false	true	NULL
+
+-- query 6
+-- types	boolean	boolean	boolean	boolean
+above	absent	tied	present
+true	false	false	true
+
+-- query 7
+-- types	integer	integer
+x	bucket
+0	2
+2	2
+5	1
+
+-- query 9
+-- types	integer	boolean
+id	_col1
+1	true
+1	true
+2	NULL
+3	true
+
+-- query 10
+-- types	integer	boolean
+id	_col1
+1	true
+1	true
+2	NULL
+3	NULL
+
+-- query 11
+-- types	integer	boolean
+id	_col1
+1	false
+1	false
+2	NULL
+3	false
+
+-- query 12
+-- types	integer	boolean
+id	_col1
+1	true
+1	true
+2	NULL
+3	true
+
+-- query 13
+-- types	integer	boolean
+id	_col1
+1	true
+1	true
+2	NULL
+3	true
+
+-- query 14
+-- types	integer	boolean
+id	_col1
+1	true
+1	true
+2	NULL
+3	true
+
+-- query 15
+-- types	integer	boolean	boolean
+id	hit	above
+1	false	true
+2	true	false
+
+-- query 16
+-- types	boolean	boolean	boolean
+eq	lst	hit
+false	false	false
+
+-- query 17
+-- types	boolean	boolean
+_col0	_col1
+true	true
+
+-- query 18
+-- types	bigint
+n
+0
+
+-- query 19
+-- types	integer
+n
+1

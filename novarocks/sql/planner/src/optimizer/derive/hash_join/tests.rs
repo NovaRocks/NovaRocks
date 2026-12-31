@@ -167,7 +167,20 @@ fn broadcast_inner(eq_left: u32, eq_right: u32) -> TestHashJoinOp {
 
 #[test]
 fn mark_hash_join_offers_only_singleton_and_broadcast_and_preserves_probe() {
-    let mark = JoinKind::LeftMark { mark: ColumnId(99) };
+    let mark = JoinKind::LeftMark {
+        nullable: true,
+        mark: ColumnId(99),
+    };
+    let join_op = |kind, keys, distribution| {
+        let mut join = join_op(kind, keys, distribution);
+        join.op.condition = novarocks_physical_plan::HashJoinCondition::NullAwareEqual {
+            member_relation: novarocks_scalar_types::KeyRelation::Identical,
+            value_equal_keys: join.op.condition.keys().clone(),
+            scope_keys: vec![],
+            eligibility: None,
+        };
+        join
+    };
     let op = join_op(mark, vec![eq(col(10), col(20))], JoinDistribution::Unknown);
     let alternatives = op.derive_required_alternatives(&PhysicalPropertySet::any(), 2);
     assert_eq!(alternatives.len(), 2);

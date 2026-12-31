@@ -93,7 +93,6 @@ impl AnalyzerContext<'_> {
 
         let select = pivot_select(node, &keys);
         let (mut body, fields) = self.with_grouping_scope(Some(&select), false, |context| {
-            context.project_aggregate_inputs();
             let grouping = GroupingSpec::from_clause(&select.group_by)?;
             let (mut body, mut fields) =
                 context.analyze_select_clauses(&select, Some(input), &scope, grouping.as_ref())?;
@@ -440,10 +439,9 @@ impl AnalyzerContext<'_> {
             has_aggregation: false,
             distinct: false,
             repeat: None,
-            apply_specs: Vec::new().into(),
-            predicate_apply_specs: Vec::new().into(),
+            subqueries: Vec::new().into(),
         };
-        self.rewrite_subqueries(&mut inner, &mut scope.clone())?;
+        self.rewrite_subqueries(&mut inner, scope)?;
         sync_output_columns_from_projection(&mut output_columns, &inner.projection);
         // Placing a subquery can settle whether its value is nullable.
         let types = output_columns
@@ -600,8 +598,7 @@ pub(super) fn plain_select(from: Relation, projection: Vec<ProjectItem>) -> Reso
         has_aggregation: false,
         distinct: false,
         repeat: None,
-        apply_specs: Vec::new().into(),
-        predicate_apply_specs: Vec::new().into(),
+        subqueries: Vec::new().into(),
     }
 }
 

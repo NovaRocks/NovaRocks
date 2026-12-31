@@ -309,6 +309,7 @@ fn broadcast_nested_loop_left_outer_mints_nullable_value_identity() {
     };
     let join = PhysicalPlanNode {
         kind: PhysicalPlanKind::NestLoopJoin(crate::planner::physical::PhysicalNestLoopJoinNode {
+            member: None,
             join_type: crate::common::JoinKind::LeftOuter,
             condition: Some(literal_bool(true)),
             output_columns: vec![left.clone(), nullable_right.clone()],

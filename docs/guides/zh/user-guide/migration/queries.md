@@ -43,7 +43,7 @@ under the License.
 
 ## ANY、SOME 和 ALL
 
-Trino 484 支持[量词比较](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/functions/comparison.md#quantified-comparison-predicates-all-any-and-some)。目标端不支持 `ANY`、`SOME`、`ALL` 这种比较语法。对非相关单列的 `= ANY`、`= SOME`，可改为[显式投影一列的 IN](results.md#量词与空值)。对范围比较先核实空集和 NULL。
+可保留 `ANY`、`SOME`、`ALL`。[成员判断与量词比较](../sql-language/predicates.md#成员判断与量词比较)说明单列和多列输入的写法。跨引擎核对时，先用空集和含 NULL 的集合检查。仅把量词换成 min 或 max 会丢掉下面这些区别。
 
 | 子查询返回的 x | `2 > ALL` | `2 > max(x)` | `2 > ANY` | `2 > min(x)` |
 |---|---|---|---|---|
@@ -66,7 +66,7 @@ FROM (VALUES 1,NULL) t(x);
 
 ## GROUP BY、多级汇总和转列
 
-[`GROUP BY AUTO`](../sql-statements/query-forms.md#让分组键跟随输出列) 可单独使用。它与其他分组元素混用时，或不含聚合的输出中有标量子查询时，目标返回 `NOT_SUPPORTED`，改为在普通 GROUP BY 中列出各键，标量子查询先放进派生表。普通列、`()`、[GROUPING SETS、ROLLUP 和 CUBE](../sql-statements/query-forms.md#按商品地区和全表汇总)可以混写，`GROUP BY DISTINCT` 也可以直接使用。集合数量上限固定为 2048，目标没有 `max_grouping_sets` 会话属性。
+[`GROUP BY AUTO`](../sql-statements/query-forms.md#让分组键跟随输出列) 可单独使用。它复用输出中的子查询，与其他分组元素混用时返回 `NOT_SUPPORTED`。普通列、`()`、[GROUPING SETS、ROLLUP 和 CUBE](../sql-statements/query-forms.md#按商品地区和全表汇总)可以混写，`GROUP BY DISTINCT` 也可以直接使用。集合数量上限固定为 2048，目标没有 `max_grouping_sets` 会话属性。
 
 `GROUP BY region, ROLLUP(item)` 产生两层结果，每一层都保留 region。
 

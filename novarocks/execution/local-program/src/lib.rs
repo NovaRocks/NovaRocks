@@ -77,14 +77,15 @@ pub use program::{
     LocalExchangeAction, LocalProgramError, LocalProgramGraph, LocalRowNumber, LocalRowPattern,
     LocalRowPatternCall, LocalSortMode, NestedLoopJoinType, PartitionRank,
     ProgramAssertionApplicability, ProgramCompileError, ProgramContentApply,
-    ProgramContentApplyTarget, ProgramJoinCondition, ProgramJoinKey, ProgramNode, ProgramNodeKind,
-    ProgramPositionShardInput, ProgramScanSource, ProgramStream, ProgramWriteLayoutEffects,
-    ProjectExpressionSlot, ProjectExpressionSlots, RowAssertion, SetOpKind, SortExpression,
-    StaticAggregateCall, StaticAggregateOrder, StaticAggregateTypeSignature, StaticWindowFunction,
-    StaticWriterProjection, StreamOrderingKey, StreamingPreaggregationMode,
-    TableFunctionOutputSlot, WindowBoundary, WindowFrame, WindowFunctionKind, WindowOffset,
-    WindowType, WriterFinalAggregateCall, WriterFinalAggregatePlan, WriterPartialAggregateCall,
-    WriterStatisticsPlan, WriterStatisticsTarget,
+    ProgramContentApplyTarget, ProgramJoinCondition, ProgramJoinKey, ProgramNestLoopMember,
+    ProgramNode, ProgramNodeKind, ProgramPositionShardInput, ProgramScanSource, ProgramStream,
+    ProgramWriteLayoutEffects, ProjectExpressionSlot, ProjectExpressionSlots, RowAssertion,
+    SetOpKind, SortExpression, StaticAggregateCall, StaticAggregateOrder,
+    StaticAggregateTypeSignature, StaticWindowFunction, StaticWriterProjection, StreamOrderingKey,
+    StreamingPreaggregationMode, TableFunctionOutputSlot, WindowBoundary, WindowFrame,
+    WindowFunctionKind, WindowOffset, WindowType, WriterFinalAggregateCall,
+    WriterFinalAggregatePlan, WriterPartialAggregateCall, WriterStatisticsPlan,
+    WriterStatisticsTarget,
 };
 pub use provenance::*;
 pub use requirements::{

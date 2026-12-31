@@ -24,7 +24,9 @@ use super::super::{
     build_projection::IndexedBuild,
     build_state::{ProjectionDomains, build_contract},
     join_completion::{RemainingDemand, arithmetic, funded_vec},
-    naa_index::{NaaCandidateStep, NaaCandidateStore, NaaCandidates, NaaProbePage, NaaRowStart},
+    naa_index::{
+        MemberPage, NaaCandidateStep, NaaCandidateStore, NaaCandidates, NaaProbePage, NaaRowStart,
+    },
 };
 use super::frame::CompiledJoinFrame;
 use super::*;
@@ -230,6 +232,7 @@ impl ProbeDefinition {
             ProgramNodeKind::NestedLoopJoin {
                 join_type,
                 join_conjunct,
+                member,
                 ..
             } => {
                 kind = match join_type {
@@ -248,9 +251,12 @@ impl ProbeDefinition {
                 hash = false;
                 naa = false;
                 scope_keys = 0;
-                key_count = 0;
+                key_count = usize::from(member.is_some());
                 predicate = *join_conjunct;
-                sites = funded_vec(owner, usize::from(predicate.is_some()))?;
+                sites = funded_vec(owner, key_count + usize::from(predicate.is_some()))?;
+                if let Some(member) = member {
+                    sites.push(member.probe);
+                }
             }
             _ => {
                 return Err(build_contract(
@@ -324,6 +330,8 @@ struct Loaded {
 }
 enum ProbeLookup {
     PayloadOnly,
+    Exists(bool),
+    NestedMember(KeySpec, KeyInput),
     Membership(BulkPresenceBatch),
     Ordinary(BulkProbeBatch),
     Naa(NaaProbePage),
@@ -340,9 +348,8 @@ enum RowCandidates {
         claimed: bool,
     },
 }
-/// Original per-probe match state. Hash mark joins obtain a three-valued
-/// result from the single-key presence lookup. Nested mark joins reduce the
-/// complete predicate over actual build candidates.
+/// Per-occurrence evidence survives a yield between candidate pages. A
+/// qualifying top-level NULL cannot overwrite a confirmed hit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ProbeMatch {
     False,
@@ -946,8 +953,14 @@ fn prepare_lookup(
     work: &BulkWork<'_>,
     control: &RuntimeKernelControl,
 ) -> ExecutionResult<ProbeLookup> {
-    if definition.payload_only {
-        return Ok(ProbeLookup::PayloadOnly);
+    if definition.payload_only && definition.key_count == 0 {
+        return Ok(
+            if definition.kind == JoinType::LeftMark && definition.predicate.is_none() {
+                ProbeLookup::Exists(loaded.data.rows.len() != 0)
+            } else {
+                ProbeLookup::PayloadOnly
+            },
+        );
     }
     let batch = chunk_evaluation_batch(input, control);
     let mut arrays = funded_vec(work.owner, definition.key_count)?;
@@ -965,7 +978,20 @@ fn prepare_lookup(
         )?);
     }
     match &loaded.lookup {
-        LoadedLookup::PayloadOnly => Err(build_contract("hash probe has payload-only lookup")),
+        LoadedLookup::PayloadOnly => {
+            let ProjectionDomains::NestedLoop { member: Some(spec) } = &frame.domains else {
+                return Err(build_contract("nested-loop member has no captured type"));
+            };
+            let values = capture_input(
+                spec,
+                &arrays,
+                &definition.bindings,
+                input.len(),
+                conversions,
+                work,
+            )?;
+            Ok(ProbeLookup::NestedMember(spec.clone(), values))
+        }
         LoadedLookup::Ordinary(index) => {
             let input = capture_input(
                 index.view.spec(),
@@ -1033,8 +1059,16 @@ fn begin_row(
 ) -> ExecutionResult<RowCandidates> {
     let row = cursor.row;
     Ok(match (&cursor.lookup, &loaded.lookup) {
-        (ProbeLookup::PayloadOnly, LoadedLookup::PayloadOnly) => {
+        (ProbeLookup::PayloadOnly | ProbeLookup::NestedMember(..), LoadedLookup::PayloadOnly) => {
             RowCandidates::Physical(0..loaded.data.rows.len())
+        }
+        (ProbeLookup::Exists(exists), LoadedLookup::PayloadOnly) => {
+            cursor.matched[row] = if *exists {
+                ProbeMatch::True
+            } else {
+                ProbeMatch::False
+            };
+            RowCandidates::Empty
         }
         (ProbeLookup::Membership(present), LoadedLookup::Ordinary(_)) => {
             cursor.matched[row] = if present.present()[row] != 0 {
@@ -1064,22 +1098,12 @@ fn begin_row(
                 BulkMatch::Miss | BulkMatch::Unmatchable => RowCandidates::Empty,
             }
         }
-        (ProbeLookup::Naa(page), LoadedLookup::Naa(store))
-            if definition.kind == JoinType::LeftMark =>
-        {
-            cursor.matched[row] = match store.mark_truth(page, row)? {
-                Some(true) => ProbeMatch::True,
-                Some(false) => ProbeMatch::False,
-                None => ProbeMatch::Unknown,
-            };
-            RowCandidates::Empty
-        }
         (ProbeLookup::Naa(page), LoadedLookup::Naa(store)) => match store.start(page, row)? {
-            NaaRowStart::Decided { suppressed } => {
-                cursor.matched[row] = if suppressed {
-                    ProbeMatch::True
-                } else {
-                    ProbeMatch::False
+            NaaRowStart::Decided(value) => {
+                cursor.matched[row] = match value {
+                    Some(true) => ProbeMatch::True,
+                    None => ProbeMatch::Unknown,
+                    Some(false) => ProbeMatch::False,
                 };
                 RowCandidates::Empty
             }
@@ -1135,6 +1159,27 @@ fn next_row(
         }
     }
 }
+fn compare_members(
+    page: &MemberPage<'_>,
+    pairs: &[JoinPairRow],
+    positions: impl Iterator<Item = usize>,
+    work: &BulkWork<'_>,
+) -> ExecutionResult<Vec<Option<bool>>> {
+    let mut probe = funded_vec(work.owner, pairs.len())?;
+    let mut build = funded_vec(work.owner, pairs.len())?;
+    for position in positions {
+        work.control.checkpoint(1)?;
+        probe.push(pairs[position].probe.expect("member probe row"));
+        build.push(pairs[position].build.expect("member build row"));
+    }
+    let mut comparison = funded_vec(work.owner, probe.len())?;
+    comparison.resize(probe.len(), None);
+    if !comparison.is_empty() {
+        page.compare_pairs(&probe, &build, &mut comparison, work)?;
+    }
+    Ok(comparison)
+}
+
 /// Mark one key group, or leave it to the probe that marked its first row.
 /// Returns false when this call has no visits left; the group then resumes.
 fn mark_group(
@@ -1295,19 +1340,23 @@ fn advance_probe(
     let pairs = pair_page.rows();
     #[cfg(test)]
     observe_work(|work| work.compared_pairs += pairs.len());
-    // Only NAA pair comparison can restrict the original pair-page domain.
-    let naa_selection = if let (ProbeLookup::Naa(page), LoadedLookup::Naa(store)) =
-        (&cursor.lookup, &loaded.lookup)
+    let members = match (&cursor.lookup, &loaded.lookup) {
+        (ProbeLookup::Naa(page), LoadedLookup::Naa(store)) => Some(store.members(page)),
+        (ProbeLookup::NestedMember(spec, input), LoadedLookup::PayloadOnly) => Some(MemberPage {
+            rows: &loaded.data.rows,
+            spec,
+            input,
+            values: 0..1,
+        }),
+        _ => None,
+    };
+    // For a conjunction of several scalar equality keys, an unequal key
+    // rules the pair out even if a different one is NULL. Preserve the
+    // original sparse selection and error coordinates of the residual.
+    let naa_selection = if let Some(page) = &members
+        && page.values.len() > 1
     {
-        let mut comparison = funded_vec(work.owner, pairs.len())?;
-        comparison.resize(pairs.len(), Some(true));
-        let mut probe_rows = funded_vec(work.owner, pairs.len())?;
-        let mut build_rows = funded_vec(work.owner, pairs.len())?;
-        for pair in pairs {
-            probe_rows.push(pair.probe.expect("probe pair"));
-            build_rows.push(pair.build.expect("build pair"));
-        }
-        store.compare_pairs(page, &probe_rows, &build_rows, &mut comparison, work)?;
+        let comparison = compare_members(page, pairs, 0..pairs.len(), work)?;
         let eligible_count = comparison
             .iter()
             .filter(|&&value| value != Some(false))
@@ -1372,56 +1421,51 @@ fn advance_probe(
                 .ok_or_else(|| build_contract("original join predicate did not produce Boolean"))
         })
         .transpose()?;
+    let qualifies = |ordinal| truth.is_none_or(|a| !a.is_null(ordinal) && a.value(ordinal));
+    // An ordinary equality on a non-null ROW can be UNKNOWN. Evaluate it
+    // only for qualifying pairs, retaining the two independent facts.
+    let mut compared = if let Some(page) = &members
+        && naa_selection.is_none()
+    {
+        let selected = (0..pairs.len()).filter(|&i| qualifies(i));
+        Some(compare_members(page, pairs, selected, work)?.into_iter())
+    } else {
+        None
+    };
     for ordinal in 0..eligible_count {
         control.checkpoint(1)?;
-        let (position, c) = match &naa_selection {
+        if !qualifies(ordinal) {
+            continue;
+        }
+        let (position, comparison) = match &naa_selection {
             Some((comparison, eligible)) => {
                 let position = eligible.as_slice()[ordinal];
                 (position, comparison[position])
             }
-            None => (ordinal, Some(true)),
+            None => (
+                ordinal,
+                match &mut compared {
+                    Some(values) => values.next().expect("one value for every qualifying pair"),
+                    None => Some(true),
+                },
+            ),
         };
-        let on = match truth {
-            Some(truth) => {
-                if truth.is_null(ordinal) {
-                    None
-                } else {
-                    Some(truth.value(ordinal))
+        let pair = pairs[position];
+        let probe = pair.probe.expect("actual probe row");
+        match comparison {
+            Some(true) => {
+                cursor.matched[probe] = ProbeMatch::True;
+                if let Some(bits) = &loaded.data.matches {
+                    bits.mark(pair.build.expect("actual build row").index())?;
+                }
+                if prep.definition.emits_pairs() {
+                    cursor.emit(pair, work)?;
                 }
             }
-            None => c,
-        };
-        if prep.definition.kind == JoinType::LeftMark {
-            let probe = pairs[position]
-                .probe
-                .expect("mark pair has an actual probe row");
-            if on == Some(true) {
-                cursor.matched[probe] = ProbeMatch::True;
-            } else if on.is_none() && cursor.matched[probe] == ProbeMatch::False {
+            None if cursor.matched[probe] == ProbeMatch::False => {
                 cursor.matched[probe] = ProbeMatch::Unknown;
             }
-            continue;
-        }
-        let suppress = if prep.definition.naa {
-            if prep.definition.predicate.is_some() {
-                on == Some(true)
-            } else {
-                c != Some(false)
-            }
-        } else if prep.definition.kind == JoinType::NullAwareLeftAnti {
-            on != Some(false)
-        } else {
-            on == Some(true)
-        };
-        if suppress {
-            let pair = pairs[position];
-            cursor.matched[pair.probe.expect("actual probe row")] = ProbeMatch::True;
-            if let Some(bits) = &loaded.data.matches {
-                bits.mark(pair.build.expect("actual build row").index())?;
-            }
-            if prep.definition.emits_pairs() {
-                cursor.emit(pair, work)?;
-            }
+            _ => {}
         }
     }
     drop(pair_page);
@@ -1429,10 +1473,8 @@ fn advance_probe(
         control.checkpoint(1)?;
         let matched = cursor.matched[row] == ProbeMatch::True;
         let emit = match prep.definition.kind {
-            JoinType::LeftOuter
-            | JoinType::FullOuter
-            | JoinType::LeftAnti
-            | JoinType::NullAwareLeftAnti => !matched,
+            JoinType::LeftOuter | JoinType::FullOuter | JoinType::LeftAnti => !matched,
+            JoinType::NullAwareLeftAnti => cursor.matched[row] == ProbeMatch::False,
             JoinType::LeftSemi => matched,
             JoinType::LeftMark => true,
             _ => false,
@@ -1451,7 +1493,7 @@ fn advance_probe(
     // page. The empty cursor closes the row through the ordinary path.
     if prep.definition.stops_after_match()
         && cursor.row < cursor.input.len()
-        && cursor.matched[cursor.row] == ProbeMatch::True
+        && cursor.matched[cursor.row] != ProbeMatch::False
     {
         cursor.held = None;
         cursor.candidate = Some(RowCandidates::Empty);

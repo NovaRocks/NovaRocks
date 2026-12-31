@@ -66,7 +66,7 @@ ORDER BY x NULLS LAST;
 
 ## 量词与空值
 
-`= ANY` 在目标端返回 `NOT_SUPPORTED`。对非相关的单列等值成员判断，显式投影一列再用 IN。
+`= ANY` 和 `= SOME` 与 IN 等价，`<> ALL` 与 NOT IN 等价。
 
 ```sql
 SELECT 2 IN (SELECT x FROM (VALUES 1,NULL) t(x)),
@@ -74,7 +74,7 @@ SELECT 2 IN (SELECT x FROM (VALUES 1,NULL) t(x)),
 SELECT 2 IN (SELECT x FROM (VALUES 1) AS t(x) WHERE FALSE);
 ```
 
-第一条是一个 BOOLEAN 二元组 `(NULL,true)`。没有匹配且候选中有未知值时不能返回 false。第二条空集返回 false。本版直接执行 `SELECT 2 IN (VALUES 1, NULL)` 得到 `GENERIC_INTERNAL_ERROR`，保留投影形式。不能套用到 `> ALL` 或依赖外层行的子查询。
+第一条得到两个 BOOLEAN 值 NULL 和 true。没有命中且候选里有顶层 NULL 时，结果为 NULL。第二条空集返回 false。直接写 `SELECT 2 IN (VALUES 1, NULL)` 也返回 NULL。比较一整行时要区分[行本身为空与字段为空](../sql-language/predicates.md#成员判断与量词比较)。
 
 ## 窗口与数组序号
 

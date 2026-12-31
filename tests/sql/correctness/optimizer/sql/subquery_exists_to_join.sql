@@ -16,8 +16,7 @@
 -- under the License.
 
 -- Test Objective:
--- Apply-mode EXISTS / NOT EXISTS subqueries are eliminated into semi/anti joins.
--- Disabling ExistentialApplyToJoin is covered by an explicit sanity query.
+-- EXISTS / NOT EXISTS subqueries are eliminated into semi/anti joins.
 -- query 1
 DROP TABLE IF EXISTS ${case_db}.sq_t1;
 -- query 2
@@ -38,9 +37,8 @@ ANALYZE ${case_db}.sq_t2;
 
 -- query 10
 
--- Correlated EXISTS rewrites to a LEFT SEMI join and leaves no Apply node.
+-- Correlated EXISTS rewrites to a LEFT SEMI join.
 -- @explain_contains=HASH JOIN (BROADCAST, LEFT SEMI
--- @explain_not_contains=APPLY
 SELECT k, v
 FROM ${case_db}.sq_t1 t1
 WHERE EXISTS (
@@ -51,9 +49,8 @@ WHERE EXISTS (
 ORDER BY k;
 -- query 11
 
--- Correlated NOT EXISTS rewrites to a LEFT ANTI join and leaves no Apply node.
+-- Correlated NOT EXISTS rewrites to a LEFT ANTI join.
 -- @explain_contains=HASH JOIN (BROADCAST, LEFT ANTI
--- @explain_not_contains=APPLY
 SELECT k, v
 FROM ${case_db}.sq_t1 t1
 WHERE NOT EXISTS (
@@ -63,14 +60,10 @@ WHERE NOT EXISTS (
 )
 ORDER BY k;
 -- query 12
+SET SESSION novarocks_disable_optimizer_rules = 'JoinToHashJoin';
 
-SET SESSION novarocks_disable_optimizer_rules = 'ExistentialApplyToJoin';
 -- query 13
--- @skip_trino=The statement sets a NovaRocks session property.
-
--- Disabling ExistentialApplyToJoin should make the Apply backstop reject the
--- still-correlated EXISTS instead of silently changing shape.
--- @expect_error=subquery decorrelation failed
+-- @explain_contains=NEST LOOP JOIN
 SELECT k, v
 FROM ${case_db}.sq_t1 t1
 WHERE EXISTS (
@@ -82,4 +75,3 @@ ORDER BY k;
 -- query 14
 
 SET SESSION novarocks_disable_optimizer_rules = '';
--- query 15

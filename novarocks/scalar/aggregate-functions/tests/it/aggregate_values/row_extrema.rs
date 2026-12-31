@@ -72,7 +72,7 @@ fn prepare(name: &str, ty: FunctionValueType, distinct: bool) -> Arc<dyn Prepare
         )
         .unwrap();
     for (lifecycle, ok) in [
-        (PureCallLifecycle::Aggregate, false),
+        (PureCallLifecycle::Aggregate, true),
         (
             PureCallLifecycle::AggregateWindow {
                 distinct: false,
@@ -132,7 +132,7 @@ fn prepare(name: &str, ty: FunctionValueType, distinct: bool) -> Arc<dyn Prepare
     assert!(
         catalog
             .prepare_fresh_selected(input, selected.clone(), plain, &Control)
-            .is_err()
+            .is_ok()
     );
     let preparation = PureCallPreparation::AggregateWindow {
         arguments,

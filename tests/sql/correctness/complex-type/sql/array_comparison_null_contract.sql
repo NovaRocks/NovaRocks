@@ -47,6 +47,23 @@ SELECT [[1,CAST(NULL AS BIGINT)]] = [[1,CAST(NULL AS BIGINT)]] AS nested_eq,
        MAP(ARRAY[1], ARRAY[CAST(NULL AS BIGINT)])  IS NOT DISTINCT FROM  MAP(ARRAY[1], ARRAY[CAST(NULL AS BIGINT)]) AS map_safe;
 
 -- query 6
+SELECT ARRAY[1] BETWEEN ARRAY[] AND ARRAY[1,NULL] AS prefix,
+       ARRAY[1,NULL] < ARRAY[1,2] AS first_unknown,
+       ARRAY[1,NULL] < ARRAY[2,0] AS decided,
+       ARRAY[ARRAY[1,2]] > ARRAY[ARRAY[1,1]] AS nested,
+       ARRAY[] < ARRAY[1] AS empty_first;
+
+-- query 7
+SELECT ROW(1,2) BETWEEN ROW(1,1) AND ROW(1,2) AS within_range,
+       ROW(1,CAST(NULL AS INTEGER)) >= ROW(1,2) AS first_unknown,
+       ROW(1,CAST(NULL AS INTEGER)) < ROW(2,0) AS decided,
+       ROW(ARRAY[1],3) < ROW(ARRAY[1,2],0) AS nested;
+
+-- query 8
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT ARRAY[MAP(ARRAY[1],ARRAY[2])] < ARRAY[MAP(ARRAY[1],ARRAY[2])];
+
+-- query 9
 -- @skip_result_check=true
 USE ${case_db};
 DROP TABLE nested_null_comparison;

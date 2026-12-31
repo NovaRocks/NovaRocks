@@ -18,17 +18,16 @@
 //! Check pattern matching against internal operator kinds.
 
 use super::{OpKind, Pattern, op_kind, pattern_root_matches};
-use std::collections::HashSet;
 
 use arrow::datatypes::DataType;
 
 use crate::column_id::ColumnId;
-use crate::common::{ApplyKind, ImvVersionRef, JoinKind, LiteralValue, OutputColumn};
+use crate::common::{ImvVersionRef, JoinKind, LiteralValue};
 use crate::optimizer::operator::{
-    AggregateOutputLayout, ApplyOp, AssertOneRowOp, CTEAnchorOp, CTEConsumeOp, CTEProduceOp,
-    ExceptOp, FilterOp, GenerateSeriesOp, ImvDeltaOp, ImvVersionOp, IntersectOp, LimitOp,
-    LogicalAggregateOp, LogicalJoinOp, Operator, ProjectOp, RepeatOp, ScanOp, SortOp,
-    TableFunctionOp, TopNOp, TopNPhase, UnionOp, ValuesOp, WindowOp,
+    AggregateOutputLayout, AssertOneRowOp, CTEAnchorOp, CTEConsumeOp, CTEProduceOp, ExceptOp,
+    FilterOp, GenerateSeriesOp, ImvDeltaOp, ImvVersionOp, IntersectOp, LimitOp, LogicalAggregateOp,
+    LogicalJoinOp, Operator, ProjectOp, RepeatOp, ScanOp, SortOp, TableFunctionOp, TopNOp,
+    TopNPhase, UnionOp, ValuesOp, WindowOp,
 };
 use crate::optimizer::scalar::{HashableLiteral, ScalarArena, ScalarId, ScalarNode};
 use crate::planner::table::TableDef;
@@ -38,16 +37,6 @@ fn bool_literal_scalar(arena: &mut ScalarArena) -> ScalarId {
         ScalarNode::Literal(HashableLiteral(LiteralValue::Bool(true))),
         novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
     )
-}
-
-fn output_column(id: u32, name: &str) -> OutputColumn {
-    OutputColumn {
-        column_id: ColumnId::new_for_test(id),
-        name: name.to_string(),
-        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-
-        is_internal: false,
-    }
 }
 
 fn scan_op() -> ScanOp {
@@ -186,21 +175,6 @@ fn op_kind_covers_rbo_logical_variants() {
                 crate::planner::payload::PlanAssertOneRowNode::global_at_most_one("select 1"),
             )),
             OpKind::AssertOneRow,
-        ),
-        (
-            Operator::LogicalApply(ApplyOp {
-                kind: ApplyKind::Scalar,
-                subquery_expr: scalar,
-                output_column: output_column(2, "subquery"),
-                inner_output_column_id: ColumnId::new_for_test(3),
-                correlation_column_ids: vec![],
-                correlation_conjuncts: vec![],
-                residual_predicate: None,
-                need_check_max_rows: false,
-                use_semi_anti: false,
-                uncorrelated_outer_predicate_columns: HashSet::new(),
-            }),
-            OpKind::Apply,
         ),
     ];
 

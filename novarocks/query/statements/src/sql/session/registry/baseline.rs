@@ -46,6 +46,8 @@ pub struct SessionPropertyBaseline {
     pub(super) distributed_sort_visibility: SessionPropertyDefaultVisibility,
     pub(super) skip_redundant_sort: bool,
     pub(super) skip_redundant_sort_visibility: SessionPropertyDefaultVisibility,
+    pub(super) rewrite_filtering_semi_join: bool,
+    pub(super) rewrite_filtering_semi_join_visibility: SessionPropertyDefaultVisibility,
     pub(super) join_distribution_type: JoinDistributionType,
     pub(super) join_distribution_type_visibility: SessionPropertyDefaultVisibility,
     pub(super) join_reordering_strategy: JoinReorderingStrategy,
@@ -109,6 +111,9 @@ impl SessionPropertyBaseline {
             distributed_sort_visibility: SessionPropertyDefaultVisibility::Public,
             skip_redundant_sort: true,
             skip_redundant_sort_visibility: SessionPropertyDefaultVisibility::Public,
+            rewrite_filtering_semi_join:
+                SessionOptimizerSettings::DEFAULT_REWRITE_FILTERING_SEMI_JOIN,
+            rewrite_filtering_semi_join_visibility: SessionPropertyDefaultVisibility::Public,
             join_distribution_type: JoinDistributionType::default(),
             join_distribution_type_visibility: SessionPropertyDefaultVisibility::Public,
             join_reordering_strategy: JoinReorderingStrategy::default(),
@@ -198,6 +203,16 @@ impl SessionPropertyBaseline {
         self
     }
 
+    pub fn with_rewrite_filtering_semi_join(
+        mut self,
+        enabled: bool,
+        visibility: SessionPropertyDefaultVisibility,
+    ) -> Self {
+        self.rewrite_filtering_semi_join = enabled;
+        self.rewrite_filtering_semi_join_visibility = visibility;
+        self
+    }
+
     pub fn with_join_distribution_type(
         mut self,
         mode: JoinDistributionType,
@@ -282,6 +297,9 @@ impl SessionPropertyBaseline {
         state.optimizer_settings.allow_pushdown_into_connectors = Some(true);
         state.optimizer_settings.distributed_sort = Some(self.distributed_sort);
         state.optimizer_settings.skip_redundant_sort = Some(self.skip_redundant_sort);
+        state
+            .optimizer_settings
+            .rewrite_filtering_semi_join_to_inner_join = Some(self.rewrite_filtering_semi_join);
         state.optimizer_settings.join_distribution_type = Some(self.join_distribution_type);
         state.optimizer_settings.join_reordering_strategy = Some(self.join_reordering_strategy);
         state.optimizer_settings.max_reordered_joins = Some(self.max_reordered_joins);

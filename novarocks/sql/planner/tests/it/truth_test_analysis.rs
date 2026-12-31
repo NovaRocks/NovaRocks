@@ -168,7 +168,7 @@ fn truth_tests_reject_non_boolean_operands_during_analysis() {
 }
 
 #[test]
-fn composite_in_preserves_the_user_disjunction_and_pairwise_mark() {
+fn composite_in_preserves_the_user_disjunction_and_identity_mark() {
     let sql = "SELECT guard OR (ARRAY[CAST(v AS INTEGER)] IN (SELECT ARRAY[1])) AS mark \
         FROM (VALUES (TRUE, 'bad integer'), (FALSE, '1')) AS t(guard, v)";
     let control = SqlCompileControl::unbounded();
@@ -183,17 +183,16 @@ fn composite_in_preserves_the_user_disjunction_and_pairwise_mark() {
         fragment.nodes().values().any(|node| {
             matches!(
                 node.kind,
-                novarocks_physical_plan::NodeKind::NestLoopJoin {
+                novarocks_physical_plan::NodeKind::HashJoin {
                     kind: novarocks_physical_plan::JoinKind::LeftMark,
-                    predicate: Some(_),
+                    condition: novarocks_physical_plan::HashJoinCondition::NullAwareEqual {
+                        member_relation: novarocks_scalar_types::KeyRelation::Identical,
+                        ..
+                    },
                     ..
                 }
             )
         })
-    }));
-    assert!(expression_sources(&compiled).any(|(_, _, node)| {
-        matches!(&node.kind, ExprKind::FunctionCall { function, .. } if
-            function.function_id == OperatorFunction::Equal.function_id())
     }));
     assert!(expression_sources(&compiled).any(|(_, _, node)| {
         matches!(node.kind, ExprKind::Value(_))

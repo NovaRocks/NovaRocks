@@ -395,7 +395,7 @@ impl<'a> SearchContext<'a> {
                         PropertyAlternativeKind::ShuffleJoin,
                     ) => partition_key_bindings(
                         &memo.scalars,
-                        join.condition.keys(),
+                        join.condition.partition_keys(),
                         &child_reqs,
                         &child_outputs,
                         work,

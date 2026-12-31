@@ -23,9 +23,16 @@
 -- 1. Build single-row array source.
 -- 2. Expand with UNNEST.
 -- 3. Assert ordered output rows.
+-- query 1
 SELECT x
 FROM (
     SELECT [1, 2, 3] AS arr
 ) t
 CROSS JOIN  UNNEST(t.arr) AS u(x)
+ORDER BY x;
+
+-- query 2
+SELECT x, hit
+FROM (VALUES 1,2) t(x)
+CROSS JOIN UNNEST(ARRAY[x IN (VALUES 1)]) AS u(hit)
 ORDER BY x;

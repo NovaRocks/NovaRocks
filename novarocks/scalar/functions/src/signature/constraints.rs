@@ -174,20 +174,13 @@ fn admits_comparison(
 ) -> Result<bool, CompileControlError> {
     use ValueKind::*;
     let ty = value.value_type();
-    if domain == ComparisonDomain::FloatEquality {
-        return Ok(matches!(
-            ty.kind(),
-            Scalar(DataType::Float32 | DataType::Float64)
-        ));
-    }
     if crate::PreparedCompositeComparisonRecipe::uses_typed_key_relation(value) {
         let relation = match domain {
             ComparisonDomain::Equality => KeyRelation::Equal,
             ComparisonDomain::Identity => KeyRelation::Identical,
             ComparisonDomain::Ordering => {
-                return Ok(value.logical_type() == ValueLogicalType::Number);
+                return crate::ExtremaOrder::supports_orderable(value, || work.step());
             }
-            ComparisonDomain::FloatEquality => unreachable!(),
         };
         return Ok(relation
             .validate_with_json_and_variant_leaves_observed(ty, |units| {

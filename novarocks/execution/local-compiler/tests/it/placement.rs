@@ -512,6 +512,7 @@ fn broadcast_build(
             Box::new([probe_value, build_value]),
             Distribution::RoundRobin,
             NodeKind::NestLoopJoin {
+                member: None,
                 kind: JoinKind::Cross,
                 distribution: NestLoopJoinDistribution::BroadcastRight,
                 predicate: None,

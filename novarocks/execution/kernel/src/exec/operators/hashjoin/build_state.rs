@@ -78,8 +78,11 @@ impl NaaValueMode {
 /// required value components without changing their SQL expression roles.
 /// Each producer captures the same evaluated arrays in these original domains.
 pub(crate) enum ProjectionDomains {
-    /// Nested-loop input has physical payload pages and no K domain at all.
-    PayloadOnly,
+    /// A nested loop retains a projected member beside each physical page
+    /// only for IN. This declaration never creates a hash index.
+    NestedLoop {
+        member: Option<crate::exec::hash_table::key_index::KeySpec>,
+    },
     Ordinary {
         keys: BulkDomain,
         purpose: IndexPurpose,

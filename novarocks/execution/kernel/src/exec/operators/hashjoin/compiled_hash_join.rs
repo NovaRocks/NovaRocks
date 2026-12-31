@@ -169,22 +169,6 @@ impl CompiledHashJoinPlan {
             .iter()
             .map(|site| root_value_type(program, *site).map_err(ExecutionFailure::from))
             .collect::<ExecutionResult<Vec<_>>>()?;
-        if join_type == JoinType::LeftMark
-            && (keys.len() != 1
-                || !condition.is_null_aware()
-                || !condition.scope_keys().is_empty()
-                || condition.residual_predicate().is_some()
-                || keys[0].null_safe
-                || probe_key_bindings
-                    .iter()
-                    .chain(&build_key_bindings)
-                    .any(|ty| !keys[0].match_relation.supports_hash_mark(ty)))
-        {
-            return Err(program_binding_failure(
-                PlanBindingKind::InvalidAssignment,
-                "mark join requires its frozen single supported NULL-aware equality key",
-            ));
-        }
         let residual = condition.residual_predicate();
         let requirements = required_build_components(join_type, residual.is_some(), true, true);
         Ok(Self {

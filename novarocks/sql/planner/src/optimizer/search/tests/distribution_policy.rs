@@ -56,6 +56,17 @@ fn fixture(kind: JoinKind) -> (Memo, GroupId, GroupId, GroupId) {
         unreachable!()
     };
     join.join_type = kind;
+    if matches!(
+        kind,
+        JoinKind::LeftMark { .. } | JoinKind::NullAwareLeftAnti
+    ) {
+        join.condition = novarocks_physical_plan::HashJoinCondition::NullAwareEqual {
+            member_relation: novarocks_scalar_types::KeyRelation::Identical,
+            value_equal_keys: join.condition.keys().clone(),
+            scope_keys: vec![],
+            eligibility: None,
+        };
+    }
     if kind == JoinKind::RightOuter {
         join.build_side = HashJoinBuildSide::Left;
     }
@@ -285,21 +296,16 @@ fn forced_distribution_respects_static_join_capabilities() {
         LeftAnti,
         RightOuter,
         FullOuter,
-        LeftMark { mark: ColumnId(99) },
+        LeftMark {
+            nullable: true,
+            mark: ColumnId(99),
+        },
         NullAwareLeftAnti,
     ] {
         let (memo, root, _, _) = fixture(kind);
         let forced = winner(&memo, root, Broadcast, 0, 16);
         let part = winner(&memo, root, Partitioned, 0, 3);
         match kind {
-            NullAwareLeftAnti => {
-                for w in [forced, part, winner(&memo, root, Automatic, 0, 3)] {
-                    assert_eq!(
-                        w.operator_broadcast_decision.unwrap().basis,
-                        BroadcastBasis::Required
-                    );
-                }
-            }
             FullOuter => {
                 assert_eq!(forced.alt_kind, ShuffleJoin);
                 assert_eq!(part.alt_kind, ShuffleJoin);
@@ -309,12 +315,13 @@ fn forced_distribution_respects_static_join_capabilities() {
                     forced.operator_broadcast_decision.unwrap().basis,
                     BroadcastBasis::Forced
                 );
-                if matches!(kind, LeftMark { .. }) {
+                if matches!(kind, LeftMark { .. } | NullAwareLeftAnti) {
                     assert_eq!(part.alt_kind, SingletonJoin);
                     assert_eq!(
                         winner(&memo, root, Partitioned, 900_000, 3).alt_kind,
-                        BroadcastJoin
+                        SingletonJoin
                     );
+                    assert_eq!(winner(&memo, root, Automatic, 0, 3).alt_kind, SingletonJoin);
                 } else {
                     assert_eq!(part.alt_kind, ShuffleJoin);
                 }

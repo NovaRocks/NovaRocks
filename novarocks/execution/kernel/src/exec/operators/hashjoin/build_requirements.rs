@@ -69,22 +69,23 @@ pub(crate) fn required_build_components(
         match join_type {
             JoinType::Inner | JoinType::LeftOuter => row_matches(MatchFlagRequirement::NotNeeded),
             JoinType::RightOuter | JoinType::FullOuter => row_matches(MatchFlagRequirement::Needed),
-            JoinType::LeftSemi if !has_residual_predicate => BuildComponentRequirements {
-                lookup: LookupRequirement::Membership,
-                row_payload: RowPayloadRequirement::NotNeeded,
-                match_flags: MatchFlagRequirement::NotNeeded,
-            },
-            JoinType::LeftAnti if !has_residual_predicate => BuildComponentRequirements {
-                lookup: LookupRequirement::Membership,
-                row_payload: RowPayloadRequirement::NotNeeded,
-                match_flags: MatchFlagRequirement::NotNeeded,
-            },
-            JoinType::LeftSemi | JoinType::LeftAnti => row_matches(MatchFlagRequirement::NotNeeded),
+            JoinType::LeftSemi | JoinType::LeftAnti | JoinType::LeftMark
+                if !has_residual_predicate =>
+            {
+                BuildComponentRequirements {
+                    lookup: LookupRequirement::Membership,
+                    row_payload: RowPayloadRequirement::NotNeeded,
+                    match_flags: MatchFlagRequirement::NotNeeded,
+                }
+            }
+            JoinType::LeftSemi | JoinType::LeftAnti | JoinType::LeftMark => {
+                row_matches(MatchFlagRequirement::NotNeeded)
+            }
             JoinType::RightSemi | JoinType::RightAnti => row_matches(MatchFlagRequirement::Needed),
             JoinType::NullAwareLeftAnti if has_residual_predicate => {
                 row_matches(MatchFlagRequirement::NotNeeded)
             }
-            JoinType::NullAwareLeftAnti | JoinType::LeftMark => BuildComponentRequirements {
+            JoinType::NullAwareLeftAnti => BuildComponentRequirements {
                 // General NAA retains physical candidate topology even without E;
                 // the single-key mark/linear modes use its presence lookup and
                 // original NULL/empty facts without scanning candidate rows.
@@ -171,7 +172,7 @@ mod tests {
 #[test]
 fn left_mark_keeps_key_lookup_without_payload_or_build_match_flags() {
     let req = required_build_components(JoinType::LeftMark, false, true, true);
-    assert_eq!(req.lookup, LookupRequirement::RowMatches);
+    assert_eq!(req.lookup, LookupRequirement::Membership);
     assert_eq!(req.row_payload, RowPayloadRequirement::NotNeeded);
     assert_eq!(req.match_flags, MatchFlagRequirement::NotNeeded);
 }

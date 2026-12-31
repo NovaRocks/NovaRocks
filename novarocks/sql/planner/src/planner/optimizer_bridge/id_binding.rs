@@ -441,6 +441,18 @@ fn verify_nested_loop_join(
     control: &dyn PureCompileControl,
 ) -> Result<HashSet<ColumnId>, SqlCompileError> {
     let (left, right) = two_children(child_outputs, "PhysicalNestLoopJoin")?;
+    if let Some(member) = op.member {
+        verify_expr(
+            &materialize(scalars, member.probe, control)?,
+            left,
+            "nested-loop probe member",
+        )?;
+        verify_expr(
+            &materialize(scalars, member.build, control)?,
+            right,
+            "nested-loop build member",
+        )?;
+    }
     if let Some(condition) = &op.condition {
         let condition = materialize(scalars, *condition, control)?;
         verify_expr(
@@ -463,7 +475,7 @@ fn verify_join_output(
     right: &HashSet<ColumnId>,
     mark_context: &str,
 ) -> Result<HashSet<ColumnId>, String> {
-    if let crate::common::JoinKind::LeftMark { mark } = kind {
+    if let crate::common::JoinKind::LeftMark { mark, .. } = kind {
         verify_output_id(mark, mark_context)?;
         if left.contains(&mark) || right.contains(&mark) {
             return Err("mark output reuses an input ColumnId".into());
@@ -1196,6 +1208,7 @@ mod tests {
         for columns in [vec![], vec![int_col(left, "a")]] {
             let mut join = values_node(columns);
             join.op = Operator::PhysicalNestLoopJoin(PhysicalNestLoopJoinOp {
+                member: None,
                 join_type: crate::common::JoinKind::Cross,
                 condition: None,
             });

@@ -291,3 +291,60 @@ k	v	y
 1	9	21
 2	9	20
 2	9	21
+
+-- query 34
+-- types	integer	integer
+k	v
+1	7
+1	7
+2	0
+4	0
+
+-- query 35
+-- types	integer	integer
+k	v
+1	7
+1	7
+2	0
+4	NULL
+
+-- query 36
+-- types	integer	integer
+k	x
+1	2
+1	2
+2	3
+3	NULL
+4	NULL
+5	4
+
+-- query 37
+-- types	integer	integer
+k	x
+1	NULL
+1	NULL
+2	3
+3	NULL
+4	NULL
+5	4
+
+-- query 38
+-- types	integer	integer
+k	x
+1	1
+1	1
+1	2
+1	2
+2	NULL
+3	NULL
+4	NULL
+5	NULL
+
+-- query 41
+-- types	integer	integer	integer
+k	v	y
+1	7	30
+1	7	30
+1	9	20
+1	9	20
+2	9	20

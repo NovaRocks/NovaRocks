@@ -295,8 +295,8 @@ pub(crate) const CHOOSE_BUILD_SIDE: &str = "ChooseHashJoinBuildSide";
 type ScalarJoinCondition =
     novarocks_physical_plan::HashJoinCondition<Vec<PhysicalHashJoinEqCondition>, ScalarId>;
 
-/// Admit only the original NOT IN author's complete C, with its Value-demand
-/// prefix intact. A merely orientable equality in E is never a value key.
+/// Only the bound value comparison can supply member keys. Equality
+/// predicates in the eligibility expression partition the candidate set.
 fn null_aware_hash_condition(
     op: &LogicalJoinOp,
     left_ids: &HashSet<ColumnId>,
@@ -307,24 +307,6 @@ fn null_aware_hash_condition(
     let Some(author) = &op.naa_author else {
         return Ok(None);
     };
-    let Some(predicate) = op.condition else {
-        return Ok(None);
-    };
-    let mut prefix = predicate;
-    loop {
-        if prefix == author.comparison {
-            break;
-        }
-        match arena.node(prefix) {
-            ScalarNode::Nested(inner) => prefix = *inner,
-            ScalarNode::BooleanConnective {
-                left,
-                op: crate::common::BooleanOp::And,
-                ..
-            } => prefix = *left,
-            _ => return Ok(None),
-        }
-    }
     let mut comparisons = Vec::new();
     let mut comparison_rest = Vec::new();
     collect_conjuncts(
@@ -336,24 +318,29 @@ fn null_aware_hash_condition(
     if comparisons.is_empty() || !comparison_rest.is_empty() {
         return Ok(None);
     }
-    if matches!(op.join_type, JoinKind::LeftMark { .. })
-        && (comparisons.len() != 1 || author.eligibility.is_some())
-    {
-        return Ok(None);
-    }
     let mut value_equal_keys = Vec::new();
     for pair in comparisons {
-        let Some(pair) = place_hash_join_key(
-            arena,
-            pair,
-            KeySource::DerivedOrNullAware,
-            left_ids,
-            right_ids,
-            control,
-        )?
+        if !pair.safe_to_derive(arena) {
+            return Ok(None);
+        }
+        let Some(mut pair) =
+            crate::optimizer::hash_join_key::orient_eq_pair(pair, arena, left_ids, right_ids)
         else {
             return Ok(None);
         };
+        control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
+        // The lookup groups identical keys. Equal may need a second check
+        // on a matching candidate, especially for NaN and nested NULLs.
+        pair.null_safe = false;
+        if pair.match_relation == JoinKeyMatch::IeeeFloat {
+            pair.match_relation = JoinKeyMatch::Grouping;
+        }
+        let ty = arena.value_type(pair.left);
+        if !pair.match_relation.supports_hash_mark(ty)
+            || ty.value_type().kind() != arena.value_type(pair.right).value_type().kind()
+        {
+            return Ok(None);
+        }
         value_equal_keys.push(pair.physical(arena));
     }
     let mut scope_keys = Vec::new();
@@ -388,6 +375,7 @@ fn null_aware_hash_condition(
     };
     Ok(Some(
         novarocks_physical_plan::HashJoinCondition::NullAwareEqual {
+            member_relation: author.member_relation,
             value_equal_keys,
             scope_keys,
             eligibility,
@@ -516,10 +504,7 @@ fn choose_hash_join(
     };
     let left_ids = get_group_column_ids(memo, *left);
     let right_ids = get_group_column_ids(memo, *right);
-    let condition = if matches!(
-        op.join_type,
-        JoinKind::NullAwareLeftAnti | JoinKind::LeftMark { .. }
-    ) {
+    let condition = if op.naa_author.is_some() {
         null_aware_hash_condition(op, &left_ids, &right_ids, &mut memo.scalars, control)?
     } else {
         let inputs = [*left, *right].map(|input| {
@@ -769,21 +754,30 @@ impl Rule for JoinToNestLoop {
         let Operator::LogicalJoin(op) = &expr.op else {
             return Ok(vec![]);
         };
-        if matches!(op.join_type, JoinKind::LeftMark { .. })
-            && (op.naa_author.is_some() || op.condition.is_none())
+        if memo.hash_join_enabled && choose_hash_join(op, &expr.children, memo, control)?.is_some()
         {
-            // Relation marks consume the complete predicate. Authored hash
-            // marks have a distinct Value-demand comparison placement.
             return Ok(vec![]);
         }
-        let hash_available = memo.hash_join_enabled || op.join_type == JoinKind::NullAwareLeftAnti;
-        if hash_available && choose_hash_join(op, &expr.children, memo, control)?.is_some() {
-            return Ok(vec![]);
-        }
+        let (member, condition) = if let Some(author) = &op.naa_author {
+            let (_, [probe, build]) =
+                crate::common::binary_operator::scalar_operands(&memo.scalars, author.comparison)
+                    .ok_or("membership requires one complete comparison")?;
+            (
+                Some(novarocks_physical_plan::NestLoopMember {
+                    probe,
+                    build,
+                    member_relation: author.member_relation,
+                }),
+                author.eligibility,
+            )
+        } else {
+            (None, op.condition)
+        };
         Ok(vec![NewExpr {
             op: Operator::PhysicalNestLoopJoin(PhysicalNestLoopJoinOp {
+                member,
                 join_type: op.join_type,
-                condition: op.condition,
+                condition,
             }),
             children: expr.children.clone(),
         }])

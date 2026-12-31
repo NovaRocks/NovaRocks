@@ -81,7 +81,7 @@ mod view;
 pub(crate) mod write_assignment;
 pub use resolve_from::TableNameView;
 mod scope;
-mod subquery_rewrite;
+mod subquery;
 
 pub mod iceberg_metadata;
 pub mod iceberg_ref;
@@ -734,7 +734,7 @@ fn analyze_with_factory_and_function_catalog_and_assignments_inner(
         cte_registry: std::cell::RefCell::new(crate::analysis::cte::CTERegistry::new()),
         enclosing: None,
     };
-    let resolved = ctx
+    let mut resolved = ctx
         .analyze_query_layer(&query, root_use.into())
         .map_err(|error| {
             // A generated column list on the INSERT projection names the source
@@ -750,6 +750,13 @@ fn analyze_with_factory_and_function_catalog_and_assignments_inner(
             }
             error
         })?;
+    if assignments.is_some_and(|a| a.update_target)
+        && let QueryBody::Select(select) = &mut resolved.body
+    {
+        for request in select.subqueries.iter_mut() {
+            request.update_target = true;
+        }
+    }
     let resolved = match assignments {
         Some(assignments) => {
             if assignments.insert_source
@@ -803,8 +810,6 @@ struct GroupingAnalysis {
     calls: std::cell::RefCell<Vec<GroupingCall>>,
     /// The query has an ORDER BY that compares its keys with the SELECT items.
     sorted: bool,
-    /// Aggregate inputs that hold a subquery are computed below the aggregation.
-    projects_aggregate_inputs: std::cell::Cell<bool>,
     select_items: std::cell::RefCell<Option<order_by::SelectItems>>,
 }
 
@@ -956,7 +961,7 @@ pub(super) struct AnalyzerContext<'a> {
     pub(super) next_subquery_id: std::cell::Cell<usize>,
     /// Counter for generating synthetic slot ids used only inside lambda expressions.
     /// Subqueries collected during expression analysis.
-    /// Populated by `resolve_expr.rs`, consumed by `subquery_rewrite.rs`.
+    /// Populated by `resolve_expr.rs`, consumed by `subquery.rs`.
     pub(super) collected_subqueries: std::cell::RefCell<Vec<SubqueryInfo>>,
     /// Accumulated CTE registry for the current query analysis.
     pub(super) cte_registry: std::cell::RefCell<crate::analysis::cte::CTERegistry>,
@@ -1044,7 +1049,6 @@ impl<'a> AnalyzerContext<'a> {
                     windows: std::cell::RefCell::default(),
                     calls: std::cell::RefCell::new(Vec::new()),
                     sorted,
-                    projects_aggregate_inputs: std::cell::Cell::new(false),
                     select_items: std::cell::RefCell::new(None),
                 }))
             })
@@ -1600,8 +1604,7 @@ impl<'a> AnalyzerContext<'a> {
                         has_aggregation: false,
                         distinct: false,
                         repeat: None,
-                        apply_specs: (Vec::new()).into(),
-                        predicate_apply_specs: (Vec::new()).into(),
+                        subqueries: (Vec::new()).into(),
                     }),
                     columns,
                 ))
@@ -1654,8 +1657,7 @@ impl<'a> AnalyzerContext<'a> {
                         has_aggregation: false,
                         distinct: false,
                         repeat: None,
-                        apply_specs: (vec![]).into(),
-                        predicate_apply_specs: (vec![]).into(),
+                        subqueries: (vec![]).into(),
                     }),
                     cols,
                 ))
@@ -2016,20 +2018,16 @@ impl<'a> AnalyzerContext<'a> {
         &self,
         select: &ast::Select,
         from: Option<Relation>,
-        mut scope: AnalyzerScope,
+        scope: AnalyzerScope,
         grouping: Option<&GroupingSpec<'_>>,
     ) -> Result<(ResolvedSelect, Vec<OutputColumn>), AnalyzeError> {
         let (mut resolved_select, mut output_columns) =
             self.analyze_select_clauses(select, from, &scope, grouping)?;
 
-        // --- Subquery rewriting ---
-        // If the WHERE or HAVING clause contained subqueries (recorded as
-        // SubqueryPlaceholder nodes), rewrite them into JOINs now.
         let has_subqueries = !self.collected_subqueries.borrow().is_empty();
         if has_subqueries {
             self.retain_select_items(&resolved_select.projection);
-            self.rewrite_subqueries(&mut resolved_select, &mut scope)?;
-            self.check_auto_grouped_subqueries(&resolved_select, select.span)?;
+            self.rewrite_subqueries(&mut resolved_select, &scope)?;
             sync_output_columns_from_projection(&mut output_columns, &resolved_select.projection);
         }
         Ok((resolved_select, output_columns))
@@ -2118,12 +2116,6 @@ impl<'a> AnalyzerContext<'a> {
                 continue;
             }
             let typed = self.analyze_expr(gb_expr, scope)?;
-            if contains_subquery_placeholder(&typed) {
-                return Err(AnalyzeError::unsupported_query_shape(
-                    "subquery is not supported in GROUP BY",
-                    gb_expr.span(),
-                ));
-            }
             group_by.push(typed);
         }
         if auto {
@@ -2149,8 +2141,18 @@ impl<'a> AnalyzerContext<'a> {
 
         if has_aggregation {
             self.check_grouped_window_definitions(&select.windows, &group_by)?;
+            // A subquery grouping key is an expression in this relation.
+            // Its inner columns cannot make an outer projection grouped.
+            let subquery_key = group_by.iter().any(|key| {
+                crate::analysis::any_expression(key, &|expr| {
+                    matches!(expr.kind, ExprKind::SubqueryPlaceholder { .. })
+                })
+            });
             for (item, span) in projection.iter().zip(&output_spans) {
                 self.check_projection_grouping(item, &group_by, *span)?;
+                if subquery_key && !auto {
+                    self.check_grouped_window_inputs(&item.expr, &group_by, *span, true)?;
+                }
             }
         }
 
@@ -2206,8 +2208,7 @@ impl<'a> AnalyzerContext<'a> {
             has_aggregation,
             distinct,
             repeat: grouping_sets.map(grouping_sets::GroupingSets::into_repeat),
-            apply_specs: (Vec::new()).into(),
-            predicate_apply_specs: (Vec::new()).into(),
+            subqueries: (Vec::new()).into(),
         };
 
         Ok((resolved_select, output_columns))
@@ -2332,21 +2333,6 @@ impl<'a> AnalyzerContext<'a> {
 
         sel.repeat = Some(repeat);
         Ok(())
-    }
-
-    /// The aggregates of the current SELECT read their inputs from a projection
-    /// that `pivot` places below them, where any scalar subquery form works.
-    fn project_aggregate_inputs(&self) {
-        if let Some(state) = self.grouping_scope.borrow().as_ref() {
-            state.projects_aggregate_inputs.set(true);
-        }
-    }
-
-    fn projects_aggregate_inputs(&self) -> bool {
-        self.grouping_scope
-            .borrow()
-            .as_ref()
-            .is_some_and(|state| state.projects_aggregate_inputs.get())
     }
 
     fn keeps_described_projection_origin(&self, expression: &ast::Expr) -> bool {
@@ -2840,8 +2826,7 @@ fn project_query(from: Relation, output_columns: Vec<OutputColumn>) -> ResolvedQ
             has_aggregation: false,
             distinct: false,
             repeat: None,
-            apply_specs: Vec::new().into(),
-            predicate_apply_specs: Vec::new().into(),
+            subqueries: Vec::new().into(),
         }),
         order_by: vec![],
         redundant_order_by: false,
@@ -2925,13 +2910,6 @@ fn group_ordinal(
                 gb_expr.span(),
             ));
         }
-        if contains_subquery_placeholder(&projection[pos - 1].expr) {
-            return Err(AnalyzeError::unsupported_query_shape(
-                "subquery is not supported in GROUP BY",
-                gb_expr.span(),
-            ));
-        }
-
         return Ok(Some(pos - 1));
     }
     Ok(None)

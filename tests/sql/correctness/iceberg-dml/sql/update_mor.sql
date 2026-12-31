@@ -42,8 +42,10 @@ FROM ${case_db}.t_v3_update_mor
 ORDER BY id;
 
 -- query 3
--- @skip_result_check=true
-UPDATE ${case_db}.t_v3_update_mor SET v = 'bb' WHERE id = 2;
+-- @expect_update_count=1
+UPDATE ${case_db}.t_v3_update_mor
+SET v = IF(v IN (VALUES 'b'), v || v, 'wrong old value')
+WHERE EXISTS (SELECT 1 FROM (VALUES 2,2) r(k) WHERE k=id);
 
 -- query 4
 SELECT id, v

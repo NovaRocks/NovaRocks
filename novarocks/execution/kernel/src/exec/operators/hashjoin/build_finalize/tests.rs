@@ -337,7 +337,7 @@ fn payload_only_e_pages_publish_without_k_graphs_or_assignment_arrays() {
         let (owner, tracker) = fixture();
         let work = work(owner.as_ref(), &tracker, &Control);
         let frame = JoinBuildFrame::new(
-            ProjectionDomains::PayloadOnly,
+            ProjectionDomains::NestedLoop { member: None },
             FinalizeOptions {
                 participants: JoinParticipants {
                     inputs: 3,
@@ -362,7 +362,7 @@ fn payload_only_e_pages_publish_without_k_graphs_or_assignment_arrays() {
             .unwrap();
             for rows in pages {
                 let chunk = source(rows);
-                let page = writer.push_payload(&chunk, &work).unwrap();
+                let page = writer.push_payload(&chunk, None, &work).unwrap();
                 assert!(page.values().is_none());
                 assert!(page.value_nulls().is_none());
                 assert!(page.projection_id(ProjectionKind::Ordinary).is_none());

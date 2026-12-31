@@ -41,7 +41,7 @@ id	marked	inverted	empty_mark
 -- query 7
 -- types	boolean	boolean	boolean	boolean
 uncertain	inverted	unequal	true_wins
-NULL	NULL	false	true
+false	true	false	true
 
 -- query 8
 -- types	bigint

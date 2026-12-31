@@ -524,6 +524,7 @@ fn logical_hash_and_nested_loop_joins_agree() {
                 condition: Some(condition),
             }),
             Operator::PhysicalNestLoopJoin(crate::optimizer::operator::PhysicalNestLoopJoinOp {
+                member: None,
                 join_type: kind,
                 condition: Some(condition),
             }),

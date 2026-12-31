@@ -69,8 +69,8 @@ mod common_tests {
 
     use super::column_id::ColumnId;
     use super::common::{
-        ApplyKind, BinOp, CteId, ImvVersionRef, ImvVersionRole, JoinKind, LambdaParam,
-        LiteralValue, OutputColumn, WindowBound, WindowFrame, WindowFrameType,
+        BinOp, CteId, ImvVersionRef, ImvVersionRole, JoinKind, LambdaParam, LiteralValue,
+        OutputColumn, WindowBound, WindowFrame, WindowFrameType,
     };
 
     #[test]
@@ -106,11 +106,6 @@ mod common_tests {
         assert_eq!(frame.frame_type, WindowFrameType::Rows);
         assert_eq!(LiteralValue::LargeInt(123), LiteralValue::LargeInt(123));
         assert_eq!(BinOp::EqForNull, BinOp::EqForNull);
-
-        assert_eq!(
-            ApplyKind::In { negated: true },
-            ApplyKind::In { negated: true }
-        );
 
         assert_eq!(ImvVersionRef::from_snapshot().role, ImvVersionRole::From);
         assert_eq!(ImvVersionRef::default().role, ImvVersionRole::To);

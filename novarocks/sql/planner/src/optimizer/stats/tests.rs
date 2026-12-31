@@ -1843,6 +1843,7 @@ fn every_inner_join_operator_gets_the_same_estimate() {
     let nested_loop = MExpr {
         id: memo.next_expr_id(),
         op: Operator::PhysicalNestLoopJoin(PhysicalNestLoopJoinOp {
+            member: None,
             join_type: JoinKind::Inner,
             condition,
         }),
@@ -2605,6 +2606,7 @@ fn physical_nest_loop_join_stats_use_shared_cardinality_estimator_for_non_equi_s
     let join = MExpr {
         id: memo.next_expr_id(),
         op: Operator::PhysicalNestLoopJoin(PhysicalNestLoopJoinOp {
+            member: None,
             join_type: JoinKind::LeftSemi,
             condition: Some(
                 intern_typed(
@@ -2672,6 +2674,7 @@ fn physical_nest_loop_right_anti_keeps_only_right_side_stats() {
     let join = MExpr {
         id: memo.next_expr_id(),
         op: Operator::PhysicalNestLoopJoin(PhysicalNestLoopJoinOp {
+            member: None,
             join_type: JoinKind::RightAnti,
             condition: Some(
                 intern_typed(

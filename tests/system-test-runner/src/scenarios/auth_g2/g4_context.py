@@ -36,6 +36,7 @@ def contexts(p, c):
     apply(p, reader, rule(where="id IN (SELECT id FROM orders WHERE id=2)",
                           filter_environment={"user": "policy_reader"}))
     c.expect(f"SELECT id FROM {t}", [[2]])
+    c.expect(f"WITH orders(id) AS (VALUES 1) SELECT id FROM {t}", [[2]])
     apply(p, rule(where=EAST), rule(user="etl", group="loaders", where="id >= 2"),
           rule("inv", "id > 0"), rule("defv", "id <= 2"), rule("outer_v"),
           rule("defv", user="etl"))

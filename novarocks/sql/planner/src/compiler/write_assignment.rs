@@ -99,6 +99,7 @@ pub struct SqlInsertPolicy {
 pub struct SqlWriteAssignments {
     sites: Box<[SqlWriteAssignmentSite]>,
     mutation_description: bool,
+    pub(crate) update_target: bool,
     pub(crate) merge: Option<(
         crate::planning::dml::DmlMatchLayout,
         Vec<crate::planning::dml::DmlMergeClause>,
@@ -123,10 +124,16 @@ impl SqlWriteAssignments {
         Ok(Self {
             sites,
             mutation_description: false,
+            update_target: false,
             merge: None,
             insert_source: false,
             insert_policy: None,
         })
+    }
+    /// The generated match SELECT reads the original mutation target.
+    pub fn for_update_target(mut self) -> Self {
+        self.update_target = true;
+        self
     }
     pub fn for_merge(
         mut self,

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::{FlatLeaf, FlatOrderPolicy, cast, compare_flat, internal, invalid};
+use super::{ComparisonOperator, FlatLeaf, FlatOrderPolicy, cast, compare_flat, internal, invalid};
 use crate::{
     KernelFailure, aggregate_scalar::ExtremaDirection, kernel_input::EvaluationCheckpoints,
 };
@@ -28,13 +28,13 @@ use std::{cmp::Ordering, ops::Range};
 
 /// Borrowed comparison over an exact selected value layout. Only the winning
 /// row address is retained by the scalar caller.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ExtremaOrder {
     nullable: bool,
     kind: Kind,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Kind {
     Number,
     Flat(FlatLeaf),
@@ -45,10 +45,37 @@ enum Kind {
 #[derive(Clone, Copy, PartialEq)]
 enum Domain {
     Scalar,
-    RowWindow,
+    Orderable,
+}
+
+#[derive(PartialEq)]
+enum Decision {
+    Ordered(Ordering),
+    Unknown,
+    Unordered,
 }
 
 impl ExtremaOrder {
+    pub fn supports_orderable<E>(
+        source: &novarocks_scalar_types::FunctionValueType,
+        mut observe: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let ty = source.value_type();
+        Ok(crate::position_order::is_orderable_type(ty, &mut observe)?
+            && Self::supports_node(ty, source.data_type(), Domain::Orderable, &mut observe)?)
+    }
+
+    pub fn prepare_orderable<E>(
+        source: &novarocks_scalar_types::FunctionValueType,
+        mut observe: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<Self>, E> {
+        let ty = source.value_type();
+        if !crate::position_order::is_orderable_type(ty, &mut observe)? {
+            return Ok(None);
+        }
+        Self::prepare_node(ty, source.data_type(), Domain::Orderable, &mut observe)
+    }
+
     /// A retained byte winner uses the original value declaration, even
     /// when its intermediate Arrow carrier differs from the input.
     pub(crate) fn compare_bytes(
@@ -87,23 +114,18 @@ impl ExtremaOrder {
         source: &novarocks_scalar_types::FunctionValueType,
         mut observe: impl FnMut() -> Result<(), E>,
     ) -> Result<bool, E> {
-        let ty = source.value_type();
-        Ok(matches!(ty.kind(), ValueKind::Struct(_))
-            && crate::position_order::is_orderable_type(ty, &mut observe)?
-            && Self::supports_node(ty, source.data_type(), Domain::RowWindow, &mut observe)?)
+        Ok(matches!(source.value_type().kind(), ValueKind::Struct(_))
+            && Self::supports_orderable(source, &mut observe)?)
     }
 
     pub fn prepare_row_window<E>(
         source: &novarocks_scalar_types::FunctionValueType,
-        mut observe: impl FnMut() -> Result<(), E>,
+        observe: impl FnMut() -> Result<(), E>,
     ) -> Result<Option<Self>, E> {
-        let ty = source.value_type();
-        if !matches!(ty.kind(), ValueKind::Struct(_))
-            || !crate::position_order::is_orderable_type(ty, &mut observe)?
-        {
+        if !matches!(source.value_type().kind(), ValueKind::Struct(_)) {
             return Ok(None);
         }
-        Self::prepare_node(ty, source.data_type(), Domain::RowWindow, &mut observe)
+        Self::prepare_orderable(source, observe)
     }
 
     fn supports_node<E>(
@@ -180,6 +202,37 @@ impl ExtremaOrder {
         direction: ExtremaDirection,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<Ordering, KernelFailure> {
+        match self.decide(left, right, FlatOrderPolicy::Extrema(direction), work)? {
+            Decision::Ordered(order) => Ok(order),
+            _ => Err(internal("extrema requires a total order")),
+        }
+    }
+
+    pub(super) fn predicate(
+        &self,
+        left: (&dyn Array, usize),
+        right: (&dyn Array, usize),
+        operator: ComparisonOperator,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<Option<bool>, KernelFailure> {
+        Ok(
+            match self.decide(left, right, FlatOrderPolicy::Operator(operator), work)? {
+                Decision::Ordered(order) => Some(operator.apply(order)),
+                Decision::Unknown => None,
+                Decision::Unordered => Some(false),
+            },
+        )
+    }
+
+    // Only a known equal prefix permits examining the next member. A NaN
+    // decides the predicate (even <=), whereas NULL propagates UNKNOWN.
+    fn decide(
+        &self,
+        left: (&dyn Array, usize),
+        right: (&dyn Array, usize),
+        policy: FlatOrderPolicy,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<Decision, KernelFailure> {
         work.step()?;
         let missing = |(value, row): (&dyn Array, usize)| {
             value.data_type() == &DataType::Null || value.is_null(row)
@@ -187,57 +240,83 @@ impl ExtremaOrder {
         let (left_null, right_null) = (missing(left), missing(right));
         if left_null || right_null {
             if !self.nullable {
-                return Err(invalid(
-                    "extrema comparison reached a NULL in a required value",
-                ));
+                return Err(invalid("comparison reached a NULL in a required value"));
             }
-            return Ok(direction.compare_unordered(left_null, right_null));
+            return Ok(match policy {
+                FlatOrderPolicy::Operator(_) => Decision::Unknown,
+                FlatOrderPolicy::Extrema(direction) => {
+                    Decision::Ordered(direction.compare_unordered(left_null, right_null))
+                }
+            });
         }
         match &self.kind {
             Kind::Number => {
                 let left = number(left)?;
                 let right = number(right)?;
-                Ok(left.sql_compare(right).unwrap_or_else(|| {
-                    use novarocks_scalar_types::NumberClass::NaN;
-                    direction.compare_unordered(left.class() == NaN, right.class() == NaN)
-                }))
+                use novarocks_scalar_types::NumberClass::NaN;
+                Ok(match (left.sql_compare(right), policy) {
+                    (Some(order), _) => Decision::Ordered(order),
+                    (None, FlatOrderPolicy::Operator(_)) => Decision::Unordered,
+                    (None, FlatOrderPolicy::Extrema(direction)) => Decision::Ordered(
+                        direction.compare_unordered(left.class() == NaN, right.class() == NaN),
+                    ),
+                })
             }
-            Kind::Flat(leaf) => compare_flat(
-                *leaf,
-                left,
-                right,
-                (self.nullable, self.nullable),
-                FlatOrderPolicy::Extrema(direction),
-                work,
-            )?
-            .ok_or_else(|| invalid("extrema comparison returned NULL for present values")),
+            Kind::Flat(leaf) => {
+                if matches!(policy, FlatOrderPolicy::Operator(_)) {
+                    macro_rules! partial {
+                        ($array:ty) => {
+                            return Ok(cast::<$array>(left.0)?
+                                .value(left.1)
+                                .partial_cmp(&cast::<$array>(right.0)?.value(right.1))
+                                .map_or(Decision::Unordered, Decision::Ordered))
+                        };
+                    }
+                    match leaf {
+                        FlatLeaf::Float16 => partial!(arrow_array::Float16Array),
+                        FlatLeaf::Float32 => partial!(arrow_array::Float32Array),
+                        FlatLeaf::Float64 => partial!(arrow_array::Float64Array),
+                        _ => {}
+                    }
+                }
+                compare_flat(
+                    *leaf,
+                    left,
+                    right,
+                    (self.nullable, self.nullable),
+                    policy,
+                    work,
+                )?
+                .map(Decision::Ordered)
+                .ok_or_else(|| invalid("comparison returned NULL for present values"))
+            }
             Kind::List(item) => {
                 let (lhs, l) = list_members(left)?;
                 let (rhs, r) = list_members(right)?;
                 let lengths = l.len().cmp(&r.len());
                 for (left, right) in l.zip(r) {
-                    let order = item.compare((lhs, left), (rhs, right), direction, work)?;
-                    if order != Ordering::Equal {
+                    let order = item.decide((lhs, left), (rhs, right), policy, work)?;
+                    if order != Decision::Ordered(Ordering::Equal) {
                         return Ok(order);
                     }
                 }
-                Ok(lengths)
+                Ok(Decision::Ordered(lengths))
             }
             Kind::Row(fields) => {
                 let lhs = cast::<StructArray>(left.0)?;
                 let rhs = cast::<StructArray>(right.0)?;
                 for (index, field) in fields.iter().enumerate() {
-                    let order = field.compare(
+                    let order = field.decide(
                         (lhs.column(index).as_ref(), left.1),
                         (rhs.column(index).as_ref(), right.1),
-                        direction,
+                        policy,
                         work,
                     )?;
-                    if order != Ordering::Equal {
+                    if order != Decision::Ordered(Ordering::Equal) {
                         return Ok(order);
                     }
                 }
-                Ok(Ordering::Equal)
+                Ok(Decision::Ordered(Ordering::Equal))
             }
         }
     }
@@ -304,16 +383,16 @@ fn rule<'a>(
             return None;
         }
         (ValueKind::List(item), DataType::List(field)) => Rule::List(item, field.data_type()),
-        (ValueKind::List(item), DataType::LargeList(field)) if domain == Domain::RowWindow => {
+        (ValueKind::List(item), DataType::LargeList(field)) if domain == Domain::Orderable => {
             Rule::List(item, field.data_type())
         }
         (ValueKind::FixedSizeList { item, length }, DataType::FixedSizeList(field, width))
-            if domain == Domain::RowWindow && length == width =>
+            if domain == Domain::Orderable && length == width =>
         {
             Rule::List(item, field.data_type())
         }
         (ValueKind::Nominal(ValueLogicalType::Number), DataType::LargeBinary)
-            if domain == Domain::RowWindow =>
+            if domain == Domain::Orderable =>
         {
             Rule::Number
         }

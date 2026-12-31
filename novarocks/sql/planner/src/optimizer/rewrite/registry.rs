@@ -121,6 +121,7 @@ pub(crate) fn query_rewrite_pipeline() -> RewritePipeline {
             rules::ranking_window_predicate_pushdown::ranking_window_predicate_pushdown_rules(),
         ),
     ])
+    .with_mark_consumers()
 }
 
 #[allow(

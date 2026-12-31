@@ -1199,7 +1199,7 @@ fn explicit_logical_identity_is_required_for_wide_integer_operands() {
 }
 
 #[test]
-fn equality_preserves_signed_array_layouts_and_does_not_grant_ordering() {
+fn array_equality_preserves_layouts_while_identity_and_ordering_use_a_common_type() {
     use arrow_schema::Field;
     let array = |name: &str, ty, nullable| {
         FunctionValueType::new(
@@ -1215,7 +1215,6 @@ fn equality_preserves_signed_array_layouts_and_does_not_grant_ordering() {
         ComparisonDomain::Equality,
         ComparisonDomain::Ordering,
         ComparisonDomain::Identity,
-        ComparisonDomain::FloatEquality,
     ] {
         let signature =
             Signature::comparison(domain).with_requirement(|_, _, work| Ok(work.step()?));
@@ -1230,7 +1229,7 @@ fn equality_preserves_signed_array_layouts_and_does_not_grant_ordering() {
                 assert_eq!(formal(&selected, 0), &inputs[0]);
                 assert_eq!(formal(&selected, 1), &inputs[1]);
             }
-            ComparisonDomain::Identity => {
+            ComparisonDomain::Identity | ComparisonDomain::Ordering => {
                 let selected = selected.unwrap();
                 assert_eq!(
                     formal(&selected, 0).data_type(),
@@ -1239,10 +1238,6 @@ fn equality_preserves_signed_array_layouts_and_does_not_grant_ordering() {
                 assert!(!formal(&selected, 0).nullable());
                 assert!(formal(&selected, 1).nullable());
             }
-            _ => assert!(matches!(
-                selected,
-                Err(FunctionBindingError::NoMatchingOverload)
-            )),
         }
     }
     let signature = Signature::variadic(vec![TypeSpec::Extrema("E")], TypeSpec::Any("E"));

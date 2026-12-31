@@ -420,6 +420,11 @@ fn is_string_type(data_type: &DataType) -> bool {
 
 /// Complete comparison operand type using the existing carrier comparison rule.
 ///
+/// Membership and quantified predicates use [`crate::trino_common_type_with_construction`]
+/// for positional ROW fields throughout ARRAY and MAP. That API yields a
+/// concrete type even for unchanged operands and reserves None for a missing
+/// common domain. This carrier API can instead align ROW fields by name.
+///
 /// `None` retains the carrier API's out-of-scope meaning. Incompatible logical
 /// identities are errors, not an invitation to erase an identity with a carrier
 /// fallback. The result is a type calculation only: a caller must materialize

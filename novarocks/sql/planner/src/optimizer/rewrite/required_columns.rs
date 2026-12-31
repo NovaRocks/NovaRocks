@@ -86,7 +86,6 @@ fn tag_with_rules(
     )
 }
 
-#[cfg(test)]
 pub(crate) fn tag_required_columns(
     expr: OptExpr,
     arena: &ScalarArena,
@@ -277,7 +276,7 @@ fn tag_project(
     //
     // assert_true items are ALWAYS included in child_needed regardless of
     // parent_needed: they carry runtime correctness checks (e.g. the per-group
-    // row-check from ScalarApplyToJoin) whose column refs (e.g. the count
+    // scalar subquery cardinality check) whose column refs (e.g. the count
     // column from the grouping aggregate) must remain available to the child.
     // Synthetic UNSET items are also retained by PruneProjectColumns.
     let child_needed: HashSet<ColumnId> = node

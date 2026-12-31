@@ -19,3 +19,13 @@ false	false	false	true
 -- types	boolean	boolean	boolean	boolean	boolean
 nested_eq	nested_ne	nested_safe	map_eq	map_safe
 NULL	NULL	true	NULL	true
+
+-- query 6
+-- types	boolean	boolean	boolean	boolean	boolean
+prefix	first_unknown	decided	nested	empty_first
+true	NULL	true	true	true
+
+-- query 7
+-- types	boolean	boolean	boolean	boolean
+within_range	first_unknown	decided	nested
+true	NULL	true	true

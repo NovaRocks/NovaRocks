@@ -238,7 +238,9 @@ impl BuildPreparation {
             slot: None,
         };
         let (main, group, value_mode) = match (&frame.domains, captures) {
-            (ProjectionDomains::PayloadOnly, CapturesForGraphs::PayloadOnly) => (None, None, None),
+            (ProjectionDomains::NestedLoop { .. }, CapturesForGraphs::PayloadOnly) => {
+                (None, None, None)
+            }
             (
                 ProjectionDomains::Ordinary {
                     keys: domain,

@@ -347,8 +347,7 @@ impl AnalyzerContext<'_> {
                         || !select.group_by.is_empty()
                         || select.having.is_some()
                         || select.repeat.is_some()
-                        || !select.apply_specs.is_empty()
-                        || !select.predicate_apply_specs.is_empty()
+                        || !select.subqueries.is_empty()
                     {
                         return Ok(false);
                     }
@@ -479,8 +478,7 @@ fn project_recursive_relation(
             has_aggregation: false,
             distinct: false,
             repeat: None,
-            apply_specs: Default::default(),
-            predicate_apply_specs: Default::default(),
+            subqueries: Default::default(),
         }),
         order_by: Vec::new(),
         redundant_order_by: false,

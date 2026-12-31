@@ -391,6 +391,19 @@ SELECT element_at(multimap_agg(1,tag ORDER BY k ASC NULLS FIRST) OVER (),1) AS v
 FROM (VALUES ('n',CAST(NULL AS DOUBLE)),('a',nan()),('p',1e0),('m',-1e0)) t(tag,k);
 
 -- query 45
+-- @explain_contains=HASH AGGREGATE (LOCAL,
+-- @explain_contains=HASH AGGREGATE (GLOBAL,
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
+SELECT lo[1] AS low_a, lo[2] AS low_b, hi[1] AS high_a, hi[2] AS high_b,
+       first_array[1] AS smallest, last_array[2] AS final_element
+FROM (
+    SELECT min(ROW(100-part_id,part_id+1)) AS lo, max(ROW(100-part_id,part_id+1)) AS hi,
+           min(ARRAY[100-part_id,part_id+1]) AS first_array,
+           max(ARRAY[100-part_id,part_id+1]) AS last_array
+    FROM ${case_db}.approx_distinct_vectors GROUP BY g
+);
+
+-- query 46
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.approx_distinct_vectors;

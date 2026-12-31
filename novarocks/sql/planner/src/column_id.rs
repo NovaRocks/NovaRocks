@@ -197,6 +197,7 @@ impl ColumnRefFactory {
 
     /// Read the complete admitted schema identity. Scope-specific null padding
     /// belongs to the scope's borrowed projection, not this source record.
+    #[cfg(test)]
     pub(crate) fn value_type(
         &self,
         id: ColumnId,

@@ -61,12 +61,10 @@ fn query_pipeline_uses_expected_stage_order_and_rules() {
         names,
         vec![
             "AggregatePushdown",
-            "ApplyException",
             "ApplyToWindow",
             "DeriveJoinNotNullPredicate",
             "EliminateCrossJoins",
             "EliminateUniqueAggregate",
-            "ExistentialApplyToJoin",
             "FoldConstant",
             "JoinPredicateMoveAround",
             "PruneAggregateColumns",
@@ -89,8 +87,6 @@ fn query_pipeline_uses_expected_stage_order_and_rules() {
             "PruneUnionColumns",
             "PruneValuesColumns",
             "PruneWindowColumns",
-            "PushDownApplyAggFilter",
-            "PushDownApplyFilter",
             "PushDownPredicateAggregate",
             "PushDownPredicateAggregate",
             "PushDownPredicateAggregate",
@@ -106,10 +102,8 @@ fn query_pipeline_uses_expected_stage_order_and_rules() {
             "PushSemiAntiRightOnlyCondition",
             "PushSemiAntiRightOnlyCondition",
             "PushSemiAntiRightOnlyCondition",
-            "QuantifiedApplyToJoin",
             "RankingWindowPredicatePushdown",
             "RewriteCalendarPreimage",
-            "ScalarApplyToJoin",
             "TagRequiredColumns",
             "UnionDistinctToAggregate",
         ]
@@ -149,15 +143,9 @@ fn rewrite_registry_recognizes_migrated_query_rules() {
     assert!(!is_known_rewrite_rule_name("PushFilterThroughProject"));
     assert!(is_known_rewrite_rule_name("DeriveJoinNotNullPredicate"));
     assert!(is_known_rewrite_rule_name("JoinPredicateMoveAround"));
-    assert!(is_known_rewrite_rule_name("ApplyException"));
     // M1b scalar decorrelation rules (Task 4).
-    assert!(is_known_rewrite_rule_name("PushDownApplyAggFilter"));
-    assert!(is_known_rewrite_rule_name("PushDownApplyFilter"));
     // M2 window decorrelation rule.
     assert!(is_known_rewrite_rule_name("ApplyToWindow"));
-    assert!(is_known_rewrite_rule_name("ScalarApplyToJoin"));
-    assert!(is_known_rewrite_rule_name("ExistentialApplyToJoin"));
-    assert!(is_known_rewrite_rule_name("QuantifiedApplyToJoin"));
     // Ranking window predicate pushdown skeleton (Tasks 4.1+4.2).
     assert!(is_known_rewrite_rule_name("RankingWindowPredicatePushdown"));
     assert!(is_known_rewrite_rule_name("UnionDistinctToAggregate"));

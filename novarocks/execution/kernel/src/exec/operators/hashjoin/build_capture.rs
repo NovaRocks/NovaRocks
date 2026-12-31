@@ -109,12 +109,7 @@ impl InputRunWriter {
     ) -> ExecutionResult<Self> {
         validate_domains(domains, work)?;
         let (captures, summary) = match domains {
-            ProjectionDomains::PayloadOnly => {
-                if !payload_required {
-                    return Err(build_contract(
-                        "nested-loop input must retain its physical payload",
-                    ));
-                }
+            ProjectionDomains::NestedLoop { .. } => {
                 (OpenCaptures::PayloadOnly, ProjectionRunSummary::PayloadOnly)
             }
             ProjectionDomains::Ordinary { keys, .. } => (
@@ -186,10 +181,12 @@ impl InputRunWriter {
         self.pages = Vec::new();
         original
     }
-    /// Direct NL page append: no K input, hashes, occurrence vector or router.
+    /// A nested loop evaluates both member roots once on their original
+    /// inputs. Keep the build value along with the source's storage lifetime.
     pub(crate) fn push_payload(
         &mut self,
         source: &Chunk,
+        member: Option<(&crate::exec::hash_table::key_index::KeySpec, ArrayRef)>,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<BuildPageProjection> {
         let result = (|| {
@@ -199,7 +196,27 @@ impl InputRunWriter {
                     "keyed join input cannot omit its evaluated keys",
                 ));
             }
-            self.append_page(source, PageProjectionIds::PayloadOnly, None, None, work)
+            let values = if let Some((spec, array)) = member {
+                let owner = source_key_owner(source, work.owner)?;
+                let input = KeyInput::whole_for_spec(
+                    spec,
+                    &[array],
+                    spec.types(),
+                    source.len(),
+                    &mut ValueConversionContext::default(),
+                    owner.as_ref(),
+                    &|| check(work),
+                )?;
+                Some(RetainedNaaValues {
+                    input,
+                    spec: spec.clone(),
+                    values: 0..1,
+                    _source: owner.storage_lifetime(),
+                })
+            } else {
+                None
+            };
+            self.append_page(source, PageProjectionIds::PayloadOnly, values, None, work)
         })();
         result.map_err(|cause| self.latch(cause))
     }

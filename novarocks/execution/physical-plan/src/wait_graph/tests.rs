@@ -194,6 +194,7 @@ impl Fixture {
                 Box::default(),
                 Distribution::Singleton,
                 NodeKind::NestLoopJoin {
+                    member: None,
                     kind: JoinKind::Cross,
                     distribution: NestLoopJoinDistribution::Singleton,
                     predicate: None,

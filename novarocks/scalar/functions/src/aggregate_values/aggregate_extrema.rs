@@ -505,3 +505,155 @@ pub fn observed<T>(
     work.finish()?;
     result
 }
+
+/// A group owns exactly one selected value. The payload drops before its
+/// charge. A failed replacement leaves the previous winner intact.
+pub struct CompositeWinner {
+    value: Option<ArrayRef>,
+    charge: crate::opaque_memory::OpaqueRetainedCharge,
+}
+
+impl CompositeWinner {
+    pub fn new(allocator: Arc<dyn AggregateStateAllocator>) -> Result<Self, KernelFailure> {
+        Ok(Self {
+            value: None,
+            charge: crate::opaque_memory::OpaqueRetainedCharge::try_new(allocator)?,
+        })
+    }
+
+    pub fn retained_bytes(&self) -> usize {
+        self.charge.bytes()
+    }
+
+    pub fn consider(
+        &mut self,
+        candidate: (&dyn Array, usize),
+        order: &ExtremaOrder,
+        operation: ExtremaOperation,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<(), KernelFailure> {
+        use crate::aggregate_scalar::ExtremaDirection;
+        use crate::selected_copy::{CopyConstructionError, CopyIndexView};
+        use novarocks_scalar_types::{ValueSchemaCreation, ValueTypeStorageLifetime};
+
+        observed(control, |work| {
+            let (array, row) = candidate;
+            work.step()?;
+            if row >= array.len() {
+                return Err(internal("composite MIN/MAX address is out of bounds"));
+            }
+            if array.is_null(row) {
+                return Ok(());
+            }
+            let (direction, wins) = match operation {
+                ExtremaOperation::Min => (ExtremaDirection::Minimum, Ordering::Less),
+                ExtremaOperation::Max => (ExtremaDirection::Maximum, Ordering::Greater),
+            };
+            if let Some(current) = &self.value
+                && order.compare(candidate, (current.as_ref(), 0), direction, work)? != wins
+            {
+                return Ok(());
+            }
+
+            // Take a complete row, including its validity and all reachable
+            // children. Slicing here would pin an entire input batch per group.
+            work.flush()?;
+            let indices = arrow_array::UInt64Array::from(vec![row as u64]);
+            let mut scratch = Vec::new();
+            let mut peak = None;
+            let mut request = |layout: Layout| {
+                scratch
+                    .try_reserve(1)
+                    .map_err(|_| KernelFailure::ResourceExhausted)?;
+                scratch.push(self.charge.reserve_operation(layout.size())?);
+                Ok(())
+            };
+            let mut opaque = |bytes| {
+                peak = Some(self.charge.reserve_operation(bytes)?);
+                Ok(())
+            };
+            let mut creation = ValueSchemaCreation::new(
+                ValueTypeStorageLifetime::pure(),
+                &mut request,
+                &mut opaque,
+            );
+            crate::selected_copy::preflight_take_construction(
+                array,
+                CopyIndexView::UInt64(&indices),
+                &mut creation,
+                control,
+            )
+            .map_err(|error| match error {
+                CopyConstructionError::Copy(error) => error.into_kernel(),
+                CopyConstructionError::Creator(error) => error,
+                CopyConstructionError::Resource(_) => KernelFailure::ResourceExhausted,
+            })?;
+            let mut peak = peak.ok_or_else(|| internal("MIN/MAX take has no operation peak"))?;
+            work.flush()?;
+            let selected = arrow_select::take::take(array, &indices, None).map_err(|cause| {
+                crate::control_values::AssemblyFailure::arrow("composite MIN/MAX take", cause)
+                    .into_kernel()
+            })?;
+            work.flush()?;
+            self.charge
+                .reconcile_under_reservation(selected.get_array_memory_size(), &mut peak)?;
+            self.value = Some(selected);
+            Ok(())
+        })
+    }
+
+    pub fn emit(
+        states: &[&Self],
+        ty: &FunctionValueType,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<ArrayRef, KernelFailure> {
+        use crate::selected_copy::{ExtendSegment, preflight_extend_multi};
+        observed(control, |work| {
+            if states.is_empty() {
+                return Ok(arrow_array::new_empty_array(ty.data_type()));
+            }
+            let null = arrow_array::new_null_array(ty.data_type(), 1);
+            let mut sources = reserve(states.len(), work)?;
+            let mut segments = reserve(states.len(), work)?;
+            for (source, state) in states.iter().enumerate() {
+                work.step()?;
+                sources.push(state.value.as_ref().unwrap_or(&null).as_ref());
+                segments.push(ExtendSegment {
+                    source,
+                    start: 0,
+                    len: 1,
+                    repeats: 1,
+                    nulls: 0,
+                });
+            }
+            preflight_extend_multi(&sources, &segments, states.len(), |boundary| {
+                if boundary { work.flush() } else { work.step() }
+            })
+            .map_err(crate::selected_copy::CopyError::into_kernel)?;
+            let mut data = reserve(states.len(), work)?;
+            for array in sources {
+                work.flush()?;
+                data.push(array.to_data());
+            }
+            let mut refs = reserve(states.len(), work)?;
+            for source in &data {
+                work.step()?;
+                refs.push(source);
+            }
+            work.flush()?;
+            let mut output = arrow_data::transform::MutableArrayData::new(refs, true, states.len());
+            for source in 0..states.len() {
+                work.flush()?;
+                output.try_extend(source, 0, 1).map_err(|cause| {
+                    crate::control_values::AssemblyFailure::arrow(
+                        "composite MIN/MAX emission",
+                        cause,
+                    )
+                    .into_kernel()
+                })?;
+            }
+            work.flush()?;
+            Ok(arrow_array::make_array(output.freeze()))
+        })
+    }
+}

@@ -16,17 +16,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use arrow::datatypes::DataType;
 
 use crate::column_id::ColumnId;
-use crate::common::ApplyKind;
+use crate::common::OutputColumn;
 use crate::common::{BinOp, LiteralValue};
-use crate::common::{JoinKind, OutputColumn};
-use crate::optimizer::operator::{
-    FilterOp, LogicalJoinOp, Operator, ScalarAggregateSpec, ScalarProjectItem,
-};
+use crate::optimizer::operator::{FilterOp, Operator, ScalarProjectItem};
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::scalar::{HashableLiteral, ScalarArena, ScalarId, ScalarNode, SortKey};
 
@@ -70,18 +67,6 @@ pub(super) fn bool_literal(
     )
 }
 
-pub(super) fn int_literal(
-    arena: &mut ScalarArena,
-    value: i64,
-    control: &dyn novarocks_scalar_types::PureCompileControl,
-) -> Result<ScalarId, crate::compiler::SqlCompileError> {
-    arena.intern_observed(
-        ScalarNode::Literal(HashableLiteral(LiteralValue::Int(value))),
-        novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-        control,
-    )
-}
-
 pub(super) fn combine_and(
     arena: &mut ScalarArena,
     exprs: Vec<ScalarId>,
@@ -106,15 +91,6 @@ pub(super) fn scalar_refs_any(
     columns: &HashSet<ColumnId>,
 ) -> bool {
     !collect_column_ids(arena, expr).is_disjoint(columns)
-}
-
-pub(super) fn scalar_refs_only(
-    arena: &ScalarArena,
-    expr: ScalarId,
-    columns: &HashSet<ColumnId>,
-) -> bool {
-    let refs = collect_column_ids(arena, expr);
-    !refs.is_empty() && refs.iter().all(|column_id| columns.contains(column_id))
 }
 
 pub(super) fn orient_eq(
@@ -145,46 +121,6 @@ pub(super) fn is_column_ref(arena: &ScalarArena, expr: ScalarId) -> Option<Colum
     }
 }
 
-pub(super) fn find_output_column(
-    columns: &[OutputColumn],
-    column_id: ColumnId,
-) -> Option<&OutputColumn> {
-    columns.iter().find(|column| column.column_id == column_id)
-}
-
-pub(super) fn is_count_aggregate_result(
-    expr: &OptExpr,
-    arena: &ScalarArena,
-    column_id: ColumnId,
-) -> bool {
-    match &expr.op {
-        Operator::LogicalAggregate(aggregate) => aggregate
-            .aggregates
-            .iter()
-            .zip(aggregate.output_layout.aggregate_columns.iter())
-            .any(|(call, output)| {
-                output.column_id == column_id && call.name.eq_ignore_ascii_case("count")
-            }),
-        Operator::LogicalProject(project) => {
-            let Some(inner_id) = project.items.iter().find_map(|item| {
-                if item.output_column_id == column_id {
-                    is_column_ref(arena, item.expr)
-                } else {
-                    None
-                }
-            }) else {
-                return false;
-            };
-            is_count_aggregate_result(expr.unary_input(), arena, inner_id)
-        }
-        Operator::LogicalFilter(_) | Operator::LogicalAssertOneRow(_) => {
-            is_count_aggregate_result(expr.unary_input(), arena, column_id)
-        }
-        _ => false,
-    }
-}
-
-// A rejected candidate short-circuits separately from a typed control failure.
 macro_rules! candidate_or_none {
     ($candidate:expr) => {
         match $candidate {
@@ -477,82 +413,7 @@ where
     Ok(Some(out))
 }
 
-pub(super) fn coalesce_false(
-    function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
-    arena: &mut ScalarArena,
-    pred: ScalarId,
-    policy: novarocks_scalar_types::DecimalOverflowPolicy,
-    control: &dyn novarocks_scalar_types::PureCompileControl,
-) -> Result<ScalarId, crate::compiler::SqlCompileError> {
-    let false_lit = bool_literal(arena, false, control)?;
-    let args = vec![pred, false_lit];
-    let binding = crate::optimizer::scalar::resolve_function_binding(
-        function_catalog,
-        arena,
-        "coalesce",
-        &args,
-        policy,
-        control,
-    )?;
-    arena.intern_observed(
-        ScalarNode::FunctionCall {
-            volatility: crate::functions::FunctionVolatility::Immutable,
-            name: "coalesce".to_string(),
-            args,
-            distinct: false,
-            binding,
-        },
-        novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
-        control,
-    )
-}
-
-pub(super) fn coalesce_count_zero(
-    function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
-    arena: &mut ScalarArena,
-    value: ScalarId,
-    policy: novarocks_scalar_types::DecimalOverflowPolicy,
-    control: &dyn novarocks_scalar_types::PureCompileControl,
-) -> Result<ScalarId, crate::compiler::SqlCompileError> {
-    let zero_type = arena
-        .value_type(value)
-        .with_nullable(false)
-        .map_err(|error| crate::compiler::SqlCompileError::Compilation(error.to_string()))?;
-    let zero = arena.intern_observed(
-        ScalarNode::Literal(HashableLiteral(LiteralValue::Int(0))),
-        zero_type,
-        control,
-    )?;
-    let args = vec![value, zero];
-    let binding = crate::optimizer::scalar::resolve_function_binding(
-        function_catalog,
-        arena,
-        "coalesce",
-        &args,
-        policy,
-        control,
-    )?;
-    let novarocks_functions::FunctionResultType::Scalar(result_type) =
-        &binding.selected.result_type
-    else {
-        return Err(crate::compiler::SqlCompileError::Compilation(
-            "COALESCE for a decorrelated count did not select a scalar result".into(),
-        ));
-    };
-    let result_type = result_type.clone();
-    arena.intern_observed(
-        ScalarNode::FunctionCall {
-            volatility: crate::functions::FunctionVolatility::Immutable,
-            name: "coalesce".to_string(),
-            args,
-            distinct: false,
-            binding,
-        },
-        result_type,
-        control,
-    )
-}
-
+#[cfg(test)]
 pub(crate) fn assert_scalar_subquery(
     function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arena: &mut ScalarArena,
@@ -589,63 +450,12 @@ pub(crate) fn assert_scalar_subquery(
     )
 }
 
-pub(super) fn count_one_spec(
-    arena: &mut ScalarArena,
-    output_column_id: ColumnId,
-    resolved: crate::binding::SqlFunctionBinding,
-    control: &dyn novarocks_scalar_types::PureCompileControl,
-) -> Result<ScalarAggregateSpec, crate::compiler::SqlCompileError> {
-    Ok(ScalarAggregateSpec {
-        output_column_id,
-        name: "count".to_string(),
-        distinct: false,
-        source: crate::binding::AggregateArgumentSource::logical_update(
-            vec![int_literal(arena, 1, control)?],
-            vec![],
-            resolved,
-        ),
-    })
-}
-
-pub(super) fn any_value_spec(
-    arg: ScalarId,
-    output_column_id: ColumnId,
-    resolved: crate::binding::SqlFunctionBinding,
-) -> ScalarAggregateSpec {
-    ScalarAggregateSpec {
-        output_column_id,
-        name: "any_value".to_string(),
-        distinct: false,
-        source: crate::binding::AggregateArgumentSource::logical_update(
-            vec![arg],
-            vec![],
-            resolved,
-        ),
-    }
-}
-
 pub(super) fn sort_key(expr: ScalarId) -> SortKey {
     SortKey {
         expr,
         asc: true,
         nulls_first: true,
         display: None,
-    }
-}
-
-pub(super) fn output_for_scalar(
-    arena: &ScalarArena,
-    column_id: ColumnId,
-    name: impl Into<String>,
-    scalar: ScalarId,
-    is_internal: bool,
-) -> OutputColumn {
-    OutputColumn {
-        column_id,
-        name: name.into(),
-        value_type: arena.value_type(scalar).clone(),
-
-        is_internal,
     }
 }
 
@@ -674,46 +484,6 @@ pub(super) fn simple_project(child: OptExpr, items: Vec<ScalarProjectItem>) -> O
 
 pub(super) fn filter(child: OptExpr, predicate: ScalarId) -> OptExpr {
     OptExpr::new(Operator::LogicalFilter(FilterOp { predicate }), vec![child])
-}
-
-pub(super) fn join(
-    left: OptExpr,
-    right: OptExpr,
-    join_type: JoinKind,
-    condition: Option<ScalarId>,
-) -> OptExpr {
-    OptExpr::new(
-        Operator::LogicalJoin(LogicalJoinOp {
-            output_columns: None,
-            naa_author: None,
-            join_type,
-            condition,
-        }),
-        vec![left, right],
-    )
-}
-
-pub(super) fn apply_kind_is_scalar(kind: &ApplyKind) -> bool {
-    *kind == ApplyKind::Scalar
-}
-
-pub(super) fn scan_column_map(expr: &OptExpr) -> HashMap<ColumnId, (String, String)> {
-    let mut map = HashMap::new();
-    scan_column_map_inner(expr, &mut map);
-    map
-}
-
-fn scan_column_map_inner(expr: &OptExpr, map: &mut HashMap<ColumnId, (String, String)>) {
-    if let Operator::LogicalScan(scan) = &expr.op {
-        let table = scan.table.name.clone();
-        for column in &scan.columns {
-            map.insert(column.column_id, (table.clone(), column.name.clone()));
-        }
-        return;
-    }
-    for child in &expr.children {
-        scan_column_map_inner(child, map);
-    }
 }
 
 #[cfg(test)]

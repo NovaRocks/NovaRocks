@@ -139,15 +139,6 @@ fn unsupported_predicate_profiles_precede_original_children_and_catalog_discover
             "OVERLAPS predicates are not supported",
         ),
         (
-            ast::Predicate::QuantifiedComparison(ast::QuantifiedComparisonPredicate {
-                operator: ast::ComparisonOperator::Equal,
-                quantifier: ast::ComparisonQuantifier::Any,
-                subquery: unknown(),
-                span,
-            }),
-            "quantified comparison predicates are not supported",
-        ),
-        (
             ast::Predicate::Match(ast::MatchPredicate {
                 unique: true,
                 match_type: ast::MatchType::Full,

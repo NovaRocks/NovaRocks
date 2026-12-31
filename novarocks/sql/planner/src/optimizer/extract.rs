@@ -212,7 +212,7 @@ fn extract_group(
             JoinExecutionDistribution::Partitioned => {
                 bind_partitioned_keys(
                     &mut memo.scalars,
-                    join.condition.keys_mut(),
+                    join.condition.partition_keys_mut(),
                     winner,
                     &children,
                     control,

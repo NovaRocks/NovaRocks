@@ -83,14 +83,13 @@ impl AnalyzerContext<'_> {
         if pending.is_empty() {
             return Ok(());
         }
-        let mut scope = scope.clone();
         for deferred in pending {
             self.factory
                 .borrow_mut()
                 .access
                 .resume_policy(deferred.frame);
             *self.collected_subqueries.borrow_mut() = deferred.nested;
-            let result = self.rewrite_subqueries(select, &mut scope);
+            let result = self.rewrite_subqueries(select, scope);
             self.finish_policy(result, deferred.site, deferred.expression, deferred.hidden)?;
         }
         Ok(())
@@ -406,8 +405,7 @@ impl AnalyzerContext<'_> {
             has_aggregation: false,
             distinct: false,
             repeat: None,
-            apply_specs: Vec::new().into(),
-            predicate_apply_specs: Vec::new().into(),
+            subqueries: Vec::new().into(),
         };
         self.rewrite_policy_subqueries(&mut select, scope, pending)?;
         let query = ResolvedQuery {

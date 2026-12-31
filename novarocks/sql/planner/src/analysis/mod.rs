@@ -25,6 +25,8 @@ pub(crate) mod expr_display;
 pub(crate) mod expr_identity;
 pub(crate) mod scalar_effects;
 pub(crate) mod schema;
+mod subquery;
+pub(crate) use subquery::*;
 pub(crate) mod walk;
 pub(crate) use schema::{AnalyzedOutputField, AnalyzedProjectItem};
 pub(crate) use walk::any_expression;
@@ -133,13 +135,7 @@ pub(crate) struct ResolvedSelect {
     pub distinct: bool,
     /// Repeat metadata for ROLLUP/CUBE/GROUPING SETS expansion.
     pub repeat: Option<RepeatInfo>,
-    /// Scalar subqueries routed to the Apply framework. Consumed by the
-    /// planner to emit `LogicalPlanKind::Apply`.
-    pub apply_specs: AstVec<ApplyScalarSpec>,
-    /// EXISTS/IN subqueries routed to the Apply framework. Consumed by the
-    /// planner alongside `apply_specs` to emit `LogicalPlanKind::Apply`.
-    #[allow(dead_code)]
-    pub predicate_apply_specs: AstVec<ApplyPredicateSpec>,
+    pub subqueries: AstVec<BoundSubquery>,
 }
 
 /// Metadata for ROLLUP/CUBE/GROUPING SETS repeat execution.
@@ -239,7 +235,7 @@ pub(crate) struct GenerateSeriesRelation {
 #[derive(Clone, Debug)]
 pub(crate) struct UnnestRelation {
     /// Evaluate scalar arguments on this occurrence's input, before expansion.
-    pub input_applies: AstVec<ApplyScalarSpec>,
+    pub input_subqueries: AstVec<BoundSubquery>,
     pub ordinality: Option<crate::column_id::ColumnId>,
     pub args: Vec<TypedExpr>,
     pub binding: crate::binding::SqlFunctionBinding,
@@ -369,6 +365,7 @@ pub(crate) struct RowPatternRelation {
 
 #[derive(Clone, Debug)]
 pub(crate) struct JoinRelation {
+    pub subqueries: AstVec<BoundSubquery>,
     pub naa_author: Option<crate::common::naa::NaaAuthorFacts<TypedExpr>>,
     pub left: Relation,
     pub right: Relation,
@@ -390,6 +387,27 @@ pub(crate) struct Lateral {
     pub rank: crate::binding::SqlFunctionBinding,
     /// `<=` over positions.
     pub at_most: crate::binding::SqlFunctionBinding,
+    /// Carried values have their original domain. The aggregate output
+    /// widens only root nullability, including on intermediate states.
+    pub any_value: std::collections::HashMap<
+        novarocks_scalar_types::FunctionValueType,
+        crate::binding::SqlFunctionBinding,
+    >,
+    pub scalar: Option<ScalarCardinality>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ScalarCardinality {
+    pub count: crate::binding::SqlFunctionBinding,
+    pub assertion: crate::binding::SqlFunctionBinding,
+}
+
+impl Lateral {
+    pub(crate) fn can_group(ty: &novarocks_scalar_types::FunctionValueType) -> bool {
+        ty.value_type().non_comparable_leaf().is_none()
+            && (!ty.value_type().contains_json_leaf()
+                || ty.logical_type() == novarocks_scalar_types::ValueLogicalType::Json)
+    }
 }
 
 /// A column that both join inputs share through USING.
@@ -828,137 +846,28 @@ pub enum ExprKind {
     },
 }
 
-/// The kind of subquery encountered in an expression.
-#[derive(Clone, Debug)]
-pub(crate) enum SubqueryKind {
-    /// Scalar subquery: `col op (SELECT agg(...) FROM ...)`
-    /// Stores the subquery AST, comparison operator, and the LHS expression.
-    Scalar,
-    /// EXISTS (SELECT ...) or NOT EXISTS (SELECT ...)
-    Exists { negated: bool },
-    /// col [NOT] IN (SELECT ...)
-    InSubquery { negated: bool },
-}
-
-/// Which clause of the enclosing SELECT a scalar subquery was found in.
-/// Determines where the planner inserts the Apply node relative to the
-/// WHERE filter, the aggregate, and the projection.
+/// The original operator remains part of expression identity until binding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ApplyClause {
-    UnnestInput,
-    Where,
-    /// A scalar subquery nested in an aggregate argument. Its output must be
-    /// produced before the Aggregate consumes that argument.
-    AggregateInput,
-    Having,
-    Projection,
+pub(crate) enum SubqueryKind {
+    Scalar,
+    Exists {
+        negated: bool,
+    },
+    InSubquery {
+        negated: bool,
+    },
+    Quantified {
+        operator: novarocks_sql_parser::ast::ComparisonOperator,
+        quantifier: novarocks_sql_parser::ast::ComparisonQuantifier,
+    },
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct RelationMarkSpec {
-    pub probe_column: AnalyzedOutputField,
-    pub predicate: TypedExpr,
-    pub naa_author: Option<crate::common::naa::NaaAuthorFacts<TypedExpr>>,
-}
-
-/// The original bindings for both materialized keys and their equality.
-#[derive(Clone, Debug)]
-pub(crate) struct JsonMarkKeyBindings {
-    pub keys: [crate::binding::SqlFunctionBinding; 2],
-    pub equality: crate::binding::SqlFunctionBinding,
-    pub build_probe: TypedExpr,
-}
-
-/// A clause-owned scalar subquery or value-form mark probe.
-/// The planner emits `LogicalPlanKind::Apply` for scalar results and a
-/// null-aware mark join for `mark_probe`. The inner query is
-/// left INTACT — correlation predicates remain in its WHERE; M1b's
-/// PushDownApplyFilter rule extracts them into the Apply's correlation_conjuncts.
-// All fields are consumed by the M1a planner (Task 4) and M1b runtime (Task 5+).
-// The dead_code allows on individual fields drop when each is first read in
-// production code (the test build reads them but cfg(test) code is excluded
-// from the non-test dead-code analysis).
-#[derive(Clone, Debug)]
-pub(crate) struct ApplyScalarSpec {
-    /// The one value or the ROW of null-extended visible fields, in SELECT order.
-    pub scalar_result: Option<TypedExpr>,
-    /// JSON value-form IN uses the same clause insertion points, with a mark join.
-    pub mark_probe: Option<TypedExpr>,
-    /// Exact hidden-call selection for the materialized probe and RHS values.
-    pub mark_key_bindings: Option<JsonMarkKeyBindings>,
-    /// A materialized probe and an ordinary typed predicate over actual pairs.
-    pub relation_mark: Option<RelationMarkSpec>,
-    /// Placeholder id this spec replaced (matches the original SubqueryInfo.id).
-    /// Read by M1b (AssertOneRow error message); unused in M1a production code.
-    #[allow(dead_code)]
-    pub subquery_id: usize,
-    /// Which clause of the enclosing SELECT the subquery was found in.
-    /// Read by the planner to select the insertion point.
-    pub clause: ApplyClause,
-    /// Fresh column representing the subquery's scalar value in outer exprs.
-    /// Read by the planner to build the Apply node.
-    pub output_column: AnalyzedOutputField,
-    /// Fully-analyzed inner subquery, with outer references carrying the outer
-    /// column ids (via merged-scope analysis). Becomes the Apply's right child.
-    /// Read by the planner to plan Apply.right.
-    pub inner: ResolvedQuery,
-    /// Outer columns referenced inside the subquery (their ids are the outer
-    /// factory's ids, since the outer scope was merged into the inner analysis).
-    /// Read by the planner to populate Apply.correlation_column_ids.
-    pub correlation_column_ids: Vec<ColumnId>,
-    /// Scalar subqueries must yield <= 1 row; M1b discharges this when the inner
-    /// is a scalar aggregate grouped by the correlation key.
-    /// Read by the planner to set Apply.need_check_max_rows.
-    pub need_check_max_rows: bool,
-    /// Original subquery SQL text, for the M1b AssertOneRow runtime message.
-    /// Read by M1b; unused in M1a production code.
-    #[allow(dead_code)]
-    pub subquery_text: String,
-}
-
-/// An EXISTS / NOT EXISTS / IN / NOT IN subquery routed to the Apply framework
-/// Parallel to `ApplyScalarSpec`; the planner consumes these to
-/// emit `LogicalPlanKind::Apply` with `ApplyKind::Exists` / `ApplyKind::In`. The
-/// inner query is left INTACT — its WHERE (correlation + residual) is read by
-/// the M3 to-join rules (`ExistentialApplyToJoin` / `QuantifiedApplyToJoin`).
-// Constructed and read by analyzer collection and planner in Task 2/3.
-#[allow(dead_code)]
-#[derive(Clone, Debug)]
-pub(crate) struct ApplyPredicateSpec {
-    /// Placeholder id this spec replaced (matches the original SubqueryInfo.id).
-    pub subquery_id: usize,
-    /// EXISTS{negated} or InSubquery{negated}. Maps to the planner ApplyKind.
-    pub kind: SubqueryKind,
-    /// Which clause the placeholder lived in. M3 only records `Where`.
-    pub clause: ApplyClause,
-    /// Fresh Boolean indicator column for the subquery in the Apply schema.
-    /// Removed from the outer filter (semantics carried by the semi/anti join),
-    /// so it is never referenced; it disappears when the join replaces the Apply.
-    pub output_column: AnalyzedOutputField,
-    /// Fully-analyzed inner subquery (outer refs carry outer column ids).
-    pub inner: ResolvedQuery,
-    /// Outer columns referenced inside the subquery (the correlation keys).
-    pub correlation_column_ids: Vec<ColumnId>,
-    /// For IN/NOT IN: the analyzed single-column LHS. None for EXISTS.
-    pub in_lhs: Option<TypedExpr>,
-    /// True iff the subquery is a top-level AND conjunct of WHERE (always true
-    /// for an M3-recorded spec; carried for the planner and EXPLAIN parity).
-    pub use_semi_anti: bool,
-    /// Original subquery SQL text (diagnostics).
-    pub subquery_text: String,
-}
-
-/// A collected subquery from expression analysis, ready for rewriting.
 #[derive(Clone, Debug)]
 pub(crate) struct SubqueryInfo {
     pub id: usize,
-    pub kind: SubqueryKind,
-    pub subquery: novarocks_sql_parser::ast::AstBox<SqlQuery>,
-    /// The resolved data type of the subquery result (scalar).
-    #[allow(dead_code)]
-    pub data_type: DataType,
-    /// For IN subquery: the left-hand expression from the outer query.
+    pub subquery: AstBox<SqlQuery>,
     pub in_expr: Option<Box<SqlExpr>>,
+    pub bound: Box<BoundSubquery>,
 }
 
 #[cfg(test)]

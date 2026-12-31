@@ -17,7 +17,7 @@
 
 -- Test Objective:
 -- 1. Validate LEFT JOIN with correlated subqueries (IN, EXISTS, scalar) in ON clause.
--- 2. Prevent regressions where apply-to-join transformation produces wrong row counts.
+-- 2. Prevent regressions where evaluating a subquery in ON changes row counts.
 -- Test Flow:
 -- 1. Create three tables (t0, t1, t2) with nullable BIGINT columns, insert 9 rows each
 --    including NULLs.

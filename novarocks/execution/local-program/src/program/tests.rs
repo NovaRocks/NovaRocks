@@ -116,3 +116,38 @@ fn flat_program_node_counts_scale_n_2n_4n() {
         assert!(Arc::ptr_eq(&program.nodes, &shared.nodes));
     }
 }
+
+#[test]
+fn nested_loop_members_and_eligibility_use_distinct_root_demands() {
+    use crate::testkit::root;
+    use novarocks_scalar_types::EvaluationDemand::{TruthOnly, Value};
+    let (_, layout) = values();
+    let node = ProgramNodeKind::NestedLoopJoin {
+        left: ProgramNodeId::new(0),
+        right: ProgramNodeId::new(1),
+        join_type: NestedLoopJoinType::LeftMark,
+        member: Some(ProgramNestLoopMember {
+            probe: root(0, 0),
+            build: root(0, 1),
+            member_relation: novarocks_scalar_types::KeyRelation::Equal,
+        }),
+        join_conjunct: Some(root(0, 2)),
+        left_layout: layout.clone(),
+        right_layout: layout.clone(),
+        join_scope_layout: layout,
+    };
+    let mut actual = Vec::new();
+    node.try_for_each_expression(|reference, demand| {
+        actual.push((reference.unwrap(), demand));
+        Ok::<_, ()>(())
+    })
+    .unwrap();
+    assert_eq!(
+        actual,
+        [
+            (root(0, 0), Value),
+            (root(0, 1), Value),
+            (root(0, 2), TruthOnly)
+        ]
+    );
+}

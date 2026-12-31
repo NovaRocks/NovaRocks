@@ -35,9 +35,8 @@
 //! and the frozen NULL extension of each source.
 //!
 //! Local build-preserving kinds use their shared match bitmap and independent
-//! tail. Hash and complete-predicate nested-loop null-aware anti joins retain
-//! their distinct signed conditions. Replicated preserved-build output and
-//! partitioned or colocated null-aware anti joins stay explicit refusals.
+//! tail. Membership joins retain their comparison separately from eligibility.
+//! Partitioned membership requires complete groups on the scope keys.
 //!
 //! Runtime filters: a hash join owns the build-key membership producers the
 //! runtime-filter plan admitted for it. Producer `k` observes `build_keys[k]`,
@@ -149,6 +148,7 @@ pub(crate) fn orient_join(node: &PhysicalNode) -> Result<JoinOrientation, Fragme
             kind,
             build_side,
             distribution,
+            condition,
             ..
         } => {
             let (probe_input, local) = match build_side {
@@ -217,9 +217,8 @@ pub(crate) fn orient_join(node: &PhysicalNode) -> Result<JoinOrientation, Fragme
                     "replicated build cannot publish preserved build rows",
                 ));
             }
-            // Cross-instance null-key knowledge is not representable when
-            // each instance holds only its partition of the build.
-            if matches!(local, JoinType::NullAwareLeftAnti | JoinType::LeftMark)
+            // Without a scope key, every probe needs the complete build.
+            if condition.partition_keys().is_empty()
                 && matches!(
                     distribution,
                     JoinDistribution::Partitioned | JoinDistribution::Colocated
@@ -227,7 +226,7 @@ pub(crate) fn orient_join(node: &PhysicalNode) -> Result<JoinOrientation, Fragme
             {
                 return Err(unsupported(
                     node,
-                    "partitioned or colocated null-aware anti join",
+                    "partitioned membership join without a scope key",
                 ));
             }
             Ok(JoinOrientation {
@@ -512,7 +511,7 @@ pub(crate) fn shape_join_with_creation<H>(
     ) {
         let mark = node.output.columns.iter().copied().find(|value| values.get(value).is_some_and(|definition| matches!(definition.origin, ValueOrigin::JoinMark { node: owner } if owner == node.id)))
             .ok_or(FragmentCompileError::Invalid("left mark join has no original mark output"))?;
-        canonical_types.push((mark, true));
+        canonical_types.push((mark, values[&mark].ty.nullable()));
         Some(mark)
     } else {
         None
@@ -1137,6 +1136,7 @@ fn lower_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFac
             JoinOutput::Hash(output_sources),
         ) => {
             let lower_keys = |source_keys: &[novarocks_physical_plan::JoinKey],
+                              member: bool,
                               work: &mut CompileCheckpoints<'_>|
              -> Result<Vec<ProgramJoinKey>, FragmentCompileError> {
                 let mut keys = Vec::new();
@@ -1162,7 +1162,12 @@ fn lower_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFac
                     if !same {
                         return Err(unsupported(node, "join key carriers differ"));
                     }
-                    if !key.match_relation.supports_typed(probe_type, key.null_safe) {
+                    let supported = if member {
+                        key.match_relation.supports_hash_mark(probe_type)
+                    } else {
+                        key.match_relation.supports_typed(probe_type, key.null_safe)
+                    };
+                    if !supported {
                         return Err(unsupported(
                             node,
                             "join key match relation differs from its actual type or NULL mode",
@@ -1213,7 +1218,7 @@ fn lower_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFac
                 }
                 Ok(keys)
             };
-            let keys = lower_keys(condition.keys(), work)?;
+            let keys = lower_keys(condition.keys(), condition.is_null_aware(), work)?;
             if condition.is_null_aware() {
                 for key in &keys {
                     if !key.match_relation.supports_null_aware() {
@@ -1228,6 +1233,7 @@ fn lower_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFac
             }
             let scope_keys = lower_keys(
                 condition.scope_keys().map_or(&[][..], |keys| keys.as_ref()),
+                false,
                 work,
             )?;
             // Each producer observes the build key its witness names.
@@ -1281,9 +1287,11 @@ fn lower_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFac
                         }
                     }
                     novarocks_physical_plan::HashJoinCondition::NullAwareEqual {
+                        member_relation,
                         eligibility,
                         ..
                     } => ProgramJoinCondition::NullAwareEqual {
+                        member_relation: *member_relation,
                         value_equal_keys: keys,
                         scope_keys,
                         eligibility: eligibility.map(|id| lowered(expressions, id)).transpose()?,
@@ -1308,13 +1316,23 @@ fn lower_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFac
             .into());
         }
         (
-            NodeKind::NestLoopJoin { predicate, .. },
+            NodeKind::NestLoopJoin {
+                predicate, member, ..
+            },
             LocalJoinKind::NestLoop(join_type),
             JoinOutput::NestedLoop { .. },
         ) => ProgramNodeKind::NestedLoopJoin {
             left: probe.node,
             right: build.node,
             join_type,
+            member: match member {
+                Some(member) => Some(novarocks_local_program::ProgramNestLoopMember {
+                    probe: lowered(expressions, member.probe)?,
+                    build: lowered(expressions, member.build)?,
+                    member_relation: member.member_relation,
+                }),
+                None => None,
+            },
             join_conjunct: predicate.map(|id| lowered(expressions, id)).transpose()?,
             left_layout: probe.layout.clone(),
             right_layout: build.layout.clone(),

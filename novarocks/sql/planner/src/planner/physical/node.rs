@@ -109,6 +109,7 @@ pub(crate) struct PhysicalHashJoinEqCondition {
 #[derive(Clone, Debug)]
 pub(crate) struct PhysicalNestLoopJoinNode {
     pub join_type: JoinKind,
+    pub member: Option<novarocks_physical_plan::NestLoopMember<TypedExpr>>,
     pub condition: Option<TypedExpr>,
     pub output_columns: Vec<OutputColumn>,
 }

@@ -305,6 +305,7 @@ fn outer_join_output_value_cannot_bind_below_null_extension() {
     let right = input(vec![output_column(2, false)]);
     let join = node(
         Operator::PhysicalNestLoopJoin(PhysicalNestLoopJoinOp {
+            member: None,
             join_type: JoinKind::LeftOuter,
             condition: None,
         }),
@@ -372,6 +373,7 @@ fn outer_join_projection_keeps_its_anchor_when_source_types_are_already_nullable
     let right = input(vec![output_column(2, true)]);
     let join = node(
         Operator::PhysicalNestLoopJoin(PhysicalNestLoopJoinOp {
+            member: None,
             join_type: JoinKind::LeftOuter,
             condition: None,
         }),

@@ -17,7 +17,7 @@
 
 //! Observed identity of analyzed expressions. Selected constant equality is
 //! independent of display text, source pool addresses and unused pool rows.
-use super::{ExprKind, LambdaParam, SortItem, SubqueryKind, TypedExpr};
+use super::{ExprKind, LambdaParam, SortItem, TypedExpr};
 use crate::column_id::ColumnId;
 use crate::compiler::SqlCompileError;
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
@@ -385,22 +385,7 @@ fn typed_expr_semantically_eq_with(
                 kind: right_kind,
                 data_type: right_type,
             },
-        ) => {
-            left_id == right_id
-                && match (left_kind, right_kind) {
-                    (SubqueryKind::Scalar, SubqueryKind::Scalar) => true,
-                    (
-                        SubqueryKind::Exists { negated: left },
-                        SubqueryKind::Exists { negated: right },
-                    )
-                    | (
-                        SubqueryKind::InSubquery { negated: left },
-                        SubqueryKind::InSubquery { negated: right },
-                    ) => left == right,
-                    _ => false,
-                }
-                && left_type == right_type
-        }
+        ) => left_id == right_id && left_kind == right_kind && left_type == right_type,
         (
             ExprKind::Lambda {
                 params: left_params,

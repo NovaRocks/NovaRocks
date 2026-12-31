@@ -197,6 +197,7 @@ fn split_scope_probe_fixture(kind: JoinKind, adjacent_count: usize) -> PhysicalP
             }
         }
         _ => NodeKind::NestLoopJoin {
+            member: None,
             kind,
             distribution: crate::NestLoopJoinDistribution::Singleton,
             predicate: None,

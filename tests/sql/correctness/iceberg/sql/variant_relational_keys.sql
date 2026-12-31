@@ -99,7 +99,6 @@ SELECT id,
 FROM source ORDER BY id;
 
 -- query 7
--- @non_trino=Trino treats a NULL inside the compared value as unequal; NovaRocks keeps the NULL result of =.
 SELECT ARRAY[CAST(CAST('NaN' AS DOUBLE) AS VARIANT)] IN (
          SELECT ARRAY[CAST(NULL AS VARIANT)]) AS uncertain,
        ARRAY[CAST(CAST('NaN' AS DOUBLE) AS VARIANT)] NOT IN (

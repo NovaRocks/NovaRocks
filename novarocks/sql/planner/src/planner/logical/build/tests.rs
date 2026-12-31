@@ -200,7 +200,10 @@ impl TestCatalog {
                         },
                     ],
                     iceberg_row_lineage_metadata_columns: vec![],
-                    source: crate::compiler::mv_rewrite::test_scan_source(
+                    source: crate::compiler::mv_rewrite::test_scan_source_for(
+                        "ice",
+                        "db",
+                        table,
                         crate::planner::table::SqlScanKind::ConnectorRead,
                     ),
                 })
@@ -247,7 +250,7 @@ fn parse_analyze_and_plan_in(
     .map_err(|error| error.to_string())
 }
 
-fn parse_analyze_query(
+pub(crate) fn parse_analyze_query(
     authors: &dyn crate::compiler::SqlFunctionCatalog,
     sql: &str,
 ) -> Result<(ResolvedQuery, CTERegistry, ColumnRefFactory), String> {
@@ -255,29 +258,6 @@ fn parse_analyze_query(
         &novarocks_sql_parser::parser::parse_query(sql).map_err(|error| error.to_string())?;
     crate::analyzer::analyze(authors, query, &TestCatalog, "default")
         .map_err(|error| error.to_string())
-}
-
-fn parse_analyze_query_apply(
-    authors: &dyn crate::compiler::SqlFunctionCatalog,
-    sql: &str,
-) -> Result<(ResolvedQuery, CTERegistry, ColumnRefFactory), String> {
-    parse_analyze_query(authors, sql)
-}
-
-/// Analyze and plan `sql` with the Apply subquery framework.
-fn parse_analyze_and_plan_apply(
-    authors: &dyn crate::compiler::SqlFunctionCatalog,
-    sql: &str,
-) -> Result<LogicalPlanNode, String> {
-    let (resolved, cte_registry, mut factory) = parse_analyze_query_apply(authors, sql)?;
-    plan_query(
-        resolved,
-        cte_registry,
-        &Default::default(),
-        &mut factory,
-        &crate::compiler::SqlCompileControl::unbounded(),
-    )
-    .map_err(|error| error.to_string())
 }
 
 fn plan_test_query(
@@ -1068,29 +1048,19 @@ fn computed_aggregate_in_predicate_preserves_projection_nullability() {
         &crate::compiler::SqlCompileControl::unbounded(),
     )
     .expect("computed aggregate IN predicate must preserve its output contract");
-    fn find_indicator(node: &LogicalPlanNode) -> Option<&ProjectItem> {
-        if let LogicalPlanKind::Project(project) = &node.kind
-            && let Some(item) = project.items.iter().find(|item| {
-                item.output_name.starts_with("__match_")
-                    && matches!(item.expr.kind, ExprKind::Literal(LiteralValue::Int(1)))
-            })
+    fn find_mark(node: &LogicalPlanNode) -> Option<ColumnId> {
+        if let LogicalPlanKind::Join(join) = &node.kind
+            && let crate::common::JoinKind::LeftMark {
+                mark,
+                nullable: true,
+            } = join.join_type
         {
-            return Some(item);
+            return Some(mark);
         }
-        node.children.iter().find_map(find_indicator)
+        node.children.iter().find_map(find_mark)
     }
-    let indicator = find_indicator(&plan).expect("JOIN ON must retain its match indicator");
-    assert!(
-        !indicator.expr.value_type.nullable(),
-        "the literal producer cannot emit NULL"
-    );
-    assert!(
-        factory
-            .get(indicator.output_column_id)
-            .value_type
-            .nullable(),
-        "the outer-join symbol must remain nullable for non-matches"
-    );
+    let mark = find_mark(&plan).expect("nullable computed aggregate membership");
+    assert!(factory.get(mark).value_type.nullable());
 
     let max_plan = plan_test_query(
         sql_catalog![Numeric, Value, Aggregate],
@@ -2990,79 +2960,6 @@ fn qualified_order_by_selected_column_does_not_create_sort_extra() {
 }
 
 #[test]
-fn apply_output_columns_extend_left_with_output_column() {
-    use std::collections::HashSet;
-
-    use arrow::datatypes::DataType;
-
-    use crate::analysis::{ExprKind, OutputColumn, TypedExpr};
-    use crate::column_id::ColumnId;
-    use crate::common::ApplyKind;
-    use crate::planner::logical::{LogicalApplyNode, LogicalPlanKind};
-    use crate::planner::payload::PlanValuesNode;
-
-    let left_col = OutputColumn {
-        column_id: ColumnId(11),
-        name: "l1".to_string(),
-        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-
-        is_internal: false,
-    };
-    let out_col = OutputColumn {
-        column_id: ColumnId(12),
-        name: "__sq_1".to_string(),
-        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
-
-        is_internal: true,
-    };
-    let plan = LogicalPlanNode::new(
-        LogicalPlanKind::apply(LogicalApplyNode {
-            kind: ApplyKind::Scalar,
-            subquery_expr: TypedExpr {
-                kind: ExprKind::ColumnRef {
-                    column_id: ColumnId(12),
-                    qualifier: None,
-                    column: "__sq_1".to_string(),
-                },
-                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
-            },
-            output_column: out_col.clone(),
-            inner_output_column_id: out_col.column_id,
-            correlation_column_ids: vec![],
-            correlation_conjuncts: vec![],
-            residual_predicate: None,
-            need_check_max_rows: true,
-            use_semi_anti: false,
-            uncorrelated_outer_predicate_columns: HashSet::new(),
-        }),
-        vec![
-            LogicalPlanNode::new(
-                LogicalPlanKind::Values(PlanValuesNode {
-                    rows: vec![],
-                    columns: vec![left_col.clone()],
-                }),
-                vec![],
-                None,
-            ),
-            LogicalPlanNode::new(
-                LogicalPlanKind::Values(PlanValuesNode {
-                    rows: vec![],
-                    columns: vec![],
-                }),
-                vec![],
-                None,
-            ),
-        ],
-        None,
-    );
-
-    let columns = plan_output_columns(&plan).expect("apply output columns");
-    assert_eq!(columns.len(), 2);
-    assert_eq!(columns[0].column_id, left_col.column_id);
-    assert_eq!(columns[1].column_id, out_col.column_id);
-}
-
-#[test]
 fn assert_one_row_output_columns_pass_through() {
     use arrow::datatypes::DataType;
 
@@ -3097,309 +2994,93 @@ fn assert_one_row_output_columns_pass_through() {
 }
 
 // -------------------------------------------------------------------
-// Apply spec placement tests (Task 4)
-// -------------------------------------------------------------------
+// A predicate result belongs to the row that consumes it.
 
-/// Recursive helper: returns true if `e` (or any sub-expression) contains a
-/// `ColumnRef` with the given `ColumnId`.  Used by placement tests to verify
-/// that filter/projection predicates reference the Apply output column.
-fn expr_references_col(e: &TypedExpr, id: ColumnId) -> bool {
-    match &e.kind {
-        ExprKind::ColumnRef { column_id, .. } => *column_id == id,
-        ExprKind::BooleanConnective { left, right, .. } => {
-            expr_references_col(left, id) || expr_references_col(right, id)
+#[test]
+fn subquery_marks_retain_their_original_filter_and_complete_operands() {
+    for (sql, nullable, correlated) in [
+        (
+            "SELECT k1 FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.k1 = t1.k1)",
+            false,
+            true,
+        ),
+        (
+            "SELECT k1 FROM t1 WHERE NOT EXISTS (SELECT 1 FROM t2)",
+            false,
+            false,
+        ),
+        (
+            "SELECT k1 FROM t1 WHERE k1 NOT IN (SELECT k2 FROM t2)",
+            true,
+            false,
+        ),
+        (
+            "SELECT k1 FROM t1 WHERE k1 IN (SELECT k2 FROM t2 WHERE t2.k1 = t1.k1)",
+            true,
+            true,
+        ),
+    ] {
+        let plan = plan_test_query(sql_catalog![Value, Aggregate, Window, Text], sql);
+        let filter = plan.unary_input();
+        let LogicalPlanKind::Filter(node) = &filter.kind else {
+            panic!("{sql}")
+        };
+        let LogicalPlanKind::Join(join) = &filter.unary_input().kind else {
+            panic!("{sql}")
+        };
+        let JoinKind::LeftMark {
+            mark,
+            nullable: actual,
+        } = join.join_type
+        else {
+            panic!("{sql}")
+        };
+        assert_eq!(nullable, actual);
+        assert!(any_expression(
+            &node.predicate,
+            &|expr| matches!(expr.kind,ExprKind::ColumnRef{column_id,..} if column_id==mark)
+        ));
+        assert_eq!(join.naa_author.is_some(), nullable);
+        if let Some(author) = &join.naa_author {
+            assert_eq!(author.eligibility.is_some(), correlated);
+            assert_eq!(
+                author.member_relation,
+                if correlated {
+                    novarocks_scalar_types::KeyRelation::Equal
+                } else {
+                    novarocks_scalar_types::KeyRelation::Identical
+                }
+            );
         }
-        ExprKind::FunctionCall { args, .. } | ExprKind::AggregateCall { args, .. } => {
-            args.iter().any(|a| expr_references_col(a, id))
-        }
-        ExprKind::Cast { expr, .. } => expr_references_col(expr, id),
-        _ => false,
+        assert_eq!(plan_output_columns(&plan).unwrap().len(), 1);
     }
 }
 
-/// WHERE-clause scalar subquery in Apply framework: the plan must contain an
-/// Apply node between the FROM Scan and the WHERE Filter, and the Apply's
-/// output_column must appear in the plan's output column set.
 #[test]
-fn apply_where_spec_emits_apply_below_where_filter() {
-    // t1.k1 = (SELECT max(k2) FROM t2 WHERE t2.k1 = t1.k1)
-    let sql = "SELECT k1 FROM t1 WHERE k1 = (SELECT max(k2) FROM t2 WHERE t2.k1 = t1.k1)";
-    let plan = parse_analyze_and_plan_apply(sql_catalog![Value, Aggregate], sql)
-        .expect("Apply framework plan must succeed");
-
-    // Root shape: Project → Filter(WHERE) → Apply → Scan
-    let LogicalPlanKind::Project(_project) = &plan.kind else {
-        panic!("expected Project root, got {plan:?}");
-    };
-    let filter_plan = plan.unary_input();
-    let LogicalPlanKind::Filter(filter) = &filter_plan.kind else {
-        panic!("expected Filter under Project, got {:?}", filter_plan);
-    };
-    // The Apply must be directly under the WHERE Filter.
-    let apply_plan = filter_plan.unary_input();
-    let LogicalPlanKind::Apply(apply) = &apply_plan.kind else {
-        panic!("expected Apply under WHERE Filter, got {:?}", apply_plan);
-    };
-    assert_eq!(
-        apply.kind,
-        crate::common::ApplyKind::Scalar,
-        "Apply kind must be Scalar"
-    );
-    // Apply.left must be the FROM Scan.
-    assert!(
-        matches!(&apply_plan.left().kind, LogicalPlanKind::Scan(_)),
-        "Apply.left must be the FROM Scan, got {:?}",
-        apply_plan.left()
-    );
-    // The WHERE Filter's predicate must reference the Apply output column
-    // so that the filter can consume the scalar value.
-    let apply_col_id = apply.output_column.column_id;
-    assert!(
-        expr_references_col(&filter.predicate, apply_col_id),
-        "WHERE predicate must reference the Apply output column {:?}",
-        apply_col_id
-    );
-}
-
-/// HAVING-clause scalar subquery in Apply framework: the Apply must appear
-/// between the Aggregate and the HAVING Filter.
-#[test]
-fn apply_having_spec_emits_apply_above_aggregate() {
-    let sql = "SELECT k1, max(k2) FROM t1 GROUP BY k1 \
-                   HAVING max(k2) > (SELECT max(k2) FROM t2 WHERE t2.k1 = t1.k1)";
-    let plan = parse_analyze_and_plan_apply(sql_catalog![Value, Aggregate], sql)
-        .expect("Apply framework plan must succeed for HAVING");
-
-    // Walk down: Project → Filter(HAVING) → Apply → Aggregate → ...
-    let LogicalPlanKind::Project(_project) = &plan.kind else {
-        panic!("expected Project root, got {plan:?}");
-    };
-    let having_filter_plan = plan.unary_input();
-    let LogicalPlanKind::Filter(having_filter) = &having_filter_plan.kind else {
-        panic!(
-            "expected HAVING Filter under Project, got {:?}",
-            having_filter_plan
+fn scalar_subquery_columns_are_available_at_their_consumers() {
+    for sql in [
+        "SELECT k1 FROM t1 WHERE k1 = (SELECT max(k2) FROM t2 WHERE t2.k1 = t1.k1)",
+        "SELECT k1 FROM t1 GROUP BY k1 HAVING k1 = (SELECT max(k2) FROM t2 WHERE t2.k1 = t1.k1)",
+        "SELECT (SELECT max(k2) FROM t2 WHERE t2.k1 = t1.k1) FROM t1",
+    ] {
+        let plan = plan_test_query(sql_catalog![Value, Aggregate, Window, System], sql);
+        let LogicalPlanKind::Project(project) = &plan.kind else {
+            panic!("{sql}")
+        };
+        let (consumer, input) = match &plan.unary_input().kind {
+            LogicalPlanKind::Filter(filter) => {
+                (&filter.predicate, plan.unary_input().unary_input())
+            }
+            _ => (&project.items[0].expr, plan.unary_input()),
+        };
+        let visible = plan_output_columns(input).unwrap();
+        let ids = super::subquery::inputs([consumer]);
+        assert!(!ids.is_empty());
+        assert!(
+            ids.iter()
+                .all(|id| visible.iter().any(|c| c.column_id == *id))
         );
-    };
-    let apply_plan = having_filter_plan.unary_input();
-    let LogicalPlanKind::Apply(apply) = &apply_plan.kind else {
-        panic!(
-            "expected Apply directly under HAVING Filter, got {:?}",
-            apply_plan
-        );
-    };
-    assert_eq!(apply.kind, crate::common::ApplyKind::Scalar);
-    // Apply.left must be the Aggregate.
-    assert!(
-        matches!(&apply_plan.left().kind, LogicalPlanKind::Aggregate(_)),
-        "Apply.left for HAVING spec must be the Aggregate, got {:?}",
-        apply_plan.left()
-    );
-    // The HAVING Filter's predicate must reference the Apply output column.
-    let apply_col_id = apply.output_column.column_id;
-    assert!(
-        expr_references_col(&having_filter.predicate, apply_col_id),
-        "HAVING predicate must reference Apply output column {:?}",
-        apply_col_id
-    );
-}
-
-/// Projection-clause scalar subquery in Apply framework: the Apply must appear
-/// below the Project node (Project is above Apply).
-#[test]
-fn apply_projection_spec_emits_apply_below_project() {
-    let sql = "SELECT k1, (SELECT max(k2) FROM t2 WHERE t2.k1 = t1.k1) AS sub FROM t1";
-    let plan = parse_analyze_and_plan_apply(sql_catalog![Value, Aggregate], sql)
-        .expect("Apply framework plan must succeed for Projection");
-
-    // Root must be Project; its input must be Apply.
-    let LogicalPlanKind::Project(project) = &plan.kind else {
-        panic!("expected Project root, got {plan:?}");
-    };
-    let apply_plan = plan.unary_input();
-    let LogicalPlanKind::Apply(apply) = &apply_plan.kind else {
-        panic!(
-            "expected Apply directly under Project, got {:?}",
-            apply_plan
-        );
-    };
-    assert_eq!(apply.kind, crate::common::ApplyKind::Scalar);
-    // Apply.left must be the FROM Scan.
-    assert!(
-        matches!(&apply_plan.left().kind, LogicalPlanKind::Scan(_)),
-        "Apply.left for Projection spec must be FROM Scan, got {:?}",
-        apply_plan.left()
-    );
-    // The Apply's output_column must appear in the Project's items.
-    let apply_col_id = apply.output_column.column_id;
-    let projected = project.items.iter().any(|item| {
-        matches!(
-            &item.expr.kind,
-            ExprKind::ColumnRef { column_id, .. } if *column_id == apply_col_id
-        )
-    });
-    assert!(
-        projected,
-        "Projection must reference the Apply output column"
-    );
-}
-
-fn plan_with_single_predicate_apply_spec(
-    sql: &str,
-) -> (LogicalPlanNode, crate::analysis::ApplyPredicateSpec) {
-    use crate::analysis::QueryBody;
-
-    let (resolved, cte_registry, mut factory) =
-        parse_analyze_query_apply(sql_catalog![Text, Value], sql)
-            .expect("Apply framework analyze must succeed");
-    let QueryBody::Select(select) = &resolved.body else {
-        panic!("expected SELECT body");
-    };
-    assert_eq!(
-        select.predicate_apply_specs.len(),
-        1,
-        "test query must record exactly one predicate apply spec"
-    );
-    let spec = select.predicate_apply_specs[0].clone();
-    let plan = plan_query(
-        resolved,
-        cte_registry,
-        &Default::default(),
-        &mut factory,
-        &crate::compiler::SqlCompileControl::unbounded(),
-    )
-    .expect("planner must consume predicate apply spec");
-    (plan, spec)
-}
-
-fn direct_where_apply(plan: &LogicalPlanNode) -> &LogicalApplyNode {
-    let LogicalPlanKind::Project(_) = &plan.kind else {
-        panic!("expected Project root, got {plan:?}");
-    };
-    let project_input = plan.unary_input();
-    match &project_input.kind {
-        LogicalPlanKind::Filter(_) => {
-            let apply_plan = project_input.unary_input();
-            let LogicalPlanKind::Apply(apply) = &apply_plan.kind else {
-                panic!(
-                    "expected Apply directly below WHERE Filter, got {:?}",
-                    apply_plan
-                );
-            };
-            apply
-        }
-        LogicalPlanKind::Apply(apply) => apply,
-        other => panic!("expected Filter->Apply or Apply below Project, got {other:?}"),
     }
-}
-
-fn assert_same_column_ref_expr(actual: &TypedExpr, expected: &TypedExpr) {
-    assert_eq!(
-        actual.value_type.data_type(),
-        expected.value_type.data_type()
-    );
-    assert_eq!(actual.value_type.nullable(), expected.value_type.nullable());
-    let ExprKind::ColumnRef {
-        column_id: actual_id,
-        qualifier: actual_qualifier,
-        column: actual_column,
-    } = &actual.kind
-    else {
-        panic!("actual expression must be a ColumnRef, got {actual:?}");
-    };
-    let ExprKind::ColumnRef {
-        column_id: expected_id,
-        qualifier: expected_qualifier,
-        column: expected_column,
-    } = &expected.kind
-    else {
-        panic!("expected expression must be a ColumnRef, got {expected:?}");
-    };
-    assert_eq!(actual_id, expected_id);
-    assert_eq!(actual_qualifier, expected_qualifier);
-    assert_eq!(actual_column, expected_column);
-}
-
-#[test]
-fn plan_exists_builds_apply_exists() {
-    let sql = "SELECT k1 FROM t1 WHERE k1 > 0 \
-                   AND EXISTS (SELECT 1 FROM t2 WHERE t2.k1 = t1.k1)";
-    let (plan, spec) = plan_with_single_predicate_apply_spec(sql);
-    assert!(
-        !spec.correlation_column_ids.is_empty(),
-        "test query must record a correlated EXISTS predicate spec"
-    );
-
-    let LogicalPlanKind::Project(_project) = &plan.kind else {
-        panic!("expected Project root, got {plan:?}");
-    };
-    let filter_plan = plan.unary_input();
-    let LogicalPlanKind::Filter(_filter) = &filter_plan.kind else {
-        panic!(
-            "expected residual WHERE Filter under Project, got {:?}",
-            filter_plan
-        );
-    };
-    let apply_plan = filter_plan.unary_input();
-    let LogicalPlanKind::Apply(apply) = &apply_plan.kind else {
-        panic!(
-            "expected Apply directly below WHERE Filter, got {:?}",
-            apply_plan
-        );
-    };
-    assert_eq!(
-        apply.kind,
-        crate::common::ApplyKind::Exists { negated: false }
-    );
-    assert_eq!(apply.correlation_column_ids, spec.correlation_column_ids);
-    assert!(apply.use_semi_anti);
-    assert!(!apply.need_check_max_rows);
-    assert!(apply.correlation_conjuncts.is_empty());
-}
-
-#[test]
-fn plan_not_in_builds_apply_in_negated() {
-    let sql = "SELECT k1 FROM t1 WHERE t1.k1 NOT IN (SELECT t2.k2 FROM t2)";
-    let (plan, spec) = plan_with_single_predicate_apply_spec(sql);
-    assert!(
-        spec.correlation_column_ids.is_empty(),
-        "test query must record an uncorrelated NOT IN predicate spec"
-    );
-    let apply = direct_where_apply(&plan);
-
-    assert_eq!(apply.kind, crate::common::ApplyKind::In { negated: true });
-    assert!(apply.correlation_column_ids.is_empty());
-    let expected_lhs = spec
-        .in_lhs
-        .expect("IN predicate apply spec must carry analyzed LHS");
-    assert_same_column_ref_expr(&apply.subquery_expr, &expected_lhs);
-}
-
-#[test]
-fn plan_exists_subquery_expr_is_boolean_colref() {
-    let sql = "SELECT k1 FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.k1 = t1.k1)";
-    let (plan, spec) = plan_with_single_predicate_apply_spec(sql);
-    let apply = direct_where_apply(&plan);
-
-    assert_eq!(
-        apply.subquery_expr.value_type.data_type().clone(),
-        arrow::datatypes::DataType::Boolean
-    );
-    assert_eq!(
-        apply.subquery_expr.value_type.nullable(),
-        spec.output_column.value_type.nullable(),
-        "EXISTS subquery_expr must mirror the Boolean predicate output nullability"
-    );
-    let ExprKind::ColumnRef { column_id, .. } = apply.subquery_expr.kind else {
-        panic!(
-            "EXISTS subquery_expr must be a Boolean ColumnRef, got {:?}",
-            apply.subquery_expr
-        );
-    };
-    assert_eq!(
-        column_id, spec.output_column.column_id,
-        "EXISTS subquery_expr must reference the predicate output column"
-    );
 }
 
 #[test]
@@ -3819,7 +3500,7 @@ fn flattened_union_spine_keeps_each_original_complete_declaration() {
 
 #[test]
 fn json_mark_probe_is_materialized_after_its_aggregate() {
-    let plan = parse_analyze_and_plan_apply(sql_catalog![Text, Value, Json, Aggregate],
+    let plan = parse_analyze_and_plan(sql_catalog![Text, Value, Json, Aggregate],
         "select count(*) from orders having false or json_parse(cast(max(o_orderkey) as varchar)) in (select json_parse('1'))"
     ).expect("HAVING mark plan");
     fn find(plan: &LogicalPlanNode) -> Option<&LogicalPlanNode> {
@@ -3835,7 +3516,7 @@ fn json_mark_probe_is_materialized_after_its_aggregate() {
     };
     assert!(matches!(
         crate::common::binary_operator::typed_comparison(mark.condition.as_ref().unwrap()),
-        Some((BinOp::Eq, _))
+        Some((BinOp::EqForNull, _))
     ));
     assert!(matches!(join.left().kind, LogicalPlanKind::Project(_)));
     let LogicalPlanKind::Project(keys) = &join.left().kind else {
