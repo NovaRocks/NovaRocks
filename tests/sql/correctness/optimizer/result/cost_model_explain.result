@@ -91,11 +91,13 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 2
     PARTITION: UNPARTITIONED
-3:LOCAL TOP-N (limit=10, offset=0) [v DESC NULLS LAST]
-    Estimates: {rows: 30 (300B), cpu: 3.24k, memory: 300B, network: 0B}
-  4:SCAN ${case_db}.cost_model_explain_t
-      Estimates: {rows: 1000 (9.77kB), cpu: 9.77k, memory: 0B, network: 0B}
-       TABLE: ${case_db}.cost_model_explain_t
-       connector-filter scan=cr0 disposition=not-offered
-       columns: k, v
-       min-max stats
+3:LOCAL EXCHANGE MergeLanes keys=[v1 DESC LAST] limit=10 passthrough=OneLane
+    Estimates: {rows: 10 (100B), cpu: ?, memory: ?, network: ?}
+  4:LOCAL TOP-N (limit=10, offset=0) [v DESC NULLS LAST]
+      Estimates: {rows: 30 (300B), cpu: 3.24k, memory: 300B, network: 0B}
+    5:SCAN ${case_db}.cost_model_explain_t
+        Estimates: {rows: 1000 (9.77kB), cpu: 9.77k, memory: 0B, network: 0B}
+         TABLE: ${case_db}.cost_model_explain_t
+         connector-filter scan=cr0 disposition=not-offered
+         columns: k, v
+         min-max stats

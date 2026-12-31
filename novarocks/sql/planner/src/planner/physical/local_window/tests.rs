@@ -351,7 +351,7 @@ fn ordered_rank_bound_keeps_its_exact_blocking_sort_even_after_topn() {
 }
 
 #[test]
-fn constant_partitions_gather_and_repeated_keys_are_not_removed_from_order() {
+fn constant_partitions_read_one_stream_and_repeated_keys_are_not_removed_from_order() {
     let constant = plan(
         "SELECT row_number() OVER (PARTITION BY 1, NULL) FROM t",
         4,
@@ -360,7 +360,8 @@ fn constant_partitions_gather_and_repeated_keys_are_not_removed_from_order() {
     let group = windows(&constant)[0];
     assert!(group.effective_keys.is_empty());
     assert!(group.row_number.is_none());
-    assert_eq!(group.exchange, Some(LocalExchange::Gather));
+    // The input already arrives as one ordered stream.
+    assert!(group.exchange.is_none() && group.sort.is_none());
     assert_eq!(group.ordering.len(), 2);
     let repeated = plan("SELECT sum(b) OVER (PARTITION BY a,a,NULL) FROM t", 4, true);
     let group = windows(&repeated)[0];
@@ -379,11 +380,16 @@ fn unpartitioned_order_uses_an_existing_single_stream_prefix() {
     );
     let action = windows(&tree)[0];
     assert!(action.hash_keys.is_empty());
-    assert!(action.exchange.is_none());
-    let sort = action.sort.as_ref().unwrap();
-    assert!(sort.sort.analytic_partition_by.is_empty());
-    assert_eq!(sort.known_prefix, 1);
-    assert_eq!(sort.sort.items.len(), 2);
+    assert!(action.exchange.is_none() && action.sort.is_none());
+    // The order arrives from below, where one sort completes the known prefix.
+    let sorts = nodes(&tree)
+        .into_iter()
+        .filter_map(|node| match &node.kind {
+            Kind::Sort(sort) => Some(sort.items.len()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(sorts, [2]);
 }
 
 #[test]

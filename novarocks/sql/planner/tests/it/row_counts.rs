@@ -336,7 +336,8 @@ fn physical_topn_requires_conversion_and_the_effective_split_permission() {
                 .values()
                 .filter(|edge| edge.merge_keys.is_some())
                 .count(),
-            usize::from(split),
+            // A complete order is built where its rows are, too.
+            usize::from(split || !convert),
             "{rule} {session:?}"
         );
         assert_eq!(

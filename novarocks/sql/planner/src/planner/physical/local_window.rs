@@ -30,9 +30,10 @@ use super::{
 use crate::analysis::{ExprKind, OutputColumn, SortItem, TypedExpr};
 use crate::column_id::ColumnId;
 use crate::compiler::SqlCompileError;
+use crate::optimizer::property::SortKey;
 use crate::optimizer::statistics::{KnownCosts, finite_non_negative_dimension};
 use crate::planner::optimizer_bridge::property::typed_expr_to_column_id as column;
-use crate::planner::payload::{PlanProjectNode, PlanSortNode, PlanWindowNode, WindowExpr};
+use crate::planner::payload::{PlanProjectNode, PlanSortNode, PlanWindowNode};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum LocalExchange {
@@ -183,27 +184,11 @@ impl Streams {
 /// separate: a later incompatible group must not erase an earlier intersection.
 struct Request {
     keys: Vec<ColumnId>,
-    ordinary: Option<OrdinaryOrder>,
     row_number: Option<RowNumberPlan>,
 }
 
-struct OrdinaryOrder {
-    layer: ColumnId,
-    partition: Vec<TypedExpr>,
-    order: Vec<SortItem>,
-}
-
 impl Request {
-    fn new(window: &PlanWindowNode, call: &WindowExpr, ranked: bool) -> Self {
-        let ordinary = window
-            .planning
-            .layer
-            .filter(|_| !ranked && !window.planning.unordered_row_number)
-            .map(|layer| OrdinaryOrder {
-                layer,
-                partition: call.partition_by.clone(),
-                order: call.order_by.clone(),
-            });
+    fn new(window: &PlanWindowNode) -> Self {
         Self {
             keys: window.planning.effective_keys.clone(),
             row_number: window
@@ -212,7 +197,6 @@ impl Request {
                 .then_some(RowNumberPlan {
                     limit: window.planning.row_number_limit,
                 }),
-            ordinary,
         }
     }
 
@@ -227,34 +211,6 @@ impl Request {
         Self {
             keys: self.keys.iter().filter_map(|&id| source(id)).collect(),
             row_number: self.row_number,
-            // Sharing an extended order is limited to keys already available
-            // in this SELECT. A new computed value cannot be pulled below it.
-            ordinary: self.ordinary.as_ref().and_then(|order| {
-                let direct = |expr: &TypedExpr| {
-                    let id = column(expr)?;
-                    let item = project
-                        .items
-                        .iter()
-                        .find(|item| item.output_column_id == id)?;
-                    column(&item.expr)?;
-                    (item.expr.value_type == expr.value_type).then(|| item.expr.clone())
-                };
-                Some(OrdinaryOrder {
-                    layer: order.layer,
-                    partition: order.partition.iter().map(direct).collect::<Option<_>>()?,
-                    order: order
-                        .order
-                        .iter()
-                        .map(|key| {
-                            Some(SortItem {
-                                expr: direct(&key.expr)?,
-                                asc: key.asc,
-                                nulls_first: key.nulls_first,
-                            })
-                        })
-                        .collect::<Option<_>>()?,
-                })
-            }),
         }
     }
 }
@@ -277,13 +233,14 @@ fn visit(
         // PartitionTopN remains a blocking, exact operation. Move it inside
         // the action so that the local exchange precedes candidate selection.
         let ranking = take_analytic_sort(child)?;
-        let request = Request::new(window, call, ranking.is_some());
+        let request = Request::new(window);
         above.push(request);
         let mut streams = visit(child, width, above, work)?;
         let current = above.pop().expect("pushed window request");
         let plan = select(
             &call.partition_by,
             &call.order_by,
+            &window.planning.shared_order,
             ranking,
             &current,
             above,
@@ -301,7 +258,6 @@ fn visit(
         };
         above.push(Request {
             keys: pattern.effective_keys.clone(),
-            ordinary: None,
             row_number: None,
         });
         let mut streams = visit(child, width, above, work)?;
@@ -310,6 +266,7 @@ fn visit(
         let plan = select(
             &spec.partition_by,
             &spec.order_by,
+            &[],
             None,
             &current,
             above,
@@ -431,6 +388,7 @@ fn take_analytic_sort(node: &mut PhysicalPlanNode) -> Result<Option<LocalSort>, 
 fn select(
     partition_by: &[TypedExpr],
     order_by: &[SortItem],
+    shared_order: &[SortKey],
     ranking: Option<LocalSort>,
     current: &Request,
     above: &[Request],
@@ -456,11 +414,10 @@ fn select(
         if prefix == items.len() {
             None
         } else {
-            // A longer O is useful only if these bound columns can be
-            // read here. Neither the frame nor the call's own O changes.
-            if let Some(order) = &current.ordinary {
-                let extension = shared_suffix(order, above, &child.output_columns);
-                items.extend_from_slice(extension);
+            // One sort also serves the later windows of this SELECT. Neither
+            // the frame nor the call's own O changes.
+            for key in shared_order {
+                items.push(shared_item(key, &child.output_columns)?);
             }
             streams.ordering.clone_from(&items);
             Some(LocalSort {
@@ -474,6 +431,7 @@ fn select(
                     offset: None,
                     partition_limit: None,
                     topn_type: None,
+                    distributed: false,
                 },
             })
         }
@@ -555,42 +513,23 @@ fn fit_order(
     (items, prefix)
 }
 
-fn shared_suffix<'a>(
-    current: &OrdinaryOrder,
-    above: &'a [Request],
-    outputs: &[OutputColumn],
-) -> &'a [SortItem] {
-    let mut extra: &[SortItem] = &[];
-    for next in above.iter().rev() {
-        let Some(order) = &next.ordinary else { break };
-        if order.layer != current.layer
-            || order.partition.len() != current.partition.len()
-            || !order
-                .partition
-                .iter()
-                .zip(&current.partition)
-                .all(|(a, b)| same_value(a, b))
-            || order.order.len() <= current.order.len() + extra.len()
-            || !order
-                .order
-                .iter()
-                .zip(current.order.iter().chain(extra))
-                .all(|(a, b)| same_order(a, b))
-        {
-            break;
-        }
-        let suffix = &order.order[current.order.len()..];
-        if !suffix.iter().all(|item| {
-            outputs.iter().any(|output| {
-                column(&item.expr) == Some(output.column_id)
-                    && output.value_type == item.expr.value_type
-            })
-        }) {
-            break;
-        }
-        extra = suffix;
-    }
-    extra
+fn shared_item(key: &SortKey, outputs: &[OutputColumn]) -> Result<SortItem, SqlCompileError> {
+    let output = outputs
+        .iter()
+        .find(|output| output.column_id == key.column)
+        .ok_or("a shared window order names a column absent from its input")?;
+    Ok(SortItem {
+        expr: TypedExpr {
+            kind: ExprKind::ColumnRef {
+                column_id: output.column_id,
+                qualifier: None,
+                column: output.name.clone(),
+            },
+            value_type: output.value_type.clone(),
+        },
+        asc: key.asc,
+        nulls_first: key.nulls_first,
+    })
 }
 
 fn local_cost(cpu: Option<f64>, memory: Option<f64>) -> PlannerCostEstimate {

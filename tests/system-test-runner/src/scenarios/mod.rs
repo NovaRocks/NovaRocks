@@ -25,6 +25,7 @@ mod execution_failure;
 mod execution_failure_prepared;
 mod execution_failure_representation;
 mod execution_failure_streaming;
+mod global_order;
 mod glue_native_handoff;
 mod glue_native_lifecycle;
 mod glue_native_maintenance;
@@ -148,6 +149,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<write_after_worker_exit::WriteAfterWorkerExit>::default());
     scenarios.extend(json_membership::scenarios());
     scenarios.extend(query_concurrency::scenarios());
+    scenarios.push(Box::<global_order::GlobalOrder>::default());
     scenarios.push(Box::<ordered_memory::OrderedMemory>::default());
     scenarios.push(Box::<ordered_window::OrderedWindow>::default());
     scenarios.extend(query_output::scenarios());

@@ -373,7 +373,8 @@ impl FragmentBuilder {
     /// as an expression still orders the rows and still leaves nothing for a
     /// reader above to name, so such a sort establishes no ordering at all.
     ///
-    /// A global sort needs one single-copy stream. An analytic sort leaves the
+    /// A global sort needs one single-copy stream. A lane sort takes single-copy
+    /// rows wherever they are. An analytic sort leaves the
     /// input layout alone, because it orders within partitions that the layout
     /// already colocates.
     pub fn add_sort(
@@ -384,7 +385,7 @@ impl FragmentBuilder {
         mode: crate::SortMode,
     ) -> Result<(), BuildError> {
         let partition_by: &[crate::SortExpr] = match &mode {
-            crate::SortMode::Global => &[],
+            crate::SortMode::Global | crate::SortMode::Lanes => &[],
             crate::SortMode::Analytic { partition_by, .. }
             | crate::SortMode::PartitionTopN { partition_by, .. } => partition_by,
         };
@@ -505,10 +506,8 @@ impl FragmentBuilder {
         };
         let (mut output_properties, required) =
             self.passthrough_ordering_properties(node, input, &mode, ordering)?;
-        // A partial reduction can merge its producers. Do not advertise
-        // the hash layout of the lanes that supplied the candidates.
         if !require_singleton {
-            output_properties.local = crate::LocalLayout::Unknown;
+            output_properties.local = crate::partial_top_n_layout(&output_properties.local);
         }
         let source = self.nodes.get(&input).expect("checked above");
         let columns = source.output.columns.clone();
@@ -1271,6 +1270,11 @@ impl FragmentBuilder {
                     ordering: Box::default(),
                 },
             ));
+        }
+        if matches!(mode, crate::SortMode::Lanes)
+            && input_properties.row_multiplicity != crate::RowMultiplicity::SingleCopy
+        {
+            return Err(BuildError::GlobalOrderOverManyStreams(node));
         }
         let prefix = match mode {
             crate::SortMode::Analytic { known_prefix, .. } => *known_prefix as usize,

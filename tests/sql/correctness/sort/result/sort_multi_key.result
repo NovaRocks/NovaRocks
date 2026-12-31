@@ -15,3 +15,59 @@ id
 5
 3
 1
+
+-- query 11
+-- types	integer	integer
+k	id
+NULL	2
+NULL	6
+8	3
+8	5
+5	7
+4	9
+3	1
+2	8
+1	4
+
+-- query 12
+-- types	integer	integer
+k	id
+NULL	2
+NULL	6
+8	3
+8	5
+5	7
+4	9
+3	1
+2	8
+1	4
+
+-- query 13
+-- types	integer
+id
+6
+2
+4
+8
+1
+9
+7
+5
+3
+
+-- query 14
+-- types	integer	integer
+k	id
+8	5
+NULL	2
+NULL	6
+
+-- query 15
+-- types	integer	integer
+k	id
+
+-- query 16
+-- types	integer
+id
+3
+2

@@ -19,12 +19,10 @@
 //! confirmed positions and published output have separate lifetimes.
 use super::*;
 use crate::exec::chunk::{ChunkSchemaRef, value_bytes};
-use crate::exec::fragment::error::{FragmentBindingErrorKind, program_binding_failure};
-use crate::exec::hash_table::allocation::{AggregateAllocator, AggregateVec};
 use crate::exec::operators::compiled_expression::RuntimeKernelControl;
 use crate::exec::operators::row_gather::{self, PageGather};
 use crate::exec::operators::sort::creation::SortCreation;
-use crate::exec::operators::sort::keys::{OrderKey, write_row};
+use crate::exec::operators::sort::keys::{EncodedBatch, OrderKey};
 use crate::exec::ordered_merge::{Head, MergePoll, OrderedMerge, Sources};
 use crate::exec::pipeline::driver_step::DriverStep;
 use crate::exec::pipeline::operator::ExitReason;
@@ -33,10 +31,8 @@ use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::ExecutionFailure;
 use crate::runtime::task_measurements::DataVolume;
 use novarocks_execution_types::ExchangeDeliveryRequirement;
-use novarocks_functions::{EvaluationCheckpoints, KernelFailure};
+use novarocks_functions::KernelFailure;
 use novarocks_local_program::{StaticLayout, StreamOrderingKey};
-use novarocks_scalar_types::FunctionValueType;
-use novarocks_value_arrays::ordered::Order;
 use std::task::{Context, Poll};
 
 pub(super) struct MergeConfig {
@@ -53,32 +49,8 @@ impl MergeConfig {
         prompt: bool,
         error: Arc<RuntimeErrorState>,
     ) -> ExecutionResult<Self> {
-        let mut keys = Vec::new();
-        keys.try_reserve_exact(order.len())
-            .map_err(|_| KernelFailure::ResourceExhausted)?;
-        for key in order {
-            let missing = || {
-                program_binding_failure(
-                    FragmentBindingErrorKind::MissingAssignment,
-                    "merging exchange requires a typed input slot",
-                )
-            };
-            let ordinal = layout.slot_position(key.slot).ok_or_else(missing)?;
-            let binding = layout.value_binding_at(ordinal).ok_or_else(missing)?;
-            let ty = FunctionValueType::try_from_typed_binding(binding.clone())
-                .map_err(ExecutionFailure::from_domain)?;
-            keys.push(OrderKey::new(
-                ordinal,
-                &ty,
-                Order {
-                    descending: !key.ascending,
-                    nulls_first: key.nulls_first,
-                },
-                &error,
-            )?);
-        }
         Ok(Self {
-            keys,
+            keys: OrderKey::of_stream(layout, order, &error)?,
             demand,
             prompt,
             error,
@@ -88,9 +60,7 @@ impl MergeConfig {
 
 struct Unit {
     through: UnitHandoff,
-    chunk: Arc<Chunk>,
-    bytes: AggregateVec<u8>,
-    offsets: AggregateVec<usize>,
+    batch: EncodedBatch,
     /// Confirmed rows are a prefix. The bytes of `measured..confirmed` are
     /// added once per step, or before the Unit is released.
     confirmed: usize,
@@ -100,34 +70,7 @@ struct Unit {
 impl Unit {
     fn measure(&mut self) -> u64 {
         let rows = std::mem::replace(&mut self.measured, self.confirmed)..self.confirmed;
-        value_bytes(self.chunk.columns(), rows)
-    }
-
-    fn encode(
-        &mut self,
-        keys: &[OrderKey],
-        control: &RuntimeKernelControl,
-        ctx: &mut DriverStep<'_>,
-    ) -> ExecutionResult<bool> {
-        let limit = ctx.pages().rows();
-        if ctx.step_work().remaining(limit) == 0 {
-            return Ok(false);
-        }
-        let mut checks = EvaluationCheckpoints::new(control);
-        let bound = keys
-            .iter()
-            .map(|key| key.bind(self.chunk.columns(), &mut checks))
-            .collect::<ExecutionResult<Vec<_>>>()?;
-        let start = self.offsets.len() - 1;
-        let count = ctx.step_work().take(limit, self.chunk.len() - start);
-        self.offsets
-            .try_reserve(count)
-            .map_err(|_| KernelFailure::ResourceExhausted)?;
-        for row in start..start + count {
-            write_row(&bound, row, &mut self.bytes, &mut checks)?;
-            self.offsets.push(self.bytes.len());
-        }
-        Ok(start + count == self.chunk.len())
+        value_bytes(self.batch.chunk.columns(), rows)
     }
 }
 #[derive(Default)]
@@ -148,11 +91,10 @@ impl Sources for Cursors {
         let Some(unit) = &cursor.unit else {
             return Head::Pending;
         };
-        let row = position - cursor.first;
-        let Some(&end) = unit.offsets.get(row + 1) else {
-            return Head::Pending;
-        };
-        Head::Key(&[], &unit.bytes[unit.offsets[row]..end])
+        match unit.batch.key(position - cursor.first) {
+            Some(key) => Head::Key(&[], key),
+            None => Head::Pending,
+        }
     }
 }
 
@@ -434,17 +376,9 @@ impl Merge {
                 control.construction_factory()?,
                 control,
             )?);
-            let allocator = AggregateAllocator(control.state_host());
-            let mut offsets = AggregateVec::new_in(allocator.clone());
-            offsets
-                .try_reserve(1)
-                .map_err(|_| KernelFailure::ResourceExhausted)?;
-            offsets.push(0);
             self.cursors.0[index].unit = Some(Unit {
-                chunk,
+                batch: EncodedBatch::new(chunk, control)?,
                 through,
-                bytes: AggregateVec::new_in(allocator),
-                offsets,
                 confirmed: 0,
                 measured: 0,
             });
@@ -473,7 +407,7 @@ impl Merge {
         let mut full = false;
         while accepted < count && self.take != Some(staged) {
             if !self.page.push(
-                &unit.chunk,
+                &unit.batch.chunk,
                 start - cursor.first + accepted,
                 policy,
                 control,
@@ -485,7 +419,7 @@ impl Merge {
             staged += 1;
         }
         unit.confirmed = start - cursor.first + accepted;
-        let complete = unit.confirmed == unit.chunk.len();
+        let complete = unit.confirmed == unit.batch.chunk.len();
         if !complete && !cursor.advanced {
             cursor.advanced = true;
             self.advanced.push(source);
@@ -496,7 +430,7 @@ impl Merge {
                 .try_reserve(1)
                 .map_err(|_| KernelFailure::ResourceExhausted)?;
             self.through.push(unit.through);
-            cursor.first += unit.chunk.len();
+            cursor.first += unit.batch.chunk.len();
             cursor.unit = None;
             self.missing.push_back(source);
         }
@@ -549,7 +483,10 @@ impl Merge {
                     .unit
                     .as_mut()
                     .expect("encoding a claimed Unit");
-                if !unit.encode(&source.config.keys, control, ctx)? {
+                if !unit
+                    .batch
+                    .encode(&source.config.keys, control, ctx.step_work(), limit)?
+                {
                     return Ok(resume());
                 }
                 self.encoding = None;

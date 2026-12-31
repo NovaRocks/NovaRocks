@@ -32,9 +32,9 @@
 //!    row stream, not one stream per worker. It therefore requires a Gather child
 //!    and reports Gather output even when the parent requirement is Any.
 //!
-//! 3. **Full-passthrough** (TableFunction): the parent's required distribution
-//!    is propagated to the child. TableFunction's semantics are operator-specific
-//!    and not generally distribution-blind; we keep the safe pass-through here.
+//! 3. **Distribution passthrough** (TableFunction): the parent's required
+//!    distribution is propagated to the child. Its order is not, because it can
+//!    name columns that exist only after the expansion.
 //!
 //! Filter and the non-project operators below preserve the child's output.
 //! Project remaps only properties backed by identity projections.
@@ -61,16 +61,6 @@ pub(crate) fn passthrough_required_distribution_blind(
     _parent_required: &PhysicalPropertySet,
 ) -> Vec<PhysicalPropertySet> {
     vec![PhysicalPropertySet::any()]
-}
-
-/// Required input of a **full-passthrough** operator: forwards the parent's
-/// required distribution and ordering verbatim. Use for operators whose
-/// correctness depends on the child satisfying the parent's distribution
-/// before they fire (e.g. global `LIMIT` requires Gather).
-pub(crate) fn passthrough_required_full(
-    parent_required: &PhysicalPropertySet,
-) -> Vec<PhysicalPropertySet> {
-    vec![parent_required.clone()]
 }
 
 use crate::optimizer::operator::{
@@ -226,34 +216,6 @@ impl DeriveRequired for ChangeEventExpandOp {
     }
 }
 
-/// Full-passthrough operators: `derive_required` forwards `parent_required`.
-macro_rules! passthrough_full_impls {
-    ($($op:ty),+ $(,)?) => {
-        $(
-            impl DeriveOutput for $op {
-                fn derive_output(
-                    &self,
-                    _scalars: &ScalarArena,
-                    children: &[&PhysicalPropertySet],
-                ) -> PhysicalPropertySet {
-                    passthrough_output(children)
-                }
-            }
-
-            impl DeriveRequired for $op {
-                fn derive_required(
-                    &self,
-                    _scalars: &ScalarArena,
-                    parent_required: &PhysicalPropertySet,
-                    _n: usize,
-                ) -> Vec<PhysicalPropertySet> {
-                    passthrough_required_full(parent_required)
-                }
-            }
-        )+
-    };
-}
-
 impl DeriveOutput for LimitOp {
     fn derive_output(
         &self,
@@ -274,17 +236,39 @@ impl DeriveRequired for LimitOp {
     fn derive_required(
         &self,
         _scalars: &ScalarArena,
+        _parent_required: &PhysicalPropertySet,
+        _n: usize,
+    ) -> Vec<PhysicalPropertySet> {
+        // Which rows survive is this query level's own decision. An outer
+        // order is satisfied above the cut.
+        vec![PhysicalPropertySet::gather()]
+    }
+}
+
+impl DeriveOutput for TableFunctionOp {
+    fn derive_output(
+        &self,
+        _scalars: &ScalarArena,
+        children: &[&PhysicalPropertySet],
+    ) -> PhysicalPropertySet {
+        // The rows of one input row stay together under its original columns.
+        passthrough_output(children)
+    }
+}
+
+impl DeriveRequired for TableFunctionOp {
+    fn derive_required(
+        &self,
+        _scalars: &ScalarArena,
         parent_required: &PhysicalPropertySet,
         _n: usize,
     ) -> Vec<PhysicalPropertySet> {
         vec![PhysicalPropertySet {
-            distribution: DistributionSpec::Gather,
-            ordering: parent_required.ordering.clone(),
+            distribution: parent_required.distribution.clone(),
+            ordering: OrderingSpec::Any,
         }]
     }
 }
-
-passthrough_full_impls!(TableFunctionOp);
 
 #[cfg(test)]
 mod tests;

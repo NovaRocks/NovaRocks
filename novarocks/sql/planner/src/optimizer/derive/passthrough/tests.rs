@@ -118,6 +118,19 @@ fn limit_required_forces_gather_child() {
     let parent = PhysicalPropertySet::any();
     let reqs = op.derive_required(&scalars, &parent, 1);
     assert_eq!(reqs, vec![PhysicalPropertySet::gather()]);
+    // An outer order applies to the rows that the cut has already chosen.
+    let ordered = PhysicalPropertySet {
+        distribution: DistributionSpec::Gather,
+        ordering: OrderingSpec::Required(vec![SortKey {
+            column: ColumnId(1),
+            asc: true,
+            nulls_first: false,
+        }]),
+    };
+    assert_eq!(
+        op.derive_required(&scalars, &ordered, 1),
+        vec![PhysicalPropertySet::gather()]
+    );
 }
 
 // --- Output derivation (follows single child) ---

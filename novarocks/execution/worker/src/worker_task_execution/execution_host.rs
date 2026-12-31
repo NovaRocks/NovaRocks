@@ -5523,6 +5523,7 @@ pub(crate) mod tests {
                 Arc::new(sealed_rand_subset())
             };
             let (package, receiver) = sql_fragment_package(sql, window, receive, functions);
+            let receiver = receiver.expect("a gather receiver");
             (encode_sql_fixture_package(&package), receiver)
         }
 
@@ -5537,7 +5538,7 @@ pub(crate) mod tests {
             window: bool,
             receive: bool,
             functions: Arc<PureEngineFunctionCatalog>,
-        ) -> (FragmentPackage, u32) {
+        ) -> (FragmentPackage, Option<u32>) {
             let control = SqlCompileControl::unbounded();
             let query = novarocks_sql_parser::parser::parse_query(sql).expect("parse test query");
             let request = SqlFinalPlanCompileRequest::new(
@@ -5629,8 +5630,7 @@ pub(crate) mod tests {
                 .values()
                 .flat_map(|fragment| fragment.nodes().values())
                 .find(|node| matches!(node.kind, NodeKind::ExchangeSource { .. }))
-                .map(|node| node.id.get())
-                .expect("a gather receiver");
+                .map(|node| node.id.get());
             let package = packages.remove(&producer).expect("producer package");
             let _: FragmentId = producer;
             (package, receiver)
@@ -5660,7 +5660,7 @@ pub(crate) mod tests {
             };
             (
                 encode_sql_fixture_package(&package),
-                receiver,
+                receiver.expect("a gather receiver"),
                 cut.edge.get(),
             )
         }

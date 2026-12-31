@@ -633,6 +633,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   SQL 省略 NULL 位置时取 LAST。分区前缀可以继承已有排列和方向，组内顺序仍按原调用。
   `novarocks/sql/planner/src/planner/logical/build/window.rs` 按来源归组，优化器负责远端共置。
   `planner/physical/local_window.rs` 在 FE 按 Task 宽度选择本地交换、补排或独立编号。
+  `novarocks/sql/planner/src/optimizer/window_order.rs` 让同层窗口共用最长的兼容次序，无有效分区键的窗口向输入要求全局流。
   `exec/operators/row_number.rs` 按完整分区键计数。见 [ADR-0431](docs/adr/ADR-0431-plan-window-partitions-and-local-order-before-binding.md)。
   `novarocks/sql/planner/src/optimizer/window_inputs.rs` 为存活组投影实参和帧端点。
   `novarocks/execution/kernel/src/exec/operators/compiled_window/lane.rs` 按行和物理调用推进，
@@ -746,6 +747,9 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   `compiled_sort.rs` 接收输入，`sort/segment.rs` 分段稳定排序，`sort/candidates.rs` 增量保留 TopN 和排名同伴。
   `sort/cursor.rs` 接手存储，`exec/ordered_merge.rs` 按接收前缀推进，
   `operators/row_gather.rs` 按物理列组页，与 Join 共用取列。见 [ADR-0420](docs/adr/ADR-0420-merge-stable-segments-and-gather-ordered-pages.md)。
+  全局有序由各路先排，`operators/local_ordered_merge.rs` 在 Task 内按键合成一条流，再由有序 Exchange 跨 Task 归并。
+  分发与归并由 SQL 的 `contract_lowering.rs::lower_global_sort` 写进计划，会话属性 `distributed_sort` 和 `use_partial_topn`
+  分别控制全排和取前若干行，见 [ADR-0475](docs/adr/ADR-0475-merge-ordered-lanes-inside-each-task.md)。
 
 - `novarocks/execution/kernel/src/exec/chunk/{mod.rs,chunk_impl.rs}`
   `Chunk`（Arrow `RecordBatch` 包装）及 slot metadata mapping。

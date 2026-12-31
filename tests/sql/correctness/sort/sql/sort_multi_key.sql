@@ -45,3 +45,30 @@ SELECT CAST(i AS INTEGER) AS id
 FROM TABLE(sequence(1, 8195)) AS source(i)
 ORDER BY i % 2, i DESC
 OFFSET 8190 ROWS;
+
+-- Several files spread the keys, so that no worker holds a complete run.
+CREATE TABLE ${case_db}.t_sort_spread (k INT, id INT) WITH (format_version = 3);
+INSERT INTO ${case_db}.t_sort_spread VALUES ROW(3, 1), ROW(NULL, 2), ROW(8, 3);
+INSERT INTO ${case_db}.t_sort_spread VALUES ROW(1, 4), ROW(8, 5);
+INSERT INTO ${case_db}.t_sort_spread VALUES ROW(NULL, 6), ROW(5, 7), ROW(2, 8);
+INSERT INTO ${case_db}.t_sort_spread VALUES ROW(4, 9);
+
+-- @explain_contains=MERGING-EXCHANGE [k DESC NULLS FIRST, id ASC NULLS LAST]
+SELECT k, id FROM ${case_db}.t_sort_spread ORDER BY k DESC NULLS FIRST, id;
+
+-- @explain_not_contains=MERGING-EXCHANGE
+WITH SESSION distributed_sort = false
+SELECT k, id FROM ${case_db}.t_sort_spread ORDER BY k DESC NULLS FIRST, id;
+
+-- The hidden key orders the rows and leaves the result.
+SELECT id FROM ${case_db}.t_sort_spread ORDER BY k NULLS FIRST, id DESC;
+
+-- An offset without a limit still selects from one global order.
+SELECT k, id FROM ${case_db}.t_sort_spread ORDER BY k, id OFFSET 6 ROWS;
+
+-- An offset beyond the last row returns nothing.
+SELECT k, id FROM ${case_db}.t_sort_spread ORDER BY k, id OFFSET 9 ROWS;
+
+-- The inner layer drops its smallest row before the outer layer reverses the
+-- rest. Pushing the outer order into the inner layer would return 2 and 1.
+SELECT id FROM (SELECT id FROM (VALUES 1, 2, 3) t(id) ORDER BY id OFFSET 1 ROW) s ORDER BY id DESC;

@@ -593,8 +593,8 @@ impl SqlIntentOwner {
             .map_err(|_| anyhow::anyhow!("SQL intent owner poisoned"))?;
         ensure!(owner.is_none(), "SQL intent already frozen");
         ensure!(
-            cluster_size == 3 && !specs.is_empty() && specs.len() <= 64,
-            "SQL requires finite 1FE+3BE statements"
+            cluster_size == 3 && !specs.is_empty(),
+            "SQL requires statements and 1FE+3BE"
         );
         let holds = match refinement {
             Some(

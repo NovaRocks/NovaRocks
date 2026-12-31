@@ -262,6 +262,7 @@ impl Scenario for TrinoProtocol {
                     ("max-recursion-depth", "3"),
                     ("enable-dynamic-filtering", "false"),
                     ("optimizer.skip-redundant-sort", "false"),
+                    ("distributed-sort", "false"),
                 ] {
                     overlay.set(RoleTarget::Fe, RoleFile::Config, key, value);
                 }
@@ -1460,6 +1461,7 @@ fn configured_session_defaults(actor: &TrinoClient) -> Result<()> {
         ("max_recursion_depth", "3", "2", "2"),
         ("enable_dynamic_filtering", "false", "true", "true"),
         ("skip_redundant_sort", "false", "true", "true"),
+        ("distributed_sort", "false", "true", "true"),
     ] {
         require_session_property(&configured, name, default, default)?;
         let set = success(&configured, &format!("SET SESSION {name} = {sql_value}"))?;
@@ -1471,7 +1473,7 @@ fn configured_session_defaults(actor: &TrinoClient) -> Result<()> {
         configured.apply_effects(terminal(&reset)?)?;
         require_session_property(&configured, name, default, default)?;
     }
-    require_redundant_sort_follows_the_statement(actor)?;
+    require_sort_switches_follow_the_statement(actor)?;
     let timeout = (131075, "EXCEEDED_TIME_LIMIT", "INSUFFICIENT_RESOURCES");
     failed_query(
         &actor.with_session(&[("x-trino-session", "query_max_run_time=0s")]),
@@ -1486,41 +1488,67 @@ fn configured_session_defaults(actor: &TrinoClient) -> Result<()> {
     require_session_property(actor, "query_max_run_time", "45000.00ms", "45000.00ms")
 }
 
-/// The deployment keeps orders that no reader observes. The plan shows which
-/// value a statement used.
-fn require_redundant_sort_follows_the_statement(deployment: &TrinoClient) -> Result<()> {
-    let sorts = |client: &TrinoClient, with: &str| -> Result<bool> {
-        let pages = success(
-            client,
-            &format!(
-                "EXPLAIN {with} SELECT x FROM (SELECT x FROM (VALUES 3, 1, 2) v(x) ORDER BY x) t"
-            ),
-        )?;
-        let mut found = false;
+/// The deployment turns two planning switches off. The plan shows which value a
+/// statement used.
+fn require_sort_switches_follow_the_statement(deployment: &TrinoClient) -> Result<()> {
+    require_switch_follows_the_statement(
+        deployment,
+        "skip_redundant_sort",
+        "SELECT x FROM (SELECT x FROM (VALUES 3, 1, 2) v(x) ORDER BY x) t",
+        |plan| !plan.contains("SORT BY"),
+    )?;
+    require_switch_follows_the_statement(
+        deployment,
+        "distributed_sort",
+        "SELECT x FROM (VALUES 3, 1, 2) v(x) ORDER BY x",
+        |plan| plan.contains("scope=Lane"),
+    )
+}
+
+/// `enabled` recognizes the plan of a statement that ran with the value true.
+fn require_switch_follows_the_statement(
+    deployment: &TrinoClient,
+    name: &str,
+    query: &str,
+    enabled: fn(&str) -> bool,
+) -> Result<()> {
+    let planned = |client: &TrinoClient, with: &str| -> Result<bool> {
+        let pages = success(client, &format!("EXPLAIN {with} {query}"))?;
+        let mut plan = String::new();
         for page in &pages {
-            found |= page.assert_success()?["data"]
-                .to_string()
-                .contains("SORT BY");
+            plan.push_str(&page.assert_success()?["data"].to_string());
         }
-        Ok(found)
+        Ok(enabled(&plan))
     };
     ensure!(
-        sorts(deployment, "")?,
-        "the deployment value keeps the order"
+        !planned(deployment, "")?,
+        "{name}: a plan uses the deployment value"
     );
     let mut client = deployment.clone();
-    let set = success(&client, "SET SESSION skip_redundant_sort = true")?;
+    let set = success(&client, &format!("SET SESSION {name} = true"))?;
     client.apply_effects(terminal(&set)?)?;
-    ensure!(!sorts(&client, "")?, "the session value skips the order");
     ensure!(
-        sorts(&client, "WITH SESSION skip_redundant_sort = false")?,
-        "the statement value keeps the order"
+        planned(&client, "")?,
+        "{name}: a plan uses the session value"
     );
-    ensure!(!sorts(&client, "")?, "the next statement reads the session");
-    ensure!(sorts(deployment, "")?, "another client is not affected");
-    let reset = success(&client, "RESET SESSION skip_redundant_sort")?;
+    ensure!(
+        !planned(&client, &format!("WITH SESSION {name} = false"))?,
+        "{name}: a plan uses the statement value"
+    );
+    ensure!(
+        planned(&client, "")?,
+        "{name}: the next statement reads the session"
+    );
+    ensure!(
+        !planned(deployment, "")?,
+        "{name}: another client is not affected"
+    );
+    let reset = success(&client, &format!("RESET SESSION {name}"))?;
     client.apply_effects(terminal(&reset)?)?;
-    ensure!(sorts(&client, "")?, "RESET restores the deployment value");
+    ensure!(
+        !planned(&client, "")?,
+        "{name}: RESET restores the deployment value"
+    );
     Ok(())
 }
 

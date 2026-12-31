@@ -507,7 +507,7 @@
 | `discovery.type` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `discovery.uri` | `config.properties` | coordinator, worker | supported |  | novarocks-server-process | HTTP(S) discovery URI list; required for workers, optional on the coordinator |
 | `dispatcher.forwarded-header` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
-| `distributed-sort` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Optimizer property requires a per-key impact decision |
+| `distributed-sort` | `config.properties` | coordinator, worker | supported |  | novarocks-server-process | Parallelize sort across multiple nodes |
 | `driver.max-page-partitioning-buffer-size` | `config.properties` | worker | supported |  | novarocks-server-process | Partitioned output buffer budget used to derive the byte target per destination |
 | `driver.page-partitioning-buffer-pool-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `dynamic-filtering-max-per-driver-row-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |

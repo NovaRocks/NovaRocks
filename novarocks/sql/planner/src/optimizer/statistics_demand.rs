@@ -161,7 +161,7 @@ impl Choices {
                     && let Kind::Sort(sort) = &child.kind
                     && self
                         .options
-                        .topn_policy()
+                        .order_policy()
                         .can_convert(limit.limit, sort.partition_limit)
                     && let [input] = child.children.as_slice()
                     && self.topn_alternative(input, limit.limit, limit.offset)

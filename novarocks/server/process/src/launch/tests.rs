@@ -134,7 +134,7 @@ fn deployment_config_query_defaults_reach_the_session_registry() {
     };
     let fixture = tempfile::tempdir().unwrap();
     let varchar = |value: &str| SessionPropertyValue::Varchar(value.into());
-    for (public, distribution, size, strategy, joins, planning, workers, max_wait, skip_sort) in [
+    for (public, distribution, size, strategy, joins, planning, workers, max_wait, sort_switch) in [
         (
             "",
             "AUTOMATIC",
@@ -152,7 +152,7 @@ fn deployment_config_query_defaults_reach_the_session_registry() {
                 "optimizer.join-reordering-strategy=eliminate_Cross_joins\n",
                 "optimizer.max-reordered-joins=62\nquery.max-planning-time=90s\n",
                 "query-manager.required-workers=3\nquery-manager.required-workers-max-wait=0s\n",
-                "optimizer.skip-redundant-sort=FALSE\n",
+                "optimizer.skip-redundant-sort=FALSE\ndistributed-sort=false\n",
             ),
             "PARTITIONED",
             "0B",
@@ -188,7 +188,11 @@ fn deployment_config_query_defaults_reach_the_session_registry() {
             ("required_workers_max_wait_time", varchar(max_wait)),
             (
                 "skip_redundant_sort",
-                SessionPropertyValue::Boolean(skip_sort),
+                SessionPropertyValue::Boolean(sort_switch),
+            ),
+            (
+                "distributed_sort",
+                SessionPropertyValue::Boolean(sort_switch),
             ),
         ] {
             let property = registry

@@ -468,8 +468,15 @@ fn final_topn_to_window_keeps_instance_placement_and_routes_only_for_parallel_co
                     let transfer = &source.plan().edges()[&edge];
                     assert_eq!(transfer.merge_keys.as_ref().unwrap().destination.len(), 2);
                     let sender = &source.plan().fragments()[&transfer.source.fragment];
+                    let merge = &sender.nodes()[&sender.root()];
                     assert!(matches!(
-                        sender.nodes()[&sender.root()].kind,
+                        merge.kind,
+                        NodeKind::LocalExchange(
+                            novarocks_physical_plan::LocalExchange::MergeLanes { .. }
+                        )
+                    ));
+                    assert!(matches!(
+                        sender.nodes()[&merge.inputs[0]].kind,
                         NodeKind::TopN {
                             phase: novarocks_physical_plan::TopNPhase::Partial,
                             limit: 100,
