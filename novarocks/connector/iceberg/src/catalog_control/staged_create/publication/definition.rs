@@ -220,7 +220,7 @@ pub(in crate::catalog_control) async fn publish_definition(
         OperationToken::from_mutation(request.operation_id),
         staged.table.metadata().location(),
         runtime.resources().planning_binding().clone(),
-        request.context.clone(),
+        staged.target_context(&request.context),
         runtime.resources().catalog_runtime().clone(),
         OperationLimits::default(),
     )

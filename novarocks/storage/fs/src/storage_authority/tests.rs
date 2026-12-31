@@ -123,8 +123,8 @@ fn catalog(name: &str) -> CatalogHandle {
     )
 }
 
-fn prefix(value: &str) -> StorageCredentialScopePrefix {
-    StorageCredentialScopePrefix::try_from_normalized(value).expect("scope prefix")
+fn prefix(value: &str) -> StorageCredentialScope {
+    StorageCredentialScope::try_from_prefix(value).expect("scope prefix")
 }
 
 fn principal(generation: &str) -> StaticCredentialReference {
@@ -238,6 +238,49 @@ fn policy() -> RefreshPolicy {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn unknown_expiration_and_disabled_refresh_do_not_schedule_prefetch() {
+    use novarocks_connector_api::connector::{
+        CredentialLeaseId, CredentialSetBinding, CredentialSetId, CredentialSource,
+    };
+    let now = Instant::now();
+    for refresh_enabled in [true, false] {
+        let mut id = identity("https://catalog/credentials");
+        id.selection = Some((
+            CredentialSetBinding {
+                set_id: CredentialSetId::new(),
+                ordinal: 0,
+                refresh_enabled,
+                source: CredentialSource::RoleLocal,
+            },
+            CredentialLeaseId::try_from_bytes([1; 16]).unwrap(),
+            1,
+        ));
+        let fixture = fixture_with(id, vec![], policy());
+        let (first, job) = fixture.authority.decide(now, now + Duration::from_secs(20));
+        assert!(matches!(first, RequestStep::Wait { .. }));
+        drop(job.expect("first acquisition is independent of refresh policy"));
+        let expiration = (!refresh_enabled).then_some(now + Duration::from_secs(20));
+        fixture.authority.install_material(AuthorityMaterial::new(
+            SecretValue::new("ak"),
+            SecretValue::new("sk"),
+            None,
+            expiration,
+        ));
+        for seconds in [18, 21] {
+            let (decision, job) = fixture.authority.decide(
+                now + Duration::from_secs(seconds),
+                now + Duration::from_secs(30),
+            );
+            assert!(job.is_none());
+            assert_eq!(
+                matches!(decision, RequestStep::Done(Ok(_))),
+                refresh_enabled || seconds < 20
+            );
+        }
+    }
+}
+
+#[test]
 fn usable_material_outside_the_prefetch_window_never_reaches_the_executor() {
     let now = Instant::now();
     let fixture = fixture_with(identity("https://catalog/credentials"), vec![], policy());
@@ -276,8 +319,7 @@ fn a_coordinator_and_an_execution_node_never_share_one_authority() {
         CatalogName::parse("lake").unwrap(),
         CatalogVersion::from_bytes([0x11; 32]),
     );
-    let scope =
-        StorageCredentialScopePrefix::try_from_normalized("s3://warehouse/orders/").unwrap();
+    let scope = StorageCredentialScope::try_from_prefix("s3://warehouse/orders/").unwrap();
     let coordinator = StorageAuthorityId::new(
         owner.clone(),
         scope.clone(),
@@ -1008,10 +1050,28 @@ fn empty_source() -> (Arc<dyn AuthorityMaterialSource>, Option<AuthorityMaterial
 }
 
 #[test]
-fn a_second_query_over_the_same_scope_reuses_the_first_query_s_authority() {
+fn repeated_lookups_reuse_the_same_grant_but_isolate_another_set_or_epoch() {
     let now = Instant::now();
     let (registry, _executor) = registry();
-    let id = identity("https://catalog/credentials");
+    use novarocks_connector_api::connector::{
+        CredentialLeaseId, CredentialSetBinding, CredentialSetId, CredentialSource,
+    };
+    let key = |set_id, epoch| {
+        let mut key = identity("https://catalog/credentials");
+        key.selection = Some((
+            CredentialSetBinding {
+                set_id,
+                ordinal: 0,
+                refresh_enabled: true,
+                source: CredentialSource::RoleLocal,
+            },
+            CredentialLeaseId::try_from_bytes([1; 16]).unwrap(),
+            epoch,
+        ));
+        key
+    };
+    let set_id = CredentialSetId::new();
+    let id = key(set_id, 1);
 
     let built = AtomicUsize::new(0);
     let first = registry.authority(&id, now, || {
@@ -1020,7 +1080,6 @@ fn a_second_query_over_the_same_scope_reuses_the_first_query_s_authority() {
     });
     first.install_material(material(now + Duration::from_secs(3600)));
 
-    // A different query, same scope. Nothing about the key mentions a query.
     let second = registry.authority(&id, now + Duration::from_secs(1), || {
         built.fetch_add(1, Ordering::Relaxed);
         empty_source()
@@ -1029,14 +1088,18 @@ fn a_second_query_over_the_same_scope_reuses_the_first_query_s_authority() {
     assert_eq!(
         built.load(Ordering::Relaxed),
         1,
-        "the second query must not build a second authority"
+        "reusing a grant must not build a second authority"
     );
     assert!(
         Arc::ptr_eq(&first, &second),
-        "both queries must reach the same authority, material included"
+        "both lookups must reach the same authority, material included"
     );
     let metrics = registry.metrics();
     assert_eq!((metrics.hits, metrics.misses, metrics.resident), (1, 1, 1));
+    for distinct in [key(CredentialSetId::new(), 1), key(set_id, 2)] {
+        let other = registry.authority(&distinct, now, empty_source);
+        assert!(!Arc::ptr_eq(&first, &other));
+    }
 }
 
 #[test]
@@ -1141,6 +1204,37 @@ fn a_different_route_over_the_same_scope_is_a_different_authority() {
     );
     assert!(rendered.contains("x-project-id"), "{rendered}");
     assert!(!rendered.contains("value-canary"), "{rendered}");
+}
+
+#[test]
+fn a_worker_grant_outlives_registry_eviction_without_another_acquisition() {
+    let now = Instant::now();
+    let executor = Arc::new(QueuedExecutor::default());
+    let registry = StorageAuthorityRegistry::new(
+        StorageAuthorityRegistryOptions {
+            capacity: 1,
+            idle_ttl: Duration::from_secs(60),
+        },
+        executor,
+        policy(),
+    )
+    .unwrap();
+    let first = identity("https://catalog/a/credentials");
+    let second = identity("https://catalog/b/credentials");
+    let scope = novarocks_connector_api::connector::ConnectorRequestScope::new();
+    let authority = registry.authority_for_grant(Some(&scope), &first, now, empty_source);
+    let original = Arc::downgrade(&authority);
+    drop(authority);
+    let later = now + Duration::from_secs(1);
+    let _ = registry.authority(&second, later, empty_source);
+    assert!(!registry.is_resident(&first));
+    let same = registry.authority_for_grant(Some(&scope), &first, later, || {
+        panic!("duplicate first acquisition")
+    });
+    assert!(Arc::ptr_eq(&original.upgrade().unwrap(), &same));
+    drop(same);
+    drop(scope);
+    assert!(original.upgrade().is_none());
 }
 
 #[test]
@@ -2008,7 +2102,7 @@ fn original_acquisition_owner_path_and_full_scope_are_all_registry_key_facts() {
         routing: routing("https://catalog/credentials", &[("x-tenant", "b")]),
         table: credential_table(),
     };
-    let key = |owner, path, prefixes| {
+    let key = |owner, path, prefixes: Vec<StorageCredentialScope>| {
         StorageAuthorityId::new(
             catalog("lake"),
             a.clone(),
@@ -2022,7 +2116,7 @@ fn original_acquisition_owner_path_and_full_scope_are_all_registry_key_facts() {
     let now = Instant::now();
     let original = registry.authority(&original_key, now, empty_source);
     let same = registry.authority(
-        &key(owner, original_path.clone(), vec![b.clone(), a.clone()]),
+        &key(owner, original_path.clone(), vec![a.clone(), b.clone()]),
         now,
         || panic!("the same owner/path/scope reuses its original resident source"),
     );
@@ -2033,7 +2127,8 @@ fn original_acquisition_owner_path_and_full_scope_are_all_registry_key_facts() {
             original_path.clone(),
             vec![a.clone(), b.clone()],
         ),
-        key(owner, other_path, vec![a.clone(), b]),
+        key(owner, original_path.clone(), vec![b.clone(), a.clone()]),
+        key(owner, other_path, vec![a.clone(), b.clone()]),
         key(owner, original_path, vec![a.clone()]),
     ] {
         let independent = registry.authority(&distinct, now, empty_source);
@@ -2044,7 +2139,8 @@ fn original_acquisition_owner_path_and_full_scope_are_all_registry_key_facts() {
             super::debug_close::control_key(&distinct)
         );
     }
-    assert_eq!(registry.metrics().resident, 4);
+    // Original plus a different owner, scope order, path and scope count.
+    assert_eq!(registry.metrics().resident, 5);
 }
 
 #[test]

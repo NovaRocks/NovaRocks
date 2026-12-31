@@ -726,6 +726,11 @@ impl OperatorLifecycle for TableWriterOperator {
         if let Some(partial) = self.partial_aggregate.as_mut() {
             partial.activate(state)?;
         }
+        self.writer.measure_as(
+            state
+                .query_memory()
+                .and_then(|memory| memory.operator_memory_context()?.measurement().cloned()),
+        );
         let scope = self.memory.0.as_ref();
         let result = state
             .sink_io_executor()

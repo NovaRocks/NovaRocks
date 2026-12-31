@@ -20,7 +20,7 @@
 use crate::column_id::ColumnId;
 use crate::compiler::SqlCompileError;
 use crate::optimizer::operator::{
-    JoinDistribution, PhysicalHashJoinEqCondition, PhysicalHashJoinOp,
+    HashJoinBuildSide, JoinDistribution, PhysicalHashJoinEqCondition, PhysicalHashJoinOp,
 };
 use crate::optimizer::property::{DistributionSpec, HashSource, OrderingSpec, PhysicalPropertySet};
 use crate::optimizer::scalar::ScalarArena;
@@ -256,11 +256,6 @@ fn aligned_shuffle_keys(
     (aligned_left, aligned_right)
 }
 
-pub(in crate::optimizer) fn hash_join_only_shuffle(join_type: crate::common::JoinKind) -> bool {
-    use crate::common::JoinKind::*;
-    matches!(join_type, RightOuter | RightSemi | RightAnti | FullOuter)
-}
-
 impl DeriveRequired for PhysicalHashJoinOp {
     fn derive_required(
         &self,
@@ -279,7 +274,7 @@ impl DeriveRequired for PhysicalHashJoinOp {
             JoinDistribution::Broadcast => {
                 // The parent may name a build column outside the probe's scope.
                 // Keep its natural partition and enforce any unmet request above.
-                vec![PhysicalPropertySet::any(), PhysicalPropertySet::gather()]
+                self.by_side(PhysicalPropertySet::any(), PhysicalPropertySet::gather())
             }
             JoinDistribution::Colocate => {
                 vec![PhysicalPropertySet::any(), PhysicalPropertySet::any()]
@@ -292,6 +287,25 @@ impl DeriveRequired for PhysicalHashJoinOp {
 }
 
 impl PhysicalHashJoinOp {
+    /// Whether every worker may hold a full copy of the input this join builds.
+    pub(in crate::optimizer) fn can_broadcast_build(&self) -> bool {
+        self.join_type
+            .physical()
+            .build_side_can_be_broadcast(self.build_side.physical())
+    }
+
+    /// One value per input, in input order.
+    fn by_side(
+        &self,
+        probe: PhysicalPropertySet,
+        build: PhysicalPropertySet,
+    ) -> Vec<PhysicalPropertySet> {
+        match self.build_side {
+            HashJoinBuildSide::Right => vec![probe, build],
+            HashJoinBuildSide::Left => vec![build, probe],
+        }
+    }
+
     fn visible_distribution(&self, distribution: DistributionSpec) -> DistributionSpec {
         if let DistributionSpec::HashPartitioned { cols, .. } = &distribution
             && self
@@ -308,7 +322,6 @@ impl PhysicalHashJoinOp {
 
     fn inherited_output(&self, children: &[&PhysicalPropertySet]) -> PhysicalPropertySet {
         use crate::common::JoinKind::*;
-        use crate::optimizer::operator::HashJoinBuildSide;
 
         // Equality can justify reusing a partition, but never changes the
         // number, order or source of the hash inputs.
@@ -405,10 +418,10 @@ impl PhysicalHashJoinOp {
         provided
     }
 
-    fn broadcast_required_alternative() -> ChildRequirementAlternative {
+    fn broadcast_required_alternative(&self) -> ChildRequirementAlternative {
         ChildRequirementAlternative {
             kind: PropertyAlternativeKind::BroadcastJoin,
-            child_props: vec![PhysicalPropertySet::any(), PhysicalPropertySet::broadcast()],
+            child_props: self.by_side(PhysicalPropertySet::any(), PhysicalPropertySet::broadcast()),
         }
     }
 
@@ -469,10 +482,10 @@ impl PhysicalHashJoinOp {
             return match self.distribution {
                 JoinDistribution::Unknown => vec![
                     Self::singleton_required_alternative(),
-                    Self::broadcast_required_alternative(),
+                    self.broadcast_required_alternative(),
                 ],
                 JoinDistribution::Singleton => vec![Self::singleton_required_alternative()],
-                JoinDistribution::Broadcast => vec![Self::broadcast_required_alternative()],
+                JoinDistribution::Broadcast => vec![self.broadcast_required_alternative()],
                 JoinDistribution::Shuffle | JoinDistribution::Colocate => Vec::new(),
             };
         }
@@ -488,8 +501,8 @@ impl PhysicalHashJoinOp {
         match self.distribution {
             JoinDistribution::Unknown => {
                 let mut alternatives = Vec::new();
-                if !hash_join_only_shuffle(self.join_type) {
-                    alternatives.push(Self::broadcast_required_alternative());
+                if self.can_broadcast_build() {
+                    alternatives.push(self.broadcast_required_alternative());
                 }
                 // Every comparison needs a partitionable position on both inputs.
                 if self.join_type != crate::common::JoinKind::Cross
@@ -500,10 +513,10 @@ impl PhysicalHashJoinOp {
                 alternatives
             }
             JoinDistribution::Broadcast => {
-                if hash_join_only_shuffle(self.join_type) {
-                    vec![partitioned_or_singleton()]
+                if self.can_broadcast_build() {
+                    vec![self.broadcast_required_alternative()]
                 } else {
-                    vec![Self::broadcast_required_alternative()]
+                    vec![partitioned_or_singleton()]
                 }
             }
             JoinDistribution::Shuffle => vec![partitioned_or_singleton()],
@@ -525,7 +538,7 @@ impl DeriveOutput for PhysicalHashJoinOp {
             JoinDistribution::Unknown => {
                 panic!("unknown join distribution should be resolved before property derivation")
             }
-            JoinDistribution::Broadcast if hash_join_only_shuffle(self.join_type) => {
+            JoinDistribution::Broadcast if !self.can_broadcast_build() => {
                 PhysicalPropertySet::any()
             }
             JoinDistribution::Shuffle

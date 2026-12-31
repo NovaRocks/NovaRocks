@@ -78,61 +78,51 @@ fn placement_observes_refusal_on_a_plan_without_scalar_evaluation() {
 
 #[test]
 fn rf_sides_match_join_semantics() {
-    assert_eq!(
-        rf_sides_for_join(JoinKind::Inner, PhysicalHashJoinBuildSide::Right),
-        Some(JoinRfSides {
-            probe_child: 0,
-            build_child: 1
-        })
-    );
-    assert_eq!(
-        rf_sides_for_join(JoinKind::RightOuter, PhysicalHashJoinBuildSide::Right),
-        Some(JoinRfSides {
-            probe_child: 0,
-            build_child: 1
-        })
-    );
-    assert_eq!(
-        rf_sides_for_join(JoinKind::RightSemi, PhysicalHashJoinBuildSide::Left),
-        Some(JoinRfSides {
-            probe_child: 1,
-            build_child: 0
-        })
-    );
-    assert_eq!(
-        rf_sides_for_join(JoinKind::LeftSemi, PhysicalHashJoinBuildSide::Right),
-        Some(JoinRfSides {
-            probe_child: 0,
-            build_child: 1
-        })
-    );
-    assert_eq!(
-        rf_sides_for_join(JoinKind::LeftOuter, PhysicalHashJoinBuildSide::Right),
-        None
-    );
-    assert_eq!(
-        rf_sides_for_join(JoinKind::FullOuter, PhysicalHashJoinBuildSide::Right),
-        None
-    );
-    assert_eq!(
-        rf_sides_for_join(JoinKind::LeftAnti, PhysicalHashJoinBuildSide::Right),
-        None
-    );
-    assert_eq!(
-        rf_sides_for_join(JoinKind::RightAnti, PhysicalHashJoinBuildSide::Right),
-        None
-    );
-    assert_eq!(
-        rf_sides_for_join(
-            JoinKind::NullAwareLeftAnti,
-            PhysicalHashJoinBuildSide::Right
+    use PhysicalHashJoinBuildSide::{Left, Right};
+    // Whether the build keys may filter the probe, for a left and right build.
+    for (kind, from_left, from_right) in [
+        (JoinKind::Inner, true, true),
+        (JoinKind::LeftSemi, true, true),
+        (JoinKind::RightSemi, true, true),
+        (JoinKind::LeftOuter, true, false),
+        (JoinKind::RightOuter, false, true),
+        (JoinKind::LeftAnti, true, false),
+        (JoinKind::RightAnti, false, true),
+        (JoinKind::FullOuter, false, false),
+        (JoinKind::NullAwareLeftAnti, false, false),
+        (
+            JoinKind::LeftMark {
+                nullable: true,
+                mark: ColumnId::new_for_test(9),
+            },
+            false,
+            false,
         ),
-        None
-    );
-    assert_eq!(
-        rf_sides_for_join(JoinKind::Cross, PhysicalHashJoinBuildSide::Right),
-        None
-    );
+        (
+            JoinKind::LeftMark {
+                nullable: false,
+                mark: ColumnId::new_for_test(9),
+            },
+            false,
+            false,
+        ),
+        (JoinKind::Cross, false, false),
+    ] {
+        let sides = |build_child| JoinRfSides {
+            probe_child: 1 - build_child,
+            build_child,
+        };
+        assert_eq!(
+            rf_sides_for_join(kind, Left),
+            from_left.then_some(sides(0)),
+            "{kind:?}"
+        );
+        assert_eq!(
+            rf_sides_for_join(kind, Right),
+            from_right.then_some(sides(1)),
+            "{kind:?}"
+        );
+    }
 }
 
 #[test]
@@ -616,18 +606,35 @@ fn inner_broadcast_join_emits_one_build_intent() {
 
 #[test]
 fn null_safe_direct_intent_respects_all_existing_join_sides() {
-    for (join_type, expected_build, expected_probe) in [
-        (JoinKind::Inner, 2, 1),
-        (JoinKind::RightOuter, 2, 1),
-        (JoinKind::LeftSemi, 2, 1),
-        (JoinKind::RightSemi, 1, 2),
+    use PhysicalHashJoinBuildSide::{Left, Right};
+    // A preserved build stays partitioned. Either way the filter reads the
+    // build key and reaches only the opposite input.
+    for (join_type, build_side, broadcast) in [
+        (JoinKind::Inner, Right, true),
+        (JoinKind::LeftSemi, Right, true),
+        (JoinKind::RightSemi, Left, true),
+        (JoinKind::LeftSemi, Left, false),
+        (JoinKind::RightSemi, Right, false),
+        (JoinKind::LeftAnti, Left, false),
+        (JoinKind::RightAnti, Right, false),
+        (JoinKind::LeftOuter, Left, false),
+        (JoinKind::RightOuter, Right, false),
     ] {
+        let (expected_build, expected_probe) = match build_side {
+            Left => (1, 2),
+            Right => (2, 1),
+        };
+        let (distribution, mode) = if broadcast {
+            (JoinDistribution::Broadcast, JoinExecutionMode::Broadcast)
+        } else {
+            (JoinDistribution::Shuffle, JoinExecutionMode::Partitioned)
+        };
         let left = leaf(vec![out_col(1, "left_key")]);
         let right = leaf(vec![out_col(2, "right_key")]);
         let mut join = hash_join_node(
             join_type,
-            JoinDistribution::Broadcast,
-            Some(JoinExecutionMode::Broadcast),
+            distribution,
+            Some(mode),
             vec![eq_cond(
                 col_ref(1, "left_key"),
                 col_ref(2, "right_key"),
@@ -637,11 +644,20 @@ fn null_safe_direct_intent_respects_all_existing_join_sides() {
             stats_with_columns(10.0, &[(1, 8.0), (2, 8.0)]),
         );
         match join_type {
-            JoinKind::LeftSemi => set_hash_join_output(&mut join, vec![out_col(1, "left_key")]),
-            JoinKind::RightSemi => set_hash_join_output(&mut join, vec![out_col(2, "right_key")]),
+            JoinKind::LeftSemi | JoinKind::LeftAnti => {
+                set_hash_join_output(&mut join, vec![out_col(1, "left_key")])
+            }
+            JoinKind::RightSemi | JoinKind::RightAnti => {
+                set_hash_join_output(&mut join, vec![out_col(2, "right_key")])
+            }
             _ => {}
         }
-        let cfg = permissive_config(1024);
+        let PhysicalPlanKind::HashJoin(hash) = &mut join.kind else {
+            unreachable!()
+        };
+        hash.build_side = build_side;
+        let mut cfg = permissive_config(1024);
+        cfg.probe_min_selectivity = 0.0;
         let mut next_filter_id = 0;
 
         place_node(&mut join, &cfg, &mut next_filter_id);
@@ -650,6 +666,15 @@ fn null_safe_direct_intent_respects_all_existing_join_sides() {
         assert_eq!(intent.null_semantics, NullSemantics::NullSafeEqual);
         assert_column_ref(&intent.build_expr, expected_build);
         assert_column_ref(&intent.probe_expr, expected_probe);
+        let [left, right] = join.children.as_slice() else {
+            unreachable!()
+        };
+        let (build, probe) = match build_side {
+            Left => (left, right),
+            Right => (right, left),
+        };
+        assert!(build.probe_runtime_filters.is_empty(), "{join_type:?}");
+        assert_probe_filter(probe, 0, expected_probe);
     }
 }
 
@@ -887,6 +912,45 @@ fn misaligned_probe_stops_at_redistribute() {
             .probe_runtime_filters
             .is_empty()
     );
+}
+
+#[test]
+fn a_preserved_partitioned_build_filters_the_other_input_across_its_exchange() {
+    // Aligned partitions let one build partition judge a row early. Any other
+    // partitioning would need every partition, so the filter stays above it.
+    for kind in [JoinKind::LeftSemi, JoinKind::LeftAnti, JoinKind::LeftOuter] {
+        for (partition_key, crosses) in [(2, true), (99, false)] {
+            let build = leaf(vec![out_col(1, "kept_key")]);
+            let probe = leaf(vec![out_col(2, "probe_key"), out_col(99, "other_key")]);
+            let mut join = hash_join_node(
+                kind,
+                JoinDistribution::Shuffle,
+                Some(JoinExecutionMode::Partitioned),
+                vec![eq_cond(
+                    col_ref(1, "kept_key"),
+                    col_ref(2, "probe_key"),
+                    false,
+                )],
+                vec![build, hash_redistribute_node(vec![partition_key], probe)],
+                stats_with_columns(10.0, &[(1, 8.0), (2, 8.0), (99, 8.0)]),
+            );
+            let PhysicalPlanKind::HashJoin(hash) = &mut join.kind else {
+                unreachable!()
+            };
+            hash.build_side = PhysicalHashJoinBuildSide::Left;
+            let mut next = 0;
+            place_node(&mut join, &permissive_config(1024), &mut next);
+
+            assert_eq!(expect_hash_join(&join).build_runtime_filters.len(), 1);
+            assert!(join.children[0].probe_runtime_filters.is_empty());
+            let scan = &join.children[1].children[0];
+            if crosses {
+                assert_probe_filter(scan, 0, 2);
+            } else {
+                assert!(scan.probe_runtime_filters.is_empty(), "{kind:?}");
+            }
+        }
+    }
 }
 
 #[test]

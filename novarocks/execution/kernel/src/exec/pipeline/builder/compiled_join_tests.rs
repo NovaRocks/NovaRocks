@@ -3112,7 +3112,7 @@ fn b3_residual_gathers_only_original_referenced_columns_from_published_pages() {
 
 #[path = "compiled_phased_join_tests.rs"]
 pub(super) mod phased;
-pub(crate) use phased::with_open_nested_mark_probe;
+pub(crate) use phased::{OpenHashProbes, ProbeResidual, with_open_nested_mark_probe};
 
 #[derive(Clone, Copy)]
 enum NaaEligibilityFixture {
@@ -3306,6 +3306,11 @@ fn run_authored_naa(plan: &PhysicalPlan, dop: usize) -> Rows {
 }
 #[test]
 fn b3_production_right_full_and_both_orientations_match_physical_occurrence_oracles() {
+    // One hot key among rows that repeat, and one row without a partner.
+    let hot = (0..40)
+        .map(|row| (Some(2), Some(row % 30)))
+        .chain([(Some(9), Some(1))])
+        .collect::<Vec<Row>>();
     for side in [JoinSide::Right, JoinSide::Left] {
         for kind in [
             JoinKind::Inner,
@@ -3317,11 +3322,13 @@ fn b3_production_right_full_and_both_orientations_match_physical_occurrence_orac
             JoinKind::LeftAnti,
             JoinKind::RightAnti,
         ] {
-            for residual in [false, true] {
+            for (residual, null_safe) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
                 let spec = Spec {
                     family: Family::Hash {
                         build_side: side,
-                        null_safe: false,
+                        null_safe,
                     },
                     kind,
                     exists: false,
@@ -3333,6 +3340,9 @@ fn b3_production_right_full_and_both_orientations_match_physical_occurrence_orac
                     (&[][..], &RIGHT_ROWS[..]),
                     (&LEFT_ROWS[..], &[][..]),
                     (&LEFT_ROWS[..], &[(None, Some(1)), (None, None)][..]),
+                    (&hot[..], &hot[..]),
+                    (&hot[..], &RIGHT_ROWS[..]),
+                    (&LEFT_ROWS[..], &hot[..]),
                 ] {
                     let mut packages = packages(&single_plan_with_dop(spec, left, right, 4));
                     let program = compile(packages.remove(&SINGLE).unwrap(), 4, true);

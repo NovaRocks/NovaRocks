@@ -306,7 +306,7 @@ SELECT count(*) FROM (VALUES nan()) t(x) WHERE x IN (VALUES nan());
 
 <!-- doc:session 系统 -->
 
-`varchar`，逗号分隔的规则名，空字符串不禁用。公开基准为 `空字符串`，来源为内置。逐条排除规则以定位计划变化。名称能写入不证明规则实际存在或命中。先留原计划并在实验后立即重置。
+`varchar`，逗号分隔的规则名，空字符串不禁用。公开基准为 `空字符串`，来源为内置。逐条排除规则以定位计划变化。名称能写入不证明规则实际存在或命中。先留原计划并在实验后立即重置。`ChooseHashJoinBuildSide` 控制半连接、反连接和左右外连接能否改用保留侧建哈希表，禁用后只用默认的一侧。
 
 `SET SESSION novarocks_disable_optimizer_rules = 'FoldConstant'` · `RESET SESSION novarocks_disable_optimizer_rules`
 

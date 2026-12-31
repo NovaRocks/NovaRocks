@@ -34,6 +34,26 @@ pub enum JoinKind {
     },
 }
 
+impl JoinKind {
+    /// The kind a physical plan records, and the one its legality rules read.
+    pub(crate) const fn physical(self) -> novarocks_physical_plan::JoinKind {
+        use novarocks_physical_plan::JoinKind as Physical;
+        match self {
+            Self::LeftMark { .. } => Physical::LeftMark,
+            Self::Cross => Physical::Cross,
+            Self::Inner => Physical::Inner,
+            Self::LeftOuter => Physical::LeftOuter,
+            Self::RightOuter => Physical::RightOuter,
+            Self::FullOuter => Physical::FullOuter,
+            Self::LeftSemi => Physical::LeftSemi,
+            Self::RightSemi => Physical::RightSemi,
+            Self::LeftAnti => Physical::LeftAnti,
+            Self::RightAnti => Physical::RightAnti,
+            Self::NullAwareLeftAnti => Physical::NullAwareLeftAnti,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct LambdaParam {
     pub name: String,

@@ -1412,14 +1412,14 @@
 | `task-retry-attempts-per-task` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `task.client.timeout` | `config.properties` | worker | supported |  | novarocks-server-process | Time without a live subscription or valid access before local abandonment |
 | `task.concurrency` | `config.properties` | coordinator, worker | supported |  | novarocks-server-process | Local computation width request for this role |
-| `task.cpu-timer-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `task.cpu-timer-enabled` | `config.properties` | worker | supported |  | novarocks-server-process | Measure the CPU time of Tasks on this worker |
 | `task.driver-timeout-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `task.http-notification-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `task.http-response-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `task.http-timeout-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `task.info-refresh-max-wait` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
-| `task.info-update-interval` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `task.info.max-age` | `config.properties` | worker | supported |  | novarocks-server-process | Time to retain terminal Task and node execution information |
+| `task.info-update-interval` | `config.properties` | coordinator | supported |  | novarocks-server-process | Interval between diagnostic updates of a running Task |
+| `task.info.max-age` | `config.properties` | worker | supported |  | novarocks-server-process | Time to keep the details of a finished Task for the web interface |
 | `task.initial-splits-per-node` | `config.properties` | coordinator, worker | accepted-no-effect | performance | novarocks-server-process | Initial split target is not applied |
 | `task.interrupt-stuck-split-tasks-detection-interval` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `task.interrupt-stuck-split-tasks-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
@@ -1442,7 +1442,7 @@
 | `task.min-writer-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `task.operator-pre-allocated-memory` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `task.partitioned-writer-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
-| `task.per-operator-cpu-timer-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
+| `task.per-operator-cpu-timer-enabled` | `config.properties` | worker | supported |  | novarocks-server-process | Split measured CPU time by operator call |
 | `task.scale-writers.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
 | `task.scale-writers.max-writer-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `task.scale-writers.max-writer-memory-percentage` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |

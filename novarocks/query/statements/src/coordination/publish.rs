@@ -115,7 +115,7 @@ pub struct Publications {
     activation: AttemptActivationIdentity,
     observation: Arc<OriginalAttemptObservation>,
     protocol: AttemptProtocolFactsPublisher,
-    unobserved: Option<(StatementExecutionWriter, bool)>,
+    unobserved: Option<(StatementExecutionWriter, Option<u32>)>,
     #[cfg(novarocks_dev_controls)]
     root_observer: Option<crate::preparation_diagnostics::StatementObservationHandle>,
     #[cfg(novarocks_dev_controls)]
@@ -293,7 +293,7 @@ impl Publications {
     pub fn protocol_mut(&mut self) -> &mut AttemptProtocolFactsPublisher {
         &mut self.protocol
     }
-    pub fn unobserved_mut(&mut self) -> &mut Option<(StatementExecutionWriter, bool)> {
+    pub fn unobserved_mut(&mut self) -> &mut Option<(StatementExecutionWriter, Option<u32>)> {
         &mut self.unobserved
     }
     pub fn apply_for_test(

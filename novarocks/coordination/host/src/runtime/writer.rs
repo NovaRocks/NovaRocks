@@ -257,7 +257,7 @@ impl<A: Bindings> Writer<A> {
 
     /// Hand one settled fact to the collector. It may have exited already.
     /// Whatever it did not read is reported before the attempt is released.
-    fn collect(&self, input: CollectorInput) {
+    pub fn collect(&self, input: CollectorInput) {
         if let Some(collector) = &self.collector {
             let _ = collector.send(input);
         }

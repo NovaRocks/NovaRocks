@@ -185,14 +185,16 @@ impl NodeTaskJobs for NodeJobs {
             read,
         } = request;
         let task = descriptor.identity();
-        let measurements = Arc::new(control::Measurements::default());
+        let measurements = Arc::new(control::Measurements::new(self.preparer.cpu_timers()));
+        let info_update_interval = statistics.info_update_interval();
         let (statistics, final_statistics) = statistics.bind(measurements.clone());
+        statistics.bind_info_source(measurements.clone());
         let control = Control::new(
             task,
             signals,
             reports.proposals(),
             self.sources.clone(),
-            measurements,
+            measurements.clone(),
         );
         let owner: Arc<dyn TaskExecutionPort> = control.clone();
         let exit_wake = Arc::new(ExitWake::default());
@@ -222,6 +224,8 @@ impl NodeTaskJobs for NodeJobs {
             executor,
             blocking: JobScope::new(move |jobs| handoff(jobs)),
             statistics: statistics.clone(),
+            measurements,
+            info_update_interval,
             exit_wake,
             waker,
         };
@@ -301,6 +305,8 @@ struct Job {
     reports: TaskReports,
     control: Arc<Control>,
     statistics: TaskStatisticsProducer,
+    measurements: Arc<control::Measurements>,
+    info_update_interval: std::time::Duration,
     executor: JobExecutor,
     blocking: JobScope<(), ()>,
     exit_wake: Arc<ExitWake>,
@@ -370,6 +376,12 @@ impl Job {
         );
         self.control.signal();
     }
+    /// Before the outcome seals the statistics, so that the terminal status
+    /// carries it.
+    fn submit_final_diagnostics(&self) {
+        let sample = self.measurements.final_diagnostics();
+        let _ = self.statistics.submit_diagnostics(sample);
+    }
     fn sent(&self, sent: bool) {
         if !sent {
             self.control.signal();
@@ -411,6 +423,7 @@ impl Job {
                     self.drive(Stage::Disposing, move |cx| rollback.poll_rollback(cx))
                         .await;
                 }
+                self.submit_final_diagnostics();
                 return;
             }
             Ok(Preparation::Withdrawn(work)) => {
@@ -487,6 +500,9 @@ impl Job {
         let sampler = self.statistics.memory_sampler();
         let mut sample = tokio::time::interval(METRIC_PUBLISH_MIN_INTERVAL);
         sample.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Diagnostics have a period of their own, chosen by the coordinator.
+        let mut info = tokio::time::interval(self.info_update_interval);
+        info.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let result = loop {
             self.control.enter(Stage::Running);
             tokio::select! {
@@ -503,7 +519,10 @@ impl Job {
                         break Err(cause)
                     }
                 },
-                _=sample.tick(),if sampler.is_some()=>sampler.as_ref().expect("sampled Task").sample()
+                _=sample.tick(),if sampler.is_some()=>sampler.as_ref().expect("sampled Task").sample(),
+                _=info.tick()=>{
+                    let _=self.statistics.submit_diagnostics(self.measurements.diagnostics());
+                }
             }
         };
         self.control.signals.begin_cleanup();
@@ -517,6 +536,7 @@ impl Job {
         if !notified && stop.is_stopped() {
             self.notify_stop(prepared.clone()).await;
         }
+        self.submit_final_diagnostics();
         let kernel = prepared.clone();
         let outcome = self
             .step(Stage::Retiring, move || kernel.retire_execution(result))

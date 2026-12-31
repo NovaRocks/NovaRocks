@@ -371,15 +371,18 @@ impl BridgeCtx<'_> {
                 )))
             }
             Operator::PhysicalHashJoin(op) => {
-                let expected_build_side =
-                    crate::optimizer::operator::exact_hash_join_build_side(op.join_type)
-                        .ok_or_else(|| {
-                            "PhysicalHashJoin cannot carry a cross join kind".to_string()
-                        })?;
-                if op.build_side != expected_build_side {
+                use crate::optimizer::operator::{
+                    default_hash_join_build_side, preserved_hash_join_build_side,
+                };
+                if ![
+                    default_hash_join_build_side(op.join_type),
+                    preserved_hash_join_build_side(op.join_type),
+                ]
+                .contains(&Some(op.build_side))
+                {
                     return Err(format!(
-                        "PhysicalHashJoin build side {:?} differs from planner decision {:?}",
-                        op.build_side, expected_build_side
+                        "PhysicalHashJoin of kind {:?} cannot build its {:?} input",
+                        op.join_type, op.build_side
                     )
                     .into());
                 }
@@ -390,7 +393,7 @@ impl BridgeCtx<'_> {
                         _ => None,
                     },
                     join_type: op.join_type,
-                    build_side: map_hash_join_build_side(op.build_side),
+                    build_side: op.build_side.planned(),
                     distribution: map_join_distribution(op.distribution.clone()),
                     execution_mode,
                     build_runtime_filters: vec![],
@@ -974,19 +977,6 @@ fn map_join_distribution(
         O::Broadcast => JoinDistribution::Broadcast,
         O::Colocate => JoinDistribution::Colocate,
         O::Singleton => JoinDistribution::Singleton,
-    }
-}
-
-fn map_hash_join_build_side(
-    build_side: crate::optimizer::operator::HashJoinBuildSide,
-) -> crate::planner::physical::PhysicalHashJoinBuildSide {
-    match build_side {
-        crate::optimizer::operator::HashJoinBuildSide::Left => {
-            crate::planner::physical::PhysicalHashJoinBuildSide::Left
-        }
-        crate::optimizer::operator::HashJoinBuildSide::Right => {
-            crate::planner::physical::PhysicalHashJoinBuildSide::Right
-        }
     }
 }
 
@@ -2278,6 +2268,41 @@ mod tests {
     }
 
     #[test]
+    fn physical_hash_join_accepts_only_the_builds_its_kind_offers() {
+        use crate::optimizer::operator::HashJoinBuildSide::{Left, Right};
+        let convert = |join_type, build_side| {
+            let output = output_column(1, "left_k");
+            let mut left = raw_values_node();
+            left.output_columns = vec![output.clone()];
+            let mut right = raw_values_node();
+            right.output_columns = vec![output_column(2, "right_k")];
+            let mut node = base_node(Operator::PhysicalHashJoin(PhysicalHashJoinOp {
+                join_type,
+                build_side,
+                distribution: JoinDistribution::Shuffle,
+                condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
+                    keys: vec![],
+                    residual: None,
+                },
+            }));
+            node.output_columns = vec![output];
+            node.children = vec![left, right];
+            let node = attach_arena(node, Arc::new(ScalarArena::new()));
+            materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
+        };
+        for side in [Left, Right] {
+            let plan = convert(JoinKind::LeftSemi, side).expect("either build is offered");
+            let PhysicalPlanKind::HashJoin(join) = plan.kind else {
+                panic!("expected HashJoin");
+            };
+            assert_eq!(join.build_side, side.planned());
+        }
+        let error = convert(JoinKind::NullAwareLeftAnti, Left)
+            .expect_err("the null-aware kind builds only its right input");
+        assert!(error.to_string().contains("cannot build its Left input"));
+    }
+
+    #[test]
     fn physical_hash_join_rejects_stale_output_occurrence_map() {
         let left_a = output_column(1, "left_a");
         let left_b = output_column(2, "left_b");
@@ -2320,7 +2345,7 @@ mod tests {
             right.output_columns = vec![right_column.clone()];
             let mut node = base_node(Operator::PhysicalHashJoin(PhysicalHashJoinOp {
                 join_type,
-                build_side: crate::optimizer::operator::exact_hash_join_build_side(join_type)
+                build_side: crate::optimizer::operator::default_hash_join_build_side(join_type)
                     .expect("bridge fixture uses a legal hash join kind"),
                 distribution: JoinDistribution::Broadcast,
                 condition: novarocks_physical_plan::HashJoinCondition::Ordinary {

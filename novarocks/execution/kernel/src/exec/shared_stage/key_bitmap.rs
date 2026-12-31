@@ -144,6 +144,11 @@ impl KeyBitmap {
         word.fetch_or(mask, Ordering::Relaxed);
         Ok(())
     }
+    /// Mark one row and report whether this call was the one that set its bit.
+    pub(crate) fn mark_first(&self, row: usize) -> ExecutionResult<bool> {
+        let (word, mask) = self.word_and_mask(row)?;
+        Ok(word.fetch_or(mask, Ordering::Relaxed) & mask == 0)
+    }
     pub(crate) fn is_marked(&self, row: usize) -> ExecutionResult<bool> {
         let (word, mask) = self.word_and_mask(row)?;
         Ok(word.load(Ordering::Relaxed) & mask != 0)

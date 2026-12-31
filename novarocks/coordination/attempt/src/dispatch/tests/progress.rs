@@ -200,6 +200,7 @@ fn original_sixty_six_create_burst_preserves_lifecycle_in_the_same_rotation() {
             op,
             task.node_execution(),
             novarocks_execution_types::AbortCause::QueryFailed,
+            novarocks_execution_types::testkit::protocol_retention(),
         ));
     assert_eq!(member.worker_process_id(), control.worker_process_id());
     let batch = d

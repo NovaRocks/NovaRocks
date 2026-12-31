@@ -44,6 +44,9 @@ use axum::routing::any;
 use novarocks_secret::SecretValue;
 use serde_json::{Value, json};
 
+mod storage;
+pub use storage::{FileEvent, StorageIssue, StorageRoute, StorageScope, TableStorage};
+
 const ACCESS_DELEGATION_HEADER: &str = "x-iceberg-access-delegation";
 const VENDED_CREDENTIALS: &str = "vended-credentials";
 const REFRESH_PATH: &str = "/_fixture/vended-credentials/refresh";
@@ -349,6 +352,8 @@ pub enum CredentialDelivery {
     Endpoint,
     Load,
     Reload,
+    /// The policy installs its own table-specific credentials.
+    Policy,
 }
 
 pub struct CatalogForward {
@@ -1309,7 +1314,17 @@ async fn dispatch(State(state): State<Arc<AppState>>, request: Request) -> Respo
         None => None,
     };
     if parts.uri.path() == REFRESH_PATH {
-        let response = refresh_response(&state, &parts.method, &parts.uri, &parts.headers).await;
+        let policy_provided = policy
+            .as_ref()
+            .is_some_and(|p| p.credentials == CredentialDelivery::Policy);
+        let response = refresh_response(
+            &state,
+            &parts.method,
+            &parts.uri,
+            &parts.headers,
+            policy_provided,
+        )
+        .await;
         return apply_policy(response, policy).await;
     }
     if policy.is_some() {
@@ -1577,6 +1592,9 @@ async fn inject_credentials(
     response: Response,
     credentials: CredentialDelivery,
 ) -> Response {
+    if credentials == CredentialDelivery::Policy {
+        return response;
+    }
     let (parts, body) = response.into_parts();
     let bytes = match axum::body::to_bytes(body, MAX_BODY_BYTES).await {
         Ok(bytes) => bytes,
@@ -1596,6 +1614,7 @@ async fn inject_credentials(
             (&state.initial, state.initial_ttl)
         }
         CredentialDelivery::Reload => (&state.rotated, state.refresh_ttl),
+        CredentialDelivery::Policy => unreachable!(),
     };
     let refresh_endpoint = state
         .refresh_endpoint_override
@@ -1629,6 +1648,7 @@ async fn refresh_response(
     method: &Method,
     uri: &Uri,
     headers: &HeaderMap,
+    policy_provided: bool,
 ) -> Response {
     let request_sequence = record_refresh_started(&state.audit);
     let valid_request = method == Method::GET && uri.query().is_none();
@@ -1670,6 +1690,10 @@ async fn refresh_response(
     if behavior == VendedRefreshBehavior::FailUnavailable {
         record_refresh_failure(&state.audit);
         return temporary_failure("configured vended credential refresh failure");
+    }
+    if policy_provided {
+        // The table policy mints a fresh session after the targeted hold.
+        return json_response(json!({}));
     }
     let key_id = state.rotated.access_key_id.clone();
     let credential = storage_credential(state, &state.rotated, state.refresh_ttl, None);

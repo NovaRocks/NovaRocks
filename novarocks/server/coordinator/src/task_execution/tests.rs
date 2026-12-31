@@ -1124,6 +1124,7 @@ fn original_manifest_and_passive_activation_form_one_attempt_projection() {
         ) -> Result<NodeExecutionCreationHeaderFacts, novarocks_coordination::creation::GraphError>
         {
             Ok(NodeExecutionCreationHeaderFacts {
+                timing: novarocks_execution_types::testkit::node_execution_timing(),
                 identity: novarocks_connector_types::testkit::statement_operation_identity(),
                 query_deadline: None,
                 catalog_binding: Arc::new(novarocks_rpc_codec::domain::WireContent::new(

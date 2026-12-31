@@ -205,10 +205,13 @@
 | [`sql.forced-session-time-zone`](query-keys.md#sqlforced-session-time-zone) | coordinator | supported |
 | [`task.client.timeout`](query-keys.md#taskclienttimeout) | worker | supported |
 | [`task.concurrency`](runtime-keys.md#taskconcurrency) | coordinator, worker | supported |
+| [`task.cpu-timer-enabled`](query-keys.md#taskcpu-timer-enabled) | worker | supported |
+| [`task.info-update-interval`](query-keys.md#taskinfo-update-interval) | coordinator | supported |
 | [`task.info.max-age`](query-keys.md#taskinfomax-age) | worker | supported |
 | [`task.max-drivers-per-task`](runtime-keys.md#taskmax-drivers-per-task) | coordinator, worker | supported |
 | [`task.max-local-exchange-buffer-size`](query-keys.md#taskmax-local-exchange-buffer-size) | worker | supported |
 | [`task.max-worker-threads`](runtime-keys.md#taskmax-worker-threads) | coordinator, worker | supported |
+| [`task.per-operator-cpu-timer-enabled`](query-keys.md#taskper-operator-cpu-timer-enabled) | worker | supported |
 | [`task.termination-timeout`](query-keys.md#tasktermination-timeout) | coordinator, worker | supported |
 | [`web-ui.authentication.type`](http-keys.md#web-uiauthenticationtype) | coordinator | supported |
 | [`web-ui.enabled`](http-keys.md#web-uienabled) | coordinator | supported |

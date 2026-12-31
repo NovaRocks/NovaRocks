@@ -72,6 +72,8 @@ mod raw_creation_controls;
 const REQUIRED_BACKENDS: usize = 3;
 const BASELINE_QUERY: &str = "SELECT v FROM (SELECT 1 AS v UNION ALL SELECT 2) t ORDER BY v";
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// The shortest wait for a coordinator that a worker accepts.
+const HEADER_CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Normal context fencing and release are small control operations.
 const CONTROL_PATH: &str = "/novarocks.WorkerService/ApplyTaskControlOperations";
 
@@ -2053,6 +2055,12 @@ fn cancel_held_header(context: &mut ScenarioContext, selected: SelectedStatement
             super::trino_protocol::marker_value(abort, "execution_id=")? == execution,
             "Abort confirmed for another execution"
         );
+        // The worker remembers the Abort longer than it waits for a
+        // coordinator. A header released now finds it closed.
+        let released = Instant::now() + HEADER_CLIENT_TIMEOUT + HEADER_CLIENT_TIMEOUT / 10;
+        while let Some(left) = released.checked_duration_since(Instant::now()) {
+            thread::sleep(left.min(context.remaining("outlast the client timeout")?));
+        }
         Ok((aborted, execution.to_owned()))
     })();
     let cancel = if phase.is_err() {
@@ -2124,6 +2132,18 @@ impl Scenario for CreationPayloadLifetime {
 
     fn name(&self) -> &'static str {
         "task-creation/creation-payload-lifetime"
+    }
+
+    fn launch_config(&self, _: &std::path::Path) -> Result<ScenarioLaunchConfig> {
+        use novarocks_cluster_harness::{RoleFile, RoleTarget};
+        let mut launch = ScenarioLaunchConfig::default();
+        launch.config_overlay.set(
+            RoleTarget::AllBe,
+            RoleFile::Config,
+            "task.client.timeout",
+            format!("{}s", HEADER_CLIENT_TIMEOUT.as_secs()),
+        );
+        Ok(launch)
     }
 
     fn test_session_plan(
@@ -3068,6 +3088,7 @@ fn delayed_first_batch(context: &mut ScenarioContext) -> Result<()> {
             proto::AbortNodeExecutionRequest {
                 node_execution: header.node_execution.clone(),
                 cause,
+                protocol_retention_millis: Some(75_000),
             },
         ),
     )?;
@@ -3349,6 +3370,7 @@ fn release_session_with_wait(
         proto::task_control_operation::Control::ReleaseNodeExecution(
             proto::ReleaseNodeExecutionRequest {
                 node_execution: Some(node_execution.clone()),
+                protocol_retention_millis: Some(75_000),
             },
         ),
         max_wait_millis,

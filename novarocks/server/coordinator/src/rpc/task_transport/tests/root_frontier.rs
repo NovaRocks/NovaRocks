@@ -104,6 +104,7 @@ impl RootWireFixture {
                 ),
             ),
             novarocks_connector_types::testkit::statement_operation_identity(),
+            novarocks_execution_types::testkit::node_execution_timing(),
         );
         let lengths = seed.size_without_projection().unwrap();
         let parts = seed.freeze(lengths).unwrap();

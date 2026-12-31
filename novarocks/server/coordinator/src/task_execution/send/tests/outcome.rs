@@ -131,6 +131,7 @@ async fn channel_failures_distinguish_fatal_rejection_from_retryable_unsent() {
         task_operation_id(),
         target,
         AbortCause::QueryFailed,
+        novarocks_execution_types::testkit::protocol_retention(),
     ));
     let batch = PreparedSendBatch::cleanup(
         request,
@@ -500,6 +501,7 @@ async fn a_panicked_close_neither_confirms_nor_replays_the_original() {
             task_operation_id(),
             target,
             AbortCause::QueryFailed,
+            novarocks_execution_types::testkit::protocol_retention(),
         ));
         let batch = PreparedSendBatch::cleanup(
             request,

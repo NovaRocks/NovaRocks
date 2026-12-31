@@ -22,9 +22,7 @@ use crate::runtime::query_memory::{OperatorMemoryContext, test_task_memory_conte
 fn query_memory_instance_observations_survive_exit_and_do_not_sum() {
     let task = test_task_memory_context(1024);
     let measurements = TaskExecutionMeasurements::default();
-    let row = measurements
-        .driver_operator(2, "Aggregate", "Aggregate")
-        .unwrap();
+    let row = measurements.operator_for_test(2, "Aggregate");
     let peak = || measurements.operator_snapshot().0[0].peak_memory_bytes();
     assert_eq!(peak(), None);
     let first = OperatorMemoryContext::new(task.clone(), "Operator", Some(row.clone()));

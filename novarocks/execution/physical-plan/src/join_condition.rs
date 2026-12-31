@@ -72,7 +72,7 @@ impl<K, E> HashJoinCondition<K, E> {
 
     /// A membership probe needs every candidate in the same scope, including
     /// NULLs and other member values. An empty scope requires a complete build.
-    // Design: ADR-0471 (docs/adr/ADR-0471-plan-subqueries-at-their-consuming-relation.md)
+    // Design: ADR-0473 (docs/adr/ADR-0473-plan-subqueries-at-their-consuming-relation.md)
     pub fn partition_keys(&self) -> &K {
         match self {
             Self::Ordinary { keys, .. } => keys,

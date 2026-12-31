@@ -17,7 +17,14 @@
 
 //! SQL presentation of one completed distributed plan.
 
+use crate::compiler::SqlCompileError;
+
+mod display;
 mod identity;
+pub use display::{
+    DisplayChild, DisplayChildRole, DisplayFragment, DisplayNode, DisplayNodeKind, DisplayTree,
+    PlanDisplay, PlanDisplayDraft,
+};
 pub use identity::{DisplayIndex, DisplaySource};
 
 pub(crate) mod facts;
@@ -25,3 +32,7 @@ mod fragment;
 mod node;
 mod symbols;
 pub use fragment::DistributedJson;
+
+fn invalid(message: &str) -> SqlCompileError {
+    SqlCompileError::Compilation(message.into())
+}

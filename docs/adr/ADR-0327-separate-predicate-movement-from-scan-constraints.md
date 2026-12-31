@@ -8,7 +8,7 @@ superseded-by: null
 partially-superseded-by:
   - ADR-0382
   - ADR-0393
-  - id: ADR-0471
+  - id: ADR-0473
     scope: "Decision 4 on the separate floating member operator and the interpretation of membership UNKNOWN. Predicate movement and scan constraints remain in force."
 date: 2026-12-13
 provenance:

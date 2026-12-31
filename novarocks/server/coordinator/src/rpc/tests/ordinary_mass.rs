@@ -74,6 +74,7 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
         novarocks_execution_types::testkit::task_operation_id(),
         node_execution,
         AbortCause::QueryFailed,
+        novarocks_execution_types::testkit::protocol_retention(),
     ));
 
     let environment = env(&peer, node_execution, &data);

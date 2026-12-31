@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::task_duration_ms;
+use super::{AT_LEAST_ONE_MILLISECOND, task_duration_ms};
 
 #[test]
 fn worker_thread_counts_check_the_resolved_cpu_multiple() {
@@ -39,7 +39,11 @@ fn task_durations_check_the_minimum_before_rounding_and_require_a_local_deadline
         "1",
         "18446744073709551616ms",
     ] {
-        assert_eq!(task_duration_ms(value), None, "{value}");
+        assert_eq!(
+            task_duration_ms(value, &AT_LEAST_ONE_MILLISECOND),
+            None,
+            "{value}"
+        );
     }
     for (value, expected) in [
         ("1000000ns", 1),
@@ -50,7 +54,11 @@ fn task_durations_check_the_minimum_before_rounding_and_require_a_local_deadline
         ("1h", 3_600_000),
         ("1d", 86_400_000),
     ] {
-        assert_eq!(task_duration_ms(value), Some(expected), "{value}");
+        assert_eq!(
+            task_duration_ms(value, &AT_LEAST_ONE_MILLISECOND),
+            Some(expected),
+            "{value}"
+        );
     }
 }
 

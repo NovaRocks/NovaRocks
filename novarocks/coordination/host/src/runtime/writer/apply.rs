@@ -214,6 +214,9 @@ impl<A: Bindings> Writer<A> {
                 active.statement.clone(),
             )));
             let membership = active.initial_membership.clone();
+            if let Some(end) = self.cutoff {
+                self.collect(CollectorInput::Until(end));
+            }
             self.attempt_input(AttemptInput::Bootstrap)?;
             self.attempt_input(AttemptInput::Membership(membership))?;
         }

@@ -43,6 +43,12 @@ pub(crate) struct ExchangeSendBuffer {
     observable: Observable,
 }
 
+impl crate::runtime::task_measurements::OutputBuffer for ExchangeSendBuffer {
+    fn buffered_bytes(&self) -> u64 {
+        self.snapshot().0 as u64
+    }
+}
+
 impl ExchangeSendBuffer {
     pub(crate) fn new(limit: usize, process_retained: Arc<AtomicUsize>) -> Self {
         Self {

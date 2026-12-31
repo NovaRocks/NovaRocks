@@ -40,7 +40,7 @@ fn contains_mark(plan: &OptExpr) -> bool {
         || plan.children.iter().any(contains_mark)
 }
 
-// Design: ADR-0471 (docs/adr/ADR-0471-plan-subqueries-at-their-consuming-relation.md)
+// Design: ADR-0473 (docs/adr/ADR-0473-plan-subqueries-at-their-consuming-relation.md)
 pub(crate) fn resolve_consumers(
     mut plan: OptExpr,
     ctx: &mut RewriteContext,

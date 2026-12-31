@@ -22,7 +22,9 @@ fn observe_reader(sql: String) -> Spec {
 
 use super::mv_uea7::{install_role_local_catalogs, require_preconfigured_catalog};
 use super::static_catalog_placement::StaticRestCatalogs;
+mod observed_storage;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
+use observed_storage::ObservedRestFixture;
 
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
@@ -38,9 +40,9 @@ use novarocks_cluster_harness::preconfigured_catalog::{
     PreparedRoleCatalogDirectory, RoleCatalogFixture,
 };
 use novarocks_cluster_harness::vended_rest_catalog::{
-    VendedMutationRequest, VendedRefreshBehavior, VendedRefreshTarget, VendedReplacementAnswer,
-    VendedResponseReplacement, VendedRestCatalogConfig, VendedRestCatalogFixture,
-    VendedS3Credential, VendedTableCommitResponseBehavior,
+    StorageRoute, StorageScope, VendedMutationRequest, VendedRefreshBehavior, VendedRefreshTarget,
+    VendedReplacementAnswer, VendedResponseReplacement, VendedRestCatalogConfig,
+    VendedRestCatalogFixture, VendedS3Credential, VendedTableCommitResponseBehavior,
 };
 use novarocks_cluster_harness::{
     CrossProcessChildEnvironment, CrossProcessConfigOverlay, QueryExecutionResourceSnapshot,
@@ -1747,7 +1749,7 @@ impl Scenario for CatalogReadWriteRuntime {
 /// state.
 #[derive(Default)]
 struct VendedRestReadWritePem {
-    fixture: Mutex<Option<VendedRestSystemFixture>>,
+    fixture: Mutex<Option<ObservedRestFixture>>,
     controls: connector_control_plan::Owner,
 }
 
@@ -1803,47 +1805,14 @@ impl Scenario for VendedRestReadWritePem {
         scenario_root: &std::path::Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let mut rest = IsolatedIcebergRestFixture::start_until(scenario_root, deadline)
+        let rest = IsolatedIcebergRestFixture::start_until(scenario_root, deadline)
             .context("start isolated REST and MinIO fixture for vended credentials")?;
         // Bootstrap the namespace and target table with the fixture's private
         // catalog authority before the vended proxy exists. NovaRocks must
         // observe and use that table solely through a per-attempt lease.
         rest.provision_empty_table("vended_rest_db", "vended_rest_data")
             .context("provision isolated vended REST source table")?;
-        let endpoints = rest.endpoints().clone();
-        let identities = rest
-            .provision_vended_s3_identities()
-            .context("provision isolated initial and rotated vended S3 identities")?;
-        let proxy = VendedRestCatalogFixture::start(VendedRestCatalogConfig {
-            downstream: endpoints.rest_uri.clone(),
-            scope_prefix: format!("{}/", endpoints.rest_warehouse.trim_end_matches('/')),
-            initial: VendedS3Credential::new(
-                identities.initial.access_key_id,
-                SecretValue::new(identities.initial.secret_access_key),
-                SecretValue::new(identities.initial.session_token),
-            )
-            .and_then(|credential| {
-                credential.with_not_after_unix_ms(identities.initial.not_after_unix_ms)
-            })
-            .context("build initial vended S3 credential")?,
-            rotated: VendedS3Credential::new(
-                identities.rotated.access_key_id,
-                SecretValue::new(identities.rotated.secret_access_key),
-                SecretValue::new(identities.rotated.session_token),
-            )
-            .and_then(|credential| {
-                credential.with_not_after_unix_ms(identities.rotated.not_after_unix_ms)
-            })
-            .context("build rotated vended S3 credential")?,
-            // This read/write scenario proves normal use of the initial
-            // leased credential. Refresh uses a dedicated short-TTL scenario.
-            initial_ttl: Duration::from_secs(60),
-            refresh_ttl: Duration::from_secs(60),
-            refresh_behavior: Default::default(),
-            table_commit_response_behavior: Default::default(),
-            hold_first_table_commit_response: false,
-        })
-        .context("start bounded REST vended-credential proxy")?;
+        let observed = ObservedRestFixture::start(rest, VENDED_READ_WRITE_CATALOG)?;
         let mut fixture = self
             .fixture
             .lock()
@@ -1851,11 +1820,11 @@ impl Scenario for VendedRestReadWritePem {
         if fixture.is_some() {
             bail!("vended REST fixture was initialized more than once");
         }
-        let catalog = connector_vended_catalog(VENDED_READ_WRITE_CATALOG, proxy.uri(), &endpoints)?;
-        *fixture = Some(VendedRestSystemFixture { rest, proxy });
+        let catalog = observed.catalog(VENDED_READ_WRITE_CATALOG)?;
 
         let mut config = connector_control_plan::launch_config();
-        configure_connector_vended_callers(&mut config);
+        observed.configure(&mut config);
+        *fixture = Some(observed);
         // Keep this scenario on its independent PEM transport profile.
         config.rpc_trust_fixture = RpcTrustFixture::pem_ip();
         install_role_local_catalogs(scenario_root, &mut config, &[catalog])?;
@@ -1917,13 +1886,7 @@ impl Scenario for VendedRestReadWritePem {
             .execute(format!(
                 "CREATE TABLE {CATALOG}.{DATABASE}.{CTAS} AS SELECT v FROM {CATALOG}.{DATABASE}.{TABLE} WHERE v <= 1000"
             )).map(|_| ())
-            .with_context(|| {
-                self.vended_proxy_audit()
-                    .map(|audit| format!("create vended REST CTAS target; proxy audit: {audit:?}"))
-                    .unwrap_or_else(|error| {
-                        format!("create vended REST CTAS target; read proxy audit: {error}")
-                    })
-            })?;
+            .context("create vended REST CTAS target")?;
             let ctas_rows: Vec<(i64, i64)> = control
                 .execute(format!(
                     "SELECT count(*), sum(v) FROM {CATALOG}.{DATABASE}.{CTAS}"
@@ -1933,28 +1896,12 @@ impl Scenario for VendedRestReadWritePem {
             if ctas_rows != [(1_000, 500_500)] {
                 bail!("vended REST CTAS returned {ctas_rows:?}, expected [(1000, 500500)]");
             }
-            let audit = self.vended_proxy_audit()?;
-            if audit.table_loads == 0 || audit.staged_creates < 1 {
-                bail!(
-                    "vended REST fixture did not observe expected table-load/staged-create calls: {audit:?}"
-                );
-            }
-            // A normal read/write acquires rather than being handed material: each
-            // consumer asks the catalog for itself now (CAD-1 D1), so "the quiet
-            // path never calls the credentials endpoint" is no longer the
-            // invariant. What still holds is that nothing asks more than the
-            // consumers that ran: one authority per (catalog, prefix) per process,
-            // so at most the coordinator plus each backend.
-            let ceiling =
-                u64::try_from(context.handle().be_count().saturating_add(1)).unwrap_or(u64::MAX);
-            if audit.refreshes == 0 || audit.refreshes > ceiling {
-                bail!(
-                    "a normal vended read/write must acquire once per consumer and no more; ceiling={ceiling}, audit={audit:?}"
-                );
-            }
-            if audit.refresh_failures != 0 {
-                bail!("a normal vended read/write must not be refused: {audit:?}");
-            }
+            self.fixture
+                .lock()
+                .map_err(|_| anyhow::anyhow!("vended REST fixture lock poisoned"))?
+                .as_ref()
+                .context("missing vended fixture")?
+                .verify_files(TABLE, CTAS, context.handle().be_count())?;
             context.action(
                 "verify every consumer acquired its own vended credential in normal read/write",
             );
@@ -1969,25 +1916,15 @@ impl Scenario for VendedRestReadWritePem {
             .lock()
             .map_err(|_| anyhow::anyhow!("vended REST fixture lock poisoned"))?
             .take();
-        let Some(VendedRestSystemFixture { mut rest, proxy }) = fixture else {
+        let Some(ObservedRestFixture {
+            mut rest,
+            authority,
+        }) = fixture
+        else {
             return Ok(());
         };
-        drop(proxy);
-        rest.shutdown()
+        storage_control_plan::with_cleanup(authority.shutdown(), rest.shutdown())
             .context("shutdown isolated vended REST fixture")
-    }
-}
-
-impl VendedRestReadWritePem {
-    fn vended_proxy_audit(
-        &self,
-    ) -> Result<novarocks_cluster_harness::vended_rest_catalog::VendedRestCatalogAudit> {
-        self.fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("vended REST fixture lock poisoned"))?
-            .as_ref()
-            .map(|fixture| fixture.proxy.audit())
-            .ok_or_else(|| anyhow::anyhow!("vended REST fixture is missing"))
     }
 }
 
@@ -2636,7 +2573,7 @@ fn downstream_catalog_get(
 /// remains valid, so the test can prove renewal without invalid S3 secrets.
 #[derive(Default)]
 struct VendedRestRefreshPem {
-    fixture: Mutex<Option<VendedRestSystemFixture>>,
+    fixture: Mutex<Option<ObservedRestFixture>>,
     controls: Mutex<Option<storage_control_plan::Inputs>>,
 }
 
@@ -2677,43 +2614,25 @@ impl Scenario for VendedRestRefreshPem {
         scenario_root: &std::path::Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let mut rest = IsolatedIcebergRestFixture::start_until(scenario_root, deadline)
+        let rest = IsolatedIcebergRestFixture::start_until(scenario_root, deadline)
             .context("start isolated REST and MinIO fixture for vended credential refresh")?;
         rest.provision_empty_table("vended_refresh_db", "vended_refresh_data")
             .context("provision isolated vended refresh source table")?;
         rest.provision_empty_table("vended_refresh_db", "vended_refresh_target")
             .context("provision one-file target consumer table")?;
-        let endpoints = rest.endpoints().clone();
-        let identities = rest
-            .provision_vended_s3_identities()
-            .context("provision isolated vended refresh S3 identities")?;
-        let proxy = VendedRestCatalogFixture::start(VendedRestCatalogConfig {
-            downstream: endpoints.rest_uri.clone(),
-            scope_prefix: format!("{}/", endpoints.rest_warehouse.trim_end_matches('/')),
-            // Deliberately omit the STS-issued expiration from the fixture
-            // response. The proxy instead advertises this bounded synthetic
-            // TTL, while MinIO continues to validate the real STS material.
-            initial: VendedS3Credential::new(
-                identities.initial.access_key_id,
-                SecretValue::new(identities.initial.secret_access_key),
-                SecretValue::new(identities.initial.session_token),
-            )
-            .context("build short-lived initial vended S3 credential")?,
-            rotated: VendedS3Credential::new(
-                identities.rotated.access_key_id,
-                SecretValue::new(identities.rotated.secret_access_key),
-                SecretValue::new(identities.rotated.session_token),
-            )
-            .context("build rotated vended S3 credential")?,
-            // Catalog responses supply FE metadata material. Each BE obtains
-            // its own six-second material from the credentials endpoint.
-            initial_ttl: Duration::from_secs(300),
-            refresh_ttl: Duration::from_secs(6),
-            refresh_behavior: Default::default(),
-            table_commit_response_behavior: Default::default(),
-            hold_first_table_commit_response: false,
-        })
-        .context("start short-TTL REST vended-credential proxy")?;
+        let prefix = format!("{}/", rest.endpoints().rest_warehouse.trim_end_matches('/'));
+        let observed = ObservedRestFixture::start(rest, VENDED_REFRESH_CATALOG)?;
+        observed.authority.pin_refresh("vended_refresh_target");
+        for table in ["vended_refresh_target", "vended_refresh_data"] {
+            for role in 0..=ACCEPTANCE_WORKERS {
+                let mut scope = StorageScope::new(&prefix, StorageRoute::Absolute);
+                scope.ttl = Some(Duration::from_secs(if role == 0 { 300 } else { 6 }));
+                observed
+                    .authority
+                    .storage()
+                    .set_role_scopes(table, role, Some(vec![scope]));
+            }
+        }
         let mut fixture = self
             .fixture
             .lock()
@@ -2721,14 +2640,14 @@ impl Scenario for VendedRestRefreshPem {
         if fixture.is_some() {
             bail!("vended refresh REST fixture was initialized more than once");
         }
-        let catalog = connector_vended_catalog(VENDED_REFRESH_CATALOG, proxy.uri(), &endpoints)?;
-        let target = connector_vended_catalog(VENDED_TARGET_CATALOG, proxy.uri(), &endpoints)?;
-        *fixture = Some(VendedRestSystemFixture { rest, proxy });
+        let catalog = observed.catalog(VENDED_REFRESH_CATALOG)?;
+        let target = observed.catalog(VENDED_TARGET_CATALOG)?;
 
         let mut config = connector_launch_config();
         // Preserve normal credentials/config while removing inherited marker activation.
         config.child_environment = CrossProcessChildEnvironment::default();
-        configure_connector_vended_callers(&mut config);
+        observed.configure(&mut config);
+        *fixture = Some(observed);
         config.rpc_trust_fixture = RpcTrustFixture::pem_ip();
         install_vended_catalogs(scenario_root, &mut config, &[catalog], target)?;
         Ok(config)
@@ -2760,7 +2679,7 @@ impl Scenario for VendedRestRefreshPem {
                 ),
                 format!(
                     "{}/_fixture/vended-credentials/refresh",
-                    fixture.proxy.uri()
+                    fixture.authority.proxy.uri()
                 ),
             )
         };
@@ -2805,7 +2724,7 @@ impl Scenario for VendedRestRefreshPem {
                 anyhow::anyhow!("vended refresh REST fixture is missing after cluster launch")
             })?;
             (
-                fixture.proxy.uri().to_string(),
+                fixture.authority.proxy.uri().to_string(),
                 fixture.rest.endpoints().rest_warehouse.clone(),
             )
         };
@@ -2864,21 +2783,25 @@ impl Scenario for VendedRestRefreshPem {
 
         context.action("let the target consumer's material expire between two binary reads");
         thread::sleep(Duration::from_secs(7).min(context.remaining("age vended material")?));
-        let renewal_baseline = self.vended_proxy_audit()?;
+        let before = self.signed_target_reads(TARGET_TABLE)?;
+        ensure!(
+            !before.is_empty(),
+            "priming read did not reach object storage"
+        );
         {
             let slot = self
                 .fixture
                 .lock()
                 .map_err(|_| anyhow::anyhow!("vended refresh REST fixture lock poisoned"))?;
             let fixture = slot.as_ref().context("vended refresh fixture missing")?;
-            fixture.proxy.arm_targeted_refresh_hold(
+            fixture.authority.proxy.arm_targeted_refresh_hold(
                 VendedRefreshTarget::new(
                     0,
                     identity.key.clone(),
                     identity.version.clone(),
                     scope,
                     format!("{proxy_uri}/_fixture/vended-credentials/refresh"),
-                    SecretValue::new(vended_execution_bearer(0)),
+                    SecretValue::new(fixture.authority.token(1)),
                 )?,
                 VendedRefreshBehavior::IssueRotatedCredential,
             )?;
@@ -2892,7 +2815,7 @@ impl Scenario for VendedRestRefreshPem {
                         anyhow::anyhow!("vended refresh REST fixture lock poisoned")
                     })?;
                     let fixture = slot.as_ref().context("vended refresh fixture missing")?;
-                    fixture.proxy.wait_for_targeted_refresh(
+                    fixture.authority.proxy.wait_for_targeted_refresh(
                         context.remaining("observe identified BE consumer acquisition")?,
                     )?
                 };
@@ -2911,6 +2834,7 @@ impl Scenario for VendedRestRefreshPem {
                     })?;
                     slot.as_ref()
                         .context("vended refresh fixture missing")?
+                        .authority
                         .proxy
                         .release_targeted_refresh()?;
                 }
@@ -2930,6 +2854,7 @@ impl Scenario for VendedRestRefreshPem {
             slot.and_then(|slot| {
                 slot.as_ref()
                     .context("vended refresh fixture missing")?
+                    .authority
                     .proxy
                     .release_targeted_refresh()
             })
@@ -2946,15 +2871,18 @@ impl Scenario for VendedRestRefreshPem {
                 .map_err(|_| anyhow::anyhow!("vended refresh REST fixture lock poisoned"))?;
             slot.as_ref()
                 .context("vended refresh fixture missing")?
+                .authority
                 .proxy
                 .finish_targeted_refresh_hold()?
         };
-        let renewal_audit = self.vended_proxy_audit()?;
+        let after = self.signed_target_reads(TARGET_TABLE)?;
         ensure!(
             targeted.response_issued
-                && renewal_audit.refreshes > renewal_baseline.refreshes
-                && renewal_audit.issued_key_ids.len() == 2,
-            "identified consumer did not receive and use rotated material: target={targeted:?}, before={renewal_baseline:?}, after={renewal_audit:?}"
+                && targeted.matching_requests == 1
+                && targeted.ambiguous_requests == 0
+                && targeted.mismatched_requests == 0
+                && after.difference(&before).next().is_some(),
+            "target read did not use a distinct signed grant: target={targeted:?}, before={before:?}, after={after:?}"
         );
         context.record_phase_observation(
             "identified_consumer_renewal",
@@ -2970,10 +2898,7 @@ impl Scenario for VendedRestRefreshPem {
                     "target_request_sequence",
                     targeted.request_sequence.expect("observed above"),
                 ),
-                (
-                    "issued_credential_generations",
-                    renewal_audit.issued_key_ids.len() as u64,
-                ),
+                ("issued_credential_generations", after.len() as u64),
             ]),
         )?;
         await_resource_convergence(context, &baseline, "consumer credential renewal read")?;
@@ -3057,11 +2982,14 @@ impl Scenario for VendedRestRefreshPem {
             .lock()
             .map_err(|_| anyhow::anyhow!("vended refresh REST fixture lock poisoned"))?
             .take();
-        let Some(VendedRestSystemFixture { mut rest, proxy }) = fixture else {
+        let Some(ObservedRestFixture {
+            mut rest,
+            authority,
+        }) = fixture
+        else {
             return Ok(());
         };
-        drop(proxy);
-        rest.shutdown()
+        storage_control_plan::with_cleanup(authority.shutdown(), rest.shutdown())
             .context("shutdown isolated vended credential refresh fixture")
     }
 }
@@ -3075,15 +3003,15 @@ impl VendedRestRefreshPem {
             .context("Storage consumer plan was not prepared before launch")
     }
 
-    fn vended_proxy_audit(
-        &self,
-    ) -> Result<novarocks_cluster_harness::vended_rest_catalog::VendedRestCatalogAudit> {
-        self.fixture
+    fn signed_target_reads(&self, table: &str) -> Result<BTreeSet<usize>> {
+        let fixture = self
+            .fixture
             .lock()
-            .map_err(|_| anyhow::anyhow!("vended refresh REST fixture lock poisoned"))?
+            .map_err(|_| anyhow::anyhow!("vended refresh REST fixture lock poisoned"))?;
+        Ok(fixture
             .as_ref()
-            .map(|fixture| fixture.proxy.audit())
-            .ok_or_else(|| anyhow::anyhow!("vended refresh REST fixture is missing"))
+            .context("missing vended refresh fixture")?
+            .signed_reads(table, 1))
     }
 }
 

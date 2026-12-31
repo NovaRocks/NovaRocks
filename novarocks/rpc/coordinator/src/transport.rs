@@ -445,6 +445,7 @@ impl Client {
                 method,
                 RpcMethod::FetchTaskDynamicFilters
                     | RpcMethod::GetFinalTaskInfo
+                    | RpcMethod::GetTaskInfo
                     | RpcMethod::GetFinalNodeExecutionInfo
             ),
             endpoint,

@@ -90,6 +90,7 @@ pub(crate) struct Accepted {
     pub input: TaskCreationInput,
     pub ingress: WorkerIngressResponsibility,
     pub bytes: u64,
+    pub info_update_interval: std::time::Duration,
 }
 impl ExecutionService {
     pub fn accept(
@@ -106,6 +107,7 @@ impl ExecutionService {
             input,
             ingress,
             bytes,
+            info_update_interval,
         } = accepted;
         let task = descriptor.identity();
         let signals = TaskSignals::new(
@@ -156,6 +158,7 @@ impl ExecutionService {
             statistics: crate::TaskStatisticsRegistration {
                 task,
                 sender: sender.clone(),
+                info_update_interval,
             },
             dynamic_filters,
         });

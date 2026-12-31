@@ -6,7 +6,7 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0471
+  - id: ADR-0473
     scope: "Decision 3 on composite subquery membership and the ordering restriction on comparable arrays and rows. Casts and IN lists retain their contracts."
 date: 2026-11-25
 provenance:

@@ -106,6 +106,7 @@ fn a_peer_abort_refines_once_without_reissuing_stop_and_never_after_sealing() {
     let mut m = Model::running();
     m.command(Command::Abort {
         cause: AbortCause::PeerTaskFailed,
+        retention: retention(120),
     });
     let replacement = m.send(propose([failure(10)]));
     assert!(matches!(

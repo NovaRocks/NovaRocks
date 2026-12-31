@@ -29,6 +29,7 @@ fn pipeline_and_output_cursors_use_the_last_signed_id_once() {
     let mut graph = PipelineGraph {
         root_id: i32::MAX - 1,
         work_pages: WorkPages::ENGINE,
+        shape: crate::runtime::task_measurements::PipelineShape::Serial,
         pipelines: vec![PipelinePlan {
             id: i32::MAX - 1,
             factories: vec![],

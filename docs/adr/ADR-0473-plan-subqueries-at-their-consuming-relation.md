@@ -1,5 +1,5 @@
 ---
-id: ADR-0471
+id: ADR-0473
 title: "Plan subqueries at their consuming relation"
 domain: [sql-compiler, join-execution]
 status: active

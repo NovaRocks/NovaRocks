@@ -577,6 +577,8 @@ fn search_recorded(
     memo.topn_policy = options.topn_policy();
     memo.topn_workers = options.topn_workers;
     memo.hash_join_enabled = options.is_enabled("JoinToHashJoin");
+    memo.hash_join_build_side_choice =
+        options.is_enabled(cascades_rules::implement::CHOOSE_BUILD_SIDE);
     memo.function_catalog = Some(function_catalog);
     memo.factory = factory;
     let root_group = memo_copy::opt_expr_to_memo(&rewritten_expr, &mut memo, control)?;
@@ -773,6 +775,7 @@ pub fn is_known_rule_name(name: &str) -> bool {
         || name == crate::planner::physical::runtime_filter_placement::RUNTIME_FILTER_RULE
         || name == cse_pass::CSE_RULE
         || name == cascades_rules::mv_rewrite::RULE_NAME
+        || name == cascades_rules::implement::CHOOSE_BUILD_SIDE
 }
 
 /// Name of every rule that planning may record, each once: logical rewrites,

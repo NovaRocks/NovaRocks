@@ -273,6 +273,8 @@ coordinator 的 `/metrics`。指标前缀为 `novarocks_coordinator_resource_gro
 每条语句的线程 CPU 汇总后四舍五入到毫秒，物理扫描量按读者新取得的文件字节计算，包含[文件缓存](#文件系统缓存)命中。
 同一读者复用已持有的字节不会重复扣减。预读后未交给读者的数据不占用扫描额度。
 
+设了 `task.cpu-timer-enabled=false` 的 worker 不贡献 CPU 时间，CPU 配额会因此少扣。使用 CPU 配额时，在所有 worker 上保持默认的 `true`。只关闭 [`task.per-operator-cpu-timer-enabled`](../configuration/query-keys.md#taskper-operator-cpu-timer-enabled) 不影响配额。
+
 例如两次独立查询各取得相同的 64 KiB，冷读与热读各消耗 64 KiB 的扫描额度。
 用 `EXPLAIN ANALYZE VERBOSE` 查看扫描节点的 `bytesReadFromCache` 和 `bytesReadExternally`。
 完全命中时，前者可以是 64 KiB，后者为零。回源量包含已完成但未消费的预读，可能超过物理扫描量。
@@ -383,12 +385,12 @@ Data 和 Control 使用各自的监听与运行时。连接绑定到准确的进
 每个实际参与的 worker 进程使用独立的状态订阅。coordinator 对每个 worker 进程固定使用
 4 条连接承载长订阅，轮流分配，不限制每条连接上的订阅数。断开其中一条约影响四分之一的订阅，
 它们会自动重连。估算文件描述符及认证开销时，还要计入连接换代时新旧连接的重叠。
-读取最终 Task 信息和参与的运行时过滤器信息走短观察连接。
+读取最终 Task 信息、[网页点开的 Task](web-ui.md#打开一个-task) 和参与的运行时过滤器信息走短观察连接。
 
 FE 打开状态流最多等 5 秒。开流后，每次等下一帧最多 5 秒，写者处理上一帧所用的时间不计入静默。
 超时后从已应用的书签续接。状态订阅的连续失败窗口由 `query.remote-task.max-error-duration` 设置。
 读取查询结果时，断连、超时或暂时不可用会重取同一段，用同一个窗口判断何时放弃。读取超时后换一条连接再试。
-建议 BE 的 `task.client.timeout` 明显长于这个窗口，默认是两倍。两端独立计时，放弃顺序取决于各自观察到的进展。
+建议 BE 的 `task.client.timeout` 明显长于这个窗口，默认是两倍，最小为 `5s`。它与 `task.info.max-age` 没有大小要求，后者只决定结束的 Task 在网页上还能点开多久。两端独立计时，放弃顺序取决于各自观察到的进展。
 
 HTTP/2 保活间隔和超时固定为各 20 秒。间隔与超时之和需要小于
 `query.remote-task.max-error-duration`，坏连接才能在 coordinator 放弃查询之前断开并重连。

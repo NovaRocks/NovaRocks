@@ -46,6 +46,7 @@ pub(crate) enum Reason {
     ConnectorJoin,
     JoinOrder,
     Distribution,
+    BuildSide,
     RuntimeFilter,
     AggregatePushdown,
     AggregateStages,
@@ -92,7 +93,21 @@ impl Choices {
                     ) {
                         reasons.insert(Reason::Distribution);
                     }
-                    if self.filters.may_place_for_join(kind) {
+                    let preserved =
+                        super::operator::preserved_hash_join_build_side(kind).filter(|_| {
+                            enabled(implement::CHOOSE_BUILD_SIDE)
+                                && super::search::may_choose_build_side(
+                                    self.options.cost_options.join_distribution_type,
+                                )
+                        });
+                    if preserved.is_some() {
+                        reasons.insert(Reason::BuildSide);
+                    }
+                    if super::operator::default_hash_join_build_side(kind)
+                        .into_iter()
+                        .chain(preserved)
+                        .any(|side| self.filters.may_place_for_join(kind, side.planned()))
+                    {
                         reasons.insert(Reason::RuntimeFilter);
                     }
                 }

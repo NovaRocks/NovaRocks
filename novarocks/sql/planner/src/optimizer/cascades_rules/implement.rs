@@ -286,6 +286,11 @@ impl Rule for ProjectToPhysical {
 
 pub(crate) struct JoinToHashJoin;
 
+/// Rule name that lets `JoinToHashJoin` also offer the preserved side as the
+/// build. Without it every join keeps its default side. Both forms come from
+/// one application, so its time is reported under `JoinToHashJoin`.
+pub(crate) const CHOOSE_BUILD_SIDE: &str = "ChooseHashJoinBuildSide";
+
 type ScalarJoinCondition =
     novarocks_physical_plan::HashJoinCondition<Vec<PhysicalHashJoinEqCondition>, ScalarId>;
 
@@ -492,7 +497,7 @@ fn choose_hash_join(
     let ([left, right], Some(condition), Some(build_side)) = (
         children,
         op.condition,
-        crate::optimizer::operator::exact_hash_join_build_side(op.join_type),
+        crate::optimizer::operator::default_hash_join_build_side(op.join_type),
     ) else {
         return Ok(None);
     };
@@ -673,6 +678,19 @@ impl Rule for JoinToHashJoin {
         let Some(mut hash) = choose_hash_join(op, &expr.children, memo, control)? else {
             return Ok(vec![]);
         };
+        // Design: ADR-0471 (docs/adr/ADR-0471-build-either-side-of-preserving-joins.md)
+        // Judge the complete condition before any key moves below the join.
+        // Either side meets the same pairs, so an error may surface in both.
+        let preserved_build =
+            crate::optimizer::operator::preserved_hash_join_build_side(op.join_type).filter(|_| {
+                memo.hash_join_build_side_choice
+                    && op.condition.is_some_and(|condition| {
+                        crate::optimizer::join_graph::conditions_can_move(
+                            &memo.scalars,
+                            &[condition],
+                        )
+                    })
+            });
         let mut children = expr.children.clone();
         if let novarocks_physical_plan::HashJoinCondition::Ordinary { keys, .. } = &hash.condition {
             use crate::optimizer::derive::hash_join::shuffle_join_eq_condition_is_supported;
@@ -696,10 +714,21 @@ impl Rule for JoinToHashJoin {
                 )?;
             }
         }
-        Ok(vec![NewExpr {
+        let preserved = preserved_build.map(|build_side| NewExpr {
+            op: Operator::PhysicalHashJoin(PhysicalHashJoinOp {
+                build_side,
+                ..hash.clone()
+            }),
+            children: children.clone(),
+        });
+        // The default side comes first and keeps equal costs.
+        Ok([NewExpr {
             op: Operator::PhysicalHashJoin(hash),
             children,
-        }])
+        }]
+        .into_iter()
+        .chain(preserved)
+        .collect())
     }
 }
 

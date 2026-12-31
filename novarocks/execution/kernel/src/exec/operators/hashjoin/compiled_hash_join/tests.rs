@@ -19,7 +19,7 @@ use super::{
     super::{JoinPairRow, JoinParticipants},
     CompiledJoinFrame, JoinFinalizeSourceOperatorFactory, JoinInputSinkOperatorFactory,
     frame_fixture_chunks,
-    phased_probe::PairPage,
+    phased_probe::{PairPage, ProbeWork, take_probe_work},
 };
 use crate::exec::{
     chunk::Chunk,
@@ -30,7 +30,10 @@ use crate::exec::{
         local_exchange::LocalExchange,
     },
     pipeline::{
-        builder::{run_selected_hash_join, with_hash_probe, with_open_nested_mark_probe},
+        builder::{
+            OpenHashProbes, ProbeResidual, run_selected_hash_join, with_hash_probe,
+            with_open_nested_mark_probe,
+        },
         driver_step::{DriverStep, DriverTurn, WorkPages},
         operator::{ExitReason, Operator},
         operator_exit::test_support::{ExitProbe, exit_now},
@@ -47,7 +50,7 @@ use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_functions::KernelFailure;
 use novarocks_local_program::LocalProgram;
 use novarocks_physical_plan::{
-    ConstantPools, FragmentId, JoinKind, NestLoopJoinDistribution, NodeKind, ValueOrigin,
+    ConstantPools, FragmentId, JoinKind, JoinSide, NestLoopJoinDistribution, NodeKind, ValueOrigin,
 };
 use novarocks_value_arrays::decode::ValueConversionContext;
 use std::{
@@ -299,6 +302,409 @@ fn probe_keeps_charged_hash_build_after_both_build_operators_exit() {
             output
         },
     );
+}
+
+type Row = (Option<i64>, Option<i64>);
+/// Sorted output rows, and the work done for each input batch.
+type ProbeRun = (Vec<Vec<Option<i64>>>, Vec<ProbeWork>);
+
+fn pages(rows: u32) -> WorkPages {
+    WorkPages::new(ScanOutputPolicy {
+        max_rows: NonZeroU32::new(rows).unwrap(),
+        ..ENGINE_OUTPUT_POLICY
+    })
+}
+
+/// Drive one probe through its batches and report the pairs and marks it did.
+fn run_probe(
+    probe: &mut dyn Operator,
+    runtime: &RuntimeState,
+    pages: WorkPages,
+    batches: Vec<Chunk>,
+) -> Result<ProbeRun, ExecutionFailure> {
+    take_probe_work();
+    let mut driver = TestDriver::with_pages(probe, runtime.error_state(), pages);
+    let mut output = Vec::new();
+    let mut work = Vec::new();
+    for batch in batches {
+        output.extend(driver.input_and_collect(batch)?);
+        work.push(take_probe_work());
+    }
+    driver.signal_eos()?;
+    output.extend(driver.collect_until_finished()?);
+    let mut rows = int64_rows(&output);
+    rows.sort();
+    Ok((rows, work))
+}
+
+// Every key has 40 kept rows. However often a key is probed, its group is
+// marked once and later probes only read the first bit.
+#[test]
+fn repeated_probe_keys_mark_each_build_group_once() {
+    let keys = 25;
+    let build = (0..keys * 40)
+        .map(|row| (Some(row % keys), Some(row)))
+        .collect::<Vec<Row>>();
+    for (probed_keys, rounds) in [(keys, 1), (keys, 10), (keys, 100), (10, 10)] {
+        let batch = (0..probed_keys * rounds)
+            .map(|row| (Some(row % probed_keys), Some(0)))
+            .collect::<Vec<Row>>();
+        for (kind, side) in [
+            (JoinKind::LeftSemi, JoinSide::Left),
+            (JoinKind::LeftAnti, JoinSide::Left),
+            (JoinKind::RightSemi, JoinSide::Right),
+            (JoinKind::RightAnti, JoinSide::Right),
+        ] {
+            let mut open = OpenHashProbes::new(kind, side, ProbeResidual::None, &build, 1);
+            let chunk = open.batch(&batch);
+            let (rows, work) = run_probe(
+                open.probes[0].as_mut(),
+                &open.runtime,
+                pages(64),
+                vec![chunk],
+            )
+            .unwrap();
+            assert!(rows.is_empty(), "only a tail outputs kept build rows");
+            assert_eq!(
+                work,
+                [ProbeWork {
+                    first_reads: batch.len(),
+                    first_attempts: probed_keys as usize,
+                    groups_claimed: probed_keys as usize,
+                    group_rows_marked: probed_keys as usize * 40,
+                    compared_pairs: 0,
+                }],
+                "{kind:?}"
+            );
+            let expected = build
+                .iter()
+                .map(|row| row.0.unwrap() < probed_keys)
+                .collect::<Vec<_>>();
+            assert_eq!(open.marked(build.len()), expected);
+            open.close(ExitReason::Finished);
+        }
+    }
+}
+
+#[test]
+fn concurrent_probes_share_one_claim_per_build_group() {
+    let keys = 25;
+    let build = (0..keys * 40)
+        .map(|row| (Some(row % keys), Some(row)))
+        .collect::<Vec<Row>>();
+    let batch = (0..keys * 10)
+        .map(|row| (Some(row % keys), Some(0)))
+        .collect::<Vec<Row>>();
+    let mut open = OpenHashProbes::new(
+        JoinKind::LeftSemi,
+        JoinSide::Left,
+        ProbeResidual::None,
+        &build,
+        4,
+    );
+    let chunks = (0..4).map(|_| open.batch(&batch)).collect::<Vec<_>>();
+    let runtime = &open.runtime;
+    let work = std::thread::scope(|scope| {
+        let running = open
+            .probes
+            .iter_mut()
+            .zip(chunks)
+            .map(|(probe, chunk)| {
+                scope.spawn(move || {
+                    run_probe(probe.as_mut(), runtime, pages(16), vec![chunk])
+                        .unwrap()
+                        .1[0]
+                })
+            })
+            .collect::<Vec<_>>();
+        running
+            .into_iter()
+            .map(|probe| probe.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let sum = |field: fn(&ProbeWork) -> usize| work.iter().map(field).sum::<usize>();
+    assert_eq!(sum(|work| work.first_reads), 4 * batch.len());
+    assert!((25..=100).contains(&sum(|work| work.first_attempts)));
+    assert_eq!(sum(|work| work.groups_claimed), 25);
+    assert_eq!(sum(|work| work.group_rows_marked), 1_000);
+    assert!(open.marked(build.len()).into_iter().all(|marked| marked));
+    open.close(ExitReason::Finished);
+}
+
+// A page of two visits starts the row and claims its first build row. The
+// other probe then finishes the same key without marking the open remainder.
+#[test]
+fn a_paused_group_stays_with_the_probe_that_claimed_it() {
+    let build = vec![(Some(7), Some(1)); 9];
+    let open_group = || {
+        let mut open = OpenHashProbes::new(
+            JoinKind::LeftAnti,
+            JoinSide::Left,
+            ProbeResidual::None,
+            &build,
+            2,
+        );
+        let chunk = open.batch(&[(Some(7), None)]);
+        take_probe_work();
+        let error = open.runtime.error_state();
+        let mut first = TestDriver::with_pages(open.probes[0].as_mut(), error, pages(2));
+        first.accept_without_output(chunk).unwrap();
+        // Looking the key up takes steps of its own before the first mark.
+        let marked = (0..8)
+            .map(|_| {
+                let step = first.drive().unwrap();
+                assert!(step.output.is_none());
+                assert!(matches!(step.next, NextStep::Runnable));
+                take_probe_work().group_rows_marked
+            })
+            .find(|marked| *marked > 0);
+        assert_eq!(marked, Some(1));
+        open
+    };
+
+    let mut open = open_group();
+    let chunk = open.batch(&[(Some(7), None), (Some(7), None)]);
+    let (_, other) = run_probe(
+        open.probes[1].as_mut(),
+        &open.runtime,
+        pages(2),
+        vec![chunk],
+    )
+    .unwrap();
+    assert_eq!(
+        other,
+        [ProbeWork {
+            first_reads: 2,
+            ..ProbeWork::default()
+        }]
+    );
+    assert_eq!(open.marked(9).iter().filter(|marked| **marked).count(), 1);
+    let error = open.runtime.error_state();
+    // The end of its input does not end the first probe before its group.
+    let mut first = TestDriver::with_pages(open.probes[0].as_mut(), error.clone(), pages(2));
+    first.signal_eos().unwrap();
+    let step = first.drive().unwrap();
+    assert!(matches!(step.next, NextStep::Runnable));
+    assert!(!open.marked(9).into_iter().all(|marked| marked));
+    let mut first = TestDriver::with_pages(open.probes[0].as_mut(), error, pages(2));
+    assert!(first.collect_until_finished().unwrap().is_empty());
+    assert!(open.marked(9).into_iter().all(|marked| marked));
+    open.close(ExitReason::Finished);
+
+    let mut open = open_group();
+    let error = open.runtime.error_state();
+    let mut conversions = ValueConversionContext::default();
+    let mut turn = DriverTurn::with_pages(NonZeroU64::MIN, pages(2));
+    let mut steps = 0;
+    loop {
+        let step = open.probes[0]
+            .drive(&mut DriverStep::new(&error, &mut turn, &mut conversions))
+            .unwrap();
+        steps += 1;
+        if matches!(step.next, NextStep::NeedInput) {
+            break;
+        }
+    }
+    assert!(steps >= 4, "eight remaining rows take at least four pages");
+    let work = take_probe_work();
+    assert_eq!((work.first_reads, work.group_rows_marked), (0, 8));
+    assert!(open.marked(9).into_iter().all(|marked| marked));
+    open.close(ExitReason::Finished);
+
+    let mut open = open_group();
+    let cancellation: ExecutionFailure = KernelFailure::Cancelled.into();
+    open.runtime.error_state().set_error(cancellation.clone());
+    let error = open.runtime.error_state();
+    let mut first = TestDriver::with_pages(open.probes[0].as_mut(), error, pages(2));
+    let Err(observed) = first.drive() else {
+        panic!("a cancelled probe must not finish its group");
+    };
+    assert!(observed.same_occurrence(&cancellation));
+    assert!(
+        open.completion_error()
+            .unwrap()
+            .same_occurrence(&cancellation)
+    );
+    open.close(ExitReason::Canceled);
+}
+
+// Kept rows (key, x) are the build and x < y decides. A settled row is not
+// compared again, while a row without a match meets every candidate.
+#[test]
+fn settled_build_rows_are_not_compared_again() {
+    let kept = [(Some(1), Some(5)), (Some(1), Some(5)), (Some(1), Some(20))];
+    let batch = |values: &[Option<i64>]| values.iter().map(|y| (Some(1), *y)).collect::<Vec<Row>>();
+    for kind in [JoinKind::LeftSemi, JoinKind::LeftAnti] {
+        let cases = [
+            (
+                vec![
+                    batch(&[Some(10), Some(10)]),
+                    batch(&[Some(10); 2]),
+                    batch(&[Some(30)]),
+                ],
+                vec![6, 2, 1],
+                [true; 3],
+            ),
+            (
+                vec![
+                    batch(&[Some(0), None]),
+                    batch(&[Some(5); 4]),
+                    batch(&[None]),
+                ],
+                vec![6, 12, 3],
+                [false; 3],
+            ),
+        ];
+        for (batches, compared, marked) in cases {
+            let mut open =
+                OpenHashProbes::new(kind, JoinSide::Left, ProbeResidual::LessThan, &kept, 1);
+            let chunks = batches.iter().map(|rows| open.batch(rows)).collect();
+            let (_, work) =
+                run_probe(open.probes[0].as_mut(), &open.runtime, pages(64), chunks).unwrap();
+            let pairs = work
+                .iter()
+                .map(|work| work.compared_pairs)
+                .collect::<Vec<_>>();
+            assert_eq!(pairs, compared);
+            assert_eq!(open.marked(3), marked);
+            open.close(ExitReason::Finished);
+        }
+    }
+}
+
+#[test]
+fn a_refused_pair_page_fails_the_probe_before_any_tail_can_read_marks() {
+    let kept = vec![(Some(1), Some(5)); 64];
+    let mut open = OpenHashProbes::new(
+        JoinKind::LeftSemi,
+        JoinSide::Left,
+        ProbeResidual::LessThan,
+        &kept,
+        1,
+    );
+    let chunk = open.batch(&[(Some(1), Some(9))]);
+    let error = open.runtime.error_state();
+    let mut driver = TestDriver::with_pages(open.probes[0].as_mut(), error, pages(64));
+    driver.accept_without_output(chunk).unwrap();
+    open.tracker.reject_above(open.tracker.current());
+    let Err(refused) = driver.drive() else {
+        panic!("the pair page needs memory");
+    };
+    assert_eq!(refused.failure_fact().class(), FailureClass::Resource);
+    assert!(open.completion_error().unwrap().same_occurrence(&refused));
+    open.close(ExitReason::Failed);
+}
+
+// Four visits per page: one starts the row, so pages end after 3, 7, 11 and
+// 12 candidates. The page holding the match completes and no later one runs.
+#[test]
+fn a_settled_probe_row_skips_the_rest_of_its_candidates() {
+    let ends = [3, 7, 11, 12];
+    for hit in (0..12).map(Some).chain([None]) {
+        for miss in [Some(0), None] {
+            let build = (0..12)
+                .map(|row| (Some(1), if Some(row) == hit { Some(9) } else { miss }))
+                .chain([(Some(2), Some(9))])
+                .collect::<Vec<Row>>();
+            let expected = match hit {
+                Some(hit) => *ends.iter().find(|end| hit < **end).unwrap(),
+                None => 12,
+            } as usize;
+            for kind in [JoinKind::LeftSemi, JoinKind::LeftAnti] {
+                let side = JoinSide::Right;
+                let mut open = OpenHashProbes::new(kind, side, ProbeResidual::LessThan, &build, 1);
+                let single = open.batch(&[(Some(1), Some(5))]);
+                // The next row of the same batch has a match of its own.
+                let pair =
+                    open.batch(&[(Some(1), Some(5)), (Some(2), Some(5)), (Some(3), Some(5))]);
+                let (rows, work) = run_probe(
+                    open.probes[0].as_mut(),
+                    &open.runtime,
+                    pages(4),
+                    vec![single, pair],
+                )
+                .unwrap();
+                assert_eq!(work[0].compared_pairs, expected, "{kind:?} {hit:?}");
+                let row = |key| vec![Some(key), Some(5)];
+                let semi = kind == JoinKind::LeftSemi;
+                let mut kept = Vec::new();
+                if hit.is_some() == semi {
+                    kept.extend([row(1), row(1)]);
+                }
+                kept.push(if semi { row(2) } else { row(3) });
+                assert_eq!(rows, kept, "{kind:?} {hit:?}");
+                open.close(ExitReason::Finished);
+            }
+        }
+    }
+}
+
+// A byte limit holds one pair back at each page end. Once its row is settled
+// that pair must not reach the next row's page.
+#[test]
+fn a_held_pair_leaves_with_its_settled_probe_row() {
+    let build = (0..12)
+        .map(|_| (Some(1), Some(9)))
+        .chain((0..3).map(|_| (Some(2), Some(0))))
+        .collect::<Vec<Row>>();
+    let bytes = WorkPages::new(ScanOutputPolicy {
+        max_rows: NonZeroU32::new(64).unwrap(),
+        soft_target_new_column_bytes: 2 * 2 * size_of::<i64>() as u64,
+    });
+    for (kind, kept) in [(JoinKind::LeftSemi, 1), (JoinKind::LeftAnti, 2)] {
+        let mut open =
+            OpenHashProbes::new(kind, JoinSide::Right, ProbeResidual::LessThan, &build, 1);
+        let chunk = open.batch(&[(Some(1), Some(5)), (Some(2), Some(5))]);
+        let (rows, work) =
+            run_probe(open.probes[0].as_mut(), &open.runtime, bytes, vec![chunk]).unwrap();
+        assert_eq!(rows, [vec![Some(kept), Some(5)]]);
+        assert!(work[0].compared_pairs < 8, "{work:?}");
+        open.close(ExitReason::Finished);
+    }
+}
+
+// x < y + i64::MAX holds for y = 0 and overflows for y = 1.
+#[test]
+fn an_unmatched_row_reports_its_error_and_a_settled_row_skips_it() {
+    let kept: Row = (Some(1), Some(5));
+    for kind in [JoinKind::LeftSemi, JoinKind::LeftAnti] {
+        for side in [JoinSide::Left, JoinSide::Right] {
+            let run = |matching: &[Row]| {
+                let build = if side == JoinSide::Left {
+                    &[kept][..]
+                } else {
+                    matching
+                };
+                let mut open =
+                    OpenHashProbes::new(kind, side, ProbeResidual::Overflowing, build, 1);
+                let chunks = if side == JoinSide::Left {
+                    matching.iter().map(|row| open.batch(&[*row])).collect()
+                } else {
+                    vec![open.batch(&[kept])]
+                };
+                let result = run_probe(open.probes[0].as_mut(), &open.runtime, pages(2), chunks);
+                let matched = result.map(|(rows, _)| match side {
+                    JoinSide::Left => open.marked(1)[0],
+                    JoinSide::Right => rows.is_empty() == (kind == JoinKind::LeftAnti),
+                });
+                open.close(if matched.is_ok() {
+                    ExitReason::Finished
+                } else {
+                    ExitReason::Failed
+                });
+                matched
+            };
+            let error = run(&[(Some(1), Some(1))]).expect_err("no TRUE settles this row");
+            assert_eq!(
+                error.failure_fact().class(),
+                FailureClass::Data,
+                "{kind:?} {side:?}"
+            );
+            assert!(run(&[(Some(1), Some(0)), (Some(1), Some(1))]).unwrap());
+            // Without an equal key the residual is not evaluated at all.
+            assert!(!run(&[(Some(2), Some(1))]).unwrap());
+        }
+    }
 }
 
 /// An unconditional RIGHT OUTER nested loop. Its build needs a match bitmap,

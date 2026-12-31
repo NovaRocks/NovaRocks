@@ -990,19 +990,8 @@ pub(crate) fn validate_node_semantics(
                     "cross join cannot use the hash-join node contract",
                 ));
             }
-            let broadcast_build_is_safe = match kind {
-                crate::JoinKind::Inner => true,
-                crate::JoinKind::LeftOuter
-                | crate::JoinKind::LeftSemi
-                | crate::JoinKind::LeftAnti
-                | crate::JoinKind::NullAwareLeftAnti
-                | crate::JoinKind::LeftMark => *build_side == crate::JoinSide::Right,
-                crate::JoinKind::RightOuter
-                | crate::JoinKind::RightSemi
-                | crate::JoinKind::RightAnti => *build_side == crate::JoinSide::Left,
-                crate::JoinKind::FullOuter | crate::JoinKind::Cross => false,
-            };
-            if *distribution == crate::JoinDistribution::BroadcastBuild && !broadcast_build_is_safe
+            if *distribution == crate::JoinDistribution::BroadcastBuild
+                && !kind.build_side_can_be_broadcast(*build_side)
             {
                 errors.push(ValidationError::new(
                     path,
