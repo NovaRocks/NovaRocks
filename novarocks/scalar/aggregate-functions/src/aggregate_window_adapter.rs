@@ -187,7 +187,7 @@ pub(super) fn prepare<K: InlineAggregateWindowKernel>(
             if !aggregate.uses_numeric_frames() || source.logical_argument_types().len() != 1 {
                 return Err(invalid("aggregate OVER DISTINCT has no window adapter"));
             }
-            Some(crate::aggregate_distinct_key::prepare(
+            Some(novarocks_functions::aggregate_distinct_key::prepare(
                 source
                     .logical_argument_types()
                     .next()
