@@ -267,6 +267,7 @@ code-anchors:
 
 ### provider-spi
 
+- [ADR-0481](ADR-0481-bind-read-only-hive-metastore-calls-to-the-selected-catalog.md) — 共享 HMS 读取怎样传递目录、初始化身份并区分对象缺失与服务失败（active）
 - [ADR-0463](ADR-0463-authorize-catalog-routines-before-remote-preparation.md) — 如何在远端预备前检查目录表函数权限，并在原语句记录过程效果（active）
 - [ADR-0468](ADR-0468-scope-mysql-login-overrides-to-one-statement.md) — MySQL 查询凭据如何按目录交给读写节点并随原语句释放（active）
 - [ADR-0465](ADR-0465-track-mysql-row-effects-before-publication.md) — MySQL 如何在修改前选择完整命令或主键路径，失败时如何报告已生效批次和未知效果（active）
