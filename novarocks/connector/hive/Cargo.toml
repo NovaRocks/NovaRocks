@@ -13,7 +13,7 @@ doctest = false
 [dependencies]
 anyhow.workspace = true
 arrow-array.workspace = true
-async-stream = "0.3.6"
+async-stream.workspace = true
 novarocks-fs.workspace = true
 novarocks-storage-deployment.workspace = true
 serde = { workspace = true, features = ["derive"] }
