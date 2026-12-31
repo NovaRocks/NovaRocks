@@ -265,16 +265,17 @@ def login_page(probe, origin):
             check(flow.callbacks == [(400, 0)], "missing ID")
 
 
-def driver(probe, origin, name, sql, late=False):
+def driver(probe, origin, name, sql, late=False, prefix=""):
     before = count(probe, sql)
-    with attempt(probe, origin, user="etl", omit_on=3 if late else None) as (flow, browser), \
+    with attempt(probe, origin, user="etl", callback=origin + prefix + "/oauth2/callback",
+                 omit_on=3 if late else None) as (flow, browser), \
             handoff(probe.directory) as (directory, fd):
         args = invocation(probe, origin, name, True, "success", sql, JDBC, directory)
         flow.allow_retry.clear()
         proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
             url = live_redirect(proc, fd, True, {})
-            check(url.startswith(origin + "/oauth2/token/initiate/"), "driver redirect")
+            check(url.startswith(origin + prefix + "/oauth2/token/initiate/"), "driver redirect")
             browser(url)
             check(flow.callbacks == ([(400, 0)] if late else [(200, 2)]), "driver callback")
             check(len(flow.events("exchange")) == 1, "driver redemption")

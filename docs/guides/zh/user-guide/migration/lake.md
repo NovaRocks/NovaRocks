@@ -23,6 +23,47 @@ under the License.
 
 原来能从一个查询连接多个 Catalog，迁移时要逐个核实 **Connector、目录服务、文件访问、表操作**。以下源端范围对照 Trino 484 的[数据源目录](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector.md)、[Iceberg](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/connector/iceberg.md)和[存储说明](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/object-storage.md)。每一步都要用实际使用者和实际参与的节点复查。
 
+## A4 分清目录请求代表谁
+
+从现有 Iceberg REST 表开始。在每个 FE 和 BE 的 `catalog/lake.properties` 中使用相同公开设置。调整地址、区域和各角色本机的秘密。这个例子要求目录接受服务账号为原用户交换授权，支持原表委派，并能为每个角色签发文件凭据。
+
+```properties
+connector.name=iceberg
+iceberg.catalog.type=rest
+iceberg.rest-catalog.uri=https://catalog.example
+iceberg.rest-catalog.security=OAUTH2
+iceberg.rest-catalog.session=USER
+iceberg.rest-catalog.oauth2.credential=${ENV:LAKE_REST_CREDENTIAL}
+iceberg.rest-catalog.vended-credentials-enabled=true
+fs.s3.enabled=true
+s3.region=us-east-1
+```
+
+1. [REST 认证](../connectors/iceberg/catalog.md#rest-认证)与 SQL 登录分开。`security` 和 `session` 默认均为 `NONE`。只有 `session=USER` 不会启用 OAuth2。先保持 `security=OAUTH2`，将 `session` 改为 `NONE`。用共享账号读取 [A3](governance.md) 的订单，两次列表都应包含 `east_notes`。
+2. 恢复 `USER`。令目录只允许 Alice 列出 `east_notes`，切到 reporter 后该表消失。让 SQL 允许 Bob 读已预热的订单，目录拒绝。查目录请求实际用户和拒绝记录，不能只看空列表。`iceberg.rest-catalog.session-timeout` 为非负时长，默认 `1h`，`0ms` 关闭后续复用。另验令牌到期。按 `/v1/config` 的 defaults、客户端设置、overrides 依次核对有效值。
+3. 再用本地存储身份，检验[连接属性](clients.md)。`USER` 与 `OAUTH2` 同开时，客户端显式 `token` 优先于 `credential`，再按 ID token、access token 类型和生成的用户断言选择，选中后拒绝即停止。`NONE` 会话忽略这组输入。同一句中的多个目录可能消费同名键。直读与 DEFINER 视图顺序互换后仍要分别获准，即使同名，定义者也不继承读者的显式凭据。
+4. 撤销旧定义的交换授权，替换视图应在发布前失败。首次创建的回包若交换失败，目录可能已有新视图。用独立获准账号查定义再决定下一步。REST 物化视图单独核对 NovaRocks，不能从 484 普通视图推断。
+
+## A5 按实际文件和角色核对授权
+
+[目录签发](../connectors/iceberg/catalog.md#每次表访问如何取得文件凭据)默认关闭。开启后确认目录客户端发送 `X-Iceberg-Access-Delegation: vended-credentials`，包括令牌请求。仅 FE 读取 `/v1/config`。让多台 BE 实际读同前缀的两张表，在目录和存储端核对角色、表、读者、路径和授权结果。改变读取顺序与到期时间，拒绝其中一项，不能借另一张表的授权。
+
+- 已发布表无独立端点时，按原表重取并核对 UUID。独立 `client.refresh-credentials-endpoint` 使用另外的 GET。OAuth2 下目录、表和前缀属性逐键覆盖，合并后的 `token` 优先于非空 `credential`。不把客户端额外凭据当作该 GET 的属性。关闭 `client.refresh-credentials-enabled`（默认 `true`）仍需首次取权。
+- 区分三种失败。BE 必须拿到客户端私密材料或其私密派生物才可取权时，该组合不支持。仅 FE 持有必需的表令牌时，先调整角色部署。实际 GET 被拒时查端点权限。未选中的合法键不影响其他路径。长作业须能续得原范围授权，禁止改用更宽的服务账号。
+- `s3://` 与 `s3a://` 按原文分别匹配。去掉末尾斜杠比较，按原前缀 UTF-16 长度取最长，等长取先出现者。无匹配才用表根。484 可用的 `s3n://` 文件访问在 NovaRocks 被拒，单有未命中的该前缀不妨碍其他文件。启用委派时普通空表 CREATE 不支持，暂存 CTAS 需要独立端点。
+
+### 单独复核写入
+
+给 `etl` 读取全部原值和插入权限，在各端独立的两行副本上执行一次。预期仅增加一行，最终三行，103 的金额为 40。
+
+```sql
+SELECT order_id, region, amount FROM lake.sales.orders ORDER BY order_id;
+INSERT INTO lake.sales.orders VALUES (103, 'east', 40);
+SELECT order_id, region, amount FROM lake.sales.orders ORDER BY order_id;
+```
+
+用干净副本分别演练认证拒绝、目录拒绝提交和提交应答丢失。先查登记，再查实际提交请求、目标表 UUID、引用与独立读回。区分当时未知和事后确认。结果未知时暂停重试和清理，保留两端对象及原授权配置，按[原提交证据](../connectors/iceberg/lake-publication.md#不确定提交)对账。
+
 ## 第一关，能否读到原数据
 
 | 现有工作负载 | NovaRocks 的可用范围 | 迁移前要做的事 |

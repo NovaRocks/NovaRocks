@@ -81,7 +81,7 @@ impl Scenario for WebUiJwt {
         web_ui::inputs(&mut declaration);
         declaration.owned_inputs.push(OwnedInput {
             path: "tests/system-test-runner/src/scenarios/oauth/web_ui_jwt.py".into(),
-            kind: InputKind::Member,
+            kind: InputKind::Container,
         });
         for path in [
             "oauth/mod.rs",

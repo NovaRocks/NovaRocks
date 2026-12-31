@@ -644,7 +644,7 @@ impl<const STORAGE: bool, const EXPLICIT: bool> Scenario for RestUserSessions<ST
     }
 }
 
-fn credential(identity: IsolatedStsS3Identity) -> Result<VendedS3Credential> {
+pub(super) fn credential(identity: IsolatedStsS3Identity) -> Result<VendedS3Credential> {
     VendedS3Credential::new(
         identity.access_key_id,
         SecretValue::new(identity.secret_access_key),
