@@ -728,6 +728,7 @@ mod tests;
 
 pub(crate) mod catalog_value;
 pub(crate) mod evolution;
+pub(crate) mod registration;
 
 /// Author the default mapping from Iceberg's logical schema, including its
 /// canonical element/key/value roles. Names are individual path components.

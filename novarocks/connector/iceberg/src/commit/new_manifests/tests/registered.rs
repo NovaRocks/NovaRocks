@@ -156,6 +156,7 @@ fn install_observed(
                         .reserve_owned_bytes(ids.len() * size_of::<i32>())
                         .unwrap(),
                     leaf_ids: ids,
+                    names: None,
                 },
                 object,
                 path_receipt,

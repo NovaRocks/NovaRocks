@@ -34,6 +34,7 @@ use crate::file_reader::field_identity::{
     FieldIdentityError, ResolvedParquetLeaf, original_field_id_coverage,
 };
 use crate::iceberg::table::Table;
+use crate::schema_mapping::{self, evolution::PROPERTY, registration::RegistrationNames};
 use crate::typed_read::FileFieldIdCoverage;
 use crate::typed_read::schema_binding::registration::{
     RegistrationPreviewError, preview_registration,
@@ -136,6 +137,7 @@ impl RegistrationPreparation<'_> {
             FileCancellation::from_connector_request(self.context),
             self.context.deadline(),
         )?;
+        let mut effective_mapping = None;
         for candidate in candidates {
             self.context.check_active()?;
             candidate.validate()?;
@@ -162,8 +164,26 @@ impl RegistrationPreparation<'_> {
                     "ADD FILES cannot verify the name mapping at commit for Parquet files without field IDs. Use Parquet files with embedded Iceberg field IDs matching the target table.",
                 ));
             }
-            crate::schema_mapping::check_registration_ids(footer.schema(), source.last_column_id())
-                .map_err(unsupported_scan_carrier)?;
+            let mapping = match coverage {
+                FileFieldIdCoverage::Complete => {
+                    schema_mapping::check_registration_ids(
+                        footer.schema(),
+                        source.last_column_id(),
+                    )
+                    .map_err(unsupported_scan_carrier)?;
+                    None
+                }
+                FileFieldIdCoverage::None => {
+                    if effective_mapping.is_none() {
+                        effective_mapping = Some(match source.properties().get(PROPERTY) {
+                            Some(raw) => schema_mapping::parse_name_mapping(raw)
+                                .map_err(unsupported_scan_carrier)?,
+                            None => schema_mapping::name_mapping_from_schema(schema),
+                        });
+                    }
+                    effective_mapping.as_ref()
+                }
+            };
             let columns = footer.physical_columns().len();
             let _leaf_retention = self
                 .byte_author
@@ -176,10 +196,20 @@ impl RegistrationPreparation<'_> {
                 &footer,
                 schema,
                 source.format_version(),
+                mapping,
                 &mut bound_leaf_ids,
             )
             .map_err(preview_error)?;
 
+            let names = if let Some(mapping) = mapping {
+                let names = RegistrationNames::capture(&resolved.schema, self.byte_author)?;
+                names
+                    .validate(mapping, schema)
+                    .map_err(unsupported_scan_carrier)?;
+                Some(names)
+            } else {
+                None
+            };
             if first_duplicate.is_none()
                 && entries
                     .last()
@@ -193,6 +223,7 @@ impl RegistrationPreparation<'_> {
                 &resolved,
                 crate::commit::RegisteredColumns {
                     leaf_ids: bound_leaf_ids,
+                    names,
                     _retention: bound_retention,
                 },
                 schema,

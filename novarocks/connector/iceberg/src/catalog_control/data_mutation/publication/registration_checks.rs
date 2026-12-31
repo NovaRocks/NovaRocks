@@ -27,12 +27,14 @@ use crate::commit::RegisteredPaths;
 use crate::commit::model::OperationIntent;
 use crate::commit::staging::{PreparedChange, Preparer, StagedView};
 
-use crate::iceberg::{TableRequirement, spec::Schema};
+use crate::iceberg::{TableRequirement, TableUpdate, spec::Schema};
+use crate::schema_mapping::{self, evolution::PROPERTY};
 
 use super::format_error;
 
 pub(super) struct RegistrationChecks<'a> {
     pub(super) original_schema: &'a Schema,
+    pub(super) original_mapping: Option<&'a str>,
     pub(super) table_uuid: Uuid,
     pub(super) partition_spec_id: i32,
     pub(super) paths: &'a RegisteredPaths,
@@ -60,11 +62,49 @@ impl Preparer for RegistrationChecks<'_> {
         }
         // The path cache concerns duplicates only. Schema-only commits do
         // not necessarily change main, and files can bind different leaves.
-        if self.original_schema.as_struct() != base.current_schema().as_struct() {
-            for ids in self.paths.field_sets() {
+        let raw = base.properties().get(PROPERTY).map(String::as_str);
+        let invalid = |message| format_error(commit_error(message));
+        if raw.is_none() && self.original_mapping.is_some() {
+            return Err(format_error(commit_error(
+                "The Iceberg name mapping was removed during registration",
+            )));
+        }
+        let mut updates = Vec::new();
+        let mut effective = None;
+        if raw.is_none() {
+            // Install from this attempt's schema even for empty and fully
+            // identified inputs. A later attempt may find a published mapping.
+            let mapping = schema_mapping::name_mapping_from_schema(base.current_schema());
+            let value = schema_mapping::encode_name_mapping(&mapping).map_err(invalid)?;
+            updates.push(TableUpdate::SetProperties {
+                updates: std::collections::HashMap::from([(PROPERTY.to_owned(), value)]),
+            });
+            effective = Some(mapping);
+        }
+        let changed = self.original_schema.as_struct() != base.current_schema().as_struct();
+        if changed || raw != self.original_mapping {
+            for columns in self.paths.columns() {
                 artifacts.check_active()?;
-                crate::commit::append_schema::validate(self.original_schema, base, Some(ids))
-                    .map_err(|message| format_error(commit_error(message)))?;
+                if changed {
+                    crate::commit::append_schema::validate(
+                        self.original_schema,
+                        base,
+                        Some(&columns.leaf_ids),
+                    )
+                    .map_err(invalid)?;
+                }
+                if let Some(names) = &columns.names {
+                    let mapping = match &effective {
+                        Some(mapping) => mapping,
+                        None => effective.insert(
+                            schema_mapping::parse_name_mapping(raw.expect("published mapping"))
+                                .map_err(invalid)?,
+                        ),
+                    };
+                    names
+                        .validate(mapping, base.current_schema())
+                        .map_err(invalid)?;
+                }
             }
         }
         let main = base
@@ -103,7 +143,7 @@ impl Preparer for RegistrationChecks<'_> {
                     default_spec_id: self.partition_spec_id,
                 },
             ],
-            ..Default::default()
+            updates,
         })
     }
 }
