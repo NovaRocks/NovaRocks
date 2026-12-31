@@ -210,7 +210,7 @@ async fn main() -> Result<()> {
             io_timeout_ms: None,
         },
         catalog.handle.clone(),
-        material.clone(),
+        novarocks_fs::StaticObjectStoreIdentity::new(material.clone()),
         &pool,
     );
     let access = fs_access_tooling::resolve_tool_location(

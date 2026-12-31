@@ -2386,6 +2386,22 @@ impl<T: ?Sized> Debug for ProviderInstance<T> {
     }
 }
 
+/// Configured ECS roles can change independently of the public catalog.
+/// Credentials refresh within this provider instance, including across
+/// file bindings for the same scope.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct EcsStorageIdentity(ProviderInstance<crate::AliyunEcsRamRoleConfig>);
+
+impl EcsStorageIdentity {
+    pub fn new(config: crate::AliyunEcsRamRoleConfig) -> Self {
+        Self(ProviderInstance(Arc::new(config)))
+    }
+
+    pub fn config(&self) -> &crate::AliyunEcsRamRoleConfig {
+        &self.0.0
+    }
+}
+
 /// Distinguish two installations with the same public catalog version,
 /// even if their role-local static keys differ. Only the token enters pool keys.
 #[derive(Clone)]

@@ -108,7 +108,7 @@ async fn reply(mut stream: TcpStream, status: &str, headers: &str, body: &str) {
 async fn same_public_catalog_keeps_each_installation_and_signs_again_only_for_the_bucket_region() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
+    let server = async move {
         for (key, region, bucket, status) in [
             ("coordinator", "us-east-1", "one", 301),
             ("coordinator", "eu-west-1", "one", 206),
@@ -151,37 +151,44 @@ async fn same_public_catalog_keeps_each_installation_and_signs_again_only_for_th
                 }
             }
         }
-    });
-    let shared = resources();
-    let fe = install(&shared, ClusterRole::Coordinator, &endpoint, "coordinator").await;
-    let be = install(&shared, ClusterRole::Worker, &endpoint, "worker").await;
-    let next = install(&shared, ClusterRole::Worker, &endpoint, "reinstalled").await;
-    let req = request();
-    let cancel = FileCancellation::from_connector_request(&req);
-    for (storage, bucket, denied) in [
-        (&fe, "one", false),
-        (&be, "one", true),
-        (&next, "one", false),
-        (&be, "two", false),
-    ] {
-        let file = storage
-            .open(
-                &req,
-                FileIdentity::new(format!("s3://{bucket}/data"), 5, None),
-                &cancel,
-            )
-            .await
-            .unwrap();
-        let read = file
-            .read(FileReadRange::bounded(1, 3).unwrap(), &cancel)
-            .await;
-        if denied {
-            assert_eq!(read.unwrap_err().kind(), FileErrorKind::Permission);
-        } else {
-            assert_eq!(&read.unwrap()[..], b"200");
+    };
+    let client = async {
+        let shared = resources();
+        let fe = install(&shared, ClusterRole::Coordinator, &endpoint, "coordinator").await;
+        let be = install(&shared, ClusterRole::Worker, &endpoint, "worker").await;
+        let next = install(&shared, ClusterRole::Worker, &endpoint, "reinstalled").await;
+        let req = request();
+        let cancel = FileCancellation::from_connector_request(&req);
+        for (storage, bucket, denied) in [
+            (&fe, "one", false),
+            (&be, "one", true),
+            (&next, "one", false),
+            (&be, "two", false),
+        ] {
+            let file = storage
+                .open(
+                    &req,
+                    FileIdentity::new(format!("s3://{bucket}/data"), 5, None),
+                    &cancel,
+                )
+                .await
+                .unwrap();
+            let read = file
+                .read(FileReadRange::bounded(1, 3).unwrap(), &cancel)
+                .await;
+            if denied {
+                assert_eq!(read.unwrap_err().kind(), FileErrorKind::Permission);
+            } else {
+                assert_eq!(&read.unwrap()[..], b"200");
+            }
         }
-    }
-    server.await.unwrap();
+    };
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        futures::future::join(server, client),
+    )
+    .await
+    .expect("storage fixture timed out");
 }
 
 use futures::{StreamExt, TryStreamExt};
@@ -204,7 +211,7 @@ fn page(keys: &[&str], token: Option<&str>) -> String {
 async fn listing_and_reopening_use_the_same_unmodified_object_keys() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
+    let server = async move {
         let (socket, headers) = receive(&listener).await;
         assert!(headers.starts_with("GET /one?"));
         assert!(!headers.contains("prefix="));
@@ -252,68 +259,75 @@ async fn listing_and_reopening_use_the_same_unmodified_object_keys() {
             assert!(!headers.contains("continuation-token"));
             reply(socket, "200 OK", "", &page(&[], None)).await;
         }
-    });
-    let storage = install(&resources(), ClusterRole::Worker, &endpoint, "reader").await;
-    let req = request();
-    let cancel = FileCancellation::from_connector_request(&req);
-    for location in [
-        "s3://one",
-        "s3://one/",
-        "s3://one/dir/../oops",
-        "s3://one/./oops",
-    ] {
-        assert!(
-            storage
-                .open(&req, FileIdentity::new(location, 0, None), &cancel)
+    };
+    let client = async {
+        let storage = install(&resources(), ClusterRole::Worker, &endpoint, "reader").await;
+        let req = request();
+        let cancel = FileCancellation::from_connector_request(&req);
+        for location in [
+            "s3://one",
+            "s3://one/",
+            "s3://one/dir/../oops",
+            "s3://one/./oops",
+        ] {
+            assert!(
+                storage
+                    .open(&req, FileIdentity::new(location, 0, None), &cancel)
+                    .await
+                    .is_err()
+            );
+        }
+        let entries = storage
+            .list(&req, "s3a://one/", true, &cancel)
+            .await
+            .unwrap()
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        assert_eq!(entries.len(), 5);
+        for (entry, (key, amount)) in entries.iter().zip([
+            ("orders//new/f", "200"),
+            ("orders/new/f", "100"),
+            ("/extra", "300"),
+            (" space ", "400"),
+            ("a%2Fb", "500"),
+        ]) {
+            assert_eq!(entry.location(), format!("s3a://one/{key}"));
+            let file = storage
+                .open(
+                    &req,
+                    FileIdentity::new(entry.location(), entry.size(), None),
+                    &cancel,
+                )
                 .await
-                .is_err()
-        );
-    }
-    let entries = storage
-        .list(&req, "s3a://one/", true, &cancel)
-        .await
-        .unwrap()
-        .try_collect::<Vec<_>>()
-        .await
-        .unwrap();
-    assert_eq!(entries.len(), 5);
-    for (entry, (key, amount)) in entries.iter().zip([
-        ("orders//new/f", "200"),
-        ("orders/new/f", "100"),
-        ("/extra", "300"),
-        (" space ", "400"),
-        ("a%2Fb", "500"),
-    ]) {
-        assert_eq!(entry.location(), format!("s3a://one/{key}"));
-        let file = storage
-            .open(
-                &req,
-                FileIdentity::new(entry.location(), entry.size(), None),
-                &cancel,
-            )
-            .await
-            .unwrap();
-        let data = file
-            .read(FileReadRange::bounded(0, 3).unwrap(), &cancel)
-            .await
-            .unwrap();
-        assert_eq!(&data[..], amount.as_bytes());
-    }
-    for prefix in ["orders//", "orders/new", "/extra"] {
-        let mut listing = storage
-            .list(&req, &format!("s3://one/{prefix}"), true, &cancel)
-            .await
-            .unwrap();
-        assert!(listing.next().await.is_none());
-    }
-    server.await.unwrap();
+                .unwrap();
+            let data = file
+                .read(FileReadRange::bounded(0, 3).unwrap(), &cancel)
+                .await
+                .unwrap();
+            assert_eq!(&data[..], amount.as_bytes());
+        }
+        for prefix in ["orders//", "orders/new", "/extra"] {
+            let mut listing = storage
+                .list(&req, &format!("s3://one/{prefix}"), true, &cancel)
+                .await
+                .unwrap();
+            assert!(listing.next().await.is_none());
+        }
+    };
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        futures::future::join(server, client),
+    )
+    .await
+    .expect("storage fixture timed out");
 }
 
 #[tokio::test]
 async fn cancellation_prevents_next_page_and_page_errors_never_complete_the_listing() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
+    let server = async move {
         for name in ["stop", "deny", "repeat"] {
             let (socket, headers) = receive(&listener).await;
             assert!(headers.contains(&format!("prefix={name}")));
@@ -336,29 +350,46 @@ async fn cancellation_prevents_next_page_and_page_errors_never_complete_the_list
                 reply(socket, "200 OK", "", &page(&[], Some(name))).await;
             }
         }
-    });
-    let storage = install(&resources(), ClusterRole::Coordinator, &endpoint, "listing").await;
-    let req = request();
-    for name in ["stop", "deny", "repeat"] {
-        let cancel = FileCancellation::from_connector_request(&req);
-        let mut files = storage
-            .list(&req, &format!("s3://one/{name}"), true, &cancel)
-            .await
-            .unwrap();
-        assert_eq!(
-            files.try_next().await.unwrap().unwrap().location(),
-            format!("s3://one/{name}/data")
-        );
-        if name == "stop" {
-            cancel.cancel();
+    };
+    let client = async {
+        let storage = install(&resources(), ClusterRole::Coordinator, &endpoint, "listing").await;
+        let req = request();
+        for name in ["stop", "deny", "repeat"] {
+            let cancel = FileCancellation::from_connector_request(&req);
+            let mut files = storage
+                .list(&req, &format!("s3://one/{name}"), true, &cancel)
+                .await
+                .unwrap();
+            assert_eq!(
+                files.try_next().await.unwrap().unwrap().location(),
+                format!("s3://one/{name}/data")
+            );
+            if name == "stop" {
+                cancel.cancel();
+            }
+            let error = files.try_next().await.unwrap_err();
+            match name {
+                "deny" => assert_eq!(error.kind(), FileErrorKind::Permission),
+                "stop" => assert_eq!(error.kind(), FileErrorKind::Cancelled),
+                _ => assert!(error.to_string().contains("list objects")),
+            }
+            assert!(files.next().await.is_none());
         }
-        let error = files.try_next().await.unwrap_err();
-        match name {
-            "deny" => assert_eq!(error.kind(), FileErrorKind::Permission),
-            "stop" => assert_eq!(error.kind(), FileErrorKind::Cancelled),
-            _ => assert!(error.to_string().contains("list objects")),
-        }
-        assert!(files.next().await.is_none());
-    }
-    server.await.unwrap();
+    };
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        futures::future::join(server, client),
+    )
+    .await
+    .expect("storage fixture timed out");
+}
+
+#[test]
+fn installed_ecs_provider_survives_clones_but_not_a_role_reinstall() {
+    use novarocks_fs::{AliyunEcsRamRoleConfig, EcsStorageIdentity};
+    let role =
+        AliyunEcsRamRoleConfig::try_new("worker", vec!["s3://bucket/table/".into()]).unwrap();
+    let original = EcsStorageIdentity::new(role.clone());
+    assert_eq!(original, original.clone());
+    assert_ne!(original, EcsStorageIdentity::new(role));
 }

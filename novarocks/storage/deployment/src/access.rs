@@ -8,10 +8,10 @@ use novarocks_cluster_types::ClusterRole;
 use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_connector_types::{CatalogCredentialPurpose, CatalogHandle, StorageAccessDomainId};
 use novarocks_fs::{
-    AliyunEcsRamRoleConfig, AuthorityCapabilityPath, AwsSigningProvider, BoundFile,
-    FileCancellation, FileError, FileIdentity, FileResult, FsAccessHandle, FsAccessResources,
-    FsListStream, FsScheme, ObjectStoreAccessContext, ObjectStoreEndpointConfig,
-    StaticObjectStoreIdentity, StorageAuthorityId,
+    AuthorityCapabilityPath, AwsSigningProvider, BoundFile, EcsStorageIdentity, FileCancellation,
+    FileError, FileIdentity, FileResult, FsAccessHandle, FsAccessResources, FsListStream, FsScheme,
+    ObjectStoreAccessContext, ObjectStoreEndpointConfig, StaticObjectStoreIdentity,
+    StorageAuthorityId,
 };
 use novarocks_scalar_types::CanonicalFactWriter;
 use sha2::{Digest, Sha256};
@@ -22,7 +22,7 @@ pub enum S3Material {
     Aws(Arc<dyn AwsSigningProvider>),
     Anonymous,
     Static(StaticObjectStoreIdentity),
-    Ecs(AliyunEcsRamRoleConfig),
+    Ecs(EcsStorageIdentity),
 }
 
 impl S3Deployment {
@@ -39,7 +39,7 @@ impl S3Deployment {
             Authority::Static(keys) => {
                 S3Material::Static(StaticObjectStoreIdentity::new(keys.clone()))
             }
-            Authority::Ecs(source) => S3Material::Ecs(source.clone()),
+            Authority::Ecs(source) => S3Material::Ecs(EcsStorageIdentity::new(source.clone())),
             Authority::Vended | Authority::Unbound => {
                 return Err(FileError::invalid("no role-local storage signing source"));
             }
@@ -103,12 +103,16 @@ impl S3Material {
                 identity.clone(),
                 pool,
             ),
-            Self::Ecs(definition) => {
+            Self::Ecs(identity) => {
+                let definition = identity.config();
                 let scope = definition.scope_for_locations(locations)?;
                 let id = StorageAuthorityId::new(
                     owner.clone(),
                     scope,
-                    AuthorityCapabilityPath::DeploymentEcs(purpose),
+                    AuthorityCapabilityPath::DeploymentEcs {
+                        purpose,
+                        identity: identity.clone(),
+                    },
                 );
                 let authority =
                     resources

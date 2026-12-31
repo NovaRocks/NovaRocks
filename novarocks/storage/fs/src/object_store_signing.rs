@@ -255,7 +255,7 @@ impl ObjectStoreRequestSigner {
         if !matches!(
             id.capability(),
             crate::storage_authority::AuthorityCapabilityPath::NodeLocalProvider { .. }
-                | crate::storage_authority::AuthorityCapabilityPath::DeploymentEcs(_)
+                | crate::storage_authority::AuthorityCapabilityPath::DeploymentEcs { .. }
         ) {
             return Ok(());
         }
