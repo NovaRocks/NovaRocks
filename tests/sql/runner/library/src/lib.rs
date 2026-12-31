@@ -7348,9 +7348,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 let reference_catalogs = reference_catalogs(&cli, &selected_sources, &batch.cases);
                 let batch_hive = hive_input.as_ref().filter(|_| variant.hive);
                 if let Some(input) = batch_hive {
-                    runner_config
-                        .values
-                        .insert("hive_schema".into(), input.schema.clone());
+                    input.bind_schema(&mut runner_config);
                 }
                 let batch_hms = hms_input.as_ref().filter(|_| {
                     batch

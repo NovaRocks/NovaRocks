@@ -207,6 +207,12 @@ impl PreparedInput {
         ]
     }
 
+    pub(crate) fn bind_schema(&self, config: &mut crate::types::RunnerConfig) {
+        config
+            .values
+            .insert("hive_schema".into(), self.schema.clone());
+    }
+
     pub(crate) fn install(&self, dir: &Path) -> Result<()> {
         for alias in CATALOGS {
             let mut properties = BTreeMap::from([
