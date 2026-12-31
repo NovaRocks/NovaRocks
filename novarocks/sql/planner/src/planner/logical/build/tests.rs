@@ -3790,6 +3790,10 @@ fn nearest_only_moves_whole_candidate_terms_before_observable_work() {
         ("1 / q.k IN (SELECT 1)", false),
         ("1 / t.k > 0 AND q.k IN (SELECT 1)", false),
         ("random() > 0 AND q.k IN (SELECT 1)", false),
+        (
+            "q.k IN (SELECT IF(random() < 2, 1, 0)) AND q.k IN (SELECT 1)",
+            false,
+        ),
     ] {
         let plan = plan_test_query(
             sql_catalog![Value, Aggregate, Numeric, Conversion, Window, System],

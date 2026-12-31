@@ -594,6 +594,20 @@ fn nearest_reports_the_first_invalid_clause_at_its_original_location() {
         ),
         (
             "LEFT",
+            "WHERE q.k IN (WITH u AS (SELECT t.k) SELECT 1) MATCH q.k <= t.k",
+            "ON TRUE",
+            K::UnsupportedSubquery,
+            "IN (WITH",
+        ),
+        (
+            "LEFT",
+            "MATCH q.k <= (WITH u AS (SELECT q.k) SELECT k FROM u)",
+            "ON TRUE",
+            K::UnsupportedQueryShape,
+            "(WITH u",
+        ),
+        (
+            "LEFT",
             "MATCH q.k <= (SELECT t.k)",
             "ON TRUE",
             K::UnsupportedSubquery,

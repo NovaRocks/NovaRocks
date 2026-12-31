@@ -127,18 +127,21 @@ impl Inputs<'_> {
         clause: &str,
     ) -> Result<(), AnalyzeError> {
         for item in occurrences {
-            let captured = &item.bound.outer_columns;
-            if captured.iter().any(|id| self.left.contains_column_id(*id)) {
+            let captured = |scope: &AnalyzerScope| {
+                item.bound
+                    .outer_columns
+                    .iter()
+                    .chain(&item.definition_reads)
+                    .any(|id| scope.contains_column_id(*id))
+            };
+            if captured(self.left) {
                 return Err(AnalyzeError::at(
                     AnalyzeErrorKind::UnsupportedSubquery,
                     format!("Correlated subqueries are not supported in NEAREST {clause} clause"),
                     item.subquery_span,
                 ));
             }
-            if captured
-                .iter()
-                .any(|id| self.candidate.contains_column_id(*id))
-            {
+            if captured(self.candidate) {
                 return Err(AnalyzeError::unsupported_query_shape(
                     "Given correlated subquery is not supported",
                     item.bound.origin,

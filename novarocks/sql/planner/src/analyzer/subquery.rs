@@ -151,6 +151,12 @@ impl AnalyzerContext<'_> {
     ) -> Result<TypedExpr, AnalyzeError> {
         let child = self.nested_context(Some(std::rc::Rc::new(scope.clone())));
         let mut inner = child.analyze_query(query)?;
+        let definition_reads = child
+            .cte_registry
+            .borrow()
+            .new_definition_reads(&self.cte_registry.borrow())
+            .filter(|id| scope.contains_column_id(*id))
+            .collect();
         let mut outer_columns = child.enclosing_reads(&inner);
         outer_columns.sort_unstable();
         outer_columns.dedup();
@@ -242,6 +248,7 @@ impl AnalyzerContext<'_> {
         self.collected_subqueries.borrow_mut().push(SubqueryInfo {
             id,
             subquery_span,
+            definition_reads,
             subquery: ast::AstBox::new(query.clone()),
             in_expr,
             bound: Box::new(BoundSubquery {

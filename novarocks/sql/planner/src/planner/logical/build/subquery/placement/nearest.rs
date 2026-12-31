@@ -192,15 +192,23 @@ fn split_filter(
     for request in requests {
         let id = request.output_column.column_id;
         marks.insert(id);
-        if matches!(request.operation, SubqueryOperation::Scalar { .. })
-            || (request
-                .probe()
-                .is_some_and(|probe| !inputs([probe]).is_disjoint(&unsafe_results)))
-            || request
-                .probe()
-                .map(|probe| effects.typed(probe))
-                .transpose()?
-                .is_some_and(|e| !e.can_share())
+        let mut shareable = |expr: &TypedExpr| effects.typed(expr).map(|e| e.can_share());
+        let safe = match &request.operation {
+            // Even an independent scalar may assert cardinality.
+            SubqueryOperation::Scalar { .. } => false,
+            SubqueryOperation::Exists { .. } => true,
+            SubqueryOperation::Compare(comparison) => {
+                let probe = request.probe().expect("comparison has a probe");
+                inputs([probe]).is_disjoint(&unsafe_results)
+                    && shareable(probe)?
+                    && shareable(&comparison.reference)?
+            }
+        };
+        if !safe
+            || !crate::analysis::walk::try_for_each_query_expression(
+                &request.inner,
+                &mut shareable,
+            )?
         {
             unsafe_results.insert(id);
         }
@@ -240,9 +248,7 @@ fn statically_empty(mut plan: &LogicalPlanNode) -> bool {
     loop {
         match &plan.kind {
             LogicalPlanKind::Values(values) => return values.rows.is_empty(),
-            LogicalPlanKind::Project(_) | LogicalPlanKind::Sort(_) | LogicalPlanKind::Limit(_) => {
-                ()
-            }
+            LogicalPlanKind::Project(_) | LogicalPlanKind::Sort(_) | LogicalPlanKind::Limit(_) => {}
             LogicalPlanKind::Filter(filter) => {
                 if matches!(
                     filter.predicate.kind,

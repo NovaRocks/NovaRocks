@@ -882,6 +882,8 @@ pub(crate) struct SubqueryInfo {
     pub id: usize,
     /// The subquery's own location, distinct from the enclosing predicate.
     pub subquery_span: novarocks_sql_parser::Span,
+    /// Scope checks also see references inside unconsumed WITH definitions.
+    pub definition_reads: Vec<ColumnId>,
     pub subquery: AstBox<SqlQuery>,
     pub in_expr: Option<Box<SqlExpr>>,
     pub bound: Box<BoundSubquery>,
