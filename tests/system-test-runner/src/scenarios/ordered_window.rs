@@ -797,8 +797,7 @@ impl OrderedWindow {
             "window {index} changed its output: {rows:?}"
         );
         let analyze = self.intent.take(index * 2 + 1)?;
-        let (raw, analyzed) =
-            observe_bound_statement(context, &client, &analyze, &case.analyze())?;
+        let (raw, analyzed) = observe_bound_statement(context, &client, &analyze, &case.analyze())?;
         // The coordinator keeps 64 observations, fewer than all trials need.
         for observation in [observed, analyzed] {
             context
