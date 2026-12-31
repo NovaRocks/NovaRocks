@@ -112,47 +112,75 @@ impl MaintenanceCommandExecutor {
         >,
     ) -> Result<PreparedTableExecute, CommandError> {
         let mv_target = mv_step.as_ref().map(|step| step.target.clone());
-        match procedure {
+        let metadata = match procedure {
             BoundMaintenanceProcedure::Optimize {
                 file_size_threshold_bytes,
                 options,
-            } => super::super::rewrite_job::direct::prepare_resolved_optimize(
-                &self.kernel,
-                RequestScopedMaintenanceEngine::new(
-                    self.kernel.clone(),
-                    execution.clone(),
-                    connector.clone(),
+            } => {
+                return super::super::rewrite_job::direct::prepare_resolved_optimize(
+                    &self.kernel,
+                    RequestScopedMaintenanceEngine::new(
+                        self.kernel.clone(),
+                        execution.clone(),
+                        connector.clone(),
+                    )
+                    .with_mv_step(mv_step),
+                    target,
+                    crate::product::RewriteIntent::Optimize {
+                        file_size_threshold_bytes,
+                        options,
+                    },
+                    &planning,
+                    execution,
+                    family,
+                    #[cfg(novarocks_dev_controls)]
+                    observation,
                 )
-                .with_mv_step(mv_step),
-                target,
-                crate::product::RewriteIntent::Optimize {
-                    file_size_threshold_bytes,
-                    options,
-                },
-                &planning,
-                execution,
-                family,
-                #[cfg(novarocks_dev_controls)]
-                observation,
-            )
-            .map(PreparedTableExecute::Action)
-            .map_err(crate::execution::command::maintenance_command_error),
+                .map(PreparedTableExecute::Action)
+                .map_err(crate::execution::command::maintenance_command_error);
+            }
             BoundMaintenanceProcedure::RemoveOrphanFiles {
                 older_than_ms,
                 retention,
-            } => super::super::cleanup_action::prepare(
-                &self.kernel,
-                target,
-                older_than_ms,
-                retention,
-                planning,
+            } => {
+                return super::super::cleanup_action::prepare(
+                    &self.kernel,
+                    target,
+                    older_than_ms,
+                    retention,
+                    planning,
+                    execution,
+                    connector,
+                    family,
+                    mv_step,
+                )
+                .map(PreparedTableExecute::Action)
+                .map_err(crate::execution::command::maintenance_command_error);
+            }
+            BoundMaintenanceProcedure::RollbackToSnapshot { snapshot_id } => self
+                .prepare_bound_metadata(
+                    context,
+                    execution,
+                    connector,
+                    target,
+                    planning,
+                    ParsedMaintenanceAction::RollbackToSnapshot {
+                        snapshot_id,
+                        command: false,
+                    },
+                    MetadataMaintenanceIntent::RollbackToSnapshot { snapshot_id },
+                    None,
+                ),
+            BoundMaintenanceProcedure::DropExtendedStats => self.prepare_bound_metadata(
+                context,
                 execution,
                 connector,
-                family,
-                mv_step,
-            )
-            .map(PreparedTableExecute::Action)
-            .map_err(crate::execution::command::maintenance_command_error),
+                target,
+                planning,
+                ParsedMaintenanceAction::DropExtendedStats,
+                MetadataMaintenanceIntent::DropExtendedStats,
+                None,
+            ),
             BoundMaintenanceProcedure::RewriteManifests => self.prepare_bound_metadata(
                 context,
                 execution,
@@ -188,10 +216,11 @@ impl MaintenanceCommandExecutor {
                 },
                 mv_step,
             ),
-        }
+        };
+        metadata.map(Box::new).map(PreparedTableExecute::Metadata)
     }
 
-    fn prepare_bound_metadata(
+    pub(super) fn prepare_bound_metadata(
         &self,
         context: MaintenanceRequestContext<'_>,
         execution: &QueryExecutionContext,
@@ -201,7 +230,7 @@ impl MaintenanceCommandExecutor {
         action: ParsedMaintenanceAction,
         intent: MetadataMaintenanceIntent,
         mv_step: Option<super::super::MvMaintenanceStep>,
-    ) -> Result<PreparedTableExecute, CommandError> {
+    ) -> Result<MaintenanceCommandCall, CommandError> {
         let lease = self
             .kernel
             .connector_control()
@@ -226,8 +255,6 @@ impl MaintenanceCommandExecutor {
                 mv_step,
             },
         )
-        .map(Box::new)
-        .map(PreparedTableExecute::Metadata)
     }
 }
 
@@ -235,6 +262,10 @@ impl MaintenanceCommandExecutor {
 /// retain_last stays absent until the connector prepares that particular table.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BoundMaintenanceProcedure {
+    RollbackToSnapshot {
+        snapshot_id: i64,
+    },
+    DropExtendedStats,
     Optimize {
         file_size_threshold_bytes: u64,
         options: novarocks_connector_api::connector::ConnectorRewriteOptions,
@@ -254,6 +285,8 @@ pub enum BoundMaintenanceProcedure {
 impl BoundMaintenanceProcedure {
     pub fn kind(&self) -> TableProcedureKind {
         match self {
+            Self::RollbackToSnapshot { .. } => TableProcedureKind::RollbackToSnapshot,
+            Self::DropExtendedStats => TableProcedureKind::DropExtendedStats,
             Self::Optimize { .. } => TableProcedureKind::Optimize,
             Self::RewriteManifests => TableProcedureKind::OptimizeManifests,
             Self::ExpireSnapshots { .. } => TableProcedureKind::ExpireSnapshots,
@@ -263,6 +296,8 @@ impl BoundMaintenanceProcedure {
 
     pub fn report_shape(&self) -> MaintenanceReportShape {
         match self {
+            Self::RollbackToSnapshot { .. } => MaintenanceReportShape::RollbackToSnapshot,
+            Self::DropExtendedStats => MaintenanceReportShape::DropExtendedStats,
             Self::Optimize { .. } => MaintenanceReportShape::Optimize,
             Self::RewriteManifests => MaintenanceReportShape::OptimizeManifests,
             Self::ExpireSnapshots { .. } => MaintenanceReportShape::ExpireSnapshots,
@@ -330,6 +365,24 @@ pub fn project_maintenance(
                     filters: Vec::new(),
                 },
             });
+        }
+        TableProcedureKind::RollbackToSnapshot => {
+            let (_, argument) = bound.into_arguments().next().ok_or_else(invariant)?;
+            let BoundProcedureArgument::Present {
+                value: BoundProcedureValue::Value(DdlPropertyValue::Bigint(snapshot_id)),
+                ..
+            } = argument
+            else {
+                return Err(invalid_procedure_argument(
+                    source,
+                    span,
+                    "snapshot_id cannot be null",
+                ));
+            };
+            return Ok(BoundMaintenanceProcedure::RollbackToSnapshot { snapshot_id });
+        }
+        TableProcedureKind::DropExtendedStats => {
+            return Ok(BoundMaintenanceProcedure::DropExtendedStats);
         }
         TableProcedureKind::OptimizeManifests => {
             return Ok(BoundMaintenanceProcedure::RewriteManifests);

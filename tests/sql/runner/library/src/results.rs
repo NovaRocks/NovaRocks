@@ -532,6 +532,8 @@ pub(crate) fn statement_returns_no_rows(statement: &str) -> bool {
     match novarocks_sql_parser::parser::parse_statement(statement) {
         Ok(TableExecute(value)) => ![
             "add_files",
+            "rollback_to_snapshot",
+            "drop_extended_stats",
             "optimize",
             "optimize_manifests",
             "expire_snapshots",
@@ -879,6 +881,8 @@ mod implicit_skip_result_tests {
             "USE x; WITH t AS (SELECT 1) SELECT * FROM t;",
             "USE x; SHOW TABLES;",
             "ALTER TABLE t EXECUTE optimize;",
+            "ALTER TABLE t EXECUTE rollback_to_snapshot(123);",
+            "ALTER TABLE t EXECUTE drop_extended_stats;",
             "ALTER TABLE t EXECUTE OPTIMIZE_MANIFESTS;",
             "SET SESSION iceberg.expire_snapshots_min_retention = '0s'; ALTER TABLE t EXECUTE expire_snapshots(retention_threshold => '0s');",
             "ALTER TABLE iceberg.db.t EXECUTE remove_orphan_files;",

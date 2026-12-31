@@ -844,6 +844,11 @@ impl CoordinatorQuerySession {
                     )
                     .await;
             }
+            Prep::RollbackCall(call) => {
+                return self
+                    .execute_rollback_call(source, *call, CommandEntry { statement, input })
+                    .await;
+            }
             Prep::CatalogCall(call) => {
                 let Some(window) = input.command.result_window_alias() else {
                     return Ok(self.governed_typed_error(
@@ -1608,6 +1613,96 @@ impl CoordinatorQuerySession {
             .await
     }
 
+    async fn execute_rollback_call(
+        &self,
+        source: Arc<str>,
+        call: crate::sql::catalog_call::RollbackCall,
+        entry: CommandEntry,
+    ) -> Result<StatementResult, QueryServiceError> {
+        let CommandEntry {
+            mut statement,
+            input,
+        } = entry;
+        let Some(window) = input.command.result_window_alias() else {
+            return Ok(self.governed_typed_error(
+                internal_error("CALL has no original result window"),
+                statement,
+            ));
+        };
+        let execution = input.request.execution();
+        let parameters = execution.prepared_parameters().cloned();
+        let control = crate::preparation::planning::sql_compile_control_from_execution(execution);
+        let context = self.service.query_compiler.property_cpu_context(
+            input.request.session().current_database().to_owned(),
+            execution.sql_semantics().clone(),
+            self.service.required_constant_interpreter.clone(),
+            crate::preparation::planning::sql_compile_control_from_execution(execution),
+            input.command.scope().clone(),
+            window.clone(),
+        );
+        let (evaluated, _) = self
+            .prepare_command_stage(&mut statement, window.clone(), move || {
+                call.evaluate(
+                    &source,
+                    &mut context.constant_port_with_parameters(parameters.as_deref()),
+                    &control,
+                )
+                .map_err(RoutedExecutionError::Application)
+            })
+            .await?;
+        let (name, snapshot_id) = match evaluated {
+            Ok(values) => values,
+            Err(error) => {
+                return Ok(
+                    self.governed_typed_error(routed_execution_service_error(error), statement)
+                );
+            }
+        };
+        let procedures = self.service.maintenance_command.clone();
+        let session = input.request.session();
+        if let Err(error) = operation_access::while_active(
+            &input,
+            procedures.catalog.check_procedure_policies(
+                &self.access,
+                &name,
+                session.current_catalog(),
+                session.current_database(),
+                input.command.connector_context(),
+            ),
+        )
+        .await
+        {
+            return Ok(self.governed_typed_error(error, statement));
+        }
+        let request = input.request.clone();
+        let command = input.command.clone();
+        let (prepared, _) = self
+            .prepare_command_stage(&mut statement, window, move || {
+                let target = procedures
+                    .catalog
+                    .resolve(&name, &request)
+                    .map_err(product_command_error)?;
+                crate::sql::table_procedure::require_rollback_procedure(
+                    &target.target.connector_name,
+                )
+                .map_err(RoutedExecutionError::Application)?;
+                procedures
+                    .maintenance
+                    .rollback(target, snapshot_id, &request, &command)
+                    .map_err(product_command_error)
+            })
+            .await?;
+        match prepared {
+            Ok(action) => {
+                self.execute_observed_statement_action(statement, action)
+                    .await
+            }
+            Err(error) => {
+                Ok(self.governed_typed_error(routed_execution_service_error(error), statement))
+            }
+        }
+    }
+
     async fn execute_trino_table_procedure(
         &self,
         source: Arc<str>,
@@ -1635,7 +1730,7 @@ impl CoordinatorQuerySession {
                 .catalog
                 .check_procedure_policies(
                     &self.access,
-                    &node,
+                    &crate::sql::lower_object_name(&node.table.name),
                     session.current_catalog(),
                     session.current_database(),
                     input.command.connector_context(),

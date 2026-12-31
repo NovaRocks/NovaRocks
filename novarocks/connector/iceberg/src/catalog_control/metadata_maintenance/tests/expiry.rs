@@ -1177,6 +1177,23 @@ async fn publish_expiry_fixture_updates(
     ident: &crate::iceberg::TableIdent,
     updates: Vec<crate::iceberg::TableUpdate>,
 ) {
+    publish_fixture_updates(
+        catalog,
+        ident,
+        updates,
+        RequestShape::MetadataOnly,
+        CatalogOperation::AlterSchema,
+    )
+    .await;
+}
+
+async fn publish_fixture_updates(
+    catalog: &IcebergMetadataMaintenanceAdapter,
+    ident: &crate::iceberg::TableIdent,
+    updates: Vec<crate::iceberg::TableUpdate>,
+    shape: RequestShape,
+    kind: CatalogOperation,
+) {
     let table =
         crate::catalog::admission_test_support::load_static_fixture_table(&catalog.runtime, ident)
             .await;
@@ -1189,7 +1206,7 @@ async fn publish_expiry_fixture_updates(
         "main",
         table.metadata(),
         table.metadata_location().unwrap(),
-        RequestShape::MetadataOnly,
+        shape,
         AttemptToken::new(operation, 0),
         PreparedChange {
             requirements: vec![],
@@ -1203,7 +1220,7 @@ async fn publish_expiry_fixture_updates(
         catalog.descriptor.clone(),
         catalog.key.incarnation,
         frozen,
-        CatalogOperation::AlterSchema,
+        kind,
         preparation,
         None,
     )
@@ -2567,7 +2584,11 @@ fn only_manual_result_maintenance_protects_the_publication_behind_a_replace() {
     let request = ConnectorMetadataMaintenancePlanningRequest::try_new(
         manual.operation_id(),
         key.clone(),
-        manual.operation().clone().with_mv_target(target),
+        manual
+            .operation()
+            .clone()
+            .try_with_mv_target(target)
+            .unwrap(),
         context(),
     )
     .unwrap();

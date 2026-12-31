@@ -2629,6 +2629,7 @@ Snapshot expiration, file compaction, and maintenance procedures
 - `sql-case:iceberg/iceberg_v3_rewrite_manifests`
 - `sql-case:iceberg/optimize_parameters`
 - `sql-case:iceberg/optimize_trino_selection`
+- `sql-case:iceberg/rollback_to_snapshot`
 
 **SQL secondary**
 
@@ -2637,6 +2638,7 @@ Snapshot expiration, file compaction, and maintenance procedures
 **System primary**
 
 - `system-scenario:connector/glue-native-maintenance` · [definition](../system-test-runner/src/scenarios/glue_native_maintenance.rs)
+- `system-scenario:table-maintenance/snapshot-recovery` · [definition](../system-test-runner/src/scenarios/table_maintenance/recovery.rs)
 - `system-scenario:table-maintenance/target-replacement` · [definition](../system-test-runner/src/scenarios/table_maintenance.rs)
 
 **System secondary**

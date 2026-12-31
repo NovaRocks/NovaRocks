@@ -124,7 +124,8 @@ ALTER MATERIALIZED VIEW sales_mv EXECUTE optimize WHERE region = 'east';
 ALTER MATERIALIZED VIEW sales_mv EXECUTE optimize(sorted_by => ARRAY['region']);
 
 -- query 23
--- @expect_trino_error=PROCEDURE_NOT_FOUND,USER_ERROR
+-- These are registered base-table procedures, unlike the unknown rebuild below.
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 ALTER MATERIALIZED VIEW sales_mv EXECUTE drop_extended_stats;
 
 -- query 24
@@ -178,6 +179,10 @@ SELECT region, SUM(amount) FROM orders GROUP BY region;
 SELECT region, SUM(amount) AS amount FROM orders GROUP BY region ORDER BY region;
 
 -- query 37
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+ALTER MATERIALIZED VIEW sales_mv EXECUTE rollback_to_snapshot(1);
+
+-- query 38
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS ice_rest.ns_${uuid0}.order_rows;

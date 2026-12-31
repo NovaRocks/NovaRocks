@@ -20,13 +20,18 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod recovery;
+
 const WORKERS: usize = 3;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const OPTIMIZE_SQL: &str = "ALTER TABLE orders EXECUTE optimize";
 const CATALOG: &str = "system_stat2f_maintenance";
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
-    vec![Box::new(OptimizeTargetReplacement::default())]
+    vec![
+        Box::new(OptimizeTargetReplacement::default()),
+        Box::new(recovery::SnapshotRecovery::default()),
+    ]
 }
 
 #[derive(Default)]

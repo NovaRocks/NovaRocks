@@ -25,6 +25,8 @@ under the License.
 
 查询受行过滤或列掩码影响时，显示规划后的输出估计。没有估计的字段为 NULL。不要将估计值当作精确计数。 参见[行过滤与列掩码](../security/access.md#行过滤与列掩码)。
 
+在 Iceberg REST 表上执行 [drop_extended_stats](../connectors/iceberg/procedures.md#drop_extended_stats) 后，依赖扩展统计的去重值估计可能变为 NULL。仍可从数据文件得到行数、上下界等信息。按需重新 ANALYZE。
+
 ## 语法
 
 ```text

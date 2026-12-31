@@ -428,6 +428,8 @@ pub fn bind_trino_table_execute<'a>(
         if matches!(
             procedure.kind(),
             TableProcedureKind::OptimizeManifests
+                | TableProcedureKind::RollbackToSnapshot
+                | TableProcedureKind::DropExtendedStats
                 | TableProcedureKind::ExpireSnapshots
                 | TableProcedureKind::RemoveOrphanFiles
         ) {

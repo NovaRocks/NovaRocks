@@ -401,6 +401,8 @@ mod tests {
             Truncate,
             RegisterFiles,
             ExpireSnapshots,
+            RollbackToSnapshot,
+            DropExtendedStats,
             RewriteManifests,
             RemoveOrphanFiles,
             RewriteDataFiles,
