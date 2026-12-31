@@ -315,3 +315,94 @@ WHERE rkb <= 2
 ORDER BY b DESC;
 
 SET SESSION novarocks_disable_optimizer_rules = '';
+
+-- The public switch controls ordered ranking. Unordered row numbers use a separate counter.
+-- @skip_result_check=true
+-- @result_contains=optimize_top_n_ranking	true	true	boolean
+SHOW SESSION LIKE 'optimize_top_n_ranking';
+
+-- @explain_contains=partition_limit=1 topn_type=ROW_NUMBER
+SELECT k, x
+FROM (
+    SELECT k, x, row_number() OVER (PARTITION BY k ORDER BY x DESC) AS n
+    FROM (VALUES (1,1),(1,2),(2,1)) t(k,x)
+) r
+WHERE n <= 1
+ORDER BY k;
+
+-- @explain_contains=ROW NUMBER
+-- @explain_not_contains=partition_limit=
+SELECT k, n
+FROM (
+    SELECT k, row_number() OVER (PARTITION BY k) AS n
+    FROM (VALUES 1,1,2) t(k)
+) r
+WHERE n <= 1
+ORDER BY k;
+
+SET SESSION optimize_top_n_ranking = false;
+
+-- @skip_result_check=true
+-- @result_contains=optimize_top_n_ranking	false	true	boolean
+SHOW SESSION LIKE 'optimize_top_n_ranking';
+
+-- @explain_not_contains=partition_limit=
+SELECT k, x
+FROM (
+    SELECT k, x, row_number() OVER (PARTITION BY k ORDER BY x DESC) AS n
+    FROM (VALUES (1,1),(1,2),(2,1)) t(k,x)
+) r
+WHERE n <= 1
+ORDER BY k;
+
+-- @explain_contains=ROW NUMBER
+-- @explain_not_contains=partition_limit=
+SELECT k, n
+FROM (
+    SELECT k, row_number() OVER (PARTITION BY k) AS n
+    FROM (VALUES 1,1,2) t(k)
+) r
+WHERE n <= 1
+ORDER BY k;
+
+-- The statement-local override must leave the session default unchanged.
+-- @explain_contains=partition_limit=1 topn_type=ROW_NUMBER
+WITH SESSION optimize_top_n_ranking = true
+SELECT k, x
+FROM (
+    SELECT k, x, row_number() OVER (PARTITION BY k ORDER BY x DESC) AS n
+    FROM (VALUES (1,1),(1,2),(2,1)) t(k,x)
+) r
+WHERE n <= 1
+ORDER BY k;
+
+-- @explain_not_contains=partition_limit=
+SELECT k, x
+FROM (
+    SELECT k, x, row_number() OVER (PARTITION BY k ORDER BY x DESC) AS n
+    FROM (VALUES (1,1),(1,2),(2,1)) t(k,x)
+) r
+WHERE n <= 1
+ORDER BY k;
+
+-- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
+SET SESSION optimize_top_n_ranking = 1;
+
+-- @skip_result_check=true
+-- @result_contains=optimize_top_n_ranking	false	true	boolean
+SHOW SESSION LIKE 'optimize_top_n_ranking';
+
+RESET SESSION optimize_top_n_ranking;
+
+-- @skip_result_check=true
+-- @result_contains=optimize_top_n_ranking	true	true	boolean
+SHOW SESSION LIKE 'optimize_top_n_ranking';
+
+-- @explain_contains=partition_limit=1 topn_type=ROW_NUMBER
+SELECT k, x
+FROM (
+    SELECT k, x, row_number() OVER (PARTITION BY k ORDER BY x DESC) AS n
+    FROM (VALUES (1,1),(1,2),(2,1)) t(k,x)
+) r
+WHERE n <= 1
+ORDER BY k;
