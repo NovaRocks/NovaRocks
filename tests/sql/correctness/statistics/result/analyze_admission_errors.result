@@ -1,3 +1,8 @@
+-- query 6
+-- types	bigint
+_col0
+1
+
 -- query 13
 -- types	integer
 x
@@ -13,6 +18,11 @@ _col0
 -- types	INTERVAL DAY(2) TO SECOND(6)
 _col0
 NULL
+
+-- query 22
+-- types	boolean
+_col0
+true
 
 -- query 24
 -- types	boolean

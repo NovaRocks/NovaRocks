@@ -378,6 +378,8 @@ fn only_calls_with_their_own_answer_to_repeats_offer_more_phases() {
     for (name, distinct) in [
         ("min", true),
         ("max", true),
+        ("any_value", true),
+        ("arbitrary", true),
         ("array_agg", true),
         // COUNT(DISTINCT), SUM(DISTINCT) and AVG(DISTINCT) bind these.
         ("multi_distinct_count", false),

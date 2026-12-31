@@ -33,7 +33,7 @@ code-anchors:
 | 处理方式 | 重载 | 能否多阶段执行 |
 |---|---|---|
 | 自带去重状态 | `count`、`sum`、`avg`、`array_agg`、`listagg`、`bitwise_and_agg`、`bitwise_or_agg`、`bitwise_xor_agg`、`checksum`、`geometric_mean`、`skewness`、`kurtosis`、`regr_slope`、`regr_intercept`、`histogram`、`multimap_agg`、`numeric_histogram`、`approx_set`、`qdigest_agg`、`tdigest_agg`、`make_set_digest` | 由实现决定 |
-| 重复不影响结果 | 单参 `min` 和 `max`、`min_by`、`max_by`、`bool_and`、`every`、`bool_or`、`approx_distinct`、`map_agg`、`map_union`、`any_value` | 由实现决定 |
+| 重复不影响结果 | 单参 `min` 和 `max`、`min_by`、`max_by`、`bool_and`、`every`、`bool_or`、`approx_distinct`、`map_agg`、`map_union`、`any_value`、`arbitrary` | 由实现决定 |
 | 由引擎包装 | `min(x, n)`、`max(x, n)`、`count_if`、`variance`、`var_samp`、`var_pop`、`stddev`、`stddev_samp`、`stddev_pop`、`corr`、`covar_pop`、`covar_samp`、`approx_percentile`、`approx_most_frequent` | 只能单阶段 |
 | 实参不可比较 | `reduce_agg`、`merge`、`merge_set_digest` | 分析时以 `TYPE_MISMATCH` 拒绝 |
 

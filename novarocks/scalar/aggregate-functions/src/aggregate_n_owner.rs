@@ -22,6 +22,7 @@ use super::{
     aggregate_n::{NKernel as PhysicalKernel, validate_contract},
     aggregate_n_dispatch::NKernel,
     aggregate_n_largeint::NLargeIntKernel,
+    aggregate_window_adapter::tracked::prepare_fold,
     registration::AggregateResolver,
 };
 use arrow_schema::DataType;
@@ -68,7 +69,7 @@ pub(super) fn definition(
     resolver: Arc<AggregateResolver>,
 ) -> Result<FunctionDefinition, FunctionCatalogError> {
     let visibility = resolver.visibility();
-    let owner = Arc::new(NOwner::new(name, declaration, resolver)?);
+    let owner = Arc::new(NOwner::new(name, declaration, resolver));
     FunctionDefinition::try_new_pure_aggregate(name, visibility, owner).map_err(|error| {
         FunctionCatalogError::InvalidStableIdentity {
             subject: "builtin max_n/min_n aggregate pure owner",
@@ -82,6 +83,7 @@ pub(super) struct NOwner {
     declaration: FunctionBindingDeclaration,
     keep_smallest: bool,
     local_stages: bool,
+    overload: FunctionOverloadId,
     implementations: Box<[PureImplementationDeclaration]>,
 }
 impl NOwner {
@@ -89,39 +91,34 @@ impl NOwner {
         name: &str,
         declaration: FunctionBindingDeclaration,
         resolver: Arc<AggregateResolver>,
-    ) -> Result<Self, FunctionCatalogError> {
+    ) -> Self {
         let implementations = resolver.implementations.clone();
-        let state_format = resolver.primary_state();
-        Ok(Self {
-            state_format,
+        Self {
+            state_format: resolver.primary_state(),
+            overload: implementations[0].overload.clone(),
             resolver,
             declaration,
             keep_smallest: name == "min_n",
             local_stages: true,
             implementations,
-        })
+        }
     }
     pub(super) fn for_extrema_overload(
         name: &str,
         declaration: FunctionBindingDeclaration,
         resolver: Arc<AggregateResolver>,
-    ) -> Result<Self, FunctionCatalogError> {
-        let key = resolver.top_n_key();
-        let state_format = resolver.state(key).expect("registered Top N state");
-        let implementations = resolver
-            .implementations
-            .iter()
-            .filter(|implementation| &implementation.overload == key)
-            .cloned()
-            .collect();
-        Ok(Self {
-            state_format,
+    ) -> Self {
+        let overload = resolver.top_n_key().clone();
+        Self {
+            state_format: resolver.state(&overload).expect("registered Top N state"),
+            // Each overload route declares the complete family.
+            implementations: resolver.implementations.clone(),
+            overload,
             resolver,
             declaration,
             keep_smallest: name == "min",
             local_stages: false,
-            implementations,
-        })
+        }
     }
 
     fn call_effects(&self, proof_scope: CallProofScope) -> CallEffects {
@@ -289,6 +286,17 @@ impl PureAggregateImplementation for NOwner {
     }
 }
 
+impl PureAggregateWindowImplementation for NOwner {
+    fn prepare_aggregate_window(
+        &self,
+        aggregate: Arc<NKernel>,
+        contract: Arc<WindowCallContract>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<dyn PreparedWindowKernel>, KernelFailure> {
+        prepare_fold(aggregate, contract, control)
+    }
+}
+
 impl NOwner {
     fn refine_core(
         &self,
@@ -403,7 +411,7 @@ impl NOwner {
                 NKernel::LargeInt(Arc::new(NLargeIntKernel::try_new(
                     Arc::clone(&contract),
                     self.keep_smallest,
-                    &self.implementations[0].overload,
+                    &self.overload,
                     control,
                 )?))
             } else {

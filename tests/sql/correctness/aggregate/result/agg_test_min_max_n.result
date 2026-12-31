@@ -142,6 +142,12 @@ running_min
 smallest
 [3,7]
 
+-- query 31
+-- types	integer	array(bigint)
+k	smallest
+1	[7]
+2	[3,7]
+
 -- query 32
 -- types	varchar(1)	array(integer)	array(integer)	array(integer)
 shop	top_two	paid_top	all_top
@@ -163,3 +169,35 @@ smallest	repeated	nothing
 g	names	amounts	numbers	n	listed	rows_seen
 0	["varchar1","varchar2","varchar3"]	["333.330","222.220"]	[333,222,111]	3	[111,222,333]	40000
 1	["varchar1","varchar10","varchar2"]	["444.440","333.330"]	[1000,444,333]	5	[111,222,333,444,1000]	80000
+
+-- query 38
+-- types	integer	array(integer)	array(integer)
+k	smallest	largest
+1	[5]	[5]
+2	[4]	[5]
+3	[3,4]	[4,3]
+4	[2,3]	[3,2]
+
+-- query 39
+-- types	integer	array(integer)	array(integer)	array(integer)	array(integer)
+k	running	own	later	others
+1	NULL	NULL	[9]	[7]
+2	[7]	[7]	[9]	[8]
+3	[7]	NULL	[7]	[7,9]
+4	[9,7]	[9]	NULL	[7,8]
+5	[9,7]	[7]	NULL	[9]
+
+-- query 40
+-- types	integer	integer	array(integer)	array(integer)	array(integer)
+k	x	through_peers	other_groups	within
+1	4	[6,4]	[9,5]	[4,6]
+1	6	[6,4]	[9,5]	[4,6]
+2	5	[6,5]	[9,6]	[5]
+3	1	[9,6]	[6,5]	[1,9]
+3	9	[9,6]	[6,5]	[1,9]
+
+-- query 44
+-- types	integer	array(varchar)	array(decimal(9, 3))	bigint
+g	names	amounts	rows_seen
+0	["varchar1","varchar1"]	["333.330","333.330"]	8
+1	["varchar1","varchar1"]	["1000.010","1000.010"]	16

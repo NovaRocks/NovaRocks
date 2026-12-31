@@ -2442,12 +2442,6 @@ impl<'a> super::AnalyzerContext<'a> {
                 ));
             }
         }
-        if name == "any_value" && is_distinct {
-            return Err(AnalyzeError::invalid_query_shape(
-                "Getting syntax error",
-                func.span,
-            ));
-        }
         let effective_arg_exprs = if is_count_star {
             &[]
         } else {
@@ -2743,13 +2737,6 @@ impl<'a> super::AnalyzerContext<'a> {
                 args_typed.push(limit);
                 arg_types[1] = DataType::Int64;
             }
-        }
-
-        if name == "count_if" && is_distinct && func.window.is_none() {
-            return Err(AnalyzeError::invalid_query_shape(
-                "Unexpected input '(', the most similar input is {<EOF>, ';'}.",
-                func.span,
-            ));
         }
 
         let analyze_order = |name: &str, ignores_order: bool| {

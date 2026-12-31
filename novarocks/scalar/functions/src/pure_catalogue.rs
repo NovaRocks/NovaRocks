@@ -2778,69 +2778,6 @@ impl FunctionDefinition {
         )
     }
 
-    /// One registered binding author can install distinct aggregate kernels
-    /// with different lifecycle support. Both kernels use the same checked
-    /// binding declaration and dispatch by the selected overload identity.
-    pub fn try_new_pure_aggregate_overloads<W, A>(
-        name: impl AsRef<str>,
-        visibility: FunctionVisibility,
-        window: Arc<W>,
-        ordinary: Arc<A>,
-    ) -> Result<Self, PureCatalogError>
-    where
-        W: PureFunctionMetadataOwner
-            + PureAggregateWindowImplementation
-            + AggregateSignatureResolver
-            + 'static,
-        A: PureFunctionMetadataOwner + PureAggregateImplementation + 'static,
-    {
-        let legacy = window.clone();
-        let (registered, implementations) = register_owner(
-            window,
-            &[PureKernelAbi::AggregateV1, PureKernelAbi::AggregateWindowV1],
-        )?;
-        let mut declared_ordinary = ordinary.implementation_declarations().to_vec();
-        declared_ordinary.sort_unstable();
-        if registered.declaration.as_ref() != ordinary.binding_declaration()
-            || !implementations
-                .iter()
-                .filter(|entry| entry.abi == PureKernelAbi::AggregateV1)
-                .eq(declared_ordinary.iter())
-        {
-            return Err(PureCatalogError::ImplementationCoverage(
-                registered.declaration.function_id().clone(),
-            ));
-        }
-        let grouped: Arc<dyn InstalledPureOwner> =
-            Arc::new(AggregateOwner(Arc::new(RegisteredOwner {
-                declaration: registered.declaration.clone(),
-                owner: ordinary,
-                aggregate_admission: None,
-            })));
-        let both: Arc<dyn InstalledPureOwner> = Arc::new(AggregateWindowOwner(registered.clone()));
-        let routes = implementations
-            .iter()
-            .map(|entry| {
-                let adapter = if entry.abi == PureKernelAbi::AggregateV1 {
-                    &grouped
-                } else {
-                    &both
-                };
-                (entry.overload.clone(), adapter.clone())
-            })
-            .collect();
-        let owner = Arc::new(AggregateOverloadOwners { routes });
-        attach_definition(
-            name,
-            visibility,
-            registered,
-            implementations,
-            owner,
-            Some(legacy),
-            &[],
-        )
-    }
-
     /// Install one checked aggregate-window adapter for each overload. All
     /// implementations must agree with the resolver's full declaration.
     pub fn try_new_pure_aggregate_window_routes<O>(

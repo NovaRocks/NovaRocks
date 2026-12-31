@@ -190,10 +190,10 @@ SELECT min(x, 2) AS smallest
 FROM (VALUES (1, BIGINT '7'), (2, BIGINT '3')) t(k, x);
 
 -- query 31
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @statement_stats=nodes=0
-SELECT min(x, 2) OVER (ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
-FROM (VALUES (1, BIGINT '7'), (2, BIGINT '3')) t(k, x);
+-- @statement_stats=nodes>=1
+SELECT k, min(x, 2) OVER (ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS smallest
+FROM (VALUES (1, BIGINT '7'), (2, BIGINT '3')) t(k, x)
+ORDER BY k;
 
 -- query 32
 -- An unpaid 9 takes no place among the paid amounts.
@@ -235,3 +235,52 @@ SELECT c_id % 2 AS g,
        count(*) AS rows_seen
 FROM ${case_db}.t_without_null CROSS JOIN TABLE(sequence(1, 5000))
 GROUP BY 1 ORDER BY g;
+
+-- query 38
+-- Each sliding frame takes its own limit from its first row with both values.
+SELECT k, min(x, n) OVER w AS smallest, max(x, n) OVER w AS largest
+FROM (VALUES (1, 5, 1), (2, 4, 3), (3, 3, 2), (4, 2, 1)) t(k, x, n)
+WINDOW w AS (ORDER BY k ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
+ORDER BY k;
+
+-- query 39
+-- Rows without a value or a limit take no part. A frame with none is NULL.
+SELECT k, max(x, n) OVER (ORDER BY k ROWS UNBOUNDED PRECEDING) AS running,
+       max(x, n) OVER (ORDER BY k ROWS BETWEEN CURRENT ROW AND CURRENT ROW) AS own,
+       max(x, n) OVER (ORDER BY k ROWS BETWEEN 2 FOLLOWING AND 3 FOLLOWING) AS later,
+       min(x, 2) OVER (ORDER BY k ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING
+                       EXCLUDE CURRENT ROW) AS others
+FROM (VALUES (1, NULL, 0), (2, 7, 2), (3, 8, NULL), (4, 9, 1), (5, 7, 2)) t(k, x, n)
+ORDER BY k;
+
+-- query 40
+-- The default frame gives peers the same answer. The other frames drop peers.
+SELECT k, x, max(x, 2) OVER (ORDER BY k) AS through_peers,
+       max(x, 2) OVER (ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+                       EXCLUDE GROUP) AS other_groups,
+       min(x, 3) OVER (PARTITION BY k) AS within
+FROM (VALUES (1, 4), (1, 6), (2, 5), (3, 1), (3, 9)) t(k, x)
+ORDER BY k, x;
+
+-- query 41
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT min(x, n) OVER (ORDER BY k ROWS BETWEEN CURRENT ROW AND CURRENT ROW)
+FROM (VALUES (1, 5, 1), (2, 4, 0)) t(k, x, n);
+
+-- query 42
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT max(x, 10001) OVER () FROM (VALUES 1, 2) t(x);
+
+-- query 43
+-- @non_trino=Trino runs DISTINCT with two-argument extrema in a window.
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SELECT min(DISTINCT x, 2) OVER () FROM (VALUES 1, 1, 2) t(x);
+
+-- query 44
+-- Partitions read from separate files stay apart.
+SELECT DISTINCT c_id % 2 AS g,
+       min(c_varchar, 2) OVER (PARTITION BY c_id % 2) AS names,
+       max(c_decimal, 2) OVER (PARTITION BY c_id % 2) AS amounts,
+       count(*) OVER (PARTITION BY c_id % 2) AS rows_seen
+FROM ${case_db}.t_without_null
+ORDER BY g;
