@@ -20,15 +20,16 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use novarocks_connector_api::connector::{
-    ConnectorStorageResolver, ConnectorVendedCredentialLeaseSink, CredentialLeaseDescriptor,
-    CredentialLeaseId, CredentialLeaseProvider, CredentialLeaseSecretEnvelope,
-    ResolvedVendedS3Access, StorageAccessRequest, VendedS3CredentialLeaseContribution,
-    VendedS3SeedMaterial,
+    ConnectorRequestContext, ConnectorStorageResolver, ConnectorVendedCredentialLeaseSink,
+    CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider,
+    CredentialLeaseSecretEnvelope, ResolvedVendedS3Access, StorageAccessRequest,
+    VendedS3CredentialLeaseContribution, VendedS3SeedMaterial,
 };
 use novarocks_connector_types::{
     CatalogCredentialMode, CatalogCredentialPurpose, CatalogNonSecretProperty, CatalogProperties,
-    CatalogStorageAccessDomainInput, ConnectorError, ConnectorErrorKind, CredentialConsumerRole,
-    CredentialSetId, StorageCredentialScope, select_s3_scope,
+    CatalogStorageAccessDomainInput, ConnectorError, ConnectorErrorKind,
+    ConnectorMutationOperationId, CredentialConsumerRole, CredentialSetId, StorageCredentialScope,
+    select_s3_scope,
 };
 
 use novarocks_execution_types::QueryExecutionId;
@@ -140,11 +141,37 @@ impl ConnectorVendedCredentialLeaseSink for AttemptCredentialLeaseSinkRoute {
     }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum LeaseOwner {
+    Attempt(QueryExecutionId),
+    Mutation(ConnectorMutationOperationId),
+}
+
+/// A coordinator-only catalog mutation has no distributed attempt. Keep the
+/// same storage resolver and sink, without exposing any backend transfer right.
+/// The original mutation retains this owner until reconciliation and I/O exit.
+/// Context clones only carry weak routes, so late access fails after retirement.
+pub struct CatalogMutationCredentials(Arc<AttemptCredentialLeaseCollector>);
+
+impl CatalogMutationCredentials {
+    pub fn new(operation: ConnectorMutationOperationId) -> Self {
+        Self(AttemptCredentialLeaseCollector::for_owner(
+            LeaseOwner::Mutation(operation),
+        ))
+    }
+
+    pub fn bind(&self, context: ConnectorRequestContext) -> ConnectorRequestContext {
+        context
+            .with_storage_resolver(self.0.storage_resolver())
+            .with_vended_credential_lease_sink(self.0.sink())
+    }
+}
+
 /// Move-only FE collection state for credentials obtained during one candidate
 /// attempt's metadata observation. The SPI sees only the sink trait; table,
 /// plan, cache, and Core request types cannot recover these values.
 pub struct AttemptCredentialLeaseCollector {
-    execution_id: QueryExecutionId,
+    owner: LeaseOwner,
     state: Mutex<AttemptCredentialLeaseCollectorState>,
     frozen: OnceLock<Arc<AttemptCredentialStorage>>,
     route: Arc<AttemptCredentialLeaseStorageRoute>,
@@ -170,8 +197,12 @@ enum AttemptCredentialCollectionPhase {
 
 impl AttemptCredentialLeaseCollector {
     pub fn new(execution_id: QueryExecutionId) -> Arc<Self> {
+        Self::for_owner(LeaseOwner::Attempt(execution_id))
+    }
+
+    fn for_owner(owner: LeaseOwner) -> Arc<Self> {
         Arc::new_cyclic(|collector| Self {
-            execution_id,
+            owner,
             state: Mutex::new(AttemptCredentialLeaseCollectorState {
                 scopes: BTreeSet::new(),
                 leases: Vec::new(),
@@ -239,7 +270,7 @@ impl AttemptCredentialLeaseCollector {
             .state
             .lock()
             .expect("attempt credential collector lock");
-        if self.execution_id != execution
+        if self.owner != LeaseOwner::Attempt(execution)
             || state.phase != AttemptCredentialCollectionPhase::Drained
             || !self
                 .frozen
@@ -426,7 +457,7 @@ impl ConnectorVendedCredentialLeaseSink for AttemptCredentialLeaseCollector {
                     prefix.clone(),
                 ),
             }?;
-            let lease_id = credential_lease_id(self.execution_id, owner, set.set_id, &prefix)?;
+            let lease_id = credential_lease_id(self.owner, owner, set.set_id, &prefix)?;
             let mut binding = set;
             binding.ordinal = set
                 .ordinal
@@ -465,16 +496,24 @@ impl ConnectorVendedCredentialLeaseSink for AttemptCredentialLeaseCollector {
 }
 
 fn credential_lease_id(
-    execution_id: QueryExecutionId,
+    scope: LeaseOwner,
     owner: &novarocks_connector_types::CatalogHandle,
     set_id: CredentialSetId,
     prefix: &StorageCredentialScope,
 ) -> Result<CredentialLeaseId, ConnectorError> {
     let mut digest = Sha256::new();
-    digest.update(ATTEMPT_CREDENTIAL_LEASE_ID_DOMAIN);
-    digest.update(execution_id.query_id().high().to_be_bytes());
-    digest.update(execution_id.query_id().low().to_be_bytes());
-    digest.update(execution_id.attempt_id().get().to_be_bytes());
+    match scope {
+        LeaseOwner::Attempt(execution_id) => {
+            digest.update(ATTEMPT_CREDENTIAL_LEASE_ID_DOMAIN);
+            digest.update(execution_id.query_id().high().to_be_bytes());
+            digest.update(execution_id.query_id().low().to_be_bytes());
+            digest.update(execution_id.attempt_id().get().to_be_bytes());
+        }
+        LeaseOwner::Mutation(operation) => {
+            digest.update(b"novarocks.catalog-mutation-credential-lease-id.v1");
+            digest.update(operation.to_bytes());
+        }
+    }
     digest.update(owner.catalog_name().as_str().as_bytes());
     digest.update(owner.version().as_bytes());
     digest.update(set_id.as_bytes());
@@ -747,7 +786,7 @@ impl SessionTerminalCredentialRouter {
         execution: QueryExecutionId,
         resolver: Arc<AttemptTerminalCredentialResolver>,
     ) -> Result<(), ConnectorError> {
-        if resolver.collector.execution_id != execution {
+        if resolver.collector.owner != LeaseOwner::Attempt(execution) {
             return Err(collector_error(
                 "terminal credentials have a foreign original execution",
             ));
@@ -1500,7 +1539,7 @@ mod tests {
         prefixes.sort_by_key(|prefix| {
             std::cmp::Reverse(
                 super::credential_lease_id(
-                    old_id,
+                    super::LeaseOwner::Attempt(old_id),
                     owner.handle(),
                     test_binding().set_id,
                     &StorageCredentialScope::try_from_prefix(prefix).unwrap(),
