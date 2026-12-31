@@ -43,7 +43,6 @@ struct CatalogState {
     requests: Vec<StandardCommit>,
     issued_unconfirmed: Option<StandardCommit>,
     fail_reads_after_commit: bool,
-    reject_next: bool,
 }
 
 impl CatalogState {
@@ -66,13 +65,6 @@ impl CatalogState {
     }
 
     fn commit(&mut self, incoming: StandardCommit) -> Reply {
-        if std::mem::take(&mut self.reject_next) {
-            self.requests.push(incoming);
-            return Reply::json(
-                409,
-                &json!({"error":{"message":"concurrent commit","type":"CommitFailedException","code":409}}),
-            );
-        }
         let result = incoming
             .requirements
             .iter()
@@ -167,7 +159,6 @@ impl RestTarget {
             requests: vec![],
             issued_unconfirmed: None,
             fail_reads_after_commit: false,
-            reject_next: false,
         }));
         let loads = Arc::clone(&state);
         let commits = Arc::clone(&state);
@@ -280,7 +271,7 @@ fn assert_existing_empty_main(request: &StandardCommit, uuid: uuid::Uuid) {
 
 #[test]
 fn rest_concurrent_registration_rechecks_paths_and_reuses_added_manifests() {
-    for same_path in [true, false] {
+    for (same_path, rebind) in [(true, false), (false, false), (false, true)] {
         let (issued, observed) = mpsc::channel::<Vec<u8>>();
         let (release, permit) = mpsc::channel();
         let permit = Mutex::new(permit);
@@ -322,6 +313,14 @@ fn rest_concurrent_registration_rechecks_paths_and_reuses_added_manifests() {
             assert_existing_empty_main(&frozen, target.state.lock().unwrap().metadata.uuid());
             let winner = if same_path { &a_location } else { &b_location };
             let won = execute(&target.connector, winner.as_str(), &budget);
+            // The winner moved main, so the held request is stale even on a
+            // catalog that does not compare properties. Change aliases before reload.
+            let mapping = if rebind {
+                r#"[{"field-id":1,"names":["other"]}]"#
+            } else {
+                r#"[{"field-id":1,"names":["value","other"]}]"#
+            };
+            change_mapping(&mut target.state.lock().unwrap(), Some(mapping));
             release.send(()).unwrap();
             assert_committed(
                 won,
@@ -336,8 +335,11 @@ fn rest_concurrent_registration_rechecks_paths_and_reuses_added_manifests() {
         let table = read_table(&target.connector);
         let files = live_files(&target.runtime, &table);
         let state = target.state.lock().unwrap();
-        assert_eq!(state.requests.len(), if same_path { 2 } else { 3 });
-        assert_eq!(state.revision, if same_path { 2 } else { 3 });
+        assert_eq!(
+            state.requests.len(),
+            if same_path || rebind { 2 } else { 3 }
+        );
+        assert!(state.metadata.properties()[MAPPING].contains("other"));
         if same_path {
             assert_failure(
                 first_commit,
@@ -347,6 +349,14 @@ fn rest_concurrent_registration_rechecks_paths_and_reuses_added_manifests() {
             assert_eq!(files.len(), 1);
             assert_eq!(files[0].file_path(), a_location);
             assert!(!Path::new(a_manifest.strip_prefix("file://").unwrap_or(&a_manifest)).exists());
+        } else if rebind {
+            assert!(matches!(
+                first_commit,
+                ExternalMutationOutcome::KnownUncommitted { .. }
+            ));
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0].file_path(), b_location);
+            assert!(a.exists());
         } else {
             assert_committed(first_commit, 1, 1, std::fs::metadata(a).unwrap().len());
             assert_eq!(files.len(), 2);
@@ -366,6 +376,41 @@ fn rest_concurrent_registration_rechecks_paths_and_reuses_added_manifests() {
     }
 }
 
+fn replace_schema(state: &mut CatalogState, compatible: bool) {
+    let original = &state.metadata;
+    let mut fields = original.current_schema().as_struct().fields().to_vec();
+    if compatible {
+        fields.push(Arc::new(NestedField::optional(
+            2,
+            "extra",
+            Type::Primitive(PrimitiveType::Long),
+        )));
+    } else {
+        fields[0] = Arc::new(NestedField::optional(
+            1,
+            "value",
+            Type::Primitive(PrimitiveType::String),
+        ));
+    }
+    let schema = Schema::builder().with_fields(fields).build().unwrap();
+    let next = original
+        .clone()
+        .into_builder(Some(state.location()))
+        .add_current_schema(schema)
+        .unwrap()
+        .build()
+        .unwrap()
+        .metadata;
+    assert_eq!(next.uuid(), original.uuid());
+    assert_eq!(
+        next.default_partition_spec_id(),
+        original.default_partition_spec_id()
+    );
+    assert_eq!(next.current_snapshot_id(), None);
+    state.metadata = next;
+    state.revision += 1;
+}
+
 // Install a competing schema-only commit between the first prepare and POST.
 // The cached duplicate check stays valid, but file bindings may have changed.
 #[test]
@@ -375,38 +420,7 @@ fn registration_rechecks_the_entire_batch_after_a_schema_only_conflict() {
             move |_, index, catalog| {
                 if index == 0 {
                     let mut state = catalog.lock().unwrap();
-                    let original = &state.metadata;
-                    let mut fields = original.current_schema().as_struct().fields().to_vec();
-                    if compatible {
-                        fields.push(Arc::new(NestedField::optional(
-                            2,
-                            "extra",
-                            Type::Primitive(PrimitiveType::Long),
-                        )));
-                    } else {
-                        fields[0] = Arc::new(NestedField::optional(
-                            1,
-                            "value",
-                            Type::Primitive(PrimitiveType::String),
-                        ));
-                    }
-                    let schema = Schema::builder().with_fields(fields).build().unwrap();
-                    let next = original
-                        .clone()
-                        .into_builder(Some(state.location()))
-                        .add_current_schema(schema)
-                        .unwrap()
-                        .build()
-                        .unwrap()
-                        .metadata;
-                    assert_eq!(next.uuid(), original.uuid());
-                    assert_eq!(
-                        next.default_partition_spec_id(),
-                        original.default_partition_spec_id()
-                    );
-                    assert_eq!(next.current_snapshot_id(), None);
-                    state.metadata = next;
-                    state.revision += 1;
+                    replace_schema(&mut state, compatible);
                 }
                 false
             },
@@ -568,138 +582,212 @@ fn change_mapping(state: &mut CatalogState, mapping: Option<&str>) {
 
 #[test]
 fn registration_rechecks_mapping_only_changes_even_when_main_and_schema_are_unchanged() {
-    let original = r#"[{"field-id":1,"names":["value"]}]"#;
-    let compatible = r#"[ {"field-id":1,"names":["VALUE","old"]}, {"names":["unused"]} ]"#;
-    let incompatible = r#"[{"field-id":1,"names":["old"]}]"#;
-    for (before, after, allowed) in [
-        (None, Some(compatible), true),
-        (Some(original), Some(compatible), true),
-        (None, Some(incompatible), false),
-        (Some(original), None, false),
+    use crate::catalog_control::data_mutation::publication::registration_checks::registration_updates;
+    use crate::schema_mapping::{
+        apply_name_mapping_to_schema, parse_name_mapping, registration::RegistrationNames,
+    };
+    let target = RestTarget::new(|_, _| false);
+    let mut state = target.state.lock().unwrap();
+    let original = r#"[{"field-id":1,"names":["value"]},{"names":["unused"]}]"#;
+    change_mapping(&mut state, Some(original));
+    let source = state.metadata.clone();
+    let input = Arc::new(ArrowSchema::new(vec![
+        Field::new("VALUE", DataType::Int64, true),
+        Field::new("unused", DataType::Int64, true),
+        Field::new("future", DataType::Int64, true),
+    ]));
+    let mapped =
+        apply_name_mapping_to_schema(&input, &parse_name_mapping(original).unwrap()).unwrap();
+    let budget = Budget::new(8 * 1024 * 1024);
+    let author = ConnectorPayloadRetentionGuard::from_byte_budget(budget.clone());
+    let columns = crate::commit::RegisteredColumns {
+        leaf_ids: vec![1],
+        names: Some(RegistrationNames::capture(&mapped, &author).unwrap()),
+        _retention: author.reserve_owned_bytes(size_of::<i32>()).unwrap(),
+    };
+    for (after, allowed) in [
+        (
+            Some(r#"[{"field-id":1,"names":["VALUE","old"]},{"names":["unused"]}]"#),
+            true,
+        ),
+        (
+            Some(r#"[{"field-id":1,"names":["other"]},{"field-id":2,"names":["value"]}]"#),
+            false,
+        ),
+        (
+            Some(r#"[{"field-id":1,"names":["value"]},{"field-id":2,"names":["future"]}]"#),
+            false,
+        ),
+        (
+            Some(r#"[{"field-id":1,"names":["value"]},{"field-id":2,"names":["unused"]}]"#),
+            false,
+        ),
+        (None, false),
     ] {
-        let target = RestTarget::with_source(
-            move |_, index, catalog| {
-                if index == 0 {
-                    let mut state = catalog.lock().unwrap();
-                    change_mapping(&mut state, after);
-                    state.reject_next = true;
-                }
-                false
-            },
-            None,
-            None,
-        );
-        if before.is_some() {
-            change_mapping(&mut target.state.lock().unwrap(), before);
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let path = external_file(&dir.path().join("data.parquet"), vec![Some(5)], None, None);
-        let budget = Budget::new(8 * 1024 * 1024);
-        let result = execute(
-            &target.connector,
-            format!("file://{}", path.display()),
-            &budget,
-        );
-        let state = target.state.lock().unwrap();
+        change_mapping(&mut state, after);
         assert_eq!(
-            mapping_update(&state.requests[0]).is_some(),
-            before.is_none()
+            state.metadata.current_schema_id(),
+            source.current_schema_id()
         );
         assert_eq!(
-            state.metadata.properties().get(MAPPING).map(String::as_str),
-            after
+            state.metadata.current_snapshot_id(),
+            source.current_snapshot_id()
         );
+        let result =
+            registration_updates(&source, &state.metadata, std::iter::once(&columns), || {
+                Ok(())
+            });
         if allowed {
-            assert_committed(result, 1, 1, std::fs::metadata(path).unwrap().len());
-            assert_eq!(state.requests.len(), 2);
-            assert!(mapping_update(&state.requests[1]).is_none());
+            assert!(result.unwrap().is_empty());
         } else {
-            assert!(
-                matches!(result, ExternalMutationOutcome::KnownUncommitted { .. }),
-                "{result:?}"
-            );
-            assert_eq!(state.requests.len(), 1);
-            assert!(state.metadata.current_snapshot_id().is_none());
-            assert!(path.exists());
+            assert!(result.is_err());
         }
-        assert_eq!(budget.held.load(Ordering::SeqCst), 0);
     }
+    drop(columns);
+    assert_eq!(budget.held.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn registration_does_not_start_a_backoff_that_exhausts_the_retry_budget() {
+    let target = RestTarget::with_source(
+        |_, index, catalog| {
+            if index == 0 {
+                replace_schema(&mut catalog.lock().unwrap(), true);
+            }
+            false
+        },
+        None,
+        None,
+    );
+    {
+        let mut state = target.state.lock().unwrap();
+        let properties = [
+            "commit.retry.min-wait-ms",
+            "commit.retry.max-wait-ms",
+            "commit.retry.total-timeout-ms",
+        ]
+        .into_iter()
+        .map(|key| (key.to_owned(), "60000".to_owned()))
+        .collect();
+        state.metadata = state
+            .metadata
+            .clone()
+            .into_builder(None)
+            .set_properties(properties)
+            .unwrap()
+            .build()
+            .unwrap()
+            .metadata;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = external_file(&dir.path().join("data.parquet"), vec![Some(5)], None, None);
+    let budget = Budget::new(8 * 1024 * 1024);
+    let outcome = execute(
+        &target.connector,
+        format!("file://{}", path.display()),
+        &budget,
+    );
+    let ExternalMutationOutcome::KnownUncommitted { failure, .. } = outcome else {
+        panic!("expected exhausted backoff")
+    };
+    assert_eq!(
+        failure.failure_fact().reason(),
+        connector_reason::COMMIT_TRANSACTION_CONFLICT
+    );
+    let state = target.state.lock().unwrap();
+    assert_eq!(state.requests.len(), 1);
+    assert!(!state.metadata.properties().contains_key(MAPPING));
+    assert!(state.metadata.current_snapshot_id().is_none());
+    assert!(path.exists());
+    assert_eq!(budget.held.load(Ordering::SeqCst), 0);
 }
 
 #[test]
 fn rest_lost_registration_response_retains_exact_evidence_until_reconciliation() {
-    let target = RestTarget::new(|_, index| index == 0);
-    let dir = tempfile::tempdir().unwrap();
-    let path = external_file(
-        &dir.path().join("exact.parquet"),
-        vec![Some(5)],
-        Some(1),
-        None,
-    );
-    let original = std::fs::read(&path).unwrap();
-    let budget = Budget::new(8 * 1024 * 1024);
-    let adapter = IcebergDataMutationAdapter::try_new(Arc::clone(&target.connector)).unwrap();
-    let execution = request(
-        &adapter,
-        &target.connector,
-        format!("file://{}", path.display()),
-        context(&novarocks_resource_api::stop::StopSource::new()),
-        &budget,
-    );
-    let facts = execution.plan.facts().clone();
-    let frozen = Arc::downgrade(execution.plan.frozen::<PlannedIcebergMutation>().unwrap());
-    let original_context = execution.context.clone();
-    let outcome = adapter.execute(execution).unwrap();
-    let ExternalMutationOutcome::CommitUnknown { evidence, failure } = outcome else {
-        panic!("expected unknown after accepted request lost its response: {outcome:?}");
-    };
-    assert_eq!(
-        failure.failure_fact().reason(),
-        connector_reason::ICEBERG_COMMIT_STATE_UNKNOWN
-    );
-    assert_eq!(budget.held.load(Ordering::SeqCst), 0);
-    assert!(frozen.upgrade().is_none());
-    assert!(evidence.connector_payload().is_empty());
-    let (journal, entry) = PublicationJournal::<DataPublication>::from_evidence(&evidence)
-        .unwrap()
-        .unwrap();
-    let original_receipt = journal.entry_applied_facts(entry).unwrap().receipt;
-    assert_eq!(
-        original_receipt.summary(),
-        ConnectorDataMutationPlanSummary::new(1, 1, original.len() as u64)
-    );
-    {
-        let mut state = target.state.lock().unwrap();
-        let frozen = state
-            .issued_unconfirmed
-            .take()
-            .expect("one issued unknown request");
-        let manifest = manifest_list(&frozen);
-        assert_eq!(manifest.entries().len(), 1);
-        let path = &manifest.entries()[0].manifest_path;
-        assert!(Path::new(path.strip_prefix("file://").unwrap_or(path)).exists());
-        let _ = state.commit(frozen);
-    }
-    let reconciled = adapter
-        .reconcile(
-            ConnectorDataMutationReconcileRequest::try_new(
-                &facts,
-                evidence,
-                original_context.after_external_effect(),
+    for after_conflict in [false, true] {
+        let target = RestTarget::with_source(
+            move |_, index, catalog| {
+                if after_conflict && index == 0 {
+                    replace_schema(&mut catalog.lock().unwrap(), true);
+                    return false;
+                }
+                true
+            },
+            None,
+            None,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = external_file(&dir.path().join("exact.parquet"), vec![Some(5)], None, None);
+        let original = std::fs::read(&path).unwrap();
+        let budget = Budget::new(8 * 1024 * 1024);
+        let adapter = IcebergDataMutationAdapter::try_new(Arc::clone(&target.connector)).unwrap();
+        let execution = request(
+            &adapter,
+            &target.connector,
+            format!("file://{}", path.display()),
+            context(&novarocks_resource_api::stop::StopSource::new()),
+            &budget,
+        );
+        let facts = execution.plan.facts().clone();
+        let frozen = Arc::downgrade(execution.plan.frozen::<PlannedIcebergMutation>().unwrap());
+        let original_context = execution.context.clone();
+        let outcome = adapter.execute(execution).unwrap();
+        let ExternalMutationOutcome::CommitUnknown { evidence, failure } = outcome else {
+            panic!("expected unknown after accepted request lost its response: {outcome:?}");
+        };
+        assert_eq!(
+            failure.failure_fact().reason(),
+            connector_reason::ICEBERG_COMMIT_STATE_UNKNOWN
+        );
+        assert_eq!(budget.held.load(Ordering::SeqCst), 0);
+        assert!(frozen.upgrade().is_none());
+        assert!(evidence.connector_payload().is_empty());
+        let (journal, entry) = PublicationJournal::<DataPublication>::from_evidence(&evidence)
+            .unwrap()
+            .unwrap();
+        let original_receipt = journal.entry_applied_facts(entry).unwrap().receipt;
+        assert_eq!(
+            original_receipt.summary(),
+            ConnectorDataMutationPlanSummary::new(1, 1, original.len() as u64)
+        );
+        {
+            let mut state = target.state.lock().unwrap();
+            let frozen = state
+                .issued_unconfirmed
+                .take()
+                .expect("one issued unknown request");
+            let mapping = mapping_update(&frozen).unwrap();
+            assert_eq!(mapping.contains("extra"), after_conflict);
+            let manifest = manifest_list(&frozen);
+            assert_eq!(manifest.entries().len(), 1);
+            let path = &manifest.entries()[0].manifest_path;
+            assert!(Path::new(path.strip_prefix("file://").unwrap_or(path)).exists());
+            let _ = state.commit(frozen);
+        }
+        let reconciled = adapter
+            .reconcile(
+                ConnectorDataMutationReconcileRequest::try_new(
+                    &facts,
+                    evidence,
+                    original_context.after_external_effect(),
+                )
+                .unwrap(),
             )
-            .unwrap(),
-        )
-        .unwrap();
-    assert_eq!(
-        assert_committed(reconciled, 1, 1, original.len() as u64),
-        original_receipt
-    );
-    assert!(frozen.upgrade().is_none());
-    assert_eq!(target.server.requests_to("POST", TABLE_ROUTE).len(), 1);
-    assert_eq!(std::fs::read(path).unwrap(), original);
-    let files = live_files(&target.runtime, &read_table(&target.connector));
-    assert_eq!(files.len(), 1);
-    assert_eq!(files[0].lower_bounds()[&1], Datum::long(5));
+            .unwrap();
+        assert_eq!(
+            assert_committed(reconciled, 1, 1, original.len() as u64),
+            original_receipt
+        );
+        assert!(frozen.upgrade().is_none());
+        assert_eq!(
+            target.server.requests_to("POST", TABLE_ROUTE).len(),
+            1 + usize::from(after_conflict)
+        );
+        assert_eq!(std::fs::read(path).unwrap(), original);
+        let files = live_files(&target.runtime, &read_table(&target.connector));
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].lower_bounds()[&1], Datum::long(5));
+    }
 }
 
 #[test]

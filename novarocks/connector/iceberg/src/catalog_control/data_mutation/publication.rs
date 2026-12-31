@@ -547,13 +547,7 @@ impl RegisteredIcebergDataMutationBackend {
         let publisher = journal.observe_prepared(direct);
         let report = catalog_runtime.block_on(async {
             let checks = RegistrationChecks {
-                original_schema: source.current_schema(),
-                original_mapping: source
-                    .properties()
-                    .get(crate::schema_mapping::evolution::PROPERTY)
-                    .map(String::as_str),
-                table_uuid: source.uuid(),
-                partition_spec_id: source.default_partition_spec_id(),
+                source,
                 paths: &paths,
                 last_verified_main: Mutex::new(start.map(|s| s.snapshot_id)),
             };
