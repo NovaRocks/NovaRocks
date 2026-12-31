@@ -20,6 +20,7 @@
 """Own one ordinary Hive reference input on the shared MinIO and HMS services."""
 
 import argparse
+import functools
 import io
 import json
 import os
@@ -148,12 +149,45 @@ def files(data, action):
                        {"files.py": (HERE / "files.py").read_bytes(), "spark.conf": defaults})
 
 
+@functools.cache
+def client_class():
+    # The pinned HMS image has a Java 8 runtime. Compile against exactly its own
+    # client libraries in the offline JDK 17 builder already used by REST-MV.
+    versions = json.loads((HERE.parents[3] / "docker/fixture-inputs/versions.json").read_text())
+    builder = versions["images"]["gradle-builder"]["variants"]["linux/amd64"]["alias"]
+    collect = """
+set -eu
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+cd "$work"
+cat >Catalogs.java
+tar -chf - Catalogs.java /opt/hive/lib/{hive-standalone-metastore-common,libthrift,jackson-annotations,jackson-core,jackson-databind}-*.jar /opt/hadoop/share/hadoop/common/hadoop-common-*.jar
+"""
+    compile_client = """
+set -eu
+cd "$(mktemp -d)"
+tar xf -
+javac --release 8 -proc:none -cp 'opt/hive/lib/*:opt/hadoop/share/hadoop/common/*' Catalogs.java
+cat Catalogs.class
+"""
+    with tempfile.TemporaryFile() as bundle:
+        subprocess.run([*compose("hms"), "bash", "-c", collect],
+                       input=(HERE / "Catalogs.java").read_bytes(), stdout=bundle, check=True)
+        bundle.seek(0)
+        bytecode = subprocess.check_output([
+            "docker", "run", "--rm", "--pull", "never", "--platform", "linux/amd64", "--network", "none",
+            "-i", "--entrypoint", "/bin/bash", builder, "-c", compile_client,
+        ], stdin=bundle)
+    if not bytecode.startswith(bytes.fromhex("cafebabe")):
+        raise ValueError("HMS builder returned invalid class data")
+    return bytecode
+
+
 def metastore(data, action):
     return run_service("hms", data, action, """
 cp="/opt/hive/conf:/opt/hive/lib/*:$(/opt/hadoop/bin/hadoop classpath --glob)"
-javac -proc:none -cp "$cp" Catalogs.java
 java -cp ".:$cp" Catalogs input.json "$1"
-""", {"Catalogs.java": (HERE / "Catalogs.java").read_bytes()})
+""", {"Catalogs.class": client_class()})
 
 
 def prepare(folder):
