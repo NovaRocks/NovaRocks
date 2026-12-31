@@ -26,12 +26,17 @@ use super::{DeriveOutput, DeriveRequired, scalar_expr_to_column_id};
 impl DeriveOutput for WindowOp {
     fn derive_output(
         &self,
-        _scalars: &ScalarArena,
+        scalars: &ScalarArena,
         children: &[&PhysicalPropertySet],
     ) -> PhysicalPropertySet {
+        let input = super::passthrough::passthrough_output(children);
+        if self.required_distribution(scalars) == DistributionSpec::Gather {
+            // One stream passes through and gains a column.
+            return input;
+        }
         // Local redistribution can destroy any instance-wide ordering.
         PhysicalPropertySet {
-            distribution: super::passthrough::passthrough_output(children).distribution,
+            distribution: input.distribution,
             ordering: OrderingSpec::Any,
         }
     }
@@ -44,15 +49,20 @@ impl DeriveRequired for WindowOp {
         _parent: &PhysicalPropertySet,
         _n: usize,
     ) -> Vec<PhysicalPropertySet> {
-        let distribution = self
-            .window_exprs
-            .first()
-            .map_or(DistributionSpec::Gather, |win| {
-                partition_distribution(scalars, &win.partition_by)
-            });
+        let distribution = self.required_distribution(scalars);
+        // The local planner orders partitions after it has placed them.
+        let ordering = match self.window_exprs.first() {
+            Some(call) if distribution == DistributionSpec::Gather => super::partition_then_order(
+                scalars,
+                &call.partition_by,
+                &call.order_by,
+                &self.planning.shared_order,
+            ),
+            _ => OrderingSpec::Any,
+        };
         vec![PhysicalPropertySet {
             distribution,
-            ordering: OrderingSpec::Any,
+            ordering,
         }]
     }
 }
@@ -87,6 +97,14 @@ pub(crate) fn effective_keys(
 }
 
 impl WindowOp {
+    fn required_distribution(&self, scalars: &ScalarArena) -> DistributionSpec {
+        self.window_exprs
+            .first()
+            .map_or(DistributionSpec::Gather, |call| {
+                partition_distribution(scalars, &call.partition_by)
+            })
+    }
+
     pub(crate) fn unordered_row_number(&self, scalars: &ScalarArena) -> bool {
         matches!(self.window_exprs.as_slice(), [call]
             if call.binding.function_id.as_str() == "builtin.window/row_number/v1"

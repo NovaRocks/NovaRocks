@@ -32,8 +32,9 @@ fn physical_node_carries_execution_properties() {
         explain_stats: crate::optimizer::optimized_tree::OptimizerExplainStats::default(),
         output_columns: vec![],
         execution_props: PlanExecutionProps {
-            topn_policy: Default::default(),
+            order_policy: Default::default(),
             output_property: crate::optimizer::property::PhysicalPropertySet::broadcast(),
+            required_property: crate::optimizer::property::PhysicalPropertySet::any(),
             child_output_properties: vec![crate::optimizer::property::PhysicalPropertySet::any()],
             join_distribution: Some(JoinExecutionDistribution::Broadcast),
             split_origin: None,

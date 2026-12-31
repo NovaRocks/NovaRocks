@@ -53,7 +53,7 @@ impl Rule for SortLimitToTopN {
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
-        if !memo.topn_policy.convert {
+        if !memo.order_policy.convert {
             return Ok(vec![]);
         }
 
@@ -108,7 +108,7 @@ impl Rule for SortLimitToTopN {
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
         let _ = control;
-        if !memo.topn_policy.convert {
+        if !memo.order_policy.convert {
             return Ok(vec![]);
         }
 

@@ -210,6 +210,23 @@ pub(crate) struct NodeInputs {
 
 pub(crate) type InputsByNode = HashMap<(FragmentId, i32), NodeInputs>;
 
+/// Whether every Task of the fragment reported every operator it ran. One
+/// clipped or missing report marks all rows of the fragment as incomplete.
+pub(crate) fn operators_are_complete(inputs: &InputsByNode, fragment: FragmentId) -> bool {
+    let mut lanes = inputs
+        .iter()
+        .filter(|((owner, _), _)| *owner == fragment)
+        .flat_map(|(_, node)| node.lanes.values())
+        .peekable();
+    lanes.peek().is_some()
+        && !lanes.any(|lane| {
+            matches!(
+                lane,
+                SqlExplainLaneInput::Incomplete | SqlExplainLaneInput::Unavailable
+            )
+        })
+}
+
 /// Pure consuming builder from neutral reports to the intent-safe
 /// profile completion payload.
 ///

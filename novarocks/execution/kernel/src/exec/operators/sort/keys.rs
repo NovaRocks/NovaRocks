@@ -17,21 +17,25 @@
 
 //! Bind a checked relation key to its input once. The borrowed array exists
 //! only for the current batch. Its bytes have no dependence on the carrier.
-use super::super::compiled_expression::{direct_input_ordinal, root_value_type};
+use super::super::compiled_expression::{
+    RuntimeKernelControl, direct_input_ordinal, root_value_type,
+};
+use crate::exec::chunk::Chunk;
 use crate::exec::fragment::error::{FragmentBindingErrorKind, program_binding_failure};
-use crate::exec::hash_table::allocation::AggregateVec;
+use crate::exec::hash_table::allocation::{AggregateAllocator, AggregateVec};
+use crate::exec::pipeline::driver_step::StepWork;
 use crate::runtime::runtime_state::RuntimeErrorState;
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use arrow::array::ArrayRef;
 use novarocks_functions::{EvaluationCheckpoints, KernelFailure};
-use novarocks_local_program::{LocalProgram, SortExpression};
+use novarocks_local_program::{LocalProgram, SortExpression, StaticLayout, StreamOrderingKey};
 use novarocks_scalar_types::FunctionValueType;
 use novarocks_value_arrays::{
     ValueFailure,
     hash_eq::KeyRows,
     ordered::{Order, OrderedArray, PreparedOrder},
 };
-use std::cmp::Ordering;
+use std::{cmp::Ordering, sync::Arc};
 
 #[derive(Clone)]
 pub(in crate::exec::operators) struct OrderKey {
@@ -68,6 +72,39 @@ impl OrderKey {
             },
             error,
         )
+    }
+
+    /// Bind the declared order of a stream to the columns that carry it.
+    pub(in crate::exec::operators) fn of_stream(
+        layout: &StaticLayout,
+        order: &[StreamOrderingKey],
+        error: &RuntimeErrorState,
+    ) -> ExecutionResult<Vec<Self>> {
+        let mut keys = Vec::new();
+        keys.try_reserve_exact(order.len())
+            .map_err(|_| KernelFailure::ResourceExhausted)?;
+        for key in order {
+            let missing = || {
+                program_binding_failure(
+                    FragmentBindingErrorKind::MissingAssignment,
+                    "ordered merge requires a typed input slot",
+                )
+            };
+            let ordinal = layout.slot_position(key.slot).ok_or_else(missing)?;
+            let binding = layout.value_binding_at(ordinal).ok_or_else(missing)?;
+            let ty = FunctionValueType::try_from_typed_binding(binding.clone())
+                .map_err(ExecutionFailure::from_domain)?;
+            keys.push(Self::new(
+                ordinal,
+                &ty,
+                Order {
+                    descending: !key.ascending,
+                    nulls_first: key.nulls_first,
+                },
+                error,
+            )?);
+        }
+        Ok(keys)
     }
 
     pub(in crate::exec::operators) fn new(
@@ -166,6 +203,65 @@ pub(in crate::exec::operators) fn write_row(
         })?;
     }
     Ok(())
+}
+
+/// One received ordered batch and the keys encoded for a prefix of its rows.
+pub(in crate::exec::operators) struct EncodedBatch {
+    pub(in crate::exec::operators) chunk: Arc<Chunk>,
+    bytes: AggregateVec<u8>,
+    offsets: AggregateVec<usize>,
+}
+
+impl EncodedBatch {
+    pub(in crate::exec::operators) fn new(
+        chunk: Arc<Chunk>,
+        control: &RuntimeKernelControl,
+    ) -> ExecutionResult<Self> {
+        let allocator = AggregateAllocator(control.state_host());
+        let mut offsets = AggregateVec::new_in(allocator.clone());
+        offsets
+            .try_reserve(1)
+            .map_err(|_| KernelFailure::ResourceExhausted)?;
+        offsets.push(0);
+        Ok(Self {
+            chunk,
+            bytes: AggregateVec::new_in(allocator),
+            offsets,
+        })
+    }
+
+    /// Encode as many of the remaining rows as this step allows.
+    pub(in crate::exec::operators) fn encode(
+        &mut self,
+        keys: &[OrderKey],
+        control: &RuntimeKernelControl,
+        work: &mut StepWork,
+        limit: usize,
+    ) -> ExecutionResult<bool> {
+        if work.remaining(limit) == 0 {
+            return Ok(false);
+        }
+        let mut checks = EvaluationCheckpoints::new(control);
+        let bound = keys
+            .iter()
+            .map(|key| key.bind(self.chunk.columns(), &mut checks))
+            .collect::<ExecutionResult<Vec<_>>>()?;
+        let start = self.offsets.len() - 1;
+        let count = work.take(limit, self.chunk.len() - start);
+        self.offsets
+            .try_reserve(count)
+            .map_err(|_| KernelFailure::ResourceExhausted)?;
+        for row in start..start + count {
+            write_row(&bound, row, &mut self.bytes, &mut checks)?;
+            self.offsets.push(self.bytes.len());
+        }
+        Ok(start + count == self.chunk.len())
+    }
+
+    pub(in crate::exec::operators) fn key(&self, row: usize) -> Option<&[u8]> {
+        let end = *self.offsets.get(row + 1)?;
+        Some(&self.bytes[self.offsets[row]..end])
+    }
 }
 
 /// Bound the amount of equal-prefix work before a caller can interrupt it.

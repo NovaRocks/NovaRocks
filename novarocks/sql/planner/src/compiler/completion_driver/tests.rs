@@ -2323,8 +2323,15 @@ fn assert_distinct_rows_topn_stages() {
                     let gather = &plan.edges()[&edge];
                     assert_eq!(gather.merge_keys.as_ref().unwrap().source.len(), 2);
                     let producer = &plan.fragments()[&gather.source.fragment];
+                    let merge = &producer.nodes()[&producer.root()];
                     assert!(matches!(
-                        producer.nodes()[&producer.root()].kind,
+                        merge.kind,
+                        NodeKind::LocalExchange(
+                            novarocks_physical_plan::LocalExchange::MergeLanes { .. }
+                        )
+                    ));
+                    assert!(matches!(
+                        producer.nodes()[&merge.inputs[0]].kind,
                         NodeKind::TopN {
                             phase: novarocks_physical_plan::TopNPhase::Partial,
                             reduction: novarocks_physical_plan::TopNReduction::Rows,

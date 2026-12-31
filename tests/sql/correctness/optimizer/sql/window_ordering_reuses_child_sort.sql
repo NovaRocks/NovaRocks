@@ -61,7 +61,7 @@ FROM (SELECT a,b FROM (VALUES (2,3),(1,1),(1,2)) t(a,b)
 -- Only the peer suffix is missing from the delivered order.
 -- @skip_result_check=true
 -- @result_contains=prefix=1, sort=Incremental
--- @result_not_contains=LOCAL EXCHANGE
+-- @result_not_contains=HashToLanes
 EXPLAIN WITH SESSION task_concurrency = 1
 SELECT rank() OVER (PARTITION BY a ORDER BY b)
 FROM (SELECT a,b FROM (VALUES (2,3),(1,1),(1,2)) t(a,b)
@@ -73,3 +73,23 @@ FROM (SELECT a,b FROM (VALUES (2,3),(1,1),(1,2)) t(a,b)
 SELECT id, sum(v) OVER (ORDER BY id NULLS FIRST ROWS UNBOUNDED PRECEDING) AS running_sum
 FROM (SELECT id, v FROM (VALUES (NULL,10),(1,20),(2,30)) t(id,v) ORDER BY id) s
 ORDER BY id NULLS FIRST;
+
+-- query 6
+-- Both windows read one order. The shorter window still finds its own peers.
+-- @explain_contains=SORT BY [column_0 ASC NULLS LAST, column_1 ASC NULLS LAST]
+-- @explain_not_contains=SORT BY [column_0 ASC NULLS LAST]
+SELECT b, c, rank() OVER (ORDER BY b) AS r, row_number() OVER (ORDER BY b, c) AS n
+FROM (VALUES (2, 1), (1, 2), (1, 1), (2, 2)) t(b, c)
+ORDER BY b, c;
+
+-- query 7
+WITH SESSION distributed_sort = false
+SELECT b, c, rank() OVER (ORDER BY b) AS r, row_number() OVER (ORDER BY b, c) AS n
+FROM (VALUES (2, 1), (1, 2), (1, 1), (2, 2)) t(b, c)
+ORDER BY b, c;
+
+-- query 8
+-- A window over the whole relation does not hide the order of its neighbour.
+SELECT ts, count(*) OVER () AS total, row_number() OVER (ORDER BY ts) AS n
+FROM (VALUES 30, 10, 20) t(ts)
+ORDER BY ts;

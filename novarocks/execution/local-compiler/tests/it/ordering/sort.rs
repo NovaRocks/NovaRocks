@@ -83,6 +83,35 @@ fn global_sort_public_compile_preserves_keys_occurrences_channels_and_inactive_f
     );
 }
 #[test]
+fn a_lane_sort_keeps_the_input_layout_and_the_complete_key_sequence() {
+    let pool = integer_pool();
+    let program = compile(
+        package(&pool, 2, false, SortMode::Lanes, false),
+        &Control::good(),
+    )
+    .unwrap();
+    let nodes = program.graph().nodes();
+    let ProgramNodeKind::Sort {
+        input,
+        order_by,
+        mode: LocalSortMode::Lanes,
+    } = nodes[1].kind()
+    else {
+        panic!("lane sort")
+    };
+    assert_eq!(
+        order_by
+            .iter()
+            .map(|key| (key.asc, key.nulls_first))
+            .collect::<Vec<_>>(),
+        [(false, true), (true, false)]
+    );
+    assert_eq!(
+        nodes[input.index()].output_layout().slots(),
+        nodes[1].output_layout().slots()
+    );
+}
+#[test]
 fn global_sort_downstream_project_filter_limit_keep_original_ordered_source() {
     let pool = checked_pool(
         Arc::new(LargeBinaryArray::from(vec![

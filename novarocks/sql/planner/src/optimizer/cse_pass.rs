@@ -705,6 +705,7 @@ fn projection_props(
     super::optimized_tree::PlanExecutionProps {
         child_output_properties: vec![child.clone()],
         output_property: super::derive::derive_output(op, scalars, &[child]),
+        required_property: input.execution_props.required_property.clone(),
         ..Default::default()
     }
 }

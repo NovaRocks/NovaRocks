@@ -30,9 +30,14 @@ impl DeriveOutput for CTEAnchorOp {
     fn derive_output(
         &self,
         _scalars: &ScalarArena,
-        _children: &[&PhysicalPropertySet],
+        children: &[&PhysicalPropertySet],
     ) -> PhysicalPropertySet {
-        PhysicalPropertySet::any()
+        // The rows are those of the body, not of the shared producer.
+        children
+            .get(1)
+            .copied()
+            .cloned()
+            .unwrap_or_else(PhysicalPropertySet::any)
     }
 }
 
@@ -60,5 +65,14 @@ mod tests {
         assert_eq!(child_reqs.len(), 2);
         assert_eq!(child_reqs[0], PhysicalPropertySet::any());
         assert_eq!(child_reqs[1], PhysicalPropertySet::any());
+    }
+
+    #[test]
+    fn cte_anchor_delivers_its_body() {
+        let op = CTEAnchorOp { cte_id: 7 };
+        let scalars = ScalarArena::new();
+        let producer = PhysicalPropertySet::broadcast();
+        let body = PhysicalPropertySet::gather();
+        assert_eq!(op.derive_output(&scalars, &[&producer, &body]), body);
     }
 }

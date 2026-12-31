@@ -603,56 +603,81 @@ fn partial_topn_is_hidden_applied_and_statement_local() {
 
 #[test]
 fn skip_redundant_sort_is_visible_and_restores_its_deployment_default() {
+    planner_switch_is_visible_and_restores_its_deployment_default(
+        "skip_redundant_sort",
+        "optimizer.skip-redundant-sort",
+        SessionPropertyBaseline::with_skip_redundant_sort,
+        |state| state.optimizer_settings.skip_redundant_sort,
+    );
+}
+
+#[test]
+fn distributed_sort_is_visible_and_restores_its_deployment_default() {
+    planner_switch_is_visible_and_restores_its_deployment_default(
+        "distributed_sort",
+        "distributed-sort",
+        SessionPropertyBaseline::with_distributed_sort,
+        |state| state.optimizer_settings.distributed_sort,
+    );
+}
+
+fn planner_switch_is_visible_and_restores_its_deployment_default(
+    name: &'static str,
+    key: &'static str,
+    configure: fn(
+        SessionPropertyBaseline,
+        bool,
+        SessionPropertyDefaultVisibility,
+    ) -> SessionPropertyBaseline,
+    setting: fn(&SessionSqlState) -> Option<bool>,
+) {
     use crate::session_effects::SessionEffects;
     use SessionPropertyDefaultVisibility::{Private, Public};
-    const NAME: &str = "skip_redundant_sort";
     let shown = |registry: &SessionPropertyRegistry, state: &SessionSqlState| {
         let row = registry
             .visible_metadata(state.property_inputs(), &[])
             .unwrap()
             .into_iter()
-            .find(|row| row.name == NAME)
+            .find(|row| row.name == name)
             .unwrap();
         (row.value, row.default)
     };
     let defaults = registry();
     let state = defaults.new_session_sql_state();
-    assert_eq!(state.optimizer_settings.skip_redundant_sort, Some(true));
+    assert_eq!(setting(&state), Some(true));
     assert_eq!(
         shown(&defaults, &state),
         (Some("true".into()), Some("true".into()))
     );
 
     for (visibility, default) in [(Public, Some("false".to_owned())), (Private, None)] {
-        let baseline = SessionPropertyBaseline::trino_defaults()
-            .unwrap()
-            .with_skip_redundant_sort(false, visibility);
+        let baseline = configure(
+            SessionPropertyBaseline::trino_defaults().unwrap(),
+            false,
+            visibility,
+        );
         let registry = SessionPropertyRegistry::with_configured_baseline(vec![], baseline).unwrap();
         let property = registry
-            .lookup_system(NAME, SessionPropertyOrigin::Header)
+            .lookup_system(name, SessionPropertyOrigin::Header)
             .unwrap();
         assert_eq!(property.support(), SessionPropertySupport::Applied);
         assert!(!property.hidden());
         assert_eq!(
             property.default_source(),
-            SessionPropertyDefaultSource::Deployment("optimizer.skip-redundant-sort")
+            SessionPropertyDefaultSource::Deployment(key)
         );
         let original = registry.new_session_sql_state();
-        assert_eq!(original.optimizer_settings.skip_redundant_sort, Some(false));
+        assert_eq!(setting(&original), Some(false));
         assert_eq!(shown(&registry, &original).1, default);
 
         for (entry, state) in assign_through_every_entry(
             &registry,
             &original,
-            NAME,
+            name,
             &SessionPropertyValue::Boolean(true),
         ) {
             let state = state.unwrap();
-            assert_eq!(
-                state.optimizer_settings.skip_redundant_sort,
-                Some(true),
-                "{entry}"
-            );
+            assert_eq!(setting(&state), Some(true), "{entry}");
             assert_eq!(
                 shown(&registry, &state),
                 (Some("true".into()), default.clone()),
@@ -661,14 +686,11 @@ fn skip_redundant_sort_is_visible_and_restores_its_deployment_default() {
             let [_, _, (_, statement)] = assign_through_every_entry(
                 &registry,
                 &state,
-                NAME,
+                name,
                 &SessionPropertyValue::Boolean(false),
             );
-            assert_eq!(
-                statement.unwrap().optimizer_settings.skip_redundant_sort,
-                Some(false)
-            );
-            assert_eq!(state.optimizer_settings.skip_redundant_sort, Some(true));
+            assert_eq!(setting(&statement.unwrap()), Some(false));
+            assert_eq!(setting(&state), Some(true));
         }
 
         let catalogs = NoCatalog {
@@ -679,7 +701,7 @@ fn skip_redundant_sort_is_visible_and_restores_its_deployment_default() {
             registry
                 .prepare_header_inputs(
                     &[
-                        (NAME.into(), "true".into()),
+                        (name.into(), "true".into()),
                         ("cost_estimation_worker_count".into(), "0".into()),
                     ],
                     &catalogs,
@@ -689,7 +711,7 @@ fn skip_redundant_sort_is_visible_and_restores_its_deployment_default() {
         for invalid in ["1", "yes", ""] {
             assert!(
                 matches!(
-                    registry.prepare_system_header(NAME, invalid),
+                    registry.prepare_system_header(name, invalid),
                     Err(SessionPropertyError::InvalidValue { .. })
                 ),
                 "{invalid}"
@@ -697,22 +719,21 @@ fn skip_redundant_sort_is_visible_and_restores_its_deployment_default() {
         }
 
         let mut state = registry.new_session_sql_state();
-        for (name, value) in [(NAME, "true"), ("use_partial_topn", "false")] {
+        for (name, value) in [(name, "true"), ("use_partial_topn", "false")] {
             state
                 .apply_session_property_text(&registry, name, value)
                 .unwrap();
         }
-        let parsed = novarocks_sql_parser::parser::parse_query(
-            "WITH SESSION skip_redundant_sort = 1 SELECT 1",
-        )
-        .unwrap();
+        let parsed =
+            novarocks_sql_parser::parser::parse_query(&format!("WITH SESSION {name} = 1 SELECT 1"))
+                .unwrap();
         let property = registry
             .resolve_sql_property(&parsed.session_properties[0].name, &catalogs)
             .unwrap();
         state
             .apply_effects(&SessionEffects::reset_property(property))
             .unwrap();
-        assert_eq!(state.optimizer_settings.skip_redundant_sort, Some(false));
+        assert_eq!(setting(&state), Some(false));
         assert_eq!(state.optimizer_settings.use_partial_topn, Some(false));
     }
 }

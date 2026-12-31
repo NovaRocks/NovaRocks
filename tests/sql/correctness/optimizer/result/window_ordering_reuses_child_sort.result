@@ -10,40 +10,34 @@ PLAN FRAGMENT 0
     Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   1:WINDOW [sum(v)]
       Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-    E=[], layout=Single, width=TaskDOP(Many), scope=InstanceStream, physical-order=[v0 ASC NULLS FIRST], prefix=1, sort=Direct
+    E=[], layout=Single, width=TaskDOP(Many), scope=InstanceStream, physical-order=[v6 ASC NULLS FIRST], prefix=1, sort=Direct
     order by: [id ASC NULLS FIRST]
     2:PROJECT [id, v]
         Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-      3:SORT BY [id ASC NULLS FIRST]
-          Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-        4:GATHER
-            Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-PLAN FRAGMENT 1
-  OUTPUT EXPRS: *
-  STAGE PLACEMENT: singleton
-  DRIVER DOMAIN: auto
-  PARTITION: UNPARTITIONED
-  STREAM DATA SINK
-    EXCHANGE ID: 4
-    PARTITION: UNPARTITIONED
-5:PROJECT [id, v]
-    Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-  6:PROJECT [id, v]
-      Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-    7:UNION ALL
-        Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-      8:PROJECT [2 AS id, 20 AS v]
-          Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-        9:VALUES (1 rows)
-            Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-      10:PROJECT [1 AS id, 10 AS v]
-          Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-        11:VALUES (1 rows)
-            Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-      12:PROJECT [3 AS id, 30 AS v]
-          Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
-        13:VALUES (1 rows)
-            Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+      3:LOCAL EXCHANGE MergeLanes keys=[v6 ASC FIRST] passthrough=OneLane
+          Estimates: {rows: 3 (<SIZE>), cpu: ?, memory: ?, network: ?}
+        4:SORT BY [id ASC NULLS FIRST] scope=Lane
+            Estimates: {rows: 3 (<SIZE>), cpu: ?, memory: ?, network: ?}
+          5:LOCAL EXCHANGE BatchesToLanes width=TaskDOP passthrough=MultipleLanes
+              Estimates: {rows: 3 (<SIZE>), cpu: ?, memory: ?, network: ?}
+            6:PROJECT [id, v]
+                Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+              7:PROJECT [id, v]
+                  Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+                8:UNION ALL
+                    Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+                  9:PROJECT [2 AS id, 20 AS v]
+                      Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+                    10:VALUES (1 rows)
+                        Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+                  11:PROJECT [1 AS id, 10 AS v]
+                      Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+                    12:VALUES (1 rows)
+                        Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+                  13:PROJECT [3 AS id, 30 AS v]
+                      Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+                    14:VALUES (1 rows)
+                        Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 
 -- query 2
 -- types	integer	bigint
@@ -58,3 +52,26 @@ id	running_sum
 NULL	10
 1	30
 2	60
+
+-- query 6
+-- types	integer	integer	bigint	bigint
+b	c	r	n
+1	1	1	1
+1	2	1	2
+2	1	3	3
+2	2	3	4
+
+-- query 7
+-- types	integer	integer	bigint	bigint
+b	c	r	n
+1	1	1	1
+1	2	1	2
+2	1	3	3
+2	2	3	4
+
+-- query 8
+-- types	integer	bigint	bigint
+ts	total	n
+10	3	1
+20	3	2
+30	3	3

@@ -2364,6 +2364,10 @@ Ordering and ordered Top-N selection, including tie and null behavior
 - `sql-case:sort/topn_order_limit`
 - `sql-case:sort/topn_order_limit_offset`
 
+**System primary**
+
+- `system-scenario:sort/global-order` · [definition](../system-test-runner/src/scenarios/global_order.rs)
+
 ### `sql.cast`
 
 SQL cast admission, value conversion, and row-level conversion errors

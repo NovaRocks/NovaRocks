@@ -370,6 +370,16 @@ pub(super) fn system_declarations(
         }
     );
     declaration!(
+        "distributed_sort",
+        Boolean,
+        Some(V::Boolean(baseline.distributed_sort)),
+        "Parallelize sort across multiple nodes",
+        Any,
+        |state, value| {
+            state.optimizer_settings.distributed_sort = Some(*value);
+        }
+    );
+    declaration!(
         "skip_redundant_sort",
         Boolean,
         Some(V::Boolean(baseline.skip_redundant_sort)),
@@ -575,6 +585,10 @@ pub(super) fn system_declarations(
             "max_reordered_joins" => {
                 property.default_visibility = baseline.max_reordered_joins_visibility;
                 property.default_source = Source::Deployment("optimizer.max-reordered-joins");
+            }
+            "distributed_sort" => {
+                property.default_visibility = baseline.distributed_sort_visibility;
+                property.default_source = Source::Deployment("distributed-sort");
             }
             "skip_redundant_sort" => {
                 property.default_visibility = baseline.skip_redundant_sort_visibility;
