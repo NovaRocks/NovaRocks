@@ -24,6 +24,7 @@ mod table_storage;
 mod access_tokens;
 mod external_authentication;
 mod fixture;
+mod gateway_cutover;
 mod refresh;
 mod session_authorization;
 
@@ -37,6 +38,7 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(access_tokens::AccessTokens::default()),
         Box::new(external_authentication::ExternalAuthentication::default()),
         Box::new(refresh::Refresh::default()),
+        Box::new(gateway_cutover::GatewayCutover::default()),
         Box::new(session_authorization::SessionAuthorization::default()),
     ]
 }
