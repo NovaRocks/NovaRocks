@@ -33,6 +33,12 @@ CALL orders_rest.system.unregister_table('sales', 'events');
 
 请求不带 `purgeRequested=true`，客户端不删除文件。服务不允许注销时语句失败。此过程独立于 `iceberg.register-table-procedure.enabled`。需要回收文件时参见 [REST 建表与删除](lifecycle.md#rest-建表与删除)。
 
+## S3 Tables 的限制
+
+以服务返回的最终表位置为准。例如 `s3://orders--table-s3` 是表桶根，普通桶中的同名子目录不触发这些限制。本机文件凭据和目录委派适用相同规则。
+
+写入表桶跳过扩展统计文件，`ANALYZE` 不受支持。需要客户端删除对象的 `expire_snapshots` 和 `remove_orphan_files` 在修改表之前就会被拒绝。请通过服务核实保留策略。REST 的 `DROP TABLE` 仍向目录请求 purge，拒绝时向调用者报错。
+
 ## 恢复与扩展统计
 
 以下两个表过程适用于可写的 Iceberg REST 普通表，不接受 WHERE。物化视图及其存储表、原生 Glue 和 HMS 不提供这两个过程。

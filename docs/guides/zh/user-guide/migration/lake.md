@@ -50,7 +50,9 @@ s3.region=us-east-1
 
 - 已发布表无独立端点时，按原表重取并核对 UUID。独立 `client.refresh-credentials-endpoint` 使用另外的 GET。OAuth2 下目录、表和前缀属性逐键覆盖，合并后的 `token` 优先于非空 `credential`。不把客户端额外凭据当作该 GET 的属性。关闭 `client.refresh-credentials-enabled`（默认 `true`）仍需首次取权。
 - 区分三种失败。BE 必须拿到客户端私密材料或其私密派生物才可取权时，该组合不支持。仅 FE 持有必需的表令牌时，先调整角色部署。实际 GET 被拒时查端点权限。未选中的合法键不影响其他路径。长作业须能续得原范围授权，禁止改用更宽的服务账号。
-- `s3://` 与 `s3a://` 按原文分别匹配。去掉末尾斜杠比较，按原前缀 UTF-16 长度取最长，等长取先出现者。无匹配才用表根。484 可用的 `s3n://` 文件访问在 NovaRocks 被拒，单有未命中的该前缀不妨碍其他文件。启用委派时普通空表 CREATE 不支持，暂存 CTAS 需要独立端点。
+- `s3://` 与 `s3a://` 按原文分别匹配。去掉末尾斜杠比较，按原前缀 UTF-16 长度取最长，等长取先出现者。无匹配才用表根。484 可用的 `s3n://` 文件访问在 NovaRocks 被拒，单有未命中的该前缀不妨碍其他文件。启用委派后，普通空表 CREATE 要求 SIGV4，暂存 CTAS 需要 BE 可用的独立端点。
+
+迁移到 [Glue REST](../connectors/iceberg/catalog.md#使用-sigv4-访问-glue-rest) 时，分别以账号 ID 和已集成的表桶目录标识测试。检查 FE、BE 的目录签名和每张表的文件访问身份。撤销一个角色的文件授权后，该角色应停止相应读写。表桶还要核对[统计和维护限制](../connectors/iceberg/procedures.md#s3-tables-的限制)。
 
 ### 单独复核写入
 

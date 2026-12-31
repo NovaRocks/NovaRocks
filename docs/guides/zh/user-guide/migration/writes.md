@@ -37,6 +37,8 @@ under the License.
 
 按[先复制定义，再复制行](cutover.md#先复制定义再复制行)演练。预期复制定义后 0 行，写入后两行，其中一笔金额为 NULL。保留 INSERT 前的状态作为中途失败对照。若第二步失败，已建的空表仍可见。不要按表存在判断复制完成。
 
+在签名 REST 目录演练首份文件授权被拒和写入中途到期。服务选址后先查 UUID、位置、快照和业务行，避免把已创建当作已装载。表桶写入失败还要到服务端核对对象残留，参见[恢复步骤](../connectors/iceberg/lifecycle.md#rest-建表与删除)。
+
 ## 改表、改视图与注释
 
 - [ALTER TABLE](../sql-statements/alter-table.md#选择动作) 支持列操作的表级条件、增列的 IF NOT EXISTS 以及改名、删列的 IF EXISTS。表改名 `RENAME TO` 仅适用于[原生 Glue 基表](../connectors/iceberg/lifecycle.md#交接-glue-基表)。重放前按实际表 UUID 和字段 ID 核实。
