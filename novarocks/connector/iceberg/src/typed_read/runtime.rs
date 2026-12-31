@@ -111,6 +111,7 @@ impl IcebergReadProjection {
 /// Execution settings frozen independently of the exact selected table.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct IcebergReadExecution {
+    pub(crate) credential_set_id: Option<novarocks_connector_types::CredentialSetId>,
     pub(crate) sizing: IcebergCatalogReadConfig,
     pub(crate) parquet_use_column_index: Option<bool>,
 }
@@ -150,6 +151,7 @@ impl IcebergReadExecution {
                 max_read_bytes,
             },
             parquet_use_column_index,
+            credential_set_id: None,
         })
     }
 }
@@ -238,6 +240,12 @@ impl IcebergExecutionReadRuntime {
 }
 
 impl TypedConnectorReadRuntime for IcebergExecutionReadRuntime {
+    fn credential_set_id(
+        input: &Self::Execution,
+    ) -> Option<novarocks_connector_types::CredentialSetId> {
+        input.credential_set_id
+    }
+
     type Table = IcebergRuntimeRelation;
     type Execution = IcebergReadExecution;
     type Column = super::IcebergColumnHandle;

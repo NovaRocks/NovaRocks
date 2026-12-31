@@ -3,3 +3,29 @@
 id	v
 2	b
 4	d
+
+-- query 15
+-- types	bigint	varchar
+ok	name
+42	A
+42	A
+43	A
+43	A
+45	A
+45	A
+
+-- query 16
+-- types	bigint	varchar
+ok	name
+42	A
+42	A
+45	A
+45	A
+
+-- query 19
+-- types	bigint	varchar
+ok	name
+42	A
+42	A
+45	A
+45	A

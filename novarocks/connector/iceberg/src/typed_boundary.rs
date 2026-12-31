@@ -1662,6 +1662,12 @@ fn iceberg_request_control(
 /// adapter stores these values behind opaque handles; it is intentionally the
 /// codec, rather than an FE or BE role, that can recover them again.
 impl TypedConnectorReadRuntime for IcebergTypedBoundary {
+    fn credential_set_id(
+        input: &Self::Execution,
+    ) -> Option<novarocks_connector_types::CredentialSetId> {
+        input.credential_set_id
+    }
+
     type Table = crate::typed_read::IcebergRuntimeRelation;
     type Execution = crate::typed_read::runtime::IcebergReadExecution;
     type Column = IcebergColumnHandle;
@@ -1679,7 +1685,7 @@ impl TypedConnectorReadRuntime for IcebergTypedBoundary {
     fn freeze_read_execution(
         &self,
         session: &ConnectorSession,
-        _table: &Self::Table,
+        table: &Self::Table,
     ) -> Result<Option<Self::Execution>, ConnectorError> {
         self.check_request_active()?;
         let configuration = self.runtime.control_state().configuration();
@@ -1694,8 +1700,16 @@ impl TypedConnectorReadRuntime for IcebergTypedBoundary {
                 ));
             }
         }
-        let execution =
+        let mut execution =
             Self::Execution::from_catalog_session(self.runtime.parquet_read_defaults(), session)?;
+        if self
+            .runtime
+            .resources()
+            .planning_binding()
+            .requires_request_storage_resolver()
+        {
+            execution.credential_set_id = self.read_credential_set(table)?;
+        }
         self.check_request_active()?;
         Ok(Some(execution))
     }
@@ -2880,6 +2894,13 @@ fn known_empty_prepared_table_source(
     )))
 }
 
+mod worker_files;
+
+type OpenSplitSource = futures::future::BoxFuture<
+    'static,
+    Result<Box<dyn TypedConnectorSplitSource<IcebergTypedBoundary>>, ConnectorError>,
+>;
+
 impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSplitManager
     for IcebergTypedBoundary
 {
@@ -2889,13 +2910,49 @@ impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSpli
         original_owner: &mut Option<
             novarocks_connector_api::connector::ConnectorProcessLocalPayload,
         >,
-    ) -> Result<
-        futures::future::BoxFuture<
-            'static,
-            Result<Box<dyn TypedConnectorSplitSource<Self>>, ConnectorError>,
-        >,
-        ConnectorError,
+    ) -> Result<OpenSplitSource, ConnectorError> {
+        let binding = self.runtime.resources().planning_binding();
+        if !binding.requires_request_storage_resolver() {
+            return self.open_table_splits(request, original_owner);
+        }
+        let set = self
+            .read_credential_set(&request.table)?
+            .ok_or_else(|| invalid("Iceberg worker scan requires its table credential set"))?;
+        let binding = binding.for_request(
+            self.prepared_source_request_context()?
+                .with_credential_set_id(set),
+        );
+        let source = self.open_table_splits(request, original_owner)?;
+        Ok(Box::pin(async move {
+            let source = source.await?;
+            Ok(Box::new(worker_files::WorkerFiles { source, binding })
+                as Box<dyn TypedConnectorSplitSource<Self>>)
+        }))
+    }
+
+    fn get_splits<'a>(
+        &'a self,
+        _session: &'a ConnectorSession,
+        table: &'a Self::Table,
+        columns: &'a [Assignment<IcebergColumnHandle>],
+        dynamic_filter_columns: &'a BTreeSet<IcebergColumnHandle>,
+        constraint: &'a Constraint<IcebergColumnHandle>,
+    ) -> futures::future::BoxFuture<
+        'a,
+        Result<Box<dyn TypedConnectorSplitSource<Self>>, ConnectorError>,
     > {
+        Box::pin(self.open_runtime_splits(table, columns, dynamic_filter_columns, constraint))
+    }
+}
+
+impl IcebergTypedBoundary {
+    fn open_table_splits(
+        self: Arc<Self>,
+        request: novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSplitOpenRequest<Self>,
+        original_owner: &mut Option<
+            novarocks_connector_api::connector::ConnectorProcessLocalPayload,
+        >,
+    ) -> Result<OpenSplitSource, ConnectorError> {
         if original_owner.is_some() {
             return Err(invalid("split opening owner is occupied"));
         }
@@ -2999,22 +3056,18 @@ impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSpli
         }))
     }
 
-    fn get_splits<'a>(
-        &'a self,
-        _session: &'a ConnectorSession,
-        table: &'a Self::Table,
-        columns: &'a [Assignment<IcebergColumnHandle>],
-        dynamic_filter_columns: &'a BTreeSet<IcebergColumnHandle>,
-        constraint: &'a Constraint<IcebergColumnHandle>,
-    ) -> futures::future::BoxFuture<
-        'a,
-        Result<Box<dyn TypedConnectorSplitSource<Self>>, ConnectorError>,
-    > {
-        Box::pin(self.open_runtime_splits(table, columns, dynamic_filter_columns, constraint))
+    fn read_credential_set(
+        &self,
+        table: &crate::typed_read::IcebergRuntimeRelation,
+    ) -> Result<Option<novarocks_connector_types::CredentialSetId>, ConnectorError> {
+        Ok(match self.prepared_source_access(table)? {
+            Some(receipt) => receipt.source.access.credential_set_id(),
+            None => self
+                .pinned_table_for_attempt(table.schema_table_name())?
+                .credential_set_id(),
+        })
     }
-}
 
-impl IcebergTypedBoundary {
     async fn open_runtime_splits(
         &self,
         table: &crate::typed_read::IcebergRuntimeRelation,

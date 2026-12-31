@@ -1309,6 +1309,7 @@ fn original_recipe_supervisor_config(
     LogicalExecutionSupervisorConfig::new(
         remote.unwrap_or(Duration::from_secs(60)),
         novarocks_execution_types::OperationWaitCaps::DEFAULT,
+        std::time::Duration::from_secs(3),
         LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
     )
 }

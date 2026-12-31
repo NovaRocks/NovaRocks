@@ -26,9 +26,9 @@
 //! [`ViewSink`] asks for. Everything else is validated byte by byte and
 //! dropped without being buffered.
 //!
-//! Retention is bounded independently of the input: one scratch buffer sized
-//! by the sink's largest retained value (at least [`MAX_KEY_LEN`]) and one
-//! frame stack sized by [`MAX_DEPTH`], both allocated up front. Chunk
+//! One frame stack is sized by [`MAX_DEPTH`]. The scratch buffer is sized up
+//! front for fixed-size views and grows with the largest retained scalar for
+//! views that need complete, variable-length credential prefixes. Chunk
 //! boundaries may fall anywhere, including inside strings, escapes, numbers
 //! and multi-byte UTF-8 sequences.
 
@@ -51,6 +51,8 @@ pub(crate) const MAX_KEY_LEN: usize = 1024;
 /// text, which may carry credentials.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ScanError {
+    /// Memory for the retained part of a response could not be reserved.
+    Allocation,
     /// A byte that the grammar does not allow at this position.
     Syntax { offset: u64 },
     /// A malformed escape sequence, including unpaired surrogates.
@@ -82,6 +84,7 @@ pub(crate) enum ScanError {
 impl fmt::Display for ScanError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Allocation => f.write_str("cannot allocate space for a JSON value"),
             Self::Syntax { offset } => write!(f, "JSON syntax error at byte {offset}"),
             Self::InvalidEscape { offset } => write!(f, "invalid JSON escape at byte {offset}"),
             Self::InvalidUtf8 { offset } => {
@@ -179,8 +182,7 @@ pub(crate) trait ViewSink {
     type Node: Copy;
     type View;
 
-    /// The longest string or number text this sink ever retains. It sizes
-    /// the scanner's scratch buffer once.
+    /// Maximum scalar size, or `usize::MAX` for views that grow on demand.
     fn retention_cap(&self) -> usize;
 
     /// The node of the top-level value.
@@ -349,7 +351,11 @@ impl<S: ViewSink> JsonScanner<S> {
             scalar_node: None,
             retain: None,
             overflow: false,
-            scratch: Vec::with_capacity(scratch_cap),
+            scratch: Vec::with_capacity(if scratch_cap == usize::MAX {
+                MAX_KEY_LEN
+            } else {
+                scratch_cap
+            }),
             scratch_cap,
             consumed: 0,
             failed: None,
@@ -357,7 +363,7 @@ impl<S: ViewSink> JsonScanner<S> {
     }
 
     /// Bytes the scanner itself holds: the scratch buffer and the frame
-    /// stack. Both are allocated once and never grow.
+    /// stack. Only views retaining complete scalars can grow the buffer.
     pub(crate) fn retained_bytes(&self) -> usize {
         self.scratch.capacity() + self.frames.capacity() * std::mem::size_of::<Frame<S::Node>>()
     }
@@ -494,7 +500,7 @@ impl<S: ViewSink> JsonScanner<S> {
             }
             b'-' | b'0'..=b'9' => {
                 self.begin_scalar(node, ValueKind::Number)?;
-                self.retain_bytes(&[byte]);
+                self.retain_bytes(&[byte])?;
                 self.mode = Mode::Num(match byte {
                     b'-' => NumState::Minus,
                     b'0' => NumState::Zero,
@@ -554,27 +560,27 @@ impl<S: ViewSink> JsonScanner<S> {
         self.scratch.clear();
     }
 
-    fn retain_bytes(&mut self, bytes: &[u8]) {
+    fn retain_bytes(&mut self, bytes: &[u8]) -> Result<(), ScanError> {
         let Some(limit) = self.retain else {
-            return;
+            return Ok(());
         };
-        if self.overflow {
-            return;
+        if !self.overflow {
+            if bytes.len() > limit - self.scratch.len() {
+                self.overflow = true;
+            } else {
+                self.scratch
+                    .try_reserve(bytes.len())
+                    .map_err(|_| ScanError::Allocation)?;
+                self.scratch.extend_from_slice(bytes);
+            }
         }
-        if self.scratch.len() + bytes.len() > limit {
-            // Never grow past the preallocated cap; the rest of the token is
-            // validated only.
-            self.overflow = true;
-        } else {
-            self.scratch.extend_from_slice(bytes);
-        }
+        Ok(())
     }
 
     fn retain_char(&mut self, value: u32, offset: u64) -> Result<(), ScanError> {
         let ch = char::from_u32(value).ok_or(ScanError::InvalidEscape { offset })?;
         let mut encoded = [0_u8; 4];
-        self.retain_bytes(ch.encode_utf8(&mut encoded).as_bytes());
-        Ok(())
+        self.retain_bytes(ch.encode_utf8(&mut encoded).as_bytes())
     }
 
     fn string(&mut self, mut lex: StrLex, chunk: &[u8], mut i: usize) -> Result<usize, ScanError> {
@@ -585,7 +591,7 @@ impl<S: ViewSink> JsonScanner<S> {
                 if byte < lex.utf8_low || byte > lex.utf8_high {
                     return Err(ScanError::InvalidUtf8 { offset });
                 }
-                self.retain_bytes(&[byte]);
+                self.retain_bytes(&[byte])?;
                 lex.utf8_remaining -= 1;
                 lex.utf8_low = 0x80;
                 lex.utf8_high = 0xBF;
@@ -599,7 +605,7 @@ impl<S: ViewSink> JsonScanner<S> {
                         .position(|&b| !is_plain_string_byte(b))
                         .unwrap_or(chunk.len() - i);
                     if run > 0 {
-                        self.retain_bytes(&chunk[i..i + run]);
+                        self.retain_bytes(&chunk[i..i + run])?;
                         i += run;
                         continue;
                     }
@@ -614,7 +620,7 @@ impl<S: ViewSink> JsonScanner<S> {
                         _ => {
                             let (remaining, low, high) =
                                 utf8_lead(byte).ok_or(ScanError::InvalidUtf8 { offset })?;
-                            self.retain_bytes(&[byte]);
+                            self.retain_bytes(&[byte])?;
                             lex.utf8_remaining = remaining;
                             lex.utf8_low = low;
                             lex.utf8_high = high;
@@ -642,7 +648,7 @@ impl<S: ViewSink> JsonScanner<S> {
                         }
                         _ => return Err(ScanError::InvalidEscape { offset }),
                     };
-                    self.retain_bytes(&[decoded]);
+                    self.retain_bytes(&[decoded])?;
                     lex.escape = Escape::None;
                 }
                 Escape::Hex {
@@ -743,7 +749,7 @@ impl<S: ViewSink> JsonScanner<S> {
             match state.step(byte) {
                 Some(next) => {
                     state = next;
-                    self.retain_bytes(&[byte]);
+                    self.retain_bytes(&[byte])?;
                     i += 1;
                 }
                 // The delimiter is not consumed: it is the next structural byte.

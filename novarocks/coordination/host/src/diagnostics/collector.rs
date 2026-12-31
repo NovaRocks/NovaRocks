@@ -34,7 +34,7 @@ use novarocks_attempt::{
     status_validation::verify_final_info_key,
 };
 use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
-use novarocks_coordination_types::{CounterObservation, MonotonicClock};
+use novarocks_coordination_types::{CounterObservation, MonotonicClock, MonotonicInstant};
 use novarocks_execution_types::{
     FinalTaskInfo, FinalTaskInfoKey, MaxWait, NodeExecutionRef, QueryExecutionId, TaskIdentity,
 };
@@ -58,6 +58,8 @@ use tokio::{
 pub enum CollectorInput {
     Counter(CounterObservation),
     Node(NodeFact),
+    /// When the cleanup of the attempt ends. The earliest one holds.
+    Until(MonotonicInstant),
     /// The computation was recorded as ready. Only a snapshot waits for it.
     Ready(ComputationReadyToken),
 }
@@ -83,8 +85,6 @@ pub struct CollectorParts {
 #[derive(Debug)]
 struct Reading {
     tries: u32,
-    /// The first attempt's own limit, shared by the detail-only second try.
-    first_deadline: Instant,
     /// The last unanswered attempt, kept to explain the row if it is given up.
     failure: Option<String>,
     backing_off: bool,
@@ -149,12 +149,13 @@ pub struct Collector {
     details: Option<Arc<dyn TaskDetails>>,
     /// Taken on publication, or once nobody is left to receive one.
     snapshot: Option<watch::Sender<Option<Arc<ProfileDiagnosticSnapshot>>>>,
-    /// A snapshot was requested at the start. Its reads retry only for it.
-    profiled: bool,
     rollup: Option<oneshot::Sender<RuntimeFilterTerminalRollupSnapshot>>,
     split_source: Option<oneshot::Receiver<ProfileSplitDiagnostic>>,
     split: ProfileSplitDiagnostic,
-    ready: Option<(ComputationReadyToken, Instant)>,
+    ready: Option<ComputationReadyToken>,
+    /// No read outlives it. Unknown while the attempt still runs.
+    deadline: Option<Instant>,
+    expired: bool,
     read_tasks: bool,
     tasks: Box<[TaskRow]>,
     task_index: BTreeMap<TaskIdentity, usize>,
@@ -201,12 +202,13 @@ impl Collector {
             clock: parts.clock,
             read_tasks: parts.details.is_some() || parts.snapshot.is_some(),
             details: parts.details,
-            profiled: parts.snapshot.is_some(),
             snapshot: parts.snapshot,
             rollup: parts.rollup,
             split_source: parts.split,
             split,
             ready: None,
+            deadline: None,
+            expired: false,
             task_index: tasks.iter().enumerate().map(|(i, r)| (r.task, i)).collect(),
             node_index: nodes.iter().enumerate().map(|(i, r)| (r.node, i)).collect(),
             unsettled_tasks: tasks.len(),
@@ -241,12 +243,11 @@ impl Collector {
             snapshot,
             split_source,
             work,
-            ready,
+            deadline,
+            expired,
             ..
         } = self;
-        let expiry = ready
-            .filter(|_| snapshot.is_some())
-            .map(|(_, expiry)| expiry);
+        let expiry = deadline.filter(|_| !*expired);
         tokio::select! {
             biased;
             fact = async { input.as_mut().expect("open input").recv().await },
@@ -267,13 +268,15 @@ impl Collector {
             Event::Input(None) => self.input = None,
             Event::Input(Some(CollectorInput::Counter(fact))) => self.observe_counter(fact),
             Event::Input(Some(CollectorInput::Node(fact))) => self.observe_node(fact),
+            Event::Input(Some(CollectorInput::Until(end))) => self.tighten(end),
             Event::Input(Some(CollectorInput::Ready(ready))) => {
-                let remaining = ready
-                    .convergence_deadline()
-                    .saturating_duration_since(self.clock.now());
-                self.ready = Some((ready, Instant::now() + remaining));
+                self.ready = Some(ready);
+                self.tighten(ready.convergence_deadline());
+                if self.expired {
+                    self.publish_ready(ProfileDiagnosticClosure::ObservationDeadline);
+                }
             }
-            Event::Deadline => self.publish(ProfileDiagnosticClosure::ObservationDeadline),
+            Event::Deadline => self.expire(),
             Event::Unwatched => {
                 self.snapshot = None;
                 self.release_content();
@@ -287,9 +290,32 @@ impl Collector {
         }
     }
 
+    fn tighten(&mut self, end: MonotonicInstant) {
+        let end = Instant::now() + end.saturating_duration_since(self.clock.now());
+        self.deadline = Some(self.deadline.map_or(end, |held| held.min(end)));
+    }
+
+    /// A snapshot names each read by where it stands now. The reads end only
+    /// after that, and nothing they still return is taken.
+    fn expire(&mut self) {
+        self.expired = true;
+        self.publish_ready(ProfileDiagnosticClosure::ObservationDeadline);
+        self.work.clear();
+        for target in targets(self.tasks.len(), self.nodes.len()) {
+            if let Some(reading) = self.reading_mut(target) {
+                let error = reading.failure.take();
+                self.give_up(
+                    target,
+                    &error.unwrap_or_else(|| "cleanup ended first".into()),
+                );
+            }
+        }
+        self.backing_off = 0;
+    }
+
     /// Decide what the applied event has made final.
     fn settle(&mut self) {
-        if self.backing_off != 0 && !self.awaited() {
+        if self.backing_off != 0 {
             self.abandon_backoffs();
         }
         let finished = self.input.is_none() && self.reading == 0;
@@ -298,13 +324,10 @@ impl Collector {
         }
         let settled =
             self.unsettled_tasks == 0 && self.unsettled_nodes == 0 && self.split_source.is_none();
-        if self.snapshot.is_some()
-            && let Some((_, expiry)) = self.ready
-            && (settled || finished)
-        {
+        if settled || finished {
             // The attempt abandons its missing counters at this same instant.
             // Either side can act first without changing the reported closure.
-            self.publish(if Instant::now() >= expiry {
+            self.publish_ready(if self.deadline_reached() {
                 ProfileDiagnosticClosure::ObservationDeadline
             } else {
                 ProfileDiagnosticClosure::FrontierSettled
@@ -315,15 +338,21 @@ impl Collector {
         }
     }
 
-    /// Whether another attempt can still reach a waiting EXPLAIN ANALYZE.
-    fn awaited(&self) -> bool {
-        self.snapshot
-            .as_ref()
-            .is_some_and(|snapshot| !snapshot.is_closed())
-            && match self.ready {
-                Some((_, expiry)) => Instant::now() < expiry,
-                // A lost writer can no longer record the computation as ready.
-                None => self.input.is_some(),
+    fn deadline_reached(&self) -> bool {
+        self.deadline.is_some_and(|end| Instant::now() >= end)
+    }
+
+    /// Whether another attempt can still reach somebody who wants its answer.
+    fn awaited(&self, target: Target) -> bool {
+        if self.deadline_reached() || self.deadline.is_none() && self.input.is_none() {
+            // Without a deadline only the writer can still name one.
+            return false;
+        }
+        let snapshot = (self.snapshot.as_ref()).is_some_and(|snapshot| !snapshot.is_closed());
+        snapshot
+            || match target {
+                Target::Task(_) => (self.details.as_ref()).is_some_and(|details| details.wanted()),
+                Target::Node(_) => (self.rollup.as_ref()).is_some_and(|rollup| !rollup.is_closed()),
             }
     }
 
@@ -399,10 +428,8 @@ impl Collector {
     }
 
     fn start_read(&mut self, target: Target) {
-        let deadline = Instant::now() + MaxWait::DEFAULT_UPDATE;
         let reading = Reading {
             tries: 1,
-            first_deadline: deadline,
             failure: None,
             backing_off: false,
         };
@@ -411,11 +438,16 @@ impl Collector {
             Target::Node(index) => self.nodes[index].state = Row::Reading(reading),
         }
         self.reading += 1;
-        self.attempt(target, deadline);
+        if self.expired {
+            self.give_up(target, "cleanup ended first");
+        } else {
+            self.attempt(target);
+        }
     }
 
     /// Connecting and queueing both count against the attempt's deadline.
-    fn attempt(&mut self, target: Target, deadline: Instant) {
+    fn attempt(&mut self, target: Target) {
+        let deadline = Instant::now() + MaxWait::DEFAULT_UPDATE;
         let transport = self.transport.clone();
         let expired = || FinalReadError::Unanswered("the read did not finish in time".into());
         let read = match target {
@@ -486,30 +518,22 @@ impl Collector {
     }
 
     fn unanswered(&mut self, target: Target, error: String) {
-        let awaited = self.awaited();
-        let detail_only = !self.profiled;
-        let now = Instant::now();
-        let reading = self.reading_mut(target).expect("an unfinished read");
-        if awaited {
-            let until = now + backoff(reading.tries);
-            reading.failure = Some(error);
-            reading.backing_off = true;
-            self.backing_off += 1;
-            self.work.push(
-                async move {
-                    sleep_until(until).await;
-                    Done::BackoffOver(target)
-                }
-                .boxed(),
-            );
-        } else if detail_only && reading.tries == 1 && now < reading.first_deadline {
-            reading.tries = 2;
-            reading.failure = Some(error);
-            let deadline = reading.first_deadline;
-            self.attempt(target, deadline);
-        } else {
+        if !self.awaited(target) {
             self.give_up(target, &error);
+            return;
         }
+        let reading = self.reading_mut(target).expect("an unfinished read");
+        let until = Instant::now() + backoff(reading.tries);
+        reading.failure = Some(error);
+        reading.backing_off = true;
+        self.backing_off += 1;
+        self.work.push(
+            async move {
+                sleep_until(until).await;
+                Done::BackoffOver(target)
+            }
+            .boxed(),
+        );
     }
 
     /// A row given up during its backoff leaves this timer without a target.
@@ -520,14 +544,21 @@ impl Collector {
         reading.tries += 1;
         reading.backing_off = false;
         self.backing_off -= 1;
-        self.attempt(target, Instant::now() + MaxWait::DEFAULT_UPDATE);
+        self.attempt(target);
     }
 
     fn abandon_backoffs(&mut self) {
-        let targets = (0..self.tasks.len())
-            .map(Target::Task)
-            .chain((0..self.nodes.len()).map(Target::Node));
-        for target in targets {
+        let tasks = if self.awaited(Target::Task(0)) {
+            0
+        } else {
+            self.tasks.len()
+        };
+        let nodes = if self.awaited(Target::Node(0)) {
+            0
+        } else {
+            self.nodes.len()
+        };
+        for target in targets(tasks, nodes) {
             if let Some(reading) = self.reading_mut(target)
                 && reading.backing_off
             {
@@ -611,9 +642,12 @@ impl Collector {
         self.split_source = None;
     }
 
-    fn publish(&mut self, closure: ProfileDiagnosticClosure) {
+    /// A snapshot needs a consumer and the recorded computation.
+    fn publish_ready(&mut self, closure: ProfileDiagnosticClosure) {
+        let Some(ready) = self.ready.filter(|_| self.snapshot.is_some()) else {
+            return;
+        };
         self.take_delivered_split();
-        let (ready, _) = self.ready.expect("a snapshot follows readiness");
         let snapshot = self.snapshot.take().expect("one snapshot");
         let tasks = self
             .tasks
@@ -738,6 +772,11 @@ impl Collector {
             );
         }
     }
+}
+
+fn targets(tasks: usize, nodes: usize) -> impl Iterator<Item = Target> {
+    let tasks = (0..tasks).map(Target::Task);
+    tasks.chain((0..nodes).map(Target::Node))
 }
 
 /// What a row says at this moment. A read that already failed is a failure,

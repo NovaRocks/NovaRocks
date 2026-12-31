@@ -61,9 +61,13 @@ impl Aggregate {
             "CREATE TABLE orders (region VARCHAR, amount DECIMAL(20,0)) WITH (format_version = 3)",
         )?;
         let initial = Captured::capture(java, table(SOURCE))?;
-        Window::since(proxy, start)?.mutation(
-            CreateTable,
-            &NS.path("tables"),
+        // The warehouse resolves a location before creation. Both the stage
+        // and its assert-create publication must identify the visible table.
+        let creation = Window::since(proxy, start)?;
+        creation.mutation(StageTable, &NS.path("tables"), SOURCE, Some(initial.uuid))?;
+        creation.mutation(
+            PublishStagedTable,
+            &initial.object.path(),
             SOURCE,
             Some(initial.uuid),
         )?;

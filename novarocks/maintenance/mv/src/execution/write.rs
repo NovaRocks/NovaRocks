@@ -53,6 +53,10 @@ impl PreparedMvWriteAssembly {
     ) -> &std::sync::Arc<novarocks_table_write::write_session::ConnectorWriteSession> {
         &self.session
     }
+
+    pub(crate) fn plan_display(&self) -> Option<&novarocks_sql::compiler::PlanDisplayDraft> {
+        self.template.plan_display()
+    }
 }
 
 /// MV uses the same complete-write consumer as the other write intents. The

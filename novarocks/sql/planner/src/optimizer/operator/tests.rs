@@ -32,7 +32,7 @@ fn hash_join_build_side_is_a_closed_planner_decision() {
         JoinKind::RightAnti,
     ] {
         assert_eq!(
-            exact_hash_join_build_side(kind),
+            default_hash_join_build_side(kind),
             Some(HashJoinBuildSide::Left)
         );
     }
@@ -45,11 +45,36 @@ fn hash_join_build_side_is_a_closed_planner_decision() {
         JoinKind::NullAwareLeftAnti,
     ] {
         assert_eq!(
-            exact_hash_join_build_side(kind),
+            default_hash_join_build_side(kind),
             Some(HashJoinBuildSide::Right)
         );
     }
-    assert_eq!(exact_hash_join_build_side(JoinKind::Cross), None);
+    assert_eq!(default_hash_join_build_side(JoinKind::Cross), None);
+}
+
+#[test]
+fn only_joins_with_one_preserved_side_offer_it_as_the_build() {
+    use HashJoinBuildSide::{Left, Right};
+    for (kind, preserved) in [
+        (JoinKind::LeftOuter, Some(Left)),
+        (JoinKind::LeftSemi, Some(Left)),
+        (JoinKind::LeftAnti, Some(Left)),
+        (JoinKind::RightOuter, Some(Right)),
+        (JoinKind::RightSemi, Some(Right)),
+        (JoinKind::RightAnti, Some(Right)),
+        (JoinKind::Inner, None),
+        (JoinKind::FullOuter, None),
+        (JoinKind::NullAwareLeftAnti, None),
+        (
+            JoinKind::LeftMark {
+                mark: ColumnId::new_for_test(1),
+            },
+            None,
+        ),
+        (JoinKind::Cross, None),
+    ] {
+        assert_eq!(preserved_hash_join_build_side(kind), preserved, "{kind:?}");
+    }
 }
 
 fn output_column(id: u32, name: &str) -> OutputColumn {

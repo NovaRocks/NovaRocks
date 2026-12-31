@@ -24,20 +24,25 @@ use crate::{
         task_measurements::DataVolume,
     },
 };
-use std::fmt;
+use std::{fmt, sync::OnceLock};
 
 pub struct RawInput {
     chunk: Chunk,
+    /// Counted at most once, though both ends of the edge report it.
+    volume: OnceLock<DataVolume>,
 }
 impl RawInput {
     pub(super) fn new(chunk: Chunk) -> Self {
-        Self { chunk }
+        Self {
+            chunk,
+            volume: OnceLock::new(),
+        }
     }
     pub fn rows(&self) -> usize {
         self.chunk.len()
     }
     pub(crate) fn volume(&self) -> DataVolume {
-        DataVolume::of(&self.chunk)
+        *self.volume.get_or_init(|| DataVolume::of(&self.chunk))
     }
     #[cfg(test)]
     pub(crate) fn for_test(chunk: Chunk) -> Self {

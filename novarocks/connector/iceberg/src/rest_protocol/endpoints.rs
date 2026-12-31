@@ -280,6 +280,60 @@ impl RestEndpoints {
         }
     }
 
+    pub(crate) fn parse_table_delegation(
+        &self,
+        delegation: RestDelegation,
+    ) -> Result<crate::loaded_table::IcebergAccessDelegation, ConnectorError> {
+        let binding = self
+            .established_binding()
+            .ok_or_else(|| unavailable("REST session is not established".to_owned()))?;
+        let has_token = self
+            .deployment_access
+            .as_ref()
+            .and_then(|access| access.oauth2())
+            .is_some_and(|oauth| oauth.identity().token().is_some());
+        crate::loaded_table::parse_rest_delegation_with_defaults(
+            delegation,
+            &binding.file_defaults,
+            has_token,
+        )
+    }
+
+    pub(crate) fn uses_user_session(&self) -> bool {
+        self.deployment_access.as_ref().is_some_and(|access| {
+            access.session() == crate::catalog_config::IcebergRestSession::User
+        })
+    }
+
+    pub(crate) fn renewal_user(
+        &self,
+        request: Option<&novarocks_connector_api::connector::ConnectorRequestContext>,
+    ) -> Result<Option<novarocks_connector_api::connector::CredentialUserContext>, ConnectorError>
+    {
+        if !self.uses_user_session() {
+            return Ok(None);
+        }
+        let missing = || {
+            ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "Missing REST USER context for storage acquisition",
+            )
+        };
+        let request = request.ok_or_else(missing)?;
+        let identity = request.access_identity().ok_or_else(missing)?;
+        let session = request.statement_session().ok_or_else(missing)?;
+        Ok(Some(
+            novarocks_connector_api::connector::CredentialUserContext {
+                user: identity.user().to_string(),
+                groups: identity.groups().to_vec(),
+                definer: request.is_definer(),
+                query_id: session.query_id().to_owned(),
+                source: session.source().map(str::to_owned),
+                node_version: request.node_version().ok_or_else(missing)?.to_owned(),
+            },
+        ))
+    }
+
     fn authorize_credential_destination(&self, raw: &str) -> Result<(), ConnectorError> {
         if let Some(access) = &self.deployment_access {
             let url = url::Url::parse(raw).map_err(|_| {
@@ -934,6 +988,7 @@ impl RestEndpoints {
     /// Renew through the server-provided credentials endpoint with the catalog
     /// headers, decoding only `storage-credentials`.
     /// Every request-layer failure is retryable before progress (L17).
+    #[cfg(test)]
     pub(crate) async fn load_credentials(
         &self,
         endpoint: &str,
@@ -948,10 +1003,14 @@ impl RestEndpoints {
         context: &RequestContext,
     ) -> Result<RestDelegation, ConnectorError> {
         const OPERATION: &str = "load credentials";
-        self.authorize_credential_destination(endpoint)?;
         let binding = self.binding_in(context).await.map_err(retryable)?;
+        let endpoint = super::routing::credential_url(&binding, endpoint)?;
+        self.authorize_credential_destination(&endpoint)?;
+        let context = &context
+            .clone()
+            .for_credentials(context.standalone.clone().flatten());
         match self
-            .get_in(OPERATION, &binding, endpoint.to_string(), &[200], context)
+            .get_in(OPERATION, &binding, endpoint, &[200], context)
             .await
             .map_err(retryable)?
         {
@@ -961,6 +1020,12 @@ impl RestEndpoints {
                     .map_err(retryable)?;
                 Ok(RestDelegation::new(view.into_credentials()))
             }
+            Answer::Status(code @ (401 | 403 | 419)) if self.deployment_access.is_some() => {
+                Err(ConnectorError::new(
+                    ConnectorErrorKind::PermissionDenied,
+                    format!("Iceberg REST {OPERATION} denied with HTTP {code}"),
+                ))
+            }
             Answer::Status(code) => Err(retryable(status_error(OPERATION, code))),
         }
     }
@@ -968,6 +1033,7 @@ impl RestEndpoints {
     /// Acquire credentials through a delegated table load, decoding only the
     /// table UUID and `storage-credentials`. Every request-layer failure is
     /// retryable before progress (L17).
+    #[cfg(test)]
     pub(crate) async fn load_table_credentials(
         &self,
         table: &TableIdent,
@@ -994,8 +1060,17 @@ impl RestEndpoints {
                 let view = scan_body(OPERATION, body, BackendAcquisitionSink::new())
                     .await
                     .map_err(retryable)?;
-                let (uuid, credentials) = view.into_parts();
-                Ok((uuid, RestDelegation::new(credentials)))
+                let (uuid, config, credentials) = view.into_parts();
+                Ok((
+                    uuid,
+                    RestDelegation::new(credentials).with_file_properties(config),
+                ))
+            }
+            Answer::Status(code @ (401 | 403 | 419)) if self.deployment_access.is_some() => {
+                Err(ConnectorError::new(
+                    ConnectorErrorKind::PermissionDenied,
+                    format!("Iceberg REST {OPERATION} denied with HTTP {code}"),
+                ))
             }
             Answer::Status(code) => Err(retryable(status_error(OPERATION, code))),
         }
@@ -1104,6 +1179,22 @@ pub(crate) async fn acquire_routed_with_access(
     deployment: Option<&crate::catalog_config::IcebergRestDeploymentAccess>,
 ) -> Result<(Option<String>, RestDelegation), ConnectorError> {
     const OPERATION: &str = "execution-node credential acquisition";
+    let context = &if load_table {
+        if deployment
+            .is_some_and(|d| d.session() == crate::catalog_config::IcebergRestSession::User)
+            && routing.user().is_none()
+        {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "Missing storage acquisition user",
+            ));
+        }
+        context
+            .clone()
+            .for_table_credentials(routing.user().cloned())
+    } else {
+        context.clone().for_credentials(None)
+    };
     if let Some(access) = deployment {
         let url = url::Url::parse(routing.url()).map_err(|_| {
             ConnectorError::new(
@@ -1200,8 +1291,11 @@ pub(crate) async fn acquire_routed_with_access(
         let view = scan_body(OPERATION, body, BackendAcquisitionSink::new())
             .await
             .map_err(retryable)?;
-        let (uuid, credentials) = view.into_parts();
-        Ok((uuid, RestDelegation::new(credentials)))
+        let (uuid, config, credentials) = view.into_parts();
+        Ok((
+            uuid,
+            RestDelegation::new(credentials).with_file_properties(config),
+        ))
     } else {
         let view = scan_body(OPERATION, body, CredentialsSink::new())
             .await
@@ -1344,23 +1438,24 @@ async fn scan_body<S: ViewSink>(
     mut body: ResponseBody,
     sink: S,
 ) -> Result<S::View, ConnectorError> {
+    let scan_failure = |error| match error {
+        super::json::ScanError::Allocation => ConnectorError::new(
+            ConnectorErrorKind::ResourceExhausted,
+            format!("Iceberg REST {operation} could not retain response values"),
+        ),
+        _ => unavailable(format!(
+            "Iceberg REST {operation} returned an invalid response ({error:?})"
+        )),
+    };
     let mut scanner = JsonScanner::new(sink);
     while let Some(chunk) = body.next_chunk().await.map_err(|error| {
         unavailable(format!(
             "Iceberg REST {operation} failed while reading the response ({error:?})"
         ))
     })? {
-        scanner.feed(&chunk).map_err(|error| {
-            unavailable(format!(
-                "Iceberg REST {operation} returned an invalid response ({error:?})"
-            ))
-        })?;
+        scanner.feed(&chunk).map_err(scan_failure)?;
     }
-    scanner.finish().map_err(|error| {
-        unavailable(format!(
-            "Iceberg REST {operation} returned an invalid response ({error:?})"
-        ))
-    })
+    scanner.finish().map_err(scan_failure)
 }
 
 enum InventoryRelation {
@@ -1403,6 +1498,8 @@ pub(in crate::rest_protocol) mod tests {
     //! connector-owned session: request split (L27), one session per generation (L2,
     //! L28), the catalog delegation header and read error classes
     //! (L17). Each test owns its loopback server; Drop joins it.
+    mod credentials;
+
     use std::collections::HashMap;
     use std::sync::Arc;
 

@@ -36,9 +36,12 @@ INSERT INTO ${case_db}.date_dim VALUES ROW(1, 100), ROW(3, 300);
 ANALYZE ${case_db}.g3_ro_left;
 ANALYZE ${case_db}.date_dim;
 SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
+-- The left input could also be copied. This case is about the partitioned join.
+SET SESSION join_distribution_type = 'PARTITIONED';
 -- @non_trino=The verbose plan includes NovaRocks fragment placement and driver domains.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT a.k, b.w, ROW_NUMBER() OVER (PARTITION BY a.k ORDER BY a.v NULLS FIRST) AS rn
 FROM ${case_db}.g3_ro_left a
 RIGHT OUTER JOIN ${case_db}.date_dim b ON a.k = b.k;
 SET SESSION novarocks_disable_optimizer_rules = '';
+SET SESSION join_distribution_type = 'AUTOMATIC';

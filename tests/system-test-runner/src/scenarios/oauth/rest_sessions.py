@@ -231,7 +231,56 @@ def views():
         check(execute(select, user="alice") == [[2]], "replacement")
 
 
-if phase in ("configure", "start", "stop", "seed"):
+def files():
+    refund = "peruser.personal.refunds"
+    joined = f"SELECT a.v, b.amount FROM {orders} a JOIN {refund} b ON a.v=b.v"
+    if phase == "files-seed":
+        for value in [101, 102]:
+            sql("etl", f"INSERT INTO {orders} VALUES ({value})")
+        sql("etl", f"INSERT INTO {refund} VALUES (102,20)")
+        sql("etl", "INSERT INTO shared.personal.batch VALUES (20)")
+        sql("bob", f"CREATE VIEW {view} SECURITY DEFINER AS SELECT v FROM {orders}")
+    elif phase == "files-join":
+        for query in [joined, f"SELECT a.v, b.amount FROM {refund} b JOIN {orders} a ON a.v=b.v"]:
+            check(sql("alice", query) == [[102, 20]], "cross-table join")
+    elif phase == "files-revoke":
+        sql("alice", joined, denied=True)
+        check(sql("alice", f"SELECT v FROM {orders} ORDER BY v") == [[101], [102]], "independent orders")
+    elif phase == "files-unavailable":
+        sql("alice", joined, denied=True)
+    elif phase == "files-replaced":
+        sql("alice", f"SELECT v FROM {refund}", denied=True)
+    elif phase == "files-definer":
+        for query in [join, f"SELECT b.v FROM {view} a JOIN {orders} b ON a.v=b.v ORDER BY 1"]:
+            check(sql("alice", query) == [[101], [102]], "same-table reader scopes")
+    elif phase == "files-many":
+        for catalog in ("shared", "bycredential"):
+            check(sql("alice", joined.replace("peruser.", catalog + ".")) == [[102, 20]], "endpoint join")
+    elif phase == "files-sets":
+        sql("etl", "INSERT INTO shared.batchset.part_64 VALUES (65)")
+        query = " UNION ALL ".join(f"SELECT v FROM shared.batchset.part_{i}" for i in range(65))
+        check(sql("alice", query) == [[65]], "65 table grants")
+    elif phase == "files-stage":
+        sql("etl", "CREATE TABLE shared.personal.copied AS SELECT v FROM shared.personal.batch")
+        check(sql("alice", "SELECT v FROM shared.personal.copied") == [[20]], "staged write")
+        sql("etl", "CREATE TABLE shared.personal.unusable AS SELECT 1 AS v", denied=True)
+        sql("etl", "CREATE TABLE shared.personal.local_only AS SELECT 1 AS v", denied=True)
+        sql("etl", "CREATE TABLE shared.personal.empty (v bigint)", denied=True)
+        sql("etl", "CREATE TABLE peruser.personal.empty (v bigint)", denied=True)
+        sql("etl", "CREATE TABLE peruser.personal.no_stage AS SELECT 1 AS v", denied=True)
+    elif phase == "files-restricted":
+        sql("alice", "SELECT v FROM shared.personal.orders", denied=True)
+    else:
+        table, expected = {"files-root": ("orders", [[101], [102]]),
+                           "files-prefix": ("refunds", [[102]]),
+                           "files-inherit": ("batch", [[20]])}[phase]
+        check(sql("alice", f"SELECT v FROM stockshared.personal.{table} ORDER BY v",
+                  stock=True) == expected, "484 file provider")
+
+
+if phase.startswith("files-"):
+    files()
+elif phase in ("configure", "start", "stop", "seed"):
     globals()[phase]()
 elif phase in ("alice", "bob"):
     sql("alice", join, denied=True)

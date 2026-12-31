@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::{
-    WorkerControlReplyBody,
+    WorkerControlReplyBody, WorkerMonotonicClock,
     coordination::{
         message::Reply,
         writer::tests::{Fixture, header, node, task},
@@ -31,6 +31,7 @@ async fn lost_supervisor_returns_the_entire_running_node_for_one_cleanup() {
     f.running().await;
     let route = f.writer.route.clone();
     let recovery = Recovery::default();
+    let details = f.writer.services.task_info.clone();
     f.writer.services.ingress_closed = tokio::sync::watch::channel(true).1;
     // Cancellation before the first poll must also return both original scopes.
     drop(Guard::new(Box::new(f.writer), recovery.clone()).supervise());
@@ -45,6 +46,21 @@ async fn lost_supervisor_returns_the_entire_running_node_for_one_cleanup() {
     assert_eq!(
         *f.host.retired.lock().unwrap(),
         Some(TaskIngressRetirement::FailureStop)
+    );
+    // The header's retention holds without a close request.
+    assert_eq!(
+        route.published.retention.get().unwrap().expires_at(),
+        f.clock
+            .now()
+            .saturating_add(novarocks_execution_types::testkit::protocol_retention().get())
+    );
+    let info = details.read(task(1), f.clock.now()).unwrap();
+    assert_eq!(info.status.state(), TaskState::Failing);
+    assert!(info.status.diagnostics().unwrap().created_at.is_some());
+    f.clock.advance(std::time::Duration::from_secs(60));
+    assert_eq!(
+        details.read(task(1), f.clock.now()),
+        Err(novarocks_execution_types::TaskInfoUnavailable::NotFound)
     );
     f.pool.join();
 }
@@ -123,11 +139,7 @@ async fn panic_fences_late_installation_before_stopping_an_installed_receiver() 
 async fn failure_after_release_preserves_the_receipt_but_aborts_local_delivery() {
     let mut f = Fixture::active(false).await;
     let route = f.writer.route.clone();
-    let release = f.enqueue(
-        task_operation_id(),
-        crate::coordination::message::RequestKind::Release,
-        200,
-    );
+    let release = f.release();
     f.until(|w| w.release_published && w.business.is_empty() && w.cleanup.is_empty())
         .await;
     assert!(release.await.is_ok());

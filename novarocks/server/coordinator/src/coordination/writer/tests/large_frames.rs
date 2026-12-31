@@ -121,6 +121,7 @@ async fn control_probes(role: &Role, target: NodeExecutionRef) {
         novarocks_execution_types::testkit::task_operation_id(),
         target,
         AbortCause::QueryFailed,
+        novarocks_execution_types::testkit::protocol_retention(),
     );
     let intent = OperationIntent::AbortNodeExecution(abort);
     let sent = wire::SentOperation::from(&intent);

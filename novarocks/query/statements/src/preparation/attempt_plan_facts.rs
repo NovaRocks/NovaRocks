@@ -19,15 +19,22 @@
 
 use crate::query_control::StatementDetailPlanNode;
 use novarocks_coordination::manifest::FragmentId;
+use novarocks_sql::compiler::PlanDisplayDraft;
 use std::{collections::BTreeMap, sync::Arc};
 
-pub type StatementDetailNodes = BTreeMap<FragmentId, Box<[StatementDetailPlanNode]>>;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorReadColumnHandle, ConnectorReadConstraint, runtime::ConnectorReadAssignment,
 };
 use novarocks_connector_types::WriteTargetOrdinal;
 
 use super::attempt_runtime_filter_facts::AttemptRuntimeFilterFacts;
+
+/// What the statement detail reads of one plan, by original fragment.
+pub struct StatementDetailNodes {
+    /// Empty when the executed nodes have no wire identity.
+    pub nodes: BTreeMap<FragmentId, Box<[StatementDetailPlanNode]>>,
+    pub display: Option<PlanDisplayDraft>,
+}
 
 /// A client-visible name paired with the completed producer's full binding.
 /// This owner remains independent of the completed plan and keeps its creation
@@ -196,6 +203,10 @@ impl AttemptPlanFacts {
 
     pub fn detail_nodes(&self) -> Option<Arc<StatementDetailNodes>> {
         self.detail_nodes.clone()
+    }
+
+    pub fn plan_display(&self) -> Option<&PlanDisplayDraft> {
+        self.detail_nodes.as_ref()?.display.as_ref()
     }
 
     /// The facts scheduling reads, projected once from whichever

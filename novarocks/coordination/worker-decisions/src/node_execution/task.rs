@@ -37,6 +37,8 @@ pub(super) struct TaskRecord {
     pub resources: TaskResourceFacts,
     pub writer: Option<TaskWriterFacts>,
     pub counters: Option<TaskExecutionCounters>,
+    /// The latest reading, present in every published version.
+    pub observed: TaskDiagnostics,
     pub progress: SplitProgressSnapshot,
     pub operators: Option<TerminalStatistics>,
     pub final_info: Option<FrozenFinalTaskInfo>,
@@ -44,11 +46,20 @@ pub(super) struct TaskRecord {
 }
 
 impl TaskRecord {
-    pub(super) fn new(task: TaskIdentity, shape: TaskShape, must_drain: bool) -> Self {
+    pub(super) fn new(
+        task: TaskIdentity,
+        shape: TaskShape,
+        must_drain: bool,
+        created_at: UnixMillis,
+    ) -> Self {
+        let observed = TaskDiagnostics {
+            created_at: Some(created_at),
+            ..Default::default()
+        };
         Self {
             task,
             must_drain,
-            published: TaskStatus::created(task),
+            published: TaskStatus::created(task).with_diagnostics(observed),
             installed: false,
             drivers_stopped: false,
             outcome_received: false,
@@ -63,11 +74,22 @@ impl TaskRecord {
             resources: TaskResourceFacts::empty(),
             writer: None,
             counters: None,
+            observed,
             progress: Default::default(),
             operators: None,
             final_info: None,
             metric_due: MonotonicInstant::ORIGIN,
         }
+    }
+
+    /// Acceptance and settlement are decided here, never by a sample.
+    pub(super) fn observe(&mut self, sample: TaskDiagnostics) -> bool {
+        let latest = TaskDiagnostics {
+            created_at: self.observed.created_at,
+            ended_at: self.observed.ended_at,
+            ..sample
+        };
+        std::mem::replace(&mut self.observed, latest) != latest
     }
 
     pub(super) fn install(
@@ -143,7 +165,8 @@ impl TaskRecord {
             self.installed,
         )
         .map_err(|_| CoreError::IllegalFact)?
-        .with_resources(self.resources);
+        .with_resources(self.resources)
+        .with_diagnostics(self.observed);
         if self.installed {
             snapshot = snapshot.with_split_progress(self.progress.clone());
         }

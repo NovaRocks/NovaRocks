@@ -23,8 +23,8 @@
 //! * The **consumer's authorization** is not owned by this module. A storage
 //!   request is always bound by it, but nothing here decides it.
 //! * The **capability to obtain new material** is [`StorageAuthorityId`] plus
-//!   the injected [`AuthorityMaterialSource`]. It is query-independent and
-//!   outlives any single query attempt.
+//!   the injected [`AuthorityMaterialSource`]. The registry is process-local.
+//!   A delegated acquisition also belongs to its original table grant.
 //! * The **current material** is [`AuthorityMaterial`]. It lives until its
 //!   `not_after`, and the storage client's identity never contains it.
 //!
@@ -41,7 +41,7 @@ use std::time::{Duration, Instant};
 use novarocks_connector_api::connector::CredentialRoutingContext;
 use novarocks_connector_types::{
     CatalogCredentialPurpose, CatalogHandle, NodeLocalCredentialReference,
-    StaticCredentialReference, StorageCredentialScopePrefix,
+    StaticCredentialReference, StorageCredentialScope,
 };
 use novarocks_secret::SecretValue;
 use tokio::sync::watch;
@@ -164,52 +164,55 @@ impl AuthorityCapabilityPath {
     }
 }
 
-/// The query-independent identity of one storage authority.
-///
-/// It is both the provider's cache key and the credential dimension of the
-/// object-store operator pool key. Nothing in it is derived from a query
-/// attempt: an identity that carried `QueryExecutionId` would rebuild every
-/// operator on every query and defeat CAD-1 D0. A nonrenewing seed is instead
-/// scoped to its original grant instance: a later authorization must not reuse
-/// an expired authority that cannot acquire new material.
-///
-/// The five dimensions CAD-1 D7 requires before an in-flight refresh may be
-/// shared map onto this type as follows:
-///
-/// * refreshing identity -> inside `capability`, where it only exists when
-///   there is something to refresh along
-/// * target -> `scope`
-/// * capability path -> `capability`
-/// * catalog generation -> carried inside `catalog`, whose `CatalogHandle` is
-///   `(catalog_name, version)`; implementations must not add a second
-///   generation comparison anywhere else
-/// * authorization constraint -> implied by the three above, and enforced at
-///   acquisition time by the source's own scope validation
+/// The provider cache and the object-store operator pool both key by this
+/// identity. The catalog includes its version. The capability names the
+/// principal and acquisition route or the original in-process provider.
+/// Delegated access adds the exact credential set, scope ordinal, source,
+/// renewal policy, lease and epoch. A matching path alone cannot authorize
+/// reuse of another table's material, even for the same catalog principal.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct StorageAuthorityId {
+    selection: Option<(
+        novarocks_connector_api::connector::CredentialSetBinding,
+        novarocks_connector_api::connector::CredentialLeaseId,
+        u64,
+    )>,
     catalog: CatalogHandle,
-    scope: StorageCredentialScopePrefix,
+    scope: StorageCredentialScope,
     capability: AuthorityCapabilityPath,
 }
 
 impl StorageAuthorityId {
     pub fn new(
         catalog: CatalogHandle,
-        scope: StorageCredentialScopePrefix,
+        scope: impl Into<StorageCredentialScope>,
         capability: AuthorityCapabilityPath,
     ) -> Self {
         Self {
             catalog,
-            scope,
+            selection: None,
+            scope: scope.into(),
             capability,
         }
+    }
+
+    pub fn with_selection(
+        mut self,
+        selected: &novarocks_connector_api::connector::ResolvedVendedS3Access,
+    ) -> Self {
+        self.selection = Some((selected.binding(), selected.lease_id(), selected.epoch()));
+        self
+    }
+    fn refresh_enabled(&self) -> bool {
+        self.selection
+            .is_none_or(|(binding, _, _)| binding.refresh_enabled)
     }
 
     pub const fn catalog(&self) -> &CatalogHandle {
         &self.catalog
     }
 
-    pub const fn scope(&self) -> &StorageCredentialScopePrefix {
+    pub const fn scope(&self) -> &StorageCredentialScope {
         &self.scope
     }
 
@@ -232,7 +235,7 @@ pub struct AuthorityMaterial {
     access_key_id: SecretValue,
     secret_access_key: SecretValue,
     session_token: Option<SecretValue>,
-    not_after: Instant,
+    not_after: Option<Instant>,
     /// When this material came into the process's hands.
     ///
     /// Kept so the authority can size its prefetch against *this* credential's
@@ -247,13 +250,13 @@ impl AuthorityMaterial {
         access_key_id: SecretValue,
         secret_access_key: SecretValue,
         session_token: Option<SecretValue>,
-        not_after: Instant,
+        not_after: impl Into<Option<Instant>>,
     ) -> Self {
         Self {
             access_key_id,
             secret_access_key,
             session_token,
-            not_after,
+            not_after: not_after.into(),
             obtained_at: Instant::now(),
         }
     }
@@ -261,7 +264,7 @@ impl AuthorityMaterial {
     /// How long this credential was good for when it arrived.
     fn lifetime(&self) -> Duration {
         self.not_after
-            .checked_duration_since(self.obtained_at)
+            .and_then(|end| end.checked_duration_since(self.obtained_at))
             .unwrap_or_default()
     }
 
@@ -277,7 +280,7 @@ impl AuthorityMaterial {
         self.session_token.as_ref()
     }
 
-    pub const fn not_after(&self) -> Instant {
+    pub const fn not_after(&self) -> Option<Instant> {
         self.not_after
     }
 
@@ -291,9 +294,10 @@ impl AuthorityMaterial {
     /// vended lifetimes are real, and the engine already sizes its rotation
     /// margins this way.
     fn is_usable(&self, now: Instant, policy: &RefreshPolicy) -> bool {
-        self.not_after
-            .checked_duration_since(now)
-            .is_some_and(|remaining| remaining > policy.validity_margin_for(remaining))
+        self.not_after.is_none_or(|end| {
+            end.checked_duration_since(now)
+                .is_some_and(|remaining| remaining > policy.validity_margin_for(remaining))
+        })
     }
 }
 
@@ -355,7 +359,7 @@ impl AcquisitionFailure {
     fn into_file_error(self, id: &StorageAuthorityId) -> FileError {
         use failure::AuthorityFailureReason;
 
-        let scope = id.scope().as_str();
+        let scope = id.scope().prefix().unwrap_or("<root>");
         match self {
             Self::MetadataUnreachable(detail) => FileError::authority(
                 FileErrorKind::Transient,
@@ -734,6 +738,13 @@ impl StorageAuthority {
             // for the effort's remaining window, not for its own deadline, so a
             // retried request cannot restart the clock.
             None => {
+                if state.material.is_some() && !self.shared.id.refresh_enabled() {
+                    return (
+                        RequestStep::Done(Err(AcquisitionFailure::NoRenewalCapability
+                            .into_file_error(&self.shared.id))),
+                        None,
+                    );
+                }
                 // A backoff the last failure set applies here too, not only to
                 // prefetch. Without that, a caller holding nothing restarts an
                 // acquisition the moment the previous one failed, and the
@@ -914,7 +925,7 @@ impl AuthorityShared {
                     FileErrorKind::Transient,
                     format!(
                         "storage authority for {} holds no usable material yet",
-                        self.id.scope().as_str()
+                        self.id.scope().prefix().unwrap_or("<root>")
                     ),
                 )
             },
@@ -963,7 +974,8 @@ impl AuthorityShared {
         material: &AuthorityMaterial,
         now: Instant,
     ) -> bool {
-        if !self.id.capability.can_renew() || state.inflight.is_some() {
+        if !self.id.refresh_enabled() || !self.id.capability.can_renew() || state.inflight.is_some()
+        {
             return false;
         }
         if state.backoff_until.is_some_and(|until| now < until) {
@@ -972,7 +984,7 @@ impl AuthorityShared {
         let window = self.policy.prefetch_window_for(material.lifetime());
         material
             .not_after
-            .checked_duration_since(now)
+            .and_then(|end| end.checked_duration_since(now))
             .is_some_and(|remaining| remaining <= window)
     }
 
@@ -987,7 +999,7 @@ impl AuthorityShared {
                 FileErrorKind::DeadlineExceeded,
                 format!(
                     "storage authority for {} had no time left to obtain material",
-                    self.id.scope().as_str()
+                    self.id.scope().prefix().unwrap_or("<root>")
                 ),
             ));
         };
@@ -1011,7 +1023,7 @@ impl AuthorityShared {
                     FileErrorKind::Internal,
                     format!(
                         "storage authority refresh for {} ended without an outcome",
-                        self.id.scope().as_str()
+                        self.id.scope().prefix().unwrap_or("<root>")
                     ),
                 ));
             }
@@ -1022,7 +1034,7 @@ impl AuthorityShared {
                     FileErrorKind::DeadlineExceeded,
                     format!(
                         "storage authority for {} did not obtain material before this operation's deadline",
-                        self.id.scope().as_str()
+                        self.id.scope().prefix().unwrap_or("<root>")
                     ),
                 ));
             }
@@ -1040,7 +1052,7 @@ impl AuthorityShared {
                 FileErrorKind::Permission,
                 format!(
                     "storage authority for {} changed while obtaining material",
-                    self.id.scope().as_str()
+                    self.id.scope().prefix().unwrap_or("<root>")
                 ),
             ));
         }

@@ -17,3 +17,8 @@ matching_rows	grouped_rows
 -- types	bigint
 competing_wait_rows
 10
+
+-- query 36
+-- types	bigint	bigint
+row_count	key_sum
+2	500

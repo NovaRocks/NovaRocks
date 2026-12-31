@@ -48,3 +48,51 @@ WHERE EXISTS (
   WHERE r.id = l.id
 )
 ORDER BY l.id;
+
+-- Two identical candidates per order. The other lines of the order decide
+-- whether another supplier took part and whether another one was late. A
+-- NULL order never matches, and filler orders make the lines the larger input.
+CREATE TABLE ${case_db}.candidate (ok BIGINT, supp BIGINT, name VARCHAR);
+CREATE TABLE ${case_db}.line (ok BIGINT, supp BIGINT, late BIGINT);
+INSERT INTO ${case_db}.candidate VALUES
+  (41, 1, 'A'), (41, 1, 'A'), (42, 1, 'A'), (42, 1, 'A'), (43, 1, 'A'), (43, 1, 'A'),
+  (44, 1, 'A'), (44, 1, 'A'), (45, 1, 'A'), (45, 1, 'A'), (NULL, 1, 'A');
+INSERT INTO ${case_db}.line VALUES
+  (41, 1, 1), (41, 1, 0),
+  (42, 2, 0), (42, 2, 0), (42, 2, 0),
+  (43, 2, 0), (43, 2, 1),
+  (44, NULL, 1),
+  (45, 2, NULL),
+  (NULL, 2, 1);
+INSERT INTO ${case_db}.line SELECT 1000 + i, 2, 1 FROM TABLE(sequence(1, 5000)) AS t(i);
+SET SESSION join_distribution_type = 'PARTITIONED';
+
+-- @skip_result_check=true
+-- @result_contains=kind=LEFT SEMI, build-side=left
+EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
+SELECT c.ok, c.name FROM ${case_db}.candidate c
+WHERE EXISTS (SELECT 1 FROM ${case_db}.line l WHERE l.ok = c.ok AND l.supp <> c.supp);
+
+SELECT c.ok, c.name FROM ${case_db}.candidate c
+WHERE EXISTS (SELECT 1 FROM ${case_db}.line l WHERE l.ok = c.ok AND l.supp <> c.supp)
+ORDER BY c.ok;
+
+SELECT c.ok, c.name FROM ${case_db}.candidate c
+WHERE EXISTS (SELECT 1 FROM ${case_db}.line l WHERE l.ok = c.ok AND l.supp <> c.supp)
+  AND NOT EXISTS (
+    SELECT 1 FROM ${case_db}.line l WHERE l.ok = c.ok AND l.supp <> c.supp AND l.late > 0)
+ORDER BY c.ok;
+
+SET SESSION novarocks_disable_optimizer_rules = 'ChooseHashJoinBuildSide';
+
+-- @skip_result_check=true
+-- @result_contains=kind=LEFT SEMI, build-side=right
+EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
+SELECT c.ok, c.name FROM ${case_db}.candidate c
+WHERE EXISTS (SELECT 1 FROM ${case_db}.line l WHERE l.ok = c.ok AND l.supp <> c.supp);
+
+SELECT c.ok, c.name FROM ${case_db}.candidate c
+WHERE EXISTS (SELECT 1 FROM ${case_db}.line l WHERE l.ok = c.ok AND l.supp <> c.supp)
+  AND NOT EXISTS (
+    SELECT 1 FROM ${case_db}.line l WHERE l.ok = c.ok AND l.supp <> c.supp AND l.late > 0)
+ORDER BY c.ok;

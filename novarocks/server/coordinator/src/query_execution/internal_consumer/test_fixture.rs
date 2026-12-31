@@ -23,7 +23,7 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::{
     CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
     CatalogName, CatalogProperties, CatalogVersion, ConnectorName, CredentialConsumerRole,
-    StorageCredentialScopePrefix,
+    StorageCredentialScope,
 };
 use novarocks_coordination_types::ExecutionEffect;
 use novarocks_execution_types::QueryExecutionId;
@@ -386,10 +386,16 @@ pub(crate) fn offer_original_credentials(sink: &dyn ConnectorVendedCredentialLea
     )
     .unwrap();
     let contribution = VendedS3CredentialLeaseContribution::try_new(
+        novarocks_connector_api::connector::CredentialSetBinding {
+            set_id: novarocks_connector_api::connector::CredentialSetId::from_bytes([6; 16]),
+            ordinal: 0,
+            refresh_enabled: true,
+            source: novarocks_connector_api::connector::CredentialSource::RoleLocal,
+        },
         vec![
             VendedS3CredentialLeaseEntry::try_new(
-                StorageCredentialScopePrefix::try_from_normalized("s3://warehouse/data").unwrap(),
-                u64::MAX,
+                StorageCredentialScope::try_from_prefix("s3://warehouse/data").unwrap(),
+                None,
                 SecretValue::new("handoff-test-access".to_owned()),
                 SecretValue::new("handoff-test-secret".to_owned()),
                 SecretValue::new("handoff-test-token".to_owned()),

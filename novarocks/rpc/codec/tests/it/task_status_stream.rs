@@ -431,7 +431,7 @@ fn actual_stop_summary_retains_measured_zero_and_explicit_truncation() {
             0,
         )])
         .with_counters_truncated();
-    let summary = FinalTaskInfo::try_new(key, vec![operator], true).unwrap();
+    let summary = FinalTaskInfo::new(key, vec![operator], true);
     let bytes = encode_final_task_info(&summary).encode_to_vec();
     let wire = novarocks_proto::novarocks::FinalTaskInfo::decode(bytes.as_slice()).unwrap();
     let decoded = decode_final_task_info(key, &wire, FieldPath::root("info")).unwrap();
@@ -661,4 +661,108 @@ fn process_limit_round_trip_keeps_the_process_bound_and_post_purge_resident() {
         LocalMemoryLimitFacts::from_failure(error.fact(), detail),
         None
     );
+}
+
+#[test]
+fn task_diagnostics_tell_unobserved_from_zero() {
+    use novarocks_execution_types::{TaskDiagnostics, UnixMillis};
+    let (_, task) = node_execution_and_task();
+    let path = || FieldPath::root("status");
+    let silent = encode_task_status(&TaskStatus::created(task));
+    assert_eq!(
+        decode_task_status(&silent, path()).unwrap().diagnostics(),
+        None
+    );
+    for diagnostics in [
+        TaskDiagnostics::default(),
+        TaskDiagnostics {
+            created_at: Some(UnixMillis(0)),
+            first_start_at: Some(UnixMillis(10)),
+            last_start_at: Some(UnixMillis(20)),
+            last_end_at: Some(UnixMillis(90)),
+            ended_at: Some(UnixMillis(120)),
+            blocked: Some(std::time::Duration::from_nanos(7)),
+            buffered_bytes: Some(0),
+        },
+    ] {
+        let status = TaskStatus::created(task).with_diagnostics(diagnostics);
+        let bytes = encode_task_status(&status).encode_to_vec();
+        let wire = novarocks_proto::novarocks::TaskStatus::decode(bytes.as_slice()).unwrap();
+        assert_eq!(decode_task_status(&wire, path()).unwrap(), status);
+    }
+}
+
+#[test]
+fn operator_positions_and_nanoseconds_survive_both_task_reads() {
+    use novarocks_execution_types::{
+        DriverStats, FinalTaskInfoKey, OperatorPosition, OperatorTime, OperatorTimes, TaskInfo,
+        TaskInfoUnavailable, UnixMillis,
+    };
+    use novarocks_rpc_codec::status::{decode_task_info_response, encode_task_info_response};
+    use std::time::Duration;
+    let (_, task) = node_execution_and_task();
+    let time = |cpu, wall| OperatorTime {
+        cpu: Duration::from_nanos(cpu),
+        wall: Duration::from_nanos(wall),
+    };
+    let row = OperatorStats::new(9, SafeDetail::new("scan").unwrap())
+        .with_position(OperatorPosition {
+            pipeline_id: 4 * i32::MAX as u64 + 2,
+            operator_id: 0,
+        })
+        .with_input_bytes(0)
+        .with_output_bytes(72_008)
+        .with_instances(3)
+        .with_times(OperatorTimes {
+            add_input: time(1, 2),
+            get_output: time(3, 4),
+            finish: time(5, 6),
+            blocked: Duration::from_nanos(7),
+        });
+    assert_eq!(row.times().unwrap().execution(), time(9, 12));
+
+    let key = FinalTaskInfoKey::new(task, TaskStopVersion::FIRST);
+    let last = FinalTaskInfo::new(key, vec![row.clone()], false);
+    let mut wire = encode_final_task_info(&last);
+    let path = || FieldPath::root("info");
+    assert_eq!(decode_final_task_info(key, &wire, path()).unwrap(), last);
+    wire.operator_stats[0].operator_id = None;
+    assert!(decode_final_task_info(key, &wire, path()).is_err());
+
+    let info = TaskInfo {
+        status: TaskStatus::created(task),
+        operators: vec![row.clone()],
+        drivers: vec![DriverStats {
+            pipeline_id: 2,
+            started_at: Some(UnixMillis(10)),
+            cpu: Duration::from_nanos(5),
+            scheduled: Duration::from_nanos(6),
+            blocked: Duration::ZERO,
+            operators: vec![row],
+        }],
+    };
+    let wire = encode_task_info_response(Ok(&info));
+    assert_eq!(
+        decode_task_info_response(task, &wire, path()).unwrap(),
+        Ok(info)
+    );
+    // A reply about another Task is a protocol error, never an answer.
+    let other = TaskIdentity::new(
+        task.query_execution_id(),
+        task.stage_id(),
+        TaskId::new(task.task_id().get() + 1).unwrap(),
+        task.worker_process_id(),
+    );
+    assert!(decode_task_info_response(other, &wire, path()).is_err());
+    for reason in [
+        TaskInfoUnavailable::NotFound,
+        TaskInfoUnavailable::NotReadable,
+        TaskInfoUnavailable::ReplyCapacityExceeded,
+    ] {
+        let wire = encode_task_info_response(Err(reason));
+        assert_eq!(
+            decode_task_info_response(task, &wire, path()).unwrap(),
+            Err(reason)
+        );
+    }
 }

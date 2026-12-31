@@ -20,7 +20,11 @@ use crate::query_control::{ClientQueryDescription, VisibleQuery};
 use crate::session_control::QueryViewLookup;
 use novarocks_statement_context::statement_usage::UsageSums;
 
-fn find(fixture: &Fixture, registration: &ClientQueryRegistration, at: u64) -> VisibleQuery {
+pub(super) fn find(
+    fixture: &Fixture,
+    registration: &ClientQueryRegistration,
+    at: u64,
+) -> VisibleQuery {
     let found = fixture
         .service
         .authorize_query_view(

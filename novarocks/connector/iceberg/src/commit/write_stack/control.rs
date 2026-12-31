@@ -2537,6 +2537,15 @@ impl IcebergWriteSessionControl {
             }
             _ => false,
         };
+        let mut credential_set = staged
+            .as_ref()
+            .and_then(|target| target.credential_set)
+            .or_else(|| {
+                row_mutation
+                    .as_ref()
+                    .and_then(|target| target.credential_set)
+            })
+            .or_else(|| request.context.credential_set_id());
         let (table, metadata) = match (&staged, &row_mutation, frozen_rewrite.as_ref()) {
             (Some(staged), _, _) => {
                 if staged.namespace != namespace || staged.table != table_name {
@@ -2587,6 +2596,7 @@ impl IcebergWriteSessionControl {
                         .await
                 }
                 .map_err(|error| unavailable(error.to_string()))?;
+                credential_set = physical.credential_set_id();
                 let table = physical.into_table();
                 let metadata =
                     IcebergAdmissionStatisticsMetadata::Owned(Box::new(table.metadata().clone()));
@@ -2753,7 +2763,7 @@ impl IcebergWriteSessionControl {
             Some(rewrite) => rewrite.base_sequence_number,
             None => source_snapshot_sequence(&metadata, base_snapshot_id)?,
         };
-        let facts = if let Some(scope) = rewrite_scope.as_ref() {
+        let mut facts = if let Some(scope) = rewrite_scope.as_ref() {
             let loaded = rewrite_source::loaded_facts(rewrite_source::LoadedFactsInput {
                 metadata: &metadata,
                 namespace,
@@ -2784,6 +2794,14 @@ impl IcebergWriteSessionControl {
                 format_version_number(&metadata),
             )?
         };
+        facts.credential_set = credential_set;
+        if let Some(id) = credential_set {
+            self.runtime
+                .resources()
+                .planning_binding()
+                .for_request(request.context.clone().with_credential_set_id(id))
+                .admit_worker_location(facts.data_location())?;
+        }
         // A managed publication may replace the target's default partitioning
         // inside the same external commit that publishes its rows. Preparing it
         // here, before any branch is planned, is what lets the writers write
@@ -2845,7 +2863,7 @@ impl IcebergWriteSessionControl {
         let writer_metadata = repartition.as_ref().map_or(metadata.as_ref(), |prepared| {
             prepared.prospective_metadata()
         });
-        let writer_facts = match &repartition {
+        let mut writer_facts = match &repartition {
             None => None,
             Some(_) => Some(IcebergWriteTableFacts::try_new(
                 writer_metadata.uuid().to_string(),
@@ -2861,6 +2879,9 @@ impl IcebergWriteSessionControl {
                 format_version_number(writer_metadata),
             )?),
         };
+        if let Some(writer) = &mut writer_facts {
+            writer.credential_set = credential_set;
+        }
         let statistics_metadata = metadata.for_statistics(
             repartition
                 .as_ref()
@@ -3174,7 +3195,7 @@ impl IcebergWriteSessionControl {
     }
 }
 
-pub(super) fn iceberg_data_location(metadata: &TableMetadata) -> String {
+pub(crate) fn iceberg_data_location(metadata: &TableMetadata) -> String {
     let properties = metadata.properties();
     properties
         .get("write.data.path")

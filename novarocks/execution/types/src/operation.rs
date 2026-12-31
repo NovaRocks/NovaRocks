@@ -229,6 +229,45 @@ impl OperationWaitCaps {
     pub fn remaining(self, kind: OperationKind, remaining: Duration) -> Option<MaxWait> {
         MaxWait::new(remaining.min(self.for_kind(kind).get())).ok()
     }
+
+    /// Creation and close replays share one retry window. A call sent at its
+    /// end can still be on its way for the longest cap.
+    pub fn protocol_retention(self, retry_window: Duration) -> ProtocolRetention {
+        let in_flight = self.create.max(self.update).get();
+        ProtocolRetention::new(retry_window.saturating_add(in_flight))
+            .expect("a call cap is nonzero")
+    }
+}
+
+/// How long a worker keeps the close decision of one node execution, its
+/// receipts and the final statistics of its tasks. The worker measures it on
+/// its own clock from the first close or early abort. Replays never extend it.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct ProtocolRetention(Duration);
+
+impl ProtocolRetention {
+    /// Rounds up to the wire precision, so the budget never shrinks in transit.
+    pub fn new(value: Duration) -> Option<Self> {
+        let millis = value.as_nanos().div_ceil(1_000_000);
+        let millis = u64::try_from(millis).unwrap_or(u64::MAX);
+        (millis != 0).then(|| Self(Duration::from_millis(millis)))
+    }
+
+    pub const fn get(self) -> Duration {
+        self.0
+    }
+
+    pub const fn as_millis(self) -> u64 {
+        self.0.as_millis() as u64
+    }
+}
+
+/// Coordinator settings one logical execution freezes for its workers.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct NodeExecutionTiming {
+    pub protocol_retention: ProtocolRetention,
+    /// Nonzero interval between two diagnostic parts of a running Task.
+    pub task_info_update_interval: Duration,
 }
 
 /// Identity and deadline carried by every operation.
@@ -868,6 +907,7 @@ pub struct NodeExecutionCreationHeader {
     query_options: Arc<dyn CodecOwnedContent>,
     initial_credential: CredentialUpdate,
     query_deadline: Option<std::time::Instant>,
+    timing: NodeExecutionTiming,
 }
 
 /// Owned transport fields before the application attaches source custody.
@@ -883,6 +923,7 @@ pub struct NodeExecutionCreationHeaderParts {
     pub query_options: Arc<dyn CodecOwnedContent>,
     pub initial_credential: CredentialUpdate,
     pub query_deadline: Option<std::time::Instant>,
+    pub timing: NodeExecutionTiming,
 }
 
 impl NodeExecutionCreationHeader {
@@ -902,6 +943,7 @@ impl NodeExecutionCreationHeader {
             query_options,
             initial_credential,
             query_deadline,
+            timing,
         } = self;
         NodeExecutionCreationHeaderParts {
             identity,
@@ -912,6 +954,7 @@ impl NodeExecutionCreationHeader {
             query_options,
             initial_credential,
             query_deadline,
+            timing,
         }
     }
     pub fn new(
@@ -922,6 +965,7 @@ impl NodeExecutionCreationHeader {
         query_options: Arc<dyn CodecOwnedContent>,
         initial_credential: CredentialUpdate,
         identity: OperationIdentity,
+        timing: NodeExecutionTiming,
     ) -> Self {
         Self {
             identity,
@@ -935,12 +979,17 @@ impl NodeExecutionCreationHeader {
             query_options,
             initial_credential,
             query_deadline: None,
+            timing,
         }
     }
 
     pub fn with_query_deadline(mut self, deadline: Option<std::time::Instant>) -> Self {
         self.query_deadline = deadline;
         self
+    }
+
+    pub const fn timing(&self) -> NodeExecutionTiming {
+        self.timing
     }
 
     pub const fn query_deadline(&self) -> Option<std::time::Instant> {
@@ -1091,6 +1140,7 @@ pub struct AbortNodeExecution {
     envelope: OperationEnvelope,
     node_execution: NodeExecutionRef,
     cause: AbortCause,
+    protocol_retention: ProtocolRetention,
 }
 
 impl AbortNodeExecution {
@@ -1104,6 +1154,7 @@ impl AbortNodeExecution {
         operation_id: TaskOperationId,
         node_execution: NodeExecutionRef,
         cause: AbortCause,
+        protocol_retention: ProtocolRetention,
     ) -> Self {
         Self {
             envelope: OperationEnvelope::with_default_wait(
@@ -1112,6 +1163,7 @@ impl AbortNodeExecution {
             ),
             node_execution,
             cause,
+            protocol_retention,
         }
     }
 
@@ -1126,6 +1178,10 @@ impl AbortNodeExecution {
     pub const fn cause(self) -> AbortCause {
         self.cause
     }
+
+    pub const fn protocol_retention(self) -> ProtocolRetention {
+        self.protocol_retention
+    }
 }
 
 /// Close admission and transfer cleanup responsibility to the Worker.
@@ -1133,6 +1189,7 @@ impl AbortNodeExecution {
 pub struct ReleaseNodeExecution {
     envelope: OperationEnvelope,
     node_execution: NodeExecutionRef,
+    protocol_retention: ProtocolRetention,
 }
 
 impl ReleaseNodeExecution {
@@ -1142,14 +1199,23 @@ impl ReleaseNodeExecution {
         self
     }
 
-    pub fn new(operation_id: TaskOperationId, node_execution: NodeExecutionRef) -> Self {
+    pub fn new(
+        operation_id: TaskOperationId,
+        node_execution: NodeExecutionRef,
+        protocol_retention: ProtocolRetention,
+    ) -> Self {
         Self {
             envelope: OperationEnvelope::with_default_wait(
                 operation_id,
                 OperationKind::ReleaseNodeExecution,
             ),
             node_execution,
+            protocol_retention,
         }
+    }
+
+    pub const fn protocol_retention(self) -> ProtocolRetention {
+        self.protocol_retention
     }
 
     pub const fn envelope(self) -> OperationEnvelope {

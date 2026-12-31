@@ -194,6 +194,7 @@ fn release(node_execution: NodeExecutionRef, operation: TaskOperationId) -> prot
         operation: Some(proto::task_operation::Operation::ReleaseNodeExecution(
             proto::ReleaseNodeExecutionRequest {
                 node_execution: Some(encode_node_execution_ref(node_execution)),
+                protocol_retention_millis: Some(75_000),
             },
         )),
     }
@@ -273,6 +274,8 @@ fn batch(
         }),
         query_options: Some(query_options()),
         query_deadline_remaining_ms: None,
+        task_info_update_interval_nanos: Some(3_000_000_000),
+        protocol_retention_millis: Some(75_000),
     });
     request
 }

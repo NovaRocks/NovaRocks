@@ -382,6 +382,7 @@ mod tests {
             named(&|scenario| scenario.private_installation()),
             [
                 "web-ui/authentication",
+                "web-ui/execution-diagnostics",
                 "web-ui/installation",
                 "web-ui/query-management",
             ]

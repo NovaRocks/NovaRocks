@@ -41,10 +41,11 @@ use crate::{
 };
 use novarocks_execution_types::{
     AbortCause, CancelReason, DomainProgression, DomainVersion, DynamicFilterAdvertisement,
-    ExchangeEdgeId, FINAL_TASK_INFO_MAX_OPERATORS, FinalTaskInfo, FinalTaskInfoKey,
-    NodeExecutionRef, NodeExecutionState, OperationOutcome, SplitProgressSnapshot, TaskConclusion,
-    TaskDomainApplication, TaskExecutionCounters, TaskFinalCounters, TaskIdentity, TaskOutputFacts,
-    TaskResourceFacts, TaskState, TaskStatus, TaskStopVersion, TaskWriterFacts, TerminationDetail,
+    ExchangeEdgeId, FinalTaskInfo, FinalTaskInfoKey, NodeExecutionRef, NodeExecutionState,
+    NodeExecutionTiming, OperationOutcome, ProtocolRetention, SplitProgressSnapshot,
+    TaskConclusion, TaskDiagnostics, TaskDomainApplication, TaskExecutionCounters,
+    TaskFinalCounters, TaskIdentity, TaskOutputFacts, TaskResourceFacts, TaskState, TaskStatus,
+    TaskStopVersion, TaskWriterFacts, TerminationDetail, UnixMillis,
     root_lifetime::RootRetentionClose,
 };
 use novarocks_execution_types::{
@@ -74,6 +75,7 @@ pub struct Statistics {
     pub operators: Option<TerminalStatistics>,
     pub memory: Option<TaskResourceFacts>,
     pub writer: Option<TaskWriterFacts>,
+    pub diagnostics: Option<TaskDiagnostics>,
 }
 
 #[derive(Debug)]
@@ -122,8 +124,11 @@ pub enum Command {
     },
     Abort {
         cause: AbortCause,
+        retention: ProtocolRetention,
     },
-    Release,
+    Release {
+        retention: ProtocolRetention,
+    },
 }
 
 #[derive(Debug)]
@@ -177,6 +182,12 @@ pub enum Input {
     },
     DriversStopped {
         task: TaskIdentity,
+    },
+    /// The last sample before an execution result. It publishes nothing by
+    /// itself, so the terminal status is the version that carries it.
+    FinalDiagnostics {
+        task: TaskIdentity,
+        diagnostics: TaskDiagnostics,
     },
     ExecutionOutcome {
         task: TaskIdentity,
@@ -357,7 +368,6 @@ pub struct NodeExecutionCore {
     shared: SharedUpdates,
     tasks: BTreeMap<TaskIdentity, TaskRecord>,
     decided: BTreeMap<TaskIdentity, DecidedTask>,
-    detail_deadlines: BTreeSet<(MonotonicInstant, TaskIdentity)>,
     metric_deadlines: BTreeSet<(MonotonicInstant, TaskIdentity)>,
 }
 
@@ -368,7 +378,7 @@ impl NodeExecutionCore {
         header: HeaderClaim,
         config: NodeExecutionConfig,
     ) -> Result<Self, CoreError> {
-        if config.client_timeout.is_zero() || config.info_max_age <= config.client_timeout {
+        if config.client_timeout.is_zero() {
             return Err(CoreError::InvalidConfiguration);
         }
         let now = header.elected_at;
@@ -397,7 +407,6 @@ impl NodeExecutionCore {
             shared: Default::default(),
             tasks: BTreeMap::new(),
             decided: BTreeMap::new(),
-            detail_deadlines: BTreeSet::new(),
             metric_deadlines: BTreeSet::new(),
         })
     }
@@ -437,6 +446,16 @@ impl NodeExecutionCore {
     }
     pub fn retention_origin(&self) -> Option<RetentionOrigin> {
         self.retention
+    }
+    /// The totals frozen at the actual stop. The public Task index shares them.
+    pub fn final_task_info(&self, task: TaskIdentity) -> Option<&Arc<FinalTaskInfo>> {
+        match self.tasks.get(&task) {
+            Some(record) => record.final_info.as_ref()?.info.as_ref(),
+            None => self.decided.get(&task)?.final_info(),
+        }
+    }
+    fn wall_now(&self) -> UnixMillis {
+        self.header.wall_at(self.now)
     }
 
     /// Only the writer calls this method. No effects may run after a failed turn.
@@ -486,6 +505,9 @@ impl NodeExecutionCore {
             Input::DriversStopped { task } => {
                 self.record(task)?.drivers_stopped = true;
                 effects.push(Effect::AcknowledgeStopped { task });
+            }
+            Input::FinalDiagnostics { task, diagnostics } => {
+                self.record(task)?.observe(diagnostics);
             }
             Input::ExecutionOutcome { task, outcome } => self.outcome(task, *outcome, effects)?,
             Input::ExecutionExited { task, counters } => {
@@ -560,6 +582,19 @@ pub struct HeaderClaim {
     pub semantics: HeaderFacts,
     /// Admission starts the first unobserved interval.
     pub elected_at: MonotonicInstant,
+    /// The wall clock at election. Task event times add the monotonic interval.
+    pub elected_wall: UnixMillis,
+    pub timing: NodeExecutionTiming,
+}
+impl HeaderClaim {
+    fn wall_at(&self, now: MonotonicInstant) -> UnixMillis {
+        let elapsed = now.saturating_duration_since(self.elected_at).as_millis();
+        UnixMillis(
+            self.elected_wall
+                .0
+                .saturating_add(u64::try_from(elapsed).unwrap_or(u64::MAX)),
+        )
+    }
 }
 // Design: ADR-0291 (docs/adr/ADR-0291-node-execution-observations-follow-original-close-facts.md)
 /// The origin of the winning NodeExecution Abort decision.
@@ -603,6 +638,8 @@ pub struct NodeExecutionMaterialized {
 pub struct NodeExecutionConfig {
     pub client_timeout: std::time::Duration,
     pub metric_publish_interval: std::time::Duration,
+    /// How long the public Task info outlives the first terminal settlement.
+    /// Zero is legal. No protocol decision reads it.
     pub info_max_age: std::time::Duration,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -1149,3 +1149,114 @@ fn private_build_key_only_passes_its_source_for_another_consumer() {
         );
     }
 }
+
+fn hash_forms(result: &[NewExpr]) -> Vec<(HashJoinBuildSide, &PhysicalHashJoinOp, &[GroupId])> {
+    result
+        .iter()
+        .map(|form| {
+            let Operator::PhysicalHashJoin(hash) = &form.op else {
+                panic!("expected hash join, got {:?}", form.op);
+            };
+            (hash.build_side, hash, form.children.as_slice())
+        })
+        .collect()
+}
+
+#[test]
+fn preserving_joins_offer_both_builds_over_one_pair_of_inputs() {
+    use HashJoinBuildSide::{Left, Right};
+    let control = crate::optimizer::test_optimizer_control();
+    for (kind, sides) in [
+        (JoinKind::Inner, &[Right][..]),
+        (JoinKind::FullOuter, &[Right]),
+        (JoinKind::LeftOuter, &[Right, Left]),
+        (JoinKind::LeftSemi, &[Right, Left]),
+        (JoinKind::LeftAnti, &[Right, Left]),
+        (JoinKind::RightOuter, &[Left, Right]),
+        (JoinKind::RightSemi, &[Left, Right]),
+        (JoinKind::RightAnti, &[Left, Right]),
+    ] {
+        for enabled in [true, false] {
+            let mut memo = Memo::new();
+            memo.hash_join_build_side_choice = enabled;
+            let left = mk_scan_group(&mut memo, &["a_id", "a_name"]);
+            let right = mk_scan_group(&mut memo, &["b_id", "b_value"]);
+            // The second key is projected below the join. The residual reads
+            // both sides in one order and may itself fail.
+            let and = crate::common::BooleanOp::And;
+            let condition = bin(
+                bin(
+                    bin(col("a_id"), BinOp::Eq, col("b_id")),
+                    and,
+                    bin(
+                        checked_divide(int(12), col("a_name")),
+                        BinOp::Eq,
+                        col("b_value"),
+                    ),
+                ),
+                and,
+                bin(
+                    checked_divide(col("a_id"), col("b_value")),
+                    BinOp::Gt,
+                    col("a_name"),
+                ),
+            );
+            let join = logical_join_expr(&mut memo, kind, condition, vec![left, right]);
+            let groups = memo.groups.len();
+            let result = JoinToHashJoin.apply(&join, &mut memo, control).unwrap();
+            // Both forms share the one projection of the left input.
+            assert_eq!(memo.groups.len(), groups + 1, "{kind:?}");
+            let forms = hash_forms(&result);
+            let expected = if enabled { sides } else { &sides[..1] };
+            assert_eq!(
+                forms.iter().map(|form| form.0).collect::<Vec<_>>(),
+                expected,
+                "{kind:?}"
+            );
+            let (_, first, children) = &forms[0];
+            assert!(first.condition.residual().is_some());
+            assert_eq!(first.condition.keys().len(), 2);
+            for (_, form, inputs) in &forms {
+                assert_eq!(inputs, children);
+                assert_eq!(form.join_type, kind);
+                assert_eq!(form.condition.residual(), first.condition.residual());
+                for (key, original) in form.condition.keys().iter().zip(first.condition.keys()) {
+                    assert_eq!((key.left, key.right), (original.left, original.right));
+                }
+            }
+            assert!(
+                JoinToNestLoop
+                    .apply(&join, &mut memo, control)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_volatile_condition_keeps_the_default_build_of_a_preserving_join() {
+    let control = crate::optimizer::test_optimizer_control();
+    for kind in [JoinKind::LeftSemi, JoinKind::RightAnti, JoinKind::LeftOuter] {
+        let mut memo = Memo::new();
+        let left = mk_scan_group(&mut memo, &["a_id"]);
+        let right = mk_scan_group(&mut memo, &["b_id"]);
+        let bound = TypedExpr {
+            kind: ExprKind::Literal(crate::analysis::LiteralValue::Float(0.5)),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Float64, false),
+        };
+        let condition = bin(
+            bin(col("a_id"), BinOp::Eq, col("b_id")),
+            crate::common::BooleanOp::And,
+            bin(bind_call("rand", Vec::new()), BinOp::Lt, bound),
+        );
+        let join = logical_join_expr(&mut memo, kind, condition, vec![left, right]);
+        let result = JoinToHashJoin.apply(&join, &mut memo, control).unwrap();
+        let forms = hash_forms(&result);
+        assert_eq!(forms.len(), 1, "{kind:?}");
+        assert_eq!(
+            Some(forms[0].0),
+            crate::optimizer::operator::default_hash_join_build_side(kind)
+        );
+    }
+}

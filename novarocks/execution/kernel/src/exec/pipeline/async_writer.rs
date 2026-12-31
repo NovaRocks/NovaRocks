@@ -45,7 +45,7 @@ use crate::runtime::execution_services::IoExecutor;
 use crate::runtime::runtime_state::RuntimeErrorState;
 use crate::runtime::task::connector_failure::{ConnectorCallFailure, ConnectorOperation};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
-use crate::runtime::task_measurements::measure_cpu;
+use crate::runtime::task_measurements::{OperatorCall, OperatorInstanceMeasurement, measure_call};
 use novarocks_failure_types::BoundedDetail;
 use novarocks_failure_types::ResourceDimension;
 use novarocks_scalar_types::ValueTypeStorageLifetime;
@@ -433,6 +433,7 @@ pub(crate) struct AsyncWriterOwner<O: Send + 'static> {
     shared: Arc<WriterShared<O>>,
     join: Option<JoinHandle<()>>,
     runtime_error: Option<Arc<RuntimeErrorState>>,
+    measurement: Option<Arc<OperatorInstanceMeasurement>>,
 }
 
 impl<O: Send + 'static> AsyncWriterOwner<O> {
@@ -468,7 +469,14 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
             shared: Arc::new(WriterShared::new()),
             join: None,
             runtime_error: None,
+            measurement: None,
         }
+    }
+
+    /// The operator that hands its input to this writer also owns the time
+    /// the writer spends on it. Bind it before the writer starts.
+    pub(crate) fn measure_as(&mut self, operator: Option<Arc<OperatorInstanceMeasurement>>) {
+        self.measurement = operator;
     }
 
     #[cfg(test)]
@@ -508,17 +516,19 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
         let shared = Arc::clone(&self.shared);
         let config = self.config;
         self.runtime_error = Some(runtime_error.clone());
+        let measurement = self.measurement.take();
         // The frame owns the receiver and every accepted command from here on,
         // so cancelling an unpolled task still releases them.
         self.join = Some(
             executor.spawn_task_actor(&runtime_error, memory, observation, || {
-                let frame = WriterActorFrame::new(
+                let mut frame = WriterActorFrame::new(
                     start,
                     shared,
                     config,
                     runtime_error.clone(),
                     memory.cloned(),
                 );
+                frame.measurement = measurement;
                 supervise_actor(frame)
             })?,
         );
@@ -961,6 +971,14 @@ enum WriterPhase {
     Retire,
 }
 impl WriterPhase {
+    /// Writing accepted rows is still input work of the operator. A poll that
+    /// moves on to a later phase counts as the phase it began in.
+    fn operator_call(self) -> OperatorCall {
+        match self {
+            Self::Open | Self::Append => OperatorCall::AddInput,
+            Self::Finish | Self::Map | Self::Abort | Self::Retire => OperatorCall::Finish,
+        }
+    }
     fn required(self) -> bool {
         matches!(self, Self::Open | Self::Append | Self::Finish | Self::Map)
     }
@@ -1057,6 +1075,7 @@ struct WriterActorFrame<O> {
     shared: Arc<WriterShared<O>>,
     signal: Arc<RuntimeErrorState>,
     memory: Option<novarocks_memory::MemoryTrackingContext>,
+    measurement: Option<Arc<OperatorInstanceMeasurement>>,
     settled: bool,
 }
 impl<O> WriterActorFrame<O> {
@@ -1097,6 +1116,7 @@ impl<O: Send + 'static> WriterActorFrame<O> {
             shared,
             signal,
             memory,
+            measurement: None,
             settled: false,
         }
     }
@@ -1112,9 +1132,13 @@ async fn supervise_actor<O: Send + 'static>(mut frame: WriterActorFrame<O>) {
     let mut timing_failed = false;
     let output = futures::future::poll_fn(|cx| {
         let future = frame.future.as_mut().expect("one original writer body");
-        let (outcome, timing) = measure_cpu(signal.execution_measurements(), || {
+        let call = shared.current_phase().operator_call();
+        let (outcome, timing, time) = measure_call(signal.execution_measurements(), || {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| future.as_mut().poll(cx)))
         });
+        if let Some(measurement) = &frame.measurement {
+            measurement.record_call(call, time);
+        }
         let panicked = outcome.is_err();
         let progress = outcome.unwrap_or_else(|payload| {
             shared.report_panic(shared.current_phase(), payload, &signal);

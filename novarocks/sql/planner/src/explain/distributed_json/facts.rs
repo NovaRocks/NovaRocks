@@ -45,6 +45,13 @@ pub(crate) struct Facts {
 }
 
 impl Facts {
+    /// The table is public even when a column or predicate of this scan is not.
+    fn table(&mut self, key: SqlExplainNodeKey, catalog: &str, schema: &str, table: &str) {
+        self.tables
+            .insert(key, format!("{catalog}.{schema}.{table}"));
+        self.names.require(catalog, schema, table, []);
+    }
+
     pub(crate) fn record(
         &mut self,
         key: SqlExplainNodeKey,
@@ -55,6 +62,7 @@ impl Facts {
         let (catalog, schema, table, columns) = match &plan.kind {
             PhysicalPlanKind::Scan(scan) => {
                 let (catalog, schema, table) = visibility::table(scan);
+                self.table(key, catalog, schema, table);
                 let names = plan
                     .output_columns
                     .iter()
@@ -111,17 +119,16 @@ impl Facts {
                 if t.relation.statement_relation.is_some() {
                     return Ok(());
                 }
-                (
+                let (catalog, schema, table) = (
                     d.binding.catalog_name(),
                     d.schema.as_str(),
                     d.table.as_str(),
-                    columns,
-                )
+                );
+                self.table(key, catalog, schema, table);
+                (catalog, schema, table, columns)
             }
             _ => return Ok(()),
         };
-        self.tables
-            .insert(key, format!("{catalog}.{schema}.{table}"));
         self.names
             .require(catalog, schema, table, columns.iter().cloned());
         self.columns.extend(

@@ -389,6 +389,7 @@ pub(crate) fn build_compiled_pipeline_graph_typed(
 
         next_pipeline_id: 0,
         pipeline_dop,
+        parallel_scan: false,
         local_exchange_buffer_bytes,
         work_pages,
     };
@@ -419,6 +420,11 @@ pub(crate) fn build_compiled_pipeline_graph_typed(
             pipelines,
             root_id,
             work_pages: ctx.work_pages,
+            // Every scan of the program is bound by now.
+            shape: crate::runtime::task_measurements::PipelineShape::of(
+                pipeline_dop,
+                ctx.parallel_scan,
+            ),
         },
         ctx.summary_authors,
     ))
@@ -819,6 +825,7 @@ fn build_recursive_node(
                     format!("invalid scan width at node {scan_node}"),
                 )
             })?;
+            ctx.parallel_scan |= scan_width > 1;
             let source: Box<dyn OperatorFactory> = if let Some(factory) = ordered_factory {
                 let context = ordered.expect("validated original ordered Task context");
                 Box::new(StreamScanSourceOperatorFactory::new_compiled_ordered(

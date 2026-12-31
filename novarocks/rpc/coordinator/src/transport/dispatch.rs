@@ -209,6 +209,7 @@ impl Client {
         if !matches!(
             method,
             RpcMethod::GetFinalTaskInfo
+                | RpcMethod::GetTaskInfo
                 | RpcMethod::FetchTaskDynamicFilters
                 | RpcMethod::GetFinalNodeExecutionInfo
         ) {

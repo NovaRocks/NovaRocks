@@ -1460,7 +1460,7 @@ impl IcebergWriteSessionControl {
             OperationToken::from_write_session(handle.session_id()),
             handle.table().table_location(),
             self.runtime.resources().planning_binding().clone(),
-            context.clone(),
+            handle.table().bind_request(context.clone()),
             self.runtime.resources().catalog_runtime().clone(),
             OperationLimits::default(),
         )

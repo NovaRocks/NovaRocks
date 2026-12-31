@@ -1271,7 +1271,7 @@ fn only_the_input_group_can_prove_a_join_partition() {
             };
             join.distribution = JoinDistribution::Shuffle;
             join.join_type = kind;
-            join.build_side = exact_hash_join_build_side(kind).unwrap();
+            join.build_side = default_hash_join_build_side(kind).unwrap();
             *join.condition.keys_mut() = vec![key];
             for id in [root, left] {
                 let columns = match kind {
