@@ -246,7 +246,7 @@ async fn external_append(catalog: &RestTestCatalog, id: i64) -> Result<serde_jso
     use std::sync::Arc;
     let (_, metadata) = catalog.load_table("defaults", "mapped").await;
     let columns: Vec<(&str, ArrayRef)> = if id == 1 {
-        vec![("a", Arc::new(Int32Array::from(vec![7])))]
+        vec![("A", Arc::new(Int32Array::from(vec![7])))]
     } else {
         vec![
             ("b", Arc::new(Int32Array::from(vec![8]))),
@@ -371,6 +371,16 @@ fn verify_mapped_defaults(
             "lost external snapshot {id}"
         );
         if id == 1 {
+            // The external writer supplied only the lowercase alias for physical A.
+            for predicate in ["", " WHERE a = 7"] {
+                let rows = sql
+                    .execute(format!("SELECT a FROM {MAPPED}{predicate}"))?
+                    .rows;
+                ensure!(
+                    rows == [vec![TrinoValue::Integer(7)]],
+                    "external Parquet binding: {rows:?}"
+                );
+            }
             sql.execute(format!("ALTER TABLE {MAPPED} EXECUTE create_tag(name => 'before_rename', replace => false, if_not_exists => false)"))?;
             sql.execute(format!("CREATE BRANCH retained IN TABLE {MAPPED}"))?;
             sql.execute(&statement)?;

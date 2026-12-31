@@ -6,10 +6,11 @@ use super::{
     ScenarioFixture, ScenarioLaunchConfig, SqlSession, downstream_catalog_get,
     require_preconfigured_catalog, require_three_backends, sql_endpoint,
 };
-use crate::actors::sql::{expect_error, integer_column};
+use crate::actors::sql::{TrinoValue, expect_error, integer_column};
 use crate::scenario::ScenarioDeclaration;
 use crate::scenarios::mv_uea7::ManagedMvRestFixture;
 use anyhow::{Context, Result, ensure};
+use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use std::{collections::BTreeMap, path::Path, sync::Mutex, time::Instant};
 
 #[derive(Default)]
@@ -21,7 +22,7 @@ impl Scenario for RestHandoff {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures {
             primary: "iceberg.rest",
-            secondary: &["iceberg.ddl", "catalog.listing"],
+            secondary: &["iceberg.ddl", "catalog.listing", "iceberg.dml"],
         }
     }
     fn declaration(&self) -> ScenarioDeclaration {
@@ -32,12 +33,13 @@ impl Scenario for RestHandoff {
     }
     fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
         let (rest, _) = ManagedMvRestFixture::start_stock(root, "lake", deadline)?;
-        let launch = rest.launch_catalog(
+        let mut launch = rest.launch_catalog(
             &root.join("transfer"),
             &["lake"],
             rest.rest_uri(),
             None,
             BTreeMap::from([
+                ("iceberg.add-files-procedure.enabled".into(), "true".into()),
                 (
                     "iceberg.register-table-procedure.enabled".into(),
                     "true".into(),
@@ -58,6 +60,29 @@ impl Scenario for RestHandoff {
             ]),
         )?;
         *self.0.lock().unwrap() = Some(rest);
+        let rules = root.join("handoff.json");
+        std::fs::write(
+            &rules,
+            serde_json::to_vec(&serde_json::json!({"tables":[
+                {"user":"registration_reader","catalog":"lake","privileges":["SELECT"]},
+                {"user":"registration_writer","catalog":"lake","privileges":["SELECT","INSERT"]},
+                {"privileges":["SELECT","GRANT_SELECT","INSERT","DELETE","UPDATE","OWNERSHIP"]}
+            ]}))?,
+        )?;
+        let properties = root.join("handoff.properties");
+        std::fs::write(
+            &properties,
+            format!(
+                "access-control.name=file\nsecurity.config-file={}\n",
+                rules.display()
+            ),
+        )?;
+        launch.config_overlay.set(
+            RoleTarget::Fe,
+            RoleFile::Config,
+            "access-control.config-files",
+            properties.display().to_string(),
+        );
         Ok(launch)
     }
     fn teardown(&self) -> Result<()> {
@@ -144,6 +169,79 @@ impl Scenario for RestHandoff {
         );
         sql.execute("DROP TABLE lake.orders.active")?;
         ensure!(pointer("orders", "active")?.is_none());
+
+        context.action("check INSERT independently of the enabled file registration procedure");
+        let store = self
+            .0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .context("missing REST fixture")?
+            .mv_object_store();
+        sql.execute("CREATE TABLE lake.orders.imports (a BIGINT) WITH (format_version = 2)")?;
+        let load = || -> Result<serde_json::Value> {
+            let (status, body) =
+                downstream_catalog_get(&uri, "/v1/namespaces/orders/tables/imports")?;
+            ensure!(status == reqwest::StatusCode::OK);
+            body.context("missing registration table")
+        };
+        let before = load()?;
+        let location = before["metadata"]["location"]
+            .as_str()
+            .context("missing table root")?;
+        let source = format!("{location}/data/external.parquet");
+        let batch = arrow_array::RecordBatch::try_from_iter([(
+            "A",
+            std::sync::Arc::new(arrow_array::Int64Array::from(vec![7])) as arrow_array::ArrayRef,
+        )])?;
+        let mut writer = parquet::arrow::ArrowWriter::try_new(Vec::new(), batch.schema(), None)?;
+        writer.write(&batch)?;
+        let bytes = writer.into_inner()?;
+        store.write(&source, bytes.clone())?;
+        let statement = format!(
+            "ALTER TABLE lake.orders.imports EXECUTE add_files(location => '{source}', format => 'PARQUET')"
+        );
+        let mut reader = SqlSession::new("registration_reader", port, context.deadline())?;
+        let mut writer = SqlSession::new("registration_writer", port, context.deadline())?;
+        ensure!(integer_column(&reader.execute("SELECT a FROM lake.orders.imports")?)?.is_empty());
+        expect_error(
+            &reader.execute(&statement).expect_err("missing INSERT"),
+            4,
+            "PERMISSION_DENIED",
+        )?;
+        let rejected = load()?;
+        ensure!(
+            before["metadata-location"] == rejected["metadata-location"]
+                && before["metadata"] == rejected["metadata"],
+            "denied registration changed table metadata"
+        );
+        ensure!(store.read(&source)?.as_ref() == Some(&bytes));
+        let added = writer.execute(&statement)?;
+        ensure!(
+            added.rows
+                == [vec![
+                    TrinoValue::Text("added_data_files".into()),
+                    TrinoValue::Integer(1)
+                ]],
+            "unexpected file count: {added:?}"
+        );
+        let published = load()?;
+        ensure!(published["metadata-location"] != before["metadata-location"]);
+        ensure!(
+            published["metadata"]["snapshots"]
+                .as_array()
+                .is_some_and(|snapshots| snapshots.len() == 1)
+        );
+        let raw = published["metadata"]["properties"]["schema.name-mapping.default"]
+            .as_str()
+            .context("missing name mapping")?;
+        let mapping: serde_json::Value = serde_json::from_str(raw)?;
+        ensure!(mapping[0]["names"] == serde_json::json!(["a"]) && mapping[0]["field-id"] == 1);
+        ensure!(
+            integer_column(&reader.execute("SELECT a FROM lake.orders.imports WHERE a=7")?)? == [7]
+        );
+        ensure!(store.read(&source)?.as_ref() == Some(&bytes));
+        sql.execute("DROP TABLE lake.orders.imports")?;
 
         context.action("resolve a mixed-case remote table in a two-level namespace");
         sql.execute(r#"CREATE SCHEMA lake."orders.eu""#)?;
