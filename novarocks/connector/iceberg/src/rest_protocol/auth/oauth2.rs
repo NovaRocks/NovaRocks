@@ -236,6 +236,16 @@ impl RoleOAuth2 {
         context: &RequestContext,
     ) -> Result<Option<Token>, AttemptFailure> {
         if let Some(auth) = &context.standalone {
+            // Without an inner grant the signed NONE session authenticates
+            // the independent GET with this role's AWS identity alone.
+            if auth.is_none()
+                && owner.access.as_ref().is_some_and(|access| {
+                    access.signing.is_some()
+                        && access.session() == crate::catalog_config::IcebergRestSession::None
+                })
+            {
+                return Ok(None);
+            }
             return self
                 .file_token(owner, context, auth.as_ref())
                 .await

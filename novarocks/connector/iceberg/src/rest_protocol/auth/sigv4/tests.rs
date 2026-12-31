@@ -23,9 +23,16 @@ use crate::rest_protocol::test_server::{Reply, Script, TestServer};
 const TOKEN_PATH: &str = "/v1/oauth/tokens";
 const JWT: &str = "urn:ietf:params:oauth:token-type:jwt";
 
-fn deployed(uri: &str, session: &str) -> RestEndpoints {
-    let prepared = prepare_role_rest_deployment_configuration(IcebergRestDeploymentInput {
-        role: ClusterRole::Coordinator,
+mod vended;
+
+fn deployment(
+    uri: &str,
+    session: &str,
+    role: ClusterRole,
+    vending: bool,
+) -> crate::catalog_config::PreparedIcebergRestDeployment {
+    let mut prepared = prepare_role_rest_deployment_configuration(IcebergRestDeploymentInput {
+        role,
         uri: Some(IcebergDeploymentText {
             value: uri,
             sensitive: false,
@@ -37,13 +44,14 @@ fn deployed(uri: &str, session: &str) -> RestEndpoints {
         allowed_credential_origins: Default::default(),
         session: Some(session),
         session_timeout: None,
-        vended_credentials_enabled: false,
+        vended_credentials_enabled: vending,
         authentication: IcebergRestDeploymentAuthentication::None,
     })
     .unwrap();
-    let mut access = prepared.access.with_catalog_name("warehouse");
-    access
+    prepared
+        .access
         .configure_client(RestSecurity::SigV4, |key| match key {
+            "s3.aws-access-key" if role == ClusterRole::Worker => Some("worker-id"),
             "s3.aws-access-key" => Some("rest-id"),
             "s3.aws-secret-key" => Some("rest-test-secret"),
             "s3.region" => Some("us-east-1"),
@@ -52,6 +60,16 @@ fn deployed(uri: &str, session: &str) -> RestEndpoints {
             _ => None,
         })
         .unwrap();
+    prepared
+}
+
+fn deployed(uri: &str, session: &str) -> RestEndpoints {
+    coordinator(uri, session, false)
+}
+
+fn coordinator(uri: &str, session: &str, vending: bool) -> RestEndpoints {
+    let prepared = deployment(uri, session, ClusterRole::Coordinator, vending);
+    let access = prepared.access.with_catalog_name("warehouse");
     let properties = prepared.catalog.properties.into_iter().collect();
     let persistent = PersistentRestConfig::from_properties(&properties).unwrap();
     let owner =
@@ -63,7 +81,7 @@ fn deployed(uri: &str, session: &str) -> RestEndpoints {
         crate::iceberg::Runtime::try_current().unwrap(),
         None,
         Default::default(),
-        false,
+        vending,
     )
     .with_deployment_access(access)
 }

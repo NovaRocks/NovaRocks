@@ -1016,7 +1016,7 @@ impl RestEndpoints {
 
     /// Renew through the server-provided credentials endpoint with the catalog
     /// headers, decoding only `storage-credentials`.
-    /// Every request-layer failure is retryable before progress (L17).
+    /// A deployment authorization refusal ends acquisition.
     #[cfg(test)]
     pub(crate) async fn load_credentials(
         &self,
@@ -1060,8 +1060,7 @@ impl RestEndpoints {
     }
 
     /// Acquire credentials through a delegated table load, decoding only the
-    /// table UUID and `storage-credentials`. Every request-layer failure is
-    /// retryable before progress (L17).
+    /// table UUID, file defaults and `storage-credentials`.
     #[cfg(test)]
     pub(crate) async fn load_table_credentials(
         &self,
@@ -1118,8 +1117,7 @@ impl RestEndpoints {
             .await
     }
 
-    /// Send one NovaRocks read with the session's headers and this role's
-    /// `Authorization`, exactly once.
+    /// Send a catalog read with this role's authorization on each attempt.
     async fn send(
         &self,
         operation: &'static str,
@@ -1154,9 +1152,16 @@ impl RestEndpoints {
             .await
             .map_err(|failure| {
                 failure.into_connector(|step| {
-                    unavailable(format!(
-                        "Iceberg REST {operation} failed: no catalog token ({step:?})"
-                    ))
+                    let message =
+                        format!("Iceberg REST {operation} failed: no catalog token ({step:?})");
+                    if (context.standalone.is_some() || context.credential_user.is_some())
+                        && self.deployment_access.is_some()
+                        && step == super::evidence::BindingFailure::TokenRejected
+                    {
+                        ConnectorError::new(ConnectorErrorKind::PermissionDenied, message)
+                    } else {
+                        unavailable(message)
+                    }
                 })
             })?;
         let (stage, body) = self
@@ -1190,11 +1195,9 @@ impl RestEndpoints {
 
 /// An execution node's acquisition along a frozen routing context (spec 5.4).
 ///
-/// It never opens a session: no `/v1/config`, no address of its own. The
-/// request carries the protocol headers, the routing headers, the delegation
-/// header on the load-table path, and the node's own `Authorization`. Only the
-/// table UUID (load-table path) and `storage-credentials` are decoded. Every
-/// request-layer failure is retryable before progress (L17).
+/// Both paths use the frozen route and the node's own authorization and
+/// request delegation without discovery. Only LoadTable uses the original
+/// reader and consumes table defaults along with the credentials.
 pub(crate) async fn acquire_routed(
     owner: &RestAuthOwner,
     routing: &novarocks_connector_api::connector::CredentialRoutingContext,
@@ -1221,13 +1224,13 @@ pub(crate) async fn acquire_routed_with_access(
 ) -> Result<(Option<String>, RestDelegation), ConnectorError> {
     const OPERATION: &str = "execution-node credential acquisition";
     let context = &if load_table {
-        if deployment
-            .is_some_and(|d| d.session() == crate::catalog_config::IcebergRestSession::User)
-            && routing.user().is_none()
-        {
+        if deployment.is_some_and(|d| {
+            (d.session() == crate::catalog_config::IcebergRestSession::User)
+                != routing.user().is_some()
+        }) {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "Missing storage acquisition user",
+                "Storage acquisition user does not match the local REST session",
             ));
         }
         context
@@ -1534,6 +1537,9 @@ fn unavailable(message: String) -> ConnectorError {
 }
 
 fn retryable(error: ConnectorError) -> ConnectorError {
+    if error.kind() == ConnectorErrorKind::PermissionDenied {
+        return error;
+    }
     error.with_retryable_before_progress()
 }
 
