@@ -121,7 +121,7 @@ SELECT id FROM ice_rest.sales.orders LIMIT 1;
 
 ## 开启文件登记
 
-文件登记默认关闭。确认 Catalog 支持写入后，在协调节点的 `catalog/<名称>.properties` 中设置 `iceberg.add-files-procedure.enabled=true`。登记要求 Parquet 带嵌入式 field ID。文件缺少 ID 时在准备阶段返回 `NOT_SUPPORTED`。用法与清理边界见 [`add_files`](dml.md#登记已有-parquet-文件)。
+将外部文件追加到已有表时，须在协调节点的 `catalog/<名称>.properties` 中设置 `iceberg.add-files-procedure.enabled=true`，默认关闭。该开关只允许调用 [`add_files`](dml.md#登记已有-parquet-文件)。目标必须可写，每份 Parquet 都须带有完整的 Iceberg 字段 ID。接管已有 Iceberg 表则使用 [`register_table`](procedures.md#登记与注销-iceberg-基表)，两项开关独立。
 
 ## REST 认证
 

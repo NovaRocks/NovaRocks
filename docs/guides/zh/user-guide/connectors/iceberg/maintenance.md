@@ -251,7 +251,7 @@ ALTER TABLE orders EXECUTE expire_snapshots(retention_threshold => '14d', clean_
 
 确认提交后，原语句会继续核对当前快照、历史快照和统计文件的引用，再删除独占文件。第一次清理积压可能较久。可用 [`query_max_run_time`](../../configuration/session-usage.md#query_max_run_time) 限制整条语句的运行时间。取消或到期后停止派发新删除，已发出的请求仍可能生效。中途停止后不会自动续删。
 
-**错开回收和旧文件登记。** 例如，FE A 读完当前引用后认定文件 F 可删，FE B 随后用 [`add_files`](dml.md#登记已有-parquet-文件) 把 F 重新登记，A 仍可能删除 F。即使两个 FE 分别使用 `s3://bucket/F` 和 `s3a://bucket/F`，也可能访问同一对象。请在所有 FE 和外部写者之间安排互不重叠的操作时间。删除结果未知时，把要登记的数据写到新的唯一地址。
+**错开回收和旧文件登记。** 例如，FE A 读完当前引用后认定文件 F 可删，FE B 随后用 [`add_files`](dml.md#登记已有-parquet-文件) 把 F 重新登记，A 仍可能删除 F。即使两个 FE 分别使用 `s3://bucket/F` 和 `s3a://bucket/F`，也可能访问同一对象。请在所有 FE 和外部写者之间安排互不重叠的操作时间。删除结果未知时，把要登记的数据写到新的唯一地址。跨目录接管时，先停止并等候旧目录中覆盖相同前缀的回收任务结束。注销表无法撤回已发出的删除请求。确认源文件仍在且内容未变，待新目录确认登记成功后再恢复清理。
 
 若日志出现 `committed metadata maintenance retains incomplete cleanup`，按表和操作定位 `Iceberg expiration reclamation exited`，查看失败阶段、类别、批次及未处理数。一次批量删除可能只成功了一部分。先核实对象是否存在以及当前所有快照和统计是否仍在使用它，再决定如何处理。不要按失败数直接补删。
 

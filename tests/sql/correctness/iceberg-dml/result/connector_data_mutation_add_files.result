@@ -71,23 +71,23 @@ renamed	note	fee
 11	alpha	NULL
 22	beta	NULL
 
--- query 47
+-- query 49
 -- types	bigint	varchar
 id	fee
 11	NULL
 22	NULL
 
--- query 49
+-- query 51
 -- types	bigint	bigint	bigint
 snapshots	files	rows_seen
 1	0	0
 
--- query 50
+-- query 52
 -- types	varchar	bigint
 metric_name	metric_value
 added_data_files	1
 
--- query 51
+-- query 53
 -- types	bigint
 v
 42

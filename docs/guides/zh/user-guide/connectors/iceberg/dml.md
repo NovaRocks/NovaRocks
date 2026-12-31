@@ -88,7 +88,11 @@ ALTER TABLE lake.sales.orders EXECUTE add_files(
 
 目录中的隐藏条目及目录标记跳过，末尾斜杠不改变这个规则。候选按路径处理，读取时检查实际 Parquet footer。对象存储前缀完全不存在时返回 `NOT_FOUND`。存在的目录或前缀若只有 `_SUCCESS` 等跳过项，仍提交一次空 append。成功返回 `metric_name varchar` 和 `metric_value bigint`，一行 `('added_data_files', N)`。Trino update type 为 `ALTER TABLE EXECUTE`。
 
-登记要求 Parquet 带嵌入式 field ID。文件缺少 ID 时在准备阶段返回 `NOT_SUPPORTED`，目录没有收到提交请求。已有 `schema.name-mapping.default` 的表仍可按该映射读取原文件。
+每份 Parquet 都要在文件中保存与目标表匹配的 Iceberg 字段 ID。即使目标表已有 `schema.name-mapping.default`，也不能靠列名或列序补齐缺失的 ID。目录里只要一份文件缺少 ID 或只有部分字段有 ID，整批就会在准备阶段返回 `NOT_SUPPORTED`。已检查的文件也不会追加，原映射、快照和源文件保持不变。
+
+例如，目标表有两列 `a` 和 `b`。外部文件只写了 `a=7`，没有字段 ID。如果另一写者在登记期间将名称 `a` 的映射从字段 1 改到字段 2，表结构和当前快照都可以保持不变。标准 REST 提交条件检测不到这次修改，登记后可能在 `b` 列读到 7。Trino 484 能在首次追加时同时安装名称映射，NovaRocks 在这里限制了新增文件的登记。
+
+遇到这个错误时，请用目标表的字段 ID 重新导出 Parquet，嵌套字段也要匹配。已有完整 Iceberg 表及其元数据时，可按[整表登记流程](procedures.md#登记与注销-iceberg-基表)接管。已有表中依赖名称映射的历史文件仍可按原映射读取。
 
 文件带有 ID 时，还会检查表上未出现的字段编号。若表只分配到 #1，文件额外带有 #2，未来新增的列可能误读 #2 中的值。此时整批登记被拒绝，源文件保留。请按目标字段 ID 重新生成文件，去掉冲突字段。曾经分配并已删除的编号不会再分给新列，仍可按原规则忽略。
 
