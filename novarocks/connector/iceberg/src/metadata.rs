@@ -125,7 +125,7 @@ impl IcebergMetadata {
         })?;
         let observed = marker
             .value::<IcebergObservedSourceReadFacts>(self.descriptor.catalog_name.as_str())?;
-        let identifier = observed.access.identifier();
+        let identifier = observed.access.sql_name();
         if !matches!(observed.projection, TableMetadataProjection::Current)
             || identifier.name() != table.identity.table.as_ref()
             || identifier.namespace().to_string() != table.identity.namespace.as_ref()
@@ -343,12 +343,12 @@ impl IcebergMetadata {
         let ident = table.identifier();
         let payload = IcebergTablePayload {
             credential_set: context.credential_set_id().map(|id| *id.as_bytes()),
-            namespace: ident.namespace.to_url_string(),
+            namespace: ident.namespace.to_string(),
             table: ident.name.clone(),
             metadata_location: None,
             table_info: Some(IcebergTableInfo {
                 catalog: self.descriptor.catalog_name.as_str().to_string(),
-                namespace: ident.namespace.to_url_string(),
+                namespace: ident.namespace.to_string(),
                 table: ident.name.clone(),
                 table_uuid: Some(metadata.uuid().to_string()),
                 current_snapshot_id: metadata.current_snapshot_id(),
@@ -2351,7 +2351,7 @@ pub(crate) fn build_table_metadata_with_domains(
     };
     let observed_source = creation.arc(
         crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts {
-            access: Arc::new(crate::loaded_table::IcebergAttemptTableAccess::freeze(loaded.clone())),
+            access: Arc::new(crate::loaded_table::IcebergAttemptTableAccess::freeze(loaded.clone()).bind_sql_name(&payload.namespace,&payload.table)),
             snapshots,
             projection,
         },

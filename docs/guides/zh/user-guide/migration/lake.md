@@ -87,7 +87,7 @@ SELECT order_id, region, amount FROM lake.sales.orders ORDER BY order_id;
 |---|---|---|
 | `sorted_by` | 普通表支持[文件内排序](../connectors/iceberg/table-properties.md#sorted_by)，optimize 可临时换序 | 检查文件的排序 ID 和实际物理行序。临时排序不会修改表定义 |
 | `iceberg.query-partition-filter-required`、`iceberg.query-partition-filter-required-schemas` | 支持部署键和[会话项](../configuration/session-usage.md#query_partition_filter_required) | 默认关闭。开启后用[双表连接](../connectors/iceberg/partitioning.md#要求分区过滤)分别核对两侧扫描 |
-| `system.register_table`、`system.unregister_table`、`system.migrate` | 原生 Glue 支持[注册和注销](../connectors/iceberg/procedures.md#登记与注销-glue-基表)，不支持 `migrate` | 暂停所有写入和清理，核对最后提交的文件名。不要用 DROP TABLE 替代注销 |
+| `system.register_table`、`system.unregister_table`、`system.migrate` | REST 和原生 Glue 支持[注册和注销](../connectors/iceberg/procedures.md#登记与注销-iceberg-基表)，不支持 `migrate` | 暂停所有写入和清理，核对最后提交的文件名。不要用 DROP TABLE 替代注销 |
 | `add_files`、`add_files_from_table` | 只有[按位置登记](../connectors/iceberg/dml.md#登记已有-parquet-文件)。须显式启用，限 main、非分区 V1/V2、带字段 ID 的 Parquet。没有按来源表登记入口 | 若原表仍会清理这些文件，先解决所有权，不能让两表分别清理同一批文件 |
 | `ALTER TABLE … EXECUTE optimize … WHERE` | 支持[整文件选择](../sql-statements/alter-table.md#execute-表过程) | 仍需逐行判断时拒绝执行，不能直接删掉 WHERE |
 | `drop_extended_stats` | REST 表支持[解除扩展统计](../connectors/iceberg/procedures.md#drop_extended_stats) | 按成功轮列出的表统计计数。物理清理和重新 ANALYZE 分别安排 |

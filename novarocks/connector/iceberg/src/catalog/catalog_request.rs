@@ -37,6 +37,15 @@ pub(crate) struct CatalogCreatePublicationRequest {
 
 pub(crate) enum CatalogPublicationRequest {
     Handoff(super::glue::handoff::Action),
+    RenameTable {
+        source: CatalogTableName,
+        destination: CatalogTableName,
+    },
+    RegisterTable {
+        table: CatalogTableName,
+        pointer: String,
+        uuid: uuid::Uuid,
+    },
     CreateNamespace {
         namespace: CatalogNamespaceName,
         properties: HashMap<String, String>,
@@ -187,6 +196,9 @@ impl FrozenCatalogPublication {
             "operation": self.operation.name(), "target": target,
             "namespace-no-op": self.namespace_no_op,
         });
+        if let Protocol::Rest(MutationRoute::RenameTable(destination), _) = &self.protocol {
+            scope["destination"] = serde_json::json!(destination);
+        }
         if let Some(no_op) = self.table_create_no_op {
             scope["table-create-no-op"] = no_op.into();
         }
@@ -403,6 +415,39 @@ impl CatalogPublicationRequest {
         let mut purge_table_uuid = None;
         let mut namespace_no_op = None;
         let (operation, target, route, expectation, request) = match self {
+            Self::RenameTable {
+                source,
+                destination,
+            } => {
+                let source_ident = super::rest::names::table(&source).map_err(invalid_target)?;
+                let destination =
+                    super::rest::names::table(&destination).map_err(invalid_target)?;
+                let body =
+                    encode(&serde_json::json!({"source":source_ident,"destination":destination}))?;
+                (
+                    CatalogOperation::RenameTable,
+                    source.into(),
+                    MutationRoute::RenameTable(destination),
+                    AttributionExpectation::rename_table(),
+                    body,
+                )
+            }
+            Self::RegisterTable {
+                table,
+                pointer,
+                uuid,
+            } => {
+                let ident = super::rest::names::table(&table).map_err(invalid_target)?;
+                let body =
+                    encode(&serde_json::json!({"name":ident.name(),"metadata-location":pointer}))?;
+                (
+                    CatalogOperation::RegisterTable,
+                    table.into(),
+                    MutationRoute::RegisterTable(ident.namespace().clone()),
+                    AttributionExpectation::register_table(uuid, &pointer),
+                    body,
+                )
+            }
             Self::Handoff(_) => {
                 return Err(Error::new(
                     ErrorKind::FeatureUnsupported,
@@ -415,7 +460,8 @@ impl CatalogPublicationRequest {
                 no_op_if_exists,
             } => {
                 namespace_no_op = Some(no_op_if_exists);
-                let ident = super::delegate::namespace_ident(&namespace).map_err(invalid_target)?;
+                let ident =
+                    super::rest::names::namespace(&namespace.namespace).map_err(invalid_target)?;
                 let body = CreateNamespaceRequest {
                     namespace: ident.clone(),
                     properties,
@@ -433,7 +479,8 @@ impl CatalogPublicationRequest {
                 no_op_if_missing,
             } => {
                 namespace_no_op = Some(no_op_if_missing);
-                let ident = super::delegate::namespace_ident(&namespace).map_err(invalid_target)?;
+                let ident =
+                    super::rest::names::namespace(&namespace.namespace).map_err(invalid_target)?;
                 (
                     CatalogOperation::DropNamespace,
                     namespace.into(),
@@ -461,7 +508,8 @@ impl CatalogPublicationRequest {
                     }
                     _ => unreachable!(),
                 };
-                let ident = super::delegate::namespace_ident(&namespace).map_err(invalid_target)?;
+                let ident =
+                    super::rest::names::namespace(&namespace.namespace).map_err(invalid_target)?;
                 let mut creation = creation;
                 creation
                     .properties
@@ -502,7 +550,7 @@ impl CatalogPublicationRequest {
             } => {
                 table_drop_policy = Some((no_op_if_missing, purge));
                 table_drop_capture = capture;
-                let ident = super::delegate::table_ident(&table).map_err(invalid_target)?;
+                let ident = super::rest::names::table(&table).map_err(invalid_target)?;
                 (
                     CatalogOperation::DropTable,
                     table.into(),
@@ -517,7 +565,7 @@ impl CatalogPublicationRequest {
             }
             Self::PurgeTable { table, uuid } => {
                 purge_table_uuid = Some(uuid);
-                let ident = super::delegate::table_ident(&table).map_err(invalid_target)?;
+                let ident = super::rest::names::table(&table).map_err(invalid_target)?;
                 (
                     CatalogOperation::PurgeTable,
                     table.into(),
@@ -530,7 +578,8 @@ impl CatalogPublicationRequest {
                 namespace,
                 creation,
             } => {
-                let ident = super::delegate::namespace_ident(&namespace).map_err(invalid_target)?;
+                let ident =
+                    super::rest::names::namespace(&namespace.namespace).map_err(invalid_target)?;
                 let target = CatalogTableName::new(namespace.namespace, creation.name());
                 keep_document = creation.is_materialized();
                 (

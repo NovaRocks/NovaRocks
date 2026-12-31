@@ -336,6 +336,9 @@ impl NovaRocksCatalog for AdmittedCatalog {
         self.trace_snapshot_loading(super::SnapshotLoading::All);
         self.inner.load_commit_base(table, file_io).await
     }
+    fn rest_view_endpoints(&self) -> Option<&crate::rest_protocol::endpoints::RestEndpoints> {
+        self.inner.rest_view_endpoints()
+    }
     fn listing_admission(&self) -> Arc<super::listing_admission::ListingAdmission> {
         self.inner.listing_admission()
     }

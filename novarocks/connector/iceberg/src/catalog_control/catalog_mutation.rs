@@ -177,7 +177,7 @@ impl ConnectorCatalogMutation for IcebergMetadata {
             Operation::RenameTable { .. }
             | Operation::RegisterTable { .. }
             | Operation::UnregisterTable { .. }
-                if self.runtime().novarocks_catalog().native_glue().is_none() =>
+                if !is_rest(self) && self.runtime().novarocks_catalog().native_glue().is_none() =>
             {
                 return Err(unsupported("This catalog does not support table handoff"));
             }
@@ -854,7 +854,9 @@ fn prepare_table_creation(
     )?;
     let schema = Arc::try_unwrap(schema)
         .map_err(|_| internal("CREATE partition binding retained an unexpected schema alias"))?;
-    let namespace = NamespaceIdent::new(normalize_identifier(&table.namespace).map_err(invalid)?);
+    let namespace = NamespaceIdent::new(
+        novarocks_catalog_types::naming::normalize_namespace(&table.namespace).map_err(invalid)?,
+    );
     let table_name = normalize_identifier(&table.table).map_err(invalid)?;
     let sort_order = prepared.bind_layout(&schema, columns, control)?;
     let creation = TableCreation::builder()
@@ -1165,7 +1167,8 @@ fn prepare_create_preflight(
     )?;
     validate_create_column_names(columns)?;
     request.context.check_active()?;
-    let namespace = normalize_identifier(&table.namespace).map_err(invalid)?;
+    let namespace =
+        novarocks_catalog_types::naming::normalize_namespace(&table.namespace).map_err(invalid)?;
     let name = normalize_identifier(&table.table).map_err(invalid)?;
     if novarocks_connector_api::connector::is_aggregate_state_table_name(&name) {
         return Err(invalid("Iceberg aggregate state table has a reserved name").into());
@@ -1410,7 +1413,9 @@ fn execute_drop_table(
             || -> PreparationResult<_> {
                 ensure_owner(connector, &table.catalog_name)?;
                 request.context.check_active()?;
-                let namespace = normalize_identifier(&table.namespace).map_err(invalid)?;
+                let namespace =
+                    novarocks_catalog_types::naming::normalize_namespace(&table.namespace)
+                        .map_err(invalid)?;
                 let name = normalize_identifier(&table.table).map_err(invalid)?;
                 let target = CatalogTableName::new(namespace.clone(), name.clone());
                 let canonical = target.canonical();
@@ -3017,7 +3022,7 @@ fn ensure_owner(
 
 fn table_ident(table: &ConnectorTableIdentity) -> Result<TableIdent, String> {
     TableIdent::from_strs([
-        normalize_identifier(&table.namespace)?.as_str(),
+        novarocks_catalog_types::naming::normalize_namespace(&table.namespace)?.as_str(),
         normalize_identifier(&table.table)?.as_str(),
     ])
     .map_err(|error| format!("build Iceberg table identity: {error}"))
@@ -3257,7 +3262,13 @@ fn execute_namespace_publication(
     connector: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
 ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError> {
-    let (frozen, evidence, seed) = match prepare_namespace_publication(connector, request) {
+    let (frozen, evidence, seed) = match connector
+        .runtime()
+        .resources()
+        .catalog_runtime()
+        .block_on(prepare_namespace_publication(connector, request))
+        .map_err(internal)?
+    {
         Ok(prepared) => prepared,
         Err(error) => return Ok(known_uncommitted(error)),
     };
@@ -3266,7 +3277,7 @@ fn execute_namespace_publication(
 
 /// Freeze the original namespace request, operation evidence and receipt
 /// before either execution entry advances the journal.
-fn prepare_namespace_publication(
+async fn prepare_namespace_publication(
     connector: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
 ) -> Result<
@@ -3288,9 +3299,25 @@ fn prepare_namespace_publication(
         }
     };
     ensure_owner(connector, &namespace.catalog_name)?;
+    let mut resolved = CatalogNamespaceName::new(
+        novarocks_catalog_types::naming::normalize_namespace(&namespace.namespace)
+            .map_err(invalid)?,
+    );
+    let catalog = connector.runtime().novarocks_catalog();
+    if let Some(rest) = catalog.rest_view_endpoints() {
+        let context = crate::rest_protocol::http::RequestContext::from_connector(&request.context);
+        let ident = catalog
+            .listing_admission()
+            .run(
+                &request.context,
+                rest.resolve_namespace(&resolved, &context),
+            )
+            .await?;
+        resolved = CatalogNamespaceName::discovery(ident.to_string());
+    }
     let publication = match &request.operation {
         ConnectorCatalogMutationOperation::CreateNamespace {
-            namespace,
+            namespace: _,
             properties,
             policy,
         } => {
@@ -3303,21 +3330,17 @@ fn prepare_namespace_publication(
                 _ => return Err(internal("Malformed evaluated Iceberg schema properties")),
             };
             CatalogPublicationRequest::CreateNamespace {
-                namespace: CatalogNamespaceName::new(
-                    normalize_identifier(&namespace.namespace).map_err(invalid)?,
-                ),
+                namespace: resolved,
                 properties,
                 no_op_if_exists: *policy == CreatePolicy::NoOpIfExists,
             }
         }
-        ConnectorCatalogMutationOperation::DropNamespace {
-            namespace, policy, ..
-        } => CatalogPublicationRequest::DropNamespace {
-            namespace: CatalogNamespaceName::new(
-                normalize_identifier(&namespace.namespace).map_err(invalid)?,
-            ),
-            no_op_if_missing: *policy == DropPolicy::NoOpIfMissing,
-        },
+        ConnectorCatalogMutationOperation::DropNamespace { policy, .. } => {
+            CatalogPublicationRequest::DropNamespace {
+                namespace: resolved,
+                no_op_if_missing: *policy == DropPolicy::NoOpIfMissing,
+            }
+        }
         _ => {
             return Err(internal(
                 "Namespace publication requires a namespace mutation",

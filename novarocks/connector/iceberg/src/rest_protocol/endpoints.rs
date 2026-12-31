@@ -118,6 +118,7 @@ impl fmt::Debug for LoadedViewDocument {
 
 /// One catalog generation's REST session authority and read endpoints.
 pub(crate) struct RestEndpoints {
+    pub(crate) names: crate::catalog::rest::names::Names,
     acquisition_owner: novarocks_connector_types::CredentialAcquisitionOwnerId,
     pub(crate) publication_generation: crate::catalog::publication::PublicationGeneration,
     properties: Arc<std::collections::HashMap<String, String>>,
@@ -223,6 +224,7 @@ impl RestEndpoints {
         vending_declared: bool,
     ) -> Self {
         Self {
+            names: Default::default(),
             acquisition_owner: novarocks_connector_types::CredentialAcquisitionOwnerId::from_bytes(
                 uuid::Uuid::now_v7().into_bytes(),
             ),
@@ -440,9 +442,10 @@ impl RestEndpoints {
         &self.declared_routing_headers
     }
 
-    /// One page of namespaces. `parent` is never sent (L27).
+    /// List the immediate children of one namespace or of the catalog root.
     pub(crate) async fn list_namespaces_page_in(
         &self,
+        parent: Option<&NamespaceIdent>,
         page_token: Option<&str>,
         page_size: usize,
         context: &RequestContext,
@@ -451,6 +454,12 @@ impl RestEndpoints {
         let binding = self.binding_in(context).await?;
         binding.require_endpoint(LIST_NAMESPACES)?;
         let url = page_url(binding.namespaces_url(), page_token, page_size, OPERATION)?;
+        let url = if let Some(parent) = parent {
+            SessionBinding::validate_namespace(parent)?;
+            SessionBinding::with_query(url, "parent", &parent.to_url_string())?
+        } else {
+            url
+        };
         match self
             .get_in(OPERATION, &binding, url, &[200], context)
             .await?
@@ -1990,7 +1999,7 @@ pub(in crate::rest_protocol) mod tests {
         let db = NamespaceIdent::new("db".to_string());
 
         endpoints
-            .list_namespaces_page_in(Some("a b&c"), 10, &super::RequestContext::for_read())
+            .list_namespaces_page_in(None, Some("a b&c"), 10, &super::RequestContext::for_read())
             .await
             .expect("namespaces");
         endpoints

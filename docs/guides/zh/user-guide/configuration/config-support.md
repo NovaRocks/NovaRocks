@@ -224,16 +224,16 @@
 | `iceberg.register-table-procedure.enabled` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Enable the register_table procedure |
 | `iceberg.remove-orphan-files.min-retention` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Minimum orphan file retention |
 | `iceberg.remove_orphan_files.min-retention` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | This Trino setting has no declaration |
-| `iceberg.rest-catalog.case-insensitive-name-matching` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
-| `iceberg.rest-catalog.case-insensitive-name-matching.cache-max-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
-| `iceberg.rest-catalog.case-insensitive-name-matching.cache-ttl` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
-| `iceberg.rest-catalog.case-insensitive-name-matching.namespace-cache.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
-| `iceberg.rest-catalog.case-insensitive-name-matching.namespace-cache.max-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
-| `iceberg.rest-catalog.connection-timeout` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
+| `iceberg.rest-catalog.case-insensitive-name-matching` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Resolve visible namespace and table names without regard to case |
+| `iceberg.rest-catalog.case-insensitive-name-matching.cache-max-size` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Maximum number of cached name mappings |
+| `iceberg.rest-catalog.case-insensitive-name-matching.cache-ttl` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Keep resolved names for this long after insertion |
+| `iceberg.rest-catalog.case-insensitive-name-matching.namespace-cache.enabled` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Reuse visible namespace and table listings for name resolution |
+| `iceberg.rest-catalog.case-insensitive-name-matching.namespace-cache.max-size` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Maximum combined weight of cached listings |
+| `iceberg.rest-catalog.connection-timeout` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Maximum time to establish a REST connection |
 | `iceberg.rest-catalog.http-headers` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Initial REST request headers |
 | `iceberg.rest-catalog.max-retries` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Maximum REST retries after the first attempt |
 | `iceberg.rest-catalog.metrics-reporting-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
-| `iceberg.rest-catalog.nested-namespace-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
+| `iceberg.rest-catalog.nested-namespace-enabled` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Enable multi-level Iceberg namespaces |
 | `iceberg.rest-catalog.oauth2.credential` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Role-local REST OAuth2 client credential |
 | `iceberg.rest-catalog.oauth2.scope` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Role-local REST OAuth2 scope |
 | `iceberg.rest-catalog.oauth2.server-uri` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | REST OAuth2 token endpoint |
@@ -249,7 +249,7 @@
 | `iceberg.rest-catalog.signing-name` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | AWS signing service for the REST catalog |
 | `iceberg.rest-catalog.sigv4-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-process | Retired key or legacy setter without an exact mapping |
 | `iceberg.rest-catalog.snapshot-loading-mode` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
-| `iceberg.rest-catalog.socket-timeout` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-process | Catalog or object-store configuration |
+| `iceberg.rest-catalog.socket-timeout` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Maximum wait between REST response reads |
 | `iceberg.rest-catalog.uri` | `catalog/*.properties` | coordinator, worker | required |  | novarocks-iceberg | REST endpoint for catalog control or credential vending |
 | `iceberg.rest-catalog.vended-credentials-enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Acquire short-lived storage credentials from the REST catalog |
 | `iceberg.rest-catalog.view-endpoints-enabled` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Default REST view endpoint capability |

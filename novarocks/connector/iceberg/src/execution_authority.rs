@@ -85,7 +85,7 @@ impl IcebergExecutionRestAuthority {
             uri.clone(),
         )]))
         .map_err(invalid)?;
-        let http = RestHttpClient::new()
+        let http = RestHttpClient::configured(access.client)
             .map_err(|error| ConnectorError::new(ConnectorErrorKind::Internal, error))?;
         // A USER exchange on the worker needs the same catalog name as the
         // coordinator's JWT. It comes from the installed handle, not the URL.

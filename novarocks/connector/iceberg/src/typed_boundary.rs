@@ -353,8 +353,8 @@ impl IcebergTypedBoundary {
             || name.is_some_and(|name| {
                 name.schema_name() != payload.namespace || name.table_name() != payload.table
             })
-            || original.access.identifier().namespace().to_url_string() != payload.namespace
-            || original.access.identifier().name() != payload.table
+            || original.access.sql_name().namespace().to_string() != payload.namespace
+            || original.access.sql_name().name() != payload.table
         {
             return Err(invalid(
                 "frozen write target does not name its original base table",
@@ -1206,6 +1206,14 @@ impl ConnectorReadAttemptAccessSealer for IcebergAttemptAccessSealer {
     ) -> Result<ConnectorReadAttemptAccessSource, ConnectorError> {
         let relation = self.adapter.table(frozen)?;
         let name = relation.schema_table_name().clone();
+        // Attempt initialization checks the SQL name. The physical table
+        // retains its original REST spelling for credential renewal.
+        let freeze = |physical| {
+            IcebergAttemptAccessRecipe::Original(
+                IcebergAttemptTableAccess::freeze(physical)
+                    .bind_sql_name(name.schema_name(), name.table_name()),
+            )
+        };
         let (access, table_changes_metadata) = match relation {
             crate::typed_read::IcebergRuntimeRelation::TableFunction(handle) => {
                 let physical = self.boundary.pinned_table_for_attempt(&name)?;
@@ -1214,21 +1222,12 @@ impl ConnectorReadAttemptAccessSealer for IcebergAttemptAccessSealer {
                     physical.table.metadata(),
                     identity,
                 )?;
-                (
-                    IcebergAttemptAccessRecipe::Original(IcebergAttemptTableAccess::freeze(
-                        physical,
-                    )),
-                    Some(identity.metadata_digest()),
-                )
+                (freeze(physical), Some(identity.metadata_digest()))
             }
             _ => {
                 let access = match self.boundary.prepared_source_access(relation)? {
                     Some(receipt) => IcebergAttemptAccessRecipe::PreparedSource(receipt),
-                    None => {
-                        IcebergAttemptAccessRecipe::Original(IcebergAttemptTableAccess::freeze(
-                            self.boundary.pinned_table_for_attempt(&name)?,
-                        ))
-                    }
+                    None => freeze(self.boundary.pinned_table_for_attempt(&name)?),
                 };
                 (access, None)
             }

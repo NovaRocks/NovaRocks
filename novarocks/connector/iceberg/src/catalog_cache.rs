@@ -67,7 +67,7 @@ impl IcebergDataFilesCache {
 
     pub fn invalidate_table(&self, namespace_name: &str, table_name: &str) {
         let (Ok(namespace), Ok(table)) = (
-            normalize_identifier(namespace_name),
+            novarocks_catalog_types::naming::normalize_namespace(namespace_name),
             normalize_identifier(table_name),
         ) else {
             return;
@@ -86,7 +86,7 @@ fn cache_key(
     snapshot_id: Option<i64>,
 ) -> Result<CacheKey, String> {
     Ok((
-        normalize_identifier(namespace_name)?,
+        novarocks_catalog_types::naming::normalize_namespace(namespace_name)?,
         normalize_identifier(table_name)?,
         snapshot_id,
     ))

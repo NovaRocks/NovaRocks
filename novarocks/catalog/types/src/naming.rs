@@ -119,6 +119,15 @@ pub fn resolve_local_table_name(
     }
 }
 
+/// A decoded SQL schema may denote several REST namespace levels.
+/// The connector decides whether that hierarchy is available.
+pub fn normalize_namespace(raw: &str) -> Result<String, String> {
+    raw.split('.')
+        .map(normalize_identifier)
+        .collect::<Result<Vec<_>, _>>()
+        .map(|names| names.join("."))
+}
+
 pub fn resolve_catalog_namespace_name(
     parts: &[String],
     current_catalog: Option<&str>,
@@ -129,11 +138,11 @@ pub fn resolve_catalog_namespace_name(
     ) {
         (Some(catalog), [namespace]) => Ok(CatalogNamespaceIdentity {
             catalog,
-            namespace: normalize_identifier(namespace)?,
+            namespace: normalize_namespace(namespace)?,
         }),
         (_, [catalog, namespace]) => Ok(CatalogNamespaceIdentity {
             catalog: normalize_catalog_name(catalog)?,
-            namespace: normalize_identifier(namespace)?,
+            namespace: normalize_namespace(namespace)?,
         }),
         _ => Err(format!(
             "iceberg database name must be `<database>` with current catalog or `<catalog>.<database>`, got `{}`",
@@ -153,17 +162,17 @@ pub fn resolve_catalog_table_name(
     ) {
         (Some(catalog), [table]) => Ok(TableIdentity {
             catalog,
-            namespace: normalize_identifier(current_database)?,
+            namespace: normalize_namespace(current_database)?,
             table: normalize_identifier(table)?,
         }),
         (Some(catalog), [namespace, table]) => Ok(TableIdentity {
             catalog,
-            namespace: normalize_identifier(namespace)?,
+            namespace: normalize_namespace(namespace)?,
             table: normalize_identifier(table)?,
         }),
         (_, [catalog, namespace, table]) => Ok(TableIdentity {
             catalog: normalize_catalog_name(catalog)?,
-            namespace: normalize_identifier(namespace)?,
+            namespace: normalize_namespace(namespace)?,
             table: normalize_identifier(table)?,
         }),
         _ => Err(format!(

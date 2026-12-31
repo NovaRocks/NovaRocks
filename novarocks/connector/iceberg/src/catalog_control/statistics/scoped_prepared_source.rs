@@ -106,7 +106,7 @@ impl IcebergObservedSourceReadFacts {
     ) -> Result<&'a Self, ConnectorError> {
         original.validate_owner(owner)?;
         let observed = original.value::<Self>(owner.catalog_name.as_str())?;
-        let ident = observed.access.identifier();
+        let ident = observed.access.sql_name();
         if !matches!(
             observed.projection,
             crate::metadata::TableMetadataProjection::Current
@@ -309,8 +309,8 @@ impl Work {
             .map_err(|e| invalid(e.to_string()))?
             != crate::delete_semantics::canonical_metadata_json(access.metadata())
                 .map_err(|e| invalid(e.to_string()))?
-            || access.identifier().namespace().to_url_string() != payload.namespace
-            || access.identifier().name() != payload.table
+            || access.sql_name().namespace().to_string() != payload.namespace
+            || access.sql_name().name() != payload.table
         {
             return Err(invalid(
                 "source access frame differs from its original observation",

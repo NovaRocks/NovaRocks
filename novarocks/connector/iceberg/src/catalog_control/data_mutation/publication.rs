@@ -124,6 +124,7 @@ impl PublicationPreparer for MutationPublisher {
 }
 
 fn freeze_intent(
+    ident: TableIdent,
     planned: &PlannedIcebergMutation,
     operation: &IcebergCommitOperation,
     marker: &IcebergDataMutationMarkerV1,
@@ -131,10 +132,7 @@ fn freeze_intent(
     if let PlannedIcebergMutation::Delete { payload, .. } = planned {
         return OperationIntent::new(OperationIntentParts {
             target: TableTarget {
-                ident: TableIdent::new(
-                    NamespaceIdent::new(payload.namespace.clone()),
-                    payload.table.clone(),
-                ),
+                ident,
                 uuid: Some(uuid::Uuid::parse_str(&payload.table_uuid).map_err(|_| {
                     format_error(corrupt("Iceberg DELETE plan has an invalid target UUID"))
                 })?),
@@ -168,10 +166,7 @@ fn freeze_intent(
     let main_truncate = planned.is_main_truncate();
     OperationIntent::new(OperationIntentParts {
         target: TableTarget {
-            ident: TableIdent::new(
-                NamespaceIdent::new(payload.namespace.clone()),
-                payload.table.clone(),
-            ),
+            ident,
             uuid: Some(source.uuid()),
         },
         target_ref: payload.target_ref.clone(),
@@ -303,7 +298,33 @@ impl RegisteredIcebergDataMutationBackend {
                         validate_frozen_table(&table, payload)?;
                         anchor_committed_write(&self.runtime, &table)?;
                     }
-                    let intent = freeze_intent(planned, &operation, marker)
+                    let (namespace, name) = match planned {
+                        PlannedIcebergMutation::Delete { payload, .. } => {
+                            (&payload.namespace, &payload.table)
+                        }
+                        PlannedIcebergMutation::Truncate { payload, .. } => {
+                            (&payload.namespace, &payload.table)
+                        }
+                        PlannedIcebergMutation::RegisterExistingFiles { .. } => unreachable!(),
+                    };
+                    let target =
+                        crate::catalog::CatalogTableName::new(namespace.as_str(), name.as_str());
+                    let owner = self.runtime.novarocks_catalog();
+                    let ident = if let Some(rest) = owner.rest_view_endpoints()
+                        && rest.owner().client_settings().insensitive
+                    {
+                        let request =
+                            crate::rest_protocol::http::RequestContext::from_connector(context);
+                        let listing = owner.listing_admission();
+                        self.runtime
+                            .resources()
+                            .catalog_runtime()
+                            .block_on(listing.run(context, rest.resolve_table(&target, &request)))
+                            .map_err(invalid)??
+                    } else {
+                        crate::catalog::rest::names::table(&target)?
+                    };
+                    let intent = freeze_intent(ident, planned, &operation, marker)
                         .map_err(|error| corrupt(error.to_string()))?;
                     let policy = match planned {
                         PlannedIcebergMutation::Truncate {

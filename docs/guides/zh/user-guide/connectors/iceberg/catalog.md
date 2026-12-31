@@ -58,7 +58,7 @@ Glue 身份按以下次序选择。文件访问不会继承 Glue 的角色或静
 2. 否则，配置 `hive.metastore.glue.iam-role` 时，由初始身份向 STS 请求该角色。可同时指定 `hive.metastore.glue.external-id`。
 3. 初始身份或直接调用身份使用成对配置的 `hive.metastore.glue.aws-access-key` 和 `hive.metastore.glue.aws-secret-key`。未配齐时使用默认凭据链。请通过环境变量引用密钥。
 
-已有表可用 [register_table 和 unregister_table](procedures.md#登记与注销-glue-基表) 交接。选择接收方 Catalog 后，在它的角色目录定义中加入 `iceberg.register-table-procedure.enabled=true`。该开关默认关闭，没有会话覆盖。登记前须确认 FE 可直接读取元数据文件，未指定文件名时还须能列举目录。BE 需要自己的数据访问凭据。
+已有表可用 [register_table 和 unregister_table](procedures.md#登记与注销-iceberg-基表) 交接。选择接收方 Catalog 后，在它的角色目录定义中加入 `iceberg.register-table-procedure.enabled=true`。该开关默认关闭，没有会话覆盖。登记前须确认 FE 可直接读取元数据文件，未指定文件名时还须能列举目录。BE 需要自己的数据访问凭据。
 
 `hive.metastore.glue.skip-archive` 默认 true。设为 false 时，请求 Glue 在更新表时归档旧版本。它独立于 [Iceberg 元数据历史](table-properties.md#max_previous_versions)。
 
@@ -74,6 +74,22 @@ SELECT snapshot_id FROM orders_native.scratch."receipts$snapshots";
 新空表带有初始快照。表 `location` 优先，其次是库的 `location`，再其次是仓库下的 `<库名>.db`。`iceberg.unique-table-location` 默认 true，自动生成的位置带随机后缀，显式指定的位置保持原样。删除前先读[文件责任](lifecycle.md#删除-glue-基表)。
 
 混合目录可列出其他表和视图。直接读取要求 Iceberg 基表，不会跳转到其他 Connector。展示时被拒绝或已消失的库可能没有表名，不能据此认定库为空。基表还支持 [INSERT 与 CTAS](dml.md#native-glue-写入)、修改列和表属性。暂不支持 Native 视图管理或 Lake Formation 授权。真实 AWS 上的跨账号授权和清理效果需要另行验收。
+
+## REST 名称和建表位置
+
+以下设置放在相应的 Catalog properties 文件中，按[配置矩阵](../../configuration/config-support.md)所列角色部署。仅在需要交接的接收目录启用注册。
+
+```properties
+iceberg.rest-catalog.nested-namespace-enabled=true
+iceberg.rest-catalog.case-insensitive-name-matching=true
+iceberg.register-table-procedure.enabled=true
+```
+
+- 嵌套命名空间默认关闭。开启后 `lake."org.sales".events` 对应 `org` 下的 `sales`，过程参数写作 `'org.sales'`。
+- 忽略大小写默认关闭。开启时按当前身份可见的分页列表找唯一拼写，同名歧义报错。外部改名可能要等缓存过期。属性前缀为 `iceberg.rest-catalog.case-insensitive-name-matching.`。映射的 `cache-ttl` 默认 1 分钟，设为 0ms 可停用缓存，`cache-max-size` 默认 10000。列表的 `namespace-cache.enabled` 默认 true，`namespace-cache.max-size` 默认 10000。每份列表按条目数加一计权，超限只影响缓存。
+- `iceberg.register-table-procedure.enabled` 默认 false。注册需要 FE 直接访问已有文件，不能与 REST 下发存储凭据同时启用。接管前先读[交接步骤](lifecycle.md#交接-rest-基表)。
+- `iceberg.rest-catalog.server-assigned-table-location-enabled` 默认 false。显式位置优先。未指定位置时，默认从 Schema 位置派生，开启后交给服务。普通建表已知位置时走暂存，位置需由服务决定时先创建可见表再加载。缺表替换始终需要暂存支持，已有表替换保留原位置。
+- `iceberg.rest-catalog.connection-timeout` 控制建连，`iceberg.rest-catalog.socket-timeout` 控制相邻读取的等待时间。可用 `5s`、`30s` 等时长，显式 0ms 关闭对应计时器，语句期限仍然生效。`iceberg.rest-catalog.max-retries` 默认 5，最小为 1，计首次请求之后允许的重试。服务协商结果也会影响重试次数。写操作结果未知且服务没有有效的请求重放保障时，客户端停止重发。
 
 ## REST 本地测试
 

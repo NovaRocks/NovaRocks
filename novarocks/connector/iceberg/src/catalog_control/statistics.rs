@@ -421,7 +421,7 @@ pub(crate) fn original_statistics_pin<'a>(
     let original = source.value::<IcebergObservedSourceReadFacts>(owner.catalog_name.as_str())?;
     let info = base_table_info(table, "original statistics read")?;
     let access = &original.access;
-    let ident = access.identifier();
+    let ident = access.sql_name();
     let metadata = access.metadata();
     if ident.namespace().to_url_string() != table.namespace
         || ident.name() != table.table

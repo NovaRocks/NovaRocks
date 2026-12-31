@@ -46,6 +46,7 @@ mod definition;
 mod deployment_settings;
 mod oauth2;
 mod rest_deployment;
+pub(crate) use rest_deployment::RestClientSettings;
 mod signing;
 pub(crate) use signing::RestSigning;
 mod storage_deployment;

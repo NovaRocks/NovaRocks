@@ -21,7 +21,7 @@ under the License.
 
 [语句索引](README.md) · [语言规则](../sql-language/README.md) · [Iceberg 版本限制](../connectors/iceberg/README.md)
 
-可请求取消正在运行的查询，也可在原生 Glue 上[登记与注销已有 Iceberg 基表](../connectors/iceberg/procedures.md#登记与注销-glue-基表)。后者使用 `CALL catalog.system.register_table(...)` 或 `CALL catalog.system.unregister_table(...)`，先完成[停写和清理交接](../connectors/iceberg/lifecycle.md#交接-glue-基表)。
+可请求取消正在运行的查询，也可在 [REST](../connectors/iceberg/lifecycle.md#交接-rest-基表) 和原生 Glue 上[登记与注销已有 Iceberg 基表](../connectors/iceberg/procedures.md#登记与注销-iceberg-基表)。后者使用 `CALL catalog.system.register_table(...)` 或 `CALL catalog.system.unregister_table(...)`，先停写并暂停清理。Glue 的注意事项见[交接步骤](../connectors/iceberg/lifecycle.md#交接-glue-基表)。
 
 可写的 Iceberg REST 目录还提供 `CALL lake.system.rollback_to_snapshot('sales', 'orders', 302)`。替换示例编号前先核对[当前定义、历史行和权限](../connectors/iceberg/procedures.md#rollback_to_snapshot)。
 

@@ -70,9 +70,9 @@ SHOW STATS FOR lake.sales.orders;
 
 请与 ANALYZE 和写入错开。按快照号移除时，同一快照的新统计可能被一起移除。两个并发过程如果都列出同一份文件且均提交成功，可能各报 1，不能把计数相加当作已删除的物理文件数。
 
-## 登记与注销 Glue 基表
+## 登记与注销 Iceberg 基表
 
-这两个原生 Glue 过程接受 VARCHAR 参数，可全按位置或全按名称传递。先核对[停写与清理交接](lifecycle.md#交接-glue-基表)，再按实际名称、表根和最后确认的指针填写。以下两条命令分步执行。注销结果不明时暂停，不能继续登记。
+REST 和原生 Glue 接受 VARCHAR 参数，可全按位置或全按名称传递。先核对 [REST 交接](lifecycle.md#交接-rest-基表)或 [Glue 交接](lifecycle.md#交接-glue-基表)，再按实际名称、表根和最后确认的指针填写。以下两条命令分步执行。注销结果不明时暂停，不能继续登记。
 
 ```text
 CALL orders_native.system.unregister_table('sales', 'events')
@@ -87,6 +87,12 @@ CALL destination.system.register_table(
     table_location => 's3://warehouse/events',
     metadata_file_name => '00007-6db576dc-1111-4444-aaaa-1e04eb82c371.metadata.json',
     metadata_location => 's3://warehouse/events/metadata')
+```
+
+例如，源目录确认的完整路径为 `s3://warehouse/events/metadata/00007-6db576dc-1111-4444-aaaa-1e04eb82c371.metadata.json` 时，把最后一个斜杠前的目录和后面的文件名分开传入，如上例所示。两边都使用默认元数据目录，且确认没有未提交的高版本文件时，才考虑让接收方自动发现文件。
+
+```text
+CALL destination.system.register_table('sales', 'events', 's3://warehouse/events')
 ```
 
 - 注销要求执行过程和 DROP TABLE 权限，参数依次是 `schema_name`、`table_name`。只移除目录记录，保留元数据、快照和数据文件。关闭注册不影响注销。

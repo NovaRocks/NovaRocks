@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0475
+    scope: "Permit bounded retransmission within a single publication with renewed authority. Retain prior uncertainty and delegate ordinary purge to REST."
+    link: "ADR-0475-resolve-rest-names-and-publish-native-table-transfers.md"
   - id: ADR-0292
     scope: "Rulings 7 and 10 use role-local OAuth2 deployment; ruling 13 retains frozen routes while the deployment must authorize every credential origin. Mutation evidence remains active"
     link: "ADR-0292-install-catalogs-and-credentials-per-native-role.md"

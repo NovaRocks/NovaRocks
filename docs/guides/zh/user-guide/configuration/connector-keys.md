@@ -67,6 +67,54 @@ REST 初始路径前缀，核对服务端期望的表路由，避免将桶路径
 
 `catalog/*.properties` · FE · 文本 · 没有默认值。示例为 `iceberg.rest-catalog.prefix=tenant_a`。
 
+### `iceberg.rest-catalog.nested-namespace-enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 默认只接受单层命名空间。设置为 `true` 后，表名 `lake."org.sales".orders` 指向 `org` 下的 `sales`。传给目录过程的 Schema 名写作 `'org.sales'`。默认 `false`。
+
+### `iceberg.rest-catalog.case-insensitive-name-matching`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 按当前访问身份列举可见名称，忽略大小写查找唯一匹配项，再用目录中的拼写访问。若同时可见 `Orders` 和 `ORDERS`，查找会报歧义。默认 `false`。
+
+### `iceberg.rest-catalog.case-insensitive-name-matching.cache-ttl`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 从写入缓存时开始计算名称映射和可见列表的有效期，默认 `1m`。其他客户端改名后，旧拼写可能在这段时间内仍被使用。非负时长，设为 `0ms` 停用两种缓存。
+
+### `iceberg.rest-catalog.case-insensitive-name-matching.cache-max-size`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 最多缓存多少条已解析的名称映射。正整数，默认 `10000`。与可见列表的容量分开设置。
+
+### `iceberg.rest-catalog.case-insensitive-name-matching.namespace-cache.enabled`
+
+<!-- doc:config catalog/*.properties -->
+
+忽略大小写查找时，FE 可复用相同身份、相同父级下的命名空间或表列表。默认 `true`。设为 `false` 后仍可缓存单个名称的映射。
+
+### `iceberg.rest-catalog.case-insensitive-name-matching.namespace-cache.max-size`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 缓存的可见列表总权重上限，正整数，默认 `10000`。每份列表按条目数加一计权。超过容量的列表仍可用于本次解析。
+
+### `iceberg.rest-catalog.connection-timeout`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 和 BE 建立 REST 连接的等待时长。非负时长，默认未设置。示例为 `5s`。设为 `0ms` 关闭此计时器，语句期限仍生效。
+
+### `iceberg.rest-catalog.socket-timeout`
+
+<!-- doc:config catalog/*.properties -->
+
+FE 和 BE 等待 REST 响应相邻两次读取的最长间隔。非负时长，默认未设置。示例为 `30s`。设为 `0ms` 关闭此计时器，语句期限仍生效。
+
 ### `iceberg.rest-catalog.session`
 
 <!-- doc:config catalog/*.properties -->

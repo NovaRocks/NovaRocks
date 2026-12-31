@@ -471,6 +471,10 @@ impl RestAuthOwner {
         matches!(self.credential, Credential::Anonymous)
     }
 
+    pub(crate) fn client_settings(&self) -> crate::catalog_config::RestClientSettings {
+        self.access.as_ref().map(|a| a.client).unwrap_or_default()
+    }
+
     pub(crate) fn http(&self) -> &RestHttpClient {
         &self.http
     }
