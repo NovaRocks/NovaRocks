@@ -30,6 +30,16 @@ use super::{
     read_stack::ConnectorReadSchemaCreation,
 };
 
+/// What the caller needs from one authorized namespace listing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RelationListing {
+    Names,
+    Columns,
+    /// Distinguish native tables from foreign tables and views, without
+    /// fetching columns. An untyped listing is only valid for a native catalog.
+    NativeTables,
+}
+
 /// A name in a heterogeneous catalog. Only a readable table can carry an
 /// observation for subsequent column discovery. View visibility does not
 /// imply that the connector can read a view definition.

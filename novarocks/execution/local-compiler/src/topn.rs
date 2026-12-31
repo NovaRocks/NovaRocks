@@ -31,7 +31,9 @@
 //!   so that prefix keeps it or an equal-keyed row in its place. The union of
 //!   the instance prefixes therefore holds a complete window under the frozen
 //!   ordering, ties resolved per instance, and the Final over the gathered
-//!   union selects it.
+//!   union selects it. The same argument holds for each lane inside an
+//!   instance, so a partial keeps its rows on the lanes that supply them.
+//!   A plan that wants one lane says so with a local gather below it.
 //!
 //! `GroupedStates` merges partial states by the full group key (spec §5.8)
 //! uses its own local state-reduction node and exact prepared call sites.
@@ -112,6 +114,7 @@ fn lower_core(
                 limit,
                 offset,
                 with_ties: matches!(reduction, TopNReduction::RowsWithTies),
+                per_lane: matches!(phase, TopNPhase::Partial),
             },
         },
         layout.clone(),

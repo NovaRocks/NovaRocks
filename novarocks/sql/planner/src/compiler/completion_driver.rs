@@ -1362,6 +1362,28 @@ fn collect_connector_needs_with_next(
                 .with_dynamic_filters(settings.connector_pushdown_enabled())
                 .with_split_samples(source.system_samples());
                 let mut need = need;
+                if source.selected_relation.is_none() && !scan.predicates.is_empty() {
+                    use crate::analysis::{
+                        ExprKind,
+                        walk::{Visit, walk_expression},
+                    };
+                    let mut constrained = std::collections::BTreeSet::new();
+                    for predicate in &scan.predicates {
+                        work.step()?;
+                        walk_expression(predicate, &mut |expr| {
+                            if let ExprKind::ColumnRef { column_id, .. } = &expr.kind {
+                                constrained.insert(*column_id);
+                            }
+                            Visit::Continue
+                        });
+                    }
+                    need.constraint_columns = output_columns
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, column)| constrained.contains(&column.column_id))
+                        .map(|(index, _)| index as u32)
+                        .collect();
+                }
                 need.selected_relation = source.selected_relation;
                 need.remote_operations = source.remote_operations.clone();
                 need.estimate_origin = if let Some(derived) = &source.derived_estimate {

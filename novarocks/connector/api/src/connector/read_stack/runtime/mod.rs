@@ -784,6 +784,19 @@ pub trait ConnectorReadMetadata: Send + Sync {
         ))
     }
 
+    /// Validate one negotiated scan before its access is frozen. Columns come
+    /// from this occurrence's static predicates, including engine residuals.
+    fn validate_partition_filter(
+        &self,
+        _table: &ConnectorReadTableHandle,
+        _columns: &[&ConnectorReadColumnHandle],
+    ) -> Result<(), ConnectorError> {
+        Err(ConnectorError::new(
+            crate::connector::ConnectorErrorKind::Unsupported,
+            "Connector does not support required partition filters",
+        ))
+    }
+
     fn get_column_bindings(
         &self,
         session: &ConnectorSession,

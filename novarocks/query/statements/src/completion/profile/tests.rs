@@ -1032,6 +1032,10 @@ fn lane_inputs_merge_instances_across_distinct_tasks_and_ignore_final_rereads() 
         let mut one = ProfileTerminalBuilder::new();
         one.apply_task_operator_stats(&info, fragment).unwrap();
         let single = one.finish_analysis().1[&(fragment, 3)].lanes["sort"];
+        assert!(!super::operators_are_complete(
+            &Default::default(),
+            fragment
+        ));
         assert_eq!(single.mean(), Some(1.5));
         let percent = single.relative_stddev_percent().unwrap();
         assert_eq!(
@@ -1097,11 +1101,26 @@ fn absent_task_operator_or_summary_and_truncation_leave_lane_inputs_incomplete()
         } else {
             builder.apply_missing_task_information(other.key().identity(), fragment);
         }
-        let inputs = builder.finish_analysis().1[&(fragment, 3)].lanes["sort"];
+        let groups = builder.finish_analysis().1;
+        assert!(!super::operators_are_complete(&groups, fragment));
+        let inputs = groups[&(fragment, 3)].lanes["sort"];
         assert_eq!(inputs, SqlExplainLaneInput::Incomplete);
         assert!(inputs.mean().is_none());
         assert!(inputs.relative_stddev_percent().is_none());
     }
+}
+
+#[test]
+fn a_fragment_is_complete_once_every_task_reported_each_operator() {
+    let fragment = FragmentId::new(7);
+    let mut builder = ProfileTerminalBuilder::new();
+    for task in [4, 5] {
+        let info = finished_task_info(2, task, vec![lane_operator("sort", &[1, 0])]);
+        builder.apply_task_operator_stats(&info, fragment).unwrap();
+    }
+    let groups = builder.finish_analysis().1;
+    assert!(super::operators_are_complete(&groups, fragment));
+    assert!(!super::operators_are_complete(&groups, FragmentId::new(8)));
 }
 
 /// Exercise the coordinator's reader as missing telemetry would silently

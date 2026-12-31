@@ -646,6 +646,41 @@ impl Scenario for IcebergScanData {
                 })?;
             assert_connector_split_evidence(&logs)?;
 
+            context.action("compare file columns to the private warehouse");
+            let files = control.execute(format!(
+                r#"SELECT "$path", CAST(round(to_unixtime("$file_modified_time") * 1000) AS BIGINT), count(*)
+                   FROM {direct}.{DATABASE}.{TABLE} GROUP BY 1, 2"#,
+            ))?;
+            ensure!(files.rows.len() == 3, "expected one group per input file");
+            let mut observed = std::collections::BTreeSet::new();
+            for row in files.rows {
+                let [
+                    TrinoValue::Text(uri),
+                    TrinoValue::Integer(millis),
+                    TrinoValue::Integer(100_000),
+                ] = row.as_slice()
+                else {
+                    bail!("unexpected file group {row:?}");
+                };
+                let path = reqwest::Url::parse(uri)?
+                    .to_file_path()
+                    .map_err(|_| anyhow::anyhow!("expected private data file"))?
+                    .canonicalize()?;
+                ensure!(
+                    path.starts_with(warehouse.warehouse_path()),
+                    "data file outside private warehouse"
+                );
+                let modified = path
+                    .metadata()?
+                    .modified()?
+                    .duration_since(std::time::UNIX_EPOCH)?;
+                ensure!(
+                    i64::try_from(modified.as_millis())? == *millis,
+                    "modification time mismatch for {uri}"
+                );
+                ensure!(observed.insert(path), "duplicate file {uri}");
+            }
+
             await_resource_convergence(context, &baseline, "connector read")?;
             check_worker_pools(context, &logs)?;
             Ok(())

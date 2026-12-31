@@ -55,7 +55,10 @@ impl LogicalRewriteRule for JoinPredicateMoveAround {
 
     fn matches(&self, expr: &OptExpr, _ctx: &RewriteContext) -> bool {
         let join = join_payload_after_pattern_gate(expr);
-        matches!(join.join_type, JoinKind::Inner | JoinKind::Cross) && join.condition.is_some()
+        matches!(
+            join.join_type,
+            JoinKind::Inner | JoinKind::Cross | JoinKind::LeftOuter | JoinKind::RightOuter
+        ) && join.condition.is_some()
     }
 
     fn apply(
@@ -74,7 +77,10 @@ impl LogicalRewriteRule for JoinPredicateMoveAround {
         if children.len() != 2 {
             return Ok(RewriteResult::Unchanged);
         }
-        if !matches!(join.join_type, JoinKind::Inner | JoinKind::Cross) {
+        if !matches!(
+            join.join_type,
+            JoinKind::Inner | JoinKind::Cross | JoinKind::LeftOuter | JoinKind::RightOuter
+        ) {
             return Ok(RewriteResult::Unchanged);
         }
         let condition_id = match join.condition {
@@ -112,11 +118,18 @@ impl LogicalRewriteRule for JoinPredicateMoveAround {
         let mut left_fresh = Vec::new();
         let mut right_fresh = Vec::new();
 
+        // Equality constraints are necessary for matches. On an outer
+        // join only the non-preserved input may discard impossible matches.
+        // In particular, MERGE must still see unmatched source rows.
         for group in derived {
             match classify_group_side(&group, &left_ids, &right_ids) {
-                Some(ChildSide::Left) => left_fresh.push(group.expr),
-                Some(ChildSide::Right) => right_fresh.push(group.expr),
-                None => {}
+                Some(ChildSide::Left) if join.join_type != JoinKind::LeftOuter => {
+                    left_fresh.push(group.expr)
+                }
+                Some(ChildSide::Right) if join.join_type != JoinKind::RightOuter => {
+                    right_fresh.push(group.expr)
+                }
+                _ => {}
             }
         }
 

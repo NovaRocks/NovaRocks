@@ -550,6 +550,7 @@ fn resolve_core_with_creation<H>(
             NodeKind::Sort {
                 mode:
                     novarocks_physical_plan::SortMode::Global
+                    | novarocks_physical_plan::SortMode::Lanes
                     | novarocks_physical_plan::SortMode::Analytic { .. }
                     | novarocks_physical_plan::SortMode::PartitionTopN { .. },
                 ..

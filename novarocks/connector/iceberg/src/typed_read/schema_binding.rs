@@ -91,11 +91,8 @@ pub const ICEBERG_METADATA_FIELD_ID_IS_DELETED: i32 = i32::MAX - 3;
 
 /// A column that is not a field of the table schema.
 ///
-/// The names are the engine's own: `_file`, `_pos`, `_row_id` and
-/// `_last_updated_sequence_number` are what a query writes, what the coordinator
-/// asks a relation to bind, and therefore what the boundary must publish. This
-/// enum is the single place they are spelled, so the identity a scan is planned
-/// with and the identity a reader answers can never drift apart.
+/// Public SQL columns have their own identities. Write plans still consume
+/// the internal file, position and lineage columns without name translation.
 ///
 /// Every variant here is one this page source can actually produce. `_deleted`
 /// is the exception and is deliberately not externally visible: only a read
@@ -103,6 +100,11 @@ pub const ICEBERG_METADATA_FIELD_ID_IS_DELETED: i32 = i32::MAX - 3;
 /// filter to name what it needs.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum IcebergMetadataColumn {
+    FilePath,
+    PartitionPath,
+    FileModifiedTime,
+    PublicRowId,
+    PublicSequence,
     Path,
     RowPosition,
     RowId,
@@ -129,10 +131,38 @@ pub const ROW_LINEAGE_METADATA_COLUMNS: [IcebergMetadataColumn; 2] = [
     IcebergMetadataColumn::LastUpdatedSequenceNumber,
 ];
 
+/// SQL file and lineage columns in the read binding. Never form a write identity.
+pub(crate) const SQL_METADATA_COLUMNS: [IcebergMetadataColumn; 5] = [
+    IcebergMetadataColumn::FilePath,
+    IcebergMetadataColumn::PartitionPath,
+    IcebergMetadataColumn::FileModifiedTime,
+    IcebergMetadataColumn::PublicRowId,
+    IcebergMetadataColumn::PublicSequence,
+];
+
 impl IcebergMetadataColumn {
+    pub(crate) fn public_for_schema(
+        schema: &Schema,
+        lineage: bool,
+    ) -> impl Iterator<Item = Self> + '_ {
+        SQL_METADATA_COLUMNS.into_iter().filter(move |column| {
+            (lineage || column.row_lineage_column().is_none())
+                && !schema
+                    .as_struct()
+                    .fields()
+                    .iter()
+                    .any(|field| field.name.eq_ignore_ascii_case(column.column_name()))
+        })
+    }
+
     pub const fn field_id(self) -> i32 {
         match self {
             Self::Path => ICEBERG_METADATA_FIELD_ID_PATH,
+            Self::FilePath => i32::MAX - 6,
+            Self::PartitionPath => i32::MAX - 7,
+            Self::FileModifiedTime => i32::MAX - 8,
+            Self::PublicRowId => i32::MAX - 9,
+            Self::PublicSequence => i32::MAX - 10,
             Self::RowPosition => ICEBERG_METADATA_FIELD_ID_ROW_POSITION,
             Self::RowId => ICEBERG_RESERVED_FIELD_ID_ROW_ID,
             Self::LastUpdatedSequenceNumber => {
@@ -145,6 +175,11 @@ impl IcebergMetadataColumn {
     pub const fn column_name(self) -> &'static str {
         match self {
             Self::Path => ICEBERG_FILE_PATH_COL,
+            Self::FilePath => "$path",
+            Self::PartitionPath => "$partition",
+            Self::FileModifiedTime => "$file_modified_time",
+            Self::PublicRowId => "$row_id",
+            Self::PublicSequence => "$last_updated_sequence_number",
             Self::RowPosition => ICEBERG_ROW_POS_COL,
             Self::RowId => ICEBERG_ROW_ID_COL,
             Self::LastUpdatedSequenceNumber => ICEBERG_LAST_UPDATED_SEQ_COL,
@@ -160,6 +195,9 @@ impl IcebergMetadataColumn {
     pub const fn declared_type(self) -> PrimitiveType {
         match self {
             Self::Path => PrimitiveType::String,
+            Self::FilePath | Self::PartitionPath => PrimitiveType::String,
+            Self::FileModifiedTime => PrimitiveType::Timestamptz,
+            Self::PublicRowId | Self::PublicSequence => PrimitiveType::Long,
             Self::RowPosition | Self::RowId | Self::LastUpdatedSequenceNumber => {
                 PrimitiveType::Long
             }
@@ -178,15 +216,31 @@ impl IcebergMetadataColumn {
     /// files that predate the first v3 row-ID allocation.
     pub const fn nullable(self) -> bool {
         match self {
-            Self::Path | Self::RowPosition | Self::IsDeleted => false,
-            Self::RowId | Self::LastUpdatedSequenceNumber => true,
+            Self::Path
+            | Self::RowPosition
+            | Self::IsDeleted
+            | Self::FilePath
+            | Self::PartitionPath
+            | Self::FileModifiedTime => false,
+            Self::RowId
+            | Self::LastUpdatedSequenceNumber
+            | Self::PublicRowId
+            | Self::PublicSequence => true,
         }
     }
 
     /// Whether a scan may name this column in its declared output.
     pub const fn is_externally_visible(self) -> bool {
         match self {
-            Self::Path | Self::RowPosition | Self::RowId | Self::LastUpdatedSequenceNumber => true,
+            Self::Path
+            | Self::RowPosition
+            | Self::RowId
+            | Self::LastUpdatedSequenceNumber
+            | Self::FilePath
+            | Self::PartitionPath
+            | Self::FileModifiedTime
+            | Self::PublicRowId
+            | Self::PublicSequence => true,
             Self::IsDeleted => false,
         }
     }
@@ -198,11 +252,16 @@ impl IcebergMetadataColumn {
     /// can only ever be synthesized.
     pub const fn row_lineage_column(self) -> Option<IcebergRowLineageColumn> {
         match self {
-            Self::RowId => Some(IcebergRowLineageColumn::RowId),
-            Self::LastUpdatedSequenceNumber => {
+            Self::RowId | Self::PublicRowId => Some(IcebergRowLineageColumn::RowId),
+            Self::LastUpdatedSequenceNumber | Self::PublicSequence => {
                 Some(IcebergRowLineageColumn::LastUpdatedSequenceNumber)
             }
-            Self::Path | Self::RowPosition | Self::IsDeleted => None,
+            Self::Path
+            | Self::RowPosition
+            | Self::IsDeleted
+            | Self::FilePath
+            | Self::PartitionPath
+            | Self::FileModifiedTime => None,
         }
     }
 
@@ -219,6 +278,16 @@ impl IcebergMetadataColumn {
             Some(Self::LastUpdatedSequenceNumber)
         } else if field_id == ICEBERG_METADATA_FIELD_ID_IS_DELETED {
             Some(Self::IsDeleted)
+        } else if field_id == Self::FilePath.field_id() {
+            Some(Self::FilePath)
+        } else if field_id == Self::PartitionPath.field_id() {
+            Some(Self::PartitionPath)
+        } else if field_id == Self::FileModifiedTime.field_id() {
+            Some(Self::FileModifiedTime)
+        } else if field_id == Self::PublicRowId.field_id() {
+            Some(Self::PublicRowId)
+        } else if field_id == Self::PublicSequence.field_id() {
+            Some(Self::PublicSequence)
         } else {
             None
         }
@@ -317,6 +386,8 @@ impl IcebergBoundColumn {
 #[derive(Clone, Copy, Debug)]
 pub struct IcebergSplitFacts<'a> {
     pub path: &'a str,
+    pub partition_path: Option<&'a str>,
+    pub modified_micros: Option<i64>,
     pub file_first_row_id: Option<i64>,
     pub data_sequence_number: Option<i64>,
 }
@@ -503,7 +574,9 @@ impl IcebergSchemaBinding {
             matches!(
                 column.source,
                 IcebergColumnSource::Metadata(
-                    IcebergMetadataColumn::RowId | IcebergMetadataColumn::RowPosition
+                    IcebergMetadataColumn::RowId
+                        | IcebergMetadataColumn::PublicRowId
+                        | IcebergMetadataColumn::RowPosition
                 ) | IcebergColumnSource::StoredRowLineage(IcebergRowLineageColumn::RowId)
             )
         })
@@ -625,7 +698,12 @@ impl IcebergSchemaBinding {
                         | IcebergColumnSource::MutationPartition(_)
                         | IcebergColumnSource::InitialDefault(_)
                         | IcebergColumnSource::TypedNull
-                        | IcebergColumnSource::Metadata(IcebergMetadataColumn::Path)
+                        | IcebergColumnSource::Metadata(
+                            IcebergMetadataColumn::Path
+                                | IcebergMetadataColumn::FilePath
+                                | IcebergMetadataColumn::PartitionPath
+                                | IcebergMetadataColumn::FileModifiedTime
+                        )
                 );
             let row_count = if constant { 1 } else { source_rows };
             let array = match &bound.source {
@@ -684,11 +762,9 @@ impl IcebergSchemaBinding {
                 IcebergColumnSource::TypedNull => {
                     arrow::array::new_null_array(bound.target.data_type(), row_count)
                 }
-                IcebergColumnSource::Metadata(IcebergMetadataColumn::Path) if constant => {
-                    Arc::new(arrow::array::StringArray::from(vec![facts.path]))
-                }
                 IcebergColumnSource::Metadata(metadata) => metadata_column(
                     *metadata,
+                    row_count,
                     bound.target.as_ref(),
                     batch,
                     absolute_positions,
@@ -1250,7 +1326,15 @@ pub(crate) fn metadata_target_field(
     let declared = parse_type(handle.type_json(), "type_json")?;
     expect_primitive(&declared, metadata.declared_type(), metadata)?;
     let data_type = match metadata {
-        IcebergMetadataColumn::Path => DataType::Utf8,
+        IcebergMetadataColumn::Path
+        | IcebergMetadataColumn::FilePath
+        | IcebergMetadataColumn::PartitionPath => DataType::Utf8,
+        IcebergMetadataColumn::FileModifiedTime => {
+            DataType::Timestamp(arrow::datatypes::TimeUnit::Microsecond, Some("UTC".into()))
+        }
+        IcebergMetadataColumn::PublicRowId | IcebergMetadataColumn::PublicSequence => {
+            DataType::Int64
+        }
         IcebergMetadataColumn::RowPosition
         | IcebergMetadataColumn::RowId
         | IcebergMetadataColumn::LastUpdatedSequenceNumber => DataType::Int64,
@@ -1758,14 +1842,31 @@ fn require_absolute_positions<'a>(
 
 fn metadata_column(
     metadata: IcebergMetadataColumn,
+    row_count: usize,
     target: &Field,
     batch: &RecordBatch,
     absolute_positions: Option<&UInt64Array>,
     facts: &IcebergSplitFacts<'_>,
 ) -> Result<ArrayRef, ConnectorError> {
-    let row_count = batch.num_rows();
     let array: ArrayRef = match metadata {
-        IcebergMetadataColumn::Path => {
+        IcebergMetadataColumn::PartitionPath => Arc::new(arrow::array::StringArray::from(vec![
+                facts
+                    .partition_path
+                    .ok_or_else(
+                        || corrupt("Missing Iceberg file partition path")
+                    )?;
+                row_count
+            ])),
+        IcebergMetadataColumn::FileModifiedTime => Arc::new(
+            arrow::array::TimestampMicrosecondArray::from(vec![
+                facts.modified_micros.ok_or_else(
+                    || corrupt("Missing Iceberg file modification time")
+                )?;
+                row_count
+            ])
+            .with_timezone("UTC"),
+        ),
+        IcebergMetadataColumn::Path | IcebergMetadataColumn::FilePath => {
             Arc::new(arrow::array::StringArray::from(vec![facts.path; row_count]))
         }
         IcebergMetadataColumn::RowPosition => {
@@ -1777,7 +1878,7 @@ fn metadata_column(
         // A row-lineage column goes through the same rule whether or not the
         // file stores it: the rule finds nothing stored here and every row
         // inherits, which is exactly what an unmaterialized column means.
-        IcebergMetadataColumn::RowId => {
+        IcebergMetadataColumn::RowId | IcebergMetadataColumn::PublicRowId => {
             return row_lineage_column(
                 IcebergRowLineageColumn::RowId,
                 target,
@@ -1786,7 +1887,8 @@ fn metadata_column(
                 facts,
             );
         }
-        IcebergMetadataColumn::LastUpdatedSequenceNumber => {
+        IcebergMetadataColumn::LastUpdatedSequenceNumber
+        | IcebergMetadataColumn::PublicSequence => {
             return row_lineage_column(
                 IcebergRowLineageColumn::LastUpdatedSequenceNumber,
                 target,

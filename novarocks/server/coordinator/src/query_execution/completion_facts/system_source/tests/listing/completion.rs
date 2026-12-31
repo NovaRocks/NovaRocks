@@ -32,7 +32,7 @@ impl ConnectorReadFactPort for NoExternalScans {
         &self,
         _: &[ConnectorReadNeed],
         _: &ReadAccessSink<()>,
-    ) -> Result<Vec<ConnectorReadFact>, String> {
+    ) -> Result<Vec<ConnectorReadFact>, SqlCompileError> {
         panic!("a system relation cannot ask for an external scan")
     }
 }

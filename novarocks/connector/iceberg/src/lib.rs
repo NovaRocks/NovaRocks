@@ -48,6 +48,8 @@ pub const CONNECTOR_NAME: &str = "iceberg";
 pub mod access_binding;
 mod activity;
 mod authority_source;
+mod bucket;
+pub use bucket::IcebergBucketFunctions;
 pub(crate) mod catalog;
 pub mod catalog_cache;
 pub mod catalog_config;

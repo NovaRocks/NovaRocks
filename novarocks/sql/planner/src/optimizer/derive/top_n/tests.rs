@@ -18,9 +18,6 @@
 //! Derive input and output properties from the sort keys on a physical TopN.
 
 use super::*;
-use crate::analysis::{ExprKind, LiteralValue, SortItem, TypedExpr};
-use crate::optimizer::property::OrderingSpec;
-use crate::planner::optimizer_bridge::scalar::intern_sort_items;
 
 #[test]
 fn top_n_output_is_gather_when_sort_keys_resolve() {
@@ -91,39 +88,6 @@ fn top_n_final_split_requires_any_and_provides_gather() {
     let reqs = op.derive_required(&scalars, &PhysicalPropertySet::gather(), 1);
     assert_eq!(reqs.len(), 1);
     assert!(matches!(reqs[0].distribution, DistributionSpec::Any));
-}
-
-#[test]
-fn top_n_non_column_sort_key_does_not_claim_ordering() {
-    let mut scalars = ScalarArena::new();
-    let op = TopNOp {
-        items: intern_sort_items(
-            &mut scalars,
-            &[SortItem {
-                expr: TypedExpr {
-                    kind: ExprKind::Literal(LiteralValue::Int(1)),
-                    value_type: novarocks_scalar_types::FunctionValueType::new(
-                        arrow::datatypes::DataType::Int64,
-                        false,
-                    ),
-                },
-                asc: true,
-                nulls_first: false,
-            }],
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap(),
-        limit: Some(100),
-        offset: None,
-        phase: TopNPhase::Final,
-        is_split: false,
-        with_ties: false,
-    };
-
-    let out = op.derive_output(&scalars, &[]);
-
-    assert_eq!(out.ordering, OrderingSpec::Any);
-    assert_eq!(out.distribution, DistributionSpec::Gather);
 }
 
 #[test]

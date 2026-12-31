@@ -236,14 +236,14 @@ fn decode_set_kind(
 
 fn physical_partitions(mode: &p::SortMode) -> &[p::SortExpr] {
     match mode {
-        p::SortMode::Global => &[],
+        p::SortMode::Global | p::SortMode::Lanes => &[],
         p::SortMode::Analytic { partition_by, .. }
         | p::SortMode::PartitionTopN { partition_by, .. } => partition_by,
     }
 }
 fn wire_partitions(mode: &wire::SortMode) -> Result<&[wire::SortExpression], Error> {
     match mode.kind.as_ref() {
-        Some(wire::sort_mode::Kind::Global(_)) => Ok(&[]),
+        Some(wire::sort_mode::Kind::Global(_) | wire::sort_mode::Kind::Lanes(_)) => Ok(&[]),
         Some(wire::sort_mode::Kind::Analytic(v)) => {
             v.known_prefix
                 .ok_or_else(|| invalid("analytic prefix is absent"))?;
@@ -255,7 +255,7 @@ fn wire_partitions(mode: &wire::SortMode) -> Result<&[wire::SortExpression], Err
 }
 fn wire_partition_capacity(mode: &wire::SortMode) -> Result<usize, Error> {
     match mode.kind.as_ref() {
-        Some(wire::sort_mode::Kind::Global(_)) => Ok(0),
+        Some(wire::sort_mode::Kind::Global(_) | wire::sort_mode::Kind::Lanes(_)) => Ok(0),
         Some(wire::sort_mode::Kind::Analytic(v)) => Ok(v.partition_by.capacity()),
         Some(wire::sort_mode::Kind::PartitionTopN(v)) => Ok(v.partition_by.capacity()),
         None => Err(invalid("relational sort mode kind is absent")),
@@ -398,17 +398,25 @@ fn decode_join_keys(
     boxed(output, w)
 }
 
-fn wire_hash_keys(v: &wire::LocalExchangeNode) -> Result<Option<&Vec<u32>>, Error> {
-    match v
+fn wire_exchange_action(
+    v: &wire::LocalExchangeNode,
+) -> Result<&wire::local_exchange_node::Action, Error> {
+    use wire::local_exchange_node::Action;
+    let action = v
         .action
         .as_ref()
-        .ok_or_else(|| invalid("missing local exchange action"))?
-    {
-        wire::local_exchange_node::Action::Gather(_) => Ok(None),
-        wire::local_exchange_node::Action::HashToLanes(ids) if !ids.value_ids.is_empty() => {
-            Ok(Some(&ids.value_ids))
+        .ok_or_else(|| invalid("missing local exchange action"))?;
+    match action {
+        Action::HashToLanes(ids) if ids.value_ids.is_empty() => {
+            Err(invalid("empty local exchange hash keys"))
         }
-        _ => Err(invalid("empty local exchange hash keys")),
+        Action::MergeLanes(merge) if merge.keys.is_empty() => {
+            Err(invalid("empty local merge keys"))
+        }
+        Action::MergeLanes(merge) if merge.limit == Some(0) => {
+            Err(invalid("empty local merge bound"))
+        }
+        _ => Ok(action),
     }
 }
 
@@ -478,8 +486,11 @@ fn physical_outer(input: &p::PhysicalNode) -> Result<(usize, usize), Error> {
             bytes::<Box<[p::ValueId]>>(input_mappings.len())?,
         )),
         p::NodeKind::LocalExchange(action) => Ok((
-            action.keys().len(),
-            bytes::<p::ValueId>(action.keys().len())?,
+            add(action.keys().len(), action.merge_keys().len())?,
+            add(
+                bytes::<p::ValueId>(action.keys().len())?,
+                bytes::<p::OrderingKey>(action.merge_keys().len())?,
+            )?,
         )),
         p::NodeKind::ExchangeSource { imports, .. } => Ok((
             imports.len(),
@@ -536,11 +547,17 @@ fn wire_outer(input: &wire::PhysicalNode) -> Result<(usize, usize), Error> {
             bytes::<wire::ValueIds>(v.input_mappings.capacity())?,
         )),
         Some(wire::physical_node::Kind::LocalExchange(v)) => {
-            let keys = wire_hash_keys(v)?;
-            Ok((
-                keys.map_or(0, Vec::len),
-                bytes::<u32>(keys.map_or(0, Vec::capacity))?,
-            ))
+            use wire::local_exchange_node::Action;
+            Ok(match wire_exchange_action(v)? {
+                Action::Gather(_) | Action::BatchesToLanes(_) => (0, 0),
+                Action::HashToLanes(ids) => {
+                    (ids.value_ids.len(), bytes::<u32>(ids.value_ids.capacity())?)
+                }
+                Action::MergeLanes(merge) => (
+                    merge.keys.len(),
+                    bytes::<wire::OrderingKey>(merge.keys.capacity())?,
+                ),
+            })
         }
         Some(wire::physical_node::Kind::ExchangeSource(v)) => Ok((
             v.imports.len(),
@@ -696,8 +713,15 @@ fn prepare_encode(
             if matches!(action, p::LocalExchange::HashToLanes(keys) if keys.is_empty()) {
                 return Err(invalid("empty local exchange hash keys"));
             }
+            if matches!(action, p::LocalExchange::MergeLanes { keys, .. } if keys.is_empty()) {
+                return Err(invalid("empty local merge keys"));
+            }
             model.request::<u32>(action.keys().len(), 1)?;
-            model.refs = add(model.refs, action.keys().len())?;
+            model.request::<wire::OrderingKey>(action.merge_keys().len(), 1)?;
+            model.refs = add(
+                model.refs,
+                add(action.keys().len(), action.merge_keys().len())?,
+            )?;
             0
         }
         p::NodeKind::ExchangeSource { imports, .. } => {
@@ -827,6 +851,9 @@ fn prepare_encode(
         p::NodeKind::LocalExchange(action) => {
             for id in action.keys() {
                 reference(id.get(), values, w)?;
+            }
+            for key in action.merge_keys() {
+                reference(key.value.get(), values, w)?;
             }
         }
         p::NodeKind::ExchangeSource { imports, .. } => {
@@ -1007,9 +1034,17 @@ fn prepare_decode(
             0
         }
         Some(wire::physical_node::Kind::LocalExchange(v)) => {
-            if let Some(keys) = wire_hash_keys(v)? {
-                model.request::<p::ValueId>(keys.len(), 2)?;
-                model.refs = add(model.refs, keys.len())?;
+            use wire::local_exchange_node::Action;
+            match wire_exchange_action(v)? {
+                Action::Gather(_) | Action::BatchesToLanes(_) => {}
+                Action::HashToLanes(ids) => {
+                    model.request::<p::ValueId>(ids.value_ids.len(), 2)?;
+                    model.refs = add(model.refs, ids.value_ids.len())?;
+                }
+                Action::MergeLanes(merge) => {
+                    model.request::<p::OrderingKey>(merge.keys.len(), 2)?;
+                    model.refs = add(model.refs, merge.keys.len())?;
+                }
             }
             0
         }
@@ -1134,9 +1169,19 @@ fn prepare_decode(
             }
         }
         Some(wire::physical_node::Kind::LocalExchange(v)) => {
-            if let Some(keys) = wire_hash_keys(v)? {
-                for id in keys {
-                    reference(*id, values, w)?;
+            use wire::local_exchange_node::Action;
+            match wire_exchange_action(v)? {
+                Action::Gather(_) | Action::BatchesToLanes(_) => {}
+                Action::HashToLanes(ids) => {
+                    for id in &ids.value_ids {
+                        reference(*id, values, w)?;
+                    }
+                }
+                Action::MergeLanes(merge) => {
+                    for key in &merge.keys {
+                        let key = crate::physical_properties_v2::decode_ordering_key(key)?;
+                        reference(key.value.get(), values, w)?;
+                    }
                 }
             }
         }
@@ -1340,6 +1385,7 @@ fn encode_sort_mode(
 ) -> Result<wire::SortMode, Error> {
     let kind = match mode {
         p::SortMode::Global => wire::sort_mode::Kind::Global(Empty {}),
+        p::SortMode::Lanes => wire::sort_mode::Kind::Lanes(Empty {}),
         p::SortMode::Analytic {
             partition_by,
             known_prefix,
@@ -1366,6 +1412,7 @@ fn decode_sort_mode(
 ) -> Result<p::SortMode, Error> {
     let output = match mode.kind.as_ref() {
         Some(wire::sort_mode::Kind::Global(_)) => p::SortMode::Global,
+        Some(wire::sort_mode::Kind::Lanes(_)) => p::SortMode::Lanes,
         Some(wire::sort_mode::Kind::Analytic(v)) => p::SortMode::Analytic {
             known_prefix: v
                 .known_prefix
@@ -1511,6 +1558,18 @@ fn emit_encode(
                     p::LocalExchange::HashToLanes(keys) => Action::HashToLanes(wire::ValueIds {
                         value_ids: encode_ids(keys, w)?,
                     }),
+                    p::LocalExchange::BatchesToLanes => Action::BatchesToLanes(Empty {}),
+                    p::LocalExchange::MergeLanes { keys, limit } => {
+                        let mut output = reserve(keys.len(), w)?;
+                        for key in keys {
+                            output.push(crate::physical_properties_v2::encode_ordering_key(key));
+                            w.step()?;
+                        }
+                        Action::MergeLanes(wire::MergeLanes {
+                            keys: output,
+                            limit: limit.map(std::num::NonZeroU64::get),
+                        })
+                    }
                 }),
             })
         }
@@ -1679,9 +1738,24 @@ fn emit_decode(
             }
         }
         Some(wire::physical_node::Kind::LocalExchange(v)) => {
-            p::NodeKind::LocalExchange(match wire_hash_keys(v)? {
-                Some(keys) => p::LocalExchange::HashToLanes(decode_ids(keys, w)?),
-                None => p::LocalExchange::Gather,
+            use wire::local_exchange_node::Action;
+            p::NodeKind::LocalExchange(match wire_exchange_action(v)? {
+                Action::Gather(_) => p::LocalExchange::Gather,
+                Action::HashToLanes(ids) => {
+                    p::LocalExchange::HashToLanes(decode_ids(&ids.value_ids, w)?)
+                }
+                Action::BatchesToLanes(_) => p::LocalExchange::BatchesToLanes,
+                Action::MergeLanes(merge) => {
+                    let mut keys = reserve(merge.keys.len(), w)?;
+                    for key in &merge.keys {
+                        keys.push(crate::physical_properties_v2::decode_ordering_key(key)?);
+                        w.step()?;
+                    }
+                    p::LocalExchange::MergeLanes {
+                        keys: boxed(keys, w)?,
+                        limit: merge.limit.and_then(std::num::NonZeroU64::new),
+                    }
+                }
             })
         }
         Some(wire::physical_node::Kind::ExchangeSource(v)) => {

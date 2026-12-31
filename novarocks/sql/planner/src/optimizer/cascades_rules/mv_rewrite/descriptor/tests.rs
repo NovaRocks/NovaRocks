@@ -542,6 +542,7 @@ fn rejects_sort_and_window() {
             offset: None,
             partition_limit: None,
             topn_type: None,
+            distributed: false,
         }),
         vec![scan_plan(std::slice::from_ref(&a))],
         None,

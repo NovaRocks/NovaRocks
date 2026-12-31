@@ -1681,7 +1681,12 @@ pub(crate) fn validate_create_column_names(
     columns: &[ConnectorColumnDefinition],
 ) -> Result<(), ConnectorError> {
     for column in columns {
-        normalize_identifier(&column.name).map_err(invalid)?;
+        if !crate::typed_read::schema_binding::SQL_METADATA_COLUMNS
+            .iter()
+            .any(|hidden| hidden.column_name().eq_ignore_ascii_case(&column.name))
+        {
+            normalize_identifier(&column.name).map_err(invalid)?;
+        }
     }
     Ok(())
 }

@@ -223,6 +223,7 @@ pub async fn prepare_statistics_computation_in(
             services.blocking.clone(),
             scope.capacity().clone(),
         )
+        .for_analyze()
         .with_creator_mode(scope.creator_mode()),
     );
     custody.sink = Some(ReadAccessSink::new());
@@ -233,7 +234,7 @@ pub async fn prepare_statistics_computation_in(
             custody.sink.as_ref().expect("stable original Stats sink"),
         )
         .await
-        .map_err(contract_violation)?;
+        .map_err(DistributedQueryError::from_compile)?;
     if facts.len() != 1 {
         return Err(contract_violation(
             "statistics preparation requires its one exact scan fact",

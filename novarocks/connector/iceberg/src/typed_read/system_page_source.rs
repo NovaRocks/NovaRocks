@@ -106,9 +106,12 @@ fn timestamp_tz_type() -> DataType {
 /// Physical declarations for the accepted public metadata columns.
 pub(crate) fn system_column_domain(kind: IcebergSystemTableType, name: &str) -> ValueLogicalType {
     match (kind, name) {
-        (IcebergSystemTableType::Files | IcebergSystemTableType::Entries, "readable_metrics") => {
-            ValueLogicalType::Json
-        }
+        (
+            IcebergSystemTableType::Files
+            | IcebergSystemTableType::Entries
+            | IcebergSystemTableType::AllEntries,
+            "readable_metrics",
+        ) => ValueLogicalType::Json,
         _ => ValueLogicalType::Physical,
     }
 }
@@ -431,7 +434,10 @@ pub(crate) fn system_column_field_for_compile(
             (
                 IcebergSystemTableType::Files,
                 "partition" | "lower_bounds" | "upper_bounds"
-            ) | (IcebergSystemTableType::Entries, "data_file")
+            ) | (
+                IcebergSystemTableType::Entries | IcebergSystemTableType::AllEntries,
+                "data_file"
+            )
         );
         work.step()?;
         work.flush()?;
@@ -709,13 +715,15 @@ fn partition_summary_type() -> DataType {
         .clone()
 }
 
+mod audit;
 mod bounds;
 mod entry_columns;
 mod entry_pages;
 mod entry_view;
 mod schema_author;
 pub(crate) use schema_author::{
-    output_columns, publish_read_schema_from_facts, row as metadata_row_value, value_for_primitive,
+    metadata_instant_binding, output_columns, publish_read_schema_from_facts,
+    row as metadata_row_value, value_for_primitive,
 };
 #[cfg(test)]
 pub(crate) use schema_author::{publish_read_schema, publish_read_schema_with_metadata};
@@ -1413,6 +1421,7 @@ fn spec_partition_types(
 
 fn manifests_columns(
     schema: &SchemaRef,
+    references: Option<&[i64]>,
     metadata: &TableMetadata,
     manifests: &[TrinoManifestFile],
     summaries: &[Option<Vec<FieldSummary>>],
@@ -1450,6 +1459,36 @@ fn manifests_columns(
                     .map(TrinoManifestFile::added_snapshot_id)
                     .collect::<Vec<_>>(),
             )),
+            "reference_snapshot_id" => Arc::new(Int64Array::from_iter_values(
+                references
+                    .ok_or_else(|| internal("Missing manifest reference snapshot"))?
+                    .iter()
+                    .copied(),
+            )),
+            name if references.is_some() && name.ends_with("_files_count") => {
+                let count = match name {
+                    "added_data_files_count" | "added_delete_files_count" => {
+                        TrinoManifestFile::added_files_count
+                    }
+                    "existing_data_files_count" | "existing_delete_files_count" => {
+                        TrinoManifestFile::existing_files_count
+                    }
+                    "deleted_data_files_count" | "deleted_delete_files_count" => {
+                        TrinoManifestFile::deleted_files_count
+                    }
+                    _ => return Err(internal(format!("Unknown manifest statistic {name}"))),
+                };
+                let deletes = name.contains("_delete_");
+                Arc::new(Int32Array::from_iter(manifests.iter().map(|manifest| {
+                    if (manifest.content() == super::system_table::TrinoManifestContent::Deletes)
+                        == deletes
+                    {
+                        count(manifest)
+                    } else {
+                        Some(0)
+                    }
+                })))
+            }
             // Iceberg makes the v1 counts optional. An absent count is unknown,
             // and reporting it as zero would claim a manifest added nothing.
             "added_data_files_count" => Arc::new(Int32Array::from(
@@ -1743,7 +1782,12 @@ impl IcebergSystemPageSource {
             .map(|index| {
                 let field = &schema.fields()[*index];
                 match field.data_type() {
-                    DataType::Date32 | DataType::Time64(_) | DataType::Timestamp(..) => {
+                    DataType::Date32
+                    | DataType::Time64(_)
+                    | DataType::Timestamp(..)
+                    | DataType::Struct(_)
+                    | DataType::List(_)
+                    | DataType::Map(_, _) => {
                         let declaration =
                             metadata_relation_field(field, &mut MetadataRelationFieldIds::new())?;
                         Ok(super::output::TemporalOutputColumn::from_declaration(
@@ -1878,8 +1922,10 @@ impl IcebergSystemTableProvider {
                 if split.reference() == scan.reference() =>
             {
                 let selected = scan.project_columns(columns)?;
-                if scan.system_table_type() == IcebergSystemTableType::Manifests
-                    && scan.format_version() == crate::iceberg::spec::FormatVersion::V1
+                if matches!(
+                    scan.system_table_type(),
+                    IcebergSystemTableType::Manifests | IcebergSystemTableType::AllManifests
+                ) && scan.format_version() == crate::iceberg::spec::FormatVersion::V1
                 {
                     return Err(invalid(
                         "iceberg manifests scan requires format version 2 or 3",
@@ -2064,6 +2110,8 @@ struct SingletonPages {
 }
 
 enum SingletonRows {
+    Properties(Vec<(String, String)>),
+    MetadataLogEntries(Vec<audit::LogEntry>),
     Snapshots(Vec<i64>),
     History(std::collections::HashSet<i64>),
     Refs(Vec<String>),
@@ -2074,6 +2122,8 @@ impl SingletonPages {
     fn len(&self) -> usize {
         match &self.rows {
             SingletonRows::Snapshots(ids) => ids.len(),
+            SingletonRows::Properties(rows) => rows.len(),
+            SingletonRows::MetadataLogEntries(rows) => rows.len(),
             SingletonRows::History(_) => self.metadata.history().len(),
             SingletonRows::Refs(names) => names.len(),
             SingletonRows::Manifests(manifests) => manifests.files.len(),
@@ -2102,8 +2152,11 @@ impl SingletonPages {
                 history_columns(schema, &self.metadata, range, ancestors)
             }
             SingletonRows::Refs(names) => refs_columns(schema, &self.metadata, &names[range]),
+            SingletonRows::Properties(rows) => audit::properties_columns(schema, &rows[range]),
+            SingletonRows::MetadataLogEntries(rows) => audit::log_columns(schema, &rows[range]),
             SingletonRows::Manifests(manifests) => manifests_columns(
                 schema,
+                manifests.references.as_ref().map(|ids| &ids[range.clone()]),
                 &self.metadata,
                 &manifests.files[range.clone()],
                 &manifests.summaries[range],
@@ -2137,6 +2190,11 @@ impl SingletonPages {
                     snapshot.manifest_list().len() as u128 + 16
                 }
                 (SingletonRows::Refs(names), "name") => names[row].len() as u128 + 16,
+                (SingletonRows::Properties(rows), "key") => rows[row].0.len() as u128 + 16,
+                (SingletonRows::Properties(rows), "value") => rows[row].1.len() as u128 + 16,
+                (SingletonRows::MetadataLogEntries(rows), "file") => {
+                    rows[row].file.len() as u128 + 16
+                }
                 (SingletonRows::Manifests(manifests), "path") => {
                     manifests.files[row].path().len() as u128 + 16
                 }
@@ -2304,7 +2362,13 @@ async fn read_single_backend(
             names.sort_unstable();
             SingletonRows::Refs(names)
         }
-        IcebergSystemTableType::Manifests => {
+        IcebergSystemTableType::Properties => {
+            SingletonRows::Properties(audit::properties(&metadata)?)
+        }
+        IcebergSystemTableType::MetadataLogEntries => SingletonRows::MetadataLogEntries(
+            audit::log_entries(&metadata, reference.metadata_file_location())?,
+        ),
+        IcebergSystemTableType::Manifests | IcebergSystemTableType::AllManifests => {
             if metadata.format_version() == crate::iceberg::spec::FormatVersion::V1 {
                 return Err(invalid(
                     "frozen Iceberg $manifests scan must use table format version 2 or 3",
@@ -2312,7 +2376,9 @@ async fn read_single_backend(
             }
             SingletonRows::Manifests(read_snapshot_manifests(reader, reference, &metadata).await?)
         }
-        IcebergSystemTableType::Files | IcebergSystemTableType::Entries => {
+        IcebergSystemTableType::Files
+        | IcebergSystemTableType::Entries
+        | IcebergSystemTableType::AllEntries => {
             return Err(invalid(
                 "Iceberg manifest relation requires a manifest work unit",
             ));
@@ -2336,6 +2402,7 @@ async fn read_single_backend(
 
 #[derive(Debug, Default)]
 struct SnapshotManifests {
+    references: Option<Vec<i64>>,
     files: Vec<TrinoManifestFile>,
     summaries: Vec<Option<Vec<FieldSummary>>>,
 }
@@ -2344,6 +2411,7 @@ impl SnapshotManifests {
     fn of(entries: Vec<ManifestFile>) -> Result<Self, ConnectorError> {
         let mut manifests = Self {
             files: Vec::with_capacity(entries.len()),
+            references: None,
             summaries: Vec::with_capacity(entries.len()),
         };
         for entry in entries {
@@ -2369,6 +2437,22 @@ async fn read_snapshot_manifests(
     reference: &IcebergSystemTableReference,
     metadata: &TableMetadata,
 ) -> Result<SnapshotManifests, ConnectorError> {
+    if reference.system_table_type() == IcebergSystemTableType::AllManifests {
+        let mut result = SnapshotManifests::default();
+        let mut references = Vec::new();
+        for snapshot in metadata.snapshots() {
+            if crate::commit::write_fence::is_fence_marker_snapshot(snapshot.summary()) {
+                continue;
+            }
+            let id = snapshot.snapshot_id();
+            let batch = SnapshotManifests::of(reader.load_manifest_list(metadata, id).await?)?;
+            references.extend(std::iter::repeat_n(id, batch.files.len()));
+            result.files.extend(batch.files);
+            result.summaries.extend(batch.summaries);
+        }
+        result.references = Some(references);
+        return Ok(result);
+    }
     let Some(snapshot_id) = reference.snapshot_id() else {
         return Ok(SnapshotManifests::default());
     };
@@ -2388,6 +2472,17 @@ pub(crate) fn validate_system_column_value(
 ) -> Result<(), PureConnectorCompileError<ConnectorError>> {
     if field.is_nullable() != binding.nullable() {
         return Err(invalid("system root NULL declaration differs").into());
+    }
+    if declaration.field_type.as_ref() == &Type::Primitive(PrimitiveType::Timestamptz) {
+        if !crate::temporal::matches_metadata_instant(source.data_type(), binding)
+            || field.data_type() != binding.data_type()
+        {
+            return Err(invalid(
+                "Iceberg system timestamp differs from its millisecond declaration",
+            )
+            .into());
+        }
+        return Ok(());
     }
     if crate::temporal::contains_temporal(&declaration.field_type) {
         let matches = crate::temporal::matches_projection(

@@ -306,6 +306,23 @@ pub(crate) fn decode_nulls(value: i32) -> Result<physical::NullOrdering, Error> 
         )),
     }
 }
+pub(crate) fn encode_ordering_key(key: &physical::OrderingKey) -> wire::OrderingKey {
+    wire::OrderingKey {
+        value_id: Some(key.value.get()),
+        direction: encode_direction(key.direction),
+        null_ordering: encode_nulls(key.null_ordering),
+    }
+}
+pub(crate) fn decode_ordering_key(key: &wire::OrderingKey) -> Result<physical::OrderingKey, Error> {
+    Ok(physical::OrderingKey {
+        value: physical::ValueId::new(
+            key.value_id
+                .ok_or_else(|| invalid("physical property ordering value is absent"))?,
+        ),
+        direction: decode_direction(key.direction)?,
+        null_ordering: decode_nulls(key.null_ordering)?,
+    })
+}
 pub(crate) fn encode_multiplicity(value: physical::RowMultiplicity) -> i32 {
     match value {
         physical::RowMultiplicity::SingleCopy => wire::RowMultiplicity::SingleCopy as i32,
@@ -518,11 +535,7 @@ pub(crate) fn encode_observed(
     });
     let mut ordering = reserve(input.ordering.len(), work)?;
     for key in &input.ordering {
-        ordering.push(wire::OrderingKey {
-            value_id: Some(key.value.get()),
-            direction: encode_direction(key.direction),
-            null_ordering: encode_nulls(key.null_ordering),
-        });
+        ordering.push(encode_ordering_key(key));
         work.step()?;
     }
     Ok((
@@ -897,10 +910,7 @@ fn decode_property_header_observed<'a>(
     // Validate the complete ordering grammar before the first reserve; the
     // later conversion only consumes this immutable borrowed snapshot.
     for key in &input.ordering {
-        key.value_id
-            .ok_or_else(|| invalid("physical property ordering value is absent"))?;
-        decode_direction(key.direction)?;
-        decode_nulls(key.null_ordering)?;
+        decode_ordering_key(key)?;
         work.step()?;
     }
     Ok((keys, header, row_multiplicity))
@@ -949,14 +959,7 @@ pub(crate) fn decode_observed(
     };
     let mut ordering = reserve(input.ordering.len(), work)?;
     for key in &input.ordering {
-        ordering.push(physical::OrderingKey {
-            value: physical::ValueId::new(
-                key.value_id
-                    .ok_or_else(|| invalid("prepared property ordering value is absent"))?,
-            ),
-            direction: decode_direction(key.direction)?,
-            null_ordering: decode_nulls(key.null_ordering)?,
-        });
+        ordering.push(decode_ordering_key(key)?);
         work.step()?;
     }
     let ordering = boxed(ordering, work)?;

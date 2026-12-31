@@ -97,7 +97,7 @@ impl PinnedCatalogListing {
     pub async fn list_relations(
         &self,
         schemas: Vec<String>,
-        columns: bool,
+        listing: novarocks_connector_api::connector::RelationListing,
         cpu: Arc<dyn ConnectorMetadataCpuPort>,
     ) -> Result<Option<Vec<novarocks_connector_api::connector::ListedRelation>>, ConnectorError>
     {
@@ -107,7 +107,7 @@ impl PinnedCatalogListing {
             .pin
             .binding()
             .metadata()
-            .list_relations_async(namespaces, cpu, columns, self.context.clone())
+            .list_relations_async(namespaces, cpu, listing, self.context.clone())
             .await?;
         self.context.check_active()?;
         if let Some(entries) = &listed {

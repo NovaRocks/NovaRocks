@@ -67,6 +67,7 @@ fn single_topn_public_compile_preserves_ordered_keys_root_occurrences_and_exact_
                 limit,
                 offset,
                 with_ties: false,
+                per_lane: false,
             },
     } = program.graph().nodes()[1].kind()
     else {
@@ -143,6 +144,7 @@ fn single_topn_zero_and_host_representable_max_rows_preserve_values_without_buff
                     limit: actual,
                     offset: actual_offset,
                     with_ties: false,
+                    per_lane: false,
                 },
             ..
         } = program.graph().nodes()[1].kind()
@@ -324,7 +326,6 @@ fn actual_closed_partial_final_topn_package_lowers_both_phases_and_keeps_origina
             ..
         } = &mut node.kind
         {
-            node.output_properties.local = novarocks_physical_plan::LocalLayout::Unknown;
             *phase = TopNPhase::Partial;
             *limit = 3;
             *offset = 0;
@@ -375,6 +376,7 @@ fn actual_closed_partial_final_topn_package_lowers_both_phases_and_keeps_origina
                         limit,
                         offset,
                         with_ties: false,
+                        ..
                     },
             } => Some((
                 input.index(),
@@ -482,6 +484,7 @@ fn lowered_window(
                 limit,
                 offset,
                 with_ties: false,
+                ..
             },
     } = program.graph().nodes()[1].kind()
     else {
@@ -960,6 +963,7 @@ mod scan_split {
                             limit,
                             offset,
                             with_ties: false,
+                            ..
                         },
                 } if order_by.len() == 1 => Some((
                     input.index(),

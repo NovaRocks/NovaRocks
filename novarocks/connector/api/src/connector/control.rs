@@ -38,8 +38,9 @@ use super::{
 type CatalogHandleInstaller = dyn Fn(&CatalogHandle) -> Result<(), ConnectorError> + Send + Sync;
 
 /// Values already parsed by the Connector that owns this catalog generation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConnectorSessionDefaultValue {
+    SchemaNames(Vec<String>),
     Enum(&'static str),
     Boolean(bool),
     Integer(i32),
@@ -48,7 +49,7 @@ pub enum ConnectorSessionDefaultValue {
     Duration(super::ConnectorMaintenanceDuration),
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub enum ConnectorSessionDefault {
     Public(ConnectorSessionDefaultValue),
     Private(ConnectorSessionDefaultValue),

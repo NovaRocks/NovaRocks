@@ -55,6 +55,9 @@ use crate::exec::operators::compiled_repeat::RepeatOperatorFactory;
 use crate::exec::operators::compiled_sort::SortOperatorFactory;
 use crate::exec::operators::compiled_table_function::TableFunctionOperatorFactory;
 use crate::exec::operators::compiled_window::WindowOperatorFactory;
+use crate::exec::operators::local_ordered_merge::{
+    LocalOrderedMerge, LocalOrderedMergeSinkFactory, LocalOrderedMergeSourceFactory,
+};
 use crate::exec::operators::runtime_filter::{
     CompiledOrderedScanFactory, CompiledRuntimeFilterConsumers,
 };
@@ -534,6 +537,60 @@ fn publish_stream(
         ordering: port.ordering.clone(),
     };
     Ok(())
+}
+
+/// Join the ordered lanes of `build` into one ordered stream.
+fn merge_lanes(
+    program: &Arc<LocalProgram>,
+    node: ProgramNodeId,
+    mut build: PipelineBuildResult,
+    ctx: &mut PipelineBuildContext,
+    owner: FactoryOwner<'_>,
+    keys: &[novarocks_local_program::StreamOrderingKey],
+    limit: Option<std::num::NonZeroUsize>,
+    prompt: bool,
+    error: &Arc<RuntimeErrorState>,
+) -> ExecutionResult<PipelineBuildResult> {
+    if build.stream.ordering != keys {
+        return Err(program_failure(
+            FragmentBindingErrorKind::InvalidAssignment,
+            "local ordered merge input lacks its bound order",
+        ));
+    }
+    let lanes = positive_dop(build.pipeline.dop)?;
+    if lanes == 1 {
+        // The only lane is already the merged stream.
+        if let Some(limit) = limit {
+            owner.push(
+                &mut build.pipeline,
+                Box::new(LimitOperatorFactory::new(owner.id, Some(limit.get()), 0)),
+            );
+        }
+        return Ok(build);
+    }
+    let merge = LocalOrderedMerge::new(lanes, ctx.local_exchange_buffer_bytes);
+    let source = LocalOrderedMergeSourceFactory::try_new(
+        owner.id,
+        Arc::clone(&merge),
+        Arc::clone(program),
+        node,
+        keys,
+        limit,
+        prompt,
+        Arc::clone(error),
+    )?;
+    owner.push(
+        &mut build.pipeline,
+        Box::new(LocalOrderedMergeSinkFactory::new(owner.id, merge)),
+    );
+    build.pipeline.needs_sink = false;
+    let downstream = owner.source(ctx, Box::new(source), 1)?;
+    ctx.push(&mut build.extra_pipelines, build.pipeline);
+    Ok(PipelineBuildResult {
+        pipeline: downstream,
+        extra_pipelines: build.extra_pipelines,
+        stream: StreamDesc::single(),
+    })
 }
 
 fn check_window_stream(
@@ -1042,6 +1099,17 @@ fn build_recursive_node(
                     let partitions = positive_dop(ctx.pipeline_dop)?;
                     shuffle_compiled_typed_keys(build, ctx, owner, keys, None, partitions)
                 }
+                // Several producers already keep the Task's lanes busy.
+                LocalExchangeAction::BatchesToLanes
+                    if build.pipeline.dop == 1 && ctx.pipeline_dop > 1 =>
+                {
+                    let lanes = ctx.pipeline_dop;
+                    hand_off_to_dop(build, ctx, owner, lanes)
+                }
+                LocalExchangeAction::BatchesToLanes => Ok(build),
+                LocalExchangeAction::MergeLanes { keys, limit } => {
+                    merge_lanes(program, id, build, ctx, owner, keys, *limit, prompt, error)
+                }
             }
         }
         ProgramNodeKind::RowNumber { input, spec } => {
@@ -1065,9 +1133,11 @@ fn build_recursive_node(
             let mut build =
                 build_node(program, *input, ctx, error, ordered, prompt && incremental)?;
             match mode {
-                LocalSortMode::Full | LocalSortMode::RowsTopN { .. } => {
-                    build = gather_to_one(build, ctx, owner)?
-                }
+                LocalSortMode::Full
+                | LocalSortMode::RowsTopN {
+                    per_lane: false, ..
+                } => build = gather_to_one(build, ctx, owner)?,
+                LocalSortMode::Lanes | LocalSortMode::RowsTopN { per_lane: true, .. } => {}
                 LocalSortMode::Partitioned { known_prefix, .. } => check_window_stream(
                     &build,
                     &program.graph().nodes()[input.index()],

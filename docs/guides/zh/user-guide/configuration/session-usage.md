@@ -116,6 +116,16 @@ RESET SESSION hide_inaccessible_columns;
 
 `SET SESSION skip_redundant_sort = false` · `RESET SESSION skip_redundant_sort`
 
+### `distributed_sort`
+
+<!-- doc:session 系统 -->
+
+`boolean`，true 或 false。公开基准为 `true`，来源为部署 `distributed-sort`。它管理 `ORDER BY` 和没有 `PARTITION BY` 的窗口、行模式所需的全局排序。带 `LIMIT` 的 `ORDER BY` 只保留前几行，不受它影响。
+
+排序键相同的行没有固定次序，开启或关闭都可能改变它们的先后。需要稳定结果时，在 `ORDER BY` 末尾加上能区分各行的列。用 `EXPLAIN` 查看计划，开启时排序带有 `scope=Lane`，上面还有一步 `MergeLanes`。
+
+`SET SESSION distributed_sort = false` · `RESET SESSION distributed_sort`
+
 ### `query_max_planning_time`
 
 <!-- doc:session 系统 -->
@@ -510,17 +520,17 @@ RESET SESSION hide_inaccessible_columns;
 
 <!-- doc:session Iceberg -->
 
-`boolean`，只允许 false。公开基准为 `false`，来源为内置。true 返回 NOT_SUPPORTED。需在查询中显式给出分区谓词，不能靠此项强制所有查询过滤。
+`boolean`，公开基准为 `false`，来源为部署 `iceberg.query-partition-filter-required`。启用后逐次检查[分区表扫描](../connectors/iceberg/partitioning.md#要求分区过滤)。
 
-`SET SESSION lake.query_partition_filter_required = false` · `RESET SESSION lake.query_partition_filter_required`
+`SET SESSION lake.query_partition_filter_required = true` · `RESET SESSION lake.query_partition_filter_required`
 
 ### `query_partition_filter_required_schemas`
 
 <!-- doc:session Iceberg -->
 
-`array(varchar)`，只允许空数组。公开基准为 `[]`，来源为内置。非空范围返回 NOT_SUPPORTED。设置为空不会对任何 Schema 强制分区条件。
+`array(varchar)`，公开基准为 `[]`，来源为部署 `iceberg.query-partition-filter-required-schemas`。开启过滤要求时，空数组覆盖所有 Schema。非空数组只约束列出的 Schema。名称转为小写，不能含空字符串或 NULL。
 
-`SET SESSION lake.query_partition_filter_required_schemas = ARRAY[]` · `RESET SESSION lake.query_partition_filter_required_schemas`
+`SET SESSION lake.query_partition_filter_required_schemas = ARRAY['sales']` · `RESET SESSION lake.query_partition_filter_required_schemas`
 
 ## 同一个用户的不同连接
 

@@ -142,24 +142,13 @@ pub(crate) fn definition(
         build::ident(format!("{table}$files"), true),
     ])
     .map_err(|error| invalid(error.to_string()))?;
-    let mut select = build::select(
+    let select = build::select(
         projection,
         Some(build::table(files, None, None)),
-        Some(build::comparison(
-            column("content"),
-            ast::ComparisonOperator::Equal,
-            build::integer(0),
-        )),
+        None,
         partition.and_then(|_| build::group_by(vec![column("partition")])),
     )
     .map_err(|error| invalid(error.to_string()))?;
-    if partition.is_none() {
-        select.having = Some(build::comparison(
-            build::count_star(),
-            ast::ComparisonOperator::GreaterThan,
-            build::integer(0),
-        ));
-    }
     creation.work(1)?;
     let raw_sql = printer::print_query(&build::query(ast::SetExpr::Select(ast::AstBox::new(
         select,
@@ -335,155 +324,4 @@ fn primitive_syntax(primitive: &PrimitiveType) -> ast::TypeName {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::iceberg::spec::{
-        FormatVersion, NestedField, PartitionSpec, Schema, SortOrder, TableMetadataBuilder,
-    };
-    use crate::metadata_batch_reader::{
-        MetadataTableType, metadata_output_execution_schema, metadata_table_output_columns,
-    };
-    use novarocks_scalar_types::{ValueKind, ValueLogicalType, ValueTypeStorageLifetime};
-    use std::collections::HashMap;
-
-    #[test]
-    fn generated_partitions_round_trips_quoted_source_and_metric_types() {
-        let extra = [
-            ("select", PrimitiveType::Uuid),
-            ("mixed\"name", PrimitiveType::Fixed(6)),
-            ("utc_ns", PrimitiveType::TimestamptzNs),
-        ];
-        for (partitioned, report_metrics) in [(true, true), (true, false), (false, true)] {
-            let mut columns = vec![
-                NestedField::required(1, "identity_id", Type::Primitive(PrimitiveType::Int)).into(),
-            ];
-            if report_metrics {
-                columns.extend(extra.iter().enumerate().map(|(index, (name, ty))| {
-                    Arc::new(NestedField::optional(
-                        index as i32 + 2,
-                        *name,
-                        Type::Primitive(ty.clone()),
-                    ))
-                }));
-            }
-            let schema = Schema::builder().with_fields(columns).build().unwrap();
-            let spec = if partitioned {
-                PartitionSpec::builder(Arc::new(schema.clone()))
-                    .add_partition_field("identity_id", "identity_id", Transform::Identity)
-                    .unwrap()
-                    .build()
-                    .unwrap()
-            } else {
-                PartitionSpec::unpartition_spec()
-            };
-            let metadata = TableMetadataBuilder::new(
-                schema,
-                spec.into_unbound(),
-                SortOrder::unsorted_order(),
-                "file:///partitions-view-test".into(),
-                FormatVersion::V3,
-                HashMap::new(),
-            )
-            .unwrap()
-            .build()
-            .unwrap()
-            .metadata;
-            let mut request = |_| Ok(());
-            let mut work = |_| Ok(());
-            let mut creation = ConnectorReadSchemaCreation::new(
-                ValueTypeStorageLifetime::pure(),
-                &mut request,
-                &mut work,
-            );
-            let columns =
-                metadata_table_output_columns(MetadataTableType::Files, &metadata, &mut creation)
-                    .unwrap();
-            let files = metadata_output_execution_schema(&columns, &mut creation).unwrap();
-            let derived = definition(
-                "ice",
-                "warehouse",
-                "a\"table",
-                &metadata,
-                &files,
-                &mut creation,
-            )
-            .unwrap();
-            assert_eq!(derived.name.as_ref(), "a\"table$partitions");
-            let body =
-                novarocks_sql_parser::parser::parse_query(&derived.definition.raw_sql).unwrap();
-            let ast::SetExpr::Select(select) = body.body.as_ref() else {
-                panic!("partitions SELECT");
-            };
-            let Some(ast::Relation::Table(files)) = &select.from else {
-                panic!("source Files relation");
-            };
-            assert!(files.name.parts.iter().all(|part| part.quoted));
-            assert_eq!(
-                files
-                    .name
-                    .parts
-                    .iter()
-                    .map(|part| part.value.as_str())
-                    .collect::<Vec<_>>(),
-                ["ice", "warehouse", "a\"table$files"]
-            );
-            assert!(files.query_period.is_none());
-            assert!(select.selection.is_some());
-            assert_eq!(select.group_by.is_some(), partitioned);
-            assert_eq!(select.having.is_some(), !partitioned);
-            let names = derived
-                .definition
-                .columns
-                .iter()
-                .map(|column| column.name.as_ref())
-                .collect::<Vec<_>>();
-            let mut expected = vec!["record_count", "file_count", "total_size"];
-            if partitioned {
-                expected.insert(0, "partition");
-            }
-            if report_metrics {
-                expected.push("data");
-            }
-            assert_eq!(names, expected);
-            if report_metrics {
-                let data = derived
-                    .definition
-                    .columns
-                    .last()
-                    .unwrap()
-                    .value_type
-                    .value_type();
-                assert!(!data.nullable());
-                let ValueKind::Struct(fields) = data.kind() else {
-                    panic!("named data row");
-                };
-                let expected_names = extra.iter().map(|(name, _)| *name).collect::<Vec<_>>();
-                let names = fields.iter().map(|field| field.name()).collect::<Vec<_>>();
-                if partitioned {
-                    assert_eq!(names, expected_names);
-                } else {
-                    assert_eq!(&names[1..], expected_names);
-                }
-                let at = usize::from(!partitioned);
-                let min_type = |index: usize| {
-                    let stats = fields[at + index].value_type();
-                    assert!(stats.nullable());
-                    let ValueKind::Struct(metrics) = stats.kind() else {
-                        panic!("one field's statistic row");
-                    };
-                    assert_eq!(
-                        metrics.iter().map(|field| field.name()).collect::<Vec<_>>(),
-                        ["min", "max", "null_count", "nan_count"]
-                    );
-                    metrics[0].value_type()
-                };
-                assert_eq!(min_type(0).domain(), Some(ValueLogicalType::Uuid));
-                assert!(matches!(min_type(1).kind(), ValueKind::Binary));
-                assert_eq!(
-                    min_type(2).temporal(),
-                    crate::temporal::declaration(&PrimitiveType::TimestamptzNs)
-                );
-            }
-        }
-    }
-}
+mod tests;

@@ -1053,6 +1053,24 @@ impl RealRestListing {
                 Ok(json!({"sql":{"catalog":"cl_normal"},"connector":audit}))
             },
         )?);
+        phases.push(record_listing_phase(context, "real-rest-iceberg-tables", || {
+            let result = fixture.phase("iceberg_tables", timeout, Some(0), || {
+                let rows = listing_sql(
+                    &mut control,
+                    "SELECT count(*) FROM cl_normal.system.iceberg_tables WHERE table_schema='cl_ns_0000'",
+                    deadline,
+                )?;
+                let count = listing_count(&rows)?;
+                ensure!(count == 512, "native listing included views or lost tables");
+                Ok(json!({"tables":count}))
+            })?;
+            let audit = &result["connector"];
+            ensure!(route_attempts(audit, "list_tables")? == 2
+                && route_attempts(audit, "list_views")? == 0
+                && actual_count(audit, "mutations")? == 0,
+                "native listing did not stay within the requested namespace");
+            Ok(result)
+        })?);
         // The frozen fixture gives tables and views disjoint name prefixes.
         // Requesting TABLE_TYPE would also load the view metadata for classification.
         for clients in [1usize, 8, 16] {

@@ -309,6 +309,11 @@ SQL client
   只有 `novarocks/query/statements/src/system_tables/metadata_provider.rs::emit_observed`
   在两份列清单中按单表加载或列解释失败省略整表。直接查看定义保留原诊断，见 [ADR-0351](docs/adr/ADR-0351-isolate-iceberg-base-table-failures-in-column-listings.md)。
 
+- Iceberg 元数据表的列和分区统计由 `novarocks/connector/iceberg/src/{typed_read/system_page_source,metadata_partitions_view}.rs` 提供。
+  查询的分区过滤要求见 `novarocks/query/statements/src/connector_read_facts/negotiation.rs` 和
+  `novarocks/connector/iceberg/src/typed_read/table_handle.rs`。每次扫描单独检查静态条件，
+  元数据 DELETE 仍按存活清单判断，见 [ADR-0472](docs/adr/ADR-0472-bind-iceberg-audit-reads-and-validate-each-scan.md)。
+
 - `novarocks/sql/parser/src/**`
   拥有 NovaRocks 唯一的 Trino SQL 词法、文法、带位置 AST 和 printer。
   生产语法采用 Trino 文法。AST、printer 与能力准入的分工见
@@ -631,6 +636,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   SQL 省略 NULL 位置时取 LAST。分区前缀可以继承已有排列和方向，组内顺序仍按原调用。
   `novarocks/sql/planner/src/planner/logical/build/window.rs` 按来源归组，优化器负责远端共置。
   `planner/physical/local_window.rs` 在 FE 按 Task 宽度选择本地交换、补排或独立编号。
+  `novarocks/sql/planner/src/optimizer/window_order.rs` 让同层窗口共用最长的兼容次序，无有效分区键的窗口向输入要求全局流。
   `exec/operators/row_number.rs` 按完整分区键计数。见 [ADR-0431](docs/adr/ADR-0431-plan-window-partitions-and-local-order-before-binding.md)。
   `novarocks/sql/planner/src/optimizer/window_inputs.rs` 为存活组投影实参和帧端点。
   `novarocks/execution/kernel/src/exec/operators/compiled_window/lane.rs` 按行和物理调用推进，
@@ -744,6 +750,9 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   `compiled_sort.rs` 接收输入，`sort/segment.rs` 分段稳定排序，`sort/candidates.rs` 增量保留 TopN 和排名同伴。
   `sort/cursor.rs` 接手存储，`exec/ordered_merge.rs` 按接收前缀推进，
   `operators/row_gather.rs` 按物理列组页，与 Join 共用取列。见 [ADR-0420](docs/adr/ADR-0420-merge-stable-segments-and-gather-ordered-pages.md)。
+  全局有序由各路先排，`operators/local_ordered_merge.rs` 在 Task 内按键合成一条流，再由有序 Exchange 跨 Task 归并。
+  分发与归并由 SQL 的 `contract_lowering.rs::lower_global_sort` 写进计划，会话属性 `distributed_sort` 和 `use_partial_topn`
+  分别控制全排和取前若干行，见 [ADR-0475](docs/adr/ADR-0475-merge-ordered-lanes-inside-each-task.md)。
 
 - `novarocks/execution/kernel/src/exec/chunk/{mod.rs,chunk_impl.rs}`
   `Chunk`（Arrow `RecordBatch` 包装）及 slot metadata mapping。

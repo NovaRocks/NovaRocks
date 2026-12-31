@@ -1903,6 +1903,16 @@ pub(super) fn observe_statement(
     selected: &SelectedStatement,
     query: &str,
 ) -> Result<Vec<RawResponse>> {
+    Ok(observe_bound_statement(context, client, selected, query)?.0)
+}
+
+/// Also return the FE observation, for callers that drain it afterwards.
+pub(super) fn observe_bound_statement(
+    context: &mut ScenarioContext,
+    client: &TrinoClient,
+    selected: &SelectedStatement,
+    query: &str,
+) -> Result<(Vec<RawResponse>, QueryLifecycleStatementObservation)> {
     let initial = client.submit(query)?;
     let next = initial
         .next_uri()?
@@ -1911,14 +1921,15 @@ pub(super) fn observe_statement(
     let query_id = first["id"]
         .as_str()
         .context("missing original statement ID")?;
-    if let Err(error) = selected.arm_client_query(context, query_id, query) {
-        return with_cleanup(Err(error), client.delete(&next).map(|_| ()));
-    }
+    let observation = match selected.arm_client_query(context, query_id, query) {
+        Ok(observation) => observation,
+        Err(error) => return with_cleanup(Err(error), client.delete(&next).map(|_| ())),
+    };
     let mut pages = vec![initial, client.get(&next)?];
     while let Some(uri) = pages.last().unwrap().next_uri()? {
         pages.push(client.get(&uri)?);
     }
-    Ok(pages)
+    Ok((pages, observation))
 }
 
 fn marker_field<'a>(line: &'a str, key: &str) -> Option<&'a str> {

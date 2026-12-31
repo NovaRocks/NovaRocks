@@ -468,7 +468,8 @@ pub(crate) async fn prepare_original_cohort_in(
             std::slice::from_ref(&recipe.need),
             custody.sink.as_ref().unwrap(),
         )
-        .await?;
+        .await
+        .map_err(|error| error.to_string())?;
     if facts.len() != 1 {
         return Err("Rewrite preparation requires its exact single read fact".into());
     }

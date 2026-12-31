@@ -2367,6 +2367,10 @@ Ordering and ordered Top-N selection, including tie and null behavior
 - `sql-case:sort/topn_order_limit`
 - `sql-case:sort/topn_order_limit_offset`
 
+**System primary**
+
+- `system-scenario:sort/global-order` · [definition](../system-test-runner/src/scenarios/global_order.rs)
+
 ### `sql.cast`
 
 SQL cast admission, value conversion, and row-level conversion errors
@@ -2415,6 +2419,7 @@ SQL session configuration and property semantics
 
 **SQL primary**
 
+- `sql-case:iceberg/partition_filter_required`
 - `sql-case:session/iceberg_read_block_session_properties`
 - `sql-case:session/join_distribution_session_properties`
 - `sql-case:session/join_reordering_session_properties`

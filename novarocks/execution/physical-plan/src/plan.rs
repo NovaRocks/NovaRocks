@@ -337,7 +337,10 @@ impl LocalLayout {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OrderScope {
     InstanceStream,
+    /// Every lane is ordered and owns whole hash partitions.
     PartitionLanes,
+    /// Every lane is ordered on its own. Equal keys can sit on several lanes.
+    Lanes,
 }
 
 impl PhysicalProperties {
@@ -345,10 +348,12 @@ impl PhysicalProperties {
     pub fn order_scope(&self) -> Option<OrderScope> {
         if self.ordering.is_empty() {
             None
-        } else if self.local == LocalLayout::Single {
-            Some(OrderScope::InstanceStream)
         } else {
-            Some(OrderScope::PartitionLanes)
+            Some(match self.local {
+                LocalLayout::Single => OrderScope::InstanceStream,
+                LocalLayout::Hash(_) => OrderScope::PartitionLanes,
+                LocalLayout::Unknown => OrderScope::Lanes,
+            })
         }
     }
 }
@@ -359,6 +364,15 @@ pub struct PhysicalProperties {
     pub distribution: Distribution,
     pub row_multiplicity: RowMultiplicity,
     pub ordering: Box<[OrderingKey]>,
+}
+
+/// A partial reduction keeps candidates on the lanes that supplied them. It
+/// does not advertise their hash layout.
+pub(crate) fn partial_top_n_layout(input: &LocalLayout) -> LocalLayout {
+    match input {
+        LocalLayout::Single => LocalLayout::Single,
+        LocalLayout::Unknown | LocalLayout::Hash(_) => LocalLayout::Unknown,
+    }
 }
 
 /// What an operator requires of an input whose rows it passes through.
@@ -793,30 +807,51 @@ pub enum PartitionTopNType {
 pub enum LocalExchange {
     Gather,
     HashToLanes(Box<[ValueId]>),
+    /// Widen one stream to the Task width by handing whole batches to idle
+    /// lanes. An input that already has several lanes passes through, as does
+    /// every input of a Task of width one.
+    BatchesToLanes,
+    /// Merge individually ordered lanes into one ordered stream. A single lane
+    /// passes through. The bound counts rows of the merged stream.
+    MergeLanes {
+        keys: Box<[OrderingKey]>,
+        limit: Option<std::num::NonZeroU64>,
+    },
 }
 
 impl LocalExchange {
     pub fn keys(&self) -> &[ValueId] {
         match self {
-            Self::Gather => &[],
+            Self::Gather | Self::BatchesToLanes | Self::MergeLanes { .. } => &[],
             Self::HashToLanes(keys) => keys,
+        }
+    }
+
+    pub fn merge_keys(&self) -> &[OrderingKey] {
+        match self {
+            Self::MergeLanes { keys, .. } => keys,
+            Self::Gather | Self::HashToLanes(_) | Self::BatchesToLanes => &[],
         }
     }
 
     /// A single producer appends to each destination in input order. With
     /// competing producers neither a gather nor hashing preserves order.
+    /// Idle lanes take batches in no fixed order.
     pub fn output_properties(&self, input: &PhysicalProperties) -> PhysicalProperties {
         PhysicalProperties {
             local: match self {
-                Self::Gather => LocalLayout::Single,
+                Self::Gather | Self::MergeLanes { .. } => LocalLayout::Single,
                 Self::HashToLanes(keys) => LocalLayout::Hash(keys.clone()),
+                Self::BatchesToLanes => LocalLayout::Unknown,
             },
             distribution: input.distribution.clone(),
             row_multiplicity: input.row_multiplicity,
-            ordering: if input.local == LocalLayout::Single {
-                input.ordering.clone()
-            } else {
-                Box::default()
+            ordering: match self {
+                Self::MergeLanes { keys, .. } => keys.clone(),
+                Self::Gather | Self::HashToLanes(_) if input.local == LocalLayout::Single => {
+                    input.ordering.clone()
+                }
+                Self::Gather | Self::HashToLanes(_) | Self::BatchesToLanes => Box::default(),
             },
         }
     }
@@ -832,6 +867,9 @@ pub struct RowNumberSpec {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SortMode {
     Global,
+    /// Each lane drains and orders its own rows. Where the rows are and which
+    /// lane holds them stay as the input delivered them.
+    Lanes,
     Analytic {
         known_prefix: u32,
         partition_by: Box<[SortExpr]>,
@@ -1303,7 +1341,7 @@ impl NodeKind {
             Self::Sort { order_by, mode } => {
                 output.extend(order_by.iter().map(|item| item.expr));
                 match mode {
-                    SortMode::Global => {}
+                    SortMode::Global | SortMode::Lanes => {}
                     SortMode::Analytic { partition_by, .. }
                     | SortMode::PartitionTopN { partition_by, .. } => {
                         output.extend(partition_by.iter().map(|item| item.expr));

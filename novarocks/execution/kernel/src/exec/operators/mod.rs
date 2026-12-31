@@ -72,6 +72,7 @@ mod limit_operator;
 pub(crate) mod local_exchange;
 mod local_exchange_sink;
 mod local_exchange_source;
+pub(crate) mod local_ordered_merge;
 pub(crate) mod logical_change_summary;
 mod noop_sink;
 #[cfg(test)]

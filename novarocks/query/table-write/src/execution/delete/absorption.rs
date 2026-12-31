@@ -87,6 +87,24 @@ pub async fn select_delete_path(
         state, target, &original, statement, context, connector, facts,
     )
     .await?;
+    if matches!(
+        decision.path,
+        DeletePath::Metadata {
+            condition: ConnectorDeleteCondition::AllRows,
+            ..
+        }
+    ) && connector_read_facts::partition_filter_required(
+        context.execution().session_property_inputs(),
+        original.planning_pin(),
+        &target.namespace,
+    )
+    .map_err(|error| project_connector_error(error.into()))?
+    {
+        original
+            .metadata()
+            .validate_unfiltered_scan()
+            .map_err(|error| project_connector_error(error.into()))?;
+    }
     Ok((original, decision))
 }
 

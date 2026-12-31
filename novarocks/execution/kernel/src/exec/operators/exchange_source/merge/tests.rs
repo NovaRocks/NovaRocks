@@ -677,6 +677,7 @@ fn a_large_prefix_retires_only_its_own_backlog_and_keeps_the_accepted_page_live(
             .unit
             .as_ref()
             .unwrap()
+            .batch
             .chunk,
     );
     assert_eq!(endpoint.snapshot().queued_units, 4);

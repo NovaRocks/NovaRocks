@@ -102,7 +102,7 @@ pub trait ConnectorReadFactPort: Send + Sync {
         &self,
         needs: &[ConnectorReadNeed],
         taken: &ReadAccessSink<Self::Access>,
-    ) -> Result<Vec<ConnectorReadFact>, String>;
+    ) -> Result<Vec<ConnectorReadFact>, SqlCompileError>;
 }
 
 /// Materializes optimized system-table occurrences in the original statement scope.
@@ -267,8 +267,8 @@ impl<A: Send + Sync> SqlCompletionFactSource for QueryCompletionFactSource<A> {
                         .await
                         .and_then(|facts| {
                             expect_one_answer_each("connector read", reads.len(), facts)
-                        })
-                        .map_err(SqlCompileError::from)?
+                                .map_err(SqlCompileError::from)
+                        })?
                 };
                 let system_tables = if system_tables.is_empty() {
                     Vec::new()
@@ -295,8 +295,10 @@ impl<A: Send + Sync> SqlCompletionFactSource for QueryCompletionFactSource<A> {
                 .connector_reads
                 .resolve_connector_reads(needs, taken)
                 .await
-                .and_then(|facts| expect_one_answer_each("connector read", needs.len(), facts))
-                .map_err(Into::into)
+                .and_then(|facts| {
+                    expect_one_answer_each("connector read", needs.len(), facts)
+                        .map_err(SqlCompileError::from)
+                })
                 .map(|facts| SqlFactBatch::ConnectorReads(facts.into_boxed_slice())),
         }
     }
@@ -398,7 +400,7 @@ mod tests {
             &self,
             _: &[ConnectorReadNeed],
             _: &ReadAccessSink<()>,
-        ) -> Result<Vec<ConnectorReadFact>, String> {
+        ) -> Result<Vec<ConnectorReadFact>, SqlCompileError> {
             Ok(Vec::new())
         }
     }

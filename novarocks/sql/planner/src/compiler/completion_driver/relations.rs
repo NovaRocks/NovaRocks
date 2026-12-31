@@ -198,6 +198,12 @@ impl Pending {
             .into_iter()
             .map(|f| (f.id, f))
             .collect::<Answers>();
+        let common = &self.context.common;
+        let costs = optimizer::options::OptimizerOptions::from_session(
+            &common.session.optimizer_settings,
+            common.workers,
+        )
+        .cost_options;
         for edit in self.edits {
             control.check()?;
             let Some(guarantee) = answers[&edit.candidate.id].guarantee.as_ref() else {
@@ -225,7 +231,9 @@ impl Pending {
                 edit.retain || matches!(guarantee, RelationGuarantee::Limit { guaranteed: false });
             match &mut self.phase {
                 Phase::Logical(plan) => logical::replace(&mut plan.expr, &edit.path, scan, keep)?,
-                Phase::Physical(plan) => physical::replace(plan, &edit.path, scan, keep, control)?,
+                Phase::Physical(plan) => {
+                    physical::replace(plan, &edit.path, scan, keep, &costs, control)?
+                }
             }
         }
         self.context.advance(self.phase, control)

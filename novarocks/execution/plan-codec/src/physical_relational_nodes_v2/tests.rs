@@ -1913,7 +1913,7 @@ fn relational_empty_payloads_and_optional_predicates_remain_representation_only(
                     p::NodeKind::Sort { order_by, mode } => {
                         *order_by = Box::default();
                         match mode {
-                            p::SortMode::Global => (),
+                            p::SortMode::Global | p::SortMode::Lanes => (),
                             p::SortMode::Analytic { partition_by, .. }
                             | p::SortMode::PartitionTopN { partition_by, .. } => {
                                 *partition_by = Box::default()
@@ -2609,6 +2609,17 @@ fn relational_window_binding_projection_rejects_foreign_complete_result_type() {
     ));
 }
 
+fn merge_lanes(limit: Option<std::num::NonZeroU64>) -> p::NodeKind {
+    p::NodeKind::LocalExchange(p::LocalExchange::MergeLanes {
+        keys: Box::from([p::OrderingKey {
+            value: p::ValueId::new(7),
+            direction: p::SortDirection::Descending,
+            null_ordering: p::NullOrdering::First,
+        }]),
+        limit,
+    })
+}
+
 #[test]
 fn lane_routing_and_row_number_execution_roundtrip_without_implicit_modes() {
     let fixture = Fixture::new();
@@ -2622,6 +2633,9 @@ fn lane_routing_and_row_number_execution_roundtrip_without_implicit_modes() {
         p::NodeKind::LocalExchange(p::LocalExchange::HashToLanes(Box::from([p::ValueId::new(
             7,
         )]))),
+        p::NodeKind::LocalExchange(p::LocalExchange::BatchesToLanes),
+        merge_lanes(None),
+        merge_lanes(std::num::NonZeroU64::new(7)),
         p::NodeKind::RowNumber(p::RowNumberSpec {
             window: spec.clone(),
             limit: None,

@@ -201,6 +201,13 @@ pub(crate) fn prepare_row_mutation(
         request.table.payload(),
         "admitted Iceberg row-mutation table",
     )?;
+    // Public scan columns must not change the signed writer identity or match layout.
+    let mut payload = payload;
+    payload.metadata_columns.retain(|name| {
+        !crate::typed_read::schema_binding::SQL_METADATA_COLUMNS
+            .iter()
+            .any(|column| column.column_name() == name)
+    });
     if payload.metadata_table_type.is_some() {
         return Ok(ConnectorRowMutationPreparationOutcome::Denied(
             ConnectorError::new(

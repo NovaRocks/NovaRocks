@@ -65,7 +65,7 @@ pub(crate) struct Memo {
     pub(crate) scalars: ScalarArena,
     pub(crate) hash_join_enabled: bool,
     pub(crate) hash_join_build_side_choice: bool,
-    pub(crate) topn_policy: super::options::TopNPolicy,
+    pub(crate) order_policy: super::options::OrderPolicy,
     pub(crate) topn_workers: Option<f64>,
     pub(crate) function_catalog: Option<Arc<dyn crate::compiler::SqlFunctionCatalog>>,
     /// Groups of inner joins that join reordering looked at: the written joins
@@ -90,7 +90,7 @@ impl Memo {
             scalars,
             hash_join_enabled: true,
             hash_join_build_side_choice: true,
-            topn_policy: Default::default(),
+            order_policy: Default::default(),
             topn_workers: None,
             function_catalog: None,
             reordered_joins: HashSet::new(),

@@ -738,6 +738,63 @@ impl IcebergTableHandle {
             )
     }
 
+    pub(crate) fn validate_partition_filter(
+        &self,
+        columns: &[&IcebergColumnHandle],
+    ) -> Result<(), ConnectorError> {
+        let Some(id) = self.spec_id else {
+            return Ok(());
+        };
+        if !self.enforced_predicate.is_all() {
+            return Ok(());
+        }
+        let spec = self.parse_partition_spec(id)?;
+        let mut required = Vec::new();
+        for field in spec
+            .fields()
+            .iter()
+            .filter(|field| field.transform != Transform::Void)
+        {
+            if columns
+                .iter()
+                .copied()
+                .chain(self.unenforced_predicate.columns())
+                .any(|column| column.base_field_id() == field.source_id)
+            {
+                return Ok(());
+            }
+            required.push(field.source_id);
+        }
+        if required.is_empty() {
+            return Ok(());
+        }
+        let schema = self.parse_table_schema()?;
+        let names = required
+            .iter()
+            .map(|id| {
+                schema
+                    .field_by_id(*id)
+                    .map(|field| field.name.as_str())
+                    .ok_or_else(|| invalid(format!("Unknown Iceberg partition source id {id}")))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Err(ConnectorError::partition_filter_required(
+            self.schema_table_name.schema_name(),
+            self.schema_table_name.table_name(),
+            &names,
+        ))
+    }
+
+    pub(crate) fn filter_spec_ids(&self) -> Vec<i32> {
+        if !matches!(self.delete_filter_proof, DeleteFilterProof::NotRequested) {
+            return self.absorption_spec_ids().collect();
+        }
+        match self.prepared_manifest_list() {
+            Some(list) => list.data_spec_ids().to_vec(),
+            None => self.partition_spec_jsons.keys().copied().collect(),
+        }
+    }
+
     fn record_delete_filter(&mut self, complete: bool) {
         self.delete_filter_proof = match std::mem::take(&mut self.delete_filter_proof) {
             DeleteFilterProof::Pending(origin) | DeleteFilterProof::Complete(origin)
@@ -882,7 +939,8 @@ impl IcebergTableHandle {
         };
 
         let specs = self
-            .absorption_spec_ids()
+            .filter_spec_ids()
+            .into_iter()
             .map(|id| self.parse_partition_spec(id))
             .collect::<Result<Vec<_>, _>>()?;
         let schema = self.parse_table_schema()?;
@@ -918,6 +976,19 @@ impl IcebergTableHandle {
                 remaining.insert(column.clone(), domain.clone());
                 continue;
             }
+            // The worker applies exact file path domains to the same projected
+            // split column on both formats. They are not metadata DELETE proofs.
+            use super::schema_binding::IcebergMetadataColumn as M;
+            if matches!(self.delete_filter_proof, DeleteFilterProof::NotRequested)
+                && matches!(
+                    M::from_field_id(column.base_field_id()),
+                    Some(M::FilePath | M::PartitionPath)
+                )
+            {
+                enforced.insert(column.clone(), domain.clone());
+                continue;
+            }
+
             let storage_domain = if matches!(domain.value_type(), ConnectorValueType::Temporal(_)) {
                 let Some(projected) = project_temporal_domain(&schema, column, domain) else {
                     remaining.insert(column.clone(), domain.clone());
@@ -1396,6 +1467,23 @@ pub(super) mod tests {
         )]);
         params.spec_id = Some(9);
         assert!(IcebergTableHandle::try_new(params).is_err());
+    }
+
+    #[test]
+    fn scan_policy_checks_residual_sources_per_occurrence() {
+        let schema = partitioned_schema();
+        let table = partitioned_handle();
+        let id = IcebergColumnHandle::base_column_of(&schema, 1).unwrap();
+        let region = IcebergColumnHandle::base_column_of(&schema, 2).unwrap();
+        let failure = table.validate_partition_filter(&[&id]).unwrap_err();
+        assert_eq!(
+            failure.public_failure_detail(),
+            Some("Filter required for db.t on at least one of the partition columns: region")
+        );
+        table.validate_partition_filter(&[&region]).unwrap();
+        assert!(table.validate_partition_filter(&[]).is_err());
+        let no_spec = IcebergTableHandle::try_new(table_handle_params(&schema, None)).unwrap();
+        no_spec.validate_partition_filter(&[]).unwrap();
     }
 
     #[test]

@@ -656,6 +656,14 @@ pub(super) struct SavedViewCatalog<'a> {
     pub(super) identity: &'a novarocks_catalog_types::naming::TableIdentity,
 }
 impl PlannerTableProvider for SavedViewCatalog<'_> {
+    fn iceberg_bucket_catalog(
+        &self,
+        name: &ast::ObjectName,
+        default: Option<&str>,
+    ) -> Option<String> {
+        self.inner
+            .iceberg_bucket_catalog(name, Some(default.unwrap_or(self.catalog)))
+    }
     fn policy_bindings(&self) -> Option<&crate::compiler::PolicyBindings> {
         self.inner.policy_bindings()
     }

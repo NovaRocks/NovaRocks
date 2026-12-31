@@ -169,7 +169,16 @@ impl LocalGeneration {
             error = cancellation.ended() => return Err(error),
         }
         cancellation.check()?;
-        Ok(opendal::MetadataBuilder::file(self.length).build())
+        let mut result = opendal::MetadataBuilder::file(self.length);
+        let (seconds, nanos) = self.modified;
+        let timestamp = opendal::raw::Timestamp::new(seconds, nanos as i32).map_err(|_| {
+            FileError::new(
+                FileErrorKind::Invalid,
+                "Local file timestamp is out of range",
+            )
+        })?;
+        result.last_modified(timestamp);
+        Ok(result.build())
     }
 
     pub(super) async fn read_into(

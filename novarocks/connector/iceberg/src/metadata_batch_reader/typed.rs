@@ -161,6 +161,9 @@ pub(super) fn schema(
     let mut values = creation.reserve(columns.len())?;
     for column in columns {
         let value = match column.temporal_declaration() {
+            Some(crate::iceberg::spec::Type::Primitive(
+                crate::iceberg::spec::PrimitiveType::Timestamptz,
+            )) => crate::typed_read::system_page_source::metadata_instant_binding(creation)?,
             Some(source) => {
                 crate::schema_mapping::typed_value::from_declaration(
                     source,

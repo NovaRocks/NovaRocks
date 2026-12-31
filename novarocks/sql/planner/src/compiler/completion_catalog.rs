@@ -1172,7 +1172,21 @@ impl<'a> CatalogNeedCollector<'a> {
                 return Ok(());
             }
         }
+        let discovery = if self.qualification_requests.is_some()
+            && name
+                .parts
+                .last()
+                .is_some_and(|part| part.value.eq_ignore_ascii_case("iceberg_tables"))
+        {
+            self.resolve_name_parts(view.parts())
+                .ok()
+                .filter(|r| r.namespace == "system" && r.table == "iceberg_tables")
+                .and_then(|r| CatalogName::try_from_canonical(&r.catalog).ok())
+        } else {
+            None
+        };
         if let Some(catalogs) = &mut self.qualification_requests {
+            catalogs.extend(discovery);
             if let Some(instance) = super::quoted_metadata_catalog_candidate(
                 name,
                 self.current_catalog,
@@ -1216,8 +1230,12 @@ impl<'a> CatalogNeedCollector<'a> {
             }
             Err(error) => return Err(error),
         };
-        let system_table =
-            crate::system_table::is_system_table_name(&relation.catalog, &relation.namespace);
+        let system_table = is_system_relation(
+            self.qualifications,
+            &relation.catalog,
+            &relation.namespace,
+            &relation.table,
+        );
         if system_table && (version.is_some() || metadata.is_some()) {
             if self.defer_semantic_refusals {
                 return self.collect_table_decorations(version, scope);
@@ -1551,6 +1569,42 @@ struct ExpressionQueryCollector<'collector, 'scope, 'context> {
     error: Option<SqlCompileError>,
 }
 
+/// Keep an ordinary table named system.iceberg_tables accessible in other catalogs.
+fn is_system_relation(
+    qualifications: Option<&CatalogQualifications>,
+    catalog: &str,
+    schema: &str,
+    table: &str,
+) -> bool {
+    if crate::system_table::is_system_table_name(catalog, schema) {
+        return true;
+    }
+    if schema != "system" || table != "iceberg_tables" {
+        return false;
+    }
+    let Ok(name) = CatalogName::try_from_canonical(catalog) else {
+        return false;
+    };
+    matches!(
+        qualifications.and_then(|facts| facts.observation(&name)),
+        Some(super::CatalogQualification::Ready { connector, .. }) if connector.as_str() == "iceberg"
+    )
+}
+
+fn bucket_catalog(name: &ast::ObjectName, default: Option<&str>) -> Option<CatalogName> {
+    let (catalog, schema, function) = match name.parts.as_slice() {
+        [schema, function] => (default?, schema, function),
+        [catalog, schema, function] => (catalog.value.as_str(), schema, function),
+        _ => return None,
+    };
+    if !schema.value.eq_ignore_ascii_case("system")
+        || !function.value.eq_ignore_ascii_case("bucket")
+    {
+        return None;
+    }
+    CatalogName::try_from_canonical(&catalog.to_lowercase()).ok()
+}
+
 impl Visit for ExpressionQueryCollector<'_, '_, '_> {
     fn visit_expr(&mut self, expression: &ast::Expr) {
         if self.error.is_some() {
@@ -1559,6 +1613,12 @@ impl Visit for ExpressionQueryCollector<'_, '_, '_> {
         if let Err(error) = self.collector.step() {
             self.error = Some(error);
             return;
+        }
+        if let Some(catalogs) = &mut self.collector.qualification_requests
+            && let ast::Expr::FunctionCall(call) = expression
+            && let Some(name) = bucket_catalog(&call.name, self.collector.current_catalog)
+        {
+            catalogs.insert(name);
         }
         ast::walk_expr(self, expression);
     }
@@ -2064,7 +2124,7 @@ impl FactBackedCatalog {
         let catalog_name = catalog
             .or(self.current_catalog.as_deref())
             .unwrap_or(novarocks_catalog_types::naming::DEFAULT_CATALOG);
-        if !crate::system_table::is_system_table_name(catalog_name, database) {
+        if !is_system_relation(Some(&self.qualifications), catalog_name, database, table) {
             return Ok(None);
         }
         if let Some(version) = version {
@@ -2101,6 +2161,21 @@ impl FactBackedCatalog {
 }
 
 impl PlannerTableProvider for FactBackedCatalog {
+    fn iceberg_bucket_catalog(
+        &self,
+        name: &ast::ObjectName,
+        default: Option<&str>,
+    ) -> Option<String> {
+        let name = bucket_catalog(name, default.or(self.current_catalog.as_deref()))?;
+        match self.qualifications.observation(&name)? {
+            super::CatalogQualification::Ready { connector, .. }
+                if connector.as_str() == "iceberg" =>
+            {
+                Some(name.as_str().to_owned())
+            }
+            _ => None,
+        }
+    }
     fn policy_bindings(&self) -> Option<&policies::PolicyBindings> {
         Some(&self.policies)
     }

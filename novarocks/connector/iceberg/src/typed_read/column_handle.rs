@@ -291,14 +291,8 @@ pub enum TableChangesColumnRole {
 
 impl TableChangesColumnRole {
     pub const fn temporal_type(self) -> Option<novarocks_scalar_types::TemporalType> {
-        use novarocks_scalar_types::{TemporalPrecision, TemporalType};
         match self {
-            Self::Timestamp => {
-                let Ok(precision) = TemporalPrecision::new(3) else {
-                    unreachable!()
-                };
-                Some(TemporalType::TimestampWithTimeZone(precision))
-            }
+            Self::Timestamp => Some(crate::temporal::metadata_instant()),
             _ => None,
         }
     }

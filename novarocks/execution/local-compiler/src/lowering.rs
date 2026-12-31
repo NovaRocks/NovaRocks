@@ -728,8 +728,8 @@ fn lower_with_creation<
     // the exact input placement at every admitted driver width; descendants of this
     // actual expansion can consume that uncertainty. A scan with runtime
     // splits, a single-copy routed receiver and a singleton stage each prove
-    // placement without needing an output partition key. A partial TopN or
-    // partial aggregation works only with the rows the instance already has.
+    // placement without needing an output partition key. A lane sort, a partial
+    // TopN or a partial aggregation works only with rows the instance has.
     let mut properties = BTreeMap::<NodeId, (bool, bool)>::new();
     for &id in order.iter().rev() {
         let node = &physical.nodes()[&id];
@@ -754,9 +754,14 @@ fn lower_with_creation<
                 | NodeKind::WriteLayoutKey { .. }
                 | NodeKind::PersistentGroupingHash { .. }
         );
-        let partial_rows = matches!(
+        // A sort without a global order and a partial TopN both work only with
+        // the rows the instance already has.
+        let instance_rows = matches!(
             node.kind,
-            NodeKind::TopN {
+            NodeKind::Sort {
+                mode: novarocks_physical_plan::SortMode::Lanes,
+                ..
+            } | NodeKind::TopN {
                 phase: novarocks_physical_plan::TopNPhase::Partial,
                 ..
             }
@@ -885,7 +890,7 @@ fn lower_with_creation<
             || partial_groups
             || variant_groups_placed
             || union_placed
-            || ((preserves_placement || partial_rows)
+            || ((preserves_placement || instance_rows)
                 && node.inputs.len() == 1
                 && properties.get(&node.inputs[0]).is_some_and(|p| p.1));
         let unknown = node.output_properties.distribution == Distribution::Unconstrained;
@@ -1426,8 +1431,36 @@ fn lower_with_creation<
                         .ok_or(FragmentCompileError::Invalid(
                             "missing local exchange child",
                         ))?;
+                let slot = |value| {
+                    node.output
+                        .columns
+                        .iter()
+                        .position(|column| *column == value)
+                        .map(|index| planned.slots[index])
+                        .ok_or(FragmentCompileError::Invalid("unbound local exchange key"))
+                };
                 let action = match action {
                     novarocks_physical_plan::LocalExchange::Gather => LocalExchangeAction::Gather,
+                    novarocks_physical_plan::LocalExchange::BatchesToLanes => {
+                        LocalExchangeAction::BatchesToLanes
+                    }
+                    novarocks_physical_plan::LocalExchange::MergeLanes { keys, limit } => {
+                        let mut ordering = Vec::new();
+                        crate::creation::reserve_vec(
+                            &mut ordering,
+                            keys.len(),
+                            crate::creation::borrow_scope(&mut temporary),
+                            work,
+                        )?;
+                        for key in keys {
+                            work.step()?;
+                            ordering.push(stream_key(key, slot(key.value)?));
+                        }
+                        LocalExchangeAction::MergeLanes {
+                            keys: ordering,
+                            limit: limit.map(host_row_count).transpose()?,
+                        }
+                    }
                     novarocks_physical_plan::LocalExchange::HashToLanes(keys) => {
                         let mut slots = Vec::new();
                         crate::creation::reserve_vec(
@@ -1437,19 +1470,8 @@ fn lower_with_creation<
                             work,
                         )?;
                         for key in keys {
-                            let mut ordinal = None;
-                            for (index, column) in node.output.columns.iter().enumerate() {
-                                work.step()?;
-                                if key == column {
-                                    ordinal = Some(index);
-                                    break;
-                                }
-                            }
-                            slots.push(
-                                planned.slots[ordinal.ok_or(FragmentCompileError::Invalid(
-                                    "unbound local hash key",
-                                ))?],
-                            );
+                            work.step()?;
+                            slots.push(slot(*key)?);
                         }
                         LocalExchangeAction::HashToLanes(slots)
                     }
@@ -2102,11 +2124,7 @@ fn lower_with_creation<
             )?;
             for key in &properties.ordering {
                 work.step()?;
-                stream.ordering.push(StreamOrderingKey {
-                    slot: slot(key.value)?,
-                    ascending: key.direction == novarocks_physical_plan::SortDirection::Ascending,
-                    nulls_first: key.null_ordering == novarocks_physical_plan::NullOrdering::First,
-                });
+                stream.ordering.push(stream_key(key, slot(key.value)?));
             }
         }
         nodes.push(ProgramNode::new_local(id, vec![source_id], kind, layout).with_stream(stream));
@@ -2689,6 +2707,19 @@ fn lower_content_apply<H>(
         }),
         layout.finish_with_creation(&planned.slots, work, creation)?,
     ))
+}
+
+fn stream_key(key: &novarocks_physical_plan::OrderingKey, slot: SlotId) -> StreamOrderingKey {
+    StreamOrderingKey {
+        slot,
+        ascending: key.direction == novarocks_physical_plan::SortDirection::Ascending,
+        nulls_first: key.null_ordering == novarocks_physical_plan::NullOrdering::First,
+    }
+}
+
+fn host_row_count(count: std::num::NonZeroU64) -> Result<NonZeroUsize, FragmentCompileError> {
+    NonZeroUsize::try_from(count)
+        .map_err(|_| FragmentCompileError::Invalid("local merge bound exceeds host range"))
 }
 
 fn has_single_copy_partitioning(properties: &novarocks_physical_plan::PhysicalProperties) -> bool {

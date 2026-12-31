@@ -674,7 +674,7 @@ impl<V: CatalogViews> StatementSystemTableSource for CoordinatorSystemTableFacts
         &self,
         catalog: &str,
         schemas: &[String],
-        columns: bool,
+        listing: novarocks_connector_api::connector::RelationListing,
     ) -> Result<Option<Vec<ListedRelation>>, SystemTableError> {
         if catalog == novarocks_catalog_types::naming::DEFAULT_CATALOG {
             return Ok(None);
@@ -684,7 +684,7 @@ impl<V: CatalogViews> StatementSystemTableSource for CoordinatorSystemTableFacts
         let schemas = schemas.to_owned();
         self.install(Box::pin(async move {
             Response::Relations(
-                pin.list_relations(schemas, columns, cpu)
+                pin.list_relations(schemas, listing, cpu)
                     .await
                     .map_err(Into::into),
             )

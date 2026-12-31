@@ -136,6 +136,14 @@ impl IcebergRoleInputs {
             ),
             ("iceberg.table-statistics-enabled", "statistics_enabled"),
             (
+                "iceberg.query-partition-filter-required-schemas",
+                "query_partition_filter_required_schemas",
+            ),
+            (
+                "iceberg.query-partition-filter-required",
+                "query_partition_filter_required",
+            ),
+            (
                 "iceberg.extended-statistics.collect-on-write",
                 "collect_extended_statistics_on_write",
             ),
@@ -168,6 +176,10 @@ impl IcebergRoleInputs {
                 parquet_max_read_block_row_count: self.value("parquet.max-read-block-row-count"),
                 parquet_max_read_block_size: self.value("parquet.max-read-block-size"),
                 statistics_enabled: self.value("iceberg.table-statistics-enabled"),
+                query_partition_filter_required_schemas: self
+                    .value("iceberg.query-partition-filter-required-schemas"),
+                query_partition_filter_required: self
+                    .value("iceberg.query-partition-filter-required"),
                 collect_extended_statistics_on_write: self
                     .value("iceberg.extended-statistics.collect-on-write"),
                 incremental_refresh_enabled: self

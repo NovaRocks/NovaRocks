@@ -752,6 +752,8 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Default distribution for eligible joins";
     Server, "join-max-broadcast-table-size", Fe, Supported(DataSize), Trino("100MB"),
         "Maximum estimated table size for automatic broadcast joins";
+    Server, "distributed-sort", Both, Supported(Boolean), Trino("true"),
+        "Parallelize sort across multiple nodes";
     Server, "optimizer.skip-redundant-sort", Both, Supported(Boolean), Trino("true"),
         "Skip query ordering that no result or row count can observe";
     Server, "optimizer.join-reordering-strategy", Fe, Supported(Enum(&["NONE", "ELIMINATE_CROSS_JOINS", "AUTOMATIC"])), Trino("AUTOMATIC"),

@@ -131,6 +131,19 @@ pub(super) fn publish(
             .and_then(TableChangesColumnRole::temporal_type)
         {
             Some(temporal) => event_timestamp_declaration(temporal, creation)?,
+            None if column.base_field_id()
+                == IcebergMetadataColumn::FileModifiedTime.field_id() =>
+            {
+                crate::schema_mapping::typed_value::DeclaredValue {
+                    source_layout: arrow::datatypes::DataType::Timestamp(
+                        arrow::datatypes::TimeUnit::Microsecond,
+                        Some("UTC".into()),
+                    ),
+                    binding: crate::typed_read::system_page_source::metadata_instant_binding(
+                        creation,
+                    )?,
+                }
+            }
             None => crate::schema_mapping::typed_value::from_field(
                 source,
                 column.nullable(),

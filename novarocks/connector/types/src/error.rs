@@ -90,6 +90,18 @@ pub struct ConnectorError {
 }
 
 impl ConnectorError {
+    pub fn partition_filter_required(schema: &str, table: &str, columns: &[&str]) -> Self {
+        let detail = format!(
+            "Filter required for {schema}.{table} on at least one of the partition columns: {}",
+            columns.join(", ")
+        );
+        Self::from_domain(
+            ConnectorErrorKind::InvalidRequest,
+            novarocks_failure_types::connector_reason::PartitionFilterRequired(detail),
+        )
+        .with_public_failure_detail()
+    }
+
     pub fn new(kind: ConnectorErrorKind, message: impl Into<String>) -> Self {
         Self::with_cause(ConnectorErrorCause::Kind(kind), message)
     }

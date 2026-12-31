@@ -84,3 +84,37 @@ MATCH_RECOGNIZE (PARTITION BY g ORDER BY x DESC NULLS FIRST
     MEASURES A.x AS a, B.x AS b, C.x AS c
     PATTERN (A B C)
     DEFINE A AS x IS NULL);
+
+-- query 10
+-- Each match needs one row from either file.
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.points (x INT) WITH (format_version = 3);
+INSERT INTO ${case_db}.points VALUES ROW(3), ROW(1);
+INSERT INTO ${case_db}.points VALUES ROW(4), ROW(2);
+
+-- query 11
+-- @explain_contains=MERGING-EXCHANGE [x ASC NULLS LAST]
+SELECT a, b FROM ${case_db}.points
+MATCH_RECOGNIZE (ORDER BY x
+    MEASURES A.x AS a, B.x AS b
+    PATTERN (A B)
+    DEFINE B AS B.x = A.x + 1)
+ORDER BY a;
+
+-- query 12
+SELECT x, m, c FROM ${case_db}.points
+MATCH_RECOGNIZE (ORDER BY x
+    MEASURES MATCH_NUMBER() AS m, CLASSIFIER() AS c
+    ALL ROWS PER MATCH
+    PATTERN (A B)
+    DEFINE B AS B.x = A.x + 1)
+ORDER BY x;
+
+-- query 13
+WITH SESSION distributed_sort = false
+SELECT a, b FROM ${case_db}.points
+MATCH_RECOGNIZE (ORDER BY x
+    MEASURES A.x AS a, B.x AS b
+    PATTERN (A B)
+    DEFINE B AS B.x = A.x + 1)
+ORDER BY a;

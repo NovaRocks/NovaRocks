@@ -60,10 +60,11 @@ impl StatementSystemTableSource for Source {
         &self,
         catalog: &str,
         schemas: &[String],
-        columns: bool,
+        listing: novarocks_connector_api::connector::RelationListing,
     ) -> Result<Option<Vec<ListedRelation>>, SystemTableError> {
         assert_eq!(catalog, "ice");
         assert_eq!(schemas, ["a", "b"]);
+        let columns = listing == RelationListing::Columns;
         self.calls
             .lock()
             .unwrap()
@@ -131,6 +132,10 @@ impl StatementSystemTableSource for Source {
         }))
     }
     fn stage_row(&self, values: &[V<'_>]) -> Result<RowStage, SystemTableError> {
+        if let [V::Utf8(schema), V::Utf8(name)] = values {
+            self.rows.lock().unwrap().push(format!("{schema}.{name}"));
+            return Ok(RowStage::Staged);
+        }
         let [_, V::Utf8(schema), V::Utf8(name), V::Utf8(value), ..] = values else {
             panic!("missing discovery columns")
         };
@@ -208,7 +213,13 @@ async fn discover(jdbc: bool, table: &str, columns: Vec<usize>) -> Arc<Source> {
             "information_schema",
         )
     };
-    let SystemTableLookup::Declared(declaration) = registry.declare(&binding, schema, table) else {
+    let native = table == "iceberg_tables";
+    let lookup = if native {
+        registry.iceberg_tables("ice")
+    } else {
+        registry.declare(&binding, schema, table)
+    };
+    let SystemTableLookup::Declared(declaration) = lookup else {
         panic!("missing discovery declaration")
     };
     let context = ConnectorRequestContext::try_new(
@@ -219,7 +230,7 @@ async fn discover(jdbc: bool, table: &str, columns: Vec<usize>) -> Arc<Source> {
     .unwrap();
     let mut keys = SystemTableKeyConstraint::default();
     keys.set_values(
-        1,
+        usize::from(!native),
         SystemTableKeyValues::Values(["a".into(), "b".into(), "hidden".into()].into()),
     );
     let request = SystemTableRequest::try_new(declaration, columns, keys, &context, 100).unwrap();
@@ -263,4 +274,11 @@ async fn batched_columns_consume_only_visible_table_observations_even_for_count(
             assert_eq!(*source.rows.lock().unwrap(), ["a.orders id"]);
         }
     }
+}
+
+#[tokio::test]
+async fn native_listing_excludes_foreign_private_and_unauthorized_tables_without_opening_them() {
+    let source = discover(false, "iceberg_tables", vec![0, 1]).await;
+    assert_eq!(*source.calls.lock().unwrap(), ["list columns=false"]);
+    assert_eq!(*source.rows.lock().unwrap(), ["a.orders"]);
 }
