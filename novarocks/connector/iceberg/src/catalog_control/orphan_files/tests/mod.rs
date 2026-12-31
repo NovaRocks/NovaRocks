@@ -728,6 +728,33 @@ fn object_id(table: &Table) -> ConnectorTableObjectId {
 }
 
 #[tokio::test]
+async fn table_bucket_orphan_scan_is_unsupported_even_without_a_snapshot() {
+    let fixture = Fixture::new();
+    let metadata = fixture
+        .base(true)
+        .into_builder(None)
+        .set_location("s3://orders--table-s3/".into())
+        .build()
+        .unwrap()
+        .metadata;
+    let table = fixture.table(metadata, "metadata/current.metadata.json");
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let error = crate::fs_io::TEST_STORAGE_REQUESTS
+        .scope(
+            requests.clone(),
+            fixture
+                .scan()
+                .execute(&table, &object_id(&table), CUTOFF, None),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
+    assert!(error.public_failure_detail().unwrap().contains("S3 Tables"));
+    assert!(requests.lock().unwrap().is_empty());
+    assert_eq!(fixture.deletions.publication_fact(), (None, false));
+}
+
+#[tokio::test]
 async fn replaced_guarded_object_is_refused_before_listing_or_deleting() {
     let fixture = Fixture::new();
     fixture.write("candidate", b"x", EARLY);

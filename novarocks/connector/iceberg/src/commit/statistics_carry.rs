@@ -81,6 +81,9 @@ impl Preparer for CarryForwardStatisticsPreparer<'_> {
                     "Iceberg statistics has no staged Replace on the target ref",
                 )
             })?;
+        if crate::catalog_control::statistics::is_s3_tables_location(view.metadata().location()) {
+            return Ok(PreparedChange::default());
+        }
         let Some(source) = crate::statistics_ancestry::first_registered_statistics(
             view.metadata(),
             target.parent_snapshot_id(),
