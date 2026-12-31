@@ -44,6 +44,12 @@ fn eligible(stage: &RestSendStage, read: bool, keyed: bool) -> bool {
 
 type Response = (RestSendStage, Option<ResponseBody>);
 
+/// Discovery borrows a caller's budget but must never acquire its USER grant.
+pub(crate) enum RetryAuthorization<'a> {
+    Bootstrap,
+    Operation(Option<&'a ObjectSession>),
+}
+
 impl RestAuthOwner {
     pub(crate) async fn send_catalog(
         &self,
@@ -52,8 +58,15 @@ impl RestAuthOwner {
         context: &RequestContext,
         object: Option<&ObjectSession>,
     ) -> Result<Response, ConnectorError> {
-        self.send_operation(request, success, context, context, object, None)
-            .await
+        self.send_operation(
+            request,
+            success,
+            context,
+            context,
+            RetryAuthorization::Operation(object),
+            None,
+        )
+        .await
     }
 
     pub(crate) async fn send_operation(
@@ -62,7 +75,7 @@ impl RestAuthOwner {
         success: &[u16],
         context: &RequestContext,
         authorization: &RequestContext,
-        object: Option<&ObjectSession>,
+        scope: RetryAuthorization<'_>,
         lifetime: Option<Duration>,
     ) -> Result<Response, ConnectorError> {
         let read = matches!(request.method, Method::GET | Method::HEAD);
@@ -91,11 +104,16 @@ impl RestAuthOwner {
                     if retry != 0 {
                         let headers = wire.headers_mut();
                         headers.remove(reqwest::header::AUTHORIZATION);
-                        match object {
-                            Some(session) => {
+                        match scope {
+                            RetryAuthorization::Bootstrap => {
+                                self.authorize_bootstrap(headers, authorization).await?
+                            }
+                            RetryAuthorization::Operation(Some(session)) => {
                                 session.authorize(self, authorization, headers).await?
                             }
-                            None => self.authorize_in(headers, authorization).await?,
+                            RetryAuthorization::Operation(None) => {
+                                self.authorize_in(headers, authorization).await?
+                            }
                         }
                     }
                     self.sign_request(&mut wire).await

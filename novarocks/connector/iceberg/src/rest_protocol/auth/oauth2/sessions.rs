@@ -213,7 +213,10 @@ impl ChildSession {
             .effective
             .get()
             .ok_or_else(|| AttemptFailure::local(BindingFailure::InvalidServerConfig.into()))?;
-        let signed = owner.access.as_ref().is_some_and(|access| access.signing.is_some());
+        let signed = owner
+            .access
+            .as_ref()
+            .is_some_and(|access| access.signing.is_some());
         let exchange = policy.exchange;
         let refresh = policy.refresh && (exchange || matches!(grant, ChildGrant::Client(_)));
         let token = self
@@ -237,12 +240,10 @@ impl ChildSession {
                             if previous.is_some() && !refresh {
                                 return Err(token_expired());
                             }
-                            let actor = || {
-                                match &parent {
-                                    Some(token) if !token.is_expired(Instant::now()) => Ok(Some(token)),
-                                    None if signed => Ok(None),
-                                    _ => Err(token_expired()),
-                                }
+                            let actor = || match &parent {
+                                Some(token) if !token.is_expired(Instant::now()) => Ok(Some(token)),
+                                None if signed => Ok(None),
+                                _ => Err(token_expired()),
                             };
                             if let Some(subject) = &previous
                                 && exchange

@@ -246,7 +246,7 @@ async fn request_token(
     let request = RestRequest::new(Method::POST, persistent.token_endpoint.clone(), headers)
         .with_form_body(form);
     let (stage, body) = http
-        .send_once(Ok(request), &[200], &context.for_token())
+        .send_once(Ok(request), &[200], &context.for_authentication())
         .await
         .map_err(|original| {
             BindingStepError::from_original(BindingFailure::TokenUnavailable, original)
@@ -540,7 +540,9 @@ impl RestAuthOwner {
             policy::delegation(headers, access.vended_credentials_enabled());
         }
         let value = match &self.credential {
-            Credential::Deployment(role) => role.parent(self, context).await?.map(|token| token.header),
+            Credential::Deployment(role) => {
+                role.parent(self, context).await?.map(|token| token.header)
+            }
             Credential::Anonymous => None,
             _ => self.authorization_in(context).await?,
         };

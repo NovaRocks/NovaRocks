@@ -23,6 +23,7 @@
 //! and transport error texts never leave it.
 
 mod retry;
+pub(crate) use retry::RetryAuthorization;
 #[cfg(test)]
 mod retry_tests;
 use std::fmt;
@@ -393,7 +394,7 @@ impl RequestContext {
         self
     }
 
-    pub(crate) fn for_token(&self) -> Self {
+    pub(crate) fn for_authentication(&self) -> Self {
         Self {
             mutation: None,
             ..self.clone()

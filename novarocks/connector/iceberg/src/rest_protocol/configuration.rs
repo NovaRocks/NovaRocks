@@ -30,7 +30,7 @@ use super::attempt::BindingStepError;
 use super::auth::RestAuthOwner;
 use super::binding::{SessionBinding, protocol_headers};
 use super::evidence::{BindingFailure, RestSendStage};
-use super::http::{RequestContext, RestRequest};
+use super::http::{RequestContext, RestRequest, RetryAuthorization};
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub(crate) enum IdempotencyCapability {
@@ -163,15 +163,18 @@ pub(crate) async fn establish_in(
     for (name, value) in owner.persistent().headers() {
         headers.insert(name.clone(), value.clone());
     }
+    let context = &context.for_authentication();
     owner
         .authorize_bootstrap(&mut headers, context)
         .await
         .map_err(BindingStepError::from)?;
     let (stage, body) = owner
-        .send_catalog(
+        .send_operation(
             RestRequest::new(Method::GET, url.to_string(), headers),
             &[200],
             context,
+            context,
+            RetryAuthorization::Bootstrap,
             None,
         )
         .await

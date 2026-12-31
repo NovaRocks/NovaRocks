@@ -376,3 +376,64 @@ async fn server_cannot_change_the_signing_destination_or_token_endpoint() {
         assert!(owner.sign_request(&mut request).await.is_err());
     }
 }
+
+#[tokio::test]
+async fn discovery_retries_never_authorize_as_the_first_reader() {
+    let server = TestServer::start(Script::new().on_sequence(
+        "GET",
+        "/v1/config",
+        vec![Reply::status(429), Reply::config(&[], &[], None)],
+    ));
+    let endpoints = deployed(&server.url(), "USER");
+    let owner = endpoints.owner();
+    let stop = StopSource::new();
+    let mut input = novarocks_connector_types::ExtraCredentials::default();
+    input.insert(JWT.into(), "reserved".into());
+    let context = caller(&stop).with_catalog_credentials(input.catalog_credentials());
+    crate::rest_protocol::configuration::establish_in(owner, &Default::default(), &context)
+        .await
+        .unwrap();
+    let attempts = server.requests_to("GET", "/v1/config");
+    assert_eq!(attempts.len(), 2);
+    for request in attempts {
+        assert!(request.header("authorization").unwrap().starts_with("AWS4-"));
+        assert!(request.header(ORIGINAL).is_none());
+    }
+    assert!(owner.authorization_in(&context).await.is_err());
+    assert_eq!(server.count("POST", TOKEN_PATH), 0);
+}
+
+#[tokio::test]
+async fn explicit_user_clients_exchange_without_an_aws_actor_and_keep_their_own_token() {
+    let server = TestServer::start(Script::new().on_sequence(
+        "POST",
+        TOKEN_PATH,
+        vec![Reply::token("first"), Reply::token("second")],
+    ));
+    let uri = server.url();
+    let endpoints = deployed(&uri, "USER");
+    let owner = endpoints.owner();
+    owner.establish_policy(&Default::default(), &uri).unwrap();
+    let stop = StopSource::new();
+    for client in ["first", "second"] {
+        let mut input = novarocks_connector_types::ExtraCredentials::default();
+        input.insert("credential".into(), format!("{client}:secret"));
+        let context = caller(&stop).with_catalog_credentials(input.catalog_credentials());
+        let mut request = catalog_request(&uri);
+        owner
+            .authorize_in(request.headers_mut(), &context)
+            .await
+            .unwrap();
+        owner.sign_request(&mut request).await.unwrap();
+        assert_eq!(request.headers()[ORIGINAL], format!("Bearer {client}"));
+    }
+    let grants = server.requests_to("POST", TOKEN_PATH);
+    assert_eq!(grants.len(), 2);
+    for (grant, client) in grants.iter().zip(["first", "second"]) {
+        assert!(grant.header("authorization").is_none());
+        assert!(grant.header("x-amz-date").is_none());
+        let form = grant.form();
+        assert!(form.contains(&("client_id".into(), client.into())));
+        assert!(form.iter().all(|(name, _)| name != "actor_token"));
+    }
+}
