@@ -264,3 +264,75 @@ async fn standalone_user_get_requires_an_endpoint_grant_and_never_exchanges_the_
             .all(|get| get.header("authorization").unwrap().contains(ORIGINAL))
     );
 }
+
+#[tokio::test]
+async fn grantless_create_can_only_acquire_for_the_same_published_table() {
+    use crate::loaded_table::{IcebergLoadedTableMaterialization, create_delegation};
+    use crate::rest_protocol::deferred::FrozenLoadTable;
+    use crate::rest_protocol::endpoints::tests::load_response;
+
+    let mut original = load_response(false);
+    original["config"] = json!({"client.refresh-credentials-enabled":"false"});
+    let mut loaded = original.clone();
+    loaded["config"] = json!({"s3.access-key-id":"file","s3.secret-access-key":"secret","s3.session-token":"token"});
+    let mut moved = loaded.clone();
+    moved["metadata"]["location"] = json!("s3://warehouse/replaced");
+    let mut replaced = loaded.clone();
+    replaced["metadata"]["table-uuid"] = json!(uuid::Uuid::now_v7().to_string());
+    let server = TestServer::start(
+        script()
+            .on_sequence(
+                "GET",
+                TABLE,
+                vec![
+                    Reply::json(200, &moved),
+                    Reply::json(200, &replaced),
+                    Reply::json(200, &original),
+                    Reply::status(403),
+                    Reply::json(200, &loaded),
+                ],
+            )
+            .on("GET", ENDPOINT, files("staged")),
+    );
+    let fe = coordinator(&server.url(), "NONE", true);
+    let stop = StopSource::new();
+    let context = caller(&stop);
+    fe.binding_in(&context).await.unwrap();
+    let ident = TableIdent::new(NamespaceIdent::new("db".into()), "t".into());
+    let frozen = |doc: &serde_json::Value| {
+        FrozenLoadTable::from_response(
+            ident.clone(),
+            serde_json::from_value(doc.clone()).unwrap(),
+            fe.runtime().clone(),
+        )
+    };
+    let table = IcebergLoadedTableMaterialization::DeferredRest(Box::new(frozen(&original).0));
+    let acquire = |doc: &serde_json::Value, immediate| {
+        create_delegation(
+            &fe,
+            &table,
+            frozen(doc).1,
+            immediate,
+            context.connector().unwrap(),
+        )
+    };
+    assert!(acquire(&original, false).await.is_err());
+    let mut partial = original.clone();
+    partial["config"]["s3.access-key-id"] = json!("incomplete");
+    assert!(acquire(&partial, true).await.is_err());
+    let mut endpoint = original.clone();
+    endpoint["config"]["client.refresh-credentials-endpoint"] = json!("v1/files");
+    let acquired = acquire(&endpoint, false).await.unwrap();
+    let entry = acquired.select_for_location(PREFIX).unwrap();
+    assert!(!entry.refresh_enabled);
+    assert_eq!(entry.refresh_endpoint.as_deref(), Some("v1/files"));
+    assert_eq!(server.count("GET", TABLE), 0);
+    for expected in 1..=4 {
+        assert!(acquire(&original, true).await.is_err());
+        assert_eq!(server.count("GET", TABLE), expected);
+    }
+    let initial = acquire(&original, true).await.unwrap();
+    assert!(!initial.select_for_location(PREFIX).unwrap().refresh_enabled);
+    assert_eq!(server.count("GET", TABLE), 5);
+    assert_eq!(server.count("GET", ENDPOINT), 1);
+}

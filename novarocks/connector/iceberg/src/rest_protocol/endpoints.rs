@@ -1076,6 +1076,40 @@ impl RestEndpoints {
         context: &RequestContext,
     ) -> Result<(Option<String>, RestDelegation), ConnectorError> {
         const OPERATION: &str = "acquire table credentials";
+        let body = self.table_grant_body(table, context).await?;
+        let view = scan_body(OPERATION, body, BackendAcquisitionSink::new())
+            .await
+            .map_err(retryable)?;
+        let (uuid, config, credentials) = view.into_parts();
+        Ok((
+            uuid,
+            RestDelegation::new(credentials).with_file_properties(config),
+        ))
+    }
+
+    /// This is a credential request in the original reader's context.
+    /// It must not acquire or replace the transaction's object session.
+    pub(crate) async fn initial_table_grant(
+        &self,
+        table: &TableIdent,
+        context: &RequestContext,
+    ) -> Result<(FrozenLoadTable, RestDelegation), ConnectorError> {
+        let body = self.table_grant_body(table, context).await?;
+        let bytes = body.read_to_end().await.map_err(table_body_failure)?;
+        let response = decode_document_bytes("acquire initial table credentials", &bytes, true)?;
+        Ok(FrozenLoadTable::from_response(
+            table.clone(),
+            response,
+            self.runtime.clone(),
+        ))
+    }
+
+    async fn table_grant_body(
+        &self,
+        table: &TableIdent,
+        context: &RequestContext,
+    ) -> Result<ResponseBody, ConnectorError> {
+        const OPERATION: &str = "acquire table credentials";
         let binding = self.binding_in(context).await.map_err(retryable)?;
         binding.require_endpoint(LOAD_TABLE)?;
         let url = binding.table_url(table)?;
@@ -1085,16 +1119,7 @@ impl RestEndpoints {
             .await
             .map_err(retryable)?
         {
-            Answer::Success { body, .. } => {
-                let view = scan_body(OPERATION, body, BackendAcquisitionSink::new())
-                    .await
-                    .map_err(retryable)?;
-                let (uuid, config, credentials) = view.into_parts();
-                Ok((
-                    uuid,
-                    RestDelegation::new(credentials).with_file_properties(config),
-                ))
-            }
+            Answer::Success { body, .. } => Ok(body),
             Answer::Status(code @ (401 | 403 | 419)) if self.deployment_access.is_some() => {
                 Err(ConnectorError::new(
                     ConnectorErrorKind::PermissionDenied,

@@ -461,6 +461,12 @@ impl RestAuthOwner {
         })
     }
 
+    pub(crate) fn is_signed(&self) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|access| access.signing.is_some())
+    }
+
     pub(crate) fn is_anonymous(&self) -> bool {
         matches!(self.credential, Credential::Anonymous)
     }
