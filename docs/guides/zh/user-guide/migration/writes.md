@@ -42,6 +42,12 @@ under the License.
 - Trino [ALTER VIEW](https://github.com/trinodb/trino/blob/484/docs/src/main/sphinx/sql/alter-view.md) 的 RENAME TO、REFRESH 在目标不可用。普通视图支持的[转让所有者](../sql-statements/alter-view.md)不会重命名或刷新定义。不能换成 REFRESH MATERIALIZED VIEW。重建定义会涉及所有者、受托权限与消费者，需逐一确认。
 - [COMMENT ON](../sql-statements/comment-on.md) 拒绝普通 VIEW。普通表和列可写文本，不能用 IS NULL 清除。物化视图及其输出列可清除。分别读回公开定义和注释。
 
+## 装载快照变更
+
+使用 [table_changes](../connectors/iceberg/table-changes.md#保存四条事件) 时固定来源表 UUID 和两个快照号。终点决定输出列，纯文件整理不计入事件序号。直接更新同一个目标行的多条来源记录可能使 MERGE 判重失败，请按业务规则处理重复。
+
+核对目标发布结果后再推进位点。服务选址的普通 CTAS 可能先创建可见空表。建表成功、`IF NOT EXISTS` 跳过同名表、重复获取同一结果页都不能独立证明已装载本批。提交结果不明时先按[订单更新演练](../connectors/iceberg/order-updates.md#模拟提交后中断)核对，避免重复追加。
+
 ## 行变更条件
 
 | 操作 | 能迁移的条件 | 不满足时 |

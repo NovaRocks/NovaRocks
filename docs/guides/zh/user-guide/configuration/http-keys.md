@@ -194,7 +194,7 @@ HTTPS 使用的证书链与私钥 PEM 文件。核对角色读权限、主机名
 
 ## OAuth2 访问令牌与作业认证
 
-只有 FE 的 SQL 认证列表包含 `OAUTH2` 时才使用以下配置。配置示例和客户端选择见 [OAuth2 作业与预置访问令牌](../security/README.md#oauth2-作业与预置访问令牌)。
+FE 的 SQL 认证列表包含 `OAUTH2` 或启用的[网页选择 OAUTH2](../security/web-ui-oauth2.md) 时使用以下配置。仅网页启用时不会向 SQL 客户端提供 OAuth2 挑战。配置示例和客户端选择见 [OAuth2 作业与预置访问令牌](../security/README.md#oauth2-作业与预置访问令牌)。
 
 ### `http-server.authentication.oauth2.issuer`
 
@@ -422,7 +422,7 @@ FE 用它签名并核对浏览器回调中的 state。未设置时在进程内�
 
 ## JWT 验签和用户映射
 
-在启用 JWT 的角色上配置以下选项。换钥时逐个角色检查新令牌和旧令牌，见 [Bearer JWT 与撤钥](../security/README.md#bearer-jwt-与撤钥)。
+在启用 JWT 的角色上配置以下选项。FE 的 SQL 与[网页 JWT](../security/web-ui-jwt.md) 共用同一份配置，任一入口均可单独启用。换钥时逐个角色检查新令牌和旧令牌，见 [Bearer JWT 与撤钥](../security/README.md#bearer-jwt-与撤钥)。
 
 ### `http-server.authentication.jwt.key-file`
 

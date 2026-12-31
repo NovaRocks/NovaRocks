@@ -29,7 +29,7 @@ use novarocks_sql_parser::ast::{self, Visit};
 
 use super::completion::{
     CatalogLookupTarget, CatalogRelationFact, CatalogRelationMissingKind, CatalogRelationNeed,
-    CatalogRelationOutcome, CatalogTableSelection, CompileNeedId,
+    CatalogRelationOutcome, CatalogTableSelection, CompileNeedId, PeriodKey,
 };
 use super::{CatalogQualifications, SqlCompileError};
 use crate::catalog::{
@@ -64,6 +64,7 @@ pub(super) struct CatalogCompletionState {
     discovery_round: bool,
     tracking: Option<super::completion::CompletionTracking>,
     next_need_ordinal: u32,
+    period_semantics: Option<crate::sql_mode::SqlSemanticSettings>,
     has_table_changes: bool,
     table_changes: std::sync::Arc<[super::TableChangesFact]>,
 }
@@ -205,6 +206,7 @@ impl CatalogCompletionState {
             tracking: None,
             needs,
             next_need_ordinal,
+            period_semantics: None,
             has_table_changes,
             table_changes: std::sync::Arc::from([]),
         })
@@ -259,6 +261,17 @@ impl CatalogCompletionState {
 
     pub(super) fn query(&self) -> &ast::Query {
         &self.query
+    }
+
+    pub(super) fn bind_period_context(
+        &mut self,
+        semantics: &crate::sql_mode::SqlSemanticSettings,
+        parameters: Option<&std::sync::Arc<super::SqlPreparedParameters>>,
+    ) {
+        for need in &mut self.needs {
+            need.bind_period_context(semantics, parameters);
+        }
+        self.period_semantics = Some(semantics.clone());
     }
 
     pub(super) fn needs(&self) -> &[CatalogRelationNeed] {
@@ -600,6 +613,11 @@ impl CatalogCompletionState {
         self.discovery_round = !needs.is_empty();
         self.all_needs.extend(needs.iter().cloned());
         self.needs = needs;
+        if let Some(semantics) = &self.period_semantics {
+            for need in &mut self.needs {
+                need.bind_period_context(semantics, None);
+            }
+        }
         self.next_need_ordinal = next;
         self.finish_round(0, control)
     }
@@ -1241,13 +1259,15 @@ impl<'a> CatalogNeedCollector<'a> {
                 )
                 .into());
             }
-            Some(version) => match CatalogTableSelection::try_new(version.clone(), &relation) {
-                Ok(selection) => Some(selection),
-                Err(_) if self.defer_semantic_refusals => {
-                    return self.collect_table_decorations(Some(version), scope);
+            Some(version) => {
+                match CatalogTableSelection::try_new(version.clone(), self.current_database) {
+                    Ok(selection) => Some(selection),
+                    Err(_) if self.defer_semantic_refusals => {
+                        return self.collect_table_decorations(Some(version), scope);
+                    }
+                    Err(error) => return Err(error.into()),
                 }
-                Err(error) => return Err(error.into()),
-            },
+            }
             None => None,
         };
         self.add_need_qualified(
@@ -1399,7 +1419,9 @@ impl<'a> CatalogNeedCollector<'a> {
         key.local_view_shadow = local_view_shadow;
         key.definition_context =
             self.exact_catalog && matches!(target, CatalogLookupTarget::Table { .. });
-        key.selection = selection.as_ref().map(|selection| selection.key().clone());
+        key.selection = selection
+            .as_ref()
+            .map(|selection| selection.request.clone());
         key.quoted_metadata_binding = binding.clone();
         // Keep the exact lookup, including local shadowing, even when another
         // view already requested this same catalog fact.
@@ -1557,7 +1579,7 @@ struct CatalogFactKey {
     local_view_shadow: bool,
     definition_context: bool,
     subject: super::CheckSubject,
-    selection: Option<crate::planning::catalog::SqlTimeTravelSelection>,
+    selection: Option<PeriodKey>,
     quoted_metadata_binding: Option<LocalConnectorBindingKey>,
 }
 
@@ -1567,7 +1589,7 @@ impl CatalogFactKey {
         key.local_view_shadow = need.allows_local_view_shadow();
         key.subject = need.subject().clone();
         key.definition_context = need.is_definition_context();
-        key.selection = need.selection_key().cloned();
+        key.selection = need.period_key();
         key.quoted_metadata_binding = need.quoted_metadata_binding().cloned();
         key
     }
@@ -1576,7 +1598,7 @@ impl CatalogFactKey {
         key.local_view_shadow = fact.allows_local_view_shadow();
         key.subject = fact.subject().clone();
         key.definition_context = fact.is_definition_context();
-        key.selection = fact.selection_key().cloned();
+        key.selection = fact.period_key();
         key.quoted_metadata_binding = fact.quoted_metadata_binding().cloned();
         key
     }
@@ -1782,7 +1804,7 @@ impl FactBackedCatalog {
                 || fact.allows_local_view_shadow() != need.allows_local_view_shadow()
                 || fact.subject() != need.subject()
                 || fact.is_definition_context() != need.is_definition_context()
-                || fact.selection_key() != need.selection_key()
+                || fact.period_key() != need.period_key()
                 || fact.quoted_metadata_binding() != need.quoted_metadata_binding()
             {
                 return Err(SqlCompileError::Compilation(format!(
@@ -1857,7 +1879,7 @@ impl FactBackedCatalog {
         database: &str,
         table: &str,
         target: CatalogLookupTarget,
-        selection: Option<&crate::planning::catalog::SqlTimeTravelSelection>,
+        selection: Option<&PeriodKey>,
         definition_subject: Option<&super::CheckSubject>,
     ) -> Result<&CatalogEntry, String> {
         let parts = match catalog {
@@ -1945,9 +1967,9 @@ impl FactBackedCatalog {
         definition_subject: Option<&super::CheckSubject>,
     ) -> Result<ResolvedAnalyzerTable, crate::analyze_error::AnalyzeError> {
         use crate::analyze_error::AnalyzeError;
-        let selection = crate::planning::catalog::parse_time_travel_selection(version, table)?;
+        let selection = PeriodKey::from_period(version)?;
         novarocks_catalog_types::naming::normalize_namespace(database)
-            .map_err(crate::analyze_error::AnalyzeError::unsupported_expression_without_span)?;
+            .map_err(AnalyzeError::unsupported_expression_without_span)?;
         for name in catalog.into_iter().chain([table]) {
             normalize_identifier(name)
                 .map_err(AnalyzeError::unsupported_expression_without_span)?;

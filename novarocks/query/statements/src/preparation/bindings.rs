@@ -730,15 +730,12 @@ impl QueryRelationRequestKey {
     pub fn from_need(
         need: &novarocks_sql::compiler::CatalogRelationNeed,
     ) -> Result<Self, novarocks_sql::compiler::SqlCompileError> {
-        let selection = need
-            .version()
-            .map(|version| {
-                novarocks_sql::planning::catalog::parse_time_travel_selection(
-                    version,
-                    &need.relation().fqn(),
-                )
-            })
-            .transpose()?;
+        let selection = need.selection_key().cloned();
+        if need.version().is_some() && selection.is_none() {
+            return Err(novarocks_sql::compiler::SqlCompileError::InvalidRequest(
+                "Historical relation requires an evaluated selector".into(),
+            ));
+        }
         Ok(Self {
             relation: need.relation().clone(),
             subject: need.subject().clone(),

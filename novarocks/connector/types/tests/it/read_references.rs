@@ -52,7 +52,7 @@ fn spi5b_reference_facts_are_canonicalized_deterministically() {
     .expect("facts are valid");
 
     assert_eq!(facts.snapshot_ids(), &[10, 20, 30]);
-    assert_eq!(facts.snapshot_log()[0].snapshot_id, 10);
+    assert_eq!(facts.snapshot_log()[0].snapshot_id, 30);
     assert_eq!(facts.named_references()[0].name.as_ref(), "main");
     assert_eq!(facts.current_snapshot_id(), Some(20));
 }
@@ -111,7 +111,7 @@ fn spi5b_reference_facts_sort_and_validate_references_against_snapshots() {
             .iter()
             .map(|entry| entry.snapshot_id)
             .collect::<Vec<_>>(),
-        vec![3, 7]
+        vec![7, 3]
     );
     assert_eq!(
         facts
@@ -165,4 +165,19 @@ fn large_reference_list_preserves_names_and_snapshot_ownership() {
     assert_eq!(facts.named_references()[0].snapshot_id, 7);
     assert_eq!(facts.named_references()[1].name.as_ref(), "main");
     assert_eq!(facts.current_snapshot_id(), Some(11));
+}
+
+#[test]
+fn switch_log_keeps_the_first_maximum_across_ties_clock_skew_and_rollbacks() {
+    use novarocks_connector_types::snapshot_at_time;
+    let log = [(500, 101), (500, 96), (499, 103), (501, 96), (502, 101)];
+    for (time, expected) in [
+        (498, None),
+        (499, Some(103)),
+        (500, Some(101)),
+        (501, Some(96)),
+        (502, Some(101)),
+    ] {
+        assert_eq!(snapshot_at_time(log, time), expected);
+    }
 }

@@ -3144,13 +3144,13 @@ fn snapshot_at_or_before(
     metadata: &crate::iceberg::spec::TableMetadata,
     millis: i64,
 ) -> Option<i64> {
-    // The last entry wins ties, as in ordinary SQL time travel.
-    metadata
-        .history()
-        .iter()
-        .filter(|entry| entry.timestamp_ms() <= millis)
-        .max_by_key(|entry| entry.timestamp_ms())
-        .map(|entry| entry.snapshot_id)
+    novarocks_connector_types::snapshot_at_time(
+        metadata
+            .history()
+            .iter()
+            .map(|entry| (entry.timestamp_ms(), entry.snapshot_id)),
+        millis,
+    )
 }
 
 fn select_snapshot(
@@ -3654,13 +3654,24 @@ mod plan_splits_pruning_tests {
                 );
             }
             let cutoff = Choice::TimestampMillis(2000);
-            assert!(compare(&original, 101, 102, cutoff).unwrap().missing_body);
-            let at_cutoff = compare(&complete, 101, 102, cutoff).unwrap();
-            assert_eq!(at_cutoff.relation, Relation::Advanced);
-            assert_eq!(at_cutoff.first_change_ms, Some(2000));
+            assert!(compare(&original, 101, 105, cutoff).unwrap().missing_body);
+            // At 2000 the log switches to 105 and then to 102. A time
+            // pointer selects 105 until the rollback to 101 at 3000.
+            for choice in [cutoff, Choice::TimestampMillis(2999)] {
+                let observed = compare(&complete, 101, 105, choice).unwrap();
+                assert_eq!(observed.relation, Relation::Advanced);
+                assert_eq!(observed.first_switch_ms, Some(2000));
+                assert_eq!(observed.first_change_ms, Some(2000));
+                assert_eq!(
+                    compare(&complete, 101, 102, choice).unwrap().relation,
+                    Relation::Unproven
+                );
+            }
             assert_eq!(
-                compare(&complete, 101, 105, cutoff).unwrap().relation,
-                Relation::Unproven
+                compare(&complete, 101, 101, Choice::TimestampMillis(3000))
+                    .unwrap()
+                    .relation,
+                Relation::Equivalent
             );
             assert_eq!(
                 compare(&complete, 102, 101, Choice::Current)

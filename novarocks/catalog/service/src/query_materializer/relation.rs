@@ -392,15 +392,8 @@ impl<M: Default + Send + Sync> CatalogServiceMaterializer<'_, M> {
         &self,
         need: &CatalogRelationNeed,
     ) -> Option<Result<CatalogRelationFact, SqlCompileError>> {
-        use novarocks_sql::planning::catalog::{
-            SqlTimeTravelSelection, parse_time_travel_selection,
-        };
-        let version = need.version()?;
-        let selection = match parse_time_travel_selection(version, &need.relation().fqn()) {
-            Ok(selection) => selection,
-            Err(error) => return Some(Err(error.into())),
-        };
-        let SqlTimeTravelSelection::SnapshotId(snapshot) = selection else {
+        use novarocks_sql::planning::catalog::SqlTimeTravelSelection;
+        let SqlTimeTravelSelection::SnapshotId(snapshot) = *need.selection_key()? else {
             return None;
         };
         let relation = need.relation();
@@ -483,18 +476,16 @@ impl<M: Default + Send + Sync> CatalogServiceMaterializer<'_, M> {
             return None;
         }
         if let Some(version) = need.version() {
-            let selection = match novarocks_sql::planning::catalog::parse_time_travel_selection(
-                version,
-                &relation.fqn(),
-            ) {
-                Ok(selection) => selection,
-                Err(error) => return Some(Err(error.into())),
+            let Some(selection) = need.selection_key() else {
+                return Some(Err(SqlCompileError::InvalidRequest(
+                    "Unbound historical overlay".into(),
+                )));
             };
             for selected_overlay in selected {
                 let Some((choice, snapshot)) = selected_overlay.key.mv_selection() else {
                     continue;
                 };
-                if choice.selection_key().as_ref() == Some(&selection) {
+                if choice.selection_key().as_ref() == Some(selection) {
                     return Some(
                         self.resolve_query_local_overlay(
                             selected_overlay.clone(),
@@ -522,7 +513,7 @@ impl<M: Default + Send + Sync> CatalogServiceMaterializer<'_, M> {
                             &relation.catalog,
                             &relation.namespace,
                             &relation.table,
-                            snapshot,
+                            *snapshot,
                         )
                 })
             {

@@ -50,7 +50,7 @@ impl ConnectorReadReferenceFacts {
     /// Validates one metadata observation within the original request byte ceiling.
     pub fn try_new(
         mut snapshot_ids: Vec<i64>,
-        mut snapshot_log: Vec<ConnectorReadSnapshotLogEntry>,
+        snapshot_log: Vec<ConnectorReadSnapshotLogEntry>,
         mut named_references: Vec<ConnectorReadNamedReference>,
         current_snapshot_id: Option<i64>,
     ) -> Result<Self, ConnectorError> {
@@ -70,9 +70,7 @@ impl ConnectorReadReferenceFacts {
             ));
         }
 
-        // A switch may revisit the same snapshot within a millisecond. Stable
-        // ordering preserves the last selection even when IDs decrease.
-        snapshot_log.sort_by_key(|entry| entry.timestamp_millis);
+        // The log is a sequence of switches, including repeated snapshots and ties.
         if snapshot_log
             .iter()
             .any(|entry| !contains_snapshot(entry.snapshot_id))
@@ -124,4 +122,13 @@ impl ConnectorReadReferenceFacts {
     pub const fn current_snapshot_id(&self) -> Option<i64> {
         self.current_snapshot_id
     }
+}
+
+/// Select the first switch at the greatest eligible millisecond. The log may
+/// revisit a snapshot or move backward in time. IDs do not express chronology.
+pub fn snapshot_at_time(log: impl IntoIterator<Item = (i64, i64)>, millis: i64) -> Option<i64> {
+    log.into_iter()
+        .filter(|(time, _)| *time <= millis)
+        .min_by_key(|(time, _)| std::cmp::Reverse(*time))
+        .map(|(_, id)| id)
 }

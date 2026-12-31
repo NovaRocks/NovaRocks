@@ -18,14 +18,7 @@
 //! Resolve SQL references against private snapshot and time travel metadata.
 
 use super::*;
-use novarocks_sql_parser::{
-    Span,
-    ast::{Ident, Literal},
-};
-
-fn metadata_empty() -> SqlIcebergRefMetadata {
-    SqlIcebergRefMetadata::default()
-}
+use novarocks_sql_parser::{Span, ast::Literal};
 
 fn metadata_with_two_snapshots() -> SqlIcebergRefMetadata {
     SqlIcebergRefMetadata::new(
@@ -141,7 +134,13 @@ fn display_matches_ref_repr() {
 fn version_as_of_int_resolves_snapshot() {
     let metadata = metadata_with_two_snapshots();
     let version = version(QueryPeriodRangeType::Version, val_num("2"));
-    let binding = resolve_read_binding(&version, &metadata, "cat.ns.t").unwrap();
+    let binding = resolve_read_binding(
+        &version_selection(&version).unwrap(),
+        &metadata,
+        "cat.ns.t",
+        version.span,
+    )
+    .unwrap();
     assert_eq!(binding.snapshot_id, 2);
     assert!(binding.ref_name.is_none());
     assert!(binding.ref_kind.is_none());
@@ -151,8 +150,13 @@ fn version_as_of_int_resolves_snapshot() {
 fn sqlx2_resolution_iceberg_ref_input_is_connector_neutral() {
     let metadata = metadata_with_ref("dev", IcebergRefKind::Branch);
     let version = version(QueryPeriodRangeType::Version, val_str("dev"));
-    let binding = resolve_read_binding(&version, &metadata, "cat.ns.t")
-        .expect("resolve frozen SQL ref facts");
+    let binding = resolve_read_binding(
+        &version_selection(&version).unwrap(),
+        &metadata,
+        "cat.ns.t",
+        version.span,
+    )
+    .expect("resolve frozen SQL ref facts");
     assert_eq!(binding.snapshot_id, 1);
     assert_eq!(binding.ref_kind, Some(IcebergRefKind::Branch));
 }
@@ -161,7 +165,13 @@ fn sqlx2_resolution_iceberg_ref_input_is_connector_neutral() {
 fn version_as_of_string_resolves_branch() {
     let metadata = metadata_with_ref("dev", IcebergRefKind::Branch);
     let version = version(QueryPeriodRangeType::Version, val_str("dev"));
-    let binding = resolve_read_binding(&version, &metadata, "cat.ns.t").unwrap();
+    let binding = resolve_read_binding(
+        &version_selection(&version).unwrap(),
+        &metadata,
+        "cat.ns.t",
+        version.span,
+    )
+    .unwrap();
     assert_eq!(binding.snapshot_id, 1);
     assert_eq!(binding.ref_name.as_deref(), Some("dev"));
     assert_eq!(binding.ref_kind, Some(IcebergRefKind::Branch));
@@ -171,7 +181,13 @@ fn version_as_of_string_resolves_branch() {
 fn version_as_of_string_resolves_tag() {
     let metadata = metadata_with_ref("v1.0", IcebergRefKind::Tag);
     let version = version(QueryPeriodRangeType::Version, val_str("v1.0"));
-    let binding = resolve_read_binding(&version, &metadata, "cat.ns.t").unwrap();
+    let binding = resolve_read_binding(
+        &version_selection(&version).unwrap(),
+        &metadata,
+        "cat.ns.t",
+        version.span,
+    )
+    .unwrap();
     assert_eq!(binding.snapshot_id, 1);
     assert_eq!(binding.ref_name.as_deref(), Some("v1.0"));
     assert_eq!(binding.ref_kind, Some(IcebergRefKind::Tag));
@@ -181,7 +197,13 @@ fn version_as_of_string_resolves_tag() {
 fn unknown_ref_errors() {
     let metadata = metadata_with_ref("dev", IcebergRefKind::Branch);
     let version = version(QueryPeriodRangeType::Version, val_str("nope"));
-    let err = resolve_read_binding(&version, &metadata, "cat.ns.t").unwrap_err();
+    let err = resolve_read_binding(
+        &version_selection(&version).unwrap(),
+        &metadata,
+        "cat.ns.t",
+        version.span,
+    )
+    .unwrap_err();
     assert!(
         err.message().contains("ref 'nope' not found"),
         "unexpected error: {err}"
@@ -192,7 +214,13 @@ fn unknown_ref_errors() {
 fn version_as_of_unknown_snapshot_id_errors() {
     let metadata = metadata_with_two_snapshots();
     let version = version(QueryPeriodRangeType::Version, val_num("99999"));
-    let err = resolve_read_binding(&version, &metadata, "cat.ns.t").unwrap_err();
+    let err = resolve_read_binding(
+        &version_selection(&version).unwrap(),
+        &metadata,
+        "cat.ns.t",
+        version.span,
+    )
+    .unwrap_err();
     assert!(
         err.message().contains("snapshot 99999 not found"),
         "unexpected error: {err}"
@@ -200,55 +228,22 @@ fn version_as_of_unknown_snapshot_id_errors() {
 }
 
 #[test]
-fn timestamp_as_of_epoch_ms_resolves() {
-    let metadata = metadata_with_two_snapshots();
-    // snapshot 1 is at 1_700_000_000_000 ms, snapshot 2 at 1_700_000_001_000 ms
-    // requesting at 1_700_000_000_500 should give snapshot 1
-    let version = version(QueryPeriodRangeType::Timestamp, val_num("1700000000500"));
-    let binding = resolve_read_binding(&version, &metadata, "cat.ns.t").unwrap();
-    assert_eq!(binding.snapshot_id, 1);
-}
-
-#[test]
-fn timestamp_as_of_too_early_errors() {
-    let metadata = metadata_with_two_snapshots();
-    // before any snapshot
-    let version = version(QueryPeriodRangeType::Timestamp, val_num("1000000000000"));
-    let err = resolve_read_binding(&version, &metadata, "cat.ns.t").unwrap_err();
-    assert!(
-        err.message().contains("no snapshot at or before"),
-        "unexpected error: {err}"
-    );
-}
-
-#[test]
-fn timestamp_as_of_rfc3339_string_resolves() {
-    let metadata = metadata_with_two_snapshots();
-    // 2023-11-14T22:13:20Z = 1700000000 seconds = 1_700_000_000_000 ms (exactly snap1)
-    let version = version(
-        QueryPeriodRangeType::Timestamp,
-        val_str("2023-11-14T22:13:20Z"),
-    );
-    let binding = resolve_read_binding(&version, &metadata, "cat.ns.t").unwrap();
-    assert_eq!(binding.snapshot_id, 1);
-}
-
-#[test]
-fn expression_timestamp_rejected() {
-    let metadata = metadata_with_two_snapshots();
-    // Use an identifier expression (not a literal) to trigger the fail-fast path
-    let version = version(
-        QueryPeriodRangeType::Timestamp,
-        Expr::Identifier(Ident {
-            value: "some_var".to_string(),
-            quoted: false,
-            span: span(),
-        }),
-    );
-    let err = resolve_read_binding(&version, &metadata, "cat.ns.t").unwrap_err();
-    assert!(
-        err.message()
-            .contains("phase 1 only accepts literal timestamp"),
-        "unexpected error: {err}"
-    );
+fn log_order_determines_ties_and_rollbacks() {
+    let mut metadata = metadata_with_two_snapshots();
+    metadata.history = [(2000, 2), (2000, 1), (1999, 1), (2001, 1), (2002, 2)]
+        .into_iter()
+        .map(|(timestamp_ms, snapshot_id)| SqlIcebergSnapshotLog {
+            snapshot_id,
+            timestamp_ms,
+        })
+        .collect();
+    for (ms, expected) in [(1999, 1), (2000, 2), (2001, 1), (2002, 2)] {
+        assert_eq!(
+            find_snapshot_at_or_before(&metadata, ms, "ice.db.t", span())
+                .unwrap()
+                .snapshot_id,
+            expected
+        );
+    }
+    assert!(find_snapshot_at_or_before(&metadata, 1998, "ice.db.t", span()).is_err());
 }

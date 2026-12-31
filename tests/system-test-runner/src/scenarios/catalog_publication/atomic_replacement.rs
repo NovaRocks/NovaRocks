@@ -18,7 +18,7 @@
 //! second catalog sees the same objects through an independent planning pin.
 
 use super::*;
-use crate::actors::sql::expect_update_count;
+use crate::actors::sql::{expect_update_count, integer_column};
 use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 
 pub(super) fn input() -> OwnedInput {
@@ -71,6 +71,12 @@ fn replace_from_self(context: &ScenarioContext, fixture: &PublicationFixture) ->
     )?;
     let before = metadata(fixture)?;
     let a = head(&before)?;
+    let start = history(&before, a)?["parent-snapshot-id"]
+        .as_i64()
+        .context("missing initial snapshot before the two inserts")?;
+    let changes = format!(
+        "TABLE({CATALOG}.system.table_changes('ns','orders',BIGINT '{start}',BIGINT '{a}'))"
+    );
     set_ref(fixture, "orders", &before, "keep_a", "tag", Value::Null, a)?;
     let mut hold = fixture.service().arm("ns.orders")?;
     let query = service_sql(
@@ -78,7 +84,7 @@ fn replace_from_self(context: &ScenarioContext, fixture: &PublicationFixture) ->
         "replace-self",
         &mut hold,
         format!(
-            "CREATE OR REPLACE TABLE {TABLE} AS SELECT k, CAST(v AS VARCHAR) AS label FROM {TABLE} WHERE k = 7"
+            "CREATE OR REPLACE TABLE {TABLE} AS SELECT k, CAST(v AS VARCHAR) AS label FROM {changes} WHERE k = 7"
         ),
         None,
     )?;
@@ -133,6 +139,15 @@ fn replace_from_self(context: &ScenarioContext, fixture: &PublicationFixture) ->
     ensure!(
         rows(context, "orders", Some(&a.to_string()))? == [7, 8],
         "old root is not readable"
+    );
+    let events = execute_sql(
+        &mut new_session(context)?,
+        format!("SELECT k FROM {changes} ORDER BY k"),
+        context.deadline(),
+    )?;
+    ensure!(
+        integer_column(&events)? == [7, 8],
+        "replacement changed the original event window"
     );
     Ok(())
 }

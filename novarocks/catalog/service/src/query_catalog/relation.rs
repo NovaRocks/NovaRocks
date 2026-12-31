@@ -68,16 +68,7 @@ fn project_iceberg_ref_metadata(
         facts
             .snapshot_log()
             .iter()
-            .enumerate()
-            // SQL can only select the last switch in each millisecond.
-            // Keep all switches on the original observation for lineage.
-            .filter(|(index, entry)| {
-                facts
-                    .snapshot_log()
-                    .get(index + 1)
-                    .is_none_or(|next| next.timestamp_millis != entry.timestamp_millis)
-            })
-            .map(|(_, entry)| {
+            .map(|entry| {
                 SqlTimeTravelSnapshotLogFacts::new(entry.snapshot_id, entry.timestamp_millis)
             })
             .collect(),
