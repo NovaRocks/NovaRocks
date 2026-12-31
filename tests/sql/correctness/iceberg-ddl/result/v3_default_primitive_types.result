@@ -1,4 +1,40 @@
 -- query 2
--- types	integer	boolean	tinyint	smallint	integer	bigint	real	double	decimal(10, 2)	varchar	date	timestamp(6)
-id	c_bool	c_tinyint	c_smallint	c_int	c_bigint	c_float	c_double	c_decimal	c_string	c_date	c_datetime
-1	true	1	2	3	4	1.5	2.25	3.14	hi	1970-01-02	1970-01-01 00:00:01.000000
+-- types	integer	boolean	tinyint	smallint	integer	bigint	real	double	decimal(10, 2)	varchar	date	time(6)	timestamp(6)	timestamp(6) with time zone	uuid	varbinary
+id	c_bool	c_tinyint	c_smallint	c_int	c_bigint	c_float	c_double	c_decimal	c_string	c_date	c_time	c_timestamp	c_zoned	c_uuid	c_binary
+1	true	1	2	-3	4	1.5	2.25	3.14	it's	1970-01-02	01:02:03.500000	1970-01-01 00:00:01.000000	2024-01-01 00:00:00.123000 UTC	406caec7-68b9-4778-81b2-a12ece70c8b1	AP8=
+2	true	1	2	-3	4	1.5	2.25	3.14	it's	1970-01-02	01:02:03.500000	1970-01-01 00:00:01.000000	2024-01-01 00:00:00.123000 UTC	406caec7-68b9-4778-81b2-a12ece70c8b1	AP8=
+
+-- query 3
+-- types	boolean	integer	integer	integer	bigint	real	double	decimal(10, 2)	varchar	date	time(6)	timestamp(6)	timestamp(6) with time zone	uuid	varbinary
+c_bool	c_tinyint	c_smallint	c_int	c_bigint	c_float	c_double	c_decimal	c_string	c_date	c_time	c_timestamp	c_zoned	c_uuid	c_binary
+true	1	2	-3	4	1.5	2.25	3.14	it's	1970-01-02	01:02:03.500000	1970-01-01 00:00:01.000000	2024-01-01 00:00:00.123000 UTC	406caec7-68b9-4778-81b2-a12ece70c8b1	AP8=
+
+-- query 4
+-- types	real	real	real	real	real	real	real	double	double	double	double	double	double	decimal(3, 1)	decimal(3, 1)	decimal(3, 0)	integer	bigint
+r_int	r_exp	r_real	r_double	r_decimal	r_text	r_big	d_int	d_decimal	d_exp	d_double	d_real	d_text	n_text	n_typed	n_int	i_min	b_max
+1.0	1.0	1.5	1.5	1.5	1.5	3.0E38	1.0	1.5	1.0E-300	1.5	1.5	1.5	-1.5	1.5	7	-2147483648	9223372036854775807
+
+-- query 5
+-- types	real	real	real	real	real	real	real	double	double	double	double	double	double	decimal(3, 1)	decimal(3, 1)	decimal(3, 0)	integer	bigint
+r_int	r_exp	r_real	r_double	r_decimal	r_text	r_big	d_int	d_decimal	d_exp	d_double	d_real	d_text	n_text	n_typed	n_int	i_min	b_max
+1.0	1.0	1.5	1.5	1.5	1.5	3.0E38	1.0	1.5	1.0E-300	1.5	1.5	1.5	-1.5	1.5	7	-2147483648	9223372036854775807
+
+-- query 7
+-- types	timestamp(6)	timestamp(6)	timestamp(6)	timestamp(6) with time zone	time(6)	time(6)
+ts_short	ts_zeros	ts_stored	tz_zeros	time_cut	time_last
+2024-01-01 00:00:00.123000	2024-01-01 00:00:00.123456	2024-01-01 00:00:00.123456	2024-01-01 00:00:00.123456 UTC	01:02:03.123456	23:59:59.999999
+
+-- query 8
+-- types	timestamp(6)	timestamp(6)	timestamp(6)	timestamp(6) with time zone	time(6)	time(6)
+ts_short	ts_zeros	ts_stored	tz_zeros	time_cut	time_last
+2024-01-01 00:00:00.123000	2024-01-01 00:00:00.123456	2024-01-01 00:00:00.123456	2024-01-01 00:00:00.123456 UTC	01:02:03.123456	23:59:59.999999
+
+-- query 91
+-- types	integer
+id
+1
+
+-- query 92
+-- types	bigint
+created
+0

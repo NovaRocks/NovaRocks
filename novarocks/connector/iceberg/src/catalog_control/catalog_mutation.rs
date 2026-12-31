@@ -811,6 +811,15 @@ fn view_properties(
 }
 
 /// Build the neutral request's table definition.
+/// `DEFAULT NULL` also declares a default, as it does in Trino.
+fn defaults_require_v3() -> ConnectorError {
+    ConnectorError::new(
+        ConnectorErrorKind::Unsupported,
+        "Iceberg column defaults require format-version 3",
+    )
+    .with_public_failure_detail()
+}
+
 ///
 /// It no longer takes the connector: the one thing it used it for was asking
 /// which catalog kind this is, so it could spell out the format version for
@@ -825,16 +834,9 @@ fn prepare_table_creation(
     let format_version = prepared.format_version;
     let mut properties = prepared.copy_raw_properties(control)?;
     if format_version != FormatVersion::V3
-        && columns.iter().any(|column| {
-            column.default.as_ref().is_some_and(|value| {
-                !matches!(
-                    value,
-                    novarocks_connector_types::ConnectorDefaultValue::Null
-                )
-            })
-        })
+        && columns.iter().any(|column| column.default.is_some())
     {
-        return Err(invalid("Iceberg column defaults require format-version 3"));
+        return Err(defaults_require_v3());
     }
     let schema = Schema::builder()
         .with_fields(super::type_mapping::schema_fields(columns, format_version)?)
@@ -2445,15 +2447,10 @@ fn prepare_schema_change(
         }
     }
     if let ConnectorSchemaChange::AddColumn { column, .. } = change
-        && column.default.as_ref().is_some_and(|value| {
-            !matches!(
-                value,
-                novarocks_connector_types::ConnectorDefaultValue::Null
-            )
-        })
+        && column.default.is_some()
         && metadata.format_version() != FormatVersion::V3
     {
-        return Err(invalid("Iceberg column defaults require format-version 3"));
+        return Err(defaults_require_v3());
     }
     let mut prepared = prepare_schema_updates(metadata, change)?;
     mapping::prepare(runtime, loaded, change, &mut prepared, context)?;
