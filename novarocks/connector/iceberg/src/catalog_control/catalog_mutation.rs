@@ -854,7 +854,9 @@ fn prepare_table_creation(
     )?;
     let schema = Arc::try_unwrap(schema)
         .map_err(|_| internal("CREATE partition binding retained an unexpected schema alias"))?;
-    let namespace = NamespaceIdent::new(normalize_identifier(&table.namespace).map_err(invalid)?);
+    let namespace = NamespaceIdent::new(
+        novarocks_catalog_types::naming::normalize_namespace(&table.namespace).map_err(invalid)?,
+    );
     let table_name = normalize_identifier(&table.table).map_err(invalid)?;
     let creation = TableCreation::builder()
         .name(table_name)
@@ -1163,7 +1165,8 @@ fn prepare_create_preflight(
     )?;
     validate_create_column_names(columns)?;
     request.context.check_active()?;
-    let namespace = normalize_identifier(&table.namespace).map_err(invalid)?;
+    let namespace =
+        novarocks_catalog_types::naming::normalize_namespace(&table.namespace).map_err(invalid)?;
     let name = normalize_identifier(&table.table).map_err(invalid)?;
     if novarocks_connector_api::connector::is_aggregate_state_table_name(&name) {
         return Err(invalid("Iceberg aggregate state table has a reserved name").into());
@@ -1408,7 +1411,9 @@ fn execute_drop_table(
             || -> PreparationResult<_> {
                 ensure_owner(connector, &table.catalog_name)?;
                 request.context.check_active()?;
-                let namespace = normalize_identifier(&table.namespace).map_err(invalid)?;
+                let namespace =
+                    novarocks_catalog_types::naming::normalize_namespace(&table.namespace)
+                        .map_err(invalid)?;
                 let name = normalize_identifier(&table.table).map_err(invalid)?;
                 let target = CatalogTableName::new(namespace.clone(), name.clone());
                 let canonical = target.canonical();
@@ -2952,7 +2957,7 @@ fn ensure_owner(
 
 fn table_ident(table: &ConnectorTableIdentity) -> Result<TableIdent, String> {
     TableIdent::from_strs([
-        normalize_identifier(&table.namespace)?.as_str(),
+        novarocks_catalog_types::naming::normalize_namespace(&table.namespace)?.as_str(),
         normalize_identifier(&table.table)?.as_str(),
     ])
     .map_err(|error| format!("build Iceberg table identity: {error}"))
@@ -3239,7 +3244,8 @@ fn prepare_namespace_publication(
             };
             CatalogPublicationRequest::CreateNamespace {
                 namespace: CatalogNamespaceName::new(
-                    normalize_identifier(&namespace.namespace).map_err(invalid)?,
+                    novarocks_catalog_types::naming::normalize_namespace(&namespace.namespace)
+                        .map_err(invalid)?,
                 ),
                 properties,
                 no_op_if_exists: *policy == CreatePolicy::NoOpIfExists,
@@ -3249,7 +3255,8 @@ fn prepare_namespace_publication(
             namespace, policy, ..
         } => CatalogPublicationRequest::DropNamespace {
             namespace: CatalogNamespaceName::new(
-                normalize_identifier(&namespace.namespace).map_err(invalid)?,
+                novarocks_catalog_types::naming::normalize_namespace(&namespace.namespace)
+                    .map_err(invalid)?,
             ),
             no_op_if_missing: *policy == DropPolicy::NoOpIfMissing,
         },

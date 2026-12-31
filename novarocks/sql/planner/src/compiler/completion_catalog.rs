@@ -153,9 +153,10 @@ impl CatalogCompletionState {
             .transpose()
             .map_err(SqlCompileError::Compilation)?
             .map(String::into_boxed_str);
-        let current_database = normalize_identifier(current_database)
-            .map_err(SqlCompileError::Compilation)?
-            .into_boxed_str();
+        let current_database =
+            novarocks_catalog_types::naming::normalize_namespace(current_database)
+                .map_err(SqlCompileError::Compilation)?
+                .into_boxed_str();
         let mut collector = CatalogNeedCollector::new(
             current_catalog.as_deref(),
             &current_database,
@@ -1945,7 +1946,9 @@ impl FactBackedCatalog {
     ) -> Result<ResolvedAnalyzerTable, crate::analyze_error::AnalyzeError> {
         use crate::analyze_error::AnalyzeError;
         let selection = crate::planning::catalog::parse_time_travel_selection(version, table)?;
-        for name in catalog.into_iter().chain([database, table]) {
+        novarocks_catalog_types::naming::normalize_namespace(database)
+            .map_err(crate::analyze_error::AnalyzeError::unsupported_expression_without_span)?;
+        for name in catalog.into_iter().chain([table]) {
             normalize_identifier(name)
                 .map_err(AnalyzeError::unsupported_expression_without_span)?;
         }
@@ -1996,10 +1999,10 @@ impl FactBackedCatalog {
             normalize_catalog_name(catalog)
                 .map_err(crate::analyze_error::AnalyzeError::unsupported_expression_without_span)?;
         }
-        for name in [database, view] {
-            normalize_identifier(name)
-                .map_err(crate::analyze_error::AnalyzeError::unsupported_expression_without_span)?;
-        }
+        novarocks_catalog_types::naming::normalize_namespace(database)
+            .map_err(crate::analyze_error::AnalyzeError::unsupported_expression_without_span)?;
+        normalize_identifier(view)
+            .map_err(crate::analyze_error::AnalyzeError::unsupported_expression_without_span)?;
         let entry = self
             .entry_selected_in_context(
                 catalog,

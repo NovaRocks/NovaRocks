@@ -1009,7 +1009,7 @@ async fn prepare_rest_staged_table_async<R: Clone + Send + Sync + 'static>(
             reason.message().to_string(),
         ));
     }
-    let namespace_name = normalize_identifier(namespace_name)?;
+    let namespace_name = novarocks_catalog_types::naming::normalize_namespace(namespace_name)?;
     let table_name = normalize_identifier(table_name)?;
     let PreparedStagedTable {
         requested_location,

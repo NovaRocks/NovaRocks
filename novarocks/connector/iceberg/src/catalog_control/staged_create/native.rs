@@ -45,7 +45,8 @@ impl IcebergStagedCreateAdapter {
         typed: PreparedStagedTable,
     ) -> Result<Option<(StagedTableCreate, ConnectorStagedTableHandle)>, ConnectorError> {
         let target = CatalogTableName::new(
-            normalize_identifier(&request.table.namespace).map_err(invalid)?,
+            novarocks_catalog_types::naming::normalize_namespace(&request.table.namespace)
+                .map_err(invalid)?,
             normalize_identifier(&request.table.table).map_err(invalid)?,
         );
         let binding = self

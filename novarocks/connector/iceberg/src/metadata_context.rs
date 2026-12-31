@@ -597,7 +597,7 @@ impl IcebergMetadataContext {
         if snapshots == crate::catalog::SnapshotLoading::All {
             return self.load_table(namespace, table);
         }
-        let namespace = normalize_identifier(namespace)?;
+        let namespace = novarocks_catalog_types::naming::normalize_namespace(namespace)?;
         let table = normalize_identifier(table)?;
         self.observe_table_classified_with_snapshots(&namespace, &table, None, None, snapshots)
             .map_err(|(_, message)| message)
@@ -653,9 +653,10 @@ impl IcebergMetadataContext {
     ) -> Result<IcebergPhysicalTable, ConnectorError> {
         let load = async {
             ConnectorOperationControl::check_active(request)?;
-            let namespace = normalize_identifier(namespace).map_err(|message| {
-                ConnectorError::new(ConnectorErrorKind::InvalidRequest, message)
-            })?;
+            let namespace = novarocks_catalog_types::naming::normalize_namespace(namespace)
+                .map_err(|message| {
+                    ConnectorError::new(ConnectorErrorKind::InvalidRequest, message)
+                })?;
             let table = normalize_identifier(table).map_err(|message| {
                 ConnectorError::new(ConnectorErrorKind::InvalidRequest, message)
             })?;
@@ -729,7 +730,8 @@ impl IcebergMetadataContext {
         namespace: &str,
         table: &str,
     ) -> Result<IcebergPhysicalTable, (ConnectorErrorKind, String)> {
-        let namespace = normalize_identifier(namespace).map_err(invalid_request)?;
+        let namespace = novarocks_catalog_types::naming::normalize_namespace(namespace)
+            .map_err(invalid_request)?;
         let table = normalize_identifier(table).map_err(invalid_request)?;
         if let Some(cached) = self
             .control_state
@@ -827,7 +829,8 @@ impl IcebergMetadataContext {
         let control_error =
             |error: novarocks_connector_types::ConnectorError| (error.kind(), error.to_string());
         ConnectorOperationControl::check_active(request_context).map_err(control_error)?;
-        let namespace = normalize_identifier(namespace).map_err(invalid_request)?;
+        let namespace = novarocks_catalog_types::naming::normalize_namespace(namespace)
+            .map_err(invalid_request)?;
         let table = normalize_identifier(table).map_err(invalid_request)?;
         let loaded = self.observe_table_classified_with_snapshots(
             &namespace,
@@ -864,7 +867,7 @@ impl IcebergMetadataContext {
         snapshots: crate::catalog::SnapshotLoading,
     ) -> Result<IcebergPhysicalTable, ConnectorError> {
         ConnectorOperationControl::check_active(request_context)?;
-        let namespace = normalize_identifier(namespace)
+        let namespace = novarocks_catalog_types::naming::normalize_namespace(namespace)
             .map_err(|message| ConnectorError::new(ConnectorErrorKind::InvalidRequest, message))?;
         let table = normalize_identifier(table)
             .map_err(|message| ConnectorError::new(ConnectorErrorKind::InvalidRequest, message))?;
@@ -977,7 +980,8 @@ impl IcebergMetadataContext {
         access: &IcebergAttemptTableAccess,
         request_context: &ConnectorRequestContext,
     ) -> Result<IcebergPhysicalTable, (ConnectorErrorKind, String)> {
-        let namespace = normalize_identifier(namespace).map_err(invalid_request)?;
+        let namespace = novarocks_catalog_types::naming::normalize_namespace(namespace)
+            .map_err(invalid_request)?;
         let table = normalize_identifier(table).map_err(invalid_request)?;
         let ident = TableIdent::from_strs([namespace.as_str(), table.as_str()])
             .map_err(|error| invalid_request(format!("build Iceberg table identity: {error}")))?;
@@ -1127,7 +1131,8 @@ impl IcebergMetadataContext {
         access: &IcebergAttemptTableAccess,
         request_context: &ConnectorRequestContext,
     ) -> Result<IcebergPhysicalTable, (ConnectorErrorKind, String)> {
-        let namespace = normalize_identifier(namespace).map_err(invalid_request)?;
+        let namespace = novarocks_catalog_types::naming::normalize_namespace(namespace)
+            .map_err(invalid_request)?;
         let table = normalize_identifier(table).map_err(invalid_request)?;
         let ident = TableIdent::from_strs([namespace.as_str(), table.as_str()])
             .map_err(|error| invalid_request(format!("build Iceberg table identity: {error}")))?;
@@ -1343,7 +1348,7 @@ impl IcebergMetadataContext {
         credential_lease_collection: Option<&ConnectorVendedCredentialLeaseCollectionPort>,
         request_context: Option<&ConnectorRequestContext>,
     ) -> Result<IcebergPhysicalTable, ConnectorError> {
-        let namespace = normalize_identifier(namespace)
+        let namespace = novarocks_catalog_types::naming::normalize_namespace(namespace)
             .map_err(|message| ConnectorError::new(ConnectorErrorKind::InvalidRequest, message))?;
         let table = normalize_identifier(table)
             .map_err(|message| ConnectorError::new(ConnectorErrorKind::InvalidRequest, message))?;
@@ -1858,7 +1863,9 @@ impl IcebergMetadataContext {
     }
 
     pub(crate) fn namespace_exists(&self, namespace: &str) -> Result<bool, String> {
-        let namespace = NamespaceIdent::new(normalize_identifier(namespace)?);
+        let namespace = NamespaceIdent::new(novarocks_catalog_types::naming::normalize_namespace(
+            namespace,
+        )?);
         let namespace_label = namespace.to_string();
         let owner = Arc::clone(self.novarocks_catalog());
         let target = crate::catalog::CatalogNamespaceName::new(namespace.to_url_string());
@@ -1873,7 +1880,9 @@ impl IcebergMetadataContext {
         namespace: &str,
         request: &ConnectorRequestContext,
     ) -> Result<bool, String> {
-        let namespace = NamespaceIdent::new(normalize_identifier(namespace)?);
+        let namespace = NamespaceIdent::new(novarocks_catalog_types::naming::normalize_namespace(
+            namespace,
+        )?);
         let namespace_label = namespace.to_string();
         let owner = Arc::clone(self.novarocks_catalog());
         let target = crate::catalog::CatalogNamespaceName::new(namespace.to_url_string());
@@ -1892,12 +1901,14 @@ impl IcebergMetadataContext {
         namespace: &str,
         request: &ConnectorRequestContext,
     ) -> Result<bool, novarocks_connector_types::ConnectorError> {
-        let namespace = NamespaceIdent::new(normalize_identifier(namespace).map_err(|error| {
-            novarocks_connector_types::ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                error,
-            )
-        })?);
+        let namespace = NamespaceIdent::new(
+            novarocks_catalog_types::naming::normalize_namespace(namespace).map_err(|error| {
+                novarocks_connector_types::ConnectorError::new(
+                    ConnectorErrorKind::InvalidRequest,
+                    error,
+                )
+            })?,
+        );
         let owner = Arc::clone(self.novarocks_catalog());
         let target = crate::catalog::CatalogNamespaceName::new(namespace.to_url_string());
         let binding = self
@@ -1916,8 +1927,10 @@ impl IcebergMetadataContext {
         request: &ConnectorRequestContext,
         bound: novarocks_connector_api::connector::ConnectorListingPageSize,
     ) -> Result<Vec<String>, (ConnectorErrorKind, String)> {
-        let namespace =
-            NamespaceIdent::new(normalize_identifier(namespace).map_err(invalid_request)?);
+        let namespace = NamespaceIdent::new(
+            novarocks_catalog_types::naming::normalize_namespace(namespace)
+                .map_err(invalid_request)?,
+        );
         let namespace_label = namespace.to_string();
         let owner = Arc::clone(self.novarocks_catalog());
         let target = crate::catalog::CatalogNamespaceName::new(namespace.to_url_string());
@@ -1969,7 +1982,9 @@ impl IcebergMetadataContext {
 
     pub(crate) fn table_exists(&self, namespace: &str, table: &str) -> Result<bool, String> {
         let ident = TableIdent::new(
-            NamespaceIdent::new(normalize_identifier(namespace)?),
+            NamespaceIdent::new(novarocks_catalog_types::naming::normalize_namespace(
+                namespace,
+            )?),
             normalize_identifier(table)?,
         );
         let ident_label = ident.to_string();
@@ -1989,7 +2004,9 @@ impl IcebergMetadataContext {
         request: &ConnectorRequestContext,
     ) -> Result<bool, String> {
         let ident = TableIdent::new(
-            NamespaceIdent::new(normalize_identifier(namespace)?),
+            NamespaceIdent::new(novarocks_catalog_types::naming::normalize_namespace(
+                namespace,
+            )?),
             normalize_identifier(table)?,
         );
         let ident_label = ident.to_string();
@@ -2013,7 +2030,9 @@ impl IcebergMetadataContext {
         request: &ConnectorRequestContext,
     ) -> Result<bool, String> {
         let ident = TableIdent::new(
-            NamespaceIdent::new(normalize_identifier(namespace)?),
+            NamespaceIdent::new(novarocks_catalog_types::naming::normalize_namespace(
+                namespace,
+            )?),
             normalize_identifier(table)?,
         );
         let ident_label = ident.to_string();
