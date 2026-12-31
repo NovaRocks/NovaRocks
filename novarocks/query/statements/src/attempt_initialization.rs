@@ -929,6 +929,16 @@ impl SerialAttemptInitialization for ProductionInitializationState {
                 )));
             }
         }
+        let predecessors = self.artifacts.as_ref().unwrap().split_predecessors();
+        if let Some(scan) = predecessors
+            .iter()
+            .flat_map(|(scan, builds)| builds.iter().chain([scan]))
+            .find(|scan| !targets.contains_key(scan))
+        {
+            return Err(failed(format!(
+                "the split order names {scan}, which is no connector scan of this attempt"
+            )));
+        }
         // No transport gate here any more. It refused to send material over a
         // readable transport; nothing sends material at all now, and what this
         // announces is a scope and an acquisition path (CAD-1 D1, C07b).
@@ -940,6 +950,7 @@ impl SerialAttemptInitialization for ProductionInitializationState {
         let split_assignment_plan = (!self.scan_keys.is_empty()).then(|| {
             RoundSplitAssignmentPlan::new(targets, sources, self.blocking_io.clone())
                 .with_deferred_sources(deferred)
+                .with_predecessors(predecessors)
         });
         *ready = Some(AttemptReady {
             execution_id: self.execution_id,

@@ -524,7 +524,7 @@ impl MvWriteAnalysis {
 }
 
 pub(crate) struct MvWriteFinishInput {
-    pub(crate) capacity: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
+    pub(crate) statement: novarocks_query::preparation::physical_encoding::StatementEncoding,
     pub(crate) continuation: Option<MvWriteContinuation>,
     pub(crate) facts: Option<Vec<ConnectorReadFact>>,
     pub(crate) access: Option<FinalPlanRuntimeAccess<FrozenConnectorReadAccess>>,
@@ -609,7 +609,7 @@ impl MvWriteFinishInput {
                     session: self.session.as_ref(),
                 },
                 &self.control,
-                &self.capacity,
+                &self.statement,
             )
             .map_err(crate::execution::write::encode_compile_error)
             .map_err(MvApplicationError::from_compile)?;

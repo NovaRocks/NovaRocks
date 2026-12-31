@@ -211,6 +211,10 @@ enum SourceState<P: SourceJobs> {
     Done,
 }
 
+/// For each scan, the scans whose splits must all be placed before it opens
+/// its source or takes a batch.
+pub type SplitOrder = BTreeMap<ScanNodeKey, BTreeSet<ScanNodeKey>>;
+
 pub struct SplitSupply<P: SourceJobs> {
     execution: QueryExecutionId,
     scheduler: SplitAssignmentScheduler,
@@ -218,6 +222,8 @@ pub struct SplitSupply<P: SourceJobs> {
     sources: BTreeMap<ScanNodeKey, SourceState<P>>,
     /// Scans that have not reported yet whether they have rows.
     unreported: BTreeMap<ScanNodeKey, P::Inquiry>,
+    /// The predecessors each held scan still waits for.
+    held: SplitOrder,
     /// Scans whose first batch no longer waits for dynamic filters.
     released: BTreeSet<ScanNodeKey>,
     phase: Phase,
@@ -243,6 +249,7 @@ impl<P: SourceJobs> SplitSupply<P> {
         scheduler: SplitAssignmentScheduler,
         targets: BTreeMap<TaskIdentity, AssignmentTarget>,
         scans: BTreeMap<ScanNodeKey, BoundSource<P>>,
+        predecessors: SplitOrder,
         blocking_io: P,
         published: Option<ProfileCallback>,
     ) -> Self {
@@ -266,6 +273,7 @@ impl<P: SourceJobs> SplitSupply<P> {
             targets,
             sources,
             unreported,
+            held: predecessors,
             released: BTreeSet::new(),
             blocking_io,
             phase: Phase::Dormant,
@@ -365,7 +373,8 @@ impl<P: SourceJobs> SplitSupply<P> {
         Ok(())
     }
 
-    /// An expired wait of a source nothing else holds back.
+    /// When a first wait expires. A held scan is looked at again once its
+    /// predecessors are placed, so its own deadline wakes nobody.
     pub fn next_deadline(&self) -> Option<MonotonicInstant> {
         let Phase::Running { since } = self.phase else {
             return None;
@@ -373,7 +382,9 @@ impl<P: SourceJobs> SplitSupply<P> {
         self.sources
             .iter()
             .filter_map(|(scan, state)| match state {
-                SourceState::Idle(source) if !self.released.contains(scan) => {
+                SourceState::Idle(source)
+                    if !self.released.contains(scan) && !self.held.contains_key(scan) =>
+                {
                     Some(since.saturating_add(P::first_wait(source)))
                 }
                 _ => None,
@@ -596,9 +607,20 @@ impl<P: SourceJobs> SplitSupply<P> {
         true
     }
 
+    /// Looks at all predecessors before any source moves, so the order of the
+    /// scans never costs a successor a turn.
+    fn release_successors(&mut self) {
+        let scheduler = &self.scheduler;
+        self.held.retain(|_, builds| {
+            builds.retain(|build| scheduler.is_placing(*build));
+            !builds.is_empty()
+        });
+    }
+
     /// Starts at most one job for every source that can move.
     pub fn start_jobs(&mut self, now: MonotonicInstant, launcher: &mut impl SourceLaunch<P>) {
         if self.is_running() {
+            self.release_successors();
             for scan in self.sources.keys().copied().collect::<Vec<_>>() {
                 self.start_source(scan, now, launcher);
             }
@@ -624,6 +646,9 @@ impl<P: SourceJobs> SplitSupply<P> {
                 "no Task needs the scan any more",
                 &mut self.retired,
             );
+            return;
+        }
+        if self.held.contains_key(&scan) {
             return;
         }
         let ready = match &self.sources[&scan] {

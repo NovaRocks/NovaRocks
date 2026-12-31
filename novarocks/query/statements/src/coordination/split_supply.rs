@@ -41,6 +41,7 @@ pub fn prepare(
 ) -> SplitSupply {
     let (opened, deferred) = plan.take_sources();
     let targets = plan.take_targets();
+    let predecessors = plan.take_predecessors();
     let encoders = opened
         .iter()
         .map(|source| (source.scan(), source.encoder()))
@@ -89,6 +90,7 @@ pub fn prepare(
         scheduler,
         by_task,
         scans,
+        predecessors,
         runtime.source_jobs(),
         published,
     )

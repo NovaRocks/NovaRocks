@@ -507,8 +507,13 @@ fn runtime_filter_binding_ids_agree_in_scan_deployment_and_each_fragment() {
     let control = SqlCompileControl::unbounded();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
     let index = FragmentCutDerivation::try_new_observed(&plan, &mut work).unwrap();
-    let deployment =
-        AttemptRuntimeFilterFacts::from_completed(&plan, index.bindings(), &control).unwrap();
+    let deployment = AttemptRuntimeFilterFacts::from_completed(
+        &plan,
+        index.bindings(),
+        novarocks_query::sql::session::ExecutionPolicy::AllAtOnce,
+        &control,
+    )
+    .unwrap();
     let expected = [(101, 101, 1), (412, 410, 2), (412, 410, 3), (900, 101, 4)];
     assert_eq!(
         deployment

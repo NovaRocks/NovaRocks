@@ -528,6 +528,16 @@ impl SplitAssignmentScheduler {
                 .is_none_or(|assignment| assignment.suffix.is_empty() && !assignment.source_ended)
     }
 
+    /// Whether some Task still needs this scan and not all of its splits were
+    /// placed. A placed split counts even while its update waits to be sent.
+    pub fn is_placing(&self, scan: ScanNodeKey) -> bool {
+        self.has_demand(scan)
+            && self
+                .scans
+                .get(&scan)
+                .is_some_and(|assignment| !assignment.is_exhausted())
+    }
+
     pub fn start_empty_scope_delivery(
         &mut self,
         scan: ScanNodeKey,

@@ -61,7 +61,7 @@ pub(super) const SYSTEM: &[StandardProperty] = &[
     property!("enable_intermediate_aggregations", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Enable the use of intermediate aggregations"),
     property!("enable_stats_calculator", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Enable statistics calculator"),
     property!("exchange_compression_codec", Kind::Enum(&["NONE", "LZ4", "ZSTD"]), false, Domain::Any, Effect::Tuning, "Compression codec used for data in exchanges, supports NONE, LZ4, ZSTD. Possible values: [NONE, LZ4, ZSTD]"),
-    property!("execution_policy", Kind::Varchar, false, Domain::Any, Effect::Tuning, "Policy used for scheduling query tasks"),
+    property!("execution_policy", Kind::Varchar, false, Domain::Any, Effect::Applied, "Policy used for scheduling query tasks"),
     property!("fault_tolerant_execution_adaptive_join_reordering_enabled", Kind::Boolean, false, Domain::Any, Effect::Tuning, "Reorder partitioned join based on run time stats in fault tolerant execution"),
     property!("fault_tolerant_execution_adaptive_join_reordering_min_size_threshold", Kind::DataSize, true, Domain::Any, Effect::Tuning, "The minimum size of the right side of join to consider reordering"),
     property!("fault_tolerant_execution_adaptive_join_reordering_size_difference_ratio", Kind::Double, true, Domain::Double(1.0, f64::INFINITY), Effect::Tuning, "The ratio of difference in estimated size of right and left side of join to consider reordering"),

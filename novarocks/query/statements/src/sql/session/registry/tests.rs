@@ -498,6 +498,69 @@ fn resetting_join_settings_restores_private_deployment_defaults() {
     assert_eq!(state.optimizer_settings, defaults);
 }
 
+/// The session keeps any text. Only the query that uses it can be refused.
+#[test]
+fn an_execution_policy_is_looked_up_when_a_query_uses_it() {
+    use crate::sql::session::ExecutionPolicy;
+    use SessionPropertyDefaultVisibility::Private;
+
+    let registry = registry();
+    let mut state = registry.new_session_sql_state();
+    assert_eq!(
+        state.execution_settings.execution_policy(),
+        Ok(ExecutionPolicy::Phased)
+    );
+    for (text, expected) in [
+        ("all-at-once", Ok(ExecutionPolicy::AllAtOnce)),
+        ("phased", Ok(ExecutionPolicy::Phased)),
+        ("PHASED", Err("No execution policy PHASED")),
+        ("legacy-phased", Err("No execution policy legacy-phased")),
+        ("", Err("No execution policy ")),
+    ] {
+        state
+            .apply_session_property_text(&registry, "execution_policy", text)
+            .unwrap();
+        assert_eq!(
+            state
+                .execution_settings
+                .execution_policy()
+                .map_err(|error| error.to_string()),
+            expected.map_err(str::to_owned),
+            "{text}"
+        );
+    }
+
+    let baseline = SessionPropertyBaseline::trino_defaults()
+        .unwrap()
+        .with_execution_policy("unknown", Private);
+    let registry = SessionPropertyRegistry::with_configured_baseline(vec![], baseline).unwrap();
+    let mut state = registry.new_session_sql_state();
+    assert!(state.execution_settings.execution_policy().is_err());
+    let property = registry
+        .lookup_system("execution_policy", SessionPropertyOrigin::Header)
+        .unwrap();
+    assert_eq!(property.support(), SessionPropertySupport::Applied);
+    assert_eq!(
+        property.default_source(),
+        SessionPropertyDefaultSource::Deployment("query.execution-policy")
+    );
+    let visible = registry
+        .visible_metadata(state.property_inputs(), &[])
+        .unwrap();
+    let row = visible
+        .iter()
+        .find(|row| row.name == "execution_policy")
+        .unwrap();
+    assert_eq!(row.default, None);
+    state
+        .apply_session_property_text(&registry, "execution_policy", "all-at-once")
+        .unwrap();
+    assert_eq!(
+        state.execution_settings.execution_policy(),
+        Ok(ExecutionPolicy::AllAtOnce)
+    );
+}
+
 /// Apply one property through each entry that accepts a session value.
 fn assign_through_every_entry(
     registry: &SessionPropertyRegistry,

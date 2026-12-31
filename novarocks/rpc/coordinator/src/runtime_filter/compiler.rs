@@ -1890,8 +1890,13 @@ mod tests {
         let control = SqlCompileControl::unbounded();
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
         let index = FragmentCutDerivation::try_new_observed(&plan, &mut work).unwrap();
-        let facts =
-            AttemptRuntimeFilterFacts::from_completed(&plan, index.bindings(), &control).unwrap();
+        let facts = AttemptRuntimeFilterFacts::from_completed(
+            &plan,
+            index.bindings(),
+            novarocks_query::sql::session::ExecutionPolicy::AllAtOnce,
+            &control,
+        )
+        .unwrap();
         work.finish().unwrap();
 
         let placement = |fragment: u32, worker_index: usize| TaskPlacement {

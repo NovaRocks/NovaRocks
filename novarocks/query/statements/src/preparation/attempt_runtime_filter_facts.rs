@@ -19,11 +19,14 @@
 //!
 //! Channels and exact endpoint bindings, including the result of checking
 //! optional split feedback waits against the completed physical wait graph.
+//! The same graph decides which scans may wait for the build side of a join.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use novarocks_physical_plan::wait_graph::{OperatorRef, WaitGraph, WaitGraphError};
+use novarocks_physical_plan::wait_graph::{
+    OperatorRef, SplitPredecessors, WaitGraph, WaitGraphError,
+};
 use novarocks_physical_plan::{
     FragmentId as PhysicalFragmentId, JoinDistribution, NodeId, NodeKind, PhysicalPlan,
     RuntimeFilter, RuntimeFilterId, RuntimeFilterProducerTarget as PhysicalProducerTarget,
@@ -31,6 +34,7 @@ use novarocks_physical_plan::{
 use novarocks_plan_codec::{PhysicalEncodeError, runtime_filter_comparator_digest};
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
+use crate::sql::session::ExecutionPolicy;
 use novarocks_coordination::runtime_filter::facts::*;
 
 /// One plan's runtime filters, as the attempt that deploys them reads them.
@@ -38,6 +42,7 @@ use novarocks_coordination::runtime_filter::facts::*;
 pub struct AttemptRuntimeFilterFacts {
     channels: Vec<RuntimeFilterChannelFacts>,
     deployment_bindings: Vec<RuntimeFilterDeploymentBindingFacts>,
+    split_predecessors: SplitPredecessors,
 }
 
 impl AttemptRuntimeFilterFacts {
@@ -48,6 +53,7 @@ impl AttemptRuntimeFilterFacts {
     pub fn from_completed(
         plan: &PhysicalPlan,
         bindings: &[novarocks_physical_plan::RuntimeFilterBinding],
+        policy: ExecutionPolicy,
         control: &dyn PureCompileControl,
     ) -> Result<Self, PhysicalEncodeError> {
         let mut channels = Vec::with_capacity(plan.runtime_filters().len());
@@ -121,11 +127,17 @@ impl AttemptRuntimeFilterFacts {
                 },
             });
         }
-        seal_split_feedback_waits(plan, &mut deployment_bindings, control)?;
+        let split_predecessors = seal_split_waits(plan, &mut deployment_bindings, policy, control)?;
         Ok(Self {
             channels,
             deployment_bindings,
+            split_predecessors,
         })
+    }
+
+    /// The scans whose splits must be placed before a scan takes any.
+    pub const fn split_predecessors(&self) -> &SplitPredecessors {
+        &self.split_predecessors
     }
 
     pub fn channels(&self) -> &[RuntimeFilterChannelFacts] {
@@ -325,24 +337,28 @@ fn completed_consumer_role(
     })
 }
 
-fn seal_split_feedback_waits(
+fn seal_split_waits(
     plan: &PhysicalPlan,
     bindings: &mut [RuntimeFilterDeploymentBindingFacts],
+    policy: ExecutionPolicy,
     control: &dyn PureCompileControl,
-) -> Result<(), PhysicalEncodeError> {
-    if bindings.is_empty() {
-        return Ok(());
+) -> Result<SplitPredecessors, PhysicalEncodeError> {
+    if bindings.is_empty() && policy == ExecutionPolicy::AllAtOnce {
+        return Ok(SplitPredecessors::new());
     }
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
-    let result = seal_split_feedback_waits_observed(plan, bindings, &mut work);
+    let result = seal_split_waits_observed(plan, bindings, policy, &mut work);
     work.finish_result(result, PhysicalEncodeError::Control)
 }
 
-fn seal_split_feedback_waits_observed(
+/// Both kinds of waits go into one graph, so they never close a cycle
+/// together. Feedback waits come first and take precedence.
+fn seal_split_waits_observed(
     plan: &PhysicalPlan,
     bindings: &mut [RuntimeFilterDeploymentBindingFacts],
+    policy: ExecutionPolicy,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<(), PhysicalEncodeError> {
+) -> Result<SplitPredecessors, PhysicalEncodeError> {
     use novarocks_physical_plan::RuntimeFilterDomain;
 
     let mut by_filter = BTreeMap::<RuntimeFilterId, Vec<_>>::new();
@@ -375,15 +391,7 @@ fn seal_split_feedback_waits_observed(
         // time each admitted scan contributes the wait of its exact operator.
         let graph = match &mut graph {
             Some(graph) => graph,
-            slot @ None => slot.insert(
-                WaitGraph::build_observed(
-                    plan.fragments(),
-                    plan.edges(),
-                    plan.runtime_filters().values(),
-                    work,
-                )
-                .map_err(wait_graph_error)?,
-            ),
+            slot @ None => slot.insert(wait_graph(plan, work)?),
         };
         let witness = graph
             .try_add_split_feedback_waits_observed(
@@ -406,7 +414,29 @@ fn seal_split_feedback_waits_observed(
             binding.feedback_wait = Some(eligibility.clone());
         }
     }
-    Ok(())
+    if policy == ExecutionPolicy::AllAtOnce {
+        return Ok(SplitPredecessors::new());
+    }
+    let mut graph = match graph {
+        Some(graph) => graph,
+        None => wait_graph(plan, work)?,
+    };
+    graph
+        .add_split_order_waits_observed(plan.fragments(), plan.edges(), work)
+        .map_err(wait_graph_error)
+}
+
+fn wait_graph(
+    plan: &PhysicalPlan,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<WaitGraph, PhysicalEncodeError> {
+    WaitGraph::build_observed(
+        plan.fragments(),
+        plan.edges(),
+        plan.runtime_filters().values(),
+        work,
+    )
+    .map_err(wait_graph_error)
 }
 
 fn wait_graph_error(error: WaitGraphError) -> PhysicalEncodeError {
@@ -477,6 +507,67 @@ mod tests {
             panic!("a consumer binding has a consumer role");
         };
         assert_eq!(feedback_scan_type, Some(ty));
+    }
+
+    #[test]
+    fn only_the_phased_policy_orders_scans_and_it_needs_no_filter() {
+        use novarocks_physical_plan::testkit::{
+            constant_fixture::{ConstantFixture, publish_plan},
+            plan::{dop, version},
+            runtime_filter_wait::{
+                EdgeEndpoints, add_edge, append_broadcast_join, append_exchange, append_key_scan,
+                broadcast,
+            },
+            unit_fixture::DefinitionFixture,
+        };
+        use novarocks_physical_plan::{
+            EdgeId, FragmentBuilder, FragmentSink, PlanBuilder, StagePlacementPolicy::Singleton,
+        };
+
+        let [source, target] = [1, 2].map(PhysicalFragmentId::new);
+        let edge = EdgeId::new(1);
+        let mut builder = FragmentBuilder::new(source);
+        let (build, sent) = append_key_scan(&mut builder, 1);
+        let build_fragment = builder
+            .finish_fixture_definition(build, FragmentSink::Stream { edge }, dop(), Singleton)
+            .unwrap();
+        let mut builder = FragmentBuilder::new(target);
+        let probe = append_key_scan(&mut builder, 2);
+        let received = append_exchange(&mut builder, edge, sent, broadcast());
+        let join = append_broadcast_join(&mut builder, probe, received);
+        let join_fragment = builder
+            .finish_fixture_definition(join, FragmentSink::Noop, dop(), Singleton)
+            .unwrap();
+        let mut plan = PlanBuilder::new(version());
+        plan.add_fragment(build_fragment).unwrap();
+        plan.add_fragment(join_fragment).unwrap();
+        let endpoints = EdgeEndpoints {
+            source_fragment: source,
+            source_value: sent,
+            destination_fragment: target,
+            destination_node: received.0,
+            destination_value: received.1,
+        };
+        add_edge(&mut plan, edge, endpoints, true);
+        let plan = publish_plan(plan, &ConstantFixture::new()).unwrap();
+        let [probe, build] = [(target, probe.0), (source, build)]
+            .map(|(fragment, node)| OperatorRef { fragment, node });
+
+        let control = novarocks_sql::compiler::SqlCompileControl::unbounded();
+        let ordered = |policy| {
+            AttemptRuntimeFilterFacts::from_completed(&plan, &[], policy, &control)
+                .unwrap()
+                .split_predecessors()
+                .clone()
+        };
+        assert_eq!(
+            ordered(ExecutionPolicy::Phased),
+            SplitPredecessors::from([(probe, [build].into())])
+        );
+        assert_eq!(
+            ordered(ExecutionPolicy::AllAtOnce),
+            SplitPredecessors::new()
+        );
     }
 
     /// The numbered plan holds a partitioned and a broadcast join. Every other

@@ -1210,6 +1210,8 @@ pub(crate) fn apply_query_settings(
     let reordered_joins = public_declaration("optimizer.max-reordered-joins");
     let configured_reordering = input.take_public(reordering)?;
     let configured_reordered_joins = input.take_public(reordered_joins)?;
+    let execution_policy = public_declaration("query.execution-policy");
+    let configured_policy = input.take_public(execution_policy)?;
     let concurrency = task::read_concurrency(input)?;
     // Both roles validate these keys. Only the coordinator plans with them.
     let (skip_redundant_sort, configured_redundant_sort) =
@@ -1503,6 +1505,24 @@ pub(crate) fn apply_query_settings(
         public_record(input, size.key, &value, value.as_str(), size.description);
     } else {
         public_default(input, size.key, "100MB", size.description);
+    }
+    if let Some(value) = configured_policy {
+        // Queries look the name up, so a session can still replace a wrong one.
+        baseline = baseline.with_execution_policy(value.as_str(), take_visibility(Some(&value)));
+        public_record(
+            input,
+            execution_policy.key,
+            &value,
+            value.as_str(),
+            execution_policy.description,
+        );
+    } else {
+        public_default(
+            input,
+            execution_policy.key,
+            "phased",
+            execution_policy.description,
+        );
     }
     if let Some(value) = configured_rewrite {
         let enabled = parse_boolean(value.as_str())

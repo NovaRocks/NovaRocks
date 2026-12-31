@@ -176,7 +176,7 @@ pub async fn prepare_query_as_iceberg_write_with_write_session_async(
             },
             query_opts,
             write_session,
-            capacity,
+            novarocks_query::preparation::physical_encoding::StatementEncoding::of(execution)?,
         )
         .await?;
         assembly.show_plan(state, connector_context).await;
@@ -298,7 +298,7 @@ pub async fn complete_write(
     + Send,
     query_opts: Option<QueryOptions>,
     write_session: Arc<crate::write_session::ConnectorWriteSession>,
-    capacity: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
+    statement: novarocks_query::preparation::physical_encoding::StatementEncoding,
 ) -> Result<PreparedDmlWriteAssembly, crate::dml::error::DmlExecutionError> {
     let access_sink = novarocks_query::preparation::ReadAccessSink::new();
     let facts = connector_source
@@ -332,7 +332,7 @@ pub async fn complete_write(
             query_opts,
             write_session,
             &control,
-            &capacity,
+            &statement,
         )
     })
     .await
@@ -349,7 +349,7 @@ fn finish_prepared_iceberg_write_assembly(
     query_opts: Option<QueryOptions>,
     write_session: Arc<crate::write_session::ConnectorWriteSession>,
     completion_control: &novarocks_sql::compiler::SqlCompileControl,
-    capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
+    statement: &novarocks_query::preparation::physical_encoding::StatementEncoding,
 ) -> Result<PreparedDmlWriteAssembly, crate::dml::error::DmlExecutionError> {
     let write_target_facts = novarocks_query::preparation::physical_encoding::WriteTargetFacts {
         session: write_session.as_ref(),
@@ -378,7 +378,7 @@ fn finish_prepared_iceberg_write_assembly(
         state.static_plan_carrier(),
         Some(&write_target_facts),
         completion_control,
-        capacity,
+        statement,
     )?;
     Ok(PreparedDmlWriteAssembly::new(
         encoded,

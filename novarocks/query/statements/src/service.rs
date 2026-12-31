@@ -163,6 +163,13 @@ pub struct CommandPlan {
 }
 
 impl CommandPlan {
+    /// Whether the command creates query executions, or explains one. Only
+    /// those look up the execution policy of the session.
+    pub fn creates_query_execution(&self) -> bool {
+        self.window_class == ResultWindowClass::Internal
+            || self.admission.kind == StatementKind::Explain
+    }
+
     pub fn local(kind: StatementKind, shape: StatementOutputShape) -> Self {
         Self {
             admission: StatementAdmission { kind, shape },

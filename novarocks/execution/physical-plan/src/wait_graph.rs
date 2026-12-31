@@ -44,6 +44,9 @@ use crate::{
     RuntimeFilterId, RuntimeFilterProducerTarget, SetOperationKind,
 };
 
+mod split_order;
+pub use split_order::SplitPredecessors;
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct OperatorRef {
     pub fragment: FragmentId,
@@ -79,6 +82,7 @@ pub enum WaitEdgeKind {
     DataWait,
     FilterWait(FilterConsumerRef),
     SplitFeedbackWait,
+    SplitOrderWait,
     ExchangeData(EdgeId),
     ExchangeBackpressure(EdgeId),
     CteProducerBackpressure(EdgeId),
@@ -773,46 +777,42 @@ impl WaitGraph {
         if !self.dependencies.contains_key(&target) {
             return Err(WaitGraphError::MissingFilter(filter));
         }
-        let mut sources = BTreeSet::new();
+        let mut waits = Vec::new();
         for scan in scans {
             work.step()?;
             let source = WaitNode::Backpressure(scan);
             if !self.dependencies.contains_key(&source) {
                 return Err(WaitGraphError::MissingNode(scan));
             }
-            if !self.dependencies[&source]
-                .get(&target)
-                .is_some_and(|kinds| kinds.contains(&WaitEdgeKind::SplitFeedbackWait))
-            {
-                sources.insert(source);
-            }
+            waits.push((source, target));
         }
-        if sources.is_empty() {
-            return Ok(None);
-        }
-        for &source in &sources {
-            self.add_edge(source, target, WaitEdgeKind::SplitFeedbackWait);
-        }
+        self.try_add_waits(&waits, WaitEdgeKind::SplitFeedbackWait, work)
+    }
 
-        let result = (|| {
-            for component in components(&self.dependencies, work)? {
-                if component.contains(&target) {
-                    let witness = cycle_witness(&self.dependencies, &component, work)?;
-                    work.flush()?;
-                    return Ok(witness);
-                }
+    /// Add one group of optional waits that share an end. Either the whole
+    /// group stays or, when it closes a cycle or the check fails, none of it.
+    fn try_add_waits(
+        &mut self,
+        waits: &[(WaitNode, WaitNode)],
+        kind: WaitEdgeKind,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Option<CycleWitness>, WaitGraphError> {
+        let mut added = Vec::new();
+        for &(from, to) in waits {
+            if !self
+                .dependencies
+                .get(&from)
+                .and_then(|targets| targets.get(&to))
+                .is_some_and(|kinds| kinds.contains(&kind))
+            {
+                self.add_edge(from, to, kind);
+                added.push((from, to));
             }
-            work.flush()?;
-            Ok(None)
-        })();
+        }
+        let result = new_cycle(&self.dependencies, &added, work);
         if !matches!(&result, Ok(None)) {
-            for source in sources {
-                remove_dependency(
-                    &mut self.dependencies,
-                    source,
-                    target,
-                    WaitEdgeKind::SplitFeedbackWait,
-                );
+            for (from, to) in added {
+                remove_dependency(&mut self.dependencies, from, to, kind);
             }
         }
         result
@@ -886,6 +886,38 @@ fn remove_dependency(
     if kinds.is_empty() {
         destinations.remove(&to);
     }
+}
+
+/// The cycle that edges sharing an end closed in an acyclic graph, if any.
+fn new_cycle(
+    dependencies: &Dependencies,
+    added: &[(WaitNode, WaitNode)],
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Option<CycleWitness>, WaitGraphError> {
+    let starts = added.iter().map(|(from, _)| *from).collect::<BTreeSet<_>>();
+    let mut visited = BTreeSet::new();
+    let mut unread = added.iter().map(|(_, to)| *to).collect::<Vec<_>>();
+    while let Some(node) = unread.pop() {
+        work.step()?;
+        if !visited.insert(node) {
+            continue;
+        }
+        if starts.contains(&node) {
+            for component in components(dependencies, work)? {
+                if component.contains(&node) {
+                    let witness = cycle_witness(dependencies, &component, work)?;
+                    work.flush()?;
+                    return Ok(witness);
+                }
+            }
+        }
+        for next in dependencies[&node].keys() {
+            work.step()?;
+            unread.push(*next);
+        }
+    }
+    work.flush()?;
+    Ok(None)
 }
 
 type Components = Vec<BTreeSet<WaitNode>>;

@@ -30,7 +30,7 @@ use crate::preparation::artifact::FragmentId;
 use crate::preparation::artifact::PreparedDistributedQuery;
 use crate::preparation::split_sampling::SplitSampling;
 use crate::split_source::RetiredSource;
-use novarocks_coordination::split::{AssignmentTarget, ScanNodeKey};
+use novarocks_coordination::split::{AssignmentTarget, ScanNodeKey, supply::SplitOrder};
 
 /// Immutable, single-scan input for one attempt source-open call.
 ///
@@ -223,6 +223,7 @@ pub struct RoundSplitAssignmentPlan {
     sources: Vec<OwnedSource>,
     blocking_io: ConnectorBlockingIoSupervisor,
     deferred: DeferredSources,
+    predecessors: SplitOrder,
 }
 
 pub type DeferredSources = BTreeMap<ScanNodeKey, Box<DeferredRoundSplitSource>>;
@@ -396,7 +397,18 @@ impl RoundSplitAssignmentPlan {
             sources,
             blocking_io,
             deferred: BTreeMap::new(),
+            predecessors: SplitOrder::new(),
         }
+    }
+
+    /// Which scans wait until the splits of others were placed.
+    pub fn with_predecessors(mut self, predecessors: SplitOrder) -> Self {
+        self.predecessors = predecessors;
+        self
+    }
+
+    pub fn take_predecessors(&mut self) -> SplitOrder {
+        std::mem::take(&mut self.predecessors)
     }
 
     pub fn with_deferred_sources(mut self, sources: DeferredSources) -> Self {

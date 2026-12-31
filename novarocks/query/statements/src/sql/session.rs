@@ -322,6 +322,39 @@ impl ExplainDetail {
 
 pub use novarocks_coordination::memory::ClusterMemoryLimits;
 
+/// The order in which one execution assigns the splits of its scans.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ExecutionPolicy {
+    /// The probe scans of a join wait until its build scans are assigned.
+    #[default]
+    Phased,
+    AllAtOnce,
+}
+
+impl ExecutionPolicy {
+    pub const DEFAULT_NAME: &'static str = "phased";
+
+    /// Names match exactly. A session may hold any text until a query uses it.
+    pub fn named(name: &str) -> Result<Self, UnknownExecutionPolicy> {
+        match name {
+            Self::DEFAULT_NAME => Ok(Self::Phased),
+            "all-at-once" => Ok(Self::AllAtOnce),
+            _ => Err(UnknownExecutionPolicy(name.into())),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnknownExecutionPolicy(Arc<str>);
+
+impl fmt::Display for UnknownExecutionPolicy {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "No execution policy {}", self.0)
+    }
+}
+
+impl std::error::Error for UnknownExecutionPolicy {}
+
 /// Connection-local settings that SQL admission has validated.
 ///
 /// This type deliberately contains no protocol DTO. MySQL and role
@@ -338,6 +371,7 @@ pub struct SessionExecutionSettings {
     task_concurrency: Option<i32>,
     max_drivers_per_task: Option<i32>,
     coordinator_task_concurrency: Option<i32>,
+    execution_policy: Option<Arc<str>>,
 }
 
 impl SessionExecutionSettings {
@@ -391,6 +425,13 @@ impl SessionExecutionSettings {
 
     pub const fn coordinator_task_concurrency(&self) -> Option<i32> {
         self.coordinator_task_concurrency
+    }
+
+    /// Called where a query execution is created, not where a session is set.
+    pub fn execution_policy(&self) -> Result<ExecutionPolicy, UnknownExecutionPolicy> {
+        self.execution_policy
+            .as_deref()
+            .map_or_else(|| Ok(ExecutionPolicy::default()), ExecutionPolicy::named)
     }
 }
 

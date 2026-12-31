@@ -376,6 +376,16 @@ pub(super) fn system_declarations(
         }
     );
     declaration!(
+        "execution_policy",
+        Varchar,
+        Some(V::Varchar(baseline.execution_policy.as_ref().into())),
+        "Policy used for scheduling query tasks",
+        Any,
+        |state, value| {
+            state.execution_settings.execution_policy = Some(value.as_str().into());
+        }
+    );
+    declaration!(
         "join_distribution_type",
         Varchar,
         Some(V::Varchar(baseline.join_distribution_type.as_str().into())),
@@ -564,6 +574,10 @@ pub(super) fn system_declarations(
                 property.default_visibility = baseline.rewrite_filtering_semi_join_visibility;
                 property.default_source =
                     Source::Deployment("optimizer.rewrite-filtering-semi-join-to-inner-join");
+            }
+            "execution_policy" => {
+                property.default_visibility = baseline.execution_policy_visibility;
+                property.default_source = Source::Deployment("query.execution-policy");
             }
             "join_distribution_type" => {
                 property.default_visibility = baseline.join_distribution_type_visibility;
