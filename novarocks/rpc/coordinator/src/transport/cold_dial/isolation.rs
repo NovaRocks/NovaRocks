@@ -110,6 +110,10 @@ async fn request(client: &Client, method: RpcMethod, round: usize) -> CachedRpcC
             .get_final_task_info(wire::GetFinalTaskInfoRequest::default())
             .await
             .err(),
+        RpcMethod::GetTaskInfo => grpc
+            .get_task_info(wire::GetTaskInfoRequest::default())
+            .await
+            .err(),
         RpcMethod::SubscribeTaskStatus => grpc
             .subscribe_task_status(wire::SubscribeTaskStatusRequest::default())
             .await
@@ -296,6 +300,7 @@ fn all_connection_groups_run_cold_cached_and_reconnected_rpc_on_their_assigned_r
         RpcMethod::GetMemoryInfo,
         RpcMethod::SubscribeTaskStatus,
         RpcMethod::GetFinalTaskInfo,
+        RpcMethod::GetTaskInfo,
         RpcMethod::ApplyTaskOperations,
         RpcMethod::FetchRootResult,
     ] {

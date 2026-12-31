@@ -19,6 +19,8 @@
 
 pub(super) mod node;
 mod query;
+mod stage;
+mod task;
 
 use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
 use novarocks_cluster_types::{NodeReader, NodeVersion, ReferenceHost};
@@ -81,6 +83,7 @@ impl MonitorReaders {
 pub(super) fn routes(access: HttpAccess, readers: MonitorReaders) -> Router {
     query::routes(access, readers.clone())
         .merge(node::routes(access, readers.clone()))
+        .merge(task::routes(access, readers.clone()))
         .merge(monitor_routes(access, readers))
 }
 

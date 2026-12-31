@@ -286,7 +286,7 @@ fn unobserved_attempt_is_recorded_only_when_started() {
             root.query_execution_id(),
             writer,
         );
-        *record.unobserved_mut() = Some((writer.clone(), true));
+        *record.unobserved_mut() = Some((writer.clone(), Some(0)));
         record.attempt_started();
         record.attempt_started();
         assert!(record.unobserved_mut().is_none());

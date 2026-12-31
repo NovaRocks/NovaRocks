@@ -595,12 +595,42 @@ impl WorkerService for WorkerRpcService {
             )
         })?;
         let deadline = ownership.deadline();
+        let max_bytes = ownership.response_max_bytes();
         let raw = request.into_inner();
         let _ownership = ownership;
         let response = self
             .task_execution_ingress
-            .get_final_task_info(raw, deadline)
+            .get_final_task_info(raw, deadline, max_bytes)
             .await?;
+        Ok(tonic::Response::new(response))
+    }
+
+    async fn get_task_info(
+        &self,
+        request: tonic::Request<proto::GetTaskInfoRequest>,
+    ) -> Result<tonic::Response<proto::GetTaskInfoResponse>, tonic::Status> {
+        let ownership = ingress_ownership(&request).ok_or_else(|| {
+            tonic::Status::internal(
+                "get_task_info request is missing original RPC ingress ownership",
+            )
+        })?;
+        let max_bytes = ownership.response_max_bytes();
+        let raw = request.into_inner();
+        let ingress = self.task_execution_ingress.clone();
+        let queued_at = Instant::now();
+        let response = serve_blocking(self.observation.clone(), move || {
+            crate::metrics::rpc_blocking_queue_wait("get_task_info", queued_at.elapsed());
+            if Instant::now() >= ownership.deadline() {
+                return Err(tonic::Status::deadline_exceeded(
+                    "Task info read reached its ingress deadline before dispatch",
+                ));
+            }
+            ingress.get_task_info(raw, max_bytes)
+        })
+        .await
+        .map_err(|error| {
+            tonic::Status::internal(format!("get_task_info handler panicked: {error}"))
+        })??;
         Ok(tonic::Response::new(response))
     }
 

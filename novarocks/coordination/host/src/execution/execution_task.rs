@@ -416,7 +416,7 @@ async fn start_execution(owner: StatementContext, start: ExecutionStart) -> Star
     let InstalledRun {
         handle,
         run: execution,
-    } = match installer.install(start.clone(), config.operation_wait_caps, executors) {
+    } = match installer.install(start.clone(), config, executors) {
         Ok(installed) => installed,
         Err(refusal) => {
             let error = QueryExecutionError::new(

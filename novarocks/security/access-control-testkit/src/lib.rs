@@ -138,7 +138,13 @@ impl TestPolicy {
 #[async_trait]
 impl SystemAccessControl for TestPolicy {
     async fn check_system(&self, s: &AccessSubject, action: &SystemAction) -> AccessResult {
-        self.record(s, Call::System(action.clone())).await
+        self.record(s, Call::System(action.clone())).await?;
+        if let SystemAction::ViewQueryOwnedBy(owner) = action
+            && self.hidden_owners.lock().unwrap().contains(owner)
+        {
+            return Err(AccessError::Denied("hidden query owner".into()));
+        }
+        Ok(())
     }
     async fn filter_view_query_owned_by(
         &self,

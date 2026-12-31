@@ -110,6 +110,12 @@ fn generated_dtos_and_descriptor_match_the_schema_contract() {
             false,
         ),
         (
+            "GetTaskInfo",
+            "novarocks.GetTaskInfoRequest",
+            "novarocks.GetTaskInfoResponse",
+            false,
+        ),
+        (
             "GetFinalNodeExecutionInfo",
             "novarocks.GetFinalNodeExecutionInfoRequest",
             "novarocks.GetFinalNodeExecutionInfoResponse",
@@ -1821,6 +1827,8 @@ fn creation_header_installs_shared_facts_without_a_task_manifest_or_digest() {
         "query_credentials",
         "envelope",
         "query_options",
+        "task_info_update_interval_nanos",
+        "protocol_retention_millis",
     ] {
         assert!(
             establish.get_field_by_name(required).is_some(),
@@ -1852,7 +1860,10 @@ fn creation_header_installs_shared_facts_without_a_task_manifest_or_digest() {
         .collect::<Vec<_>>();
     assert_eq!(
         release_fields,
-        vec!["node_execution".to_owned()],
+        vec![
+            "node_execution".to_owned(),
+            "protocol_retention_millis".to_owned(),
+        ],
         "release is the coordinator's closure statement, not a manifest"
     );
 }

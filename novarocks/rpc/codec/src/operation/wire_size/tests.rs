@@ -164,6 +164,7 @@ fn header_request(
         options,
         credential,
         novarocks_execution_types::OperationIdentity::Background,
+        novarocks_execution_types::testkit::node_execution_timing(),
     )
     .with_max_wait(MaxWait::new(Duration::from_millis(wait)).unwrap())
 }
@@ -355,6 +356,7 @@ fn query_credentials_are_creation_only_scoped_confidential_and_fully_invoiced() 
         )),
         update,
         OperationIdentity::Statement(ConnectorIdentity::new("alice", vec![]).unwrap()),
+        novarocks_execution_types::testkit::node_execution_timing(),
     );
     let invoice = size::creation_header(&request).unwrap();
     let wire = encoded_header(&request, now);
@@ -727,6 +729,7 @@ fn cancel_abort_release_match_both_real_method_codecs() {
                 novarocks_execution_types::testkit::task_operation_id(),
                 node_execution,
                 cause,
+                novarocks_execution_types::testkit::protocol_retention(),
             );
             ordinary(
                 size::abort(abort, false),
@@ -737,6 +740,7 @@ fn cancel_abort_release_match_both_real_method_codecs() {
         let release = ReleaseNodeExecution::new(
             novarocks_execution_types::testkit::task_operation_id(),
             node_execution,
+            novarocks_execution_types::testkit::protocol_retention(),
         );
         ordinary(
             size::release(release, false),
@@ -930,6 +934,7 @@ fn header_identity_is_mandatory_canonical_and_fully_invoiced() {
             )),
             credential(1, false),
             identity,
+            novarocks_execution_types::testkit::node_execution_timing(),
         )
     };
     let subject = |name: &str, groups| {
@@ -1068,6 +1073,15 @@ fn status_bound_includes_every_scan_and_peak_memory() {
         split_progress: progress,
         resources: Some(resources),
         execution_counters: Some(counters),
+        diagnostics: Some(novarocks::TaskDiagnostics {
+            created_unix_millis: Some(u64::MAX),
+            first_start_unix_millis: Some(u64::MAX),
+            last_start_unix_millis: Some(u64::MAX),
+            last_end_unix_millis: Some(u64::MAX),
+            ended_unix_millis: Some(u64::MAX),
+            blocked_nanos: Some(u64::MAX),
+            buffered_bytes: Some(u64::MAX),
+        }),
         ..Default::default()
     };
     assert!(size::task_status_reply_bound().unwrap() >= status.encoded_len());

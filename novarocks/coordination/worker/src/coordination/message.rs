@@ -24,9 +24,9 @@ use crate::{
 };
 use novarocks_execution_types::{
     AbortNodeExecution, AdvanceNodeExecutionDomain, CancelTask, CreateTask, DomainVersion,
-    NodeExecutionCreationHeader, NodeExecutionDomainUpdate, TaskCreationInput,
-    TaskDomainApplication, TaskDomainUpdate, TaskIdentity, TaskOperationId, TaskStopVersion,
-    UpdateTask,
+    NodeExecutionCreationHeader, NodeExecutionDomainUpdate, ReleaseNodeExecution,
+    TaskCreationInput, TaskDomainApplication, TaskDomainUpdate, TaskIdentity, TaskOperationId,
+    TaskStopVersion, UpdateTask,
 };
 use novarocks_worker_decisions::{
     node_execution::{DomainRefusal, TaskUpdateRefusal},
@@ -53,7 +53,7 @@ pub(crate) enum RequestKind {
     Advance(AdvanceNodeExecutionDomain, WorkerIngressResponsibility),
     Cancel(CancelTask),
     Abort(AbortNodeExecution),
-    Release,
+    Release(ReleaseNodeExecution),
     FinalInfo {
         task: TaskIdentity,
         stop_version: TaskStopVersion,
@@ -204,7 +204,7 @@ impl RequestKind {
             },
             RequestKind::Cancel(_)
             | RequestKind::Abort(_)
-            | RequestKind::Release
+            | RequestKind::Release(_)
             | RequestKind::FinalInfo { .. }
             | RequestKind::DynamicFilters { .. } => 0,
         };

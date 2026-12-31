@@ -2140,6 +2140,10 @@ impl OperatorFactory for DataStreamSinkOperatorFactory {
         &self.name
     }
 
+    fn compiled_operator_profile(&self) -> Option<&Arc<CompiledOperatorProfile>> {
+        self.profile_identity.as_ref()
+    }
+
     fn create(&self, dop: i32, driver_id: i32) -> Box<dyn Operator> {
         use tracing::debug;
 
@@ -2367,6 +2371,10 @@ impl OperatorLifecycle for DataStreamSinkOperator {
             && let Some(measurements) = error_state.execution_measurements()
         {
             measurements.register_profile_operator(identity);
+        }
+        if let Some(measurements) = error_state.execution_measurements() {
+            let buffer = Arc::downgrade(&self.send_buffer);
+            measurements.bind_output_buffer(buffer);
         }
         self.error_state = Some(error_state);
         if self.multicast_branch {

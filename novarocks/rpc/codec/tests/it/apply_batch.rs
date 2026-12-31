@@ -755,7 +755,7 @@ fn final_task_info_checks_the_requested_task_and_stop_version() {
     let task = identity(2, 3, process);
     let version = TaskStopVersion::new(9).unwrap();
     let key = FinalTaskInfoKey::new(task, version);
-    let wire = encode_final_task_info(&FinalTaskInfo::try_new(key, Vec::new(), false).unwrap());
+    let wire = encode_final_task_info(&FinalTaskInfo::new(key, Vec::new(), false));
 
     for foreign in [
         FinalTaskInfoKey::new(identity(2, 4, process), version),
@@ -779,9 +779,8 @@ fn final_task_info_checks_the_requested_task_and_stop_version() {
 #[test]
 fn final_task_info_lane_inputs_use_bounded_wide_moments_and_explicit_loss() {
     use novarocks_execution_types::{
-        FINAL_TASK_INFO_MAX_OPERATORS, FinalTaskInfo, FinalTaskInfoKey, LaneInputStats,
-        OperatorStats, SAFE_DETAIL_MAX_BYTES, TaskStopVersion,
-        result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
+        FinalTaskInfo, FinalTaskInfoKey, LaneInputStats, OperatorStats, SAFE_DETAIL_MAX_BYTES,
+        TaskStopVersion, result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
     };
     use novarocks_rpc_codec::status::{decode_final_task_info, encode_final_task_info};
     let key = FinalTaskInfoKey::new(identity(2, 5, backend()), TaskStopVersion::FIRST);
@@ -801,14 +800,14 @@ fn final_task_info_lane_inputs_use_bounded_wide_moments_and_explicit_loss() {
     let label = SafeDetail::new("x".repeat(SAFE_DETAIL_MAX_BYTES)).unwrap();
     let row = OperatorStats::new(i32::MIN, label)
         .with_rows(u64::MAX, u64::MAX)
-        .with_wall_time(Duration::from_millis(u64::MAX))
+        .with_times(widest_times())
         .with_peak_memory_bytes(u64::MAX)
         .with_counters_truncated();
-    let mut rows = vec![row.clone().with_lane_inputs(wide); FINAL_TASK_INFO_MAX_OPERATORS];
+    let mut rows = vec![row.clone().with_lane_inputs(wide); 4_100];
     rows[1] = row.clone().with_lane_inputs(overflow);
     rows[2] = row.clone().with_lane_inputs(LaneInputStats::single(0));
     rows[3] = row;
-    let info = FinalTaskInfo::try_new(key, rows, true).unwrap();
+    let info = FinalTaskInfo::new(key, rows, true);
     let mut wire = encode_final_task_info(&info);
     // The non-default state and six populated fixed64 words occupy 56
     // bytes, plus the enclosing tag and one-byte length.
@@ -848,7 +847,7 @@ fn final_task_info_round_trips_scan_sources_without_profile_diagnostics() {
         OperatorCounter::new(SafeDetail::new("bytesReadExternally").unwrap(), 0),
         OperatorCounter::new(SafeDetail::new("bytesReadFromCache").unwrap(), 65536),
     ]);
-    let info = FinalTaskInfo::try_new(key, vec![scan], false).unwrap();
+    let info = FinalTaskInfo::new(key, vec![scan], false);
     let bytes = encode_final_task_info(&info).encode_to_vec();
     let wire = novarocks::FinalTaskInfo::decode(bytes.as_slice()).unwrap();
     let decoded = decode_final_task_info(key, &wire, FieldPath::root("info")).unwrap();
@@ -865,21 +864,20 @@ fn final_task_info_peak_memory_is_independent_of_counters_and_truncation() {
 
     let key = FinalTaskInfoKey::new(identity(2, 5, backend()), TaskStopVersion::FIRST);
     let label = SafeDetail::new("x".repeat(SAFE_DETAIL_MAX_BYTES)).unwrap();
-    let info = FinalTaskInfo::try_new(
+    let info = FinalTaskInfo::new(
         key,
         vec![
             OperatorStats::new(1, SafeDetail::truncating("scan")).with_output_rows(1),
             OperatorStats::new(2, SafeDetail::truncating("filter")).with_peak_memory_bytes(0),
             OperatorStats::new(i32::MIN, label.clone())
                 .with_rows(u64::MAX, u64::MAX)
-                .with_wall_time(Duration::from_millis(u64::MAX))
+                .with_times(widest_times())
                 .with_peak_memory_bytes(u64::MAX)
                 .with_counters(vec![OperatorCounter::new(label, i64::MIN)])
                 .with_counters_truncated(),
         ],
         true,
-    )
-    .unwrap();
+    );
     let bytes = encode_final_task_info(&info).encode_to_vec();
     let wire = novarocks::FinalTaskInfo::decode(bytes.as_slice()).unwrap();
     assert_eq!(
@@ -907,12 +905,11 @@ fn one_operator_row_count_survives_the_wire_without_the_other() {
     let process = backend();
     let task = identity(2, 5, process);
     let key = FinalTaskInfoKey::new(task, TaskStopVersion::FIRST);
-    let info = FinalTaskInfo::try_new(
+    let info = FinalTaskInfo::new(
         key,
         vec![OperatorStats::new(7, SafeDetail::new("SCAN").expect("fits")).with_output_rows(11)],
         false,
-    )
-    .expect("legal");
+    );
 
     let decoded =
         decode_final_task_info(key, &encode_final_task_info(&info), FieldPath::root("info"))
@@ -983,7 +980,7 @@ fn final_info_read_round_trips_its_exact_stop_address() {
     let root = identity(4, 7, process);
 
     let key = FinalTaskInfoKey::new(root, TaskStopVersion::new(41).unwrap());
-    let read = encode_get_final_task_info(key);
+    let read = encode_get_final_task_info(key, std::num::NonZeroU64::new(4096).unwrap());
     let operation = novarocks_execution_types::testkit::task_operation_id();
     let decoded = decode_get_final_task_info(&read, operation, FieldPath::root("info"))
         .expect("a legal read");
@@ -1255,6 +1252,8 @@ fn header_checks_scope_and_credentials() {
             }),
             query_options: Some(query_options(1)),
             query_deadline_remaining_ms: None,
+            task_info_update_interval_nanos: Some(3_000_000_000),
+            protocol_retention_millis: Some(75_000),
         }),
     };
     let decode = |request: &novarocks::ApplyTaskOperationsRequest| {
@@ -1747,7 +1746,11 @@ fn what_the_coordinator_encodes_is_what_the_backend_decodes() {
     let cancel_id = novarocks_execution_types::testkit::task_operation_id();
     let cancel = CancelTask::new(cancel_id, identity, CancelReason::UpstreamNoLongerNeeded);
     let release_id = novarocks_execution_types::testkit::task_operation_id();
-    let release = ReleaseNodeExecution::new(release_id, node_execution);
+    let release = ReleaseNodeExecution::new(
+        release_id,
+        node_execution,
+        novarocks_execution_types::testkit::protocol_retention(),
+    );
 
     let batch = encode_operation_batch(
         vec![
@@ -2768,6 +2771,7 @@ fn both_apply_encoders_include_the_decoding_limit_at_varint_boundaries() {
         encode_release_node_execution(novarocks_execution_types::ReleaseNodeExecution::new(
             envelope(OperationKind::ReleaseNodeExecution).0,
             node_execution(process),
+            novarocks_execution_types::testkit::protocol_retention(),
         ));
     let path = FieldPath::root("request");
     assert!(decode_apply_response_limit(0, path.clone()).is_err());
@@ -2895,5 +2899,65 @@ fn the_priced_create_length_is_the_encoded_operation_length() {
             default_create_task_operation_encoded_len(fragment, metadata),
             operation.encoded_len(),
         );
+    }
+}
+
+#[test]
+fn every_closing_operation_requires_its_protocol_retention() {
+    use novarocks_execution_types::{
+        AbortCause, AbortNodeExecution, ProtocolRetention, ReleaseNodeExecution,
+    };
+    use novarocks_proto::novarocks::task_operation::Operation;
+    use novarocks_rpc_codec::operation::{
+        encode_abort_node_execution, encode_release_node_execution,
+    };
+    let retention = ProtocolRetention::new(Duration::from_millis(75_001)).unwrap();
+    let id = novarocks_execution_types::testkit::task_operation_id;
+    let node = node_execution(backend());
+    let abort = encode_abort_node_execution(AbortNodeExecution::new(
+        id(),
+        node,
+        AbortCause::QueryFailed,
+        retention,
+    ));
+    let release = encode_release_node_execution(ReleaseNodeExecution::new(id(), node, retention));
+    for (mut operation, millis) in [(abort, Some(75_001)), (release, Some(75_001))]
+        .into_iter()
+        .flat_map(|(operation, millis)| {
+            [millis, None, Some(0)].map(|millis| (operation.clone(), millis))
+        })
+    {
+        let field = match operation.operation.as_mut().unwrap() {
+            Operation::AbortNodeExecution(request) => &mut request.protocol_retention_millis,
+            Operation::ReleaseNodeExecution(request) => &mut request.protocol_retention_millis,
+            _ => unreachable!(),
+        };
+        assert_eq!(*field, Some(75_001));
+        *field = millis;
+        let decoded = decode_operation_batch(
+            &novarocks::ApplyTaskOperationsRequest {
+                creation_header: None,
+                operations: vec![operation],
+                response_max_bytes: 4096,
+            },
+            TransportBudget::DEFAULT,
+            FieldPath::root("apply"),
+            std::time::Instant::now(),
+        );
+        assert_eq!(decoded.is_ok(), millis.is_some_and(|millis| millis != 0));
+    }
+}
+
+fn widest_times() -> novarocks_execution_types::OperatorTimes {
+    let nanos = Duration::from_nanos(u64::MAX);
+    let time = novarocks_execution_types::OperatorTime {
+        cpu: nanos,
+        wall: nanos,
+    };
+    novarocks_execution_types::OperatorTimes {
+        add_input: time,
+        get_output: time,
+        finish: time,
+        blocked: nanos,
     }
 }

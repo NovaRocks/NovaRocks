@@ -688,6 +688,9 @@ fn prepare_pipeline_execution_from_graph(
         )
     });
     ctx.check_preparation()?;
+    if let Some(measurements) = runtime_state.error_state().execution_measurements() {
+        measurements.execution_context_built();
+    }
     let inventory = bind_root_and_count(&mut graph, sink)?;
     let mut ids = ctx.claim_driver_ids(inventory.drivers)?;
     let scheduler = ctx.event_scheduler();
@@ -707,7 +710,8 @@ fn prepare_pipeline_execution_from_graph(
     for pipeline in graph.pipelines {
         ctx.check_preparation()?;
         let factory = DriverFactory::new(pipeline.id, pipeline.factories, pipeline.dop)
-            .with_work_pages(graph.work_pages);
+            .with_work_pages(graph.work_pages)
+            .with_shape(graph.shape);
         match schema_preparation.as_mut() {
             Some(observer) => {
                 factory.instantiate_into(&ctx, &mut ids, &mut all_drivers, Some(*observer))?

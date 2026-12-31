@@ -266,6 +266,7 @@ async fn committed_identity_survives_blocked_activation_and_late_completion() {
 async fn refused_commit_closes_the_installed_writer_without_activation() {
     use novarocks_coordination::{
         execution::{
+            LogicalExecutionSupervisorConfig,
             executor::LogicalExecutors,
             logical_runtime::{
                 AcceptedExecution, InstalledRun, LogicalInstallRefusal, LogicalRuntimeInstall,
@@ -273,7 +274,7 @@ async fn refused_commit_closes_the_installed_writer_without_activation() {
         },
         logical_source::LogicalSourceKind,
     };
-    use novarocks_execution_types::{OperationWaitCaps, QueryExecutionId};
+    use novarocks_execution_types::QueryExecutionId;
     use novarocks_logical_execution::start::LogicalStart;
     struct RegistryTaken(crate::coordination::install::Installer);
     impl LogicalRuntimeInstall for RegistryTaken {
@@ -287,10 +288,10 @@ async fn refused_commit_closes_the_installed_writer_without_activation() {
         fn install(
             &self,
             start: LogicalStart,
-            caps: OperationWaitCaps,
+            config: LogicalExecutionSupervisorConfig,
             executors: LogicalExecutors,
         ) -> Result<InstalledRun, LogicalInstallRefusal> {
-            let run = self.0.install(start, caps, executors)?;
+            let run = self.0.install(start, config, executors)?;
             drop(run.handle.source(LogicalSourceKind::Registry).unwrap());
             Ok(run)
         }

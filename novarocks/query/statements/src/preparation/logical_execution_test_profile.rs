@@ -163,7 +163,7 @@ impl LogicalRuntimeInstall for Uninstalled {
     fn install(
         &self,
         _: novarocks_logical_execution::start::LogicalStart,
-        _: novarocks_execution_types::OperationWaitCaps,
+        _: novarocks_coordination::execution::LogicalExecutionSupervisorConfig,
         _: crate::coordination::executor::LogicalExecutors,
     ) -> Result<InstalledRun, LogicalInstallRefusal> {
         unreachable!("these executions end before installation")

@@ -33,7 +33,7 @@ impl NodeExecutionCore {
             return Ok(());
         }
         if let Some(operators) = statistics.operators {
-            record.set_final_statistics(Some(operators))?;
+            record.operators = Some(operators);
         }
         let mut changed = false;
         if !statistics.split_progress.is_empty() && statistics.split_progress != record.progress {
@@ -47,6 +47,9 @@ impl NodeExecutionCore {
         if statistics.writer.is_some() && statistics.writer != record.writer {
             record.writer = statistics.writer;
             changed = true;
+        }
+        if let Some(diagnostics) = statistics.diagnostics {
+            changed |= record.observe(diagnostics);
         }
         let previous = record.resources;
         if let Some(memory) = statistics.memory {
@@ -88,43 +91,9 @@ impl NodeExecutionCore {
         }
         Ok(())
     }
-
-    pub(super) fn expire_details(&mut self) {
-        while let Some(&(due, task)) = self.detail_deadlines.first() {
-            if self.now < due {
-                break;
-            }
-            self.detail_deadlines.pop_first();
-            if let Some(info) = self
-                .decided
-                .get_mut(&task)
-                .and_then(|d| d.final_info.as_mut())
-                .or_else(|| {
-                    self.tasks
-                        .get_mut(&task)
-                        .and_then(|r| r.final_info.as_mut())
-                })
-            {
-                info.info = None;
-            }
-        }
-    }
 }
 
 impl TaskRecord {
-    pub(super) fn set_final_statistics(
-        &mut self,
-        sample: Option<TerminalStatistics>,
-    ) -> Result<(), CoreError> {
-        if sample
-            .as_ref()
-            .is_some_and(|s| s.statistics.len() > FINAL_TASK_INFO_MAX_OPERATORS)
-        {
-            return Err(CoreError::IllegalFact);
-        }
-        self.operators = sample;
-        Ok(())
-    }
     fn publish_metrics(
         &mut self,
         next: MonotonicInstant,

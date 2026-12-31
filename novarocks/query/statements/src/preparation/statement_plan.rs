@@ -19,34 +19,44 @@
 use novarocks_coordination::graph::TaskGraph;
 use novarocks_execution_types::{PlanNodeId, StageId, TaskIdentity};
 use std::collections::BTreeMap;
+
 pub fn statement_stages(graph: &TaskGraph) -> Vec<crate::query_control::StatementStagePlan> {
     use crate::query_control::StatementStagePlan;
 
-    let mut stages = BTreeMap::<StageId, (Vec<TaskIdentity>, Vec<StageId>, bool)>::new();
+    #[derive(Default)]
+    struct Stage {
+        fragment: u32,
+        tasks: BTreeMap<usize, TaskIdentity>,
+        upstream: Vec<StageId>,
+        table_scan: bool,
+    }
+    let mut stages = BTreeMap::<StageId, Stage>::new();
     for task in graph.tasks() {
-        let (members, _, table_scan) = stages.entry(task.stage_id()).or_default();
-        members.push(task.identity());
-        *table_scan |= !task.split_plan_nodes().is_empty();
+        let stage = stages.entry(task.stage_id()).or_default();
+        stage.fragment = task.fragment_id();
+        stage.tasks.insert(task.instance_index(), task.identity());
+        stage.table_scan |= !task.split_plan_nodes().is_empty();
     }
     for edge in graph.edges() {
         stages
             .get_mut(&edge.consumer_stage())
             .expect("the frozen edge names an existing destination stage")
-            .1
+            .upstream
             .push(edge.producer_stage());
     }
     graph
         .stage_order()
         .iter()
         .map(|&stage| {
-            let (tasks, upstream, table_scan) = stages
+            let plan = stages
                 .remove(&stage)
                 .expect("original manifest stage has frozen tasks");
             StatementStagePlan {
                 stage,
-                tasks: tasks.into_boxed_slice(),
-                upstream: upstream.into_boxed_slice(),
-                table_scan,
+                fragment: plan.fragment,
+                tasks: plan.tasks.into_values().collect(),
+                upstream: plan.upstream.into_boxed_slice(),
+                table_scan: plan.table_scan,
             }
         })
         .collect()
@@ -86,7 +96,7 @@ pub fn statement_detail_plan(
         .map(|(stage, fragment)| {
             Some(StatementDetailStagePlan {
                 stage,
-                nodes: nodes.get(&fragment)?.clone(),
+                nodes: nodes.nodes.get(&fragment)?.clone(),
             })
         })
         .collect::<Option<Box<[_]>>>()?;

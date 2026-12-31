@@ -521,7 +521,11 @@ mod required_repair_emission;
 use required_repair_emission::RequiredRepairEmission;
 
 struct ContractLoweringVisitor<'a> {
+    /// SQL JSON EXPLAIN collects here and fails when a fact is refused.
     display: Option<&'a mut crate::explain::distributed_json::facts::Facts>,
+    /// Every other plan collects here for the statement detail. A refused
+    /// fact is left out.
+    detail: crate::explain::distributed_json::facts::Facts,
     #[cfg(test)]
     original_emission_observer:
         Option<&'a mut dyn original_emission_test_observer::OriginalEmissionObserver>,
@@ -1251,6 +1255,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             cte_producers: BTreeMap::new(),
             cte_estimates: BTreeMap::new(),
             display: None,
+            detail: Default::default(),
             annotated_nodes: BTreeSet::new(),
             annotated_values: BTreeMap::new(),
             runtime_filter_builds: BTreeMap::new(),
@@ -2024,6 +2029,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             self.call_sources,
             self.functions,
             result_declaration,
+            self.display.is_none().then_some(self.detail),
         ))
     }
 
@@ -2274,20 +2280,23 @@ impl<'a> ContractLoweringVisitor<'a> {
             PhysicalPlanKind::CTEConsume(_) => None,
             _ => plan.stats.cost_estimate.as_ref(),
         };
+        let key = crate::compiler::SqlExplainNodeKey::new(lowered.fragment, lowered.node);
+        let estimated = !matches!(plan.kind, PhysicalPlanKind::CTEConsume(_));
+        let scan = matches!(plan.kind, PhysicalPlanKind::Scan(_));
         if let Some(display) = self.display.as_deref_mut() {
-            let key = crate::compiler::SqlExplainNodeKey::new(lowered.fragment, lowered.node);
             display
                 .record(key, plan, &lowered.output, self.control)
                 .map_err(|e| ContractLoweringError::Display(Box::new(e)))?;
-            if !matches!(plan.kind, PhysicalPlanKind::CTEConsume(_)) {
+            if estimated {
                 display
-                    .estimate(
-                        key,
-                        &plan.stats,
-                        cost,
-                        matches!(plan.kind, PhysicalPlanKind::Scan(_)),
-                    )
+                    .estimate(key, &plan.stats, cost, scan)
                     .map_err(|e| ContractLoweringError::Display(Box::new(e)))?;
+            }
+        } else {
+            let control = crate::compiler::SqlCompileControl::unbounded();
+            let _ = self.detail.record(key, plan, &lowered.output, &control);
+            if estimated {
+                let _ = self.detail.estimate(key, &plan.stats, cost, scan);
             }
         }
         if let Some(estimates) = estimates::node_estimates(&plan.stats, cost) {
@@ -10107,11 +10116,13 @@ impl<'a> ContractLoweringVisitor<'a> {
         stats: &crate::planner::physical::PhysicalPlanStats,
         cost: Option<&crate::planner::physical::PlannerCostEstimate>,
     ) -> Result<(), ContractLoweringError> {
+        let key = crate::compiler::SqlExplainNodeKey::new(child.fragment, child.node);
         if let Some(display) = self.display.as_deref_mut() {
-            let key = crate::compiler::SqlExplainNodeKey::new(child.fragment, child.node);
             display
                 .estimate(key, stats, cost, false)
                 .map_err(|e| ContractLoweringError::Display(Box::new(e)))?;
+        } else {
+            let _ = self.detail.estimate(key, stats, cost, false);
         }
         if let Some(estimates) = estimates::node_estimates(stats, cost) {
             self.plan_builder.add_annotation(PlanAnnotation {
