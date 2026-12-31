@@ -122,9 +122,9 @@ async fn preflight_observation(
     ensure_owner(connector, &view.catalog_name)?;
     if let Mutation::Rename { target, .. } = operation {
         ensure_owner(connector, &target.catalog_name)?;
-        crate::catalog::delegate::table_ident(&catalog_name(target))?;
+        crate::catalog::names::table_ident(&catalog_name(target))?;
     }
-    crate::catalog::delegate::table_ident(&catalog_name(view))?;
+    crate::catalog::names::table_ident(&catalog_name(view))?;
     check_capability(connector, operation, context).await?;
     let request = ConnectorViewRequest {
         view: view.clone(),
@@ -181,7 +181,7 @@ fn replacement(
     let storage = view_request::owned_storage_table(storage_table).map_err(PreparationFailure)?;
     let columns = current::declaration_columns(&definition.schema, &request.context)?;
     let validated = ValidatedViewReplace::validate_materialized(
-        crate::catalog::delegate::table_ident(&catalog_name(&request.view))?,
+        crate::catalog::names::table_ident(&catalog_name(&request.view))?,
         loaded,
         definition,
         properties,
@@ -255,7 +255,7 @@ fn write_column_doc(
     let timestamp_ms = i64::try_from(timestamp.as_millis())
         .map_err(|_| invalid("system clock milliseconds exceed the Iceberg timestamp domain"))?;
     view_request::column_comment(
-        crate::catalog::delegate::table_ident(&catalog_name(&request.view))?,
+        crate::catalog::names::table_ident(&catalog_name(&request.view))?,
         current,
         column,
         comment,
@@ -393,7 +393,7 @@ async fn prepare(
             ))
         }
         Mutation::SetOwner { owner, .. } => super::view_authorization::owner_update(
-            crate::catalog::delegate::table_ident(&catalog_name(view))?,
+            crate::catalog::names::table_ident(&catalog_name(view))?,
             &loaded,
             owner,
         ),
@@ -412,7 +412,7 @@ async fn prepare(
             let updates =
                 view_request::property_patch(&loaded, changes).map_err(PreparationFailure)?;
             Some(CommitViewRequest::patch(
-                crate::catalog::delegate::table_ident(&catalog_name(view))?,
+                crate::catalog::names::table_ident(&catalog_name(view))?,
                 loaded.uuid(),
                 updates,
             ))
@@ -546,7 +546,7 @@ impl ReturningView {
                     "Iceberg view mutation omitted applied response metadata",
                 )
             })?;
-            let ident = crate::catalog::delegate::table_ident(&catalog_name(&self.identity))?;
+            let ident = crate::catalog::names::table_ident(&catalog_name(&self.identity))?;
             let document = LoadedViewDocument::from_response(ident, bytes);
             let request = ConnectorViewRequest {
                 view: self.identity,

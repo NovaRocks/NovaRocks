@@ -6,7 +6,7 @@
 mod tests;
 mod value;
 use super::*;
-use crate::discovery::{offline, service};
+use crate::discovery::offline;
 use futures::stream::BoxStream;
 use novarocks_fs::FileCancellation;
 use novarocks_hive_metastore::{Parameters, Partition, partition_values};
@@ -167,7 +167,7 @@ impl Plan {
             stop.check()?;
             let names = listing.client
                 .partition_names(request, &self.schema, &self.table, None)
-                .await.map_err(service)?
+                .await.map_err(Error::from)?
                 .ok_or_else(|| Error::new(Kind::NotFound, "Hive table disappeared while listing partitions"))?;
             let mut names = names.into_iter();
             let projected = table.columns.iter()
@@ -193,7 +193,7 @@ impl Plan {
                 stop.check()?;
                 let mut details = listing.client
                     .partitions_by_names(request, &self.schema, &self.table, &batch)
-                    .await.map_err(service)?.ok_or_else(dropped)?;
+                    .await.map_err(Error::from)?.ok_or_else(dropped)?;
                 for name in batch {
                     stop.check()?;
                     let part = details.remove(&name).flatten().ok_or_else(dropped)?;

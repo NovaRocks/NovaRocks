@@ -16,49 +16,13 @@ use novarocks_connector_types::{
     ConnectorTableIdentity, ConnectorTablePlanningFacts, ConnectorValue, LocalConnectorBindingKey,
     PureConnectorCompileError as Compile,
 };
-use novarocks_failure_types::{FailureFact, FailureProjection};
-use novarocks_hive_metastore::{ErrorKind, MetastoreError, Table};
+use novarocks_hive_metastore::Table;
 use novarocks_resource_api::SharedDependency;
 use novarocks_scalar_types::{CanonicalFactWriter, CompileControlError};
 use std::sync::Arc;
 
 type Result<T> = std::result::Result<T, Error>;
 type SchemaResult<T> = std::result::Result<T, Compile<Error>>;
-
-#[derive(Debug)]
-struct ServiceFailure(Kind, MetastoreError);
-impl std::fmt::Display for ServiceFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.1.fmt(f)
-    }
-}
-impl std::error::Error for ServiceFailure {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.1)
-    }
-}
-impl FailureProjection for ServiceFailure {
-    fn failure_fact(&self) -> FailureFact {
-        self.0.failure_fact()
-    }
-}
-pub(crate) fn service(error: MetastoreError) -> Error {
-    if let Some(cause) = std::error::Error::source(&error).and_then(|e| e.downcast_ref::<Error>()) {
-        return cause.clone();
-    }
-    let kind = match error.kind {
-        ErrorKind::Cancelled => {
-            return Error::observed_cancellation("Hive Metastore request cancelled");
-        }
-        ErrorKind::Deadline => return Error::observed_deadline("Hive Metastore deadline elapsed"),
-        ErrorKind::PermissionDenied => Kind::PermissionDenied,
-        ErrorKind::InvalidResponse | ErrorKind::InvalidObject => Kind::CorruptData,
-        ErrorKind::InvalidRequest => Kind::InvalidRequest,
-        ErrorKind::Worker => Kind::Internal,
-        _ => Kind::Unavailable,
-    };
-    Error::from_domain(kind, ServiceFailure(kind, error))
-}
 
 fn unsupported() -> Error {
     Error::new(
@@ -233,7 +197,7 @@ impl Catalog {
         self.client
             .table(&r.context, &r.table.namespace, &r.table.table)
             .await
-            .map_err(service)?
+            .map_err(Error::from)?
             .ok_or_else(|| Error::new(Kind::NotFound, "Hive table not found"))
     }
     fn bind(&self, r: &ConnectorTableRequest, table: Table) -> Result<Binding> {
@@ -327,7 +291,11 @@ impl ConnectorMetadata for Catalog {
         r: ConnectorListNamespacesRequest,
     ) -> BoxFuture<'_, Result<Vec<ConnectorNamespaceIdentity>>> {
         Box::pin(async move {
-            let names = self.client.databases(&r.context).await.map_err(service)?;
+            let names = self
+                .client
+                .databases(&r.context)
+                .await
+                .map_err(Error::from)?;
             Ok(names
                 .into_iter()
                 .map(|name| ConnectorNamespaceIdentity {
@@ -343,7 +311,7 @@ impl ConnectorMetadata for Catalog {
                 .client
                 .database(&r.context, &r.namespace.namespace)
                 .await
-                .map_err(service)?
+                .map_err(Error::from)?
                 .is_some())
         })
     }
@@ -365,7 +333,7 @@ impl ConnectorMetadata for Catalog {
                 .client
                 .tables(&r.context, &r.namespace.namespace)
                 .await
-                .map_err(service)?;
+                .map_err(Error::from)?;
             Ok(tables
                 .into_iter()
                 .map(|s| ConnectorTableIdentity {
@@ -396,7 +364,7 @@ impl ConnectorMetadata for Catalog {
                     .client
                     .tables(&context, &schema.namespace)
                     .await
-                    .map_err(service)?;
+                    .map_err(Error::from)?;
                 for table in tables {
                     storage
                         .request(std::alloc::Layout::new::<ListedRelation>())

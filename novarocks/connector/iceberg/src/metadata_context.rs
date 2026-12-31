@@ -529,26 +529,17 @@ impl IcebergMetadataContext {
         if config.kind != crate::catalog_config::IcebergCatalogKind::Hive {
             return self.metadata_action_initial_dependencies();
         }
-        // Catalog configuration already selected the first real HMS address.
-        // The vendored Thrift builder consumes this identical host:port;
-        // framed/buffered codecs share this same external service domain.
-        let address = config.hms_uris.as_deref().ok_or_else(|| {
+        let client = config.hms.as_ref().ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "HMS read generation has no selected address",
+                "Missing Hive Metastore client",
             )
         })?;
-        let selected =
-            novarocks_resource_api::SelectedThriftServiceOrigin::from_selected_address(address)
-                .map_err(|_| {
-                    ConnectorError::new(
-                        ConnectorErrorKind::InvalidRequest,
-                        "HMS selected service address exceeds the dependency contract",
-                    )
-                })?;
-        Ok(vec![novarocks_resource_api::SharedDependency::Thrift(
-            selected.into_owned(),
-        )])
+        Ok(client
+            .origins()
+            .cloned()
+            .map(novarocks_resource_api::SharedDependency::Thrift)
+            .collect())
     }
 
     pub(crate) fn control_state(&self) -> &IcebergCatalogControlState {

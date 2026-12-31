@@ -539,11 +539,54 @@ const RULES: &[Rule] = rules! {
         "Default cleanup of old metadata after commit"
         => canonicalize(Canonicalization::Boolean);
     "hive.metastore.uri", HMS, Supported(NonEmptyText), Required, Role(Fe),
-        "Hive Metastore Thrift endpoint"
+        "Ordered Hive Metastore Thrift endpoints"
         => requires_hive();
     "hive.metastore.authentication.type", HMS, Supported(Enum(HMS_AUTHENTICATION_VALUES)), Trino("NONE"), Role(Fe),
         "Hive Metastore authentication mode supports NONE"
         => requires_hive();
+    "hive.metastore.username", HMS, Supported(Text), Unavailable, Role(Fe),
+        "Fixed coordinator user for set_ugi"
+        => requires_hive()
+        => sensitive();
+    "hive.metastore.thrift.catalog-name", HMS, Supported(Text), Unavailable, Role(Fe),
+        "Named Hive Metastore catalog"
+        => requires_hive();
+    "hive.metastore.thrift.client.connect-timeout", HMS, Supported(Text), Trino("10s"), Role(Fe),
+        "Connection timeout"
+        => requires_hive();
+    "hive.metastore.thrift.client.read-timeout", HMS, Supported(Text), Trino("10s"), Role(Fe),
+        "Read timeout"
+        => requires_hive();
+    "hive.metastore.thrift.client.max-retries", HMS, Supported(Text), Trino("9"), Role(Fe),
+        "Maximum method retries"
+        => requires_hive();
+    "hive.metastore.thrift.client.min-backoff-delay", HMS, Supported(Text), Trino("1s"), Role(Fe),
+        "Initial retry delay"
+        => requires_hive();
+    "hive.metastore.thrift.client.max-backoff-delay", HMS, Supported(Text), Trino("2s"), Role(Fe),
+        "Maximum retry delay"
+        => requires_hive();
+    "hive.metastore.thrift.client.backoff-scale-factor", HMS, Supported(Text), Trino("2"), Role(Fe),
+        "Retry delay multiplier"
+        => requires_hive();
+    "hive.metastore.thrift.client.max-retry-time", HMS, Supported(Text), Trino("30s"), Role(Fe),
+        "Maximum retry time"
+        => requires_hive();
+    "hive.metastore.thrift.client.ssl.enabled", HMS, Supported(Text), Trino("false"), Role(Fe),
+        "Verify the metastore using TLS"
+        => requires_hive();
+    "hive.metastore.thrift.client.ssl.trust-certificate", HMS, Supported(Text), Unavailable, Role(Fe),
+        "Coordinator PEM trust bundle"
+        => requires_hive()
+        => sensitive();
+    "hive.metastore.thrift.client.ssl.key", HMS, Supported(Text), Unavailable, Role(Fe),
+        "Coordinator PEM private key and certificate chain"
+        => requires_hive()
+        => sensitive();
+    "hive.metastore.thrift.client.ssl.key-password", HMS, Supported(Text), Unavailable, Role(Fe),
+        "Password for the encrypted coordinator key"
+        => requires_hive()
+        => sensitive();
     "hms.warehouse", HMS, Supported(NonEmptyText), Required, Role(Fe),
         "Hive warehouse"
         => private_source(Extension, Some(CATALOG_TYPE));

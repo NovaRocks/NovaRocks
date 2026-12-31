@@ -94,12 +94,8 @@ impl IcebergRoleInputs {
         if self.kind != IcebergCatalogKind::Hive || self.role != ClusterRole::Coordinator {
             return Ok(None);
         }
-        let mut prepared = prepare_hms_deployment_configuration(
-            self.for_connector("hive.metastore.uri"),
-            self.for_connector("hms.warehouse"),
-            self.value("hive.metastore.authentication.type"),
-        )
-        .map_err(|error| self.connector_error(error.property_key(), error))?;
+        let mut prepared = prepare_hms_deployment_configuration(|key| self.for_connector(key))
+            .map_err(|error| self.connector_error(error.property_key(), error))?;
         self.apply_settings(&mut prepared)?;
         Ok(Some(prepared))
     }

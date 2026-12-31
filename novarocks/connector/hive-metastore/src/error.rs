@@ -138,3 +138,46 @@ impl std::error::Error for MetastoreError {
         Some(self.cause.as_ref())
     }
 }
+
+use novarocks_connector_types::{ConnectorError as Error, ConnectorErrorKind as Kind};
+use novarocks_failure_types::{FailureFact, FailureProjection};
+#[derive(Debug)]
+struct ServiceFailure(Kind, MetastoreError);
+impl std::fmt::Display for ServiceFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.1.fmt(f)
+    }
+}
+impl std::error::Error for ServiceFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.1)
+    }
+}
+impl FailureProjection for ServiceFailure {
+    fn failure_fact(&self) -> FailureFact {
+        self.0.failure_fact()
+    }
+}
+impl From<MetastoreError> for Error {
+    fn from(error: MetastoreError) -> Error {
+        if let Some(cause) =
+            std::error::Error::source(&error).and_then(|e| e.downcast_ref::<Error>())
+        {
+            return cause.clone();
+        }
+        let kind = match error.kind {
+            ErrorKind::Cancelled => {
+                return Error::observed_cancellation("Hive Metastore request cancelled");
+            }
+            ErrorKind::Deadline => {
+                return Error::observed_deadline("Hive Metastore deadline elapsed");
+            }
+            ErrorKind::PermissionDenied => Kind::PermissionDenied,
+            ErrorKind::InvalidResponse | ErrorKind::InvalidObject => Kind::CorruptData,
+            ErrorKind::InvalidRequest => Kind::InvalidRequest,
+            ErrorKind::Worker => Kind::Internal,
+            _ => Kind::Unavailable,
+        };
+        Error::from_domain(kind, ServiceFailure(kind, error))
+    }
+}

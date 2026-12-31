@@ -3,9 +3,9 @@
 
 use super::{GlueCatalog, GlueClient};
 use crate::access_binding::IcebergReadBinding;
+pub(crate) use crate::catalog::pointer::read_metadata;
 use crate::catalog::{CatalogTableName, TableLoadError};
-use crate::iceberg::spec::TableMetadata;
-use crate::loaded_table::{IcebergAccessDelegation, IcebergLoadedTable};
+use crate::loaded_table::IcebergLoadedTable;
 use aws_sdk_glue::types::{Database, Table};
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
@@ -101,20 +101,8 @@ impl GlueClient {
         let pointer = metadata_location(&record).ok_or_else(|| {
             TableLoadError::Target(invalid("Glue Iceberg table has no metadata_location"))
         })?;
-        let metadata = read_metadata(pointer, binding.clone()).await?;
-        let io = crate::fs_io::build_file_io_for_location(pointer, binding);
-        let physical = crate::iceberg::table::Table::builder()
-            .identifier(crate::catalog::delegate::table_ident(&table)?)
-            .metadata(Arc::new(metadata))
-            .metadata_location(pointer)
-            .file_io(io)
-            .runtime(self.runtime.clone())
-            .build()
-            .map_err(|error| {
-                TableLoadError::Target(crate::catalog::error::map_read_error(&error))
-            })?;
         let mut loaded =
-            IcebergLoadedTable::new(physical, IcebergAccessDelegation::static_binding());
+            crate::catalog::pointer::load(&table, pointer, binding, self.runtime.clone()).await?;
         loaded.glue = Some(Arc::new(super::GlueBaseline {
             version: record.version_id().map(str::to_owned),
             owner: record.owner().map(str::to_owned),
@@ -178,25 +166,4 @@ pub(super) fn context(
             "Glue read requires the original request context",
         )
     })
-}
-
-pub(crate) async fn read_metadata(
-    pointer: &str,
-    binding: IcebergReadBinding,
-) -> Result<TableMetadata, TableLoadError> {
-    let io = crate::fs_io::build_file_io_for_location(pointer, binding);
-    TableMetadata::read_from(&io, pointer)
-        .await
-        .map_err(|error| {
-            let failure = crate::commit::attempt::before_send_failure(&error);
-            match failure.connector_source() {
-                Some(source) if source.kind() == ConnectorErrorKind::NotFound => {
-                    TableLoadError::Target(invalid(
-                        "Iceberg metadata file referenced by Glue does not exist",
-                    ))
-                }
-                Some(source) => TableLoadError::Other(source.clone()),
-                None => TableLoadError::Target(crate::catalog::error::map_read_error(&error)),
-            }
-        })
 }

@@ -21,7 +21,7 @@ Do not format vendor sources. Design: ADR-0215
 
 Retain upstream registry dependency versions and lints except for the bounded
 Arrow/Parquet upstream backport recorded below (ADR-0204). The root
-`[patch.crates-io]` selects `iceberg` and `iceberg-catalog-hms` at version `0.11.0`.
+`[patch.crates-io]` selects `iceberg` at version `0.11.0`.
 The unmodified property macro and dev-only REST SDK use crates.io; the REST SDK
 is outside production normal/build dependency closures. Do not vendor runtime/network/Arrow
 crates or add resource accounting hooks. Only the approved protocol/API patch

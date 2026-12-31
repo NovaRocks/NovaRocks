@@ -195,7 +195,7 @@ impl NovaRocksRestCatalog {
                 break;
             }
         }
-        Ok(super::delegate::sorted_unique(collector.finish()?))
+        Ok(super::names::sorted_unique(collector.finish()?))
     }
 
     pub(super) fn with_unique_location(mut self, unique: bool) -> Self {

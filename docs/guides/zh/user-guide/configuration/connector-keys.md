@@ -175,7 +175,7 @@ Iceberg 和 Hive 的 HMS 认证模式都只实现 NONE。Hive 的 BE 也校验�
 
 <!-- doc:config catalog/*.properties -->
 
-Iceberg 使用单个 Thrift 地址。Hive 必须配置一个或多个逗号分隔的 Thrift 地址，按目录保留顺序。FE 负责连接，BE 也要声明相同的 Hive 地址。
+Iceberg HMS 和 Hive 目录都可以配置一个或多个逗号分隔的 Thrift 地址。FE 为各目录独立选择地址和初始化身份。Hive 的 BE 也要声明相同的地址。
 
 `catalog/*.properties` · FE 访问，Hive 的 BE 校验 · Thrift URI · 选用此模式时必填。示例为 `hive.metastore.uri=thrift://metastore.example:9083`。
 
@@ -869,7 +869,7 @@ MySQL 每个写入阶段的并行任务上限，默认 8，目录可设为 1 到
 
 ## Hive 目录
 
-下列键用于 `connector.name=hive`。公开选择须在 FE 和 BE 一致，只有 FE 连接 HMS。
+下列键用于 `connector.name=hive`。公开选择须在 FE 和 BE 一致，只有 FE 连接 HMS。Iceberg HMS 目录的 FE 也可以设置 `hive.metastore.username`、`hive.metastore.thrift.catalog-name` 以及下列 `hive.metastore.thrift.client.*` 规范键。每个目录单独配置。
 
 ### `hive.metastore`
 

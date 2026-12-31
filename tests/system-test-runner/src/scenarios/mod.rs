@@ -35,6 +35,7 @@ mod hive_catalog_discovery;
 mod hive_hms;
 mod hive_hms_failover;
 mod hive_hms_protocol;
+mod hive_iceberg_hms_cutover;
 mod hive_parquet_scan;
 mod hive_partition_access;
 mod hive_scan_fixture;
@@ -193,6 +194,7 @@ pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scen
     scenarios.push(Box::<hive_catalog_discovery::Discovery>::default());
     scenarios.push(Box::<hive_hms_failover::HiveHmsFailover>::default());
     scenarios.push(Box::<hive_hms_protocol::HiveHmsProtocol>::default());
+    scenarios.push(Box::<hive_iceberg_hms_cutover::IcebergHms>::default());
     scenarios.push(Box::<hive_parquet_scan::HiveParquetScan>::default());
     scenarios.push(Box::<hive_partition_access::HivePartitionAccess>::default());
     scenarios.push(Box::new(hive_storage_roles::HiveStorageRoles));

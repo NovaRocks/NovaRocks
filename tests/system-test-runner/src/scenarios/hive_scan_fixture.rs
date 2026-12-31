@@ -31,7 +31,7 @@ pub(super) fn declaration(file: &str) -> ScenarioDeclaration {
 }
 
 pub(super) struct Fixture {
-    _runtime: Runtime,
+    pub(super) runtime: Runtime,
     pub(super) storage: LoopbackS3Fixture,
     calls: Arc<Mutex<Calls>>,
 }
@@ -44,13 +44,21 @@ struct Calls {
 
 #[derive(Clone)]
 pub(super) struct Reply {
-    tag: String,
-    request: Vec<u8>,
-    answer: Vec<u8>,
+    pub(super) user: &'static str,
+    pub(super) tag: String,
+    pub(super) request: Vec<u8>,
+    pub(super) answer: Vec<u8>,
 }
 
 impl Fixture {
     pub(super) fn start(root: &Path) -> Result<(Self, ScenarioLaunchConfig)> {
+        Self::start_with(root, |_| Vec::new())
+    }
+
+    pub(super) fn start_with(
+        root: &Path,
+        additional: impl FnOnce(&RoleCatalogFixture) -> Vec<RoleCatalogFixture>,
+    ) -> Result<(Self, ScenarioLaunchConfig)> {
         let calls = Arc::new(Mutex::new(Calls::default()));
         let (runtime, uri) = metastore(calls.clone())?;
         let storage = LoopbackS3Fixture::start(LoopbackS3Config::for_access_key(READERS[0]))?;
@@ -77,7 +85,9 @@ impl Fixture {
             ]),
         };
         let mut launch = ScenarioLaunchConfig::default();
-        install_role_local_catalogs(root, &mut launch, &[catalog])?;
+        let mut catalogs = additional(&catalog);
+        catalogs.push(catalog);
+        install_role_local_catalogs(root, &mut launch, &catalogs)?;
         let env = &mut launch.child_environment;
         env.fe.insert("HIVE_ACCESS".into(), READERS[0].into());
         for role in [&mut env.fe, &mut env.be] {
@@ -92,7 +102,7 @@ impl Fixture {
 
         Ok((
             Self {
-                _runtime: runtime,
+                runtime,
                 storage,
                 calls,
             },
@@ -121,21 +131,35 @@ fn metastore(calls: Arc<Mutex<Calls>>) -> Result<(Runtime, String)> {
         while let Ok((mut socket, _)) = peer.accept().await {
             let calls = calls.clone();
             tokio::spawn(async move {
-                let init = [
-                    header("set_ugi", 1, 1),
-                    field(1, "warehouse_reader"),
-                    vec![15, 0, 2, 11, 0, 0, 0, 0, 0],
-                ]
-                .concat();
-                let groups = [header("set_ugi", 2, 1), vec![15, 0, 0, 11, 0, 0, 0, 0, 0]].concat();
-                let mut request = vec![0; init.len()];
-                if socket.read_exact(&mut request).await.is_err()
-                    || request != init
-                    || socket.write_all(&groups).await.is_err()
-                {
+                let mut offered = calls.lock().unwrap().replies.clone();
+                let mut identity = header("set_ugi", 1, 1);
+                identity.extend([11, 0, 1]);
+                let mut request = vec![0; identity.len()];
+                if socket.read_exact(&mut request).await.is_err() || request != identity {
                     return;
                 }
-                let mut offered = calls.lock().unwrap().replies.clone();
+                let Ok(len) = socket.read_u32().await else {
+                    return;
+                };
+                offered.retain(|reply| reply.user.len() == len as usize);
+                if offered.is_empty() {
+                    return;
+                }
+                request.resize(len as usize + 9, 0);
+                if socket.read_exact(&mut request).await.is_err() {
+                    return;
+                }
+                offered.retain(|reply| {
+                    request[..len as usize] == *reply.user.as_bytes()
+                        && request[len as usize..] == [15, 0, 2, 11, 0, 0, 0, 0, 0]
+                });
+                if offered.is_empty() {
+                    return;
+                }
+                let groups = [header("set_ugi", 2, 1), vec![15, 0, 0, 11, 0, 0, 0, 0, 0]].concat();
+                if socket.write_all(&groups).await.is_err() {
+                    return;
+                }
                 request.clear();
                 while let Some(size) = offered.iter().map(|reply| reply.request.len()).min() {
                     let start = request.len();
@@ -161,17 +185,17 @@ fn metastore(calls: Arc<Mutex<Calls>>) -> Result<(Runtime, String)> {
     Ok((runtime, uri))
 }
 
-fn text(s: &str) -> Vec<u8> {
+pub(super) fn text(s: &str) -> Vec<u8> {
     [(s.len() as i32).to_be_bytes().as_slice(), s.as_bytes()].concat()
 }
-fn field(id: u8, s: &str) -> Vec<u8> {
+pub(super) fn field(id: u8, s: &str) -> Vec<u8> {
     [vec![11, 0, id], text(s)].concat()
 }
-fn header(method: &str, kind: u8, seq: u8) -> Vec<u8> {
+pub(super) fn header(method: &str, kind: u8, seq: u8) -> Vec<u8> {
     [vec![128, 1, 0, kind], text(method), vec![0, 0, 0, seq]].concat()
 }
 
-fn list(id: u8, ty: u8, items: &[Vec<u8>]) -> Vec<u8> {
+pub(super) fn list(id: u8, ty: u8, items: &[Vec<u8>]) -> Vec<u8> {
     [
         vec![15, 0, id, ty],
         (items.len() as i32).to_be_bytes().to_vec(),
@@ -180,7 +204,7 @@ fn list(id: u8, ty: u8, items: &[Vec<u8>]) -> Vec<u8> {
     .concat()
 }
 
-fn strings(id: u8, values: &[&str]) -> Vec<u8> {
+pub(super) fn strings(id: u8, values: &[&str]) -> Vec<u8> {
     list(id, 11, &values.iter().map(|v| text(v)).collect::<Vec<_>>())
 }
 fn columns(id: u8, fields: &[(&str, &str)]) -> Vec<u8> {
@@ -247,6 +271,7 @@ pub(super) fn table(cols: &[(&str, &str)], keys: &[(&str, &str)], managed: bool)
     ]
     .concat();
     Reply {
+        user: "warehouse_reader",
         tag: "table".into(),
         request: call,
         answer,
@@ -256,6 +281,7 @@ pub(super) fn table(cols: &[(&str, &str)], keys: &[(&str, &str)], managed: bool)
 pub(super) fn names(names: &[&str]) -> Reply {
     let method = "get_partition_names";
     Reply {
+        user: "warehouse_reader",
         tag: "names".into(),
         request: [
             header(method, 1, 2),
@@ -283,6 +309,7 @@ pub(super) fn part(value: &str, directory: &str, parquet: bool) -> Vec<u8> {
 pub(super) fn details(names: &[&str], results: &[Vec<u8>]) -> Reply {
     let method = "get_partitions_by_names";
     Reply {
+        user: "warehouse_reader",
         tag: format!("details {}", names.join(",")),
         request: [
             header(method, 1, 2),

@@ -182,7 +182,7 @@ pub(super) async fn list(
             "catalog cannot enumerate Iceberg views",
         )
     })?;
-    let namespace = crate::catalog::delegate::namespace_ident(&CatalogNamespaceName::discovery(
+    let namespace = crate::catalog::names::namespace_ident(&CatalogNamespaceName::discovery(
         listing.namespace.namespace.clone(),
     ))?;
     let context = RequestContext::from_connector(&listing.context);

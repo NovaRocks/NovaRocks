@@ -625,7 +625,7 @@ impl CatalogPublicationRequest {
                 )
             }
             Self::DropView(view) => {
-                let ident = super::delegate::table_ident(&view).map_err(invalid_target)?;
+                let ident = super::names::table_ident(&view).map_err(invalid_target)?;
                 (
                     CatalogOperation::DropView,
                     view.into(),
@@ -639,9 +639,8 @@ impl CatalogPublicationRequest {
                 destination,
             } => {
                 let body = RenameViewRequest {
-                    source: super::delegate::table_ident(&source).map_err(invalid_target)?,
-                    destination: super::delegate::table_ident(&destination)
-                        .map_err(invalid_target)?,
+                    source: super::names::table_ident(&source).map_err(invalid_target)?,
+                    destination: super::names::table_ident(&destination).map_err(invalid_target)?,
                 };
                 (
                     CatalogOperation::RenameView,

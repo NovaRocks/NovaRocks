@@ -280,8 +280,8 @@ fn rest_target_io_denial_preserves_original_cause_before_send() {
 }
 
 #[test]
-fn hms_thrift_admission_and_upstream_table_failure_are_distinct() {
-    // Reserve a local port without listening. Only the admitted SDK request
+fn hms_control_and_service_failures_are_not_missing_table_columns() {
+    // Reserve a local port without listening. Only the admitted Thrift request
     // reaches the refused connection.
     let socket = tokio::net::TcpSocket::new_v4().unwrap();
     socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -293,7 +293,7 @@ fn hms_thrift_admission_and_upstream_table_failure_are_distinct() {
         let error = discover(&connector, context(), Some(true))
             .await
             .unwrap_err();
-        assert_eq!(Failure::stage(&error), Some(Stage::Load));
-        assert_eq!(Failure::restore(error).kind(), Kind::Unavailable);
+        assert_eq!(Failure::stage(&error), None);
+        assert_eq!(error.kind(), Kind::Unavailable);
     });
 }

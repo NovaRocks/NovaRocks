@@ -832,6 +832,7 @@ Iceberg metadata and data compatibility across engines
 **System primary**
 
 - `system-scenario:connector/aws-hms-read` · [definition](../system-test-runner/src/scenarios/aws_hms.rs)
+- `system-scenario:connector/hive-iceberg-hms-cutover` · [definition](../system-test-runner/src/scenarios/hive_iceberg_hms_cutover.rs)
 
 **System secondary**
 
