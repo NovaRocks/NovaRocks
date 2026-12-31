@@ -92,9 +92,9 @@ FE 日志记录 `NOVAROCKS_COORDINATOR_ROOT_READ_RECOVERED`，其中的 `failure
 
 ### 阶段编号和算子统计
 
-`stages` 中的编号就是计划片段号，根阶段是 `<查询 ID>.0`。SQL 分页响应的 `stats.rootStage.stageId` 和内存不足错误里的 `Stage N` 使用同一个号。以前的编号与此不同，按旧编号取值的脚本需要调整。OPTIMIZE 逐组执行时，下一组接着已用过的最大号编排，例如第一组是 0 和 2，第二组就是 3 和 5。
+`stages` 从交付结果的根阶段开始编号，根是 `<查询 ID>.0`，来源阶段依次是 1、2、3。SQL 分页响应的 `stats.rootStage.stageId`、内存不足错误里的 `Stage N` 和 [EXPLAIN](../sql-statements/explain.md) 的片段号使用同一个号。以前的编号与此不同，按旧编号取值的脚本需要调整。OPTIMIZE 逐组执行时，下一组接着已用过的最大号编排，例如第一组是 0 到 2，第二组就是 3 到 5。`stages` 给出最近一组，更早的组在 `nova.executions` 中只有内部编号。
 
-内部编号没有变，从 `nova.stageId` 和 `nova.taskId` 读取。`nova.executions` 里的 `executionId` 也没有变，其中输出执行的 `edges` 与 `stages` 用同一套编号。
+日志和内部错误使用另一套编号，从同一阶段的 `nova.stageId` 和 `nova.taskId` 读取。两套编号之间没有固定的差值，不能推算。`nova.executions` 里的 `executionId` 也没有变，其中输出执行的 `edges` 与 `stages` 用同一套编号。
 
 每个 Task 的 `nova.operatorSummaries` 按算子位置逐行列出。同一个 `planNodeId` 和 `operatorKind` 可以有多行，按计划节点合计时要先相加。行数不再有固定上限，每行的附加计数仍最多 64 项，超出时标为 `truncated`。
 

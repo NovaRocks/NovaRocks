@@ -53,7 +53,16 @@ EXPLAIN ANALYZE SELECT sum(id) FROM lake.demo_shop.sales;
 |---|---|
 | `time` | 执行时间。把这个节点在所有 Task 和线程上接收输入、取输出和收尾的时间相加 |
 | `cpu` | 其中占用 CPU 的时间。worker 关闭 [CPU 计时](../configuration/query-keys.md#taskcpu-timer-enabled)时为 0 |
-| `rows` | 输出行数 |
+| `rows` | 这个节点产出的行数，全部 Task 相加。worker 的统计缺失或不完整时显示 `unavailable` |
+
+例如下面的聚合读入 120 行，得到 4 组。`rows` 是 4。同一个节点在线程之间转发的行不计入，连接和 `UNION ALL` 也一样。
+
+```text
+HASH AGGREGATE (GLOBAL) ...
+  act={rows=4, ...}
+```
+
+有些内容按 Task 分别列出，例如合并有序数据的节点和 `Diagnostics` 行。`Task 0.1.0` 依次是阶段 0、分区 1、尝试 0，与[网页的 Task ID](../administration/web-ui.md#编号) 去掉查询 ID 后相同。
 
 例如一个节点有两个线程，各执行 3 秒，`time` 就是 6 秒，不是 3 秒。节点越并行，`time` 可以超过语句用时越多。
 

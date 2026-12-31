@@ -262,6 +262,31 @@ fn until(
     }
 }
 
+/// A duration in its largest whole unit, rounded to two decimals.
+fn shows(text: &str, nanos: f64) -> bool {
+    const UNITS: [(&str, f64); 7] = [
+        ("ns", 1.0),
+        ("us", 1e3),
+        ("ms", 1e6),
+        ("s", 1e9),
+        ("m", 60e9),
+        ("h", 3600e9),
+        ("d", 86_400e9),
+    ];
+    let at = text.find(|c: char| c.is_ascii_alphabetic());
+    let Some((value, unit)) = at.map(|at| text.split_at(at)) else {
+        return false;
+    };
+    let largest = UNITS.iter().rfind(|(_, size)| nanos >= *size);
+    let (Ok(shown), Some(&(name, size))) = (value.parse::<f64>(), largest.or(UNITS.first())) else {
+        return false;
+    };
+    let two_decimals = value
+        .split_once('.')
+        .is_some_and(|(_, part)| part.len() == 2);
+    unit == name && two_decimals && (shown * size - nanos).abs() <= 0.005 * size + 1.0
+}
+
 /// The page of a settled query adds up what the coordinator accepted from
 /// every Task, read here from the raw reports.
 fn reported(cx: &mut ScenarioContext, token: &str, detail: &Value) -> Result<()> {
@@ -285,13 +310,9 @@ fn reported(cx: &mut ScenarioContext, token: &str, detail: &Value) -> Result<()>
         ("totalScheduledTime", "scheduled_ns"),
         ("physicalInputReadTime", "read_ns"),
     ] {
-        let millis: f64 = stats[field]
-            .as_str()
-            .and_then(|text| text.strip_suffix("ms"))
-            .with_context(|| format!("{field} is not in milliseconds: {stats}"))?
-            .parse()?;
+        let text = stats[field].as_str().unwrap_or_default();
         ensure!(
-            (millis - total(key) as f64 / 1e6).abs() < 1e-3,
+            shows(text, total(key) as f64),
             "{field} differs from {} of {key}: {stats}",
             total(key)
         );

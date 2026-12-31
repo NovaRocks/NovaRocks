@@ -603,11 +603,15 @@ impl TrinoClient {
             uri == self.info_uri(id),
             "original infoUri does not identify the submitting coordinator and query"
         );
-        Ok(QueryDetails {
+        Ok(self.query_details(id))
+    }
+
+    pub(crate) fn query_details(&self, id: &str) -> QueryDetails {
+        QueryDetails {
             actor: self.clone(),
             id: id.to_owned(),
             uri: format!("{}/v1/query/{id}", self.base),
-        })
+        }
     }
     pub(crate) fn get(&self, uri: &str) -> Result<RawResponse> {
         self.request(Method::GET, uri, None, &[])

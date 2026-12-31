@@ -103,6 +103,7 @@ impl Scenario for ExecutionDiagnostics {
                     },
                     {"privileges": ["SELECT", "INSERT", "DELETE", "UPDATE", "OWNERSHIP"]},
                 ],
+                "system_information": [{"allow": ["read"]}],
                 "queries": [
                     {"user": "operator", "allow": ["execute", "view", "kill"]},
                     {"allow": ["execute"]},
@@ -156,6 +157,9 @@ impl Scenario for ExecutionDiagnostics {
         opened(cx, &pages)?;
         restricted(cx, &pages)?;
         optimized(cx, &pages)?;
+        numbered(cx, &pages)?;
+        buffered(cx, &pages)?;
+        compressed(cx, &pages)?;
         Ok(())
     }
 
@@ -245,6 +249,10 @@ fn prepared(cx: &mut ScenarioContext) -> Result<()> {
             first + rows - 1
         ))?;
     }
+    run("CREATE TABLE lake.diag.customers (id BIGINT, region BIGINT)".into())?;
+    run("INSERT INTO lake.diag.customers \
+         SELECT sequential_number, sequential_number % 4 FROM TABLE(sequence(0, 39))"
+        .into())?;
     cx.action(format!("Wrote {ROWS} rows as {FILES} files"));
     Ok(())
 }
@@ -583,8 +591,351 @@ fn optimized(cx: &mut ScenarioContext, pages: &Pages) -> Result<()> {
         "the page shows the first group: {}",
         stages[0]["stageId"]
     );
+    // A group goes on where the groups before it stopped, from its root. The
+    // detail keeps only native stage IDs of the earlier ones.
+    let mut before = 0;
+    for execution in list(&native["nova"]["executions"])? {
+        for attempt in list(&execution["attempts"])? {
+            if attempt["role"] != "output" {
+                before += list(&attempt["stages"]["stages"])?.len();
+            }
+        }
+    }
+    let mut numbers = list(&native["stages"]["stages"])?
+        .iter()
+        .map(|stage| number(&id, &stage["stageId"]))
+        .collect::<Result<Vec<_>>>()?;
+    numbers.sort_unstable();
+    ensure!(
+        before > 0 && numbers.iter().copied().eq(before..before + numbers.len()),
+        "the last group has the stages {numbers:?} after {before}"
+    );
+    ensure!(
+        native["stages"]["outputStageId"] == stages[0]["stageId"]
+            && number(&id, &stages[0]["stageId"])? == before,
+        "the last group does not start at its root: {}",
+        stages[0]["stageId"]
+    );
     cx.action(format!(
         "{executions} executions rewrote two groups, and the page shows the last output"
+    ));
+    Ok(())
+}
+
+/// The public number in a stage ID of one query.
+fn number(query: &str, id: &Value) -> Result<usize> {
+    text(id)?
+        .strip_prefix(query)
+        .and_then(|rest| rest.strip_prefix('.')?.parse().ok())
+        .with_context(|| format!("{id} is not a stage of {query}"))
+}
+
+/// The text of a statement that answers with lines.
+fn lines(actor: &TrinoClient, sql: &str) -> Result<(String, String)> {
+    let (mut id, mut answer) = (String::new(), String::new());
+    for page in actor.execute(sql)? {
+        let body = page.assert_success()?;
+        id = text(&body["id"])?.to_owned();
+        for row in body["data"].as_array().into_iter().flatten() {
+            answer.push_str(text(&row[0])?);
+            answer.push('\n');
+        }
+    }
+    Ok((id, answer))
+}
+
+/// The nodes of one drawn stage in order, by ID and name.
+fn drawn(node: &Value, seen: &mut Vec<(String, String)>) -> Result<()> {
+    seen.push((text(&node["id"])?.into(), text(&node["name"])?.into()));
+    for child in list(&node["children"])? {
+        drawn(child, seen)?;
+    }
+    Ok(())
+}
+
+fn progress(stage: &Value, seen: &mut BTreeSet<String>) -> Result<()> {
+    seen.insert(text(&stage["stageId"])?.to_owned());
+    for child in list(&stage["subStages"])? {
+        progress(child, seen)?;
+    }
+    Ok(())
+}
+
+const RANKED: &str = "SELECT c.region, sum(o.v) AS n FROM lake.diag.facts o \
+     JOIN lake.diag.customers c ON o.k % 40 = c.id GROUP BY 1 ORDER BY n DESC LIMIT 3";
+
+/// A user compares stages between the pages, SQL progress and EXPLAIN. Each
+/// stage keeps one number in all of them, and the root is 0.
+fn numbered(cx: &mut ScenarioContext, pages: &Pages) -> Result<()> {
+    let actor = client(cx, "operator", "numbered")?;
+    let mut shapes = Vec::new();
+    for sql in [
+        RANKED,
+        GROUPED,
+        "SELECT count(*) FROM lake.diag.facts LIMIT 1",
+        "WITH t AS (SELECT k % 7 AS g, sum(v) AS n FROM lake.diag.facts GROUP BY 1) \
+         SELECT a.g, a.n, b.n FROM t a JOIN t b ON a.g = b.g + 1",
+        "CREATE TABLE lake.diag.copied AS SELECT k % 5 AS g, count(*) AS n \
+         FROM lake.diag.facts GROUP BY 1",
+        "INSERT INTO lake.diag.copied SELECT k % 3, count(*) FROM lake.diag.facts GROUP BY 1",
+    ] {
+        // EXPLAIN writes JSON for queries only.
+        let explained: Option<BTreeMap<String, Value>> =
+            if sql.starts_with("CREATE") || sql.starts_with("INSERT") {
+                None
+            } else {
+                let explain = format!("EXPLAIN (TYPE DISTRIBUTED, FORMAT JSON) {sql}");
+                Some(serde_json::from_str(&lines(&actor, &explain)?.1)?)
+            };
+        let answers = actor.execute(sql)?;
+        for answer in &answers {
+            answer.assert_success()?;
+        }
+        let details = actor.bind_query_details(&answers[0])?;
+        let id = details.id().to_owned();
+        let detail = until(
+            cx,
+            "observe final figures",
+            || pages.detail(&id),
+            |detail| detail["finalQueryInfo"] == true,
+        )?;
+        let stages = linked(&detail)?;
+        let numbers: BTreeSet<_> = (0..stages.len()).map(|number| number.to_string()).collect();
+        ensure!(
+            stages[0]["plan"]["id"] == "0"
+                && explained
+                    .as_ref()
+                    .is_none_or(|plan| plan.keys().eq(&numbers)),
+            "{sql} has the plan stages {:?} and starts at {}",
+            explained.as_ref().map(BTreeMap::keys),
+            stages[0]["stageId"]
+        );
+        let native = details.read(Some(false))?.assert_success()?;
+        ensure!(
+            native["stages"]["outputStageId"] == format!("{id}.0"),
+            "the native details have another root: {native}"
+        );
+        for stage in stages {
+            let number = text(&stage["plan"]["id"])?;
+            if let Some(explained) = &explained {
+                let (mut page, mut plan) = (Vec::new(), Vec::new());
+                let own: Value = serde_json::from_str(text(&stage["plan"]["jsonRepresentation"])?)?;
+                drawn(&own, &mut page)?;
+                drawn(&explained[number], &mut plan)?;
+                ensure!(
+                    page == plan,
+                    "EXPLAIN gives {number} to another stage: {page:?} is not {plan:?}"
+                );
+            }
+            let twin = list(&native["stages"]["stages"])?
+                .iter()
+                .find(|twin| twin["stageId"] == stage["stageId"])
+                .context("the native details lost a stage")?;
+            let tasks = list(&stage["tasks"])?;
+            ensure!(
+                !tasks.is_empty() && list(&twin["tasks"])?.len() == tasks.len(),
+                "stage {number} runs other Tasks in the native details"
+            );
+            let ids: BTreeSet<_> = tasks
+                .iter()
+                .map(|task| Ok(text(&task["taskStatus"]["taskId"])?.to_owned()))
+                .collect::<Result<_>>()?;
+            let expected: BTreeSet<_> = (0..tasks.len())
+                .map(|instance| format!("{id}.{number}.{instance}.0"))
+                .collect();
+            ensure!(ids == expected, "stage {number} has the Tasks {ids:?}");
+        }
+        let last = answers.last().context("no answer")?.json()?;
+        let root = &last["stats"]["rootStage"];
+        let mut reported = BTreeSet::new();
+        progress(root, &mut reported)?;
+        ensure!(
+            root["stageId"] == "0" && reported == numbers,
+            "SQL progress shows {root}"
+        );
+        handed_on(stages)?;
+        shapes.push(stages.len());
+    }
+    ensure!(
+        shapes[0] == 4,
+        "the ranked join no longer has four stages: {shapes:?}"
+    );
+
+    let (id, report) = lines(&actor, &format!("EXPLAIN ANALYZE VERBOSE {RANKED}"))?;
+    let detail = until(
+        cx,
+        "observe final figures",
+        || pages.detail(&id),
+        |detail| detail["finalQueryInfo"] == true,
+    )?;
+    let mut shown = BTreeMap::<usize, BTreeSet<String>>::new();
+    for label in report.split("Task ").skip(1) {
+        let end = label
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .unwrap_or(label.len());
+        let label = format!("{id}.{}", &label[..end]);
+        if let Some((stage, _)) = label
+            .rsplit_once(".0")
+            .and_then(|(at, _)| at.rsplit_once('.'))
+        {
+            let stage = number(&id, &json!(stage))?;
+            shown.entry(stage).or_default().insert(label);
+        }
+    }
+    ensure!(
+        shown.contains_key(&0) && shown.len() >= 2,
+        "the report names the Tasks {shown:?}: {report}"
+    );
+    for stage in linked(&detail)? {
+        let ids: BTreeSet<_> = list(&stage["tasks"])?
+            .iter()
+            .map(|task| Ok(text(&task["taskStatus"]["taskId"])?.to_owned()))
+            .collect::<Result<_>>()?;
+        if let Some(shown) = shown.remove(&number(&id, &stage["stageId"])?) {
+            ensure!(
+                shown == ids,
+                "the report names {shown:?} instead of {ids:?}"
+            );
+        }
+    }
+    ensure!(shown.is_empty(), "the report names foreign Tasks {shown:?}");
+    cx.action(format!(
+        "Pages, native details, SQL progress and EXPLAIN agree on plans of {shapes:?} stages"
+    ));
+    Ok(())
+}
+
+/// An operator that ends a pipeline handed on what it received.
+fn handed_on(stages: &[Value]) -> Result<()> {
+    let mut ends = 0;
+    for stage in stages {
+        for operator in list(&stage["stageStats"]["operatorSummaries"])? {
+            let kind = text(&operator["operatorType"])?;
+            if !kind.to_ascii_uppercase().contains("SINK") || operator["inputPositions"] == 0 {
+                continue;
+            }
+            ensure!(
+                operator["outputPositions"] == operator["inputPositions"],
+                "{kind} lost its output: {operator}"
+            );
+            ends += 1;
+        }
+    }
+    ensure!(ends > 0, "no operator ended a pipeline");
+    Ok(())
+}
+
+/// Buffered output of every stage, in bytes.
+fn waiting(detail: &Value) -> Result<Vec<u64>> {
+    list(&detail["stages"]["stages"])?
+        .iter()
+        .map(|stage| {
+            let tasks: u64 = list(&stage["tasks"])?
+                .iter()
+                .filter_map(|task| task["outputBuffers"]["totalBufferedBytes"].as_u64())
+                .sum();
+            let total = stage["stageStats"]["totalBufferedBytes"].as_u64();
+            ensure!(
+                total == Some(tasks),
+                "a stage counts other buffers: {stage}"
+            );
+            Ok(tasks)
+        })
+        .collect()
+}
+
+/// A stalled reader leaves output in the root Task. Once that Task ended there
+/// is none, whether or not the reader is done.
+fn buffered(cx: &mut ScenarioContext, pages: &Pages) -> Result<()> {
+    let actor = client(cx, "operator", "buffered")?;
+    let large = "SELECT a.n, b.n FROM TABLE(sequence(1, 20000)) a(n) \
+                 CROSS JOIN TABLE(sequence(1, 1000)) b(n)";
+    let small = "SELECT n FROM TABLE(sequence(1, 600000)) t(n)";
+    let failing = "SELECT 1 / (n - 600000) FROM TABLE(sequence(1, 600000)) t(n)";
+    let ended = |id: &str| -> Result<()> {
+        let detail = until(
+            cx,
+            "observe an ended query",
+            || pages.detail(id),
+            |detail| detail["finalQueryInfo"] == true,
+        )?;
+        let left = waiting(&detail)?;
+        ensure!(
+            left.iter().all(|bytes| *bytes == 0),
+            "an ended query still holds {left:?} bytes"
+        );
+        Ok(())
+    };
+    let first_rows =
+        |query: &mut crate::scenarios::trino_protocol::query_observation::OriginalQuery| {
+            while query.get(&actor)?.assert_success()?.get("data").is_none() {
+                ensure!(query.open, "the query ended without rows");
+            }
+            anyhow::Ok(())
+        };
+    let id = with_original_query(&actor, large, |query| {
+        first_rows(query)?;
+        until(
+            cx,
+            "observe output that nobody takes",
+            || pages.detail(&query.id),
+            |detail| {
+                detail["stages"]["stages"][0]["stageStats"]["totalBufferedBytes"]
+                    .as_u64()
+                    .is_some_and(|bytes| bytes > 0)
+                    && detail["stages"]["stages"][0]["tasks"][0]["taskStatus"]["state"] == "RUNNING"
+            },
+        )?;
+        ensure!(pages.operator.kill(&query.id)? == 202, "the stop was lost");
+        while query.open {
+            query.get(&actor)?;
+        }
+        Ok(query.id.clone())
+    })?;
+    ended(&id)?;
+    let id = with_original_query(&actor, small, |query| {
+        first_rows(query)?;
+        ensure!(query.open, "the first page held the whole result");
+        let detail = until(
+            cx,
+            "observe a root Task that ended before its reader",
+            || pages.detail(&query.id),
+            |detail| detail["stages"]["stages"][0]["tasks"][0]["taskStatus"]["state"] == "FINISHED",
+        )?;
+        ensure!(
+            waiting(&detail)?[0] == 0,
+            "an ended root Task still holds output"
+        );
+        while query.open {
+            query.get(&actor)?.assert_success()?;
+        }
+        Ok(query.id.clone())
+    })?;
+    ended(&id)?;
+    let id = with_original_query(&actor, failing, |query| {
+        let mut failed = false;
+        while query.open {
+            failed |= query.get(&actor)?.json()?.get("error").is_some();
+        }
+        ensure!(failed, "the division by zero returned rows");
+        Ok(query.id.clone())
+    })?;
+    ended(&id)?;
+    cx.action("Only a running root Task held output, and every ended query held none");
+    Ok(())
+}
+
+fn compressed(cx: &mut ScenarioContext, pages: &Pages) -> Result<()> {
+    let (body, sent) = pages.operator.compressed("/ui/api/query")?;
+    let queries: Value = serde_json::from_slice(&body)?;
+    ensure!(
+        !list(&queries)?.is_empty() && sent < body.len() / 2,
+        "the query list needed {sent} bytes for {}",
+        body.len()
+    );
+    cx.action(format!(
+        "The query list took {sent} of {} bytes",
+        body.len()
     ));
     Ok(())
 }

@@ -5,6 +5,10 @@ domain: [distributed-query-lifecycle, runtime-role]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0476
+    scope: "Only the clause in decision 2 that makes the stage numbers of the first output execution equal to the fragment IDs. Keep the continued numbering of later output executions, the pipeline and operator numbers and the unchanged native identities."
+    link: "ADR-0476-number-public-stages-from-the-root-of-the-plan.md"
 partially-supersedes:
   - id: ADR-0350
     scope: "Only the part of decision 7 that covers replays by ordering three settings and keeps terminal information for one shared period. Keep local clocks, the call caps, the default windows, the abandonment period and that reads and replays never extend retention."

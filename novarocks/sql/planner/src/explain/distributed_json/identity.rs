@@ -40,6 +40,8 @@ pub enum DisplaySource {
 /// The public stage number of every fragment of one plan. The fragment that
 /// delivers the rows is 0, and the others follow in the order in which a
 /// reader meets them from there. A fragment read in two places has one number.
+//
+// Design: ADR-0476 (docs/adr/ADR-0476-number-public-stages-from-the-root-of-the-plan.md)
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FragmentNumbers {
     by_fragment: BTreeMap<FragmentId, u32>,

@@ -38,7 +38,7 @@ EXPLAIN (TYPE IO [, FORMAT { TEXT | JSON } ]) statement
 
 `EXPLAIN (FORMAT JSON)` 和 `EXPLAIN (TYPE DISTRIBUTED, FORMAT JSON)` 都返回一行一列 `Query Plan varchar(n)`。长度按 JSON 正文的 Unicode 码点数计算。支持查询、已准备的查询和 EXECUTE IMMEDIATE。指定 `TYPE LOGICAL` 也会返回分布式 JSON，成功时附带 `DEPRECATED_SYNTAX` 警告。申请 JSON 格式的 INSERT 输入与目标时请用 `TYPE IO`。
 
-- 顶层对象以片段号为键。先找 `Output`，按 `children` 阅读本片段的输入。遇到 `RemoteSource` 时，用 `descriptor.sourceFragmentIds` 指定的编号查找来源片段。
+- 顶层对象以片段号为键。根片段是 `"0"`，其中有 `Output`。从它开始，按 `children` 阅读本片段的输入。片段号与执行同一计划时[网页显示的阶段号](../administration/web-ui.md#编号)相同，文本计划也用这个号。遇到 `RemoteSource` 时，用 `descriptor.sourceFragmentIds` 指定的编号查找来源片段。
 - `id` 只在这份计划内标识节点。`outputs` 按顺序给出符号与 SQL 类型。`details` 说明赋值和过滤等计算。
 - `estimates` 记录当前计算的行数、字节数和局部成本。没有依据时返回空数组，部分未知的维度写作字符串 `"NaN"`。若展示需要受限的表、列或策略表达式，解释可能因权限不足而失败。
 
