@@ -17,9 +17,11 @@
 
 use std::sync::Arc;
 
-use arrow::array::{Array, Int32Array, RecordBatch};
-use arrow::datatypes::{DataType, SchemaRef};
-use paimon::spec::{DataField, DataType as PaimonType, IntType};
+use arrow::array::{Array, ArrayRef, Int16Array, Int32Array, ListArray, RecordBatch};
+use arrow::datatypes::{DataType, Int32Type, SchemaRef};
+use paimon::arrow::{cast_array_for_schema_evolution, visible_generic_list};
+use paimon::spec::{DataField, DataType as PaimonType, IntType, SmallIntType};
+use paimon::table::ObjectTable;
 
 use super::read_schema;
 
@@ -34,7 +36,19 @@ fn sdk_schema_preserves_field_identity_and_nullable_values() {
         ),
     ];
     let schema: SchemaRef = read_schema(&fields).unwrap();
-    let amounts = Arc::new(Int32Array::from(vec![Some(50), None, Some(-1)]));
+    let original: ArrayRef = Arc::new(Int16Array::from(vec![
+        Some(999),
+        Some(50),
+        None,
+        Some(-1),
+        Some(998),
+    ]));
+    let amounts: ArrayRef = cast_array_for_schema_evolution(
+        &original.slice(1, 3),
+        &PaimonType::SmallInt(SmallIntType::new()),
+        fields[0].data_type(),
+    )
+    .unwrap();
     let ids = Arc::new(Int32Array::from(vec![1, 2, 3]));
     let batch = RecordBatch::try_new(schema.clone(), vec![amounts.clone(), ids]).unwrap();
 
@@ -58,8 +72,50 @@ fn sdk_schema_preserves_field_identity_and_nullable_values() {
         .as_any()
         .downcast_ref::<Int32Array>()
         .unwrap();
-    assert!(std::ptr::eq(column, amounts.as_ref()));
+    assert!(Arc::ptr_eq(batch.column(0), &amounts));
     assert_eq!(column.value(0), 50);
     assert!(column.is_null(1));
     assert_eq!(column.value(2), -1);
+}
+
+#[test]
+fn sdk_batch_preserves_empty_projection_result_and_field_order() {
+    // This public batch constructor needs neither a catalog nor a storage backend.
+    let fields = ObjectTable::fields();
+    let schema = read_schema(&[fields[5].clone(), fields[2].clone()]).unwrap();
+    let batch: RecordBatch = ObjectTable::entries_to_batch(&[], &[5, 2], &schema).unwrap();
+    assert_eq!((batch.num_rows(), batch.num_columns()), (0, 2));
+    assert!(Arc::ptr_eq(&schema, &batch.schema()));
+    assert_eq!(schema.field(0).name(), "owner");
+    assert!(schema.field(0).is_nullable());
+    assert_eq!(schema.field(1).name(), "length");
+    assert!(!schema.field(1).is_nullable());
+    assert_eq!(batch.column(1).data_type(), &DataType::Int64);
+}
+
+#[test]
+fn sdk_list_slices_rebase_offsets_and_keep_nulls_distinct_from_empty() {
+    let source = ListArray::from_iter_primitive::<Int32Type, _, _>([
+        Some(vec![Some(999)]),
+        Some(vec![Some(17), None]),
+        None,
+        Some(vec![]),
+        Some(vec![Some(23)]),
+        Some(vec![Some(998)]),
+    ]);
+    let slice = source.slice(1, 4);
+    assert_eq!(slice.value_offsets()[0], 1);
+    let visible: ListArray = visible_generic_list(&slice).unwrap();
+    assert_eq!(visible.value_offsets(), &[0, 2, 2, 2, 3]);
+    assert!(visible.is_null(1));
+    assert!(visible.is_valid(2));
+    let values = visible
+        .values()
+        .as_any()
+        .downcast_ref::<Int32Array>()
+        .unwrap();
+    assert_eq!(values, &Int32Array::from(vec![Some(17), None, Some(23)]));
+    let empty = visible_generic_list(&source.slice(4, 0)).unwrap();
+    assert_eq!(empty.value_offsets(), &[0]);
+    assert!(empty.values().is_empty());
 }
