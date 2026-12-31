@@ -63,6 +63,14 @@ pub(super) fn declaration(member: &str) -> ScenarioDeclaration {
 
 pub(super) fn launch_config(scenario_root: &Path) -> Result<crate::scenario::ScenarioLaunchConfig> {
     let mut config = connector_launch_config();
+    configure_work_logs(&mut config, scenario_root)?;
+    Ok(config)
+}
+
+pub(super) fn configure_work_logs(
+    config: &mut crate::scenario::ScenarioLaunchConfig,
+    scenario_root: &Path,
+) -> Result<()> {
     for index in 0..WITNESS_BACKENDS {
         let log_dir = work_log_dir(scenario_root, index);
         std::fs::create_dir_all(&log_dir)?;
@@ -83,7 +91,7 @@ pub(super) fn launch_config(scenario_root: &Path) -> Result<crate::scenario::Sce
             "DEBUG",
         );
     }
-    Ok(config)
+    Ok(())
 }
 
 pub(super) fn observed_query(
@@ -162,7 +170,7 @@ pub(super) fn backend_logs(context: &mut ScenarioContext) -> Result<Vec<BackendL
 pub(super) struct Task {
     pub(super) backend: String,
     pub(super) stage: u64,
-    id: u64,
+    pub(super) id: u64,
 }
 
 impl Task {
@@ -264,7 +272,7 @@ pub(super) struct MarkKey {
 #[derive(Debug, Serialize)]
 pub(super) struct Observed {
     pub(super) execution_id: String,
-    tasks: BTreeSet<Task>,
+    pub(super) tasks: BTreeSet<Task>,
     client_roots: Vec<RootWork>,
     handoffs: Vec<Handoff>,
     work: Vec<Work>,
@@ -414,7 +422,7 @@ impl Observed {
         Ok(observed)
     }
 
-    fn edge(&self, edge: &ExplainedReceiver) -> impl Iterator<Item = &Handoff> {
+    pub(super) fn edge(&self, edge: &ExplainedReceiver) -> impl Iterator<Item = &Handoff> {
         let (identity, source, node) = (edge.edge, edge.source_fragment, edge.node);
         self.handoffs.iter().filter(move |handoff| {
             (handoff.edge, handoff.source_fragment, handoff.receiver_node)

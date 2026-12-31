@@ -104,5 +104,34 @@ def profiles(p, c, orders_table):
     c.expect(f"SELECT count(*) FROM {orders_table}", [[3]])
 
 
+def nearest(p, c):
+    # Each engine uses a fresh schema and policy set in the private warehouse.
+    p.schema = "g4_nearest_" + c.engine
+    admin = c.as_user("admin")
+    table = f"lake.{p.schema}.quotes"
+    properties = " WITH (format_version = 3)" if c.nova else ""
+    admin.sql(f"CREATE SCHEMA lake.{p.schema}")
+    admin.sql(f"CREATE TABLE {table} (quote_time time(6), price integer, src varchar){properties}")
+    admin.sql(f"INSERT INTO {table} VALUES (TIME '10:00:00',100,'x'), (TIME '10:05:00',105,'y')")
+    join = (f" FROM (VALUES TIME '10:07:00') t(trade_time) LEFT JOIN NEAREST ("
+            f"FROM {table} q MATCH q.quote_time <= t.trade_time) ON TRUE")
+    pair = "SELECT q.quote_time, q.price" + join
+    apply(p, rule("quotes", where="quote_time <> TIME '10:05:00'"))
+    c.expect(pair, [["10:00:00.000000", 100]])
+    apply(p, rule("quotes", masks={"price": "CAST(NULL AS integer)"}))
+    c.expect(pair, [["10:05:00.000000", None]])
+
+    hidden = {"X-Trino-Session": "hide_inaccessible_columns=true"}
+    apply(p, rule("quotes", denied=["src"]))
+    c.denied("SELECT q.*" + join)
+    c.expect("SELECT q.*" + join, [["10:05:00.000000", 105]], headers=hidden)
+    check(c.columns == [("quote_time", "time(6)"), ("price", "integer")],
+          "NEAREST wildcard exposed an inaccessible or internal field")
+    c.denied("SELECT q.src" + join, headers=hidden)
+    apply(p, rule("quotes", denied=["quote_time"]))
+    c.denied("SELECT t.trade_time" + join, headers=hidden)
+
+
 def run(p):
     run_each(p, reads)
+    run_each(p, nearest)
